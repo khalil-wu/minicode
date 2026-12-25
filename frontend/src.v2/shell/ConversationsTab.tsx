@@ -889,6 +889,7 @@ export const ConversationsTab = memo(function ConversationsTab({
     if (!activityView) setRetainedPriority(previous => previous.size ? new Set() : previous);
     else setRetainedPriority(previous => live.every(id => previous.has(id)) ? previous : new Set([...previous, ...live]));
   }, [activityView, livePriorityKey]);
+  const refreshActivity = () => setRetainedPriority(new Set(livePriorityKey ? livePriorityKey.split("\n") : []));
   const changeActivityOptions = useCallback((options: ActivityViewOptionsState) => {
     writeActivityViewOptions(options);
     setActivityOptions(options);
@@ -1868,12 +1869,12 @@ export const ConversationsTab = memo(function ConversationsTab({
       )}
       {activityView && <div className="mc-sidebar-project-heading mc-sidebar-activity-heading" data-testid="sidebar-activity-heading">
         <span className="mc-sidebar-project-label">{tr("活动")}</span>
-        <ActivityViewOptions options={activityOptions} onChange={changeActivityOptions}
+        <ActivityViewOptions options={activityOptions} onChange={changeActivityOptions} onRefresh={refreshActivity}
           canMarkAllRead={activityUnread.length > 0} canArchive={activityPriority.length > 0}
           onMarkAllRead={() => { for (const conversation of activityUnread) setReadState(conversation.id, false, conversation.readState?.revision); }}
           onArchive={() => { void archivePriorityChats(); }} />
         {hasReadPriority && <button type="button" className="btn-ghost mc-icon-button mc-sidebar-activity-options" aria-label={tr("清除已读聊天")}
-          title={tr("清除已读聊天")} onClick={() => setRetainedPriority(new Set(livePriorityKey ? livePriorityKey.split("\n") : []))}>
+          title={tr("清除已读聊天")} onClick={refreshActivity}>
           <EraserBadge size={16} aria-hidden="true" /></button>}
         <button
           type="button"

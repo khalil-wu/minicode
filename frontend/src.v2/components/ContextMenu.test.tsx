@@ -713,6 +713,7 @@ describe("ContextMenu keyboard navigation", () => {
 
     localStorage.clear();
     const changes: Array<typeof DEFAULT_ACTIVITY_VIEW_OPTIONS> = [];
+    const onRefresh = vi.fn();
     const Harness = () => {
       const [options, setOptions] = useState(() => readActivityViewOptions());
       return (
@@ -725,6 +726,7 @@ describe("ContextMenu keyboard navigation", () => {
               writeActivityViewOptions(next);
               setOptions(next);
             }}
+            onRefresh={onRefresh}
             canMarkAllRead
             canArchive
             onMarkAllRead={vi.fn()}
@@ -739,14 +741,15 @@ describe("ContextMenu keyboard navigation", () => {
     trigger.focus();
     fireEvent.click(trigger);
 
-    // Enable "已置顶" to customize options, then reopen the menu as a user does to inspect customized controls.
+    // The display choices stay open when customization adds the reset button.
+    const menu = screen.getByRole("menu");
     const pinnedItem = screen.getByRole("menuitemcheckbox", { name: "已置顶" });
     fireEvent.click(pinnedItem);
     expect(readActivityViewOptions()).toEqual({ priority: true, pinned: true, scheduled: false });
-    fireEvent.click(trigger);
+    expect(onRefresh).not.toHaveBeenCalled();
+    expect(screen.getByRole("menu")).toBe(menu);
 
     // Keyboard navigation (Home / ArrowUp) reaches the "恢复默认设置" menuitem, and Tab stays trapped inside the menu.
-    const menu = screen.getByRole("menu");
     fireEvent.keyDown(menu, { key: "Home" });
     const resetButton = screen.getByRole("menuitem", { name: "恢复默认设置" });
     expect(document.activeElement).toBe(resetButton);
@@ -759,6 +762,7 @@ describe("ContextMenu keyboard navigation", () => {
     fireEvent.keyDown(resetButton, { key: "Enter" });
     fireEvent.click(resetButton);
     expect(changes).toEqual([DEFAULT_ACTIVITY_VIEW_OPTIONS]);
+    expect(onRefresh).toHaveBeenCalledOnce();
     expect(readActivityViewOptions()).toEqual({ priority: true, pinned: false, scheduled: false });
     expect(screen.queryByRole("menuitem", { name: "恢复默认设置" })).toBeNull();
     expect(screen.getByRole("menu")).toBe(menu);
@@ -779,6 +783,7 @@ describe("ContextMenu keyboard navigation", () => {
       DEFAULT_ACTIVITY_VIEW_OPTIONS,
     } = await import("../shell/ActivityViewOptions");
 
+    const onRefresh = vi.fn();
     const Harness = () => {
       const [options, setOptions] = useState({ ...DEFAULT_ACTIVITY_VIEW_OPTIONS, pinned: true });
       return (
@@ -786,6 +791,7 @@ describe("ContextMenu keyboard navigation", () => {
           <ActivityViewOptions
             options={options}
             onChange={setOptions}
+            onRefresh={onRefresh}
             canMarkAllRead={false}
             canArchive={false}
             onMarkAllRead={vi.fn()}
@@ -803,6 +809,7 @@ describe("ContextMenu keyboard navigation", () => {
     fireEvent.pointerDown(resetButton);
     resetButton.focus();
     fireEvent.click(resetButton);
+    expect(onRefresh).toHaveBeenCalledOnce();
 
     const menu = screen.getByRole("menu");
     expect(document.activeElement).not.toBe(document.body);

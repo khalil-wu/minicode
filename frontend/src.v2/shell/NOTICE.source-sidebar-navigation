@@ -106,3 +106,15 @@ Thread navigation header, same 26.1218.42203 build
 Rechecked with ChatGPT.app 26.1218.51550 in isolated Electron. The newer
 assets are 946952.edf0b1fbea.js (RSO8.lv, Noao.V), 509236.9d5822ab29.js
 (bacd), and the same icon factories and 400763.e2c54e7bfb.js (R9i0).
+
+Activity display options, ChatGPT.app 26.1218.51550
+
+946952.edf0b1fbea.js, RSO8.ly, lx and lI
+  Checkbox selection and the restore-defaults action prevent menu dismissal.
+  Changing the scheduled filter or restoring defaults invokes lm.i, also
+  called by the clear-read action. Pin and priority toggles only set a flag.
+657527.841353d60c.js, Pe47.i (e1), and 267761.2210f9f7a9.js, Cblv
+  e1 drops held read items while retaining eligible live items. The three
+  display settings default to visible priority, hidden pinned and hidden
+  scheduled. MiniCode retains its existing persisted activity options and
+  read-state pipeline.
