@@ -437,6 +437,22 @@ test("W11SET-03: dual-screen presentation slideshow syncs slides/notes/timer and
   assert.equal(createdWindows[0].options.webPreferences.sandbox, true);
   assert.equal(createdWindows[1].options.x, 0, "presenter notes window must target primary display");
 
+  const press = (win, key, extra = {}) => {
+    let prevented = false;
+    win.webContents.emit("before-input-event", { preventDefault() { prevented = true; } },
+      { type: "keyDown", key, ...extra });
+    return prevented;
+  };
+  assert.equal(press(createdWindows[0], "ArrowRight"), true);
+  assert.equal(ownerSent.at(-1).p.currentSlideIndex, 1);
+  assert.equal(createdWindows[1].sent.at(-1).payload.speakerNotes, "Revenue breakdown");
+  assert.equal(press(createdWindows[1], "PageUp"), true);
+  assert.equal(createdWindows[0].sent.at(-1).payload.currentSlideIndex, 0);
+  assert.equal(press(createdWindows[1], "End", { type: "keyUp" }), false);
+  assert.equal(press(createdWindows[0], "ArrowRight", { meta: true }), false);
+  assert.equal(press(createdWindows[0], "ArrowLeft"), true);
+  assert.equal(ownerSent.at(-1).p.currentSlideIndex, 0);
+
   const synced = wm.syncPresentationSlideshow("deck-show-1", {
     currentSlideIndex: 1,
     speakerNotes: "Updated revenue notes",
@@ -524,6 +540,13 @@ test("W11SET-03: dual-screen presentation slideshow syncs slides/notes/timer and
   assert.equal(stageWin2.isDestroyed(), true);
   assert.equal(notesWin2.isDestroyed(), true);
   assert.equal(wm.getPresentationSlideshowState("deck-show-2"), null);
+
+  await wm.openPresentationSlideshowWindow({ sessionId: "deck-show-2", withNotes: true, ownerWindow: ownerWin });
+  assert.equal(press(stageWin2, "Escape"), false, "stale stage cannot stop its replacement");
+  assert.equal(press(createdWindows.at(-1), "Escape"), true);
+  assert.equal(createdWindows.at(-2).isDestroyed(), true);
+  assert.equal(createdWindows.at(-1).isDestroyed(), true);
+  assert.equal(ownerSent.at(-1).p.type, "closed");
 
   // The stage already exists when construction of the presenter window fails.
   const retry = { sessionId: "deck-retry", withNotes: true, ownerWindow: ownerWin };

@@ -1325,6 +1325,29 @@ async function openPresentationSlideshowWindow({
   };
   stageWindow.on?.("closed", () => onWindowClosed("stage"));
   notesWindow?.on?.("closed", () => onWindowClosed("notes"));
+  // Mirror PresentationEditorSlideshow when a native window owns keyboard focus.
+  for (const win of pendingWindows) {
+    win.webContents.on("before-input-event", (event, input) => {
+      if (input.type !== "keyDown" || input.meta || input.control || input.alt || input.isComposing) return;
+      if (presentationSlideshows.get(id) !== entry || win.isDestroyed()) return;
+      let index = entry.currentSlideIndex;
+      switch (input.key) {
+        case "Escape":
+          event.preventDefault();
+          closePresentationSlideshow(id);
+          return;
+        case "ArrowRight": case "ArrowDown": case "PageDown": case " ": index++; break;
+        case "ArrowLeft": case "ArrowUp": case "PageUp": index--; break;
+        case "Home": index = 0; break;
+        case "End": index = entry.slides.length - 1; break;
+        default: return;
+      }
+      event.preventDefault();
+      if (index !== entry.currentSlideIndex && index >= 0 && index < entry.slides.length) {
+        syncPresentationSlideshow(id, { currentSlideIndex: index });
+      }
+    });
+  }
   // Keep the pair registered during navigation so owner and quit cleanup can cancel it.
   const load = async (win, role) => {
     const html = buildSlideshowWindowHtml(role, title);
