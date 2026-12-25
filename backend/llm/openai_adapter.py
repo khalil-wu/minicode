@@ -4378,13 +4378,17 @@ class OpenAIAdapter(LLMAdapter):
             kwargs["extra_headers"] = identity_headers
         if prompt_cache_retention:
             kwargs["prompt_cache_retention"] = prompt_cache_retention
-        # Codex sends the complete Responses tool-control shape for coding
-        # turns, even when the current projection contains no tools (it gates
-        # parallel_tool_calls on the prompt's setting and its lite mode;
-        # MiniCode always runs the full coding shape).
+        # compact.rs uses Prompt::default(). Ordinary sampling and remote
+        # V2 set their own parallel flag even with an empty tool projection.
+        source = request_metadata.get("_source_responses_metadata") or {}
+        local_compaction = (
+            (metadata or {}).get("query_source") == "compact"
+            and source.get("request_kind") == "compaction"
+            and (source.get("compaction") or {}).get("implementation") != "responses_compaction_v2"
+        )
         kwargs["tools"] = responses_tools
         kwargs["tool_choice"] = "auto"
-        kwargs["parallel_tool_calls"] = self.capabilities.parallel_tool_calls is not False
+        kwargs["parallel_tool_calls"] = not local_compaction and self.capabilities.parallel_tool_calls is not False
         if configured_max_output is not None:
             kwargs["max_output_tokens"] = configured_max_output
 

@@ -525,6 +525,7 @@ async def test_pre_turn_v2_compaction_retry_stays_on_the_sampling_turn(tmp_path,
             assert final["status"] == "completed" and final["error"] is None
             assert [kind for kind, _ in requests] == ["ws"] * 4 + ["sse"] * 3
             assert all(body["client_metadata"]["turn_id"] == final["id"] for _, body in requests[1:])
+            assert all(body["parallel_tool_calls"] is True for _, body in requests)
             for _, body in requests[1:-1]:
                 assert json.loads(body["client_metadata"]["x-codex-turn-metadata"])["compaction"]["phase"] == "pre_turn"
                 assert "Continue after compaction." not in str(body["input"])
