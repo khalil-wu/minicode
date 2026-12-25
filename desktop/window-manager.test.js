@@ -988,16 +988,24 @@ async function reviewQuitFixture(options = {}) {
   };
   const source = fs.readFileSync(path.join(__dirname, "main.js"), "utf8");
   const before = source.match(/app.on\("before-quit", \(event\) => \{[\s\S]*?\n\}\);/)[0];
-  const cancelled = source.slice(source.indexOf("  onMainWindowCloseCancelled:"), source.indexOf("  onMainWindowUnloadPrevented:"));
+  const closedAndCancelled = source.slice(source.indexOf("  onMainWindowClosed:"), source.indexOf("  onMainWindowUnloadPrevented:"));
   const context = {
-    app, windowManager: manager, appQuitRequested: false, quitCleanupStarted: false, quitCleanupComplete: false,
+    app, windowManager: manager, appQuitRequested: false, quitCodeWindow: null, quitCleanupStarted: false, quitCleanupComplete: false,
     rollbackPreparationInProgress: false, appendDesktopLog() {}, browserHistory: { flushSync() {} }, browserBookmarks: { flushSync() {} },
-    embeddedBrowserManager: {}, utils: {}, vscodeWorkbenchHost: { restoreAfterCloseCancelled() { events.push("restore"); } },
+    process: { platform: "darwin" }, hideTabDragPreview() {}, releaseWindowResources() {},
+    taskPresence: { releaseOwner() {} }, updater: { unregisterWindow() {} }, petManager: null,
+    petActionBridge: { release() {} }, dictationHotkeys: { releaseWindow() {} }, appshots: { releaseWindow() {} },
+    embeddedBrowserManager: {}, utils: {}, vscodeWorkbenchHost: {
+      dispose() {}, hasReadySources: options.hasReadySources ?? (window => !!options.check && window === f.win),
+      restoreAfterCloseCancelled() { events.push("restore"); },
+    },
     backendSidecar: { requestBackendStop() { events.push("stop"); }, resetStopRequested() { events.push("reset"); } },
     dictationSetup: { dispose() { events.push("dictation"); }, cancelClose() {} },
     miniQuickChat: { prepareClose() { events.push("mini"); }, cancelClose() {} },
   };
-  require("node:vm").runInNewContext(before + "\nwindowManager.init({" + cancelled + "});", context);
+  context.drainDesktopResources = async () => {};
+  app.quit = () => { if (!context.quitCleanupComplete) quit(); };
+  require("node:vm").runInNewContext(before + "\nwindowManager.init({" + closedAndCancelled + "});", context);
   return { ...f, quit, alerts, events };
 }
 
@@ -1047,6 +1055,53 @@ test("app quit rejects a failed, reentrant or stale review confirmation and retr
   assert.equal(f.win.isDestroyed(), true);
 });
 
+test("a late Code veto keeps an earlier primary, Mini, dictation and backend restart eligible until retry", async () => {
+  let code, resolve, allow = false;
+  const f = await reviewQuitFixture({ answer: () => 1, hasReadySources: window => window === code,
+    check: window => window !== code || allow || new Promise(done => { resolve = done; }) });
+  code = await f.manager.createNewWindow();
+  const mini = new f.win.constructor();
+  f.manager.registerAuxiliaryWindow(mini, { kind: "mini" });
+  f.manager.setUnsentReviewComments(f.win, 1);
+  f.quit();
+  assert.deepEqual([f.win.closeAttempts, code.closeAttempts, mini.closeAttempts], [0, 1, 0]);
+  assert.deepEqual(f.events, []);
+  resolve(false);
+  await f.settle();
+  assert.deepEqual(f.events, ["reset", "restore"]);
+  assert.equal(f.manager.getAppQuitting(), false);
+  assert.deepEqual([f.win, code, mini].map(window => window.isDestroyed()), [false, false, false]);
+  allow = true;
+  f.quit(); await f.settle();
+  assert.equal(f.alerts.length, 2);
+  assert.deepEqual([f.win, code, mini].map(window => window.isDestroyed()), [true, true, true]);
+  assert.deepEqual(f.events.slice(2), ["dictation", "stop", "mini"]);
+});
+
+test("a native Code veto after parent draft acknowledgement leaves the other windows live", async () => {
+  let intent, committing = false;
+  const f = await reviewQuitFixture({ answer: () => 1, check: (window, record) => {
+    if (window !== f.win) return true;
+    record.sourceUnloadRequired = true;
+    committing = record.parentDraftsCommitted === true;
+    return Promise.resolve(!committing);
+  }, beforeUnload: () => { intent = f.manager.captureUnloadIntent(f.win); } });
+  const peer = await f.manager.createNewWindow(), mini = new f.win.constructor();
+  f.manager.registerAuxiliaryWindow(mini, { kind: "mini" });
+  f.manager.setUnsentReviewComments(peer, 1);
+  f.win.beforeUnloadVeto = true;
+  f.quit(); await f.settle();
+  assert.equal(intent.sourceUnloadRequired, true);
+  assert.equal(committing, false);
+  assert.deepEqual(f.events, []);
+  f.manager.resumeUnload(f.win, intent.id);
+  await f.settle();
+  assert.equal(committing, true);
+  assert.deepEqual(f.events, ["reset", "restore"]);
+  assert.equal(f.manager.getAppQuitting(), false);
+  assert.deepEqual([peer.closeAttempts, mini.closeAttempts], [0, 0]);
+});
+
 test("app quit preserves source veto and renews review approval after a cancelled close", async () => {
   let allowed = false, checks = 0;
   const f = await reviewQuitFixture({ answer: () => 1, check: async () => { checks++; return allowed; } });
@@ -1057,12 +1112,13 @@ test("app quit preserves source veto and renews review approval after a cancelle
   assert.equal(checks, 1);
   assert.equal(f.win.isDestroyed(), false);
   assert.equal(f.manager.getAppQuitting(), false);
-  assert.deepEqual(f.events, ["dictation", "stop", "mini", "reset", "restore"]);
+  assert.deepEqual(f.events, ["reset", "restore"], "a veto precedes dictation, sidecar and Mini shutdown");
   allowed = true;
   f.quit(); await f.settle();
   assert.equal(f.alerts.length, 2);
   assert.equal(checks, 2);
   assert.equal(f.win.isDestroyed(), true);
+  assert.deepEqual(f.events.slice(2), ["dictation", "stop"]);
 });
 
 test("app quit does not race an ordinary close dialog or alert for cleared review drafts", async () => {
@@ -1107,5 +1163,5 @@ test("app quit retries a pending Code check without restarting shutdown or appro
   assert.equal(checks, 2);
   assert.equal(f.win.isDestroyed(), false);
   assert.equal(f.manager.getAppQuitting(), false);
-  assert.deepEqual(f.events, ["dictation", "stop", "mini", "reset", "restore"]);
+  assert.deepEqual(f.events, ["reset", "restore"], "a veto precedes dictation, sidecar and Mini shutdown");
 });

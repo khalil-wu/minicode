@@ -114,7 +114,7 @@ if (process.env.MINICODE_UNLOAD_TEST_CHILD === "1") {
     const closeStart = mainSource.indexOf("  onMainWindowClosed:");
     const closedOwner = mainSource.slice(closeStart, mainSource.indexOf("  onMainWindowCloseCancelled:", closeStart)).trim().replace(/,$/, "");
     mainWindowClosed = vm.runInNewContext(`${drain}\n${quit}\n${allClosed}\n({${closedOwner}}).onMainWindowClosed;`, {
-      app, windowManager: windows, vscodeWorkbenchHost, process, quitCleanupComplete: false, quitCleanupStarted: false, appQuitRequested: false,
+      app, windowManager: windows, vscodeWorkbenchHost, process, quitCleanupComplete: false, quitCleanupStarted: false, appQuitRequested: false, quitCodeWindow: null,
       rollbackPreparationInProgress: false, startupRetryInFlight: false, desktopCleanupFailed: false,
       hideTabDragPreview() {},
       popoutWindow: { dispose() { popoutDisposed = true; process.stdout.write("[unload] Popout ownership disposed\n"); } },
