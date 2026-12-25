@@ -39,6 +39,7 @@ import "./RichComposerEditor.css";
 
 export interface ComposerInputHandle {
   focus(options?: FocusOptions): void;
+  readonly dismissedMentionStart?: number;
   selectionStart: number;
   selectionEnd: number;
   setSelectionRange(start: number, end: number): void;
@@ -49,7 +50,7 @@ export interface RichComposerInputHandle extends ComposerInputHandle {
   insertRestoredPastedTextAtSelection(text: string): boolean;
   isCursorAtEnd(): boolean;
   toggleContextSuggestions(forceOpen?: boolean): void;
-  closeContextSuggestions(): void;
+  closeContextSuggestions(dismissedToken?: string): void;
   clearContextSuggestion(): void;
   completeSuggestionQuery(query: string, expectedToken: string): void;
   setContextSuggestionSource(source: ComposerSuggestionSource | null): void;
@@ -70,22 +71,53 @@ interface TrackedContextSuggestion {
   query: string;
   source: ComposerSuggestionSource | null;
 }
+type DismissedMention = { activation: "dismissed"; from: number; to: number };
+type ContextSuggestionState = TrackedContextSuggestion | DismissedMention | null;
 type ContextSuggestionAction = { type: "open-synthetic"; from: number } | { type: "close" }
+  | { type: "dismiss"; from: number }
   | { type: "complete-query"; from: number; query: string }
   | { type: "set-source"; source: ComposerSuggestionSource | null };
-const contextSuggestionKey = new PluginKey<TrackedContextSuggestion | null>("composer-context-suggestion");
-const contextSuggestionPlugin = new Plugin<TrackedContextSuggestion | null>({
+const contextSuggestionKey = new PluginKey<ContextSuggestionState>("composer-context-suggestion");
+function typedMentionStart(state: EditorState, token: string): number | undefined {
+  const { selection, doc } = state;
+  if (!selection.empty || !token.startsWith("@")) return;
+  const active = contextSuggestionKey.getState(state);
+  if (active?.activation === "synthetic" || active?.activation === "typed" && active.to !== selection.from) return;
+  const from = active?.activation === "typed" ? active.from : selection.from - token.length;
+  if (active?.activation === "dismissed" && active.from === from && selection.from >= active.to) return;
+  if (from >= selection.$from.start() && doc.textBetween(from, selection.from, "\n", "\n") === token) return from;
+}
+const contextSuggestionPlugin = new Plugin<ContextSuggestionState>({
   key: contextSuggestionKey,
   state: {
     init: () => null,
-    apply(transaction, previous, _oldState, state) {
+    apply(transaction, previous, oldState, state) {
       const action = transaction.getMeta(contextSuggestionKey) as ContextSuggestionAction | undefined;
       if (action?.type === "close") return null;
+      if (action?.type === "dismiss") return { activation: "dismissed", from: action.from, to: state.selection.from };
       if (action?.type === "complete-query") return { activation: "typed", from: action.from, to: state.selection.from,
-        query: action.query, source: previous?.source ?? null };
+        query: action.query, source: previous?.activation === "typed" ? previous.source : null };
       if (action?.type === "open-synthetic") return { activation: "synthetic", from: action.from, to: action.from, query: "", source: null };
       if (!previous) return null;
       if (!transaction.docChanged && !transaction.selectionSet && !action) return previous;
+      if (previous.activation === "dismissed") {
+        // Cew3 keeps the dismissed @ anchor as its query grows, but releases it
+        // when the trigger is deleted or the whole query is replaced.
+        let { from, to } = previous;
+        // A native replace-all can arrive as a DOM diff of just the changed
+        // suffix if the replacement starts with the same text as the old draft.
+        const selection = oldState.selection;
+        if (transaction.docChanged && !selection.empty && selection.from <= from + 1 && selection.to >= to) return null;
+        for (const map of transaction.mapping.maps) {
+          let replaced = false;
+          map.forEach((start, end) => { if (start < end && start <= from + 1 && end >= to) replaced = true; });
+          const anchor = map.mapResult(from, 1);
+          if (anchor.deletedAfter || replaced) return null;
+          from = anchor.pos;
+          to = map.map(to, 1);
+        }
+        return { activation: "dismissed", from, to };
+      }
       // TYyY maps the anchor to its left and the query end to its right.
       const anchor = transaction.mapping.mapResult(previous.from, previous.activation === "typed" ? 1 : -1);
       const from = anchor.pos, queryFrom = previous.activation === "typed" ? from + 1 : from;
@@ -381,7 +413,7 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
   };
   const publishContextSuggestion = () => {
     const view = viewRef.current!, suggestion = contextSuggestionKey.getState(view.state);
-    if (!suggestion) { latest.current.onContextSuggestionChange?.(null); return; }
+    if (!suggestion || suggestion.activation === "dismissed") { latest.current.onContextSuggestionChange?.(null); return; }
     const from = markdownOffset(view.state.doc, suggestion.from, plainTextMode.current);
     const to = markdownOffset(view.state.doc, suggestion.to, plainTextMode.current);
     latest.current.onContextSuggestionChange?.({ activation: suggestion.activation, query: suggestion.query,
@@ -488,34 +520,39 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
       }
       view.focus();
     },
-    closeContextSuggestions() {
+    get dismissedMentionStart() {
+      const state = viewRef.current!.state, dismissed = contextSuggestionKey.getState(state);
+      if (dismissed?.activation === "dismissed" && state.selection.from >= dismissed.to) {
+        return markdownOffset(state.doc, dismissed.from, plainTextMode.current);
+      }
+    },
+    closeContextSuggestions(dismissedToken) {
       const view = viewRef.current!;
-      if (contextSuggestionKey.getState(view.state)) view.dispatch(view.state.tr.setMeta(contextSuggestionKey, { type: "close" } satisfies ContextSuggestionAction));
+      const from = dismissedToken ? typedMentionStart(view.state, dismissedToken) : undefined;
+      if (from != null) view.dispatch(view.state.tr.setMeta(contextSuggestionKey, { type: "dismiss", from } satisfies ContextSuggestionAction));
+      else if (contextSuggestionKey.getState(view.state)) view.dispatch(view.state.tr.setMeta(contextSuggestionKey, { type: "close" } satisfies ContextSuggestionAction));
     },
     clearContextSuggestion() {
       const view = viewRef.current!, suggestion = contextSuggestionKey.getState(view.state);
-      if (!suggestion) return;
+      if (!suggestion || suggestion.activation === "dismissed") return;
       const transaction = view.state.tr.insertText("", suggestion.from, suggestion.to);
       transaction.setSelection(TextSelection.between(transaction.doc.resolve(suggestion.from), transaction.doc.resolve(suggestion.from), -1));
       view.dispatch(transaction.setMeta(contextSuggestionKey, { type: "close" } satisfies ContextSuggestionAction));
     },
     completeSuggestionQuery(query, expectedToken) {
       const view = viewRef.current!;
-      const { selection, doc } = view.state;
-      if (!view.editable || view.composing || composing.current || !selection.empty || !expectedToken.startsWith("@")) return;
-      const active = contextSuggestionKey.getState(view.state);
-      if (active && (active.activation !== "typed" || active.to !== selection.from)) return;
-      const from = active?.from ?? selection.from - expectedToken.length;
-      if (from < selection.$from.start() || doc.textBetween(from, selection.from, "\n", "\n") !== expectedToken) return;
+      if (!view.editable || view.composing || composing.current) return;
+      const from = typedMentionStart(view.state, expectedToken);
+      if (from == null) return;
       // Keep the typed @ and replace just the query in a single editor transaction.
-      const transaction = view.state.tr.insertText(query, from + 1, selection.from);
+      const transaction = view.state.tr.insertText(query, from + 1, view.state.selection.from);
       transaction.setSelection(TextSelection.create(transaction.doc, from + 1 + query.length));
       view.dispatch(transaction.setMeta(contextSuggestionKey, { type: "complete-query", from, query } satisfies ContextSuggestionAction));
       view.focus();
     },
     setContextSuggestionSource(source) {
       const view = viewRef.current!, suggestion = contextSuggestionKey.getState(view.state);
-      if (!suggestion) return;
+      if (!suggestion || suggestion.activation === "dismissed") return;
       const queryFrom = suggestion.activation === "typed" ? suggestion.from + 1 : suggestion.from;
       view.dispatch(view.state.tr.insertText("", queryFrom, suggestion.to)
         .setMeta(contextSuggestionKey, { type: "set-source", source } satisfies ContextSuggestionAction));

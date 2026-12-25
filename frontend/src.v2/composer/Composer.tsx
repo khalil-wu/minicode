@@ -701,8 +701,8 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   const [contextSuggestionState, setContextSuggestionState] = useState<{ owner: string; state: ComposerContextSuggestion } | null>(null);
   const contextSuggestion = contextSuggestionState?.owner === contextSuggestionOwner ? contextSuggestionState.state : null;
   const contextInput = () => inputHandleRef.current as RichComposerInputHandle | null;
-  const closeContextSuggestions = (restoreFocus = false) => {
-    contextInput()?.closeContextSuggestions?.();
+  const closeContextSuggestions = (restoreFocus = false, dismissedToken?: string) => {
+    contextInput()?.closeContextSuggestions?.(dismissedToken);
     contextSuggestionRef.current = null; setContextSuggestionState(null);
     if (restoreFocus) inputHandleRef.current?.focus({ preventScroll: true });
   };
@@ -2112,7 +2112,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       return;
     }
 
-    if (token?.kind === "mention") {
+    if (token?.kind === "mention" && token.start !== inputHandleRef.current?.dismissedMentionStart) {
       closeSlashPanel();
       setSkillPanelOpen(false);
       if (!useAppStore.getState().mentionPanelOpen) openMentionPanel();
@@ -2135,7 +2135,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
 
   const handleMenuSelect = (value: string, reference?: InlineComposerReference) => {
     if (!value) {
-      closeContextSuggestions();
+      closeContextSuggestions(false, menuFilter);
       closeSlashPanel();
       closeMentionPanel();
       setSkillPanelOpen(false);

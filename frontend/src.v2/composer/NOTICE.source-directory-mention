@@ -6,6 +6,9 @@ webview/assets/async/182679.127b0c668f.js
 SHA-256 a944b39a1b74c7452ff6aa51cccf841f2e78e8ec803c93223534e1402d11c327
 Cew3.V binds Tab to complete-query and Enter to insert-mention for active,
 selectable suggestions. Cew3.j allows spaces within an @ query.
+Escape records the dismissed typed range in Cew3.V. Its anchor maps across
+edits and is cleared when the trigger or its entire query is replaced.
+The local editor keeps this state per mounted ProseMirror view.
 
 webview/assets/async/509236.9d5822ab29.js
 SHA-256 415579242dff28b125fdd2a0d8cdff71efb98f25672e9cfc6e53eb98190f424a
