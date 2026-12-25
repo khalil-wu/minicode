@@ -9775,7 +9775,40 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     environment_thread_runtime=thread_rt_for_compact, turn_kind="compact", responses_workspaces={})
                 compact_request_metadata["_source_responses_metadata"]["workspaces"] = compact_run.responses_workspaces
                 compact_state = None
-                if not capabilities_for_adapter(llm_adapter).native_compaction:
+                if capabilities_for_adapter(llm_adapter).native_compaction:
+                    # Native compaction still gets the fresh standalone turn's
+                    # selected local filesystem for asynchronous Git metadata.
+                    # Keep capture below the MCP and skill activation path.
+                    from backend.agent.environment_runtime import (
+                        prepare_run_environments, start_workspace_metadata_enrichment,
+                    )
+                    from backend.agent.loop_bootstrap import execution_policy_load
+                    from backend.network.runtime import prepare_environment_network_step
+
+                    compact_run.environment_manager = self.environment_manager()
+                    if isinstance(stored.get("environments"), list) or isinstance(
+                        stored.get("runtime_workspace_roots"), list
+                    ):
+                        compact_run.environment_requests = thread_environment_requests(
+                            compact_run.environment_manager, cwd.as_uri(), stored,
+                        )
+                    compact_snapshot = await prepare_run_environments(
+                        compact_run, agent_session=None, permission_context=perm_ctx,
+                        config_stack=config.config_layer_stack, workspace_root=cwd,
+                        conversation_id=record.id,
+                    )
+                    owner = thread_rt_for_compact.exec_policy_owner
+                    if (load_policy := execution_policy_load(owner, config.config_layer_stack)) is not None:
+                        owner = await load_policy
+                        thread_rt_for_compact.exec_policy_owner = owner
+                    compact_run.exec_policy_owner = owner
+                    compact_run.network_step = await prepare_environment_network_step(
+                        environment_manager=compact_run.environment_manager,
+                        snapshot=compact_snapshot, config_stack=config.config_layer_stack,
+                        exec_policy_sources=owner.sources,
+                    )
+                    start_workspace_metadata_enrichment(compact_run, perm_ctx, compact_snapshot)
+                else:
                     compact_run.model_execution = compact_run.active_model_execution = execution
                     compact_state = await self._capture_thread_step(
                         record, cwd, perm_ctx, compact_run, compact_turn_id,
