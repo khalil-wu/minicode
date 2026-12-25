@@ -6917,7 +6917,8 @@ class OpenAIAdapter(LLMAdapter):
                 # normalize.rs:37–94, 171–233 pairs search results across the full
                 # prompt. A later typed result takes precedence over legacy text.
                 # A function and a search may share an ID in either order.
-                custom = msg.tool_call_id in custom_call_names and (
+                # A later model response may reuse the same name and ID as a completed custom call.
+                custom = (msg.tool_call_id, True) in pending_function_ids and (
                     custom_call_names[msg.tool_call_id] == msg.name or not msg.name
                 )
                 slot = (msg.tool_call_id, custom)
