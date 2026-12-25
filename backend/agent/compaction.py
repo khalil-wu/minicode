@@ -10,6 +10,7 @@ from typing import Any, Literal
 from backend.llm.base import LLMMessage, estimate_text_tokens
 from backend.memory.text_utils import truncate_middle_tokens
 from backend.llm.native_compaction import native_compaction_windows
+from backend.llm.responses_metadata import is_targeted_continuation
 
 
 @dataclass(frozen=True)
@@ -32,8 +33,6 @@ class CompactionTurnMetadata:
     strategy: Literal["memento", "prefix_compaction"] = "memento"
 
     def request_metadata(self, metadata: dict[str, Any] | None) -> dict[str, Any]:
-        from backend.agent.provider_protocol import is_targeted_continuation
-
         request = dict(metadata or {})
         source = dict(request.get("_source_responses_metadata") or {})
         # Only the pending user request can consume a reviewed block.

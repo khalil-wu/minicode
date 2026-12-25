@@ -37,6 +37,7 @@ from backend.llm.command_auth import CommandBearerAuth
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from backend.config import LLMSettings
+from backend.llm.responses_metadata import configured_turn_metadata
 from backend.llm.responses_websocket import (
     ResponsesWebSocketPool, ResponsesWebSocketRequest, ResponsesWebSocketSession, WEBSOCKET_BETA,
     TURN_STATE_HEADER,
@@ -1086,6 +1087,7 @@ def _responses_include_internal_metadata(settings: LLMSettings, destination: str
 def _responses_client_metadata(
     request_metadata: dict[str, Any] | None,
     *, include_internal: bool = False,
+    configured: tuple[tuple[str, str], ...] = (),
 ) -> dict[str, str]:
     """Project MiniCode turn identity into Codex Responses client metadata.
 
@@ -1178,6 +1180,15 @@ def _responses_client_metadata(
         # projection. Dispatch facts and product extras live in the canonical
         # turn blob, rather than becoming arbitrary top-level wire keys.
         source = dict(source_metadata)
+        kind = source.get("request_kind")
+        if configured and kind in ("turn", "prewarm", "compaction"):
+            extra = configured_turn_metadata(configured)
+            # ExecutionMetadata::apply_to runs after the config overlay for
+            # sampling and prewarm. Compaction has no executing model step.
+            if kind != "compaction":
+                extra.pop("model", None)
+                extra.pop("reasoning_effort", None)
+            source.update(extra)
         client_metadata = {key: client_metadata[key] for key in (
             "session_id", "thread_id", "turn_id", "x-openai-subagent",
         ) if key in client_metadata}
@@ -4281,6 +4292,7 @@ class OpenAIAdapter(LLMAdapter):
         if internal_source is not None:
             request_metadata["x-openai-subagent"] = internal_source
         client_metadata = _responses_client_metadata(request_metadata,
+            configured=self._settings.responses_api_metadata,
             include_internal=_responses_include_internal_metadata(self._settings, self._responses_url()))
         prompt_cache_key = self._model_prompt_cache_key(_responses_prompt_cache_key(client_metadata), model=model)
 
@@ -4332,12 +4344,6 @@ class OpenAIAdapter(LLMAdapter):
             kwargs["instructions"] = instructions
         if client_metadata:
             kwargs["client_metadata"] = client_metadata
-        configured_responses_metadata = getattr(self._settings, "responses_api_metadata", ())
-        if configured_responses_metadata:
-            merged_metadata = dict(configured_responses_metadata)
-            if isinstance(kwargs.get("metadata"), Mapping):
-                merged_metadata.update({str(k): str(v) for k, v in kwargs["metadata"].items()})
-            kwargs["metadata"] = merged_metadata
         if prompt_cache_key:
             kwargs["prompt_cache_key"] = prompt_cache_key
         identity_headers = _responses_identity_headers(client_metadata)

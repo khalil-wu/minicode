@@ -9,6 +9,7 @@ import pytest
 from websockets.asyncio.server import serve
 
 from backend.app_server.service import AppServerService
+from backend.config import SettingsError, _configured_responses_api_metadata
 from backend.conversations.repository import ConversationRepository
 from backend.tests.guardian_http_fixture import http_endpoint, send_sse
 from backend.tests.test_app_server_message_phase import (
@@ -17,6 +18,56 @@ from backend.tests.test_app_server_message_phase import (
 from backend.tests.test_app_server_prompt_and_shell_lifecycle import _RpcHarness
 from backend.tests.test_app_server_provider_permission_tool_chain import _provider_final
 from backend.tests.test_app_server_websocket_retry import _run_turn, _write_websocket_settings
+
+
+@pytest.mark.parametrize("values,reason", [
+    (dict.fromkeys([f"tag{i}" for i in range(17)], ""), "at most 16 entries"),
+    ({"a" * 65: "valid"}, "short ASCII identifiers"),
+    ({"space ": "valid"}, "short ASCII identifiers"),
+    ({"2bad": "valid"}, "short ASCII identifiers"),
+    ({"bad/field": "valid"}, "short ASCII identifiers"),
+    ({"東京": "valid"}, "short ASCII identifiers"),
+    ({"origin": "é" * 64 + "a"}, "at most 128 bytes"),
+    ({"request_kind": "compaction"}, "reserved key"),
+    ({"x-codex-turn-metadata": "{}"}, "reserved key"),
+    ({"turn_trigger": "manual"}, "reserved key"),
+    ({"mcp_attribution": "{}"}, "reserved key"),
+    ({"origin": 17}, "strings"),
+])
+def test_responses_api_metadata_configuration_limits(values, reason):
+    with pytest.raises(SettingsError, match=reason):
+        _configured_responses_api_metadata({"responses_api_metadata": values})
+
+
+def test_responses_api_metadata_accepts_boundary_sizes_and_preserves_values():
+    values = {"A_1." + "-" * 60: "é" * 64, "origin": " Source ", **{f"tag{i}": "" for i in range(14)}}
+    assert _configured_responses_api_metadata({"responses_api_metadata": values}) == values
+
+
+@pytest.mark.asyncio
+async def test_configured_metadata_does_not_reach_unscoped_or_memory_requests():
+    from backend.config import LLMSettings
+    from backend.llm.base import LLMMessage, StreamEventType
+    from backend.llm.openai_adapter import OpenAIAdapter
+
+    async def respond(request, reader, writer):
+        await send_sse(writer, _responses([(f"answer-{request.index}", "final_answer", "Done.")]))
+
+    async with http_endpoint(respond) as endpoint:
+        adapter = OpenAIAdapter(LLMSettings(api_key="fixture", provider="custom", model="gpt-5.4",
+            base_url=endpoint.url + "/v1", wire_api="responses", proxy_mode="direct",
+            responses_api_metadata=(("origin", "configured-only"), ("misalignment_override", "denied"))))
+        try:
+            for metadata in ({}, {"_source_responses_metadata": {"request_kind": "memory", "turn_id": "memory"}}):
+                events = [event async for event in adapter.stream_chat([LLMMessage("user", "Inspect.")], metadata=metadata)]
+                assert events[-1].type == StreamEventType.DONE
+        finally:
+            await adapter.aclose()
+        assert len(endpoint.requests) == 2
+        for request in endpoint.requests:
+            assert "metadata" not in request.body
+            assert "configured-only" not in json.dumps(request.body) and "misalignment_override" not in json.dumps(request.body)
+        assert json.loads(endpoint.requests[-1].headers["x-codex-turn-metadata"]) == {"request_kind": "memory", "turn_id": "memory"}
 
 
 @pytest.mark.asyncio
@@ -99,6 +150,59 @@ async def _responses_socket(settings, workspace):
     async with serve(respond, "127.0.0.1", 0) as server:
         _write_websocket_settings(settings, workspace, server.sockets[0].getsockname()[1])
         yield received
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("websocket", [True, False])
+async def test_configured_metadata_overrides_input_except_review_and_execution(tmp_path, monkeypatch, websocket):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    (workspace / ".minicode").mkdir()
+    (workspace / ".minicode" / "config.toml").write_text('[responses_api_metadata]\norigin = "project"\n')
+
+    async def respond(request, reader, writer):
+        await send_sse(writer, _responses([(f"answer-{request.index}", "final_answer", "Done.")]))
+
+    transport = _responses_socket(settings, workspace) if websocket else http_endpoint(respond)
+    async with transport as endpoint:
+        if not websocket:
+            _write_phase_settings(settings, workspace, endpoint)
+        config = json.loads(settings.read_text())
+        legacy = ("guardian_recorded_items", "window_number", "forked_from_ordinal_exclusive", "analytics_enabled")
+        config["responses_api_metadata"] = {"origin": "設定", "source": " Source ", "model": "config-model",
+            "reasoning_effort": "config-effort", "misalignment_override": "denied", **dict.fromkeys(legacy, "ignored")}
+        settings.write_text(json.dumps(config))
+        review = '{"review_target":"RB._~:-opaque"}'
+        async with _desktop_socket(workspace, store) as (rpc, receive, _):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture"))["thread"]["id"]
+            await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Begin."}],
+                      responsesapiClientMetadata={"origin": "user", "misalignment_override": review, "step": "first"},
+                      responsesapiClientMetadataPatch={"origin": "patch"})
+            while (end := await receive()).get("method") != "turn/completed":
+                pass
+            assert end["params"]["turn"]["status"] == "completed"
+            await rpc("thread/compact/start", threadId=tid)
+            while (end := await receive()).get("method") != "turn/completed":
+                pass
+            assert end["params"]["turn"]["status"] == "completed"
+            assert (await _run_turn(rpc, receive, tid, "Continue."))["status"] == "completed"
+        bodies = endpoint if websocket else [r.body for r in endpoint.requests]
+        kinds = (["prewarm"] if websocket else []) + ["turn", "compaction", "turn"]
+        for i, (body, kind) in enumerate(zip(bodies, kinds, strict=True)):
+            client = body["client_metadata"]
+            meta = json.loads(client["x-codex-turn-metadata"])
+            assert meta["request_kind"] == kind and "metadata" not in body
+            assert "source" not in client and meta["source"] == " Source " and meta["origin"] == "設定"
+            assert not any(meta.get(key) == "ignored" for key in legacy)
+            assert meta.get("misalignment_override") == (review if i == int(websocket) else None)
+            assert meta.get("step") == ("first" if i == int(websocket) else None)
+            if kind == "compaction":
+                assert (meta["model"], meta["reasoning_effort"]) == ("config-model", "config-effort")
+            else:
+                assert meta["model"] == body["model"] and meta.get("reasoning_effort") != "config-effort"
+            if not websocket:
+                assert json.loads(endpoint.requests[i].headers["x-codex-turn-metadata"]) == meta
 
 
 @pytest.mark.asyncio
