@@ -289,8 +289,9 @@ async def test_delayed_search_does_not_consume_another_call_with_same_id(tmp_pat
         context.append_tool_result("shared", "tool_search", ToolResult("", tool_search_output=tools))
         restored = ContextBuilder(llm=adapter, workspace_root=tmp_path)
         restored.load_snapshot(json.loads(json.dumps(context.export_snapshot())))
-        for builder in (restored, context):
-            replay = adapter._build_responses_input(builder._history)
+        assert restored._history_store.repair() == 0
+        for messages in (restored._history, context._history, context._get_history_within_budget()):
+            replay = adapter._build_responses_input(messages)
             assert [i["type"] for i in replay if i.get("call_id") == "shared"] == [
                 "tool_search_call", call["type"], call["type"] + "_output", "tool_search_output",
             ]
