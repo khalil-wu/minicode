@@ -13,8 +13,11 @@ import ssl
 from types import SimpleNamespace
 
 import httpx
+import pytest
 
 from backend.config import LLMSettings
+from backend.network.native import SourceTransportError
+from backend.tests.test_source_native_application_http import endpoint_factory, tls_material  # noqa: F401
 from backend.application_network import ApplicationNetworkController, ApplicationNetworkPolicy, DestinationPolicy
 from backend.llm.base import (
     LLMAdapter,
@@ -122,57 +125,51 @@ def _install_anthropic_fake(adapter, fake_call):
 # ── Anthropic: tool trajectory ──────────────────────────────────────────────
 
 
-def test_owned_openai_and_anthropic_transports_apply_explicit_direct_networking(
-    monkeypatch,
+@pytest.mark.asyncio
+async def test_owned_openai_and_anthropic_transports_apply_explicit_direct_networking(
+    monkeypatch, endpoint_factory,
 ) -> None:
-    openai_http_kwargs: list[dict[str, object]] = []
-    anthropic_http_kwargs: list[dict[str, object]] = []
+    proxy, proxy_url = endpoint_factory()
+    target, url = endpoint_factory()
+    untrusted, tls_url = endpoint_factory(tls=True)
+    for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        monkeypatch.setenv(key, proxy_url)
+    for key in ("NO_PROXY", "no_proxy"):
+        monkeypatch.setenv(key, "")
 
-    class _HTTPClient:
-        async def aclose(self) -> None:
-            return None
+    # The Responses adapter owns a native Source HTTP transport.
+    adapter = OpenAIAdapter(LLMSettings(api_key="test", base_url=url, model="gateway-model", proxy_mode="direct"))
+    try:
+        assert adapter._http_client.trust_env is False
+        assert (await adapter._http_client.get(adapter._responses_url())).json() == {"ok": True}
+        assert [row["target"] for row in target.received] == ["/v1/responses"]
+        with pytest.raises(SourceTransportError) as rejected:
+            await adapter._http_client.get(tls_url)
+        assert rejected.value.variant in {"Connection", "Network"}
+        assert not untrusted.received and not proxy.received
+    finally:
+        await adapter.aclose()
 
-    def openai_http_client(**kwargs):
-        openai_http_kwargs.append(dict(kwargs))
-        return _HTTPClient()
+    # The Anthropic adapter still creates a regular HTTPX client.
+    calls = []
+    original = httpx.AsyncClient
 
-    def anthropic_http_client(**kwargs):
-        anthropic_http_kwargs.append(dict(kwargs))
-        return _HTTPClient()
+    def capture_client(**kwargs):
+        calls.append(kwargs)
+        return original(**kwargs)
 
-    monkeypatch.setattr(
-        "backend.llm.openai_adapter.httpx.AsyncClient",
-        openai_http_client,
-    )
-    openai_adapter = OpenAIAdapter(
-        LLMSettings(
-            api_key="test",
-            base_url="https://openai.example/v1",
-            model="gateway-model",
-            proxy_mode="direct",
-        )
-    )
-
-    monkeypatch.setattr("backend.llm.anthropic_adapter.httpx.AsyncClient", anthropic_http_client)
-    anthropic_adapter = AnthropicAdapter(
-        api_key="test",
-        base_url="https://anthropic.example/v1",
-        proxy_mode="direct",
-    )
-    anthropic_adapter._get_http_client()
-
-    assert len(openai_http_kwargs) == 1
-    assert openai_http_kwargs[0]["trust_env"] is False
-    assert openai_http_kwargs[0]["proxy"] is None
-    assert isinstance(openai_http_kwargs[0]["verify"], ssl.SSLContext)
-    assert openai_http_kwargs[0]["verify"].verify_mode == ssl.CERT_REQUIRED
-    assert openai_http_kwargs[0]["verify"].check_hostname is True
-    assert len(anthropic_http_kwargs) == 1
-    assert all(kwargs.get("proxy") is None for kwargs in anthropic_http_kwargs)
-    assert all(kwargs.get("trust_env") is False for kwargs in anthropic_http_kwargs)
-
-    asyncio.run(openai_adapter.aclose())
-    asyncio.run(anthropic_adapter.aclose())
+    monkeypatch.setattr(httpx, "AsyncClient", capture_client)
+    anthropic = AnthropicAdapter(api_key="test", base_url=url, proxy_mode="direct")
+    try:
+        assert (await anthropic._get_http_client().get(url)).json() == {"ok": True}
+        assert not proxy.received
+        [options] = calls
+        assert options["proxy"] is None and options["trust_env"] is False
+        assert isinstance(options["verify"], ssl.SSLContext)
+        assert options["verify"].verify_mode == ssl.CERT_REQUIRED
+        assert options["verify"].check_hostname is True
+    finally:
+        await anthropic.aclose()
 
 
 def test_remote_images_keep_the_provider_proxy_mode(monkeypatch) -> None:
