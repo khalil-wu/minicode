@@ -1,6 +1,7 @@
 """Codex 37103d7f persistent_mode_tests.rs and core/tests/suite/step_settings.rs."""
 from dataclasses import replace
 import hashlib
+import json
 from pathlib import Path
 
 import pytest
@@ -80,6 +81,86 @@ async def test_native_effort_transitions_restart_and_local_compaction(tmp_path, 
             finally:
                 await rpc.close()
                 await service.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_custom_model_catalog_owns_template_and_approval_channel_across_resume(tmp_path, monkeypatch):
+    """core/config/mod.rs::load_catalog_json and StaticModelsManager retain the supplied ModelInfo."""
+    from backend.llm.model_runtime_definitions import _native_bundled_model_catalog
+
+    catalog = tmp_path / "catalog.json"
+    model = next(row for row in _native_bundled_model_catalog() if row["slug"] == "gpt-5.5")
+    model = {**model, "supported_reasoning_levels": [*model["supported_reasoning_levels"],
+        {"effort": "persistent", "description": "Persistent"}]}
+    tid, expected = None, []
+    defaults = f'model_catalog_json = {json.dumps(str(catalog))}\n'
+    async with _native_thread_endpoint(tmp_path, monkeypatch, model["slug"], defaults) as (workspace, endpoint):
+        for template, tools, update in (
+            ("  Ask{{ approval_request_channel }}.\n", ["send_user_message_async"], "Ask via functions.send_user_message_async."),
+            (" Updated{{ approval_request_channel }}.\n", ["request_user_input_async"], REPLACEMENT + "Updated."),
+            ("", [], REMOVAL),
+        ):
+            catalog.write_text(json.dumps({"models": [{**model, "experimental_supported_tools": tools,
+                "model_messages": {**model["model_messages"], "persistent_instructions": template}}]}))
+            service = AppServerService(repository=ConversationRepository(tmp_path / "repository"), default_workspace=workspace)
+            rpc = _RpcHarness(service)
+            try:
+                await rpc.init()
+                opened = await rpc.rpc(2, "thread/resume" if tid else "thread/start",
+                    {"threadId": tid} if tid else {"cwd": str(workspace), "modelProvider": "paired_local"})
+                assert opened["reasoningEffort"] == ("persistent" if tid else None)
+                tid = opened["thread"]["id"]
+                expected.append(_block(update))
+                for index in (3, 4):
+                    mark = len(rpc.transport.all_messages)
+                    count = len(endpoint.requests)
+                    await rpc.rpc(index, "turn/start", {"threadId": tid, "input": [{"type": "text", "text": f"Turn {count}"}],
+                        **({"effort": "persistent"} if not count else {})})
+                    event = await rpc.wait_for_notification("turn/completed", after_index=mark, timeout=20)
+                    assert event["params"]["turn"]["status"] == "completed", event
+                    assert len(endpoint.requests) == count + 1
+                    body = endpoint.requests[-1].body
+                    assert body["reasoning"]["effort"] == "disabled"
+                    assert _wire_instructions(body) == expected
+            finally:
+                await rpc.close()
+                await service.shutdown()
+
+
+def test_scoped_compact_catalog_keeps_provider_overrides_and_never_lends_prompts_to_prefixes():
+    from backend.llm.model_catalog import parse_custom_model_catalog_payload, scoped_custom_model_catalog
+    from backend.llm.model_runtime_definitions import _base_model
+
+    def resolve(model="sleep-local", *, declared=None, api="openai-responses"):
+        return _base_model("paired_local", model, api=api, base_url="http://127.0.0.1", max_tokens=0,
+            settings={"model_metadata": {model: declared}})
+
+    raw = {"slug": "sleep-local", "context_window": 120_000, "supported_reasoning_levels": ["low", "persistent"],
+        "model_messages": {"persistent_instructions": "  Ask{{ approval_request_channel }}.\n"},
+        "experimental_supported_tools": ["send_user_message_async"]}
+    entries = parse_custom_model_catalog_payload({"models": [raw]})
+    with scoped_custom_model_catalog(entries):
+        exact = resolve(declared={"model_messages": {"instructions_template": "Base"}})
+        assert exact.model_messages == {"instructions_template": "Base", **raw["model_messages"]}
+        assert exact.extra["experimental_supported_tools"] == raw["experimental_supported_tools"]
+        assert exact.reasoning_effort_levels == ("low", "persistent")
+        for messages in (None, {"persistent_instructions": ""}):
+            off = resolve(declared={"model_messages": messages, "experimental_supported_tools": [],
+                "default_reasoning_level": None, "supported_reasoning_levels": []})
+            assert off.model_messages == messages and off.extra["experimental_supported_tools"] == []
+            assert off.reasoning_effort_levels == ()
+        prefix = resolve("sleep-local-other")
+        assert prefix.context_window == raw["context_window"] and prefix.reasoning_effort_levels == ()
+        with scoped_custom_model_catalog({}):
+            other = resolve()
+        for model in (prefix, other, resolve(api="openai-completions")):
+            assert "persistent_instructions" not in model.model_messages
+            assert "experimental_supported_tools" not in model.extra
+        assert resolve().model_messages["persistent_instructions"] == raw["model_messages"]["persistent_instructions"]
+    for invalid in ({"model_messages": []}, {"model_messages": {"persistent_instructions": False}},
+            {"experimental_supported_tools": "send_user_message_async"}, {"experimental_supported_tools": [7]}):
+        with pytest.raises(ValueError):
+            parse_custom_model_catalog_payload({"models": [{**raw, **invalid}]})
 
 
 @pytest.mark.asyncio
