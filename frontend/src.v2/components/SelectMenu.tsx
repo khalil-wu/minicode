@@ -405,6 +405,10 @@ export const SelectMenu = (props: SelectMenuProps) => {
         disabled={option.disabled}
         onPointerMove={search && !option.disabled ? () => setActiveSearchValue(option.value) : undefined}
         onMouseMove={search ? undefined : event => { if (!option.disabled) event.currentTarget.focus({ preventScroll: true }); }}
+        onPointerLeave={settingsSelect && commandMenu && !search ? event => {
+          // 182679 MenuContent.onItemLeave returns focus to the menu for mouse input.
+          if (event.pointerType === "mouse") menuRef.current?.focus();
+        } : undefined}
         onClick={() => selectValue(option.value)}
         onKeyDown={event => handleOptionKeyDown(event, option)}
       >
