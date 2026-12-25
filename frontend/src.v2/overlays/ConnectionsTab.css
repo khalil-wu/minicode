@@ -132,18 +132,108 @@
   box-shadow: 0 0 0 .5px var(--color-border), 0 4px 8px -2px color-mix(in srgb, black 10%, transparent);
   backdrop-filter: blur(24px);
 }
-.remote-connection-discovery h3 { font-size: 20px; font-weight: var(--fw-semibold); line-height: 28px; }
-.remote-connection-discovery header .mc-icon-btn,
+/* ty / tS keep a fixed body slot. Only an empty surface fills it. */
+.remote-connection-discovery { outline: none; }
+.remote-connection-discovery h3 { font-size: var(--text-heading-sm); font-weight: var(--fw-semibold); line-height: 28px; }
+.remote-connection-discovery > .mc-icon-btn,
 .remote-connection-editor > .mc-icon-btn { position: absolute; top: 16px; right: 16px; width: 24px; height: 24px; padding: 4px; border-radius: 4px; }
-.remote-connection-discovery-list { height: 300px; min-height: 0; flex-shrink: 0; overflow-y: auto; }
-.remote-connection-discovery .remote-connection-discovery-row { grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border-subtle); cursor: pointer; }
-.remote-connection-discovery-row > svg { color: var(--text-secondary); }
-.remote-connection-discovery-row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.remote-connection-discovery-row input { width: 16px; height: 16px; margin: 0; padding: 0; accent-color: var(--text-primary); cursor: pointer; }
-.remote-connection-discovery-row:has(input:disabled), .remote-connection-discovery-row input:disabled { cursor: not-allowed; }
-.remote-connection-discovery-empty { display: grid; place-items: center; height: 100%; margin: 0; color: var(--text-muted); }
+.remote-connection-discovery-body { height: 300px; flex: none; }
+.remote-connection-discovery-list {
+  max-height: 100%;
+  overflow: hidden auto;
+  scrollbar-width: thin;
+  scrollbar-color: light-dark(rgba(26, 28, 31, .08), rgba(255, 255, 255, .082)) transparent;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-2xl);
+  background: light-dark(white, #232323);
+}
+.remote-connection-discovery-list:has(.remote-connection-discovery-empty) { height: 100%; }
+.remote-connection-discovery-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  margin: 0;
+  padding: 0 16px;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: calc(10 / 7);
+  text-align: center;
+  user-select: none;
+}
+.remote-connection-discovery-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  container-type: inline-size;
+  cursor: var(--cursor-interaction);
+}
+.remote-connection-discovery-row:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  inset: auto 16px 0;
+  height: 1px;
+  background: var(--color-border);
+  pointer-events: none;
+}
+.remote-connection-discovery-row > svg { flex: none; }
+.remote-connection-discovery-row > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: break-word;
+  font-size: var(--text-sm);
+  font-weight: var(--fw-medium);
+  line-height: calc(10 / 7);
+}
+.remote-connection-discovery-control { display: flex; justify-content: flex-end; min-width: min(160px, 40cqw); margin-left: 12px; }
+.remote-connection-discovery-control button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 1px solid var(--connection-outline);
+  border-radius: 4px;
+  background: color-mix(in oklab, var(--text-primary) 5%, transparent);
+  color: var(--text-primary);
+  box-shadow: 0 1px 2px -1px #00000014;
+  cursor: var(--cursor-interaction);
+}
+.remote-connection-discovery-control button[aria-checked="true"] { background: var(--codex-background-control); }
+.remote-connection-discovery-control button:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--codex-ring-secondary), 0 1px 2px -1px #00000014;
+}
+.remote-connection-discovery-row:has(button:disabled), .remote-connection-discovery-control button:disabled { cursor: not-allowed; }
 .remote-connection-discovery footer { gap: 12px; }
-.remote-connection-discovery footer .mc-icon-btn { width: 30px; height: 30px; padding: 4px; border: 1px solid transparent; }
+.remote-connection-discovery footer .mc-icon-btn {
+  --mc-icon-size: 20px;
+  width: auto;
+  height: auto;
+  min-width: 0;
+  min-height: 0;
+  padding: 4px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-full);
+  corner-shape: round;
+  color: var(--connection-tertiary);
+}
+.remote-connection-discovery footer .mc-icon-btn:disabled { opacity: .4; }
+.remote-connection-discovery .settings-refresh-spinner svg { width: 12px; height: 12px; }
+.remote-connection-discovery footer .mc-icon-btn:hover:not(:disabled) {
+  border-color: transparent;
+  color: var(--connection-tertiary);
+  background: var(--codex-background-secondary-ghost-hover);
+}
+.remote-connection-discovery footer .mc-icon-btn:active:not(:disabled) {
+  background: light-dark(
+    color-mix(in oklab, var(--text-primary) 12%, transparent),
+    color-mix(in oklab, var(--text-primary) 16%, transparent)
+  );
+}
 .remote-connection-discovery footer .settings-action-button {
   padding: 8px 20px;
   border-radius: var(--radius-full);
@@ -151,22 +241,31 @@
   font-size: var(--text-base);
   line-height: 18px;
 }
-.remote-connection-add-manually { flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; color: var(--text-muted); font: inherit; text-align: start; cursor: pointer; }
-.remote-connection-discovery .remote-connection-add-manually { color: var(--text-primary); font-size: var(--text-sm); line-height: calc(1.42857 * var(--text-sm)); }
-.remote-connection-add-manually:hover { color: var(--text-primary); }
-.remote-connection-refreshing { animation: spin var(--duration-spin) linear infinite; }
-@media (prefers-reduced-motion: reduce) { html:not([data-reduced-motion="false"]) .remote-connection-refreshing { animation: none; } }
-html[data-reduced-motion="true"] .remote-connection-refreshing { animation: none; }
+.remote-connection-add-manually {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-sm);
+  line-height: calc(10 / 7);
+  text-align: start;
+  cursor: var(--cursor-interaction);
+}
+.remote-connection-discovery .mc-icon-btn:focus-visible,
+.remote-connection-discovery footer button:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--codex-ring-secondary); }
 
 /* xupO uses the compact width when editing an existing host. */
 .remote-connection-color-menu,
-.mc-dialog-panel.remote-connection-editor { --connection-tertiary: rgb(from var(--codex-base-ink) r g b / .498); }
+.mc-dialog-panel.remote-connection-discovery,
+.mc-dialog-panel.remote-connection-editor { --connection-tertiary: rgb(from var(--codex-base-ink) r g b / .498); --connection-outline: rgb(from var(--codex-base-ink) r g b / .157); }
 .mc-dialog-panel.remote-connection-editor {
   position: fixed;
   top: 50%;
   left: 50%;
   translate: -50% -50%;
-  --connection-outline: rgb(from var(--codex-base-ink) r g b / .157);
   padding: 0;
   gap: 0;
   overflow: hidden;
@@ -176,8 +275,10 @@ html[data-reduced-motion="true"] .remote-connection-refreshing { animation: none
   font-weight: var(--fw-regular);
 }
 [data-theme="dark"] .remote-connection-color-menu,
+[data-theme="dark"] .remote-connection-discovery,
 [data-theme="dark"] .remote-connection-editor { --color-border: rgb(from var(--codex-base-ink) r g b / .082); }
 [data-theme="light"] .remote-connection-color-menu,
+[data-theme="light"] .remote-connection-discovery,
 [data-theme="light"] .remote-connection-editor {
   --connection-tertiary: rgb(from var(--codex-base-ink) r g b / .494);
   --connection-outline: rgb(from var(--codex-base-ink) r g b / .118);
@@ -197,7 +298,10 @@ html[data-reduced-motion="true"] .remote-connection-refreshing { animation: none
   }
 }
 .remote-connection-editor h3 { width: 100%; font-size: var(--text-heading-sm); font-weight: var(--fw-semibold); line-height: 28px; }
+.remote-connection-discovery > .mc-icon-btn > svg,
 .remote-connection-editor > .mc-icon-btn > svg { width: 16px; height: 16px; }
+.remote-connection-discovery > .mc-icon-btn,
+.remote-connection-discovery > .mc-icon-btn:hover:not(:disabled),
 .remote-connection-editor > .mc-icon-btn { color: color-mix(in oklab, var(--text-primary) 80%, transparent); }
 .remote-connection-validation {
   border: 1px solid currentColor;
@@ -295,10 +399,16 @@ html[data-reduced-motion="true"] .remote-connection-refreshing { animation: none
   background: var(--codex-background-primary-solid-hover);
   color: var(--surface-page);
 }
+.remote-connection-discovery footer .settings-action-button[data-primary="true"],
+.remote-connection-discovery footer .settings-action-button[data-primary="true"]:hover:not(:disabled),
 .remote-connection-editor footer .settings-action-button[data-primary="true"],
 .remote-connection-editor footer .settings-action-button[data-primary="true"]:hover:not(:disabled) {
   border-color: var(--color-border);
   color: var(--codex-surface-elevated-secondary);
+}
+/* mIrB's bordered-feedback applies on press in Electron and on hover in the browser. */
+:root[data-minicode-window-type="electron"] .remote-connection-discovery .settings-action-button[data-primary="true"]:hover:not(:active):not(:disabled) {
+  background: var(--text-primary);
 }
 .remote-connection-status[data-update-required="true"],
 .remote-connection-status[data-auth-required="true"] {

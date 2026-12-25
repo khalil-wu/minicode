@@ -382,6 +382,46 @@ describe("desktop remote connection controls", () => {
     expect(api.saveMany).not.toHaveBeenCalled();
   });
 
+  it("focuses the first alias, toggles its row once and ignores Enter on the checkbox", async () => {
+    render(<ConnectionsTab active />);
+    await screen.findByText("Build server");
+    fireEvent.click(screen.getByRole("button", { name: "添加" }));
+    const dialog = await screen.findByRole("dialog", { name: "添加 SSH 连接" });
+    const control = within(dialog).getByRole("checkbox", { name: "选择 build" });
+    const add = within(dialog).getByRole("button", { name: "添加" }) as HTMLButtonElement;
+    await waitFor(() => expect(document.activeElement).toBe(control));
+    expect(control.getAttribute("aria-checked")).toBe("false");
+    expect(add.disabled).toBe(true);
+    fireEvent.click(within(dialog).getByText("build"));
+    expect(control.getAttribute("aria-checked")).toBe("true");
+    expect(add.disabled).toBe(false);
+    expect(fireEvent.keyDown(control, { key: "Enter" })).toBe(false);
+    expect(control.getAttribute("aria-checked")).toBe("true");
+    expect(api.saveMany).not.toHaveBeenCalled();
+    fireEvent.click(control);
+    expect(control.getAttribute("aria-checked")).toBe("false");
+    expect(add.disabled).toBe(true);
+  });
+
+  it("starts on Refresh for an empty list and keeps focus in the dialog while discovering", async () => {
+    const refresh = deferred<{ sshAliases: string[]; wslDistributions: string[] }>();
+    api.discover.mockResolvedValueOnce({ sshAliases: [], wslDistributions: [] }).mockReturnValueOnce(refresh.promise);
+    render(<ConnectionsTab active />);
+    await screen.findByText("Build server");
+    fireEvent.click(screen.getByRole("button", { name: "添加" }));
+    const dialog = await screen.findByRole("dialog", { name: "添加 SSH 连接" });
+    const button = within(dialog).getByRole("button", { name: "刷新" }) as HTMLButtonElement;
+    await waitFor(() => expect(document.activeElement).toBe(button));
+    fireEvent.click(button);
+    expect(button.disabled).toBe(true);
+    expect(button.getAttribute("aria-busy")).toBe("true");
+    expect(document.activeElement).toBe(dialog);
+    refresh.resolve({ sshAliases: ["work"], wslDistributions: [] });
+    await within(dialog).findByRole("checkbox", { name: "选择 work" });
+    expect(button.disabled).toBe(false);
+    expect(document.activeElement).toBe(dialog);
+  });
+
   it("refreshes without clearing checked aliases and never saves a staged alias that is no longer available", async () => {
     api.discover.mockResolvedValueOnce({ sshAliases: ["build", "old"], wslDistributions: [] })
       .mockResolvedValueOnce({ sshAliases: ["new", "old"], wslDistributions: [] });
@@ -394,7 +434,7 @@ describe("desktop remote connection controls", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "刷新" }));
     await within(dialog).findByRole("checkbox", { name: "选择 new" });
     expect(api.discover.mock.calls).toEqual([["ssh"], ["ssh"]]);
-    expect((within(dialog).getByRole("checkbox", { name: "选择 old" }) as HTMLInputElement).checked).toBe(true);
+    expect(within(dialog).getByRole("checkbox", { name: "选择 old" }).getAttribute("aria-checked")).toBe("true");
     expect(within(dialog).queryByRole("checkbox", { name: "选择 build" })).toBeNull();
     fireEvent.click(within(dialog).getByRole("button", { name: "添加" }));
     await waitFor(() => expect(api.connect).toHaveBeenCalledOnce());
@@ -410,7 +450,7 @@ describe("desktop remote connection controls", () => {
     fireEvent.click(within(dialog).getByRole("checkbox", { name: "选择 build" }));
     fireEvent.click(within(dialog).getByRole("button", { name: "刷新" }));
     expect((await within(dialog).findByRole("alert")).textContent).toBe("Include file is unavailable");
-    expect((within(dialog).getByRole("checkbox", { name: "选择 build" }) as HTMLInputElement).checked).toBe(true);
+    expect(within(dialog).getByRole("checkbox", { name: "选择 build" }).getAttribute("aria-checked")).toBe("true");
   });
 
   it("keeps a pending save disabled when an overlapping refresh finishes", async () => {
@@ -431,7 +471,7 @@ describe("desktop remote connection controls", () => {
     finishRefresh({ sshAliases: ["build", "new"], wslDistributions: [] });
     await within(dialog).findByRole("checkbox", { name: "选择 new" });
     expect(add.disabled).toBe(true);
-    expect((within(dialog).getByRole("checkbox", { name: "选择 build" }) as HTMLInputElement).disabled).toBe(true);
+    expect((within(dialog).getByRole("checkbox", { name: "选择 build" }) as HTMLButtonElement).disabled).toBe(true);
     expect(api.connect).not.toHaveBeenCalled();
     finishSave([{ id: "saved-build", kind: "ssh", source: "discovered", alias: "build", sshHost: "build", displayName: "build" }]);
     await waitFor(() => expect(api.connect).toHaveBeenCalledExactlyOnceWith("saved-build"));
@@ -501,7 +541,7 @@ describe("desktop remote connection controls", () => {
     fireEvent.click(within(dialog).getByRole("checkbox", { name: "选择 build" }));
     fireEvent.click(within(dialog).getByRole("button", { name: "添加" }));
     expect((await within(dialog).findByRole("alert")).textContent).toBe("无法保存远程连接");
-    expect((within(dialog).getByRole("checkbox", { name: "选择 build" }) as HTMLInputElement).checked).toBe(true);
+    expect(within(dialog).getByRole("checkbox", { name: "选择 build" }).getAttribute("aria-checked")).toBe("true");
     expect(api.connect).not.toHaveBeenCalled();
     expect(api.save).not.toHaveBeenCalled();
     expect(screen.queryByText("已连接")).toBeNull();
@@ -548,7 +588,7 @@ describe("desktop remote connection controls", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "添加" }));
     const reopened = await screen.findByRole("dialog", { name: "添加 SSH 连接" });
-    expect((within(reopened).getByRole("checkbox", { name: "选择 build" }) as HTMLInputElement).checked).toBe(false);
+    expect(within(reopened).getByRole("checkbox", { name: "选择 build" }).getAttribute("aria-checked")).toBe("false");
   });
 
   it("edits discovered display names without converting or rewriting alias provenance", async () => {
