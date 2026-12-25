@@ -915,9 +915,8 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
     setOpeningRichEditor(true);
     try {
       const blob = await readOriginal(operation.signal);
-      const source = format === "csv" || format === "tsv"
-        ? { initialCsvContent: await blob.text(), delimiter: delimitedType || undefined }
-        : { sourceBytesBase64: bytesToBase64(new Uint8Array(await blob.arrayBuffer())) };
+      // Import and conflict detection must use the same bytes, even for a complete text preview.
+      const sourceBytesBase64 = bytesToBase64(new Uint8Array(await blob.arrayBuffer()));
       if (operation.signal.aborted) return;
       openArtifactEditor({
         artifactType: format === "pptx" ? "presentation" : "spreadsheet",
@@ -925,7 +924,8 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
         workspaceRoot: tab.owner.executionCwd,
         title: tab.title,
         sourceFormat: format,
-        ...source,
+        sourceBytesBase64,
+        delimiter: delimitedType || undefined,
       });
     } catch (reason) {
       if (!operation.signal.aborted) pushToast(reason instanceof Error ? reason.message : String(reason), "error");
@@ -1217,23 +1217,7 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
                   type="button"
                   data-testid="file-viewer-open-rich-editor"
                   disabled={openingRichEditor}
-                  onClick={() => {
-                    if (openingRichEditor) return;
-                    const format = delimitedType === "\t" ? "tsv" : "csv";
-                    if (preview?.truncated) {
-                      void openFromOriginal(format);
-                      return;
-                    }
-                    openArtifactEditor({
-                      artifactType: "spreadsheet",
-                      filePath: absolutePath,
-                      workspaceRoot: tab.owner.executionCwd,
-                      title: tab.title,
-                      initialCsvContent: preview?.content ?? "",
-                      delimiter: delimitedType,
-                      sourceFormat: format,
-                    });
-                  }}
+                  onClick={() => void openFromOriginal(delimitedType === "	" ? "tsv" : "csv")}
                   style={{
                     height: 26,
                     padding: "0 10px",
