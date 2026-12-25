@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import os
+import re
 import shlex
 import threading
 import time
@@ -29,6 +30,7 @@ from backend.llm.model_request_policy import ModelRequestPolicy
 from backend.permissions.approval_policy import ApprovalPolicy
 from backend.memory.settings import MemorySettings, memory_settings_from_config
 from backend.llm.proxy_policy import normalize_provider_proxy_mode
+from backend.llm.responses_metadata import BACKWARD_COMPATIBLE_RESERVED_METADATA_KEYS, RESERVED_METADATA_KEYS
 
 from backend.config_helpers import (
     BUILTIN_PROVIDERS,
@@ -627,9 +629,17 @@ def _configured_responses_api_metadata(settings_data: Mapping[str, Any]) -> dict
         raise SettingsError("responses_api_metadata must be a table/object of string values")
     result: dict[str, str] = {}
     for k, v in raw.items():
-        if not isinstance(k, str) or not k.strip() or not isinstance(v, str):
-            raise SettingsError("responses_api_metadata entries must map non-empty strings to strings")
-        result[k.strip()] = v
+        if len(result) >= 16:
+            raise SettingsError("responses_api_metadata may contain at most 16 entries")
+        if not isinstance(k, str) or not isinstance(v, str):
+            raise SettingsError("responses_api_metadata entries must map strings to strings")
+        if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_.-]{0,63}", k):
+            raise SettingsError("responses_api_metadata keys must be short ASCII identifiers")
+        if k in RESERVED_METADATA_KEYS and k not in BACKWARD_COMPATIBLE_RESERVED_METADATA_KEYS:
+            raise SettingsError("responses_api_metadata contains a reserved key")
+        if len(v.encode("utf-8")) > 128:
+            raise SettingsError("responses_api_metadata values may contain at most 128 bytes")
+        result[k] = v
     return result
 
 

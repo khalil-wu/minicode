@@ -617,6 +617,11 @@ def _bind_config_model_request_policy(adapter: LLMAdapter, config: "AppConfig", 
     effective = config.config_layer_stack.effective_config() if config.config_layer_stack is not None else {}
     if isinstance(adapter, OpenAIAdapter):
         settings = adapter._settings
+        # ModelRuntime rebuilds settings from its provider registration. The
+        # configured Responses extras belong to this session, not the provider.
+        configured = tuple(config.responses_api_metadata.items()) or config.llm.responses_api_metadata
+        if configured != settings.responses_api_metadata:
+            adapter._settings = replace(settings, responses_api_metadata=configured)
         from backend.llm.oss_providers import (
             extract_model_provider_overrides,
             resolve_provider_headers,

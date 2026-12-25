@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import time
 from collections.abc import Mapping
 from pathlib import Path
@@ -20,6 +19,7 @@ from backend.agent.public_projection import (
 )
 from backend.agent.state import AgentState
 from backend.agent.value_utils import finite_number, nonnegative_int
+from backend.llm.responses_metadata import RESERVED_METADATA_KEYS, is_targeted_continuation
 from backend.llm.base import (
     UsageInfo,
     _normalize_usage_int,
@@ -783,31 +783,6 @@ def add_usage(left: UsageInfo, right: UsageInfo | None) -> UsageInfo:
     return left
 
 
-# core/src/responses_metadata.rs::RESERVED_METADATA_KEYS at 37103d7f.
-# Only client extras are filtered. An internal request may own these keys.
-_RESERVED_RESPONSES_METADATA = frozenset({
-    "guardian_credits_requested", "guardian_recorded_items", "mcp_attribution",
-    "installation_id", "x-codex-installation-id", "session_id", "thread_id", "agent_name", "turn_id",
-    "window_id", "window_number", "context_window_id", "x-codex-window-id", "x-codex-turn-metadata",
-    "x-codex-parent-thread-id", "x-openai-subagent", "request_kind", "compaction", "code_mode_tool_names",
-    "tool_namespaces_info", "turn_started_at_unix_ms", "history_ingest_requested", "analytics_enabled",
-    "history_initialization", "forked_from_thread_id", "forked_from_ordinal_exclusive", "parent_thread_id",
-    "parent_turn_id", "root_turn_id", "subagent_kind", "thread_source", "turn_trigger", "sandbox",
-    "sandbox_mode", "auto_review_enabled", "node_repl_auto_review_required", "node_repl_disabled", "workspaces",
-})
-
-
-def is_targeted_continuation(value: Any) -> bool:
-    """turn_metadata.rs treats a top-level review_target, even null, as targeted."""
-    if not isinstance(value, str):
-        return False
-    try:
-        parsed = json.loads(value)
-    except (ValueError, RecursionError):
-        return False
-    return isinstance(parsed, dict) and "review_target" in parsed
-
-
 def update_responses_client_metadata(
     metadata: dict[str, Any], replacement: Mapping[str, str] | None, patch: Mapping[str, str] | None,
 ) -> None:
@@ -817,14 +792,14 @@ def update_responses_client_metadata(
     previous = metadata.get("responsesapi_client_metadata") or {}
     extra = dict(previous if replacement is None else replacement)
     extra.update(patch or {})
-    client = {key: value for key, value in extra.items() if key not in _RESERVED_RESPONSES_METADATA}
+    client = {key: value for key, value in extra.items() if key not in RESERVED_METADATA_KEYS}
     # A steer cannot replace the specific block the user already reviewed.
     continuation = previous.get("misalignment_override")
     if is_targeted_continuation(continuation):
         client["misalignment_override"] = continuation
     source = dict(metadata.get("_source_responses_metadata") or {})
     for key in previous:
-        if key not in _RESERVED_RESPONSES_METADATA:
+        if key not in RESERVED_METADATA_KEYS:
             source.pop(key, None)
     metadata["responsesapi_client_metadata"] = client
     metadata["_source_responses_metadata"] = {**client, **source}
