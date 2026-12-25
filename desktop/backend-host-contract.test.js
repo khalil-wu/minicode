@@ -1158,11 +1158,32 @@ test("AUDIT261205-FE-004 & FE-006: artifact-session-host imports real XLSX/PPTX/
   assert.equal(bigState.sheets[0].cells.AS225.value, "V225_45");
 });
 
+test("AUDIT261205-FE-004: shared strings preserve empty positions and reject missing or broken references", (t) => {
+  const host = require("./artifact-session-host").createArtifactSessionHost();
+  t.after(() => host.dispose());
+  const { buildBoundedZipBuffer } = require("./crash-reporter");
+  function open(index, strings) {
+    const files = {
+      "xl/workbook.xml": '<workbook><sheets><sheet name="Data" r:id="sheet"/></sheets></workbook>',
+      "xl/_rels/workbook.xml.rels": '<Relationships><Relationship Id="sheet" Type="test/worksheet" Target="worksheets/data.xml"/></Relationships>',
+      "xl/worksheets/data.xml": `<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>${index}</v></c></row></sheetData></worksheet>`,
+    };
+    if (strings) files["xl/sharedStrings.xml"] = strings;
+    const { buffer } = buildBoundedZipBuffer(Object.entries(files).map(([name, xml]) => ({ name, data: Buffer.from(xml) })));
+    return host.createSession({ artifactType: "spreadsheet", sourceFormat: "xlsx", sourceBytesBase64: buffer.toString("base64") }).state.sheets[0].cells.A1.value;
+  }
+  const table = '<sst><si/><si><r><t>A&amp;</t></r><r><t>B</t></r><rPh><t>phonetic</t></rPh></si></sst>';
+  assert.equal(open(1, table), "A&B");
+  for (const [index, xml] of [[0, null], [1, table.slice(0, -1)], [2, table], ["1x", table]]) {
+    assert.throws(() => open(index, xml), { code: "ERR_IMPORT_FAILED" });
+  }
+});
+
 for (const [artifactType, format, edit] of [
   ["spreadsheet", "xlsx", { type: "cell.set", cell: "A1", value: "Local edit" }],
   ["presentation", "pptx", { type: "slide.setSpeakerNotes", slideId: "slide-1", speakerNotes: "Local edit" }],
 ]) {
-  for (const damage of ["empty disk file", "empty preview", "missing part", "missing relationship", "wrong target", "broken manifest", "broken XML", "duplicate reference"]) {
+  for (const damage of ["empty disk file", "empty preview", "missing part", "missing relationship", "wrong target", "broken manifest", "broken XML", "duplicate reference", ...(format === "pptx" ? ["missing notes", "broken notes"] : [])]) {
     test(`AUDIT261205-FE-004: ${format} rejects ${damage} before registering an editable session`, (t) => {
       const host = require("./artifact-session-host").createArtifactSessionHost();
       t.after(() => host.dispose());
@@ -1170,7 +1191,7 @@ for (const [artifactType, format, edit] of [
       t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
       const filePath = path.join(dir, `source.${format}`);
       const { sessionId } = host.createSession({ artifactType, filePath });
-      host.applyOps({ sessionId, ops: [format === "xlsx"
+      host.applyOps({ sessionId, ops: [edit, format === "xlsx"
         ? { type: "sheet.add", sheetId: "sheet-2", name: "Second" }
         : { type: "slide.add", slideId: "slide-2" }] });
       const valid = Buffer.from(host.exportSession({ sessionId, format }).dataBase64, "base64");
@@ -1194,6 +1215,9 @@ out = io.BytesIO()
 with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as src, zipfile.ZipFile(out, "w") as dst:
     for name in src.namelist():
         data = src.read(name)
+        if name == "ppt/notesSlides/notesSlide1.xml":
+            if damage == "missing notes": continue
+            if damage == "broken notes": data = data.rstrip()[:-1]
         if name == rels and damage == "missing relationship": data = data.replace(b'Id="rId2"', b'Id="unrelated"')
         if name == rels and damage == "wrong target": data = data.replace(part.split("/",1)[1].encode(), main.split("/")[1].encode())
         if name == main and damage == "duplicate reference": data = data.replace(b'r:id="rId2"', b'r:id="rId1"')
