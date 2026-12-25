@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
+from backend.agent.codex_prompts import codex_collaboration_mode
 from backend.agent.context import ContextBuilder
 from backend.agent.loop_session import populate_prompt_context
 from backend.agent.state import AgentState
@@ -17,7 +18,10 @@ def test_agent_mode_plan_uses_codex_conversational_instructions_without_changing
     builder = ContextBuilder()
     asyncio.run(builder.start_turn(state.user_message, state))
     messages = asyncio.run(builder.build(state))
-    instruction = next(message.content for message in messages if message.role == "developer")
+    [mode] = [message for message in messages if message.content_kind == "collaboration_mode.instructions"]
+    assert mode.role == "developer"
+    instruction = mode.content
+    assert instruction == codex_collaboration_mode("plan")
     assert "# Plan Mode (Conversational)" in instruction
     assert "<proposed_plan>" in instruction
     assert "Tests, builds, or checks" in instruction

@@ -842,9 +842,12 @@ def test_context_builder_does_not_silently_truncate_history_to_fit_budget() -> N
     )
 
     roles = [message.role for message in messages]
-    assert roles[0] == "system"
-    assert roles[1:6] == ["developer", "user", "assistant", "tool", "tool"]
-    assert roles[-1] == "user"
+    assert roles == ["system", "developer", "developer", "user", "assistant", "tool", "tool", "user"]
+    assert messages[1].content.startswith("## Environment\n")
+    assert messages[2].content_kind == "collaboration_mode.instructions"
+    assert messages[3].content.endswith("Find current news.")
+    assert [call.id for call in messages[4].tool_calls] == ["call_a", "call_b"]
+    assert [m.content for m in messages[5:7]] == ["a" * 40, "b" * 40]
     assert messages[-1].content.endswith("Summarize it.")
     assert [message.tool_call_id for message in messages if message.role == "tool"] == [
         "call_a",
