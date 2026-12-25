@@ -1073,6 +1073,39 @@ describe("SidebarRight activity", () => {
     expect(useAppStore.getState().rightPanelOpen).toBe(false);
   });
 
+  it("only consumes plain Delete on a closable sidebar tab button", async () => {
+    browserFixtureCount = 2;
+    terminalFixtureCount = 1;
+    useAppStore.setState({ rightStackTab: "browser", appMode: "cowork", draft: "Keep keyboard draft" });
+    render(<SidebarRight />);
+    const browser = await screen.findByRole("tab", { name: "浏览器", exact: true });
+    act(() => useAppStore.getState().setRightStackTab("terminal"));
+    const terminal = await screen.findByRole("tab", { name: "终端 1" });
+    act(() => useAppStore.getState().setRightStackTab("diff"));
+    const changes = await screen.findByRole("tab", { name: "打开变更" });
+    for (const tab of [browser, terminal, changes]) {
+      for (const modifier of ["altKey", "ctrlKey", "metaKey", "shiftKey"]) {
+        expect(fireEvent.keyDown(tab, { key: "Delete", [modifier]: true })).toBe(true);
+      }
+      expect(tab.getAttribute("aria-keyshortcuts")).toBe("Delete");
+      const close = tab.parentElement!.querySelector<HTMLButtonElement>("[data-panel-tab-close]")!;
+      expect(fireEvent.keyDown(close, { key: "Delete" })).toBe(true);
+      close.disabled = true;
+      expect(fireEvent.keyDown(tab, { key: "Delete" })).toBe(true);
+      close.disabled = false;
+      tab.parentElement!.setAttribute("inert", "");
+      expect(fireEvent.keyDown(tab, { key: "Delete" })).toBe(true);
+      tab.parentElement!.removeAttribute("inert");
+    }
+    expect(browserCloseMock).not.toHaveBeenCalled();
+    expect(terminalCloseMock).not.toHaveBeenCalled();
+    expect(changes.getAttribute("aria-selected")).toBe("true");
+    expect(fireEvent.keyDown(browser, { key: "Delete" })).toBe(false);
+    await waitFor(() => expect(screen.queryByRole("tab", { name: "浏览器", exact: true })).toBeNull());
+    expect(browserCloseMock).toHaveBeenCalledExactlyOnceWith("fixture-browser-1");
+    expect(useAppStore.getState()).toMatchObject({ rightStackTab: "diff", draft: "Keep keyboard draft" });
+  });
+
   it("mixes browser pages and panels in one draggable keyboard order without remounting owners", async () => {
     browserFixtureCount = 2;
     useAppStore.setState({ rightStackTab: "browser", appMode: "cowork" });

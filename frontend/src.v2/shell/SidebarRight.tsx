@@ -647,11 +647,18 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
     onClickCapture: event => { if (suppressTabClick.current && event.detail > 0) { event.preventDefault(); event.stopPropagation(); } suppressTabClick.current = false; },
     onKeyDown: event => {
       cancelTabFocus();
-      if (event.defaultPrevented || !["ArrowLeft", "ArrowRight", "Home", "End", "Delete"].includes(event.key)) return;
-      const button = (event.target as HTMLElement).closest<HTMLButtonElement>('button[role="tab"]');
-      if (!button) return;
-      if (event.key === "Delete") { event.preventDefault(); event.stopPropagation(); void closeSharedTabs([key]); return; }
-      if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+      // Codex XHx2.G filters modified keys before dispatching a tab close.
+      if (event.defaultPrevented || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey
+        || !["ArrowLeft", "ArrowRight", "Home", "End", "Delete"].includes(event.key)) return;
+      const button = event.target;
+      if (!(button instanceof HTMLButtonElement) || button.getAttribute("role") !== "tab"
+        || button.disabled || button.hidden || button.closest("[inert]")) return;
+      if (event.key === "Delete") {
+        if (!event.currentTarget.querySelector("[data-panel-tab-close]:enabled")) return;
+        event.preventDefault(); event.stopPropagation();
+        void closeSharedTabs([key]);
+        return;
+      }
       event.preventDefault(); event.stopPropagation();
       const buttons = Array.from(tabListRef.current!.querySelectorAll<HTMLButtonElement>('[data-panel-tab-present="true"] button[role="tab"]'));
       const current = buttons.indexOf(button);
@@ -1426,7 +1433,7 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
                   onActionsWidthChange={width => setTabActionWidths(previous => previous[key] === width ? previous : { ...previous, [key]: width })} interactions={tabInteractions(key)} onActivate={() => browserPanelRef.current!.activate(nativeId!)} onClose={() => void closeSharedTabs([key])}
                   onToggleAudioMute={() => void browserPanelRef.current?.toggleMute?.(nativeId!)} />
               : <TerminalTab tab={terminalTabs.find(tab => tab.id === nativeId)!} selected={activeTab === "terminal" && Boolean(terminalTabs.find(tab => tab.id === nativeId)?.active)}
-                  disabled={disabled} titleOverride={displayLabel} rename={disabled ? undefined : renameFor(key)} tabIdPrefix="right-terminal-tab" panelId="right-panel-terminal" interactions={tabInteractions(key)}
+                  shared disabled={disabled} titleOverride={displayLabel} rename={disabled ? undefined : renameFor(key)} tabIdPrefix="right-terminal-tab" panelId="right-panel-terminal" interactions={tabInteractions(key)}
                   onActivate={() => { activateTab("terminal"); useAppStore.getState().setActiveTerminalSession(nativeId!); }} onClose={() => void closeSharedTabs([key])} />
               : (
               <div
@@ -1446,6 +1453,7 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
                   disabled={disabled}
                   id={isSideChatNative ? `right-tab-sidechat-${nativeId}` : `right-tab-${t.id}`}
                   aria-selected={isTabActive}
+                  aria-keyshortcuts="Delete"
                   tabIndex={isTabActive ? 0 : -1}
                   aria-controls={`right-panel-${t.id}`}
                   data-sidebar-tab={t.id}
