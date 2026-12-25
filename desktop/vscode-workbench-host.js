@@ -1311,6 +1311,9 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       else if (!previous.saved || !(record.workspaceRoot
         ? url.searchParams.get("folder") === sourceFolderPath(record.workspaceRoot)
         : url.searchParams.get("ew") === "true")) return;
+      // Keep the admitted URL through startup if another reload commits
+      // before installFolderNavigation has installed its listener.
+      page.href = href;
       page.startup = installSourcePage(owner, record);
       record.promise = page.startup.then(async () => {
         if (record.sourcePage !== page || owner.disposed) return;

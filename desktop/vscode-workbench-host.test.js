@@ -604,8 +604,8 @@ test("saved workspace keeps replaced or foreign documents out of the original so
   assert.equal(f.owner.sent.length, 0);
 });
 
-for (const empty of [false, true]) {
-  test(`original ${empty ? "empty window" : "folder"} reload restores the title controls and navigation`, { skip: process.platform !== "darwin" }, async t => {
+for (const repeated of [false, true]) for (const empty of [false, true]) {
+  test(`original ${empty ? "empty window" : "folder"} ${repeated ? "repeated " : ""}reload restores the title controls and navigation`, { skip: process.platform !== "darwin" }, async t => {
     const reads = [];
     const f = await setup(t, { folderNavigationInstall,
       afterLoad(view) {
@@ -622,6 +622,9 @@ for (const empty of [false, true]) {
     source.navigate({ navigationType: "reload", destination: { url: source.url }, cancelable: true,
       preventDefault() { assert.fail("a reload must reach the original unload lifecycle"); } });
     commitOriginalPage(source, source.url);
+    // A second refresh can commit before the first startup finishes.
+    // Only the final document may receive navigation and title listeners.
+    if (repeated) commitOriginalPage(source, source.url);
     await new Promise(setImmediate);
     assert.notEqual(source.navigate, original);
     assert.equal(reads.length, 2);
