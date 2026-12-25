@@ -49,7 +49,7 @@ logger = logging.getLogger(__name__)
 
 from backend.agent.conversation_query_guard import conversation_query_guards
 from backend.app_server.thread_rollout import (
-    record_fork_metadata, rollout_path, session_source, session_source_kind, thread_source_label,
+    record_fork_metadata, rollout_path, session_source, session_source_kind, thread_responses_metadata, thread_source_label,
 )
 from backend.agent.message import MESSAGE_PHASES, UserCommand
 from backend.async_cleanup import (
@@ -6884,6 +6884,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 has_local_environment=has_local_env,
             )
         instruction_sources = await self._start_thread_instructions(record, cfg, Path(cwd))
+        self.thread_runtime(self._store_id(), record.id).history_initialization = "new"
         self._loaded_threads[record.id] = cfg.thread_unload_delay_secs
         self._session_end_fired.discard(record.id)
         self._subscribe_thread(record.id, session)
@@ -7063,6 +7064,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
             await self._recover_thread_journal(tid)
             record, cfg, instruction_sources = await self._load_thread_for_resume(tid, params, history_override)
             cold = record.id not in self._loaded_threads
+            if cold:
+                self.thread_runtime(self._store_id(), record.id).history_initialization = "cold_resume"
             self._loaded_threads.setdefault(record.id, cfg.thread_unload_delay_secs)
             self._session_end_fired.discard(record.id)
             self._subscribe_thread(record.id, session)
@@ -7280,6 +7283,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             fork_policy["history_mode"] = "legacy"
         from backend.conversations.rollout_lineage import RolloutLineageError
 
+        warm = tid in self._loaded_threads and not _THREAD_COORDINATOR.closing_operation(self._store_id(), tid)
         try:
             cloned = await to_thread_cancel_safe(
                 self.repository.clone_conversation,
@@ -7306,6 +7310,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if not cloned.ephemeral:
             await to_thread_cancel_safe(record_fork_metadata, self._store_id(), cloned)
         instruction_sources = await self._start_thread_instructions(cloned, cfg, effective_cwd)
+        self.thread_runtime(self._store_id(), cloned.id).history_initialization = "warm_fork" if warm else "cold_fork"
         self._loaded_threads[cloned.id] = cfg.thread_unload_delay_secs
         self._session_end_fired.discard(cloned.id)
         self._subscribe_thread(cloned.id, session)
@@ -9374,6 +9379,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
     async def _schedule_thread_prefix(self, record, execution, cwd: Path, owner):
         from contextlib import AsyncExitStack
+        from backend.agent.agent_identity import AgentPath
         from backend.agent.environment_runtime import prepare_environment_companions
         from backend.agent.loop_components import capture_mcp_catalog
         from backend.agent.loop_session import active_toolset_policy_for_context
@@ -9429,8 +9435,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 update_plan_enabled=builder._prompt_config_flag("update_plan_enabled", state)).stable
             metadata = {"session_id": tid, "thread_id": tid, "conversation_id": tid, "turn_id": "",
                 "query_source": "user", "_source_hosted_web_search_tool": run.toolset_policy.hosted_web_search_tool}
-            if (source := thread_source_label(record)) is not None:
-                metadata["_source_responses_metadata"] = {"thread_source": source}
+            source = thread_responses_metadata(record, owner.history_initialization)
+            source["agent_name"] = AgentPath.main(tid).logical_name
+            if execution.thinking_level and execution.thinking_level != "off":
+                source["reasoning_effort"] = execution.thinking_level
+            metadata["_source_responses_metadata"] = source
             return adapter.schedule_session_prewarm([LLMMessage(role="system", content=prompt)],
                 schemas.tool_schemas, metadata)
 

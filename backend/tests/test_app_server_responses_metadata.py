@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 import json
 
 import pytest
@@ -117,7 +117,10 @@ async def test_metadata_in_websocket_prewarm_real_turn_and_cold_resume(tmp_path,
             assert (await _run_turn(rpc, receive, tid, "Continue."))["status"] == "completed"
     assert len(received) == 4
     for i, request in enumerate(received):
-        _turn_metadata(request, tid, source, prewarm=i % 2 == 0)
+        meta = _turn_metadata(request, tid, source, prewarm=i % 2 == 0)
+        assert meta["history_initialization"] == ("new" if i < 2 else "cold_resume")
+        assert meta["agent_name"] == "/root"
+        assert not {"forked_from_thread_id", "forked_from_ordinal_exclusive"} & meta.keys()
 
 
 @pytest.mark.asyncio
@@ -220,4 +223,55 @@ async def test_ephemeral_fork_shares_cache_but_keeps_its_session_identity(tmp_pa
             assert body["prompt_cache_key"] == parent
             client = body["client_metadata"]
             assert client["session_id"] == client["thread_id"] == tid
-            _turn_metadata(body, tid, "temporary" if tid == child else None, prewarm=websocket and i in (0, 2))
+            meta = _turn_metadata(body, tid, "temporary" if tid == child else None, prewarm=websocket and i in (0, 2))
+            if tid == child:
+                assert meta["history_initialization"] == "warm_fork"
+                assert meta["forked_from_thread_id"] == parent
+                assert meta["forked_from_ordinal_exclusive"] == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["warm", "cold", "shallow", "legacy", "cut", "empty", "nested", "attached"])
+async def test_fork_initialization_and_cutoff_survive_reconnect_and_reload(tmp_path, monkeypatch, mode):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    async with _responses_socket(settings, workspace) as received, AsyncExitStack() as stack:
+        rpc, receive, _ = await stack.enter_async_context(_desktop_socket(workspace, store))
+        parent = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture",
+                            historyMode="legacy" if mode == "legacy" else "paginated"))["thread"]["id"]
+        first = await _run_turn(rpc, receive, parent)
+        assert first["status"] == "completed"
+        await rpc("thread/resume", threadId=parent)
+        assert (await _run_turn(rpc, receive, parent, "Second."))["status"] == "completed"
+        if mode == "cold":
+            await stack.aclose()
+            rpc, receive, _ = await stack.enter_async_context(_desktop_socket(workspace, store))
+            assert parent not in (await rpc("thread/loaded/list"))["data"]
+        options = {"cut": {"lastTurnId": first["id"]}, "empty": {"beforeTurnId": first["id"]}}.get(mode, {})
+        child = (await rpc("thread/fork", threadId=parent, excludeTurns=True, threadSource="fork",
+                           shallow=mode in ("shallow", "nested"), attachToSource=mode == "attached", **options))["thread"]["id"]
+        assert (await _run_turn(rpc, receive, child, "Child."))["status"] == "completed"
+        expected = [(parent, None, None, "new")] * 3
+        origin = "cold_fork" if mode == "cold" else "warm_fork"
+        cutoff = {"legacy": None, "empty": None, "cut": 2}.get(mode, 4)
+        expected.extend([(child, parent, cutoff, origin)] * 2)
+        if mode == "nested":
+            parent = child
+            child = (await rpc("thread/fork", threadId=parent, excludeTurns=True, threadSource="fork",
+                               shallow=True))["thread"]["id"]
+            assert (await _run_turn(rpc, receive, child, "Grandchild."))["status"] == "completed"
+            cutoff = 6
+            expected.extend([(child, parent, cutoff, "warm_fork")] * 2)
+        await stack.aclose()
+        rpc, receive, _ = await stack.enter_async_context(_desktop_socket(workspace, store))
+        await rpc("thread/resume", threadId=child)
+        assert (await _run_turn(rpc, receive, child, "Reloaded."))["status"] == "completed"
+        expected.extend([(child, parent, cutoff, "cold_resume")] * 2)
+    for request, (tid, forked, ordinal, origin) in zip(received, expected, strict=True):
+        meta = _turn_metadata(request, tid, "fork" if forked else None, prewarm=request.get("generate") is False)
+        assert request["prompt_cache_key"] == tid
+        assert meta["history_initialization"] == origin
+        assert meta.get("forked_from_thread_id") == forked
+        assert meta.get("forked_from_ordinal_exclusive") == ordinal
+        assert ("forked_from_ordinal_exclusive" in meta) == (ordinal is not None)
