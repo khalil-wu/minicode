@@ -82,7 +82,7 @@ import { PanelErrorFallback } from "../components/PanelErrorFallback";
 import { ScrollablePanel } from "./SidebarShared";
 import { ActivityTab } from "./tabs/ActivityTab";
 import { PanelVisibilityContext, usePanelVisible } from "./panelVisibility";
-import { closeMcpAppPanel, McpAppPanelSlot, mcpAppTabId, useMcpAppSurfaces } from "../chat/mcp-apps/app-surfaces";
+import { closeMcpAppPanel, McpAppPanelSlot, mcpAppTabId, useMcpAppPanels } from "../chat/mcp-apps/app-surfaces";
 import {
   selectActiveConversationPreview,
   selectPreviewSurface,
@@ -276,7 +276,7 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
   const workspaceFileTabs = useAppStore(s => s.workspaceFileTabs);
   const fileScope = useAppStore(s => fileWorkspaceScope(s));
   const pendingFileTabId = useAppStore(s => s.pendingWorkspaceFileTabId);
-  const mcpAppEntries = useMcpAppSurfaces(s => s.entries);
+  const mcpAppPanels = useMcpAppPanels();
   const automationEditors = useThreadAutomationEditors();
   const planSidePanels = usePlanSidePanels();
   const mountedAutomationEditors = useRef(new Set<string>());
@@ -443,8 +443,8 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
       icon: <span aria-hidden="true" style={{ display: "inline-block", width: 16, height: 16, background: "currentColor",
         mask: `url(${import.meta.env.BASE_URL}apps/thread-scheduled-task.svg) center / contain no-repeat` }} />,
     })),
-    ...mcpAppEntries.filter(entry => entry.scopeId === conversationId && entry.panelOpen).map(entry => ({
-      id: mcpAppTabId(entry.app.id), label: entry.app.title, icon: <Layers {...sidebarIconProps} />,
+    ...mcpAppPanels.map(panel => ({
+      id: mcpAppTabId(panel.id), label: panel.title, icon: <Layers {...sidebarIconProps} />,
     })),
     ...planSidePanels.filter(entry => entry.open && (
       entry.conversationId
@@ -1121,10 +1121,19 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
 
   useEffect(() => {
     if (activeTab.startsWith("mcp-app:") && openTabIds.includes(activeTab)
-        && !mcpAppEntries.some(entry => mcpAppTabId(entry.app.id) === activeTab && entry.scopeId === conversationId && entry.panelOpen)) {
+        && !mcpAppPanels.some(panel => mcpAppTabId(panel.id) === activeTab)) {
       closeOpenTab(activeTab);
     }
-  }, [activeTab, closeOpenTab, conversationId, mcpAppEntries, openTabIds]);
+  }, [activeTab, closeOpenTab, mcpAppPanels, openTabIds]);
+
+  // Admission can arrive while a different tab is active. Keep the viewer in
+  // its original position without moving focus back to it.
+  useLayoutEffect(() => {
+    for (const { previousId, id } of mcpAppPanels) {
+      if (!previousId || !openTabIds.includes(mcpAppTabId(previousId))) continue;
+      setOpenTabIds(tabs => [...new Set(tabs.map(tab => tab === mcpAppTabId(previousId) ? mcpAppTabId(id) : tab))]);
+    }
+  }, [mcpAppPanels, openTabIds, setOpenTabIds]);
 
   useEffect(() => {
     if (initialTab !== undefined) return;
@@ -1135,11 +1144,9 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
 
   useLayoutEffect(() => {
     if (!embedded && !rightPanelOpen) {
-      for (const entry of mcpAppEntries) {
-        if (entry.scopeId === conversationId && entry.panelOpen) closeMcpAppPanel(entry.app.id);
-      }
+      for (const panel of mcpAppPanels) closeMcpAppPanel(panel.id);
     }
-  }, [conversationId, embedded, mcpAppEntries, rightPanelOpen]);
+  }, [embedded, mcpAppPanels, rightPanelOpen]);
 
 
   useEffect(() => {

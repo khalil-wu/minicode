@@ -45,14 +45,14 @@ const frame = () => document.querySelector<HTMLIFrameElement>(`[data-mcp-app-id=
 beforeEach(() => {
   vi.clearAllMocks();
   releaseConversationReadingState("owner");
-  useMcpAppSurfaces.setState({ entries: [] });
+  useMcpAppSurfaces.setState({ entries: [], fileRequests: [] });
   useAppStore.setState({ conversationId: "owner", rightPanelOpen: false, rightStackTab: "tasks", followUpBehavior: "queue", draft: "未提交草稿" });
   // jsdom checks React/DOM ownership only. The real browser suite verifies
   // moveBefore preserves the document, initialization and MessagePort.
   Object.defineProperty(HTMLElement.prototype, "moveBefore", { configurable: true,
     value(this: HTMLElement, node: Node, child: Node | null) { this.insertBefore(node, child); } });
 });
-afterEach(() => { cleanup(); useMcpAppSurfaces.setState({ entries: [] }); });
+afterEach(() => { cleanup(); useMcpAppSurfaces.setState({ entries: [], fileRequests: [] }); });
 
 it("keeps one App instance through live→history, complete-final folding and virtual-row remount", async () => {
   const messages: ChatMessage[] = [{ id: "u", role: "user", content: "绘制图表", timestamp: 1 },

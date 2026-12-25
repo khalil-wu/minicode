@@ -6,6 +6,7 @@ import { useI18n } from "../../i18n";
 import { useAppStore } from "../../stores";
 import type { McpAppReceipt } from "../../protocol/mcp-app-types";
 import { sendChatMessage } from "../sendChatMessage";
+import { McpFileViewerStatus } from "./McpFileViewerStatus";
 import { moveAppContainer } from "./app-container";
 import { ProcessDetailReadingContext, TranscriptConversationReadingContext, TranscriptReadingContext } from "../transcriptReadingState";
 
@@ -13,8 +14,9 @@ const LazyMcpAppRenderer = lazy(() => import("./McpAppRenderer").then(module => 
 
 interface AppSurface {
   app: McpAppReceipt;
+  file?: FileViewerTab;
   conversationId: string;
-  scopeId: string;
+  scopeId: string | null;
   readOnly: boolean;
   inlineTarget: HTMLElement | null;
   panelTarget: HTMLElement | null;
@@ -26,7 +28,93 @@ interface AppSurface {
   fallback?: ReactNode;
 }
 
-export const useMcpAppSurfaces = create<{ entries: AppSurface[] }>(() => ({ entries: [] }));
+interface FileViewerTab {
+  id: string;
+  key: string;
+  name: string;
+}
+
+/** Only a successful settings request can add to entries or start an app. */
+interface FileViewerRequest extends FileViewerTab {
+  scopeId: string | null;
+  title: string;
+  loading: boolean;
+  isCurrent: () => boolean;
+  retry: () => void;
+  discard: () => void;
+}
+
+export const useMcpAppSurfaces = create<{ entries: AppSurface[]; fileRequests: FileViewerRequest[] }>(
+  () => ({ entries: [], fileRequests: [] }),
+);
+
+export function useMcpAppPanels() {
+  const scopeId = useAppStore(state => state.conversationId);
+  const entries = useMcpAppSurfaces(state => state.entries);
+  const requests = useMcpAppSurfaces(state => state.fileRequests);
+  return useMemo(() => [
+    ...entries.filter(entry => entry.scopeId === scopeId && entry.panelOpen).map(({ app, file }) => ({
+      id: app.id, title: file?.name ?? app.title, previousId: file?.id,
+    })),
+    ...requests.filter(request => request.scopeId === scopeId).map(request => ({
+      id: request.id, title: request.name, previousId: undefined,
+    })),
+  ], [entries, requests, scopeId]);
+}
+
+// Dca0.W opens the file tab before HBR1.g starts the viewer. Keep the request
+// local to that tab until the host admits it. A retry repeats authorization.
+export async function openMcpFileViewer(file: FileViewerTab, title: string, conversationId: string,
+  isCurrent: () => boolean, load: () => Promise<McpAppReceipt>) {
+  if (!isCurrent()) return;
+  const { conversationId: scopeId, rightStackTab, rightPanelOpen, rightStackTabLocked, compactPanel } = useAppStore.getState();
+  const { entries, fileRequests } = useMcpAppSurfaces.getState();
+  // A receipt without a mounted frame cannot stand in for a new open.
+  const existing = entries.find(entry => entry.panelOpen && entry.panelTarget && entry.scopeId === scopeId && entry.file?.key === file.key);
+  if (existing) return openMcpAppPanel(existing.app.id);
+  const pending = fileRequests.find(request => request.scopeId === scopeId && request.key === file.key && request.isCurrent());
+  if (pending) return useAppStore.getState().setRightStackTab(mcpAppTabId(pending.id));
+
+  const tab = mcpAppTabId(file.id);
+  const current = () => useMcpAppSurfaces.getState().fileRequests.find(request => request.id === file.id);
+  const discard = () => {
+    closeMcpAppPanel(file.id);
+    if (useAppStore.getState().rightStackTab === tab) {
+      useAppStore.setState({ rightStackTab, rightPanelOpen, rightStackTabLocked, compactPanel });
+    }
+  };
+  const setLoading = (loading: boolean) => useMcpAppSurfaces.setState(state => ({
+    fileRequests: state.fileRequests.map(request => request.id === file.id ? { ...request, loading } : request),
+  }));
+  async function run(retry: boolean) {
+    const request = current();
+    if (!request || (retry && request.loading)) return;
+    if (!isCurrent()) return discard();
+    if (retry) setLoading(true);
+    let app: McpAppReceipt;
+    try {
+      app = await load();
+    } catch (error) {
+      if (!current()) return;
+      if (!isCurrent()) return discard();
+      setLoading(false);
+      // Preserve plain viewer notices via the caller's existing toast. Electron
+      // envelopes and structured API errors can contain internal paths and IPC.
+      if (!retry && error instanceof Error && !("code" in error)
+        && !/Error invoking remote method|^\s*(?:Error:\s*)?\{/.test(error.message)) throw error;
+      return;
+    }
+    if (!current()) return;
+    if (!isCurrent()) return discard();
+    mountAndOpenMcpAppPanel(app, conversationId, file);
+  }
+  useMcpAppSurfaces.setState(state => ({ fileRequests: [...state.fileRequests, {
+    ...file, scopeId, title, loading: true, isCurrent, discard, retry: () => { void run(true); },
+  }] }));
+  useAppStore.getState().setRightStackTab(tab);
+  await run(false);
+}
+
 const controls = new Map<string, { wrapper: HTMLDivElement; parking: HTMLDivElement }>();
 export const mcpAppTabId = (id: string): `mcp-app:${string}` => `mcp-app:${id}`;
 
@@ -48,6 +136,10 @@ function returnFrameToInline(id: string) {
 
 export function closeMcpAppPanel(id: string) {
   // Ref cleanup must move the live document before React removes its panel.
+  if (useMcpAppSurfaces.getState().fileRequests.some(request => request.id === id)) {
+    useMcpAppSurfaces.setState(state => ({ fileRequests: state.fileRequests.filter(request => request.id !== id) }));
+    return;
+  }
   returnFrameToInline(id);
   useMcpAppSurfaces.setState(state => ({ entries: state.entries.map(entry => entry.app.id === id
     ? { ...entry, panelOpen: false, panelTarget: null } : entry) }));
@@ -59,33 +151,20 @@ export function openMcpAppPanel(id: string) {
   useAppStore.getState().setRightStackTab(mcpAppTabId(id));
 }
 
-export function mountAndOpenMcpAppPanel(app: McpAppReceipt, conversationId: string) {
-  const scopeId = useAppStore.getState().conversationId || conversationId;
-  useMcpAppSurfaces.setState(state => {
-    const existing = state.entries.find(entry => entry.app.id === app.id);
-    if (existing) {
-      return {
-        entries: state.entries.map(entry => entry.app.id === app.id
-          ? { ...entry, app, conversationId, scopeId, panelOpen: true }
-          : entry),
-      };
-    }
+export function mountAndOpenMcpAppPanel(app: McpAppReceipt, conversationId: string, file?: FileViewerTab) {
+  const state = useAppStore.getState();
+  const scopeId = file ? state.conversationId : state.conversationId || conversationId;
+  const activate = !file || state.rightStackTab === mcpAppTabId(file.id);
+  useMcpAppSurfaces.setState(({ entries, fileRequests }) => {
+    const existing = entries.find(entry => entry.app.id === app.id);
+    const panel = { app, conversationId, scopeId, file, panelOpen: true, readOnly: Boolean(existing?.readOnly || app.readOnly) };
     return {
-      entries: [
-        ...state.entries,
-        {
-          app,
-          conversationId,
-          scopeId,
-          readOnly: Boolean(app.readOnly),
-          inlineTarget: null,
-          panelTarget: null,
-          panelOpen: true,
-        },
-      ],
+      fileRequests: file ? fileRequests.filter(request => request.id !== file.id) : fileRequests,
+      entries: existing ? entries.map(entry => entry === existing ? { ...entry, ...panel } : entry)
+        : [...entries, { ...panel, inlineTarget: null, panelTarget: null }],
     };
   });
-  useAppStore.getState().setRightStackTab(mcpAppTabId(app.id));
+  if (activate) state.setRightStackTab(mcpAppTabId(app.id));
 }
 
 export function McpAppInlineSlot({ app, conversationId, readOnly = false, fallback }: {
@@ -126,6 +205,7 @@ export function McpAppPanelSlot({ id }: { id: string }) {
   const { locale } = useI18n();
   const isEn = locale === "en-US";
   const entry = useMcpAppSurfaces(state => state.entries.find(item => item.app.id === id));
+  const request = useMcpAppSurfaces(state => state.fileRequests.find(item => item.id === id));
   const current = useRef<HTMLDivElement | null>(null);
   const bind = useCallback((target: HTMLDivElement | null) => {
     const previous = current.current;
@@ -134,6 +214,7 @@ export function McpAppPanelSlot({ id }: { id: string }) {
     useMcpAppSurfaces.setState(state => ({ entries: state.entries.map(item => item.app.id === id
       && (target !== null || item.panelTarget === previous) ? { ...item, panelTarget: target } : item) }));
   }, [id]);
+  if (request) return <McpFileViewerStatus title={request.title} loading={request.loading} retry={request.retry} />;
   const title = entry?.app.title ?? "MCP App";
   const canReturnInline = Boolean(entry?.inlineTarget);
   return (
@@ -238,6 +319,14 @@ function AppSurfaceRenderer({ entry }: { entry: AppSurface }) {
 export function McpAppSurfaces() {
   const scopeId = useAppStore(state => state.conversationId);
   const entries = useMcpAppSurfaces(state => state.entries);
+  const draftId = useAppStore(state => state.activeConversationDraftId);
+  const switching = useAppStore(state => state.pendingConversationSwitchId);
+  const workspace = useAppStore(state => state.workingDirectory);
+  useEffect(() => {
+    for (const request of [...useMcpAppSurfaces.getState().fileRequests].reverse()) {
+      if (!request.isCurrent()) request.discard();
+    }
+  }, [scopeId, draftId, switching, workspace]);
   useEffect(() => {
     useMcpAppSurfaces.setState(state => state.entries.some(entry => entry.scopeId !== scopeId)
       ? { entries: state.entries.filter(entry => entry.scopeId === scopeId) } : state);

@@ -24,7 +24,7 @@ import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { getConnectionPresentation } from "./connectionPresentation";
 import { toggleAutomationsSidebar, useAutomationsPageState, useThreadAutomationEditors } from "../lib/automations-navigation";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
-import { mcpAppTabId, useMcpAppSurfaces } from "../chat/mcp-apps/app-surfaces";
+import { mcpAppTabId, useMcpAppPanels } from "../chat/mcp-apps/app-surfaces";
 import { listOwnedSideChatThreads } from "../chat/openSideChat";
 import { hasFocusedInspectorRecord } from "../stores/inspector-slice";
 import { allowDebugMenu } from "../lib/desktop-debug";
@@ -279,7 +279,7 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
   const editorOpenRequestId = useAppStore((s) => s.activeEditorOpenRequestId);
   const rightStackTab = useAppStore((s) => s.rightStackTab);
   const conversationId = useAppStore((s) => s.conversationId);
-  const mcpAppEntries = useMcpAppSurfaces((s) => s.entries);
+  const mcpAppPanels = useMcpAppPanels();
   const automationEditors = useThreadAutomationEditors();
   const planSidePanels = usePlanSidePanels();
   const storeRightTabRenderable = useAppStore((s) => {
@@ -307,7 +307,7 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
       return automationEditors.some((editor) => editor.open && editor.owner.id === conversationId && `automation:${editor.id}` === rightStackTab);
     }
     if (rightStackTab.startsWith("mcp-app:")) {
-      return mcpAppEntries.some((entry) => entry.scopeId === conversationId && entry.panelOpen && mcpAppTabId(entry.app.id) === rightStackTab);
+      return mcpAppPanels.some(panel => mcpAppTabId(panel.id) === rightStackTab);
     }
     if (rightStackTab.startsWith("plan:")) {
       return planSidePanels.some((entry) => entry.open && (entry.conversationId ? Boolean(conversationId) && entry.conversationId === conversationId : !conversationId) && entry.tabId === rightStackTab);

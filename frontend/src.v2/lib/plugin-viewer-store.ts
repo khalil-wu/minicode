@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { desktop, getDesktopPreferences, isDesktop } from "../desktop/runtime";
 import { currentSettingsHost, settingsRequest } from "../protocol/settings-host";
 import type { McpAppReceipt } from "../protocol/mcp-app-types";
-import { mountAndOpenMcpAppPanel } from "../chat/mcp-apps/app-surfaces";
+import { mountAndOpenMcpAppPanel, openMcpFileViewer } from "../chat/mcp-apps/app-surfaces";
 import {
   emptyPluginViewerCatalog,
   enqueueSerializedPreferenceWrite,
@@ -308,32 +308,38 @@ export async function resolveHostViewerCatalog(
 
 export async function openPluginFileViewerApp(
   viewer: PluginFileViewer,
-  params: { path: string; workspaceRoot?: string; conversationId: string; hostId?: string; isCurrent?: () => boolean },
-): Promise<McpAppReceipt> {
+  params: { path: string; workspaceRoot?: string; conversationId: string; hostId?: string; isCurrent: () => boolean },
+): Promise<void> {
   const hostId = params.hostId || viewer.hostId || currentSettingsHost().id;
-  const resourceUri = `codex-resource://${generateViewerResourceId()}`;
-  const matchedExtension = matchViewerExtension(params.path, viewer);
-  const receipt = await settingsRequest<McpAppReceipt>(hostId, "open-plugin-viewer", {
-    conversation_id: params.conversationId,
-    server: viewer.server,
-    tool: viewer.tool.name,
-    resource_uri: viewer.resourceUri,
-    arguments: {
-      file: {
-        name: fileViewerBasename(params.path),
-        resourceUri,
+  const file = {
+    id: "file-" + generateViewerResourceId(),
+    key: JSON.stringify([hostId, params.path, viewer.server, viewer.tool.name, viewer.resourceUri,
+      params.conversationId, params.workspaceRoot]),
+    name: fileViewerBasename(params.path),
+  };
+  await openMcpFileViewer(file, viewer.title, params.conversationId, params.isCurrent, () => {
+    const resourceUri = `codex-resource://${generateViewerResourceId()}`;
+    const matchedExtension = matchViewerExtension(params.path, viewer);
+    return settingsRequest<McpAppReceipt>(hostId, "open-plugin-viewer", {
+      conversation_id: params.conversationId,
+      server: viewer.server,
+      tool: viewer.tool.name,
+      resource_uri: viewer.resourceUri,
+      arguments: {
+        file: {
+          name: file.name,
+          resourceUri,
+        },
       },
-    },
-    host_resource: {
-      resource_uri: resourceUri,
-      path: params.path,
-      host_id: hostId,
-      ...(matchedExtension ? { extension: matchedExtension } : {}),
-    },
-    ...(params.workspaceRoot ? { workspace_root: params.workspaceRoot } : {}),
+      host_resource: {
+        resource_uri: resourceUri,
+        path: params.path,
+        host_id: hostId,
+        ...(matchedExtension ? { extension: matchedExtension } : {}),
+      },
+      ...(params.workspaceRoot ? { workspace_root: params.workspaceRoot } : {}),
+    });
   });
-  if (params.isCurrent?.() !== false) mountAndOpenMcpAppPanel(receipt, params.conversationId);
-  return receipt;
 }
 
 export async function openPluginUrlViewerApp(
