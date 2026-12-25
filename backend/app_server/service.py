@@ -9750,6 +9750,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 hook_metadata = {
                     "hook_session_id": tid,
                     "conversation_id": tid,
+                    "conversation_store_id": store_id,
                     "turn_id": compact_turn_id,
                     "run_id": compact_turn_id,
                     "model": config.llm.model,
@@ -9772,6 +9773,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     execution.model_info, routes_approval_policy_to_guardian(
                         perm_ctx.approval_policy, stored.get("approvals_reviewer"))))
                 compact_run = RunContext(context_builder=context_builder, hook_manager=hook_manager,
+                    mcp_app_runtime=thread_rt_for_compact.mcp_app_runtime,
                     environment_thread_runtime=thread_rt_for_compact, turn_kind="compact", responses_workspaces={})
                 compact_request_metadata["_source_responses_metadata"]["workspaces"] = compact_run.responses_workspaces
                 compact_state = None

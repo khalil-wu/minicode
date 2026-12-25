@@ -363,6 +363,7 @@ async def test_workspace_enrichment_skips_prewarm_and_no_available_executor(tmp_
 async def test_manual_compaction_probes_the_new_turns_executor(tmp_path, monkeypatch, remote, attached):
     from backend.agent import context_compaction_hooks
     from backend.hooks.manager import HookEvent
+    from backend.mcp.app_runtime import MCPAppRuntime
     from backend.tests.test_app_server_message_phase import _compaction_response
 
     settings = _isolate_settings_env(monkeypatch, tmp_path)
@@ -371,6 +372,21 @@ async def test_manual_compaction_probes_the_new_turns_executor(tmp_path, monkeyp
     subprocess.run(["git", "init", "-q"], cwd=workspace, check=True)
     original = context_compaction_hooks.run_context_compaction_hook
     observed = []
+    apps = MCPAppRuntime()
+    scopes, closed = [], []
+    render = apps.model_context_messages
+    close = apps.close_conversation
+
+    def render_apps(store_id, conversation_id, **kwargs):
+        scopes.append((store_id, conversation_id))
+        return render(store_id, conversation_id, **kwargs)
+
+    async def close_apps(store_id, conversation_id, **kwargs):
+        closed.append((store_id, conversation_id))
+        return await close(store_id, conversation_id, **kwargs)
+
+    monkeypatch.setattr(apps, "model_context_messages", render_apps)
+    monkeypatch.setattr(apps, "close_conversation", close_apps)
 
     async def observe(builder, event, *, trigger):
         if event == HookEvent.PRE_COMPACT and trigger == "manual":
@@ -395,21 +411,32 @@ async def test_manual_compaction_probes_the_new_turns_executor(tmp_path, monkeyp
             config = json.loads(settings.read_text())
             config["model_providers"]["phase_fixture"]["capabilities"] = {"remote_compaction": "v2"}
             settings.write_text(json.dumps(config))
-        async with _desktop_socket(workspace, store) as (rpc, receive, _):
+        async with _desktop_socket(workspace, store, mcp_apps=apps) as (rpc, receive, _):
             options = {} if attached else {"environments": []}
             tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture", **options))["thread"]["id"]
             assert (await _run_turn(rpc, receive, tid))["status"] == "completed"
+            scope = (ConversationRepository(store).store_instance_id(), tid)
+            assert scopes == [scope]
+            scopes.clear()
             (workspace / "new").write_text("created between turns")
             await rpc("thread/compact/start", threadId=tid)
             while (end := await receive()).get("method") != "turn/completed":
                 pass
             assert end["params"]["turn"]["status"] == "completed", end
+            run = observed[0][0]
+            assert run.mcp_app_runtime is run.environment_thread_runtime.mcp_app_runtime is apps
+            assert scopes == [scope]
+            assert not closed
+            await rpc("thread/archive", threadId=tid)
+    assert closed == [scope]
     (run, snapshot, capabilities) = observed[0]
     assert snapshot is not None and snapshot._resources.close_task.done()
     assert run.initial_turn_environments is run.turn_environments is None
     assert (run.git_enrichment_task is not None) is attached
     assert run.environment_capabilities is None
     _, request = endpoint.requests
+    assert "conversation_store_id" not in json.dumps([request.headers, request.body])
+    assert scope[0] not in json.dumps([request.headers, request.body])
     metadata = json.loads(request.headers["x-codex-turn-metadata"])
     initial = json.loads(endpoint.requests[0].headers["x-codex-turn-metadata"])
     assert (metadata["sandbox"], metadata["sandbox_mode"]) == (initial["sandbox"], initial["sandbox_mode"])
