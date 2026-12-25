@@ -132,7 +132,10 @@ async function sourceWriters(t, write) {
   await f.host.show(other, { workspaceRoot: f.workspaceA, bounds, windowKey: "second" });
   const save = (index, filename, ...args) => {
     const view = f.views[index];
-    return fileService(view).writeFile({ scheme: "vscode-remote", authority: new URL(view.url).host, path: filename }, ...args);
+    return fileService(view).writeFile({
+      scheme: "vscode-remote", authority: new URL(view.url).host, path: filename,
+      with(changes) { return { ...this, ...changes }; },
+    }, ...args);
   };
   return { ...f, other, save };
 }
@@ -159,6 +162,58 @@ test("isolated Code servers cannot splice a longer save onto an open shorter wri
   } finally { resume.resolve(); }
   assert.deepEqual(await Promise.all([first, second]), [{ text: primary }, { text: secondary }]);
   assert.equal(await fs.readFile(filename, "utf8"), secondary);
+});
+
+test("a new Code save under a symlink shares the lock when the real file appears in another window", {
+  timeout: 10000, skip: process.platform === "win32",
+}, async t => {
+  const opened = deferred(), resume = deferred(), accepted = deferred(), calls = [];
+  const f = await sourceWriters(t, async (_view, resource, text) => {
+    calls.push(text);
+    await fs.mkdir(path.dirname(resource.path), { recursive: true });
+    const handle = await fs.open(resource.path, "w");
+    try {
+      if (text === "first") { opened.resolve(); await resume.promise; }
+      await handle.writeFile(text);
+    } finally { await handle.close(); }
+  });
+  const link = path.join(f.workspaceB, "linked root");
+  const relative = path.join("new + 目录", "draft.txt");
+  const file = path.join(f.workspaceA, relative);
+  await fs.symlink(f.workspaceA, link);
+  const first = f.save(0, path.join(link, relative), "first");
+  await opened.promise;
+  const bridge = Object.values(f.views[1].writeWindow)[0], next = bridge.next;
+  bridge.next = index => { if (index) accepted.resolve(); return next(index); };
+  const second = f.save(1, file, "second with a longer suffix");
+  try {
+    // The host has acknowledged the second request. An independent save can
+    // still finish while this file is held open by the other Code server.
+    await accepted.promise;
+    await f.save(1, path.join(f.workspaceB, "independent"), "other");
+  } finally { resume.resolve(); }
+  await Promise.all([first, second]);
+  assert.equal(await fs.readFile(file, "utf8"), "second with a longer suffix");
+  assert.deepEqual(calls, ["first", "other", "second with a longer suffix"]);
+  assert.equal(await fs.readlink(link), f.workspaceA);
+});
+
+test("Code resolves missing parents only until the original provider reports a permission error", async t => {
+  const denied = Object.assign(new Error("Original write denied"), { code: "EACCES" });
+  const f = await sourceWriters(t, async (_view, resource) => {
+    assert.equal(resource.path, file);
+    throw denied;
+  });
+  const file = pathToFileURL(path.join(f.workspaceA, "private", "draft")).pathname;
+  const lookups = [];
+  f.views[0].fileService.realpath = async resource => {
+    lookups.push(resource.path);
+    // The remote provider serializes FileSystemProviderErrorCode in the name.
+    const code = resource.path === file ? "EntryNotFound" : "NoPermissions";
+    throw Object.assign(new Error(code), { name: code + " (FileSystemError)" });
+  };
+  await assert.rejects(f.save(0, file, "draft"), error => error === denied);
+  assert.deepEqual(lookups, [file, path.posix.dirname(file)]);
 });
 
 test("a symlink save validates against the last completed source write and retains the original error", {
