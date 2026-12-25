@@ -2927,6 +2927,79 @@ test("a late source file result cannot restore focus after its native owner is h
   assert.equal(f.views[0].visible, false);
 });
 
+test("file and Explorer completions from a previous presentation cannot reclaim the same retained editor", async t => {
+  const gate = deferred();
+  const f = await setup(t, { executeJavaScript(_view, script) {
+    if (script.includes("_workbench.open") || script.includes("async function revealInSourceExplorer")) return gate.promise;
+  } });
+  const first = await f.show(), view = f.views[0];
+  const request = { workspaceRoot: f.workspaceA, path: path.join(f.workspaceA, "a.ts") };
+  const opening = f.host.openFile(f.owner, request);
+  const revealing = f.host.openFile(f.owner, { ...request, revealInExplorer: true });
+  f.host.hide(f.owner);
+  const next = await f.show();
+  assert.equal(next.serverPid, first.serverPid);
+  assert.notEqual(next.presentationId, first.presentationId);
+  assert.equal(f.host.getActiveWebContents(f.owner), view.webContents);
+  f.host.setInputSurface(f.owner, "chat");
+  const before = view.focusCalls;
+  gate.resolve();
+  await Promise.all([opening, revealing].map(result => assert.rejects(result, /file owner is no longer active/)));
+  assert.equal(view.focusCalls, before);
+  assert.equal(f.host.getInputSurface(f.owner), "chat");
+  assert.equal((await f.host.openFile(f.owner, request)).presentationId, next.presentationId);
+  assert.equal(view.focusCalls, before + 1);
+  assert.equal(f.host.getInputSurface(f.owner), "workbench");
+});
+
+test("a replacement workspace document must finish original startup before accepting a file or reveal", async t => {
+  const startup = deferred(), entered = deferred();
+  const f = await setup(t, { startupFacade(view) {
+    if (new URL(view.url).searchParams.has("workspace")) { entered.resolve(); return startup.promise; }
+  } });
+  const first = await f.show(), view = f.views[0];
+  const request = { workspaceRoot: f.workspaceA, path: path.join(f.workspaceA, "a.ts") };
+  f.host.setInputSurface(f.owner, "chat");
+  commitOriginalPage(view, "?workspace=/test.code-workspace");
+  await entered.promise;
+  try {
+    await assert.rejects(f.host.openFile(f.owner, request), /file owner is no longer active/);
+    await assert.rejects(f.host.openFile(f.owner, { ...request, revealInExplorer: true }), /file owner is no longer active/);
+    assert.equal(view.scripts.some(s => s.includes("_workbench.open") || s.includes("async function revealInSourceExplorer")), false);
+    assert.equal(f.host.getInputSurface(f.owner), "chat");
+  } finally { startup.resolve([]); }
+  await new Promise(setImmediate);
+  const current = await f.host.openFile(f.owner, { ...request, revealInExplorer: true });
+  assert.equal(current.presentationId, first.presentationId);
+  assert.equal(current.serverPid, first.serverPid);
+  assert.equal(f.host.getInputSurface(f.owner), "workbench");
+});
+
+test("a native close holds file admission and focus until the original renderer vetoes it", async t => {
+  const gate = deferred(), closing = deferred();
+  const f = await setup(t, { executeJavaScript(_view, script) {
+    if (script.includes("_workbench.open")) return gate.promise;
+    return true;
+  }, close() { closing.resolve(); } });
+  const first = await f.show(), view = f.views[0];
+  const request = { workspaceRoot: f.workspaceA, path: path.join(f.workspaceA, "a.ts") };
+  const late = f.host.openFile(f.owner, request);
+  const close = f.host.closeWindowSources(f.owner);
+  await closing.promise;
+  f.host.setInputSurface(f.owner, "chat");
+  const before = view.focusCalls;
+  gate.resolve();
+  try {
+    await assert.rejects(late, /file owner is no longer active/);
+    await assert.rejects(f.host.openFile(f.owner, request), /file owner is no longer active/);
+    assert.equal(view.focusCalls, before);
+    assert.equal(f.host.getInputSurface(f.owner), "chat");
+  } finally { view.webContents.emit("will-prevent-unload"); }
+  assert.equal(await close, false);
+  assert.equal((await f.host.openFile(f.owner, request)).presentationId, first.presentationId);
+  assert.equal(view.focusCalls, before + 1);
+});
+
 test("source server is authenticated and reused across canonical workspace hide/switch without closing its view", async t => {
   const f = await setup(t);
   const state = await f.show();
