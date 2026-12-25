@@ -708,6 +708,57 @@ async def test_registered_editor_file_uses_the_captured_executor_without_widenin
         await close_tool_execution_environment(captured)
 
 
+@pytest.mark.parametrize("executor_host", ["source"], indirect=True)
+@pytest.mark.asyncio
+async def test_remote_file_access_rechecks_native_conversation_trust_even_with_an_executor_uri(editor_server, tmp_path, monkeypatch):
+    from backend.workspace.trust import untrust_created_task_directory
+
+    server = editor_server
+    monkeypatch.setattr("backend.workspace.trust.TRUSTED_WORKSPACES_FILE", tmp_path / "trust.json")
+    trust_created_task_directory(server.view)
+    file_url = "/api/workspace/file"
+    target = server.host.workspace / "same.txt"
+    uri_params = {**server.params, "workspace_root": server.host.workspace.as_uri()}
+    opened = await server.client.get(file_url, params={**server.params, "path": "same.txt"})
+    assert opened.status_code == 200 and opened.json()["path_uri"] == target.as_uri()
+    save = {"path": target.as_uri(), "expected_hash": opened.json()["content_hash"], "content": "saved after trust"}
+    untrust_created_task_directory(server.view)
+    for params in (server.params, uri_params):
+        read = await server.client.get(file_url, params={**params, "path": "same.txt"})
+        denied = await server.client.put(file_url + "/compare-write", params=params, json=save)
+        assert read.status_code == denied.status_code == 403
+        assert read.json() == denied.json() == {"detail": "Workspace folder is not trusted."}
+        assert target.read_bytes() == b"actual executor\r\n"
+    trust_created_task_directory(server.view)
+    retry = await server.client.put(file_url + "/compare-write", params=uri_params, json=save)
+    assert retry.status_code == 200 and retry.json()["path_uri"] == target.as_uri()
+    assert target.read_text() == "saved after trust"
+    assert (server.view / "same.txt").read_text() == "controller must remain untouched\n"
+
+
+@pytest.mark.parametrize("executor_host", ["source"], indirect=True)
+@pytest.mark.asyncio
+async def test_remote_uri_conversation_uses_only_attached_executor_paths(editor_server, monkeypatch):
+    server = editor_server
+    root = server.host.workspace.as_uri()
+    remote = server.session.conversation_repo.create_conversation(
+        title="Remote workspace", workspace_root=root, execution_cwd=root, permission_mode="confirm",
+    )
+    server.session.active_conversation_id = remote.id
+    runtime = server.manager.execution_contexts.thread_runtime(server.session.conversation_repo.store_instance_id(), remote.id)
+    runtime.thread_environments = server.host.owner
+    params = {**server.params, "conversation_id": remote.id, "workspace_root": root, "path": "same.txt"}
+
+    def no_local_trust(path):
+        raise AssertionError(f"A remote URI is not a local workspace: {path}")
+
+    monkeypatch.setattr("backend.workspace.trust.is_workspace_trusted", no_local_trust)
+    read = await server.client.get("/api/workspace/file", params=params)
+    assert read.status_code == 200 and read.json()["content"] == "actual executor\r\n"
+    wrong = await server.client.get("/api/workspace/file", params={**params, "workspace_root": server.view.as_uri()})
+    assert wrong.status_code == 409
+
+
 @pytest.mark.asyncio
 async def test_launch_config_compare_write_uses_narrow_sandbox_in_workspace_write_without_widening_agent_or_metadata(editor_server, monkeypatch, tmp_path):
     from backend.preview.launcher import load_preview_launch_configs
@@ -862,6 +913,7 @@ async def test_launch_config_compare_write_uses_narrow_sandbox_in_workspace_writ
             params=params,
             json={"path": ".minicode/launch.json", "expected_hash": updated.json()["content_hash"], "content": "untrusted"},
         )).status_code == 403
+        assert launch_disk.read_text(encoding="utf-8") == updated_payload
 
     # 8. Symlink escape protection (existing outside target, internal sibling dir, outside target, dangling outside target)
     if server.host.kind == "local":
