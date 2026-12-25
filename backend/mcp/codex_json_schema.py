@@ -31,6 +31,26 @@ _PRIMITIVE_TYPES = frozenset(("string", "number", "boolean", "integer", "object"
 class ToolInputSchemaError(ValueError):
     """The normalized input cannot be represented by Codex's JsonSchema."""
 
+    def __init__(self, message: str, *, reason: str | None = None) -> None:
+        # MCPRegistry logs the existing diagnostic. Dynamic tool admission
+        # also needs serde's expected type without copying payloads into logs.
+        super().__init__(message)
+        self.reason = reason or message
+
+
+def _invalid_type(value: Any, expected: str) -> str:
+    if value is None:
+        kind = "null"
+    elif isinstance(value, bool):
+        kind = f"boolean `{str(value).lower()}`"
+    elif isinstance(value, (int, float)):
+        kind = "number"
+    elif isinstance(value, str):
+        kind = "string"
+    else:
+        kind = "sequence" if isinstance(value, list) else "map"
+    return f"invalid type: {kind}, expected {expected}"
+
 
 def _schema_children(value: dict[str, Any], *, definitions: bool = False) -> Iterator[Any]:
     properties = value.get("properties")
@@ -155,56 +175,79 @@ def _prune_unreachable_definitions(value: Any) -> None:
                     del value[key]
 
 
-def _schema_subset(value: Any) -> dict[str, Any]:
+def _schema_subset(value: Any, *, allow_positional: bool) -> dict[str, Any]:
     """Deserialize/serialize the optional fields of source types.rs, in order."""
-    if not isinstance(value, dict):
-        raise ToolInputSchemaError("expected a JSON Schema object")
-    result: dict[str, Any] = {}
     fields = ("$ref", "type", "description", "encrypted", "enum", "items", "minItems", "properties",
         "required", "additionalProperties", "anyOf", "oneOf", "allOf", "$defs", "definitions")
+    if not isinstance(value, dict):
+        # serde_json::from_value also accepts an ordered struct. Retain the
+        # ordinary MCP object contract unless the caller supplied JsonValue.
+        reason = _invalid_type(value, "struct JsonSchema")
+        if allow_positional and isinstance(value, list):
+            try:
+                result = _schema_subset(dict(zip(fields, value, strict=False)), allow_positional=True)
+            except ToolInputSchemaError as exc:
+                reason = exc.reason
+            else:
+                if len(value) == len(fields):
+                    return result
+                expected = (f"struct JsonSchema with {len(fields)} elements" if len(value) < len(fields)
+                            else "fewer elements in array")
+                reason = f"invalid length {len(value)}, expected {expected}"
+        raise ToolInputSchemaError("expected a JSON Schema object", reason=reason)
+    result: dict[str, Any] = {}
     for key in fields:
         child = value.get(key)
         # serde Option<T> accepts both absent and null, and skips both on output.
         if child is None:
             continue
-        valid = True
+        invalid = None
         if key in ("$ref", "description"):
-            valid = isinstance(child, str)
+            if not isinstance(child, str):
+                invalid = _invalid_type(child, "a string")
         elif key == "type":
             types = child if isinstance(child, list) else [child]
-            valid = all(isinstance(item, str) and item in _PRIMITIVE_TYPES for item in types)
+            if not all(isinstance(item, str) and item in _PRIMITIVE_TYPES for item in types):
+                invalid = "data did not match any variant of untagged enum JsonSchemaType"
         elif key == "encrypted":
-            valid = isinstance(child, bool)
-        elif key == "enum":
-            valid = isinstance(child, list)
+            if not isinstance(child, bool):
+                invalid = _invalid_type(child, "a boolean")
         elif key == "minItems":
-            valid = type(child) is int and 0 <= child <= 2**64 - 1
-        elif key == "required":
-            valid = isinstance(child, list) and all(isinstance(item, str) for item in child)
+            if type(child) is not int or not 0 <= child <= 2**64 - 1:
+                invalid = "invalid number" if type(child) in (int, float) else _invalid_type(child, "usize")
+        elif key in ("enum", "required", *_COMPOSITION_SCHEMA_KEYS):
+            if not isinstance(child, list):
+                invalid = _invalid_type(child, "a sequence")
+            elif key == "required":
+                invalid = next((_invalid_type(item, "a string") for item in child if not isinstance(item, str)), None)
+            elif key != "enum":
+                child = [_schema_subset(item, allow_positional=allow_positional) for item in child]
         elif key == "items":
-            child = _schema_subset(child)
+            child = _schema_subset(child, allow_positional=allow_positional)
         elif key == "additionalProperties":
             if not isinstance(child, bool):
-                child = _schema_subset(child)
+                try:
+                    child = _schema_subset(child, allow_positional=allow_positional)
+                except ToolInputSchemaError as exc:
+                    raise ToolInputSchemaError(str(exc), reason=(
+                        "data did not match any variant of untagged enum AdditionalProperties")) from exc
         elif key in ("properties", *_DEFINITION_TABLE_KEYS):
-            valid = isinstance(child, dict) and all(isinstance(name, str) for name in child)
-            if valid:
-                child = {name: _schema_subset(item) for name, item in sorted(child.items())}
-        elif key in _COMPOSITION_SCHEMA_KEYS:
-            valid = isinstance(child, list)
-            if valid:
-                child = [_schema_subset(item) for item in child]
-        if not valid:
-            raise ToolInputSchemaError(f"unsupported JSON Schema field: {key}")
+            if not isinstance(child, dict) or not all(isinstance(name, str) for name in child):
+                invalid = _invalid_type(child, "a map")
+            else:
+                child = {name: _schema_subset(item, allow_positional=allow_positional)
+                         for name, item in sorted(child.items())}
+        if invalid:
+            raise ToolInputSchemaError(f"unsupported JSON Schema field: {key}", reason=invalid)
         result[key] = child
     return result
 
 
-def _normalized_schema_len(value: Any) -> int:
+def _normalized_schema_len(value: Any, *, allow_positional: bool) -> int:
     try:
         # The existing Rust JSON encoder preserves compact UTF-8 and float
         # spellings such as 1e-7 / 0.00001 at the byte-budget boundary.
-        return len(to_json(_schema_subset(value)))
+        return len(to_json(_schema_subset(value, allow_positional=allow_positional)))
     except ToolInputSchemaError:
         # compaction.rs treats deserialization failure as length zero; the
         # final deserialization still returns that error, without lossy repair.
@@ -266,15 +309,17 @@ def _prune_compositions(value: Any) -> None:
             _prune_compositions(child)
 
 
-def parse_tool_input_schema(input_schema: Any, *, max_bytes: int = DEFAULT_COMPACT_TOOL_SCHEMA_BYTES) -> dict[str, Any]:
+def parse_tool_input_schema(
+    input_schema: Any, *, max_bytes: int = DEFAULT_COMPACT_TOOL_SCHEMA_BYTES, allow_positional: bool = False,
+) -> dict[str, Any]:
     """Apply source sanitize → prune → best-effort compact → serde subset."""
     value = _sanitize(deepcopy(input_schema))
     _prune_unreachable_definitions(value)
     for transform in (_strip_descriptions, _drop_definitions, _collapse_deep_objects, _prune_compositions):
-        if _normalized_schema_len(value) <= max_bytes:
+        if _normalized_schema_len(value, allow_positional=allow_positional) <= max_bytes:
             break
         transform(value)
-    schema = _schema_subset(value)
+    schema = _schema_subset(value, allow_positional=allow_positional)
     if schema.get("type") == "null":
         raise ToolInputSchemaError("tool input schema must not be a singleton null type")
     return schema
