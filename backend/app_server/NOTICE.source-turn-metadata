@@ -147,3 +147,9 @@ context update for the new step. See also core/src/tasks/regular.rs for
 prewarm interruption and core/src/session/async_compaction.rs for ready
 candidate adoption. MiniCode reads the active TokenBudget configuration
 after applying pending turn settings at this boundary.
+
+core/src/compact_pending_input.rs retains unsampled agent messages after
+the summary. MiniCode includes durable child results in foreground pre-turn
+compaction after checking the threshold. Only regular sampling acknowledges
+them. Closing a QueryEngine stream during compaction preserves the unclaimed
+prompt before the interruption marker and recovery checkpoint.
