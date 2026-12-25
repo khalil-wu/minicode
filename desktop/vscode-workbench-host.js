@@ -44,16 +44,27 @@ async function savedWorkspaceFile(root, file) {
 
 // Runs inside the pinned workbench. getResourceForCommand needs a live URI.
 // Passing plain JSON to revealInExplorer would select the active editor instead.
-async function revealInSourceExplorer(source, base, config, relative) {
+async function revealInSourceExplorer(source, base, config, target) {
   const { CommandsRegistry } = source.CommandsRegistry ? source : await import(base + "/out/vs/platform/commands/common/commands.js");
   const { IWorkbenchLayoutService } = source.IWorkbenchLayoutService ? source : await import(base + "/out/vs/workbench/services/layout/browser/layoutService.js");
   const id = "_minicode.resolveExplorerResource." + crypto.randomUUID();
   const resolver = CommandsRegistry.registerCommand(id, accessor => {
-    const workspace = accessor.get(IWorkbenchLayoutService).contextService.getWorkspace();
+    const { contextService } = accessor.get(IWorkbenchLayoutService);
+    const workspace = contextService.getWorkspace();
+    if (target.workspace) {
+      // A saved workspace may contain several folders, or just one nested
+      // folder. Its configuration URI identifies the live workbench page.
+      const uri = workspace.configuration;
+      if (uri?.scheme !== "vscode-remote" || uri.authority !== config.remoteAuthority || uri.path !== target.workspace
+        || uri.query || uri.fragment) throw new Error("The original Code workspace changed.");
+      const resource = uri.with({ path: target.path });
+      if (!contextService.isInsideWorkspace(resource)) throw new Error("The resource is outside the original Code workspace.");
+      return resource;
+    }
     const folder = workspace.folders[0];
-    if (workspace.folders.length !== 1 || folder.uri.scheme !== "vscode-remote" || folder.uri.authority !== config.remoteAuthority
+    if (workspace.configuration || workspace.folders.length !== 1 || folder.uri.scheme !== "vscode-remote" || folder.uri.authority !== config.remoteAuthority
       || folder.uri.path !== config.folderUri?.path) throw new Error("The original Code workspace changed.");
-    return folder.toResource(relative);
+    return folder.toResource(target.relative);
   });
   let resource;
   try { resource = await source.commands.executeCommand(id); }
@@ -1658,8 +1669,11 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       ...(request.endLine !== undefined ? { endLineNumber: request.endLine, endColumn: request.endColumn ?? 1 } : {}),
     };
     const reveal = request.revealInExplorer === true;
+    const target = reveal && (record.sourcePage?.saved
+      ? { workspace: record.sourcePage.saved, path: sourceFolderPath(request.path) }
+      : { relative: path.relative(record.workspaceRoot, request.path).split(path.sep).join("/") });
     const action = reveal
-      ? `await (${revealInSourceExplorer.toString()})(source, base, config, ${JSON.stringify(path.relative(record.workspaceRoot, request.path).split(path.sep).join("/"))});`
+      ? `await (${revealInSourceExplorer.toString()})(source, base, config, ${JSON.stringify(target)});`
       : `await source.commands.executeCommand('_workbench.open', {
           scheme: 'vscode-remote', authority: config.remoteAuthority, path: ${JSON.stringify(request.path)}
         }, [undefined, ${JSON.stringify(options)}]);`;

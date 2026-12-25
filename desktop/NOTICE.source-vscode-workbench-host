@@ -135,6 +135,16 @@ original editorService. No page reload or parallel editor service is introduced.
 The parent IPC admits canonical trusted files and fixed selection/preview/focus
 fields; hidden, switched and closed native owners reject late results.
 
+For a saved workspace, the original revealInExplorer handler in
+src/vs/workbench/contrib/files/browser/fileCommands.ts checks the live
+IWorkspaceContextService.isInsideWorkspace and calls ExplorerService.select.
+ConfigurationService in src/vs/workbench/services/configuration/browser/
+configurationService.ts delegates membership to Workspace.getFolder in
+src/vs/platform/workspace/common/workspace.ts. The host resolves the admitted
+path using the matching workbench configuration URI and URI.with in
+src/vs/base/common/uri.ts. The original workspace owns its current folders
+and display names. No member root is admitted to MiniCode by this lookup.
+
 The original HTML load completes before all source workbench services restore.
 The host waits through the existing public env.retrievePerformanceMarks facade
 in src/vs/workbench/browser/web.factory.ts and web.main.ts before presenting a
