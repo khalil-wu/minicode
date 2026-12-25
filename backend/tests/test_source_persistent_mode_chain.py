@@ -286,6 +286,65 @@ async def test_persistent_sleep_wake_or_interrupt_and_cold_replay(tmp_path, monk
             assert after["content"][0]["text"] == "Continue."
 
 
+@pytest.mark.asyncio
+async def test_interrupted_exec_command_replays_elapsed_seconds_after_restart(tmp_path, monkeypatch):
+    """Codex core/src/tools/parallel.rs:374–427,497–506 with an executing child."""
+    from backend.tests.test_yielding_commands import python_command
+
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    command = python_command("from pathlib import Path; import time; Path('ready').touch(); time.sleep(10)")
+
+    async def respond(request, _, writer):
+        if request.index == 1:
+            frames = _provider_tool_item(1, {"type": "function_call", "id": "fn1", "call_id": "cmd1",
+                "status": "completed", "name": "exec_command", "arguments": json.dumps({
+                    "cmd": command, "yield_time_ms": 10000, "login": False})})
+        else:
+            frames = _provider_final(f"resp{request.index}", "Done.")
+        await send_sse(writer, frames)
+
+    async with http_endpoint(respond) as endpoint:
+        _write_phase_settings(settings, workspace, endpoint)
+        async with _permission_socket(workspace, store) as (rpc, receive, _, events):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture", model="gpt-5.5",
+                approvalPolicy="never", sandbox="danger-full-access"))["thread"]["id"]
+            clock = asyncio.get_running_loop().time
+            started = clock()
+            first = await rpc("turn/start", threadId=tid, effort="persistent", input=[{"type": "text", "text": "Begin."}])
+            async with asyncio.timeout(7):
+                while not (workspace / "ready").exists():
+                    await asyncio.sleep(.01)
+            await asyncio.sleep(.2)
+            assert await rpc("turn/interrupt", threadId=tid, turnId=first["turn"]["id"]) == {}
+            while not (ends := [e["params"]["turn"] for e in events if e.get("method") == "turn/completed"]):
+                await receive()
+            [done] = ends
+            elapsed = clock() - started
+            assert done["id"] == first["turn"]["id"] and done["status"] == "interrupted"
+            assert len(endpoint.requests) == 1
+        async with _permission_socket(workspace, store) as (rpc, receive, _, _):
+            [resumed] = (await rpc("thread/resume", threadId=tid))["thread"]["turns"]
+            assert resumed["status"] == "interrupted"
+            [command_item] = [i for i in resumed["items"] if i["type"] == "commandExecution"]
+            assert command_item["id"] == "cmd1" and command_item["source"] == "unifiedExecStartup"
+            await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "After restart."}])
+            while (end := await receive()).get("method") != "turn/completed":
+                pass
+            assert end["params"]["turn"]["status"] == "completed"
+    _, followup = endpoint.requests
+    items = followup.body["input"]
+    [output] = [i for i in items if i["type"] == "function_call_output"]
+    assert output["call_id"] == "cmd1"
+    match = re.fullmatch(r"Wall time: ([0-9]+[.][0-9]) seconds\naborted by user", output["output"])
+    assert match and .2 <= float(match[1]) <= elapsed + .05, output
+    call, _, aborted, resumed_input = items[items.index(output) - 1:items.index(output) + 3]
+    assert call["name"] == "exec_command" and call["call_id"] == "cmd1"
+    assert aborted["role"] == "user" and aborted["content"][0]["text"].startswith("<turn_aborted>")
+    assert resumed_input["role"] == "user" and resumed_input["content"][0]["text"] == "After restart."
+
+
 @pytest.mark.parametrize("native", [True, False])
 def test_same_slug_profiles_only_use_the_active_catalog(tmp_path, native):
     from backend.config_helpers import get_provider_profiles

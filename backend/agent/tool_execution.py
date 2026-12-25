@@ -1933,7 +1933,7 @@ async def run_tool_with_timeout(
                     and tool_ctx.result_sink is None and tool_ctx.source_for_call(tc.id).kind == "direct"
                     and not getattr(_tool_for_call(tc, tool_registry), "is_dynamic_tool", False)):
                 command = tc.name == "exec_command" and tc.native_namespace in ("", "functions")
-                message = (f"Wall time: {elapsed:.1f} seconds\naborted by user" if command
+                message = (f"Wall time: {cancelled_after_seconds:.1f} seconds\naborted by user" if command
                            else f"aborted by user after {cancelled_after_seconds:.1f}s")
                 tool_ctx.cancelled_tool_results.setdefault(tc.id, ToolResult(
                     content=message, status="cancelled", is_error=True,
