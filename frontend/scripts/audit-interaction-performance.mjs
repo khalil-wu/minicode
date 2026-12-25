@@ -90,9 +90,9 @@ async function handleProvider(request, response) {
   response.end("data: [DONE]\n\n");
 }
 
-const { ELECTRON_RUN_AS_NODE: ignoredNodeMode, ...environment } = process.env;
 const errors = [], wire = [], checks = [], measurements = [], logs = [];
 async function exercise(audit) {
+  const environment = await audit.launchEnvironment(profile);
   const app = await audit.launch(() => _electron.launch({
     executablePath: createRequire(path.join(root, "desktop/package.json"))("electron"),
     args: [entry], cwd: path.join(root, "desktop"),
@@ -266,4 +266,4 @@ async function report(error, closed) {
   ]);
 }
 
-await runAudit(import.meta.url, { setup, exercise, report });
+await runAudit(import.meta.url, { evidence, externalProfile: process.argv[4], setup, exercise, report });

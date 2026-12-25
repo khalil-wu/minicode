@@ -44,12 +44,11 @@ async function setup(audit) {
   for (let index = 0; index < 30; index++) await writeFile(path.join(sourceHome, ".claude", "commands", `audit-${String(index).padStart(2, "0")}.md`), `---\ndescription: Actual audit command ${index}\n---\nRead fixture ${index}.\n`);
 
   const { providerUrl, backendPort } = await audit.serve(handleProvider);
-  const { ELECTRON_RUN_AS_NODE: _nodeMode, ...environment } = process.env;
+  const environment = await audit.launchEnvironment(profile, sourceHome);
   launchOptions = {
     executablePath: createRequire(path.join(root, "desktop/package.json"))("electron"),
     args: [path.join(root, "desktop/main.js")], cwd: path.join(root, "desktop"),
     env: { ...environment, MINICODE_USER_DATA_DIR: profile, MINICODE_BACKEND_PORT: String(backendPort), MINICODE_FRONTEND_URL: "",
-      HOME: sourceHome, USERPROFILE: sourceHome,
       MINICODE_DISABLE_HARDWARE_ACCELERATION: "1", MINICODE_DISABLE_CHROMIUM_SANDBOX: "1",
       MINICODE_SYSTEM_CONFIG_FILE: path.join(profile, "absent-system.toml"), MINICODE_REQUIREMENTS_FILE: path.join(profile, "absent-requirements.toml"),
       MINICODE_MANAGED_SETTINGS_DIR: path.join(profile, "managed"), LLM_PROVIDER: "custom", CUSTOM_API_KEY: "controlled-loopback-key",
@@ -1182,4 +1181,4 @@ async function exercise(audit) {
   assert.equal(pageErrors.length, 0, JSON.stringify(pageErrors));
 }
 
-await runAudit(import.meta.url, { setup, exercise, diagnose, report, timeoutMs: 180000 });
+await runAudit(import.meta.url, { evidence, setup, exercise, diagnose, report, timeoutMs: 180000 });
