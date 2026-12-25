@@ -146,31 +146,33 @@ function NativeConversationMenu({ anchor, position, show, menu, onClose }: {
 export const ConversationMenuSurface = (props: ConversationMenuProps) => {
   const {
     anchor, position, nativeMenu, onNativeMenuFallback, focusFirst = true, menuId, conversationId, conversationType, environment, archived, canCopy, isIsolated,
-    selected, currentProject = "", projectOptions = [], onProjectChange,
+    selected, currentProject = "",
     sectionOptions = [], currentSection, onSectionChange, onNewSection,
     onRename, onCopy, onCopyLink, onCopyMarkdown, onFork, onDelete, onClose,
   } = props;
   // h95v.n keeps only selection-aware handlers. Never fall through to a
   // single-thread operation when a batch action is unavailable.
-  const { pinned, hasUnreadTurn, onPin, onReadState, onArchive } = selected ?? props;
+  const { pinned, hasUnreadTurn, onPin, onReadState, onArchive, projectOptions = [], onProjectChange } = selected ?? props;
   const { t: tr, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   const shortcutBindings = useAppStore(state => state.shortcutBindings);
 
   const canOpenWindow = !selected && canOpenThreadWindow({ archived, conversationType, environment });
-  const otherProjects = projectOptions.filter((project) => project.id !== currentProject);
+  const otherProjects = selected ? projectOptions : projectOptions.filter((project) => project.id !== currentProject);
+  const canRemoveProject = selected ? selected.canRemoveProject : Boolean(currentProject);
   const currentProjectName = currentProject
     ? (projectOptions.find((project) => project.id === currentProject)?.name ?? currentProject)
     : "";
   const assignedSection = sectionOptions.find((section) => section.id === currentSection);
-  const projectItems = [
+  const projectItems = !onProjectChange ? [] : [
     ...otherProjects.map((project) => ({
       label: project.name,
       onClick: () => onProjectChange(project.id),
     })),
-    ...(currentProject && otherProjects.length > 0 ? [{ label: "", separator: true }] : []),
-    ...(currentProject ? [{
-      label: formatMessage({ id: "sidebar.threadProject.removeFromProject" }, { projectName: currentProjectName }),
+    ...(canRemoveProject && otherProjects.length > 0 ? [{ label: "", separator: true }] : []),
+    ...(canRemoveProject ? [{
+      label: selected ? formatMessage({ id: "sidebar.threadProject.removeSelectionFromProjects" })
+        : formatMessage({ id: "sidebar.threadProject.removeFromProject" }, { projectName: currentProjectName }),
       icon: icons.removeProject,
       onClick: () => onProjectChange(""),
     }] : []),
@@ -196,7 +198,7 @@ export const ConversationMenuSurface = (props: ConversationMenuProps) => {
         ...threadMenuShortcut(shortcutBindings.openThreadInNewWindow, "", "W"),
         onClick: () => void openThreadWindow(conversationId),
       }] : []),
-      ...(!selected && projectItems.length > 0 ? [{
+      ...(projectItems.length > 0 ? [{
         label: formatMessage({ id: "threadHeader.moveToProject" }),
         icon: icons.project,
         submenu: projectItems,
