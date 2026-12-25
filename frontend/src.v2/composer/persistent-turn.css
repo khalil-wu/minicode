@@ -1,0 +1,67 @@
+/* Desktop Cpc6.t3, tK and tB. See chat/NOTICE.source-sleep-item. */
+.persistent-turn-progress {
+  position: relative;
+  flex-shrink: 0;
+  width: 100%;
+  min-height: 32px;
+  padding-bottom: 4px;
+}
+.persistent-turn-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  gap: 8px;
+  padding-bottom: 4px;
+}
+.persistent-turn-row > .turn-plan-progress { min-width: 0; margin: 0; }
+.persistent-turn-timer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-sm);
+  line-height: 20px;
+  color: var(--text-primary);
+  white-space: nowrap;
+  user-select: none;
+}
+.persistent-turn-time {
+  max-height: 1lh;
+  overflow: hidden;
+  white-space: normal;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.persistent-turn-icon {
+  position: relative;
+  display: block;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+}
+.persistent-turn-icon[data-animated] { color: light-dark(#532d8d, #be95fa); }
+.persistent-turn-icon svg { display: block; }
+:root[data-reduced-motion="false"] .persistent-turn-outline { opacity: .48; }
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduced-motion]) .persistent-turn-outline { opacity: .48; }
+}
+.persistent-turn-trace {
+  width: calc(100% * var(--frame-count));
+  stroke-dasharray: 22 78;
+  animation: persistent-turn-trace 2s steps(var(--frame-count), end) infinite;
+  animation-play-state: var(--decorative-animation-play-state, running);
+  display: flex;
+  position: absolute;
+  inset: 0 auto 0 0;
+}
+.persistent-turn-trace > svg { width: calc(100% / var(--frame-count)); flex: none; height: 100%; }
+:root[data-reduced-motion="true"] .persistent-turn-trace { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-reduced-motion]) .persistent-turn-trace { display: none; }
+}
+@container style(--decorative-animation-play-state: paused) {
+  .persistent-turn-trace { display: none; }
+}
+@keyframes persistent-turn-trace { to { transform: translate(-100%); } }

@@ -1459,5 +1459,10 @@
   "settings.general.enterBehavior.saveError": "无法保存发送快捷键设置",
   "settings.keyboardShortcuts.multilineSubmit": "使用 Enter 发送单行消息，或使用 {shortcut} 发送多行消息",
   "codex.command.composer.submit": "发送消息",
-  "codex.commandDescription.composer.submit": "发送当前编辑器中的消息"
+  "codex.commandDescription.composer.submit": "发送当前编辑器中的消息",
+  "composer.persistentSleeping": "休眠中",
+  "composer.persistentSleeping.remaining": "休眠中（剩余 {time}）",
+  "composer.persistentWorking": "处理中",
+  "composer.persistentWorking.elapsed": "处理中 {time}",
+  "composer.placeholder.persistentSleeping": "发送消息以唤醒 {productName}"
 }

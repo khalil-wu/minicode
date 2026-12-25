@@ -71,7 +71,8 @@ const flushLiveBuffers = ({ textStreamBuffer, thinkingStreamBuffer, toolOutputBu
   textStreamBuffer.flush();
 };
 
-const applyBatchedToolOutputChunk = (batch: ToolOutputStreamChunk) => {
+// useWebSocket creates its buffer while the store modules are initializing.
+function applyBatchedToolOutputChunk(batch: ToolOutputStreamChunk) {
   const s = useAppStore.getState();
   const { conversationId, messageId, scope, seq } = batch;
   if (batch.kind === "tool_output_delta") {
@@ -158,7 +159,7 @@ const applyBatchedToolOutputChunk = (batch: ToolOutputStreamChunk) => {
       ...(commandResolution?.reason ? { projection_reason: commandResolution.reason } : {}),
     },
   );
-};
+}
 
 export function createToolOutputStreamBuffer(
   onFlush: (batch: ToolOutputStreamChunk) => void = applyBatchedToolOutputChunk,
@@ -1005,9 +1006,17 @@ const applyChatStreamEvent = (
   const { textStreamBuffer, thinkingStreamBuffer } = handlers;
   const s = useAppStore.getState();
   if (conversationId && e.type !== "done" && e.type !== "error") {
-    adoptGeneratedConversation(conversationId, eventMessageId(e));
-    activateQueuedTurnFromFirstStreamEvent(conversationId, eventMessageId(e));
-    s.bindStreamingTurn(conversationId, eventMessageId(e), eventTurnId(e));
+    const messageId = eventMessageId(e);
+    adoptGeneratedConversation(conversationId, messageId);
+    activateQueuedTurnFromFirstStreamEvent(conversationId, messageId);
+    // ejvA.f / Nog0.U use local receipt for first work, never for the sleep deadline.
+    // A standalone compaction is a system item, with no assistant clock to bind.
+    const itemEvent = e.type === "item.started" || e.type === "item.completed";
+    if (!itemEvent || messageId) {
+      const workItem = itemEvent && e.item && e.item.type !== "user_message" && !isReplayedChatEvent(e);
+      s.bindStreamingTurn(conversationId, messageId, eventTurnId(e), undefined, undefined,
+        workItem ? Date.now() : undefined);
+    }
   }
   if ((e.type === "item.started" || e.type === "item.completed") && e.item?.type === "sleep") {
     const messageId = eventMessageId(e);

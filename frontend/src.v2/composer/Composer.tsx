@@ -56,6 +56,7 @@ import {
   parseDraggedWorkspaceFilePayload,
   type ComposerDragKind,
 } from "./pastedText";
+import { PersistentTurnProgress, usePersistentTurn } from "./PersistentTurn";
 import { TurnPlanProgress } from "../chat/components/TurnPlanProgress";
 import { MessageQuote } from "../chat/components/MessageQuote";
 import { SelectionQuoteStrip } from "../chat/SelectedTextOverlay";
@@ -348,7 +349,8 @@ function recordThreadDrop(owner: string, conversationId: string | null, added: T
 export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
   useEffect(installQueuedEditRecovery, []);
   useEffect(installRetainedInputEditRecovery, []);
-  const { t: tr, locale } = useI18n();
+  const { t: tr, locale, formatMessage } = useI18n();
+  const persistentTurn = usePersistentTurn(minimal);
   const draft = useAppStore((s) => s.draft);
   const richDraft = useAppStore(s => s.richDraft);
   const setDraft = useAppStore((s) => s.setDraft);
@@ -3105,7 +3107,11 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
 
   return (
     <>
-      {!minimal && <TurnPlanProgress wide={wideMode} />}
+      {persistentTurn ? (
+        <PersistentTurnProgress turn={persistentTurn}>
+          {!hasPendingApproval && <TurnPlanProgress wide={wideMode} />}
+        </PersistentTurnProgress>
+      ) : !minimal && <TurnPlanProgress wide={wideMode} />}
       {!minimal && Boolean(
         subagents.length > 0
         || showWorktreeSuggestionBanner
@@ -3285,7 +3291,9 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
           const last = useAppStore.getState().selectedSkills.at(-1);
           if (last) removeSelectedSkill(last.name);
         }}
-        placeholder={selectedSlashCommand ? tr("补充指令…") : conversationId !== null ? tr("和 MiniCode 一起工作") : tr("随心输入")}
+        placeholder={persistentTurn?.isSleeping
+          ? formatMessage({ id: "composer.placeholder.persistentSleeping" }, { productName: "MiniCode" })
+          : selectedSlashCommand ? tr("补充指令…") : conversationId !== null ? tr("和 MiniCode 一起工作") : tr("随心输入")}
         ghostPrediction={ghostPrediction}
         onAcceptGhostPrediction={() => {
           if (!ghostPrediction) return;

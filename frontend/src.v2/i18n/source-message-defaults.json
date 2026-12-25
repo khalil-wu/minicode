@@ -1455,5 +1455,10 @@
   "settings.general.enterBehavior.saveError": "Could not save send shortcut",
   "settings.keyboardShortcuts.multilineSubmit": "Use Enter to send a single line or {shortcut} to send a multiline message",
   "codex.command.composer.submit": "Send message",
-  "codex.commandDescription.composer.submit": "Send the current composer message"
+  "codex.commandDescription.composer.submit": "Send the current composer message",
+  "composer.persistentSleeping": "Sleeping",
+  "composer.persistentSleeping.remaining": "Sleeping {time}",
+  "composer.persistentWorking": "Working",
+  "composer.persistentWorking.elapsed": "Working {time}",
+  "composer.placeholder.persistentSleeping": "Send a message to wake {productName} up"
 }

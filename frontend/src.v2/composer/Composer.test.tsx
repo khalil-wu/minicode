@@ -274,6 +274,38 @@ describe("Composer goal bar", () => {
     else Reflect.deleteProperty(Element.prototype, "getAnimations");
   });
 
+  it("owns the wake hint and timer together through input, adjacent plan progress, and early wake", () => {
+    const previous = useAppStore.getState();
+    const sleep = { type: "sleep" as const, id: "sleep1", durationMs: 120_000, startedAtMs: Date.now(), completedAtMs: null };
+    const answer = { id: "run-answer", turnId: "turn", role: "assistant" as const, timestamp: 100, artifacts: [],
+      content: "", isStreaming: true, requestedReasoningEffort: "persistent", blocks: [sleep] };
+    useAppStore.setState({ conversationId: "timer-owner", currentModel: "test", draft: "", messages: [answer], isStreaming: true,
+      effortLevel: "low", plan: { threadId: "timer-owner", turnId: "turn", plan: [{ step: "Wait", status: "in_progress" }] } });
+    try {
+      const view = render(<Composer />);
+      const input = screen.getByLabelText("composer") as HTMLTextAreaElement;
+      expect(input.placeholder).toBe("发送消息以唤醒 MiniCode");
+      const timer = screen.getByRole("timer");
+      expect(timer.textContent).toContain("休眠中");
+      expect(timer.parentElement?.querySelector(".turn-plan-pill")).toBeTruthy();
+      fireEvent.change(input, { target: { value: "keep draft" } });
+      act(() => useAppStore.getState().recordSleepItem({ ...sleep, completedAtMs: Date.now() }, "timer-owner", "run-answer", "turn"));
+      expect(screen.getByRole("timer").textContent).toBe("处理中");
+      expect(input.placeholder).toBe("和 MiniCode 一起工作");
+      expect(input.value).toBe("keep draft");
+      act(() => useAppStore.setState({ messages: [answer], pendingConversationSwitchId: "next" }));
+      expect(screen.queryByRole("timer")).toBeNull();
+      expect(input.placeholder).toBe("和 MiniCode 一起工作");
+      act(() => useAppStore.setState({ pendingConversationSwitchId: null }));
+      view.rerender(<Composer minimal />);
+      expect(screen.queryByRole("timer")).toBeNull();
+      expect(screen.queryByPlaceholderText("发送消息以唤醒 MiniCode")).toBeNull();
+    } finally {
+      cleanup();
+      useAppStore.setState(previous, true);
+    }
+  });
+
   it("retires a recalled failed input through its new submission and restores the newer draft", async () => {
     useAppStore.setState({ conversationId: "retry-owner", workingDirectory: "", draft: "keep newer draft", richDraft: undefined,
       attachments: [], selectedMentions: [], selectedSkills: [], quotedMessage: null, isConnected: true, isStreaming: false,
