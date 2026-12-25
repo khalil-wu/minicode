@@ -198,3 +198,32 @@ async def test_interleaved_native_items_and_legacy_preamble_keep_their_positions
         assert "summary" not in reasoning
     finally:
         await adapter.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("compacted", [False, True])
+@pytest.mark.parametrize("typed", [False, True])
+async def test_search_pairing_across_messages_and_compaction(compacted, typed):
+    adapter = OpenAIAdapter(LLMSettings(api_key="fixture", wire_api="responses"))
+    try:
+        call = {"type": "tool_search_call", "call_id": "search", "execution": "client",
+                "arguments": {"query": "inspect"}}
+        source = call
+        if compacted:
+            source = {"type": "responses_compaction", "origin": adapter.native_context_origin,
+                      "output": [{"type": "compaction", "encrypted_content": "fixture"}, call]}
+        messages = [LLMMessage(role="assistant", content="", provider_items=[source]),
+                    LLMMessage(role="assistant", content="Still looking"),
+                    LLMMessage(role="tool", content="legacy", tool_call_id="search")]
+        tools = [{"type": "function", "name": "inspect"}] if typed else []
+        if typed:
+            messages.append(LLMMessage(role="tool", content="", tool_call_id="search", tool_search_output=tools))
+        original = deepcopy(messages)
+        replay = adapter._build_responses_input(messages)
+        outputs = [item for item in replay if item.get("call_id") == "search" and item != call]
+        assert outputs == [{"type": "tool_search_output", "call_id": "search", "status": "completed",
+                            "execution": "client", "tools": tools}]
+        assert replay.index(outputs[0]) == replay.index(call) + (2 if typed else 1)
+        assert messages == original
+    finally:
+        await adapter.aclose()
