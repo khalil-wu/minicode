@@ -438,15 +438,25 @@ async def test_snapshot_index_cleanup_error_retains_original_callback_owner(edit
 
 @pytest.mark.parametrize("executor_host", ["source"], indirect=True)
 @pytest.mark.parametrize("symbolic_link", [False, True])
+@pytest.mark.parametrize("index_only", [False, True])
 @pytest.mark.asyncio
-async def test_snapshot_preserves_git_executable_mode_and_real_symbolic_link(editor_server, symbolic_link):
+async def test_snapshot_preserves_git_executable_mode_and_real_symbolic_link(editor_server, symbolic_link, index_only):
     server = editor_server
     async with capture_workspace_execution(server.session, server.params["conversation_id"]) as context:
         async with ExecutorEditorService(context, application_config=server.session.config) as service:
             linked = await _prepare(server, service)
             await _git(service, "update-index", "--chmod=+x", "tracked.txt", cwd=linked)
             await _git(service, "-c", "user.name=Owned Test", "-c", "user.email=owned@test.invalid", "commit", "-m", "Executable baseline", cwd=linked)
+            # update-index changes the index alone. Materialize the executable
+            # when Git tracks disk modes, and also exercise index-only recovery.
+            if index_only:
+                await _git(service, "config", "core.filemode", "false", cwd=linked)
+            tracks_mode = await _git(service, "config", "--bool", "--default=true", "--get", "core.filemode", cwd=linked) == "true"
             local_link = server.host.workspace / ".minicode/worktrees/owned/link.txt"
+            local_file = local_link.with_name("tracked.txt")
+            if tracks_mode:
+                await _git(service, "checkout-index", "--force", "--", "tracked.txt", cwd=linked)
+                assert local_file.stat().st_mode & 0o111
             if symbolic_link:
                 try:
                     os.symlink("tracked.txt", local_link)
@@ -455,6 +465,8 @@ async def test_snapshot_preserves_git_executable_mode_and_real_symbolic_link(edi
                         pytest.skip("Windows user lacks symbolic-link creation privilege; no ACL or account was changed")
                     raise
             await service.write_bytes(linked.joinpath("tracked.txt"), b"mode and link recovery\n")
+            if tracks_mode:
+                assert local_file.stat().st_mode & 0o111
             removed = await executor_worktree_action(service, "remove", path=linked.uri, force=True)
             assert removed["removed"], removed
             tree = await _git(service, "ls-tree", "-r", removed["snapshot_ref"])
@@ -465,6 +477,8 @@ async def test_snapshot_preserves_git_executable_mode_and_real_symbolic_link(edi
             assert restored["restored"], restored
             if symbolic_link:
                 assert local_link.is_symlink() and os.readlink(local_link) == "tracked.txt"
+            if tracks_mode:
+                assert local_file.stat().st_mode & 0o111
             assert await service.read_bytes(linked.joinpath("tracked.txt")) == b"mode and link recovery\n"
 
 
