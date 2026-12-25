@@ -48,7 +48,9 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 from backend.agent.conversation_query_guard import conversation_query_guards
-from backend.app_server.thread_rollout import record_fork_metadata, rollout_path
+from backend.app_server.thread_rollout import (
+    record_fork_metadata, rollout_path, session_source, session_source_kind, thread_source_label,
+)
 from backend.agent.message import MESSAGE_PHASES, UserCommand
 from backend.async_cleanup import (
     CANCELLATION_DRAIN_TIMEOUT_SECONDS,
@@ -90,7 +92,7 @@ from .fs_watch import FsWatchManager
 from .outgoing import OutgoingMessageQueue
 from .request_serialization import RequestSerializationQueues
 from .additional_context import decode_additional_context, validate_additional_context_names
-from .thread_items import history_mode, is_local_thread
+from .thread_items import has_materialized_history, history_mode, is_local_thread, required_string
 from .thread_turns import TurnHistory, record_turn_cut, validate_resume_page, validate_start_history_mode, validate_turn_list
 from .token_usage_replay import restored_token_usage, retain_token_counts
 from .remote_control import normalize_params as normalize_remote_control_params
@@ -427,31 +429,8 @@ def _ensure_valid_relation_thread_id_format(value: str, *, label: str) -> str:
 
 
 def _thread_source_matches_kinds(row: Any, allowed_kinds: set[str]) -> bool:
-    src = str(getattr(row, "thread_source", "") or "").strip().lower()
-    if src == "cli":
-        return "cli" in allowed_kinds
-    if src == "vscode":
-        return "vscode" in allowed_kinds
-    if src == "exec":
-        return "exec" in allowed_kinds
-    if src in {"", "user", "appserver", "app_server", "mcp"}:
-        return "appServer" in allowed_kinds
-    if src in {"subagent", "sub_agent"}:
-        if "subAgent" in allowed_kinds:
-            return True
-        has_parent = bool(str(getattr(row, "parent_conversation_id", "") or "").strip())
-        return ("subAgentThreadSpawn" in allowed_kinds) if has_parent else ("subAgentOther" in allowed_kinds)
-    if src in {"subagentreview", "subagent_review", "subagent:review", "review"}:
-        return "subAgent" in allowed_kinds or "subAgentReview" in allowed_kinds
-    if src in {"subagentcompact", "subagent_compact", "subagent:compact"}:
-        return "subAgent" in allowed_kinds or "subAgentCompact" in allowed_kinds
-    if src in {"subagentthreadspawn", "subagent_thread_spawn", "subagent:thread_spawn"}:
-        return "subAgent" in allowed_kinds or "subAgentThreadSpawn" in allowed_kinds
-    if src in {"subagentother", "subagent_other", "subagent:other"} or src.startswith("subagent"):
-        return "subAgent" in allowed_kinds or "subAgentOther" in allowed_kinds
-    if src == "unknown":
-        return "unknown" in allowed_kinds
-    return "unknown" in allowed_kinds
+    kind = session_source_kind(row)
+    return kind in allowed_kinds or (kind.startswith("subAgent") and "subAgent" in allowed_kinds)
 
 
 def _is_interactive_thread_source(row: Any) -> bool:
@@ -945,6 +924,7 @@ def _serialize_thread(
         "parentThreadId": parent if spawned else None,
         "ephemeral": bool(getattr(summary_or_record, "ephemeral", False)),
         "historyMode": history_mode(summary_or_record),
+        "threadSource": thread_source_label(summary_or_record),
         "turns": [],
         "name": name,
         "preview": preview,
@@ -5154,6 +5134,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         preview_override: str | None = None,
         store_id: str | None = None,
         section_map: Mapping[str, tuple[dict[str, Any], int | None]] | None = None,
+        summary_lookup: Callable[[str], Any] | None = None,
     ) -> dict[str, Any]:
         section, section_entered_at = self._resolve_thread_section(
             summary_or_record,
@@ -5167,6 +5148,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             section=section,
             section_entered_at=section_entered_at,
         )
+        thread["source"] = session_source(summary_or_record, summary_lookup or self.repository.get_conversation_summary)
         thread["path"] = None if thread["ephemeral"] else str(rollout_path(store_id or self._store_id(), thread["id"]))
         return thread
 
@@ -6791,6 +6773,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
     async def handle_thread_start(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         self._ensure_not_draining()
         validate_start_history_mode(params)
+        thread_source = required_string(params, "threadSource") if params.get("threadSource") is not None else None
         ephemeral = params.get("ephemeral")
         if ephemeral is not None and not isinstance(ephemeral, bool):
             from .thread_items import invalid_type
@@ -6858,6 +6841,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
         explicit_title = str(params.get("name") or params.get("title") or "").strip()
         if explicit_title and explicit_title in _DEFAULT_UNTITLED_THREAD_TITLES:
             initial_snapshot["app_server_meta"] = {"explicit_name": True}
+        if thread_source is not None:
+            initial_snapshot.setdefault("app_server_meta", {})["thread_source"] = thread_source
         record = await to_thread_cancel_safe(
             self.repository.create_conversation,
             title=explicit_title or "New thread",
@@ -7158,12 +7143,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 and raw_history_mode.strip().lower() == "paginated"
             )
         )
-        raw_thread_source = params.get("threadSource")
-        thread_source: str | None = None
-        if raw_thread_source is not None:
-            if not isinstance(raw_thread_source, str) or not raw_thread_source.strip():
-                raise JsonRpcError(INVALID_PARAMS, "threadSource must be a non-empty string")
-            thread_source = raw_thread_source.strip()
+        thread_source = required_string(params, "threadSource") if params.get("threadSource") is not None else None
         fork_settings_updates: dict[str, Any] = {}
         if "approvalsReviewer" in params and params.get("approvalsReviewer") is not None:
             raw_reviewer = params.get("approvalsReviewer")
@@ -7261,12 +7241,20 @@ class AppServerService(AppServerExtendedHandlersMixin):
         # An ordinary fork of an attached thread retains the last hidden boundary even
         # when the repository materializes its history and replaces parent_message_index.
         history_start = _thread_history_start(source)
-        if history_start and not attach_to_source:
+        keep_boundary = history_start and not attach_to_source
+        if keep_boundary or thread_source is not None or thread_source_label(source) is not None:
             if snapshot_override is None:
                 snapshot_override = dict(source.context_snapshot or {})
-            snapshot_override["app_server_meta"] = {
-                **(snapshot_override.get("app_server_meta") or {}), "history_page_start": history_start,
-            }
+            meta = dict(snapshot_override.get("app_server_meta") or {})
+            if keep_boundary:
+                meta["history_page_start"] = history_start
+            # The fork has its own analytics label. It cannot set the stored
+            # session identity used by subagent routing and read receipts.
+            if thread_source is None:
+                meta.pop("thread_source", None)
+            else:
+                meta["thread_source"] = thread_source
+            snapshot_override["app_server_meta"] = meta
         merged_selection = (
             {**(dict(source.model_selection or {})), **model_updates}
             if model_updates
@@ -7292,7 +7280,6 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 attach_to_source=attach_to_source,
                 ephemeral=ephemeral,
                 shallow=shallow,
-                thread_source=thread_source,
                 transcript_override=transcript_override,
                 context_snapshot_override=snapshot_override,
                 clear_compaction=clear_compaction,
@@ -8042,12 +8029,16 @@ class AppServerService(AppServerExtendedHandlersMixin):
             result: list[dict[str, Any]] = []
             read_states: dict[str, dict[str, Any]] = {}
             store_id = self._store_id()
+            summaries = {row.id: row for row in rows} if any(
+                session_source_kind(row) == "subAgentThreadSpawn" for _, _, row in page_entries
+            ) else {}
             for _val, rid, row in page_entries:
                 result.append(
                     self._serialize_thread_for_service(
                         row,
                         preview_override=_preview_for_row(row),
                         store_id=store_id,
+                        summary_lookup=summaries.get,
                         section_map=section_map,
                     )
                 )
@@ -8094,13 +8085,18 @@ class AppServerService(AppServerExtendedHandlersMixin):
             raise JsonRpcError(INVALID_REQUEST, "ephemeral threads do not support includeTurns")
         if include_turns:
             record = await self._reconcile_thread_command_executions(record) or record
+        active = self._active_turn_ids_for(record.id)
         response: dict[str, Any] = {
             "thread": self._serialize_thread_for_service(
                 record,
                 include_turns=include_turns,
-                active_turn_ids=self._active_turn_ids_for(record.id),
+                active_turn_ids=active,
             )
         }
+        # A stored legacy view lacks the label. Resume still uses the original
+        # session configuration, as does read before the first turn is stored.
+        if history_mode(record) == "legacy" and has_materialized_history(record, active):
+            response["thread"]["threadSource"] = None
         owner = self._thread_runtimes.get((self._store_id(), tid))
         response["thread"]["status"] = (copy.deepcopy(self._thread_status_cache.get(tid, {"type": "idle"}))
                                         if tid in self._loaded_threads else {"type": "notLoaded"})

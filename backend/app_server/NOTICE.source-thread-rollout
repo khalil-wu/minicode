@@ -19,3 +19,14 @@ and refers to the repository's inherited history. Path lookup only accepts
 journal identities belonging to this repository. It never loads an arbitrary
 client-supplied JSONL file. The journal layout and on-disk format remain
 MiniCode's own.
+
+The session source and optional analytics label follow protocol/src/protocol.rs
+(SessionSource, SubAgentSource and ThreadSource), app-server/src/lib.rs,
+app-server-protocol/src/protocol/v2/thread_data.rs and app-server/src/filters.rs.
+The read, list and resume projections follow thread_processor.rs
+(load_live_thread_view and thread_from_stored_thread), thread-store/src/local/
+helpers.rs and core/src/thread_manager.rs (StartThreadOptions::effective_sources).
+The standalone server uses VSCode as the default session source. MiniCode stores
+the optional label separately from the repository's routing and read-state role.
+A stored legacy read omits the label, as observed in the 0.174.0-alpha.17 and
+0.180.0-alpha.5.1 app servers. Resume restores the session configuration.
