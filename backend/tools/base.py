@@ -651,6 +651,11 @@ class ToolSchema:
                 "description": self.namespace_description,
                 "tool_name": self.namespace_tool_name,
             }
+        elif self.namespace_tool_name and self.namespace_tool_name != self.name:
+            # Retain the top-level wire identity for private registry aliases.
+            tool["_minicode_namespace"] = {
+                "name": "functions", "description": "", "tool_name": self.namespace_tool_name, "top_level": True,
+            }
         if self.namespace and not self.namespace_description_fallback:
             tool["_minicode_namespace"]["description_fallback"] = False
         if self.namespace and self.mcp_input_schema_max_bytes is not None:

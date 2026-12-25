@@ -86,3 +86,9 @@ including names containing double underscores. The legacy registry string
 is retained for unambiguous tools. Ambiguous namespaces use a private key
 and preserve the original provider and desktop identities. Unknown pairs
 return unsupported_tool_call_message without invoking a dynamic handler.
+
+Receiving-step clock collisions follow core/src/tools/registry.rs:582-615.
+The builtin wins for the exact (clock, sleep) or (clock, curr_time) pair
+when enabled. A literal top-level clock__sleep or clock__curr_time remains
+a separate external function. The private keys are stable across model
+changes and user-supplied denial aliases apply independently of these gates.

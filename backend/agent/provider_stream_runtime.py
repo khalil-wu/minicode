@@ -33,6 +33,7 @@ from backend.agent.turn_trace import turn_trace_shared
 from backend.agent.tool_stream_tracker import StreamingToolTracker
 from backend.llm.base import StreamEvent, StreamEventType, UsageInfo, safe_stream_chat_with_request_metadata
 from backend.tools.catalog import resolve_dynamic_tool_call
+from backend.tools.toolsets import ACTIVE_TOOLSET_POLICY_METADATA_KEY
 
 
 Degrade = Callable[..., AsyncIterator[AgentEvent | TurnTerminalProjection]]
@@ -48,6 +49,8 @@ async def stream_provider_response(
     """Consume one provider response, including bounded retries and recovery."""
 
     stream_state = StreamAttemptState()
+    step_policy = (getattr(tool_context, "metadata", None) or {}).get(ACTIVE_TOOLSET_POLICY_METADATA_KEY)
+    inactive_keys = getattr(step_policy, "inactive_registry_keys", frozenset())
     stream_state.private_tool_call_ids.update(m.tool_call_id for m in messages if m.private_model_only and m.tool_call_id)
     pending_tool_calls = stream_state.tool_calls
     usage = stream_state.usage
@@ -212,9 +215,11 @@ async def stream_provider_response(
                 event = wait_result.event
                 if event is None: raise RuntimeError("provider wait produced an empty event")
                 if event.tool_call_start is not None:
-                    event = replace(event, tool_call_start=resolve_dynamic_tool_call(event.tool_call_start, tool_registry))
+                    event = replace(event, tool_call_start=resolve_dynamic_tool_call(
+                        event.tool_call_start, tool_registry, inactive_keys=inactive_keys))
                 if event.tool_calls:
-                    event = replace(event, tool_calls=[resolve_dynamic_tool_call(call, tool_registry) for call in event.tool_calls])
+                    event = replace(event, tool_calls=[resolve_dynamic_tool_call(
+                        call, tool_registry, inactive_keys=inactive_keys) for call in event.tool_calls])
                 if event.usage is not None:
                     usage = event.usage
                     stream_state.usage = usage

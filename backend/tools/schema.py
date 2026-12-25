@@ -99,7 +99,9 @@ def code_mode_mcp_structured_content_schema(output_schema: Any) -> Any | None:
 def code_mode_tool_name(schema: dict[str, Any]) -> str:
     """Source tool-name composition and normalize_code_mode_identifier."""
     namespace = schema.get("_minicode_namespace")
-    if namespace is not None:
+    if namespace is not None and namespace.get("top_level"):
+        raw = namespace["tool_name"]
+    elif namespace is not None:
         prefix, leaf = namespace["name"], namespace["tool_name"]
         raw = prefix + ("" if prefix.endswith("_") or leaf.startswith("_") else "__") + leaf
     else:

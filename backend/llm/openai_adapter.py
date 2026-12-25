@@ -6945,7 +6945,7 @@ class OpenAIAdapter(LLMAdapter):
                 continue
             namespace = tool.get("_minicode_namespace")
             destination = result
-            if namespace is not None:
+            if namespace is not None and not namespace.get("top_level"):
                 from backend.tools.base import default_namespace_description
 
                 ns_name = str(namespace["name"])

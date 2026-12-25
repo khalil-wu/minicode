@@ -357,6 +357,80 @@ async def test_missing_top_level_name_does_not_call_the_namespaced_tool_or_emit_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("top,leaf,builtin", [
+    (True, False, False), (True, True, False), (True, False, True), (True, True, True), (False, False, True),
+])
+async def test_builtin_and_dynamic_clock_calls_dispatch_by_native_pair(tmp_path, monkeypatch, top, leaf, builtin):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    catalog = []
+    if top:
+        catalog.append({"name": "clock__sleep", "description": "Top-level sleep", "inputSchema": {}})
+    if leaf:
+        catalog.append({"namespace": "clock", "name": "sleep", "description": "External sleep", "inputSchema": {}})
+    names = [(None, "clock__sleep"), ("clock", "sleep")]
+    expected = ([names[0]] if top else []) + ([names[1]] if leaf and not builtin else [])
+
+    async def respond(request, _, writer):
+        if request.index <= len(names):
+            namespace, name = names[request.index - 1]
+            frames = _provider_tool_item(request.index, {"type": "function_call", "id": f"fn{request.index}",
+                "status": "completed", "call_id": f"call{request.index}", "name": name,
+                "arguments": '{"duration_ms":1}' if namespace else "{}", **({"namespace": namespace} if namespace else {})})
+        else:
+            frames = _provider_final(f"resp{request.index}", "Done.")
+        await send_sse(writer, frames)
+
+    async with http_endpoint(respond) as endpoint:
+        _write_phase_settings(settings, workspace, endpoint)
+        config = json.loads(settings.read_text())
+        if builtin:
+            config["features"]["sleep_tool"] = {"mode": "always_on"}
+        settings.write_text(json.dumps(config))
+        async with _permission_socket(workspace, store) as (rpc, receive, answer, events):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture", model="gpt-5.5",
+                             dynamicTools=catalog))["thread"]["id"]
+            await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Call both names."}])
+            handled = []
+            while (e := await receive()).get("method") != "turn/completed":
+                if e.get("method") == "item/tool/call":
+                    handled.append((e["params"].get("namespace"), e["params"]["tool"]))
+                    await answer(e, {"success": True, "contentItems": [{"type": "inputText", "text": "handled"}]})
+            assert e["params"]["turn"]["status"] == "completed"
+            assert handled == expected
+            for method in ("item/started", "item/completed"):
+                items = [e["params"]["item"] for e in events if e.get("method") == method
+                         and e["params"]["item"]["id"] in {"call1", "call2"}]
+                assert [i["type"] for i in items] == ["dynamicToolCall"] * len(expected) + (["sleep"] if builtin else [])
+                assert [(i.get("namespace"), i["tool"]) for i in items if i["type"] == "dynamicToolCall"] == expected
+        async with _permission_socket(workspace, store) as (rpc, receive, _, _):
+            [turn] = (await rpc("thread/resume", threadId=tid))["thread"]["turns"]
+            assert [i for i in turn["items"] if i["id"] in {"call1", "call2"}] == items
+            await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Continue."}])
+            while (end := await receive()).get("method") != "turn/completed":
+                pass
+            assert end["params"]["turn"]["status"] == "completed"
+    assert len(endpoint.requests) == 4
+    for request in endpoint.requests:
+        tools = request.body["tools"]
+        assert [t["description"] for t in tools if t.get("name") == "clock__sleep"] == (["Top-level sleep"] if top else [])
+        sleeps = [fn for t in tools if t.get("name") == "clock" for fn in t["tools"] if fn["name"] == "sleep"]
+        assert len(sleeps) == int(builtin or leaf)
+        if sleeps:
+            assert sleeps[0]["description"].startswith("Pause execution" if builtin else "External sleep")
+        if request.index >= 3:
+            inputs = request.body["input"]
+            assert [(i.get("namespace"), i["name"]) for i in inputs if i.get("type") == "function_call"] == names
+            first, second = [i["output"] for i in inputs if i.get("type") == "function_call_output"]
+            assert first == ("handled" if top else "unsupported call: clock__sleep")
+            if builtin:
+                assert second.endswith(" seconds\nSleep completed.")
+            else:
+                assert second == ("handled" if leaf else "unsupported call: clocksleep")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("duration", [1, 0])
 async def test_builtin_sleep_owns_its_item_and_restores_the_requested_duration(tmp_path, monkeypatch, duration):
     settings = _isolate_settings_env(monkeypatch, tmp_path)

@@ -11,6 +11,10 @@ if TYPE_CHECKING:
 
 BRIDGE_TOOL_NAMES = {"tool_search"}
 
+# Clock tools can be installed after thread/start by a receiving model's
+# capabilities. Reserve their flattened registry slots even across switches.
+CLOCK_TOOL_KEYS = {"clock__sleep": "clock.sleep", "clock__curr_time": "clock.curr_time"}
+
 
 def qualified_dynamic_name(namespace: str | None, name: str) -> str:
     """A registry-only key for a collision between different native ToolNames."""
@@ -21,12 +25,16 @@ def is_dynamic_alias_call(call: Any) -> bool:
     return bool(call.native_name and call.name == qualified_dynamic_name(call.native_namespace, call.native_name))
 
 
-def resolve_dynamic_tool_call(call: Any, registry: ToolRegistry) -> Any:
+def resolve_dynamic_tool_call(call: Any, registry: ToolRegistry, *, inactive_keys: frozenset[str] = frozenset()) -> Any:
     """Resolve deferred functions, which have no direct schema in the adapter."""
     if not call.native_name:
         return call
     namespace = call.native_namespace or "functions"
     tool = registry.get_tool(call.name)
+    if call.name in CLOCK_TOOL_KEYS and (namespace == "functions" or tool is None or call.name in inactive_keys):
+        # An unqualified clock__sleep is never a call to clock.sleep. A
+        # disabled builtin may have a dynamic replacement at the same pair.
+        return replace(call, name=qualified_dynamic_name(namespace, call.native_name))
     if tool is not None and not getattr(tool, "is_dynamic_tool", False):
         return call
     if tool is not None and (tool.dynamic_namespace or "functions", tool.dynamic_tool_name) == (namespace, call.native_name):

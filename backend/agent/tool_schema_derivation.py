@@ -10,7 +10,7 @@ from typing import Any
 from backend.permissions.checker import PermissionChecker
 from backend.permissions.context import PermissionContext
 from backend.tools.registry import ToolRegistry
-from backend.tools.catalog import canonicalize_tool_schemas
+from backend.tools.catalog import CLOCK_TOOL_KEYS, canonicalize_tool_schemas
 from backend.tools.toolsets import ToolsetPolicy
 from backend.tools.toolsets import SOURCE_MESSAGE_BOARD_TOOLS, SOURCE_V1_COORDINATION_TOOLS, SOURCE_V2_COORDINATION_TOOLS
 from backend.llm.provider_contracts import normalize_tool_mode
@@ -124,6 +124,7 @@ def effective_toolset_policy(
     """Build the one policy used by schema, discovery, and execution."""
 
     denied = set(disabled_tools)
+    inactive_keys = set()
     coordination_options = None
     spawn_model_catalog = None
     config = model_execution.config if model_execution is not None else config_snapshot
@@ -244,9 +245,14 @@ def effective_toolset_policy(
             "clock__sleep": SleepTool, "update_plan": UpdatePlanTool,
             **{name: (lambda name=name: GoalTool(name, config)) for name in ("create_goal", "get_goal", "update_goal")}}
         for name, available in source_utility_tool_gates(config, model=model_name, definition=model_info, is_subagent=is_subagent).items():
-            if not available:
+            if name in CLOCK_TOOL_KEYS:
+                # registry.rs registers a builtin before the external handler
+                # for the same pair. A feature gate targets one registry key,
+                # while a user denial must keep applying to legacy aliases.
+                inactive_keys.add(CLOCK_TOOL_KEYS[name] if available else name)
+            elif not available:
                 denied.add(name)
-            elif tool_registry.get_tool(name) is None:
+            if available and tool_registry.get_tool(name) is None:
                 register_selected(factories[name]())
     from backend.tools.web_tools import WebSearchTool
 
@@ -292,6 +298,7 @@ def effective_toolset_policy(
             and tool_registry.get_tool("web__run") is not None)
     policy = replace(
         (base_policy or ToolsetPolicy.default()).with_disabled_tools(denied),
+        inactive_registry_keys=frozenset(inactive_keys),
         realtime_service=realtime_service if not is_subagent else None,
         unified_exec_enabled=config.feature_flags.enabled("unified_exec", True) if config is not None else True,
         unified_exec_tty_enabled=config.feature_flags.enabled("unified_exec_tty", True) if config is not None else True,

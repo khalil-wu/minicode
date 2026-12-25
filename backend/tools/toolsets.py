@@ -137,6 +137,7 @@ class ToolsetPolicy:
     availability_filters: tuple[ToolAvailabilityFilter, ...] = ()
     # Ephemeral receiving-step facts. They are rebuilt from the actual
     # attachment snapshot and never restored from persisted model metadata.
+    inactive_registry_keys: frozenset[str] = frozenset()
     environment_count: int | None = None
     advertise_environment_tools: bool = True
     windows_shell_guidance: bool | None = None
@@ -385,6 +386,7 @@ class ToolsetPolicy:
                 ",".join(sorted(self.disabled_toolsets)),
                 ",".join(sorted(self.enabled_tools)),
                 ",".join(sorted(self.disabled_tools)),
+                "inactive_keys=" + ",".join(sorted(self.inactive_registry_keys)),
                 "deferred=1" if self.include_deferred_directly else "deferred=0",
                 "code_mode_only=1" if self.code_mode_only else "code_mode_only=0",
                 "code_mode_enabled=1" if self.code_mode_enabled else "code_mode_enabled=0",
@@ -454,6 +456,8 @@ class ToolsetPolicy:
     def is_execution_available(self, spec: ToolSpec) -> bool:
         """Apply capability restrictions independently of model exposure."""
 
+        if spec.name in self.inactive_registry_keys:
+            return False
         if spec.name in {"end_realtime_voice_call", "capture_screen_context", "transfer_voice_call"} and (self.realtime_service is None
                 or not self.realtime_service.active or not self.realtime_service.started or self.realtime_service.closing):
             return False

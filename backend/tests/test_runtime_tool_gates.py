@@ -249,6 +249,30 @@ def test_clock_and_sleep_share_source_model_and_feature_selection_with_execution
         assert (not toolset_policy_guard_reason(ToolCallEvent("clock", name, {}), registry, context)) == visible
 
 
+@pytest.mark.parametrize("leaf", ["sleep", "curr_time"])
+def test_clock_model_switch_reserves_only_the_exact_pair_and_retains_user_denials(leaf, artifacts):
+    from backend.app_server.dynamic_tools import dynamic_tool_registrations
+    from backend.app_server.turn_bridge import _dynamic_tool_declaration
+    from backend.tools.catalog import resolve_dynamic_tool_call
+
+    config = configured()
+    registry = installed(config, artifacts)
+    flat = f"clock__{leaf}"
+    for key, spec in dynamic_tool_registrations([{"name": flat}, {"namespace": "clock", "name": leaf}]):
+        registry.register(_dynamic_tool_declaration(spec, registered_name=key)(), owner="app_server_dynamic")
+    for supported in [("clock",), (), ("clock",)]:
+        policy = policy_for(registry, config, info=model_info(supported))
+        selected = flat if supported else f"clock.{leaf}"
+        for ns, name, key in [("clock", leaf, selected), ("", flat, f"functions.{flat}")]:
+            call = ToolCallEvent("call", flat, {}, native_namespace=ns, native_name=name)
+            resolved = resolve_dynamic_tool_call(call, registry, inactive_keys=policy.inactive_registry_keys)
+            assert resolved.name == key
+            assert policy.is_available(registry.get_tool_spec(key))
+        denied = policy.with_disabled_tools({flat})
+        for key in (flat, f"clock.{leaf}", f"functions.{flat}"):
+            assert not denied.is_execution_available(registry.get_tool_spec(key))
+
+
 def test_factory_and_next_step_register_only_the_tools_enabled_for_that_snapshot(tmp_path):
     off = configured({"features": {"goals": False, "multi_agent": False}})
     registry = build_tool_registry(ArtifactStore(storage_dir=tmp_path / "artifacts"), config=off, workspace_root=None)
