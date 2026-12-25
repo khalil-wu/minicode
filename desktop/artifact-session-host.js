@@ -2451,11 +2451,17 @@ function parseXlsxBufferToState(buffer) {
     {
       const sheetRels = parseRelsXml(entries, sheetPath);
       const drawings = [];
+      let sheetDataCount = 0;
       const sheetXml = readOfficeXml(entries, sheetPath, "worksheet", (name, attrs, stack) => {
+        if (name === "sheetData" && stack.length === 1) sheetDataCount++;
         if (name === "drawing" && stack.length === 1) {
           drawings.push(resolveOfficePart(sheetPath, sheetRels, attrs["r:id"], "drawing"));
         }
       });
+
+      if (sheetDataCount !== 1) {
+        throw makeHostError(`Expected one sheetData in ${sheetPath}.`, "ERR_IMPORT_FAILED");
+      }
 
       // Column widths
       const colRe = /<col\b([^>]*)\/?>/g;
@@ -2703,7 +2709,15 @@ function parsePptxBufferToState(buffer) {
 
   const slides = [];
   parts.forEach(({ path: slidePath }, idx) => {
-    const slideXml = readOfficeXml(entries, slidePath, "p:sld");
+    let contentCount = 0;
+    let treeCount = 0;
+    const slideXml = readOfficeXml(entries, slidePath, "p:sld", (name, _attrs, stack) => {
+      if (name === "p:cSld" && stack.length === 1) contentCount++;
+      if (name === "p:spTree" && stack.length === 2 && stack[1] === "p:cSld") treeCount++;
+    });
+    if (contentCount !== 1 || treeCount !== 1) {
+      throw makeHostError(`Expected one p:cSld with one p:spTree in ${slidePath}.`, "ERR_IMPORT_FAILED");
+    }
     const slideRels = parseRelsXml(entries, slidePath);
 
     // Background color / linear gradient
@@ -2750,7 +2764,7 @@ function parsePptxBufferToState(buffer) {
     // Elements inside spTree in document order
     const elements = [];
     const spTreeMatch = slideXml.match(/<p:spTree\b[\s\S]*?<\/p:spTree>/);
-    const spTreeXml = spTreeMatch ? spTreeMatch[0] : slideXml;
+    const spTreeXml = spTreeMatch ? spTreeMatch[0] : "";
     const elemRe = /<(p:sp|p:pic|p:graphicFrame)\b[\s\S]*?<\/\1>/g;
     let em;
     let elemSeq = 0;

@@ -1194,7 +1194,7 @@ for (const [artifactType, format, edit] of [
     : element.kind === "chart"
       ? { type: "chart.upsert", chart: { ...element, type: element.chartType } }
       : { type: "object.upsert", object: element });
-  for (const damage of ["missing chart", "broken chart", "missing image", "empty image", "missing graphic relationships",
+  for (const damage of ["missing chart", "broken chart", "missing image", "empty image", "missing graphic relationships", "missing body", "duplicate body",
     "empty disk file", "empty preview", "missing part", "missing relationship", "wrong target", "broken manifest", "broken XML", "duplicate reference", ...(format === "pptx" ? ["missing notes", "broken notes"] : ["missing drawing", "broken drawing", "missing drawing relationship"])]) {
     test(`AUDIT261205-FE-004: ${format} rejects ${damage} before registering an editable session`, (t) => {
       const host = require("./artifact-session-host").createArtifactSessionHost();
@@ -1227,6 +1227,10 @@ out = io.BytesIO()
 with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as src, zipfile.ZipFile(out, "w") as dst:
     for name in src.namelist():
         data = src.read(name)
+        if name == part and damage in ("missing body", "duplicate body"):
+            tag = b"sheetData" if book else b"p:spTree"
+            if damage == "missing body": data = data.replace(tag, b"omitted")
+            else: data = data.replace(b"<" + tag + b">", b"<" + tag + b"/><" + tag + b">")
         if name.endswith("/charts/chart1.xml"):
             if damage == "missing chart": continue
             if damage == "broken chart": data = data.rstrip()[:-1]
