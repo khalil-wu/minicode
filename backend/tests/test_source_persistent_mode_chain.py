@@ -3,6 +3,7 @@ import asyncio
 from dataclasses import replace
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,8 @@ from backend.app_server.service import AppServerService
 from backend.conversations.repository import ConversationRepository
 from backend.llm.model_runtime_definitions import _native_bundled_model_catalog
 from backend.tests.guardian_http_fixture import classifier_events, http_endpoint, send_sse
+from backend.tests.test_app_server_dynamic_rpc import _provider_tool_item
+from backend.tests.test_app_server_provider_permission_tool_chain import _permission_socket, _provider_final
 from backend.tests.test_app_server_message_phase import _isolate_settings_env, _write_phase_settings
 from backend.tests.test_app_server_model_admission_request_chain import _native_thread_endpoint
 from backend.tests.test_app_server_prompt_and_shell_lifecycle import _RpcHarness
@@ -211,6 +214,135 @@ async def test_mid_turn_settings_keep_the_issuing_request_and_restore_the_next_t
             release.set()
             await rpc.close()
             await service.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["turn/start", "turn/steer", "turn/interrupt"])
+async def test_persistent_sleep_wake_or_interrupt_and_cold_replay(tmp_path, monkeypatch, action):
+    """Codex core/src/tools/handlers/sleep.rs and tools/parallel.rs:374–427,497–506."""
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    interrupted = action == "turn/interrupt"
+
+    async def respond(request, _, writer):
+        if request.index == 1:
+            frames = _provider_tool_item(1, {"type": "function_call", "id": "fn1", "call_id": "sleep1",
+                "status": "completed", "namespace": "clock", "name": "sleep", "arguments": '{"duration_ms":30000}'})
+        else:
+            frames = _provider_final(f"resp{request.index}", "Done.")
+        await send_sse(writer, frames)
+
+    async with http_endpoint(respond) as endpoint:
+        _write_phase_settings(settings, workspace, endpoint)
+        config = json.loads(settings.read_text())
+        config["features"]["sleep_tool"] = {"mode": "always_on"}
+        settings.write_text(json.dumps(config))
+        async with _permission_socket(workspace, store) as (rpc, receive, _, events):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture", model="gpt-5.5"))["thread"]["id"]
+            first = await rpc("turn/start", threadId=tid, effort="persistent", input=[{"type": "text", "text": "Begin."}])
+            turn_id = first["turn"]["id"]
+            while not any(e.get("method") == "item/started" and e["params"]["item"]["type"] == "sleep" for e in events):
+                assert (await receive()).get("method") != "turn/completed"
+            [live] = (await rpc("thread/read", threadId=tid, includeTurns=True))["thread"]["turns"]
+            assert live["status"] == "inProgress" and [i["type"] for i in live["items"]] == ["userMessage"]
+            text = [{"type": "text", "text": "Continue."}]
+            if interrupted:
+                assert await rpc(action, threadId=tid, turnId=turn_id) == {}
+            elif action == "turn/steer":
+                assert await rpc(action, threadId=tid, expectedTurnId=turn_id, input=text) == {"turnId": turn_id}
+            else:
+                assert (await rpc(action, threadId=tid, input=text))["turn"]["id"] == turn_id
+            while not (ends := [e["params"]["turn"] for e in events if e.get("method") == "turn/completed"]):
+                await receive()
+            [done] = ends
+            assert done["id"] == turn_id and done["status"] == ("interrupted" if interrupted else "completed")
+            sleeps = [e for e in events if e.get("method") in ("item/started", "item/completed")
+                      and e["params"]["item"]["type"] == "sleep"]
+            assert [e["method"] for e in sleeps] == (["item/started"] if interrupted else ["item/started", "item/completed"])
+            assert len(endpoint.requests) == (1 if interrupted else 2)
+        async with _permission_socket(workspace, store) as (rpc, receive, _, _):
+            [resumed] = (await rpc("thread/resume", threadId=tid))["thread"]["turns"]
+            assert resumed["status"] == done["status"]
+            assert [i for i in resumed["items"] if i["type"] == "sleep"] == ([] if interrupted else [sleeps[-1]["params"]["item"]])
+            await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "After restart."}])
+            while (end := await receive()).get("method") != "turn/completed":
+                pass
+            assert end["params"]["turn"]["status"] == "completed"
+    bodies = [request.body for request in endpoint.requests]
+    assert len(bodies) == (2 if interrupted else 3)
+    for body in bodies:
+        assert body["reasoning"]["effort"] == "disabled" and len(_wire_instructions(body)) == 1
+    for body in bodies[1:]:
+        [output] = [i for i in body["input"] if i["type"] == "function_call_output"]
+        assert output["call_id"] == "sleep1"
+        after = body["input"][body["input"].index(output) + 1]
+        assert after["role"] == "user"
+        if interrupted:
+            assert re.fullmatch(r"aborted by user after [0-9]+[.][0-9]s", output["output"])
+            assert after["content"][0]["text"].startswith("<turn_aborted>")
+        else:
+            assert output["output"].endswith(" seconds\nSleep interrupted by new input.")
+            assert after["content"][0]["text"] == "Continue."
+
+
+@pytest.mark.asyncio
+async def test_interrupted_exec_command_replays_elapsed_seconds_after_restart(tmp_path, monkeypatch):
+    """Codex core/src/tools/parallel.rs:374–427,497–506 with an executing child."""
+    from backend.tests.test_yielding_commands import python_command
+
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    command = python_command("from pathlib import Path; import time; Path('ready').touch(); time.sleep(10)")
+
+    async def respond(request, _, writer):
+        if request.index == 1:
+            frames = _provider_tool_item(1, {"type": "function_call", "id": "fn1", "call_id": "cmd1",
+                "status": "completed", "name": "exec_command", "arguments": json.dumps({
+                    "cmd": command, "yield_time_ms": 10000, "login": False})})
+        else:
+            frames = _provider_final(f"resp{request.index}", "Done.")
+        await send_sse(writer, frames)
+
+    async with http_endpoint(respond) as endpoint:
+        _write_phase_settings(settings, workspace, endpoint)
+        async with _permission_socket(workspace, store) as (rpc, receive, _, events):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture", model="gpt-5.5",
+                approvalPolicy="never", sandbox="danger-full-access"))["thread"]["id"]
+            clock = asyncio.get_running_loop().time
+            started = clock()
+            first = await rpc("turn/start", threadId=tid, effort="persistent", input=[{"type": "text", "text": "Begin."}])
+            async with asyncio.timeout(7):
+                while not (workspace / "ready").exists():
+                    await asyncio.sleep(.01)
+            await asyncio.sleep(.2)
+            assert await rpc("turn/interrupt", threadId=tid, turnId=first["turn"]["id"]) == {}
+            while not (ends := [e["params"]["turn"] for e in events if e.get("method") == "turn/completed"]):
+                await receive()
+            [done] = ends
+            elapsed = clock() - started
+            assert done["id"] == first["turn"]["id"] and done["status"] == "interrupted"
+            assert len(endpoint.requests) == 1
+        async with _permission_socket(workspace, store) as (rpc, receive, _, _):
+            [resumed] = (await rpc("thread/resume", threadId=tid))["thread"]["turns"]
+            assert resumed["status"] == "interrupted"
+            [command_item] = [i for i in resumed["items"] if i["type"] == "commandExecution"]
+            assert command_item["id"] == "cmd1" and command_item["source"] == "unifiedExecStartup"
+            await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "After restart."}])
+            while (end := await receive()).get("method") != "turn/completed":
+                pass
+            assert end["params"]["turn"]["status"] == "completed"
+    _, followup = endpoint.requests
+    items = followup.body["input"]
+    [output] = [i for i in items if i["type"] == "function_call_output"]
+    assert output["call_id"] == "cmd1"
+    match = re.fullmatch(r"Wall time: ([0-9]+[.][0-9]) seconds\naborted by user", output["output"])
+    assert match and .2 <= float(match[1]) <= elapsed + .05, output
+    call, _, aborted, resumed_input = items[items.index(output) - 1:items.index(output) + 3]
+    assert call["name"] == "exec_command" and call["call_id"] == "cmd1"
+    assert aborted["role"] == "user" and aborted["content"][0]["text"].startswith("<turn_aborted>")
+    assert resumed_input["role"] == "user" and resumed_input["content"][0]["text"] == "After restart."
 
 
 @pytest.mark.parametrize("native", [True, False])
