@@ -18,7 +18,7 @@ import { formatDiffCommentsPrompt } from "../lib/diff-comments";
 import { contextReferenceLabel, openContextReference } from "../chat/contextReferenceActions";
 import { AttachmentStrip } from "../composer/AttachmentStrip";
 import { ComposerTextarea } from "../composer/ComposerTextarea";
-import type { ComposerInputHandle, RichComposerInputHandle } from "../composer/RichComposerEditor";
+import type { ComposerContextSuggestion, ComposerInputHandle, RichComposerInputHandle } from "../composer/RichComposerEditor";
 import { hasRichComposerContent, inlineComposerReferences, type RichComposerDocument } from "../composer/rich-composer-document";
 import { appendComposerTokenAnchor, composerTokenAtSelection, type ComposerSelection } from "../composer/inputSelection";
 import { composerSkillReference, type ComposerReferenceInsertion, type InlineComposerReference } from "../composer/composer-references";
@@ -225,6 +225,7 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
   const fileInputRef = useRef<HTMLInputElement>(null);
   const composerRef = useRef<HTMLDivElement>(null);
   const inputHandleRef = useRef<ComposerInputHandle | null>(null);
+  const contextSuggestionRef = useRef<ComposerContextSuggestion | null>(null);
   const inputSelectionRef = useRef<ComposerSelection>({ start: 0, end: 0 });
   const [selectionRequest, setSelectionRequest] = useState<ComposerSelection>();
   const draftGenerationRef = useRef(0);
@@ -658,6 +659,8 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
   };
   const onMenuSelect = (value: string, reference?: InlineComposerReference) => {
     const activeKind = menuState?.kind;
+    const suggestion = contextSuggestionRef.current;
+    if (suggestion) (inputHandleRef.current as RichComposerInputHandle | null)?.closeContextSuggestions();
     setMenuState(null);
     if (!value) return;
     if (activeKind === "slash") {
@@ -702,7 +705,7 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
       }
       return;
     }
-    const token = composerTokenAtSelection(thread?.draft ?? "", inputSelectionRef.current);
+    const token = composerTokenAtSelection(thread?.draft ?? "", inputSelectionRef.current, suggestion);
     const plugin = value.match(/^plugin:(.+)$/)?.[1];
     const typed = value.match(/^(file|folder):(.*)$/);
     const path = appendComposerTokenAnchor(typed?.[2] ?? value, token?.value ?? "");
@@ -717,7 +720,7 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
     if (document && (document.selection?.start !== selection.start || document.selection?.end !== selection.end)) {
       useAppStore.setState(state => ({ sideChats: { ...state.sideChats, [id]: { ...state.sideChats[id], richDraft: { ...document, selection } } } }));
     }
-    const token = composerTokenAtSelection(value, selection);
+    const token = composerTokenAtSelection(value, selection, contextSuggestionRef.current);
     if (token?.kind === "mention") {
       setMenuState({ kind: "mention", filter: token.value });
       return;
@@ -1084,6 +1087,7 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
           <AttachmentStrip conversationId={id} />
           <ComposerTextarea rich richDocument={thread.richDraft} documentKey={id} value={thread.draft} conversationId={id} ariaLabel={tr("侧边对话消息")}
             inputHandleRef={inputHandleRef}
+            onContextSuggestionChange={suggestion => { contextSuggestionRef.current = suggestion; }}
             references={inlineReferences} referenceInsertion={referenceInsertion?.owner === id ? referenceInsertion.request : undefined} workspaceRoot={workingDirectory}
             onChange={(value, selection = { start: value.length, end: value.length }, rich) => {
               setReferenceInsertion(undefined);
@@ -1109,6 +1113,8 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
             kind={menuState?.kind ?? "mention"}
             filter={menuState?.filter ?? ""}
             workspaceRoot={workingDirectory}
+            ownerKey={id}
+            onCompleteQuery={(query, token) => (inputHandleRef.current as RichComposerInputHandle | null)?.completeSuggestionQuery(query, token)}
             onSelect={onMenuSelect}
           />
           <div className="side-chat-composer-footer composer-footer">

@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { RichComposerEditor, type ComposerContextSuggestion } from "../../composer/RichComposerEditor";
+import { RichComposerEditor, type ComposerContextSuggestion, type RichComposerInputHandle } from "../../composer/RichComposerEditor";
 import { MenuOverlay } from "../../composer/MenuOverlay";
 import { composerSkillReference, type ComposerReferenceInsertion, type InlineComposerReference } from "../../composer/composer-references";
 import { composerTokenAtSelection, type ComposerSelection } from "../../composer/inputSelection";
@@ -61,6 +61,7 @@ export function UserMessageEditor({ draft, conversationId, messageId, workspaceR
   draftRef.current = draft;
   const selectionRef = useRef<ComposerSelection>(draft.selection ?? { start: draft.message.length, end: draft.message.length });
   const contextSuggestionRef = useRef<ComposerContextSuggestion | null>(null);
+  const inputRef = useRef<RichComposerInputHandle | null>(null);
   const pendingRemounted = useUserMessageEditPending(conversationId, messageId);
   const isSubmitting = submitting || pendingRemounted;
   const composing = useRef(false);
@@ -73,6 +74,7 @@ export function UserMessageEditor({ draft, conversationId, messageId, workspaceR
   };
 
   const closeMenu = () => {
+    if (contextSuggestionRef.current) inputRef.current?.closeContextSuggestions();
     setMenuKind(null);
     setMenuFilter("");
     contextSuggestionRef.current = null;
@@ -84,7 +86,7 @@ export function UserMessageEditor({ draft, conversationId, messageId, workspaceR
       closeMenu();
       return;
     }
-    const token = composerTokenAtSelection(message, selection);
+    const token = composerTokenAtSelection(message, selection, contextSuggestionRef.current);
     if (token?.kind === "skill") {
       setMenuKind("skill");
       setMenuFilter(token.value);
@@ -350,10 +352,11 @@ export function UserMessageEditor({ draft, conversationId, messageId, workspaceR
           filter={menuFilter}
           workspaceRoot={workingDirectory}
           ownerKey={`inline-edit:${conversationId}:${messageId}`}
+          onCompleteQuery={(query, token) => inputRef.current?.completeSuggestionQuery(query, token)}
           onSelect={handleMenuSelect}
           placement="above"
         />
-        <RichComposerEditor value={draft.message} document={draft.document} disabled={!draftsReady}
+        <RichComposerEditor ref={inputRef} value={draft.message} document={draft.document} disabled={!draftsReady}
           conversationId={conversationId} workspaceRoot={workspaceRoot}
           placeholder={t("编辑消息")} ariaLabel={t("编辑消息")}
           enterBehavior={sendShortcut === "mod-enter" ? "cmdAlways" : sendShortcut} plainTextMode={draft.format === "plain"}

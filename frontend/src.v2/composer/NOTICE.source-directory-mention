@@ -1,0 +1,19 @@
+Directory completion in the mention picker
+
+Source inspected read-only in /Applications/ChatGPT.app/Contents/Resources/webview.asar
+
+webview/assets/async/182679.127b0c668f.js
+SHA-256 a944b39a1b74c7452ff6aa51cccf841f2e78e8ec803c93223534e1402d11c327
+Cew3.V binds Tab to complete-query and Enter to insert-mention for active,
+selectable suggestions. Cew3.j allows spaces within an @ query.
+
+webview/assets/async/509236.9d5822ab29.js
+SHA-256 415579242dff28b125fdd2a0d8cdff71efb98f25672e9cfc6e53eb98190f424a
+JRie.G supplies the display path in a single workspace. ziuA.C exposes a
+completeQuery callback only on directories, retaining a trailing separator.
+uRwE.w and p9MX.d replace the query for that action and insert ordinary
+mentions otherwise. The original completeSuggestionQuery method replaces
+the text after a typed @, collapses the selection at its end and refocuses
+the ProseMirror view. MiniCode uses its existing editor and workspace search
+for these operations. Empty root category navigation and the separate add
+menu retain their existing keyboard handling.
