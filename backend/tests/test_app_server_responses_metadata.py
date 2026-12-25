@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager
 import json
+import sys
 
 import pytest
 from websockets.asyncio.server import serve
@@ -21,6 +22,7 @@ from backend.tests.test_app_server_websocket_retry import _run_turn, _write_webs
 
 
 _REVIEW_FIELDS = ("auto_review_enabled", "node_repl_auto_review_required", "node_repl_disabled")
+_PLATFORM_SANDBOX = {"darwin": "seatbelt", "linux": "seccomp"}.get(sys.platform, "none")
 
 
 @pytest.mark.parametrize("guardian,legacy,expected", [
@@ -206,6 +208,33 @@ async def test_review_metadata_tracks_configured_reviewer_and_catalog(tmp_path, 
         assert meta["auto_review_enabled"] is route
         assert meta["node_repl_auto_review_required"] is True
         assert meta["node_repl_disabled"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sandbox,backend", [
+    ("read-only", _PLATFORM_SANDBOX), ("workspace-write", _PLATFORM_SANDBOX),
+    ("danger-full-access", "none"), ("external-sandbox", "external"),
+])
+async def test_sandbox_metadata_on_thread_prewarm_sampling_and_compaction(tmp_path, monkeypatch, sandbox, backend):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    async with _responses_socket(settings, workspace) as received:
+        async with _desktop_socket(workspace, store) as (rpc, receive, _):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture",
+                             sandbox=sandbox, approvalPolicy="on-request"))["thread"]["id"]
+            await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Begin."}],
+                      responsesapiClientMetadata={"sandbox": "spoof", "sandbox_mode": "spoof"})
+            while (end := await receive()).get("method") != "turn/completed":
+                pass
+            assert end["params"]["turn"]["status"] == "completed"
+            await rpc("thread/compact/start", threadId=tid)
+            while (end := await receive()).get("method") != "turn/completed":
+                pass
+            assert end["params"]["turn"]["status"] == "completed"
+    for body, kind in zip(received, ("prewarm", "turn", "compaction"), strict=True):
+        meta = json.loads(body["client_metadata"]["x-codex-turn-metadata"])
+        assert (meta["request_kind"], meta["sandbox"], meta["sandbox_mode"]) == (kind, backend, sandbox)
 
 
 @pytest.mark.asyncio
@@ -535,6 +564,7 @@ async def test_pre_turn_compaction_reserves_review_target_for_the_user_request(t
         assert canonical["request_kind"] == "compaction" and canonical["compaction"]["phase"] == "pre_turn"
         for data in (canonical, final):
             assert all(data[key] is False for key in _REVIEW_FIELDS)
+            assert (data["sandbox"], data["sandbox_mode"]) == (_PLATFORM_SANDBOX, "workspace-write")
         assert canonical["origin"] == final["origin"] == "fixture"
         assert final["misalignment_override"] == override and "compaction" not in final
         assert json.loads(compact.headers["x-codex-turn-metadata"]) == canonical

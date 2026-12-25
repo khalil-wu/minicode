@@ -75,3 +75,10 @@ shared.rs for the reviewer route, computer-use scope and legacy alias.
 app-server/src/request_processors/thread_processor.rs and core/src/config/mod.rs
 apply typed reviewer overrides before configuration and constrain the selected
 value to config/src/config_requirements.rs::allowed_approvals_reviewers.
+
+core/src/sandbox_tags.rs, core/src/session/turn_context.rs and
+core/src/environment_selection.rs capture the initial primary permission
+profile or the configured fallback. See protocol/src/permissions.rs,
+sandboxing/src/policy_transforms.rs, core/src/tools/sandboxing.rs and
+protocol/src/sandbox.rs for configured roots, managed networking and
+platform labels. These fields are for diagnostics only.

@@ -11,7 +11,7 @@ import pytest
 from backend.agent.context import ContextBuilder, clone_context_builder
 from backend.agent.environment_selection import EnvironmentConfig
 from backend.agent.model_execution import ModelExecutionSnapshot
-from backend.agent.reference_context import capture_turn_context_item
+from backend.agent.reference_context import capture_turn_context_item, turn_sandbox_metadata
 from backend.agent.run_context import RunContext
 from backend.agent.state import AgentState
 from backend.config import AppConfig, LLMSettings
@@ -124,6 +124,37 @@ def test_local_native_permissions_capture_preserves_write_and_deny_authority(tmp
     assert restored.resolve_access((root / "allowed.txt").as_uri()) is Access.WRITE
     assert restored.resolve_access((private / "secret.txt").as_uri()) is Access.DENY
     assert restored.resolve_access((tmp_path / "outside.txt").as_uri()) is Access.READ
+
+
+@pytest.mark.parametrize("denied,expected", [(None, "workspace-write"), ("", "read-only"), ("private", "workspace-write")])
+def test_sandbox_tags_check_grants_without_probing_missing_roots(tmp_path, denied, expected):
+    cwd = tmp_path / "missing"
+    entries = [Entry(FileSystemPath.special(Special.PROJECT_ROOTS), Access.WRITE)]
+    if denied is not None:
+        entries.append(Entry(FileSystemPath("path", (cwd / denied).as_uri()), Access.DENY))
+    profile = PermissionProfile.managed(FileSystemSandboxPolicy.restricted(entries))
+    scope = EnvironmentPermissionScope("local", profile, cwd.as_uri(), (cwd.as_uri(),), None)
+    primary = SimpleNamespace(permission_scope=scope, is_remote=False,
+        config=EnvironmentConfig(profile, (cwd.as_uri(),), sandbox_mode="workspace-write"))
+    owner = RunContext(initial_turn_environments=SimpleNamespace(primary=lambda: primary))
+    assert turn_sandbox_metadata(owner, PermissionContext(), None, tmp_path)["sandbox_mode"] == expected
+    assert not cwd.exists()
+
+
+@pytest.mark.parametrize("selection,managed,expected", [
+    ("restricted-token", False, "none"), ("restricted-token", True, "windows_sandbox"),
+    ("elevated", True, "windows_elevated"), ("mxc", True, "windows_mxc"),
+])
+def test_sandbox_tags_distinguish_managed_network_on_remote_full_write(tmp_path, selection, managed, expected):
+    profile = PermissionProfile.managed(FileSystemSandboxPolicy.restricted([
+        Entry(FileSystemPath.special(Special.ROOT), Access.WRITE)]), network=NetworkSandboxPolicy.ENABLED)
+    scope = EnvironmentPermissionScope("remote", profile, "file:///C:/work", (), "windows",
+                                       windows_sandbox_level=selection)
+    primary = SimpleNamespace(permission_scope=scope, is_remote=True)
+    owner = RunContext(initial_turn_environments=SimpleNamespace(primary=lambda: primary),
+        network_step=SimpleNamespace(policy_for=lambda selected: object() if managed and selected is primary else None))
+    assert turn_sandbox_metadata(owner, PermissionContext(), None, tmp_path) == {
+        "sandbox": expected, "sandbox_mode": "danger-full-access"}
 
 
 def test_bounded_snapshot_and_fork_keep_the_newest_surviving_context_only_baseline():

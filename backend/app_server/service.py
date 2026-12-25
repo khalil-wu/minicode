@@ -9465,6 +9465,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         from backend.agent.loop_components import capture_mcp_catalog
         from backend.agent.loop_session import active_toolset_policy_for_context
         from backend.agent.prompting import PromptBuilderV2
+        from backend.agent.reference_context import turn_sandbox_metadata
         from backend.agent.run_context import RunContext
         from backend.agent.token_budget_activation import register_context_window_tools
         from backend.agent.turn_iteration_runtime import ModelToolSchemas
@@ -9519,6 +9520,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 "query_source": "user", "_source_hosted_web_search_tool": run.toolset_policy.hosted_web_search_tool}
             source = thread_responses_metadata(record, owner.history_initialization)
             source["agent_name"] = AgentPath.main(tid).logical_name
+            source.update(turn_sandbox_metadata(run, permission, execution, cwd))
             stored = (record.context_snapshot or {}).get("app_server_settings") or {}
             source.update(responses_review_metadata(execution.model_info, routes_approval_policy_to_guardian(
                 permission.approval_policy, stored.get("approvals_reviewer"))))
@@ -9703,6 +9705,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
                 from backend.agent.context_compaction_hooks import run_context_compaction_hook
                 from backend.agent.provider_protocol import build_llm_request_metadata
+                from backend.agent.reference_context import turn_sandbox_metadata
                 from backend.agent.run_context import RunContext
                 from backend.app_server.turn_bridge import build_thread_permission_context
                 from backend.artifact.store import ArtifactStore
@@ -9777,6 +9780,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
                         record, cwd, perm_ctx, compact_run, compact_turn_id,
                         registry=compact_tool_registry, artifact_store=compact_artifact_store,
                     )
+                compact_request_metadata["_source_responses_metadata"].update(
+                    turn_sandbox_metadata(compact_run, perm_ctx, execution, cwd))
                 compact_tool_schemas = compact_tool_registry.get_schemas(
                     permission_checker=perm_checker,
                     permission_context=perm_ctx,
