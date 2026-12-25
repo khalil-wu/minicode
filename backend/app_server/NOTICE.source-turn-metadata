@@ -153,3 +153,12 @@ the summary. MiniCode includes durable child results in foreground pre-turn
 compaction after checking the threshold. Only regular sampling acknowledges
 them. Closing a QueryEngine stream during compaction preserves the unclaimed
 prompt before the interruption marker and recovery checkpoint.
+
+core/src/tasks/compact.rs::CompactTask::run captures a standalone step
+before selecting the local or V2 implementation. See session/mod.rs::
+capture_step_context_inner and compact_remote_v2_attempt.rs for the
+receiving model's visible tool specifications. MiniCode shares startup
+and V2 inventory capture, including dynamic declarations, skills, MCP,
+plugin suggestions and the receiving permission policy. A V2 step supplies
+prompt settings without restoring a live query's files or commands.
+WebSocket continuation still requires matching request options and history.
