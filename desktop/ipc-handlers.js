@@ -632,9 +632,7 @@ function registerIpcHandlers() {
     const normalized = hotkey === null || hotkey === undefined ? null : String(hotkey).trim();
     ctx.desktopPreferences.setPreferences({ miniQuickChatHotkey: normalized });
     invalidatePreferenceReads();
-    const state = typeof ctx.miniQuickChat.registerGlobalHotkeyAsync === "function"
-      ? await ctx.miniQuickChat.registerGlobalHotkeyAsync(normalized)
-      : ctx.miniQuickChat.registerGlobalHotkey(normalized);
+    const state = await ctx.miniQuickChat.registerGlobalHotkeyAsync(normalized);
     await publishPreferences();
     return state;
   }));
@@ -1582,11 +1580,7 @@ function registerIpcHandlers() {
     }
     if ("miniQuickChatEnabled" in patch || "miniQuickChatHotkey" in patch) {
       const nextHotkey = ctx.desktopPreferences.getPreferences().miniQuickChatHotkey;
-      if (typeof ctx.miniQuickChat?.registerGlobalHotkeyAsync === "function") {
-        void ctx.miniQuickChat.registerGlobalHotkeyAsync(nextHotkey).catch(() => {});
-      } else {
-        ctx.miniQuickChat?.registerGlobalHotkey?.(nextHotkey);
-      }
+      void ctx.miniQuickChat?.registerGlobalHotkeyAsync(nextHotkey).catch(() => {});
     }
     if (("petVisibility" in patch || "openAvatarOverlayShortcut" in patch) && typeof ctx.getPetManager === "function") {
       const manager = await ctx.getPetManager();
