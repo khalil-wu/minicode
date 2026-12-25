@@ -118,3 +118,17 @@ Activity display options, ChatGPT.app 26.1218.51550
   display settings default to visible priority, hidden pinned and hidden
   scheduled. MiniCode retains its existing persisted activity options and
   read-state pipeline.
+
+Activity groups and attention, ChatGPT.app 26.1218.51550
+
+509236.9d5822ab29.js, GX41.O/b/v, and 657527.841353d60c.js, Pe47.eY,
+eL, eZ, tt, tn and th
+  The bell and the activity view respect scheduled visibility. Requests
+  and errors rank above unread and running tasks. eZ keeps the order of
+  the held priority rows. The cutoff is local midnight six days before
+  activation, with explicit exceptions for priority and visible pinned
+  items. Hiding priority keeps held items in their date sections. The
+  ordinary Recents list retains older chats and its own ordering.
+  MiniCode maps existing runtime approval, error, unread, streaming and
+  automation metadata to these roles. It uses its existing session switch
+  and read-state handlers, including the active-chat badge exclusion.

@@ -143,7 +143,7 @@ describe("ConversationsTab row rendering performance", () => {
   });
 
   it("does not reparse activity summaries when opening an unrelated row menu", () => {
-    useAppStore.setState(state => ({ conversations: state.conversations.map(chat => ({ ...chat, summary: `Assistant: **${chat.title}** actual result` })) }));
+    useAppStore.setState(state => ({ conversations: state.conversations.map(chat => ({ ...chat, updatedAt: new Date().toISOString(), summary: `Assistant: **${chat.title}** actual result` })) }));
     const parse = vi.spyOn(markdown, "fromMarkdown");
     render(<ConversationsTab conversationId="conv-a" activityView onSetConfirmDialog={vi.fn()} />);
     expect(parse).toHaveBeenCalledTimes(3);
