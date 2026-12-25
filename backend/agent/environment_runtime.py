@@ -206,14 +206,7 @@ async def prepare_run_environments(run_context, *, agent_session, permission_con
         return await run_context.capture_turn_environments()
 
 
-async def refresh_run_environment_capabilities(run_context, *, permission_context, config_stack,
-        feature_flags, registry, artifact_store, workspace_root, conversation_id: str,
-        turn_id: str, agent_session=None, mcp_optional_startup_grace_ms: int = 1000):
-    if run_context.environment_manager is None:
-        return None
-    snapshot = await prepare_run_environments(run_context, agent_session=agent_session,
-        permission_context=permission_context, config_stack=config_stack,
-        workspace_root=workspace_root, conversation_id=conversation_id)
+def start_workspace_metadata_enrichment(run_context, permission_context, snapshot) -> None:
     if (run_context.responses_workspaces is not None and run_context.git_enrichment_task is None
             and snapshot is run_context.initial_turn_environments
             and (local := snapshot.single_local_environment()) is not None):
@@ -223,6 +216,17 @@ async def refresh_run_environment_capabilities(run_context, *, permission_contex
         run_context.git_enrichment_task = asyncio.create_task(
             enrich_turn_workspaces(run_context, permission_context, local), name="turn-git-enrichment")
         retain_cleanup_task(run_context.git_enrichment_task, run_context.lifecycle_cleanup_tasks)
+
+
+async def refresh_run_environment_capabilities(run_context, *, permission_context, config_stack,
+        feature_flags, registry, artifact_store, workspace_root, conversation_id: str,
+        turn_id: str, agent_session=None, mcp_optional_startup_grace_ms: int = 1000):
+    if run_context.environment_manager is None:
+        return None
+    snapshot = await prepare_run_environments(run_context, agent_session=agent_session,
+        permission_context=permission_context, config_stack=config_stack,
+        workspace_root=workspace_root, conversation_id=conversation_id)
+    start_workspace_metadata_enrichment(run_context, permission_context, snapshot)
     if run_context.session_source == "desktop":
         from backend.agent.visualization_roots import _assert_current_turn
         from backend.conversations.turn_environment_state import TurnEnvironmentState

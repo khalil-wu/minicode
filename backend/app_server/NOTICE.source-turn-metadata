@@ -95,3 +95,9 @@ and protocol/src/sanitized_git_url.rs, with cases from sanitized_git_url_tests.r
 MiniCode limits the Python parser to recognized network addresses, explicit
 file servers and hg/remote-hg wrappers. It omits opaque commands, ambiguous
 addresses, query strings and fragments from provider metadata.
+
+core/src/session/handlers.rs::compact, core/src/tasks/compact.rs and
+core/src/compact_remote_v2_attempt.rs capture a fresh standalone compact
+turn. MiniCode's V2 path resolves that turn's selected executor and network
+policy before assembling the dispatch metadata. Its environment snapshot
+owns any pending Git enrichment until the compaction task ends.

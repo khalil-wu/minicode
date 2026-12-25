@@ -359,6 +359,68 @@ async def test_workspace_enrichment_skips_prewarm_and_no_available_executor(tmp_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("remote,attached", [(True, True), (True, False), (False, True)])
+async def test_manual_compaction_probes_the_new_turns_executor(tmp_path, monkeypatch, remote, attached):
+    from backend.agent import context_compaction_hooks
+    from backend.hooks.manager import HookEvent
+    from backend.tests.test_app_server_message_phase import _compaction_response
+
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=workspace, check=True)
+    original = context_compaction_hooks.run_context_compaction_hook
+    observed = []
+
+    async def observe(builder, event, *, trigger):
+        if event == HookEvent.PRE_COMPACT and trigger == "manual":
+            run = builder._tool_execution_context.run_context
+            observed.append((run, run.turn_environments, run.environment_capabilities))
+            # Hold the fixture at the real pre-compact hook until Git finishes.
+            if run.git_enrichment_task is not None:
+                await asyncio.wait_for(asyncio.shield(run.git_enrichment_task), 10)
+        return await original(builder, event, trigger=trigger)
+
+    monkeypatch.setattr(context_compaction_hooks, "run_context_compaction_hook", observe)
+
+    async def respond(request, reader, writer):
+        if request.body["input"][-1]["type"] == "compaction_trigger":
+            await send_sse(writer, _compaction_response())
+        else:
+            await send_sse(writer, _responses([(f"answer-{request.index}", "final_answer", "Done.")]))
+
+    async with http_endpoint(respond) as endpoint:
+        _write_phase_settings(settings, workspace, endpoint)
+        if remote:
+            config = json.loads(settings.read_text())
+            config["model_providers"]["phase_fixture"]["capabilities"] = {"remote_compaction": "v2"}
+            settings.write_text(json.dumps(config))
+        async with _desktop_socket(workspace, store) as (rpc, receive, _):
+            options = {} if attached else {"environments": []}
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture", **options))["thread"]["id"]
+            assert (await _run_turn(rpc, receive, tid))["status"] == "completed"
+            (workspace / "new").write_text("created between turns")
+            await rpc("thread/compact/start", threadId=tid)
+            while (end := await receive()).get("method") != "turn/completed":
+                pass
+            assert end["params"]["turn"]["status"] == "completed", end
+    (run, snapshot, capabilities) = observed[0]
+    assert snapshot is not None and snapshot._resources.close_task.done()
+    assert run.initial_turn_environments is run.turn_environments is None
+    assert (run.git_enrichment_task is not None) is attached
+    assert run.environment_capabilities is None
+    _, request = endpoint.requests
+    metadata = json.loads(request.headers["x-codex-turn-metadata"])
+    initial = json.loads(endpoint.requests[0].headers["x-codex-turn-metadata"])
+    assert (metadata["sandbox"], metadata["sandbox_mode"]) == (initial["sandbox"], initial["sandbox_mode"])
+    assert metadata["turn_id"] == end["params"]["turn"]["id"] and metadata["request_kind"] == "compaction"
+    assert metadata["compaction"]["implementation"] == ("responses_compaction_v2" if remote else "responses")
+    expected = {str(workspace.resolve()): {"has_changes": True}} if attached else None
+    assert metadata.get("workspaces") == expected
+    assert json.loads(request.body["client_metadata"]["x-codex-turn-metadata"]).get("workspaces") == expected
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("sandbox,backend", [
     ("read-only", _PLATFORM_SANDBOX), ("workspace-write", _PLATFORM_SANDBOX),
     ("danger-full-access", "none"), ("external-sandbox", "external"),
