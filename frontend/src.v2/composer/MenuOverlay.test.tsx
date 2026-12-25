@@ -52,6 +52,7 @@ describe("MenuOverlay mentions", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ plugins: [] }))));
     __clearMentionFileCacheForTests();
     useAppStore.setState({
+      appMode: "cowork",
       workingDirectory: "",
       conversations: [],
       selectedSkills: [],
@@ -352,6 +353,31 @@ describe("MenuOverlay mentions", () => {
     fireEvent.keyDown(document, { key: "ArrowDown" });
     fireEvent.keyDown(document, { key: "Enter" });
     expect(select).toHaveBeenCalledWith("folder:evidence-folder");
+  });
+
+  it.each([true, false])("ranks Code mentions by full relative path and keeps the same cached Work results (desktop=%s)", async desktop => {
+    isDesktop.mockReturnValue(desktop);
+    const search = desktop ? fsSearchFiles : searchWorkspaceFiles;
+    search.mockResolvedValue([
+      { name: "evidence-folder", path: "/repo/evidence-folder", kind: "folder" },
+      { name: "evidence-file.md", path: "evidence-file.md", kind: "file" },
+      { name: "deep.md", path: "evidence-folder/deep.md", kind: "file" },
+    ]);
+    const select = vi.fn(), complete = vi.fn();
+    const menu = (filter: string) => <MenuOverlay open kind="mention" workspaceRoot="/repo" filter={filter} onSelect={select} onCompleteQuery={complete} />;
+    const { rerender } = render(menu("@evidence"));
+    const labels = async () => (await screen.findAllByRole("option")).map(row => row.querySelector(".composer-menu-name")?.textContent);
+    expect(await labels()).toEqual(["evidence-file.md", "evidence-folder", "deep.md"]);
+    act(() => useAppStore.setState({ appMode: "code" }));
+    expect(await labels()).toEqual(["evidence-folder", "evidence-file.md", "deep.md"]);
+    fireEvent.keyDown(document, { key: "Tab" });
+    expect(complete).toHaveBeenCalledWith("evidence-folder/", "@evidence");
+    expect(select).not.toHaveBeenCalled();
+    rerender(menu("@./evidence"));
+    expect(await labels()).toContain("deep.md");
+    expect(search).toHaveBeenCalledTimes(1);
+    rerender(menu("@evidence-folder/"));
+    expect(await labels()).toEqual(["deep.md"]);
   });
 
   it.each([true, false])("completes only the highlighted directory with Tab and inserts plain files (desktop=%s)", async desktop => {

@@ -655,9 +655,16 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, onCompleteQuery, pla
     key: item.path ?? item.name, label: item.displayName ?? item.name.replace(/^@/, ""), detail: item.description,
     searchTerms: item.keywords, value: item,
   });
+  const rankingContext = appMode === "cowork" && !source ? "work" : "code";
+  // ziuA supplies the display path even when the query matches only a parent.
+  // Keep ./ out of the shared IPC cache and restore it for the final scoring pass.
+  const filePrefix = mentionSearchQuery.startsWith("./") && mentionSearchQuery.length > 2 ? "./" : "";
+  const fileCandidates = fileResults.map(item => ({ ...candidate(item),
+    searchTerms: [filePrefix + relativeWorkspaceSubpath(item.path.replace(/^(file|folder):/, ""), workingDirectory)],
+  }));
   const allMentionSections: ComposerSuggestionSection<MenuItem>[] = [
     { id: "plugins", title: tr("插件"), showTitle: true, items: mentionPluginItems.map(candidate) },
-    { id: "files", title: tr("文件"), showTitle: true, queryMatchMode: "source-ranked", items: fileResults.map(candidate) },
+    { id: "files", title: tr("文件"), showTitle: true, queryMatchMode: rankingContext === "work" ? "source-ranked" : undefined, items: fileCandidates },
     { id: "threads", title: tr("聊天"), showTitle: true, items: mentionConversationItems.map(candidate) },
     ...(mentionLiveAgentItems.length ? [{ id: "live-agents", title: isEn ? "Active agents" : "活跃子代理", showTitle: true, items: mentionLiveAgentItems.map(candidate) }] : []),
     ...(mentionCustomAgentItems.length ? [{ id: "custom-agents", title: isEn ? "Custom agents" : "自定义代理", showTitle: true, items: mentionCustomAgentItems.map(candidate) }] : []),
@@ -672,7 +679,6 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, onCompleteQuery, pla
     key: item.key, label: item.label, detail: item.detail, searchTerms: item.searchTerms, searchKeywords: item.searchKeywords, group: tr("添加"),
     value: { name: item.label, description: item.detail ?? "", leading: item, menuKey: item.id, path: item.key },
   }));
-  const rankingContext = appMode === "cowork" && !source ? "work" : "code";
   const rankedMentionSections = rankComposerSuggestions(mentionSections, mentionSearchQuery, leadingCandidates, rankingContext,
     document.documentElement.lang || navigator.language, Boolean(source));
   const mentionItems = rankedMentionSections.flatMap(section => section.items.map(item => ({ ...item.value,
