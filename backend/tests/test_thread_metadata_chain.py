@@ -186,6 +186,36 @@ async def test_project_section_move_unpins_durably_and_publishes_the_real_projec
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("destination", ["pinned", "section"])
+async def test_restoring_the_last_thread_uses_the_original_end_of_the_list(stores, destination):
+    repository, sessions, app = stores
+    first, last = repository.create_conversation(), repository.create_conversation()
+    group = repository.thread_sections.create("Group")
+    target = group["id"] if destination == "section" else "pinned"
+    for chat in (last, first):
+        repository.thread_sections.move_thread(chat.id, target)
+    moved = repository.thread_sections.create("Moved", item_keys=["thread:" + last.id])
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://metadata") as client:
+        query = {"session_id": "original-session"}
+        body = {"kind": "thread", "id": last.id, "section_id": target, "append": True}
+        for invalid in ({"before_item_key": "thread:" + first.id}, {"section_id": None}, {"kind": "project"}):
+            rejected = await client.post("/api/thread-metadata/sections/move", params=query, json=body | invalid)
+            assert rejected.status_code == 422
+        assert repository.thread_sections.list()[1]["item_keys"] == ["thread:" + last.id]
+        result = await client.post("/api/thread-metadata/sections/move", params=query, json=body)
+        assert result.status_code == 200, result.text
+    cold = ConversationRepository(repository.storage_root)
+    items = {s["id"]: s["item_keys"] for s in cold.thread_sections.list()}
+    assert items[moved["id"]] == []
+    if destination == "section":
+        assert items[target] == ["thread:" + first.id, "thread:" + last.id]
+    else:
+        assert cold.get_pinned_order(cold.list_conversations())["pinned_conversation_ids"] == [first.id, last.id]
+    sessions["same-store-window"].send_conversation_list.assert_awaited_once()
+    sessions["other-store-window"].send_conversation_list.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_actual_http_sections_preserve_appearance_and_broadcast_only_the_owning_store(stores):
     repository, sessions, app = stores
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://metadata") as client:
