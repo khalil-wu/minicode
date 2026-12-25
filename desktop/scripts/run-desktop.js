@@ -70,6 +70,16 @@ if (process.platform === "win32") {
   spawnSync("chcp.com", ["65001"], { stdio: "ignore", windowsHide: true });
 }
 
+// Packaged builds run this in beforePack. A fresh development checkout has
+// no native helper yet, and appshots.initialize() starts as Electron boots.
+if (process.platform === "darwin" && !require("node:fs").existsSync(path.join(desktopDir, "appshot-runtime", "appshot-macos"))) {
+  try {
+    require("./prepare-appshot-runtime").prepareAppshotRuntime();
+  } catch (error) {
+    console.warn("[appshots] Could not prepare the macOS helper. Continuing without Appshots.", error.message);
+  }
+}
+
 const electronBin = require("electron");
 const result = spawnSync(electronBin, ["."], {
   cwd: desktopDir,

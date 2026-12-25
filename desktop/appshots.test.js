@@ -8,6 +8,38 @@ const { EventEmitter } = require("node:events");
 const { PassThrough, Writable } = require("node:stream");
 const { createAppshots, appshotDestination } = require("./appshots");
 
+test("macOS developer launch prepares a missing Appshot helper before Electron only", () => {
+  const scripts = path.join(__dirname, "scripts");
+  const source = fs.readFileSync(path.join(scripts, "run-desktop.js"), "utf8");
+  const launch = ({ platform = "darwin", present = false, dryRun = false, fail = false, args = [] } = {}) => {
+    const events = [], done = new Error("exit");
+    assert.throws(() => require("node:vm").runInNewContext(source, {
+      __dirname: scripts,
+      process: { platform, argv: ["node", "run-desktop.js", ...args], env: { MINICODE_DESKTOP_DRY_RUN: dryRun ? "1" : "0" },
+        exit(code) { assert.equal(code, 0); throw done; } },
+      console: { log() {}, warn() { events.push("warning"); } },
+      require(name) {
+        if (name === "node:fs") return { existsSync(file) {
+          assert.equal(file, path.join(__dirname, "appshot-runtime", "appshot-macos")); return present;
+        } };
+        if (name === "./prepare-appshot-runtime") return { prepareAppshotRuntime() {
+          events.push("prepare"); if (fail) throw new Error("swiftc unavailable");
+        } };
+        if (name === "node:child_process") return { spawnSync(command) { events.push(command); return { status: 0 }; } };
+        if (name === "electron") return "electron";
+        return require(name);
+      },
+    }), error => error === done);
+    return events;
+  };
+  assert.deepEqual(launch(), ["prepare", "electron"]);
+  assert.deepEqual(launch({ present: true }), ["electron"]);
+  assert.deepEqual(launch({ platform: "linux" }), ["electron"]);
+  assert.deepEqual(launch({ dryRun: true }), []);
+  assert.deepEqual(launch({ args: ["--build-frontend-only"] }), ["npm"]);
+  assert.deepEqual(launch({ fail: true }), ["prepare", "warning", "electron"]);
+});
+
 const context = { processId: 101, windowNumber: 22, appName: "Editor", bundleIdentifier: "fixture.editor",
   windowTitle: "Original window", axTree: "Original accessible text", imageName: "capture.png", imageDataUrl: "data:image/png;base64,AA==" };
 const accepting = { allowed: true, canAccept: true, isNewChatRoute: false, workspaceRoot: "/current" };
