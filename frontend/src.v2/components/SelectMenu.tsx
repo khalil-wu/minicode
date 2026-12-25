@@ -355,7 +355,12 @@ export const SelectMenu = (props: SelectMenuProps) => {
         .find(item => item.dataset.value === match.value)!.focus({ preventScroll: !settingsSelect });
       return;
     }
-    const navigationKey = search && event.ctrlKey && ["n", "j"].includes(event.key) ? "ArrowDown"
+    // 182679 MenuContent and RovingFocusGroupItem share the first/last keys.
+    const settingsMenu = settingsSelect && commandMenu && !search;
+    if (settingsMenu && option && (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey)) return;
+    const navigationKey = settingsMenu && event.key === "PageUp" ? "Home"
+      : settingsMenu && event.key === "PageDown" ? "End"
+      : search && event.ctrlKey && ["n", "j"].includes(event.key) ? "ArrowDown"
       : search && event.ctrlKey && ["p", "k"].includes(event.key) ? "ArrowUp" : event.key;
     if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(navigationKey)) return;
     event.preventDefault();
