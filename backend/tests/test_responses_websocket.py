@@ -707,3 +707,31 @@ def test_hook_owned_continuation_control_is_not_overridden(monkeypatch, control)
             if control == "conversation":
                 assert "previous_response_id" not in requests[1]
     asyncio.run(scenario())
+
+
+@pytest.mark.asyncio
+async def test_captured_native_items_complete_without_certifying_a_replay_prefix():
+    from backend.llm.base import capture_response_items
+
+    async def respond(socket, request, index):
+        completed = terminal(str(index), text="captured")
+        item = completed["response"]["output"][0]
+        await socket.send(json.dumps({"type": "response.output_item.done", "item": item}))
+        await socket.send(json.dumps(completed))
+
+    async with endpoint(respond) as (adapter, requests, _):
+        messages = [LLMMessage(role="user", content="private prompt")]
+        token = capture_response_items.set(True)
+        try:
+            events = await collect(adapter, messages)
+        finally:
+            capture_response_items.reset(token)
+        assert [item for event in events for item in event.provider_items] == terminal("1", text="captured")["response"]["output"]
+        done = events[-1]
+        assert done.type == StreamEventType.DONE and done.response_id == "1"
+        assert (done.usage.input_tokens, done.usage.output_tokens) == (10, 5)
+        assert done.raw["request_summary"]["transport"]["mode"] == "websocket"
+        assert "private prompt" not in str(done.raw)
+        assert not adapter._responses_websocket.active
+        await collect(adapter, [*messages, LLMMessage(role="assistant", content="captured"), LLMMessage(role="user", content="next")])
+        assert "previous_response_id" not in requests[1] and len(requests[1]["input"]) == 3
