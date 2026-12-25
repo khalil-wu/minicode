@@ -1423,7 +1423,7 @@ class ConversationRepository:
             return record
 
     def upsert_transcript_message(
-        self, conversation_id: str, message: dict[str, Any]
+        self, conversation_id: str, message: dict[str, Any], *, before_message_id: str | None = None,
     ) -> ConversationRecord | None:
         """Persist one message lifecycle by its stable id.
 
@@ -1453,6 +1453,14 @@ class ConversationRepository:
             if replace_index >= 0:
                 merge_message_delegations(record.transcript[replace_index], next_message)
                 record.transcript[replace_index] = next_message
+            elif before_message_id and next_message.get("turn_id"):
+                # A pre-turn compaction can finish after both its user row
+                # and assistant placeholder were durably written. Locate the
+                # original row only on first insert, under this store lock.
+                replace_index = next((i for i, row in enumerate(record.transcript)
+                    if row.get("id") == before_message_id and row.get("turn_id") == next_message["turn_id"]),
+                    len(record.transcript))
+                record.transcript.insert(replace_index, next_message)
             else:
                 record.transcript.append(next_message)
             record.message_count = len(record.transcript)

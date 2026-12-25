@@ -6102,6 +6102,10 @@ async def run_thread_turn(
                         })
             now_ms = int(time.time() * 1000)
             try:
+                # The user and assistant may already be written ahead. A
+                # pre-turn completion precedes both in the durable timeline.
+                before = (initial_user_item["id"] if initial_user_item is not None
+                          else assistant_msg_id if pending_user_entry is not None else None)
                 await to_thread_cancel_safe(
                     repo.upsert_transcript_message,
                     thread_id,
@@ -6122,6 +6126,7 @@ async def run_thread_turn(
                             }
                         ],
                     },
+                    before_message_id=before,
                 )
             except Exception:
                 pass
@@ -6877,7 +6882,7 @@ async def run_thread_turn(
         outer_steer: TurnInput | None = None
 
         async def _report_initial_input() -> None:
-            nonlocal pending_user_entry
+            nonlocal pending_user_entry, initial_user_item
             active_turn.initial_input_state["already_recorded"] = True
             if pending_user_entry is not None:
                 item = await _record_user_item(pending_user_entry, before_assistant=True)
@@ -6885,6 +6890,9 @@ async def run_thread_turn(
                 active_turn.initial_input_state["transcript_recorded"] = True
                 if prompt:
                     turn_input_messages.append(prompt)
+                await _publish_user_item(item)
+            elif initial_user_item is not None:
+                item, initial_user_item = initial_user_item, None
                 await _publish_user_item(item)
 
         async def _report_turn_admission(*, boundary_input: Any) -> None:
@@ -6925,8 +6933,13 @@ async def run_thread_turn(
         if review_user_item is not None:
             await _emit_item_started(review_user_item)
             await _emit_item_completed(review_user_item)
-        elif initial_user_item is not None:
+        elif initial_user_item is not None and not (
+            context_builder.history_length and (prompt.strip() or attachments or selected_skills)
+        ):
+            # On a continuation the SDK may compact the previous window
+            # before it claims this turn's already durable input.
             await _publish_user_item(initial_user_item)
+            initial_user_item = None
 
         turn_base_metadata: dict[str, Any] = {"report_turn_admission": _report_turn_admission}
         if is_goal_continuation:
@@ -8090,8 +8103,6 @@ async def run_thread_turn(
                 model_execution=model_execution)
             run_context.submitted_additional_context = None
             await _report_initial_input()
-            if initial_user_item is not None:
-                await _publish_user_item(initial_user_item)
             if result is not None:
                 context_builder.append_hook_contexts(result.additional_contexts)
 
