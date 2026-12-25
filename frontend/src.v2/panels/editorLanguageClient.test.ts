@@ -9,6 +9,7 @@ import { isCancellationError } from "monaco-editor/base/common/errors.js";
 import { IBulkEditService, type BulkEditService } from "monaco-editor/editor/browser/services/bulkEditService.js";
 import { ICommandService, type CommandService } from "monaco-editor/platform/commands/common/commands.js";
 import { StandaloneServices } from "monaco-editor/editor/standalone/browser/standaloneServices.js";
+import { installStandaloneBulkEditSnippetSupport } from "./workspaceBulkEditUndo";
 import { bindWorkspaceOwnerRuntime } from "../protocol/workspace-owner";
 
 vi.hoisted(() => {
@@ -46,6 +47,7 @@ beforeEach(() => {
     if (typeof selector === "string") renames.set(selector, provider);
     return realRenames(selector, provider);
   });
+  installStandaloneBulkEditSnippetSupport();
   registration = registerEditorLanguageServices(Monaco);
 });
 afterEach(async () => {
@@ -777,6 +779,23 @@ describe("native Code Action workspace edits", () => {
     await expect(bulk().apply(result!.actions[0].edit!)).rejects.toThrow("model changed");
     expect(primary.getValue()).toBe("value = 1");
     expect(other.getValue()).toBe("user_value = 2");
+  });
+
+  it.each(["codeAction", "rename"])("rejects %s when the target reopens at the same URI and model version before apply", async method => {
+    const { primary, other, edit } = await fixtures();
+    reply(method === "rename" ? edit : [{ title: "Fix both", edit }]);
+    const pending = method === "rename"
+      ? await renames.get("python")!.provideRenameEdits(primary, new Monaco.Position(1, 1), "fixed", token)
+      : (await provide(primary))!.actions[0].edit;
+    expect(pending!.edits).toHaveLength(2);
+    const uri = other.uri;
+    const version = other.getVersionId();
+    other.dispose();
+    const replacement = Monaco.editor.createModel("fresh user text", "python", uri);
+    expect(replacement.getVersionId()).toBe(version);
+    await expect(bulk().apply(pending!)).rejects.toThrow("model changed");
+    expect(primary.getValue()).toBe("value = 1");
+    expect(replacement.getValue()).toBe("fresh user text");
   });
 
   it("executes mixed create, rename, delete + text actions atomically with native Undo/Redo", async () => {

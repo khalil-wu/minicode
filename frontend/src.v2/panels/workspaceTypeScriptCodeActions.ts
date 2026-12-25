@@ -2,6 +2,7 @@ import type * as Monaco from "monaco-editor/editor/editor.api.js";
 import { useAppStore } from "../stores";
 import { workspacePathsEqual, workspacePathWithin } from "../lib/workspace-path";
 import { workspaceRequestOwner } from "../protocol/workspace-owner";
+import { workspaceModelTextEdit } from "./workspaceBulkEditUndo";
 import type { WorkspaceTypeScriptCodeFixResult } from "./workspaceTypeScriptContract";
 
 interface CodeFixWorker {
@@ -87,8 +88,10 @@ export function workspaceTypeScriptCodeActionProvider(monaco: typeof Monaco, get
             if (!Number.isInteger(edit.span.start) || !Number.isInteger(edit.span.length) || edit.span.start < 0 || edit.span.length < 0
               || edit.span.start + edit.span.length > target.getValueLength()) { valid = false; break; }
             const begin = target.getPositionAt(edit.span.start), finish = target.getPositionAt(edit.span.start + edit.span.length);
-            edits.push({ resource: target.uri, versionId: target.getVersionId(), textEdit: { text: edit.newText,
-              range: { startLineNumber: begin.lineNumber, startColumn: begin.column, endLineNumber: finish.lineNumber, endColumn: finish.column } } });
+            edits.push(workspaceModelTextEdit(target, {
+              text: edit.newText,
+              range: { startLineNumber: begin.lineNumber, startColumn: begin.column, endLineNumber: finish.lineNumber, endColumn: finish.column },
+            }));
           }
           if (!valid) break;
         }

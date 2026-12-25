@@ -1,14 +1,32 @@
 import type * as Monaco from "monaco-editor/editor/editor.api.js";
 import { IBulkEditService, ResourceEdit, ResourceTextEdit, type BulkEditService, type SnippetTextEdit } from "monaco-editor/editor/browser/services/bulkEditService.js";
+import { IModelService } from "monaco-editor/editor/common/services/model.js";
 import { SnippetParser } from "monaco-editor/editor/contrib/snippet/browser/snippetParser.js";
 import { StandaloneServices } from "monaco-editor/editor/standalone/browser/standaloneServices.js";
 import { withNativeModelUndoGroup } from "./nativeModelUndoGroup";
 
 const snippetWrappedServices = new WeakSet<BulkEditService>();
 
-function normalizeSnippetEdit<T>(edit: T): { edit: T | ResourceTextEdit; changed: boolean } {
+// StandaloneBulkEditService checks the URI and version, but a new model at
+// the same URI can start at the same version. ResourceTextEdit.lift retains
+// the textEdit object, so bind just its model ID until native apply.
+const targetModelIds = new WeakMap<Monaco.languages.TextEdit, string>();
+
+export function workspaceModelTextEdit(
+  model: Monaco.editor.ITextModel, textEdit: Monaco.languages.TextEdit,
+): Monaco.languages.IWorkspaceTextEdit {
+  targetModelIds.set(textEdit, model.id);
+  return { resource: model.uri, versionId: model.getVersionId(), textEdit };
+}
+
+function prepareBulkEdit<T>(edit: T): { edit: T | ResourceTextEdit; changed: boolean } {
   if (!ResourceTextEdit.is(edit)) return { edit, changed: false };
   const textEdit = edit.textEdit as SnippetTextEdit;
+  const targetId = targetModelIds.get(textEdit);
+  if (targetId !== undefined) {
+    const models = StandaloneServices.get<Pick<typeof Monaco.editor, "getModel">>(IModelService);
+    if (models.getModel(edit.resource)?.id !== targetId) throw new Error("bad state - model changed in the meantime");
+  }
   if (textEdit.insertAsSnippet !== true) return { edit, changed: false };
   const plainText = new SnippetParser().parse(textEdit.text, true).toString();
   const normalized = new ResourceTextEdit(
@@ -20,13 +38,13 @@ function normalizeSnippetEdit<T>(edit: T): { edit: T | ResourceTextEdit; changed
   return { edit: normalized, changed: true };
 }
 
-function normalizeSnippetBulkEdits(
+function prepareBulkEdits(
   editsIn: ResourceEdit[] | Monaco.languages.WorkspaceEdit,
 ): ResourceEdit[] | Monaco.languages.WorkspaceEdit {
   const edits = Array.isArray(editsIn) ? editsIn : editsIn.edits;
   let anyChanged = false;
   const nextEdits = edits.map((entry) => {
-    const result = normalizeSnippetEdit(entry);
+    const result = prepareBulkEdit(entry);
     if (result.changed) anyChanged = true;
     return result.edit;
   });
@@ -45,8 +63,8 @@ export function installStandaloneBulkEditSnippetSupport(): void {
   const service = StandaloneServices.get<BulkEditService>(IBulkEditService);
   if (snippetWrappedServices.has(service)) return;
   const baseApply = service.apply;
-  service.apply = function (editsIn, options) {
-    return baseApply.call(this, normalizeSnippetBulkEdits(editsIn), options);
+  service.apply = async function (editsIn, options) {
+    return baseApply.call(this, prepareBulkEdits(editsIn), options);
   };
   snippetWrappedServices.add(service);
 }
@@ -70,8 +88,8 @@ function ensureServiceUndoDispatch(service: BulkEditService): ServiceUndoDispatc
 
   const baseApply = service.apply;
   const registrations = new Set<UndoRegistration>();
-  const wrappedApply: BulkEditService["apply"] = function (this: BulkEditService, editsIn, options) {
-    const normalizedEditsIn = normalizeSnippetBulkEdits(editsIn);
+  const wrappedApply: BulkEditService["apply"] = async function (this: BulkEditService, editsIn, options) {
+    const normalizedEditsIn = prepareBulkEdits(editsIn);
     if (registrations.size === 0) {
       return baseApply.call(this, normalizedEditsIn, options);
     }

@@ -4,7 +4,7 @@ import * as monaco from "monaco-editor/editor/editor.api.js";
 import { IBulkEditService, ResourceFileEdit, ResourceTextEdit, type BulkEditService } from "monaco-editor/editor/browser/services/bulkEditService.js";
 import { createCombinedWorkspaceEdit } from "monaco-editor/editor/contrib/dropOrPasteInto/browser/edit.js";
 import { StandaloneServices } from "monaco-editor/editor/standalone/browser/standaloneServices.js";
-import { installStandaloneBulkEditSnippetSupport, installWorkspaceBulkEditUndo } from "./workspaceBulkEditUndo";
+import { installStandaloneBulkEditSnippetSupport, installWorkspaceBulkEditUndo, workspaceModelTextEdit } from "./workspaceBulkEditUndo";
 
 vi.hoisted(() => Object.defineProperty(window, "matchMedia", {
   configurable: true,
@@ -123,6 +123,26 @@ describe("workspace bulk-edit Undo/Redo", () => {
     expect(b.pushEditOperations).toBe(methods[1]);
     await expect(applying).rejects.toThrow("model changed in the meantime");
     expect([a.getValue(), b.getValue()]).toEqual(typed);
+  });
+
+  it("preflights lifted text edits before grouping undo when a target is replaced at the same version", async () => {
+    const { a, b, typed, service } = fixture();
+    const edits = [a, b].map(model => {
+      const edit = workspaceModelTextEdit(model, { range: model.getFullModelRange(), text: "replacement" });
+      return new ResourceTextEdit(edit.resource, edit.textEdit, edit.versionId);
+    });
+    const uri = b.uri;
+    b.dispose();
+    const reopened = monaco.editor.createModel("", "typescript", uri);
+    type(reopened, typed[1]);
+    expect(reopened.getVersionId()).toBe(edits[1].versionId);
+    const methods = [a.pushEditOperations, reopened.pushEditOperations];
+    await expect(service.apply(edits)).rejects.toThrow("model changed in the meantime");
+    expect([a.getValue(), reopened.getValue()]).toEqual(typed);
+    expect([a.pushEditOperations, reopened.pushEditOperations]).toEqual(methods);
+    await reopened.undo();
+    expect(reopened.getValue()).toBe("");
+    expect(a.getValue()).toBe(typed[0]);
   });
 
   it("keeps native non-text edit rejection and restores the original service when disposed", async () => {

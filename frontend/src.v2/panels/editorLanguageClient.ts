@@ -7,6 +7,7 @@ import { workspacePathsEqual, workspacePathWithin } from "../lib/workspace-path"
 import { pushToast } from "../overlays/ToastContainer";
 import { translateApp } from "../i18n";
 import { appendOutputLog } from "../lib/output-channels";
+import { workspaceModelTextEdit } from "./workspaceBulkEditUndo";
 import { EditorLanguageDisabledError, attachEditorLanguageDisabled, getEditorLanguageDisabled } from "./editorLanguageDisabled";
 import {
   CODE_NAVIGATION_SETTINGS_CHANGED_EVENT,
@@ -863,8 +864,9 @@ export function registerEditorLanguageServices(monaco: typeof Monaco): Monaco.ID
       const target = monaco.editor.getModel(resource), snapshot = snapshots.get(key);
       if (!target || target.isDisposed() || !snapshot
         || target !== snapshot.model || target.getVersionId() !== snapshot.version) return null;
-      for (const edit of entry.edits) edits.push({ resource,
-        textEdit: { range: fromLspRange(edit.range), text: edit.newText }, versionId: target.getVersionId() });
+      for (const edit of entry.edits) {
+        edits.push(workspaceModelTextEdit(target, { range: fromLspRange(edit.range), text: edit.newText }));
+      }
     }
     return edits.length > 0 ? edits : null;
   };
