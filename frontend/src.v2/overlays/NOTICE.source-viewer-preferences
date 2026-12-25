@@ -38,3 +38,8 @@ Only the separate retry button sets isRetry and keeps the alert visible.
 
 In the sPQ7 file extension rows, the trigger chevron uses text-tertiary.
 The default light and dark foregrounds are #1a1c1f7e and #ffffff7f.
+
+The same sPQ7 trigger uses a no-drag, nonselectable flex button with
+cursor-interaction and bg-background-neutral-soft-alpha. Its label grows
+inside the button while the icon keeps its width. The neutral theme token
+includes contrast adjustments (default dark alpha 0.032).

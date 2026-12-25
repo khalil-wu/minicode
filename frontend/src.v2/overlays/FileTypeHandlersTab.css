@@ -52,12 +52,27 @@
 /* The desktop outline button shows feedback on press or open, the web button on hover. */
 [data-file-viewer-extension] .settings-select .mc-select-trigger,
 :root[data-minicode-window-type="electron"] [data-file-viewer-extension] .settings-select:not([data-open="true"]) .mc-select-trigger:hover:not(:active) {
-  background: light-dark(var(--codex-background-control), rgb(from var(--codex-base-ink) r g b / .03));
+  background: var(--codex-background-neutral-soft-alpha);
   border-color: var(--codex-border-default);
   font-weight: var(--font-ui-weight);
 }
 
+[data-file-viewer-extension] .settings-select .mc-select-trigger {
+  -webkit-app-region: no-drag;
+  display: flex;
+  justify-content: space-between;
+  max-width: 100%;
+  cursor: var(--cursor-interaction, default);
+  user-select: none;
+  white-space: nowrap;
+}
+
+[data-file-viewer-extension] .mc-select-trigger-value {
+  flex: 1;
+}
+
 [data-file-viewer-extension] .settings-select .mc-select-trigger > svg {
+  flex-shrink: 0;
   color: var(--codex-text-foreground-tertiary, light-dark(#1a1c1f7e, #ffffff7f));
 }
 
