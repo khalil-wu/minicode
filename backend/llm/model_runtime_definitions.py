@@ -30,6 +30,7 @@ from backend.config import (
     get_provider_model_metadata,
 )
 from backend.config_helpers import get_declared_provider_model_metadata
+from backend.llm.model_catalog import custom_model_catalog_snapshot
 from backend.llm.model_selection import REASONING_LEVEL_ORDER
 from backend.llm.reasoning_effort import reasoning_effort_wire_map
 from backend.llm.provider_models import ProviderModelsStorage
@@ -1058,18 +1059,20 @@ def _base_model(
     settings: Mapping[str, Any],
     origin: ModelOrigin = ModelOrigin.SYNTHETIC,
 ) -> ModelDefinition:
-    from backend.llm.model_catalog import custom_model_catalog_snapshot
     from backend.llm.model_metadata import source_guardian_model_metadata, source_model_metadata_source
 
     declared = get_declared_provider_model_metadata(settings, model_id)
     # A prefix match can supply context limits, never instructions or tools.
     custom = custom_model_catalog_snapshot().get(model_id.lower()) if api == "openai-responses" else None
+    other_provider = custom is not None and not custom.belongs_to(provider_id)
+    if other_provider:
+        custom = None
     if custom is not None and custom.native_model_info is not None and not declared:
         record = custom.native_model_info
         if record["slug"] == model_id:
             return _native_catalog_model(provider_id, record,
                 {**settings, "base_url": base_url, "max_tokens": max_tokens}, origin=ModelOrigin.EXPLICIT_CONFIG)
-    metadata = get_provider_model_metadata(settings, model_id)
+    metadata = get_provider_model_metadata(settings, model_id, custom_catalog={} if other_provider else None)
     extra = {
         **source_guardian_model_metadata(model_id),
         **({"model_messages": metadata["model_messages"]} if metadata["model_messages"] is not None else {}),
@@ -1227,6 +1230,13 @@ def _build_base_provider_definition(
     configured_model = _clean_text(settings.get("model"))
     if configured_model and configured_model not in models:
         models.insert(0, configured_model)
+    if api == "openai-responses":
+        # StaticModelsManager publishes every configured ModelInfo so a later
+        # step can select a different model from the same captured catalog.
+        for entry in custom_model_catalog_snapshot().values():
+            record = entry.native_model_info
+            if record is not None and entry.belongs_to(provider_id) and record["slug"] not in models:
+                models.append(record["slug"])
     max_tokens = _safe_non_negative_int(settings.get("max_tokens"), 0)
     thinking_budget = _safe_non_negative_int(settings.get("thinking_budget"), 0)
     definition = {

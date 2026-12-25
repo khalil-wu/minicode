@@ -49,10 +49,16 @@ def _has_activation_metadata(snapshot):
     model = snapshot.model_info
     if model is None or model.id != snapshot.model:
         return False
-    # 37103d7f step_activation.rs:97–102 distinguishes Bundled from
-    # Synthetic. The native catalog pins that origin on the captured model.
-    # Legacy provider profiles still need their host-owned catalog reference.
-    return model.origin is ModelOrigin.BUNDLED or model.source_model_metadata is not None
+    # step_activation.rs:97–102 rejects synthetic models. Legacy declarations
+    # still require their host-owned catalog reference. An ExplicitConfig row
+    # must match the complete ModelInfo captured from model_catalog_json.
+    if model.origin is ModelOrigin.BUNDLED or model.source_model_metadata is not None:
+        return True
+    if model.origin is not ModelOrigin.EXPLICIT_CONFIG or model.provider != snapshot.provider:
+        return False
+    entry = snapshot.config.custom_model_catalog.get(model.id.lower())
+    return (entry is not None and entry.belongs_to(snapshot.provider) and entry.native_model_info is not None
+        and entry.native_model_info["slug"] == model.id and entry.native_model_info == model.extra)
 
 
 def _is_cyber(snapshot):

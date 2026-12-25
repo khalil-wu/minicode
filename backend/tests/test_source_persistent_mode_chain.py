@@ -1,4 +1,5 @@
 """Codex 37103d7f persistent_mode_tests.rs and core/tests/suite/step_settings.rs."""
+import asyncio
 from dataclasses import replace
 import hashlib
 import json
@@ -10,6 +11,9 @@ from backend.agent.context import ContextBuilder, clone_context_builder
 from backend.agent.state import AgentState
 from backend.app_server.service import AppServerService
 from backend.conversations.repository import ConversationRepository
+from backend.llm.model_runtime_definitions import _native_bundled_model_catalog
+from backend.tests.guardian_http_fixture import classifier_events, http_endpoint, send_sse
+from backend.tests.test_app_server_message_phase import _isolate_settings_env, _write_phase_settings
 from backend.tests.test_app_server_model_admission_request_chain import _native_thread_endpoint
 from backend.tests.test_app_server_prompt_and_shell_lifecycle import _RpcHarness
 from backend.tests.test_native_exec_policy_chain import setup
@@ -26,6 +30,13 @@ def _block(body):
 def _wire_instructions(body):
     return [part["text"] for item in body["input"] if item.get("role") == "developer"
             for part in item["content"] if part["text"].startswith("<persistent_mode>")]
+
+
+def _persistent_record(slug):
+    model = next(row for row in _native_bundled_model_catalog() if row["slug"] == "gpt-5.5")
+    return {**model, "slug": slug, "supported_reasoning_levels": [*model["supported_reasoning_levels"],
+        {"effort": "persistent", "description": "Persistent"}],
+        "model_messages": {**model["model_messages"], "persistent_instructions": f"Persistent instructions for {slug}."}}
 
 
 @pytest.mark.asyncio
@@ -86,12 +97,8 @@ async def test_native_effort_transitions_restart_and_local_compaction(tmp_path, 
 @pytest.mark.asyncio
 async def test_custom_model_catalog_owns_template_and_approval_channel_across_resume(tmp_path, monkeypatch):
     """core/config/mod.rs::load_catalog_json and StaticModelsManager retain the supplied ModelInfo."""
-    from backend.llm.model_runtime_definitions import _native_bundled_model_catalog
-
     catalog = tmp_path / "catalog.json"
-    model = next(row for row in _native_bundled_model_catalog() if row["slug"] == "gpt-5.5")
-    model = {**model, "supported_reasoning_levels": [*model["supported_reasoning_levels"],
-        {"effort": "persistent", "description": "Persistent"}]}
+    model = _persistent_record("gpt-5.5")
     tid, expected = None, []
     defaults = f'model_catalog_json = {json.dumps(str(catalog))}\n'
     async with _native_thread_endpoint(tmp_path, monkeypatch, model["slug"], defaults) as (workspace, endpoint):
@@ -125,6 +132,85 @@ async def test_custom_model_catalog_owns_template_and_approval_channel_across_re
             finally:
                 await rpc.close()
                 await service.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["model", "effort", "policy", "disabled"])
+async def test_mid_turn_settings_keep_the_issuing_request_and_restore_the_next_turn(tmp_path, monkeypatch, change):
+    """core/tests/suite/step_settings.rs:2436 and session/turn.rs:547–625."""
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    original, target = _persistent_record("gpt-5.5"), _persistent_record("paired-catalog-b")
+    if change == "policy":
+        target["node_repl_disabled"] = True
+    catalog = tmp_path / "catalog.json"
+    catalog.write_text(json.dumps({"models": [original, target]}))
+    received, release = asyncio.Event(), asyncio.Event()
+
+    async def respond(request, reader, writer):
+        assert request.path == "/v1/responses"
+        if request.index == 1:
+            received.set()
+        await send_sse(writer, classifier_events(request.index, encrypted=False),
+            gate=release if request.index == 1 else None, reader=reader)
+
+    async with http_endpoint(respond) as endpoint:
+        _write_phase_settings(settings, workspace, endpoint)
+        config = json.loads(settings.read_text())
+        config.update(model=original["slug"], model_catalog_json=str(catalog))
+        config["features"].update(step_model_switching=change != "disabled", instant_interrupt=False)
+        settings.write_text(json.dumps(config))
+        service = AppServerService(repository=ConversationRepository(tmp_path / "repository"), default_workspace=workspace)
+        rpc = _RpcHarness(service)
+        try:
+            await rpc.init()
+            opened = await rpc.rpc(2, "thread/start", {"cwd": str(workspace), "modelProvider": "phase_fixture"})
+            thread = {"threadId": opened["thread"]["id"]}
+            listing = await rpc.rpc(3, "model/list", {"modelProvider": "phase_fixture", "includeHidden": True})
+            assert [item["id"] for item in listing["data"]] == [original["slug"], target["slug"]]
+            mark = len(rpc.transport.all_messages)
+            started = await rpc.rpc(4, "turn/start", {**thread, "effort": "persistent",
+                "input": [{"type": "text", "text": "Start"}]})
+            current = {**thread, "turnId": started["turn"]["id"]}
+            await asyncio.wait_for(received.wait(), 20)
+            update = {"effort": "low"} if change == "effort" else {"model": target["slug"]}
+            result = await rpc.rpc_raw(5, "turn/settings/update", {**current, **update})
+            if change in ("policy", "disabled"):
+                reason = "node REPL availability restriction" if change == "policy" else "step_model_switching"
+                assert reason in result["error"]["message"]
+            else:
+                assert result["result"] == {"status": "applied"}
+            assert len(endpoint.requests) == 1 and not endpoint.requests[0].closed
+            await rpc.rpc(6, "turn/steer", {**current, "input": [{"type": "text", "text": "Continue"}]})
+            release.set()
+            done = await rpc.wait_for_notification("turn/completed", after_index=mark, timeout=20)
+            assert done["params"]["turn"]["status"] == "completed"
+            mark = len(rpc.transport.all_messages)
+            await rpc.rpc(7, "turn/start", {**thread, "input": [{"type": "text", "text": "Next"}]})
+            done = await rpc.wait_for_notification("turn/completed", after_index=mark, timeout=20)
+            assert done["params"]["turn"]["status"] == "completed"
+            first, second, future = [request.body for request in endpoint.requests]
+            assert first["model"] == future["model"] == original["slug"]
+            assert first["reasoning"]["effort"] == future["reasoning"]["effort"] == "disabled"
+            assert second["model"] == (target["slug"] if change == "model" else original["slug"])
+            assert second["reasoning"]["effort"] == ("low" if change == "effort" else "disabled")
+            initial = original["model_messages"]["persistent_instructions"]
+            expected = [_block(initial)]
+            assert _wire_instructions(first) == expected
+            if change in ("model", "effort"):
+                expected.append(_block(REPLACEMENT + target["model_messages"]["persistent_instructions"]
+                    if change == "model" else REMOVAL))
+                assert second["input"][-1]["content"][-1]["text"] == expected[-1]
+            assert _wire_instructions(second) == expected
+            if change in ("model", "effort"):
+                expected.append(_block((REPLACEMENT if change == "model" else "") + initial))
+                assert future["input"][-2]["content"][-1]["text"] == expected[-1]
+            assert _wire_instructions(future) == expected
+        finally:
+            release.set()
+            await rpc.close()
+            await service.shutdown()
 
 
 def test_scoped_compact_catalog_keeps_provider_overrides_and_never_lends_prompts_to_prefixes():

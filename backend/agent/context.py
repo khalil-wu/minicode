@@ -2021,6 +2021,11 @@ class ContextBuilder:
         # Codex session/turn.rs:341-397 records changed instructions before
         # admitting the next input. build() also checks later sampling steps.
         self._record_initial_developer_context()
+        # session/turn.rs:547–625 records steered input first. Let build()
+        # append this step's model switch and world-state changes after it.
+        turn_id = getattr(self._tool_execution_context, "turn_id", None)
+        if turn_id and self.latest_admitted_turn_id() == turn_id:
+            return
         if self._history_frozen_count > 0:
             self._sync_model_switch_world_state(state)
             self._sync_agents_md_world_state(parts, workspace_root)
