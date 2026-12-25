@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { HooksTab } from "./HooksTab";
-import { ComposerHooksReviewBanner } from "../composer/ComposerHooksReviewBanner";
+import { ComposerHookReview } from "../composer/ComposerHookReview";
 import { useAppStore } from "../stores";
 
 const mocks = vi.hoisted(() => ({ fetch: vi.fn(), openTarget: vi.fn() }));
@@ -347,7 +347,7 @@ it("clears stale host snapshot on host switch, blocks cross-host late writes, an
   }
 });
 
-it("renders ComposerHooksReviewBanner with pending count, config-layer warning, single/all allow, and settings navigation (W11UI-10)", async () => {
+it("renders ComposerHookReview with pending count, config-layer warning, single/all allow, and settings navigation (W11UI-10)", async () => {
   const pendingHooks = [
     {
       ...hook,
@@ -358,7 +358,7 @@ it("renders ComposerHooksReviewBanner with pending count, config-layer warning, 
       source_path: "C:/project-A/.minicode/hooks.json",
       current_hash: "hash-a",
       trust_status: "untrusted",
-      enabled: false,
+      enabled: true,
     },
     {
       ...hook,
@@ -369,7 +369,7 @@ it("renders ComposerHooksReviewBanner with pending count, config-layer warning, 
       source_path: "C:/project-A/.minicode/hooks.json",
       current_hash: "hash-b",
       trust_status: "modified",
-      enabled: false,
+      enabled: true,
     },
   ];
   mocks.fetch.mockImplementation(async (url, init) => {
@@ -388,30 +388,31 @@ it("renders ComposerHooksReviewBanner with pending count, config-layer warning, 
   });
 
   useAppStore.setState({ isConnected: true, workingDirectory: "C:/project-A", settingsOpen: false, settingsTab: "general" });
-  render(<ComposerHooksReviewBanner />);
-  expect((await screen.findByTestId("composer-hooks-pending-count")).textContent).toBe("2 个待批准");
+  render(<ComposerHookReview />);
+  expect((await screen.findByRole("button", { name: "审查钩子" })).getAttribute("aria-description")).toBe("审查钩子 · 2 个待批准");
 
-  fireEvent.click(screen.getByRole("button", { name: "审查" }));
-  const popover = screen.getByRole("dialog", { name: "项目钩子审查详情" });
-  expect(popover.getAttribute("data-composer-overlay")).toBe("true");
-  expect(within(popover).getByTestId("composer-hooks-override-warning").textContent).toContain("Managed config layer");
-  expect(within(popover).getByText("npm run lint")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "审查钩子" }));
+  const dialog = screen.getByRole("dialog", { name: "审查钩子" });
+  expect(dialog.getAttribute("data-composer-overlay")).toBe("true");
+  expect(within(dialog).getByTestId("composer-hooks-override-warning").textContent).toContain("Managed config layer");
+  fireEvent.click(within(dialog).getAllByRole("button", { name: "详情" })[0]);
+  expect(within(dialog).getByText("npm run lint")).toBeTruthy();
 
   // Navigate to Settings -> Hooks
-  fireEvent.click(within(popover).getByRole("button", { name: "在设置中管理" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "设置" }));
   expect(useAppStore.getState().settingsOpen).toBe(true);
   expect(useAppStore.getState().settingsTab).toBe("hooks");
 
-  // Reopen popover and allow all pending hooks
-  fireEvent.click(screen.getByRole("button", { name: "审查" }));
+  // Reopen dialog and allow all pending hooks
+  fireEvent.click(screen.getByRole("button", { name: "审查钩子" }));
   fireEvent.click(screen.getByRole("button", { name: "全部允许" }));
-  await waitFor(() => expect(screen.queryByTestId("composer-hooks-pending-count")).toBeNull());
+  await waitFor(() => expect(screen.queryByRole("button", { name: "审查钩子" })).toBeNull());
   const putCall = mocks.fetch.mock.calls.find(([, init]) => init?.method === "PUT");
   expect(JSON.parse(String(putCall?.[1]?.body))).toEqual({
     workspace_root: "C:/project-A",
     updates: [
-      { key: "project:pre_tool_use:0", enabled: true, trusted_hash: "hash-a" },
-      { key: "project:session_start:1", enabled: true, trusted_hash: "hash-b" },
+      { key: "project:pre_tool_use:0", trusted_hash: "hash-a" },
+      { key: "project:session_start:1", trusted_hash: "hash-b" },
     ],
   });
 });

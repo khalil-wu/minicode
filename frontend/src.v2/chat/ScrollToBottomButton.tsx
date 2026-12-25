@@ -17,7 +17,6 @@ const COMPOSER_OVERLAY_SELECTOR = [
   ".diff-comment-attachment-preview",
   ".chat-turn-change-floating",
   ".turn-plan-popover",
-  ".composer-hooks-review-popover",
 ].join(", ");
 
 /** Computes the empty response-spacer pixels reserved below the tail turn content. */
