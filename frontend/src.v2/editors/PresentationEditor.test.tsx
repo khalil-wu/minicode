@@ -26,6 +26,18 @@ afterEach(() => {
 });
 
 describe("PresentationEditor parity (FE-004, FE-007)", () => {
+  it.each(["", "YmFk"])("keeps invalid Office input %j out of the editor", async (sourceBytesBase64) => {
+    const onClose = vi.fn();
+    render(<PresentationEditor filePath="/repo/broken.pptx" sourceBytesBase64={sourceBytesBase64} onClose={onClose} />);
+    expect((await screen.findByRole("alert")).textContent).toContain("Invalid Office archive");
+    expect(screen.queryByTestId("presentation-sync-state")).toBeNull();
+    expect(screen.queryByRole("button", { name: /保存|Save/ })).toBeNull();
+    expect(screen.queryByText("PPTX")).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /关闭|Close/ }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  });
+
   it("retains a dirty workspace PPTX when the browser has no file writer", async () => {
     const filePath = "/repo/existing.pptx";
     const sourceBytesBase64 = bytesToBase64(buildPptxBytesFromState({

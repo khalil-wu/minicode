@@ -535,7 +535,7 @@ export function PresentationEditor({
     onClose();
   };
 
-  return (
+  const renderDialog = (body: React.ReactNode) => (
     <div
       className="mc-art-editor-backdrop"
       role="dialog"
@@ -543,6 +543,40 @@ export function PresentationEditor({
       aria-label={isEn ? "Presentation Editor" : "演示文稿编辑器"}
       data-testid="presentation-editor"
     >
+      {body}
+    </div>
+  );
+  const closeButton = (
+    <button
+      type="button"
+      className="mc-art-btn"
+      aria-label={isEn ? "Close presentation editor" : "关闭演示文稿编辑器"}
+      onClick={() => void handleClose()}
+    >
+      <X size={14} aria-hidden="true" />
+    </button>
+  );
+  if (loading || error) {
+    return renderDialog(
+      <>
+        <div className="mc-art-editor-topbar">
+          <div className="mc-art-editor-title-group">
+            <Layers size={16} aria-hidden="true" />
+            <h2 className="mc-art-editor-title">{title || (isEn ? "Presentation" : "演示文稿")}</h2>
+          </div>
+          <div className="mc-art-editor-actions">{closeButton}</div>
+        </div>
+        {loading ? (
+          <div className="mc-wtabs-empty">{isEn ? "Loading presentation…" : "正在加载演示文稿…"}</div>
+        ) : (
+          <div className="mc-wtabs-empty" role="alert">{error}</div>
+        )}
+      </>
+    );
+  }
+
+  return renderDialog(
+    <>
       <div className="mc-art-editor-topbar">
         <div className="mc-art-editor-title-group">
           <Layers size={16} aria-hidden="true" />
@@ -598,14 +632,7 @@ export function PresentationEditor({
             <Save size={13} aria-hidden="true" />
             {saving ? (isEn ? "Saving…" : "保存中…") : (isEn ? "Save" : "保存")}
           </button>
-          <button
-            type="button"
-            className="mc-art-btn"
-            aria-label={isEn ? "Close presentation editor" : "关闭演示文稿编辑器"}
-            onClick={() => void handleClose()}
-          >
-            <X size={14} aria-hidden="true" />
-          </button>
+          {closeButton}
         </div>
       </div>
 
@@ -676,11 +703,6 @@ export function PresentationEditor({
         )}
       </div>
 
-      {loading ? (
-        <div className="mc-wtabs-empty">{isEn ? "Loading presentation…" : "正在加载演示文稿…"}</div>
-      ) : error ? (
-        <div className="mc-wtabs-empty" role="alert">{error}</div>
-      ) : (
         <div className="mc-ppt-workspace">
           <aside className="mc-ppt-slides-rail" aria-label={isEn ? "Slides" : "幻灯片列表"}>
             <div style={{ display: "flex", gap: 4 }}>
@@ -970,7 +992,6 @@ export function PresentationEditor({
             )}
           </aside>
         </div>
-      )}
 
       {slideshowOpen && slideshowState && (
         <PresentationEditorSlideshow
@@ -986,6 +1007,6 @@ export function PresentationEditor({
           onClose={() => void handleStopSlideshow()}
         />
       )}
-    </div>
+    </>
   );
 }
