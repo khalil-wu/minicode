@@ -1,3 +1,4 @@
+import { runtime } from "../desktop/runtime";
 import { getWebSocket } from "../hooks/useWebSocket";
 import { formatSourceMessage, formatSourceRichMessage, getAppLocale } from "../i18n";
 import { showConfirm } from "../overlays/DialogService";
@@ -10,12 +11,15 @@ import { executeArchiveWithUndo } from "./thread-undo";
 // U4R8.P, LJc3.B — one host inventory per renderer. Keep only the names
 // needed for archive warnings, never the active workspace's tasks or runs.
 type ScheduleNames = Map<string, string[]>;
-let schedules: { sessionId: string; names: ScheduleNames } | null = null;
-const session = () => getWebSocket()?.sessionId ?? "";
+let schedules: { scope: string; names: ScheduleNames } | null = null;
+export function archiveScope() {
+  const config = runtime();
+  return JSON.stringify([getWebSocket()?.sessionId, config?.windowInstanceId, config?.remoteHost?.id, config?.remoteHost?.generation]);
+}
 const listeners = new Set<() => void>();
 let stopWatching: (() => void) | undefined;
 
-export const archiveSchedules = () => schedules?.sessionId === session() ? schedules.names : null;
+export const archiveSchedules = () => schedules?.scope === archiveScope() ? schedules.names : null;
 
 function startWatching() {
   let version = 0;
@@ -24,12 +28,12 @@ function startWatching() {
     schedules = null;
     listeners.forEach(listener => listener());
     if (!useAppStore.getState().isConnected) return;
-    const sessionId = session();
+    const scope = archiveScope();
     try {
       const result = await sendClientCommandAwaitResult(
         { type: "scheduler.list", scheduler_scope: "global" }, "scheduler.list", { silent: true },
       );
-      if (version !== request || sessionId !== session()) return;
+      if (version !== request || scope !== archiveScope()) return;
       const tasks = result.data?.tasks;
       if (!commandResultSucceeded(result) || !Array.isArray(tasks)) return;
       const names: ScheduleNames = new Map();
@@ -39,7 +43,7 @@ function startWatching() {
         group.push(typeof task.name === "string" ? task.name : ""); // Paused heartbeats are removed too.
         names.set(task.conversation_id, group);
       }
-      schedules = { sessionId, names };
+      schedules = { scope, names };
     } catch {
       // The unknown warning stays visible on failed or unreadable replies.
       return;
@@ -107,11 +111,19 @@ function warningOptions({ running, unknown, names }: ReturnType<typeof archiveWa
 
 const archiving = new Set<string>();
 export async function archiveThreadWithConfirmation(
-  id: string, onError: (message: string) => void, archiveNavigation?: "home",
+  id: string, onError: (message: string) => void, headerScope?: string,
 ) {
-  const sessionId = session();
-  const key = JSON.stringify([sessionId, id]);
-  if (archiving.has(key)) return false;
+  // 663000.31b54be67e.js, nW. A header prompt belongs to the visible
+  // thread and host. A sidebar action stays attached to its original row.
+  const scope = headerScope ?? archiveScope();
+  const isCurrentScope = () => scope === archiveScope();
+  const canArchive = () => {
+    const live = useAppStore.getState();
+    if (!isCurrentScope() || (headerScope !== undefined && (live.conversationId !== id || live.pendingConversationSwitchId))) return false;
+    return live.conversations.some(chat => chat.id === id && !chat.archived);
+  };
+  const key = JSON.stringify([scope, id]);
+  if (archiving.has(key) || !canArchive()) return false;
   archiving.add(key);
   try {
     const warning = archiveWarning(id);
@@ -119,13 +131,11 @@ export async function archiveThreadWithConfirmation(
       const confirmed = await showConfirm({
         ...warningOptions(warning),
         subscribe: watchArchiveSchedules,
-        resolveOptions: () => warningOptions(archiveWarning(id)),
+        resolveOptions: () => canArchive() ? warningOptions(archiveWarning(id)) : null,
       });
-      if (!confirmed || sessionId !== session()) return false;
+      if (!confirmed || !canArchive()) return false;
     }
-    const owner = useAppStore.getState().conversations.find(chat => chat.id === id);
-    if (!owner || owner.archived) return false;
-    const result = await executeArchiveWithUndo({ conversationId: id, archiveNavigation, isSucceeded: commandResultSucceeded, onError });
+    const result = await executeArchiveWithUndo({ conversationId: id, isCurrentScope, isSucceeded: commandResultSucceeded, onError });
     return Boolean(result && commandResultSucceeded(result));
   } finally {
     archiving.delete(key);

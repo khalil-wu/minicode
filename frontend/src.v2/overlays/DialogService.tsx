@@ -46,7 +46,8 @@ interface ConfirmOptions {
   danger?: boolean;
   initialFocus?: "cancel" | "confirm" | "dismiss";
   subscribe?: (listener: () => void) => () => void;
-  resolveOptions?: () => ConfirmOptions;
+  /** A missing owner invalidates the live confirmation. */
+  resolveOptions?: () => ConfirmOptions | null;
   onConfirm?: () => Promise<string | false | null | void> | string | false | null | void;
 }
 
@@ -161,10 +162,17 @@ const ConfirmDialog = ({
 
   useEffect(() => {
     if (!subscribe || !resolveOptions) return;
-    const sync = () => setLiveOptions(resolveOptions());
+    const sync = () => {
+      const options = resolveOptions();
+      if (options) setLiveOptions(options);
+      else queueMicrotask(() => {
+        // The owner can disappear during a React commit in the main root.
+        if (mountedRef.current && !pendingRef.current) onResult(false);
+      });
+    };
     sync();
     return subscribe(sync);
-  }, [subscribe, resolveOptions]);
+  }, [subscribe, resolveOptions, onResult]);
 
   useEffect(() => {
     const dangerNow = Boolean(liveOptions.danger);
@@ -206,6 +214,10 @@ const ConfirmDialog = ({
     if (pendingRef.current) return;
     if (resolveOptions) {
       const latest = resolveOptions();
+      if (!latest) {
+        onResult(false);
+        return;
+      }
       if (!danger && latest.danger) {
         setLiveOptions(latest);
         return;

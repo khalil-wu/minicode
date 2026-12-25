@@ -14,7 +14,7 @@ import { showConfirm, showPrompt } from "../overlays/DialogService";
 import { pushToast } from "../overlays/ToastContainer";
 import { getAppLocale, translateApp as tr } from "../i18n";
 import { copyText } from "./clipboard";
-import { archiveThreadWithConfirmation } from "./archive-confirmation";
+import { archiveScope, archiveThreadWithConfirmation } from "./archive-confirmation";
 import { executePinWithUndo } from "./thread-undo";
 import { workspaceRootsEqual } from "./workspace-path";
 
@@ -43,6 +43,7 @@ export type ThreadActionId = keyof typeof THREAD_ACTION_EVENTS;
 export const THREAD_ACTION_IDS = Object.keys(THREAD_ACTION_EVENTS) as ThreadActionId[];
 
 export type ThreadActionOwner = ConversationMarkdownOwner & {
+  archiveScope: string;
   archived: boolean;
   ephemeral?: boolean;
   pinned: boolean;
@@ -69,7 +70,7 @@ export function captureThreadActionOwner(): ThreadActionOwner | null {
     id: conversation.id, title: conversation.title, archived: Boolean(conversation.archived), pinned: Boolean(conversation.pinned),
     ephemeral: conversation.ephemeral,
     workspaceRoot: root, messages: state.getVisibleMessages(conversation.id), historyPage: state.conversationHistoryPages[conversation.id],
-    sessionId: getWebSocket()?.sessionId ?? "", messageCount: conversation.messageCount,
+    sessionId: getWebSocket()?.sessionId ?? "", archiveScope: archiveScope(), messageCount: conversation.messageCount,
     forkWorkspaceRoot: conversation.worktreePath || conversation.workspaceRoot || undefined,
     isRunning: Boolean(conversation.sessionStatus === "running" || conversation.sessionStatus === "waiting"
       || state.conversationStreaming[conversation.id] || state.isStreaming),
@@ -120,7 +121,7 @@ export async function executeThreadAction(action: ThreadActionId, owner: ThreadA
         });
         return;
       case "archiveThread":
-        await archiveThreadWithConfirmation(owner.id, message => pushToast(message, "error"), "home");
+        await archiveThreadWithConfirmation(owner.id, message => pushToast(message, "error"), owner.archiveScope);
         return;
       case "copyDeeplink":
         await copyText(`minicode://conversation?conversation_id=${encodeURIComponent(owner.id)}`, tr("复制深度链接"));
