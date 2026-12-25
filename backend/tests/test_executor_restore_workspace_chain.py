@@ -319,11 +319,30 @@ async def test_parent_notification_waits_for_the_source_workspace(editor_server,
 @pytest.mark.parametrize("matches", [True, False])
 async def test_builtin_slash_command_respects_the_source_workspace_owner(editor_server, monkeypatch, matches):
     server = editor_server
-    path = server.host.workspace.as_uri()
+    directory = server.host.workspace / "slash-executor-workspace"
+    directory.mkdir()
+    path = directory.as_uri()
     conversation = server.session.conversation_repo.create_conversation(
         title="Executor slash", workspace_root=path, execution_cwd=path, permission_mode="bypass",
     )
+    permission = server.session.permission_context_for_conversation(conversation, source="executor-slash-test")
+    runtime = server.manager.execution_contexts.thread_runtime(server.session.conversation_repo.store_instance_id(), conversation.id)
+    runtime.thread_environments = ThreadEnvironments.retarget(server.host.manager,
+        thread_environment_defaults(permission, server.session.config.config_layer_stack), resolve_config=resolve_environment_config,
+        attachment=server.host.environments.primary(), cwd=path, workspace_roots=(path,))
+    server.session.session_lifecycle.record_workspace_activation(conversation.id, True)
     monkeypatch.setattr(server.session, "_ensure_extension_commands_for_conversation", AsyncMock())
+    started = []
+    async def accepted_start(_content, *, conversation_id, metadata, **_kwargs):
+        started.append(conversation_id)
+        await server.session.send_event(AgentEvent(type="command.result", data={
+            "command": "user_message", "level": "info", "message": "", "client_command_id": "source-help",
+            "conversation_id": conversation_id,
+            "data": {"native_completion": "completed", "admitted": True,
+                     "user_message_id": metadata["user_message_id"], "assistant_message_id": metadata["assistant_message_id"]},
+        }))
+    monkeypatch.setattr(server.session, "start_agent_run", accepted_start)
+    monkeypatch.setattr(server.session, "_conversation_tool_registry", lambda *_args, **_kwargs: server.host.registry)
     await server.websocket.send(json.dumps({"type": "user_message", "conversation_id": conversation.id,
         "workspace_root": path if matches else path + "/other", "content": "/help", "client_command_id": "source-help",
         "user_message_id": "source-help-user", "assistant_message_id": "source-help-answer"}))
@@ -334,6 +353,8 @@ async def test_builtin_slash_command_respects_the_source_workspace_owner(editor_
                     and event.get("client_command_id") == "source-help"):
                 break
     if matches:
-        assert event["level"] == "info" and event["data"]["native_completion"] == "completed"
+        assert started == [conversation.id]
+        assert event["level"] == "info" and event["data"]["native_completion"] == "completed", json.dumps(event, ensure_ascii=False)
     else:
+        assert not started
         assert event["level"] == "error" and event["data"]["admitted"] is False
