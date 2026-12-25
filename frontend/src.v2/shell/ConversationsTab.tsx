@@ -26,7 +26,7 @@ const SidebarRemoteHostEditorModal = lazy(() =>
   import("./SidebarSecondaryOverlays").then((m) => ({ default: m.SidebarRemoteHostEditorModal })),
 );
 import { useAppStore } from "../stores";
-import type { AgentProgressEntry, AppStore, ChatMessage, ConversationMeta } from "../stores/types";
+import type { AgentProgressEntry, AppStore, ChatMessage, ConversationMeta, ScheduledTaskEntry } from "../stores/types";
 import type { ClientCommand, CommandResultEvent } from "../protocol/events";
 import { showConfirm, showPrompt } from "../overlays/DialogService";
 import { showSidebarRenameDialog } from "./SidebarRenameDialog";
@@ -61,6 +61,7 @@ import { SidebarArchivedChats } from "./SidebarArchivedChats";
 import { useDotUnreadConversationIds } from "../chat/completionNotifications";
 import { dispatchQueuedMessageHistory, recordAppUndo } from "../composer/queued-message-undo";
 import { executeArchiveWithUndo, executePinWithUndo } from "../lib/thread-undo";
+import { subscribeSchedulerChanges } from "../lib/automations-navigation";
 import { ActivityViewOptions, readActivityViewOptions, writeActivityViewOptions, type ActivityViewOptionsState } from "./ActivityViewOptions";
 import { getWebSocket } from "../hooks/useWebSocket";
 import { useSidebarSections, type SidebarSection } from "../protocol/thread-metadata";
@@ -1047,6 +1048,45 @@ export const ConversationsTab = memo(function ConversationsTab({
     };
     const archivedIds: string[] = [];
     let started = false;
+    // L23R.M and LJc3.B use all ACTIVE/PAUSED heartbeats on the thread's host.
+    // The global ACK is scoped to this connection, unlike the active project's
+    // scheduledTasks list. Never copy it into the reader's workspace state.
+    const targets = new Set(targetIds);
+    let hasSchedules: boolean | null = isConnected ? null : false;
+    const subscribe = (listener: () => void) => {
+      let version = 0;
+      const refresh = async () => {
+        if (started) return;
+        const request = ++version;
+        const connected = useAppStore.getState().isConnected;
+        hasSchedules = null;
+        listener();
+        if (!connected) return;
+        try {
+          const result = await wsOutbox.sendClientCommandAwaitResult(
+            { type: "scheduler.list", scheduler_scope: "global" }, "scheduler.list", { silent: true },
+          );
+          if (version !== request || started) return;
+          const tasks = result.data?.tasks;
+          if (wsOutbox.commandResultSucceeded(result) && Array.isArray(tasks)) {
+            hasSchedules = tasks.some((task: ScheduledTaskEntry) => task.kind === "heartbeat"
+              && targets.has(task.conversation_id ?? ""));
+            listener();
+          }
+        } catch {
+          // An unavailable inventory keeps the possible-schedules warning.
+        }
+      };
+      const stopChanges = subscribeSchedulerChanges(refresh);
+      const stopStore = useAppStore.subscribe((next, previous) => {
+        if (next.isConnected !== previous.isConnected) void refresh();
+        else listener();
+      });
+      // U4R8.P refreshes every minute even if another client did not publish a change.
+      const timer = window.setInterval(refresh, 60_000);
+      void refresh();
+      return () => { version++; window.clearInterval(timer); stopChanges(); stopStore(); };
+    };
     const archive = async (id: string, goHome = false) => {
       markArchivePending(id, true);
       try {
@@ -1058,38 +1098,51 @@ export const ConversationsTab = memo(function ConversationsTab({
     };
     // RSO8.l_ and m5nC.r keep the original count and the modal until the
     // entire archive operation settles, including out-of-order failures.
-    const confirmOptionsFor = (runningNow: boolean) => ({
-      variant: "priority-archive" as const,
-      pendingLabel: tr("正在归档…"),
-      ...(runningNow
-        ? { title: tr("停止并归档 {count} 个聊天？", { count }), message: tr("归档会停止所有正在进行的工作。你稍后可以在设置中恢复这些聊天。"),
-          confirmLabel: tr("停止并归档"), danger: true }
-        : { title: tr("要归档 {count} 个优先聊天吗？", { count }), message: tr("最近的聊天不会被归档"), confirmLabel: tr("归档") }),
-      onConfirm: async () => {
-        if (!runningNow && hasRunningPriorityTargets()) return;
-        started = true;
-        const active = useAppStore.getState().conversationId;
-        await runPriorityArchiveBatches(targetIds, async id => {
-          // RSO8.l_ opens a new chat only on the original archive. A newer
-          // navigation can supersede this reader while earlier groups settle.
-          const live = useAppStore.getState();
-          try {
-            await archive(id, id === active && id === live.conversationId && !live.pendingConversationSwitchId);
-            archivedIds.push(id); // cBUX.Q records undo callbacks in completion order.
-          } catch {
-            // A transport or command failure only affects this row.
-          }
-        });
-      },
-    });
+    const confirmOptionsFor = (runningNow: boolean, scheduledNow: boolean | null) => {
+      const recent = formatMessage({ id: "sidebarElectron.priorityThreads.archiveConfirmationDescription" });
+      const subtitle = runningNow
+        ? formatMessage({ id: scheduledNow ? "sidebarElectron.archiveProjectThreads.confirmRunningScheduledSubtitle"
+          : "sidebarElectron.archiveProjectThreads.confirmRunningSubtitle" }, { count })
+        : scheduledNow ? formatMessage({ id: "sidebarElectron.archiveSelectedThreads.removeSchedulesWarning" }) : recent;
+      const note = scheduledNow === null
+        ? formatMessage({ id: "sidebarElectron.archiveSelectedThreads.possibleSchedulesWarning" })
+        : scheduledNow && !runningNow ? recent : undefined;
+      return {
+        variant: "priority-archive" as const,
+        pendingLabel: formatMessage({ id: "sidebarElectron.archiveProjectThreads.archiving" }),
+        title: formatMessage({ id: runningNow ? "sidebarElectron.archiveProjectThreads.confirmRunningTitle"
+          : "sidebarElectron.priorityThreads.archiveConfirmationTitle" }, { count }),
+        message: note ? <>{subtitle}<span style={{ display: "block" }}>{note}</span></> : subtitle,
+        confirmLabel: formatMessage({ id: runningNow ? "sidebarElectron.archiveProjectThreads.confirmRunning"
+          : scheduledNow ? "sidebarElectron.archiveSelectedThreads.confirmScheduled" : "sidebarElectron.priorityThreads.archiveConfirm" }),
+        danger: runningNow,
+        onConfirm: async () => {
+          if (!runningNow && hasRunningPriorityTargets()) return;
+          if (scheduledNow === false && hasSchedules !== false) return false;
+          started = true;
+          const active = useAppStore.getState().conversationId;
+          await runPriorityArchiveBatches(targetIds, async id => {
+            // RSO8.l_ opens a new chat only on the original archive. A newer
+            // navigation can supersede this reader while earlier groups settle.
+            const live = useAppStore.getState();
+            try {
+              await archive(id, id === active && id === live.conversationId && !live.pendingConversationSwitchId);
+              archivedIds.push(id); // cBUX.Q records undo callbacks in completion order.
+            } catch {
+              // A transport or command failure only affects this row.
+            }
+          });
+        },
+      };
+    };
     let confirmedRunning = hasRunningPriorityTargets();
     while (true) {
       const confirmed = await showConfirm({
-        ...confirmOptionsFor(confirmedRunning),
-        subscribe: listener => useAppStore.subscribe(listener),
+        ...confirmOptionsFor(confirmedRunning, hasSchedules),
+        subscribe,
         resolveOptions: () => {
           if (hasRunningPriorityTargets()) confirmedRunning = true;
-          return confirmOptionsFor(confirmedRunning);
+          return confirmOptionsFor(confirmedRunning, hasSchedules);
         },
       });
       if (!confirmed) return;
