@@ -182,6 +182,14 @@ export async function executePinWithUndo({
   return result;
 }
 
+// 509236.9d5822ab29.js, aR. Only the selected row opens a new chat.
+// session.restored marks that same row pending until conversation.switched.
+export function isActiveArchiveTarget(id: string) {
+  const state = useAppStore.getState();
+  const pending = state.pendingConversationSwitchId ?? state.pendingConversationCreateId;
+  return state.conversationId === id && (!pending || pending === id);
+}
+
 export async function executeArchiveWithUndo({
   conversationId,
   isCurrentScope,
@@ -197,10 +205,7 @@ export async function executeArchiveWithUndo({
 }): Promise<CommandResultEvent | undefined> {
   const initial = useAppStore.getState();
   const target = initial.conversations.find((item) => item.id === conversationId);
-  // 509236.9d5822ab29.js, aR. Only the selected row opens a new chat.
-  // Recheck on redo so a later selection keeps its own reader and draft.
-  const ownsReader = (state: typeof initial) => state.conversationId === conversationId && !state.pendingConversationSwitchId;
-  let wasActive = ownsReader(initial);
+  let wasActive = isActiveArchiveTarget(conversationId);
   let wasPinned = Boolean(target?.pinned);
   let previousPinnedIds = currentPinnedIdsFromStore();
   let previousPinnedIndex = previousPinnedIds.indexOf(conversationId);
@@ -298,7 +303,7 @@ export async function executeArchiveWithUndo({
       if (!isCurrentScope()) throw new Error(tr("无法重新归档聊天，请重试。"));
       const current = useAppStore.getState();
       const latest = current.conversations.find((item) => item.id === conversationId);
-      wasActive = ownsReader(current);
+      wasActive = isActiveArchiveTarget(conversationId);
       wasPinned = Boolean(latest?.pinned);
       previousPinnedIds = currentPinnedIdsFromStore();
       previousPinnedIndex = previousPinnedIds.indexOf(conversationId);

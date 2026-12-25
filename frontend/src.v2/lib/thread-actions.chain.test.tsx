@@ -239,6 +239,15 @@ describe("Source chat shortcut execution", () => {
       fireEvent(window, new Event("archive-thread"));
       const second = await screen.findByRole("dialog", { name: "要归档聊天并移除已安排的任务吗？" });
       expect(second.querySelector("strong")?.textContent).toBe(task.name);
+      // session.restored names the current owner as pending while its
+      // conversation.switched projection is still being hydrated.
+      act(() => useAppStore.setState({ isConnected: false }));
+      expect(second.textContent).toContain("归档还会移除与此聊天关联的所有已安排的任务");
+      await act(async () => useAppStore.setState({ pendingConversationSwitchId: "A" }));
+      expect(second.isConnected).toBe(true);
+      mocks.send.mockResolvedValueOnce(ack([{ ...task, name: "Reconnected task" }]));
+      await act(async () => useAppStore.setState({ isConnected: true, pendingConversationSwitchId: null }));
+      expect(second.querySelector("strong")?.textContent).toBe("Reconnected task");
       act(() => useAppStore.setState({ pendingConversationSwitchId: "B" }));
       await waitFor(() => expect(second.isConnected).toBe(false));
       expect(mocks.send.mock.calls.filter(([command]) => command.type === "conversation.archive")).toHaveLength(0);
