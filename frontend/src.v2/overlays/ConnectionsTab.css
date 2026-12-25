@@ -44,7 +44,6 @@
 .remote-connections-empty { display: grid; justify-items: center; padding: 28px 16px; gap: 12px; border: 1px solid var(--border-subtle); border-radius: 16px; background: var(--surface-base); color: var(--text-secondary); }
 .remote-connections-empty-icon { display: flex; align-items: center; gap: 2px; color: var(--text-primary); }
 .remote-connections-empty p { margin: 0; font-size: var(--text-sm); line-height: 18px; }
-.remote-connection-dialog .settings-select .mc-select-trigger { height: 28px; min-height: 28px; padding: 0 8px; font-size: var(--text-xs); line-height: 16px; font-weight: var(--font-ui-weight); }
 .settings-center-main[data-settings-panel="connections"] .remote-connections .settings-card > .remote-connection-row { padding: 12px 0; }
 .settings-center-main[data-settings-panel="connections"] .remote-connections-empty { padding: 28px 0; border: 0; border-radius: 0; background: transparent; }
 #root .remote-connections-empty .settings-action-button[data-primary="true"] { border-color: transparent; background: var(--text-primary); color: var(--surface-page); }
@@ -53,8 +52,6 @@
 .remote-connection-dialog { display: grid; gap: 20px; width: min(460px, calc(100vw - 48px)); padding: 24px; border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); background: var(--surface-raised); color: var(--text-primary); box-shadow: var(--shadow-strong-overlay); }
 .remote-connection-dialog label { display: grid; gap: 8px; }
 .remote-connection-dialog input { min-width: 0; width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--border-subtle); border-radius: var(--mc-control-radius); background: var(--surface-soft); color: inherit; font: inherit; }
-.remote-connection-host-fields { display: grid; gap: 20px; }
-.remote-connection-color-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .remote-connection-details-marker { color: var(--text-secondary); }
 .remote-connection-color-trigger { min-width: 44px; justify-content: center; }
 .remote-connection-color-menu { min-width: 0 !important; display: grid; grid-template-columns: repeat(8, 32px); gap: 2px; padding: 8px; }
