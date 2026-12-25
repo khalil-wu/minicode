@@ -110,7 +110,7 @@ class Gateway:
             header = await reader.readuntil(b"\r\n\r\n")
             lines = header.decode().split("\r\n")
             method, path, _ = lines[0].split(" ")
-            headers = dict(line.split(": ", 1) for line in lines[1:] if ": " in line)
+            headers = httpx.Headers(line.split(": ", 1) for line in lines[1:] if ": " in line)
             if method == "GET":
                 self.opens.append(headers)
                 if len(self.opens) > self.allowed_opens:

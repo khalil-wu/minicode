@@ -42,7 +42,8 @@ def image_api():
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             body = self.rfile.read(int(self.headers["Content-Length"]))
-            requests.append((self.path, dict(self.headers), body))
+            # HTTPMessage preserves case-insensitive lookups across native and HTTPX senders.
+            requests.append((self.path, self.headers, body))
             failed = self.path.startswith("/fail/")
             payload = {"error": {"message": "image service unavailable"}} if failed else {"data": [{"b64_json": response_data}]}
             encoded = json.dumps(payload).encode()
