@@ -1027,14 +1027,17 @@ async def _execute_tool_batch(
             and str(getattr(tool_ctx.permission, "approval_policy", "") or "").strip().lower() != "never"
         )
         if perm == PermissionLevel.AUTO and tc.name not in CONTROL_TOOL_NAMES and not needs_sandbox_retry_lane:
-            yield tool_call_start_event(
-                tc,
-                started_epoch=started_epoch,
-                iteration_id=iteration_id,
-                tool_registry=tool_registry,
-                turn_id=runtime.turn_id,
-                workspace_root=tool_ctx.workspace_root,
-            )
+            # A queued unified exec has no process yet. Announce it at admission
+            # so an interrupt cannot leave a phantom command in thread history.
+            if tc.name != "exec_command":
+                yield tool_call_start_event(
+                    tc,
+                    started_epoch=started_epoch,
+                    iteration_id=iteration_id,
+                    tool_registry=tool_registry,
+                    turn_id=runtime.turn_id,
+                    workspace_root=tool_ctx.workspace_root,
+                )
             await _emit_tool_runtime_span(
                 tc,
                 tool_ctx,
@@ -1506,6 +1509,13 @@ async def _flush_queue(
         return
     turn_id = _tool_turn_id(tool_ctx)
 
+    def command_start(tc: ToolCallEvent) -> AgentEvent:
+        return tool_call_start_event(
+            tc, started_epoch=_tool_start_times(state).get(tc.id, time.time()),
+            iteration_id=iteration_id, tool_registry=tool_registry, turn_id=turn_id,
+            workspace_root=tool_ctx.workspace_root,
+        )
+
     for is_concurrent, batch in batch_tool_calls(queue, tool_registry):
         if is_concurrent and len(batch) > 1:
             diffs_by_id = {
@@ -1589,13 +1599,15 @@ async def _flush_queue(
                 except Exception as exc:
                     _record_batch_result(tc, _execution_exception_result(exc))
 
-            async def _start_ready_tasks() -> None:
+            async def _start_ready_tasks() -> AsyncIterator[AgentEvent]:
                 nonlocal next_executable_index
                 while (
                     next_executable_index < len(batch)
                     and len(pending) < max_concurrent_tools
                 ):
                     tc = batch[next_executable_index]
+                    if tc.name == "exec_command":
+                        yield command_start(tc)
                     detail = f"Parallel batch {next_executable_index + 1}/{len(batch)}"
                     await _emit_tool_runtime_span(
                         tc,
@@ -1665,7 +1677,8 @@ async def _flush_queue(
                         yield event
 
             try:
-                await _start_ready_tasks()
+                async for event in _start_ready_tasks():
+                    yield event
                 batch_timed_out = False
                 while pending:
                     wait_timeout = None
@@ -1705,7 +1718,8 @@ async def _flush_queue(
                     async for event in _emit_ready_results():
                         yield event
 
-                    await _start_ready_tasks()
+                    async for event in _start_ready_tasks():
+                        yield event
 
                 if batch_timed_out:
                     unfinished = list(pending.items())
@@ -1817,6 +1831,8 @@ async def _flush_queue(
 
         else:
             for tc in batch:
+                if tc.name == "exec_command":
+                    yield command_start(tc)
                 await _emit_tool_runtime_span(
                     tc,
                     tool_ctx,
