@@ -897,7 +897,10 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
   </Tip>;
   const action = (label: string, icon: ReactNode, onClick: () => void, pressed?: boolean) => <Tip content={label}><button type="button" aria-label={label} aria-pressed={pressed} onClick={onClick}>{icon}</button></Tip>;
   const artifactKind = detectArtifactTypeForPath(tab.path);
-  const richEditorButton = artifactKind && (
+  // Only a current local workspace preview can write back to absolutePath.
+  const canEditOriginal = previewCurrent && !tab.comparisonTarget && !tab.isDeleted
+    && !runtime()?.remoteHost && (!tab.owner.environmentId || tab.owner.environmentId === "local");
+  const richEditorButton = canEditOriginal && artifactKind && (
     <button
       type="button"
       data-testid="file-viewer-open-rich-editor"
@@ -1090,8 +1093,7 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
         {preview?.parse_warning && <div className="mc-file-viewer-message">{preview.parse_warning}</div>}
         {preview?.parse_error && <div className="mc-file-viewer-message" role="status">{preview.parse_error}</div>}
         {preview?.truncated && <div className="mc-file-viewer-message">{t("文件较大，仅显示可预览的内容。")}</div>}
-        {previewCurrent && showSource && /\.(xlsx|pptx)$/i.test(tab.path) && !tab.comparisonTarget && !tab.isDeleted
-          && !runtime()?.remoteHost && (!tab.owner.environmentId || tab.owner.environmentId === "local") && (
+        {richEditorButton && showSource && /\.(xlsx|pptx)$/i.test(tab.path) && (
           <div style={{ display: "flex", justifyContent: "flex-end", padding: "6px 12px", borderBottom: "1px solid var(--border-subtle)" }}>
             {richEditorButton}
           </div>
@@ -1196,7 +1198,7 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
           })()
           : previewingCsv && delimitedType ? (
             <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
-              <div style={{ display: "flex", justifyContent: "flex-end", padding: "6px 12px", borderBottom: "1px solid var(--border-subtle)" }}>
+              {canEditOriginal && <div style={{ display: "flex", justifyContent: "flex-end", padding: "6px 12px", borderBottom: "1px solid var(--border-subtle)" }}>
                 <button
                   type="button"
                   data-testid="file-viewer-open-rich-editor"
@@ -1249,7 +1251,7 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
                 >
                   {isEn ? "Edit in Workbook Editor" : "在电子表格编辑器中编辑"}
                 </button>
-              </div>
+              </div>}
               <FileViewerCsvPreview content={preview?.content ?? ""} delimiter={delimitedType} onShowRaw={() => setRenderCsvTable(false)} />
             </div>
           )

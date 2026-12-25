@@ -1902,3 +1902,26 @@ it.each([
       sourceFormat: ext, sourceBytesBase64: "UEsD" }));
   } finally { closeArtifactEditor(); }
 });
+
+it.each([
+  ["xlsx", "binary", false],
+  ["pptx", "binary", false],
+  ["csv", "text", false],
+  ["tsv", "text", true],
+] as const)("keeps Git %s previews separate from the writable workspace file", async (ext, kind, truncated) => {
+  const owner = { scopeId: "home:/project", conversationId: null, executionCwd: "/project", browserRoot: "/project" };
+  const path = "report." + ext;
+  const preview = { path, file_name: path, kind, media_type: kind === "binary" ? "application/octet-stream" : "text/plain",
+    content: "a,b", truncated };
+  mocks.preview.mockResolvedValue(preview);
+  mocks.comparisonPreview.mockResolvedValue(preview);
+  const id = useAppStore.getState().openWorkspaceFileTab(owner, path, undefined, undefined, { transient: true });
+  render(<FileViewerPanel tabId={id} active />);
+  await screen.findByTestId("file-viewer-open-rich-editor");
+  act(() => { useAppStore.getState().openWorkspaceFileTab(owner, path, undefined, undefined,
+    { transient: true, comparisonTarget: { source: "staged" } }); });
+  await waitFor(() => expect(mocks.comparisonPreview).toHaveBeenCalled());
+  if (kind === "binary") await screen.findByText("以十六进制查看");
+  else await screen.findByTestId("file-viewer-csv-preview");
+  expect(screen.queryByTestId("file-viewer-open-rich-editor")).toBeNull();
+});
