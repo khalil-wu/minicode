@@ -158,3 +158,15 @@ this optional measurement while leaving the existing titlebar stream intact.
 The host projects source CSS pixels to DIP. The parent converts DIP using its
 own zoom and retains the constrained chat width for subsequent Sash gestures.
 The workbench still owns its internal layout, part visibility and editor state.
+
+When the original activity bar is hidden, the web menu can move to the
+native titlebar even in compact mode. The original grid can then be smaller
+than the menu, navigation, command center and overflow button together.
+The adapter includes the existing titlebar in the split minimum while the
+menu is collapsed. It measures the controls and a square command-center
+target, using the center/right flex bases (60% and 20%) in the pinned
+src/vs/workbench/browser/parts/titlebar/media/titlebarpart.css, the collapsed
+menu in src/vs/base/browser/ui/menu/menubar.css and the existing toolbar's
+action width. See also Layout.toggleMenuBar in src/vs/workbench/browser/layout.ts
+and BrowserTitlebarPart.updateLayout in titlebarPart.ts. No new command,
+menu or provider is added. The grid minimum still wins for wider layouts.

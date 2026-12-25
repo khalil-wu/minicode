@@ -238,6 +238,43 @@ test("narrow title actions use the source toolbar's overflow and follow navigati
   assert.equal(next.options.responsiveBehavior, undefined);
 });
 
+test("a collapsed menu and native controls preserve a clickable command center after hiding the activity bar", async t => {
+  const f = await sourceFixture(t, { mainContainerDimension: { width: 220 }, workbenchGrid: { minimumWidth: 220 } });
+  const dom = f.root.ownerDocument.defaultView;
+  let resize;
+  dom.ResizeObserver = class {
+    constructor(callback) { resize = callback; }
+    observe() {}
+    disconnect() {}
+  };
+  const rootContainer = f.root.querySelector(".titlebar");
+  rootContainer.innerHTML = '<div><div class="window-controls-container"></div><div class="menubar overflow-menu-only" style="margin-left:4px"></div></div>' +
+    '<div style="margin:0 10px"><div class="command-center-center" style="margin:0 6px"></div></div><div style="padding-right:4px"></div>';
+  const [leftContent, centerContent, actionToolBarElement] = rootContainer.children;
+  const [controls, menu] = leftContent.children;
+  controls.getBoundingClientRect = () => ({ width: 82 });
+  menu.getBoundingClientRect = () => ({ width: 38 });
+  centerContent.getBoundingClientRect = () => ({ left: 134 });
+  const picker = centerContent.firstChild;
+  picker.getBoundingClientRect = () => ({ left: 192, width: 2, height: 24 });
+  f.layoutService.titleBarPartView = { rootContainer, leftContent, centerContent, actionToolBarElement,
+    actionToolBar: { options: {}, relayout() {} } };
+  const minimum = () => f.bridge.drain().chrome.sourceMinimumWidth;
+  assert.equal(minimum(), 262, "keep the original navigation, a square search target and More Actions");
+  f.layoutService.workbenchGrid.minimumWidth = 438;
+  assert.equal(minimum(), 438, "a wider editor grid still wins");
+  f.layoutService.workbenchGrid.minimumWidth = 220;
+  assert.equal(minimum(), 262);
+  const changed = f.bridge.next();
+  menu.remove();
+  resize();
+  assert.equal((await changed).chrome.sourceMinimumWidth, 220, "removing the menu releases the extra space");
+  leftContent.appendChild(menu);
+  assert.equal(minimum(), 262);
+  picker.remove();
+  assert.equal(minimum(), 220, "plain window titles have no command center to reserve");
+});
+
 test("source titlebar keeps one mode menu and a distinct chat toggle through locale and visibility changes", async t => {
   const f = await sourceFixture(t);
   const titlebarItems = () => f.menuItems.filter(entry => entry.menu === "titlebar").map(entry => entry.item);
