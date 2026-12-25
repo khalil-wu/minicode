@@ -265,6 +265,7 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
   const modelTriggerRef = useRef<HTMLButtonElement>(null);
   const modelMenuRef = useRef<HTMLDivElement | null>(null);
   const permissionRef = useRef<HTMLDivElement>(null);
+  const permissionMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const insideModelPicker = (target: EventTarget | null) => target instanceof Node && (
@@ -276,7 +277,8 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
       if (modelOpen && dropdownRef.current && !insideModelPicker(e.target)) {
         setModelOpen(false);
       }
-      if (permissionOpen && permissionRef.current && !permissionRef.current.contains(e.target as Node)) setPermissionOpen(false);
+      if (permissionOpen && permissionRef.current && !permissionRef.current.contains(e.target as Node)
+        && !permissionMenuRef.current?.contains(e.target as Node)) setPermissionOpen(false);
     };
     document.addEventListener("mousedown", close);
     const closeModelOnFocusOutside = (event: FocusEvent) => {
@@ -962,6 +964,7 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
 
           <ComposerPermissionPicker
             refEl={permissionRef}
+            surfaceRef={permissionMenuRef}
             open={permissionOpen}
             setOpen={(open) => {
               if (open) setModelOpen(false);

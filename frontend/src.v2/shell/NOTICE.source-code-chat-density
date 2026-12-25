@@ -25,16 +25,40 @@ main-home illustration, project selector and text keep their consumers.
 The main-home scroll gutter yields to the primitive's own inline padding
 only while that empty state is present.
 
+Footer source references in the same archive:
+647747.79f6dafb28.js at 174772–175446 and 192652–194107 composes the
+controls. 970205.04816e57af.js at 5842–7655 (C0Yq) retains the left
+group's minimum width and a compact model trigger. 122011.3c9ec7e5cd.js
+at 29796–30214 uses an icon and accessible label in its narrow layout.
+Code OSS, vendor/vscode/src/vs/workbench/contrib/chat/browser/widget/
+media/chat.css at 1476–1512, 2061–2078 and 2195 retains usage and execute
+targets. input/chatInputPart.ts at 3951–3960, 4388 and 4409–4418 measures
+toolbar options and keeps minimum widths before overflowing actions.
+
 The footer uses the existing SideChatPanel.css control structure and the
-source Code toolbar's compact two pixel lane at widths below 240px. The
-primary attachment, permission and hook controls stay in a full-width row so
+source Code toolbar's compact two pixel lane at composer widths of 240px
+or less. Attachment, permission and hook controls stay in a full-width row so
 their 28px and 26px hit targets remain intact. Usage, model, effort, voice and
 send controls use the second row and retain their existing event handlers,
 menus and owners. This is a scoped density adaptation for the retained Code
 host, not a new composer implementation.
 
-All rules are scoped to .mc-native-vscode-chat. Main ChatPane, Composer,
-conversation/draft stores and transport code are reused without a parallel
+Permission picker source references in the same archive:
+454358.218b8434d3.js at 10522–10980, 24089 and 52501 passes the shared
+approval choices through W8MX.L to G6yb.y with start alignment. In
+182679.127b0c668f.js at 1142415, 1164854–1168580, 1182368–1183362 and
+1191400, qb5k and G6yb observe placement, allow a viewport collision
+inset of 6px and separate the menu surface from its trigger. The Code host
+uses the current project's 320px permission width, 360px height limit and
+ProjectScopePicker positioning conventions. Rendering the same listbox on
+body lets CodeWorkspaceFrame cover the native view only on overlap, while
+the trigger and menu share their existing selection and keyboard handlers.
+The usage tooltip keeps a preferred 156px content width and wraps inside
+the Code pane's collision insets. These are host-specific adaptations.
+
+Rules are scoped to .mc-native-vscode-chat or its themed body portals.
+Main ChatPane, Composer, conversation/draft stores and transport code
+are reused without a parallel
 chat implementation. This density adaptation does not establish an original
 combined Code/Codex layout or pixel parity. Native integration, narrow menus,
 170px minimum width and active voice/approval/queue states remain separate

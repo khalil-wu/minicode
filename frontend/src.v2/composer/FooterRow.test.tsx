@@ -16,6 +16,8 @@ import { handleSessionEvent } from "../chat/sessionEvents";
 import { handleRuntimeEvent } from "../chat/runtimeEvents";
 import { normalizeInboundServerEvent } from "../protocol/server-event-validation";
 import { LanguageProvider } from "../i18n";
+import { CodeSourceThemeContext } from "../shell/codeSourceTheme";
+import { PanelVisibilityContext } from "../shell/panelVisibility";
 import { pushToast } from "../overlays/ToastContainer";
 import { getDraftExtendedOptions, setDraftExtendedOptions } from "../stores/conversation-drafts";
 import type { ModelServiceTier } from "../protocol/capabilities";
@@ -1770,6 +1772,7 @@ describe("FooterRow permission picker", () => {
 
     const menu = document.querySelector<HTMLElement>(".mc-dropdown-menu.composer-picker-menu.composer-permission-menu")!;
     expect(menu).toBeTruthy();
+    expect(trigger.parentElement?.contains(menu)).toBe(true);
     expect(menu.style.background).toBe("");
     expect(menu.style.border).toBe("");
     expect(menu.style.padding).toBe("");
@@ -1800,6 +1803,55 @@ describe("FooterRow permission picker", () => {
     fireEvent.keyDown(menu, { key: "Escape" });
     expect(screen.queryByRole("listbox", { name: "更改权限" })).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
+  it("keeps Code permission choices reachable across a narrow sash and restores focus on Escape", async () => {
+    useAppStore.setState({ permissionMode: "confirm" });
+    const viewport = Object.assign(new EventTarget(), { offsetLeft: 0, offsetTop: 0, width: 1440, height: 900 });
+    vi.stubGlobal("visualViewport", viewport);
+    vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(240);
+    const pane = (visible: boolean, colorScheme: string) => <PanelVisibilityContext.Provider value={visible}>
+      <CodeSourceThemeContext.Provider value={{ colorScheme }}>
+        <div data-source-code-chat="true"><FooterRow sendState="idle" onSend={() => {}} /></div>
+      </CodeSourceThemeContext.Provider>
+    </PanelVisibilityContext.Provider>;
+    const view = render(pane(true, "dark"));
+    const trigger = screen.getByRole("button", { name: "更改权限" });
+    const bounds = vi.spyOn(trigger, "getBoundingClientRect").mockReturnValue(new DOMRect(1340, 820, 28, 28));
+    fireEvent.click(trigger);
+    const menu = screen.getByRole("listbox", { name: "更改权限" });
+    expect(menu.parentElement).toBe(document.body);
+    expect(menu.style.position).toBe("fixed");
+    expect([menu.style.left, menu.style.top, menu.style.width]).toEqual(["1114px", "575px", "320px"]);
+    expect(menu.style.colorScheme).toBe("dark");
+    const ask = screen.getByRole("option", { name: "请求批准" });
+    const auto = screen.getByRole("option", { name: "帮我批准" });
+    await waitFor(() => expect(document.activeElement).toBe(ask));
+    fireEvent.mouseDown(menu.querySelector(".composer-permission-heading")!);
+    fireEvent.keyDown(ask, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(auto);
+    expect(useAppStore.getState().permissionMode).toBe("confirm");
+    bounds.mockReturnValue(new DOMRect(52, 35, 28, 28));
+    Object.assign(viewport, { width: 300, height: 265, offsetLeft: 20, offsetTop: 10 });
+    act(() => { viewport.dispatchEvent(new Event("resize")); });
+    expect([menu.style.left, menu.style.top, menu.style.width, menu.style.maxHeight]).toEqual(["30px", "68px", "284px", "201px"]);
+    view.rerender(pane(true, "light"));
+    expect(screen.getByRole("listbox")).toBe(menu);
+    expect(menu.style.colorScheme).toBe("light");
+    expect(document.activeElement).toBe(auto);
+    fireEvent.keyDown(auto, { key: "Escape" });
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    expect(screen.queryByRole("listbox")).toBeNull();
+    fireEvent.click(trigger);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("option", { name: "请求批准" })));
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByRole("listbox")).toBeNull();
+    fireEvent.click(trigger);
+    view.rerender(pane(false, "light"));
+    expect(screen.queryByRole("listbox")).toBeNull();
+    view.rerender(pane(true, "light"));
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(useAppStore.getState().permissionMode).toBe("confirm");
   });
 
   it("retains catalog ids, isolates fallback tiers and guards concurrent tier writes", async () => {

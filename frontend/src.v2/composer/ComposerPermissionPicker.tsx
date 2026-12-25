@@ -1,11 +1,14 @@
 // Shared by the main and side composer, matching the original side path:
 // 485738.f1600e23d1.js aB → tR → Tqg2.CodexComposerAdapter.
 // Permission markup and keyboard behavior moved verbatim from FooterRow.
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { useI18n, type Translate, type TranslationKey } from "../i18n";
 import { Check, Folder, Globe, ShieldAlert, Smile, TerminalSquare } from "../lib/icons";
 import { PromptSourceIcon } from "../lib/prompt-source-icons";
 import { isDesktop, openExternal } from "../desktop/runtime";
+import { useCodeSourceThemeStyle } from "../shell/codeSourceTheme";
+import { usePanelVisible } from "../shell/panelVisibility";
 import type { PermissionMode } from "../stores/types";
 
 const PERMISSION_MODES: ReadonlyArray<{
@@ -44,8 +47,9 @@ const PERMISSION_MODES: ReadonlyArray<{
 const PERMISSIONS_HELP_URL = "https://developers.openai.com/codex/concepts/sandboxing#how-you-control-it";
 const openPermissionsHelp = () => isDesktop() ? openExternal(PERMISSIONS_HELP_URL) : window.open(PERMISSIONS_HELP_URL, "_blank", "noopener,noreferrer");
 
-export function ComposerPermissionPicker({ refEl, open, setOpen, mode, availableModes, showFullAccess, disabled = false, title, onSelect }: {
+export function ComposerPermissionPicker({ refEl, surfaceRef, open, setOpen, mode, availableModes, showFullAccess, disabled = false, title, onSelect }: {
   refEl: React.RefObject<HTMLDivElement>;
+  surfaceRef?: React.RefObject<HTMLDivElement>;
   open: boolean;
   setOpen: (open: boolean) => void;
   mode: PermissionMode;
@@ -57,12 +61,19 @@ export function ComposerPermissionPicker({ refEl, open, setOpen, mode, available
 }) {
   const { t: tr, locale } = useI18n();
   const pick = (zh: string, en: string) => locale === "en-US" ? en : zh;
+  const panelVisible = usePanelVisible();
+  const portal = open && refEl.current?.closest('[data-source-code-chat="true"]') ? surfaceRef : undefined;
+  useEffect(() => {
+    if (portal && !panelVisible) setOpen(false);
+  }, [portal, panelVisible, setOpen]);
   useEffect(() => {
     const root = open ? refEl.current : null;
     if (!root) return;
     const trigger = root.querySelector<HTMLButtonElement>(':scope > button[aria-expanded]');
-    const options = () => Array.from(root.querySelectorAll<HTMLElement>('[role="option"]:not(:disabled)'));
+    const surface = portal?.current ?? root;
+    const options = () => Array.from(surface.querySelectorAll<HTMLElement>('[role="option"]:not(:disabled)'));
     queueMicrotask(() => {
+      if (!surface.isConnected) return;
       const items = options();
       const selected = items.find((item) => item.getAttribute("aria-selected") === "true") ?? items[0];
       selected?.focus({ preventScroll: true });
@@ -99,10 +110,14 @@ export function ComposerPermissionPicker({ refEl, open, setOpen, mode, available
       }
     };
     root.addEventListener("keydown", handleMenuKeyDown);
-    return () => root.removeEventListener("keydown", handleMenuKeyDown);
-  }, [open, refEl]);
+    if (surface !== root) surface.addEventListener("keydown", handleMenuKeyDown);
+    return () => {
+      root.removeEventListener("keydown", handleMenuKeyDown);
+      if (surface !== root) surface.removeEventListener("keydown", handleMenuKeyDown);
+    };
+  }, [open, refEl, portal]);
 
-  return <Picker refEl={refEl} open={open} setOpen={setOpen}
+  return <Picker refEl={refEl} portal={portal} open={open && (!portal || panelVisible)} setOpen={setOpen}
     label={permissionLabel(mode, tr, locale === "en-US")} title={title ?? tr("更改权限")}
     icon={mode === "bypass" ? <ShieldAlert size={16} /> : mode === "auto" ? <Smile size={16} /> : <PromptSourceIcon icon="hand-light-16" />}
     disabled={availableModes === undefined || disabled} warning={mode === "bypass"}>
@@ -119,6 +134,7 @@ export function ComposerPermissionPicker({ refEl, open, setOpen, mode, available
 
 const Picker = ({
   refEl,
+  portal,
   open,
   setOpen,
   label,
@@ -132,6 +148,7 @@ const Picker = ({
   warning = false,
 }: {
   refEl: React.RefObject<HTMLDivElement>;
+  portal?: React.RefObject<HTMLDivElement>;
   open: boolean;
   setOpen: (open: boolean) => void;
   label: string;
@@ -148,7 +165,7 @@ const Picker = ({
     ref={refEl}
     className={`${className ?? "composer-permission-picker"} relative`}
     onBlur={(event) => {
-      if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+      if (!event.currentTarget.contains(event.relatedTarget) && !portal?.current?.contains(event.relatedTarget)) setOpen(false);
     }}
   >
     <button
@@ -167,9 +184,67 @@ const Picker = ({
       {icon && <span className="composer-permission-icon" aria-hidden="true">{icon}</span>}
       <span className="composer-control-label">{label}</span>
     </button>
-    {open && <div className="mc-dropdown-menu composer-picker-menu composer-permission-menu" role={menuRole} tabIndex={-1} aria-label={title} style={dropdownStyle(align)}>{children}</div>}
+    {open && (portal
+      ? <CodePermissionMenu anchor={refEl} surface={portal} title={title}>{children}</CodePermissionMenu>
+      : <div className="mc-dropdown-menu composer-picker-menu composer-permission-menu" role={menuRole} tabIndex={-1} aria-label={title} style={dropdownStyle(align)}>{children}</div>)}
   </div>
 );
+
+// The retained Code pane clips inline menus to the sash. The same listbox
+// rendered at body level participates in CodeWorkspaceFrame's native occlusion.
+function CodePermissionMenu({ anchor, surface, title, children }: {
+  anchor: React.RefObject<HTMLDivElement>;
+  surface: React.RefObject<HTMLDivElement>;
+  title: string;
+  children: React.ReactNode;
+}) {
+  const theme = useCodeSourceThemeStyle();
+  const [position, setPosition] = useState<{ left: number; top: number; width: number; maxHeight: number }>();
+  useLayoutEffect(() => {
+    const trigger = anchor.current?.querySelector<HTMLButtonElement>(":scope > button");
+    const menu = surface.current;
+    if (!trigger || !menu) return;
+    const viewport = window.visualViewport;
+    const place = () => {
+      // G6yb / qb5k and the project picker use start alignment, a 5px gap
+      // and a 6px collision inset. Retain the permission picker's own width.
+      const bounds = trigger.getBoundingClientRect();
+      const x = viewport?.offsetLeft ?? 0;
+      const y = viewport?.offsetTop ?? 0;
+      const vw = viewport?.width ?? window.innerWidth;
+      const vh = viewport?.height ?? window.innerHeight;
+      const width = Math.max(0, Math.min(320, vw - 16));
+      const left = Math.max(x + 6, Math.min(bounds.left, x + vw - width - 6));
+      const above = bounds.top - y - 6 - 5;
+      const below = y + vh - bounds.bottom - 6 - 5;
+      const height = Math.min(menu.scrollHeight, 360);
+      const opensAbove = above >= height || above >= below;
+      const maxHeight = Math.max(0, Math.min(360, vh - 16, opensAbove ? above : below));
+      const top = opensAbove ? bounds.top - Math.min(height, maxHeight) - 5 : bounds.bottom + 5;
+      setPosition(old => old?.left === left && old.top === top && old.width === width && old.maxHeight === maxHeight
+        ? old : { left, top, width, maxHeight });
+    };
+    place();
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(place) : undefined;
+    observer?.observe(menu);
+    for (let node: HTMLElement | null = trigger; node; node = node.parentElement) observer?.observe(node);
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    viewport?.addEventListener("resize", place);
+    viewport?.addEventListener("scroll", place);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+      viewport?.removeEventListener("resize", place);
+      viewport?.removeEventListener("scroll", place);
+    };
+  }, [anchor, surface]);
+  return createPortal(<div ref={surface} className="mc-dropdown-menu composer-picker-menu composer-permission-menu"
+    data-source-code-theme={theme ? "true" : undefined} role="listbox" tabIndex={-1} aria-label={title}
+    style={{ ...theme, position: "fixed", ...position, visibility: position ? undefined : "hidden",
+      overflowY: "auto", zIndex: "var(--z-dropdown)" }}>{children}</div>, document.body);
+}
 
 const MenuChoice = ({
   active,
