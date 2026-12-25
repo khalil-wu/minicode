@@ -1,13 +1,55 @@
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, lstatSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createServer as createPortServer } from "node:net";
 import { constants, tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { isMainThread, parentPort, Worker } from "node:worker_threads";
+
+// macOS mounts removable volumes below /Volumes. Keep normal CI's system
+// temporary directory, but never fall back to it for a mounted checkout.
+const project = path.resolve(fileURLToPath(new URL("../../", import.meta.url)));
+const volume = project.match(/^\/Volumes\/[^/]+/)?.[0];
+
+export function auditTempDirectory(evidence, externalProfile) {
+  if (!volume) return tmpdir();
+  const mount = lstatSync(volume);
+  if (!mount.isDirectory() || mount.dev === lstatSync(path.dirname(volume)).dev) {
+    throw new Error(`Audit volume is not mounted: ${volume}`);
+  }
+  const temporary = tmpdir();
+  // Older desktop socket helpers fall back to the system temp path above 64 characters.
+  if (!process.env.TMPDIR || !path.isAbsolute(temporary) || !/^[\x20-\x7e]{1,64}$/.test(temporary)) {
+    throw new Error("Set TMPDIR to a short absolute directory on the audit volume");
+  }
+  function check(directory, { create = false, outputs = false } = {}) {
+    const target = path.resolve(directory);
+    if (!target.startsWith(volume + path.sep)) throw new Error(`Outside audit volume: ${target}`);
+    let existing = target;
+    // lstat also sees a dangling symlink at a not-yet-created destination.
+    while (create && !lstatSync(existing, { throwIfNoEntry: false })) existing = path.dirname(existing);
+    const info = lstatSync(existing);
+    if (!info.isDirectory() || info.dev !== mount.dev || realpathSync.native(create ? existing : directory) !== existing) {
+      throw new Error(`Unexpected audit directory: ${existing}`);
+    }
+    if (outputs && existing === target) {
+      for (const name of readdirSync(target)) {
+        const file = path.join(target, name);
+        const stats = lstatSync(file);
+        if (stats.isSymbolicLink() || stats.dev !== mount.dev) throw new Error(`Unexpected audit output: ${file}`);
+      }
+    }
+  }
+  check(project);
+  check(temporary);
+  if (evidence) check(evidence, { create: true, outputs: true });
+  if (externalProfile) check(externalProfile, { outputs: true });
+  return path.resolve(temporary);
+}
 
 // Playwright's Electron launcher installs a SIGINT listener that calls process.exit.
 // Only the CLI thread receives OS signals. Let the audit finish its own finally.
@@ -106,7 +148,9 @@ async function closeDesktop(app) {
   }
 }
 
-export async function runAudit(entry, { setup, exercise, diagnose, report, timeoutMs }) {
+export async function runAudit(entry, { evidence, externalProfile, setup, exercise, diagnose, report, timeoutMs }) {
+  // Do this before setup and its failure report, both of which can write evidence.
+  const temporary = auditTempDirectory(evidence, externalProfile);
   if (isMainThread) return supervise(entry);
 
   const owned = [], failures = [];
@@ -131,7 +175,7 @@ export async function runAudit(entry, { setup, exercise, diagnose, report, timeo
   const audit = {
     async temp(prefix, { git = false } = {}) {
       if (interruption) throw interruption;
-      const directory = await mkdtemp(path.join(realpathSync(tmpdir()), prefix));
+      const directory = await mkdtemp(path.join(volume ? temporary : realpathSync(temporary), prefix));
       const record = { directory, id: identity(directory) };
       owned.push(record);
       if (git) {
@@ -142,6 +186,21 @@ export async function runAudit(entry, { setup, exercise, diagnose, report, timeo
         if (result.status !== 0) throw result.error ?? new Error(result.stderr);
       }
       return directory;
+    },
+    async launchEnvironment(profile, home) {
+      const { ELECTRON_RUN_AS_NODE, ...env } = process.env;
+      if (volume) {
+        home ??= await audit.temp("minicode-audit-home-");
+        Object.assign(env, {
+          TMPDIR: temporary, TMP: temporary, TEMP: temporary, CFFIXED_USER_HOME: home,
+          XDG_CACHE_HOME: path.join(home, ".cache"), XDG_CONFIG_HOME: path.join(home, ".config"),
+          XDG_DATA_HOME: path.join(home, ".local/share"), XDG_STATE_HOME: path.join(home, ".local/state"),
+          XDG_RUNTIME_DIR: home, MINICODE_STATE_ROOT: profile, MINICODE_CONFIG_DIR: path.join(home, ".minicode"),
+          MINICODE_DEFAULT_TASK_DIRECTORY: path.join(home, "Documents/MiniCode"),
+        });
+      }
+      if (home) Object.assign(env, { HOME: home, USERPROFILE: home });
+      return env;
     },
     async serve(handle) {
       if (interruption) throw interruption;

@@ -1,10 +1,10 @@
 // Run with node --test frontend/scripts/audit-runtime-regression.mjs
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
+import { auditTempDirectory } from "./audit-runtime.mjs";
 
 // A real child closes its stdin before exiting. The profile must still exist then.
 const playwright = `
@@ -20,6 +20,14 @@ if (mode === "deadline" || mode === "stuck-close") {
 exports._electron = { async launch({ env, args }) {
   process.on("SIGINT", () => process.exit(130));
   const profile = env.MINICODE_USER_DATA_DIR;
+  if (process.cwd().startsWith("/Volumes/")) {
+    const path = require("node:path");
+    const home = fs.realpathSync(env.HOME);
+    if (![profile, process.env.TMPDIR].includes(path.dirname(home)) || env.CFFIXED_USER_HOME !== home || env.USERPROFILE !== home) {
+      throw new Error("Desktop inherited a user home");
+    }
+    if (env.TMP !== process.env.TMPDIR || env.TEMP !== env.TMP || env.TMPDIR !== env.TMP) throw new Error("Wrong desktop temp");
+  }
   const workspace = JSON.parse(fs.readFileSync(profile + "/data/active_workspace.json")).root;
   if (mode === "profiling") {
     const path = require("node:path");
@@ -94,12 +102,26 @@ exports._electron = { async launch({ env, args }) {
 } };
 `;
 
+const rejected = {
+  "missing-temp": /Set TMPDIR/,
+  "long-temp": /Set TMPDIR/,
+  "unmounted": /Audit volume is not mounted/,
+  "other-device": /Unexpected audit directory/,
+  "output-device": /Unexpected audit directory/,
+  "existing-output-link": /Unexpected audit output/,
+  "new-output-link": /Unexpected audit directory/,
+  "external-profile-link": /Unexpected audit directory/,
+};
+
 async function fixture(t, mode) {
-  const root = await realpath(await mkdtemp(path.join(tmpdir(), "audit-test-")));
+  const base = await realpath(auditTempDirectory());
+  const root = await mkdtemp(path.join(base, "audit-test-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const ui = ["deadline", "launch-error", "setup-error"].includes(mode);
+  const ui = ["deadline", "launch-error", "setup-error"].includes(mode) || (rejected[mode] && mode !== "external-profile-link");
   const directory = path.join(root, "frontend/scripts");
-  const tmp = path.join(root, "temp");
+  // Leave room for the legacy desktop socket path even in a mounted test checkout.
+  const tmp = await mkdtemp(path.join(base, path.sep));
+  t.after(() => rm(tmp, { recursive: true, force: true }));
   const evidence = path.join(root, ui ? "evidence" : "output/playwright/interaction-performance-20261024/close-check");
   const external = path.join(root, "external");
   const put = async (file, value) => {
@@ -107,7 +129,6 @@ async function fixture(t, mode) {
     await writeFile(file, value);
   };
   await mkdir(directory, { recursive: true });
-  await mkdir(tmp);
   for (const file of await readdir(new URL(".", import.meta.url))) {
     if (file !== "audit-runtime-regression.mjs" && /^audit-[\w-]+\.mjs$/.test(file)) {
       await copyFile(new URL(file, import.meta.url), path.join(directory, file));
@@ -130,15 +151,57 @@ async function fixture(t, mode) {
     args.push(external);
     for (const [name, value] of Object.entries(files)) await put(path.join(external, name), value);
   }
+  let output = evidence;
+  if (rejected[mode]) {
+    if (mode === "existing-output-link") await symlink("prior", path.join(evidence, "wire.json"));
+    if (mode === "new-output-link") {
+      await symlink(evidence, path.join(root, "alias"), "dir");
+      await mkdir(path.join(evidence, "existing"));
+      output = path.join(root, "alias", "existing", "new", "nested");
+    }
+    if (mode === "external-profile-link") {
+      await symlink(evidence, external, "dir");
+      args.push(external);
+    }
+    // Stub the device and unsafe defaults in memory. Even a regression must
+    // never attempt a real write outside this fixture, including a failure report.
+    const guard = path.join(root, "guard.cjs");
+    await put(guard, `
+const fs = require("node:fs");
+const mode = process.env.SCENARIO;
+if (mode === "missing-temp") process.env = { ...process.env, TMPDIR: "" };
+if (mode === "long-temp") require("node:os").tmpdir = () => process.env.TMPDIR + "/".padEnd(66, "x");
+const stat = fs.lstatSync;
+fs.lstatSync = (file, options) => {
+  const info = stat(file, options);
+  if (mode === "unmounted" && file === "/Volumes") info.dev = stat(process.cwd()).dev;
+  if (mode === "other-device" && file === process.env.TMPDIR) info.dev = -1;
+  if (mode === "output-device" && file === process.env.MINICODE_UI_AUDIT_OUTPUT) info.dev = -1;
+  return info;
+};
+for (const op of ["mkdtemp", "mkdir", "writeFile"]) fs.promises[op] = () => {
+  throw new Error("Unexpected audit write: " + op);
+};
+require("node:module").syncBuiltinESMExports();
+`);
+    args.unshift("--require", guard);
+  }
   const result = spawnSync(process.execPath, args, {
     cwd: root, timeout: 12000, killSignal: "SIGKILL", encoding: "utf8",
-    env: { ...process.env, CI: "true", TMPDIR: tmp, TEMP: tmp, TMP: tmp, MINICODE_UI_AUDIT_OUTPUT: evidence, SCENARIO: mode,
+    env: { ...process.env, CI: "true", TMPDIR: tmp, TEMP: tmp, TMP: tmp, MINICODE_UI_AUDIT_OUTPUT: output, SCENARIO: mode,
       MINICODE_PERF_PROFILE_BACKEND: mode === "profiling" ? "1" : "0",
       ...(mode === "setup-error" ? { PATH: tmp } : {}) },
   });
   assert.ifError(result.error);
   const read = file => readFile(path.join(evidence, file), "utf8");
   assert.equal(await read("prior"), "preserve");
+  if (rejected[mode]) {
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, rejected[mode]);
+    assert.doesNotMatch(result.stderr, /Unexpected audit write/);
+    assert.deepEqual(await readdir(tmp), []);
+    return;
+  }
   if (mode === "profiling") {
     assert.equal(await read("timings.jsonl"), "fixture");
     assert.deepEqual((await readdir(evidence)).filter(file => file.startsWith("profile-")), []);
@@ -171,6 +234,10 @@ async function fixture(t, mode) {
     if (mode !== "stuck-close") assert.equal(await readFile(path.join(root, "stopped"), "utf8"), "ok");
   }
   return { result, read };
+}
+
+if (new URL(import.meta.url).pathname.startsWith("/Volumes/")) {
+  for (const mode of Object.keys(rejected)) test(`reject ${mode} before any audit writes`, t => fixture(t, mode));
 }
 
 for (const [mode, status] of Object.entries({
