@@ -2229,7 +2229,9 @@ windowManager.init({
   isAppQuitting: () => appQuitRequested || rollbackPreparationInProgress,
   onBeforeMainWindowClose: (mainWindow, record) => {
     record.sourceUnloadRequired = vscodeWorkbenchHost.hasReadySources(mainWindow);
-    if (!record.sourceUnloadRequired || !record.parentDraftsCommitted) return vscodeWorkbenchHost.checkWindowClose(mainWindow);
+    if (!record.sourceUnloadRequired || !record.parentDraftsCommitted) {
+      return vscodeWorkbenchHost.checkWindowClose(mainWindow, { quitting: record.quitClose && record.sourceUnloadRequired });
+    }
     return Promise.resolve(vscodeWorkbenchHost.closeWindowSources(mainWindow, {
       isCurrent: () => windowManager.getWindowRecord(mainWindow) === record
         && record.parentDraftsCommitted === true && record.sourceUnloadRequired === true,

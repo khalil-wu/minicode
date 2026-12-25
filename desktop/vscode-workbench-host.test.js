@@ -1820,15 +1820,18 @@ test("app quit waits for a hidden workspace veto in a second Code window before 
   for (const workspaceRoot of [f.workspaceA, f.workspaceB]) {
     await f.host.show(peer, { workspaceRoot, bounds, windowKey: "other-window" });
   }
-  assert.equal(await f.host.checkWindowClose(f.owner), true);
+  const main = await fs.readFile(path.join(__dirname, "main.js"), "utf8");
+  const callback = main.slice(main.indexOf("  onBeforeMainWindowClose:"), main.indexOf("  onPrimaryWindowClosing:"));
+  const check = runInNewContext("({" + callback + "}).onBeforeMainWindowClose", { vscodeWorkbenchHost: f.host });
+  assert.equal(await check(f.owner, { quitClose: false }), true);
   assert.equal(checks, 0);
-  const quit = f.host.checkWindowClose(f.owner, { quitting: true });
+  const quit = check(f.owner, { quitClose: true });
   assert.equal(await Promise.race([entered.promise.then(() => "pending"), quit]), "pending");
   veto.resolve(false);
   assert.equal(await quit, false);
   assert.deepEqual(f.views.map(view => view.visible), [true, false, true]);
   assert.ok(f.views.every(view => !view.webContents.isDestroyed()));
-  assert.equal(await f.host.checkWindowClose(f.owner, { quitting: true }), true);
+  assert.equal(await check(f.owner, { quitClose: true }), true);
   assert.equal(checks, 2);
 });
 
