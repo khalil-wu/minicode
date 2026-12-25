@@ -35,3 +35,6 @@ artwork from 953835.37b8cf3858.js zeOu.Kq / yiP8. The trigger stays text-only.
 sPQ7.E forwards every RadioGroup choice to mutate. Selecting the checked
 item again after a failed write starts a new save and clears the alert.
 Only the separate retry button sets isRetry and keeps the alert visible.
+
+In the sPQ7 file extension rows, the trigger chevron uses text-tertiary.
+The default light and dark foregrounds are #1a1c1f7e and #ffffff7f.

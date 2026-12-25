@@ -57,6 +57,10 @@
   font-weight: var(--font-ui-weight);
 }
 
+[data-file-viewer-extension] .settings-select .mc-select-trigger > svg {
+  color: var(--codex-text-foreground-tertiary, light-dark(#1a1c1f7e, #ffffff7f));
+}
+
 [data-file-viewer-extension] .settings-select[data-open="true"] .mc-select-trigger,
 [data-file-viewer-extension] .settings-select .mc-select-trigger:active {
   background: var(--codex-background-secondary-soft-alpha);
