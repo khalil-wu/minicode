@@ -62,7 +62,7 @@ copyright or license declaration. Paths are under webview/assets/async/.
 509236.8d4d50043d.js, mPFT.B/W/K, VHL9.D, MLhM, OUMs and uU9h.T/w/A
   Slot alignment and padding, the first shortcut binding, bottom placement,
   bracket baseline and retention of an open tooltip during a primary press.
-  MiniCode uses Tip with this press behavior enabled only for this group.
+  HeaderShortcutTip shares this press behavior with the sidebar heading.
 400763.e2c54e7bfb.js, R9i0.s, and 182679.594c9523ce.js, szVn.J/cuHO.$
   The toggle and history use the secondary pill button. The group uses
   2px padding and a 2px gap. Single-button groups add 4px to the hit area.

@@ -83,3 +83,26 @@ Compact catalog icons, same 26.1218.42203 build
   customize-source-icons.tsx retain the source viewBox and fill rules.
   These icons are scoped to the catalog navigation. Installed plugins keep
   their own manifest logos and the global rail keeps its own icon selection.
+
+Thread navigation header, same 26.1218.42203 build
+
+946952.b43b24a148.js, RSO8.lv and Noao.V
+  The activity button has separate accessible and tooltip labels. It uses
+  the secondary ghost style at rest and the info soft style while active.
+  Noao.V opens the command menu. In 509236.8d4d50043d.js, bacd.Y/j read
+  openCommandMenu and dispatch the sidebar command-menu message. MiniCode
+  keeps its shortcutBindings, activity filter and command palette handlers.
+  Both buttons use the same first-binding hint as the leading controls.
+400763.e2c54e7bfb.js, R9i0.i/S/s, and ../c1686baad7bb.css
+  With the native page surface, the navigation header uses a 46px toolbar,
+  relative positioning at z-index 10 and 8px between 28px actions. The
+  outer horizontal inset is 8px. The title gets an extra 8px at the start.
+451501.83ee92752d.js, xuLv, 953835.37b8cf3858.js, JZv1, and
+226176.2d3c9fe3ee.js, MRPI
+  The 16px bell, badged bell and magnifying glass in codex-source-icons.tsx
+  retain the original viewBox, paths, accent circle and fill rules. The
+  existing 20px variants and display-size selection are unchanged.
+
+Rechecked with ChatGPT.app 26.1218.51550 in isolated Electron. The newer
+assets are 946952.edf0b1fbea.js (RSO8.lv, Noao.V), 509236.9d5822ab29.js
+(bacd), and the same icon factories and 400763.e2c54e7bfb.js (R9i0).

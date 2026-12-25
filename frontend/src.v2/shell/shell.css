@@ -388,8 +388,18 @@ html[data-theme="light"] .mc-desktop-shell:not([data-app-mode="code"]) {
 .mc-header-chat-actions .mc-icon-button,
 .mc-header-end > .mc-header-right-toggle { --mc-icon-button-size: 28px; --mc-icon-size: 16px; }
 .mc-header-project-accessible, .mc-connected-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-.mc-sidebar-heading { display: flex; align-items: center; gap: 4px; height: var(--sidebar-navigation-header-height); min-height: var(--sidebar-navigation-header-height); padding-inline: 8px; }
-.mc-sidebar-heading-actions { display: flex; gap: 1px; margin-left: auto; }
+.mc-sidebar-heading { display: flex; align-items: center; gap: 4px; height: var(--sidebar-navigation-header-height); min-height: var(--sidebar-navigation-header-height); padding-inline: 8px 4px; }
+.mc-sidebar-heading-actions { display: flex; align-items: center; gap: 6px; margin-inline-start: auto; }
+.mc-sidebar-heading-actions > .mc-icon-button { --mc-icon-button-size: 28px; }
+/* RSO8 with the page surface sets the navigation row to --height-toolbar
+   (46px). The embedded and floating navigation use the smaller header. */
+.mc-desktop-shell[data-native-titlebar="true"] .mc-sidebar-left[data-sidebar-navigation-root="threads"][data-embedded="false"] .mc-sidebar-heading {
+  --sidebar-navigation-header-height: 46px;
+  position: relative;
+  z-index: var(--z-sticky);
+  padding-inline-end: 0;
+}
+.mc-sidebar-left[data-sidebar-navigation-root="threads"] .mc-sidebar-heading-actions { gap: 8px; }
 /* RSO8.lM → cuHO.$ (lg, secondary ghost, start aligned) and pVJk.W.Content. */
 #root .mc-sidebar-left .mc-sidebar-mode-toggle {
   --navigation-button-text: var(--text-primary);
@@ -484,7 +494,18 @@ html[data-theme="light"] .mc-desktop-shell:not([data-app-mode="code"]) {
 .mc-sidebar-activity-task { min-width: 0; }
 .mc-sidebar-activity-summary { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; margin: 0 10px 10px; overflow: hidden; color: var(--text-muted); font-size: var(--text-xs); line-height: 1.6; }
 .mc-sidebar-heading-actions > button[aria-pressed="true"] { background: var(--workbench-active); color: var(--text-primary); }
-.mc-sidebar-heading-actions > .mc-sidebar-bell[aria-pressed="true"] { background: color-mix(in oklab, var(--accent-primary) 12%, transparent); color: var(--accent-primary); }
+/* RSO8.lv → R9i0.s switches from secondary ghost to info soft. */
+#root .mc-sidebar-heading-actions .mc-sidebar-bell { --accent-icon: var(--codex-base-accent); }
+#root .mc-sidebar-heading-actions .mc-sidebar-bell[aria-pressed="true"] {
+  --navigation-button-text: light-dark(#004f99, #339cff);
+  --navigation-button-hover-text: var(--navigation-button-text);
+  --navigation-button-hover-background: rgb(from var(--app-color-accent-blue) r g b / .25);
+  --navigation-button-active-background: var(--navigation-button-hover-background);
+}
+#root .mc-sidebar-heading-actions .mc-sidebar-bell[aria-pressed="true"]::before { opacity: 1; transform: none; }
+#root .mc-sidebar-heading-actions .mc-sidebar-bell[aria-pressed="true"]:not(:hover, :active)::before {
+  background-color: rgb(from var(--app-color-accent-blue) r g b / .13);
+}
 
 @media (max-width: 1199px) {
   .mc-desktop-body { padding: 0; }
@@ -2000,10 +2021,6 @@ html[data-reduced-motion="true"] .session-status-spinner {
   width: 14px !important;
   height: 14px !important;
 }
-/* Codex navigation header: 28px ghost actions with the 6px toolbar gap and `pe-1`. */
-#root .mc-sidebar-left .mc-sidebar-heading { padding-inline: 8px 4px; }
-#root .mc-sidebar-left .mc-sidebar-heading-actions { gap: 6px; }
-#root .mc-sidebar-left .mc-sidebar-heading-actions > .mc-icon-button { --mc-icon-button-size: 28px; }
 .mc-sidebar-activity-empty { padding: 8px; color: var(--text-muted); font-size: var(--text-base); text-align: start; opacity: .5; user-select: none; }
 /* Navigation icons follow the navigation text, as in Codex `.Navigation`. */
 #root .mc-sidebar-left .mc-workspace-folder-icon { color: var(--mc-sidebar-nav-text); }

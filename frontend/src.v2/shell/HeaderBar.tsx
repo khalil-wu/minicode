@@ -23,14 +23,14 @@ import {
   X,
 } from "../lib/icons";
 import "./HeaderBar.css";
-import { useEffect, useRef, useState, type ComponentPropsWithoutRef, type CSSProperties, type ReactElement, type ReactNode, type Ref } from "react";
+import { useEffect, useRef, useState, type ComponentPropsWithoutRef, type CSSProperties, type ReactNode, type Ref } from "react";
 import { desktop, isDesktop, runtime, type DesktopMenuKey, type DesktopWindowState } from "../desktop/runtime";
 import { getMacTitlebarInset } from "../desktop/platform";
 import { useAppStore } from "../stores";
 import { LEFT_SIDEBAR_DEFAULT_WIDTH, readLS } from "../stores/shared-helpers";
 import { getConnectionPresentation } from "./connectionPresentation";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
-import { Tip } from "../components/Tooltip";
+import { HeaderShortcutTip } from "./HeaderShortcutTip";
 import { ProjectMarkerIcon } from "../components/ProjectMarker";
 import { Folder as SourceFolder } from "../lib/codex-source-icons";
 import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
@@ -671,18 +671,6 @@ function HeaderNavigationButton({
 }: ComponentPropsWithoutRef<typeof SourceNavigationButton> & { bindings?: string[]; buttonRef?: Ref<HTMLButtonElement> }) {
   const control = <SourceNavigationButton ref={buttonRef} title={bindings ? undefined : title} {...props} />;
   return bindings ? <HeaderShortcutTip title={title} bindings={bindings}>{control}</HeaderShortcutTip> : control;
-}
-
-function HeaderShortcutTip({ title, bindings, children }: { title?: string; bindings: string[]; children: ReactElement }) {
-  const shortcut = formatShortcutForDisplay(bindings[0] ?? "");
-  return <Tip lazyTrigger keepOpenOnPointerDown side="bottom" content={shortcut ? (
-    <span className="mc-header-shortcut-tip">
-      <span>{title}</span>
-      <kbd>{shortcut.endsWith("[") || shortcut.endsWith("]")
-        ? <span>{shortcut.slice(0, -1)}<span className="mc-header-shortcut-bracket">{shortcut.slice(-1)}</span></span>
-        : shortcut}</kbd>
-    </span>
-  ) : title}>{children}</Tip>;
 }
 
 const SourceHeaderIconButton = ({

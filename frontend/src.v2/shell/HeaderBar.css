@@ -11,6 +11,7 @@
 
 /* RSO8.t0 groups the collapsed trigger, history and new chat together.
    The separate history slot keeps the native toolbar gap when expanded. */
+#root .mc-sidebar-heading-actions .mc-source-navigation-button,
 #root .mc-header-start[data-sidebar-controls] :is(.mc-source-navigation-button, .mc-header-new-chat) {
   --navigation-button-text: light-dark(rgb(from var(--codex-base-ink) r g b / .494), rgb(from var(--codex-base-ink) r g b / .498));
   --navigation-button-hover-background: light-dark(rgb(from var(--codex-base-ink) r g b / .055), rgb(from var(--codex-base-ink) r g b / .08));

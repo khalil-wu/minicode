@@ -32,6 +32,7 @@ import { openWorkspaceFolder } from "../workspace/openWorkspaceFolder";
 import type { ChatMessage } from "../stores/types";
 import { LEFT_SIDEBAR_MIN_WIDTH, LEFT_SIDEBAR_RAIL_MIN_WIDTH, LEFT_SIDEBAR_DEFAULT_WIDTH } from "../stores/shared-helpers";
 import { closeAutomations, getAutomationsPageState } from "../lib/automations-navigation";
+import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
 
 function SidebarShellHeader() {
   const leftPanelOpen = useAppStore(state => state.leftSidebarWidth > 0);
@@ -206,6 +207,58 @@ describe("SidebarLeft session status", () => {
     expect(screen.getByRole("button", { name: "关闭活动视图" }).getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByRole("button", { name: "关闭活动视图" }).querySelector('[data-source-icon="bell-light-16"]')).toBeTruthy();
     localStorage.removeItem("minicode.sidebar.activityView");
+  });
+
+  it("shows activity and search hints with their current primary shortcuts and holds them until click or Escape", async () => {
+    const { shortcutBindings, commandPaletteOpen, reducedMotion } = useAppStore.getState();
+    const custom = { ...shortcutBindings, togglePriorityFilter: ["Mod+Shift+F", "Mod+Alt+U"], commandPalette: ["Mod+K", "Mod+J"] };
+    useAppStore.setState({ shortcutBindings: custom, commandPaletteOpen: false, reducedMotion: false, conversationId: "active", conversations: [
+      { id: "active", title: "Current", updatedAt: new Date().toISOString() },
+      { id: "other", title: "Unread", updatedAt: new Date().toISOString(), hasUnreadTurn: true },
+    ] });
+    try {
+      render(<SidebarLeft withGlobalRail />);
+      const bell = screen.getByRole("button", { name: "查看活动，有聊天需要关注" });
+      expect(bell.hasAttribute("title")).toBe(false);
+      fireEvent.pointerMove(bell, { pointerType: "mouse" });
+      const hint = await screen.findByRole("tooltip");
+      expect(hint.textContent).toBe("查看活动" + formatShortcutForDisplay("Mod+Shift+F"));
+      expect(bell.getAttribute("aria-describedby")).toBe(hint.id);
+      fireEvent.pointerDown(bell, { button: 0 });
+      expect(screen.getByRole("tooltip")).toBe(hint);
+      fireEvent.pointerUp(bell, { button: 0 });
+      fireEvent.click(bell);
+      expect(screen.queryByRole("tooltip")).toBeNull();
+      expect(screen.getByRole("button", { name: "关闭活动视图" })).toBe(bell);
+      expect(localStorage.getItem("minicode.sidebar.activityView")).toBe("true");
+      fireEvent.pointerLeave(bell);
+      fireEvent.pointerMove(bell, { pointerType: "mouse" });
+      expect((await screen.findByRole("tooltip")).textContent).toBe("关闭活动视图" + formatShortcutForDisplay("Mod+Shift+F"));
+      fireEvent.click(bell);
+      const search = screen.getByRole("button", { name: "搜索" });
+      expect(search.hasAttribute("title")).toBe(false);
+      fireEvent.pointerMove(search, { pointerType: "mouse" });
+      const searchHint = await screen.findByRole("tooltip");
+      expect(searchHint.textContent).toBe("搜索" + formatShortcutForDisplay("Mod+K"));
+      act(() => useAppStore.setState({ shortcutBindings: { ...custom, commandPalette: [] } }));
+      expect(searchHint.textContent).toBe("搜索");
+      expect(searchHint.querySelector("kbd")).toBeNull();
+      fireEvent.keyDown(search, { key: "Escape" });
+      expect(screen.queryByRole("tooltip")).toBeNull();
+      fireEvent.pointerLeave(search);
+      fireEvent.pointerMove(search, { pointerType: "mouse" });
+      expect((await screen.findByRole("tooltip")).textContent).toBe("搜索");
+      fireEvent.pointerDown(search, { button: 2 });
+      fireEvent.contextMenu(search);
+      expect(screen.queryByRole("tooltip")).toBeNull();
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(useAppStore.getState().commandPaletteOpen).toBe(false);
+      fireEvent.click(search);
+      expect(useAppStore.getState().commandPaletteOpen).toBe(true);
+      expect(localStorage.getItem("minicode.sidebar.activityView")).toBe("false");
+    } finally {
+      act(() => useAppStore.setState({ shortcutBindings, commandPaletteOpen, reducedMotion }));
+    }
   });
 
   it("hides empty recent-session chrome", () => {
