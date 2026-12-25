@@ -8,7 +8,7 @@ import type { WorkspaceFileOwner } from "../../stores/types";
 import { ToastContainer } from "../../overlays/ToastContainer";
 import { clearPluginViewerCatalogCache } from "../../lib/plugin-viewer-store";
 import { pluginViewerIdentity, preferredViewerStorageKey, type PluginFileViewer, type PluginViewerCatalog } from "../../lib/plugin-viewer-preferences";
-import { useMcpAppSurfaces } from "../mcp-apps/app-surfaces";
+import { closeMcpAppPanel, McpAppPanelSlot, useMcpAppSurfaces } from "../mcp-apps/app-surfaces";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 
 const VIEWER: PluginFileViewer = {
@@ -72,7 +72,7 @@ function fileChip(path = "report.csv", owner = OWNER) {
 
 beforeEach(() => {
   clearPluginViewerCatalogCache();
-  useMcpAppSurfaces.setState({ entries: [] });
+  useMcpAppSurfaces.setState({ entries: [], fileRequests: [] });
   window.localStorage.clear();
   vi.spyOn(window.navigator, "platform", "get").mockReturnValue("MacIntel");
   useAppStore.setState({
@@ -86,7 +86,7 @@ afterEach(() => {
   cleanup();
   window.getSelection()?.removeAllRanges();
   clearPluginViewerCatalogCache();
-  useMcpAppSurfaces.setState({ entries: [] });
+  useMcpAppSurfaces.setState({ entries: [], fileRequests: [] });
   useAppStore.setState(originalState, true);
   window.__MINICODE_RUNTIME__ = originalRuntime;
   vi.restoreAllMocks();
@@ -234,10 +234,76 @@ describe("SIDEBAR-VIEWER-01: real Markdown file click to viewer request and pane
     expect(bridge.embeddedBrowser.fileUrl).not.toHaveBeenCalled();
   });
 
+  it.each([
+    new Error('Error invoking remote method "minicode:settings:request": Error: {"code":"resource_forbidden"}'),
+    Object.assign(new Error("Host resource path points to a protected location"), { code: "resource_forbidden" }),
+  ])("keeps a denied file in a non-executable tab and retries through the host", async rejection => {
+    const { bridge, openViewer } = installDesktop();
+    const lease = deferred<McpAppReceipt>();
+    openViewer.mockRejectedValueOnce(rejection).mockRejectedValueOnce(rejection).mockReturnValueOnce(lease.promise);
+    render(<ToastContainer />);
+    const chip = fileChip();
+    fireEvent.click(chip);
+    await waitFor(() => expect(useMcpAppSurfaces.getState().fileRequests[0]?.loading).toBe(false));
+    const request = useMcpAppSurfaces.getState().fileRequests[0];
+    render(<McpAppPanelSlot id={request.id} />);
+    expect(screen.getByRole("alert").textContent).toBe("未能显示 File Viewer");
+    expect(document.body.textContent).not.toMatch(/resource_forbidden|settings:request|protected location/);
+    expect(useAppStore.getState().rightStackTab).toBe('mcp-app:' + request.id);
+    expect(useMcpAppSurfaces.getState().entries).toEqual([]);
+    expect(document.querySelector("webview,iframe")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    await screen.findByRole("alert");
+    expect(openViewer).toHaveBeenCalledTimes(2);
+    expect(useMcpAppSurfaces.getState().entries).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(screen.getByRole("status").getAttribute("aria-busy")).toBe("true");
+    await act(async () => { request.retry(); fireEvent.click(chip); });
+    expect(openViewer).toHaveBeenCalledTimes(3);
+    const hosts = bridge.settings.request.mock.calls.filter(call => call[1] === "open-plugin-viewer")
+      .map(call => (call[2] as { host_resource: { path: string; resource_uri: string } }).host_resource);
+    expect(new Set(hosts.map(host => host.resource_uri)).size).toBe(3);
+    for (const host of hosts) expect(host.path).toBe(OWNER.executionCwd + "/report.csv");
+    await act(async () => { lease.resolve(RECEIPT); await lease.promise; });
+    expect(useMcpAppSurfaces.getState().fileRequests).toEqual([]);
+    expect(useMcpAppSurfaces.getState().entries.map(entry => entry.app)).toEqual([RECEIPT]);
+    expect(useAppStore.getState()).toMatchObject({ rightStackTab: 'mcp-app:' + RECEIPT.id, draft: "保留草稿", workspaceFileTabs: [] });
+    expect(bridge.openPreferredPath).not.toHaveBeenCalled();
+    expect(bridge.embeddedBrowser.fileUrl).not.toHaveBeenCalled();
+  });
+
+  it.each(["close", "switch", "host", "background"])("honors %s while a file retry is outstanding", async action => {
+    const { openViewer } = installDesktop();
+    const lease = deferred<McpAppReceipt>();
+    openViewer.mockRejectedValueOnce(new Error("Error invoking remote method 'minicode:settings:request'"))
+      .mockReturnValueOnce(lease.promise);
+    useAppStore.setState({ rightStackTab: "tasks", rightPanelOpen: true });
+    fireEvent.click(fileChip());
+    await waitFor(() => expect(useMcpAppSurfaces.getState().fileRequests[0]?.loading).toBe(false));
+    const request = useMcpAppSurfaces.getState().fileRequests[0];
+    render(<McpAppPanelSlot id={request.id} />);
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    act(() => {
+      if (action === "close") closeMcpAppPanel(request.id);
+      if (action === "switch") useAppStore.setState({ activeConversationDraftId: "new-draft" });
+      if (action === "host") window.__MINICODE_RUNTIME__ = { ...window.__MINICODE_RUNTIME__,
+        remoteHost: { id: "ssh:next", kind: "ssh", displayName: "Next host" },
+      } as unknown as typeof window.__MINICODE_RUNTIME__;
+      if (action === "background" || action === "close") useAppStore.getState().setRightStackTab("tasks");
+    });
+    await act(async () => { lease.resolve(RECEIPT); await lease.promise; });
+    expect(useMcpAppSurfaces.getState().fileRequests).toEqual([]);
+    expect(useMcpAppSurfaces.getState().entries).toHaveLength(action === "background" ? 1 : 0);
+    expect(useAppStore.getState()).toMatchObject({ rightStackTab: "tasks", draft: "保留草稿", workspaceFileTabs: [] });
+    act(() => request.retry());
+    expect(openViewer).toHaveBeenCalledTimes(2);
+  });
+
   for (const phase of ["preferences", "catalog", "receipt"] as const) {
     it.each([
       { conversationId: "next" },
       { activeConversationDraftId: "next-draft" },
+      { workingDirectory: "/next-workspace" },
       { pendingConversationSwitchId: "next" },
     ])(`discards a late ${phase} after the boundary changes: %j`, async boundary => {
       const { bridge, preferences, readCatalog, openViewer } = installDesktop();

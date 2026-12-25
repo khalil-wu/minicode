@@ -1,0 +1,44 @@
+/* zI6Y.X full surface, with the empty description gap retained. */
+.mc-mcp-viewer-recovery {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  overflow: auto;
+  color: var(--text-primary);
+  background: light-dark(#f8f7f5, #141414);
+  font: 430 16px/24px -apple-system, system-ui, "Segoe UI", sans-serif;
+  user-select: none;
+}
+.mc-mcp-viewer-content {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  max-width: 896px;
+  min-height: 100%;
+  margin: auto;
+  padding: 24px;
+  text-align: center;
+}
+.mc-mcp-viewer-art, .mc-mcp-viewer-actions { display: flex; flex: 1 1 0; }
+.mc-mcp-viewer-art { align-items: flex-end; }
+.mc-mcp-viewer-art img { object-fit: contain; width: 160px; height: 160px; translate: -8px 0; }
+.mc-mcp-viewer-content [role="alert"] { flex-shrink: 0; max-width: 448px; padding-bottom: 12px; }
+.mc-mcp-viewer-content h1 { margin: 0; font: 600 28px/1.4 -apple-system, system-ui, "Segoe UI", sans-serif; color: inherit; }
+.mc-mcp-viewer-actions { flex-direction: column; align-items: center; }
+.mc-mcp-viewer-actions button {
+  display: flex;
+  align-items: center;
+  margin-top: 16px;
+  white-space: nowrap;
+  color: inherit;
+  border: 1px solid transparent;
+  border-radius: 9999px;
+  padding: 8px 20px;
+  font: 430 14px/18px -apple-system, system-ui, "Segoe UI", sans-serif;
+  background: color-mix(in oklab, currentColor 5%, transparent);
+  -webkit-app-region: no-drag;
+}
+.mc-mcp-viewer-actions button:hover { background: color-mix(in oklab, currentColor 10%, transparent); }
+#root .mc-mcp-viewer-actions button:focus-visible { outline: none; box-shadow: 0 0 0 2px light-dark(#0169cc, #0285ff); }

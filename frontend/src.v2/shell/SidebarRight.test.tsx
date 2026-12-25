@@ -155,7 +155,7 @@ import { useAppStore, waitEditorDraftRecovery } from "../stores";
 import { flushComposerDrafts, loadComposerDrafts, resetComposerDraftStorageForTests } from "../stores/composer-drafts";
 import { SidebarRight } from "./SidebarRight";
 import type { ChatMessage } from "../stores/types";
-import { useMcpAppSurfaces } from "../chat/mcp-apps/app-surfaces";
+import { openMcpFileViewer, useMcpAppSurfaces } from "../chat/mcp-apps/app-surfaces";
 import { getAutomationsPageState, openThreadAutomationEditor } from "../lib/automations-navigation";
 import { readGoalEditor } from "../composer/goal-state";
 import { PanelVisibilityContext } from "./panelVisibility";
@@ -180,7 +180,7 @@ const resetSidebarState = () => {
   terminalCreateMock.mockClear();
   terminalCloseMock.mockReset().mockResolvedValue(true);
   browserCloseMock.mockReset().mockResolvedValue(true);
-  useMcpAppSurfaces.setState({ entries: [] });
+  useMcpAppSurfaces.setState({ entries: [], fileRequests: [] });
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1600, writable: true });
   vi.stubGlobal("ResizeObserver", class {
     constructor(private callback: () => void) {}
@@ -257,6 +257,35 @@ const resetSidebarState = () => {
 };
 
 describe("SidebarRight activity", () => {
+  it.each(["close", "background", "hide"])("preserves sidebar ownership on %s before viewer admission", async action => {
+    useAppStore.setState({ conversationId: "app-owner", rightStackTab: "tasks" });
+    render(<SidebarRight />);
+    const app = { id: "c".repeat(32), server: "registered", tool: "chart", resourceUri: "ui://chart/index.html",
+      displayMode: "inline" as const, title: "Sheet demo", readOnly: false };
+    let release!: (receipt: typeof app) => void;
+    const load = vi.fn(() => new Promise<typeof app>(resolve => { release = resolve; }));
+    const file = { id: "file-demo", key: "chart-1", name: "report.csv" };
+    let opened!: Promise<void>;
+    act(() => { opened = openMcpFileViewer(file, app.title, "app-owner", () => true, load); });
+    await screen.findByRole("tab", { name: /report.csv/ });
+    expect(useMcpAppSurfaces.getState().entries).toEqual([]);
+    if (action === "close") fireEvent(window, new Event("close-tab"));
+    if (action === "hide") act(() => useAppStore.getState().toggleRightPanel());
+    if (action === "background") act(() => useAppStore.getState().setRightStackTab("tasks"));
+    await act(async () => { release(app); await opened; });
+    expect(useMcpAppSurfaces.getState().fileRequests).toEqual([]);
+    expect(useMcpAppSurfaces.getState().entries).toHaveLength(action === "background" ? 1 : 0);
+    if (action === "hide") expect(useAppStore.getState().rightPanelOpen).toBe(false);
+    else expect(useAppStore.getState().rightStackTab).toBe("tasks");
+    if (action === "background") {
+      const tab = await screen.findByRole("tab", { name: /report.csv/ });
+      fireEvent.click(tab);
+      expect(useAppStore.getState().rightStackTab).toBe('mcp-app:' + app.id);
+      await act(async () => openMcpFileViewer({ ...file, id: "next-open" }, app.title, "app-owner", () => true, load));
+      expect(load).toHaveBeenCalledTimes(1);
+    } else expect(screen.queryByRole("tab", { name: /report.csv/ })).toBeNull();
+  });
+
   it("returns an App inline without reopening a sidebar closed with other tabs present", async () => {
     resetSidebarState();
     useAppStore.setState({ conversationId: "app-owner", rightStackTab: "tasks" });

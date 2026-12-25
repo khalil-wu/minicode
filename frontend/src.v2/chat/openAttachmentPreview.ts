@@ -393,10 +393,11 @@ export const openWorkspaceFileLink = (target: WorkspaceFilePreviewTarget,
   const html = /\.html?$/i.test(absolute);
   const preview = { ...target, fileOwner: owner, path: absolute, isPreview: modified ? false : target.isPreview ?? true };
   const hostId = currentSettingsHost().id;
+  const workingDirectory = state.workingDirectory;
   const isCurrent = () => {
     const current = useAppStore.getState();
     return current.conversationId === conversationId && current.activeConversationDraftId === draftId
-      && !current.pendingConversationSwitchId && currentSettingsHost().id === hostId;
+      && current.workingDirectory === workingDirectory && !current.pendingConversationSwitchId && currentSettingsHost().id === hostId;
   };
   const hasLocation = target.line != null || target.column != null || target.endLine != null || target.endColumn != null;
   const inSidePanel = (options.openInSidePanel ?? (html || !modified)) || !isDesktop();

@@ -203,7 +203,7 @@ function createDesktopStub(options?: {
 beforeEach(() => {
   clearPluginViewerCatalogCache();
   window.localStorage.clear();
-  useMcpAppSurfaces.setState({ entries: [] });
+  useMcpAppSurfaces.setState({ entries: [], fileRequests: [] });
   useSettingsHostStore.setState({
     selectedHostId: "local",
     hosts: [{ id: "local", displayName: "Local", kind: "local" }],

@@ -41,14 +41,25 @@ export interface PluginFileViewerOpenOptions extends OpenPreferredPathOptions {
   isCurrent?: () => boolean;
 }
 
+function captureViewerOwner() {
+  const { conversationId, activeConversationDraftId, workingDirectory } = useAppStore.getState();
+  const host = currentSettingsHost().id;
+  return () => {
+    const state = useAppStore.getState();
+    return state.conversationId === conversationId && state.activeConversationDraftId === activeConversationDraftId
+      && state.workingDirectory === workingDirectory && !state.pendingConversationSwitchId && currentSettingsHost().id === host;
+  };
+}
+
 /** Shared saved-viewer route used before either side-panel or native fallback. */
 export async function tryOpenWithPluginFileViewer(
   absolutePath: string,
   root: string,
   options: PluginFileViewerOpenOptions = {},
 ): Promise<boolean> {
+  const isCurrent = options.isCurrent ?? captureViewerOwner();
   if (
-    options.isCurrent?.() === false ||
+    !isCurrent() ||
     options.targetId != null ||
     options.persistPreferredTargetPath != null ||
     options.column != null ||
@@ -59,17 +70,17 @@ export async function tryOpenWithPluginFileViewer(
   const hostId = options.hostId ?? currentSettingsHost().id;
   const hasExplicitViewer = typeof options.fileViewer === "string" && options.fileViewer.length > 0;
   let preferences = hasExplicitViewer ? null : await readFileViewerPreferencesForOpen();
-  if (options.isCurrent?.() === false) return false;
+  if (!isCurrent()) return false;
   if (preferences && savedViewerExtensionsForHost(hostId, preferences.preferredViewers).length === 0) {
     return false;
   }
   const catalog = await resolveHostViewerCatalog(hostId, root || null);
-  if (options.isCurrent?.() === false) return false;
+  if (!isCurrent()) return false;
   const matching = matchingFileViewers(absolutePath, catalog.fileViewers);
   if (matching.length === 0) return false;
   if (preferences && !preferences.isCurrent()) {
     preferences = await readFileViewerPreferencesForOpen();
-    if (options.isCurrent?.() === false) return false;
+    if (!isCurrent()) return false;
   }
   const selection = preferences
     ? resolvePreferredFileViewer(hostId, absolutePath, matching, preferences.preferredViewers)
@@ -84,7 +95,7 @@ export async function tryOpenWithPluginFileViewer(
     workspaceRoot: root || undefined,
     conversationId,
     hostId,
-    isCurrent: options.isCurrent,
+    isCurrent,
   });
   return true;
 }
@@ -95,10 +106,11 @@ export async function openPreferredFile(path: string, workspaceRoot?: string, li
   const root = workspaceRoot ?? useAppStore.getState().workingDirectory;
   const absolutePath = normalized.startsWith("/") || /^[A-Za-z]:\//.test(normalized) ? normalized : `${normalizeWorkspacePath(root)}/${normalized}`;
   if (line == null) {
+    const isCurrent = captureViewerOwner();
     try {
-      if (await tryOpenWithPluginFileViewer(absolutePath, root, options)) return;
+      if (await tryOpenWithPluginFileViewer(absolutePath, root, { ...options, isCurrent }) || !isCurrent()) return;
     } catch (error) {
-      pushToast(error instanceof Error ? error.message : String(error), "error");
+      if (isCurrent()) pushToast(error instanceof Error ? error.message : String(error), "error");
       return;
     }
   }
