@@ -20,6 +20,13 @@
 .mc-native-vscode-chat .composer-model-controls { flex: 0 1 auto; }
 .mc-native-vscode-chat .composer-model-trigger-stack,
 .mc-native-vscode-chat .composer-model-trigger-copy { max-width: 100%; }
+/* The usage tooltip lives on body. Keep its 156px preferred content width
+ * while allowing the text to wrap inside the pane's collision insets. */
+.mc-context-usage-tooltip[data-source-code-theme] .mc-context-usage-details {
+  width: calc-size(max-content, max(size, 156px));
+  min-width: 0;
+  max-width: 100%;
+}
 /* Code's embedded chat keeps the same controls and handlers as the main
  * composer. At narrow sash widths, preserve each 28px target and let the
  * model/usage row move below the action row instead of compressing buttons
