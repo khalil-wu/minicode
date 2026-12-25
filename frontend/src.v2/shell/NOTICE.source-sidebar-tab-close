@@ -37,3 +37,16 @@ Installed Codex Desktop 26.1218.42203, webview/assets/async/509236.8d4d50043d.js
   foreground and distinct secondary ghost hover/active backgrounds follow
   the light and dark Codex presets (iF8Z.N and iF8Z.e). The mask artwork
   is webview/assets/f8c9b0c83595.svg, identical to the YWua path above.
+
+Installed Codex Desktop 26.1218.51550, webview/assets/async/509236.9d5822ab29.js
+  _B (4036338–4038326) paints currentColor through a centered SVG mask.
+  frontend/public/apps/thread-project-remove.svg is byte-identical to
+  webview/assets/f8c9b0c83595.svg. The inactive control is hidden and
+  ignores pointer events until its group is hovered or contains focus.
+  _q (4029976) and _c (4021715) apply the secondary ghost hover fill.
+  _O (4026084) dims disabled inline actions and _B dims the glyph.
+  vi (4049809) makes outgoing rows inert. MiniCode also keeps the native
+  disabled button and terminal aria-busy state while a close is pending.
+  CcBj.C, 860372.ef7d37dcc3.js, and webview/assets/c1686baad7bb.css set
+  a two-pixel focus ring with zero offset. The iF8Z preset derives active
+  fills from foreground alpha (12% light and 16% dark) in Oklab.

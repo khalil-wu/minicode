@@ -1,5 +1,6 @@
 import { _electron, expect, test, type ElectronApplication } from "@playwright/test";
 import { createRequire } from "node:module";
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -13,6 +14,10 @@ test("pressing the upper half of a sidebar close button keeps the icon and hit t
   test.setTimeout(60_000);
   const profile = await mkdtemp(path.join(tmpdir(), "minicode-tab-close-"));
   const workspace = path.join(profile, "workspace");
+  const site = createHttpServer((_request, response) => {
+    response.writeHead(200, { "Content-Type": "text/html" });
+    response.end("<!doctype html><title>Panel audio</title>");
+  });
   let app: ElectronApplication | undefined;
   try {
     await mkdir(workspace);
@@ -45,10 +50,26 @@ test("pressing the upper half of a sidebar close button keeps the icon and hit t
     for (const active of [false, true]) {
       await composer.focus();
       const tab = tabs.and(page.locator(active ? '[data-active="true"]' : '[data-active="false"]')).last();
-      await tab.hover();
       const close = tab.locator("[data-panel-tab-close]");
+      await composer.hover();
+      await expect(close).toHaveCSS("opacity", active ? "1" : "0");
+      await expect(close).toHaveCSS("pointer-events", active ? "auto" : "none");
+      // The close button has tabindex=-1. Set keyboard modality before moving focus explicitly.
+      await page.keyboard.press("Tab");
+      await tab.getByRole("tab").focus();
+      await expect(close).toHaveCSS("opacity", "1");
+      await close.focus();
+      await expect(close).toHaveCSS("box-shadow", /0px 0px 0px 2px/);
+      await expect(close).toHaveCSS("outline-offset", "0px");
+      await composer.focus();
+      await tab.hover();
       await close.hover();
       const bounds = (await close.boundingBox())!;
+      expect([bounds.width, bounds.height]).toEqual([20, 20]);
+      const glyph = close.locator("[data-panel-tab-close-icon]");
+      await expect(glyph).toHaveCSS("mask-image", /apps\/thread-project-remove\.svg/);
+      await expect(glyph).toHaveCSS("width", "14px");
+      await expect(glyph).toHaveCSS("height", "14px");
       const x = bounds.x + bounds.width / 2;
       const y = bounds.y + bounds.height / 4;
       await page.mouse.move(x, y);
@@ -58,7 +79,8 @@ test("pressing the upper half of a sidebar close button keeps the icon and hit t
         const held = await close.evaluate((button, { x, y }) => {
           const center = (node: Element) => { const r = node.getBoundingClientRect(); return r.y + r.height / 2; };
           return { pressed: button.matches(":active"), hit: button.contains(document.elementFromPoint(x, y)),
-            button: center(button), icon: center(button.querySelector("svg")!), tab: center(button.closest("[data-sidebar-tab-frame]")!) };
+            button: center(button), icon: center(button.querySelector("[data-panel-tab-close-icon]")!),
+            tab: center(button.closest("[data-sidebar-tab-frame]")!) };
         }, { x, y });
         expect(held.pressed).toBe(true);
         expect(held.button).toBeCloseTo(bounds.y + bounds.height / 2, 1);
@@ -98,8 +120,31 @@ test("pressing the upper half of a sidebar close button keeps the icon and hit t
       expect(after.filter((_, index) => index !== 1)).toEqual(before);
       await expect(page.getByRole("textbox", { name: "搜索或输入网址" })).toBeFocused();
     }
+    // A trailing mute control moves the close button into the tab's action row.
+    await new Promise<void>(resolve => site.listen(0, "127.0.0.1", resolve));
+    const address = page.getByRole("textbox", { name: "搜索或输入网址" });
+    await address.fill(`http://127.0.0.1:${(site.address() as { port: number }).port}/`);
+    await address.press("Enter");
+    const audioTab = tabs.filter({ has: page.getByRole("tab", { name: "Panel audio" }) });
+    await expect(audioTab).toHaveCount(1);
+    await page.getByRole("button", { name: "更多浏览器操作", exact: true }).click();
+    await page.getByText("静音标签页", { exact: true }).click();
+    await expect(audioTab.locator('[data-muted="true"]')).toBeVisible();
+    const inlineClose = audioTab.locator("[data-panel-tab-close]");
+    await expect(inlineClose).toHaveCSS("position", "relative");
+    await expect(inlineClose).toHaveCSS("opacity", "1");
+    await tabs.first().getByRole("tab").click();
+    await composer.hover();
+    await expect(inlineClose).toHaveCSS("opacity", "0");
+    await expect(inlineClose).toHaveCSS("pointer-events", "none");
+    await audioTab.hover();
+    await expect(inlineClose).toHaveCSS("opacity", "1");
+    await inlineClose.click({ position: { x: 10, y: 5 } });
+    await expect(audioTab).toHaveCount(0);
+    await expect(tabs.first().getByRole("tab")).toHaveAttribute("aria-selected", "true");
     await expect(composer).toHaveText("Unsent draft");
   } finally {
+    site.close();
     await app?.close();
     await rm(profile, { recursive: true, force: true });
   }
