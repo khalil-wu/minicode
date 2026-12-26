@@ -424,6 +424,7 @@ describe("useWebSocketConnection socket ownership", () => {
   });
 
   it("keeps the reconnect attempt visible until session restore completes", () => {
+    vi.mocked(pushToast).mockClear();
     render(<Harness />);
     act(() => vi.advanceTimersByTime(0));
     const firstSocket = MockWebSocket.instances[0];
@@ -447,6 +448,7 @@ describe("useWebSocketConnection socket ownership", () => {
     expect(useAppStore.getState().reconnectAttempt).toBe(2);
     expect(useAppStore.getState().isConnected).toBe(false);
     expect(sentCommandCount(thirdSocket, "session.restore")).toBe(1);
+    expect(pushToast).not.toHaveBeenCalledWith("已重新连接", "success", 2000);
 
     act(() => thirdSocket.emitMessage({
       type: "session.restored",
@@ -458,6 +460,7 @@ describe("useWebSocketConnection socket ownership", () => {
     expect(useAppStore.getState().connectionPhase).toBe("connected");
     expect(useAppStore.getState().reconnectAttempt).toBe(0);
     expect(useAppStore.getState().connectionError).toBeNull();
+    expect(pushToast).toHaveBeenCalledExactlyOnceWith("已重新连接", "success", 2000);
   });
 
   it.each<ClientCommand>([
@@ -749,8 +752,10 @@ describe("useWebSocketConnection socket ownership", () => {
     act(() => progress({ stage: "ready" }));
     act(() => vi.advanceTimersByTime(30_000));
     expect(MockWebSocket.instances).toHaveLength(2);
+    vi.mocked(pushToast).mockClear();
     act(() => openWithInitialSync(MockWebSocket.instances[1]));
     expect(useAppStore.getState()).toMatchObject({ isConnected: true, reconnectAttempt: 0, draft: "Keep the authored startup draft" });
+    expect(pushToast).not.toHaveBeenCalledWith("已重新连接", "success", 2000);
     act(() => MockWebSocket.instances[1].emit("close", 1006));
     act(() => progress({ stage: "ready" }));
     expect(MockWebSocket.instances).toHaveLength(2);
