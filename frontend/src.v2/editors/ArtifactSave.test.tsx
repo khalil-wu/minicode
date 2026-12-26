@@ -78,3 +78,32 @@ it.each(["spreadsheet", "presentation"] as const)("retains %s edits while Save A
     await client.close(sessionId);
   }
 });
+
+it.each(["spreadsheet", "presentation"] as const)("isolates %s import and save routes", async (artifactType) => {
+  const { openArtifactEditor, closeArtifactEditor } = await import("../lib/artifact-editor-navigation");
+  const Editor = artifactType === "spreadsheet" ? WorkbookEditor : PresentationEditor;
+  const title = "report";
+  const create = vi.spyOn(client, "create");
+  const save = vi.spyOn(client, "markSaved");
+  try {
+    for (const filePath of ["/local/report", null]) {
+      openArtifactEditor({ artifactType, title, sessionId: "other", filePath: filePath && "/other/report", sourceBytesBase64: "b2xk" });
+      await act(async () => { render(<Editor title={title} filePath={filePath} onClose={vi.fn()} />); });
+      expect.soft(create.mock.calls.at(-1)?.[0].sourceBytesBase64).toBeUndefined();
+      cleanup();
+    }
+    const first = { artifactType, title, sessionId: "first", filePath: "/local/report" };
+    const next = { ...first, sessionId: "second", workspaceRoot: "/local" };
+    openArtifactEditor(first);
+    const view = render(<Editor {...first} onClose={vi.fn()} />);
+    await act(async () => {});
+    openArtifactEditor(next);
+    await act(async () => view.rerender(<Editor {...next} onClose={vi.fn()} />));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /保存|Save/ })); });
+    expect(save).toHaveBeenCalledWith(next.sessionId, expect.objectContaining({ requireFileWrite: true }));
+  } finally {
+    closeArtifactEditor();
+    cleanup();
+    for (const id of ["first", "second"]) await client.close(id);
+  }
+});

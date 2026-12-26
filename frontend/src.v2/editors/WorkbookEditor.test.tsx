@@ -8,6 +8,7 @@ import {
   bytesToBase64,
   clearPersistedArtifactFilesForTests,
   closeArtifactEditor,
+  getArtifactEditorRoute,
   openArtifactEditor,
   getPersistedArtifactFile,
   columnIndexToLetters,
@@ -41,7 +42,7 @@ describe("WorkbookEditor parity (FE-004, FE-005, FE-006)", () => {
     const filePath = "/repo/existing.xlsx";
     const sourceBytesBase64 = bytesToBase64(buildXlsxBytesFromState(buildInitialSpreadsheetFromCsv("Item,Value\nQ1,150", "Sheet1")));
     openArtifactEditor({ artifactType: "spreadsheet", filePath, workspaceRoot: "/repo", sourceFormat: "xlsx", sourceBytesBase64 });
-    render(<WorkbookEditor filePath={filePath} onClose={vi.fn()} />);
+    render(<WorkbookEditor {...getArtifactEditorRoute()} onClose={vi.fn()} />);
     const input = await screen.findByLabelText(/公式或单元格内容|Formula or cell value/);
     fireEvent.change(input, { target: { value: "Edited" } });
     fireEvent.submit(input.closest("form")!);

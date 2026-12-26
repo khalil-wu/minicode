@@ -31,7 +31,6 @@ import {
   buildInitialSpreadsheetFromCsv,
   columnIndexToLetters,
   exportSheetToCsv,
-  getArtifactEditorRoute,
   parseCellRef,
   SUPPORTED_ARTIFACT_CHART_TYPES,
   type ArtifactSourceFormat,
@@ -46,6 +45,7 @@ import "./WorkbookEditor.css";
 export interface WorkbookEditorProps {
   sessionId?: string | null;
   filePath?: string | null;
+  workspaceRoot?: string | null;
   title?: string;
   initialCsvContent?: string;
   delimiter?: "," | "\t";
@@ -134,11 +134,12 @@ function inferDelimiter(
 export function WorkbookEditor({
   sessionId: initialSessionId,
   filePath,
+  workspaceRoot,
   title,
   initialCsvContent,
   delimiter: propDelimiter,
-  sourceFormat: propSourceFormat,
-  sourceBytesBase64: propSourceBytesBase64,
+  sourceFormat,
+  sourceBytesBase64,
   onClose,
 }: WorkbookEditorProps) {
   const { locale } = useI18n();
@@ -178,19 +179,9 @@ export function WorkbookEditor({
   snapshotRef.current = snapshot;
 
   // Resolve route-supplied source bytes/format/delimiter when mounted via App.tsx
-  const routeSnapshot = useMemo(() => {
-    const route = getArtifactEditorRoute();
-    const matchesRoute = route.open
-      && route.artifactType === "spreadsheet"
-      && ((route.filePath ?? null) === (filePath ?? null) || (route.title ?? "") === (title ?? ""));
-    return matchesRoute ? route : null;
-  }, [filePath, title]);
-
-  const effectiveSourceFormat = propSourceFormat ?? routeSnapshot?.sourceFormat;
-  const effectiveSourceBytesBase64 = propSourceBytesBase64 ?? routeSnapshot?.sourceBytesBase64;
   const effectiveDelimiter = inferDelimiter(
-    propDelimiter ?? routeSnapshot?.delimiter,
-    effectiveSourceFormat,
+    propDelimiter,
+    sourceFormat,
     filePath,
     title,
   );
@@ -274,8 +265,8 @@ export function WorkbookEditor({
           title: title || filePath?.split(/[/\\]/).pop() || (isEn ? "Untitled Workbook" : "未命名工作簿"),
           filePath: filePath ?? null,
           initialState,
-          sourceBytesBase64: initialState ? undefined : effectiveSourceBytesBase64,
-          sourceFormat: effectiveSourceFormat,
+          sourceBytesBase64: initialState ? undefined : sourceBytesBase64,
+          sourceFormat,
           delimiter: effectiveDelimiter,
         });
         if (!active) {
@@ -307,8 +298,8 @@ export function WorkbookEditor({
     isEn,
     title,
     effectiveDelimiter,
-    effectiveSourceFormat,
-    effectiveSourceBytesBase64,
+    sourceFormat,
+    sourceBytesBase64,
   ]);
 
   useEffect(() => {
@@ -718,7 +709,7 @@ export function WorkbookEditor({
         }
         const saved = await artifactSessionClient.markSaved(snapshot.sessionId, {
           expectedRevision,
-          requireFileWrite: Boolean(targetPath && routeSnapshot?.workspaceRoot),
+          requireFileWrite: Boolean(targetPath && workspaceRoot),
         });
         // A save can finish after another edit or after switching documents.
         const current = snapshotRef.current;
