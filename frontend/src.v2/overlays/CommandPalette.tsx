@@ -2,7 +2,7 @@ import { useI18n } from "../i18n";
 import { flushSync } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
 import { chatFileIcon } from "../lib/chat-file-icons";
-import { normalizeWorkspacePath, workspaceRootsEqual } from "../lib/workspace-path";
+import { normalizeWorkspacePath, workspacePathWithin, workspaceRootsEqual } from "../lib/workspace-path";
 import { workspaceRequestPath } from "../protocol/workspace-request-path";
 import { selectCommandRecentFiles } from "./commandRecentFiles";
 import { dispatchSidebarAction, isSidebarAction } from "../lib/sidebar-navigation";
@@ -56,7 +56,7 @@ import {
 } from "../protocol/conversation-search";
 import { navigateToHostConversation, resolveCatalogHostDisplayName } from "../desktop/threadCatalogSync";
 import { WorkspaceSearchPanel } from "../panels/WorkspaceSearchPanel";
-import { currentFileWorkspaceOwner, fileWorkspaceScope, searchFileWorkspace } from "../protocol/file-workspace";
+import { currentFileWorkspaceOwner, fileWorkspaceScope, searchFileWorkspace, workspaceFileAbsolutePath } from "../protocol/file-workspace";
 import { searchWorkspaceText, type WorkspaceSearchFile } from "../protocol/workspace-search";
 import { openWorkspaceSourceFile } from "../workspace/openWorkspaceFolder";
 import { fsSearchFiles, isDesktop, pickDirectory, subscribeRuntimeUpdates } from "../desktop/runtime";
@@ -1176,7 +1176,17 @@ const CommandPaletteActions = ({
         preview: hit.path,
         hint: paletteScope === "images" ? (locale === "en-US" ? "Image" : "图像") : undefined,
         group: "工作区" as const,
-        run: () => openWorkspaceSourceFile(hit.path, effectiveSearchRoot),
+        run: () => {
+          if (!desktopSearch || paletteScope !== "files") return openWorkspaceSourceFile(hit.path, effectiveSearchRoot);
+          // Codex Desktop 26.1218.51550, 465127.f17369cce3.js: ex → eC opens file_search in the side panel.
+          const state = useAppStore.getState();
+          if (state.pendingConversationSwitchId || state.conversationId !== conversationId
+            || state.workingDirectory !== workingDirectory || currentSearchHost().hostId !== currentHostId) return;
+          const owner = currentFileWorkspaceOwner(state);
+          const path = workspaceFileAbsolutePath({ browserRoot: effectiveSearchRoot }, hit.path);
+          const fileOwner = workspacePathWithin(path, owner.browserRoot) ? owner : { ...owner, browserRoot: effectiveSearchRoot };
+          state.openWorkspaceFileTab(fileOwner, path, hit.name);
+        },
       }));
     }
     if (paletteScope === "text" || paletteScope === "code") {
