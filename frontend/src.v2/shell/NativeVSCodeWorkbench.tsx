@@ -135,8 +135,9 @@ async function applySourceDrafts(prepared: Awaited<ReturnType<typeof reserveSour
  * WebContentsView. All IDE UI and services live in vendor/vscode; this renderer
  * never creates an editor, extension catalog, tool bar or extension host.
  * See NOTICE.source-vscode-workbench. */
-export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded = false, layoutBounds, onChromeChange, onShellAction }: {
+export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded = false, chatInputEpoch, layoutBounds, onChromeChange, onShellAction }: {
   workspaceRoot: string; visible?: boolean; occluded?: boolean;
+  chatInputEpoch?: { readonly current: number };
   layoutBounds?: (zoomFactor: number) => Bounds | undefined;
   onChromeChange?: (chrome: VSCodeWorkbenchChrome | null) => void;
   onShellAction?: (action: VSCodeWorkbenchShellAction) => void;
@@ -168,7 +169,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
   const composerDraftsReady = useAppStore(state => state.composerDraftsReady);
   const editorTabs = useAppStore(state => state.editorTabs);
   const opening = useRef(new Set<EditorOpenRequest | FileTreeRevealRequest>());
-  const requestRoots = useRef(new WeakMap<EditorOpenRequest, string>());
+  const requestOrigins = useRef(new WeakMap<EditorOpenRequest | FileTreeRevealRequest, { root: string; chatEpoch?: number }>());
   const ownerEpoch = useRef(0);
   const mounted = useRef(true);
   const [queueRevision, setQueueRevision] = useState(0);
@@ -198,8 +199,12 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
   // restart show(), its draft admission, or its original extension host.
   useLayoutEffect(() => { resizeSource.current?.schedule(); }, [layoutBounds]);
   useLayoutEffect(() => {
-    for (const request of requests) if (!requestRoots.current.has(request)) requestRoots.current.set(request, workspaceRoot);
-  }, [requests, workspaceRoot]);
+    // The host can only observe focus changes after openFile reaches it.
+    // Remember earlier chat interactions while requests wait for layout or another file.
+    for (const request of [...requests, ...reveals]) {
+      if (!requestOrigins.current.has(request)) requestOrigins.current.set(request, { root: workspaceRoot, chatEpoch: chatInputEpoch?.current });
+    }
+  }, [requests, reveals, workspaceRoot, chatInputEpoch]);
 
   useLayoutEffect(() => subscribeRuntimeUpdates(() => setRevision(value => value + 1)), []);
 
@@ -578,7 +583,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
         if (!draft || !draft.adopted || draft.conversationId !== conversationId) return false;
       } else if (task && task.draftId !== activeDraftId) return false;
       if ("kind" in request) return workspaceRootsEqual(request.workspaceRoot, workspaceRoot) && current.fileTreeRevealRequests.includes(request);
-      if (requestRoots.current.get(request) !== workspaceRoot || !current.editorOpenRequests.includes(request)) return false;
+      if (requestOrigins.current.get(request)?.root !== workspaceRoot || !current.editorOpenRequests.includes(request)) return false;
       if (!request.workspaceOwner) return true;
       const runtimeOwner = workspaceRequestOwner();
       const declaredRoot = (request.workspaceOwner as typeof request.workspaceOwner & { workspace_root?: string }).workspace_root;
@@ -604,8 +609,9 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
       if (!current || current.status !== "ready" || !current.visible || current.workspaceRoot !== workspaceRoot || current.serverPid !== serverPid) {
         throw new Error("The Code file intent no longer belongs to the visible workspace.");
       }
+      const newerChatInput = requestOrigins.current.get(request)?.chatEpoch !== chatInputEpoch?.current;
       if ("kind" in request) {
-        try { await api.openFile({ workspaceRoot, path: request.path, revealInExplorer: true }); }
+        try { await api.openFile({ workspaceRoot, path: request.path, revealInExplorer: true, ...(newerChatInput && { preserveFocus: true }) }); }
         catch (cause) {
           // A missing link must not stall subsequent file opens or hide a dirty editor.
           if (currentOwner()) pushToast(fileIntentError(cause, tr), "error");
@@ -620,7 +626,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
         ? state.editorOpenRequests.filter(owned).at(-1)?.id : state.activeEditorOpenRequestId;
       await api.openFile({ workspaceRoot, path: request.path, line: request.line, column: request.column,
         endLine: request.endLine, endColumn: request.endColumn, preview: request.preview,
-        preserveFocus: request.preserveFocus ?? (activeId !== request.id) });
+        preserveFocus: newerChatInput || (request.preserveFocus ?? (activeId !== request.id)) });
       if (currentOwner()) useAppStore.getState().consumeEditorOpenRequest(request.id);
     })().catch(cause => {
       if (currentOwner()) {
@@ -632,7 +638,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
       opening.current.delete(request);
       if (mounted.current) setQueueRevision(value => value + 1);
     });
-  }, [requests, reveals, conversationId, activeDraftId, workspaceRoot, visible, occluded, presentation, serverPid, requestSessionId, pendingConversationSwitchId, composerDraftsReady, queueRevision]);
+  }, [requests, reveals, chatInputEpoch, conversationId, activeDraftId, workspaceRoot, visible, occluded, presentation, serverPid, requestSessionId, pendingConversationSwitchId, composerDraftsReady, queueRevision]);
 
   const english = locale === "en-US";
   return <div ref={region} className="mc-native-vscode-workbench" data-source-workbench="vscode"

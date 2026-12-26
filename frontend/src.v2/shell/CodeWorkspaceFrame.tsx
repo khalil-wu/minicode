@@ -177,7 +177,11 @@ export function CodeWorkspaceFrame() {
     // Keep the editor's focus on startup, resize and overlay dismissal.
     if (opened && chatVisible) region.querySelector<HTMLElement>("[data-composer-input]")?.focus({ preventScroll: true });
   }, [chatOpen, chatVisible]);
-  const markChatInput = () => { void desktop()?.vscodeWorkbench?.setInputSurface("chat").catch(() => {}); };
+  const chatInputEpoch = useRef(0);
+  const markChatInput = () => {
+    chatInputEpoch.current++;
+    void desktop()?.vscodeWorkbench?.setInputSurface("chat").catch(() => {});
+  };
   const resizeChat = (width: number) => {
     // Until the source chrome is available, keep the existing drag limits
     // from DEFAULT_EDITOR_MIN_DIMENSIONS and ActivitybarPart.ACTIVITYBAR_WIDTH.
@@ -206,7 +210,7 @@ export function CodeWorkspaceFrame() {
       onToggleLeftPanel={noPanelToggle} onToggleRightPanel={() => setChatOpen(open => !open)}
       onSourceWorkbenchOverlayChange={setHeaderMenuOpen} />}
     <div ref={split} className="mc-native-vscode-split workbench-stage">
-      <NativeVSCodeWorkbench workspaceRoot={workspaceRoot} visible={shellVisible} occluded={occluded}
+      <NativeVSCodeWorkbench workspaceRoot={workspaceRoot} visible={shellVisible} occluded={occluded} chatInputEpoch={chatInputEpoch}
         layoutBounds={layoutBounds} onChromeChange={onChromeChange} onShellAction={onShellAction} />
       {chatOpen && <NativeVSCodeWorkbenchSash width={chatWidth} onResize={resizeChat}
         onReset={() => resizeChat(Math.min(300, (split.current?.clientWidth ?? window.innerWidth) / 4))} />}

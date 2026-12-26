@@ -387,6 +387,13 @@ test("Explorer reveal admits only files and directories in the visible source wo
   assert.equal(f.calls.filter(item => item.action === "openFile").length, 3);
 });
 
+test("Explorer reveal forwards preserveFocus without editor preview or selection options", async t => {
+  const f = fixture(t), root = f.workspace;
+  await f.invoke("openFile", { workspaceRoot: root, path: ".", revealInExplorer: true, preserveFocus: true, preview: true, line: 4 });
+  assert.deepEqual({ ...f.calls.at(-1).payload }, { workspaceRoot: root, path: root, revealInExplorer: true, preserveFocus: true });
+  await assert.rejects(f.invoke("openFile", { workspaceRoot: root, path: ".", revealInExplorer: true, preserveFocus: 1 }), /option/);
+});
+
 test("input-surface admission updates only its main-process window owner with a supported surface", t => {
   const f = fixture(t);
   f.invoke("setInputSurface", "chat");
