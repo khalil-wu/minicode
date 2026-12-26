@@ -73,7 +73,7 @@ export function useOfficialAgentSelection(visible: boolean) {
   const mutation = useRef<symbol>();
   const [snapshot, setSnapshot] = useState<Snapshot>({ owner: "" });
   const [busy, setBusy] = useState(false);
-  const current = snapshot.owner === owner ? snapshot : undefined;
+  const current = active && snapshot.owner === owner ? snapshot : undefined;
   const route = useCallback(() => {
     const url = new URL(`/api/official-agents/conversations/${encodeURIComponent(conversationId!)}`, apiBase());
     url.searchParams.set("session_id", sessionId!); return url;
@@ -100,6 +100,9 @@ export function useOfficialAgentSelection(visible: boolean) {
   useEffect(() => {
     currentOwner.current = active ? owner : "";
     setBusy(false); mutation.current = undefined;
+    // The retained settings page can miss a rebind while hidden. A previous
+    // null binding must not authorize an API save on the next visit.
+    setSnapshot(previous => previous.owner ? { owner: "" } : previous);
     if (!active) return;
     read(); window.addEventListener(changedEvent, read);
     return () => {
