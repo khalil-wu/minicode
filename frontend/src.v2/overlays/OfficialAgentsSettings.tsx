@@ -228,29 +228,71 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
     return () => window.clearInterval(timer);
   }, [active, pending, refresh]);
 
+  const clearConnectionVerification = useCallback((connectionId: string) => {
+    pendingVerifications.current.delete(connectionId);
+    setVerifyingIds(prev => {
+      if (!(connectionId in prev)) return prev;
+      const next = { ...prev };
+      delete next[connectionId];
+      return next;
+    });
+  }, []);
+
+  const clearConnectionLoginTracking = useCallback((connectionId: string) => {
+    const prefix = `${connectionId}:`;
+    for (const key of Array.from(pendingLoginOpsRef.current)) {
+      if (key.startsWith(prefix)) pendingLoginOpsRef.current.delete(key);
+    }
+    for (const key of Array.from(openedLoginOpsRef.current)) {
+      if (key.startsWith(prefix)) openedLoginOpsRef.current.delete(key);
+    }
+  }, []);
+
   useEffect(() => {
-    if (pendingVerifications.current.size === 0) return;
-    for (const [connId, tracker] of Array.from(pendingVerifications.current.entries())) {
-      const conn = connections.find(row => row.id === connId);
-      if (!conn) {
-        pendingVerifications.current.delete(connId);
-        setVerifyingIds(prev => { const next = { ...prev }; delete next[connId]; return next; });
-        continue;
-      }
-      const op = conn.operation;
-      if (op && op.id !== tracker.baselineOpId && op.status === "pending") {
-        tracker.seenPending = true;
-        continue;
-      }
-      if (op && (op.id !== tracker.baselineOpId || tracker.seenPending) && op.status !== "pending") {
-        pendingVerifications.current.delete(connId);
-        setVerifyingIds(prev => { const next = { ...prev }; delete next[connId]; return next; });
-        const summary = summarizeVerifyResult(conn, tr);
-        setFeedback(prev => ({ ...prev, [connId]: summary }));
-        pushToast(summary.text, summary.tone === "ok" ? "success" : summary.tone === "error" ? "error" : "warning");
+    if (pendingVerifications.current.size > 0) {
+      for (const [connId, tracker] of Array.from(pendingVerifications.current.entries())) {
+        const conn = connections.find(row => row.id === connId);
+        if (!conn || !conn.enabled || conn.state === "disabled") {
+          clearConnectionVerification(connId);
+          continue;
+        }
+        const op = conn.operation;
+        if (!op) {
+          if (tracker.seenPending) clearConnectionVerification(connId);
+          continue;
+        }
+        if (op.type !== "refresh") {
+          clearConnectionVerification(connId);
+          continue;
+        }
+        if (op.status === "pending") {
+          if (op.id !== tracker.baselineOpId) tracker.seenPending = true;
+          continue;
+        }
+        if (op.id !== tracker.baselineOpId || tracker.seenPending) {
+          clearConnectionVerification(connId);
+          if (op.status === "cancelled") continue;
+          const summary = summarizeVerifyResult(conn, tr);
+          setFeedback(prev => ({ ...prev, [connId]: summary }));
+          pushToast(summary.text, summary.tone === "ok" ? "success" : summary.tone === "error" ? "error" : "warning");
+        }
       }
     }
-  }, [connections, tr]);
+    setFeedback(prev => {
+      const keys = Object.keys(prev);
+      if (keys.length === 0) return prev;
+      let changed = false;
+      const next = { ...prev };
+      for (const connId of keys) {
+        const conn = connections.find(row => row.id === connId);
+        if (!conn || !conn.enabled || conn.state === "disabled") {
+          delete next[connId];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [clearConnectionVerification, connections, tr]);
 
   const openLoginUrl = useCallback(async (connectionId: string, operationId: string, url: string) => {
     const authKey = JSON.stringify([connectionId, operationId, url]);
@@ -265,6 +307,10 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
   useEffect(() => {
     if (!active) return;
     for (const conn of connections) {
+      if (!conn.enabled || conn.state === "disabled") {
+        clearConnectionLoginTracking(conn.id);
+        continue;
+      }
       const op = conn.operation;
       if (!op || op.type !== "login") continue;
       const opKey = `${conn.id}:${op.id}`;
@@ -273,6 +319,11 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
         if (op.authorization_url && !op.requires_consent) {
           void openLoginUrl(conn.id, op.id, op.authorization_url);
         }
+        continue;
+      }
+      if (op.status === "cancelled") {
+        pendingLoginOpsRef.current.delete(opKey);
+        openedLoginOpsRef.current.delete(opKey);
         continue;
       }
       if ((op.status === "completed" || op.status === "error")
@@ -291,26 +342,30 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
         }
       }
     }
-  }, [active, connections, openLoginUrl, tr]);
+  }, [active, clearConnectionLoginTracking, connections, openLoginUrl, tr]);
 
   const settleVerificationIfTerminal = useCallback((conn: OfficialAgentConnection) => {
     if (!pendingVerifications.current.has(conn.id)) return;
-    if (conn.operation?.status === "pending") {
+    if (!conn.enabled || conn.state === "disabled") {
+      clearConnectionVerification(conn.id);
+      return;
+    }
+    const op = conn.operation;
+    if (op && op.type !== "refresh") {
+      clearConnectionVerification(conn.id);
+      return;
+    }
+    if (op?.status === "pending") {
       const tracker = pendingVerifications.current.get(conn.id);
       if (tracker) tracker.seenPending = true;
       return;
     }
-    pendingVerifications.current.delete(conn.id);
-    setVerifyingIds(prev => {
-      if (!(conn.id in prev)) return prev;
-      const next = { ...prev };
-      delete next[conn.id];
-      return next;
-    });
+    clearConnectionVerification(conn.id);
+    if (op?.status === "cancelled") return;
     const summary = summarizeVerifyResult(conn, tr);
     setFeedback(prev => ({ ...prev, [conn.id]: summary }));
     pushToast(summary.text, summary.tone === "ok" ? "success" : summary.tone === "error" ? "error" : "warning");
-  }, [tr]);
+  }, [clearConnectionVerification, tr]);
 
   const operate = async (key: string, run: (signal: AbortSignal, current: () => boolean) => Promise<void>): Promise<boolean> => {
     if (!activeRef.current || writeOperation.current) return false;
@@ -355,7 +410,11 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
         setConnections(rows => rows.some(row => row.id === result.connection.id)
           ? rows.map(row => row.id === result.connection.id ? result.connection : row) : [...rows, result.connection]);
         if (id === "add") setExpanded(rows => ({ ...rows, [result.connection.id]: true }));
-        if (clearDraft) { setEditor(null); setDrafts(rows => { const next = { ...rows }; delete next[id]; return next; }); }
+        if (clearDraft) { setEditor(value => value === id ? null : value); setDrafts(rows => { const next = { ...rows }; delete next[id]; return next; }); }
+        if (!result.connection.enabled || result.connection.state === "disabled") {
+          clearConnectionVerification(result.connection.id);
+          clearConnectionLoginTracking(result.connection.id);
+        }
         if (path.endsWith("/refresh")) {
           settleVerificationIfTerminal(result.connection);
         }
@@ -402,10 +461,30 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
     if (!current() || !confirmed) return;
     const result = await request<{ removed: boolean }>(`/${encodeURIComponent(connection.id)}`, { method: "DELETE", signal });
     if (current() && result.removed) {
+      const prefix = `${connection.id}:`;
+      clearConnectionVerification(connection.id);
+      clearConnectionLoginTracking(connection.id);
       setConnections(rows => rows.filter(row => row.id !== connection.id));
       setEditor(value => value === connection.id ? null : value);
+      setExpanded(rows => { const next = { ...rows }; delete next[connection.id]; return next; });
       setDrafts(rows => { const next = { ...rows }; delete next[connection.id]; return next; });
       setFeedback(rows => { const next = { ...rows }; delete next[connection.id]; return next; });
+      setCodes(rows => {
+        let changed = false;
+        const next = { ...rows };
+        for (const key of Object.keys(next)) {
+          if (key.startsWith(prefix)) { delete next[key]; changed = true; }
+        }
+        return changed ? next : rows;
+      });
+      setEnvDrafts(rows => {
+        let changed = false;
+        const next = { ...rows };
+        for (const key of Object.keys(next)) {
+          if (key.startsWith(prefix)) { delete next[key]; changed = true; }
+        }
+        return changed ? next : rows;
+      });
       notifyOfficialAgentsChanged();
     }
   });
@@ -775,7 +854,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
               </button>
             </div>
           </div>
-          {!operationPending && connectionFeedback && !connectionError && (
+          {!operationPending && connectionFeedback && !connectionError && connection.enabled && state !== "disabled" && (
             <p className="official-agent-feedback" data-tone={connectionFeedback.tone} role="status">{connectionFeedback.text}</p>
           )}
           {connection.runtime.available && !authenticated && state !== "ready" && (provider?.login_mode === "terminal" || (provider?.login_mode === "native" && !connection.auth.methods?.length)) && loginCommand && (
