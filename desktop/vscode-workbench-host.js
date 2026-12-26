@@ -1558,6 +1558,13 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       // destroyed event. Retain its event owner through final cleanup.
       record.contents = record.view.webContents;
       registerVSCodeWebviewProtocol(record.contents, runtime.sourceRoot, getSessionRequestHandler(record.contents.session));
+      record.contents.on("before-mouse-event", (_event, mouse) => {
+        // Explorer keeps focus in the tree on a single click and moves it to
+        // the editor on double click (listService.ts). Give the view native
+        // keyboard input without choosing a DOM target for the workbench.
+        if (mouse.type === "mouseDown" && mouse.button === "left" && getActiveWebContents(owner.win) === record.contents
+          && record.contents.isFocused?.() === false) focus(owner.win);
+      });
       record.contents.on("focus", () => {
         // Like NativeHostService.onDidChangeFocus, recheck current focus when
         // the event arrives. Another window or the parent chat may now own it.
