@@ -289,10 +289,12 @@ class AgentTurnState:
         if completed:
             data.setdefault("completed_at_ms", self._now_ms())
             data.setdefault("started_at_ms", self._sleep_starts.pop(item_id, None))
+            # rollout/src/policy.rs:215,231–245 only persists completed sleeps.
+            # The live stream still projects starts, including a reused ID.
+            project_sleep_item(self._blocks, data)
         else:
             start = data.setdefault("started_at_ms", self._now_ms())
             data["started_at_ms"] = self._sleep_starts.setdefault(item_id, start)
-        project_sleep_item(self._blocks, data)
 
     def append_agent_message_delta(
         self,

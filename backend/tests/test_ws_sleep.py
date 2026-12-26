@@ -14,7 +14,7 @@ from backend.tests.guardian_http_fixture import http_endpoint, send_sse
 from backend.tests.test_app_server_dynamic_rpc import _provider_tool_item
 from backend.tests.test_app_server_message_phase import _isolate_settings_env, _write_phase_settings
 from backend.tests.test_app_server_provider_permission_tool_chain import _provider_final
-from backend.tests.websocket_fixture import live_websocket_workspace, live_websocket, send_user, wait_idle
+from backend.tests.websocket_fixture import live_websocket_workspace, live_websocket, receive_done, send_user, wait_idle
 from backend.ws.stream_state import apply_stream_event, create_stream_state, get_stream_content_blocks
 from tests.test_conversations import _receive_until_event
 
@@ -33,9 +33,9 @@ def test_sleep_replay_after_completion_preserves_order_and_fills_only_missing_ti
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("durations", [(3,), (3, 7)])
-async def test_sleep_ws_reconnect_and_reopened_store_share_the_runtime_item(
-    live_websocket_workspace, tmp_path, monkeypatch, durations,
+@pytest.mark.parametrize("durations, interrupt", [((3,), False), ((3, 7), False), ((30000,), True), ((3, 30000), True)])
+async def test_sleep_ws_reconnect_and_reopened_store_keep_completed_sleeps(
+    live_websocket_workspace, tmp_path, monkeypatch, durations, interrupt,
 ):
     workspace = live_websocket_workspace
     store = tmp_path / "conversations"
@@ -58,9 +58,25 @@ async def test_sleep_ws_reconnect_and_reopened_store_share_the_runtime_item(
             conv = session.conversation_repo.create_conversation(title="Sleep test", workspace_root=str(workspace),
                 memory_mode="none", permission_mode="bypass")
             session.active_conversation_id = conv.id
-            events = send_user(ws, conv.id, user_id="sleep-user", answer_id="sleep-answer")
+            if interrupt:
+                ws.send_json({"type": "user_message", "conversation_id": conv.id, "user_message_id": "sleep-user",
+                    "assistant_message_id": "sleep-answer", "client_command_id": "sleep-start", "content": "Sleep."})
+                events = []
+                for _ in range(200):
+                    event = ws.receive_json()
+                    events.append(event)
+                    if event["type"] == "item.started" and event["item"].get("duration_ms") == durations[-1]:
+                        break
+                    assert event["type"] != "done"
+                else:
+                    pytest.fail("Missing sleep start")
+                ws.send_json({"type": "interrupt", "conversation_id": conv.id, "turn_id": event["turn_id"],
+                              "client_command_id": "sleep-stop"})
+                events.extend(receive_done(ws, "sleep-answer"))
+            else:
+                events = send_user(ws, conv.id, user_id="sleep-user", answer_id="sleep-answer")
             wait_idle(client, session, conv.id)
-            assert events[-1]["status"] == "completed"
+            assert events[-1]["status"] == ("cancelled" if interrupt else "completed")
             return conv.id, [e for e in events if (e.get("item") or {}).get("type") == "sleep"]
 
     async with http_endpoint(respond) as endpoint:
@@ -70,20 +86,32 @@ async def test_sleep_ws_reconnect_and_reopened_store_share_the_runtime_item(
         settings.write_text(json.dumps(config))
         tid, events = await asyncio.to_thread(run_turn)
 
+    assert len(endpoint.requests) == len(durations) + int(not interrupt)
     previous_end = 0
-    for duration, start, end in zip(durations, events[::2], events[1::2], strict=True):
+    completed = durations[:-1] if interrupt else durations
+    pairs = events[:-1] if interrupt else events
+    for duration, start, end in zip(completed, pairs[::2], pairs[1::2], strict=True):
         assert (start["type"], end["type"]) == ("item.started", "item.completed")
         assert start["item"] == end["item"] == {"type": "sleep", "id": "sleep1", "duration_ms": duration}
         assert end["completed_at_ms"] >= start["started_at_ms"] == end["started_at_ms"] > 0
         assert start["started_at_ms"] >= previous_end
         previous_end = end["completed_at_ms"]
+    if interrupt:
+        assert events[-1]["type"] == "item.started"
+        assert events[-1]["item"] == {"type": "sleep", "id": "sleep1", "duration_ms": durations[-1]}
+        assert events[-1]["started_at_ms"] >= previous_end
     streams = {tid: create_stream_state(tid, "sleep-answer", events[0]["turn_id"])}
+    persisted = []
     for index, event in enumerate(events):
         apply_stream_event(streams, tid, event["type"], event)
         expected = {"type": "thread_item", "item": {"id": "sleep1", "type": "sleep", "durationMs": durations[index // 2],
             "startedAtMs": events[0]["started_at_ms"], "completedAtMs": events[1]["completed_at_ms"] if index else None}}
         assert get_stream_content_blocks(streams[tid]) == [expected]
+        if event["type"] == "item.completed":
+            persisted = [expected]
     restored = ConversationRepository(store).get_conversation(tid).transcript[-1]
-    assert [block for block in restored["blocks"] if block["type"] == "thread_item"] == [expected]
+    # rollout/src/policy.rs:215,231–245 keeps completed sleeps only. Stopping
+    # a later sleep with the same ID must not change the earlier payload.
+    assert [block for block in restored["blocks"] if block["type"] == "thread_item"] == persisted
     # The development tool trace remains distinct from the sleep lifecycle.
     assert any(t["id"] == "sleep1" and t["visibility"] == "debug" for t in restored["tool_calls"])
