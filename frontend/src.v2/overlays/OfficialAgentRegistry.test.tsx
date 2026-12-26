@@ -2,9 +2,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { OfficialAgentRegistry } from "./OfficialAgentRegistry";
+import { OfficialAgentsSettings } from "./OfficialAgentsSettings";
 const mocks = vi.hoisted(() => ({ fetch: vi.fn(), open: vi.fn() }));
 vi.mock("../protocol/api", async original => ({ ...await original<typeof import("../protocol/api")>(),
-  apiBase: () => "http://registry.test", fetchWithTimeout: mocks.fetch }));
+  apiBase: () => "http://registry.test", authHeaders: () => ({}), fetchWithTimeout: mocks.fetch }));
+vi.mock("../hooks/useWebSocket", () => ({ getWebSocket: () => undefined }));
 vi.mock("../lib/open-preferred-target", () => ({ openPreferredWebLink: mocks.open }));
 const agent = { id: "acp/fixture", name: "Fixture Agent", description: "Native coding agent", version: "1.2", installation_url: "https://fixture.example/install", available: true };
 const response = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
@@ -74,4 +76,85 @@ it("keeps installation errors visible and permits an explicit retry", async () =
   fireEvent.click(await screen.findByRole("button", { name: "安装", exact: true }));
   expect((await screen.findByRole("alert")).textContent).toBe("Package checksum did not match");
   expect(screen.getByRole("button", { name: "安装", exact: true })).toHaveProperty("disabled", false);
+  expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "安装" }));
+  await screen.findByRole("alert");
+  expect(mocks.fetch.mock.calls.map(([, init]) => init.method ?? "GET")).toEqual(["GET", "POST", "POST"]);
+});
+
+it("removes old actions while searching and retries only the failed directory query", async () => {
+  mocks.fetch.mockResolvedValueOnce(response({ agents: [agent] }))
+    .mockResolvedValueOnce(response({ detail: "Directory offline" }, 503))
+    .mockResolvedValueOnce(response({ agents: [] }));
+  render(<OfficialAgentRegistry active onInstalled={vi.fn()} />);
+  await screen.findByText(agent.name);
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "another" } });
+  expect(screen.getByRole("status").textContent).toBe("正在读取智能体目录…");
+  expect(screen.queryByRole("button", { name: "安装" })).toBeNull();
+  expect(screen.queryByText("没有找到匹配的智能体。")).toBeNull();
+  expect((await screen.findByRole("alert")).textContent).toBe("Directory offline");
+  expect(screen.queryByText(agent.name)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "重试" }));
+  await screen.findByText("没有找到匹配的智能体。");
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(mocks.fetch.mock.calls.map(([url, init]) => [url.searchParams.get("query"), init.method ?? "GET"]))
+    .toEqual([["", "GET"], ["another", "GET"], ["another", "GET"]]);
+});
+
+it("keeps the filter and search on return without exposing stale or superseded results", async () => {
+  const builtin = { ...agent, id: "gemini", name: "Gemini", builtin_provider: "gemini" };
+  let finish!: (value: Response) => void;
+  mocks.fetch.mockResolvedValueOnce(response({ agents: [agent, builtin] }))
+    .mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce(response({ agents: [builtin] }))
+    .mockResolvedValueOnce(response({ agents: [agent, builtin] }));
+  const installed = vi.fn();
+  const view = render(<OfficialAgentRegistry active onInstalled={installed} />);
+  await screen.findByText(agent.name);
+  expect(screen.queryByText(builtin.name)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "全部" }));
+  expect(screen.getByText("内置已支持")).toBeTruthy();
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "gemini" } });
+  await waitFor(() => expect(mocks.fetch).toHaveBeenCalledTimes(2));
+  view.rerender(<OfficialAgentRegistry active={false} onInstalled={installed} />);
+  expect(mocks.fetch.mock.calls[1][1].signal.aborted).toBe(true);
+  view.rerender(<OfficialAgentRegistry active onInstalled={installed} />);
+  expect(screen.getByRole("searchbox")).toHaveProperty("value", "gemini");
+  expect(screen.queryByText(agent.name)).toBeNull();
+  await screen.findByText(builtin.name);
+  await act(async () => finish(response({ agents: [agent] })));
+  expect(screen.queryByText(agent.name)).toBeNull();
+  expect(screen.queryByRole("button", { name: "全部" })).toBeNull();
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "" } });
+  await screen.findByText(agent.name);
+  expect(screen.getByRole("button", { name: "全部" }).getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByText(builtin.name)).toBeTruthy();
+});
+
+it("allows local binding without a downloadable build and replaces actions when added", async () => {
+  const local = { ...agent, id: "local", available: false, local_available: true, unavailable_reason: "No package" };
+  const connection = { id: "bound", provider: "acp", name: local.name, registry_agent_id: local.id,
+    binary_path: "fixture", enabled: true, can_run: false, runtime: { available: true }, auth: { status: "unknown" as const }, models: [] };
+  mocks.fetch.mockImplementation(async (url: URL) => {
+    if (url.pathname === "/api/official-agents") return response({ providers: [], connections: [] });
+    if (url.pathname === "/api/official-agents/registry") return response({ agents: [local] });
+    return response({ connection });
+  });
+  render(<OfficialAgentsSettings active />);
+  await screen.findByText("尚未添加官方智能体账号。");
+  const toggle = screen.getByRole("button", { name: "ACP 目录" });
+  fireEvent.click(toggle);
+  await screen.findByText("本机已装");
+  expect(screen.getByRole("button", { name: "安装" })).toHaveProperty("disabled", true);
+  fireEvent.click(screen.getByRole("button", { name: "使用本机" }));
+  await screen.findByRole("region", { name: connection.name });
+  fireEvent.click(toggle);
+  expect(screen.queryByRole("searchbox")).toBeNull();
+  fireEvent.click(toggle);
+  await screen.findByText("本机已装");
+  expect(screen.getByRole("button", { name: "已添加" })).toHaveProperty("disabled", true);
+  expect(screen.queryByRole("button", { name: "使用本机" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "安装" })).toBeNull();
+  expect(mocks.fetch.mock.calls.filter(([, init]) => init.method === "POST").map(([url]) => url.pathname))
+    .toEqual(["/api/official-agents/registry/local/connect-local", "/api/official-agents/bound/refresh"]);
 });
