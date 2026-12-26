@@ -214,8 +214,8 @@ html:not([data-full-width-pages="true"]) .mc-main-surface[data-home="true"] .cha
 .mc-desktop-shell[data-native-titlebar="true"] .mc-desktop-workspace { box-shadow: none; }
 
 /* Keep the sidebar and title bar on the same surface as the outer frame. */
-html[data-theme="light"] .mc-desktop-shell:not([data-app-mode="code"]) {
-  --native-shell-background: var(--desktop-shell-background);
+.mc-desktop-shell[data-app-shell-page-surface="true"]:not([data-app-mode="code"]) {
+  --native-shell-background: var(--desktop-page-frame, var(--desktop-shell-background));
 }
 .workbench-stage {
   background: var(--surface-base);

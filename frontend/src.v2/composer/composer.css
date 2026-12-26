@@ -188,6 +188,10 @@
   padding: 2px !important;
   border-radius: var(--radius-full) !important;
 }
+.mc-main-surface[data-home="true"] .composer-send-btn > svg.anim-icon-swap[data-source-icon="arrow-up-lg-light-16"] {
+  width: 16px;
+  height: 16px;
+}
 .mc-main-surface[data-home="true"] .composer-dictation[data-phase="idle"] > .composer-voice-btn {
   color: var(--text-primary);
 }
