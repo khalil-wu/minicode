@@ -68,6 +68,25 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("production Code entry", () => {
+  it("keeps a newer fullscreen zoom when the initial parent snapshot resolves late", async () => {
+    const controls = desktopRuntime.desktop()!.windowControls!;
+    let receive!: (state: desktopRuntime.DesktopWindowState) => void;
+    let resolve!: (state: desktopRuntime.DesktopWindowState) => void;
+    const snapshot = new Promise<desktopRuntime.DesktopWindowState>(done => { resolve = done; });
+    vi.spyOn(controls, "getState").mockReturnValue(snapshot);
+    vi.spyOn(controls, "onStateChanged").mockImplementation(callback => {
+      receive = callback;
+      return () => {};
+    });
+    const { container } = render(<WorkbenchShell />);
+    act(() => sourceCallbacks.current.onChromeChange?.({ height: 35, titleBackground: "#fff", panelBackground: "#fff", foreground: "#222", border: "#ddd" }));
+    act(() => receive({ isMaximized: false, isFocused: true, zoomFactor: 1.25, isFullScreen: true }));
+    const frame = container.querySelector<HTMLElement>('[data-source-chrome="integrated"]')!;
+    expect(frame.style.getPropertyValue("--source-titlebar-height")).toBe("28px");
+    await act(async () => resolve({ isMaximized: false, isFocused: true, zoomFactor: 1, isFullScreen: false }));
+    expect(frame.style.getPropertyValue("--source-titlebar-height")).toBe("28px");
+  });
+
   it("projects successive source themes into the retained Code consumer and clears them without changing app preferences", () => {
     const globalTheme = { mode: useAppStore.getState().themeMode, resolved: useAppStore.getState().resolvedTheme,
       attribute: document.documentElement.getAttribute("data-theme"), style: document.documentElement.style.cssText,

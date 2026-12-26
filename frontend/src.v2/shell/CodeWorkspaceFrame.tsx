@@ -122,8 +122,14 @@ export function CodeWorkspaceFrame() {
       if (active) setParentWindow({ zoomFactor: Number.isFinite(state.zoomFactor) && state.zoomFactor > 0 ? state.zoomFactor : 1,
         isFullScreen: state.isFullScreen });
     };
-    const unsubscribe = controls.onStateChanged(receive);
-    void controls.getState().then(receive).catch(() => {});
+    let receivedChange = false;
+    const unsubscribe = controls.onStateChanged(state => {
+      receivedChange = true;
+      receive(state);
+    });
+    void controls.getState().then(state => {
+      if (!receivedChange) receive(state);
+    }).catch(() => {});
     return () => { active = false; unsubscribe(); };
   }, []);
   useEffect(() => {
