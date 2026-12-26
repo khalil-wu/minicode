@@ -176,6 +176,13 @@ export function CodeWorkspaceFrame() {
     chatInputEpoch.current++;
     void desktop()?.vscodeWorkbench?.setInputSurface("chat").catch(() => {});
   }, []);
+  useLayoutEffect(() => () => {
+    // Leaving Code unmounts this chat pane. Release a prior "chat" input owner
+    // so the host can restore native editor focus when Code mounts again.
+    if (chatInputEpoch.current > 0) {
+      void desktop()?.vscodeWorkbench?.setInputSurface("workbench").catch(() => {});
+    }
+  }, []);
   const wasChatOpen = useRef(chatOpen);
   useLayoutEffect(() => {
     const region = chatRegion.current;
