@@ -7175,6 +7175,13 @@ class AppServerService(AppServerExtendedHandlersMixin):
         start = _thread_history_start(record)
         history = TurnHistory(record, turns, start)
         turns_cursor, items_cursor = _thread_pagination_cursors(history, entries, start)
+        # thread_processor.rs::resume_running_thread overlays the active turn.
+        # Cursor positions still refer to the stored history, before that overlay.
+        if active_ids:
+            running = {t["id"]: t for t in turns if t["status"] == "inProgress"}
+            for active in self._all_active_turns_for(record.id):
+                if active.live_tool_items and active.turn_id in running:
+                    active.include_live_tool_items(running[active.turn_id]["items"])
         initial_turns_page = history.page(raw_initial_page) if raw_initial_page is not None else None
         thread = self._serialize_thread_for_service(record)
         if raw_history is not None:
