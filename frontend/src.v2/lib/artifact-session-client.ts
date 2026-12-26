@@ -576,6 +576,10 @@ export function buildInitialSpreadsheetFromCsv(
       const canonical = `${columnIndexToLetters(c)}${r + 1}`;
       const trimmed = raw.trim();
       const isFormula = trimmed.startsWith("=");
+      const record = options?.layout?.rows[r];
+      if (record && isFormula && trimmed !== raw) {
+        (record.formulaSources ??= new Map()).set(c, raw);
+      }
       const isNumericLiteral = !isFormula && trimmed !== "" && trimmed === raw && Number.isFinite(Number(trimmed));
       const parsedValue = isFormula ? null : (isNumericLiteral ? Number(trimmed) : raw);
       cells[canonical] = {
@@ -622,7 +626,9 @@ export function exportSheetToCsv(sheet: SpreadsheetSheetRecord, delimiter: "," |
     for (let c = 0; c < rowWidth; c += 1) {
       const ref = `${columnIndexToLetters(c)}${r + 1}`;
       const cell = sheet.cells[ref];
-      const value = preserveFormulas && cell?.formula ? cell.formula : cell?.computed ?? cell?.value ?? "";
+      const value = preserveFormulas && cell?.formula
+        ? record?.formulaSources?.get(c) ?? cell.formula
+        : cell?.computed ?? cell?.value ?? "";
       const raw = !cell?.formula && cell?.numericSourceText && Number(cell.numericSourceText) === value
         ? cell.numericSourceText : String(value);
       const needsQuote = record?.quoted?.has(c) || raw.includes(delimiter) || raw.includes('"') || raw.includes("\n") || raw.includes("\r");
@@ -1581,6 +1587,7 @@ function applyLocalOp(session: ArtifactSessionSnapshot, op: Record<string, unkno
           ? op.formula.trim()
           : (typeof op.value === "string" && op.value.trim().startsWith("=") ? op.value.trim() : null);
         const existing = s.cells[parsed.canonical];
+        delimitedLayouts.get(s)?.rows[parsed.row]?.formulaSources?.delete(parsed.col);
         s.cells[parsed.canonical] = {
           value: formula ? null : ((op.value as string | number | boolean | null) ?? null),
           formula,
@@ -1596,6 +1603,7 @@ function applyLocalOp(session: ArtifactSessionSnapshot, op: Record<string, unkno
         const s = findSheet(op.sheetId);
         const parsed = parseCellRef(String(op.cell || ""));
         if (!s || !parsed) return { applied: false };
+        delimitedLayouts.get(s)?.rows[parsed.row]?.formulaSources?.delete(parsed.col);
         delete s.cells[parsed.canonical];
         evaluateWorkbookFormulas(wb);
         return { applied: true };

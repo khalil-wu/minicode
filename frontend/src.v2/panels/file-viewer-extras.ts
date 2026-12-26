@@ -12,7 +12,7 @@ export interface ParsedDelimitedTable {
 
 export interface DelimitedLayout {
   bom: boolean;
-  rows: { width: number; quoted?: Set<number>; ending: string }[];
+  rows: { width: number; quoted?: Set<number>; formulaSources?: Map<number, string>; ending: string }[];
 }
 
 /**

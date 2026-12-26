@@ -102,15 +102,16 @@ describe("WorkbookEditor parity (FE-004, FE-005, FE-006)", () => {
     const create = (sourceBytesBase64?: string) => artifactSessionClient.create({
       artifactType: "spreadsheet", sourceFormat: format, filePath, sourceBytesBase64,
     });
-    const { snapshot: { sessionId } } = await create(btoa("1" + sep + "=A1+2\n"));
+    const { snapshot: { sessionId } } = await create(btoa("1" + sep + "  =A1+2  \n"));
     try {
       await artifactSessionClient.applyOps(sessionId, [{ type: "cell.set", cell: "A1", value: 4 }]);
+      await artifactSessionClient.applyOps(sessionId, [{ type: "cell.style", cell: "B1", style: { bold: false } }]);
       let saved = "";
       await artifactSessionClient.markSaved(sessionId, {
         requireFileWrite: true,
         persistLocalBytes: async ({ bytesBase64 }) => { saved = atob(bytesBase64); },
       });
-      expect(saved).toBe("4" + sep + "=A1+2\n");
+      expect(saved).toBe("4" + sep + "  =A1+2  \n");
     } finally {
       await artifactSessionClient.close(sessionId);
     }
@@ -119,6 +120,16 @@ describe("WorkbookEditor parity (FE-004, FE-005, FE-006)", () => {
       await artifactSessionClient.applyOps(reopened.sessionId, [{ type: "cell.set", cell: "A1", value: 7 }]);
       const result = await artifactSessionClient.exportSession(reopened.sessionId, format);
       expect(atob(result.dataBase64)).toBe("7" + sep + "9\n");
+      for (const value of ["=A1+2", null]) {
+        await artifactSessionClient.applyOps(reopened.sessionId, [value === null
+          ? { type: "cell.clear", cell: "B1" }
+          : { type: "cell.set", cell: "B1", value }]);
+        await artifactSessionClient.markSaved(reopened.sessionId, {
+          persistLocalBytes: async ({ bytesBase64 }) => {
+            expect(atob(bytesBase64)).toBe("7" + sep + (value ?? "") + "\n");
+          },
+        });
+      }
     } finally {
       await artifactSessionClient.close(reopened.sessionId);
     }
