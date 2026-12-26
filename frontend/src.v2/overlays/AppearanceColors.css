@@ -4,7 +4,13 @@
 .appearance-theme-heading-controls { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; }
 .mc-select-menu.appearance-accent-picker { width: max-content; max-width: 144px; flex: 0 0 auto; }
 :is(.appearance-accent-picker, .appearance-font-picker, .appearance-font-style-picker) .mc-select-trigger { height: 28px; min-height: 28px; padding: 0 8px; border-radius: 999px; corner-shape: round; font-size: 12px; line-height: 16px; }
-.appearance-accent-picker .mc-select-trigger-value { gap: 8px; }
+.settings-select.appearance-accent-picker .mc-select-trigger {
+  padding-inline: 12px;
+  border-radius: var(--radius-full);
+  font: var(--fw-regular) var(--text-sm) / 18px var(--font-ui);
+  background: var(--codex-surface-elevated-secondary);
+}
+.appearance-accent-picker .mc-select-trigger-value { gap: 6px; }
 .appearance-accent-menu-swatch { display: inline-flex; box-sizing: border-box; flex: 0 0 12px; width: 12px; height: 12px; border: 1px solid var(--border-subtle); border-radius: 50%; }
 .context-menu-surface.appearance-accent-menu { width: 220px; }
 .appearance-colors-advanced > summary { display: flex; align-items: center; gap: 8px; padding: 12px 16px; list-style: none; color: var(--text-secondary); cursor: pointer; }

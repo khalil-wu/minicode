@@ -6,6 +6,7 @@ import { reducedMotionFor } from "../stores/shared-helpers";
 import { EditorPreferencesSettings } from "./EditorPreferencesSettings";
 import { AppearanceColors, AppearanceWindowCapabilitiesProvider, useAppearanceTranslucency } from "./AppearanceColors";
 import { AppearanceFontCatalogProvider } from "./AppearanceFonts";
+import { Tip } from "../components/Tooltip";
 import { AppearanceModePreview } from "./AppearanceModePreview";
 import { defaultThemePreferences } from "../lib/appearance-themes";
 import { pushToast } from "./ToastContainer";
@@ -145,7 +146,7 @@ function AppearanceSettings({ active }: { active: boolean }) {
       <div className="settings-appearance-theme-content"><div className="settings-card"><div className="settings-row settings-row-nested settings-mode-row">
         <div className="settings-row-copy"><div className="settings-row-title">{t("颜色模式")}</div><div className="settings-row-description">{t("使用浅色或深色模式，或跟随系统设置")}</div></div>
         <div className="settings-row-control"><div className="settings-theme-grid" role="radiogroup" aria-label={t("应用主题")} onKeyDown={onRadioGroupKeyDown}>
-          {THEMES.map(({ id, label }) => <button key={id} type="button" className="settings-theme-card" data-theme-preview={id}
+          {THEMES.map(({ id, label }) => <Tip key={id} content={t(label)}><button type="button" className="settings-theme-card" data-theme-preview={id}
             data-active={String(themeMode === id)} role="radio" aria-checked={themeMode === id} tabIndex={themeMode === id ? 0 : -1} aria-label={t(label)}
             onClick={() => {
               const state = useAppStore.getState();
@@ -155,7 +156,7 @@ function AppearanceSettings({ active }: { active: boolean }) {
               } else apply();
             }}>
             <span className="settings-theme-preview" aria-hidden="true"><AppearanceModePreview mode={id} /></span>
-          </button>)}
+          </button></Tip>)}
         </div></div>
       </div>
         <div className="settings-appearance-theme-variants">

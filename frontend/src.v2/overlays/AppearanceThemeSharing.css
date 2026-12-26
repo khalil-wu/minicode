@@ -1,4 +1,8 @@
 .appearance-theme-sharing { display: inline-flex; align-items: center; gap: 8px; }
+.appearance-theme-sharing > .appearance-theme-share-button {
+  border: 1px solid transparent;
+  border-radius: var(--radius-lg);
+}
 .appearance-theme-share-button {
   display: inline-flex;
   align-items: center;

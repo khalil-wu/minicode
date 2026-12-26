@@ -1,5 +1,11 @@
-.mc-select-menu.appearance-code-theme-picker { width: 176px; max-width: 100%; flex: 0 0 auto; }
-.mc-select-menu.appearance-code-theme-picker .mc-select-trigger { border-radius: 999px; corner-shape: round; padding-left: 6px; }
+.mc-select-menu.settings-select.appearance-code-theme-picker { width: 176px; max-width: 100%; flex: 0 0 auto; }
+.mc-select-menu.appearance-code-theme-picker .mc-select-trigger {
+  border-radius: var(--radius-full);
+  corner-shape: round;
+  padding-inline: 3px 12px;
+  font-weight: var(--fw-regular);
+  background: var(--codex-surface-elevated-secondary);
+}
 .appearance-code-theme-picker .mc-select-trigger-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .context-menu-surface.appearance-code-theme-menu { width: 240px; }
 .appearance-code-theme-menu { --mc-menu-content-gap: 8px; --mc-menu-row-gap: 8px; --mc-menu-check-size: 18px; }
