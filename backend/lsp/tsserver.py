@@ -26,7 +26,6 @@ from backend.lsp.client import (
 logger = logging.getLogger(__name__)
 
 _INFERRED_PROJECT_RE = re.compile(r"^/dev/null/inferredProject\d+\*$")
-_CALL_SUFFIX_RE = re.compile(r"^\s*(?:<[^>()]*>\s*)?\(")
 _STOP_TIMEOUT_SECONDS = 2.0
 
 
@@ -57,23 +56,17 @@ def _ts_span_to_lsp_range(
 
 
 def classify_tsserver_reference_type(ref: dict[str, Any]) -> str:
-    """Classify a tsserver reference entry into declaration/write/call/read."""
+    """Map TypeScript's semantic flags without parsing the preview text.
+
+    Codex Desktop 26.1218.51550, app.asar, early-bootstrap-601-123723b3f74b8be0.js,
+    exo.getReferences. A provider can also supply a call type explicitly.
+    """
     if ref.get("isDefinition") is True:
         return "declaration"
     if ref.get("isWriteAccess") is True:
         return "write"
-    line_text = ref.get("lineText")
-    end = ref.get("end")
-    start = ref.get("start")
-    if (
-        isinstance(line_text, str)
-        and isinstance(end, dict)
-        and isinstance(start, dict)
-        and int(start.get("line", 0)) == int(end.get("line", 0))
-    ):
-        end_col = max(0, int(end.get("offset", 1)) - 1)
-        if end_col <= len(line_text) and _CALL_SUFFIX_RE.match(line_text[end_col:]):
-            return "call"
+    if ref.get("referenceType") == "call":
+        return "call"
     return "read"
 
 

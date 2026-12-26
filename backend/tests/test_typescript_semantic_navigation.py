@@ -97,6 +97,10 @@ async def test_real_tsserver_semantic_definition_type_impl_references_and_exclus
         "const out = fmt(user.id) + fmt(user.id);\n"
         "let g: Greeter;\n"
         "const aliasRef = fmt;\n"
+        'const emoji = "🐈"; fmt(user.id);\n'
+        "let typed = <T>(x: T) => x;\n"
+        "typed = value => value;\n"
+        "typed<string>(user.id);\n"
     )
     lib_file = proj / "lib.ts"
     app_file = proj / "app.ts"
@@ -192,9 +196,20 @@ async def test_real_tsserver_semantic_definition_type_impl_references_and_exclus
             line4_hits = [loc for loc in outer_locs if loc["range"]["start"]["line"] == 4]
             assert len(line4_hits) == 2, f"Expected two distinct hits on line 4: {outer_locs}"
             assert [loc["range"]["start"]["character"] for loc in line4_hits] == [12, 27]
-            assert all(loc["referenceType"] == "call" for loc in line4_hits)
+            # The TypeScript provider reports calls as reads. A parenthesis in
+            # the preview must not create a new category or depend on UTF-16 offsets.
+            assert all(loc["referenceType"] == "read" for loc in line4_hits)
+            assert all(loc["lineText"] == "const out = fmt(user.id) + fmt(user.id);" for loc in line4_hits)
+            emoji_hits = [loc for loc in outer_locs if loc["range"]["start"]["line"] == 7]
+            assert len(emoji_hits) == 1 and emoji_hits[0]["referenceType"] == "read"
+            assert emoji_hits[0]["range"]["start"]["character"] == 20
             line6_hits = [loc for loc in outer_locs if loc["range"]["start"]["line"] == 6]
             assert len(line6_hits) == 1 and line6_hits[0]["referenceType"] == "read"
+
+            typed_refs = await post_lsp(client, "references", [app_doc], line=8, character=4)
+            assert [(loc["range"]["start"]["line"], loc["referenceType"]) for loc in typed_refs["result"]] == [
+                (8, "declaration"), (9, "write"), (10, "read"),
+            ]
 
             # 5. References on inner shadowed `fmt` -> isolated strictly to line 3 (declaration + read)
             refs_inner = await post_lsp(client, "references", [app_doc], line=3, character=26)
@@ -282,7 +297,7 @@ async def test_language_status_and_error_states_unavailable_paused_timeout_unsup
     proj = (tmp_path / "states-ts").resolve()
     proj.mkdir()
     sample = proj / "sample.ts"
-    sample_text = "const value = 1;\n"
+    sample_text = "const value = () => 1;\nvalue();\nvalue();\n"
     sample.write_text(sample_text, encoding="utf-8")
 
     trust_file = tmp_path / "trusted_workspaces.json"
@@ -422,10 +437,24 @@ async def test_language_status_and_error_states_unavailable_paused_timeout_unsup
                                             "file": str(sample),
                                             "start": {"line": 1, "offset": 7},
                                             "end": {"line": 1, "offset": 12},
-                                            "lineText": "const value = 1;",
+                                            "lineText": "const value = () => 1;",
                                             "isDefinition": True,
                                             "isWriteAccess": True,
-                                        }
+                                        },
+                                        {
+                                            "file": str(sample),
+                                            "start": {"line": 2, "offset": 1},
+                                            "end": {"line": 2, "offset": 6},
+                                            "lineText": "value();",
+                                            "isWriteAccess": False,
+                                        },
+                                        {
+                                            "file": str(sample),
+                                            "start": {"line": 3, "offset": 1},
+                                            "end": {"line": 3, "offset": 6},
+                                            "isWriteAccess": False,
+                                            "referenceType": "call",
+                                        },
                                     ]
                                 }
                             }
@@ -452,7 +481,7 @@ async def test_language_status_and_error_states_unavailable_paused_timeout_unsup
             )
             monkeypatch.setattr("backend.lsp.editor.LSPClient", _FakeTsLsClient)
 
-            # 4. typescript.tsserverRequest maps referenceType=declaration and unconfigured status
+            # 4. Keep explicit call types and use TypeScript flags for all other hits.
             req_refs = await client.post(
                 f"/api/workspace/language?workspace_root={proj}",
                 headers=headers,
@@ -468,7 +497,9 @@ async def test_language_status_and_error_states_unavailable_paused_timeout_unsup
             assert req_refs.status_code == 200, req_refs.text
             assert req_refs.json()["status"] == "unconfigured"
             assert req_refs.json()["capabilities"]["referenceTypeOrder"] == ["read", "write", "call", "declaration"]
-            assert req_refs.json()["result"][0]["referenceType"] == "declaration"
+            assert [loc["referenceType"] for loc in req_refs.json()["result"]] == [
+                "declaration", "read", "call",
+            ]
 
             # 5. Unsupported capability (typeDefinitionProvider=False) -> status=unsupported
             req_unsup_cap = await client.post(
