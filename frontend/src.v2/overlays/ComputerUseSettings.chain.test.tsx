@@ -222,6 +222,25 @@ it("uses installed local browser families and real statuses for primary rows and
   expect(screen.queryByText("Safari", { exact: true })).toBeNull();
 });
 
+it("expands the whole More browsers row, keeps the native icon sizes and collapses from the label", async () => {
+  mocks.desktop = true; mocks.platform = "darwin";
+  mocks.installedBrowsers.mockResolvedValue(["chrome", "edge", "brave", "opera"]);
+  render(<Harness />);
+  const row = await screen.findByRole("button", { name: "更多浏览器" });
+  expect(row.getAttribute("aria-expanded")).toBe("false");
+  expect(row.querySelector("svg")?.getAttribute("viewBox")).toBe("0 0 24 24");
+  expect(row.querySelectorAll("img")).toHaveLength(3);
+  expect(row.querySelector("button")).toBeNull();
+  expect(screen.getByTestId("computer-use-open-chrome").classList.contains("settings-action-button")).toBe(true);
+  fireEvent.click(screen.getByText("为更多浏览器设置扩展程序"));
+  expect(row.getAttribute("aria-expanded")).toBe("true");
+  expect(screen.getByTestId("computer-use-open-edge")).toBeTruthy();
+  fireEvent.click(screen.getByText("更多浏览器"));
+  expect(row.getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByTestId("computer-use-open-edge")).toBeNull();
+  expect(mocks.openUrl).not.toHaveBeenCalled();
+});
+
 it("reads selected remote-host plugin inventory without borrowing the local Browser Use owner", async () => {
   mocks.desktop = true;
   useSettingsHostStore.getState().selectHost("remote-A");

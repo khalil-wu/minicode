@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Button, IconButton } from "../components/Button";
 import { BrandIcon } from "../components/BrandIcon";
-import { ChevronDown, ChevronLeft, Trash2 } from "../lib/icons";
+import { ChevronLeft, Trash2 } from "../lib/icons";
 import { desktop, embeddedBrowserGetSettings, embeddedBrowserSetSettings, isDesktop, onEmbeddedBrowserSettingsChanged, type BrowserUseSettings, type BrowserUseSettingsMutation, type ChromiumBrowserFamily } from "../desktop/runtime";
 import { useChromiumBrowserStatus } from "../hooks/useChromiumBrowserStatus";
 import { BrowserUsePermissions } from "./BrowserUsePermissions";
@@ -42,9 +42,9 @@ const normalizeSubViewTarget = (value: string | null | undefined): SubViewTarget
 };
 
 function BrowserExtensionIcon({ icon }: { icon: string }) {
-  return <span className="settings-computer-use-app-icon" style={{ position: "relative" }} aria-hidden="true">
-    <img src={icon} alt="" width={36} height={36} style={{ objectFit: "contain" }} />
-    <svg width={18} height={18} viewBox="0 0 24 24" fill="none" style={{ position: "absolute", right: 0, bottom: 0 }}>
+  return <span className="settings-computer-use-app-icon settings-computer-use-browser-icon" aria-hidden="true">
+    <img src={icon} alt="" />
+    <svg width="50%" height="50%" viewBox="0 0 24 24" fill="none" style={{ position: "absolute", right: 0, bottom: 0 }}>
       <path d="M9 3H19C20.1046 3 21 3.89543 21 5V16C21 17.1046 20.1046 18 19 18H15V19C15 20.6569 13.6569 22 12 22C10.3431 22 9 20.6569 9 19V18H5C3.89543 18 3 17.1046 3 16V13H4C5.65685 13 7 11.6569 7 10C7 8.34315 5.65685 7 4 7H3V5C3 3.89543 3.89543 3 5 3H9Z" fill="white" stroke="#8E8E93" strokeWidth={2} strokeLinejoin="round" />
     </svg>
   </span>;
@@ -194,13 +194,13 @@ export function ComputerUseSettings({
           <div className="settings-row-description">{description}</div>
         </div>
       </div>
-      {!browser.loading && (manage || installUrl) && <Button size="sm" data-testid={`computer-use-open-${metadata.slug}`}
+      {!browser.loading && (manage || installUrl) && <button type="button" className="settings-action-button" data-testid={`computer-use-open-${metadata.slug}`}
         onClick={() => {
           if (manage) { setSubView(metadata.slug); return; }
           const action = desktop()?.chromiumBrowser?.openUrl({ browserFamily: metadata.slug, url: installUrl! });
           if (!action) { pushToast(isEn ? "Unable to open browser extension page" : "无法打开浏览器扩展页面", "error"); return; }
           void action.catch(() => pushToast(isEn ? "Unable to open browser extension page" : "无法打开浏览器扩展页面", "error"));
-        }}>{manage ? t("管理") : t("安装")}</Button>}
+        }}>{manage ? t("管理") : t("安装")}</button>}
     </div>;
   };
   const errorText = !isEn && model.error === "The settings conversation or workspace has changed"
@@ -249,28 +249,27 @@ export function ComputerUseSettings({
         <div className="settings-card" aria-busy={busy}>
           {supportsDesktopBrowserUse && <>
           {EXTERNAL_BROWSERS.filter(item => primaryFamilies.includes(item.slug)).map(browserRow)}
-          {moreBrowsers.length > 0 && <div className="settings-row settings-computer-use-control">
-            <div className="settings-computer-use-app">
-              <span className="settings-computer-use-app-icon" style={{ position: "relative" }} aria-hidden="true">
-                {moreBrowsers.slice(0, 3).map((item, index, list) => <img key={item.slug} src={item.icon} alt="" width={list.length === 1 ? 36 : 24} height={list.length === 1 ? 36 : 24}
-                  style={list.length === 1 ? { objectFit: "contain" } : { position: "absolute", objectFit: "contain", top: index === 2 ? undefined : 0, bottom: index === 2 || (index === 1 && list.length === 2) ? 0 : undefined, left: index === 0 ? 0 : index === 2 ? 6 : undefined, right: index === 1 ? 0 : undefined }} />)}
+          {moreBrowsers.length > 0 && <button
+            type="button"
+            className="settings-row settings-computer-use-control settings-computer-use-disclosure"
+            aria-expanded={moreBrowsersExpanded}
+            aria-label={isEn ? "More browsers" : "更多浏览器"}
+            onClick={() => setMoreBrowsersExpanded(v => !v)}
+          >
+            <span className="settings-computer-use-app">
+              <span className="settings-computer-use-app-icon settings-computer-use-browser-icon" aria-hidden="true">
+                {moreBrowsers.slice(0, 3).map(item => <img key={item.slug} src={item.icon} alt="" />)}
               </span>
-              <div className="settings-row-copy">
-                <div className="settings-row-title">{isEn ? "More browsers" : "更多浏览器"}</div>
-                <div className="settings-row-description">{isEn ? "Set up extensions for more browsers" : "为更多浏览器设置扩展程序"}</div>
-              </div>
-            </div>
-            <button
-              type="button"
-              className="settings-icon-button"
-              aria-expanded={moreBrowsersExpanded}
-              aria-label={isEn ? "More browsers" : "更多浏览器"}
-              onClick={() => setMoreBrowsersExpanded(v => !v)}
-              style={{ border: 0, background: "transparent" }}
-            >
-              <ChevronDown size={16} style={{ transform: moreBrowsersExpanded ? "rotate(180deg)" : undefined }} />
-            </button>
-          </div>}
+              <span className="settings-row-copy">
+                <span className="settings-row-title">{isEn ? "More browsers" : "更多浏览器"}</span>
+                <span className="settings-row-description">{isEn ? "Set up extensions for more browsers" : "为更多浏览器设置扩展程序"}</span>
+              </span>
+            </span>
+            {/* WFz9 disclosure, chevron-down-md-light-24. See NOTICE.source-computer-use-browser-icon. */}
+            <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none">
+              <path d="M17.475 9.46875c0.28125-0.3 0.76875-0.3 1.05 0 0.3 0.3 0.3 0.76875 0 1.06875l-5.64375 5.64375c-0.4875 0.4875-1.275 0.4875-1.7625 0l-5.64375-5.64375c-0.3-0.3-0.3-0.76875 0-1.06875 0.28125-0.3 0.76875-0.3 1.05 0l5.475 5.475 5.475-5.475z" fill="currentColor" />
+            </svg>
+          </button>}
           {moreBrowsersExpanded && moreBrowsers.map(browserRow)}
           </>}
         {data.controls.length === 0 && !supportsDesktopBrowserUse ? <div className="settings-row settings-computer-use-empty"><span className="settings-note">{t("电脑操控插件不可用")}</span></div>
