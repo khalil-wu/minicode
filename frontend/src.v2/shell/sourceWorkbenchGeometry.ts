@@ -1,12 +1,19 @@
 import type { VSCodeWorkbenchBounds } from "../desktop/runtime";
 
+/** ChatHostPart.minimumWidth (VS Code fd90a6de) includes both horizontal
+ * margins. Preserve the existing compact fallback when the whole window
+ * cannot fit the source's minimum and the chat card together. */
+export function constrainCodeChatWidth(width: number, available: number, minimum: number, cardMinimum = 0): number {
+  return Math.max(minimum, Math.min(available, Math.max(cardMinimum, width)));
+}
+
 /** Keep the existing CSS/Sash layout as the width owner, then share its DIP
  * endpoints between the native source, renderer chat and source Sash.
  * See NOTICE.source-vscode-workbench. This is a cross-surface adapter, not a
  * replacement for the original SplitView's sizing or pointer policies. */
 export function layoutNativeSourceSplit(split: HTMLElement, zoomFactor: number, input: {
   chatWidth: number; chatOpen: boolean; integrated: boolean;
-  sourceMinimumWidth?: number; onConstrainChat: (width: number) => void;
+  sourceMinimumWidth?: number; cardMinimumWidth?: number; onConstrainChat: (width: number) => void;
 }): VSCodeWorkbenchBounds | undefined {
   const source = split.querySelector<HTMLElement>(':scope > [data-source-workbench="vscode"]');
   const chat = split.querySelector<HTMLElement>(":scope > .mc-native-vscode-chat");
@@ -26,7 +33,7 @@ export function layoutNativeSourceSplit(split: HTMLElement, zoomFactor: number, 
       // SplitView retains the allocated width on growth and at the next
       // Sash start. Apply it to this measurement before sending native bounds.
       const chatMinimum = parseFloat(getComputedStyle(chat).minWidth) || 0;
-      width = Math.max(chatMinimum, Math.min(width, frame.width - input.sourceMinimumWidth / zoom));
+      width = constrainCodeChatWidth(width, frame.width - input.sourceMinimumWidth / zoom, chatMinimum, input.cardMinimumWidth);
       if (width !== input.chatWidth) input.onConstrainChat(width);
     }
     const rawWidth = `${width}px`;

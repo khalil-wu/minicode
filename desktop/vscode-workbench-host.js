@@ -885,8 +885,9 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
 
   function physicalChrome(record) {
     const zoom = record.contents.getZoomFactor?.() || 1;
-    const { sourceMinimumWidth, ...chrome } = record.chrome;
+    const { sourceMinimumWidth, floatingChat, ...chrome } = record.chrome;
     return { ...chrome, height: chrome.height * zoom,
+      ...(floatingChat ? { floatingChat: { ...floatingChat, zoom } } : {}),
       ...(Number.isFinite(sourceMinimumWidth) && sourceMinimumWidth > 0 ? { sourceMinimumWidth: sourceMinimumWidth * zoom } : {}) };
   }
 

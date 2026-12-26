@@ -2491,7 +2491,8 @@ test("Code inherits the window zoom at creation and resynchronizes only the curr
 });
 
 test("window zoom republishes unchanged source metrics once, regardless of shell and resize order", { skip: process.platform !== "darwin" }, async t => {
-  const chrome = { height: 35, sourceMinimumWidth: 438, sourceRevision: 1 };
+  const floatingChat = { gap: 4, outer: 4, top: 0, bottom: 32, stroke: 1, color: "#555", radius: 8, compact: false };
+  const chrome = { height: 35, sourceMinimumWidth: 438, sourceRevision: 1, floatingChat };
   const state = { chatOpen: true, labels: { mode: "Switch mode", chat: "Chat" } };
   let factor = 1, presentation, titleHeight;
   const f = await setup(t, {
@@ -2514,7 +2515,8 @@ test("window zoom republishes unchanged source metrics once, regardless of shell
     assert.equal(presentation.nativeInset, 82 / next);
     assert.deepEqual(f.owner.sent.splice(0), [{ channel: "minicode:vscodeWorkbench:chromeChanged", payload: {
       workspaceRoot: f.workspaceA, serverPid, presentationId,
-      chrome: { ...chrome, height: chrome.height * next, sourceMinimumWidth: chrome.sourceMinimumWidth * next },
+      chrome: { ...chrome, height: chrome.height * next, sourceMinimumWidth: chrome.sourceMinimumWidth * next,
+        floatingChat: { ...floatingChat, zoom: next } },
     } }]);
   }
   assert.deepEqual(f.views[0].zoomChanges, [1.1, 1.2, 1]);

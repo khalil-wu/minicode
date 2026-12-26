@@ -1,5 +1,13 @@
 Code workspace retained chat density
 
+At the pinned VS Code fd90a6de revision (Microsoft, MIT),
+src/vs/workbench/browser/parts/chat/chatHostPart.ts defines a 280px
+minimum content width and adds the leading and trailing margins. In the
+floating layout the parent applies this floor to the retained conversation
+while reserving the live source minimum. When both minima cannot fit, the
+existing 170px fallback and compact composer breakpoint preserve each
+project control's icon, accessible name and original input handler.
+
 Read-only installed original archive:
 /Applications/ChatGPT.app/Contents/Resources/webview.asar
 

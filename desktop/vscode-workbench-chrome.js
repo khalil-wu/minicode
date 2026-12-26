@@ -13,7 +13,7 @@ async function installSourceChrome(source, initial) {
   let waiting, chromeDirty = false;
   let chrome = null, chromeKey, sourceRevision = 0, context, enabled, chatVisible, themeService, themeListener, layoutService;
   let observedGrid, gridListener;
-  let chatEdge, titleActions;
+  let chatEdge, titleActions, chatObserver;
   let state = initial;
   const style = document.createElement("style");
   // Same container and native-controls reservation as titlebarpart.css. The
@@ -28,6 +28,7 @@ async function installSourceChrome(source, initial) {
     enabled?.reset(); chatVisible?.reset();
     themeListener?.dispose(); gridListener?.dispose();
     chatEdge?.dispose();
+    chatObserver?.disconnect();
     titleActions?.dispose();
     for (const registration of labelRegistrations) registration.dispose();
     for (const registration of registrations.reverse()) registration.dispose();
@@ -180,12 +181,39 @@ async function installSourceChrome(source, initial) {
       const available = layoutService.getMaximumEditorDimensions?.(layoutService.mainContainer)?.width;
       return Number.isFinite(available) ? Math.max(gridMinimum, width - available + editorMinimum) : gridMinimum;
     };
+    // ChatHostPart.layout reserves the editor card's edge inside its own
+    // allocation. The retained chat is outside this grid, with its title row
+    // already allocated by the parent and no status bar of its own.
+    const readFloatingChat = (root, colors) => {
+      if (!state.chatOpen || !root.classList.contains("floating-panels")) return;
+      const editor = root.querySelector(".part.editor:not(.modal-editor-part)");
+      if (!editor) return;
+      const style = getComputedStyle(editor);
+      const size = value => parseFloat(value) || 0;
+      const rowHeight = part => root.querySelector(part)?.getBoundingClientRect().height ?? 0;
+      const outer = size(colors.getPropertyValue("--modern-ui-floating-card-outer-margin"));
+      const gap = size(colors.getPropertyValue("--modern-ui-floating-card-margin"));
+      // A computed 0.833333px stroke at 120% is already snapped to two
+      // device pixels. Reusing that rounded string would snap down a second
+      // time in the parent. Start from the original stroke token instead.
+      const width = size(style.borderTopWidth);
+      const stroke = width && (size(colors.getPropertyValue("--vscode-strokeThickness")) || width);
+      return {
+        gap, outer, top: rowHeight(".part.banner"), bottom: rowHeight(".part.statusbar") + outer,
+        radius: size(style.borderTopLeftRadius), stroke, color: style.borderTopColor,
+        compact: root.classList.contains("modern-ui-compact"),
+      };
+    };
     const readChrome = () => {
       const root = document.querySelector(".monaco-workbench");
       const titlebar = root?.querySelector(".part.titlebar");
       if (!root || !titlebar) return;
       syncChatEdge();
       syncTitleActions();
+      if (!chatObserver) {
+        chatObserver = new MutationObserver(publish);
+        chatObserver.observe(root, { attributes: true, attributeFilter: ["class"] });
+      }
       const colors = getComputedStyle(root);
       const titleStyle = getComputedStyle(titlebar);
       const height = titlebar.getBoundingClientRect().height;
@@ -196,7 +224,9 @@ async function installSourceChrome(source, initial) {
         if (value) themeColors[name] = value;
       }
       const sourceMinimumWidth = readSourceMinimumWidth();
+      const floatingChat = readFloatingChat(root, colors);
       const nextChrome = { height, ...(sourceMinimumWidth > 0 ? { sourceMinimumWidth } : {}), title: document.title, titleBackground: titleStyle.backgroundColor, titleForeground: titleStyle.color,
+        ...(floatingChat ? { floatingChat } : {}),
         panelBackground: colors.getPropertyValue("--vscode-sideBar-background").trim(),
         foreground: colors.getPropertyValue("--vscode-sideBar-foreground").trim()
           || colors.getPropertyValue("--vscode-foreground").trim(),

@@ -140,6 +140,44 @@ afterEach(async () => {
 });
 
 describe("CodeWorkspaceFrame source chat toggle across the retired viewport fixtures", () => {
+  it("reserves a full floating chat card on first layout, sash drags and recovery from a narrow window", async () => {
+    render(<CodeWorkspaceFrame />);
+    await waitFor(() => expect(chromeListener).toBeTypeOf("function"));
+    const chat = document.getElementById("workbench-main-chat")!;
+    chat.style.minWidth = "170px";
+    vi.spyOn(chat.parentElement!, "clientWidth", "get").mockImplementation(() => stageWidth);
+    const current = () => sash.mock.calls.at(-1)![0];
+    const publish = (zoom = 1) => act(() => chromeListener?.({ workspaceRoot, serverPid, presentationId,
+      chrome: { ...chrome, sourceMinimumWidth: 438, floatingChat: {
+        gap: 6, outer: 4, top: 0, bottom: 32, radius: 8, stroke: 1, color: "#555", compact: false, zoom,
+      } } }));
+    publish();
+    expect(current().width).toBe(290);
+    act(() => current().onResize(180));
+    expect(current().width).toBe(290);
+    act(() => current().onResize(340));
+    expect(current().width).toBe(340);
+    const resizeWindow = (width: number) => act(() => {
+      stageWidth = width;
+      setWindowWidth(width);
+      window.dispatchEvent(new Event("resize"));
+    });
+    resizeWindow(648);
+    expect(current().width).toBe(210);
+    resizeWindow(480);
+    expect(current().width).toBe(170);
+    resizeWindow(1000);
+    expect(current().width).toBe(290);
+    publish(1.2);
+    expect(current().width).toBe(292);
+    act(() => current().onResize(300));
+    publish();
+    publish(1.2);
+    expect(current().width).toBe(300);
+    expect(show).toHaveBeenCalledOnce();
+    expect(useAppStore.getState().draft).toBe("retain this chat draft");
+  });
+
   it("keeps the constrained width through sidebar changes, window growth and the next drag", async () => {
     setWindowWidth(1440);
     stageWidth = 1440;

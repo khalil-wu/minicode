@@ -97,6 +97,36 @@ test("source minimum follows live part constraints even when the current editor 
   assert.equal(f.layouts.size, 0);
 });
 
+test("floating chat follows editor edges and surrounding rows across density and visibility changes", async t => {
+  const { root, bridge, state } = await sourceFixture(t);
+  assert.equal(bridge.drain().chrome.floatingChat, undefined);
+  root.insertAdjacentHTML("beforeend", '<div class="part editor modal-editor-part"></div><div class="part editor"></div>' +
+    '<div class="part banner"></div><div class="part statusbar"></div>');
+  const editor = root.querySelector(".part.editor:not(.modal-editor-part)");
+  editor.style.cssText = "border: 0.833333px solid rgb(20, 21, 22); border-top-left-radius: 8px";
+  root.style.setProperty("--vscode-strokeThickness", "1px");
+  root.style.setProperty("--modern-ui-floating-card-margin", "6px");
+  root.style.setProperty("--modern-ui-floating-card-outer-margin", "4px");
+  root.querySelector(".part.banner").getBoundingClientRect = () => ({ height: 26 });
+  const status = root.querySelector(".part.statusbar");
+  status.getBoundingClientRect = () => ({ height: 28 });
+  const change = bridge.next();
+  root.classList.add("floating-panels");
+  const card = (await change).chrome.floatingChat;
+  assert.deepEqual({ ...card }, {
+    gap: 6, outer: 4, top: 26, bottom: 32, radius: 8, stroke: 1, color: "rgb(20, 21, 22)", compact: false,
+  });
+  status.getBoundingClientRect = () => ({ height: 0 });
+  root.classList.add("nostatusbar", "modern-ui-compact");
+  root.style.setProperty("--modern-ui-floating-card-margin", "0px");
+  root.style.setProperty("--modern-ui-floating-card-outer-margin", "0px");
+  editor.style.borderTopLeftRadius = "0px";
+  assert.deepEqual({ ...bridge.drain().chrome.floatingChat }, { ...card, gap: 0, outer: 0, bottom: 0, radius: 0, compact: true });
+  assert.equal((await bridge.update({ ...state, chatOpen: false })).floatingChat, undefined);
+  root.classList.remove("floating-panels");
+  assert.equal((await bridge.update(state)).floatingChat, undefined);
+});
+
 test("a pending source grid does not prevent titlebar and theme delivery", async t => {
   const f = await sourceFixture(t, { mainContainerDimension: { width: 740 }, editorPartView: {} });
   const { chrome } = f.bridge.drain();
