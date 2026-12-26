@@ -875,6 +875,55 @@ describe("CommandPalette pending user action guard", () => {
       expect(requests[2].url.searchParams.get("browser_root")).toBe("/another");
     });
 
+    it.each([
+      { action: "Enter", root: "/repo", expectedPath: "src/aurora-file.md" },
+      { action: "click", root: "/repo/docs", expectedPath: "docs/src/aurora-file.md" },
+    ])("opens a desktop file search result in the chat viewer via $action", async ({ action, root, expectedPath }) => {
+      act(() => useAppStore.setState({
+        conversations: [{ id: "first", title: "Project Note", executionCwd: "/repo", updatedAt: "2026-12-25" }],
+        draft: "Unsent note", workspaceFileTabs: [], rightPanelOpen: false, editorOpenRequests: [],
+      }));
+      select("文件");
+      if (root !== "/repo") {
+        pickDirectory.mockResolvedValueOnce(root);
+        await act(async () => { fireEvent.click(screen.getByRole("button", { name: "repo" })); });
+      }
+      const input = screen.getByRole("combobox");
+      fireEvent.change(input, { target: { value: "aurora-file" } });
+      await advance(100);
+      const { url, reply } = requests[0];
+      expect(url.pathname).toBe("/api/workspace/browser-search");
+      expect(Object.fromEntries(url.searchParams)).toMatchObject({
+        conversation_id: "first", execution_cwd: "/repo", browser_root: root, query: "aurora-file",
+      });
+      await act(async () => reply({ results: [{ path: "src/aurora-file.md", name: "aurora-file.md" }] }));
+      if (action === "Enter") fireEvent.keyDown(input, { key: "Enter" });
+      else fireEvent.click(screen.getByRole("option", { name: /aurora-file/ }));
+      const state = useAppStore.getState();
+      expect(state).toMatchObject({
+        appMode: "cowork", draft: "Unsent note", workingDirectory: "/repo", conversationId: "first",
+        commandPaletteOpen: false, rightPanelOpen: true, editorOpenRequests: [],
+      });
+      expect(state.workspaceFileTabs).toMatchObject([{
+        path: expectedPath, title: "aurora-file.md", open: true, pane: "right",
+        owner: { conversationId: "first", executionCwd: "/repo", browserRoot: "/repo" },
+      }]);
+      expect(state.rightStackTab).toBe(`file:${state.workspaceFileTabs[0].id}`);
+    });
+
+    it.each(["web", "code"])("retains editor navigation for a file search result in %s", async mode => {
+      const openEditorFile = vi.fn();
+      if (mode === "web") window.__MINICODE_RUNTIME__ = undefined;
+      act(() => useAppStore.setState({ openEditorFile, appMode: mode === "web" ? "cowork" : "code" }));
+      select("文件");
+      const input = screen.getByRole("combobox");
+      fireEvent.change(input, { target: { value: "code" } });
+      await advance(100);
+      await act(async () => requests[0].reply({ results: [{ path: "src/code.ts" }] }));
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(openEditorFile).toHaveBeenCalledExactlyOnceWith("src/code.ts", "code.ts", { exact: true });
+    });
+
     it("restarts a text query on a host-only runtime change", async () => {
       select("文本");
       fireEvent.change(screen.getByRole("combobox"), { target: { value: "needle" } });
