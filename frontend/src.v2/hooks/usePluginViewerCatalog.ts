@@ -12,8 +12,14 @@ import {
   usePluginViewerPreferences,
 } from "../lib/plugin-viewer-store";
 import { subscribeExtensionSettingsChanges } from "../lib/extension-settings-events";
+import { workspaceRootsEqual } from "../lib/workspace-path";
+import type { CommandResultEvent, ServerEventEnvelope } from "../protocol/events";
 import { currentSettingsHost } from "../protocol/settings-host";
+import { commandResultSucceeded } from "../protocol/ws-outbox";
 import { useAppStore } from "../stores";
+import { subscribeWebSocketEvents } from "./useWebSocket";
+
+const viewerRegistryCommands = new Set(["mcp.restart", "mcp.add", "mcp.update", "mcp.remove", "mcp.toggle"]);
 
 export const PLUGINS_CATALOG_CHANGED_EVENT = "minicode:plugins-changed";
 
@@ -33,6 +39,7 @@ export interface PluginViewerCatalogState {
 
 export function usePluginViewerCatalog(hostId: string, enabled = true): PluginViewerCatalogState {
   const workspaceRoot = useAppStore((s) => s.workingDirectory) || null;
+  const draft = useAppStore((s) => Boolean(s.activeConversationDraftId));
   const mcpRegistryVersion = useAppStore((s) => s.runtimeCapabilities?.mcp_registry_version ?? 0);
   const cached = getCachedPluginViewerCatalog(hostId, workspaceRoot);
   const [catalog, setCatalog] = useState<PluginViewerCatalog>(
@@ -48,6 +55,19 @@ export function usePluginViewerCatalog(hostId: string, enabled = true): PluginVi
   const refetch = useCallback(() => {
     setReloadTick((tick) => tick + 1);
   }, []);
+
+  useEffect(() => {
+    // Drafts have no runtime.capabilities projection. Their command receipts
+    // identify the requested scope even when lifecycle events use a default cwd.
+    if (!enabled || !draft || hostId !== currentSettingsHost().id) return;
+    return subscribeWebSocketEvents(data => {
+      const result = data as CommandResultEvent & ServerEventEnvelope;
+      if (result?.type !== "command.result" || result.replayed || !viewerRegistryCommands.has(result.command)) return;
+      if (result.conversation_id !== "" || typeof result.workspace_root !== "string"
+        || !workspaceRootsEqual(result.workspace_root, workspaceRoot ?? "")) return;
+      if (commandResultSucceeded(result)) refetch();
+    });
+  }, [draft, enabled, hostId, refetch, workspaceRoot]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;

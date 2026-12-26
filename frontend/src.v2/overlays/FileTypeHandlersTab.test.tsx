@@ -27,6 +27,7 @@ import {
 import { openPreferredFile, openPreferredWebLink, tryOpenWithPluginFileViewer } from "../lib/open-preferred-target";
 import { useMcpAppSurfaces } from "../chat/mcp-apps/app-surfaces";
 import { useSettingsHostStore } from "../hooks/useSettingsHost";
+import * as ws from "../hooks/useWebSocket";
 
 const ALPHA_VIEWER: PluginFileViewer = {
   hostId: "local",
@@ -340,6 +341,49 @@ describe("FileTypeHandlersTab UI & persistence", () => {
     expect(menu.parentElement?.style.transform).toMatch(/^translate\(/);
     fireEvent.click(builtIn);
     await waitFor(() => expect(getPrefs().preferredViewers).toEqual({ [csv]: "default", [compound]: "default" }));
+  });
+
+  it("refreshes a draft's open menu only for live MCP changes in its own scope", async () => {
+    const { activeConversationDraftId, conversationId, workingDirectory } = useAppStore.getState();
+    useAppStore.setState({ activeConversationDraftId: "draft", conversationId: null, workingDirectory: "" });
+    let viewers = [ALPHA_VIEWER];
+    const load = vi.fn(async () => ({ hostId: "local", fileViewers: viewers, urlViewers: [] }));
+    const { stub } = createDesktopStub({ catalogs: { local: load },
+      initialPreferredViewers: { [preferredViewerStorageKey("local", "csv")]: "default" } });
+    const listeners = new Set<(data: unknown) => void>();
+    vi.spyOn(ws, "subscribeWebSocketEvents").mockImplementation(listener => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    });
+    const emit = (patch: Record<string, unknown>) => act(() => {
+      for (const listener of listeners) listener({ type: "command.result", command: "mcp.restart",
+        level: "info", workspace_root: "", conversation_id: "", ...patch });
+    });
+    const panel = render(<LanguageProvider locale="zh-CN"><FileTypeHandlersTab /></LanguageProvider>);
+    try {
+      fireEvent.click(await screen.findByRole("button", { name: /^选择 \.csv 文件的查看器/ }));
+      const alpha = await screen.findByRole("menuitemradio", { name: "Sheet Alpha" });
+      act(() => alpha.focus());
+      viewers = [];
+      emit({ workspace_root: "/other" });
+      emit({ conversation_id: "old" });
+      emit({ replayed: true });
+      emit({ command: "mcp.list" });
+      emit({ level: "error" });
+      expect(load).toHaveBeenCalledTimes(1);
+      emit({});
+      await waitFor(() => expect(alpha.isConnected).toBe(false));
+      expect(document.activeElement).toBe(document.body);
+      expect(screen.getByRole("menuitemradio", { name: "内置" })).toBeTruthy();
+      viewers = [BETA_VIEWER];
+      emit({ command: "mcp.add" });
+      expect(await screen.findByRole("menuitemradio", { name: "Sheet Beta" })).toBeTruthy();
+      expect(stub.preferences.set).not.toHaveBeenCalled();
+    } finally {
+      panel.unmount();
+      useAppStore.setState({ activeConversationDraftId, conversationId, workingDirectory });
+    }
+    expect(listeners.size).toBe(0);
   });
 
   it("keeps the open menu usable when an MCP registry refresh removes the focused viewer", async () => {
