@@ -200,3 +200,110 @@
   font-weight: var(--font-ui-weight, 430);
   line-height: 16px;
 }
+
+/* Desktop unified search. Keep the Code quick pick and file search on their own layout. */
+.unified-search-dialog.command-palette-surface[data-unified-search] {
+  --search-row-hover: var(--codex-background-secondary-soft-alpha);
+  --search-rule: light-dark(rgb(26 28 31 / 8%), rgb(255 255 255 / 8%));
+  padding: 4px 4px 0;
+  border-color: transparent;
+}
+
+#root .unified-search-dialog[data-unified-search] > .command-palette-input {
+  flex: none;
+  align-self: stretch;
+  width: auto;
+  height: 46px;
+  margin-inline: -4px;
+  padding: 0 40px 6px 16px;
+  border-bottom: 1px solid var(--search-rule);
+  font-size: var(--text-lg, 16px);
+  line-height: calc(1.75 / 1.125);
+}
+
+#root .unified-search-dialog[data-unified-search] > .command-palette-input:focus {
+  border-bottom-color: var(--search-rule) !important;
+}
+
+.command-palette-surface[data-unified-search] .command-palette-listbox {
+  gap: 0;
+  padding: 0;
+  border: 0;
+}
+
+.command-palette-surface[data-unified-search] .command-palette-group {
+  flex: none;
+  padding: 8px 11px 4px;
+  color: var(--text-muted);
+  font-size: var(--text-sm, 13px);
+  line-height: calc(1.25 / .875);
+  font-weight: 430;
+}
+
+.command-palette-surface[data-unified-search] .command-palette-option {
+  flex: none;
+  gap: 8px;
+  padding: 7px 10px;
+  font-size: var(--text-base, 14px);
+  line-height: 1.5;
+  color: color-mix(in oklab, var(--text-primary) 75%, transparent);
+}
+
+.command-palette-surface[data-unified-search] .command-palette-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.command-palette-surface[data-unified-search] .command-palette-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.command-palette-surface[data-unified-search] .command-palette-option:is([aria-selected="true"], :hover, :focus-visible) {
+  color: var(--text-primary);
+  background: var(--search-row-hover);
+}
+
+.command-palette-surface[data-unified-search] .command-palette-option > kbd {
+  display: block;
+  min-width: 0;
+  max-width: 42%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 9999px;
+  font: 430 12px/16px var(--font-ui);
+  background: var(--search-row-hover);
+}
+
+.command-palette-surface[data-unified-search] .command-palette-scopes {
+  flex: none;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  gap: 1px;
+  background: transparent;
+  border-top: 1px solid var(--search-rule);
+  padding: 4px 0;
+}
+
+.command-palette-surface[data-unified-search] .command-palette-scope-tab {
+  flex: none;
+  height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 11px;
+  font: 500 var(--text-base, 14px)/1.5 var(--font-ui);
+  color: var(--text-muted);
+}
+
+.command-palette-surface[data-unified-search] .command-palette-scope-tab:is(:hover, [aria-selected="true"]) {
+  color: var(--text-primary);
+  background: var(--search-row-hover);
+}
+
+.command-palette-surface[data-unified-search] .command-palette-scope-tab:focus-visible {
+  outline-offset: -2px;
+}

@@ -1,7 +1,7 @@
 import { useI18n } from "../i18n";
 import { flushSync } from "react-dom";
 import { dispatchSidebarAction, isSidebarAction } from "../lib/sidebar-navigation";
-import { Check, ChevronRight, Moon, Sun } from "../lib/icons";
+import { Check, ChevronRight, FolderOpen, MessageCircle, Moon, SquarePen, Sun } from "../lib/icons";
 import { codeThemesForVariant } from "../lib/code-themes";
 import { defaultAppearanceColors, effectiveAppearanceColors } from "../lib/appearance-colors";
 import { CodeThemePreview } from "./AppearanceCodeThemePicker";
@@ -152,7 +152,8 @@ function isImeComposing(event: ReactKeyboardEvent<HTMLElement>): boolean {
   );
 }
 
-function CommandMenuSurface({ label, close, onKeyDown, onAfterClose, children }: {
+function CommandMenuSurface({ label, close, onKeyDown, onAfterClose, children, unifiedSearch }: {
+  unifiedSearch?: boolean;
   label: string;
   close: () => void;
   onKeyDown?: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
@@ -170,7 +171,7 @@ function CommandMenuSurface({ label, close, onKeyDown, onAfterClose, children }:
     if (afterClose) queueMicrotask(afterClose);
   }, []);
   return <div className="overlay-backdrop unified-search-backdrop" data-code-quick-pick={appMode === "code" ? "true" : undefined} onClick={close}>
-    <div ref={dialogRef} className="modal-content command-palette-surface unified-search-dialog" role="dialog" aria-modal="true" aria-label={label} tabIndex={-1}
+    <div ref={dialogRef} className="modal-content command-palette-surface unified-search-dialog" data-unified-search={unifiedSearch || undefined} role="dialog" aria-modal="true" aria-label={label} tabIndex={-1}
       onClick={event => event.stopPropagation()} onKeyDown={event => {
         if (event.key === "Escape") {
           if (isImeComposing(event)) {
@@ -224,6 +225,7 @@ const CommandPaletteActions = ({
   const commandPaletteOpen = useAppStore((s) => s.commandPaletteOpen);
   const commandPaletteInitialQuery = useAppStore((s) => s.commandPaletteInitialQuery);
   const appMode = useAppStore((s) => s.appMode);
+  const desktopSearch = appMode !== "code" && isDesktop();
   const workingDirectory = useAppStore((s) => s.workingDirectory);
   const activeTabPath = useAppStore((s) => s.activeTabPath);
   const themeVariant = useAppStore((s) => s.resolvedTheme);
@@ -565,6 +567,8 @@ const CommandPaletteActions = ({
       id: isForeignHost ? `conversation.switch.${entry.hostId}.${c.id}` : `conversation.switch.${c.id}`,
       label: c.title || tr("未命名会话"),
       hint: isForeignHost ? hostLabel : shortcut,
+      leading: desktopSearch ? <MessageCircle size={16} /> : undefined,
+      groupLabel: desktopSearch ? tr("聊天") : undefined,
       preview: match?.snippet || goalHint,
       group: "最近会话",
       run: () => {
@@ -629,14 +633,29 @@ const CommandPaletteActions = ({
       group: "命令" as const, run: () => { dispatchQueuedMessageHistory("redo"); } }] : []),
     {
       id: "conversation.new",
-      label: tr("新建会话"),
-      hint: formatShortcut(shortcuts.newConversation),
+      label: desktopSearch ? tr("新聊天") : tr("新建会话"),
+      keywords: desktopSearch ? tr("新建会话") : undefined,
+      hint: desktopSearch ? slotHint("newConversation") : formatShortcut(shortcuts.newConversation),
+      leading: desktopSearch ? <SquarePen size={16} /> : undefined,
       group: "导航",
       run: () => {
         const state = useAppStore.getState();
         state.startConversationDraft(currentNewConversationOptions(state));
       },
     },
+    ...(desktopSearch ? [{
+      id: "openFolder",
+      label: tr("打开文件夹"),
+      keywords: "openFolder",
+      group: "导航" as const,
+      hint: slotHint("openFolder"),
+      leading: <FolderOpen size={16} />,
+      run: () => {
+        // The same listener as the Open Folder shortcut declines commands under a modal.
+        flushSync(() => useAppStore.setState({ commandPaletteOpen: false, commandPaletteInitialQuery: "" }));
+        window.dispatchEvent(new Event("open-import-modal"));
+      },
+    }] : []),
     {
       id: "conversation.new.isolated",
       codeOnly: true,
@@ -1230,6 +1249,10 @@ const CommandPaletteActions = ({
       }); },
     })),
   ] : [];
+  const showSuggestions = desktopSearch && !themePageActive && paletteScope === "all" && !trimmedQuery;
+  const suggestions = showSuggestions
+    ? actions.filter(action => action.id === "conversation.new" || action.id === "openFolder")
+    : [];
   const filtered = !commandPaletteOpen
     ? []
     : themePageActive
@@ -1243,7 +1266,9 @@ const CommandPaletteActions = ({
           : trimmedQuery
             ? actions.filter((a) => a.group === "最近会话" && globalSearchEnabled
               || `${a.label} ${a.hint ?? ""} ${a.keywords ?? ""}`.toLowerCase().includes(trimmedQuery))
-            : actions;
+            : showSuggestions
+              ? [...suggestions, ...actions.filter(action => !suggestions.includes(action))]
+              : actions;
   const clampedActiveIdx = filtered.length > 0 ? Math.min(activeIdx, filtered.length - 1) : 0;
   const activeOptionId = filtered[clampedActiveIdx] ? `command-palette-option-${filtered[clampedActiveIdx].id}` : undefined;
 
@@ -1258,6 +1283,14 @@ const CommandPaletteActions = ({
     if (!commandPaletteOpen || selectionSourceRef.current === "pointer") return;
     activeOptionRef.current?.scrollIntoView?.({ block: "nearest" });
   }, [commandPaletteOpen, activeOptionId, clampedActiveIdx, filtered.length]);
+
+  useEffect(() => {
+    if (!commandPaletteOpen || !desktopSearch) return;
+    const tabs = scopeTabsRef.current;
+    if (tabs && tabs.scrollWidth > tabs.clientWidth) {
+      tabs.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView?.({ inline: "nearest", block: "nearest" });
+    }
+  }, [commandPaletteOpen, desktopSearch, paletteScope]);
 
   if (!commandPaletteOpen) return null;
 
@@ -1327,7 +1360,7 @@ const CommandPaletteActions = ({
     const labels: Record<CommandPaletteScope, [string, string]> = {
       all: ["全部", "All"],
       chats: ["聊天", "Chats"],
-      actions: ["命令", "Actions"],
+      actions: [desktopSearch ? "操作" : "命令", "Actions"],
       files: ["文件", "Files"],
       text: ["文本", "Text"],
       browser: ["浏览器标签页", "Browser tabs"],
@@ -1338,8 +1371,38 @@ const CommandPaletteActions = ({
     return locale === "en-US" ? labels[tab][1] : labels[tab][0];
   };
 
+  const scopes = (
+    <div
+      ref={scopeTabsRef}
+      className="command-palette-scopes"
+      role="tablist"
+      aria-label={locale === "en-US" ? "Command menu scopes" : "命令菜单搜索作用域"}
+    >
+      {COMMAND_PALETTE_SCOPES.map((tab) => {
+        const active = paletteScope === tab;
+        return (
+          <button
+            key={tab}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            className="command-palette-scope-tab"
+            data-active={active ? "true" : undefined}
+            onClick={() => {
+              setPaletteScope(tab);
+              setActiveIdx(0);
+              inputRef.current?.focus();
+            }}
+          >
+            {scopeLabel(tab)}
+          </button>
+        );
+      })}
+    </div>
+  );
+
   return (
-    <CommandMenuSurface label={tr("命令面板")} close={closePaletteIfIdle} onKeyDown={handleSurfaceKeyDown} onAfterClose={completePaneFocus}>
+    <CommandMenuSurface unifiedSearch={desktopSearch} label={tr("命令面板")} close={closePaletteIfIdle} onKeyDown={handleSurfaceKeyDown} onAfterClose={completePaneFocus}>
         <input
           ref={inputRef}
           className="command-palette-input"
@@ -1373,35 +1436,10 @@ const CommandPaletteActions = ({
               runAction(clampedActiveIdx);
             }
           }}
-          placeholder={themePageActive ? (locale === "en-US" ? "Search themes…" : "搜索主题…") : tr("搜索命令或会话…")}
+          placeholder={themePageActive ? (locale === "en-US" ? "Search themes…" : "搜索主题…")
+            : desktopSearch ? (locale === "en-US" ? "Search MiniCode" : "搜索 MiniCode") : tr("搜索命令或会话…")}
         />
-        <div
-          ref={scopeTabsRef}
-          className="command-palette-scopes"
-          role="tablist"
-          aria-label={locale === "en-US" ? "Command menu scopes" : "命令菜单搜索作用域"}
-        >
-          {COMMAND_PALETTE_SCOPES.map((tab) => {
-            const active = paletteScope === tab;
-            return (
-              <button
-                key={tab}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                className="command-palette-scope-tab"
-                data-active={active ? "true" : undefined}
-                onClick={() => {
-                  setPaletteScope(tab);
-                  setActiveIdx(0);
-                  inputRef.current?.focus();
-                }}
-              >
-                {scopeLabel(tab)}
-              </button>
-            );
-          })}
-        </div>
+        {!desktopSearch && scopes}
         {!themePageActive && recentSearches.length > 0 && !trimmedQuery && (
           <div className="command-palette-scope-options" data-testid="command-palette-recent-searches">
             <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
@@ -1499,16 +1537,14 @@ const CommandPaletteActions = ({
           ) : (
             filtered.map((a, i) => (
               <Fragment key={a.id}>
-                {a.groupLabel !== false && (i === 0 || filtered[i - 1]?.group !== a.group) && (
+                {a.groupLabel !== false && (i === 0 || filtered[i - 1]?.group !== a.group || (showSuggestions && i === suggestions.length)) && (
                   <div
                     aria-hidden="true"
                     data-palette-group={a.group}
                     className="command-palette-group"
-                    style={{
-                      padding: i === 0 ? "8px 16px 4px" : "12px 16px 4px",
-                    }}
+                    style={desktopSearch ? undefined : { padding: i === 0 ? "8px 16px 4px" : "12px 16px 4px" }}
                   >
-                    {a.groupLabel || tr(a.group)}
+                    {showSuggestions && i === 0 ? (locale === "en-US" ? "Quick actions" : "快捷操作") : a.groupLabel || tr(a.group)}
                   </div>
                 )}
                 <button
@@ -1535,9 +1571,9 @@ const CommandPaletteActions = ({
                   setActiveIdx(i);
                 }}
               >
-                {a.leading && <span aria-hidden="true">{a.leading}</span>}
+                {a.leading && <span className="command-palette-icon" aria-hidden="true">{a.leading}</span>}
                 <span style={{ flex: 1, minWidth: 0, display: "grid", gap: 3 }}>
-                  <span>{highlightMatch(a.label, query)}</span>
+                  <span className="command-palette-label">{highlightMatch(a.label, query)}</span>
                   {a.preview && <span className="command-palette-preview">{highlightMatch(a.preview, query)}</span>}
                 </span>
                 {a.trailing && <span aria-hidden="true" style={{ display: "flex", alignItems: "center", gap: 8 }}>{a.trailing}</span>}
@@ -1571,7 +1607,7 @@ const CommandPaletteActions = ({
             </div>
           )}
         </div>
-        <div
+        {desktopSearch ? scopes : <div
           aria-hidden="true"
           className="command-palette-footer"
         >
@@ -1580,7 +1616,7 @@ const CommandPaletteActions = ({
           <span><kbd className="mc-kbd">↑↓</kbd> {tr("导航")}</span>
           <span><kbd className="mc-kbd">↵</kbd> {tr("选择")}</span>
           <span><kbd className="mc-kbd">Esc</kbd> {tr("关闭")}</span>
-        </div>
+        </div>}
     </CommandMenuSurface>
   );
 };

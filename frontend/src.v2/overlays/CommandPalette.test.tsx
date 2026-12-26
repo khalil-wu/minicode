@@ -619,6 +619,46 @@ describe("CommandPalette pending user action guard", () => {
     expect(document.querySelector(".command-palette-hint, .mc-kbd")?.textContent).toBe(expectedHint);
   });
 
+  it("uses the desktop quick actions above results and the scope rail below, releasing the modal before opening a folder", () => {
+    const runtime = window.__MINICODE_RUNTIME__;
+    const onFolder = vi.fn(() => [useAppStore.getState().commandPaletteOpen, !!screen.queryByRole("combobox")]);
+    window.__MINICODE_RUNTIME__ = { ...runtime, desktop: {
+      ...runtime?.desktop, platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+    } as never };
+    window.addEventListener("open-import-modal", onFolder);
+    try {
+      useAppStore.setState({ commandPaletteInitialQuery: "", conversations: [
+        { id: "recent-owner", title: "Recent project", updatedAt: "2026-08-06T00:00:00.000Z" },
+      ], conversationId: null, draft: "Keep this draft" });
+      render(<CommandPalette />);
+      const input = screen.getByRole("combobox");
+      const results = screen.getByRole("listbox");
+      const scopes = screen.getByRole("tablist");
+      const [create, folder, chat] = screen.getAllByRole("option");
+      expect(input.getAttribute("placeholder")).toBe("搜索 MiniCode");
+      expect(results.compareDocumentPosition(scopes) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(screen.queryByText("切换作用域")).toBeNull();
+      expect(create.textContent).toContain("新聊天");
+      expect(create.querySelector('[data-source-icon="square-and-pencil-light-16"]')).toBeTruthy();
+      expect(folder.querySelector('[data-source-icon="folder-open-light-16"]')).toBeTruthy();
+      expect(chat.textContent).toContain("Recent project");
+      expect(screen.getByText("快捷操作")).toBeTruthy();
+      fireEvent.keyDown(input, { key: "Tab" });
+      expect(within(scopes).getByRole("tab", { name: "聊天" }).getAttribute("aria-selected")).toBe("true");
+      expect(screen.queryByText("快捷操作")).toBeNull();
+      fireEvent.click(within(scopes).getByRole("tab", { name: "全部" }));
+      fireEvent.keyDown(input, { key: "ArrowDown" });
+      expect(input.getAttribute("aria-activedescendant")).toBe(folder.id);
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(onFolder).toHaveBeenCalledOnce();
+      expect(onFolder).toHaveReturnedWith([false, false]);
+      expect(useAppStore.getState().draft).toBe("Keep this draft");
+    } finally {
+      window.removeEventListener("open-import-modal", onFolder);
+      window.__MINICODE_RUNTIME__ = runtime;
+    }
+  });
+
   it("applies Codex command menu surface classes and updates keyboard aria-selected rows", () => {
     useAppStore.setState({ runtimeSession: null, slashCommands: [] });
     render(<CommandPalette />);

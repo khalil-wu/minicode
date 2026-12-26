@@ -1,0 +1,17 @@
+Desktop unified command menu
+
+The local 26.1218.51550 desktop webview.asar is the read-only source.
+webview/assets/async/340807.817b7b34af.js, of, 87528, 97095, 99800:
+newTask and openFolder lead the suggested group. Tab and Shift+Tab cycle
+the scopes of the existing search input. webview/assets/async/329b114c7b79.css
+applies the unified-search surface, input, list, group and result rules.
+No separate license notice occurred in those component definitions.
+
+The light desktop sample ui-full-audit-20261208/codex/08-dialog-search-spotlight
+measures the tab rail at the bottom, 32px buttons, 1px gap, 11px radius, 46px
+input, 16px icons, 7px by 10px item padding and 8px gap before the label.
+MiniCode retains its product name and the nine existing searchable scopes.
+The desktop entry uses the same command palette as the sidebar and shortcut.
+Open Folder closes the focus trap before the existing open-import-modal event
+reaches useDesktopEvents and openWorkspaceFolder. Other clients, file search
+and the Code quick pick retain their existing controls.
