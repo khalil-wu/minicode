@@ -3703,6 +3703,36 @@ test("chat focus moves keyboard input from the visible source view to its active
   assert.equal(transfers, 1, "a hidden source view cannot trigger a transfer");
 });
 
+test("a primary press in the foreground source view returns keyboard input from chat only once", async t => {
+  const f = await setup(t);
+  f.host.setInputSurface(f.owner, "chat");
+  await f.show();
+  const view = f.views[0], source = view.webContents;
+  const mouse = (type = "mouseDown", button = "left") => source.emit("before-mouse-event", {}, { type, button });
+  source.isFocused = () => !!view.focused;
+  f.owner.isFocused = () => false;
+  mouse();
+  f.owner.isFocused = () => true;
+  mouse("mouseMove");
+  mouse("mouseUp");
+  mouse("mouseDown", "right");
+  f.host.hide(f.owner);
+  mouse();
+  await f.show();
+  assert.equal(view.focusCalls, undefined);
+  assert.equal(f.host.getInputSurface(f.owner), "chat");
+  mouse();
+  mouse();
+  assert.equal(view.focusCalls, 1);
+  assert.equal(f.host.getInputSurface(f.owner), "workbench");
+  await f.show(f.workspaceB);
+  f.host.setInputSurface(f.owner, "chat");
+  view.focused = false;
+  mouse();
+  assert.equal(view.focusCalls, 1);
+  assert.equal(f.host.getInputSurface(f.owner), "chat");
+});
+
 test("a chat focus recorded during source startup is retained when the prepared workbench becomes visible", async t => {
   const f = await setup(t);
   f.host.setInputSurface(f.owner, "chat");
