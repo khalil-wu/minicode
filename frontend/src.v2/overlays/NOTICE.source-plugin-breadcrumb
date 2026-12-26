@@ -1,0 +1,20 @@
+Plugin detail navigation from Computer Use settings
+
+Desktop build 26.1218.51550, read-only webview.asar, webview/assets/async.
+401470.d297675e64.js at 86942 passes breadcrumb "settings" and the host to
+509236.9d5822ab29.js Zlyz.C. The detail page in 730296.e630667b65.js
+at 109685 and 113269 renders Yl7D.W in the desktop titlebar. For this route
+the ancestors are Plugins (/plugins) and Settings (/settings/plugins-settings).
+The settings ancestor takes precedence over a category. The current title
+carries aria-current=page. Neither ancestor is a link to Computer Use.
+
+139684.3a1c978bd5.js fcHg.V renders a 4 px gap and 13 px text. The
+chevron-right-lg-light-16 body is from 182679.127b0c668f.js SBtT.q.
+860372.ef7d37dcc3.js CcBj and mIrB, 226176.2d3c9fe3ee.js Mzi8 and
+webview/assets/c1686baad7bb.css define the ghost toolbar links. No separate
+license header occurs in these factories.
+
+MiniCode keeps the existing window-local settings host and category routes.
+The titlebar Back action uses page history. Escape still closes details
+before leaving the directory. Both restore the original Computer Use control
+if it is available. No installation or approval change is involved.

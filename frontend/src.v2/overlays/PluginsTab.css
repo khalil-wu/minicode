@@ -60,8 +60,51 @@
 .plugin-settings-toolbar > button svg { width: 16px; height: 16px; }
 .settings-page-heading-actions .plugin-settings-toolbar { margin-bottom: 0; }
 .context-menu-surface.plugin-add-menu { min-width: 120px; }
-.plugin-detail-breadcrumb { display: flex; align-items: center; gap: 10px; color: var(--text-muted); margin-bottom: 24px; }
-.plugin-detail-breadcrumb .plugin-detail-back { margin: 0; }
+.plugin-detail-breadcrumb {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 4px;
+  color: color-mix(in oklab, var(--codex-base-ink) 50%, transparent);
+  font-size: var(--text-sm);
+  font-weight: var(--font-ui-weight);
+  line-height: calc(1.25 / .875);
+}
+.plugin-detail-breadcrumb > svg { flex: none; }
+.plugin-detail-breadcrumb .plugin-detail-back {
+  min-width: 0;
+  flex-shrink: 1;
+  height: 28px;
+  min-height: 28px;
+  margin: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-lg);
+  color: inherit;
+  font-weight: inherit;
+  -webkit-app-region: no-drag;
+}
+.plugin-detail-breadcrumb .plugin-detail-back:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 0; }
+.plugin-detail-breadcrumb .plugin-detail-back:is(:hover, :focus-visible) {
+  color: inherit;
+  background: var(--codex-background-secondary-ghost-hover);
+}
+.plugin-detail-breadcrumb .plugin-detail-back:active {
+  background: light-dark(color-mix(in oklab, var(--codex-base-ink) 12%, transparent), color-mix(in oklab, var(--codex-base-ink) 16%, transparent));
+}
+.plugin-detail-breadcrumb [aria-current] {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  height: 28px;
+  padding-inline: 8px;
+  color: var(--text-primary);
+}
+.plugin-detail-breadcrumb > :is(button, [aria-current]) > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mc-header-center > .plugin-detail-breadcrumb { order: -1; margin-inline-start: 8px; }
 .plugin-detail-registration { color: var(--text-muted); }
 .plugin-detail-registration > h3 { margin: 0; color: var(--text-primary); font-size: var(--mc-font-body); font-weight: var(--fw-semibold); }
 .plugin-detail-meta a { color: var(--text-primary); text-decoration: none; }

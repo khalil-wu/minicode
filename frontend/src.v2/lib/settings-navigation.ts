@@ -153,6 +153,15 @@ export const consumeMarketplaceReturnFocus = (): SettingsReturnFocus | null => {
   return next;
 };
 
+/** Supply the same focus target when the titlebar or a history shortcut restores the page. */
+export const prepareComputerUseHistoryFocus = (pluginId: string) => {
+  pendingReturnFocus = {
+    tab: "computerUse",
+    element: null,
+    selector: `[data-settings-tab="computerUse"] button[data-plugin-id=${JSON.stringify(pluginId)}]:not(:disabled)`,
+  };
+};
+
 export const clearMarketplaceReturnFocus = () => {
   pendingMarketplaceReturnFocus = null;
 };

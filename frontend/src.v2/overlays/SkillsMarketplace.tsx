@@ -1,7 +1,7 @@
 import { AlertTriangle, ArrowLeft, BookOpenText, Copy, ExternalLink, FolderOpen, Globe2, MoreHorizontal, RefreshCw, Search, Settings, Trash2, X } from "../lib/icons";
 // Codex 40556 m9CU → bVeK.Aq_ → KoXI uses this exact 16px path (NOTICE.source-appearance-disclosure).
 import { AppearanceDisclosureDown as SkillsAddChevron } from "../lib/appearance-disclosure-source-icons";
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
 import type { MarketplaceSkill } from "../stores/types";
@@ -44,6 +44,11 @@ export const SkillsMarketplace = () => {
   const returnSettingsTab = useAppStore((s) => s.skillsMarketplaceReturnSettingsTab);
   const pageRef = useRef<HTMLElement>(null);
   const returningToSettingsRef = useRef(false);
+  const [pluginTitlebar, setPluginTitlebar] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const shell = pageRef.current?.closest('.mc-desktop-shell[data-native-titlebar="true"]');
+    setPluginTitlebar(open && tab === "plugins" ? shell?.querySelector<HTMLElement>(".mc-header-center") ?? null : null);
+  }, [open, tab]);
   const close = useCallback(() => {
     const targetTab = returnSettingsTab ?? tab;
     const captured = consumeMarketplaceReturnFocus();
@@ -68,7 +73,8 @@ export const SkillsMarketplace = () => {
     }
     const trigger = document.activeElement as HTMLElement | null;
     const page = pageRef.current;
-    page?.focus();
+    // A retained plugin detail may already own focus when history reopens it.
+    if (!page?.contains(document.activeElement)) page?.focus();
     return () => {
       if (returningToSettingsRef.current || useAppStore.getState().settingsOpen) {
         returningToSettingsRef.current = false;
@@ -96,7 +102,7 @@ export const SkillsMarketplace = () => {
       </div>
     </header>
     <div className="skills-workspace-scroll skills-workspace-plugin-panel" hidden={tab !== "plugins"} role="tabpanel" id="extensions-panel-plugins" aria-labelledby="extensions-tab-plugins">
-      <PluginsTab catalog active={open && tab === "plugins"} />
+      <PluginsTab catalog active={open && tab === "plugins"} toolbarHost={pluginTitlebar} />
     </div>
     <div className="skills-workspace-scroll" hidden={tab !== "skills"} role="tabpanel" id="extensions-panel-skills" aria-labelledby="extensions-tab-skills">
         <SkillsCatalog active={open && tab === "skills"} />

@@ -498,6 +498,39 @@ describe("PluginsTab loading", () => {
     expect(screen.queryByRole("button", { name: /安装到项目/ })).toBeNull();
   });
 
+  it("places the settings breadcrumb in the native titlebar for a Computer Use plugin and restores the detail", async () => {
+    const plugin = { id: "computer-use@minicode-bundled", name: "computer-use", interface: { displayName: "Computer Use" } };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => Response.json(new URL(String(input)).pathname.endsWith("/marketplaces")
+      ? { marketplaces: [{ name: "minicode-bundled", status: "ready", source: {}, plugins: [plugin] }] }
+      : { plugins: [] })));
+    useAppStore.setState({ skillsMarketplaceOpen: true, skillsMarketplaceTab: "plugins", skillsMarketplaceSelectedPluginId: plugin.id,
+      skillsMarketplaceReturnTarget: "settings", skillsMarketplaceReturnSettingsTab: "computerUse" });
+    const titlebar = document.createElement("div");
+    document.body.appendChild(titlebar);
+    try {
+      const view = render(<PluginsTab catalog toolbarHost={titlebar} />);
+      await screen.findByRole("region", { name: "插件详情" });
+      const nav = within(titlebar).getByRole("navigation");
+      expect(nav.querySelector('[aria-current="page"]')?.textContent).toBe("Computer Use");
+      expect(nav.querySelectorAll('[data-source-icon="chevron-right-lg-light-16"]')).toHaveLength(2);
+      fireEvent.click(within(nav).getByRole("link", { name: "设置" }));
+      expect(useAppStore.getState()).toMatchObject({ settingsOpen: true, settingsTab: "plugins",
+        skillsMarketplaceOpen: false, settingsReturnPlugins: { pluginId: plugin.id, returnSettingsTab: "computerUse" } });
+      view.rerender(<PluginsTab catalog toolbarHost={titlebar} active={false} />);
+      expect(titlebar.childElementCount).toBe(0);
+      act(() => useAppStore.getState().toggleSettings());
+      view.rerender(<PluginsTab catalog toolbarHost={titlebar} />);
+      expect(useAppStore.getState().skillsMarketplaceSelectedPluginId).toBe(plugin.id);
+      fireEvent.click(within(titlebar).getByRole("button", { name: "返回插件列表" }));
+      expect(useAppStore.getState().skillsMarketplaceSelectedPluginId).toBeNull();
+      expect(titlebar.childElementCount).toBe(0);
+      expect(vi.mocked(fetch).mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
+    } finally {
+      titlebar.remove();
+      useAppStore.setState({ skillsMarketplaceReturnSettingsTab: null, settingsReturnPlugins: null });
+    }
+  });
+
   it("opens an uninstalled requested plugin from its actual marketplace record", async () => {
     const plugin = { id: "computer-use@openai-bundled", name: "computer-use", description: "Actual computer control package",
       interface: { displayName: "Computer Use" }, longDescription: "Original marketplace package detail" };
@@ -508,6 +541,7 @@ describe("PluginsTab loading", () => {
     render(<PluginsTab catalog />);
     const detail = await screen.findByRole("region", { name: "插件详情" });
     expect(within(detail).getByText("Original marketplace package detail")).toBeTruthy();
+    expect(within(detail).queryByRole("link", { name: "设置" })).toBeNull();
     expect(within(detail).getByRole("button", { name: "安装插件", exact: true })).toBeTruthy();
     expect(useAppStore.getState().skillsMarketplaceSelectedPluginId).toBe(plugin.id);
     fireEvent.click(within(detail).getByRole("button", { name: "返回插件列表" }));

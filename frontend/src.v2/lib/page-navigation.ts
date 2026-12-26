@@ -4,7 +4,7 @@ import type { AppStore } from "../stores/types";
 import { closeAutomations, getAutomationsPageState, openAutomations, useAutomationsPageState } from "./automations-navigation";
 import { currentNewConversationOptions } from "./new-conversation";
 import { workspaceRootsEqual } from "./workspace-path";
-import { handleInstructionsHistory } from "./settings-navigation";
+import { handleInstructionsHistory, prepareComputerUseHistoryFocus } from "./settings-navigation";
 import { canNavigateSettingsHistory } from "./shortcut-context";
 
 export type NavigationRoot = "home" | "plugins" | "automations" | "projects" | "models";
@@ -53,6 +53,11 @@ function resolvedTarget(target: PageTarget, state: AppStore): PageTarget {
 
 function applyPage(target: PageTarget): PageTarget {
   const state = useAppStore.getState();
+  if (target.kind === "settings" && target.tab === "computerUse" && state.skillsMarketplaceOpen
+    && state.skillsMarketplaceReturnTarget === "settings" && state.skillsMarketplaceReturnSettingsTab === "computerUse"
+    && state.skillsMarketplaceSelectedPluginId) {
+    prepareComputerUseHistoryFocus(state.skillsMarketplaceSelectedPluginId);
+  }
   if (target.kind === "automations") openAutomations();
   else closeAutomations();
   useAppStore.setState({
