@@ -422,11 +422,16 @@ export function rankSettingsSearchResults(panels: readonly SettingsSearchPanel[]
   const environmentPrefix = panels.some(panel => panel.tab === "advanced" && panel.label.toLocaleLowerCase(locale).startsWith(normalized));
   const environmentOrder = (tab: Tab) => tab === "advanced" || tab === "worktrees" ? 1 : 2;
   const pages = panels.flatMap(panel => {
-    const exact = panel.label.toLocaleLowerCase(locale) === normalized;
+    // Only the local models page has alternate entry labels. They name the
+    // page itself, so keep the canonical display label and a null field target.
+    const matchLabel = panel.tab === "provider"
+      ? panel.terms?.find(term => term.toLocaleLowerCase(locale) === normalized) ?? panel.label
+      : panel.label;
+    const exact = matchLabel.toLocaleLowerCase(locale) === normalized;
     const sameEntry = entries.some(entry => entry.tab === panel.tab && entry.label === panel.label);
     if (sameEntry && (!exact || settingsPanelTab(panel.tab) !== panel.tab)) return [];
-    const score = pageScore(panel.label);
-    const scores = tokenScores.map(match => match(panel.label));
+    const score = pageScore(matchLabel);
+    const scores = tokenScores.map(match => match(matchLabel));
     if (score === 0 && scores.some(value => value <= 0)) return [];
     return [{
       tab: panel.tab, ...destination(panel.tab), label: panel.label, target: null, exact,
