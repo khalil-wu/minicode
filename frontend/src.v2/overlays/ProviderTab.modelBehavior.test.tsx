@@ -1,10 +1,11 @@
 /* @vitest-environment jsdom */
 import { useRef, useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ProviderTab } from "./ProviderTab";
 import { useEscapeKey } from "../hooks/useFocusTrap";
 import { fetchWithTimeout } from "../protocol/api";
+import { pushToast } from "./ToastContainer";
 import type { LLMSettingsPayload } from "./settingsShared";
 import { useAppStore } from "../stores";
 
@@ -1315,4 +1316,208 @@ it("initializes an existing provider profile on first searchTarget mount and pre
   expect(screen.getByRole("button", { name: "编辑 local" }).getAttribute("aria-expanded")).toBe("true");
   expect((screen.getByRole("textbox", { name: "接口地址" }) as HTMLInputElement).value).toBe("http://127.0.0.1:1");
   expect((screen.getByRole("textbox", { name: "local-chat 实际请求模型" }) as HTMLInputElement).value).toBe("local-chat");
+});
+
+it("invalidates connection test results on endpoint, API format, key, or proxy edits while keeping display name edits valid and rejecting cached hits", async () => {
+  const payload: LLMSettingsPayload = {
+    provider: "custom",
+    active_model: "alpha",
+    active_custom_provider_id: "gw-a",
+    provider_profiles: {
+      "gw-a": {
+        profile_id: "gw-a",
+        provider: "custom",
+        display_name: "Gateway A",
+        base_url: "https://a.example.invalid/v1",
+        model: "alpha",
+        available_models: ["alpha"],
+        wire_api: "chat",
+        proxy_mode: "inherit",
+        has_api_key: true,
+        api_key: "sk-a",
+      },
+    },
+    provider_history: [
+      {
+        profile_id: "gw-a",
+        provider: "custom",
+        display_name: "Gateway A",
+        base_url: "https://a.example.invalid/v1",
+        model: "alpha",
+        available_models: ["alpha"],
+        wire_api: "chat",
+        proxy_mode: "inherit",
+        has_api_key: true,
+        api_key: "sk-a",
+      },
+    ],
+  };
+
+  vi.mocked(fetchWithTimeout).mockImplementation(async (url) => {
+    if (String(url).includes("/api/llm/models/refresh")) {
+      return Response.json({
+        provider: "custom",
+        provider_id: "gw-a",
+        models: ["alpha"],
+        selected_model: "alpha",
+        source: "live",
+        source_message: "ok",
+        cache_status: "miss",
+      }, { status: 200 });
+    }
+    throw new Error(`unexpected fetch: ${String(url)}`);
+  });
+
+  render(
+    <ProviderTab
+      selectedProvider="custom"
+      settingsPayload={payload}
+      settingsPayloadRef={{ current: payload }}
+      onProviderChange={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "编辑 Gateway A" }));
+
+  const runProbeAndExpectOk = async () => {
+    fireEvent.click(screen.getByTestId("provider-test-connection-btn"));
+    const banner = await screen.findByTestId("provider-connection-test-status");
+    await waitFor(() => expect(banner.getAttribute("data-connection-state")).toBe("ok"));
+    expect(banner.textContent).toContain("连接成功");
+  };
+
+  await runProbeAndExpectOk();
+
+  // Unrelated display name edit keeps the verified connection result intact.
+  const nameInput = screen.getByRole("textbox", { name: "提供商显示名称" }) as HTMLInputElement;
+  fireEvent.change(nameInput, { target: { value: "Gateway A Renamed" } });
+  expect(screen.getByTestId("provider-connection-test-status").getAttribute("data-connection-state")).toBe("ok");
+  expect(screen.getByTestId("provider-connection-test-status").textContent).toContain("连接成功");
+
+  // Changing endpoint invalidates immediately, and reverting back does NOT resurrect stale success.
+  const urlInput = screen.getByRole("textbox", { name: "接口地址" }) as HTMLInputElement;
+  fireEvent.change(urlInput, { target: { value: "https://b.example.invalid/v1" } });
+  expect(screen.getByTestId("provider-connection-test-status").getAttribute("data-connection-state")).toBe("untested");
+  expect(screen.getByTestId("provider-connection-test-status").textContent).not.toContain("连接成功");
+  fireEvent.change(urlInput, { target: { value: "https://a.example.invalid/v1" } });
+  expect(screen.getByTestId("provider-connection-test-status").getAttribute("data-connection-state")).toBe("untested");
+  expect(nameInput.value).toBe("Gateway A Renamed");
+
+  // Changing API format invalidates a passing test.
+  await runProbeAndExpectOk();
+  fireEvent.click(screen.getByRole("button", { name: /API 格式/ }));
+  fireEvent.click(await screen.findByRole("option", { name: "OpenAI Responses" }));
+  expect(screen.getByTestId("provider-connection-test-status").getAttribute("data-connection-state")).toBe("untested");
+
+  // Changing API key invalidates a passing test.
+  await runProbeAndExpectOk();
+  const keyInput = screen.getByRole("textbox", { name: "API 密钥" }) as HTMLInputElement;
+  fireEvent.change(keyInput, { target: { value: "sk-updated" } });
+  expect(screen.getByTestId("provider-connection-test-status").getAttribute("data-connection-state")).toBe("untested");
+
+  // Changing proxy mode invalidates a passing test.
+  await runProbeAndExpectOk();
+  const advanced = screen.getByText("高级设置").closest("details")!;
+  advanced.open = true;
+  fireEvent.click(screen.getByRole("button", { name: /网络连接/ }));
+  fireEvent.click(await screen.findByRole("option", { name: "直连（忽略代理）" }));
+  expect(screen.getByTestId("provider-connection-test-status").getAttribute("data-connection-state")).toBe("untested");
+  expect(keyInput.value).toBe("sk-updated");
+  expect(nameInput.value).toBe("Gateway A Renamed");
+
+  // Failure -> edit clears stale error -> cached hit stays untested -> live retry succeeds.
+  vi.mocked(fetchWithTimeout).mockResolvedValueOnce(Response.json({
+    provider: "custom",
+    provider_id: "gw-a",
+    models: [],
+    selected_model: "alpha",
+    source: "manual",
+    source_message: "unauthorized",
+    failure_kind: "authentication_failed",
+    status_code: 401,
+  }, { status: 200 }));
+  fireEvent.click(screen.getByTestId("provider-test-connection-btn"));
+  await waitFor(() => expect(screen.getByTestId("provider-connection-test-status").getAttribute("data-connection-state")).toBe("error"));
+  expect(screen.getByTestId("provider-connection-test-status").getAttribute("role")).toBe("alert");
+
+  fireEvent.change(keyInput, { target: { value: "sk-fixed" } });
+  expect(screen.getByTestId("provider-connection-test-status").getAttribute("data-connection-state")).toBe("untested");
+  expect(screen.getByTestId("provider-connection-test-status").getAttribute("role")).toBe("status");
+
+  vi.mocked(fetchWithTimeout).mockResolvedValueOnce(Response.json({
+    provider: "custom",
+    provider_id: "gw-a",
+    models: ["alpha"],
+    selected_model: "alpha",
+    source: "live",
+    source_message: "cached",
+    cache_status: "disk_hit",
+  }, { status: 200 }));
+  fireEvent.click(screen.getByTestId("provider-test-connection-btn"));
+  await waitFor(() => expect(screen.getByTestId("provider-connection-test-status").textContent).toContain("缓存"));
+  expect(screen.getByTestId("provider-connection-test-status").getAttribute("data-connection-state")).toBe("untested");
+  expect(screen.getByTestId("provider-connection-test-status").textContent).not.toContain("连接成功");
+
+  await runProbeAndExpectOk();
+});
+
+it("ignores late connection test and discovery responses settled after unmount", async () => {
+  const payload: LLMSettingsPayload = {
+    provider: "custom",
+    active_model: "alpha",
+    provider_history: [
+      {
+        profile_id: "gw-late",
+        provider: "custom",
+        display_name: "Late Gateway",
+        base_url: "https://late.example.invalid/v1",
+        model: "alpha",
+        available_models: ["alpha"],
+        wire_api: "chat",
+        has_api_key: true,
+        api_key: "sk-late",
+      },
+    ],
+  };
+
+  let resolveTest!: (value: Response) => void;
+  let resolveDiscover!: (value: Response) => void;
+  vi.mocked(fetchWithTimeout)
+    .mockImplementationOnce(() => new Promise<Response>((resolve) => { resolveTest = resolve; }))
+    .mockImplementationOnce(() => new Promise<Response>((resolve) => { resolveDiscover = resolve; }));
+
+  const { unmount } = render(
+    <ProviderTab
+      selectedProvider="custom"
+      settingsPayload={payload}
+      settingsPayloadRef={{ current: payload }}
+      onProviderChange={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "编辑 Late Gateway" }));
+  fireEvent.click(screen.getByTestId("provider-test-connection-btn"));
+  await waitFor(() => expect(fetchWithTimeout).toHaveBeenCalledTimes(1));
+  unmount();
+  await act(async () => {
+    resolveTest(Response.json({ provider: "custom", provider_id: "gw-late", models: ["alpha"], selected_model: "alpha", source: "live", source_message: "ok" }));
+  });
+  expect(document.body.textContent).not.toContain("连接成功");
+  expect(pushToast).not.toHaveBeenCalled();
+
+  const view2 = render(
+    <ProviderTab
+      selectedProvider="custom"
+      settingsPayload={payload}
+      settingsPayloadRef={{ current: payload }}
+      onProviderChange={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "编辑 Late Gateway" }));
+  fireEvent.click(screen.getByRole("button", { name: "获取模型列表" }));
+  await waitFor(() => expect(fetchWithTimeout).toHaveBeenCalledTimes(2));
+  view2.unmount();
+  await act(async () => {
+    resolveDiscover(Response.json({ provider: "custom", provider_id: "gw-late", models: ["beta"], selected_model: "beta", source: "live", source_message: "ok" }));
+  });
+  expect(document.body.textContent).not.toContain("已获取");
+  expect(pushToast).not.toHaveBeenCalled();
 });
