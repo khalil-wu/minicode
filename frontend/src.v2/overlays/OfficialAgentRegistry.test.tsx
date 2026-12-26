@@ -131,6 +131,124 @@ it("keeps the filter and search on return without exposing stale or superseded r
   expect(screen.getByText(builtin.name)).toBeTruthy();
 });
 
+it("keeps one install through collapse and superseded searches without reporting success for another agent", async () => {
+  const other = { ...agent, id: "other", name: "Other Agent", local_available: true };
+  const connection = { id: "added", provider: "acp", name: agent.name, registry_agent_id: agent.id,
+    binary_path: "fixture", enabled: true, can_run: false, runtime: { available: true }, auth: { status: "unknown" }, models: [] };
+  let finishInstall!: (value: Response) => void, finishSearch!: (value: Response) => void;
+  mocks.fetch.mockImplementation(async (url: URL) => {
+    if (url.pathname === "/api/official-agents") return response({ providers: [], connections: [] });
+    if (url.pathname.endsWith("/install")) return new Promise<Response>(resolve => { finishInstall = resolve; });
+    if (url.pathname.endsWith("/refresh")) return response({ connection });
+    const query = url.searchParams.get("query");
+    if (query === "old") return new Promise<Response>(resolve => { finishSearch = resolve; });
+    return response({ agents: [query === "other" ? other : agent] });
+  });
+  render(<OfficialAgentsSettings active />);
+  await screen.findByText("尚未添加官方智能体账号。");
+  const toggle = screen.getByRole("button", { name: "ACP 目录" });
+  fireEvent.click(toggle);
+  const install = await screen.findByRole("button", { name: "安装" });
+  fireEvent.click(install);
+  fireEvent.click(install);
+  fireEvent.click(toggle);
+  fireEvent.click(toggle);
+  expect(await screen.findByRole("button", { name: "正在安装…" })).toHaveProperty("disabled", true);
+  const search = screen.getByRole("searchbox");
+  fireEvent.change(search, { target: { value: "old" } });
+  await waitFor(() => expect(finishSearch).toBeDefined());
+  fireEvent.change(search, { target: { value: "other" } });
+  await screen.findByText(other.name);
+  await act(async () => finishSearch(response({ detail: "Stale query" }, 503)));
+  expect(screen.queryByRole("alert")).toBeNull();
+  const local = screen.getByRole("button", { name: "使用本机" });
+  expect(local).toHaveProperty("disabled", true);
+  fireEvent.click(local);
+  await act(async () => finishInstall(response({ connection })));
+  await screen.findByRole("region", { name: connection.name });
+  expect(local).toHaveProperty("disabled", false);
+  expect(screen.queryByText("已安装。请验证连接并按智能体要求登录。")).toBeNull();
+  fireEvent.change(search, { target: { value: "" } });
+  expect(await screen.findByRole("button", { name: "已添加" })).toHaveProperty("disabled", true);
+  expect(mocks.fetch.mock.calls.filter(([, init]) => init.method === "POST").map(([url]) => url.pathname))
+    .toEqual(["/api/official-agents/registry/acp%2Ffixture/install", "/api/official-agents/added/refresh"]);
+});
+
+it("keeps a filtered-out install failure with its agent and allows one explicit retry", async () => {
+  const builtin = { ...agent, id: "gemini", name: "Gemini", builtin_provider: "gemini" };
+  let finish!: (value: Response) => void;
+  mocks.fetch.mockResolvedValueOnce(response({ agents: [agent, builtin] }))
+    .mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce(response({ connection: { id: "retry" } }));
+  const installed = vi.fn();
+  render(<OfficialAgentRegistry active onInstalled={installed} />);
+  const all = await screen.findByRole("button", { name: "全部" });
+  const install = () => within(screen.getByText(builtin.name).closest<HTMLElement>(".official-agent-registry-entry")!)
+    .getByRole("button", { name: "安装" });
+  fireEvent.click(all);
+  fireEvent.click(install());
+  fireEvent.click(screen.getByRole("button", { name: "推荐新增" }));
+  await act(async () => finish(response({ detail: "Gemini failed" }, 502)));
+  expect(screen.queryByText(builtin.name)).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByRole("button", { name: "安装" })).toHaveProperty("disabled", false);
+  fireEvent.click(all);
+  expect(screen.getByRole("alert").textContent).toBe("Gemini failed");
+  const retry = install();
+  fireEvent.click(retry);
+  fireEvent.click(retry);
+  await waitFor(() => expect(installed).toHaveBeenCalledExactlyOnceWith({ id: "retry" }));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(mocks.fetch.mock.calls.map(([, init]) => init.method ?? "GET")).toEqual(["GET", "POST", "POST"]);
+});
+
+it("ignores an earlier installation guide error after the user attempts a local connection", async () => {
+  let rejectGuide!: (reason: Error) => void;
+  mocks.open.mockImplementation(() => new Promise((_, reject) => { rejectGuide = reject; }));
+  mocks.fetch.mockResolvedValueOnce(response({ agents: [{ ...agent, local_available: true }] }))
+    .mockResolvedValueOnce(response({ detail: "CLI missing" }, 409));
+  render(<OfficialAgentRegistry active onInstalled={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "安装指南" }));
+  fireEvent.click(screen.getByRole("button", { name: "使用本机" }));
+  expect((await screen.findByRole("alert")).textContent).toBe("CLI missing");
+  await act(async () => rejectGuide(new Error("Old guide failure")));
+  expect(screen.getByRole("alert").textContent).toBe("CLI missing");
+  expect(mocks.fetch.mock.calls[1][0].pathname).toBe("/api/official-agents/registry/acp%2Ffixture/connect-local");
+});
+
+it("does not replay a local binding error after clearing and repeating the same search", async () => {
+  let finish!: (value: Response) => void;
+  mocks.fetch.mockImplementation(async (_url, init) => init.method === "POST"
+    ? new Promise<Response>(resolve => { finish = resolve; }) : response({ agents: [{ ...agent, local_available: true }] }));
+  const installed = vi.fn();
+  render(<OfficialAgentRegistry active onInstalled={installed} />);
+  const search = screen.getByRole("searchbox");
+  fireEvent.change(search, { target: { value: "fixture" } });
+  fireEvent.click(await screen.findByRole("button", { name: "使用本机" }));
+  fireEvent.change(search, { target: { value: "" } });
+  fireEvent.change(search, { target: { value: "fixture" } });
+  expect(await screen.findByRole("button", { name: "正在绑定本机 CLI…" })).toHaveProperty("disabled", true);
+  await act(async () => finish(response({ detail: "Previous search" }, 409)));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByRole("button", { name: "使用本机" })).toHaveProperty("disabled", false);
+  expect(installed).not.toHaveBeenCalled();
+  expect(mocks.fetch.mock.calls.map(([, init]) => init.method ?? "GET")).toEqual(["GET", "POST", "GET"]);
+});
+
+it("still shows the current installation failure after viewing its guide", async () => {
+  let finish!: (value: Response) => void;
+  mocks.open.mockResolvedValue(true);
+  mocks.fetch.mockResolvedValueOnce(response({ agents: [agent] }))
+    .mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }));
+  render(<OfficialAgentRegistry active onInstalled={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "安装" }));
+  fireEvent.click(screen.getByRole("button", { name: "安装指南" }));
+  expect(mocks.open).toHaveBeenCalledExactlyOnceWith(agent.installation_url);
+  await act(async () => finish(response({ detail: "Install failed" }, 502)));
+  expect(screen.getByRole("alert").textContent).toBe("Install failed");
+  expect(screen.getByRole("button", { name: "安装" })).toHaveProperty("disabled", false);
+});
+
 it("allows local binding without a downloadable build and replaces actions when added", async () => {
   const local = { ...agent, id: "local", available: false, local_available: true, unavailable_reason: "No package" };
   const connection = { id: "bound", provider: "acp", name: local.name, registry_agent_id: local.id,
