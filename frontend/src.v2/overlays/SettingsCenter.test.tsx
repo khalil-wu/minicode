@@ -2340,7 +2340,9 @@ describe("SettingsCenter reasoning effort visibility", () => {
     render(<SettingsCenter />);
 
     act(() => useAppStore.getState().setSettingsTab("provider"));
-    expect(await screen.findByRole("button", { name: "api.bbe.to · API 默认" })).toBeTruthy();
+    const activeCard = (await screen.findByRole("button", { name: "api.bbe.to 的操作" })).closest(".provider-card") as HTMLElement;
+    expect(activeCard.dataset.active).toBe("true");
+    expect(within(activeCard).getByRole("status").textContent).toBe("未测试");
     expect(fetchLLMSettingsMock).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("button", { name: "编辑 api.bbe.to" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "编辑 自定义" })).toBeNull();
@@ -2405,12 +2407,17 @@ describe("SettingsCenter reasoning effort visibility", () => {
     render(<SettingsCenter />);
 
     act(() => useAppStore.getState().setSettingsTab("provider"));
-    const activeCard = (await screen.findByRole("button", { name: "api.bbe.to · API 默认" })).parentElement?.parentElement as HTMLElement;
+    const actionsBtn = await screen.findByRole("button", { name: "api.bbe.to 的操作" });
+    const activeCard = actionsBtn.closest(".provider-card") as HTMLElement;
     expect(fetchLLMSettingsMock).toHaveBeenCalledTimes(1);
     expect(activeCard.dataset.active).toBe("true");
     expect(activeCard.classList.contains("provider-card")).toBe(true);
+    expect(within(activeCard).getByRole("status").textContent).toBe("未测试");
     expect(screen.getAllByRole("button", { name: "编辑 api.bbe.to" })).toHaveLength(1);
-    expect(screen.queryByRole("button", { name: "将 api.bbe.to 设为 API 默认" })).toBeNull();
+    fireEvent.click(actionsBtn);
+    expect(screen.getByRole("menuitem", { name: "测试连接" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "切换提供商" })).toBeNull();
+    fireEvent.keyDown(document, { key: "Escape" });
 
     fireEvent.click(screen.getByRole("button", { name: "编辑 api.bbe.to" }));
     expect((screen.getByLabelText("API 格式") as HTMLSelectElement).value).toBe("chat");
@@ -2610,7 +2617,8 @@ describe("SettingsCenter reasoning effort visibility", () => {
     render(<SettingsCenter />);
 
     act(() => useAppStore.getState().setSettingsTab("provider"));
-    fireEvent.click(await screen.findByRole("button", { name: /删除已保存的提供商 OpenRouter/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /OpenRouter 的操作/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "删除网关" }));
     expect(fetchLLMSettingsMock).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "删除" }));
 
@@ -2626,7 +2634,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
       wire_api: "chat",
       clear_api_key: true,
     });
-    await waitFor(() => expect(screen.queryByRole("button", { name: /删除已保存的提供商 OpenRouter/i })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("button", { name: /OpenRouter 的操作/i })).toBeNull());
   });
 
   it("shows explicit API formats for OpenAI and fixed Anthropic Messages", async () => {
@@ -3158,7 +3166,8 @@ describe("SettingsCenter reasoning effort visibility", () => {
     render(<SettingsCenter />);
 
     act(() => useAppStore.getState().setSettingsTab("provider"));
-    fireEvent.click(await screen.findByRole("button", { name: "将 OpenAI 设为 API 默认" }));
+    fireEvent.click(await screen.findByRole("button", { name: "OpenAI 的操作" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "切换提供商" }));
     expect(fetchLLMSettingsMock).toHaveBeenCalledTimes(1);
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalled());

@@ -639,7 +639,8 @@ describe("ProviderTab default provider deletion integration", () => {
     render(<StatefulProviderTab initialPayload={twoProfilePayload} />);
 
     // Open delete confirmation for active default profile Gateway Alpha
-    fireEvent.click(screen.getByRole("button", { name: "删除已保存的提供商 Gateway Alpha" }));
+    fireEvent.click(screen.getByRole("button", { name: "Gateway Alpha 的操作" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "删除网关" }));
     const dialog = await screen.findByTestId("default-provider-delete-dialog");
 
     // Secrets never leak into dialog DOM
@@ -654,7 +655,8 @@ describe("ProviderTab default provider deletion integration", () => {
     expect(mocks.fetchWithTimeout).not.toHaveBeenCalled();
 
     // Reopen, choose Gateway Beta, and confirm atomic DELETE
-    fireEvent.click(screen.getByRole("button", { name: "删除已保存的提供商 Gateway Alpha" }));
+    fireEvent.click(screen.getByRole("button", { name: "Gateway Alpha 的操作" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "删除网关" }));
     const reopened = await screen.findByTestId("default-provider-delete-dialog");
     fireEvent.click(within(reopened).getByRole("button", { name: /切换到/ }));
     const listbox = await screen.findByRole("listbox");
@@ -677,8 +679,10 @@ describe("ProviderTab default provider deletion integration", () => {
 
     // Default badge follows backend receipt; active conversation is NOT mutated!
     await waitFor(() => expect(screen.queryByTestId("default-provider-delete-dialog")).toBeNull());
-    expect((screen.getByRole("button", { name: "Gateway Beta · API 默认" }) as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.queryByRole("button", { name: "删除已保存的提供商 Gateway Alpha" })).toBeNull();
+    const betaRow = screen.getByRole("button", { name: "Gateway Beta 的操作" }).closest(".provider-card") as HTMLElement;
+    expect(betaRow.dataset.active).toBe("true");
+    expect(within(betaRow).getByRole("status").textContent).toBe("未测试");
+    expect(screen.queryByRole("button", { name: "Gateway Alpha 的操作" })).toBeNull();
     expect(mocks.sendClientCommandAwaitResult).not.toHaveBeenCalledWith(
       expect.objectContaining({ type: "llm.config.set" }),
       expect.anything(),
@@ -736,7 +740,8 @@ describe("ProviderTab default provider deletion integration", () => {
     };
 
     render(<StatefulProviderTab initialPayload={blockedPayload} />);
-    fireEvent.click(screen.getByRole("button", { name: "删除已保存的提供商 Gateway Alpha" }));
+    fireEvent.click(screen.getByRole("button", { name: "Gateway Alpha 的操作" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "删除网关" }));
     const dialog = await screen.findByTestId("default-provider-delete-dialog");
     expect(dialog.textContent).toContain("请先添加并保存另一个 API 提供商。");
     expect(dialog.textContent).not.toContain("Avail Only");
@@ -806,7 +811,8 @@ describe("ProviderTab default provider deletion integration", () => {
       );
 
     render(<StatefulProviderTab initialPayload={crossProviderPayload} />);
-    fireEvent.click(screen.getByRole("button", { name: "删除已保存的提供商 Gateway Alpha" }));
+    fireEvent.click(screen.getByRole("button", { name: "Gateway Alpha 的操作" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "删除网关" }));
     const dialog = await screen.findByTestId("default-provider-delete-dialog");
 
     fireEvent.click(within(dialog).getByRole("button", { name: /切换到/ }));
@@ -821,7 +827,9 @@ describe("ProviderTab default provider deletion integration", () => {
     expect(alert.textContent).toContain("[redacted]");
     expect(within(dialog).getByRole("button", { name: /切换到/ }).textContent).toContain("OpenAI Work");
     // Original default card is still intact before retry succeeds
-    expect((screen.getByRole("button", { name: "Gateway Alpha · API 默认" }) as HTMLButtonElement).disabled).toBe(true);
+    const alphaRow = screen.getByRole("button", { name: "Gateway Alpha 的操作" }).closest(".provider-card") as HTMLElement;
+    expect(alphaRow.dataset.active).toBe("true");
+    expect(within(alphaRow).getByRole("status").textContent).toBe("未测试");
 
     // 2nd attempt retries cleanly and applies backend receipt
     fireEvent.click(within(dialog).getByRole("button", { name: "删除" }));
@@ -833,8 +841,10 @@ describe("ProviderTab default provider deletion integration", () => {
     });
 
     await waitFor(() => expect(screen.queryByTestId("default-provider-delete-dialog")).toBeNull());
-    expect((screen.getByRole("button", { name: "OpenAI Work · API 默认" }) as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.queryByRole("button", { name: "删除已保存的提供商 Gateway Alpha" })).toBeNull();
+    const openaiWorkRow = screen.getByRole("button", { name: "OpenAI Work 的操作" }).closest(".provider-card") as HTMLElement;
+    expect(openaiWorkRow.dataset.active).toBe("true");
+    expect(within(openaiWorkRow).getByRole("status").textContent).toBe("未测试");
+    expect(screen.queryByRole("button", { name: "Gateway Alpha 的操作" })).toBeNull();
     expect(mocks.sendClientCommandAwaitResult).not.toHaveBeenCalledWith(
       expect.objectContaining({ type: "llm.config.set" }),
       expect.anything(),
@@ -889,7 +899,8 @@ describe("ProviderTab default provider deletion integration", () => {
       );
 
     render(<StatefulProviderTab initialPayload={crossProviderPayload} />);
-    fireEvent.click(screen.getByRole("button", { name: "删除已保存的提供商 Gateway Alpha" }));
+    fireEvent.click(screen.getByRole("button", { name: "Gateway Alpha 的操作" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "删除网关" }));
     const dialog = await screen.findByTestId("default-provider-delete-dialog");
 
     fireEvent.click(within(dialog).getByRole("button", { name: /切换到/ }));
@@ -911,7 +922,9 @@ describe("ProviderTab default provider deletion integration", () => {
 
     fireEvent.click(within(dialog).getByRole("button", { name: "删除" }));
     await waitFor(() => expect(screen.queryByTestId("default-provider-delete-dialog")).toBeNull());
-    expect((screen.getByRole("button", { name: "OpenAI Work · API 默认" }) as HTMLButtonElement).disabled).toBe(true);
+    const nextActiveRow = screen.getByRole("button", { name: "OpenAI Work 的操作" }).closest(".provider-card") as HTMLElement;
+    expect(nextActiveRow.dataset.active).toBe("true");
+    expect(within(nextActiveRow).getByRole("status").textContent).toBe("未测试");
 
     // In en-US, the same 409 preserves the English backend detail and switches live if locale changes to zh-CN
     const view = render(
@@ -960,7 +973,8 @@ describe("ProviderTab default provider deletion integration", () => {
     );
 
     render(<StatefulProviderTab initialPayload={twoProfilePayload} />);
-    fireEvent.click(screen.getByRole("button", { name: "删除已保存的提供商 Gateway Beta" }));
+    fireEvent.click(screen.getByRole("button", { name: "Gateway Beta 的操作" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "删除网关" }));
     const dialog = await screen.findByRole("dialog");
     expect(screen.queryByTestId("default-provider-delete-dialog")).toBeNull();
     fireEvent.click(within(dialog).getByRole("button", { name: "删除" }));
@@ -1004,7 +1018,8 @@ describe("ProviderTab default provider deletion integration", () => {
     );
 
     render(<StatefulProviderTab initialPayload={legacyPayload} />);
-    fireEvent.click(screen.getByRole("button", { name: "删除已保存的提供商 Legacy Gateway" }));
+    fireEvent.click(screen.getByRole("button", { name: "Legacy Gateway 的操作" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "删除网关" }));
     const dialog = await screen.findByRole("dialog");
     expect(screen.queryByTestId("default-provider-delete-dialog")).toBeNull();
     fireEvent.click(within(dialog).getByRole("button", { name: "删除" }));
