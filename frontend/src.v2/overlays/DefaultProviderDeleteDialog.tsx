@@ -229,12 +229,23 @@ export function collectReplacementProviderCandidates(
   const persistedProfiles = getPersistedProviderProfiles(settingsPayload);
   if (persistedProfiles.size === 0) return [];
 
+  const hasAuthoritativeIds = Array.isArray(settingsPayload?.replacement_profile_ids);
+  const allowedIds = hasAuthoritativeIds
+    ? new Set(
+      settingsPayload!.replacement_profile_ids!
+        .map((id) => normalizeId(id))
+        .filter((id) => isValidProviderProfileId(id)),
+    )
+    : null;
+  if (allowedIds && allowedIds.size === 0) return [];
+
   const seen = new Set<string>();
   const options: ReplacementProviderOption[] = [];
 
   for (const card of cards) {
     const profileId = normalizeId(card.profileId || card.entry?.profile_id);
     if (!profileId || profileId === normalizedTarget || seen.has(profileId)) continue;
+    if (allowedIds && !allowedIds.has(profileId)) continue;
     const persistedSection = persistedProfiles.get(profileId);
     if (!persistedSection) continue;
 
@@ -256,7 +267,21 @@ export function collectReplacementProviderCandidates(
     });
   }
 
-  return options;
+  const labelCounts = new Map<string, number>();
+  for (const option of options) {
+    const key = option.label.trim().toLowerCase();
+    labelCounts.set(key, (labelCounts.get(key) ?? 0) + 1);
+  }
+  return options.map((option) => {
+    const key = option.label.trim().toLowerCase();
+    if ((labelCounts.get(key) ?? 0) <= 1 || option.label === option.profileId) {
+      return option;
+    }
+    return {
+      ...option,
+      label: `${option.label} (${option.profileId})`,
+    };
+  });
 }
 
 export const DefaultProviderDeleteDialog = ({

@@ -94,6 +94,7 @@ export type LLMSettingsPayload = {
   anthropic?: ProviderSection;
   custom?: ProviderSection;
   provider_profiles?: Record<string, ProviderSection>;
+  replacement_profile_ids?: string[];
   provider_history?: ProviderHistoryEntry[];
 };
 
