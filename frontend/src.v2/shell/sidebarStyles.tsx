@@ -62,7 +62,7 @@ export const sessionListWrapStyle: React.CSSProperties = {
   overflowY: "auto",
   overflowX: "hidden",
   minWidth: 0,
-  padding: "4px 0 8px",
+  padding: "8px 0",
   display: "grid",
   gridTemplateColumns: "minmax(0, 1fr)",
   alignContent: "start",
