@@ -1,5 +1,7 @@
 /* @vitest-environment jsdom */
 
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { StrictMode, useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -181,16 +183,20 @@ describe("DefaultProviderDeleteDialog standalone behavior (WX8l.k / xAQI.I)", ()
     );
 
     const dialog = screen.getByRole("dialog");
+    expect(dialog.classList.contains("mc-default-provider-delete-panel")).toBe(true);
     expect(dialog.textContent).toContain("删除 Gateway Alpha？");
-    expect(dialog.textContent).toContain("删除当前提供商前，请先选择替代提供商");
-    expect(dialog.textContent).toContain("保存的配置和凭据将被移除。");
+    expect(dialog.textContent).toContain("删除当前提供商前，请先选择替代提供商。保存的配置和凭据将被移除。");
     const deleteBtn = within(dialog).getByRole("button", { name: "删除" }) as HTMLButtonElement;
     const cancelBtn = within(dialog).getByRole("button", { name: "取消" }) as HTMLButtonElement;
+    expect(cancelBtn.dataset.variant).toBe("secondary");
+    expect(deleteBtn.dataset.variant).toBe("danger");
     const trigger = within(dialog).getByRole("button", { name: /切换到/ }) as HTMLButtonElement;
 
-    // 1. Initial unselected state disables Delete; no synthetic OpenAI option is fabricated.
+    // 1. Initial unselected state disables Delete; trigger shows placeholder + chevron without provider icon.
     expect(deleteBtn.disabled).toBe(true);
     expect(trigger.textContent).toContain("选择提供商");
+    expect(trigger.querySelector(".mc-select-option-icon")).toBeNull();
+    expect(trigger.querySelector("svg")).not.toBeNull();
 
     // 2. Open SelectMenu via keyboard (ArrowDown), check options, select via keyboard.
     trigger.focus();
@@ -209,11 +215,14 @@ describe("DefaultProviderDeleteDialog standalone behavior (WX8l.k / xAQI.I)", ()
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.getByRole("dialog")).toBe(dialog);
 
-    // Re-open with Enter and choose Gateway Beta.
+    // Re-open with Enter and choose Gateway Beta; trigger displays icon + current item + chevron.
     fireEvent.keyDown(trigger, { key: "Enter" });
     const reopened = await screen.findByRole("listbox");
     fireEvent.click(within(reopened).getByRole("option", { name: /Gateway Beta/ }));
     expect(deleteBtn.disabled).toBe(false);
+    expect(trigger.querySelector(".mc-select-option-icon")).not.toBeNull();
+    expect(trigger.querySelector(".mc-select-trigger-label")?.textContent).toBe("Gateway Beta");
+    expect(trigger.querySelectorAll("svg").length).toBeGreaterThanOrEqual(2);
 
     // 3. While in flight: Delete & Cancel disabled, Escape/backdrop ignored, duplicate clicks blocked.
     fireEvent.click(deleteBtn);
@@ -231,6 +240,11 @@ describe("DefaultProviderDeleteDialog standalone behavior (WX8l.k / xAQI.I)", ()
       firstAttempt.reject(new Error("Upstream rejected Bearer sk-live-secret1234567890 at https://user:topsecret@api.invalid"));
     });
     const alert = await within(dialog).findByRole("alert");
+    const description = dialog.querySelector(".mc-default-provider-delete-description")!;
+    const selectorCard = dialog.querySelector(".mc-default-provider-delete-card")!;
+    // Order per 999019 WX8l.k: description -> inline alert -> selector card
+    expect(description.compareDocumentPosition(alert) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(alert.compareDocumentPosition(selectorCard) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(alert.textContent).not.toContain("sk-live-secret1234567890");
     expect(alert.textContent).not.toContain("topsecret");
     expect(alert.textContent).toContain("[redacted]");
@@ -311,7 +325,7 @@ describe("DefaultProviderDeleteDialog standalone behavior (WX8l.k / xAQI.I)", ()
 
     const dialog = await screen.findByTestId("default-provider-delete-dialog");
     expect(dialog.textContent).toContain("Delete Gateway Alpha?");
-    expect(dialog.textContent).toContain("Choose a replacement for your current provider before deleting it");
+    expect(dialog.textContent).toContain("Choose a replacement for your current provider before deleting it. Saved configuration and credentials will be removed.");
     expect(within(dialog).getByRole("button", { name: /Switch to/ }).textContent).toContain("Choose provider");
     expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeTruthy();
     expect(within(dialog).getByRole("button", { name: "Delete" })).toBeTruthy();
@@ -319,8 +333,61 @@ describe("DefaultProviderDeleteDialog standalone behavior (WX8l.k / xAQI.I)", ()
     // Switching app language updates the mounted portal root live
     view.rerender(<LanguageProvider locale="zh-CN"><div /></LanguageProvider>);
     await waitFor(() => expect(dialog.textContent).toContain("删除 Gateway Alpha？"));
-    expect(dialog.textContent).toContain("删除当前提供商前，请先选择替代提供商");
+    expect(dialog.textContent).toContain("删除当前提供商前，请先选择替代提供商。保存的配置和凭据将被移除。");
     expect(within(dialog).getByRole("button", { name: /切换到/ }).textContent).toContain("选择提供商");
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+    await expect(dialogPromise).resolves.toBe(false);
+  });
+
+  it("portals the SelectMenu popover above the modal backdrop, keeps long names truncated inside the form row, and aligns scoped CSS metrics to R9U2.l / krsY.t / dialogAction", async () => {
+    const longName = "Very Long Enterprise API Gateway Provider Name For Narrow Viewport Truncation Check 2026";
+    let dialogPromise!: Promise<boolean>;
+    await act(async () => {
+      dialogPromise = openDefaultProviderDeleteDialog({
+        target: { profileId: "custom-alpha", label: "Gateway Alpha" },
+        candidates: [{ profileId: "custom-long", label: longName, provider: "custom" }],
+        onConfirm: vi.fn(),
+      });
+    });
+
+    const dialog = await screen.findByTestId("default-provider-delete-dialog");
+    const backdropHost = dialog.closest(".mc-service-dialog-backdrop")!.parentElement!;
+    const trigger = within(dialog).getByRole("button", { name: /切换到/ });
+    fireEvent.click(trigger);
+
+    const popover = await screen.findByRole("listbox");
+    expect(popover.classList.contains("mc-default-provider-delete-popover")).toBe(true);
+    // SelectMenu portals directly to document.body after the dialog backdrop host so it is not clipped or obscured.
+    expect(popover.parentElement).toBe(document.body);
+    expect(backdropHost.contains(popover)).toBe(false);
+    expect(backdropHost.compareDocumentPosition(popover) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    fireEvent.click(within(popover).getByRole("option", { name: longName }));
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+    // Selecting an option inside the portaled popover does not dismiss the dialog.
+    expect(screen.getByTestId("default-provider-delete-dialog")).toBe(dialog);
+    expect(trigger.querySelector(".mc-select-option-icon")).not.toBeNull();
+    expect(trigger.querySelector(".mc-select-trigger-label")?.textContent).toBe(longName);
+
+    // Scoped CSS contract: 448px medium form width, 20px padding, 20/28 medium heading,
+    // 20px card radius, mt 20px / gap 12px footer, min-h 36px / px 16px secondary & danger-soft buttons,
+    // and context-menu z-index above dialog backdrop.
+    const css = readFileSync(path.resolve(__dirname, "DefaultProviderDeleteDialog.css"), "utf8");
+    expect(css).toContain("width: min(448px, calc(100vw - 32px));");
+    expect(css).toContain("padding: 20px;");
+    expect(css).toContain("font-size: var(--text-heading-md, 20px);");
+    expect(css).toContain("line-height: 28px;");
+    expect(css).toContain("font-weight: var(--fw-medium, 500);");
+    expect(css).toContain("border-radius: 20px;");
+    expect(css).toContain("overflow: visible;");
+    expect(css).toContain("text-overflow: ellipsis;");
+    expect(css).toContain("margin-top: 20px;");
+    expect(css).toContain("gap: 12px;");
+    expect(css).toContain("min-height: 36px;");
+    expect(css).toContain("padding: 0 16px;");
+    expect(css).toContain("z-index: var(--z-context-menu, 1250);");
+    expect(css).toContain("var(--color-background-danger-soft-alpha)");
 
     fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
     await expect(dialogPromise).resolves.toBe(false);

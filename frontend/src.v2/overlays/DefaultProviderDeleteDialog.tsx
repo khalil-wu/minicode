@@ -4,8 +4,12 @@
  * Upstream reference: ChatGPT 26.1218.51550 webview.asar:
  * - 999019.448739ec49.js (WX8l.k): replacement selector starts unselected,
  *   Delete disabled until a valid replacement is chosen, Cancel/Esc blocked
- *   only while in flight, failure keeps dialog open with inline alert for retry.
- * - 184594.1ededd1c05.js (xAQI.I): atomic switch + delete in a single write.
+ *   only while in flight, failure keeps dialog open with inline alert before
+ *   the selector card for retry.
+ * - 182679.127b0c668f.js (R9U2.l form/medium 448px, xqfF body 20px padding &
+ *   mt-5/gap-3 footer, krsY.t rounded-[20px] form card, CqHs.i split row).
+ * - 184594.1ededd1c05.js (xAQI.I atomic switch+delete, d9AY.j ghostActive menu).
+ * - 953835.37b8cf3858.js (mIrB.$ dialogAction min-h-9 px-4 secondary/danger).
  * - Desktop locale keys: settings.gateways.delete.{title,replace,choose,switchTo,button}.
  *
  * MiniCode adaptation: candidates are strictly real persisted custom/openai/anthropic
@@ -350,6 +354,24 @@ export const DefaultProviderDeleteDialog = ({
     "删除",
   );
 
+  const joinSentences = (first: string, second: string): string => {
+    const lead = first.trim();
+    const tail = second.trim();
+    if (!lead) return tail;
+    if (!tail) return lead;
+    if (isZh) {
+      return /[。！？.!?]$/.test(lead) ? `${lead}${tail}` : `${lead}。${tail}`;
+    }
+    return /[.!?。！？]$/.test(lead) ? `${lead} ${tail}` : `${lead}. ${tail}`;
+  };
+
+  const replaceDescription = joinSentences(
+    replaceMessage,
+    isZh
+      ? "保存的配置和凭据将被移除。"
+      : "Saved configuration and credentials will be removed.",
+  );
+
   const handleDismiss = () => {
     if (busyRef.current) return;
     onClose();
@@ -416,70 +438,75 @@ export const DefaultProviderDeleteDialog = ({
         aria-labelledby={titleId}
         aria-describedby={descId}
         tabIndex={-1}
-        className="mc-dialog-panel mc-service-dialog-panel"
+        className="mc-dialog-panel mc-service-dialog-panel mc-default-provider-delete-panel"
         data-testid="default-provider-delete-dialog"
         onClick={(event) => event.stopPropagation()}
         onKeyDown={handleKeyDown}
       >
-        <div id={titleId} className="mc-service-dialog-title">{dialogTitle}</div>
-
         {hasCandidates ? (
           <form className="mc-default-provider-delete-form" onSubmit={handleSubmit}>
-            <div id={descId} className="mc-service-dialog-message">
-              {replaceMessage}
-              {" "}
-              {isZh
-                ? "保存的配置和凭据将被移除。"
-                : "Saved configuration and credentials will be removed."}
+            <div className="mc-default-provider-delete-header">
+              <div id={titleId} className="mc-default-provider-delete-title">{dialogTitle}</div>
+              <p id={descId} className="mc-default-provider-delete-description">
+                {replaceDescription}
+              </p>
             </div>
 
             {error && (
-              <div className="mc-service-dialog-error" role="alert">
+              <div className="mc-default-provider-delete-error" role="alert">
                 {error}
               </div>
             )}
 
-            <div className="mc-default-provider-delete-field">
-              <label htmlFor={selectId} className="mc-default-provider-delete-label">
-                {switchToLabel}
-              </label>
-              <SelectMenu
-                id={selectId}
-                ariaLabel={switchToLabel}
-                className="settings-select settings-select-regular"
-                value={replacementId}
-                selectedLabel={selectedOption?.label ?? chooseLabel}
-                disabled={busy}
-                optionDescriptions={optionDescriptions}
-                renderOptionIcon={(value) => {
-                  const matched = validCandidates.find((option) => option.profileId === value);
-                  return matched ? (
-                    <ModelBrandIcon
-                      entity="provider"
-                      provider={`${matched.provider || "custom"} ${matched.label} ${matched.websiteUrl || ""}`}
-                      websiteUrl={matched.websiteUrl}
-                      size={16}
-                    />
-                  ) : null;
-                }}
-                onValueChange={(nextValue) => {
-                  setReplacementId(nextValue);
-                  setError("");
-                }}
-              >
-                {validCandidates.map((option) => (
-                  <option key={option.profileId} value={option.profileId}>
-                    {option.label}
-                  </option>
-                ))}
-              </SelectMenu>
+            <div className="mc-default-provider-delete-section">
+              <div className="mc-default-provider-delete-card">
+                <div className="mc-default-provider-delete-row">
+                  <label htmlFor={selectId} className="mc-default-provider-delete-label">
+                    {switchToLabel}
+                  </label>
+                  <div className="mc-default-provider-delete-control">
+                    <SelectMenu
+                      id={selectId}
+                      ariaLabel={switchToLabel}
+                      className="settings-select settings-select-regular mc-default-provider-delete-select"
+                      popoverClassName="mc-default-provider-delete-popover"
+                      align="end"
+                      value={replacementId}
+                      selectedLabel={selectedOption?.label ?? chooseLabel}
+                      disabled={busy}
+                      optionDescriptions={optionDescriptions}
+                      renderOptionIcon={(value) => {
+                        const matched = validCandidates.find((option) => option.profileId === value);
+                        return matched ? (
+                          <ModelBrandIcon
+                            entity="provider"
+                            provider={`${matched.provider || "custom"} ${matched.label} ${matched.websiteUrl || ""}`}
+                            websiteUrl={matched.websiteUrl}
+                            size={16}
+                          />
+                        ) : null;
+                      }}
+                      onValueChange={(nextValue) => {
+                        setReplacementId(nextValue);
+                        setError("");
+                      }}
+                    >
+                      {validCandidates.map((option) => (
+                        <option key={option.profileId} value={option.profileId}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </SelectMenu>
+                  </div>
+                </div>
+              </div>
             </div>
 
-            <div className="mc-service-dialog-actions">
+            <div className="mc-service-dialog-actions mc-default-provider-delete-actions">
               <button
                 type="button"
                 className="mc-dialog-btn"
-                data-variant="ghost"
+                data-variant="secondary"
                 disabled={busy}
                 onClick={handleDismiss}
               >
@@ -497,24 +524,27 @@ export const DefaultProviderDeleteDialog = ({
             </div>
           </form>
         ) : (
-          <>
-            <div id={descId} className="mc-service-dialog-message" role="status">
-              {isZh
-                ? "请先添加并保存另一个 API 提供商。"
-                : "Add and save another API provider first."}
+          <div className="mc-default-provider-delete-form">
+            <div className="mc-default-provider-delete-header">
+              <div id={titleId} className="mc-default-provider-delete-title">{dialogTitle}</div>
+              <p id={descId} className="mc-default-provider-delete-description" role="status">
+                {isZh
+                  ? "请先添加并保存另一个 API 提供商。"
+                  : "Add and save another API provider first."}
+              </p>
             </div>
-            <div className="mc-service-dialog-actions">
+            <div className="mc-service-dialog-actions mc-default-provider-delete-actions">
               <button
                 type="button"
                 className="mc-dialog-btn"
-                data-variant="primary"
+                data-variant="secondary"
                 autoFocus
                 onClick={handleDismiss}
               >
                 {t("关闭")}
               </button>
             </div>
-          </>
+          </div>
         )}
       </div>
     </div>
