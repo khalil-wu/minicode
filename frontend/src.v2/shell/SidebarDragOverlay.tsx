@@ -1,3 +1,4 @@
+import { ThreadBubbleIcon } from "../components/ThreadBubbleIcon";
 import { useMemo, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { DragOverlay, type Modifier } from "@dnd-kit/core";
@@ -65,9 +66,7 @@ export function SidebarDragOverlay({ scope, thread, batch, children }: {
 export function SidebarThreadDragPreview({ title }: { title: string }) {
   return <div className="mc-sidebar-thread-drag-preview">
     <span>
-      <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="false">
-        <path d="M13.475 8c0-2.8125-2.425-5.1375-5.475-5.1375-3.05 0-5.475 2.325-5.475 5.1375 0 1.1375 0.45 1.8875 1.025 3.0125 0.075 0.1375 0.0875 0.2875 0.0625 0.4375l-0.275 1.1875 1.2875-0.325 0.1125-0.025c0.075 0 0.15 0 0.225 0.025l0.1125 0.0375 0.3625 0.175c0.85 0.375 1.65 0.6125 2.5625 0.6125 3.05 0 5.475-2.325 5.475-5.1375zM14.525 8c0 3.45-2.95 6.1875-6.525 6.1875-1.2125 0-2.2375-0.3625-3.25-0.825l-1.7625 0.45c-0.475 0.125-0.9125-0.3-0.8125-0.775l0.375-1.675c-0.5125-1-1.075-1.975-1.075-3.3625 0-3.45 2.95-6.1875 6.525-6.1875 3.575 0 6.525 2.7375 6.525 6.1875z" fill="currentColor" />
-      </svg>
+      <ThreadBubbleIcon />
     </span>
     <span className="truncate">{title}</span>
   </div>;
