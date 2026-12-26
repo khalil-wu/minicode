@@ -981,3 +981,78 @@ it("clears stale connection test and discovery state across add, restored draft,
   expect(screen.queryByText(/已获取 1 个候选模型/)).toBeNull();
   expect(screen.getByRole("textbox", { name: "beta 实际请求模型" })).toBeTruthy();
 });
+
+it("keeps model mapping DOM nodes mounted when committing a model ID on blur so Tab reaches context window without losing multi-row data", async () => {
+  const emptyPayload: LLMSettingsPayload = { provider: "custom", active_model: "", provider_history: [] };
+  render(<ProviderTab selectedProvider="custom" settingsPayload={emptyPayload} settingsPayloadRef={{ current: emptyPayload }} onProviderChange={vi.fn()} />);
+
+  fireEvent.click(screen.getByRole("button", { name: "添加提供商", exact: true }));
+  fireEvent.click(screen.getByRole("button", { name: "添加模型" }));
+
+  const firstIdInput = screen.getByPlaceholderText("实际请求模型 ID") as HTMLInputElement;
+  const firstRow = firstIdInput.closest(".provider-model-mapping")!;
+  const firstContextInput = firstRow.querySelector('input[type="number"]') as HTMLInputElement;
+
+  // Type model ID, then simulate Tab (blur -> browser moves focus to sibling context input).
+  firstIdInput.focus();
+  fireEvent.change(firstIdInput, { target: { value: "local-chat-mini" } });
+  fireEvent.blur(firstIdInput, { relatedTarget: firstContextInput });
+  firstContextInput.focus();
+
+  // Exact same row and inputs must remain mounted (no React key remount dropping focus to document.body).
+  expect(firstIdInput.isConnected).toBe(true);
+  expect(firstContextInput.isConnected).toBe(true);
+  expect(document.activeElement).toBe(firstContextInput);
+  expect(screen.getByRole("textbox", { name: "local-chat-mini 实际请求模型" })).toBe(firstIdInput);
+  expect(screen.getByRole("spinbutton", { name: "local-chat-mini 上下文窗口" })).toBe(firstContextInput);
+
+  // Enter context window, Shift+Tab back to model ID, verify round-trip works on same mounted node.
+  fireEvent.change(firstContextInput, { target: { value: "65536" } });
+  fireEvent.blur(firstContextInput, { relatedTarget: firstIdInput });
+  firstIdInput.focus();
+  expect(document.activeElement).toBe(firstIdInput);
+  expect(firstIdInput.value).toBe("local-chat-mini");
+  expect(firstContextInput.value).toBe("65536");
+
+  // Renaming an existing row preserves its context window and keeps a second row untouched.
+  fireEvent.click(screen.getByRole("button", { name: "添加模型" }));
+  const inputs = screen.getAllByPlaceholderText("实际请求模型 ID") as HTMLInputElement[];
+  const secondIdInput = inputs[1];
+  const secondRow = secondIdInput.closest(".provider-model-mapping")!;
+  const secondContextInput = secondRow.querySelector('input[type="number"]') as HTMLInputElement;
+  fireEvent.change(secondIdInput, { target: { value: "local-chat-pro" } });
+  fireEvent.blur(secondIdInput, { relatedTarget: secondContextInput });
+  fireEvent.change(secondContextInput, { target: { value: "131072" } });
+
+  fireEvent.change(firstIdInput, { target: { value: "local-chat-mini-v2" } });
+  fireEvent.blur(firstIdInput, { relatedTarget: firstContextInput });
+  expect(firstIdInput.isConnected).toBe(true);
+  expect(firstContextInput.isConnected).toBe(true);
+  expect((screen.getByRole("spinbutton", { name: "local-chat-mini-v2 上下文窗口" }) as HTMLInputElement).value).toBe("65536");
+  expect((screen.getByRole("spinbutton", { name: "local-chat-pro 上下文窗口" }) as HTMLInputElement).value).toBe("131072");
+
+  // Attempting to rename row 2 to a duplicate ID reverts without remounting or clobbering row 1.
+  fireEvent.change(secondIdInput, { target: { value: "local-chat-mini-v2" } });
+  fireEvent.blur(secondIdInput);
+  expect(secondIdInput.isConnected).toBe(true);
+  expect(secondIdInput.value).toBe("local-chat-pro");
+  expect((screen.getByRole("spinbutton", { name: "local-chat-pro 上下文窗口" }) as HTMLInputElement).value).toBe("131072");
+});
+
+it("removes section-heading dividers and tightens add-form spacing inside ProviderTab", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { resolve } = await import("node:path");
+  const css = readFileSync(resolve(process.cwd(), "src.v2/overlays/ProviderTab.css"), "utf8");
+
+  expect(css).toMatch(/\.provider-settings\s+\.provider-settings-detail\s+\.settings-section-heading\s*\{[^}]*min-height:\s*0;[^}]*padding-bottom:\s*0;[^}]*border-bottom:\s*0;/s);
+  expect(css).toMatch(/\.provider-form-pair\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:/s);
+  expect(css).toMatch(/@container\s*\(max-width:\s*520px\)\s*\{[\s\S]*?\.provider-form-pair,\s*\.provider-form-pair-provider,\s*\.provider-form-pair-auth\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);/);
+
+  const emptyPayload: LLMSettingsPayload = { provider: "custom", active_model: "", provider_history: [] };
+  render(<ProviderTab selectedProvider="custom" settingsPayload={emptyPayload} settingsPayloadRef={{ current: emptyPayload }} onProviderChange={vi.fn()} />);
+
+  fireEvent.click(screen.getByRole("button", { name: "添加提供商", exact: true }));
+  const detail = screen.getByRole("region");
+  expect(detail.querySelectorAll('.settings-section-heading[data-divider="true"]')).toHaveLength(0);
+  expect(detail.querySelectorAll(".provider-form-pair").length).toBeGreaterThanOrEqual(2);
+});
