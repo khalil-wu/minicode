@@ -30,6 +30,14 @@ type OptionEntry =
 const options = (tab: Tab, entries: OptionEntry[]): SettingsOption[] =>
   entries.map(([title, description, keywords, meta]) => ({ tab, title, description, keywords, ...meta }));
 
+// 139892.6783df5362.js, VqFf.z is shared by the catalog and sPQ7.F's group heading.
+export const VIEWER_FILES_SETTING = {
+  tab: "fileTypeHandlers", settingId: "file-handlers-files", titleId: "settings.viewers.files",
+  descriptionId: "settings.viewers.filesDescription", title: "文件", enTitle: "Files",
+  description: "选择一个插件，用于打开特定扩展名的文件。", enDescription: "Choose a plugin to open files with a particular extension.",
+  keywords: "viewers file type handlers extensions plugin 查看器 文件类型 扩展名 插件 处理程序",
+} as const satisfies SettingsOption;
+
 // 323384.df36200833.js, GocZ.GI and GocZ.k8. Search includes every choice,
 // while the filter in fwVb only matches the currently selected shortcut.
 export const EXTERNAL_BROWSER_SHORTCUT_SETTING = {
@@ -312,8 +320,8 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
     ["已安装插件", "查看能力包并管理启用状态。", "插件 安装 卸载"],
     ["插件来源", "添加或移除插件市场来源。", "github git 来源"],
   ]),
+  VIEWER_FILES_SETTING,
   ...options("fileTypeHandlers", [
-    ["文件", "选择用于打开特定扩展名文件的插件。", "viewers file type handlers extensions plugin 查看器 文件类型 扩展名 插件 处理程序"],
     ["URL", "选择用于打开特定来源链接的插件。", "viewers url origin deep link plugin 查看器 链接 来源 插件"],
   ]),
   ...options("advanced", [

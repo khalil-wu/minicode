@@ -25,6 +25,7 @@ import {
 } from "../lib/plugin-viewer-store";
 import { SettingsHostIcon } from "./SettingsHostIcon";
 import { SettingsSourceIcon } from "./SettingsSourceIcon";
+import { VIEWER_FILES_SETTING } from "./settingsSearch";
 import "./FileTypeHandlersTab.css";
 
 function RetryButton({ pending, onRetry, describedBy }: {
@@ -305,6 +306,7 @@ export const FileTypeHandlersTab = ({ active = true }: { active?: boolean }) => 
 
   const showCatalogLoading =
     catalogState.isPending && catalogState.catalog.fileViewers.length === 0;
+  const filesTitle = formatMessage({ id: VIEWER_FILES_SETTING.titleId });
   const showFilesSection =
     extensions.length > 0 || catalogState.isError || showCatalogLoading;
   const showUrlsSection = urlEntries.length > 0;
@@ -353,10 +355,17 @@ export const FileTypeHandlersTab = ({ active = true }: { active?: boolean }) => 
           className="file-type-handlers-section"
           data-settings-section="file-type-handlers-files"
         >
-          <header className="settings-section-heading">
-            <div className="settings-section-title">{formatMessage({ id: "settings.viewers.files" })}</div>
-            <p className="settings-section-description">{formatMessage({ id: "settings.viewers.filesDescription" })}</p>
-          </header>
+          <div
+            className="settings-section-heading"
+            id={VIEWER_FILES_SETTING.settingId}
+            data-settings-search-entry={VIEWER_FILES_SETTING.settingId}
+            role="group"
+            aria-label={filesTitle}
+            tabIndex={-1}
+          >
+            <div className="settings-section-title">{filesTitle}</div>
+            <p className="settings-section-description">{formatMessage({ id: VIEWER_FILES_SETTING.descriptionId })}</p>
+          </div>
           <div className="settings-card">
             {extensions.map((extension) => (
               <FileExtensionRow
