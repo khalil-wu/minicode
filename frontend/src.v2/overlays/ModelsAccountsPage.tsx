@@ -67,6 +67,7 @@ export const ModelsAccountsPage = memo(function ModelsAccountsPage() {
   const request = useRef<AbortController | null>(null);
   const [loadState, setLoadState] = useState<"idle" | "loading" | "ready" | "error">("idle");
   const [loadError, setLoadError] = useState("");
+  const [apiHeaderActions, setApiHeaderActions] = useState<HTMLDivElement | null>(null);
   const exit = useCallback(() => visitNavigationRoot("home"), []);
   useEscapeKey(exit, active, pageRef);
 
@@ -157,12 +158,13 @@ export const ModelsAccountsPage = memo(function ModelsAccountsPage() {
               </Suspense>
             </section>
             <section className="settings-group" aria-label={t("API 服务")}>
-              <header className="settings-section-heading">
+              <header className="settings-section-heading models-api-header">
                 <h2 className="settings-group-title">{t("API 服务")}</h2>
                 <p className="settings-section-description">{t(binding
                   ? "保存配置仅更新 API 服务；已登录订阅账号与 API 模型可在输入框模型栏随时切换。"
                   : conversationId && (!official.selection || official.error) ? "当前对话账号尚未确认，保存仅更新 API 配置；已登录账号可在输入框模型栏切换。"
                   : "设为默认 API 服务；保存配置会应用到当前 API 对话，授权的订阅模型可直接从输入框切换。")}</p>
+                <div ref={setApiHeaderActions} className="models-api-header-actions" />
               </header>
               {loadState === "error" && <div className="settings-load-state" data-tone="danger" role="alert">
                 {!payload && <span className="settings-load-state-icon" aria-hidden="true"><ServerOff /></span>}
@@ -176,7 +178,8 @@ export const ModelsAccountsPage = memo(function ModelsAccountsPage() {
               {payload && <Suspense fallback={<div className="settings-load-state" role="status">{t("正在加载模型设置")}</div>}>
                 <ProviderTab selectedProvider={provider} settingsPayload={payload} settingsPayloadRef={payloadRef}
                   onProviderChange={setProvider} onSettingsPayloadChange={receiveSaved} searchTarget={searchTarget ?? undefined} isActive={active}
-                  applyToConversation={!conversationId || Boolean(official.selection && !official.error && !binding)} />
+                  applyToConversation={!conversationId || Boolean(official.selection && !official.error && !binding)}
+                  headerActionsContainer={apiHeaderActions} />
               </Suspense>}
             </section>
           </div>

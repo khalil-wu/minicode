@@ -1,3 +1,99 @@
+/* ChatGPT 26.1218.51550, webview.asar: 999019.448739ec49.js
+   (settings.gateways.add.button inside et.X.Header actions) and
+   102377.35a61144c2.js (yPHX.X.Header: justify-between gap-4, title/subtitle
+   column, centered right-side actions). */
+.settings-center-main[data-settings-panel] .models-accounts-body > .settings-group > .settings-section-heading.models-api-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 16px;
+  row-gap: 2px;
+  align-items: center;
+}
+
+.settings-center-main[data-settings-panel] .models-accounts-body > .settings-group > .settings-section-heading.models-api-header:has(> .models-api-header-actions:empty) {
+  grid-template-columns: minmax(0, 1fr);
+  column-gap: 0;
+}
+
+.settings-center-main[data-settings-panel] .models-api-header > .settings-group-title {
+  grid-column: 1;
+  grid-row: 1;
+  min-width: 0;
+}
+
+.settings-center-main[data-settings-panel] .models-api-header > .settings-section-description {
+  grid-column: 1;
+  grid-row: 2;
+  min-width: 0;
+}
+
+.models-api-header-actions {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  align-self: center;
+  flex-shrink: 0;
+}
+
+.models-api-header-actions:empty {
+  display: none;
+}
+
+/* Match ProviderTab toolbar pill styling when portaled outside .provider-settings. */
+.models-api-header-actions .settings-action-button.provider-add-button {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 8px;
+  gap: 4px;
+  justify-content: center;
+  flex-shrink: 0;
+  white-space: nowrap;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  color: var(--text-primary);
+  background: color-mix(in oklab, var(--text-primary) 5%, transparent);
+  font-size: var(--text-chrome);
+  font-weight: var(--fw-regular);
+  line-height: 18px;
+}
+
+.models-api-header-actions .settings-action-button.provider-add-button:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--text-primary) 10%, transparent);
+}
+
+.models-api-header-actions .settings-action-button.provider-add-button:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.models-api-header-actions .settings-action-button.provider-add-button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.models-api-header-actions .settings-action-button.provider-add-button > svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+@media (max-width: 760px) {
+  .settings-center-main[data-settings-panel] .models-accounts-body > .settings-group > .settings-section-heading.models-api-header {
+    grid-template-columns: minmax(0, 1fr);
+    column-gap: 0;
+  }
+
+  .models-api-header-actions {
+    grid-column: 1;
+    grid-row: 3;
+    justify-content: flex-start;
+    margin-top: 6px;
+  }
+}
+
 /* Native setting row scale: AWNZ compact/nested, ZEx5 settings surfaces. */
 .provider-settings {
   min-width: 0;
