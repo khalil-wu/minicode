@@ -912,6 +912,39 @@ describe("complete source workbench presentation", () => {
     await waitFor(() => expect(fixture.openFile).toHaveBeenLastCalledWith(expect.objectContaining({ path: "next.txt", preserveFocus: false })));
   });
 
+  it("keeps newer chat focus when a hidden source reopens with multiple files and an Explorer request", async () => {
+    const ready = { workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 42, presentationId: "first" };
+    const restored = { ...ready, presentationId: "second" };
+    fixture.show.mockResolvedValueOnce(ready).mockResolvedValue(restored);
+    const chatInputEpoch = { current: 0 };
+    const frame = (visible = true) => <NativeVSCodeWorkbench workspaceRoot="/workspace" visible={visible} chatInputEpoch={chatInputEpoch} />;
+    const view = render(frame());
+    await waitFor(() => expect(fixture.folderRequestListener).toBeTypeOf("function"));
+    let finish!: (state: unknown) => void;
+    fixture.resize.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; })).mockResolvedValue(restored);
+    fixture.state.editorOpenRequests = ["more.txt", "extra.txt"].map(path => ({ id: path, path, preview: false, preserveFocus: false }));
+    fixture.state.activeEditorOpenRequestId = "extra.txt";
+    fixture.state.fileTreeRevealRequests = [{ id: "reveal", path: "draft.txt", kind: "file", workspaceRoot: "/workspace" }];
+    view.rerender(frame());
+    await waitFor(() => expect(finish).toBeTypeOf("function"));
+    chatInputEpoch.current++;
+    view.rerender(frame(false));
+    view.rerender(frame());
+    await waitFor(() => expect(fixture.folderRequestListener).toBeTypeOf("function"));
+    expect(fixture.openFile).not.toHaveBeenCalled();
+    await act(async () => finish(ready));
+    await waitFor(() => expect(fixture.state.fileTreeRevealRequests).toEqual([]));
+    expect(fixture.state.editorOpenRequests).toEqual([]);
+    expect(fixture.openFile.mock.calls.map(([intent]) => intent)).toEqual([
+      expect.objectContaining({ path: "more.txt", preserveFocus: true }),
+      expect.objectContaining({ path: "extra.txt", preserveFocus: true }),
+      { workspaceRoot: "/workspace", path: "draft.txt", revealInExplorer: true, preserveFocus: true },
+    ]);
+    expect(fixture.resize).toHaveBeenLastCalledWith(expect.objectContaining({
+      presentation: expect.objectContaining({ id: "second", waitForSourcePage: true }),
+    }));
+  });
+
   it("requests original startup only for the file queue and serializes a reveal behind the selected file", async () => {
     const ready = { workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 42, presentationId: "retained-source" };
     fixture.show.mockResolvedValue(ready);
