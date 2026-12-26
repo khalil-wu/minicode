@@ -678,6 +678,12 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     void read().catch(() => { if (!owner.disposed && record.sourcePage === page && !contents.isDestroyed()) log("The original Code folder navigation stopped."); });
   }
 
+  // Startup, file commands and native menus can complete after another
+  // window has become active. Only restore focus in the current window.
+  function canRestoreFocus(win) {
+    return !win.isDestroyed?.() && win.isFocused?.() !== false;
+  }
+
   function setInputSurface(win, surface) {
     if (surface !== "chat" && surface !== "workbench") throw new TypeError("Code input surface must be chat or workbench.");
     if (!win || win.isDestroyed?.()) return;
@@ -1370,7 +1376,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     record.visible = visible;
     owner.active = record;
     setTitlebarHeight(owner.win, record.chrome ? record.chrome.height * (record.contents.getZoomFactor?.() || 1) : null);
-    if (visible && restoreFocus && getInputSurface(owner.win) === "workbench") record.contents.focus();
+    if (visible && restoreFocus && canRestoreFocus(owner.win) && getInputSurface(owner.win) === "workbench") record.contents.focus();
   }
 
   function stopProcess(record) {
@@ -1555,8 +1561,8 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       record.contents.on("focus", () => {
         // Like NativeHostService.onDidChangeFocus, recheck current focus when
         // the event arrives. Another window or the parent chat may now own it.
-        if (getActiveWebContents(owner.win) !== record.contents || owner.win.isDestroyed?.()
-          || owner.win.isFocused?.() === false || record.contents.isFocused?.() === false) return;
+        if (getActiveWebContents(owner.win) !== record.contents || !canRestoreFocus(owner.win)
+          || record.contents.isFocused?.() === false) return;
         setInputSurface(owner.win, "workbench");
       });
       record.contents.on("render-process-gone", (_event, details) => {
@@ -1900,7 +1906,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     try { await raceOwner(executeOriginalContents(contents, script), owner.controller.signal); }
     catch { throw new Error(reveal ? "Unable to reveal the resource in the original Code Explorer." : "Unable to open the file in the original Code workbench."); }
     assertCurrent();
-    if (request.preserveFocus !== true) { setInputSurface(win, "workbench"); contents.focus(); }
+    if (request.preserveFocus !== true && canRestoreFocus(win)) { setInputSurface(win, "workbench"); contents.focus(); }
     return publicState(record);
   }
 
@@ -2088,7 +2094,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
 
   function focus(win) {
     const contents = getActiveWebContents(win);
-    if (!contents) return false;
+    if (!contents || !canRestoreFocus(win)) return false;
     contents.focus();
     return true;
   }
