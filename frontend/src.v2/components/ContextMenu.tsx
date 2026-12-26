@@ -66,7 +66,8 @@ interface ContextMenuProps {
 
 type MenuSurfaces = Map<HTMLElement, (() => void) | undefined>;
 
-export const ContextMenu = ({ items, position, onClose, onEscape, id, ariaLabel, className, style, itemFontSize, returnFocusTo, anchor, side = "bottom", align = "end", alignOffset = 0, focusFirst = false, initialFocus = focusFirst ? "first" : undefined, escapeBehavior = "dismiss", compactDropdown, pointAnchor, loopTab = false }: ContextMenuProps) => {
+export const ContextMenu = ({ items, position, onClose, onEscape, id, ariaLabel, className, style, itemFontSize, returnFocusTo, anchor, side = "bottom", align, alignOffset = 0, focusFirst = false, initialFocus = focusFirst ? "first" : undefined, escapeBehavior = "dismiss", compactDropdown, pointAnchor, loopTab = false }: ContextMenuProps) => {
+  const resolvedAlign = align ?? (compactDropdown ? "start" : "end");
   const visible = usePanelVisible();
   const surfaces = useRef<MenuSurfaces>(new Map());
   const surfaceRef = useRef<HTMLDivElement>(null);
@@ -161,13 +162,16 @@ export const ContextMenu = ({ items, position, onClose, onEscape, id, ariaLabel,
     if (restoreOnSelect.current ? dismiss() : closeMenu()) item.onClick?.(event);
   };
   return visible ? createPortal(<MenuSurface items={items} position={position} surfaces={surfaces.current} onDismiss={escapeMenu} onSelect={select}
-    id={id} ariaLabel={ariaLabel} className={className} style={style} itemFontSize={itemFontSize} trigger={anchor} side={side} align={align} alignOffset={alignOffset} initialFocus={initialFocus} compactDropdown={!!compactDropdown} pointAnchor={pointAnchor} loopTab={loopTab} surfaceRef={surfaceRef} />, document.body) : null;
+    id={id} ariaLabel={ariaLabel} className={className} style={style} itemFontSize={itemFontSize} trigger={anchor} side={side} align={resolvedAlign} alignOffset={alignOffset} initialFocus={initialFocus} compactDropdown={!!compactDropdown} pointAnchor={pointAnchor} loopTab={loopTab} surfaceRef={surfaceRef} />, document.body) : null;
 };
 
 const surfaceStyle: CSSProperties = {
   position: "fixed", zIndex: "var(--z-context-menu)",
   maxWidth: "calc(100vw - 16px)",
   maxHeight: "calc(100dvh - 16px)", overflowY: "auto", padding: "4px", outline: "none",
+  // Keep initial and reactive placement synchronous even when global
+  // reduced-motion collapses all transition-durations to 0.01ms.
+  transitionProperty: "none",
 };
 
 type Point = { x: number; y: number };
@@ -190,9 +194,9 @@ const containsPoint = (point: Point, polygon: Point[]) => {
   return inside;
 };
 
-// ChatGPT 26.1212.21740, TlQv → JJIm → C44c / Yln5. Popper snaps its wrapper
-// to device pixels before MenuList's 1px margin or auto submenu margins apply.
-function placeCompactDropdown(rect: DOMRect, width: number, height: number, flyout: boolean) {
+// ChatGPT 26.1212.21740, TlQv → JJIm → C44c / Yln5 (and 999019 WX8l → 182679 G6yb align="end").
+// Popper snaps its wrapper to device pixels before MenuList's 1px margin or auto submenu margins apply.
+function placeCompactDropdown(rect: DOMRect, width: number, height: number, flyout: boolean, align: "start" | "end" = "start", alignOffset = 0) {
   const ratio = window.devicePixelRatio || 1;
   const snap = (value: number) => Math.round(value * ratio) / ratio;
   if (flyout) {
@@ -209,7 +213,8 @@ function placeCompactDropdown(rect: DOMRect, width: number, height: number, flyo
   const bottom = window.innerHeight - rect.bottom - 6;
   const top = rect.top - 6;
   const flip = bottom < wrapperHeight + 4 && top > bottom;
-  const x = Math.max(6, Math.min(rect.left, window.innerWidth - 6 - wrapperWidth));
+  const targetX = align === "end" ? rect.right - wrapperWidth - alignOffset : rect.left + alignOffset;
+  const x = Math.max(6, Math.min(targetX, window.innerWidth - 6 - wrapperWidth));
   const y = flip ? rect.top - 4 - wrapperHeight : rect.bottom + 4;
   return { x: snap(x) + 1, y: snap(y) + 1, side: flip ? "top" as const : "bottom" as const };
 }
@@ -308,11 +313,25 @@ function MenuSurface({ items, position, anchor, trigger, compactDropdown, pointA
     shiftPointerRef.current = null;
     rejectedClickRef.current = null;
   };
+  const captureLayout = () => {
+    const nextLayout = new Map<string, { index: number; top: number }>();
+    entries.forEach((entry, idx) => {
+      if (entry.item.separator || entry.item.sectionHeader || entry.item.content) return;
+      const el = buttonRefs.current.get(entry.key);
+      if (!el) return;
+      nextLayout.set(entry.key, { index: idx, top: el.getBoundingClientRect().top });
+    });
+    prevLayoutRef.current = nextLayout;
+  };
   const pointerMovedSinceShift = (clientX: number, clientY: number) => {
     if (shiftPointerRef.current === null) return false;
     return Math.hypot(clientX - shiftPointerRef.current.x, clientY - shiftPointerRef.current.y) >= 2;
   };
   const recordPointerMove = (clientX: number, clientY: number) => {
+    const hadIntent = pointerPosRef.current.seen || hoveredKeyRef.current !== null || pressedRef.current !== null;
+    // Snapshot live row positions when the pointer first engages the menu so
+    // initial placement or entrance motion settled beforehand cannot trip a shift.
+    if (!hadIntent) captureLayout();
     pointerPosRef.current = { x: clientX, y: clientY, seen: true };
     if (shiftedKeysRef.current.size > 0 && pointerMovedSinceShift(clientX, clientY)) {
       clearDisplacementShield();
@@ -404,6 +423,57 @@ function MenuSurface({ items, position, anchor, trigger, compactDropdown, pointA
     if (hover.current && (!hoverItem?.submenu || hoverItem.disabled)) clearHover();
     if (submenu && (!submenuEntry?.item.submenu || submenuEntry.item.disabled)) setSubmenu(null);
   }, [items, submenu, entries, submenuEntry]);
+
+  // Adjust position to stay within viewport before measuring row displacement.
+  useLayoutEffect(() => {
+    const el = ref.current!;
+    const applyAdjusted = (next: Point & { side: NonNullable<ContextMenuProps["side"]> }) => {
+      setAdjusted(current => current.x === next.x && current.y === next.y && current.side === next.side ? current : next);
+    };
+    const place = () => {
+      // Placement uses layout size; the menu's entrance transform only affects paint.
+      const width = el.offsetWidth, height = el.offsetHeight;
+      const parent = anchor?.getBoundingClientRect();
+      if (pointAnchor) {
+        applyAdjusted(placePointMenu(position, parent, width, height));
+        return;
+      }
+      const triggerRect = trigger?.getBoundingClientRect();
+      const reference = parent ?? triggerRect;
+      if (compactDropdown && reference) {
+        applyAdjusted(placeCompactDropdown(reference, width, height, !!parent, align, alignOffset));
+        return;
+      }
+      const parentMenu = anchor?.closest('[role="menu"]')!.getBoundingClientRect();
+      const offset = parent && parentMenu ? 4 + (alignToParentBottom ? 0 : Math.max(parent.left - parentMenu.left, parentMenu.right - parent.right, 0)) : 0;
+      const opensLeft = parent != null && parent.right + offset + width + 8 > window.innerWidth;
+      const x = parent ? (opensLeft ? parent.left - width - offset : parent.right + offset)
+        : triggerRect ? side === "right" ? triggerRect.right + 4 : side === "left" ? triggerRect.left - width - 4
+          : align === "start" ? triggerRect.left + alignOffset : triggerRect.right - width - alignOffset : position.x;
+      const y = parent ? alignToParentBottom ? parent.bottom + 4 - height : parent.top - Number.parseFloat(getComputedStyle(el).paddingTop)
+        : triggerRect ? side === "top" ? triggerRect.top - height - 6 : side === "bottom" ? triggerRect.bottom + 6
+          : align === "start" ? triggerRect.top + alignOffset : triggerRect.bottom - height - alignOffset : position.y;
+      applyAdjusted({
+        x: Math.max(8, Math.min(x, window.innerWidth - width - 8)),
+        y: Math.max(8, Math.min(y, window.innerHeight - height - 8)),
+        side: opensLeft ? "left" : "right",
+      });
+    };
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(el);
+    if (trigger) {
+      let current: HTMLElement | null = trigger;
+      while (current) {
+        observer.observe(current);
+        current = current.parentElement;
+      }
+    }
+    const followScroll = (event: Event) => { if (!event.composedPath().includes(el)) place(); };
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", followScroll, true);
+    return () => { observer.disconnect(); window.removeEventListener("resize", place); window.removeEventListener("scroll", followScroll, true); };
+  }, [position, anchor, trigger, side, align, alignOffset, alignToParentBottom, compactDropdown, pointAnchor]);
 
   useLayoutEffect(() => {
     const nextLayout = new Map<string, { index: number; top: number }>();
@@ -558,54 +628,6 @@ function MenuSurface({ items, position, anchor, trigger, compactDropdown, pointA
     return () => { surfaces.delete(el); };
   }, [surfaces, ref]);
 
-  // Adjust position to stay within viewport
-  useLayoutEffect(() => {
-    const el = ref.current!;
-    const place = () => {
-      // Placement uses layout size; the menu's entrance transform only affects paint.
-      const width = el.offsetWidth, height = el.offsetHeight;
-      const parent = anchor?.getBoundingClientRect();
-      if (pointAnchor) {
-        setAdjusted(placePointMenu(position, parent, width, height));
-        return;
-      }
-      const triggerRect = trigger?.getBoundingClientRect();
-      const reference = parent ?? triggerRect;
-      if (compactDropdown && reference) {
-        setAdjusted(placeCompactDropdown(reference, width, height, !!parent));
-        return;
-      }
-      const parentMenu = anchor?.closest('[role="menu"]')!.getBoundingClientRect();
-      const offset = parent && parentMenu ? 4 + (alignToParentBottom ? 0 : Math.max(parent.left - parentMenu.left, parentMenu.right - parent.right, 0)) : 0;
-      const opensLeft = parent != null && parent.right + offset + width + 8 > window.innerWidth;
-      const x = parent ? (opensLeft ? parent.left - width - offset : parent.right + offset)
-        : triggerRect ? side === "right" ? triggerRect.right + 4 : side === "left" ? triggerRect.left - width - 4
-          : align === "start" ? triggerRect.left + alignOffset : triggerRect.right - width - alignOffset : position.x;
-      const y = parent ? alignToParentBottom ? parent.bottom + 4 - height : parent.top - Number.parseFloat(getComputedStyle(el).paddingTop)
-        : triggerRect ? side === "top" ? triggerRect.top - height - 6 : side === "bottom" ? triggerRect.bottom + 6
-          : align === "start" ? triggerRect.top + alignOffset : triggerRect.bottom - height - alignOffset : position.y;
-      setAdjusted({
-        x: Math.max(8, Math.min(x, window.innerWidth - width - 8)),
-        y: Math.max(8, Math.min(y, window.innerHeight - height - 8)),
-        side: opensLeft ? "left" : "right",
-      });
-    };
-    place();
-    const observer = new ResizeObserver(place);
-    observer.observe(el);
-    if (trigger) {
-      let current: HTMLElement | null = trigger;
-      while (current) {
-        observer.observe(current);
-        current = current.parentElement;
-      }
-    }
-    const followScroll = (event: Event) => { if (!event.composedPath().includes(el)) place(); };
-    window.addEventListener("resize", place);
-    window.addEventListener("scroll", followScroll, true);
-    return () => { observer.disconnect(); window.removeEventListener("resize", place); window.removeEventListener("scroll", followScroll, true); };
-  }, [position, anchor, trigger, side, align, alignOffset, alignToParentBottom, compactDropdown, pointAnchor]);
-
   // Focus the menu so keyboard events work
   const initialFocusApplied = useRef(false);
   useEffect(() => {
@@ -732,6 +754,9 @@ function MenuSurface({ items, position, anchor, trigger, compactDropdown, pointA
             onMouseLeave={event => leaveItem(event, itemKey)}
             onPointerDown={event => {
               if (item.disabled) return;
+              if (!pointerPosRef.current.seen && hoveredKeyRef.current === null && pressedRef.current === null) {
+                captureLayout();
+              }
               if (shiftedKeysRef.current.has(itemKey) && !pointerMovedSinceShift(event.clientX, event.clientY)) {
                 event.preventDefault();
                 pressedRef.current = null;
@@ -744,6 +769,9 @@ function MenuSurface({ items, position, anchor, trigger, compactDropdown, pointA
             }}
             onMouseDown={event => {
               if (item.disabled) return;
+              if (!pointerPosRef.current.seen && hoveredKeyRef.current === null && pressedRef.current === null) {
+                captureLayout();
+              }
               if (shiftedKeysRef.current.has(itemKey) && !pointerMovedSinceShift(event.clientX, event.clientY)) {
                 event.preventDefault();
                 pressedRef.current = null;
