@@ -48,10 +48,46 @@ beforeEach(() => {
   mediaDevices = Object.assign(new EventTarget(), { enumerateDevices: vi.fn(async () => []),
     getUserMedia: vi.fn(async () => ({ getTracks: () => [{ stop: stopMicrophone }] })) });
   Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: mediaDevices });
-  useAppStore.setState({ workbenchPreferences: { ...defaultWorkbenchPreferences, speechEnabled: true, speechModel: "asr-current", dictationDictionary: ["MiniCode", "术语,保留"] }, currentProvider: "custom", currentProviderBaseUrl: "", draft: "keep current draft" });
+  useAppStore.setState({ runtimeCapabilities: null, workbenchPreferences: { ...defaultWorkbenchPreferences, speechEnabled: true, speechModel: "asr-current", dictationDictionary: ["MiniCode", "术语,保留"] }, currentProvider: "custom", currentProviderBaseUrl: "", draft: "keep current draft" });
   vi.stubGlobal("fetch", vi.fn(async url => new Response(JSON.stringify(String(url).includes("/status") ? service : String(url).includes("/transcribe") ? { text: "retried original recording" } : { recordings }))));
 });
 afterEach(() => { cleanup(); delete window.__MINICODE_RUNTIME__; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+function enableVoiceChat() {
+  useAppStore.setState({ runtimeCapabilities: {
+    realtime: { enabled: true, configured: true, transports: ["websocket"], version: "v2", model: "gpt-realtime", inputSampleRate: 24000, inputChannels: 1 },
+  } });
+}
+
+it("does not expose the missing global helper path or suppress registration errors", async () => {
+  bridge = nativeBridge();
+  bridge.get.mockResolvedValue({ available: false, holdHotkey: "", toggleHotkey: "", error: "spawn /isolated/Voice Worker/dictation-macos ENOENT" });
+  const view = render(<VoiceSettings />);
+  expect(await screen.findByText("此应用当前无法使用全局听写。")).toBeTruthy();
+  expect(view.queryByText(/dictation-macos/)).toBeNull();
+  view.rerender(<VoiceSettings active={false} />);
+  bridge.get.mockResolvedValue({ available: true, holdHotkey: "Fn", toggleHotkey: "", error: "shortcut conflict" });
+  view.rerender(<VoiceSettings active />);
+  expect(await screen.findByText("shortcut conflict")).toBeTruthy();
+});
+
+it("keeps voice language next to the microphone, and playback preferences under Dictation", async () => {
+  render(<VoiceSettings />);
+  await screen.findByText("saved transcript");
+  const main = screen.getByRole("heading", { name: "常规" }).closest("section")!;
+  expect(Array.from(main.querySelectorAll(".settings-row-title"), el => el.textContent)).toEqual(["麦克风", "语言"]);
+  const dictation = screen.getByRole("heading", { name: "听写" }).closest("section")!;
+  for (const id of ["voice-always-live-transcribe-toggle", "voice-playback-ducking-toggle", "voice-dictation-chimes-toggle"]) {
+    expect(dictation.contains(screen.getByTestId(id))).toBe(true);
+  }
+  const language = screen.getByRole("button", { name: "语音语言，当前：自动检测" });
+  expect(main.contains(language)).toBe(true);
+  fireEvent.click(language);
+  fireEvent.click(await screen.findByRole("option", { name: "粤语" }));
+  await waitFor(() => expect(useAppStore.getState().workbenchPreferences.speechLanguage).toBe("yue"));
+  expect(mediaDevices.getUserMedia).not.toHaveBeenCalled();
+  expect(useAppStore.getState().draft).toBe("keep current draft");
+});
 
 it("uses Source voice controls without custom service diagnostics or unavailable global shortcuts", async () => {
   render(<VoiceSettings />); await screen.findByText("saved transcript");
@@ -344,6 +380,9 @@ it("renders the Voice chat unavailable fallback and real capability status plus 
   const view = render(<VoiceSettings />);
   expect(await screen.findByText("语音聊天不可用")).toBeTruthy();
   expect(screen.getByText("当前账户或工作区无法使用语音聊天。")).toBeTruthy();
+  const unavailable = screen.getByText("语音聊天不可用").closest(".settings-row")!;
+  expect(unavailable.querySelector("svg")).toBeNull();
+  expect(screen.queryByTestId("voice-realtime-hotkey-input")).toBeNull();
   act(() => {
     useAppStore.setState({
       runtimeCapabilities: {
@@ -352,6 +391,7 @@ it("renders the Voice chat unavailable fallback and real capability status plus 
     });
   });
   expect(view.getByText("实时语音会话")).toBeTruthy();
+  expect(screen.getByTestId("voice-realtime-hotkey-input")).toBeTruthy();
   expect(view.getByText(/gpt-realtime/)).toBeTruthy();
 });
 
@@ -412,7 +452,12 @@ it("shows all recordings only when clearing an actual selected-recording view", 
   await screen.findByText("Transcript 21");
   expect(screen.queryByText("Transcript 0")).toBeNull();
   expect(document.querySelectorAll('.voice-history-row[data-selected="true"]')).toHaveLength(1);
-  fireEvent.click(screen.getByRole("button", { name: "显示所有录音" }));
+  const heading = screen.getByRole("heading", { name: "最近录音" });
+  const focus = vi.spyOn(heading, "focus");
+  const all = screen.getByRole("button", { name: "显示所有录音" });
+  fireEvent.click(all, { detail: 1 });
+  expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+  expect(document.activeElement).toBe(heading);
   expect(showAll).toHaveBeenCalledOnce();
   view.rerender(<VoiceSettings />);
   expect(document.querySelectorAll(".voice-history-row")).toHaveLength(20);
@@ -575,6 +620,7 @@ it("FE-VOICE-DICTIONARY-WEB-SAVE-FAILURE: preserves unsaved edit, add, and delet
 });
 
 it("DTX-08: renders Share screen context toggle on desktop and persists screenContextEnabled via desktop.preferences.set", async () => {
+  enableVoiceChat();
   const setPrefs = vi.fn(async (patch: Record<string, unknown>) => ({ screenContextEnabled: patch.screenContextEnabled ?? true }));
   preferencesBridge = {
     get: vi.fn(async () => ({ screenContextEnabled: true })),
@@ -598,6 +644,7 @@ it("DTX-08: renders Share screen context toggle on desktop and persists screenCo
 });
 
 it("W8FE1-11: persists output speaker, playback ducking, chimes sync, live transcribe, realtime hotkey, and Input Monitoring permission request", async () => {
+  enableVoiceChat();
   localStorage.clear();
   mediaDevices.enumerateDevices.mockResolvedValue([
     { deviceId: "mic-1", label: "Studio Mic", kind: "audioinput", groupId: "g1" },

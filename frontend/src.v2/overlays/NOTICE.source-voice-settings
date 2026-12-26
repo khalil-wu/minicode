@@ -1,0 +1,25 @@
+Voice settings layout and recording selection
+
+Read-only reference from Codex Desktop 26.1218.51550, webview.asar.
+The referenced factories in webview/assets/async carry no separate license.
+
+766753.fa071afa4d.js
+- e4 renders microphone and language together in General. The voice, dictation
+  and recording groups are separate. e1, ta and ts appear in Dictation.
+- Q and Y render the unavailable state as a plain label and description.
+  Voice chat hotkey and screen sharing controls require available voice chat.
+- eo saves the spoken language. MiniCode keeps local preferences and its
+  searchable language menu. The selected value is used by dictation and
+  RealtimeVoiceOnboardingModal.
+- eG focuses the recording heading before clearing the recording parameter.
+  Pointer activation prevents scrolling while keyboard activation may scroll.
+
+86746.29b39dbf81.js
+- pRSi describes the two General rows. qdiN.M uses a 4 px gap and secondary
+  text for the default device name. qdiN.w groups audio output under Audio.
+  MiniCode exposes its existing speaker preference there and keeps its
+  microphone control in General.
+
+MiniCode's native preferences.set and dictation:getPreferences continue to
+own language persistence. The missing-helper status uses the existing
+localized unavailable message. Shortcut conflicts still surface unchanged.
