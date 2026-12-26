@@ -34,11 +34,22 @@
   flex-shrink: 0;
   color: var(--codex-text-foreground-tertiary, light-dark(#1a1c1f7e, #ffffff7f));
 }
-/* Keep the row copy and both row edges intact for 120+ char device labels:
-   SettingsCenter.css sets .settings-row-control { max-width: 100%; flex-shrink: 0 }
-   alongside a 24px row gap, so capping this control at 60% preserves >=40%-24px
-   for the label while leaving normal ~264px triggers unchanged on 768px rows. */
-.settings-row-control.voice-settings-device { display: flex; align-items: center; flex-wrap: nowrap; max-width: 60%; }
+/* Match Codex 182679.127b0c668f.js CqHs.i / AWNZ.ic control bounds (max-w-full,
+   min(160px, 40cqw), 24px gap-6) with no invented percentage cap. Allow this
+   device control to shrink while the row copy keeps its natural width so 120+
+   char labels cannot collapse the label or overflow the row/viewport. */
+.voice-settings-page .settings-row:has(> .voice-settings-device) > .settings-row-copy {
+  flex: 1 0 auto;
+  max-width: calc(100% - min(160px, 40cqw) - 24px);
+}
+.settings-row-control.voice-settings-device {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  flex-shrink: 1;
+  min-width: min(160px, 40cqw);
+  max-width: 100%;
+}
 .voice-settings-device .mc-select-menu { min-width: 0; max-width: 100%; }
 .voice-settings-device .mc-select-trigger { min-width: 0; }
 /* 86746.29b39dbf81.js qdiN.M renders the default label and secondary device name

@@ -819,7 +819,9 @@ it("handles 120+ character device names safely, excludes communications aliases,
   const { readFileSync } = await import("node:fs");
   const { resolve } = await import("node:path");
   const css = readFileSync(resolve(process.cwd(), "src.v2/overlays/VoiceSettings.css"), "utf8");
-  expect(css).toMatch(/\.settings-row-control\.voice-settings-device\s*\{[^}]*max-width:\s*60%;/s);
+  expect(css).not.toContain("max-width: 60%");
+  expect(css).toMatch(/\.voice-settings-page\s+\.settings-row:has\(>\s*\.voice-settings-device\)\s*>\s*\.settings-row-copy\s*\{[^}]*flex:\s*1 0 auto;[^}]*max-width:\s*calc\(100% - min\(160px, 40cqw\) - 24px\);/s);
+  expect(css).toMatch(/\.settings-row-control\.voice-settings-device\s*\{[^}]*flex-shrink:\s*1;[^}]*min-width:\s*min\(160px, 40cqw\);[^}]*max-width:\s*100%;/s);
   expect(css).toMatch(/\.voice-settings-device\s+\.mc-select-menu\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%;/s);
   expect(css).toMatch(/\.voice-settings-device\s+\.mc-select-trigger\s*\{[^}]*min-width:\s*0;/s);
   expect(css).toMatch(/\.voice-settings-device-popover\s+\.mc-select-option-copy\s+small\s*\{[^}]*min-width:\s*0;[^}]*overflow-wrap:\s*anywhere;/s);
