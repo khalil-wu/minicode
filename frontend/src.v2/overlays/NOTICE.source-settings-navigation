@@ -78,3 +78,11 @@ Settings navigation glyphs, installed ChatGPT 26.1218.51550
   label group inside mnoz.P (14275858) with a text-sm button. Electron
   c1686baad7bb.css sets the button to 13px, the label to 14px, the
   row to 30px and the inset and the icon-to-label gap to 8px.
+
+Native page background, ChatGPT 26.1218.51550
+  webview.asar/webview/assets/c1686baad7bb.css at 1771282–1772055 and
+  1774738 sets the page window fill on the frame. The left panel is
+  transparent. App.tsx renders SettingsCenter alongside WorkbenchShell.
+  While settings is open the workspace is hidden, so the native frame
+  behind both navigation columns supplies their common theme color.
+  Other window layouts keep the standalone sidebar background.

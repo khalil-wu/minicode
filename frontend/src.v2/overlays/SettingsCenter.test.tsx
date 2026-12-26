@@ -668,6 +668,32 @@ describe("SettingsCenter reasoning effort visibility", () => {
     }
   });
 
+  it("shows the native page frame through settings navigation without changing standalone backgrounds", () => {
+    const style = document.createElement("style");
+    style.textContent = fs.readFileSync(path.resolve(__dirname, "../styles/ui-polish.css"), "utf8");
+    document.head.appendChild(style);
+    try {
+      const { container } = render(<>
+        <div className="mc-desktop-shell" data-native-titlebar="true" data-app-shell-page-surface="true" />
+        <SettingsCenter withGlobalRail />
+      </>);
+      const shell = container.querySelector<HTMLElement>(".mc-desktop-shell")!;
+      const sidebar = container.querySelector<HTMLElement>(".settings-workspace-sidebar")!;
+      // JSDOM does not expand var() in background shorthands. Inspect the rules matching the actual sidebar.
+      const background = () => Array.from(style.sheet!.cssRules)
+        .filter((rule): rule is CSSStyleRule => "selectorText" in rule && rule.selectorText.endsWith(".settings-workspace-sidebar"))
+        .filter(rule => sidebar.matches(rule.selectorText))
+        .at(-1)?.style.getPropertyValue("background");
+      expect(background()).toBe("transparent");
+      shell.removeAttribute("data-app-shell-page-surface");
+      expect(background()).toBe("var(--native-shell-background, var(--desktop-shell-background))");
+      shell.removeAttribute("data-native-titlebar");
+      expect(background()).toBe("var(--native-shell-background, var(--desktop-shell-background))");
+    } finally {
+      style.remove();
+    }
+  });
+
   it.each([false, true])("keeps the shell layout across settings pages with external rail=%s", (withGlobalRail) => {
     useAppStore.setState({ settingsTab: "general" });
     const { container } = render(<SettingsCenter withGlobalRail={withGlobalRail} />);
