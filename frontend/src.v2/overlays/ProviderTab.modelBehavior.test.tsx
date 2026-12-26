@@ -2010,7 +2010,11 @@ it("blocks late connection-test notifications and clears dangling testing across
     });
     await waitFor(() => expect(pushCalls).toHaveLength(1));
     expect(pushCalls[0].message).toContain("连接成功");
+    expect(pushCalls[0].message).toContain("模型列表接口可访问");
+    expect(pushCalls[0].message).not.toContain("可用模型");
     expect(screen.getByTestId("provider-connection-test-status").textContent).toContain("连接成功");
+    expect(screen.getByTestId("provider-connection-test-status").textContent).toContain("模型列表接口可访问");
+    expect(screen.getByTestId("provider-connection-test-status").textContent).not.toContain("可用模型");
     const probe3ToastId = pushCalls[0].id;
 
     // Case 3: completed result, unrelated toast, and draft survive exit + re-entry.
@@ -2085,13 +2089,14 @@ it("uses row Actions menu with isolated saved-config testing, keyboard Escape la
     ],
   };
 
-  function Harness({ isActive = true }: { isActive?: boolean }) {
+  function Harness({ isActive = true, payloadOverride }: { isActive?: boolean; payloadOverride?: LLMSettingsPayload }) {
     const [state, setState] = useState(multiPayload);
     const ref = useRef<LLMSettingsPayload | null>(multiPayload);
+    const activePayload = payloadOverride ?? state;
     return (
       <ProviderTab
         selectedProvider="custom"
-        settingsPayload={state}
+        settingsPayload={activePayload}
         settingsPayloadRef={ref}
         onProviderChange={vi.fn()}
         onSettingsPayloadChange={(next) => { ref.current = next; setState(next); }}
@@ -2167,7 +2172,8 @@ it("uses row Actions menu with isolated saved-config testing, keyboard Escape la
     const failureAlert = screen.getByRole("alert");
     expect(failureAlert.textContent).toContain("缓存");
 
-    // Retry succeeds with live 200 -> status pill shows 已连接 with non-inference clarification in title.
+    // Retry succeeds with live 200 -> status pill shows 已连接 with accurate reachability copy (never claiming model count/inference).
+    const successPushesBefore = pushCalls.length;
     vi.mocked(fetchWithTimeout).mockResolvedValueOnce(Response.json({
       provider: "custom",
       models: ["shared-m"],
@@ -2177,7 +2183,65 @@ it("uses row Actions menu with isolated saved-config testing, keyboard Escape la
     }, { status: 200 }));
     fireEvent.click(within(failureAlert).getByRole("button", { name: "重试" }));
     await waitFor(() => expect(within(alphaRow).getByRole("status").textContent).toBe("已连接"));
+    expect(within(alphaRow).getByRole("status").getAttribute("title")).toContain("模型列表接口可访问");
     expect(within(alphaRow).getByRole("status").getAttribute("title")).toContain("未执行推理回合");
+    expect(within(alphaRow).getByRole("status").getAttribute("title")).not.toContain("可用模型");
+    expect(pushCalls[successPushesBefore].message).toContain("模型列表接口可访问");
+    expect(pushCalls[successPushesBefore].message).not.toContain("可用模型");
+
+    // Leaving the page resets completed row status so rotated keys/headers under the same name/URL never show stale 已连接.
+    rerender(<Harness isActive={false} />);
+    rerender(<Harness isActive />);
+    expect(within(alphaRow).getByRole("status").textContent).toBe("未测试");
+
+    // Re-test succeeds, then a raw HTTP 503 with secret/URL text must never leak into row status title, alert, or toast.
+    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(Response.json({
+      provider: "custom",
+      models: ["shared-m"],
+      selected_model: "shared-m",
+      source: "live",
+      cache_status: "fetched",
+    }, { status: 200 }));
+    fireEvent.click(alphaMenuBtn);
+    fireEvent.click(screen.getByRole("menuitem", { name: "测试连接" }));
+    await waitFor(() => expect(within(alphaRow).getByRole("status").textContent).toBe("已连接"));
+
+    const errorPushesBefore = pushCalls.length;
+    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(new Response(JSON.stringify({
+      error: "Upstream secret sk-leak-9999 at https://internal.invalid/v1",
+    }), {
+      status: 503,
+      headers: { "content-type": "application/json" },
+    }));
+    fireEvent.click(alphaMenuBtn);
+    fireEvent.click(screen.getByRole("menuitem", { name: "测试连接" }));
+    await waitFor(() => expect(within(alphaRow).getByRole("status").textContent).toBe("连接失败"));
+    const sanitizedAlert = screen.getByRole("alert");
+    const statusTitle = within(alphaRow).getByRole("status").getAttribute("title") || "";
+    const rowErrorToast = pushCalls[errorPushesBefore].message;
+    for (const surface of [statusTitle, sanitizedAlert.textContent || "", rowErrorToast]) {
+      expect(surface).toContain("Provider 暂时不可用");
+      expect(surface).toContain("HTTP 503");
+      expect(surface).not.toContain("sk-leak-9999");
+      expect(surface).not.toContain("internal.invalid");
+      expect(surface).not.toContain("Upstream secret");
+    }
+
+    // Same-name/same-URL settingsPayload reference replacement (e.g., rotated key/header) resets 已连接 to 未测试.
+    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(Response.json({
+      provider: "custom",
+      models: ["shared-m"],
+      selected_model: "shared-m",
+      source: "live",
+      cache_status: "fetched",
+    }, { status: 200 }));
+    fireEvent.click(within(sanitizedAlert).getByRole("button", { name: "重试" }));
+    await waitFor(() => expect(within(alphaRow).getByRole("status").textContent).toBe("已连接"));
+    rerender(<Harness isActive payloadOverride={{
+      ...multiPayload,
+      custom: { ...multiPayload.custom!, headers: { "x-rotated": "1" } },
+    }} />);
+    expect(within(alphaRow).getByRole("status").textContent).toBe("未测试");
 
     // In-flight row test followed by isActive=false clears dangling Checking… and blocks late toast/state.
     let resolveLate!: (value: Response) => void;
