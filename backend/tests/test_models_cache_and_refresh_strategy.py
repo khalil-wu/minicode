@@ -300,6 +300,60 @@ def test_refresh_route_reports_unread_stream_errors_and_preserves_manual_models(
     assert SETTINGS_FILE.read_bytes() == original
 
 
+def test_refresh_route_honors_offline_and_isolates_providers_at_the_same_url(monkeypatch):
+    from fastapi import FastAPI
+    from backend.api import routes_llm
+
+    calls = []
+
+    async def upstream(request):
+        calls.append(request.headers.get("if-none-match"))
+        index = len(calls)
+        return httpx.Response(200, json={"data": [{"id": f"remote-{index}"}]}, headers={"etag": f'"v{index}"'})
+
+    monkeypatch.setattr(llm_provider_helpers, "application_http_client",
+        lambda *_args, **_kwargs: httpx.AsyncClient(transport=httpx.MockTransport(upstream)))
+    app = FastAPI()
+    app.include_router(routes_llm.router)
+    url = "/api/llm/models/refresh"
+    section = {"base_url": "http://127.0.0.1:12345/v1", "model": "manual", "wire_api": "responses"}
+    custom = {"provider": "custom", "profile_mode": "create", "custom": section}
+    openai = {"provider": "openai", "profile_mode": "create", "openai": section}
+
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            async def get_models(body, strategy=None):
+                payload = {**body, "refresh_strategy": strategy} if strategy else body
+                result = await client.post(url, json=payload)
+                assert result.status_code == 200, result.text
+                return result.json()["models"]
+
+            assert await get_models(custom, "offline") == ["manual"]
+            assert await get_models(custom, "in_memory") == ["manual"]
+            assert calls == []
+            assert await get_models(custom) == ["remote-1", "manual"]
+            assert await get_models(openai, "offline") == ["manual"]
+            assert await get_models(openai, "online_if_uncached") == ["remote-2", "manual"]
+            assert await get_models(custom, "online_if_uncached") == ["remote-1", "manual"]
+            assert await get_models(openai, "in_memory") == ["remote-2", "manual"]
+            clear_in_memory_models_cache()
+            assert await get_models(custom, "in_memory") == ["manual"]
+            assert await get_models(custom, "offline") == ["remote-1", "manual"]
+            assert await get_models(openai, "offline") == ["remote-2", "manual"]
+            assert calls == [None, None]
+            # Test connection and explicit discovery omit the strategy. Both
+            # must contact the provider, even when this identity is cached.
+            assert await get_models(custom) == ["remote-3", "manual"]
+            assert calls == [None, None, '"v1"']
+            invalid = await client.post(url, json={**custom, "refresh_strategy": "unknown"})
+            assert invalid.status_code == 400 and len(calls) == 3
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        clear_in_memory_models_cache()
+
+
 def test_four_refresh_strategies_and_refresh_if_new_etag(tmp_path: Path, monkeypatch) -> None:
     clear_in_memory_models_cache()
     cache = FileModelsCache(cache_path=tmp_path / "models_cache.json", cache_ttl_seconds=300.0)
