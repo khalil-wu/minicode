@@ -3068,10 +3068,13 @@ function buildSpreadsheetStateFromDelimited(content, delimiter = ",", sheetName 
   return state;
 }
 
-function buildDelimitedExportBuffer(session, delimiter = ",") {
+function buildDelimitedExportBuffer(session, delimiter = ",", { sheetId, valuesOnly = false } = {}) {
   const wb = session.state;
   evaluateWorkbookFormulas(wb);
-  const sheet = wb.sheets.find((s) => s.id === wb.activeSheetId) || wb.sheets[0];
+  const sheet = sheetId == null
+    ? wb.sheets.find((s) => s.id === wb.activeSheetId) || wb.sheets[0]
+    : wb.sheets.find((s) => s.id === sheetId);
+  if (sheetId != null && !sheet) throw makeHostError("Target sheet not found.", "ERR_SHEET_NOT_FOUND");
   if (!sheet) return Buffer.from("", "utf8");
   // Keep physical record boundaries separate from newlines inside quoted cells.
   const layout = session.delimitedLayout?.sheetId === sheet.id ? session.delimitedLayout : null;
@@ -3096,7 +3099,8 @@ function buildDelimitedExportBuffer(session, delimiter = ",") {
     for (let c = 0; c < width; c += 1) {
       const ref = `${colIndexToLetters(c)}${r}`;
       const cell = sheet.cells[ref];
-      const original = row?.fields[c];
+      // Export evaluated formulas, but keep their source expressions on save.
+      const original = valuesOnly && cell?.formula ? undefined : row?.fields[c];
       const raw = original ?? String(cell?.computed ?? cell?.value ?? "");
       const needsQuote = row?.quoted?.has(c) || raw.includes(delimiter) || raw.includes('"') || raw.includes("\n") || raw.includes("\r");
       cols.push(needsQuote ? `"${raw.replace(/"/g, '""')}"` : raw);
@@ -3494,7 +3498,7 @@ function createArtifactSessionHost({
     };
   };
 
-  const exportSession = ({ sessionId, format = null } = {}) => {
+  const exportSession = ({ sessionId, format = null, sheetId } = {}) => {
     const session = requireSession(sessionId);
     const chosen = typeof format === "string" && format.trim()
       ? format.trim().toLowerCase()
@@ -3508,6 +3512,19 @@ function createArtifactSessionHost({
         artifactType: session.artifactType,
         format: "json",
         mimeType: "application/json",
+        revision: session.revision,
+        sizeBytes: buf.length,
+        dataBase64: buf.toString("base64"),
+      };
+    }
+    if ((chosen === "csv" || chosen === "tsv") && session.artifactType === "spreadsheet") {
+      const tsv = chosen === "tsv";
+      const buf = buildDelimitedExportBuffer(session, tsv ? "\t" : ",", { sheetId, valuesOnly: true });
+      return {
+        sessionId: session.sessionId,
+        artifactType: session.artifactType,
+        format: chosen,
+        mimeType: tsv ? "text/tab-separated-values;charset=utf-8" : "text/csv;charset=utf-8",
         revision: session.revision,
         sizeBytes: buf.length,
         dataBase64: buf.toString("base64"),
