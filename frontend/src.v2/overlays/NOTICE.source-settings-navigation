@@ -44,3 +44,8 @@ Full-page settings in ChatGPT 26.1218.51550, webview.asar/webview/assets/async/
   At 1360x960, a native left edge at 276 gives a heading at (434,67),
   width 768, with the next group starting at y=154.796875. This fixture
   tests the components, not the separate dialog or a full reference window.
+  For the back link, w3cH.j passes no hover override to mnoz.P in
+  509236.9d5822ab29.js (14275858). Its default disables the hover fill.
+  305503.9e54f4191a.js at 41404 supplies stickyControls to hVgX.P.
+  526985.efc5d6e955.js at 13305 and 15297 offsets yq7A.J by the negative
+  outer padding. The standalone shortcuts dialog keeps its zero offset.

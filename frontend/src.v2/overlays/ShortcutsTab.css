@@ -3,9 +3,10 @@
   container-name: keyboard-shortcuts;
 }
 
-/* jxU8.P + DiyT.J1 reserve the top panel inset inside the sticky controls. */
-.settings-center[data-settings-layout="slate"] > .settings-center-main[data-settings-panel="shortcuts"] > .settings-center-content {
-  padding-top: 0;
+/* hVgX.P and yq7A.J offset the sticky controls by the full page's scroll padding.
+   The read-only shortcuts dialog has its own scrollport without that inset. */
+.settings-panel-frame .settings-shortcut-controls {
+  top: calc(-1 * var(--padding-panel));
 }
 .settings-shortcut-controls {
   position: sticky;
