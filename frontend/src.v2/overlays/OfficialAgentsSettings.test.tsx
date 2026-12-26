@@ -8,6 +8,7 @@ import { findLocaleCatalog } from "../i18n/locale";
 import { getCachedLocaleMessages, loadLocaleMessages } from "../i18n/locale-loader";
 import { useAppStore } from "../stores";
 import { OfficialAgentsSettings } from "./OfficialAgentsSettings";
+import * as toastModule from "./ToastContainer";
 
 const fixture = vi.hoisted(() => ({ fetch: vi.fn(), open: vi.fn(), focus: vi.fn(), socket: { sessionId: "official-session" as string | undefined } }));
 vi.mock("../protocol/api", async load => ({ ...await load<typeof import("../protocol/api")>(),
@@ -377,6 +378,80 @@ it("does not leak an email-shaped account name into the outer disclosure title a
   const row = await screen.findByRole("button", { name: emailName, exact: true });
   expect(row.getAttribute("title")).toBeNull();
   expect(within(row).getByText("al**ev@example.com")).toBeTruthy();
+});
+
+it("masks email-shaped account names consistently across dialogs, toasts, and expanded details while keeping non-email @ titles", async () => {
+  const emailName = "alice.dev@example.com";
+  const masked = "al**ev@example.com";
+  const officeName = "Team @ Office";
+  const toastSpy = vi.spyOn(toastModule, "pushToast");
+  let current = {
+    ...connection,
+    id: "email-1",
+    name: emailName,
+    runtime: { available: true, version: "1.2.3", path: "/usr/local/bin/fixture", managed_installed: true, managed_size_bytes: 1024 * 1024 },
+    auth: { status: "signed_out" as const, label: emailName },
+  };
+  const officeConn = { ...connection, id: "office-1", name: officeName, auth: { status: "signed_in" as const, label: officeName } };
+  fixture.fetch.mockImplementation(async (url, init) => {
+    if (init?.method === "POST" && url.pathname.endsWith("/login")) {
+      current = { ...current, operation: { id: "login-mask", type: "login", status: "pending" } };
+      return response({ connection: current });
+    }
+    if (init?.method === "POST" && url.pathname.endsWith("/uninstall")) {
+      current = { ...current, runtime: { available: false, managed_installed: false }, auth: { status: "signed_out", label: emailName } };
+      return response({ connection: current });
+    }
+    return response({ providers, connections: [current, officeConn] });
+  });
+
+  const view = render(<OfficialAgentsSettings active />);
+  const emailRow = await screen.findByRole("button", { name: emailName, exact: true });
+  expect(emailRow.getAttribute("title")).toBeNull();
+  expect(within(emailRow).getByText(masked)).toBeTruthy();
+  expect(screen.getByRole("button", { name: officeName, exact: true }).getAttribute("title")).toBe(officeName);
+
+  // Expanded details also masks email
+  fireEvent.click(emailRow);
+  const emailCard = screen.getByRole("region", { name: emailName });
+  expect(within(emailCard).getAllByText(masked).length).toBeGreaterThanOrEqual(2);
+
+  // Remove confirmation dialog masks email
+  fireEvent.click(within(emailCard).getByRole("button", { name: `移除 ${emailName}`, exact: true }));
+  const removeDialog = await screen.findByRole("dialog", { name: "移除官方智能体账号？" });
+  expect(removeDialog.textContent).toContain(masked);
+  expect(removeDialog.textContent).not.toContain(emailName);
+  fireEvent.click(within(removeDialog).getByRole("button", { name: "取消", exact: true }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+  // Sensitive edit confirmation dialog masks email
+  fireEvent.click(within(emailCard).getByRole("button", { name: "编辑", exact: true }));
+  fireEvent.change(within(emailCard).getByRole("textbox", { name: "可执行文件路径" }), { target: { value: "/opt/bin/custom" } });
+  fireEvent.click(within(emailCard).getByRole("button", { name: "保存", exact: true }));
+  const editDialog = await screen.findByRole("dialog", { name: "确认修改可执行程序配置？" });
+  expect(editDialog.textContent).toContain(masked);
+  expect(editDialog.textContent).not.toContain(emailName);
+  fireEvent.click(within(editDialog).getByRole("button", { name: "取消", exact: true }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+  // Uninstall confirmation dialog and completion toast mask email
+  fireEvent.click(within(emailCard).getByRole("button", { name: /卸载运行时/ }));
+  const uninstallDialog = await screen.findByRole("dialog", { name: "卸载托管运行时？" });
+  expect(uninstallDialog.textContent).toContain(masked);
+  expect(uninstallDialog.textContent).not.toContain(emailName);
+  fireEvent.click(within(uninstallDialog).getByRole("button", { name: "卸载运行时", exact: true }));
+  await waitFor(() => expect(toastSpy).toHaveBeenCalledWith(`已卸载 ${masked} 托管运行时`, "success"));
+
+  // Login completion toast masks email
+  current = { ...current, runtime: { available: true, version: "1.2.3", path: "/usr/local/bin/fixture" }, operation: { id: "login-mask", type: "login", status: "pending" } };
+  view.rerender(<OfficialAgentsSettings active={false} />);
+  view.rerender(<OfficialAgentsSettings active />);
+  await waitFor(() => expect(screen.getByRole("button", { name: emailName, exact: true })).toBeTruthy());
+  current = { ...current, auth: { status: "signed_in", label: emailName }, operation: { id: "login-mask", type: "login", status: "completed" } };
+  view.rerender(<OfficialAgentsSettings active={false} />);
+  view.rerender(<OfficialAgentsSettings active />);
+  await waitFor(() => expect(toastSpy).toHaveBeenCalledWith(`${masked} 已登录`, "success", 3500));
+  expect(toastSpy.mock.calls.some(([msg]) => String(msg).includes(emailName))).toBe(false);
 });
 
 it("keeps the add-account select intrinsic-width, toolbar-height, vertically centered, and flush with the heading row", () => {

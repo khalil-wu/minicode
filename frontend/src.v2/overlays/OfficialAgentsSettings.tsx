@@ -17,6 +17,7 @@ import { useAppStore } from "../stores";
 import { SelectMenu } from "../components/SelectMenu";
 import { OfficialAccountIcon } from "../components/OfficialAccountIcon";
 import { MaskedEmail, OfficialQuotaMeter } from "../components/OfficialQuotaMeter";
+import { maskEmailForPrivacy } from "../lib/official-quota";
 import { showConfirm } from "./DialogService";
 import { OfficialAgentRegistry } from "./OfficialAgentRegistry";
 import { pushToast } from "./ToastContainer";
@@ -284,7 +285,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
           void focusDesktopWindow();
         }
         if (op.status === "completed") {
-          pushToast(`${conn.name} ${tr("已登录")}`, "success", 3500);
+          pushToast(`${maskEmailForPrivacy(conn.name)} ${tr("已登录")}`, "success", 3500);
         } else if (op.message) {
           pushToast(op.message, "error", 5000);
         }
@@ -394,7 +395,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
   const remove = (connection: OfficialAgentConnection) => operate(connection.id, async (signal, current) => {
     const confirmed = await showConfirm({
       title: tr("移除官方智能体账号？"),
-      message: tr("移除“{name}”的连接配置并停止其运行会话？已有对话记录和本机登录资料会保留。", { name: connection.name }),
+      message: tr("移除“{name}”的连接配置并停止其运行会话？已有对话记录和本机登录资料会保留。", { name: maskEmailForPrivacy(connection.name) }),
       confirmLabel: tr("移除"),
       danger: true,
     });
@@ -411,11 +412,12 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
 
   const uninstallRuntime = (connection: OfficialAgentConnection) => operate(connection.id, async (signal, current) => {
     const sizeText = formatManagedSize(connection.runtime.managed_size_bytes);
+    const displayName = maskEmailForPrivacy(connection.name);
     const confirmed = await showConfirm({
       title: tr("卸载托管运行时？"),
       message: sizeText
-        ? tr("将删除 MiniCode 独立安装的“{name}”程序文件（释放 {size}），不会影响系统自有 CLI 或已有对话记录。", { name: connection.name, size: sizeText })
-        : tr("将删除 MiniCode 独立安装的“{name}”程序文件，不会影响系统自有 CLI 或已有对话记录。", { name: connection.name }),
+        ? tr("将删除 MiniCode 独立安装的“{name}”程序文件（释放 {size}），不会影响系统自有 CLI 或已有对话记录。", { name: displayName, size: sizeText })
+        : tr("将删除 MiniCode 独立安装的“{name}”程序文件，不会影响系统自有 CLI 或已有对话记录。", { name: displayName }),
       confirmLabel: tr("卸载运行时"),
       danger: true,
     });
@@ -428,7 +430,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
     if (current()) {
       setConnections(rows => rows.map(row => row.id === result.connection.id ? result.connection : row));
       notifyOfficialAgentsChanged();
-      pushToast(tr("已卸载 {name} 托管运行时", { name: connection.name }), "success");
+      pushToast(tr("已卸载 {name} 托管运行时", { name: displayName }), "success");
     }
   });
 
@@ -451,7 +453,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
       const seq = activationSeqRef.current;
       const confirmed = await showConfirm({
         title: tr("确认修改可执行程序配置？"),
-        message: tr("修改“{name}”的可执行文件路径或启动参数将更改智能体在本机运行的程序。请确认路径与参数来源可信。", { name: nextName }),
+        message: tr("修改“{name}”的可执行文件路径或启动参数将更改智能体在本机运行的程序。请确认路径与参数来源可信。", { name: maskEmailForPrivacy(nextName) }),
         confirmLabel: tr("确认保存"),
         danger: true,
       });
@@ -683,7 +685,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
 
       return <section key={connection.id} className="settings-group official-agent-card" aria-label={connection.name}>
         <div className="official-agent-summary">
-          <button type="button" className="official-agent-disclosure" aria-label={connection.name} title={connection.name.includes("@") ? undefined : connection.name} aria-expanded={isExpanded} aria-controls={panelId} disabled={busy === connection.id}
+          <button type="button" className="official-agent-disclosure" aria-label={connection.name} title={maskEmailForPrivacy(connection.name) !== connection.name ? undefined : connection.name} aria-expanded={isExpanded} aria-controls={panelId} disabled={busy === connection.id}
             onClick={() => setExpanded(rows => ({ ...rows, [connection.id]: !isExpanded }))}>
             <OfficialAccountIcon provider={connection.provider} agentId={connection.registry_agent_id} name={connection.name} size={16} />
             <span className="official-agent-summary-main">
