@@ -3,7 +3,9 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { LanguageProvider } from "../i18n";
+import { LanguageProvider, translate } from "../i18n";
+import { findLocaleCatalog } from "../i18n/locale";
+import { getCachedLocaleMessages, loadLocaleMessages } from "../i18n/locale-loader";
 import { useAppStore } from "../stores";
 import { OfficialAgentsSettings } from "./OfficialAgentsSettings";
 
@@ -701,4 +703,42 @@ describe("OfficialAgentsSettings env credential IME composition guard", () => {
     expect(await screen.findByText("请在本机终端运行 `fixture auth login`，完成后刷新连接。")).toBeTruthy();
     await waitFor(() => expect(screen.getByRole("button", { name: "验证连接" })).toHaveProperty("disabled", false));
   });
+});
+
+// Placed last because loadLocaleMessages caches the desktop zh-CN catalog for this module lifetime.
+it("renders newly added unverified connections as 尚未验证 rather than 验证未通过 under the real desktop zh-CN catalog", async () => {
+  const localesDir = resolve(process.cwd(), "public/locales");
+  const zhEntry = findLocaleCatalog("zh-CN")!;
+  vi.stubGlobal("fetch", async (url: string | URL | Request) => {
+    const file = String(url).split("/").at(-1)!;
+    const bytes = readFileSync(resolve(localesDir, file));
+    return new Response(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
+  });
+  try {
+    const loadedZh = await loadLocaleMessages(zhEntry);
+    fixture.fetch.mockResolvedValue(response({
+      providers,
+      connections: [
+        { ...connection, id: "new-unverified", name: "New Codex", state: "unverified", runtime: { available: false }, auth: { status: "unknown" } },
+        { ...connection, id: "failed-conn", name: "Failed Codex", state: "error", auth: { status: "error", message: "Probe failed" } },
+        { ...connection, id: "out-conn", name: "Signed Out Codex", state: "signed_out", auth: { status: "signed_out" } },
+        { ...connection, id: "off-conn", name: "Disabled Codex", state: "disabled", enabled: false, auth: { status: "signed_in" } },
+      ],
+    }));
+    const view = render(<LanguageProvider locale="zh-CN"><OfficialAgentsSettings active /></LanguageProvider>);
+    await waitFor(() => expect(getCachedLocaleMessages("zh-CN")).toBe(loadedZh));
+    const newRow = await screen.findByRole("button", { name: "New Codex", exact: true });
+    expect(within(newRow).getByText("尚未验证")).toBeTruthy();
+    expect(within(newRow).queryByText("验证未通过")).toBeNull();
+    expect(within(screen.getByRole("button", { name: "Failed Codex", exact: true })).getByText("登录验证失败")).toBeTruthy();
+    expect(within(screen.getByRole("button", { name: "Signed Out Codex", exact: true })).getByText(translate("zh-CN", "未登录"))).toBeTruthy();
+    expect(within(screen.getByRole("button", { name: "Disabled Codex", exact: true })).getByText("已停用")).toBeTruthy();
+
+    view.rerender(<LanguageProvider locale="en-US"><OfficialAgentsSettings active /></LanguageProvider>);
+    await waitFor(() => expect(within(screen.getByRole("button", { name: "New Codex", exact: true })).getByText("Not verified")).toBeTruthy());
+  } finally {
+    vi.unstubAllGlobals();
+    document.documentElement.lang = "";
+    document.documentElement.dir = "";
+  }
 });

@@ -88,6 +88,37 @@ it("retains newer Chinese messages after loading an older catalog and honors cat
   expect(loaded).toEqual(originalCatalog("zh-CN"));
 });
 
+it("keeps unverified agent connections distinct from billing tax ID verification failures across real locale catalogs", async () => {
+  const loadedZh = await loadLocaleMessages(findLocaleCatalog("zh-CN")!);
+  const loadedFr = await loadLocaleMessages(findLocaleCatalog("fr-FR")!);
+  function StatusFixture() {
+    const { t, formatMessage } = useI18n();
+    return <>
+      <span data-testid="agent-unverified">{t("尚未验证")}</span>
+      <span data-testid="agent-error">{t("登录验证失败")}</span>
+      <span data-testid="agent-signed-out">{t("未登录")}</span>
+      <span data-testid="agent-disabled">{t("已停用")}</span>
+      <span data-testid="billing-tax-unverified">{formatMessage({ id: "settings.consumerBilling.taxIdVerification.unverified" })}</span>
+    </>;
+  }
+  const view = render(<LanguageProvider locale="zh-CN"><StatusFixture /></LanguageProvider>);
+  await waitFor(() => expect(getCachedLocaleMessages("zh-CN")).toBe(loadedZh));
+  expect(screen.getByTestId("agent-unverified").textContent).toBe("尚未验证");
+  expect(screen.getByTestId("billing-tax-unverified").textContent).toBe("验证未通过");
+  expect(screen.getByTestId("agent-error").textContent).toBe("登录验证失败");
+  expect(screen.getByTestId("agent-disabled").textContent).toBe("已停用");
+  expect(new Set([
+    screen.getByTestId("agent-unverified").textContent,
+    screen.getByTestId("agent-error").textContent,
+    screen.getByTestId("agent-signed-out").textContent,
+    screen.getByTestId("agent-disabled").textContent,
+  ]).size).toBe(4);
+  view.rerender(<LanguageProvider locale="en-US"><StatusFixture /></LanguageProvider>);
+  await waitFor(() => expect(screen.getByTestId("agent-unverified").textContent).toBe("Not verified"));
+  expect(screen.getByTestId("billing-tax-unverified").textContent).toBe("Not verified");
+  expect(formatSourceMessage("fr-FR", { id: "settings.consumerBilling.taxIdVerification.unverified" }, undefined, loadedFr)).toBe("Non vérifié");
+});
+
 it("uses all 66 actual native names and searches native, English and current UI labels without accents", () => {
   const choices = getLanguageChoices("zh-CN");
   expect(choices).toHaveLength(66);

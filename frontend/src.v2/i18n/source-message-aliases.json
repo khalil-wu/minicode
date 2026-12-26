@@ -629,7 +629,6 @@
   "已置顶": "sidebar.recents.sections.pinned",
   "已置顶的聊天会阻止此工作树被删除": "settings.worktrees.row.pinned",
   "刷新账号列表": "sharedDot.profile.linkSharing.refreshAccounts",
-  "尚未验证": "settings.consumerBilling.taxIdVerification.unverified",
   "添加账号": "codex.profileDropdown.addAccount",
   "正在安装…": "threadPage.remoteConnectionStatusBadge.installingCodex",
   "当前对话": "settings.appshots.destination.lastChat",
