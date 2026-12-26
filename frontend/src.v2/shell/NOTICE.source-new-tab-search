@@ -37,5 +37,10 @@ text-sm titles, a gap-2 grid and rounded-2xl bg-secondary-soft cards.
 The text-sm line height comes from webview/assets/c1686baad7bb.css.
 These local ports preserve the existing new-tab action registry and handlers.
 No independent license declaration appeared in these factories.
+In the same 26.1218 build, 370149.d2c2fbaf83.js ut2V.K → umQ2.O uses
+900f986371e1.css controlSurface-VUAmap. The light-mode viewer shadow in
+webview/assets/c1686baad7bb.css at 270010 combines a 1px subtle outline
+with the card shadow. The hairline override applies only to dark mode.
+The magnifying-glass-lg-light-16 path matches 226176.2d3c9fe3ee.js MRPI.
 The 26.1201 capture at output/ui-full-audit-20261208/codex/25-right-panel-newtab
 records a 10px options button radius and 28px unscaled toolbar control.

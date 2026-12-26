@@ -37,6 +37,23 @@ it("uses the full panel height to position shortcuts and leaves overlay space in
   }
 });
 
+it("keeps the full 1px subtle viewer outline in light mode even on a high-density display", () => {
+  const style = document.createElement("style");
+  style.textContent = fs.readFileSync(path.join(process.cwd(), "src.v2/shell/NewTabPage.css"), "utf8");
+  document.head.appendChild(style);
+  try {
+    const { container } = render(<div data-theme="light">
+      <NewTabPage actions={actions(true)} onSelect={vi.fn()} onOpenFile={vi.fn()} onOpenUrl={vi.fn()} />
+    </div>);
+    const capsule = container.querySelector(".mc-new-tab-search-field")!;
+    expect(getComputedStyle(capsule).boxShadow).toBe("0 0 0 1px var(--codex-border-subtle), var(--codex-shadow-card)");
+    container.firstElementChild!.setAttribute("data-theme", "dark");
+    expect(getComputedStyle(capsule).boxShadow).toBe("var(--codex-shadow-viewer-surface)");
+  } finally {
+    style.remove();
+  }
+});
+
 it("shows the Codex default four shortcuts and drops review without changes", () => {
   expect(newTabShortcuts(actions(true), Date.now()).map(action => action.id)).toEqual(["sidechat", "diff", "terminal", "files"]);
   expect(newTabShortcuts(actions(false), Date.now()).map(action => action.id)).toEqual(["sidechat", "terminal", "files", "browser"]);
