@@ -13,12 +13,61 @@ from backend.main import app
 from tests.test_conversations import _install_noop_llm, _receive_until_event
 
 
+@pytest.mark.timeout(45)
+def test_stale_interrupt_gets_one_durable_error_without_stopping_the_new_turn(tmp_path, monkeypatch):
+    _install_noop_llm(monkeypatch)
+    monkeypatch.setattr("backend.main.CONVERSATION_DATA_DIR", tmp_path, raising=False)
+    monkeypatch.setattr("backend.ws.handler.CONVERSATION_DATA_DIR", tmp_path, raising=False)
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws?session_id=interrupt-stale") as websocket:
+            _receive_until_event(websocket, "llm.model.updated")
+            session = _state.ws_manager.get_session("interrupt-stale")
+            owner = session.conversation_repo.create_conversation(title="Late stop")
+            session.active_conversation_id = owner.id
+            stream = {"turn_id": "next", "message_id": "next-message"}
+            session._conversation_streams[owner.id] = stream
+            session.run_manager.run_task_ids[owner.id] = "next-task"
+            calls = []
+
+            async def cancel(**kwargs):
+                if kwargs.get("reason") == "user_interrupted":
+                    calls.append(kwargs["conversation_id"])
+
+            monkeypatch.setattr(session, "cancel_agent_runs", cancel)
+            queue = session.run_manager.durable_client_commands
+            for command_id, target, message in [
+                ("old-turn", {"turn_id": "previous"}, "expected active turn id previous but found next"),
+                ("old-message", {"message_id": "previous-message"}, "no active turn to interrupt"),
+                ("old-task", {"task_id": "previous-task"}, "no active turn to interrupt"),
+                ("mixed", {"turn_id": "next", "message_id": "previous-message"}, "no active turn to interrupt"),
+                ("terminal", {"turn_id": "next"}, "no active turn to interrupt"),
+                ("idle", {"turn_id": "next"}, "no active turn to interrupt"),
+            ]:
+                if command_id == "terminal":
+                    stream["terminal_fenced"] = True
+                elif command_id == "idle":
+                    session._conversation_streams.clear()
+                    session.run_manager.run_task_ids.clear()
+                websocket.send_json({"type": "interrupt", "client_command_id": command_id,
+                                     "conversation_id": owner.id, **target})
+                result = _receive_until_event(websocket, "command.result")
+                assert result["client_command_id"] == command_id and result["conversation_id"] == owner.id
+                assert result["command"] == "interrupt" and result["level"] == "error"
+                assert result["message"] == message
+                deadline = time.monotonic() + 5
+                while not queue.is_client_command_completed(command_id) and time.monotonic() < deadline:
+                    time.sleep(.01)
+                assert queue.is_client_command_completed(command_id)
+            assert calls == []
+
+
 @pytest.mark.timeout(60)
 def test_same_turn_interrupts_share_one_worker_without_blocking_approval(tmp_path, monkeypatch):
     _install_noop_llm(monkeypatch)
     monkeypatch.setattr("backend.main.CONVERSATION_DATA_DIR", tmp_path, raising=False)
     monkeypatch.setattr("backend.ws.handler.CONVERSATION_DATA_DIR", tmp_path, raising=False)
     gate, entered = threading.Event(), threading.Event()
+    terminal, cleanup = threading.Event(), threading.Event()
     calls = []
     with TestClient(app) as client:
         with client.websocket_connect("/ws?session_id=interrupt-group-test") as websocket:
@@ -37,6 +86,8 @@ def test_same_turn_interrupts_share_one_worker_without_blocking_approval(tmp_pat
                 entered.set()
                 await asyncio.to_thread(gate.wait, 20)
                 session._conversation_streams[owner.id]["terminal_fenced"] = True
+                terminal.set()
+                await asyncio.to_thread(cleanup.wait, 15)
 
             monkeypatch.setattr(session, "cancel_agent_runs", slow_cancel)
             ids = {f"stop-{index}" for index in range(24)}
@@ -63,19 +114,34 @@ def test_same_turn_interrupts_share_one_worker_without_blocking_approval(tmp_pat
                 assert approval["level"] == "error" and not gate.is_set()
 
                 gate.set()
+                assert terminal.wait(5)
+                websocket.send_json({"type": "interrupt", "conversation_id": owner.id, "turn_id": "turn-fixture",
+                                     "message_id": "message-fixture", "client_command_id": "stop-during-cleanup"})
+                assert _receive_until_event(websocket, "client.command.ack")["client_command_id"] == "stop-during-cleanup"
+                cleanup.set()
                 results = {}
-                while set(results) != ids:
+                all_ids = ids | {"stop-during-cleanup"}
+                while set(results) != all_ids:
                     payload = websocket.receive_json()
-                    if payload.get("type") == "command.result" and payload.get("client_command_id") in ids:
+                    if payload.get("type") == "command.result" and payload.get("client_command_id") in all_ids:
                         results[payload["client_command_id"]] = payload
+                assert results.pop("stop-during-cleanup")["level"] == "error"
                 assert all(item["level"] == "success" for item in results.values())
                 assert calls == [owner.id]
+                # Repeating the same command target after the first terminal
+                # response is not another participant in the successful stop.
+                websocket.send_json({"type": "interrupt", "conversation_id": owner.id, "turn_id": "turn-fixture",
+                                     "message_id": "message-fixture", "client_command_id": "stop-after-terminal"})
+                late = _receive_until_event(websocket, "command.result")
+                assert late["client_command_id"] == "stop-after-terminal" and late["level"] == "error"
+                assert late["message"] == "no active turn to interrupt" and calls == [owner.id]
                 deadline = time.monotonic() + 5
                 while session.command_dispatcher._interrupt_groups and time.monotonic() < deadline:
                     time.sleep(.02)
                 assert not session.command_dispatcher._interrupt_groups
             finally:
                 gate.set()
+                cleanup.set()
 
 
 @pytest.mark.timeout(45)

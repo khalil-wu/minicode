@@ -1668,6 +1668,16 @@ class SessionRunManager:
         reason: str = "run_cancelled",
     ) -> bool:
         target_conversation_id = str(conversation_id or "").strip()
+        # A retained stream snapshot can outlive the registered task. A late
+        # Stop must not persist a queue pause or clear another pending prompt.
+        if reason == "user_interrupted" and target_conversation_id:
+            target = self.run_tasks.get(target_conversation_id)
+            # The task manager can still own descendants by id after the
+            # local coroutine reference is gone. Their cleanup is observable.
+            if (target is None and not self.run_task_ids.get(target_conversation_id)) or (
+                target is not None and target.done()
+            ):
+                return False
         target_ids = [target_conversation_id] if target_conversation_id else list(self.run_tasks.keys())
 
         cancelled_any = False
@@ -1788,7 +1798,7 @@ class SessionRunManager:
         ]
         if errors:
             raise ExceptionGroup("Stop encountered errors while settling execution", errors)
-        return cancelled_any
+        return cancelled_any or bool(reason == "user_interrupted" and seen_task_ids)
 
     async def cancel_mcp_startup(self, conversation_id: str) -> None:
         manager = self._session.ws_manager

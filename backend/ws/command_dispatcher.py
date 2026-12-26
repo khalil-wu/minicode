@@ -20,7 +20,7 @@ from backend.api.i18n import bind_locale, session_locale, t_api
 from backend.agent.execution_journal import execution_journal_owner, turn_user_prompt_id, turn_input_consumption_id, turn_input_rejection_id
 from backend.services.misc_command_service import is_conversation_effort_command
 from backend.ws.client_command_log import ClientCommandDedupStore, RECENT_CLIENT_COMMAND_IDS_MAX, _clean_command_id
-from backend.ws.command_results import emit_command_error
+from backend.ws.command_results import PendingInterrupts, emit_command_error, pending_interrupts
 from backend.ws.command_scope import CommandScope, bind_execution_command_scope
 from backend.ws.conversation_errors import emit_conversation_not_found
 from backend.ws.event_outbox import DurableResultDelivery, EventOutbox, capture_durable_results
@@ -777,11 +777,21 @@ class SessionCommandDispatcher:
             group.append((command, command_id, generation))
             self.track_command_task(asyncio.create_task(self._drain_interrupt_group(key, group)))
         else:
+            # Turn completion may precede the first caller's cleanup receipt.
+            # Requests arriving after it must validate against the new state
+            # even while the previous batch is still delivering its results.
+            manager = self._session.ws_manager
+            executor = (manager.execution_session_for_conversation(owner) if manager is not None else None) or self._session
+            stream = executor._conversation_streams.get(owner) or {}
+            current = (stream.get("turn_id"), stream.get("message_id"), executor.run_manager.run_task_ids.get(owner))
+            if stream.get("terminal_fenced") or any(want and want != have for want, have in zip(target, current)):
+                return False
             group.append((command, command_id, generation))
         return True
 
     async def _drain_interrupt_group(self, key: tuple[str, str, str, str],
                                      group: deque[tuple[UserCommand, str, int]]) -> None:
+        token = pending_interrupts.set(PendingInterrupts(group))
         try:
             while group:
                 command, command_id, generation = group.popleft()
@@ -799,6 +809,7 @@ class SessionCommandDispatcher:
                     if command_id:
                         self._active_client_command_ids.discard(command_id)
         finally:
+            pending_interrupts.reset(token)
             self._interrupt_groups.pop(key, None)
             for _command, command_id, _generation in group:
                 if command_id:
@@ -1418,8 +1429,7 @@ class SessionCommandDispatcher:
         if pending_request.get("subtype") == "request_user_input" and payload.get("action") == "cancel":
             from backend.ws.handlers.misc import handle_interrupt_command
 
-            await handle_interrupt_command(self._session, payload)
-            await self._session.send_event(AgentEvent.command_result(command.type, "", level="success"))
+            await handle_interrupt_command(self._session, payload, reply_to=command.type)
             return
         if not self._session._resolve_pending_approval(request_id, payload):
             await emit_command_error(
@@ -2678,5 +2688,3 @@ class SessionCommandDispatcher:
         handled = await self._session.command_registry.dispatch(command.type, command.data)
         if not handled:
             await emit_command_error(self._session, command.type, f"Unsupported command '{command.type}'")
-        elif command.type == "interrupt":
-            await self._session.send_event(AgentEvent.command_result(command.type, "", level="success"))
