@@ -53,6 +53,12 @@ export function usePluginViewerCatalog(hostId: string, enabled = true): PluginVi
   const loadedScope = useRef<{ hostId: string; workspaceRoot: string | null } | null>(null);
   const requestIdRef = useRef(0);
 
+  // sPQ7.F reads the selected host's query state. A retry keeps its alert,
+  // but a different host or workspace starts a separate catalog request.
+  useEffect(() => {
+    setError(null);
+  }, [hostId, workspaceRoot]);
+
   const refetch = useCallback(() => {
     setReloadTick((tick) => tick + 1);
   }, []);

@@ -424,6 +424,35 @@ describe("FileTypeHandlersTab UI & persistence", () => {
     }
   });
 
+  it("keeps a failed viewer catalog on retry but clears the failure for a new workspace", async () => {
+    let complete!: (value: PluginViewerCatalog) => void;
+    const request = new Promise<PluginViewerCatalog>(resolve => { complete = resolve; });
+    const load = vi.fn(async (_payload?: Record<string, unknown>) => request)
+      .mockRejectedValueOnce(new Error("offline"));
+    createDesktopStub({
+      catalogs: { local: load },
+      initialPreferredViewers: { [preferredViewerStorageKey("local", "csv")]: "default" },
+    });
+    const panel = render(<LanguageProvider locale="zh-CN"><FileTypeHandlersTab /></LanguageProvider>);
+    try {
+      const retry = await screen.findByRole("button", { name: "重试" });
+      fireEvent.click(retry);
+      await waitFor(() => expect(retry.getAttribute("aria-busy")).toBe("true"));
+      expect(screen.getByRole("alert").textContent).toContain("文件处理程序加载失败");
+      act(() => useAppStore.setState({ workingDirectory: "/work-b" }));
+      await waitFor(() => expect(load).toHaveBeenCalledWith(expect.objectContaining({ workspace_root: "/work-b" })));
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+      expect(screen.getByRole("status").textContent).toContain("正在加载文件处理程序");
+      await act(async () => complete({ hostId: "local", fileViewers: [ALPHA_VIEWER], urlViewers: [] }));
+      expect(await screen.findByText(".tsv")).toBeTruthy();
+      expect(screen.queryByRole("status")).toBeNull();
+    } finally {
+      panel.unmount();
+      useAppStore.setState({ workingDirectory: "/workspace" });
+    }
+  });
+
   it.each(["registry failure", "workspace change"])("isolates an open viewer menu through %s and recovery", async scenario => {
     const { runtimeCapabilities, workingDirectory } = useAppStore.getState();
     const catalog = (viewer: PluginFileViewer): PluginViewerCatalog => ({ hostId: "local", fileViewers: [viewer], urlViewers: [] });
