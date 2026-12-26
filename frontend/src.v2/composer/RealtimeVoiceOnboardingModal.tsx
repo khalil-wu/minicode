@@ -40,6 +40,20 @@ export interface SelectedRealtimeVoiceCatalog {
   voices: RealtimeVoiceCatalogItem[];
 }
 
+type SinkAwareAudioElement = HTMLAudioElement & {
+  sinkId?: string;
+  setSinkId?: (deviceId: string) => Promise<void>;
+};
+
+function normalizeOutputDeviceId(raw: string | undefined): string {
+  const trimmed = String(raw ?? "").trim();
+  return !trimmed || trimmed === "default" ? "" : trimmed;
+}
+
+function needsDefaultSinkReset(audio: SinkAwareAudioElement, appliedSinkId: string): boolean {
+  return appliedSinkId !== "" || (typeof audio.sinkId === "string" && audio.sinkId !== "");
+}
+
 const ACCOUNT_TO_REALTIME_VOICE_ALIASES: Record<string, string> = {
   fathom: "arbor",
   glimmer: "sol",
@@ -222,6 +236,13 @@ export default function RealtimeVoiceOnboardingModal({
   const [previewError, setPreviewError] = useState<string>("");
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const mountedRef = useRef(true);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const voiceOutputDeviceIdRef = useRef(voiceOutputDeviceId);
+  voiceOutputDeviceIdRef.current = voiceOutputDeviceId;
+  const appliedSinkIdRef = useRef("");
+  const outputSyncSeqRef = useRef(0);
   const previewGenerationRef = useRef(0);
   const previewAbortRef = useRef<AbortController | null>(null);
   const activeObjectUrlRef = useRef<string | null>(null);
@@ -239,6 +260,7 @@ export default function RealtimeVoiceOnboardingModal({
   const stopPreview = useCallback(() => {
     const hadActiveAudio = Boolean(activeVoiceIdRef.current || audioRef.current?.getAttribute("src"));
     previewGenerationRef.current += 1;
+    outputSyncSeqRef.current += 1;
     previewAbortRef.current?.abort();
     previewAbortRef.current = null;
     activeVoiceIdRef.current = null;
@@ -262,6 +284,99 @@ export default function RealtimeVoiceOnboardingModal({
     playbackCallbackRef.current?.(false);
   }, []);
 
+  // Match Codex 169865.c68bad071c.js (await setSinkId before playback, fallback to default)
+  // and 420814.4a566ba72b.js (re-sync on devicechange / preference change).
+  const applyAudioOutput = useCallback(async (
+    audio: HTMLAudioElement,
+    preferredId: string,
+    isCurrent: () => boolean,
+  ) => {
+    const sinkAwareAudio = audio as SinkAwareAudioElement;
+    if (typeof sinkAwareAudio.setSinkId !== "function") return;
+    const syncSeq = ++outputSyncSeqRef.current;
+    const canRecordSink = () => mountedRef.current && openRef.current && syncSeq === outputSyncSeqRef.current;
+    const targetId = normalizeOutputDeviceId(preferredId);
+
+    const resetToDefault = async () => {
+      if (!needsDefaultSinkReset(sinkAwareAudio, appliedSinkIdRef.current)) return;
+      try {
+        await sinkAwareAudio.setSinkId!("");
+        if (canRecordSink()) appliedSinkIdRef.current = "";
+      } catch {
+        // Keep preview playable on the browser default sink if resetting fails.
+      }
+    };
+
+    if (!targetId) {
+      await resetToDefault();
+      return;
+    }
+
+    try {
+      await sinkAwareAudio.setSinkId(targetId);
+      if (canRecordSink()) appliedSinkIdRef.current = targetId;
+    } catch {
+      if (!isCurrent()) return;
+      await resetToDefault();
+    }
+  }, []);
+
+  const syncAudioOutput = useCallback(async () => {
+    if (!mountedRef.current || !openRef.current) return;
+    const audio = audioRef.current as SinkAwareAudioElement | null;
+    if (!audio || typeof audio.setSinkId !== "function") return;
+    if (!activeVoiceIdRef.current && !needsDefaultSinkReset(audio, appliedSinkIdRef.current)) return;
+
+    const syncSeq = ++outputSyncSeqRef.current;
+    const isSyncCurrent = () =>
+      mountedRef.current &&
+      openRef.current &&
+      syncSeq === outputSyncSeqRef.current &&
+      audioRef.current === audio;
+    const preferredId = normalizeOutputDeviceId(voiceOutputDeviceIdRef.current);
+
+    let targetId = preferredId;
+    if (preferredId && typeof navigator !== "undefined" && typeof navigator.mediaDevices?.enumerateDevices === "function") {
+      try {
+        const items = await navigator.mediaDevices.enumerateDevices();
+        if (!isSyncCurrent()) return;
+        const connected = items.some((device) => device.kind === "audiooutput" && device.deviceId === preferredId);
+        if (!connected) targetId = "";
+      } catch {
+        if (!isSyncCurrent()) return;
+      }
+    }
+
+    if (!isSyncCurrent()) return;
+    const currentSink = typeof audio.sinkId === "string" ? audio.sinkId : appliedSinkIdRef.current;
+    if (!targetId) {
+      if (!needsDefaultSinkReset(audio, appliedSinkIdRef.current)) return;
+      try {
+        await audio.setSinkId("");
+        if (isSyncCurrent()) appliedSinkIdRef.current = "";
+      } catch {
+        // Keep preview playable if resetting back to default fails.
+      }
+      return;
+    }
+
+    if (currentSink === targetId && appliedSinkIdRef.current === targetId) return;
+    try {
+      await audio.setSinkId(targetId);
+      if (isSyncCurrent()) appliedSinkIdRef.current = targetId;
+    } catch {
+      if (!isSyncCurrent()) return;
+      if (needsDefaultSinkReset(audio, appliedSinkIdRef.current)) {
+        try {
+          await audio.setSinkId("");
+          if (isSyncCurrent()) appliedSinkIdRef.current = "";
+        } catch {
+          // Keep preview playable if fallback reset fails.
+        }
+      }
+    }
+  }, []);
+
   const playVoicePreview = useCallback(async (voice: RealtimeVoiceCatalogItem) => {
     if (!previewEnabled) return;
     stopPreview();
@@ -274,7 +389,7 @@ export default function RealtimeVoiceOnboardingModal({
     if (previewUrl) {
       const audio = audioRef.current;
       if (!audio) {
-        if (generation === previewGenerationRef.current) {
+        if (mountedRef.current && openRef.current && generation === previewGenerationRef.current) {
           activeVoiceIdRef.current = null;
           setPreviewState(null);
           setPreviewError(pick("无法初始化音频播放器，请点击重试。", "Audio player unavailable. Click to retry."));
@@ -285,6 +400,11 @@ export default function RealtimeVoiceOnboardingModal({
       setPreviewState({ voiceId: resolvedVoice.id, status: "loading" });
       const controller = new AbortController();
       previewAbortRef.current = controller;
+      const isCurrent = () =>
+        mountedRef.current &&
+        openRef.current &&
+        generation === previewGenerationRef.current &&
+        !controller.signal.aborted;
       try {
         let playbackSrc = previewUrl;
         if (resolveAuthenticatedSampleUrl(previewUrl)) {
@@ -294,26 +414,24 @@ export default function RealtimeVoiceOnboardingModal({
           });
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
           const blob = await response.blob();
-          if (generation !== previewGenerationRef.current || controller.signal.aborted) return;
+          if (!isCurrent()) return;
           playbackSrc = URL.createObjectURL(blob);
           activeObjectUrlRef.current = playbackSrc;
         }
-        if (generation !== previewGenerationRef.current || controller.signal.aborted) return;
-        const sinkAwareAudio = audio as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> };
-        if (voiceOutputDeviceId && typeof sinkAwareAudio.setSinkId === "function") {
-          void sinkAwareAudio.setSinkId(voiceOutputDeviceId).catch(() => {});
-        }
+        if (!isCurrent()) return;
         audio.pause();
+        await applyAudioOutput(audio, voiceOutputDeviceId, isCurrent);
+        if (!isCurrent()) return;
         audio.src = playbackSrc;
         await audio.play();
-        if (generation !== previewGenerationRef.current) {
+        if (!isCurrent()) {
           audio.pause();
           return;
         }
         setPreviewState({ voiceId: resolvedVoice.id, status: "playing" });
         playbackCallbackRef.current?.(true);
       } catch {
-        if (generation !== previewGenerationRef.current) return;
+        if (!isCurrent()) return;
         activeVoiceIdRef.current = null;
         setPreviewState(null);
         setPreviewError(pick("无法试听所选音色样本，请点击重试。", "Preview unavailable. Click the voice to retry."));
@@ -384,7 +502,7 @@ export default function RealtimeVoiceOnboardingModal({
       );
       playbackCallbackRef.current?.(false);
     }
-  }, [previewEnabled, stopPreview, catalogVoices, voiceOutputDeviceId, isEn]);
+  }, [previewEnabled, stopPreview, applyAudioOutput, catalogVoices, voiceOutputDeviceId, isEn]);
 
   const checkMicPermission = async () => {
     setCheckingMic(true);
@@ -406,7 +524,17 @@ export default function RealtimeVoiceOnboardingModal({
   };
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      previewGenerationRef.current += 1;
+      outputSyncSeqRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
     if (!open) {
+      appliedSinkIdRef.current = "";
       stopPreview();
       return;
     }
@@ -415,6 +543,26 @@ export default function RealtimeVoiceOnboardingModal({
       stopPreview();
     };
   }, [open, stopPreview]);
+
+  useEffect(() => {
+    if (!open) return;
+    const mediaDevices = typeof navigator !== "undefined" ? navigator.mediaDevices : undefined;
+    if (!mediaDevices || typeof mediaDevices.addEventListener !== "function") return;
+    const handleDeviceChange = () => {
+      void syncAudioOutput();
+    };
+    mediaDevices.addEventListener("devicechange", handleDeviceChange);
+    return () => {
+      if (typeof mediaDevices.removeEventListener === "function") {
+        mediaDevices.removeEventListener("devicechange", handleDeviceChange);
+      }
+    };
+  }, [open, syncAudioOutput]);
+
+  useEffect(() => {
+    if (!open) return;
+    void syncAudioOutput();
+  }, [open, voiceOutputDeviceId, syncAudioOutput]);
 
   useEffect(() => {
     if (!open || (propVoices && propVoices.length > 0)) return;

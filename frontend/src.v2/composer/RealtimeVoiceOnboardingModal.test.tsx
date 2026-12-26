@@ -6,6 +6,8 @@ import RealtimeVoiceOnboardingModal, {
   REALTIME_VOICE_STORAGE_KEY,
   selectRealtimeVoiceCatalog,
 } from "./RealtimeVoiceOnboardingModal";
+import { useAppStore } from "../stores";
+import { defaultWorkbenchPreferences } from "../lib/workbench-preferences";
 
 describe("RealtimeVoiceOnboardingModal FE-031 regression suite", () => {
   beforeEach(() => {
@@ -179,5 +181,239 @@ describe("RealtimeVoiceOnboardingModal FE-031 regression suite", () => {
     });
     expect(cancel).toHaveBeenCalled();
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  describe("output device selection, fallback, devicechange sync, and cancellation", () => {
+    const sampleVoices = [
+      { id: "alloy", slug: "alloy", label: "Alloy", name: "Alloy", previewUrl: "https://samples.example/alloy.mp3" },
+      { id: "coral", slug: "coral", label: "Coral", name: "Coral", previewUrl: "https://samples.example/coral.mp3" },
+    ];
+
+    function installMockAudioSink(impl?: (this: HTMLMediaElement, id: string) => Promise<void>) {
+      const order: string[] = [];
+      let currentSinkId = "";
+      const setSinkId = vi.fn(async function (this: HTMLMediaElement, id: string) {
+        order.push(`setSinkId:${id}`);
+        if (impl) {
+          await impl.call(this, id);
+        }
+        currentSinkId = id;
+      });
+      const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(function (this: HTMLMediaElement) {
+        order.push(`play:${this.getAttribute("src") || this.src}`);
+        return Promise.resolve();
+      });
+      vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+      Object.defineProperty(HTMLMediaElement.prototype, "setSinkId", {
+        configurable: true,
+        writable: true,
+        value: setSinkId,
+      });
+      Object.defineProperty(HTMLMediaElement.prototype, "sinkId", {
+        configurable: true,
+        get: () => currentSinkId,
+      });
+      return { order, setSinkId, play, getSinkId: () => currentSinkId };
+    }
+
+    function installMockMediaDevices(devices: Array<{ deviceId: string; kind: string; label?: string }>) {
+      const target = new EventTarget();
+      let activeListeners = 0;
+      const origAdd = target.addEventListener.bind(target);
+      const origRemove = target.removeEventListener.bind(target);
+      const addEventListener = vi.fn((type: string, listener: EventListenerOrEventListenerObject | null, options?: AddEventListenerOptions | boolean) => {
+        if (type === "devicechange" && listener) activeListeners += 1;
+        return origAdd(type, listener, options);
+      });
+      const removeEventListener = vi.fn((type: string, listener: EventListenerOrEventListenerObject | null, options?: EventListenerOptions | boolean) => {
+        if (type === "devicechange" && listener) activeListeners = Math.max(0, activeListeners - 1);
+        return origRemove(type, listener, options);
+      });
+      let currentDevices = devices;
+      const enumerateDevices = vi.fn(async () => currentDevices);
+      const mediaDevices = { addEventListener, removeEventListener, dispatchEvent: target.dispatchEvent.bind(target), enumerateDevices };
+      Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: mediaDevices });
+      return {
+        mediaDevices,
+        enumerateDevices,
+        addEventListener,
+        removeEventListener,
+        getActiveDeviceChangeListeners: () => activeListeners,
+        setDevices: (next: Array<{ deviceId: string; kind: string; label?: string }>) => { currentDevices = next; },
+      };
+    }
+
+    afterEach(() => {
+      Reflect.deleteProperty(HTMLMediaElement.prototype, "setSinkId");
+      Reflect.deleteProperty(HTMLMediaElement.prototype, "sinkId");
+      Reflect.deleteProperty(navigator, "mediaDevices");
+      useAppStore.setState({ workbenchPreferences: { ...defaultWorkbenchPreferences } });
+    });
+
+    it("awaits setSinkId on the same <audio> element before play and resets to default when switching back", async () => {
+      let resolveFirstSink!: () => void;
+      const sink = installMockAudioSink(async (id) => {
+        if (id === "spk-usb") {
+          await new Promise<void>((resolve) => { resolveFirstSink = resolve; });
+        }
+      });
+      const devices = installMockMediaDevices([
+        { deviceId: "spk-usb", kind: "audiooutput", label: "USB Speaker" },
+      ]);
+      useAppStore.setState({ workbenchPreferences: { ...defaultWorkbenchPreferences, voiceOutputDeviceId: "spk-usb" } });
+
+      render(<RealtimeVoiceOnboardingModal open voices={sampleVoices} onClose={vi.fn()} onComplete={vi.fn()} />);
+      const audioEl = screen.getByTestId("realtime-voice-preview-audio");
+
+      fireEvent.click(screen.getByTestId("realtime-voice-option-alloy"));
+      await waitFor(() => expect(sink.setSinkId).toHaveBeenCalledTimes(1));
+      expect(sink.play).not.toHaveBeenCalled();
+
+      await act(async () => { resolveFirstSink(); });
+      await waitFor(() => expect(sink.play).toHaveBeenCalledTimes(1));
+      expect(sink.order).toEqual([
+        "setSinkId:spk-usb",
+        "play:https://samples.example/alloy.mp3",
+      ]);
+      expect(sink.setSinkId.mock.instances[0]).toBe(audioEl);
+
+      // Switching back to System default ("") resets the reused <audio> element to "" before playing.
+      act(() => {
+        useAppStore.setState({ workbenchPreferences: { ...defaultWorkbenchPreferences, voiceOutputDeviceId: "" } });
+      });
+      await waitFor(() => expect(sink.getSinkId()).toBe(""));
+      sink.order.length = 0;
+      fireEvent.click(screen.getByTestId("realtime-voice-option-coral"));
+      await waitFor(() => expect(sink.play).toHaveBeenCalledTimes(2));
+      expect(sink.order).toEqual(["play:https://samples.example/coral.mp3"]);
+      expect(devices.getActiveDeviceChangeListeners()).toBe(1);
+    });
+
+    it("falls back to system default on setSinkId failure and syncs unplug/replug via devicechange without leaking listeners", async () => {
+      let failUsb = false;
+      const sink = installMockAudioSink(async (id) => {
+        if (id === "spk-usb" && failUsb) {
+          throw new DOMException("Speaker not found", "NotFoundError");
+        }
+      });
+      const devices = installMockMediaDevices([
+        { deviceId: "spk-usb", kind: "audiooutput", label: "USB Speaker" },
+      ]);
+      useAppStore.setState({ workbenchPreferences: { ...defaultWorkbenchPreferences, voiceOutputDeviceId: "spk-usb" } });
+
+      const view = render(<RealtimeVoiceOnboardingModal open voices={sampleVoices} onClose={vi.fn()} onComplete={vi.fn()} />);
+      expect(devices.getActiveDeviceChangeListeners()).toBe(1);
+
+      // Start preview on connected USB speaker.
+      fireEvent.click(screen.getByTestId("realtime-voice-option-alloy"));
+      await waitFor(() => expect(sink.play).toHaveBeenCalledTimes(1));
+      expect(sink.getSinkId()).toBe("spk-usb");
+
+      // Unplugging fires devicechange -> falls back to "".
+      devices.setDevices([{ deviceId: "builtin", kind: "audiooutput", label: "Built-in Speaker" }]);
+      act(() => { devices.mediaDevices.dispatchEvent(new Event("devicechange")); });
+      await waitFor(() => expect(sink.getSinkId()).toBe(""));
+
+      // Replugging fires devicechange -> restores preferred speaker.
+      devices.setDevices([
+        { deviceId: "builtin", kind: "audiooutput", label: "Built-in Speaker" },
+        { deviceId: "spk-usb", kind: "audiooutput", label: "USB Speaker" },
+      ]);
+      act(() => { devices.mediaDevices.dispatchEvent(new Event("devicechange")); });
+      await waitFor(() => expect(sink.getSinkId()).toBe("spk-usb"));
+
+      // If setSinkId rejects on the next preview while still bound to spk-usb, reset to "" and still play.
+      failUsb = true;
+      sink.order.length = 0;
+      fireEvent.click(screen.getByTestId("realtime-voice-option-coral"));
+      await waitFor(() => expect(sink.play).toHaveBeenCalledTimes(2));
+      expect(sink.order).toEqual([
+        "setSinkId:spk-usb",
+        "setSinkId:",
+        "play:https://samples.example/coral.mp3",
+      ]);
+      expect(sink.getSinkId()).toBe("");
+      expect(screen.queryByTestId("realtime-voice-preview-error")).toBeNull();
+
+      // Closing or unmounting removes the devicechange listener completely.
+      view.rerender(<RealtimeVoiceOnboardingModal open={false} voices={sampleVoices} onClose={vi.fn()} onComplete={vi.fn()} />);
+      expect(devices.getActiveDeviceChangeListeners()).toBe(0);
+      view.rerender(<RealtimeVoiceOnboardingModal open voices={sampleVoices} onClose={vi.fn()} onComplete={vi.fn()} />);
+      expect(devices.getActiveDeviceChangeListeners()).toBe(1);
+      view.unmount();
+      expect(devices.getActiveDeviceChangeListeners()).toBe(0);
+    });
+
+    it("never late-plays after switching voice, stopping, closing, or unmounting while setSinkId is pending", async () => {
+      const pending = new Map<string, { resolve: () => void; reject: (err: unknown) => void }>();
+      const sink = installMockAudioSink(async (id) => {
+        await new Promise<void>((resolve, reject) => {
+          pending.set(id, { resolve, reject });
+        });
+      });
+      const devices = installMockMediaDevices([
+        { deviceId: "spk-1", kind: "audiooutput", label: "Speaker 1" },
+        { deviceId: "spk-2", kind: "audiooutput", label: "Speaker 2" },
+      ]);
+      useAppStore.setState({ workbenchPreferences: { ...defaultWorkbenchPreferences, voiceOutputDeviceId: "spk-1" } });
+
+      const onPlaybackChange = vi.fn();
+      const view = render(
+        <RealtimeVoiceOnboardingModal
+          open
+          voices={sampleVoices}
+          onClose={vi.fn()}
+          onComplete={vi.fn()}
+          onPreviewPlaybackChange={onPlaybackChange}
+        />,
+      );
+
+      // 1) Start Alloy, then switch to Coral before spk-1 settles -> resolving Alloy must NOT play Alloy.
+      fireEvent.click(screen.getByTestId("realtime-voice-option-alloy"));
+      await waitFor(() => expect(sink.setSinkId).toHaveBeenCalledTimes(1));
+      const staleAlloy = pending.get("spk-1")!;
+      pending.delete("spk-1");
+      fireEvent.click(screen.getByTestId("realtime-voice-option-coral"));
+      await waitFor(() => expect(sink.setSinkId).toHaveBeenCalledTimes(2));
+      const activeCoral = pending.get("spk-1")!;
+
+      await act(async () => { staleAlloy.resolve(); });
+      expect(sink.play).not.toHaveBeenCalled();
+
+      await act(async () => { activeCoral.resolve(); });
+      await waitFor(() => expect(sink.play).toHaveBeenCalledTimes(1));
+      expect(sink.order.at(-1)).toBe("play:https://samples.example/coral.mp3");
+
+      // 2) Stop while setSinkId is pending -> resolving later must NOT play or alert.
+      pending.clear();
+      fireEvent.click(screen.getByTestId("realtime-voice-option-alloy"));
+      await waitFor(() => expect(pending.has("spk-1")).toBe(true));
+      const stoppedPending = pending.get("spk-1")!;
+      fireEvent.click(screen.getByTestId("realtime-voice-preview-stop"));
+      await act(async () => { stoppedPending.reject(new DOMException("gone", "NotFoundError")); });
+      expect(sink.play).toHaveBeenCalledTimes(1);
+      expect(screen.queryByTestId("realtime-voice-preview-error")).toBeNull();
+
+      // 3) Close modal while setSinkId is pending -> resolving later must NOT play, and listener is removed.
+      pending.clear();
+      fireEvent.click(screen.getByTestId("realtime-voice-option-alloy"));
+      await waitFor(() => expect(pending.has("spk-1")).toBe(true));
+      const closedPending = pending.get("spk-1")!;
+      view.rerender(<RealtimeVoiceOnboardingModal open={false} voices={sampleVoices} onClose={vi.fn()} onComplete={vi.fn()} onPreviewPlaybackChange={onPlaybackChange} />);
+      expect(devices.getActiveDeviceChangeListeners()).toBe(0);
+      await act(async () => { closedPending.resolve(); });
+      expect(sink.play).toHaveBeenCalledTimes(1);
+
+      // 4) Unmount while setSinkId is pending -> resolving later must NOT play, and listener is removed.
+      pending.clear();
+      view.rerender(<RealtimeVoiceOnboardingModal open voices={sampleVoices} onClose={vi.fn()} onComplete={vi.fn()} onPreviewPlaybackChange={onPlaybackChange} />);
+      fireEvent.click(screen.getByTestId("realtime-voice-option-coral"));
+      await waitFor(() => expect(pending.has("spk-1")).toBe(true));
+      const unmountedPending = pending.get("spk-1")!;
+      view.unmount();
+      expect(devices.getActiveDeviceChangeListeners()).toBe(0);
+      await act(async () => { unmountedPending.resolve(); });
+      expect(sink.play).toHaveBeenCalledTimes(1);
+    });
   });
 });
