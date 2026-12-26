@@ -1429,3 +1429,32 @@ test("FE-004 Save As cannot acknowledge changes after export", (t) => {
   assert.equal(current.dirty, true);
   assert.equal(host.markSaved({ sessionId, expectedRevision: current.revision }).dirty, false);
 });
+
+for (const [format, sep] of [["csv", ","], ["tsv", "\t"]]) {
+  test("FE-006 exports the selected sheet without rounding identifiers or saving " + format, (t) => {
+    const host = require("./artifact-session-host").createArtifactSessionHost();
+    t.after(() => host.dispose());
+    const source = '\uFEFFold' + sep + '00123' + sep + '9007199254740993' + sep + '=1+2\r\n"last"';
+    const { sessionId } = host.createSession({ artifactType: "spreadsheet", sourceFormat: format,
+      sourceBytesBase64: Buffer.from(source).toString("base64") });
+    host.applyOps({ sessionId, ops: [
+      { type: "cell.set", cell: "A1", value: "new" },
+      { type: "sheet.add", sheetId: "other" },
+      { type: "cell.set", sheetId: "other", cell: "A1", value: "a,b\tc" },
+    ] });
+    const before = host.getSession(sessionId);
+    const read = (sheetId, ext = format) => {
+      const out = host.exportSession({ sessionId, sheetId, format: ext });
+      assert.equal(out.format, ext);
+      const bytes = Buffer.from(out.dataBase64, "base64");
+      assert.equal(bytes.length, out.sizeBytes);
+      return bytes.toString("utf8");
+    };
+    assert.equal(read("sheet-1"), source.replace("old", "new").replace("=1+2", "3"));
+    assert.equal(read("other"), '"a,b\tc"\n');
+    assert.equal(read("other", format === "csv" ? "tsv" : "csv"), '"a,b\tc"\n');
+    assert.throws(() => read("gone"), { code: "ERR_SHEET_NOT_FOUND" });
+    assert.equal(before.dirty, true);
+    assert.deepEqual(host.getSession(sessionId), before);
+  });
+}
