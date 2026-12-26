@@ -4524,9 +4524,10 @@ class OpenAIAdapter(LLMAdapter):
         full_reasoning_summary = ""
         active_reasoning_item_id = ""
         pending_tool_calls: list[ToolCallEvent] = []
-        response_tool_items: dict[str, dict[str, str]] = {}
+        # Codex normalize.rs pairs native search and function results independently.
+        response_tool_items: dict[tuple[str, bool], dict[str, str]] = {}
         response_tool_delta_bytes: dict[int, int] = {}
-        finalized_response_tool_shapes: dict[str, tuple[str, str, str]] = {}
+        finalized_response_tool_shapes: dict[tuple[str, bool], tuple[str, str, str]] = {}
         response_tool_start_count = 0
         response_output_item_metadata: dict[str, dict[str, Any]] = {}
         response_message_phases: dict[str, str] = {}
@@ -4602,8 +4603,8 @@ class OpenAIAdapter(LLMAdapter):
             if is_search and not event_call_id:
                 event_call_id = item_id
             slot = (
-                response_tool_items.get(event_call_id)
-                or response_tool_items.get(item_id)
+                response_tool_items.get((event_call_id, is_search))
+                or response_tool_items.get((item_id, is_search))
                 or {}
             )
             call_id = str(slot.get("id") or event_call_id or "").strip()
@@ -4684,7 +4685,7 @@ class OpenAIAdapter(LLMAdapter):
                 slot["encrypted_function_args"] = encrypted_function_args
                 return None, None
             shape = (native_namespace or "functions", name, _json_fingerprint(arguments))
-            keys = [key for key in (call_id, item_id) if key]
+            keys = [(key, is_search) for key in (call_id, item_id) if key]
             existing_shapes = {
                 finalized_response_tool_shapes[key]
                 for key in keys
@@ -4719,9 +4720,9 @@ class OpenAIAdapter(LLMAdapter):
                     "encrypted_function_args": encrypted_function_args,
                 }
             )
-            response_tool_items[call_id] = slot
+            response_tool_items[call_id, is_search] = slot
             if item_id:
-                response_tool_items[item_id] = slot
+                response_tool_items[item_id, is_search] = slot
             return (
                 ToolCallEvent(
                     id=call_id,
@@ -5737,6 +5738,7 @@ class OpenAIAdapter(LLMAdapter):
                             lifecycle="start",
                         )
                     elif _responses_client_tool_item(item_type, item):
+                        is_search = item_type == "tool_search_call"
                         item_id = str(_get_attr_or_item(item, "id", "") or "").strip()
                         call_id = str(_get_attr_or_item(item, "call_id", "") or (item_id if item_type == "tool_search_call" else "")).strip()
                         name = "tool_search" if item_type == "tool_search_call" else str(_get_attr_or_item(item, "name", "") or "").strip()
@@ -5747,9 +5749,7 @@ class OpenAIAdapter(LLMAdapter):
                                 item_id=item_id,
                             )
                             return
-                        existing_slot = response_tool_items.get(
-                            call_id
-                        ) or response_tool_items.get(item_id)
+                        existing_slot = response_tool_items.get((call_id, is_search)) or response_tool_items.get((item_id, is_search))
                         if (
                             existing_slot is not None
                             and existing_slot.get("started") == "true"
@@ -5785,9 +5785,9 @@ class OpenAIAdapter(LLMAdapter):
                         )
                         if isinstance(initial_arguments, str) and initial_arguments:
                             slot["arguments"] = initial_arguments
-                        response_tool_items[call_id] = slot
+                        response_tool_items[call_id, is_search] = slot
                         if item_id:
-                            response_tool_items[item_id] = slot
+                            response_tool_items[item_id, is_search] = slot
                         if name:
                             native_namespace = _get_attr_or_item(item, "namespace", "") or ""
                             runtime_name = f"{native_namespace}__{name}" if native_namespace and native_namespace != "functions" else name
@@ -5942,7 +5942,8 @@ class OpenAIAdapter(LLMAdapter):
                             pending_tool_calls.append(tool_call)
                         else:
                             call_id = str(_get_attr_or_item(item, "call_id", "") or _get_attr_or_item(item, "id", ""))
-                            tool_call = next((call for call in pending_tool_calls if call.id == call_id), None)
+                            tool_call = next((call for call in pending_tool_calls if call.id == call_id
+                                              and (call.native_type == "tool_search_call") == (item_type == "tool_search_call")), None)
                         if tool_call is not None:
                             yield StreamEvent(
                                 type=StreamEventType.TOOL_CALL, tool_calls=[tool_call],
@@ -5963,7 +5964,7 @@ class OpenAIAdapter(LLMAdapter):
                         )
                         return
                     if any(
-                        key in finalized_response_tool_shapes
+                        (key, False) in finalized_response_tool_shapes
                         for key in (event_call_id, item_id)
                         if key
                     ):
@@ -5975,9 +5976,7 @@ class OpenAIAdapter(LLMAdapter):
                         )
                         return
                     if delta:
-                        slot = response_tool_items.get(
-                            call_id
-                        ) or response_tool_items.get(item_id)
+                        slot = response_tool_items.get((call_id, False)) or response_tool_items.get((item_id, False))
                         if slot is None:
                             slot = {
                                 "id": event_call_id,
@@ -5988,9 +5987,9 @@ class OpenAIAdapter(LLMAdapter):
                                 "arguments": "",
                                 "started": "false",
                             }
-                            response_tool_items[call_id] = slot
+                            response_tool_items[call_id, False] = slot
                             if item_id and item_id != call_id:
-                                response_tool_items[item_id] = slot
+                                response_tool_items[item_id, False] = slot
                         slot["arguments"] += delta
                         partial_arguments = slot["arguments"]
                         if event_type == "response.custom_tool_call_input.delta":
@@ -6427,11 +6426,11 @@ class OpenAIAdapter(LLMAdapter):
             return
         if terminal_tool_calls and pending_tool_calls:
             streamed_shape = [
-                (call.id, call.native_namespace or "functions", call.name, _json_fingerprint(call.arguments))
+                (call.id, call.native_type, call.native_namespace or "functions", call.name, _json_fingerprint(call.arguments))
                 for call in pending_tool_calls
             ]
             terminal_shape = [
-                (call.id, call.native_namespace or "functions", call.name, _json_fingerprint(call.arguments))
+                (call.id, call.native_type, call.native_namespace or "functions", call.name, _json_fingerprint(call.arguments))
                 for call in terminal_tool_calls
             ]
             if streamed_shape != terminal_shape:

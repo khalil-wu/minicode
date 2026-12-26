@@ -475,3 +475,42 @@ async def test_completed_custom_call_does_not_retype_a_later_function_with_reuse
                 assert all("inspect finished" in item["output"] for item in paired[1::2])
         finally:
             await adapter.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("search_first", [True, False])
+async def test_stream_client_search_and_function_reusing_call_id(tmp_path, search_first):
+    search = {"type": "tool_search_call", "id": "tsc_1", "call_id": "call-1", "execution": "client",
+              "arguments": {"query": "inspect"}}
+    output = [search, function_call()] if search_first else [function_call(), search]
+
+    async def respond(request, _reader, writer):
+        if request.index == 1:
+            frames = [{"type": f"response.output_item.{phase}", "output_index": index, "item": item}
+                      for index, item in enumerate(output) for phase in ("added", "done")]
+            await send_sse(writer, [*frames, terminal("first", output=output)])
+        else:
+            await send_sse(writer, [terminal(f"response-{request.index}")])
+
+    async with http_endpoint(respond) as endpoint, httpx.AsyncClient(trust_env=False) as client:
+        settings = LLMSettings(api_key="fixture", provider="openai", model="fixture-model",
+                               base_url=endpoint.url + "/v1", wire_api="responses", proxy_mode="direct")
+        inspect, lookup = WorkTool("inspect"), WorkTool("tool_search")
+        adapter = OpenAIAdapter(settings, http_client=client)
+        try:
+            state, context, events = await run_case(tmp_path, adapter, [inspect, lookup])
+            assert state.terminal_status == "completed", state.stopped_reason
+            assert inspect.executions == 1
+            assert lookup.executions == 0  # This session has no native search capability.
+            assert sum("capability policy" in e.data.get("summary", "") for e in events if e.type == "tool_result") == 1
+            restored = ContextBuilder(llm=adapter, workspace_root=tmp_path)
+            restored.load_snapshot(json.loads(json.dumps(context.export_snapshot())))
+            for replay in (endpoint.requests[1].body["input"], adapter._build_responses_input(restored._history)):
+                paired = [i for i in replay if i.get("call_id") == "call-1"]
+                assert paired[:2] == output
+                assert [i["type"] for i in paired[2:]] == [
+                    "tool_search_output" if i is search else "function_call_output" for i in output]
+                assert paired[2 if search_first else 3]["tools"] == []
+                assert "inspect finished" in paired[3 if search_first else 2]["output"]
+        finally:
+            await adapter.aclose()
