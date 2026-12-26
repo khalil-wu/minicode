@@ -33,18 +33,22 @@ def test_sleep_replay_after_completion_preserves_order_and_fills_only_missing_ti
 
 
 @pytest.mark.asyncio
-async def test_sleep_ws_reconnect_and_reopened_store_share_the_runtime_item(live_websocket_workspace, tmp_path, monkeypatch):
+@pytest.mark.parametrize("durations", [(3,), (3, 7)])
+async def test_sleep_ws_reconnect_and_reopened_store_share_the_runtime_item(
+    live_websocket_workspace, tmp_path, monkeypatch, durations,
+):
     workspace = live_websocket_workspace
     store = tmp_path / "conversations"
     monkeypatch.setattr("backend.ws.handler.CONVERSATION_DATA_DIR", store)
     settings = _isolate_settings_env(monkeypatch, tmp_path)
 
     async def respond(request, _, writer):
-        if request.index == 1:
-            frames = _provider_tool_item(1, {"type": "function_call", "id": "fn1", "call_id": "sleep1",
-                "status": "completed", "namespace": "clock", "name": "sleep", "arguments": '{"duration_ms":3}'})
+        if request.index <= len(durations):
+            frames = _provider_tool_item(request.index, {"type": "function_call", "id": f"fn{request.index}",
+                "call_id": "sleep1", "status": "completed", "namespace": "clock", "name": "sleep",
+                "arguments": json.dumps({"duration_ms": durations[request.index - 1]})})
         else:
-            frames = _provider_final("resp2", "Done.")
+            frames = _provider_final(f"resp{request.index}", "Done.")
         await send_sse(writer, frames)
 
     def run_turn():
@@ -64,16 +68,20 @@ async def test_sleep_ws_reconnect_and_reopened_store_share_the_runtime_item(live
         config = json.loads(settings.read_text())
         config["features"]["sleep_tool"] = {"mode": "always_on"}
         settings.write_text(json.dumps(config))
-        tid, (start, end) = await asyncio.to_thread(run_turn)
+        tid, events = await asyncio.to_thread(run_turn)
 
-    assert (start["type"], end["type"]) == ("item.started", "item.completed")
-    assert start["item"] == end["item"] == {"type": "sleep", "id": "sleep1", "duration_ms": 3}
-    assert end["completed_at_ms"] >= start["started_at_ms"] == end["started_at_ms"] > 0
-    streams = {tid: create_stream_state(tid, "sleep-answer", start["turn_id"])}
-    for event in (start, end):
+    previous_end = 0
+    for duration, start, end in zip(durations, events[::2], events[1::2], strict=True):
+        assert (start["type"], end["type"]) == ("item.started", "item.completed")
+        assert start["item"] == end["item"] == {"type": "sleep", "id": "sleep1", "duration_ms": duration}
+        assert end["completed_at_ms"] >= start["started_at_ms"] == end["started_at_ms"] > 0
+        assert start["started_at_ms"] >= previous_end
+        previous_end = end["completed_at_ms"]
+    streams = {tid: create_stream_state(tid, "sleep-answer", events[0]["turn_id"])}
+    for index, event in enumerate(events):
         apply_stream_event(streams, tid, event["type"], event)
-        expected = {"type": "thread_item", "item": {"id": "sleep1", "type": "sleep", "durationMs": 3,
-            "startedAtMs": start["started_at_ms"], "completedAtMs": event.get("completed_at_ms")}}
+        expected = {"type": "thread_item", "item": {"id": "sleep1", "type": "sleep", "durationMs": durations[index // 2],
+            "startedAtMs": events[0]["started_at_ms"], "completedAtMs": events[1]["completed_at_ms"] if index else None}}
         assert get_stream_content_blocks(streams[tid]) == [expected]
     restored = ConversationRepository(store).get_conversation(tid).transcript[-1]
     assert [block for block in restored["blocks"] if block["type"] == "thread_item"] == [expected]
