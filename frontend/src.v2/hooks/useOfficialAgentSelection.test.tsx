@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import {
@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("./useWebSocket", () => ({ getWebSocket: () => mocks.connection }));
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: mocks.toast }));
+vi.mock("../overlays/OfficialAgentsSettings", () => ({ OfficialAgentsSettings: () => null }));
 
 const baseSelection = (effort = "low", unavailable_reason: OfficialAgentSelection["unavailable_reason"] = null): OfficialAgentSelection => ({
   binding: {
@@ -46,6 +47,7 @@ describe("useOfficialAgentSelection FE-028 regression suite", () => {
 
   afterEach(() => {
     cleanup();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
     resetOfficialSelectionCacheForTests();
   });
@@ -95,6 +97,75 @@ describe("useOfficialAgentSelection FE-028 regression suite", () => {
     });
     expect(okResult).toBe(true);
     expect(view.result.current.selection?.binding?.reasoning_effort).toBe("high");
+  });
+
+  it("keeps a reopened API save global while confirming a new subscription binding", async () => {
+    const { ModelsAccountsPage } = await import("../overlays/ModelsAccountsPage");
+    const outbox = await import("../protocol/ws-outbox");
+    const commands = vi.spyOn(outbox, "sendClientCommandAwaitResult").mockImplementation(async command => ({
+      type: "command.result", command: command.type, level: "success", message: "",
+    }));
+    const profile = { provider: "custom", active_model: "local-model", provider_history: [], custom: {
+      display_name: "Local gateway", base_url: "http://127.0.0.1:9123/v1", model: "local-model",
+      available_models: ["local-model"], wire_api: "chat", has_api_key: false, auth_header: false,
+    } };
+    let selection: OfficialAgentSelection = { binding: null, models: [] };
+    let confirm!: (response: Response) => void;
+    const pending = new Promise<Response>(resolve => { confirm = resolve; });
+    const saved = vi.fn();
+    vi.stubGlobal("fetch", vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(url)).pathname;
+      if (path === "/api/llm/settings") {
+        if (init?.method === "PUT") saved();
+        return Response.json(profile);
+      }
+      if (path === "/api/official-agents/conversations/conv-official-1") {
+        if (init?.method === "PUT") {
+          selection = baseSelection();
+          return Response.json(selection);
+        }
+        if (selection.binding) return pending;
+        return Response.json(selection);
+      }
+      return new Response("{}", { status: 404 });
+    }));
+    useAppStore.setState({ modelsOpen: true, currentProvider: "old-provider", currentModel: "old-model",
+      workingDirectory: "", draft: "unsent draft" });
+    render(<ModelsAccountsPage />);
+    await screen.findByText(/API 服务 · old-provider · old-model/);
+    fireEvent.click(await screen.findByRole("button", { name: "编辑 Local gateway" }));
+
+    act(() => useAppStore.setState({ modelsOpen: false }));
+    const footer = renderHook(() => useOfficialAgentSelection(!useAppStore(state => state.modelsOpen)));
+    await waitFor(() => expect(footer.result.current.selection?.binding).toBeNull());
+    await act(async () => { expect(await footer.result.current.rebind("conn-codex", "gpt-5.4", "low")).toBe(true); });
+    act(() => useAppStore.setState({ modelsOpen: true }));
+
+    fireEvent.click(screen.getByRole("button", { name: "保存", exact: true }));
+    await waitFor(() => expect(saved).toHaveBeenCalledOnce());
+    await screen.findByRole("button", { name: "编辑 Local gateway" });
+    expect(commands.mock.calls.filter(([command]) => command.type === "llm.config.set")).toEqual([]);
+    expect(screen.getByText("正在读取当前对话账号…")).toBeTruthy();
+    await act(async () => confirm(Response.json(selection)));
+    await screen.findByText("Codex · GPT-5.4");
+    expect(useAppStore.getState()).toMatchObject({ currentModel: "old-model", draft: "unsent draft" });
+  });
+
+  it("rechecks a returning conversation even when the intermediate lookup never settled", async () => {
+    const requests: Array<(response: Response) => void> = [];
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(resolve => { requests.push(resolve); })));
+    const view = renderHook(() => useOfficialAgentSelection(true));
+    await act(async () => requests[0](Response.json({ binding: null, models: [] })));
+    expect(view.result.current.selection?.binding).toBeNull();
+    act(() => useAppStore.setState({ conversationId: "conv-official-2" }));
+    act(() => useAppStore.setState({ conversationId: "conv-official-1" }));
+    expect(view.result.current.selection).toBeUndefined();
+    await act(async () => requests[2](Response.json(baseSelection("high", "disabled"))));
+    await act(async () => requests[1](Response.json(baseSelection("low"))));
+    expect(view.result.current.selection?.binding?.reasoning_effort).toBe("high");
+    expect(view.result.current.selection?.unavailable_reason).toBe("disabled");
+    expect(await view.result.current.select("gpt-5.4", "medium")).toBe(false);
+    expect(requests).toHaveLength(3);
   });
 
   it("AUDIT261205-FE-028: returns false if conversation switches while official PATCH is in flight", async () => {
