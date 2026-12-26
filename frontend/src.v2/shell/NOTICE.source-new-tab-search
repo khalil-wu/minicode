@@ -23,3 +23,19 @@ Complete raw source, Unicode offsets, SHA256 manifests, the previously
 captured installed page and actual MiniCode screenshots are recorded in
 output/continue-parity-20261208-full/newtab-current/. Remaining suggestion,
 menu, shortcut, artifact and all-page pixel parity is not established.
+
+Desktop shortcut grid and scroll layout
+
+ChatGPT.app 26.1218.51550, webview.asar, webview/assets/async/.
+370149.d2c2fbaf83.js dXHC.NativeWorkspaceNewTabPage selects the workspace tab
+surface. In 219529.0157771dee.js at 28268 and 28981 the outer size container
+has horizontal padding alone. Its centered max-w-xl child owns both reserves.
+509236.9d5822ab29.js lgOD exports the top and bottom reserve variables and
+their 0px and 1.5rem fallbacks.
+219529 at 61578, 62121 and 63256–64900 uses the toolbar options control,
+text-sm titles, a gap-2 grid and rounded-2xl bg-secondary-soft cards.
+The text-sm line height comes from webview/assets/c1686baad7bb.css.
+These local ports preserve the existing new-tab action registry and handlers.
+No independent license declaration appeared in these factories.
+The 26.1201 capture at output/ui-full-audit-20261208/codex/25-right-panel-newtab
+records a 10px options button radius and 28px unscaled toolbar control.
