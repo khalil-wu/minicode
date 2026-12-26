@@ -487,16 +487,21 @@ async def test_builtin_and_dynamic_clock_calls_dispatch_by_native_pair(tmp_path,
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("builtin_first", [False, True])
+@pytest.mark.parametrize("durations", [
+    pytest.param((None, 1), id="dynamic-sleep"),
+    pytest.param((1, None), id="sleep-dynamic"),
+    pytest.param((1, 2), id="sleep-sleep"),
+])
 @pytest.mark.parametrize("same_turn", [False, True])
-async def test_reused_clock_call_id_survives_cold_resume(tmp_path, monkeypatch, builtin_first, same_turn):
+async def test_reused_clock_call_id_survives_cold_resume(tmp_path, monkeypatch, durations, same_turn):
     settings = _isolate_settings_env(monkeypatch, tmp_path)
     workspace, store = tmp_path / "workspace", tmp_path / "store"
     workspace.mkdir()
-    calls = [{"name": "clock__sleep", "arguments": "{}"},
-             {"namespace": "clock", "name": "sleep", "arguments": '{"duration_ms":1}'}]
-    if builtin_first:
-        calls.reverse()
+    calls = [
+        {"name": "clock__sleep", "arguments": "{}"} if duration is None else
+        {"namespace": "clock", "name": "sleep", "arguments": json.dumps({"duration_ms": duration})}
+        for duration in durations
+    ]
     requests = {1: calls[0], 2 if same_turn else 3: calls[1]}
 
     async def respond(request, _, writer):
@@ -526,10 +531,15 @@ async def test_reused_clock_call_id_survives_cold_resume(tmp_path, monkeypatch, 
                 assert e["params"]["turn"]["status"] == "completed"
             items = [e["params"]["item"] for e in events if e.get("method") == "item/completed"
                      and e["params"]["item"]["id"] == "shared"]
+            assert sum(e.get("method") == "item/tool/call" for e in events) == durations.count(None)
             assert [i["type"] for i in items] == ["sleep" if "namespace" in c else "dynamicToolCall" for c in calls]
             starts = [e["params"]["item"] for e in events if e.get("method") == "item/started"
                       and e["params"]["item"]["id"] == "shared"]
             assert [(i["type"], i["startedAtMs"]) for i in starts] == [(i["type"], i["startedAtMs"]) for i in items]
+            for lifecycle in (starts, items):
+                assert [i["durationMs"] for i in lifecycle if i["type"] == "sleep"] == [
+                    duration for duration in durations if duration is not None
+                ]
             assert items[1]["startedAtMs"] >= items[0]["completedAtMs"]
             # thread_history.rs:1903–1928,1954–1963 upserts the latest payload in
             # the original position, retaining the first recorded lifecycle times.
@@ -549,9 +559,12 @@ async def test_reused_clock_call_id_survives_cold_resume(tmp_path, monkeypatch, 
         assert [(i.get("namespace"), i["name"]) for i in replay[::2]] == [
             (call.get("namespace"), call["name"]) for call in calls
         ]
-        dynamic, builtin = replay[3::-2] if builtin_first else replay[1::2]
-        assert dynamic["output"] == "handled"
-        assert builtin["output"].endswith(" seconds\nSleep completed.")
+        assert [json.loads(i["arguments"]) for i in replay[::2]] == [json.loads(call["arguments"]) for call in calls]
+        for duration, result in zip(durations, replay[1::2], strict=True):
+            if duration is None:
+                assert result["output"] == "handled"
+            else:
+                assert result["output"].endswith(" seconds\nSleep completed.")
 
 
 @pytest.mark.asyncio

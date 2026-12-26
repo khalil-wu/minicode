@@ -4511,7 +4511,11 @@ async def run_thread_turn(
     ) -> None:
         eid = str(v2_item.get("id") or "")
         if phase_event in {"agent_message.started", "item.started"}:
-            if eid in started_extra_items:
+            # Codex core/src/tools/handlers/sleep.rs:103–143 starts a new
+            # lifecycle per invocation. A duplicate end alone cannot reopen it.
+            if v2_item.get("type") == "sleep" and eid in completed_extra_items:
+                completed_extra_items.remove(eid)
+            elif eid in started_extra_items:
                 return
             started_extra_items.add(eid)
             await _emit_item_started(v2_item, safe=safe)
