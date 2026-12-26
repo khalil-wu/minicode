@@ -15,7 +15,6 @@ from fastapi.testclient import TestClient
 from backend.conversations.repository import ConversationRepository
 from backend.permissions.context import PermissionContext, ToolExecutionContext
 from backend.tools.base import validate_tool_input
-from backend.tools.fuzzy_search_tool import FuzzySearchTool
 from backend.tools.list_files import ListFilesTool
 from backend.workspace.context import WorkspaceContext
 from backend.workspace.file_state_cache import FileStateCache
@@ -128,8 +127,19 @@ def test_fuzzy_index_excludes_the_actual_application_state_path(tmp_path, monkey
 
 
 @pytest.mark.parametrize("limit", [0, -1, 1.5, True])
-def test_fuzzy_result_limit_is_rejected_at_the_existing_tool_input_boundary(tmp_path, limit):
-    assert validate_tool_input(FuzzySearchTool(tmp_path), {"query": "app", "max_results": limit})
+def test_invalid_file_limits_are_rejected_by_tool_and_workspace_search(tmp_path, monkeypatch, limit):
+    from backend.workspace.api import create_workspace_router
+
+    assert validate_tool_input(ListFilesTool(), {"limit": limit}).startswith("limit:")
+    monkeypatch.setattr("backend.workspace.trust.is_workspace_trusted", lambda root: root == tmp_path)
+    app = FastAPI()
+    app.include_router(create_workspace_router())
+    with TestClient(app) as client:
+        response = client.get("/api/workspace/search", params={
+            "workspace_root": str(tmp_path), "query": "app", "limit": limit,
+        })
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["query", "limit"]
 
 
 def test_hidden_source_is_in_the_editor_project_index_and_actual_read_snapshot(tmp_path):

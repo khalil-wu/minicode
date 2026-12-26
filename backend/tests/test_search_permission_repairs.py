@@ -14,9 +14,9 @@ from backend.config import PermissionSettings
 from backend.permissions.checker import PermissionChecker
 from backend.permissions.context import PermissionContext, ToolExecutionContext
 from backend.tools import search_support, search_tools
-from backend.tools.fuzzy_search_tool import FuzzySearchTool
 from backend.tools.git_tools import GitDiffTool
 from backend.sandbox import SandboxPolicy
+from backend.workspace.fuzzy_search import get_global_fuzzy_search
 
 
 def context(root: Path, *, deny: list[str], allow: list[str] | None = None) -> ToolExecutionContext:
@@ -148,13 +148,28 @@ def test_authorized_ripgrep_keeps_native_types_and_ignore_rules(tmp_path: Path, 
 @pytest.mark.parametrize("tool,args", [
     (search_tools.GrepFilesTool, {"pattern": "NEEDLE"}),
     (search_tools.GlobFilesTool, {"pattern": "*.py"}),
-    (FuzzySearchTool, {"query": "source"}),
     (GitDiffTool, {}),
 ])
 def test_projectless_search_does_not_borrow_constructor_workspace(tmp_path: Path, tool, args):
     owner = ToolExecutionContext(permission=PermissionContext(workspace_root=None), workspace_root=None)
     result = asyncio.run(tool(tmp_path).execute(args, owner))
     assert result.is_error and "open workspace" in result.content
+
+
+@pytest.mark.asyncio
+async def test_fuzzy_file_search_requires_explicit_roots_even_with_a_default_workspace(tmp_path: Path):
+    from backend.app_server.protocol import INVALID_PARAMS
+    from backend.tests.test_app_server_fork_lineage import _server
+
+    (tmp_path / "source.py").write_text("fixture", encoding="utf-8")
+    async with _server(tmp_path) as rpc:
+        for request_id, roots in enumerate((None, [], [" "]), 2):
+            reply = await rpc.rpc_raw(request_id, "fuzzyFileSearch", {"query": "source", "roots": roots})
+            assert reply["error"]["code"] == INVALID_PARAMS
+        invalid = await rpc.rpc_raw(5, "fuzzyFileSearch", {"query": True, "roots": [str(tmp_path)]})
+        assert invalid["error"]["code"] == INVALID_PARAMS
+        found = await rpc.rpc(6, "fuzzyFileSearch", {"query": "source", "roots": [str(tmp_path)]})
+        assert [item["path"] for item in found["files"]] == ["source.py"]
 
 
 def test_compiled_permission_rules_preserve_current_policy_and_order(tmp_path: Path):
@@ -208,11 +223,13 @@ def test_fuzzy_search_filters_before_top_k_and_does_not_cache_permission_decisio
         file = tmp_path / name
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text("fixture", encoding="utf-8")
-    tool = FuzzySearchTool(tmp_path)
-    limited = asyncio.run(tool.execute({"query": "item", "max_results": 1}, context(tmp_path, deny=["private/**"])))
-    assert "LongItemHelper.py" in limited.content and "private" not in limited.content
-    other = asyncio.run(tool.execute({"query": "item", "max_results": 1}, context(tmp_path, deny=["public/**"])))
-    assert "private" in other.content and "LongItemHelper.py" not in other.content
+    engine = get_global_fuzzy_search(tmp_path)
+    first, second = (match.path for match in engine.search("item"))
+    assert {first, second} == {tmp_path / "private/item.py", tmp_path / "public/LongItemHelper.py"}
+    for denied, expected in ((first, second), (second, first)):
+        allowed = search_support.search_path_permission(context(tmp_path, deny=[f"{denied.parent.name}/**"]))
+        matches = engine.search("item", max_results=1, is_allowed=allowed)
+        assert [match.path for match in matches] == [expected]
 
 
 @pytest.mark.parametrize("focused", [None, "private", "private/隐秘.txt"])

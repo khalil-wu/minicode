@@ -9,10 +9,10 @@ import threading
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from httpx import ASGITransport, AsyncClient
 import pytest
 
 from backend.services.workspace_api_service import search_workspace_directories
-from backend.tools.fuzzy_search_tool import FuzzySearchTool
 from backend.workspace.api import create_workspace_router
 from backend.workspace.file_watcher import WorkspaceFileWatcher
 from backend.workspace.fuzzy_search import FuzzySearchEngine, get_global_fuzzy_search
@@ -277,20 +277,26 @@ def test_test_file_filter_includes_top_level_test_directories(tmp_path):
     assert [match.path for match in engine.search("example", include_tests=True)] == [tmp_path / "example.py", tmp_path / "tests/example.py"]
 
 
-def test_agent_file_search_does_not_scan_on_the_event_loop(tmp_path, monkeypatch):
+@pytest.mark.asyncio
+async def test_workspace_file_search_does_not_scan_on_the_event_loop(tmp_path, monkeypatch):
+    monkeypatch.setattr("backend.workspace.trust.is_workspace_trusted", lambda root: root == tmp_path)
+    app = FastAPI()
+    app.include_router(create_workspace_router())
     (tmp_path / "example.py").write_text("fixture", encoding="utf-8")
     loop_thread = threading.get_ident()
     scan_threads = []
     scandir = os.scandir
 
     def recorded(path):
-        scan_threads.append(threading.get_ident())
+        if path == tmp_path:
+            scan_threads.append(threading.get_ident())
         return scandir(path)
 
     monkeypatch.setattr(os, "scandir", recorded)
-    result = asyncio.run(FuzzySearchTool(tmp_path).execute({"query": "example"}))
-    assert not result.is_error
-    assert "example.py" in result.content
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/api/workspace/search", params={"workspace_root": str(tmp_path), "query": "example"})
+    assert response.status_code == 200
+    assert [item["path"] for item in response.json()["results"]] == ["example.py"]
     assert scan_threads and loop_thread not in scan_threads
 
 

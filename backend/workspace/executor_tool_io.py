@@ -4,7 +4,7 @@ from __future__ import annotations
 import base64
 import codecs
 import re
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import regex
 from pathspec.gitignore import GitIgnoreSpec
 from io import IncrementalNewlineDecoder, StringIO
@@ -495,43 +495,6 @@ async def executor_grep_files(tool, args, context):
             result = "\n".join(page) or "(no matches)"
             return tool._success_result(_bounded_search_output(result + _pagination_suffix(offset=offset, head_limit=limit, truncated=truncated)))
     except (OSError, ValueError, ExecutorError, SearchResourceLimitError, TimeoutError) as error:
-        return tool._error_result(str(error))
-
-
-async def executor_fuzzy_search(tool, args, context):
-    from backend.workspace.fuzzy_search import FuzzySearchEngine
-    from backend.tools.search_support import SearchResourceLimitError
-
-    try:
-        raw_query = args.get("query")
-        if not isinstance(raw_query, str) or not raw_query.strip():
-            return tool._error_result("缺少 query 参数")
-        query = raw_query.strip()
-        raw_max_results = args.get("max_results", 20)
-        if raw_max_results is None:
-            max_results = 20
-        elif isinstance(raw_max_results, bool) or not isinstance(raw_max_results, int) or raw_max_results < 1:
-            return tool._error_result("max_results must be a positive integer")
-        else:
-            max_results = raw_max_results
-        async with ExecutorWorkspaceService(context) as service:
-            # Scoring is pure. Only executor URIs enter the file enumeration.
-            scorer = object.__new__(FuzzySearchEngine)
-            scorer.workspace_root = PurePosixPath("/")
-            matches = []
-            async for path in executor_candidate_files(service, service.cwd):
-                name = path.relative_to(service.cwd).as_posix()
-                pure = PurePosixPath("/") / name
-                if not args.get("include_tests", False) and scorer._is_test_file(pure):
-                    continue
-                match = scorer._score_match(pure, query.lower(), path_str=name)
-                if match is not None:
-                    matches.append((match.score, name))
-            matches.sort(key=lambda item: (-item[0], item[1]))
-            output = matches[:max_results]
-            return tool._success_result("\n".join(f"{index}. {name} (score: {score:.1f})" for index, (score, name) in enumerate(output, 1))
-                or f"未找到匹配 '{query}' 的文件")
-    except (OSError, ValueError, ExecutorError, SearchResourceLimitError) as error:
         return tool._error_result(str(error))
 
 
