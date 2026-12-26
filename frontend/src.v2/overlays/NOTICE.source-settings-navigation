@@ -49,3 +49,32 @@ Full-page settings in ChatGPT 26.1218.51550, webview.asar/webview/assets/async/
   305503.9e54f4191a.js at 41404 supplies stickyControls to hVgX.P.
   526985.efc5d6e955.js at 13305 and 15297 offsets yq7A.J by the negative
   outer padding. The standalone shortcuts dialog keeps its zero offset.
+
+Settings navigation glyphs, installed ChatGPT 26.1218.51550
+  webview.asar/webview/assets/async/133961.20573d6ada.js (49400, 62143)
+  selects h18P.y from 302358.1ae3a74ac3.js (32872, 77939). The compact
+  artwork is the 16px navigation asset, except for storage (zeOu.mN
+  renders the 20px folder in the same slot). Viewers use zeOu.Y8.
+  The following original paths are preserved with React attribute names.
+  Offsets count UTF-16 code units. No separate license statements occur
+  in these factories. The original packaged declarations remain unchanged.
+  226176.2d3c9fe3ee.js Xy83 34137 globe-light-16
+  302358.1ae3a74ac3.js A9wc 106646 dock-light-16
+  302358.1ae3a74ac3.js rVAV 126347 sun-light-16
+  302358.1ae3a74ac3.js vafS 117893 personalization-light-16
+  451501.83ee92752d.js GIik 78456 microphone-light-16
+  451501.83ee92752d.js bDgL 43823 arrow-down-open-base-light-16
+  451501.83ee92752d.js qgMe 62603 document-light-16
+  451501.83ee92752d.js w5ae 65176 folder-light-20
+  953835.37b8cf3858.js BK9t 247215 branch-light-16
+  953835.37b8cf3858.js D8oj 730658 pull-request-open-light-16
+  953835.37b8cf3858.js QaGr 445090 gear-light-16
+  953835.37b8cf3858.js agr2 146952 arrow-branch-light-16
+  953835.37b8cf3858.js hfig 489105 hook-light-16
+  953835.37b8cf3858.js wH10 778540 skills-light-16
+  953835.37b8cf3858.js wdqs 861673 terminal-shield-light-16
+  953835.37b8cf3858.js whTV 143533 archive-light-16
+  509236.9d5822ab29.js w3cH.j (14263845) places a text-base icon and
+  label group inside mnoz.P (14275858) with a text-sm button. Electron
+  c1686baad7bb.css sets the button to 13px, the label to 14px, the
+  row to 30px and the inset and the icon-to-label gap to 8px.
