@@ -121,6 +121,50 @@ export const sanitizeDeleteError = (error: unknown): string => {
     .trim();
 };
 
+const EMPTY_DELETE_ERROR_SENTINEL = "__default_provider_delete_failed__";
+
+const ZH_REPLACEMENT_DELETE_ERRORS: Readonly<Record<string, string>> = {
+  "choose another saved provider profile as the replacement.": "所选替代提供商已失效，请重新选择或刷新设置后重试。",
+  "deleting the default provider requires its saved profile id.": "当前默认提供商状态已变更，请刷新设置后重试。",
+  "the saved provider profile is not available for this switch.": "所选提供商暂不可切换，请重新选择或刷新设置后重试。",
+  "the default provider changed. refresh settings before deleting it.": "当前默认提供商已变更，请刷新设置后再删除。",
+  "the selected provider changed. refresh settings before deleting it.": "当前提供商配置已变更，请刷新设置后再删除。",
+  "choose a replacement provider with a configured model.": "所选替代提供商缺少有效模型，请重新选择或刷新设置后重试。",
+  "invalid anthropic replacement transport.": "所选 Anthropic 替代提供商协议无效，请重新选择或刷新设置后重试。",
+  "invalid saved provider configuration.": "已保存的提供商配置无效，请重新选择或刷新设置后重试。",
+  "saved provider configuration was not found.": "未找到该提供商配置，请刷新设置后重试。",
+};
+
+const ZH_BASE_URL_REPLACEMENT_ERRORS = new Set([
+  "base url is required.",
+  "base url must be a valid http:// or https:// url with a host.",
+  "base url must not contain embedded credentials (username or password).",
+  "base url has an invalid port.",
+  "base url must not contain a url fragment (#).",
+]);
+
+/**
+ * Redact secrets and map known backend `_history_replacement` / delete
+ * validation errors to concise, actionable Chinese in `zh-CN`, while preserving
+ * redacted messages for other locales and unknown errors.
+ */
+export const formatDefaultProviderDeleteError = (error: unknown, locale: string): string => {
+  const isZh = locale === "zh-CN";
+  const cleaned = error === EMPTY_DELETE_ERROR_SENTINEL ? "" : sanitizeDeleteError(error);
+  if (!cleaned) {
+    return isZh ? "删除失败，请重试。" : "Couldn't delete this provider. Try again.";
+  }
+  if (isZh) {
+    const normalized = cleaned.toLowerCase();
+    const mapped = ZH_REPLACEMENT_DELETE_ERRORS[normalized];
+    if (mapped) return mapped;
+    if (ZH_BASE_URL_REPLACEMENT_ERRORS.has(normalized)) {
+      return "所选替代提供商接口地址无效，请重新选择或刷新设置后重试。";
+    }
+  }
+  return cleaned;
+};
+
 const getPersistedProviderProfiles = (
   settingsPayload: LLMSettingsPayload | null,
 ): Map<string, ProviderSection> => {
@@ -440,15 +484,12 @@ export const DefaultProviderDeleteDialog = ({
         busyRef.current = false;
         if (!mountedRef.current) return;
         setBusy(false);
-        const cleaned = sanitizeDeleteError(cause);
-        setError(
-          cleaned || (isZh
-            ? "删除失败，请重试。"
-            : "Couldn't delete this provider. Try again."),
-        );
+        setError(sanitizeDeleteError(cause) || EMPTY_DELETE_ERROR_SENTINEL);
       },
     );
   };
+
+  const errorMessage = error ? formatDefaultProviderDeleteError(error, locale) : "";
 
   return (
     <div
@@ -477,9 +518,9 @@ export const DefaultProviderDeleteDialog = ({
               </p>
             </div>
 
-            {error && (
+            {errorMessage && (
               <div className="mc-default-provider-delete-error" role="alert">
-                {error}
+                {errorMessage}
               </div>
             )}
 

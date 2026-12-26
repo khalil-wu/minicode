@@ -35,6 +35,7 @@ import type { LLMSettingsPayload, ProviderId } from "./settingsShared";
 import {
   collectReplacementProviderCandidates,
   DefaultProviderDeleteDialog,
+  formatDefaultProviderDeleteError,
   openDefaultProviderDeleteDialog,
   resolveSavedActiveDefaultTarget,
   sanitizeDeleteError,
@@ -556,6 +557,66 @@ describe("DefaultProviderDeleteDialog standalone behavior (WX8l.k / xAQI.I)", ()
     expect(cleaned).not.toContain("tok_xyz1234");
     expect(cleaned).not.toContain("secret");
   });
+
+  it("maps known backend _history_replacement errors to short actionable Chinese in zh-CN while keeping other locales and unknown errors redacted", () => {
+    const knownCases: Array<[string, string]> = [
+      [
+        "Choose another saved provider profile as the replacement.",
+        "所选替代提供商已失效，请重新选择或刷新设置后重试。",
+      ],
+      [
+        "Deleting the default provider requires its saved profile ID.",
+        "当前默认提供商状态已变更，请刷新设置后重试。",
+      ],
+      [
+        "The saved provider profile is not available for this switch.",
+        "所选提供商暂不可切换，请重新选择或刷新设置后重试。",
+      ],
+      [
+        "The default provider changed. Refresh settings before deleting it.",
+        "当前默认提供商已变更，请刷新设置后再删除。",
+      ],
+      [
+        "The selected provider changed. Refresh settings before deleting it.",
+        "当前提供商配置已变更，请刷新设置后再删除。",
+      ],
+      [
+        "Choose a replacement provider with a configured model.",
+        "所选替代提供商缺少有效模型，请重新选择或刷新设置后重试。",
+      ],
+      [
+        "Invalid Anthropic replacement transport.",
+        "所选 Anthropic 替代提供商协议无效，请重新选择或刷新设置后重试。",
+      ],
+      [
+        "Invalid saved provider configuration.",
+        "已保存的提供商配置无效，请重新选择或刷新设置后重试。",
+      ],
+      [
+        "Saved provider configuration was not found.",
+        "未找到该提供商配置，请刷新设置后重试。",
+      ],
+      [
+        "Base URL is required.",
+        "所选替代提供商接口地址无效，请重新选择或刷新设置后重试。",
+      ],
+    ];
+
+    for (const [raw, expectedZh] of knownCases) {
+      expect(formatDefaultProviderDeleteError(new Error(raw), "zh-CN")).toBe(expectedZh);
+      expect(formatDefaultProviderDeleteError(new Error(raw), "en-US")).toBe(raw);
+      expect(formatDefaultProviderDeleteError(new Error(raw), "fr-FR")).toBe(raw);
+    }
+
+    // Unknown error keeps sanitized text and never leaks secrets in zh-CN or en-US
+    const unknownZh = formatDefaultProviderDeleteError(
+      new Error("Gateway 502 with Bearer sk-live-secret9876543210"),
+      "zh-CN",
+    );
+    expect(unknownZh).toContain("Gateway 502");
+    expect(unknownZh).toContain("[redacted]");
+    expect(unknownZh).not.toContain("sk-live-secret9876543210");
+  });
 });
 
 describe("ProviderTab default provider deletion integration", () => {
@@ -778,6 +839,111 @@ describe("ProviderTab default provider deletion integration", () => {
       expect.objectContaining({ type: "llm.config.set" }),
       expect.anything(),
       expect.anything(),
+    );
+  });
+
+  it("shows concise actionable Chinese on stale 409 replacement errors in zh-CN, retains selection for retry, and preserves English in en-US", async () => {
+    const crossProviderPayload: LLMSettingsPayload = {
+      provider: "custom",
+      active_provider_id: "custom-alpha",
+      active_custom_provider_id: "custom-alpha",
+      active_model: "alpha-1",
+      custom: twoProfilePayload.provider_profiles!["custom-alpha"],
+      provider_profiles: {
+        "custom-alpha": twoProfilePayload.provider_profiles!["custom-alpha"],
+        "custom-beta": twoProfilePayload.provider_profiles!["custom-beta"],
+        "openai-work": {
+          profile_id: "openai-work",
+          provider: "openai",
+          display_name: "OpenAI Work",
+          model: "gpt-5",
+          available_models: ["gpt-5"],
+          wire_api: "responses",
+          has_api_key: true,
+        },
+      },
+      provider_history: [twoProfilePayload.provider_history![0], twoProfilePayload.provider_history![1]],
+    };
+    const backendReceipt: LLMSettingsPayload = {
+      provider: "openai",
+      active_provider_id: "openai-work",
+      active_model: "gpt-5",
+      openai: crossProviderPayload.provider_profiles!["openai-work"],
+      provider_profiles: {
+        "openai-work": crossProviderPayload.provider_profiles!["openai-work"],
+      },
+      provider_history: [],
+    };
+    mocks.fetchWithTimeout
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ detail: "Choose another saved provider profile as the replacement." }), {
+          status: 409,
+          headers: { "content-type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(backendReceipt), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+
+    render(<StatefulProviderTab initialPayload={crossProviderPayload} />);
+    fireEvent.click(screen.getByRole("button", { name: "删除已保存的提供商 Gateway Alpha" }));
+    const dialog = await screen.findByTestId("default-provider-delete-dialog");
+
+    fireEvent.click(within(dialog).getByRole("button", { name: /切换到/ }));
+    const listbox = await screen.findByRole("listbox");
+    fireEvent.click(within(listbox).getByRole("option", { name: /Gateway Beta/ }));
+
+    // Stale 409 renders actionable Chinese (never raw English) and keeps selection for retry/re-selection
+    fireEvent.click(within(dialog).getByRole("button", { name: "删除" }));
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert.textContent).toBe("所选替代提供商已失效，请重新选择或刷新设置后重试。");
+    expect(alert.textContent).not.toContain("Choose another saved provider profile");
+    expect(within(dialog).getByRole("button", { name: /切换到/ }).textContent).toContain("Gateway Beta");
+
+    // User switches selection to OpenAI Work (clears error) and retries cleanly
+    fireEvent.click(within(dialog).getByRole("button", { name: /切换到/ }));
+    const reopened = await screen.findByRole("listbox");
+    fireEvent.click(within(reopened).getByRole("option", { name: /OpenAI Work/ }));
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "删除" }));
+    await waitFor(() => expect(screen.queryByTestId("default-provider-delete-dialog")).toBeNull());
+    expect((screen.getByRole("button", { name: "OpenAI Work · API 默认" }) as HTMLButtonElement).disabled).toBe(true);
+
+    // In en-US, the same 409 preserves the English backend detail and switches live if locale changes to zh-CN
+    const view = render(
+      <LanguageProvider locale="en-US">
+        <DefaultProviderDeleteDialog
+          target={{ profileId: "custom-alpha", label: "Gateway Alpha" }}
+          candidates={[{ profileId: "custom-beta", label: "Gateway Beta" }]}
+          onConfirm={() => Promise.reject(new Error("Choose another saved provider profile as the replacement."))}
+          onClose={vi.fn()}
+        />
+      </LanguageProvider>,
+    );
+    const enDialog = screen.getByTestId("default-provider-delete-dialog");
+    fireEvent.click(within(enDialog).getByRole("button", { name: /Switch to/ }));
+    fireEvent.click(within(await screen.findByRole("listbox")).getByRole("option", { name: /Gateway Beta/ }));
+    fireEvent.click(within(enDialog).getByRole("button", { name: "Delete" }));
+    expect((await within(enDialog).findByRole("alert")).textContent).toBe(
+      "Choose another saved provider profile as the replacement.",
+    );
+
+    view.rerender(
+      <LanguageProvider locale="zh-CN">
+        <DefaultProviderDeleteDialog
+          target={{ profileId: "custom-alpha", label: "Gateway Alpha" }}
+          candidates={[{ profileId: "custom-beta", label: "Gateway Beta" }]}
+          onConfirm={() => Promise.reject(new Error("Choose another saved provider profile as the replacement."))}
+          onClose={vi.fn()}
+        />
+      </LanguageProvider>,
+    );
+    expect(within(enDialog).getByRole("alert").textContent).toBe(
+      "所选替代提供商已失效，请重新选择或刷新设置后重试。",
     );
   });
 
