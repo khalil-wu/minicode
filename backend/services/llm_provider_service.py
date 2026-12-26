@@ -818,7 +818,7 @@ async def _fetch_models_http_with_etag(
                         )
                 payload = json.loads(chunks.decode("utf-8", errors="replace"))
                 return ModelsFetchResult(
-                    discovery=_extract_model_discovery(payload),
+                    discovery=_extract_model_discovery(payload, require_catalog=True),
                     etag=response_etag,
                     not_modified=False,
                 )
@@ -840,7 +840,7 @@ async def _fetch_models_http_with_etag(
             )
         payload = response.json()
         return ModelsFetchResult(
-            discovery=_extract_model_discovery(payload),
+            discovery=_extract_model_discovery(payload, require_catalog=True),
             etag=response_etag,
             not_modified=False,
         )
@@ -1026,7 +1026,9 @@ async def _fetch_models_with_cache(
     discovery = fetch_result.discovery
     discovered_models = list(discovery) if discovery is not None else []
     discovered_meta = deepcopy(discovery.model_metadata) if discovery is not None else {}
-    if discovered_models:
+    # A successful empty catalog replaces its prior contents, just like
+    # models-manager's fetch_and_update_models. Failed fetches return above.
+    if discovery is not None:
         entry = ModelsCacheEntry(
             fetched_at=_format_utc_timestamp(_utc_now()),
             etag=fetch_result.etag,
