@@ -215,7 +215,21 @@ def _selection(manager, session_id, conversation_id, workspace_root, *, session_
     if (receiving_known and all(identity == "local" for identity in receiving_ids)
             and (os.name == "nt" or sys.platform == "darwin")
             and (selected is None or selected.environment_id == "local")):
-        controls, revision, installed, stack = computer_use_plugin_controls(owner["workspace_root"], selected.plugin_id if selected else None)
+        from backend.mcp.cua_selection import _BUNDLED_SYSTEM_CUA_SOURCES
+
+        # The hidden system bundle reserves cua_repl even before the user opts
+        # in. Keep the receiver and its selection token, but let the visible
+        # plugin own the install/toggle row (desktop 401470, e2/e8).
+        system_default = (
+            selected is not None and not selected.enabled and not selected.disabled_reason
+            and selected.source in _BUNDLED_SYSTEM_CUA_SOURCES
+            and selected.source == f"plugin:{selected.plugin_id}"
+            and selected.plugin_server_name == "cua_repl"
+        )
+        controls, revision, installed, stack = computer_use_plugin_controls(
+            owner["workspace_root"], selected.plugin_id if selected else None,
+            disabled_bundle_manager=mcp if system_default else None,
+        )
         if selected is None and installed is not None and mcp is not None:
             from backend.mcp.cua_repl import plugin_cua_declaration
             try:
