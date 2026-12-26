@@ -33,6 +33,7 @@ from backend.ws.utils import (
     normalize_user_input_metadata,
 )
 from backend.ws.turn_settings import PreparedTurnSettings
+from backend.app_server.protocol import DEFAULT_MAX_FRAME_BYTES
 from backend.agent.conversation_query_guard import ConversationTransition, conversation_query_guards
 
 logger = logging.getLogger(__name__)
@@ -512,8 +513,16 @@ class SessionCommandDispatcher:
             raw = await self._session.ws.receive_text()
             if not self._session.is_connected or connection_generation != self._session.connection_generation:
                 return
+            if len(raw) > DEFAULT_MAX_FRAME_BYTES or len(raw.encode("utf-8")) > DEFAULT_MAX_FRAME_BYTES:
+                await self._session.send_event(
+                    AgentEvent.error(
+                        f"WebSocket message exceeds maximum frame size ({DEFAULT_MAX_FRAME_BYTES} bytes)",
+                        recoverable=True,
+                    )
+                )
+                continue
             try:
-                message = json.loads(raw.replace("\x00", ""))
+                message = json.loads(raw)
             except json.JSONDecodeError:
                 await self._session.send_event(
                     AgentEvent.error("Invalid JSON message", recoverable=True)

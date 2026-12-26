@@ -169,6 +169,13 @@ FEATURE_SPECS: dict[str, FeatureSpec] = {
             announcement="NEW: Prevent sleep while running is now available in /experimental.",
         ),
         # --- Network, security, MCP, skills, plugins & wizards ---
+        _spec("write_stdin_approval", "stable", True),
+        _spec("cli_daybreak", "stable", True),
+        _spec("api_key_cyber_access_programs", "stable", True),
+        _spec("unbounded_connection_retries", "stable", True),
+        _spec("computer_use", "stable", True),
+        _spec("remote_plugin", "stable", True),
+        _spec("plugin_sharing", "stable", True),
         _spec(
             "network_proxy",
             "beta",
