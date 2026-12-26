@@ -3023,14 +3023,15 @@ host.show(owner, { workspaceRoot: '', windowKey: 'parent-death-fixture', bounds:
   const exited = new Promise(resolve => parent.once("exit", resolve));
   parent.kill("SIGKILL");
   await exited;
-  const killedAt = Date.now();
-  let alive = true;
-  while (Date.now() - killedAt < 7000) {
+  const killedAt = performance.now();
+  // bootstrap-fork checks its parent every 5 s. If the observer is delayed,
+  // sample the PID again before timing out instead of using a stale result.
+  for (;;) {
     try { process.kill(identity.child, 0); }
-    catch (error) { if (error.code !== "ESRCH") throw error; alive = false; break; }
+    catch (error) { if (error.code !== "ESRCH") throw error; break; }
+    assert.ok(performance.now() - killedAt < 7000, "The original bootstrap left its listener process alive after parent death");
     await delay(25);
   }
-  assert.equal(alive, false, "The original bootstrap left its listener process alive after parent death");
   const reservation = net.createServer();
   await new Promise((resolve, reject) => {
     reservation.once("error", reject);
