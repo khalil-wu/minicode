@@ -29,3 +29,18 @@ The new-chat icon uses the existing matching EB0a body in
 SourceNavigationButton (953835.37b8cf3858.js). SearchFolderOpen uses the
 ljhg.Y body from 226176.2d3c9fe3ee.js. Neither factory carries a separate
 license declaration. Other FolderOpen consumers retain their existing paths.
+
+The regular desktop dialog in 340807.817b7b34af.js of (89964, 94886,
+95930–96116, 100425) omits the full command catalog at the empty root.
+837246.2daede8606.js uezZ (e$, tg, tw) shows five chats at the root and
+twenty in Chats. This branch uses project descriptions instead of numeric
+keycaps. The local project registry supplies the name, falling back to
+the directory name. The 16px M7qD chat bubble in 226176.2d3c9fe3ee.js
+is also used for the sidebar drag preview. The search plan follows AFjO.k
+in 17572.9df7305e94.js for body lookups (including two Han characters).
+The query placeholders follow tz in 340807 and the installed zh-CN locale.
+
+465127.f17369cce3.js ep and eC show up to ten recent files and select
+openInSidePanel. MiniCode uses local workspace history and the existing
+openWorkspaceFileTab owner. No remote file-history service is emulated.
+182679.127b0c668f.js PHnb.S uses the centered 16px menu icon slot.

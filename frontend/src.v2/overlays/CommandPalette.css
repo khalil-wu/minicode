@@ -252,9 +252,22 @@
 
 .command-palette-surface[data-unified-search] .command-palette-icon {
   display: inline-flex;
-  flex-shrink: 0;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  align-items: center;
+  justify-content: center;
 }
 
+.command-palette-description {
+  flex: 0 0 96px;
+  color: color-mix(in oklab, var(--text-primary) 50%, transparent);
+  font-size: var(--text-sm);
+  line-height: calc(1.25 / .875);
+  text-align: end;
+}
+
+.command-palette-description,
 .command-palette-surface[data-unified-search] .command-palette-label {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -318,7 +331,7 @@
   border: 0;
   border-radius: 11px;
   font: 500 var(--text-base, 14px)/1.5 var(--font-ui);
-  color: var(--text-muted);
+  color: color-mix(in oklab, var(--text-primary) 50%, transparent);
 }
 
 .command-palette-surface[data-unified-search] .command-palette-scope-tab:is(:hover, [aria-selected="true"]) {

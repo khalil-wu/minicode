@@ -678,6 +678,86 @@ describe("CommandPalette pending user action guard", () => {
     }
   });
 
+  it("keeps an empty desktop search to quick actions and recent chats, with commands available on demand", () => {
+    const runtime = window.__MINICODE_RUNTIME__;
+    window.__MINICODE_RUNTIME__ = { ...runtime, desktop: {
+      ...runtime?.desktop, platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+    } as never };
+    const { recentWorkspaces, isConnected, workingDirectory, editorTabs, closedEditorTabs, workspaceFileTabs } = useAppStore.getState();
+    try {
+      useAppStore.setState({
+        commandPaletteInitialQuery: "", conversationId: "active", isConnected: false,
+        workingDirectory: "", editorTabs: [], closedEditorTabs: [], workspaceFileTabs: [],
+        recentWorkspaces: [{ path: "custom", name: "Design", projectType: "node", lastOpened: 1, sourceFolders: ["/repo"] }],
+        conversations: [
+          { id: "hidden", title: "Private", ephemeral: true, updatedAt: "2026-08-12" },
+          { id: "archived", title: "Archived", archived: true, updatedAt: "2026-08-11" },
+          { id: "active", title: "Active", projectId: "custom", updatedAt: "2026-08-10" },
+          ...Array.from({ length: 22 }, (_, i) => ({
+            id: "conversation-" + i, title: "Record " + i, workspaceRoot: "/code/team",
+            updatedAt: new Date(Date.UTC(2026, 7, 9 - i)).toISOString(),
+          })),
+        ],
+      });
+      render(<CommandPalette />);
+      const input = screen.getByRole("combobox");
+      const rows = screen.getAllByRole("option");
+      expect(rows.slice(0, 2).map(el => el.querySelector(".command-palette-label")?.textContent)).toEqual(["新聊天", "打开文件夹"]);
+      expect(rows.slice(2).map(el => el.querySelector(".command-palette-label")?.textContent))
+        .toEqual(["Active", "Record 0", "Record 1", "Record 2", "Record 3"]);
+      expect(within(rows[2]).getByText("Design")).toBeTruthy();
+      expect(within(rows[3]).getByText("team")).toBeTruthy();
+      expect(rows[2].querySelector("kbd")).toBeNull();
+      expect(screen.queryByText("打开设置")).toBeNull();
+      fireEvent.keyDown(input, { key: "Tab" });
+      expect(input.getAttribute("placeholder")).toBe("搜索聊天");
+      expect(screen.getAllByRole("option")).toHaveLength(20);
+      fireEvent.keyDown(input, { key: "Tab" });
+      expect(input.getAttribute("placeholder")).toBe("搜索操作");
+      expect(screen.getByText("打开设置")).toBeTruthy();
+      fireEvent.click(screen.getByRole("tab", { name: "全部" }));
+      fireEvent.change(input, { target: { value: "打开设置" } });
+      expect(screen.getByRole("option", { name: /打开设置/ })).toBeTruthy();
+      fireEvent.change(input, { target: { value: "   " } });
+      expect(screen.queryByText("打开设置")).toBeNull();
+      expect(screen.getAllByRole("option")).toHaveLength(7);
+    } finally {
+      window.__MINICODE_RUNTIME__ = runtime;
+      useAppStore.setState({ recentWorkspaces, isConnected, workingDirectory, editorTabs, closedEditorTabs, workspaceFileTabs });
+    }
+  });
+
+  it("reveals only recent files for the active desktop owner and opens the selection in the workspace viewer", () => {
+    const runtime = window.__MINICODE_RUNTIME__;
+    const prev = useAppStore.getState();
+    const open = vi.fn(() => "chosen-file");
+    window.__MINICODE_RUNTIME__ = { ...runtime, desktop: {
+      ...runtime?.desktop, platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+    } as never };
+    try {
+      useAppStore.setState({
+        commandPaletteInitialQuery: "", workingDirectory: "/repo", conversationId: "current", pendingConversationSwitchId: null,
+        editorTabs: [], closedEditorTabs: ["/other/hidden.txt", "src/notes.md", "/repo/src/notes.md"],
+        workspaceFileTabs: [], fileChanges: [], openWorkspaceFileTab: open,
+      });
+      render(<CommandPalette />);
+      expect(screen.getAllByRole("option")).toHaveLength(3);
+      expect(screen.getByText("最近的文件")).toBeTruthy();
+      expect(screen.queryByText("hidden.txt")).toBeNull();
+      act(() => useAppStore.setState({ pendingConversationSwitchId: "another" }));
+      expect(screen.queryByText("notes.md")).toBeNull();
+      act(() => useAppStore.setState({ pendingConversationSwitchId: null }));
+      fireEvent.click(screen.getByRole("option", { name: /notes\.md/ }));
+      expect(open).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        conversationId: "current", browserRoot: "/repo", executionCwd: "/repo",
+      }), "/repo/src/notes.md", "notes.md");
+      expect(useAppStore.getState().commandPaletteOpen).toBe(false);
+    } finally {
+      window.__MINICODE_RUNTIME__ = runtime;
+      useAppStore.setState(prev);
+    }
+  });
+
   it("applies Codex command menu surface classes and updates keyboard aria-selected rows", () => {
     useAppStore.setState({ runtimeSession: null, slashCommands: [] });
     render(<CommandPalette />);
@@ -712,6 +792,7 @@ describe("CommandPalette pending user action guard", () => {
       appMode: "code",
       runtimeSession: null,
       draft: "Keep keyboard scroll draft",
+      isConnected: true,
       conversationId: "conv-0",
       conversations: Array.from({ length: 12 }, (_, index) => ({
         id: `conv-${index}`,

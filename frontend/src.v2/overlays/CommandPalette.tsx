@@ -1,13 +1,21 @@
 import { useI18n } from "../i18n";
 import { flushSync } from "react-dom";
+import { useShallow } from "zustand/react/shallow";
+import { chatFileIcon } from "../lib/chat-file-icons";
+import { normalizeWorkspacePath, workspaceRootsEqual } from "../lib/workspace-path";
+import { workspaceRequestPath } from "../protocol/workspace-request-path";
+import { selectCommandRecentFiles } from "./commandRecentFiles";
 import { dispatchSidebarAction, isSidebarAction } from "../lib/sidebar-navigation";
-import { Check, ChevronRight, MessageCircle, Moon, Sun } from "../lib/icons";
+import { Check, ChevronRight, Moon, Sun } from "../lib/icons";
+import { projectOwnsConversation } from "../lib/project-registry";
+import { canonicalWorkspacePath, workspaceDisplayName } from "../lib/workspace-display";
+import { ThreadBubbleIcon } from "../components/ThreadBubbleIcon";
 import { SourceNavigationNewChat } from "../components/SourceNavigationButton";
 import { SearchFolderOpen } from "./CommandPaletteIcons";
 import { codeThemesForVariant } from "../lib/code-themes";
 import { defaultAppearanceColors, effectiveAppearanceColors } from "../lib/appearance-colors";
 import { CodeThemePreview } from "./AppearanceCodeThemePicker";
-import { Fragment, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { useAppStore } from "../stores";
 import { sendClientCommand } from "../protocol/ws-outbox";
 import { sendChatMessage } from "../chat/sendChatMessage";
@@ -104,6 +112,7 @@ interface PaletteAction {
   id: string;
   label: string;
   hint?: string;
+  description?: string;
   preview?: string;
   keywords?: string;
   codeOnly?: boolean;
@@ -228,6 +237,7 @@ const CommandPaletteActions = ({
   const commandPaletteInitialQuery = useAppStore((s) => s.commandPaletteInitialQuery);
   const appMode = useAppStore((s) => s.appMode);
   const desktopSearch = appMode !== "code" && isDesktop();
+  const recentWorkspaces = useAppStore(s => s.commandPaletteOpen && desktopSearch ? s.recentWorkspaces : undefined);
   const workingDirectory = useAppStore((s) => s.workingDirectory);
   const activeTabPath = useAppStore((s) => s.activeTabPath);
   const themeVariant = useAppStore((s) => s.resolvedTheme);
@@ -369,7 +379,12 @@ const CommandPaletteActions = ({
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
   const paneFocusRef = useRef<{ kind: "chat" | "editor"; slotId: string; scope: string } | null>(null);
   const pendingEditorCommandRef = useRef<{ scope: string; workspaceRoot: string; path: string; commandId: string; slotId: string | null } | null>(null);
-  const bodySearch = useConversationSearch({ query, enabled: commandPaletteOpen && globalSearchEnabled && !themePageActive, includeCrossHost: true });
+  const trimmedQuery = query.trim().toLowerCase();
+  const searchChatBodies = !desktopSearch || paletteScope === "chats"
+    || (paletteScope === "all" && (trimmedQuery.length >= 3 || /^\p{Script=Han}{2}$/u.test(trimmedQuery)));
+  const bodySearch = useConversationSearch({
+    query, enabled: commandPaletteOpen && globalSearchEnabled && !themePageActive && searchChatBodies, includeCrossHost: true,
+  });
   // Closing the palette never dismisses a pending approval; the approval lives
   // in the composer. Esc and outside clicks must return to it.
   const closePaletteIfIdle = () => {
@@ -490,7 +505,6 @@ const CommandPaletteActions = ({
     run: () => runRuntimeSlashCommand(command.commandLine),
   }));
 
-  const trimmedQuery = query.trim().toLowerCase();
   const currentHostId = currentSearchHost().hostId;
   const conversationCandidates = conversations.filter(
     (c) => !c.ephemeral && !c.archived && !c.attachedToThreadId && c.conversationType !== "side_chat",
@@ -499,7 +513,9 @@ const CommandPaletteActions = ({
     ? conversationCandidates.filter((c) =>
         `${c.title ?? ""} ${c.goal?.text ?? ""}`.toLowerCase().includes(trimmedQuery),
       )
-    : conversationCandidates.filter(c => c.id !== conversationId).slice(0, 9);
+    : desktopSearch && !trimmedQuery
+      ? conversationCandidates.slice(0, paletteScope === "all" ? 5 : 20)
+      : conversationCandidates.filter(c => c.id !== conversationId).slice(0, 9);
   const contentMatches = new Map<string, ConversationSearchResult>(
     bodySearch.results
       .filter((result) => {
@@ -559,7 +575,11 @@ const CommandPaletteActions = ({
     const c = entry.conversation;
     const isForeignHost = entry.hostId !== currentHostId;
     const hostLabel = entry.hostName || resolveCatalogHostDisplayName(entry.hostId);
-    const shortcut = trimmedQuery || i >= chatSlots.commandIds.length ? "" : slotHint(chatSlots.commandIds[i]);
+    const shortcut = desktopSearch || trimmedQuery || i >= chatSlots.commandIds.length ? "" : slotHint(chatSlots.commandIds[i]);
+    const project = desktopSearch && !isForeignHost && !c.projectlessOutputDir
+      ? recentWorkspaces?.find(item => projectOwnsConversation(item, c)) : undefined;
+    const description = !desktopSearch ? undefined : isForeignHost ? hostLabel : c.projectlessOutputDir ? undefined
+      : project?.name || workspaceDisplayName(canonicalWorkspacePath(c.worktreePath || c.workspaceRoot || c.executionCwd), "");
     const goal = c.goal?.text ?? "";
     const goalStart = Math.max(0, goal.toLowerCase().indexOf(trimmedQuery) - 20);
     const goalHint = trimmedQuery && goal
@@ -568,8 +588,9 @@ const CommandPaletteActions = ({
     return {
       id: isForeignHost ? `conversation.switch.${entry.hostId}.${c.id}` : `conversation.switch.${c.id}`,
       label: c.title || tr("未命名会话"),
-      hint: isForeignHost ? hostLabel : shortcut,
-      leading: desktopSearch ? <MessageCircle size={16} /> : undefined,
+      hint: !desktopSearch && isForeignHost ? hostLabel : shortcut,
+      description,
+      leading: desktopSearch ? <ThreadBubbleIcon /> : undefined,
       groupLabel: desktopSearch ? tr("聊天") : undefined,
       preview: match?.snippet || goalHint,
       group: "最近会话",
@@ -1252,6 +1273,31 @@ const CommandPaletteActions = ({
     })),
   ] : [];
   const showSuggestions = desktopSearch && !themePageActive && paletteScope === "all" && !trimmedQuery;
+  // Subscribe only while showing recents. A later workspace switch must invalidate the old result.
+  const recentSource = useAppStore(useShallow(state => showSuggestions ? {
+    workingDirectory: state.workingDirectory, conversationId: state.conversationId,
+    pendingConversationSwitchId: state.pendingConversationSwitchId, conversations: state.conversations,
+    editorTabs: state.editorTabs, closedEditorTabs: state.closedEditorTabs, workspaceFileTabs: state.workspaceFileTabs,
+    fileChanges: state.fileChanges, gitChanges: state.gitChanges,
+  } : null));
+  const recentFiles = useMemo(() => recentSource ? selectCommandRecentFiles(recentSource, currentHostId) : [],
+    [recentSource, currentHostId]);
+  const fileActions = recentFiles.map((file): PaletteAction => {
+    const relative = workspaceRequestPath(file.path, normalizeWorkspacePath(workingDirectory));
+    return {
+      id: "recent-file:" + file.path, label: file.name, leading: chatFileIcon(file.name),
+      description: relative.includes("/") ? relative.slice(0, relative.lastIndexOf("/")) : undefined,
+      group: "工作区", groupLabel: locale === "en-US" ? "Recent files" : "最近的文件",
+      run: () => {
+        const state = useAppStore.getState();
+        const host = currentSearchHost().hostId;
+        if (host !== currentHostId || state.conversationId !== conversationId
+          || !workspaceRootsEqual(state.workingDirectory, workingDirectory)
+          || !selectCommandRecentFiles(state, host).some(hit => hit.path === file.path)) return;
+        state.openWorkspaceFileTab(currentFileWorkspaceOwner(state), file.path, file.name);
+      },
+    };
+  });
   const suggestions = showSuggestions
     ? actions.filter(action => action.id === "conversation.new" || action.id === "openFolder")
     : [];
@@ -1269,7 +1315,7 @@ const CommandPaletteActions = ({
             ? actions.filter((a) => a.group === "最近会话" && globalSearchEnabled
               || `${a.label} ${a.hint ?? ""} ${a.keywords ?? ""}`.toLowerCase().includes(trimmedQuery))
             : showSuggestions
-              ? [...suggestions, ...actions.filter(action => !suggestions.includes(action))]
+              ? [...suggestions, ...recentConversationActions, ...fileActions]
               : actions;
   const clampedActiveIdx = filtered.length > 0 ? Math.min(activeIdx, filtered.length - 1) : 0;
   const activeOptionId = filtered[clampedActiveIdx] ? `command-palette-option-${filtered[clampedActiveIdx].id}` : undefined;
@@ -1373,6 +1419,18 @@ const CommandPaletteActions = ({
     return locale === "en-US" ? labels[tab][1] : labels[tab][0];
   };
 
+  const searchPlaceholder = () => {
+    if (themePageActive) return locale === "en-US" ? "Search themes…" : "搜索主题…";
+    if (!desktopSearch) return tr("搜索命令或会话…");
+    switch (paletteScope) {
+      case "chats": return locale === "en-US" ? "Search chats" : "搜索聊天";
+      case "actions": return locale === "en-US" ? "Search actions" : "搜索操作";
+      case "files": case "text": case "code": return locale === "en-US" ? "Search files" : "搜索文件";
+      case "images": return locale === "en-US" ? "Search images" : "搜索图像";
+      default: return locale === "en-US" ? "Search MiniCode" : "搜索 MiniCode";
+    }
+  };
+
   const scopes = (
     <div
       ref={scopeTabsRef}
@@ -1438,8 +1496,7 @@ const CommandPaletteActions = ({
               runAction(clampedActiveIdx);
             }
           }}
-          placeholder={themePageActive ? (locale === "en-US" ? "Search themes…" : "搜索主题…")
-            : desktopSearch ? (locale === "en-US" ? "Search MiniCode" : "搜索 MiniCode") : tr("搜索命令或会话…")}
+          placeholder={searchPlaceholder()}
         />
         {!desktopSearch && scopes}
         {!themePageActive && recentSearches.length > 0 && !trimmedQuery && (
@@ -1582,6 +1639,7 @@ const CommandPaletteActions = ({
                   <span className="command-palette-label">{highlightMatch(a.label, query)}</span>
                   {a.preview && <span className="command-palette-preview">{highlightMatch(a.preview, query)}</span>}
                 </span>
+                {a.description && <span className="command-palette-description" title={a.description}>{a.description}</span>}
                 {a.trailing && <span aria-hidden="true" style={{ display: "flex", alignItems: "center", gap: 8 }}>{a.trailing}</span>}
                 {a.hint && (desktopSearch ? (
                   <span className="command-palette-accessory"><kbd className="mc-kbd"><span>{a.hint}</span></kbd></span>
