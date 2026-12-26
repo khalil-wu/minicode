@@ -3803,6 +3803,59 @@ test("a Code workbench shown while blurred restores native focus once when its w
   assert.equal(f.owner.listenerCount("focus"), 0, "dispose removes window focus listener");
 });
 
+test("an openFile completing while blurred defers workbench focus restore once without stealing chat or hidden focus", async t => {
+  const f = await setup(t);
+  let foreground = true;
+  f.owner.isFocused = () => foreground;
+  await f.show();
+  const view = f.views[0];
+  const fileA = path.join(f.workspaceA, "a.ts");
+  assert.equal(view.focusCalls, 1);
+
+  // Workbench owns focus -> window blurs -> openFile completes -> focus returns once.
+  foreground = false;
+  await f.host.openFile(f.owner, { workspaceRoot: f.workspaceA, path: fileA, preserveFocus: false });
+  assert.equal(view.focusCalls, 1, "blurred openFile must not steal OS focus");
+  foreground = true;
+  f.owner.emit("focus");
+  assert.equal(view.focusCalls, 2);
+  f.owner.emit("focus");
+  assert.equal(view.focusCalls, 2, "deferred restore from openFile must be one-shot");
+
+  // Chat takes over before blurred window regains focus -> workbench must not steal it.
+  foreground = false;
+  await f.host.openFile(f.owner, { workspaceRoot: f.workspaceA, path: fileA, preserveFocus: false });
+  f.host.setInputSurface(f.owner, "chat");
+  foreground = true;
+  f.owner.emit("focus");
+  assert.equal(view.focusCalls, 2);
+  assert.equal(f.host.getInputSurface(f.owner), "chat");
+
+  // openFile while chat already owns focus and window is blurred -> chat stays owner.
+  foreground = false;
+  await f.host.openFile(f.owner, { workspaceRoot: f.workspaceA, path: fileA, preserveFocus: false });
+  foreground = true;
+  f.owner.emit("focus");
+  assert.equal(view.focusCalls, 2);
+  assert.equal(f.host.getInputSurface(f.owner), "chat");
+
+  // preserveFocus: true while blurred does not queue a deferred restore.
+  f.host.setInputSurface(f.owner, "workbench");
+  foreground = false;
+  await f.host.openFile(f.owner, { workspaceRoot: f.workspaceA, path: fileA, preserveFocus: true });
+  foreground = true;
+  f.owner.emit("focus");
+  assert.equal(view.focusCalls, 2);
+
+  // hide() before blurred window regains focus cancels deferred restore.
+  foreground = false;
+  await f.host.openFile(f.owner, { workspaceRoot: f.workspaceA, path: fileA, preserveFocus: false });
+  f.host.hide(f.owner);
+  foreground = true;
+  f.owner.emit("focus");
+  assert.equal(view.focusCalls, 2);
+});
+
 test("disposeAll awaits owners already removed by a window close and drains every source process group", async t => {
   const f = await setup(t);
   await f.show();

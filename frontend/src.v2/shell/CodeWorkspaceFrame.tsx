@@ -106,6 +106,8 @@ function useSourceWorkbenchOcclusion(split: RefObject<HTMLDivElement>) {
 export function CodeWorkspaceFrame() {
   const { t: tr } = useI18n();
   const workspaceRoot = useAppStore(state => state.workingDirectory);
+  const conversationId = useAppStore(state => state.conversationId);
+  const activeConversationDraftId = useAppStore(state => state.activeConversationDraftId);
   const spotlightOpen = useSpotlightStore(state => state.open);
   const overlayOpen = useAppStore(state => state.commandPaletteOpen || state.quickOpenVisible
     || state.shortcutsHelpOpen || state.liveArtifactsOpen || state.taskRunnerOpen || state.testExplorerOpen || state.pullRequestsOpen);
@@ -180,19 +182,20 @@ export function CodeWorkspaceFrame() {
     const region = chatRegion.current;
     const active = region?.ownerDocument.activeElement;
     // While the window or parent WebContents is unfocused, the shared composer's
-    // mount autofocus updates activeElement without firing focusin, bypassing
-    // onFocusCapture until the window refocuses. Clear that mount-only focus now.
+    // mount autofocus (initial and on conversation/draft remounts) updates
+    // activeElement without firing focusin, bypassing onFocusCapture until the
+    // window refocuses. Clear that mount-only focus while workbench owns input.
     if (region && chatInputEpoch.current === 0 && active instanceof HTMLElement
       && region.contains(active) && active.closest("[data-composer-input]")) {
       active.blur();
     }
-    return () => {
-      // Leaving Code unmounts this chat pane. Release a prior "chat" input owner
-      // so the host can restore native editor focus when Code mounts again.
-      if (chatInputEpoch.current > 0) {
-        void desktop()?.vscodeWorkbench?.setInputSurface("workbench").catch(() => {});
-      }
-    };
+  }, [conversationId, activeConversationDraftId]);
+  useLayoutEffect(() => () => {
+    // Leaving Code unmounts this chat pane. Release a prior "chat" input owner
+    // so the host can restore native editor focus when Code mounts again.
+    if (chatInputEpoch.current > 0) {
+      void desktop()?.vscodeWorkbench?.setInputSurface("workbench").catch(() => {});
+    }
   }, []);
   const wasChatOpen = useRef(chatOpen);
   useLayoutEffect(() => {
