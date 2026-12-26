@@ -33,6 +33,51 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
+it("shows just the empty row after the archive directory reports no chats", async () => {
+  useAppStore.setState({
+    conversations: [],
+    conversationDirectory: { nextCursor: null, projectCursors: {} },
+    conversationInventoryInstanceId: "empty-store", conversationInventoryRevision: 1,
+  });
+  readArchive.mockResolvedValueOnce({ ok: true, json: async () => ({
+    data: [], next_cursor: null, backwards_cursor: null, inventory_instance_id: "empty-store", inventory_revision: 1,
+  }) });
+  const { container } = render(<ArchivedTab />);
+  const empty = await screen.findByText("没有已归档聊天");
+  expect(JSON.parse(readArchive.mock.calls[0][1].body)).toMatchObject({ archived: true, conversation_type: "main" });
+  expect(empty.parentElement?.classList.contains("settings-card")).toBe(true);
+  expect(empty.textContent).toBe("没有已归档聊天");
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(screen.queryByRole("button", { name: "归档项目" })).toBeNull();
+  expect(container.querySelector("svg")).toBeNull();
+  expect(readSearch).not.toHaveBeenCalled();
+});
+
+it("returns focus to the archive search when clearing and opens the project filter with ArrowDown", () => {
+  render(<ArchivedTab />);
+  const input = screen.getByLabelText("搜索已归档任务");
+  expect(input.id).toBe("archived-tasks-search");
+  expect(input.getAttribute("autocomplete")).toBe("off");
+  expect(screen.queryByRole("button", { name: "清除搜索" })).toBeNull();
+  fireEvent.change(input, { target: { value: "alpha" } });
+  expect(screen.getAllByText("检查项目")).toHaveLength(1);
+  const clear = screen.getByRole("button", { name: "清除搜索" });
+  clear.focus();
+  fireEvent.click(clear);
+  expect(input).toHaveProperty("value", "");
+  expect(document.activeElement).toBe(input);
+  expect(screen.getAllByText("检查项目")).toHaveLength(2);
+  expect(screen.queryByRole("button", { name: "清除搜索" })).toBeNull();
+  const project = screen.getByRole("button", { name: "归档项目" });
+  expect(fireEvent.keyDown(project, { key: "ArrowDown" })).toBe(false);
+  expect(project.getAttribute("aria-expanded")).toBe("true");
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "beta" }));
+  expect(project.textContent).toBe("beta");
+  expect(screen.getAllByText("检查项目")).toHaveLength(1);
+  expect(command).not.toHaveBeenCalled();
+  expect(deleteCommand).not.toHaveBeenCalled();
+});
+
 it("loads all archived pages before confirming bulk deletion, including threads absent from the initial inventory", async () => {
   vi.stubGlobal("IntersectionObserver", class { observe() {} disconnect() {} });
   useAppStore.setState({ conversationDirectory: { nextCursor: null, projectCursors: {} },
