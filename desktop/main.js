@@ -3381,7 +3381,7 @@ app.whenReady().then(async () => {
       getPreferences: desktopPreferences.getPreferences,
       onStatusChanged: () => buildApplicationMenu(),
     });
-    const startupTraceStarted = await traceController.maybeStartPendingStartupTrace(process.argv);
+    await traceController.maybeStartPendingStartupTrace(process.argv);
     void miniQuickChat.registerGlobalHotkeyAsync(desktopPreferences.getPreferences().miniQuickChatHotkey)
       .catch(error => appendDesktopLog(`[mini-quick-chat] async hotkey registration failed: ${error?.message || error}`));
     [rollbackLaunched] = await Promise.all([updaterInitPromise, loginShellEnvPromise]);
