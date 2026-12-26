@@ -49,6 +49,11 @@ const FEATURED_ORDER = new Map<string, number>(FEATURED_AGENT_IDS.map((id, index
 
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 
+async function registryError(response: Response) {
+  const message = errorMessageFromResponseText(await response.text(), response.statusText);
+  return new Error(message.trim() || `HTTP ${response.status}`);
+}
+
 export function OfficialAgentRegistry({
   active,
   installedConnections = [],
@@ -91,7 +96,7 @@ export function OfficialAgentRegistry({
     const timer = setTimeout(() => {
       const url = new URL("/api/official-agents/registry", apiBase()); url.searchParams.set("query", query);
       void fetchWithTimeout(url, { headers: authHeaders(), signal: controller.signal, cache: "no-store" }).then(async response => {
-        if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
+        if (!response.ok) throw await registryError(response);
         return await response.json() as { agents: Agent[] };
       }).then(result => {
         if (!controller.signal.aborted && owner.current === requestOwner) setDirectory({ agents: result.agents });
@@ -122,7 +127,7 @@ export function OfficialAgentRegistry({
         headers: authHeaders(),
         signal: controller.signal,
       }, kind === "install" ? { timeoutMs: 20 * 60 * 1000 } : undefined);
-      if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
+      if (!response.ok) throw await registryError(response);
       const result = await response.json() as { connection: OfficialAgentConnection };
       if (current()) {
         onInstalled(result.connection);
@@ -141,7 +146,10 @@ export function OfficialAgentRegistry({
     }
   };
 
-  const installedIds = useMemo(() => new Set(
+  // Adding a built-in account only records its provider. The directory
+  // installs a separate ACP connection, identified by registry_agent_id.
+  const addedProviders = useMemo(() => new Set(installedConnections.map(conn => conn.provider)), [installedConnections]);
+  const addedRegistryIds = useMemo(() => new Set(
     installedConnections.map(conn => conn.registry_agent_id).filter((id): id is string => Boolean(id)),
   ), [installedConnections]);
 
@@ -225,7 +233,8 @@ export function OfficialAgentRegistry({
       {directory && !directory.error && visibleAgents.length === 0 && <p className="official-agent-registry-message settings-row-description">{t("没有找到匹配的智能体。")}</p>}
       <div className="official-agent-registry-list">
         {visibleAgents.map(agent => {
-          const isAdded = installedIds.has(agent.id);
+          const registryAdded = addedRegistryIds.has(agent.id);
+          const builtinAdded = agent.builtin_provider && addedProviders.has(agent.builtin_provider);
           return <div key={agent.id} className="settings-row official-agent-registry-entry">
             <div className="official-agent-registry-brand">
               <OfficialAccountIcon
@@ -240,9 +249,12 @@ export function OfficialAgentRegistry({
               <div className="settings-row-title official-agent-registry-title">
                 <span>{agent.name}</span>
                 {agent.version && <span className="settings-row-description"> · {agent.version}</span>}
-                {isAdded && <span className="official-agent-registry-badge is-added">{t("已添加")}</span>}
+                {registryAdded && <span className="official-agent-registry-badge is-added">{t("已添加")}</span>}
                 {agent.local_available && <span className="official-agent-registry-badge is-local">{t("本机已装")}</span>}
-                {agent.builtin_provider && <span className="official-agent-registry-badge">{t("内置已支持")}</span>}
+                {agent.builtin_provider && <span className="official-agent-registry-badge">
+                  <span>{t("内置已支持")}</span>
+                  {builtinAdded && !registryAdded && <> · <span>{t("已添加")}</span></>}
+                </span>}
               </div>
               <div className="settings-row-description">{agent.description}</div>
               {!agent.available && <div className="settings-row-description">{agent.unavailable_reason || t("当前设备不支持此智能体。")}</div>}
@@ -254,7 +266,7 @@ export function OfficialAgentRegistry({
                   void openPreferredWebLink(agent.installation_url).catch(reason => { if (activeRef.current) setActionError(errorText(reason)); });
                 }}>{t("安装指南")}</button>
               )}
-              {isAdded ? (
+              {registryAdded ? (
                 <button type="button" className="settings-action-button" disabled>{t("已添加")}</button>
               ) : (
                 <>

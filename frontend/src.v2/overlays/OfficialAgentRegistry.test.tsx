@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { OfficialAgentRegistry } from "./OfficialAgentRegistry";
 import { OfficialAgentsSettings } from "./OfficialAgentsSettings";
@@ -157,4 +157,74 @@ it("allows local binding without a downloadable build and replaces actions when 
   expect(screen.queryByRole("button", { name: "安装" })).toBeNull();
   expect(mocks.fetch.mock.calls.filter(([, init]) => init.method === "POST").map(([url]) => url.pathname))
     .toEqual(["/api/official-agents/registry/local/connect-local", "/api/official-agents/bound/refresh"]);
+});
+
+it("shows the added built-in account in All without treating it as an installed ACP package", async () => {
+  const provider = { id: "copilot", name: "GitHub Copilot", supports_multi_account: false, can_install_managed: true };
+  const builtin = { ...agent, id: "github-copilot-cli", builtin_provider: provider.id, name: "Copilot CLI", local_available: false };
+  const other = { ...agent, id: "other", name: "A".repeat(160) };
+  const connection = { id: "official", provider: provider.id, name: "Work", binary_path: "", enabled: true, can_run: false,
+    runtime: { available: false }, auth: { status: "unknown" }, models: [] };
+  mocks.fetch.mockImplementation(async (url: URL, init: RequestInit) => {
+    if (url.pathname === "/api/official-agents/registry") return response({ agents: [builtin, other] });
+    if (init.method === "POST") return response({ connection });
+    return response({ providers: [provider], connections: [] });
+  });
+  render(<OfficialAgentsSettings active />);
+  await screen.findByText("尚未添加官方智能体账号。");
+  fireEvent.click(screen.getByRole("button", { name: "ACP 目录" }));
+  const directory = within(screen.getByRole("region", { name: "智能体目录" }));
+  await directory.findByText(other.name);
+  expect(directory.queryByText(builtin.name)).toBeNull();
+  fireEvent.click(directory.getByRole("button", { name: "全部" }));
+  const row = within(directory.getByText(builtin.name).closest<HTMLElement>(".official-agent-registry-entry")!);
+  expect(row.queryByText("已添加")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /^添加官方智能体账号，/ }));
+  fireEvent.click(screen.getByRole("option", { name: provider.name }));
+  await screen.findByRole("region", { name: connection.name });
+  expect(row.getByText("已添加")).toBeTruthy();
+  expect(row.queryByText("本机已装")).toBeNull();
+  expect(row.queryByRole("button", { name: "使用本机" })).toBeNull();
+  expect(row.getByRole("button", { name: "安装" })).toHaveProperty("disabled", false);
+  expect(directory.getAllByText("已添加")).toHaveLength(1);
+  fireEvent.click(directory.getByRole("button", { name: "推荐新增" }));
+  expect(directory.queryByText(builtin.name)).toBeNull();
+  expect(directory.getByText(other.name)).toBeTruthy();
+  const writes = mocks.fetch.mock.calls.filter(([, init]) => init.method === "POST");
+  expect(writes.map(([url]) => url.pathname)).toEqual(["/api/official-agents"]);
+  expect(JSON.parse(writes[0][1].body)).toEqual({ provider: provider.id });
+});
+
+it("keeps multi-account providers independent of the exact registry connection", async () => {
+  const adapter = { ...agent, id: "codex-acp", builtin_provider: "codex", local_available: false };
+  const account = { id: "work", provider: "codex", name: "Work", binary_path: "", enabled: true, can_run: true,
+    runtime: { available: true }, auth: { status: "signed_in" as const }, models: [] };
+  const accounts = [account, { ...account, id: "home" }];
+  const adapterAccount = { ...account, id: "adapter", provider: "acp", registry_agent_id: adapter.id };
+  mocks.fetch.mockImplementation(async () => response({ agents: [adapter] }));
+  const view = render(<OfficialAgentRegistry active installedConnections={accounts} onInstalled={vi.fn()} />);
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: adapter.id } });
+  await screen.findByText(adapter.name);
+  expect(screen.getAllByText("已添加")).toHaveLength(1);
+  expect(screen.queryByText("本机已装")).toBeNull();
+  expect(screen.getByRole("button", { name: "安装" })).toHaveProperty("disabled", false);
+  view.rerender(<OfficialAgentRegistry active installedConnections={[...accounts, adapterAccount]} onInstalled={vi.fn()} />);
+  expect(screen.getByRole("button", { name: "已添加" })).toHaveProperty("disabled", true);
+  expect(screen.queryByRole("button", { name: "安装" })).toBeNull();
+  view.rerender(<OfficialAgentRegistry active installedConnections={[]} onInstalled={vi.fn()} />);
+  expect(screen.queryByText("已添加")).toBeNull();
+  expect(screen.getByText("内置已支持")).toBeTruthy();
+  expect(mocks.fetch).toHaveBeenCalledTimes(1);
+});
+
+it("keeps an empty HTTP failure distinct from an empty catalog and allows retry", async () => {
+  mocks.fetch.mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(response({ agents: [] }));
+  render(<OfficialAgentRegistry active onInstalled={vi.fn()} />);
+  await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+  expect(screen.queryByText("没有找到匹配的智能体。")).toBeNull();
+  expect(screen.getByRole("alert").textContent).toContain("503");
+  fireEvent.click(screen.getByRole("button", { name: "重试" }));
+  await screen.findByText("没有找到匹配的智能体。");
+  expect(screen.queryByRole("alert")).toBeNull();
 });
