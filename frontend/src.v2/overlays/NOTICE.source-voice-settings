@@ -23,3 +23,13 @@ The referenced factories in webview/assets/async carry no separate license.
 MiniCode's native preferences.set and dictation:getPreferences continue to
 own language persistence. The missing-helper status uses the existing
 localized unavailable message. Shortcut conflicts still surface unchanged.
+
+Show all recordings in the selected-recording view
+- 766753.fa071afa4d.js eG at 36862–39368 uses a focusable h2 and a
+  px-4 py-2 container. Its compact ghostSecondary button uses mIrB.$.
+- 860372.ef7d37dcc3.js mIrB.$ and CcBj.C apply the settings-panel toolbar
+  variant to compact controls. In c1686baad7bb.css at 1720804, this rule
+  overrides the base h-6 and px-0. Toolbar height and padding use 7 and 2
+  spacing units respectively. Mzi8 in 226176.2d3c9fe3ee.js supplies the
+  radius preset. 182679.127b0c668f.js krsY.t flattens the settings surface
+  but the explicit outer px-4 inset is independent of settings row padding.
