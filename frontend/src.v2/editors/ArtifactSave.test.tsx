@@ -3,12 +3,41 @@ import * as saver from "../lib/save-blob";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { artifactSessionClient as client } from "../lib/artifact-session-client";
+import { LanguageProvider } from "../i18n";
 import { PresentationEditor } from "./PresentationEditor";
 import { WorkbookEditor } from "./WorkbookEditor";
 
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+});
+
+it.each(["spreadsheet", "presentation"] as const)("keeps the unsaved %s session across language changes and releases it on close", async (artifactType) => {
+  const workbook = artifactType === "spreadsheet";
+  const Editor = workbook ? WorkbookEditor : PresentationEditor;
+  const create = vi.spyOn(client, "create");
+  const renderEditor = (locale: "en-US" | "zh-CN") => (
+    <LanguageProvider locale={locale}><Editor onClose={vi.fn()} /></LanguageProvider>
+  );
+  const view = render(renderEditor("en-US"));
+  const syncId = workbook ? "workbook-sync-state" : "presentation-sync-state";
+  await screen.findByTestId(syncId);
+  const { snapshot: { sessionId } } = await create.mock.results[0].value;
+  try {
+    await act(async () => {
+      await client.applyOps(sessionId, [workbook
+        ? { type: "cell.set", sheetId: "sheet-1", cell: "A1", value: "draft" }
+        : { type: "slide.setSpeakerNotes", slideId: "slide-1", speakerNotes: "draft" }]);
+    });
+    expect(screen.getByTestId(syncId).textContent).toContain("Unsaved");
+    await act(async () => view.rerender(renderEditor("zh-CN")));
+    expect.soft(screen.getByTestId(syncId).textContent).toContain("未保存");
+    expect.soft(create).toHaveBeenCalledOnce();
+    view.unmount();
+    expect(await client.get(sessionId)).toBeNull();
+  } finally {
+    await client.close(sessionId);
+  }
 });
 
 it.each(["spreadsheet", "presentation"] as const)("keeps %s edits made after a delayed save", async (artifactType) => {
