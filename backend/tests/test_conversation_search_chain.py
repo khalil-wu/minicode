@@ -71,6 +71,100 @@ def test_api_finds_body_before_recent_page_without_private_provider_or_tool_matc
         assert client.get("/api/conversations/search", params={"session_id": "local", "query": " "}).status_code == 422
 
 
+@pytest.mark.parametrize("index_first", [True, False])
+def test_archive_body_search_survives_metadata_updates_and_restart(tmp_path, monkeypatch, index_first):
+    repo = ConversationRepository(tmp_path / "conversations")
+    if index_first:
+        repo.list_conversations()
+    alpha = conversation(repo, "Alpha", ["Question", "Aurora in the reply"], root=str(tmp_path / "a"))
+    beta = conversation(repo, "Beta", ["Other"], root=str(tmp_path / "b"))
+    gamma = conversation(repo, "Gamma", ["Third"], root=str(tmp_path / "a"))
+    if index_first:
+        assert repo.search_body_candidate_ids_fts("Aurora") == {alpha.id}
+    for record in (alpha, beta, gamma):
+        repo.set_archived(record.id, True)
+
+    owner = session(repo)
+    monkeypatch.setattr(_state.ws_manager, "get_session", lambda _: owner)
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app) as client:
+        def search(query="Aurora", *, archived=True, **filters):
+            response = client.get("/api/conversations/search", params={
+                "session_id": "owner", "query": query, "archived": archived, **filters})
+            assert response.status_code == 200
+            return [(row["conversation"]["title"], row["message_id"]) for row in response.json()["data"]]
+
+        assert search(project=str(tmp_path / "b")) == []
+        assert search() == [("Alpha", "m1")]
+        repo.rename_conversation(alpha.id, "Renamed")
+        repo.update_model_selection(alpha.id, model="fixture")
+        assert search() == [("Renamed", "m1")]
+        assert repo.search_threads_fts("Renamed")[0]["preview"] == "Question"
+        assert repo.search_threads_fts("Alpha") == []
+        repo.set_archived(alpha.id, False)
+        assert search() == []
+        assert search(archived=False) == [("Renamed", "m1")]
+        repo.set_archived(alpha.id, True)
+        repo.directory.close()
+        owner.conversation_repo = cold = ConversationRepository(repo.storage_root)
+        assert search() == [("Renamed", "m1")]
+        cold.upsert_transcript_message(alpha.id, {"id": "m1", "role": "assistant", "content": "New Polaris reply"})
+        assert search() == []
+        assert search("Polaris") == [("Renamed", "m1")]
+        cold.directory.close()
+        owner.conversation_repo = ConversationRepository(repo.storage_root)
+        assert search("Polaris") == [("Renamed", "m1")]
+        assert owner.conversation_repo.search_body_candidate_ids_fts("Aurora") == set()
+
+
+def test_legacy_blank_fts_body_is_repaired_once_from_public_history(tmp_path, monkeypatch):
+    repo = ConversationRepository(tmp_path)
+    repo.list_conversations()
+    hit = conversation(repo, "Archived", ["Question", "Aurora"], archived=True)
+    conversation(repo, "Healthy", ["Another reply"])
+    private = conversation(repo, "No public text", [""])
+    # Old summary-only writes stored an empty body at the current revision.
+    with repo.directory.connect() as db:
+        db.execute("UPDATE thread_search_fts SET body='' WHERE thread_id=?", (hit.id,))
+        db.execute("UPDATE thread_search_meta SET first_user_text='' WHERE thread_id=?", (hit.id,))
+        db.execute("PRAGMA user_version=0")
+    repo.directory.close()
+    reads = []
+    read = ConversationRepository._read_public_search_fields_uncached
+
+    def observe(self, identifier):
+        reads.append(identifier)
+        return read(self, identifier)
+
+    monkeypatch.setattr(ConversationRepository, "_read_public_search_fields_uncached", observe)
+    for _ in range(2):
+        cold = ConversationRepository(tmp_path)
+        assert cold.search_body_candidate_ids_fts("Aurora") == {hit.id}
+        assert cold.search_threads_fts("Aurora", archived=True)[0]["preview"] == "Question"
+        assert not cold._record_cache
+        cold.directory.close()
+    assert sorted(reads) == sorted([hit.id, private.id])
+
+
+def test_archiving_after_interrupted_index_publication_cannot_reuse_stale_body(tmp_path, monkeypatch):
+    repo = ConversationRepository(tmp_path)
+    item = conversation(repo, "Thread", ["Question", "Before"])
+    assert repo.search_body_candidate_ids_fts("Before") == {item.id}
+
+    def interrupted(*args, **kwargs):
+        raise OSError("index publication interrupted")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(repo.directory, "committed", interrupted)
+        with pytest.raises(OSError, match="index publication interrupted"):
+            repo.upsert_transcript_message(item.id, {"id": "m1", "role": "assistant", "content": "After"})
+    repo.set_archived(item.id, True)
+    cold = ConversationRepository(tmp_path)
+    assert cold.search_body_candidate_ids_fts("After") == {item.id}
+    assert cold.search_body_candidate_ids_fts("Before") == set()
+
+
 def test_search_pagination_keeps_project_archive_sort_and_session_owner(tmp_path):
     repo = ConversationRepository(tmp_path)
     a = conversation(repo, "A", ["needle"], archived=True, root=str(tmp_path / "alpha"), created="2026-10-02")
@@ -170,11 +264,15 @@ def test_search_uses_current_partial_replacement_and_user_display_text(tmp_path)
     record = repo.create_conversation(title="Projection", memory_mode="disabled", transcript=[
         {"id": "question", "role": "user", "content": "hidden-provider-prefix", "display_content": "visible question"},
         {"id": "answer", "role": "assistant", "content": "old answer"}])
+    assert repo.search_body_candidate_ids_fts("old answer") == {record.id}
     base = repo.get_projection_context(record.id)
     repo.commit_turn_projection(record.id, assistant_message={"id": "answer", "role": "assistant", "content": "latest needle",
         "blocks": [{"type": "text", "content": "latest needle", "source": "model_final"}]},
         context_delta=context_snapshot_delta(base[1], {"history": []}), expected_revision=base[0], partial=True, return_record=False)
     cold = ConversationRepository(tmp_path)
+    assert cold.search_body_candidate_ids_fts("latest needle") == {record.id}
+    assert cold.search_body_candidate_ids_fts("old answer") == set()
+    assert cold.search_body_candidate_ids_fts("hidden-provider-prefix") == set()
     assert cold.find_transcript_match(record.id, re.compile("needle"))["message_id"] == "answer"
     assert cold.find_transcript_match(record.id, re.compile("hidden-provider-prefix")) is None
     assert cold.find_transcript_match(record.id, re.compile("visible question"))["message_id"] == "question"

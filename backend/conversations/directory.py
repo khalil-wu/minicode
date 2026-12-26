@@ -252,9 +252,11 @@ class ConversationDirectory:
                         body=body,
                     )
                 else:
+                    # A missed publication may have changed the transcript.
+                    # Only carry forward the body from the preceding revision.
                     existing = connection.execute(
-                        "SELECT fts_rowid, first_user_text FROM thread_search_meta WHERE thread_id=?",
-                        (conversation_id,),
+                        "SELECT fts_rowid, first_user_text FROM thread_search_meta WHERE thread_id=? AND revision=?",
+                        (conversation_id, summary.revision - 1),
                     ).fetchone()
                     if existing is not None:
                         fts_row = connection.execute(
@@ -327,6 +329,15 @@ class ConversationDirectory:
         with self.repository._process_lock:
             summaries = dict(self.repository._summary_index)
         with self.connect() as connection:
+            if connection.execute("PRAGMA user_version").fetchone()[0] == 0:
+                # Legacy summary-only writes could publish an empty FTS body
+                # at the current revision. Invalidate those rows once so the
+                # usual public-history reader repairs them outside the lock.
+                connection.execute(
+                    "UPDATE thread_search_meta SET revision=-1 WHERE fts_rowid IN "
+                    "(SELECT rowid FROM thread_search_fts WHERE body='')"
+                )
+                connection.execute("PRAGMA user_version=1")
             indexed_rows = {
                 str(row["thread_id"]): int(row["revision"])
                 for row in connection.execute("SELECT thread_id, revision FROM thread_search_meta")
