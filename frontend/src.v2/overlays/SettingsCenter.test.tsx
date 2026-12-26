@@ -4619,7 +4619,8 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
       draft: "Keep computer use draft",
     });
 
-    render(<><SettingsCenter /><SkillsMarketplace /></>);
+    useAppStore.setState({ pageNavigation: { activeRoot: "home", roots: {}, pending: null } });
+    render(<><SettingsPageHistoryBridge /><SettingsCenter /><SkillsMarketplace /></>);
 
     const trigger = await screen.findByRole("button", { name: "查看插件详情 Computer Use" });
     trigger.focus();
@@ -4634,8 +4635,13 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
       skillsMarketplaceSelectedPluginId: "computer-use@minicode-bundled",
     });
 
+    const firstDetail = await screen.findByLabelText("插件详情");
+    await waitFor(() => expect(document.activeElement).toBe(firstDetail));
+    act(() => navigatePageHistory(-1));
+    await waitFor(() => expect(document.activeElement?.getAttribute("data-plugin-id")).toBe("computer-use@minicode-bundled"));
+    act(() => navigatePageHistory(1));
     const detailSection = await screen.findByLabelText("插件详情");
-    detailSection.focus();
+    await waitFor(() => expect(document.activeElement).toBe(detailSection));
     fireEvent.keyDown(detailSection, { key: "Escape" });
 
     await waitFor(() => expect(useAppStore.getState().skillsMarketplaceSelectedPluginId).toBeNull());

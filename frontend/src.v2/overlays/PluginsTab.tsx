@@ -24,6 +24,7 @@ import {
   X,
 } from "../lib/icons";
 import { BrandIcon } from "../components/BrandIcon";
+import { createSourceIconFactory } from "../lib/source-icon";
 import { McpSourceIcon } from "../lib/customize-source-icons";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { useAppStore } from "../stores";
@@ -63,6 +64,14 @@ import {
 } from "../lib/extension-settings-events";
 
 const PluginInstallModal = lazy(() => import("./PluginInstallModal"));
+
+// SBtT.q in desktop 26.1218, used by fcHg.V. See NOTICE.source-plugin-breadcrumb.
+const PluginBreadcrumbChevron = createSourceIconFactory({
+  "chevron-right-lg-light-16": {
+    viewBox: "0 0 16 16",
+    body: '<path d="M5.625 12.625c-0.2 0.2125-0.2 0.5375 0 0.75 0.2125 0.2 0.5375 0.2 0.75 0l4.7625-4.7625c0.3375-0.3375 0.3375-0.8875 0-1.225l-4.7625-4.7625c-0.2125-0.2-0.5375-0.2-0.75 0-0.2 0.2125-0.2 0.5375 0 0.75l4.6375 4.625-4.6375 4.625z" fill="currentColor"/>',
+  },
+})(["chevron-right-lg-light-16"]);
 
 export type PluginEntry = {
   id?: string;
@@ -329,6 +338,14 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
     window.requestAnimationFrame(() => window.dispatchEvent(new Event("composer:focus")));
   };
   const requestedPluginId = useAppStore(state => state.skillsMarketplaceSelectedPluginId);
+  const fromComputerUse = useAppStore(state => {
+    if (!catalog || state.skillsMarketplaceReturnTarget !== "settings" || state.skillsMarketplaceReturnSettingsTab !== "computerUse") return false;
+    // The directory retains its Escape destination. A later card click is a new route.
+    const { roots, activeRoot } = state.pageNavigation;
+    const history = roots[activeRoot];
+    const previous = history?.entries[history.index - 1];
+    return !previous || (previous.kind === "settings" && previous.tab === "computerUse");
+  });
   const [pendingDeepLink, setPendingDeepLink] = useState<PluginDeepLinkIntent | null>(() => consumePendingPluginDeepLink());
   const [runtimeWarnings, setRuntimeWarnings] = useState<string[]>([]);
   const detailRef = useRef<HTMLElement>(null);
@@ -448,7 +465,7 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
     setDirectory(next);
     useAppStore.setState({ skillsMarketplaceSelectedCategoryId: null });
   };
-  useEffect(() => { if (detail) detailRef.current?.focus(); }, [detail]);
+  useEffect(() => { if (active && detail) detailRef.current?.focus(); }, [active, detail]);
   useEffect(() => { if (isPluginSourcesTarget(searchTarget, t)) setMarketplaceDialogOpen(true); }, [searchTarget, t]);
   useEffect(() => { if (marketplaceRequest > 0) setMarketplaceDialogOpen(true); }, [marketplaceRequest]);
   useEffect(() => {
@@ -1195,11 +1212,22 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
           : server.phase === "reconnecting" || server.status === "reconnecting" ? t("正在重连")
           : (server.phase || server.status) === "connected" ? t("已连接") : t("尚未连接");
         const openConfiguration = (tab: "connectors" | "skills") => { useAppStore.setState({ skillsMarketplaceOpen: false }); openSettings(tab); };
+        const breadcrumb = <nav className="plugin-detail-breadcrumb" aria-label={t("插件位置")}>
+          <button type="button" className="plugin-detail-back" aria-label={t("返回插件列表")} onClick={catalog ? returnToDirectory : closeDetail}><span>{t("插件")}</span></button>
+          {fromComputerUse ? <>
+            <PluginBreadcrumbChevron aria-hidden="true" />
+            <button type="button" role="link" className="plugin-detail-back" onClick={() => openSettings("plugins")}><span>{t("设置")}</span></button>
+          </> : catalog && categoryTitle && <>
+            <PluginBreadcrumbChevron aria-hidden="true" />
+            <button type="button" className="plugin-detail-back" onClick={closeDetail}><span>{categoryTitle}</span></button>
+          </>}
+          <PluginBreadcrumbChevron aria-hidden="true" />
+          <span aria-current="page"><span>{name}</span></span>
+        </nav>;
         return <section ref={detailRef} tabIndex={-1} className="plugin-detail-page" aria-label={t("插件详情")} onKeyDown={(event) => {
           if (event.key === "Escape" && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); event.stopPropagation(); closeDetail(); }
         }}>
-          <nav className="plugin-detail-breadcrumb" aria-label={t("插件位置")}><button type="button" className="plugin-detail-back" aria-label={t("返回插件列表")} onClick={catalog ? returnToDirectory : closeDetail}>{t("插件")}<ChevronRight size={14} /></button>
-            {catalog && categoryTitle && <button type="button" className="plugin-detail-back" onClick={closeDetail}>{categoryTitle}<ChevronRight size={14} /></button>}<span>{name}</span></nav>
+          {catalog && toolbarHost ? active && createPortal(breadcrumb, toolbarHost) : breadcrumb}
           <div className="plugin-detail-heading"><div className="plugin-detail-identity">{installed ? pluginLogo(installed, 48) : entry ? catalogLogo(entry, 48) : null}<div><h2>{name}</h2>{shortDescription && <span>{shortDescription}</span>}{installed && <span>{status}{installed.version ? ` · ${installed.version}` : ""}</span>}</div></div>
             {installed ? <button type="button" className="plugin-primary-button plugin-detail-try" disabled={busy || installed.feature_disabled || Boolean((installed.policy_managed || installed.user_config_writable === false) && !installed.enabled)} onClick={() => installed.enabled ? tryPlugin(installed, name) : void setPluginEnabled(installed, true)}>{installed.enabled ? t("立即试用") : t("启用插件")}</button>
               : entry && detail.source && <button ref={installButtonRef} type="button" className="plugin-primary-button plugin-detail-try" disabled={busy || Boolean(entry.load_error) || entry.installation?.available === false}
