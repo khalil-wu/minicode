@@ -615,7 +615,7 @@ async def handle_interrupt_command(
     """A handled command may still target a stale turn. Only the wire caller needs a result."""
     batch = pending_interrupts.get() if reply_to == "interrupt" else None
     rejection = None
-    if batch is None or data.get("client_command_id") not in batch.confirmed_ids:
+    if batch is None or str(data.get("client_command_id") or "").strip() not in batch.confirmed_ids:
         rejection = await _interrupt_target(session, data)
         if batch is not None and not rejection:
             batch.confirm_waiting()

@@ -67,6 +67,7 @@ def test_same_turn_interrupts_share_one_worker_without_blocking_approval(tmp_pat
     monkeypatch.setattr("backend.main.CONVERSATION_DATA_DIR", tmp_path, raising=False)
     monkeypatch.setattr("backend.ws.handler.CONVERSATION_DATA_DIR", tmp_path, raising=False)
     gate, entered = threading.Event(), threading.Event()
+    terminal, cleanup = threading.Event(), threading.Event()
     calls = []
     with TestClient(app) as client:
         with client.websocket_connect("/ws?session_id=interrupt-group-test") as websocket:
@@ -85,6 +86,8 @@ def test_same_turn_interrupts_share_one_worker_without_blocking_approval(tmp_pat
                 entered.set()
                 await asyncio.to_thread(gate.wait, 20)
                 session._conversation_streams[owner.id]["terminal_fenced"] = True
+                terminal.set()
+                await asyncio.to_thread(cleanup.wait, 15)
 
             monkeypatch.setattr(session, "cancel_agent_runs", slow_cancel)
             ids = {f"stop-{index}" for index in range(24)}
@@ -111,11 +114,18 @@ def test_same_turn_interrupts_share_one_worker_without_blocking_approval(tmp_pat
                 assert approval["level"] == "error" and not gate.is_set()
 
                 gate.set()
+                assert terminal.wait(5)
+                websocket.send_json({"type": "interrupt", "conversation_id": owner.id, "turn_id": "turn-fixture",
+                                     "message_id": "message-fixture", "client_command_id": "stop-during-cleanup"})
+                assert _receive_until_event(websocket, "client.command.ack")["client_command_id"] == "stop-during-cleanup"
+                cleanup.set()
                 results = {}
-                while set(results) != ids:
+                all_ids = ids | {"stop-during-cleanup"}
+                while set(results) != all_ids:
                     payload = websocket.receive_json()
-                    if payload.get("type") == "command.result" and payload.get("client_command_id") in ids:
+                    if payload.get("type") == "command.result" and payload.get("client_command_id") in all_ids:
                         results[payload["client_command_id"]] = payload
+                assert results.pop("stop-during-cleanup")["level"] == "error"
                 assert all(item["level"] == "success" for item in results.values())
                 assert calls == [owner.id]
                 # Repeating the same command target after the first terminal
@@ -131,6 +141,7 @@ def test_same_turn_interrupts_share_one_worker_without_blocking_approval(tmp_pat
                 assert not session.command_dispatcher._interrupt_groups
             finally:
                 gate.set()
+                cleanup.set()
 
 
 @pytest.mark.timeout(45)

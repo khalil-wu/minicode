@@ -777,6 +777,15 @@ class SessionCommandDispatcher:
             group.append((command, command_id, generation))
             self.track_command_task(asyncio.create_task(self._drain_interrupt_group(key, group)))
         else:
+            # Turn completion may precede the first caller's cleanup receipt.
+            # Requests arriving after it must validate against the new state
+            # even while the previous batch is still delivering its results.
+            manager = self._session.ws_manager
+            executor = (manager.execution_session_for_conversation(owner) if manager is not None else None) or self._session
+            stream = executor._conversation_streams.get(owner) or {}
+            current = (stream.get("turn_id"), stream.get("message_id"), executor.run_manager.run_task_ids.get(owner))
+            if stream.get("terminal_fenced") or any(want and want != have for want, have in zip(target, current)):
+                return False
             group.append((command, command_id, generation))
         return True
 
