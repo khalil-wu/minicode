@@ -8,6 +8,7 @@ import {
   type LspQueryStatus,
   type LspReferenceKind,
 } from "./file-viewer-extras";
+import "./FileViewerLspReferences.css";
 
 function localizedStatusNotice(status: LspQueryStatus | undefined, warning: string | undefined, isEn: boolean): string {
   if (status === "unconfigured") {
