@@ -200,12 +200,31 @@ def _provider_tool_item(index, item):
     ]
 
 
-async def _resume_dynamic_thread(workspace, store, tid, cancelled=None):
+async def _cold_resume_dynamic_thread(settings, workspace, store, tid, expected_items):
+    # Restart the app server without live thread, tool or provider caches.
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, "-B", "-c",
+        "import asyncio, json, sys; from pathlib import Path; "
+        "from backend.tests.test_app_server_dynamic_rpc import _resume_dynamic_thread; "
+        "asyncio.run(_resume_dynamic_thread(Path(sys.argv[1]), Path(sys.argv[2]), "
+        "sys.argv[3], json.loads(sys.argv[4])))",
+        str(workspace), str(store), tid, json.dumps(expected_items), cwd=Path(__file__).resolve().parents[2],
+        env={**os.environ, "MINICODE_STATE_ROOT": str(settings.parent)},
+    )
+    try:
+        assert await asyncio.wait_for(process.wait(), timeout=30) == 0
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+
+
+async def _resume_dynamic_thread(workspace, store, tid, expected_items=None):
     async with _permission_socket(workspace, store) as (rpc, receive, _, _):
         resumed = await rpc("thread/resume", threadId=tid)
-        if cancelled:
+        if expected_items is not None:
             assert [item for turn in resumed["thread"]["turns"] for item in turn["items"]
-                    if item.get("type") == "dynamicToolCall"] == [cancelled]
+                    if item.get("type") in {"dynamicToolCall", "sleep"}] == expected_items
         await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Continue."}])
         while (end := await receive()).get("method") != "turn/completed":
             assert end.get("method") != "item/tool/call"
@@ -263,22 +282,7 @@ async def test_dynamic_search_indexes_parameter_text_and_keeps_result_deferred_a
                 assert tid in (await rpc("thread/loaded/list"))["data"]
                 assert "LATE_RESULT" not in json.dumps(events)
         if invoke_id == "search1":
-            # Restart the app server without live thread, tool or provider caches.
-            process = await asyncio.create_subprocess_exec(
-                sys.executable, "-B", "-c",
-                "import asyncio, json, sys; from pathlib import Path; "
-                "from backend.tests.test_app_server_dynamic_rpc import _resume_dynamic_thread; "
-                "asyncio.run(_resume_dynamic_thread(Path(sys.argv[1]), Path(sys.argv[2]), "
-                "sys.argv[3], json.loads(sys.argv[4])))",
-                str(workspace), str(store), tid, json.dumps(cancelled), cwd=Path(__file__).resolve().parents[2],
-                env={**os.environ, "MINICODE_STATE_ROOT": str(settings.parent)},
-            )
-            try:
-                assert await asyncio.wait_for(process.wait(), timeout=30) == 0
-            finally:
-                if process.returncode is None:
-                    process.kill()
-                    await process.wait()
+            await _cold_resume_dynamic_thread(settings, workspace, store, tid, [cancelled] if interrupt else None)
         else:
             await _resume_dynamic_thread(workspace, store, tid)
     assert len(endpoint.requests) == (3 if interrupt else 4)
@@ -480,6 +484,57 @@ async def test_builtin_and_dynamic_clock_calls_dispatch_by_native_pair(tmp_path,
                 assert second.endswith(" seconds\nSleep completed.")
             else:
                 assert second == ("handled" if leaf else "unsupported call: clocksleep")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("builtin_first", [False, True])
+async def test_reused_clock_call_id_across_turns_survives_cold_resume(tmp_path, monkeypatch, builtin_first):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    calls = [{"name": "clock__sleep", "arguments": "{}"},
+             {"namespace": "clock", "name": "sleep", "arguments": '{"duration_ms":1}'}]
+    if builtin_first:
+        calls.reverse()
+
+    async def respond(request, _, writer):
+        if request.index in (1, 3):
+            frames = _provider_tool_item(request.index, {"type": "function_call", "id": f"fn{request.index}",
+                "status": "completed", "call_id": "shared", **calls[request.index // 2]})
+        else:
+            frames = _provider_final(f"resp{request.index}", "Done.")
+        await send_sse(writer, frames)
+
+    async with http_endpoint(respond) as endpoint:
+        _write_phase_settings(settings, workspace, endpoint)
+        config = json.loads(settings.read_text())
+        config["features"]["sleep_tool"] = {"mode": "always_on"}
+        settings.write_text(json.dumps(config))
+        async with _permission_socket(workspace, store) as (rpc, receive, answer, events):
+            catalog = [{"name": "clock__sleep", "description": "Top-level sleep", "inputSchema": {}}]
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture", model="gpt-5.5",
+                             dynamicTools=catalog))["thread"]["id"]
+            for call in calls:
+                await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": call["name"]}])
+                while (e := await receive()).get("method") != "turn/completed":
+                    if e.get("method") == "item/tool/call":
+                        assert call["name"] == "clock__sleep"
+                        await answer(e, {"success": True, "contentItems": [{"type": "inputText", "text": "handled"}]})
+                assert e["params"]["turn"]["status"] == "completed"
+            items = [e["params"]["item"] for e in events if e.get("method") == "item/completed"
+                     and e["params"]["item"]["id"] == "shared"]
+            assert [i["type"] for i in items] == ["sleep" if "namespace" in c else "dynamicToolCall" for c in calls]
+        await _cold_resume_dynamic_thread(settings, workspace, store, tid, items)
+    assert len(endpoint.requests) == 5
+    for request in endpoint.requests[3:]:
+        replay = [i for i in request.body["input"] if i.get("call_id") == "shared"]
+        assert [i["type"] for i in replay] == ["function_call", "function_call_output"] * 2
+        assert [(i.get("namespace"), i["name"]) for i in replay[::2]] == [
+            (call.get("namespace"), call["name"]) for call in calls
+        ]
+        dynamic, builtin = replay[3::-2] if builtin_first else replay[1::2]
+        assert dynamic["output"] == "handled"
+        assert builtin["output"].endswith(" seconds\nSleep completed.")
 
 
 @pytest.mark.asyncio
