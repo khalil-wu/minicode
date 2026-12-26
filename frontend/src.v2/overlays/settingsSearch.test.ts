@@ -132,6 +132,16 @@ describe("Native Settings search destinations", () => {
     expect(rankSettingsSearchResults([{ tab: "general", label: "General", terms: ["permissions"] }], [], "permissions")).toEqual([]);
   });
 
+  it("treats exact provider aliases as a single page destination without changing field ranking", () => {
+    const pages: SettingsSearchPanel[] = [{ tab: "provider", label: "Models and accounts", terms: ["Add account", "API services"] }];
+    const entries = [option("provider", "API key")];
+    expect(rankSettingsSearchResults(pages, entries, " ADD ACCOUNT ", "en-US")).toEqual([
+      { tab: "provider", panelTab: "provider", panelLabel: "Models and accounts", label: "Models and accounts", target: null },
+    ]);
+    expect(rankSettingsSearchResults(pages, entries, "API")).toMatchObject([{ target: { title: "API key" } }]);
+    expect(rankSettingsSearchResults([], entries, "API services")).toEqual([]);
+  });
+
   it("keeps distinct MCP controls and child destinations within the same containing page", () => {
     const matched = rankSettingsSearchResults(panels, catalog, "MCP");
     expect(matched.filter(result => result.panelTab === "plugins").map(result => [result.tab, result.label]))

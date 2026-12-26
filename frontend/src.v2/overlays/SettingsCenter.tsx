@@ -693,7 +693,14 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
     { id: "personalization" as const, group: tr("settings.nav.group.app"), label: tr("个性化"), description: formatMessage({ id: "settings.overview.personalization", defaultMessage: locale === "zh-CN" ? "选择助手要记住的内容及其回复方式" : "Choose what the assistant remembers and how it responds" }), keywords: tr("INSTRUCTIONS.md AGENTS.md 摘要 偏好 规则"), icon: <SettingsSourceIcon icon="personalization" /> },
     { id: "pets" as const, group: tr("settings.nav.group.app"), label: tr("Mini 与虚拟宠物"), description: tr("Mini 管理聊天并显示需要关注的事项"), keywords: "mini pets avatar sprite hatch companion 迷你界面 智能伙伴", icon: settingsPetEgg },
     { id: "shortcuts" as const, group: tr("settings.nav.group.app"), label: tr("键盘快捷键"), description: formatMessage({ id: "settings.overview.keyboard-shortcuts", defaultMessage: locale === "zh-CN" ? "查看并更改键盘快捷键" : "Review and change keyboard shortcuts" }), keywords: tr("命令面板 终端 侧栏 发送 换行"), icon: <SettingsSourceIcon icon="shortcuts" /> },
-    { id: "provider" as const, group: tr("settings.nav.group.app"), label: tr("模型与账号"), description: tr("配置提供商、接口、认证与默认模型。"), keywords: tr("API 密钥 Base URL 推理 供应商"), icon: <SettingsSourceIcon icon="provider" /> },
+    { id: "provider" as const, group: tr("settings.nav.group.app"), label: tr("模型与账号"),
+      description: tr("配置提供商、接口、认证与默认模型。"), keywords: tr("API 密钥 Base URL 推理 供应商"), icon: <SettingsSourceIcon icon="provider" />,
+      terms: [
+        tr("添加账号"), tr("添加官方智能体账号"), tr("官方智能体"), tr("ACP 目录"), tr("API 服务"),
+        // The installed profile menu translates 添加账号 as 添加账户.
+        "模型和账号", "模型与账户", "模型和账户", "账户", "添加账号", "添加账户", "添加官方智能体账户",
+        "ACP目录", "API服务", "Models & accounts", "Official agent", "API service",
+      ] },
     { id: "import" as const, group: tr("settings.nav.group.dataPrivacy"), label: tr("导入"), description: tr("将其他 AI 应用的设置、项目和聊天导入 MiniCode"), keywords: "Claude Code Cursor", icon: <SettingsSourceIcon icon="import" /> },
     { id: "archived" as const, group: tr("settings.nav.group.dataPrivacy"), label: formatMessage({ id: "settings.nav.archived-chats", defaultMessage: locale === "zh-CN" ? "已归档的聊天" : "Archived chats" }), description: formatMessage({ id: "settings.overview.archived-chats", defaultMessage: locale === "zh-CN" ? "查找已归档的聊天，并恢复你想继续使用的聊天" : "Find chats you’ve archived and restore the ones you want to keep using" }), keywords: tr("会话 消息 恢复 隐藏"), icon: <SettingsSourceIcon icon="archived" /> },
     { id: "storage" as const, group: tr("settings.nav.group.dataPrivacy"),
@@ -891,7 +898,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
       : []),
   ], [availableTabIds, petApi, petOptions, language, tr, locale, isRemoteSettingsHost, appMode, shortcutBindings, appshots.state?.quickChatEnabled, runtimeCapabilities, currentPlatform, bottomPanelVisible, hasExternalShortcut, supportsTranslucency, availableModelOptions, speedAvailable, personalizationMemorySearchReady, settingsHostId]);
   const matchingOptions = rankSettingsSearchResults(
-    availableTabs.map(tab => ({ tab: tab.id, label: tab.label })), searchableOptions, settingsQuery, locale,
+    availableTabs.map(tab => ({ tab: tab.id, label: tab.label, terms: tab.terms })), searchableOptions, settingsQuery, locale,
   );
   const searchResultKeys = matchingOptions.map(option => JSON.stringify([option.tab, option.target?.sourceTitle, option.target?.settingId]));
   const highlightedSearchIndex = highlightedSearchKey === null ? -1 : searchResultKeys.indexOf(highlightedSearchKey);
@@ -908,7 +915,13 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
       void openDictationProviderSettings().catch(error => pushToast(error instanceof Error ? error.message : String(error), "error"));
       return;
     }
-    if (option.tab === "provider") { openModelsAccounts(option.target?.title); return; }
+    if (option.tab === "provider") {
+      // A page search must not reuse the last API field's focus request.
+      const state = useAppStore.getState();
+      if (!option.target && !state.pendingConversationSwitchId) state.setModelsSearchTarget(null);
+      openModelsAccounts(option.target?.title);
+      return;
+    }
     dismissModelsOverlayIfOpen();
     if (option.tab === "browser") useAppStore.getState().setBrowserSettingsSection("general");
     if (option.tab === "plugins" && (option.target?.sourceTitle === "插件来源" || option.target?.sourceTitle === "添加插件市场")) {

@@ -445,6 +445,47 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(screen.queryByRole("heading", { name: "始终允许的应用" })).toBeNull();
   });
 
+  it.each([
+    { locale: "zh-CN", panel: "模型与账号", search: "搜索设置", edit: "编辑 DeepSeek",
+      queries: ["模型和账号", "模型和账户", "模型与账户", "模型与账号", "账号", "账户", "添加账号", "添加账户", "添加官方智能体账号", "官方智能体", "ACP 目录", "API 服务"] },
+    { locale: "en-US", panel: "Models and accounts", search: "Search settings", edit: "Edit DeepSeek",
+      queries: ["Models and accounts", "Models & Accounts", "Accounts", "Add account", "Add official agent account", "Official agents", "ACP directory", "API services"] },
+  ] as const)("opens Models and accounts from $locale page aliases without targeting a provider field", async ({ locale, panel, search, edit, queries }) => {
+    useAppStore.setState({ modelsSearchTarget: "接口地址", draft: "Keep account search draft" });
+    const view = render(<LanguageProvider locale={locale}><SettingsCenter /></LanguageProvider>);
+    try {
+      const input = screen.getByRole("searchbox", { name: search });
+      expect(screen.queryByRole("button", { name: panel })).toBeNull();
+      for (const query of queries) {
+        fireEvent.change(input, { target: { value: query } });
+        expect(screen.queryAllByRole("button", { name: panel }), query).toHaveLength(1);
+      }
+      if (locale === "zh-CN") {
+        fireEvent.change(input, { target: { value: "添加账户" } });
+        fireEvent.click(screen.getByRole("button", { name: panel }));
+      } else {
+        fireEvent.keyDown(input, { key: "ArrowDown" });
+        expect(screen.getByRole("button", { name: panel }).getAttribute("data-highlighted")).toBe("true");
+        fireEvent.keyDown(input, { key: "Enter" });
+      }
+      expect(useAppStore.getState()).toMatchObject({ modelsOpen: true, modelsSearchTarget: null, draft: "Keep account search draft" });
+      expect(screen.getByRole("main", { name: panel })).toBeTruthy();
+      expect(await screen.findByRole("button", { name: edit })).toBeTruthy();
+    } finally {
+      view.rerender(<LanguageProvider locale="zh-CN">{null}</LanguageProvider>);
+    }
+  });
+
+  it.each(["接口地址", "API 密钥"])("keeps the exact provider field destination for %s", async title => {
+    render(<SettingsCenter />);
+    const input = screen.getByRole("searchbox", { name: "搜索设置" });
+    fireEvent.change(input, { target: { value: title } });
+    fireEvent.click(screen.getByRole("button", { name: `${title}，模型与账号` }));
+    expect(useAppStore.getState()).toMatchObject({ modelsOpen: true, modelsSearchTarget: title });
+    const field = await screen.findByLabelText(title);
+    await waitFor(() => expect(document.activeElement).toBe(field));
+  });
+
   it("does not fetch provider settings while General is open", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
     render(<SettingsCenter />);
@@ -5263,6 +5304,10 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
       expect(screen.getByRole("button", { name: "设备存储" })).toBeTruthy();
 
       const search = screen.getByRole("searchbox", { name: "搜索设置" });
+      for (const query of ["模型和账号", "添加账户", "ACP 目录", "API 服务", "接口地址", "API 密钥"]) {
+        fireEvent.change(search, { target: { value: query } });
+        expect(screen.queryByRole("button", { name: /模型与账号/ })).toBeNull();
+      }
       fireEvent.change(search, { target: { value: "清理旧聊天" } });
       expect(screen.queryByRole("button", { name: "清理旧聊天，设备存储" })).toBeNull();
       fireEvent.change(search, { target: { value: "管理工作树" } });
