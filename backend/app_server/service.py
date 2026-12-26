@@ -5469,31 +5469,31 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
         raw_params = params if isinstance(params, Mapping) else {}
         client_info_raw = raw_params.get("clientInfo")
-        client_info: dict[str, Any] = {}
-        client_name = ""
-        client_version = ""
-        if client_info_raw is not None:
-            if not isinstance(client_info_raw, Mapping):
-                raise JsonRpcError(INVALID_PARAMS, "clientInfo must be an object")
-            raw_name = client_info_raw.get("name")
-            if raw_name is not None:
-                if not isinstance(raw_name, str) or not raw_name or any(
-                    ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_name
-                ):
-                    raise JsonRpcError(
-                        INVALID_REQUEST,
-                        f"Invalid clientInfo.name: '{raw_name}'. Must be a valid HTTP header value.",
-                    )
-                client_name = raw_name
-            raw_version = client_info_raw.get("version")
-            if raw_version is not None:
-                if not isinstance(raw_version, str):
-                    raise JsonRpcError(INVALID_PARAMS, "clientInfo.version must be a string")
-                client_version = raw_version
-            raw_title = client_info_raw.get("title")
-            if raw_title is not None and not isinstance(raw_title, str):
-                raise JsonRpcError(INVALID_PARAMS, "clientInfo.title must be a string or null")
-            client_info = copy.deepcopy(dict(client_info_raw))
+        if client_info_raw is None:
+            raise JsonRpcError(INVALID_PARAMS, "clientInfo is required")
+        if not isinstance(client_info_raw, Mapping):
+            raise JsonRpcError(INVALID_PARAMS, "clientInfo must be an object")
+        raw_name = client_info_raw.get("name")
+        if raw_name is None:
+            raise JsonRpcError(INVALID_PARAMS, "clientInfo.name is required")
+        if not isinstance(raw_name, str) or not raw_name or any(
+            ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_name
+        ):
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                f"Invalid clientInfo.name: '{raw_name}'. Must be a valid HTTP header value.",
+            )
+        client_name = raw_name
+        raw_version = client_info_raw.get("version")
+        if raw_version is None:
+            raise JsonRpcError(INVALID_PARAMS, "clientInfo.version is required")
+        if not isinstance(raw_version, str):
+            raise JsonRpcError(INVALID_PARAMS, "clientInfo.version must be a string")
+        client_version = raw_version
+        raw_title = client_info_raw.get("title")
+        if raw_title is not None and not isinstance(raw_title, str):
+            raise JsonRpcError(INVALID_PARAMS, "clientInfo.title must be a string or null")
+        client_info = copy.deepcopy(dict(client_info_raw))
 
         capabilities_raw = raw_params.get("capabilities")
         capabilities: dict[str, Any] = {}
@@ -7282,7 +7282,15 @@ class AppServerService(AppServerExtendedHandlersMixin):
             await self._notify_full_history(session)
 
         # session/mod.rs inherits the catalog in the forked history.
+        has_sandbox_param = (
+            ("sandboxPolicy" in params and params["sandboxPolicy"] is not None)
+            or ("sandbox" in params and params["sandbox"] is not None and params["sandbox"] != "")
+        )
         try:
+            permissions_override = validate_and_normalize_permissions_profile(
+                params.get("permissions"),
+                has_sandbox_policy=has_sandbox_param,
+            )
             model_updates = resolve_model_override_params(
                 params, cwd=Path(params.get("cwd") or source.execution_cwd or source.workspace_root or self.default_workspace)
             )
@@ -7290,7 +7298,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
             sandbox_policy = resolve_thread_sandbox_policy(params, existing_record=source)
             instruction_overrides = resolve_thread_instruction_overrides(params, existing_record=source)
         except ValueError as exc:
-            raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+            msg = str(exc)
+            if "cannot both be set" in msg:
+                raise JsonRpcError(INVALID_REQUEST, msg) from exc
+            raise JsonRpcError(INVALID_PARAMS, msg) from exc
+        if permissions_override is not None:
+            fork_settings_updates["active_permission_profile"] = permissions_override
 
         has_last_param = "lastTurnId" in params and params["lastTurnId"] is not None
         has_before_param = "beforeTurnId" in params and params["beforeTurnId"] is not None
@@ -15256,8 +15269,43 @@ class AppServerService(AppServerExtendedHandlersMixin):
         provider = str(selection.get("provider") or llm.provider).strip() or llm.provider
         model = str(selection.get("model") or llm.model).strip() or llm.model
         configured_provider = bool(llm.api_key or llm.default_headers)
-        if provider != llm.provider or model != llm.model:
-            llm = replace(llm, provider=provider, model=model)
+        runtime = getattr(self, "model_runtime", None)
+        owned_runtime = None
+        if runtime is None and provider != llm.provider:
+            settings = config.config_layer_stack.effective_config() if config.config_layer_stack is not None else {}
+            owned_runtime = ModelRuntime(settings_snapshot=settings, cwd=cwd, native_catalog_initialize=False)
+            runtime = owned_runtime
+        try:
+            if runtime is not None:
+                available = runtime.get_provider(provider)
+                configured_provider = bool(available.configured) if available is not None else False
+                definition = runtime.get_model(provider, model) if model else None
+                if definition is not None:
+                    spec = runtime.resolve_adapter_spec(provider, model)
+                    wire = {
+                        "openai-responses": "responses",
+                        "openai-completions": "chat",
+                        "anthropic-messages": "anthropic",
+                    }.get(spec.api, spec.api)
+                    llm = replace(
+                        llm,
+                        provider=provider,
+                        model=model,
+                        base_url=spec.base_url,
+                        api_key=spec.api_key,
+                        default_headers=tuple(spec.headers.items()),
+                        auth_header=spec.auth_header,
+                        proxy_mode=spec.proxy_mode,
+                        aws=spec.aws,
+                        wire_api=wire,
+                    )
+        finally:
+            if owned_runtime is not None:
+                owned_runtime.retire()
+        if provider != llm.provider:
+            raise ValueError("The realtime thread's selected provider is unavailable")
+        if model != llm.model:
+            llm = replace(llm, model=model)
         return _realtime_config(config, llm, configured_provider=configured_provider)
 
     async def handle_thread_realtime_start(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
@@ -15277,7 +15325,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
         except ValidationError as exc:
             raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
 
-        rt_config = await to_thread_cancel_safe(self._build_realtime_config_for_thread, record)
+        try:
+            rt_config = await to_thread_cancel_safe(self._build_realtime_config_for_thread, record)
+        except ValueError as exc:
+            raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
         if not rt_config.configured:
             raise JsonRpcError(
                 INVALID_REQUEST,
