@@ -349,6 +349,7 @@ class LLMModelsRefreshResponse(BaseModel):
     proxy_mode: Literal["inherit", "direct"] = "inherit"
     source: str = "preset"
     source_message: str = ""
+    cache_status: str | None = None
     status_code: int | None = None
     failure_kind: str = ""
     retryable: bool = False
