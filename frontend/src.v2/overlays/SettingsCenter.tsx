@@ -462,6 +462,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
       const pluginExtMatch = rawSubpath.match(/^plugins\/([^/]+)\/([^/]+)$/i);
       if (subpath === "gateways" || sectionPath === "gateways") {
         setExtraSection(null);
+        if (isRemoteSettingsHost) return;
         openModelsAccounts();
       } else if (pluginExtMatch) {
         setExtraSection({
@@ -984,8 +985,8 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
   }, [settingsOpen, activeTab, appshots.state?.supported, appshotsAvailability.allowed, setActiveTab]);
 
   useEffect(() => {
-    if (settingsOpen && activeTab === "provider") openModelsAccounts();
-  }, [settingsOpen, activeTab]);
+    if (settingsOpen && activeTab === "provider" && !isRemoteSettingsHost) openModelsAccounts();
+  }, [settingsOpen, activeTab, isRemoteSettingsHost]);
 
   return (
     <main
