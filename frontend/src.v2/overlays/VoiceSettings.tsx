@@ -251,9 +251,11 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
   }
   const defaultSpeaker = speakers.find(device => device.deviceId === "default");
   const speakerOptions = speakers.filter(device => device.deviceId !== "default");
-  const speakerDescription = !settings.voiceOutputDeviceId && defaultSpeaker?.label?.trim()
-    ? defaultSpeaker.label.replace(/^(?:Default|默认)\s*[-—]\s*/i, "").trim()
+  const matchedDefaultSpeaker = defaultSpeaker?.groupId
+    ? speakerOptions.find(device => device.groupId && device.groupId === defaultSpeaker.groupId && device.label.trim())
     : undefined;
+  const defaultSpeakerName = (matchedDefaultSpeaker?.label ?? defaultSpeaker?.label?.replace(/^(?:Default|默认)\s*[-—]\s*/i, "") ?? "").trim();
+  const speakerDescription = !settings.voiceOutputDeviceId && defaultSpeakerName ? defaultSpeakerName : undefined;
   const playbackDuckingEnabled = duckingOverride ?? settings.voicePlaybackDucking;
   const dictationChimesEnabled = chimesMutedOverride !== null ? !chimesMutedOverride : settings.voiceDictationChimes;
   const togglePlaybackDucking = () => {
@@ -610,6 +612,7 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
             menuWidth={240}
             value={settings.voiceOutputDeviceId}
             selectedDescription={speakerDescription}
+            optionDescriptions={defaultSpeakerName ? { "": defaultSpeakerName } : undefined}
             disabled={!microphoneSupported || !active}
             onValueChange={value => setWorkbenchPreferences({ voiceOutputDeviceId: value })}
           >

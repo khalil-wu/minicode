@@ -733,3 +733,84 @@ it("keeps the added row focused when Add entry moves focus from a dictionary dra
   expect(useAppStore.getState().workbenchPreferences.dictationDictionary).toEqual(["语音术语", "术语,保留", "新词", "最后一项"]);
   expect(useAppStore.getState().draft).toBe("keep current draft");
 });
+
+it("aligns voice select triggers with R60d.v 430 weight, inline baseline device labels, and tertiary chevrons", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { resolve } = await import("node:path");
+  const css = readFileSync(resolve(process.cwd(), "src.v2/overlays/VoiceSettings.css"), "utf8");
+  expect(css).toContain(".voice-settings-page .settings-select .mc-select-trigger");
+  expect(css).toContain("font-weight: var(--font-ui-weight);");
+  expect(css).toContain("background: var(--codex-background-neutral-soft-alpha);");
+  expect(css).toContain("color: var(--codex-text-foreground-tertiary, light-dark(#1a1c1f7e, #ffffff7f));");
+  expect(css).toMatch(/\.voice-settings-device \.mc-select-trigger-value\s*\{[^}]*display:\s*block;[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/s);
+  expect(css).toMatch(/\.voice-settings-device \.mc-select-trigger-label\s*\{[^}]*display:\s*inline;/s);
+  expect(css).toMatch(/\.voice-settings-device \.mc-select-trigger-description\s*\{[^}]*display:\s*inline;[^}]*margin-inline-start:\s*4px;[^}]*font-size:\s*var\(--text-xs\);[^}]*line-height:\s*calc\(1 \/ \.75\);/s);
+
+  const setPrefs = vi.fn(async (patch: Record<string, unknown>) => ({
+    speechEnabled: true,
+    speechProvider: "custom",
+    speechModel: "asr-current",
+    speechLanguage: "",
+    microphoneId: "",
+    dictationDictionary: [],
+    ...patch,
+  }));
+  const native = nativeBridge();
+  bridge = Object.assign(native, {
+    migratePreferences: vi.fn(async (legacy: unknown) => legacy),
+    getPreferences: vi.fn(async () => ({
+      speechEnabled: true,
+      speechProvider: "custom",
+      speechModel: "asr-current",
+      speechLanguage: "",
+      microphoneId: "",
+      dictationDictionary: [],
+    })),
+  }) as never;
+  preferencesBridge = {
+    get: vi.fn(async () => ({ screenContextEnabled: true })),
+    set: setPrefs,
+    onChanged: vi.fn(() => () => {}),
+  };
+  mediaDevices.enumerateDevices.mockResolvedValue([
+    { deviceId: "default", label: "Default - Alias Mic", kind: "audioinput", groupId: "mic-g1" },
+    { deviceId: "hw-mic", label: "MacBook Pro麦克风 (Built-in)", kind: "audioinput", groupId: "mic-g1" },
+    { deviceId: "usb-mic", label: "USB Studio Mic", kind: "audioinput", groupId: "mic-g2" },
+    { deviceId: "default", label: "Default - Alias Speaker", kind: "audiooutput", groupId: "spk-g1" },
+    { deviceId: "hw-spk", label: "MacBook Pro扬声器", kind: "audiooutput", groupId: "spk-g1" },
+    { deviceId: "ext-spk", label: "Display Audio", kind: "audiooutput", groupId: "spk-g2" },
+  ]);
+
+  render(<VoiceSettings />);
+  const micTrigger = await screen.findByRole("button", { name: "麦克风设备，当前：系统默认（MacBook Pro麦克风 (Built-in)）" });
+  expect(micTrigger.querySelector(".mc-select-trigger-label")?.textContent).toBe("系统默认");
+  expect(micTrigger.querySelector(".mc-select-trigger-description")?.textContent).toBe("MacBook Pro麦克风 (Built-in)");
+  expect(micTrigger.querySelector("svg")?.getAttribute("viewBox")).toBe("0 0 20 21");
+  expect(micTrigger.querySelector("svg")?.getAttribute("width")).toBe("14");
+
+  const langTrigger = screen.getByRole("button", { name: "语音语言，当前：自动检测" });
+  expect(langTrigger.querySelector("svg")?.getAttribute("viewBox")).toBe("0 0 20 21");
+
+  const spkTrigger = screen.getByRole("button", { name: "输出扬声器，当前：系统默认（MacBook Pro扬声器）" });
+  expect(spkTrigger.querySelector(".mc-select-trigger-label")?.textContent).toBe("系统默认");
+  expect(spkTrigger.querySelector(".mc-select-trigger-description")?.textContent).toBe("MacBook Pro扬声器");
+  expect(spkTrigger.querySelector("svg")?.getAttribute("viewBox")).toBe("0 0 20 21");
+
+  // Output speaker menu shows matched groupId default description without touching getUserMedia
+  fireEvent.click(spkTrigger);
+  expect(screen.getAllByRole("option").map(item => item.textContent)).toEqual([
+    "系统默认MacBook Pro扬声器",
+    "MacBook Pro扬声器",
+    "Display Audio",
+  ]);
+  fireEvent.click(screen.getByRole("option", { name: "Display Audio" }));
+  expect(useAppStore.getState().workbenchPreferences.voiceOutputDeviceId).toBe("ext-spk");
+  expect(mediaDevices.getUserMedia).not.toHaveBeenCalled();
+
+  // Microphone click persists via desktop.preferences.set (minicode:preferences:set)
+  fireEvent.click(micTrigger);
+  fireEvent.click(await screen.findByRole("option", { name: "USB Studio Mic" }));
+  await waitFor(() => expect(setPrefs).toHaveBeenCalledWith({ microphoneId: "usb-mic" }));
+  expect(useAppStore.getState().workbenchPreferences.microphoneId).toBe("usb-mic");
+  expect(useAppStore.getState().draft).toBe("keep current draft");
+});
