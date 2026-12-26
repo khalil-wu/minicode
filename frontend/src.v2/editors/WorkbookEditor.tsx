@@ -146,6 +146,8 @@ export function WorkbookEditor({
 }: WorkbookEditorProps) {
   const { locale } = useI18n();
   const isEn = locale === "en-US";
+  // The default title belongs to the document. Translating the UI must not reopen it.
+  const [untitledName] = useState(isEn ? "Untitled Workbook" : "未命名工作簿");
   const [snapshot, setSnapshot] = useState<ArtifactSessionSnapshot<SpreadsheetArtifactState> | null>(null);
   const [sessionMode, setSessionMode] = useState<"desktop-host" | "local-browser">("local-browser");
   const [activeSheetId, setActiveSheetId] = useState<string>("sheet-1");
@@ -264,7 +266,7 @@ export function WorkbookEditor({
         const handle = await artifactSessionClient.create<SpreadsheetArtifactState>({
           sessionId: initialSessionId ?? null,
           artifactType: "spreadsheet",
-          title: title || filePath?.split(/[/\\]/).pop() || (isEn ? "Untitled Workbook" : "未命名工作簿"),
+          title: title || filePath?.split(/[/\\]/).pop() || untitledName,
           filePath: filePath ?? null,
           initialState,
           sourceBytesBase64: initialState ? undefined : sourceBytesBase64,
@@ -299,7 +301,7 @@ export function WorkbookEditor({
     workspaceOwner,
     initialCsvContent,
     initialSessionId,
-    isEn,
+    untitledName,
     title,
     effectiveDelimiter,
     sourceFormat,

@@ -75,6 +75,8 @@ export function PresentationEditor({
 }: PresentationEditorProps) {
   const { locale } = useI18n();
   const isEn = locale === "en-US";
+  // The default title belongs to the document. Translating the UI must not reopen it.
+  const [untitledName] = useState(isEn ? "Untitled Presentation" : "未命名演示文稿");
   const [snapshot, setSnapshot] = useState<ArtifactSessionSnapshot<PresentationArtifactState> | null>(null);
   const [sessionMode, setSessionMode] = useState<"desktop-host" | "local-browser">("local-browser");
   const [activeSlideId, setActiveSlideId] = useState<string>("slide-1");
@@ -139,7 +141,7 @@ export function PresentationEditor({
         const handle = await artifactSessionClient.create<PresentationArtifactState>({
           sessionId: initialSessionId ?? null,
           artifactType: "presentation",
-          title: title || filePath?.split(/[/\\]/).pop() || (isEn ? "Untitled Presentation" : "未命名演示文稿"),
+          title: title || filePath?.split(/[/\\]/).pop() || untitledName,
           filePath: filePath ?? null,
           sourceBytesBase64,
           sourceFormat,
@@ -166,7 +168,7 @@ export function PresentationEditor({
     return () => {
       active = false;
     };
-  }, [filePath, initialSessionId, isEn, title, sourceBytesBase64, sourceFormat]);
+  }, [filePath, initialSessionId, untitledName, title, sourceBytesBase64, sourceFormat]);
 
   useEffect(() => {
     if (!snapshot?.sessionId) return;
