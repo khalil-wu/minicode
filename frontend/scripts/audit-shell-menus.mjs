@@ -28,12 +28,21 @@ export async function auditShellMenus({ page, capture, checks }) {
     return { padding: getComputedStyle(element).padding, borderWidth: getComputedStyle(element).borderTopWidth,
       blur: getComputedStyle(element).backdropFilter, fontSize: getComputedStyle(row).fontSize,
       rowPadding: getComputedStyle(row).padding, rowRadius: getComputedStyle(row).borderRadius,
-      iconSize: getComputedStyle(row.querySelector("[data-menu-source-icon]")).width,
       iconGap: getComputedStyle(row.querySelector(".mc-menu-content")).columnGap,
       transformIsIdentity: new DOMMatrixReadOnly(getComputedStyle(element).transform).isIdentity };
   });
   assert.deepEqual(helpGeometry, { padding: "4px", borderWidth: "0px", blur: "none", fontSize: "13px",
-    rowPadding: "5px 8px", rowRadius: "12px", iconSize: "16px", iconGap: "6px", transformIsIdentity: true });
+    rowPadding: "5px 8px", rowRadius: "12px", iconGap: "6px", transformIsIdentity: true });
+  // A 16px icon measures 15.9961 CSS pixels at 80% desktop zoom.
+  const helpIcons = await helpMenu.getByRole("menuitem").evaluateAll(rows => rows.map(row => {
+    const icon = row.querySelector("[data-menu-source-icon]").getBoundingClientRect();
+    const label = row.querySelector(".mc-menu-content .truncate").getBoundingClientRect();
+    return { width: icon.width, height: icon.height, gap: label.left - icon.right };
+  }));
+  for (const { width, height, gap } of helpIcons) {
+    assert(Math.abs(width - 16) < 0.02 && Math.abs(height - 16) < 0.02);
+    assert(Math.abs(gap - 6) < 0.02);
+  }
   await capture("shell-02-help-submenu");
   await page.keyboard.press("End");
   const guide = helpMenu.getByRole("menuitem", { name: "用户指南", exact: true });
@@ -93,6 +102,6 @@ export async function auditShellMenus({ page, capture, checks }) {
   await page.keyboard.press("Escape");
   await page.getByRole("menu").waitFor({ state: "hidden" });
   assert.equal(await actions.evaluate(element => document.activeElement === element), true);
-  checks.push({ scenario: "Actual profile/Help and chat Copy menus retain Source separators, opaque Help surface, parent-bottom alignment, non-looping focus, trapped Tab and original trigger focus on dismissal", helpGeometry });
+  checks.push({ scenario: "Actual profile/Help and chat Copy menus retain Source separators, opaque Help surface, parent-bottom alignment, non-looping focus, trapped Tab and original trigger focus on dismissal", helpGeometry, helpIcons });
   checks.push({ scenario: "All six actual thread menu accelerators display their registered Source bindings", shortcuts });
 }
