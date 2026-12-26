@@ -11,12 +11,15 @@ export async function auditShellMenus({ page, capture, checks }) {
   const helpMenu = page.getByRole("menu", { name: "帮助", exact: true });
   await helpMenu.waitFor();
   await helpMenu.evaluate(element => Promise.all(element.getAnimations().map(animation => animation.finished)));
-  const helpLabels = await helpMenu.getByRole("menuitem").allTextContents();
-  assert.equal(helpLabels[0], "新增内容");
-  assert(helpLabels.includes("完整更新日志"));
-  assert.deepEqual(helpLabels.slice(-2), ["键盘快捷键", "使用指南"]);
-  assert.equal(await helpMenu.getByTestId("whats-new-timeline").locator("[data-changelog-version]").count(), 3);
-  assert.equal(await helpMenu.getByRole("separator").count(), 2);
+  // Desktop 26.1218.51550, 494065.te → W1jI.F → vgO3.s. The zh-CN
+  // fixture opens the changelog directly. The posts feed requires English.
+  const helpLabels = await helpMenu.locator(".mc-menu-content").allTextContents();
+  assert.deepEqual(helpLabels, ["新功能", "键盘快捷键", "用户指南"]);
+  assert.equal(await helpMenu.getByTestId("whats-new-timeline").count(), 0);
+  assert.equal(await helpMenu.getByRole("separator").count(), 1);
+  assert.deepEqual(await helpMenu.locator("[data-menu-source-icon]").evaluateAll(icons =>
+    icons.map(icon => icon.dataset.menuSourceIcon)), ["whats-new", "shortcuts", "guide"]);
+  assert.equal(await helpMenu.locator(".mc-profile-link-icon").count(), 1);
   assert.equal(await helpMenu.getByRole("menuitem").first().evaluate(element => document.activeElement === element), true);
   const submenuBottom = await helpMenu.evaluate(element => element.getBoundingClientRect().bottom);
   assert(Math.abs(submenuBottom - rootMenuBottom) <= 1);
@@ -24,13 +27,16 @@ export async function auditShellMenus({ page, capture, checks }) {
     const row = element.querySelector('[role="menuitem"]');
     return { padding: getComputedStyle(element).padding, borderWidth: getComputedStyle(element).borderTopWidth,
       blur: getComputedStyle(element).backdropFilter, fontSize: getComputedStyle(row).fontSize,
-      rowPadding: getComputedStyle(row).padding,
+      rowPadding: getComputedStyle(row).padding, rowRadius: getComputedStyle(row).borderRadius,
+      iconSize: getComputedStyle(row.querySelector("[data-menu-source-icon]")).width,
+      iconGap: getComputedStyle(row.querySelector(".mc-menu-content")).columnGap,
       transformIsIdentity: new DOMMatrixReadOnly(getComputedStyle(element).transform).isIdentity };
   });
-  assert.deepEqual(helpGeometry, { padding: "4px", borderWidth: "0px", blur: "blur(8px)", fontSize: "13px", rowPadding: "8px 10px", transformIsIdentity: true });
+  assert.deepEqual(helpGeometry, { padding: "4px", borderWidth: "0px", blur: "none", fontSize: "13px",
+    rowPadding: "5px 8px", rowRadius: "12px", iconSize: "16px", iconGap: "6px", transformIsIdentity: true });
   await capture("shell-02-help-submenu");
   await page.keyboard.press("End");
-  const guide = helpMenu.getByRole("menuitem", { name: "使用指南", exact: true });
+  const guide = helpMenu.getByRole("menuitem", { name: "用户指南", exact: true });
   for (const key of ["ArrowDown", "Tab", "Shift+Tab"]) {
     await page.keyboard.press(key);
     assert.equal(await guide.evaluate(element => document.activeElement === element), true);
