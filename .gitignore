@@ -116,6 +116,15 @@ frontend/_build_*.txt
 /audit/
 /output/
 /memory/
+/extensions/plugins/
+/data/file_timeline/
+/data/memory_v2/
+/data/.memory.reset.lock
+/data/feedback/auto-review-failures.jsonl
+/.sandbox_migration
+/models_cache.json
+/mc-diag-*.zip
+/HANDOFF.md
 
 # Local browser automation, Postman, and crash captures
 /.playwright-cli/
