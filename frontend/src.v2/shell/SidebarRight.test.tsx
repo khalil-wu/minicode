@@ -2388,6 +2388,65 @@ describe("SidebarRight activity", () => {
     expect(useAppStore.getState().rightSidebarWidth).toBe(760);
   });
 
+  it("does not save a manual width for a click, vertical move or lost capture without a drag", () => {
+    useAppStore.setState({ rightStackTab: "newtab", rightSidebarWidth: 600, rightSidebarWidthRatio: null, appMode: "cowork" });
+    render(<SidebarRight />);
+    const handle = screen.getByRole("separator", { name: "调整右侧栏宽度" });
+    const storage = vi.spyOn(Storage.prototype, "setItem");
+    try {
+      fireEvent.pointerDown(handle, { pointerId: 14, clientX: 540, clientY: 270 });
+      fireEvent.pointerMove(window, { pointerId: 14, clientX: 540, clientY: 290 });
+      fireEvent.pointerUp(window, { pointerId: 14, clientX: 540, clientY: 290 });
+      fireEvent.pointerDown(handle, { pointerId: 15, clientX: 540 });
+      fireEvent(handle, new Event("lostpointercapture"));
+      expect(storage.mock.calls.filter(([key]) => key.startsWith("minicode.layout.right-width"))).toEqual([]);
+      expect(useAppStore.getState()).toMatchObject({ rightSidebarWidth: 600, rightSidebarWidthRatio: null });
+      expect(document.body.classList.contains("layout-dragging")).toBe(false);
+    } finally {
+      storage.mockRestore();
+    }
+  });
+
+  it("keeps the desktop tab split on physical pixels and saves ratios against the same workspace bounds", () => {
+    window.__MINICODE_RUNTIME__ = { desktop: { platformInfo: { platform: "darwin" } } } as never;
+    const dpr = window.devicePixelRatio;
+    try {
+      vi.stubGlobal("devicePixelRatio", 1.6);
+      window.innerWidth = 1363;
+      useAppStore.setState({ appMode: "cowork", rightStackTab: "newtab", leftSidebarWidth: 290,
+        rightSidebarWidth: 600, rightSidebarWidthRatio: null });
+      const { container } = render(<SidebarRight />);
+      const handle = screen.getByRole("separator", { name: "调整右侧栏宽度" });
+      const pane = container.querySelector("aside")!;
+      expect(pane.style.width).toBe("640px");
+      expect(handle.getAttribute("aria-valuemax")).toBe("753");
+      fireEvent.keyDown(handle, { key: "End" });
+      expect(handle.getAttribute("aria-valuenow")).toBe("753");
+      expect(useAppStore.getState().rightSidebarWidthRatio).toBe(1);
+      fireEvent.keyDown(handle, { key: "Home" });
+      fireEvent.pointerDown(handle, { pointerId: 20, clientX: 800 });
+      fireEvent.pointerMove(window, { pointerId: 20, clientX: 616 });
+      fireEvent.pointerUp(window, { pointerId: 20, clientX: 616 });
+      const ratio = 184 / (1073 - 640);
+      expect(useAppStore.getState().rightSidebarWidthRatio).toBe(ratio);
+      expect(localStorage.getItem("minicode.layout.right-width-ratio:v3")).toBe(String(ratio));
+      expect(pane.style.width).toBe("503.75px");
+      expect(handle.getAttribute("aria-valuenow")).toBe("503.75");
+      act(() => { window.innerWidth = 1526; fireEvent(window, new Event("resize")); });
+      const width = Math.round((320 + ratio * (1236 - 640)) * 1.6) / 1.6;
+      expect(pane.style.width).toBe(width + "px");
+      act(() => { window.innerWidth = 910; fireEvent(window, new Event("resize")); });
+      expect(pane.style.width).toBe("320px");
+      expect(handle.getAttribute("aria-valuemin")).toBe("320");
+      expect(handle.getAttribute("aria-valuemax")).toBe("320");
+      act(() => { window.innerWidth = 1363; fireEvent(window, new Event("resize")); });
+      expect(pane.style.width).toBe("503.75px");
+      expect(localStorage.getItem("minicode.layout.right-width-ratio:v3")).toBe(String(ratio));
+    } finally {
+      vi.stubGlobal("devicePixelRatio", dpr);
+    }
+  });
+
   it("supports keyboard resizing from the right sidebar separator", () => {
     useAppStore.setState({ rightStackTab: "tasks", rightPanelOpen: true, rightSidebarWidth: 380 });
     render(<SidebarRight />);

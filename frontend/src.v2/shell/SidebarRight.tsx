@@ -19,7 +19,7 @@ import {
   Target,
 } from "../lib/icons";
 import { createSourceIconFactory } from "../lib/source-icon";
-import { lazy, memo, Suspense, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type Ref } from "react";
 import { createPortal } from "react-dom";
 import { useAppStore } from "../stores";
 import { hasFocusedInspectorRecord } from "../stores/inspector-slice";
@@ -30,7 +30,7 @@ import { parseLocalFileUrl } from "../lib/network-target";
 import { browserOwnerId } from "../stores/browser-workbench";
 import { draftWindowOwnerId } from "../stores/draft-window-owner";
 import { RIGHT_SIDEBAR_DEFAULT_WIDTH } from "../stores/shared-helpers";
-import { codeRightPanelDefaultWidth, rightPanelDefaultWidth, rightPanelMaximumWidth, rightPanelMinimumWidth, rightPanelWidthFromRatio } from "./right-panel-width";
+import { codeRightPanelDefaultWidth, rightPanelDefaultWidth, rightPanelMaximumWidth, rightPanelMinimumWidth, rightPanelWidthFromRatio, usesUnifiedTabSplit } from "./right-panel-width";
 import type { RightStackTab } from "../stores/types";
 import { currentFileWorkspaceOwner, fileWorkspaceScope } from "../protocol/file-workspace";
 import { chatFileIcon } from "../lib/chat-file-icons";
@@ -88,6 +88,20 @@ import {
 } from "../lib/preview-projection";
 
 type StackTab = RightStackTab;
+
+// KxXL.Y tracks display changes even when a window moves without a resize.
+const displayScale = () => window.devicePixelRatio || 1;
+function subscribeToDisplayScale(onChange: () => void) {
+  if (typeof window.matchMedia !== "function") return () => {};
+  let query: MediaQueryList;
+  const watch = () => {
+    query = window.matchMedia(`(resolution: ${displayScale()}dppx)`);
+    query.addEventListener("change", changed, { once: true });
+  };
+  const changed = () => { watch(); onChange(); };
+  watch();
+  return () => query.removeEventListener("change", changed);
+}
 
 function tabStillOwnsFocus(button: HTMLButtonElement) {
   const doc = button.ownerDocument;
@@ -391,6 +405,7 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
   const reducedMotion = useAppStore(s => s.reducedMotion);
   const [viewport, setViewport] = useState({ width: window.innerWidth, height: window.innerHeight });
   const [measuredMainContentWidth, setMeasuredMainContentWidth] = useState<number | null>(null);
+  const unified = usesUnifiedTabSplit(appMode);
   useEffect(() => {
     const resized = () => setViewport({ width: window.innerWidth, height: window.innerHeight });
     window.addEventListener("resize", resized);
@@ -400,13 +415,17 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
   useLayoutEffect(() => {
     const stage = sidebarRef.current!.closest<HTMLElement>(".workbench-stage");
     if (!stage) return;
-    if (stage.clientWidth > 0) setMeasuredMainContentWidth(stage.clientWidth);
+    // WindowShell subtracts the navigation width once. The stage's hairline
+    // sits inside that workspace and must not reduce its width a second time.
+    const initial = (unified && stage.getBoundingClientRect().width) || stage.clientWidth;
+    if (initial > 0) setMeasuredMainContentWidth(initial);
     const observer = new ResizeObserver(([entry]) => {
-      if (entry.contentRect.width > 0) setMeasuredMainContentWidth(entry.contentRect.width);
+      const width = (unified && entry.borderBoxSize?.[0]?.inlineSize) || entry.contentRect.width;
+      if (width > 0) setMeasuredMainContentWidth(width);
     });
-    observer.observe(stage);
+    observer.observe(stage, { box: unified ? "border-box" : "content-box" });
     return () => observer.disconnect();
-  }, []);
+  }, [unified]);
   const rawResizeId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const resizeAnchorName = `--sidebar-right-resizer-${rawResizeId || "default"}`;
   const [isResizing, setIsResizing] = useState(false);
@@ -1217,16 +1236,18 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
   }, [addOpenTab, diffReview, gitChangeCount]);
 
   const mainContentWidth = measuredMainContentWidth ?? viewport.width - leftSidebarWidth;
-  const minSidebarWidth = embedded ? 0 : rightPanelMinimumWidth(mainContentWidth);
-  const effectiveResizeMin = minSidebarWidth;
-  const effectiveResizeMax = rightPanelMaximumWidth(mainContentWidth);
+  const pixelScale = useSyncExternalStore(subscribeToDisplayScale, displayScale);
+  const effectiveResizeMin = embedded ? 0 : rightPanelMinimumWidth(mainContentWidth, unified);
+  const effectiveResizeMax = rightPanelMaximumWidth(mainContentWidth, unified);
   const defaultSidebarWidth = !embedded && initialTab === undefined && codeChatSplitShare !== null
     ? codeRightPanelDefaultWidth(mainContentWidth, codeChatSplitShare)
     : rightPanelDefaultWidth(mainContentWidth, viewport.height);
   const boundWidth = (width: number) => Math.min(effectiveResizeMax, Math.max(effectiveResizeMin, width));
-  const sidebarWidth = boundWidth(rightSidebarWidthRatio === null
+  const requestedWidth = rightSidebarWidthRatio === null
     ? rightSidebarWidth === RIGHT_SIDEBAR_DEFAULT_WIDTH ? defaultSidebarWidth : rightSidebarWidth
-    : rightPanelWidthFromRatio(rightSidebarWidthRatio, mainContentWidth));
+    : rightPanelWidthFromRatio(rightSidebarWidthRatio, mainContentWidth, unified);
+  // Keep stored ratios precise. Only the shared rendered boundary snaps to a pixel.
+  const sidebarWidth = boundWidth(unified ? Math.round(requestedWidth * pixelScale) / pixelScale : requestedWidth);
   const sidebarWidthStyle = expanded || embedded ? "100%" : rightPanelOpen ? `${sidebarWidth}px` : "0px";
   const activateTab = (tab: StackTab) => {
     clearSideChatComposerFocus();
@@ -1397,10 +1418,12 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
     const startX = event.clientX;
     const startWidth = sidebarWidth;
     let nextWidth = startWidth;
+    let didMove = false;
     let frame: number | null = null;
     const widthAt = (clientX: number) => boundWidth(startWidth + startX - clientX);
     const onMove = (moveEvent: PointerEvent) => {
-      if (moveEvent.pointerId !== pointerId) return;
+      if (moveEvent.pointerId !== pointerId || (!didMove && moveEvent.clientX === startX)) return;
+      didMove = true;
       nextWidth = widthAt(moveEvent.clientX);
       if (frame === null) frame = requestAnimationFrame(() => {
         frame = null;
@@ -1420,8 +1443,9 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
       setIsResizing(false);
       resizeCleanupRef.current = null;
     };
-    const finishResize = () => {
-      setRightSidebarWidth(nextWidth, { mainContentWidth });
+    const finishResize = (event?: PointerEvent) => {
+      if (event?.pointerId != null && event.pointerId !== pointerId) return;
+      if (didMove) setRightSidebarWidth(nextWidth, { mainContentWidth });
       cleanup();
     };
     const onUp = (upEvent: PointerEvent) => {
@@ -1638,7 +1662,7 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
           aria-label={tr("调整右侧栏宽度")}
           aria-valuemin={effectiveResizeMin}
           aria-valuemax={effectiveResizeMax}
-          aria-valuenow={Math.round(sidebarWidth)}
+          aria-valuenow={sidebarWidth}
           aria-valuetext={tr("{count} 像素", { count: Math.round(sidebarWidth) })}
           tabIndex={0}
           title={tr("调整侧栏宽度")}

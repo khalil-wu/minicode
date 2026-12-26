@@ -41,3 +41,33 @@ scope's retained tab using its existing ordered tab list, distinguishing an
 explicit Context tab from the empty tasks sentinel. The existing store action
 setRightStackTab reveals the panel or compact drawer. NewTabSearch owns focus
 and switches to the browser only when a URL is submitted.
+
+Right panel width and pointer ownership
+
+Installed 26.1218.51550 webview.asar, webview/assets/async/. No independent
+license declarations appear in these factories.
+- 368350.434eb707b3.js O7TZ emits UBVV.H for workspace tabs. PC2V.F in
+  509236.9d5822ab29.js excludes standalone side-panel presentation.
+- 509236.9d5822ab29.js lVuL at 4184973 chooses regular or unified bounds.
+  UYjW.c, .R, .J and .M at 4329xxx reserve 320px on the other side of
+  a unified split or 352px in a regular split. The fresh default retains
+  the 352px candidate in both cases. Workspace tab width persists as a
+  fraction of the interval between 320 and the maximum.
+- 946952.edf0b1fbea.js at 577822 derives workspace width by subtracting
+  navigation and insets from the shell. MiniCode measures the stage border
+  box in its macOS tab layout. Code and web keep their existing layout.
+- 509236.9d5822ab29.js KxXL.Y observes pixel scale, 182679.127b0c668f.js
+  wTZc.K rounds the requested width to device pixels before clamping.
+  QtZX.S in 509236 tracks horizontal movement before committing pointer
+  size and reports unclipped precision within separator bounds.
+- MiniCode uses the existing setRightSidebarWidth action, v3 ratio and
+  legacy pixel key. A click or capture loss without movement preserves
+  the existing preference. The 504px setting in the older screenshot is
+  one possible drag position. It is not a replacement for the default.
+
+Pages and Slides require actual service access. 284889.cd70911e82.js
+Es7s reads pagesEnabled$, xM38.J, the launcher gate and supported creation
+types, then dispatches to eqrd.k or eqrd.h. 509236.9d5822ab29.js gvKn.D
+resolves the authorized account. cC4g reads /pages/creation-capabilities,
+including granola_presentation. No local viewer action substitutes for
+these creation handlers.

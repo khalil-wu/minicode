@@ -2,7 +2,7 @@ import type { StateCreator } from "zustand";
 import { matchesTerminalSessionOwner } from "./terminal-session-owner";
 import type { AppStore, ConversationWorkbenchState, PanelKind, PanelSlot, UISlice, WorkspaceSlice } from "./types";
 import { clamp } from "../lib/clamp";
-import { rightPanelMaximumWidth, rightPanelWidthRatio } from "../shell/right-panel-width";
+import { rightPanelMaximumWidth, rightPanelWidthRatio, usesUnifiedTabSplit } from "../shell/right-panel-width";
 import { desktop, isDesktop, openPath } from "../desktop/runtime";
 import { pushToast } from "../overlays/ToastContainer";
 import {
@@ -567,8 +567,9 @@ export const createWorkspaceSlice: StateCreator<AppStore, [], [], WorkspaceSlice
     },
     setRightSidebarWidth: (w, options) => {
       const mainContentWidth = options?.mainContentWidth ?? window.innerWidth - get().leftSidebarWidth;
-      const v = clamp(320, rightPanelMaximumWidth(mainContentWidth), w);
-      const ratio = rightPanelWidthRatio(v, mainContentWidth);
+      const unified = usesUnifiedTabSplit(get().appMode);
+      const v = clamp(320, rightPanelMaximumWidth(mainContentWidth, unified), w);
+      const ratio = rightPanelWidthRatio(v, mainContentWidth, unified);
       if (options?.persist !== false) {
         writeLS(LS.layout.rightWidth, String(v));
         writeLS(LS.layout.rightWidthRatio, String(ratio));

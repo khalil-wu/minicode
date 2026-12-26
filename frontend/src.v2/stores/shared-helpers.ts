@@ -342,7 +342,7 @@ export const loadInitialLayout = () => {
   );
   if (initialSidebar?.error) console.error("Sidebar width migration failed", initialSidebar.error);
   const left = initialSidebar?.width ?? legacyLeft ?? LEFT_SIDEBAR_DEFAULT_WIDTH;
-  const right = parseInt(readLS(LS.layout.rightWidth) ?? "", 10);
+  const right = Number(readLS(LS.layout.rightWidth));
   const dock = parseInt(readLS(LS.layout.dockHeight) ?? "", 10);
   const rightOpenRaw = readLS(LS.layout.rightOpen);
   const collapsedRaw = readLS(LS.layout.dockCollapsed);
@@ -383,7 +383,7 @@ export const loadInitialLayout = () => {
   const rightSidebarWidthRatio = Number.isFinite(parsedRightRatio)
     ? clamp(0, 1, parsedRightRatio)
     : hasStoredRight
-      ? rightPanelWidthRatio(rightSidebarWidth, mainContentWidth)
+      ? rightPanelWidthRatio(rightSidebarWidth, mainContentWidth, isMacDesktop())
       : null;
   return {
     leftSidebarWidth,
