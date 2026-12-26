@@ -406,6 +406,83 @@ describe("DefaultProviderDeleteDialog standalone behavior (WX8l.k / xAQI.I)", ()
     })).toBeNull();
   });
 
+  it("filters strictly by replacement_profile_ids when present, does not fall back on empty array, and disambiguates duplicate names by profileId without leaking URLs or headers", () => {
+    const baseProfiles = {
+      "custom-alpha": { provider: "custom", display_name: "Alpha", model: "a-1", base_url: "https://alpha.invalid/v1/secret-path?x=1" },
+      "gw-east": {
+        provider: "custom",
+        display_name: "Gateway",
+        model: "m-east",
+        base_url: "https://east.invalid/v1/private-route?token=fake-tok",
+        headers: { "X-Fake-Header": "fake-header-val" },
+      },
+      "gw-west": {
+        provider: "custom",
+        display_name: "gateway",
+        model: "m-west",
+        base_url: "https://west.invalid/v1/other-route",
+        headers: { Authorization: "Bearer sk-fake-hdr" },
+      },
+      "openai-work": { provider: "openai", display_name: "OpenAI Work", model: "gpt-5" },
+    };
+    const cards = [
+      { profileId: "custom-alpha", provider: "custom", title: "Alpha", model: "a-1", section: baseProfiles["custom-alpha"] },
+      { profileId: "gw-east", provider: "custom", title: "Gateway", subtitle: "自定义网关", model: "m-east", section: baseProfiles["gw-east"] },
+      { profileId: "gw-west", provider: "custom", title: "gateway", subtitle: "自定义网关", model: "m-west", section: baseProfiles["gw-west"] },
+      { profileId: "openai-work", provider: "openai", title: "OpenAI Work", subtitle: "OpenAI", model: "gpt-5", section: baseProfiles["openai-work"] },
+    ];
+
+    // Authoritative array: only listed IDs survive (case/whitespace normalized); unknown IDs ignored.
+    const filtered = collectReplacementProviderCandidates("custom-alpha", cards, {
+      provider: "custom",
+      active_provider_id: "custom-alpha",
+      provider_profiles: baseProfiles,
+      replacement_profile_ids: [" GW-EAST ", "gw-west", "custom-alpha", "non-existent"],
+    });
+    expect(filtered).toEqual([
+      {
+        profileId: "gw-east",
+        label: "Gateway (gw-east)",
+        description: "自定义网关 · m-east",
+        provider: "custom",
+        websiteUrl: "https://east.invalid",
+      },
+      {
+        profileId: "gw-west",
+        label: "gateway (gw-west)",
+        description: "自定义网关 · m-west",
+        provider: "custom",
+        websiteUrl: "https://west.invalid",
+      },
+    ]);
+    const serialized = JSON.stringify(filtered);
+    expect(serialized).not.toContain("private-route");
+    expect(serialized).not.toContain("fake-tok");
+    expect(serialized).not.toContain("X-Fake-Header");
+    expect(serialized).not.toContain("fake-header-val");
+    expect(serialized).not.toContain("sk-fake-hdr");
+
+    // Empty authoritative array must return [] and NOT fall back to legacy filtering.
+    expect(collectReplacementProviderCandidates("custom-alpha", cards, {
+      provider: "custom",
+      active_provider_id: "custom-alpha",
+      provider_profiles: baseProfiles,
+      replacement_profile_ids: [],
+    })).toEqual([]);
+
+    // Legacy server omitting replacement_profile_ids preserves existing filtering while still disambiguating duplicate names.
+    const legacy = collectReplacementProviderCandidates("custom-alpha", cards, {
+      provider: "custom",
+      active_provider_id: "custom-alpha",
+      provider_profiles: baseProfiles,
+    });
+    expect(legacy.map((item) => ({ profileId: item.profileId, label: item.label }))).toEqual([
+      { profileId: "gw-east", label: "Gateway (gw-east)" },
+      { profileId: "gw-west", label: "gateway (gw-west)" },
+      { profileId: "openai-work", label: "OpenAI Work" },
+    ]);
+  });
+
   it("redacts API keys, bearer tokens, and URL credentials in error strings", () => {
     const cleaned = sanitizeDeleteError("Error: api_key=sk-proj-abcdef1234567890 Bearer tok_xyz1234 https://alice:secret@gw.invalid/v1");
     expect(cleaned).not.toContain("sk-proj-abcdef1234567890");
