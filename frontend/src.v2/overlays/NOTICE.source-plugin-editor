@@ -1,0 +1,14 @@
+Local plugin file editor, unsaved changes
+
+The installed 26.1218.51550 webview.asar/webview/assets/async/
+280827.371ae4ca4b.js AOYW tD and tT (101619, 103000–106420) use an
+account-scoped archive editor. Metadata state and modifiedPaths govern
+publication. This bundle did not establish a plugin-specific discard dialog.
+
+MiniCode edits local files with explicit writes. The discard guard on Back,
+Close and Edit with Agent is restored from the retained local editor source,
+e2a47b4ef, PluginEditorPage.tsx:422–441,1190–1214. It uses DialogService
+and the existing localized settings.unsavedChanges messages from
+133961.20573d6ada.js:75633–75968. An outstanding confirmation belongs to
+one mounted editor and one revision. Explicit handoff appends the context
+to the existing prompt as in PluginsTab, and does not submit a turn.
