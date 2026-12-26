@@ -1,7 +1,9 @@
 import { useI18n } from "../i18n";
 import { flushSync } from "react-dom";
 import { dispatchSidebarAction, isSidebarAction } from "../lib/sidebar-navigation";
-import { Check, ChevronRight, FolderOpen, MessageCircle, Moon, SquarePen, Sun } from "../lib/icons";
+import { Check, ChevronRight, MessageCircle, Moon, Sun } from "../lib/icons";
+import { SourceNavigationNewChat } from "../components/SourceNavigationButton";
+import { SearchFolderOpen } from "./CommandPaletteIcons";
 import { codeThemesForVariant } from "../lib/code-themes";
 import { defaultAppearanceColors, effectiveAppearanceColors } from "../lib/appearance-colors";
 import { CodeThemePreview } from "./AppearanceCodeThemePicker";
@@ -636,7 +638,7 @@ const CommandPaletteActions = ({
       label: desktopSearch ? tr("新聊天") : tr("新建会话"),
       keywords: desktopSearch ? tr("新建会话") : undefined,
       hint: desktopSearch ? slotHint("newConversation") : formatShortcut(shortcuts.newConversation),
-      leading: desktopSearch ? <SquarePen size={16} /> : undefined,
+      leading: desktopSearch ? <SourceNavigationNewChat size={16} /> : undefined,
       group: "导航",
       run: () => {
         const state = useAppStore.getState();
@@ -649,7 +651,7 @@ const CommandPaletteActions = ({
       keywords: "openFolder",
       group: "导航" as const,
       hint: slotHint("openFolder"),
-      leading: <FolderOpen size={16} />,
+      leading: <SearchFolderOpen size={16} />,
       run: () => {
         // The same listener as the Open Folder shortcut declines commands under a modal.
         flushSync(() => useAppStore.setState({ commandPaletteOpen: false, commandPaletteInitialQuery: "" }));
@@ -1523,7 +1525,7 @@ const CommandPaletteActions = ({
           className="command-palette-listbox"
           role="listbox"
           aria-label={tr("命令与会话")}
-          onMouseMove={(event) => {
+          onMouseMove={desktopSearch ? undefined : (event) => {
             handlePointerMoveOnList(event.clientX, event.clientY);
           }}
           onScroll={event => {
@@ -1555,13 +1557,17 @@ const CommandPaletteActions = ({
                 role="option"
                 aria-selected={i === clampedActiveIdx}
                 onClick={() => runAction(i)}
-                onMouseMove={(event) => {
+                onPointerMove={desktopSearch ? () => {
+                  selectionSourceRef.current = "pointer";
+                  setActiveIdx(i);
+                } : undefined}
+                onMouseMove={desktopSearch ? undefined : (event) => {
                   if (handlePointerMoveOnList(event.clientX, event.clientY) || !keyboardNavigatingRef.current) {
                     selectionSourceRef.current = "pointer";
                     setActiveIdx(i);
                   }
                 }}
-                onMouseEnter={(event) => {
+                onMouseEnter={desktopSearch ? undefined : (event) => {
                   const previous = lastPointerRef.current;
                   const movedFromKnown = previous !== null && (event.clientX !== previous.x || event.clientY !== previous.y);
                   if (keyboardNavigatingRef.current && !movedFromKnown) return;
@@ -1577,16 +1583,11 @@ const CommandPaletteActions = ({
                   {a.preview && <span className="command-palette-preview">{highlightMatch(a.preview, query)}</span>}
                 </span>
                 {a.trailing && <span aria-hidden="true" style={{ display: "flex", alignItems: "center", gap: 8 }}>{a.trailing}</span>}
-                {a.hint && (
-                  <kbd
-                    className="mc-kbd"
-                    style={{
-                      color: "var(--text-muted)",
-                    }}
-                  >
-                    {a.hint}
-                  </kbd>
-                )}
+                {a.hint && (desktopSearch ? (
+                  <span className="command-palette-accessory"><kbd className="mc-kbd"><span>{a.hint}</span></kbd></span>
+                ) : (
+                  <kbd className="mc-kbd" style={{ color: "var(--text-muted)" }}>{a.hint}</kbd>
+                ))}
                 </button>
               </Fragment>
             ))

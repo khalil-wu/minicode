@@ -641,14 +641,33 @@ describe("CommandPalette pending user action guard", () => {
       expect(create.textContent).toContain("新聊天");
       expect(create.querySelector('[data-source-icon="square-and-pencil-light-16"]')).toBeTruthy();
       expect(folder.querySelector('[data-source-icon="folder-open-light-16"]')).toBeTruthy();
+      expect(create.querySelector("svg path")?.getAttribute("d")).toMatch(/^M6\.3375 1\.8125/);
+      expect(folder.querySelector("svg path")?.getAttribute("d")).toMatch(/^M4\.8125 2\.1375/);
+      for (const row of [create, folder]) {
+        const hint = row.querySelector("kbd")!;
+        expect(hint.textContent).toBeTruthy();
+        expect(hint.style.color).toBe("");
+        expect(hint.closest(".command-palette-accessory")).toBeTruthy();
+      }
+      expect(create.getAttribute("aria-selected")).toBe("true");
+      expect(folder.getAttribute("aria-selected")).toBe("false");
       expect(chat.textContent).toContain("Recent project");
       expect(screen.getByText("快捷操作")).toBeTruthy();
+      fireEvent.keyDown(input, { key: "ArrowDown" });
+      expect(input.getAttribute("aria-activedescendant")).toBe(folder.id);
+      // Entering because of a scroll does not select a different row. The first real move does.
+      fireEvent.mouseEnter(create);
+      expect(input.getAttribute("aria-activedescendant")).toBe(folder.id);
+      fireEvent.pointerMove(create, { clientX: 420, clientY: 240 });
+      expect(input.getAttribute("aria-activedescendant")).toBe(create.id);
       fireEvent.keyDown(input, { key: "Tab" });
       expect(within(scopes).getByRole("tab", { name: "聊天" }).getAttribute("aria-selected")).toBe("true");
       expect(screen.queryByText("快捷操作")).toBeNull();
       fireEvent.click(within(scopes).getByRole("tab", { name: "全部" }));
       fireEvent.keyDown(input, { key: "ArrowDown" });
       expect(input.getAttribute("aria-activedescendant")).toBe(folder.id);
+      expect(document.getElementById(create.id)?.getAttribute("aria-selected")).toBe("false");
+      expect(document.getElementById(folder.id)?.getAttribute("aria-selected")).toBe("true");
       fireEvent.keyDown(input, { key: "Enter" });
       expect(onFolder).toHaveBeenCalledOnce();
       expect(onFolder).toHaveReturnedWith([false, false]);
