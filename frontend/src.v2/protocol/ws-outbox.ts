@@ -72,7 +72,7 @@ const sendFailureMessage = (): string => senderFailureReason?.() || "连接已�
 const shouldNotifyOffline = (command: ClientCommand, options?: SendClientCommandOptions): boolean =>
   !options?.silent && !(command as ClientCommand & { silent?: boolean }).silent;
 
-export const sendClientCommand = (command: ClientCommand, options?: SendClientCommandOptions): boolean => {
+const submitClientCommand = (command: ClientCommand, options?: SendClientCommandOptions): boolean => {
   const transportSender = options?.sender ?? sender;
   if (!transportSender) {
     if (shouldNotifyOffline(command, options)) {
@@ -81,13 +81,24 @@ export const sendClientCommand = (command: ClientCommand, options?: SendClientCo
     return false;
   }
   const sent = transportSender(command);
-  if (sent && command.type === "interrupt") {
-    markTurnLocallyInterrupted(command.turn_id, command.message_id);
-  }
   if (!sent && shouldNotifyOffline(command, options)) {
     pushToast(`操作失败：${sendFailureMessage()}。`, "error", 3000);
   }
   return sent;
+};
+
+export const sendClientCommand = (command: ClientCommand, options?: SendClientCommandOptions): boolean => {
+  if (command.type !== "interrupt") return submitClientCommand(command, options);
+  // Escape, palette and side-chat stops share the composer's result registry.
+  // Keep returning synchronous transport acceptance to these callers.
+  let submitted = false;
+  void sendClientCommandAwaitResult(command, "interrupt", { ...options, onSubmitted: () => { submitted = true; } })
+    .then(result => {
+      if (!commandResultSucceeded(result) && shouldNotifyOffline(command, options)) pushToast(result.message, "error", 4500);
+    }, error => {
+      if (submitted && shouldNotifyOffline(command, options)) pushToast(String(error.message || error), "error", 4500);
+    });
+  return submitted;
 };
 
 export const sendConversationDeleteCommand = async (
@@ -144,13 +155,18 @@ export const sendClientCommandAwaitResult = (
     }, timeoutMs);
     pendingCommandResults.set(clientCommandId, {
       expectedCommand,
-      resolve,
+      resolve: commandWithId.type !== "interrupt" ? resolve : result => {
+        if (commandResultSucceeded(result)) {
+          markTurnLocallyInterrupted(commandWithId.turn_id, commandWithId.message_id, commandWithId.conversation_id);
+        }
+        resolve(result);
+      },
       reject,
       timer,
       onReceived: options.onReceived,
     });
     try {
-      if (sendClientCommand(commandWithId, { silent: options.silent, sender: options.sender })) {
+      if (submitClientCommand(commandWithId, { silent: options.silent, sender: options.sender })) {
         options.onSubmitted?.();
         return;
       }

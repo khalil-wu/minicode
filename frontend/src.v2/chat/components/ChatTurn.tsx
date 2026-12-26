@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef } from "react";
 import { loadEarlierToolItems } from "../historyPagination";
+import { useLocalInterrupt } from "../localInterruptedTurns";
 import type {
   ChatTurnState,
   ActivityCellState,
@@ -89,14 +90,17 @@ export const ChatTurn = memo(function ChatTurn({
     void loadEarlierToolItems(conversationId, turn.id, onBeforeHistoryPrepend).finally(() => { loadingTools.current = false; });
   }, [conversationId, turn.id, turn.toolPage, onBeforeHistoryPrepend]);
   const processDetailMode = useAppStore((state) => state.viewMode);
+  const localStop = useLocalInterrupt(turn.status === "interrupted", turn.turnId, turn.id, ownerConversationId);
   const agentTurn = useMemo(() => {
-    const projected = projectChatTurnToAgentLoop(turn, committedCells, processDetailMode);
+    const displayed = turn.status === "interrupted" && (ownerConversationId || localStop)
+      ? { ...turn, interruptedByThisClient: localStop } : turn;
+    const projected = projectChatTurnToAgentLoop(displayed, committedCells, processDetailMode);
     // The child provider receives its parent's dispatch as user input, but the
     // child work record must never present that dispatch as the human's bubble.
     return isTranscriptMode ? { ...projected, userCell: null,
       workItems: projected.workItems?.filter((item) => item.kind === "process"),
     } : projected;
-  }, [turn, committedCells, processDetailMode, isTranscriptMode]);
+  }, [turn, committedCells, processDetailMode, isTranscriptMode, ownerConversationId, localStop]);
   const resourceKey = turn.resourceKey ?? agentTurn.processCells;
   const mcpApps = useMemo(() => [...new Map(agentTurn.processCells.flatMap(cell => cell.kind === "activity"
     ? (cell.toolCallRecords ?? []).flatMap(record => record.mcpApp ? [[record.mcpApp.id, { cell, record }] as const] : [])
