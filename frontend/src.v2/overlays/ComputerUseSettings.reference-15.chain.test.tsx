@@ -46,7 +46,7 @@ it("installs the real catalog control before runtime admission and consumes the 
   ready.approved_apps = [];
   mocks.fetch.mockImplementation(async (_url: URL, init?: RequestInit) => response(init?.method === "POST" ? ready : catalog()));
   render(<Harness />);
-  fireEvent.click(await screen.findByRole("button", { name: "安装 Computer Use" }));
+  fireEvent.click(await screen.findByRole("button", { name: "启用 Computer Use" }));
   const toggle = await screen.findByRole("switch", { name: "切换 Computer Use" });
   expect(toggle.getAttribute("aria-checked")).toBe("true");
   expect(await screen.findByText("暂无")).toBeTruthy();
