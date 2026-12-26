@@ -285,10 +285,6 @@
   flex-shrink: 0;
 }
 
-.provider-settings .provider-use-action { min-width: 0; }
-.provider-settings .provider-use-action[data-active="true"] { opacity: 1; color: var(--text-secondary); background: transparent; }
-.provider-settings .provider-delete-action:hover:not(:disabled) { color: var(--state-danger); }
-
 .provider-settings .provider-empty-list {
   min-height: 0;
   padding: 12px 0;
