@@ -1,8 +1,10 @@
 .voice-settings-page { display: flex; flex-direction: column; gap: 40px; }
-.voice-settings-content { display: flex; flex-direction: column; gap: 6px; }
 .voice-settings-page .settings-icon-button { --mc-icon-size: 16px; border: 0; background: transparent; color: var(--text-secondary); }
 .settings-row-control.voice-settings-device { display: flex; align-items: center; flex-wrap: nowrap; }
-.voice-settings-device .mc-select-menu { flex: 1; min-width: 0; }
+.voice-settings-device .mc-select-menu { min-width: 0; }
+.voice-settings-device .mc-select-trigger-value { gap: 4px; }
+.voice-settings-device .mc-select-trigger-description { color: var(--text-secondary); }
+.voice-history-title:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .voice-microphone-message { padding: 12px 8px; color: var(--text-secondary); font-size: var(--text-chrome); line-height: var(--leading-snug); overflow-wrap: anywhere; }
 .voice-microphone-loading { display: flex; align-items: center; justify-content: center; gap: 8px; padding-block: 8px; }
 .voice-microphone-error { display: grid; gap: 4px; color: var(--state-danger); }
@@ -28,7 +30,8 @@
 .voice-shortcut-capture-input:focus-visible { border-color: var(--focus-ring); box-shadow: 0 0 0 2px color-mix(in oklab, var(--focus-ring) 24%, transparent); outline: none; }
 .voice-shortcut-capture-input[aria-invalid="true"] { border-color: var(--state-danger); }
 .voice-shortcut-control .voice-shortcut-clear { width: 28px; height: 28px; margin-inline-start: 8px; }
-.voice-history-row { display: flex; align-items: center; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--border-subtle); }
+.voice-history-row { display: flex; align-items: center; gap: 8px; padding: 12px 16px; }
+.voice-history-row + .voice-history-row { border-top: 1px solid var(--border-subtle); }
 .voice-history-copy { display: grid; flex: 1; min-width: 0; gap: 4px; }
 .voice-history-transcript { display: block; overflow: hidden; color: var(--text-primary); font-size: var(--text-chrome); font-weight: var(--font-ui-weight); text-overflow: ellipsis; white-space: nowrap; }
 .voice-history-time { font-size: var(--text-2xs); color: var(--text-muted); font-variant-numeric: tabular-nums; }

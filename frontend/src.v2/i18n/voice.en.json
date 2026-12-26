@@ -66,5 +66,7 @@
   "按住即可再次试用": "Press and hold to try again",
   "按住并说话": "Press and hold to speak",
   "周末计划": "Weekend plans",
-  "按住 Fn 按钮以试用听写": "Hold the Fn button to try dictation"
+  "按住 Fn 按钮以试用听写": "Hold the Fn button to try dictation",
+  "用于语音聊天和听写": "Used for voice chat and dictation",
+  "选择你说话时使用的语言，或让 MiniCode 自动识别": "Choose the language you speak or let MiniCode detect it"
 }
