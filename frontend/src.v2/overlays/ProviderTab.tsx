@@ -328,10 +328,13 @@ export const ProviderTab = ({
   const operationRef = useRef<ProviderOperation>("");
   const [oauthNow, setOauthNow] = useState(() => Date.now());
   const detailDrafts = useRef(new Map<string, ProviderDraft>());
+  const detailManualEditsRef = useRef(new Map<string, Set<string>>());
   const detailKey = useRef("");
   const baseUrlErrorId = useId();
   const loadedEndpointRef = useRef("");
   const manualMetadataEditsRef = useRef<Set<string>>(new Set());
+  const latestModelMetadataRef = useRef(modelMetadata);
+  latestModelMetadataRef.current = modelMetadata;
 
   const beginOperation = (operation: Exclude<ProviderOperation, "">): boolean => {
     if (operationRef.current) return false;
@@ -423,9 +426,11 @@ export const ProviderTab = ({
     dictationModel,
   });
 
-  const restoreDetailDraft = (draft: ProviderDraft) => {
+  const restoreDetailDraft = (draft: ProviderDraft, manualEdits?: Iterable<string>) => {
     modelRowKeysRef.current.clear();
     pendingModelIdEditsRef.current.clear();
+    manualMetadataEditsRef.current = new Set(manualEdits ?? []);
+    latestModelMetadataRef.current = draft.modelMetadata;
     setEditingProfileId(draft.profileId || "");
     setProviderAws(draft.aws); setAwsEndpoint(draft.awsEndpoint);
     setProvider(draft.provider); setDisplayName(draft.displayName); setApiKey(draft.apiKey);
@@ -492,6 +497,7 @@ export const ProviderTab = ({
   const rememberDetail = () => {
     if (providerView === "detail" && detailKey.current) {
       detailDrafts.current.set(detailKey.current, flushPendingModelIdEdits(draftFromState()));
+      detailManualEditsRef.current.set(detailKey.current, new Set(manualMetadataEditsRef.current));
     }
   };
 
@@ -613,6 +619,7 @@ export const ProviderTab = ({
     }
     if (initial) restoreDetailDraft(JSON.parse(initial) as ProviderDraft);
     detailDrafts.current.delete(detailKey.current);
+    detailManualEditsRef.current.delete(detailKey.current);
     detailKey.current = "";
     clearDetailDraftPin();
     setSaveError("");
@@ -718,7 +725,7 @@ export const ProviderTab = ({
       setProvider(selectedProvider);
       if (savedDraft) {
         loadedEndpointRef.current = credentialEndpointIdentity(section?.base_url || "");
-        restoreDetailDraft(savedDraft);
+        restoreDetailDraft(savedDraft, detailManualEditsRef.current.get(key));
       } else {
         captureInitialDraft.current = true;
         applyProviderSection(selectedProvider, section);
@@ -865,7 +872,7 @@ export const ProviderTab = ({
     const existingDraft = detailDrafts.current.get("new");
     if (existingDraft) {
       loadedEndpointRef.current = "";
-      restoreDetailDraft(existingDraft); pinDetailDraft(); setProviderView("detail"); onProviderChange(existingDraft.provider);
+      restoreDetailDraft(existingDraft, detailManualEditsRef.current.get("new")); pinDetailDraft(); setProviderView("detail"); onProviderChange(existingDraft.provider);
       return;
     }
     captureInitialDraft.current = true;
@@ -1268,7 +1275,7 @@ export const ProviderTab = ({
     const savedDraft = detailDrafts.current.get(key);
     if (savedDraft) {
       loadedEndpointRef.current = credentialEndpointIdentity(card.section.base_url || "");
-      restoreDetailDraft(savedDraft);
+      restoreDetailDraft(savedDraft, detailManualEditsRef.current.get(key));
     } else { captureInitialDraft.current = true; applyProviderSection(card.provider, card.section); }
     clearTransientStatus();
     const storedHidden = readHiddenModelsRecord(card.profileId || key);
@@ -1318,7 +1325,7 @@ export const ProviderTab = ({
     setAvailableModelList((current) => current.map((item) => item === previousId ? nextId : item));
     const preserveDraft = isDraftModelId(previousId);
     const wasManualEdit = manualMetadataEditsRef.current.delete(previousId);
-    const previousSnapshot = modelMetadata[previousId];
+    const previousSnapshot = latestModelMetadataRef.current[previousId];
     const carryManualContext = !preserveDraft
       && wasManualEdit
       && Boolean(previousSnapshot?.context_window_manual && (previousSnapshot.context_window ?? 0) > 0);
@@ -1360,6 +1367,7 @@ export const ProviderTab = ({
   const removeModelMapping = (modelId: string) => {
     modelRowKeysRef.current.delete(modelId);
     pendingModelIdEditsRef.current.delete(modelId);
+    manualMetadataEditsRef.current.delete(modelId);
     const next = availableModelList.filter((item) => item !== modelId);
     setAvailableModelList(next);
     setModelMetadata((current) => {
@@ -1380,18 +1388,17 @@ export const ProviderTab = ({
   const updateModelContext = (modelId: string, rawValue: string) => {
     const value = Math.max(0, Math.trunc(Number(rawValue) || 0));
     manualMetadataEditsRef.current.add(modelId);
-    setModelMetadata((current) => {
-      const existing = { ...(current[modelId] ?? {}) };
-      if (value > 0) {
-        existing.context_window = value;
-        existing.context_window_manual = true;
-      } else {
-        delete existing.context_window;
-        delete existing.context_window_manual;
-      }
-      delete existing.discovered_context_window;
-      return { ...current, [modelId]: existing };
-    });
+    const existing = { ...(latestModelMetadataRef.current[modelId] ?? {}) };
+    if (value > 0) {
+      existing.context_window = value;
+      existing.context_window_manual = true;
+    } else {
+      delete existing.context_window;
+      delete existing.context_window_manual;
+    }
+    delete existing.discovered_context_window;
+    latestModelMetadataRef.current = { ...latestModelMetadataRef.current, [modelId]: existing };
+    setModelMetadata((current) => ({ ...current, [modelId]: existing }));
   };
 
   const useDiscoveredModelContext = (modelId: string, value: number) => {

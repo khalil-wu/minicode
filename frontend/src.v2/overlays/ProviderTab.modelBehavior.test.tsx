@@ -1588,3 +1588,146 @@ it("preserves uncommitted model IDs on Escape before blur and avoids exposing in
   fireEvent.click(screen.getByRole("button", { name: "编辑 Kbd Gateway" }));
   expect((screen.getByRole("textbox", { name: "alpha-renamed-on-esc 实际请求模型" }) as HTMLInputElement).value).toBe("alpha-renamed-on-esc");
 });
+
+it("isolates manual metadata edit tracking per profile draft across Escape, profile switches, and model removal", async () => {
+  const multiPayload: LLMSettingsPayload = {
+    provider: "custom",
+    active_model: "shared-m",
+    active_custom_provider_id: "gw-a",
+    provider_profiles: {
+      "gw-a": {
+        profile_id: "gw-a",
+        provider: "custom",
+        display_name: "Profile A",
+        base_url: "https://a.example.invalid/v1",
+        model: "shared-m",
+        available_models: ["shared-m"],
+        wire_api: "chat",
+        has_api_key: true,
+        api_key: "sk-fake-a",
+        model_metadata: { "shared-m": { context_window: 128000 } },
+      },
+      "gw-b": {
+        profile_id: "gw-b",
+        provider: "custom",
+        display_name: "Profile B",
+        base_url: "https://b.example.invalid/v1",
+        model: "shared-m",
+        available_models: ["shared-m"],
+        wire_api: "chat",
+        has_api_key: true,
+        api_key: "sk-fake-b",
+        model_metadata: { "shared-m": { context_window: 64000, context_window_manual: true } },
+      },
+      "gw-c": {
+        profile_id: "gw-c",
+        provider: "custom",
+        display_name: "Profile C",
+        base_url: "https://c.example.invalid/v1",
+        model: "gamma",
+        available_models: ["gamma"],
+        wire_api: "chat",
+        has_api_key: true,
+        api_key: "sk-fake-c",
+      },
+    },
+    provider_history: [
+      {
+        profile_id: "gw-a",
+        provider: "custom",
+        display_name: "Profile A",
+        base_url: "https://a.example.invalid/v1",
+        model: "shared-m",
+        available_models: ["shared-m"],
+        wire_api: "chat",
+        has_api_key: true,
+        api_key: "sk-fake-a",
+        model_metadata: { "shared-m": { context_window: 128000 } },
+      },
+      {
+        profile_id: "gw-b",
+        provider: "custom",
+        display_name: "Profile B",
+        base_url: "https://b.example.invalid/v1",
+        model: "shared-m",
+        available_models: ["shared-m"],
+        wire_api: "chat",
+        has_api_key: true,
+        api_key: "sk-fake-b",
+        model_metadata: { "shared-m": { context_window: 64000, context_window_manual: true } },
+      },
+      {
+        profile_id: "gw-c",
+        provider: "custom",
+        display_name: "Profile C",
+        base_url: "https://c.example.invalid/v1",
+        model: "gamma",
+        available_models: ["gamma"],
+        wire_api: "chat",
+        has_api_key: true,
+        api_key: "sk-fake-c",
+      },
+    ],
+  };
+
+  render(
+    <ProviderTab
+      selectedProvider="custom"
+      settingsPayload={multiPayload}
+      settingsPayloadRef={{ current: multiPayload }}
+      onProviderChange={vi.fn()}
+    />,
+  );
+
+  // Give Profile B a saved draft entry so reopening it hits restoreDetailDraft.
+  fireEvent.click(screen.getByRole("button", { name: "编辑 Profile B" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "提供商显示名称" }), { target: { value: "Profile B Draft" } });
+  fireEvent.keyDown(screen.getByRole("textbox", { name: "提供商显示名称" }), { key: "Escape" });
+  await waitFor(() => expect(screen.getByRole("button", { name: "编辑 Profile B" }).getAttribute("aria-expanded")).toBe("false"));
+
+  // Manually edit "shared-m" context window in Profile A.
+  fireEvent.click(screen.getByRole("button", { name: "编辑 Profile A" }));
+  fireEvent.change(screen.getByRole("spinbutton", { name: "shared-m 上下文窗口" }), { target: { value: "98304" } });
+
+  // Switch to Profile B's saved draft: Profile A's manual edit mark MUST NOT leak onto Profile B.
+  fireEvent.click(screen.getByRole("button", { name: "编辑 Profile B" }));
+  const bModelInput = screen.getByRole("textbox", { name: "shared-m 实际请求模型" });
+  fireEvent.change(bModelInput, { target: { value: "b-renamed" } });
+  fireEvent.blur(bModelInput);
+  expect((screen.getByRole("spinbutton", { name: "b-renamed 上下文窗口" }) as HTMLInputElement).value).toBe("");
+
+  // Reopen Profile A, Escape, visit fresh Profile C (applyProviderSection), then reopen Profile A.
+  // Profile A's manual edit mark MUST survive so renaming "shared-m" keeps 98304.
+  fireEvent.click(screen.getByRole("button", { name: "编辑 Profile A" }));
+  expect((screen.getByRole("spinbutton", { name: "shared-m 上下文窗口" }) as HTMLInputElement).value).toBe("98304");
+  fireEvent.keyDown(screen.getByRole("spinbutton", { name: "shared-m 上下文窗口" }), { key: "Escape" });
+  await waitFor(() => expect(screen.getByRole("button", { name: "编辑 Profile A" }).getAttribute("aria-expanded")).toBe("false"));
+
+  fireEvent.click(screen.getByRole("button", { name: "编辑 Profile C" }));
+  fireEvent.click(screen.getByRole("button", { name: "编辑 Profile A" }));
+  const aModelInput = screen.getByRole("textbox", { name: "shared-m 实际请求模型" });
+  fireEvent.change(aModelInput, { target: { value: "a-renamed" } });
+  fireEvent.blur(aModelInput);
+  expect((screen.getByRole("spinbutton", { name: "a-renamed 上下文窗口" }) as HTMLInputElement).value).toBe("98304");
+
+  // Removing "a-renamed" clears its manual flag so re-adding it on a changed endpoint does not report it as manually edited.
+  fireEvent.click(screen.getByRole("button", { name: "移除 a-renamed" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "接口地址" }), { target: { value: "https://a-new.example.invalid/v1" } });
+  fireEvent.click(screen.getByRole("button", { name: "添加模型" }));
+  const readdedInput = screen.getByPlaceholderText("实际请求模型 ID") as HTMLInputElement;
+  fireEvent.change(readdedInput, { target: { value: "a-renamed" } });
+  fireEvent.blur(readdedInput);
+  vi.mocked(fetchWithTimeout).mockResolvedValueOnce(Response.json({
+    provider: "custom",
+    provider_id: "gw-a",
+    models: ["a-renamed"],
+    selected_model: "a-renamed",
+    source: "live",
+    source_message: "ok",
+    model_metadata: { "a-renamed": { context_window: 200000 } },
+  }, { status: 200 }));
+  fireEvent.click(screen.getByRole("button", { name: "获取模型列表" }));
+  await waitFor(() => expect(fetchWithTimeout).toHaveBeenCalledTimes(1));
+  const refreshBody = JSON.parse(String((vi.mocked(fetchWithTimeout).mock.calls[0][1] as RequestInit).body));
+  expect(refreshBody.custom?.model_metadata?.["a-renamed"]).toBeUndefined();
+});
