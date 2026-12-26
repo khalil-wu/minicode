@@ -1583,6 +1583,11 @@ def save_llm_settings(
                 next_llm["provider"] = next_llm.get("provider") or stored_llm.get("provider", current_base_provider)
                 updated_targets.append((section_provider, target_profile_id, next_section, current_section, updates, is_default_slot))
             else:
+                if requested_profile_id and is_valid_provider_profile_id(requested_profile_id):
+                    raise SettingsError(
+                        f"Provider profile '{requested_profile_id}' does not exist or was deleted; "
+                        "refresh settings before saving."
+                    )
                 builtin_current = (
                     get_openai_settings(settings_data)
                     if section_provider == "openai"
@@ -1660,6 +1665,11 @@ def save_llm_settings(
                     effective_active_profile_id = requested_profile_id
                 updated_targets.append((section_provider, requested_profile_id, next_section, current_section, updates, True))
             else:
+                if requested_profile_id and is_valid_provider_profile_id(requested_profile_id):
+                    raise SettingsError(
+                        f"Provider profile '{requested_profile_id}' does not exist or was deleted; "
+                        "refresh settings before saving."
+                    )
                 target_bp = requested_profile_id if requested_profile_id in {"openai", "anthropic", "custom"} else requested_base_provider
                 if submitted_pairs:
                     target_bp, updates = submitted_pairs[0]
