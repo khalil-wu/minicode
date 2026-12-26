@@ -246,7 +246,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
   const runtimeCapabilities = useAppStore((s) => s.runtimeCapabilities);
   const { preferences: desktopPreferences } = useDesktopPreferences();
   const { enabled: pluginsEnabled } = usePluginsFeature(settingsOpen);
-  const computerUse = useComputerUseSettings(settingsOpen);
+  const computerUse = useComputerUseSettings(settingsOpen, settingsOpen && activeTab === "computerUse");
   useEffect(() => {
     if (!settingsOpen || !pendingReturnFocus) return;
     const targetTab = pendingReturnFocus.tab ?? activeTab;

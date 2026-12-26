@@ -54,8 +54,8 @@ const chromeStoreUrl = `https://chromewebstore.google.com/detail/chatgpt/${chrom
 const families = ["chrome", "edge", "brave", "opera", "vivaldi"] as const;
 const browserRegistry = { browserExtensions: families.map(browserFamily => ({ browserFamily, extensionIds: [chromeId],
   browserIconAssetPath: `assets/${browserFamily}.svg`, storeUrl: chromeStoreUrl })) };
-function Harness({ active = true, deepLinkSubpath }: { active?: boolean; deepLinkSubpath?: string }) {
-  const model = useComputerUseSettings(active);
+function Harness({ active = true, visible = active, deepLinkSubpath }: { active?: boolean; visible?: boolean; deepLinkSubpath?: string }) {
+  const model = useComputerUseSettings(active, visible);
   return <><span data-testid="navigation">{model.data?.navigation_visible ? "visible" : "hidden"}</span><ComputerUseSettings model={model} deepLinkSubpath={deepLinkSubpath} /></>;
 }
 
@@ -352,6 +352,49 @@ it("supports actual Home scope without inventing a conversation or host paramete
   render(<Harness />);
   await screen.findByRole("button", { name: "移除 Actual App A" });
   expect(Object.fromEntries(mocks.fetch.mock.calls[0][0].searchParams)).toEqual({ session_id: "original-session" });
+});
+
+it("keeps the selected Home project out of the session owner and retires its pending confirmation on a project change", async () => {
+  useAppStore.setState({ conversationId: null, workingDirectory: "C:/project-A" });
+  const confirmation = deferConfirm();
+  mocks.fetch.mockResolvedValue(response(snapshot({ owner: { session_id: "original-session", conversation_id: null, workspace_root: null } })));
+  render(<Harness />);
+  fireEvent.click(await screen.findByRole("button", { name: "移除 Actual App A" }));
+  expect(Object.fromEntries(mocks.fetch.mock.calls[0][0].searchParams)).toEqual({ session_id: "original-session" });
+  act(() => useAppStore.setState({ workingDirectory: "C:/project-B" }));
+  await waitFor(() => expect(mocks.fetch).toHaveBeenCalledTimes(2));
+  expect(mocks.fetch.mock.calls[0][1].signal.aborted).toBe(true);
+  await act(async () => confirmation.resolve(true));
+  expect(mocks.fetch.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+  expect(useAppStore.getState()).toMatchObject({ workingDirectory: "C:/project-B", draft: "Keep the unsaved draft" });
+});
+
+it("matches the active thread’s execution directory when the editor points to a different project", async () => {
+  const previous = useAppStore.getState().conversations;
+  const owner = { session_id: "original-session", conversation_id: "A", workspace_root: "C:/worktrees/A" };
+  try {
+    useAppStore.setState({ conversations: [{ id: "A", title: "A", updatedAt: "2026-12-26",
+      executionCwd: owner.workspace_root, worktreePath: "C:/worktrees/previous", workspaceRoot: "C:/project-A" }] });
+    mocks.fetch.mockResolvedValue(response(snapshot({ owner })));
+    render(<Harness />);
+    await screen.findByRole("button", { name: "移除 Actual App A" });
+    expect(Object.fromEntries(mocks.fetch.mock.calls[0][0].searchParams)).toEqual(owner);
+  } finally {
+    cleanup();
+    useAppStore.setState({ conversations: previous });
+  }
+});
+
+it("recovers a refused read on tab re-entry without changing the request owner", async () => {
+  mocks.fetch.mockResolvedValueOnce(new Response("The settings conversation or workspace has changed", { status: 409 }));
+  const view = render(<Harness />);
+  expect(await screen.findByRole("alert")).toHaveProperty("textContent", "设置对应的对话或工作区已更改。");
+  expect(mocks.fetch).toHaveBeenCalledOnce();
+  view.rerender(<Harness visible={false} />);
+  view.rerender(<Harness visible />);
+  await screen.findByRole("button", { name: "移除 Actual App A" });
+  expect(mocks.fetch.mock.calls[1][0].href).toBe(mocks.fetch.mock.calls[0][0].href);
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 it("ignores an earlier A read after A to B to A and aborts its original request", async () => {
