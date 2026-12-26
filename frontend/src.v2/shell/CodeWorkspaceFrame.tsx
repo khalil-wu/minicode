@@ -14,7 +14,7 @@ import { useSpotlightStore } from "../overlays/spotlight-store";
 import { selectWorkbenchAppMode } from "./SidebarLeft";
 import { useI18n } from "../i18n";
 import { CodeSourceThemeContext, codeSourceThemeStyle } from "./codeSourceTheme";
-import { layoutNativeSourceSplit } from "./sourceWorkbenchGeometry";
+import { constrainCodeChatWidth, layoutNativeSourceSplit } from "./sourceWorkbenchGeometry";
 
 const noPanelToggle = () => {};
 
@@ -155,13 +155,16 @@ export function CodeWorkspaceFrame() {
   const integrated = sourceChrome !== null;
   const card = sourceChrome?.floatingChat;
   const cardScale = (card?.zoom ?? 1) / parentWindow.zoomFactor;
+  // ChatHostPart.MINIMUM_WIDTH is local to the chat's renderer. A source
+  // zoom update can trail the parent and must not permanently grow the pane.
+  const cardMinimumWidth = card && 280 + (card.gap + card.outer) * cardScale;
   const sourceMinimumWidth = sourceChrome?.sourceMinimumWidth;
   const layoutBounds = useCallback((zoomFactor: number) => {
     if (!split.current) return;
     return layoutNativeSourceSplit(split.current, parentZoomFactor(zoomFactor), {
-      chatWidth, chatOpen, integrated, sourceMinimumWidth, onConstrainChat: setChatWidth,
+      chatWidth, chatOpen, integrated, sourceMinimumWidth, cardMinimumWidth, onConstrainChat: setChatWidth,
     });
-  }, [chatWidth, chatOpen, integrated, sourceMinimumWidth, sourceChrome?.height, card?.top, card?.bottom, cardScale]);
+  }, [chatWidth, chatOpen, integrated, sourceMinimumWidth, sourceChrome?.height, card?.top, card?.bottom, cardScale, cardMinimumWidth]);
   useLayoutEffect(() => { layoutBounds(parentWindow.zoomFactor); }, [layoutBounds, parentWindow.zoomFactor]);
   const occluded = useSourceWorkbenchOcclusion(split);
   const shellVisible = !headerMenuOpen && !overlayOpen && !spotlightOpen;
@@ -188,8 +191,9 @@ export function CodeWorkspaceFrame() {
     // Until the source chrome is available, keep the existing drag limits
     // from DEFAULT_EDITOR_MIN_DIMENSIONS and ActivitybarPart.ACTIVITYBAR_WIDTH.
     const available = split.current?.clientWidth ?? window.innerWidth;
-    const minimum = sourceMinimumWidth === undefined ? 220 + 48 : sourceMinimumWidth / parentZoomFactor(parentWindow.zoomFactor);
-    setChatWidth(Math.max(170, Math.min(width, available - minimum)));
+    const zoom = parentZoomFactor(parentWindow.zoomFactor);
+    const minimum = sourceMinimumWidth === undefined ? 220 + 48 : sourceMinimumWidth / zoom;
+    setChatWidth(constrainCodeChatWidth(width, available - minimum, 170, cardMinimumWidth));
   };
   return <OrdinaryVisualizationProvider active={chatVisible}>
   <CodeSourceThemeContext.Provider value={sourceThemeStyle}>

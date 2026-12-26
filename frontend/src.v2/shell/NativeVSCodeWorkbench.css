@@ -48,6 +48,28 @@
  * model/usage row move below the action row instead of compressing buttons
  * under one another. The source Code toolbar uses a compact two pixel lane. */
 @container composer (max-width: 240px) {
+  /* A smaller window can leave less than the floating chat minimum.
+   * Preserve the existing accessible names and hit targets without
+   * painting a clipped first letter beside each project control. */
+  .mc-native-vscode-chat .composer-project-scope {
+    gap: 2px;
+    margin-inline: 2px;
+    padding-inline: 4px;
+  }
+  .mc-native-vscode-chat .composer-project-scope :is(.composer-project-trigger, .composer-scope-location, .composer-scope-branch) {
+    box-sizing: border-box;
+    justify-content: center;
+    padding: 0;
+    width: 28px;
+    min-width: 28px;
+  }
+  .mc-native-vscode-chat .composer-project-scope :is(.composer-project-label, .composer-scope-location > span, .composer-scope-branch > span) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
   .mc-native-vscode-chat .composer-container .composer-footer {
     flex-wrap: wrap;
     justify-content: flex-end;
