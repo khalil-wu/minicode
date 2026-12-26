@@ -1,6 +1,10 @@
 /* @vitest-environment jsdom */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { DesktopWindowState } from "../desktop/runtime";
+import { LanguageProvider } from "../i18n";
 import { ModelsAccountsPage } from "./ModelsAccountsPage";
 vi.mock("./OfficialAgentsSettings", () => ({ OfficialAgentsSettings: () => <div>Official agent settings</div> }));
 import { useAppStore } from "../stores";
@@ -13,7 +17,7 @@ const payload: LLMSettingsPayload = { provider: "custom", active_model: "local-m
   display_name: "Local gateway", base_url: "http://127.0.0.1:9123/v1", model: "local-model", available_models: ["local-model"], wire_api: "chat", has_api_key: false, auth_header: false,
 } };
 beforeEach(() => { mocks.fetch.mockReset(); useAppStore.setState({ modelsOpen: false, modelsSearchTarget: null, settingsOpen: false, conversationId: null, isConnected: true, pendingConversationSwitchId: null, isStreaming: false, workingDirectory: "", draft: "authored draft", pageNavigation: { activeRoot: "home", roots: {}, pending: null } }); mocks.load.mockResolvedValue(payload); });
-afterEach(() => { cleanup(); vi.clearAllMocks(); });
+afterEach(() => { cleanup(); vi.clearAllMocks(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 it("loads only in its independent page and keeps the existing provider card consumer", async () => {
   render(<ModelsAccountsPage />);
@@ -36,7 +40,7 @@ it("shows the actual official account and keeps API profile saves in their own s
   await screen.findByText("Work Codex · Native model");
   expect(screen.getByText("保存配置仅更新 API 服务；已登录订阅账号与 API 模型可在输入框模型栏随时切换。")).toBeTruthy();
   fireEvent.click(await screen.findByRole("button", { name: "编辑 Local gateway" }));
-  fireEvent.click(screen.getByRole("button", { name: "保存", exact: true }));
+  fireEvent.click(screen.getByRole("button", { name: /^保存$/ }));
   await waitFor(() => expect(mocks.fetch.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(true));
   await waitFor(() => expect(screen.getByRole("button", { name: "编辑 Local gateway" })).toHaveProperty("disabled", false));
   expect(useAppStore.getState()).toMatchObject({ conversationId: "official-chat", currentProvider: "api-fixture", currentModel: "api-model", draft: "authored draft" });
@@ -54,7 +58,7 @@ it("does not label an unread account as an API conversation or apply settings to
   await screen.findByText("当前对话账号读取失败");
   expect(screen.getByText("当前对话账号尚未确认，保存仅更新 API 配置；已登录账号可在输入框模型栏切换。")).toBeTruthy();
   fireEvent.click(await screen.findByRole("button", { name: "编辑 Local gateway" }));
-  fireEvent.click(screen.getByRole("button", { name: "保存", exact: true }));
+  fireEvent.click(screen.getByRole("button", { name: /^保存$/ }));
   await waitFor(() => expect(mocks.fetch.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(true));
   await waitFor(() => expect(screen.getByRole("button", { name: "编辑 Local gateway" })).toHaveProperty("disabled", false));
   expect(useAppStore.getState()).toMatchObject({ currentProvider: "old-provider", currentModel: "old-model" });
@@ -84,12 +88,131 @@ it.each([false, true])("keeps a saved provider authoritative against a late reop
   const saved = { ...payload, custom: { ...payload.custom, display_name: "Saved gateway" } };
   mocks.fetch.mockResolvedValueOnce(new Response(JSON.stringify(saved)));
   fireEvent.change(screen.getByRole("textbox", { name: "提供商显示名称" }), { target: { value: "Saved gateway" } });
-  fireEvent.click(screen.getByRole("button", { name: "保存", exact: true }));
+  fireEvent.click(screen.getByRole("button", { name: /^保存$/ }));
   await screen.findByRole("button", { name: "编辑 Saved gateway" });
   await act(async () => { if (reject) fail(new Error("obsolete read")); else resolve(payload); });
   expect(screen.getByRole("button", { name: "编辑 Saved gateway" })).toBeTruthy();
   expect(screen.queryByRole("alert")).toBeNull();
   expect((mocks.load.mock.calls[1][0] as AbortSignal).aborted).toBe(true);
+});
+
+it.each([
+  ["en-US", "Models and accounts", "Return to chat", "Official agents", "API services"],
+  ["zh-CN", "模型与账号", "返回对话", "官方智能体", "API 服务"],
+] as const)("keeps one return action outside the scrolling settings column in %s", async (locale, title, back, agents, api) => {
+  vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline locale fixture")));
+  const label = "team-".repeat(48);
+  const model = "longModelName".repeat(18);
+  mocks.fetch.mockResolvedValue(Response.json({
+    binding: { connection_id: "work", provider: "codex", label, model }, models: [],
+  }));
+  useAppStore.setState({ conversationId: "active-chat" });
+  useAppStore.getState().openModelsAccounts();
+  render(<LanguageProvider locale={locale}><ModelsAccountsPage /></LanguageProvider>);
+  const status = (await screen.findByText(`${label} · ${model}`)).closest('[role="status"]')!;
+  const heading = screen.getByRole("heading", { level: 1, name: title });
+  const button = screen.getByRole("button", { name: back });
+  const panel = heading.closest(".settings-center-main")!;
+  expect(button.closest(".settings-panel-toolbar")?.nextElementSibling).toBe(panel);
+  expect(button.querySelector('[data-source-icon="arrow-left-md-light-16"]')).toBeTruthy();
+  expect(heading.closest(".settings-page-heading-copy")?.contains(status)).toBe(true);
+  expect(heading.closest("header[style], .settings-page-heading-copy[style]")).toBeNull();
+  expect(screen.getByRole("heading", { name: agents, level: 2 }).closest(".settings-center-content")).toBeTruthy();
+  expect(screen.getByRole("heading", { name: api, level: 2 }).nextElementSibling?.classList.contains("settings-section-description")).toBe(true);
+  fireEvent.click(button);
+  expect(useAppStore.getState()).toMatchObject({ modelsOpen: false, conversationId: "active-chat", draft: "authored draft" });
+});
+
+it("retries a failed account lookup without losing the only way back", async () => {
+  useAppStore.setState({ modelsOpen: true, conversationId: "retry-chat", currentProvider: "local", currentModel: "fixture-model" });
+  mocks.fetch.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(Response.json({ binding: null, models: [] }));
+  render(<ModelsAccountsPage />);
+  await screen.findByText("当前对话账号读取失败");
+  const back = screen.getByRole("button", { name: "返回对话" });
+  fireEvent.click(screen.getByRole("button", { name: "重试" }));
+  await screen.findByText("API 服务 · local · fixture-model");
+  expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+  expect(screen.getByRole("button", { name: "返回对话" })).toBe(back);
+  fireEvent.keyDown(back, { key: "Escape" });
+  expect(useAppStore.getState()).toMatchObject({ modelsOpen: false, draft: "authored draft" });
+});
+
+it.each([
+  ["显示名称", "提供商显示名称"],
+  ["听写模型", "转录模型"],
+])("focuses the provider setting %s by its section title after the page loads", async (target, label) => {
+  useAppStore.getState().openModelsAccounts(target);
+  render(<ModelsAccountsPage />);
+  const field = await screen.findByRole("textbox", { name: label });
+  if (target === "听写模型") expect(field.closest("details")?.open).toBe(true);
+  await waitFor(() => expect(document.activeElement).toBe(field));
+  expect(field.closest(".settings-search-highlight")).toBe(field.closest(".settings-section"));
+  expect(useAppStore.getState().draft).toBe("authored draft");
+});
+
+it("shares the full settings column and keeps the compact group spacing with long account names", async () => {
+  const style = document.createElement("style");
+  style.textContent = ["SettingsCenter.css", "ModelsAccountsPage.css"]
+    .map(file => readFileSync(resolve(__dirname, file), "utf8")).join("\n");
+  document.head.appendChild(style);
+  try {
+    const model = "long-model-name".repeat(24);
+    useAppStore.setState({ modelsOpen: true, conversationId: "long-model", currentProvider: "custom", currentModel: model });
+    mocks.fetch.mockResolvedValueOnce(Response.json({ binding: null, models: [] }));
+    render(<ModelsAccountsPage />);
+    const summary = (await screen.findByText(`API 服务 · custom · ${model}`)).closest("p")!;
+    const heading = screen.getByRole("heading", { level: 1 }).closest("header")!;
+    const agents = screen.getByRole("heading", { name: "官方智能体" });
+    const api = screen.getByRole("heading", { name: "API 服务" });
+    // JSDOM drops min(rem, %) widths. Verify both columns use the shared full-page rules.
+    const frame = heading.closest(".settings-panel-frame")!;
+    expect(frame.querySelector(".settings-page-header > .settings-page-heading")).toBe(heading);
+    expect(frame.querySelector(".settings-center-content")?.contains(agents)).toBe(true);
+    expect(getComputedStyle(heading.parentElement!).marginBottom).toBe("32px");
+    expect(getComputedStyle(agents.closest(".settings-page-body")!).gap).toBe("40px");
+    expect(getComputedStyle(agents).minHeight).toBe("0px");
+    expect(getComputedStyle(agents).paddingBottom).toBe("2px");
+    expect(getComputedStyle(api.parentElement!).gap).toBe("2px");
+    expect(getComputedStyle(api.parentElement!).paddingBottom).toBe("12px");
+    expect(getComputedStyle(summary).overflowWrap).toBe("anywhere");
+    expect(getComputedStyle(summary).flexWrap).toBe("wrap");
+    // JSDOM does not evaluate viewport queries. Apply the shared narrow rules
+    // in their original position to check the single-column page still wins.
+    const rules = Array.from(style.sheet!.cssRules);
+    const narrow = (rule: CSSRule): rule is CSSMediaRule =>
+      "conditionText" in rule && rule.conditionText === "(max-width: 760px)";
+    expect(rules.filter(narrow).some(rule => rule.cssText.includes(".settings-panel-toolbar"))).toBe(true);
+    style.textContent = rules.flatMap(rule => narrow(rule)
+      ? Array.from(rule.cssRules, child => child.cssText) : rule.cssText).join("\n");
+    expect(getComputedStyle(frame).gridArea).toBe("1 / 1");
+    expect(getComputedStyle(screen.getByTestId("models-accounts-back-btn").parentElement!).display).toBe("flex");
+  } finally {
+    style.remove();
+  }
+});
+
+it("reserves the native window controls at desktop zoom and releases the listener when hidden", async () => {
+  let changed!: (state: DesktopWindowState) => void;
+  const unsubscribe = vi.fn();
+  const state = { isMaximized: false, isFocused: true, isFullScreen: false, zoomFactor: 0.8 };
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 15_6)");
+  vi.stubGlobal("__MINICODE_RUNTIME__", { desktop: {
+    platformInfo: { platform: "darwin" },
+    windowControls: {
+      getState: async () => state,
+      onStateChanged: (callback: typeof changed) => { changed = callback; return unsubscribe; },
+    },
+  } });
+  vi.stubGlobal("matchMedia", () => ({ matches: false }));
+  useAppStore.setState({ modelsOpen: true });
+  render(<ModelsAccountsPage />);
+  const back = screen.getByTestId("models-accounts-back-btn");
+  const inset = () => back.parentElement!.style.getPropertyValue("--spacing-token-safe-header-left");
+  await waitFor(() => expect(inset()).toBe("121px"));
+  act(() => changed({ ...state, isFullScreen: true }));
+  expect(inset()).toBe("6px");
+  fireEvent.click(back);
+  expect(unsubscribe).toHaveBeenCalledOnce();
 });
 
 it("UI13-09: always renders an accessible in-page Back button even when no conversation is active", () => {

@@ -1,22 +1,65 @@
+/* ChatGPT 26.1218.51550, webview.asar, webview/assets/async/
+   526985.efc5d6e955.js hVgX.P and SqH1.z supply the shared full-page
+   settings frame, scroll padding, 48rem columns and section spacing.
+   580600.d65875ec36.js NcRL.L supplies the Back slot outside the scroller. */
 .settings-workspace.settings-center.models-accounts-workspace {
   grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
 }
 
-.models-accounts-workspace .settings-center-main {
-  grid-column: 1;
-  width: 100%;
-  box-sizing: border-box;
+.models-accounts-workspace > .settings-panel-frame {
+  grid-area: 1 / 1;
+}
+
+/* Keep Back visible when the narrow settings layout hides its spacer. */
+.models-accounts-workspace .models-accounts-toolbar {
+  display: flex;
+  align-items: center;
+  padding-inline: var(--padding-panel);
+  padding-left: max(var(--padding-panel), var(--spacing-token-safe-header-left) - var(--desktop-rail-width));
+}
+
+.models-accounts-toolbar > .models-accounts-back {
+  -webkit-app-region: no-drag;
+  max-width: 100%;
+  background: transparent;
+}
+
+.models-accounts-back:dir(rtl) > svg { transform: rotate(180deg); }
+.models-accounts-back > svg { flex: none; }
+.models-accounts-back > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.models-accounts-workspace #models-accounts-title:focus { outline: none; }
+
+.models-current-conversation {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  overflow-wrap: anywhere;
+}
+
+.models-current-conversation > span:first-child {
+  color: var(--text-primary);
+  font-weight: var(--fw-medium);
 }
 
 .models-accounts-body {
-  display: grid;
-  gap: 40px;
+  grid-template-columns: minmax(0, 1fr);
 }
 
-.models-accounts-body > .settings-group > .settings-section-description {
-  margin: 0 0 16px;
+/* 950469.01942da596.js yPHX.X.Header uses the large title and a 2px
+   gap when a group has a subtitle. OfficialAgentsSettings owns its copy. */
+.models-accounts-body > .settings-group > .settings-group-title {
+  min-height: 0;
+  padding-bottom: 2px;
+  font-size: var(--text-lg);
 }
 
-.models-accounts-workspace h1:focus {
-  outline: none;
+.settings-center-main[data-settings-panel] .models-accounts-body > .settings-group > .settings-section-heading {
+  gap: 2px;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
 }
