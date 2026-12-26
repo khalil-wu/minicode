@@ -559,7 +559,7 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
     </div></section>
     <section className="settings-group">
       <div className="settings-section-heading">
-        <h3 ref={historyHeading} tabIndex={-1} className="settings-section-title voice-history-title">{tr("最近录音")}</h3>
+        <h2 ref={historyHeading} tabIndex={-1} className="settings-section-title voice-history-title">{tr("最近录音")}</h2>
         <p className="settings-section-description">{history.length === 0 ? (locale === "en-US" ? "No recordings yet" : "还没有录音") : tr("最近 20 段录音保存在这台设备上。")}</p>
       </div>
       <div className="settings-card">
@@ -577,7 +577,7 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
             <button type="button" className="settings-icon-button" aria-label={tr("录音操作")} disabled={busy !== null} onClick={event => setMenu({ record, anchor: event.currentTarget })}><MoreHorizontal size={16} /></button>
           </div>
         </div>)}
-        {recordingId && <div className="voice-history-show-all"><button type="button" className="settings-text-button" disabled={!active} onClick={event => {
+        {recordingId && <div className="voice-history-show-all"><button type="button" className="settings-action-button" disabled={!active} onClick={event => {
           historyHeading.current?.focus({ preventScroll: event.detail > 0 });
           onShowAllRecordings?.();
         }}>{locale === "en-US" ? "Show all recordings" : "显示所有录音"}</button></div>}

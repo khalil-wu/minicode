@@ -452,9 +452,11 @@ it("shows all recordings only when clearing an actual selected-recording view", 
   await screen.findByText("Transcript 21");
   expect(screen.queryByText("Transcript 0")).toBeNull();
   expect(document.querySelectorAll('.voice-history-row[data-selected="true"]')).toHaveLength(1);
-  const heading = screen.getByRole("heading", { name: "最近录音" });
+  const heading = screen.getByRole("heading", { name: "最近录音", level: 2 });
   const focus = vi.spyOn(heading, "focus");
   const all = screen.getByRole("button", { name: "显示所有录音" });
+  expect(all.classList.contains("settings-action-button")).toBe(true);
+  expect(all.closest(".voice-history-show-all")).toBeTruthy();
   fireEvent.click(all, { detail: 1 });
   expect(focus).toHaveBeenCalledWith({ preventScroll: true });
   expect(document.activeElement).toBe(heading);
@@ -463,6 +465,20 @@ it("shows all recordings only when clearing an actual selected-recording view", 
   expect(document.querySelectorAll(".voice-history-row")).toHaveLength(20);
   expect(screen.queryByRole("button", { name: "显示所有录音" })).toBeNull();
   expect(screen.queryByText("Transcript 21")).toBeNull();
+});
+
+it("keeps a missing recording recoverable from the keyboard and lets the history title scroll into view", async () => {
+  recordings = [];
+  const showAll = vi.fn();
+  render(<VoiceSettings recordingId="expired" onShowAllRecordings={showAll} />);
+  const heading = await screen.findByRole("heading", { name: "最近录音", level: 2 });
+  const focus = vi.spyOn(heading, "focus");
+  const button = screen.getByRole("button", { name: "显示所有录音" });
+  button.focus();
+  fireEvent.click(button, { detail: 0 });
+  expect(focus).toHaveBeenCalledWith({ preventScroll: false });
+  expect(document.activeElement).toBe(heading);
+  expect(showAll).toHaveBeenCalledOnce();
 });
 
 it("renders the Advanced collapse row as a standalone compact row, expands on searchTarget or saved toggleHotkey", async () => {

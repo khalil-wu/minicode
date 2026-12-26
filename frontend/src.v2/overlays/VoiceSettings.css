@@ -52,33 +52,24 @@
 
 .voice-history-row[data-selected="true"] .voice-history-transcript { overflow: visible; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .voice-history-show-all { padding: 8px 16px; }
-.voice-history-show-all button,
-.voice-history-show-all .settings-text-button {
-  display: inline-flex;
-  align-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
+/* eG → mIrB.$ compact ghostSecondary, with the settings toolbar dimensions. */
+.voice-history-show-all .settings-action-button {
+  display: flex;
+  color: var(--text-secondary);
   background: transparent;
-  color: var(--codex-link-primary-text, var(--accent-primary));
-  font: inherit;
-  font-size: var(--text-sm);
-  line-height: 18px;
-  cursor: pointer;
 }
-.voice-history-show-all .settings-text-button:hover:not(:disabled) {
-  color: var(--codex-link-primary-text-hover, var(--accent-primary));
-  text-decoration: underline;
+.settings-center-main[data-settings-panel="voice"] .voice-history-show-all .settings-action-button:hover:not(:disabled) {
+  background: var(--codex-background-secondary-ghost-hover);
+  color: var(--text-secondary);
 }
-.voice-history-show-all .settings-text-button:focus-visible {
+.settings-center-main[data-settings-panel="voice"] .voice-history-show-all .settings-action-button:active:not(:disabled) {
+  background: light-dark(color-mix(in oklab, var(--text-primary) 12%, transparent), color-mix(in oklab, var(--text-primary) 16%, transparent));
+}
+.voice-history-show-all .settings-action-button:focus-visible {
   outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
+  outline-offset: 0;
 }
-.voice-history-show-all .settings-text-button:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-.settings-center-main[data-settings-panel="voice"] :is(.voice-realtime-card, .voice-dictionary-entry, .voice-history-row, .voice-history-show-all, .voice-settings-observation) { padding-inline: 0; }
+.settings-center-main[data-settings-panel="voice"] :is(.voice-realtime-card, .voice-dictionary-entry, .voice-history-row, .voice-settings-observation) { padding-inline: 0; }
 .settings-center-main[data-settings-panel="voice"] .voice-settings-error { margin-inline: 0; }
 .settings-center-main[data-settings-panel="voice"] .voice-dictionary-entry:not(:last-child)::after,
 .settings-center-main[data-settings-panel="voice"] .voice-advanced-disclosure .settings-row::after { inset: auto 0 0; }
