@@ -241,7 +241,7 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
   line-height: 1.5;
 }
 
-/* Native IpGD → sGhZ.jl: sidebar-navigation uses a 30px row and text-base; descriptions expand the row. */
+/* mnoz.P sizes the row in text-sm. w3cH.j uses text-base inside it. */
 :root #root .settings-center-tab {
   width: 100%;
   height: 30px !important;
@@ -259,10 +259,15 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
   color: var(--text-primary);
   cursor: pointer;
   font: inherit;
-  font-size: var(--text-base) !important;
+  font-size: var(--text-sm) !important;
   font-weight: var(--font-ui-weight);
-  line-height: 1.5 !important;
+  line-height: calc(1.25 / .875) !important;
   text-align: start;
+}
+
+.settings-center-tab > :is(.settings-center-tab-label, .settings-center-tab-icon, .settings-search-result-copy) {
+  font-size: var(--text-base);
+  line-height: 1.5;
 }
 
 :root #root .settings-center-tab[data-settings-panel] {

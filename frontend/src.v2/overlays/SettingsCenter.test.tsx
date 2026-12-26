@@ -5238,6 +5238,29 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
     });
     expect(document.body.querySelector('button[data-settings-panel="codeReview"] svg[data-source-icon="pull-request-open-light-16"]')).toBeTruthy();
     expect(document.body.querySelector('button[data-settings-panel="fileTypeHandlers"] svg[data-source-icon="document-light-16"]')).toBeTruthy();
+    for (const [tab, glyph, paths] of [
+      ["general", "gear-light-16", 2],
+      ["appearance", "sun-light-16", 9],
+      ["voice", "microphone-light-16", 2],
+      ["config", "terminal-shield-light-16", 3],
+      ["personalization", "personalization-light-16", 3],
+      ["import", "arrow-down-open-base-light-16", 2],
+      ["archived", "archive-light-16", 2],
+      ["storage", "folder-light-20", 1],
+      ["codeReview", "pull-request-open-light-16", 3],
+      ["hooks", "hook-light-16", 1],
+      ["connections", "globe-light-16", 1],
+      ["workspaceGit", "branch-light-16", 1],
+      ["advanced", "dock-light-16", 2],
+      ["worktrees", "arrow-branch-light-16", 2],
+    ] as const) {
+      const icon = document.querySelector<SVGSVGElement>(`button[data-settings-panel="${tab}"] svg`);
+      expect(icon?.dataset.sourceIcon).toBe(glyph);
+      expect(icon?.getAttribute("width")).toBe("16");
+      expect(icon?.getAttribute("height")).toBe("16");
+      expect(icon?.getAttribute("viewBox")).toBe(tab === "storage" ? "0 0 20 20" : "0 0 16 16");
+      expect(icon?.querySelectorAll("path")).toHaveLength(paths);
+    }
     const petSvg = document.body.querySelector<SVGSVGElement>('button[data-settings-panel="pets"] svg');
     expect(petSvg).toBeTruthy();
     expect(petSvg?.getAttribute("width")).toBe("16");
