@@ -63,3 +63,46 @@
   overflow-wrap: anywhere;
   text-wrap: balance;
 }
+
+/* Codex Desktop 26.1218.51550: 250745.c4eaeae9c7.js R60d.v → 860372.ef7d37dcc3.js mIrB.$ / CcBj.C
+   (outline toolbar, font-weight 430; desktop feedback on press/open, web on hover)
+   and 182679.127b0c668f.js Pgyf (icon-2xs text-tertiary). */
+.models-accounts-workspace .settings-center-main .settings-select .mc-select-trigger,
+:root[data-minicode-window-type="electron"] .models-accounts-workspace .settings-center-main .settings-select:not([data-open="true"]) .mc-select-trigger:hover:not(:active) {
+  background: var(--codex-background-neutral-soft-alpha);
+  border-color: var(--codex-border-default);
+  font-weight: var(--font-ui-weight);
+}
+
+.models-accounts-workspace .settings-center-main .settings-select .mc-select-trigger {
+  -webkit-app-region: no-drag;
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+  max-width: 100%;
+  padding: 0 12px;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.models-accounts-workspace .settings-center-main .settings-select .mc-select-trigger:hover:not(:disabled),
+.models-accounts-workspace .settings-center-main .settings-select[data-open="true"] .mc-select-trigger,
+.models-accounts-workspace .settings-center-main .settings-select .mc-select-trigger:active:not(:disabled) {
+  background: var(--codex-background-secondary-ghost-hover);
+  border-color: var(--codex-border-default);
+}
+
+#root .models-accounts-workspace .settings-center-main .settings-select .mc-select-trigger:focus-visible {
+  outline: 2px solid transparent;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--codex-ring-secondary);
+}
+
+.models-accounts-workspace .settings-center-main .settings-select .mc-select-trigger-value {
+  flex: 1 1 auto;
+}
+
+.models-accounts-workspace .settings-center-main .settings-select .mc-select-trigger > svg {
+  flex-shrink: 0;
+  color: var(--codex-text-foreground-tertiary, light-dark(#1a1c1f7e, #ffffff7f));
+}
