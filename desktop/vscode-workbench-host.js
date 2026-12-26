@@ -1552,7 +1552,9 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       // destroyed event. Retain its event owner through final cleanup.
       record.contents = record.view.webContents;
       registerVSCodeWebviewProtocol(record.contents, runtime.sourceRoot, getSessionRequestHandler(record.contents.session));
-      record.contents.on("focus", () => setInputSurface(owner.win, "workbench"));
+      record.contents.on("focus", () => {
+        if (getActiveWebContents(owner.win) === record.contents) setInputSurface(owner.win, "workbench");
+      });
       record.contents.on("render-process-gone", (_event, details) => {
         if (details.reason === "clean-exit" || owner.disposed) return;
         record.rendererFailed = true;

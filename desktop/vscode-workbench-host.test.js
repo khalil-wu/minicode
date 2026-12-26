@@ -3573,6 +3573,23 @@ test("resizing and restoring a mode menu preserve the chat input owner until the
   assert.equal(view.focusCalls, 2);
 });
 
+test("a retained hidden workbench cannot reclaim chat input through a late focus event", async t => {
+  const f = await setup(t);
+  await f.show();
+  const first = f.host.getActiveWebContents(f.owner);
+  f.host.setInputSurface(f.owner, "chat");
+  f.host.resize(f.owner, { ...bounds, width: 0, height: 0 });
+  first.emit("focus");
+  assert.equal(f.host.getInputSurface(f.owner), "chat");
+  await f.show(f.workspaceB);
+  const second = f.host.getActiveWebContents(f.owner);
+  assert.notEqual(first, second);
+  first.emit("focus");
+  assert.equal(f.host.getInputSurface(f.owner), "chat");
+  second.emit("focus");
+  assert.equal(f.host.getInputSurface(f.owner), "workbench");
+});
+
 test("chat focus moves keyboard input from the visible source view to its active parent only", async t => {
   const f = await setup(t);
   await f.show();
