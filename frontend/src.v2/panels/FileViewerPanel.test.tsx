@@ -1306,8 +1306,10 @@ it("W11UI-23 / W10FW7-04..06: supports Show/Hide changes stepper, Ctrl+G Go to L
     fireEvent.contextMenu(tsLines[1]);
     fireEvent.click(await screen.findByRole("menuitem", { name: "查找所有引用" }));
     const tsLspPanel = await screen.findByTestId("file-viewer-lsp-panel");
-    expect(within(tsLspPanel).getByRole("tab", { name: /调用 \(1\)/ })).toBeTruthy();
-    expect(within(tsLspPanel).getByRole("tab", { name: /定义 \(1\)/ })).toBeTruthy();
+    fireEvent.click(within(tsLspPanel).getByRole("tab", { name: "调用" }));
+    expect(within(tsLspPanel).getByRole("status").textContent).toBe("1 条结果");
+    fireEvent.click(within(tsLspPanel).getByRole("tab", { name: "声明" }));
+    expect(within(tsLspPanel).getByRole("status").textContent).toBe("1 条结果");
     expect(seenLspRequests.length).toBe(callsBeforeTs + 1);
     expect(seenLspRequests.at(-1)?.bindingToken).toBeTruthy();
     tsView.unmount();
@@ -1754,7 +1756,8 @@ it("AUDIT261205-FE-009: invalidates late navigation responses on close, newer qu
     });
     const panelB = await screen.findByTestId("file-viewer-lsp-panel");
     expect(panelB.textContent).toContain("beta");
-    expect(within(panelB).getByRole("tab", { name: /调用 \(1\)/ })).toBeTruthy();
+    fireEvent.click(within(panelB).getByRole("tab", { name: "调用" }));
+    expect(within(panelB).getByRole("status").textContent).toBe("1 条结果");
 
     await act(async () => {
       reqSlowA.resolve(
@@ -1770,7 +1773,7 @@ it("AUDIT261205-FE-009: invalidates late navigation responses on close, newer qu
       await Promise.resolve();
     });
     expect(screen.getByTestId("file-viewer-lsp-panel").textContent).toContain("beta");
-    expect(within(panelB).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["全部 (2)", "调用 (1)", "定义 (1)"]);
+    expect(within(panelB).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["全部", "调用", "定义"]);
     expect(openSourceSpy).not.toHaveBeenCalled();
 
     // 3. Slow query C (single definition) -> Tab file path switches to src/b.py -> Late C resolves -> NO jump & NO reopen

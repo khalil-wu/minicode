@@ -315,7 +315,8 @@ describe("AUDIT261205-FE-008/FE-010: file-viewer-extras & FileViewerLspReference
     expect(within(panel).queryAllByRole("tab")).toHaveLength(0);
 
     // Unconfigured warning banner is displayed
-    expect(within(panel).getByRole("status").textContent).toContain("未归属已配置的项目");
+    expect(within(panel).getByRole("status", { name: "" }).textContent).toContain("未归属已配置的项目");
+    expect(within(panel).getByRole("status", { name: "4+" }).textContent).toBe("4+");
 
     // Highlighted marks exist for real code previews, and failed row displays Preview unavailable without a kind badge
     const marks = panel.querySelectorAll("mark.mc-file-viewer-lsp-match");
@@ -363,13 +364,14 @@ describe("AUDIT261205-FE-008/FE-010: file-viewer-extras & FileViewerLspReference
         onClose={onClose}
       />,
     );
-    expect(within(panel).getByRole("tab", { name: /全部 \(4\)/ })).toBeTruthy();
-    expect(within(panel).getByRole("tab", { name: /定义 \(1\)/ })).toBeTruthy();
-    expect(within(panel).getByRole("tab", { name: /写入 \(1\)/ })).toBeTruthy();
-    expect(within(panel).getByRole("tab", { name: /调用 \(1\)/ })).toBeTruthy();
+    expect(within(panel).getByRole("tablist", { name: "引用类型" })).toBeTruthy();
+    expect(within(panel).getByText("Tab").tagName).toBe("KBD");
     expect(within(panel).queryByRole("tab", { name: /读取/ })).toBeNull();
-
-    fireEvent.click(within(panel).getByRole("tab", { name: /调用 \(1\)/ }));
+    for (const [kind, count] of [["全部", 4], ["声明", 1], ["写入", 1], ["调用", 1]] as const) {
+      fireEvent.click(within(panel).getByRole("tab", { name: kind }));
+      expect(within(panel).getByRole("status", { name: count + "+" }).textContent).toBe(count + "+");
+      expect(within(panel).getByRole("tabpanel").querySelectorAll("[data-location-result]")).toHaveLength(count);
+    }
     const visibleRows = panel.querySelectorAll('[data-location-result="true"]');
     expect(visibleRows).toHaveLength(1);
     expect(visibleRows[0].textContent).toContain("return compute_total(items)");
@@ -389,23 +391,59 @@ describe("AUDIT261205-FE-008/FE-010: file-viewer-extras & FileViewerLspReference
     };
     const { rerender } = render(<FileViewerLspReferences {...props} />);
     const tabs = () => screen.getAllByRole("tab").map((tab) => tab.textContent);
-    expect(tabs()).toEqual(["全部 (8)", "alias (2)", "all (1)", "调用 (1)", "定义 (1)", "读取 (1)", "写入 (1)"]);
+    const checkSelection = (name: string, count: number) => {
+      const tab = screen.getByRole("tab", { selected: true });
+      expect(tab.textContent).toBe(name);
+      expect(tab.tabIndex).toBe(0);
+      for (const inactive of screen.getAllByRole("tab", { selected: false })) expect(inactive.tabIndex).toBe(-1);
+      const results = screen.getByRole("tabpanel", { name });
+      expect(results.id).toBe(tab.getAttribute("aria-controls"));
+      expect(results.getAttribute("aria-labelledby")).toBe(tab.id);
+      expect(results.querySelectorAll("[data-location-result]")).toHaveLength(count);
+      expect(screen.getByRole("status").textContent).toBe(count + " 条结果");
+    };
+    expect(tabs()).toEqual(["全部", "alias", "all", "调用", "声明", "读取", "写入"]);
+    checkSelection("全部", 8);
     const order = ["missing", "write", "read", "write", "call", "declaration"];
     rerender(<FileViewerLspReferences {...props} capabilities={{ referenceTypeOrder: order }} />);
-    expect(tabs()).toEqual(["全部 (8)", "写入 (1)", "读取 (1)", "调用 (1)", "定义 (1)", "alias (2)", "all (1)"]);
+    expect(tabs()).toEqual(["全部", "写入", "读取", "调用", "声明", "alias", "all"]);
     const panel = screen.getByTestId("file-viewer-lsp-panel");
-    fireEvent.click(screen.getByRole("tab", { name: "alias (2)" }));
-    expect(panel.querySelectorAll("[data-location-result]")).toHaveLength(2);
-    fireEvent.keyDown(panel, { key: "Tab" });
-    expect(screen.getByRole("tab", { selected: true }).textContent).toBe("all (1)");
-    expect(panel.querySelectorAll("[data-location-result]")).toHaveLength(1);
-    fireEvent.keyDown(panel, { key: "Tab" });
-    expect(panel.querySelectorAll("[data-location-result]")).toHaveLength(8);
-    fireEvent.keyDown(panel, { key: "Tab", shiftKey: true });
-    expect(screen.getByRole("tab", { selected: true }).textContent).toBe("all (1)");
+    for (const type of ["写入", "读取", "调用", "声明", "alias"]) {
+      fireEvent.click(screen.getByRole("tab", { name: type }));
+      checkSelection(type, type === "alias" ? 2 : 1);
+    }
+    for (const [key, shiftKey, name, count] of [
+      ["Tab", false, "all", 1], ["Tab", false, "全部", 8], ["Tab", true, "all", 1],
+      ["Home", false, "全部", 8], ["ArrowRight", false, "写入", 1], ["ArrowLeft", false, "全部", 8],
+      ["ArrowLeft", false, "all", 1], ["ArrowRight", false, "全部", 8], ["End", false, "all", 1],
+    ] as const) {
+      const current = screen.getByRole("tab", { selected: true });
+      expect(fireEvent.keyDown(current, { key, shiftKey })).toBe(false);
+      checkSelection(name, count);
+      expect(document.activeElement).toBe(screen.getByRole("tab", { selected: true }));
+    }
+    for (const modifiers of [{ metaKey: true }, { ctrlKey: true }, { altKey: true }, { isComposing: true }]) {
+      expect(fireEvent.keyDown(panel, { key: "Tab", ...modifiers })).toBe(true);
+      checkSelection("all", 1);
+    }
+    fireEvent.keyDown(panel, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(panel.querySelector("[data-location-result]"));
+    fireEvent.keyDown(document.activeElement!, { key: "Tab" });
+    checkSelection("全部", 8);
+    fireEvent.click(screen.getByRole("tab", { name: "all" }));
     rerender(<FileViewerLspReferences {...props} locations={locations.slice(0, 2)} capabilities={{ referenceTypeOrder: ["write"] }} />);
-    expect(tabs()).toEqual(["全部 (2)", "写入 (1)", "定义 (1)"]);
-    expect(screen.getByRole("tab", { selected: true }).textContent).toBe("全部 (2)");
+    expect(tabs()).toEqual(["全部", "写入", "声明"]);
+    checkSelection("全部", 2);
+    fireEvent.keyDown(panel, { key: "ArrowDown" });
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(panel.querySelectorAll("[data-location-result]")[1]);
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(panel.querySelector("[data-location-result]"));
+    rerender(<FileViewerLspReferences {...props} locations={locations.slice(0, 1)} />);
+    expect(screen.queryByRole("tablist")).toBeNull();
+    expect(screen.queryByText("Tab")).toBeNull();
+    expect(screen.getByRole("status").textContent).toBe("1 条结果");
+    expect(fireEvent.keyDown(panel, { key: "Tab" })).toBe(true);
   });
 
   it("FE-010: respects AbortSignal during cross-file preview hydration", async () => {

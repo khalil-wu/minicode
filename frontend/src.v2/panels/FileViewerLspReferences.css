@@ -4,9 +4,66 @@
 .mc-file-viewer-lsp-title code { font-family:var(--font-mono); color:var(--accent-primary); }
 .mc-file-viewer-lsp-lang { color:var(--text-muted); }
 .mc-file-viewer-lsp-close { display:inline-flex; padding:3px; border:0; border-radius:4px; background:transparent; color:var(--text-muted); cursor:pointer; }
-.mc-file-viewer-lsp-filters { display:flex; flex-wrap:wrap; gap:4px; padding:6px 12px; border-bottom:1px solid var(--border-subtle); background:var(--surface-soft); }
-.mc-file-viewer-lsp-filter-btn { height:22px; padding:0 8px; border:1px solid transparent; border-radius:var(--radius-full); background:transparent; color:var(--text-secondary); font-size:11px; cursor:pointer; }
-.mc-file-viewer-lsp-filter-btn[data-active="true"] { border-color:var(--accent-primary); background:color-mix(in srgb, var(--accent-primary) 14%, transparent); color:var(--text-primary); }
+/* Desktop ep → fdHE search tabs, KiYZ button shortcut and filtered status. */
+.mc-file-viewer-lsp-filters,
+.mc-file-viewer-lsp-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  min-width: 0;
+  user-select: none;
+}
+.mc-file-viewer-lsp-filters {
+  gap: 8px;
+  padding: 8px;
+  border-bottom: 1px solid var(--codex-border-default);
+}
+.mc-file-viewer-lsp-tabs { gap: 1px; }
+.mc-file-viewer-lsp-filter-btn {
+  display: flex;
+  flex: none;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: calc(var(--radius-2xl) - 5px);
+  background: transparent;
+  color: var(--text-tertiary);
+  font: var(--fw-medium, 500) var(--text-base)/1.5 var(--font-ui);
+  cursor: var(--cursor-interaction, pointer);
+}
+.mc-file-viewer-lsp-filter-btn:is([aria-selected="true"], :hover) {
+  background: var(--codex-background-secondary-ghost-hover);
+}
+.mc-file-viewer-lsp-filter-btn[aria-selected="true"] { color: var(--text-primary); }
+.mc-file-viewer-lsp-filter-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.mc-file-viewer-lsp-filters > .mc-file-viewer-lsp-switch-key {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  height: 16px;
+  min-width: 16px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-md);
+  box-shadow: none;
+  background: color-mix(in oklab, currentColor 10%, transparent);
+  color: var(--text-secondary);
+  font: var(--font-ui-weight) var(--text-xs)/16px var(--font-ui);
+}
+.mc-file-viewer-lsp-count {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: auto;
+  padding: 8px 12px;
+  border-top: 1px solid var(--codex-border-default);
+  color: var(--text-secondary);
+  font: var(--font-ui-weight) var(--text-xs)/1.333333 var(--font-ui);
+  user-select: none;
+}
 .mc-file-viewer-lsp-list { overflow-y:auto; max-height:150px; display:grid; }
 .mc-file-viewer-lsp-row { display:flex; align-items:center; gap:8px; padding:6px 12px; border:0; border-bottom:1px solid var(--border-subtle); background:transparent; color:var(--text-primary); font-size:var(--text-xs); text-align:left; cursor:pointer; }
 .mc-file-viewer-lsp-row:hover { background:var(--surface-hover); }

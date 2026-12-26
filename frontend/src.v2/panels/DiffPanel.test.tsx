@@ -1949,7 +1949,8 @@ describe("Source ordinary Diff annotations", () => {
       fireEvent.contextMenu(addedRow!);
       fireEvent.click(await screen.findByRole("menuitem", { name: "查找所有引用" }));
       const lspPanel = await screen.findByTestId("file-viewer-lsp-panel");
-      expect(within(lspPanel).getByRole("tab", { name: /调用 \(1\)/ })).toBeTruthy();
+      fireEvent.click(within(lspPanel).getByRole("tab", { name: "调用" }));
+      expect(within(lspPanel).getByRole("status").textContent).toBe("1 条结果");
       expect(seenBindingTokens[0]).toBeTruthy();
       view.unmount();
     } finally {
@@ -2635,7 +2636,8 @@ describe("Source ordinary Diff annotations", () => {
         );
       });
       const panelAfterB = await screen.findByTestId("file-viewer-lsp-panel");
-      expect(within(panelAfterB).getByRole("tab", { name: /调用 \(1\)/ })).toBeTruthy();
+      fireEvent.click(within(panelAfterB).getByRole("tab", { name: "调用" }));
+      expect(within(panelAfterB).getByRole("status").textContent).toBe("1 条结果");
 
       await act(async () => {
         slowA.resolve(
@@ -2650,9 +2652,9 @@ describe("Source ordinary Diff annotations", () => {
         );
         await Promise.resolve();
       });
-      expect(within(panelAfterB).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["全部 (2)", "调用 (1)", "定义 (1)"]);
+      expect(within(panelAfterB).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["全部", "调用", "定义"]);
       expect(openSourceSpy).not.toHaveBeenCalled();
-      expect(within(screen.getByTestId("file-viewer-lsp-panel")).getByRole("tab", { name: /调用 \(1\)/ })).toBeTruthy();
+      expect(within(screen.getByTestId("file-viewer-lsp-panel")).getByRole("tab", { name: "调用", selected: true })).toBeTruthy();
 
       // 3. FE-009 file switch + FE-010 cross-file preview hydration in DiffPanel
       act(() => {

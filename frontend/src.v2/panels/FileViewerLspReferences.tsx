@@ -1,12 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { AlertTriangle, MessageSquare, X } from "../lib/icons";
 import { useI18n } from "../i18n";
 import {
-  mapLspReferenceType,
   type LspLocationEntry,
   type LspNavMethod,
   type LspQueryStatus,
-  type LspReferenceKind,
 } from "./file-viewer-extras";
 import "./FileViewerLspReferences.css";
 
@@ -43,12 +41,15 @@ function referenceType(entry: LspLocationEntry): string | undefined {
   return entry.kind;
 }
 
-const referenceLabels: Record<LspReferenceKind, [string, string]> = {
-  definition: ["定义", "Definition"],
-  read: ["读取", "Read"],
-  write: ["写入", "Write"],
-  calls: ["调用", "Calls"],
-};
+// 154702.c7580ba5b7.js, ep / eM. Labels use the raw service key, including
+// the distinction between a declaration and a legacy provider's definition.
+const referenceLabels = new Map<string, [string, string]>([
+  ["declaration", ["声明", "Declarations"]],
+  ["definition", ["定义", "Definitions"]],
+  ["read", ["读取", "Reads"]],
+  ["write", ["写入", "Writes"]],
+  ["call", ["调用", "Calls"]],
+]);
 
 export function FileViewerLspReferences({
   method,
@@ -72,6 +73,9 @@ export function FileViewerLspReferences({
   const { locale } = useI18n();
   const isEn = locale === "en-US";
   const [filter, setFilter] = useState("");
+  const tabList = useRef<HTMLDivElement>(null);
+  const resultList = useRef<HTMLDivElement>(null);
+  const panelPrefix = useId();
 
   useEffect(() => {
     setFilter("");
@@ -79,8 +83,7 @@ export function FileViewerLspReferences({
 
   const filterLabel = (type: string): string => {
     if (!type) return isEn ? "All" : "全部";
-    const kind = mapLspReferenceType(type);
-    return kind ? referenceLabels[kind][isEn ? 1 : 0] : type;
+    return referenceLabels.get(type)?.[isEn ? 1 : 0] ?? type;
   };
 
   const methodTitle: Record<LspNavMethod, [string, string]> = {
@@ -90,33 +93,80 @@ export function FileViewerLspReferences({
     references: ["引用", "References"],
   };
 
-  const counts = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const entry of locations) {
-      const type = referenceType(entry);
-      if (type) map.set(type, (map.get(type) ?? 0) + 1);
-    }
-    return map;
-  }, [locations]);
-
   // Codex 154702.c7580ba5b7.js, ep: unknown types follow the configured
   // types in locale order. The empty key is reserved for the unfiltered view.
   const order = capabilities?.referenceTypeOrder;
   const visibleTabs = useMemo(() => {
-    if (method !== "references" || counts.size < 2) return [];
+    if (method !== "references") return [];
+    const types = new Set(locations.map(referenceType).filter((type): type is string => !!type));
+    if (types.size < 2) return [];
     const keys = Array.isArray(order) ? order : [];
     const rank = (type: string) => {
       const index = keys.indexOf(type);
       return index < 0 ? keys.length : index;
     };
-    return ["", ...Array.from(counts.keys()).sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))];
-  }, [method, counts, order]);
+    return ["", ...Array.from(types).sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))];
+  }, [method, locations, order]);
   const showFilterBar = visibleTabs.length > 0;
   const activeFilter = visibleTabs.includes(filter) ? filter : "";
   const filtered = useMemo(
     () => activeFilter ? locations.filter((entry) => referenceType(entry) === activeFilter) : locations,
     [locations, activeFilter],
   );
+
+  const panelId = (index: number) => index === 0 ? panelPrefix : `${panelPrefix}-${index - 1}`;
+  const selectedIndex = visibleTabs.indexOf(activeFilter);
+  const activePanelId = showFilterBar ? panelId(selectedIndex) : undefined;
+  const count = filtered.length.toLocaleString(locale);
+  const countLabel = status === "incomplete" || status === "unconfigured"
+    ? `${count}+`
+    : isEn ? `${count} ${filtered.length === 1 ? "Result" : "Results"}` : `${count} 条结果`;
+
+  const selectFilter = (type: string) => {
+    if (type === activeFilter) return;
+    setFilter(type);
+    if (resultList.current) resultList.current.scrollTop = 0;
+  };
+
+  // ep owns Tab and vertical movement. fdHE handles the horizontal tab list.
+  const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.key === "Escape") {
+      event.stopPropagation();
+      onClose();
+      return;
+    }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      const rows = Array.from(resultList.current?.querySelectorAll<HTMLButtonElement>("[data-location-result]") ?? []);
+      if (!rows.length) return;
+      event.preventDefault();
+      const current = rows.findIndex(row => row === event.target);
+      const next = current + (event.key === "ArrowDown" ? 1 : -1);
+      rows[Math.max(0, Math.min(rows.length - 1, next))].focus();
+      return;
+    }
+    if (!tabList.current) return;
+    const tabs = Array.from(tabList.current.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    let next: number;
+    if (event.key === "Tab") {
+      next = (selectedIndex + (event.shiftKey ? -1 : 1) + tabs.length) % tabs.length;
+    } else {
+      const current = tabs.findIndex(tab => tab === event.target);
+      if (current < 0 || event.shiftKey) return;
+      if (event.key === "Home") next = 0;
+      else if (event.key === "End") next = tabs.length - 1;
+      else if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+        const rtl = getComputedStyle(tabList.current).direction === "rtl";
+        const forward = event.key === (rtl ? "ArrowLeft" : "ArrowRight");
+        next = (current + (forward ? 1 : -1) + tabs.length) % tabs.length;
+      } else return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    selectFilter(visibleTabs[next]);
+    tabs[next].focus();
+    if (event.key === "Tab") tabs[next].scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  };
 
   const statusNotice = !error ? localizedStatusNotice(status, warning, isEn) : "";
 
@@ -160,16 +210,7 @@ export function FileViewerLspReferences({
       aria-label={isEn ? "Code navigation results" : "代码导航结果"}
       data-testid="file-viewer-lsp-panel"
       data-lsp-query-status={status}
-      onKeyDown={(event) => {
-        if (event.key === "Tab" && showFilterBar) {
-          event.preventDefault();
-          const idx = Math.max(0, visibleTabs.indexOf(activeFilter));
-          setFilter(visibleTabs[(idx + (event.shiftKey ? -1 : 1) + visibleTabs.length) % visibleTabs.length]);
-        } else if (event.key === "Escape") {
-          event.stopPropagation();
-          onClose();
-        }
-      }}
+      onKeyDown={handleKeyDown}
     >
       <header className="mc-file-viewer-lsp-header">
         <span className="mc-file-viewer-lsp-title">
@@ -207,24 +248,32 @@ export function FileViewerLspReferences({
           )}
 
           {showFilterBar && (
-            <div className="mc-file-viewer-lsp-filters" role="tablist" aria-label={isEn ? "Reference filter" : "引用分类筛选"}>
-              {visibleTabs.map((kind) => (
-                <button
-                  key={kind}
-                  type="button"
-                  role="tab"
-                  aria-selected={activeFilter === kind}
-                  className="mc-file-viewer-lsp-filter-btn"
-                  data-active={activeFilter === kind ? "true" : undefined}
-                  onClick={() => setFilter(kind)}
-                >
-                  {filterLabel(kind)} ({kind ? counts.get(kind) : locations.length})
-                </button>
-              ))}
+            <div className="mc-file-viewer-lsp-filters">
+              <div ref={tabList} className="mc-file-viewer-lsp-tabs" role="tablist" tabIndex={-1}
+                aria-label={isEn ? "Reference types" : "引用类型"}>
+                {visibleTabs.map((kind, index) => (
+                  <button
+                    key={kind}
+                    id={`${panelId(index)}-tab`}
+                    type="button"
+                    role="tab"
+                    aria-controls={panelId(index)}
+                    aria-selected={activeFilter === kind}
+                    tabIndex={activeFilter === kind ? 0 : -1}
+                    className="mc-file-viewer-lsp-filter-btn"
+                    onClick={() => selectFilter(kind)}
+                  >
+                    {filterLabel(kind)}
+                  </button>
+                ))}
+              </div>
+              <kbd className="mc-file-viewer-lsp-switch-key">Tab</kbd>
             </div>
           )}
 
-          <div className="mc-file-viewer-lsp-list">
+          <div ref={resultList} className="mc-file-viewer-lsp-list"
+            id={activePanelId} role={showFilterBar ? "tabpanel" : undefined}
+            aria-labelledby={activePanelId ? `${activePanelId}-tab` : undefined}>
             {loading && <div className="mc-file-viewer-lsp-state" role="status">{isEn ? "Querying language server…" : "正在查询语言服务器…"}</div>}
             {!loading && filtered.length === 0 && (
               <div className="mc-file-viewer-lsp-state">
@@ -251,7 +300,7 @@ export function FileViewerLspReferences({
               >
                 {entry.kind && (
                   <span className="mc-file-viewer-lsp-kind" data-kind={entry.kind}>
-                    {filterLabel(entry.kind)}
+                    {filterLabel(referenceType(entry) ?? entry.kind)}
                   </span>
                 )}
                 <span className="mc-file-viewer-lsp-path" title={entry.path}>
@@ -261,6 +310,11 @@ export function FileViewerLspReferences({
               </button>
             ))}
           </div>
+          {method === "references" && !loading && filtered.length > 0 && (
+            <div className="mc-file-viewer-lsp-count" role="status" aria-label={countLabel}>
+              {countLabel}
+            </div>
+          )}
         </>
       )}
     </section>
