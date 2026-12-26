@@ -26,14 +26,22 @@ async def _noop(*args, **kwargs):
 
 @pytest.mark.asyncio
 async def test_interrupt_receipt_waits_for_the_owned_handler(session):
+    from backend.ws.handlers import HANDLERS
+
     entered, released = asyncio.Event(), asyncio.Event()
 
     async def dispatch(kind, payload):
         assert kind == "interrupt" and payload["message_id"] == "assistant-owned"
+        return await HANDLERS[kind](session, payload)
+
+    async def cancel(**kwargs):
+        assert kwargs == {"conversation_id": "conv_stop_owner", "reason": "user_interrupted"}
         entered.set()
         await released.wait()
         return True
 
+    session._conversation_streams["conv_stop_owner"] = {"message_id": "assistant-owned"}
+    session.cancel_agent_runs = cancel
     session.command_registry = SimpleNamespace(dispatch=dispatch)
     command = UserCommand(type="interrupt", data={"conversation_id": "conv_stop_owner", "message_id": "assistant-owned"})
     pending = asyncio.create_task(session.command_dispatcher._handle_command_inner(command))
@@ -43,6 +51,7 @@ async def test_interrupt_receipt_waits_for_the_owned_handler(session):
     await pending
     assert session.events[-1].type == "command.result"
     assert session.events[-1].data["command"] == "interrupt"
+    assert session.events[-1].data["level"] == "success" and len(session.events) == 1
 
 
 @pytest_asyncio.fixture
@@ -323,11 +332,14 @@ async def test_interrupt_message_fence_preserves_new_input_on_duplicate_stop(ses
 
 
 @pytest.mark.asyncio
-async def test_late_stop_after_terminal_does_not_pause_followups(session):
+@pytest.mark.parametrize("terminal_fenced", [False, True])
+async def test_late_stop_after_terminal_does_not_pause_followups(session, terminal_fenced):
     manager = session.run_manager
     manager.enqueue_user_message("conv_stop_owner", _command("follow up", "queued"))
-    session._conversation_streams["conv_stop_owner"] = {"message_id": "done", "terminal_fenced": True}
-    await handle_interrupt_command(session, {"conversation_id": "conv_stop_owner", "message_id": "done"})
+    session._conversation_streams["conv_stop_owner"] = {"message_id": "done", "terminal_fenced": terminal_fenced}
+    await handle_interrupt_command(session, {"conversation_id": "conv_stop_owner", "message_id": "done"},
+                                   reply_to="interrupt")
+    assert [event.data["level"] for event in session.events if event.type == "command.result"] == ["error"]
     assert not manager.user_queue_paused("conv_stop_owner")
     assert manager.dequeue_user_message("conv_stop_owner") is not None
 

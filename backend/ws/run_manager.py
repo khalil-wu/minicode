@@ -1668,6 +1668,12 @@ class SessionRunManager:
         reason: str = "run_cancelled",
     ) -> bool:
         target_conversation_id = str(conversation_id or "").strip()
+        # A retained stream snapshot can outlive the registered task. A late
+        # Stop must not persist a queue pause or clear another pending prompt.
+        if reason == "user_interrupted" and target_conversation_id:
+            target = self.run_tasks.get(target_conversation_id)
+            if target is None or target.done():
+                return False
         target_ids = [target_conversation_id] if target_conversation_id else list(self.run_tasks.keys())
 
         cancelled_any = False
