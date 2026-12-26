@@ -15,7 +15,7 @@ import re
 import shutil
 import sys
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Callable, Coroutine
 from uuid import uuid4
 
@@ -47,6 +47,25 @@ _BUILTIN_SYSTEM_LSP_SERVERS: dict[str, tuple[str, str, tuple[str, ...]]] = {
     "swift": ("sourcekit-lsp", "sourcekit-lsp", ()),
     "latex": ("texlab", "texlab", ()),
 }
+
+
+# Codex early-bootstrap-601-123723b3f74b8be0.js, service registrations
+# and the capabilities published after initialize. MiniCode's TypeScript
+# adapter also exposes tsserver through typescript-language-server.
+_REFERENCE_TYPE_SERVERS = frozenset({
+    "jdtls", "kotlin-lsp", "ty", "rust-analyzer", "sourcekit-lsp",
+    "typescript", "typescript-language-server",
+})
+
+
+def _supports_references(capabilities: dict[str, Any]) -> bool:
+    provider = capabilities.get("referencesProvider")
+    return provider is True or isinstance(provider, dict)
+
+
+def _set_reference_type_order(capabilities: dict[str, Any], server_id: str) -> None:
+    if server_id in _REFERENCE_TYPE_SERVERS and _supports_references(capabilities):
+        capabilities.setdefault("referenceTypeOrder", ["read", "write", "call", "declaration"])
 
 
 def normalize_editor_server_language(language: str) -> str:
@@ -836,6 +855,7 @@ class EditorLanguageServers:
                 if executor is None:
                     resolved = resolve_editor_language_server_binary(server_language, workspace_root=root)
                     backend_kind = str(resolved.get("backend_kind") or "lsp")
+                    server_id = str(resolved.get("server_id") or "")
                     if resolved.get("custom") or server_language in _BUILTIN_SYSTEM_LSP_SERVERS:
                         command = resolved["command"]
                         if not command:
@@ -912,6 +932,7 @@ class EditorLanguageServers:
                 else:
                     from backend.lsp.executor_editor import ExecutorEditorLSPClient
                     client = ExecutorEditorLSPClient(executor, server_spec)
+                    server_id = PureWindowsPath(server_spec.argv[0]).stem
                     settings = server_spec.settings if server_spec.settings is not None else (
                         {"python": {"analysis": {"diagnosticMode": "openFilesOnly", "typeCheckingMode": "basic"}}}
                         if server_language == "python" else
@@ -923,6 +944,7 @@ class EditorLanguageServers:
                 async def start_client():
                     try:
                         await client.start()
+                        _set_reference_type_order(client.capabilities, server_id)
                     except BaseException:
                         # LSPClient.start reports whether its runner completed
                         # cleanup. Retain unconfirmed launches for release/retry.
@@ -1193,7 +1215,7 @@ class EditorLanguageServers:
                 result = []
                 response_status = "unsupported"
             elif method == "references":
-                if client.capabilities and not client.capabilities.get("referencesProvider"):
+                if client.capabilities and not _supports_references(client.capabilities):
                     result = []
                     response_status = "unsupported"
                 elif isinstance(client, TSServerClient):

@@ -1742,6 +1742,7 @@ it("AUDIT261205-FE-009: invalidates late navigation responses on close, newer qu
         new Response(
           JSON.stringify({
             status: "success",
+            capabilities: { referenceTypeOrder: ["call"] },
             result: [
               { uri: "file:///proj/src/a.py", range: { start: { line: 0, character: 4 }, end: { line: 0, character: 8 } }, referenceType: "definition" },
               { uri: "file:///proj/src/a.py", range: { start: { line: 2, character: 11 }, end: { line: 2, character: 15 } }, referenceType: "call" },
@@ -1760,6 +1761,7 @@ it("AUDIT261205-FE-009: invalidates late navigation responses on close, newer qu
         new Response(
           JSON.stringify({
             status: "success",
+            capabilities: { referenceTypeOrder: ["definition"] },
             result: [{ uri: "file:///proj/src/stale_override.py", range: { start: { line: 9, character: 0 }, end: { line: 9, character: 5 } } }],
           }),
           { status: 200 },
@@ -1768,6 +1770,7 @@ it("AUDIT261205-FE-009: invalidates late navigation responses on close, newer qu
       await Promise.resolve();
     });
     expect(screen.getByTestId("file-viewer-lsp-panel").textContent).toContain("beta");
+    expect(within(panelB).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["全部 (2)", "调用 (1)", "定义 (1)"]);
     expect(openSourceSpy).not.toHaveBeenCalled();
 
     // 3. Slow query C (single definition) -> Tab file path switches to src/b.py -> Late C resolves -> NO jump & NO reopen

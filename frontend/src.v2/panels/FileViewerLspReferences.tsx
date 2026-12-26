@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, MessageSquare, X } from "../lib/icons";
 import { useI18n } from "../i18n";
-import type {
-  LspLocationEntry,
-  LspNavMethod,
-  LspQueryStatus,
-  LspReferenceFilter,
+import {
+  mapLspReferenceType,
+  type LspLocationEntry,
+  type LspNavMethod,
+  type LspQueryStatus,
+  type LspReferenceKind,
 } from "./file-viewer-extras";
 
 function localizedStatusNotice(status: LspQueryStatus | undefined, warning: string | undefined, isEn: boolean): string {
@@ -22,6 +23,32 @@ function localizedStatusNotice(status: LspQueryStatus | undefined, warning: stri
   return warning || "";
 }
 
+export interface LspNavigationPanel {
+  method: LspNavMethod;
+  symbolName: string;
+  loading: boolean;
+  error: string;
+  status?: LspQueryStatus;
+  warning?: string;
+  capabilities?: Record<string, unknown>;
+  locations: LspLocationEntry[];
+}
+
+// Use the server's exact key. Older entries carry only the display kind.
+function referenceType(entry: LspLocationEntry): string | undefined {
+  if (entry.referenceType) return entry.referenceType;
+  if (entry.kind === "definition") return "declaration";
+  if (entry.kind === "calls") return "call";
+  return entry.kind;
+}
+
+const referenceLabels: Record<LspReferenceKind, [string, string]> = {
+  definition: ["定义", "Definition"],
+  read: ["读取", "Read"],
+  write: ["写入", "Write"],
+  calls: ["调用", "Calls"],
+};
+
 export function FileViewerLspReferences({
   method,
   symbolName,
@@ -30,40 +57,29 @@ export function FileViewerLspReferences({
   error,
   status,
   warning,
+  capabilities,
   locations,
   onSelectLocation,
   onFixInChat,
   onClose,
-}: {
-  method: LspNavMethod;
-  symbolName: string;
+}: LspNavigationPanel & {
   language: string;
-  loading: boolean;
-  error: string;
-  status?: LspQueryStatus;
-  warning?: string;
-  locations: LspLocationEntry[];
   onSelectLocation: (entry: LspLocationEntry) => void;
   onFixInChat: () => void;
   onClose: () => void;
 }) {
   const { locale } = useI18n();
   const isEn = locale === "en-US";
-  const [filter, setFilter] = useState<LspReferenceFilter>("all");
+  const [filter, setFilter] = useState("");
 
   useEffect(() => {
-    setFilter("all");
-  }, [method, symbolName]);
+    setFilter("");
+  }, [method, symbolName, loading]);
 
-  const filterLabel = (kind: LspReferenceFilter): string => {
-    const map: Record<LspReferenceFilter, [string, string]> = {
-      all: ["全部", "All"],
-      definition: ["定义", "Definition"],
-      read: ["读取", "Read"],
-      write: ["写入", "Write"],
-      calls: ["调用", "Calls"],
-    };
-    return isEn ? map[kind][1] : map[kind][0];
+  const filterLabel = (type: string): string => {
+    if (!type) return isEn ? "All" : "全部";
+    const kind = mapLspReferenceType(type);
+    return kind ? referenceLabels[kind][isEn ? 1 : 0] : type;
   };
 
   const methodTitle: Record<LspNavMethod, [string, string]> = {
@@ -74,35 +90,30 @@ export function FileViewerLspReferences({
   };
 
   const counts = useMemo(() => {
-    const map: Record<LspReferenceFilter, number> = {
-      all: locations.length,
-      definition: 0,
-      read: 0,
-      write: 0,
-      calls: 0,
-    };
-    for (const loc of locations) {
-      if (loc.kind) {
-        map[loc.kind] += 1;
-      }
+    const map = new Map<string, number>();
+    for (const entry of locations) {
+      const type = referenceType(entry);
+      if (type) map.set(type, (map.get(type) ?? 0) + 1);
     }
     return map;
   }, [locations]);
 
-  const availableKinds = useMemo(
-    () => (["definition", "read", "write", "calls"] as const).filter((kind) => counts[kind] > 0),
-    [counts],
-  );
-  const showFilterBar = method === "references" && availableKinds.length > 1;
-  const visibleTabs = useMemo<readonly LspReferenceFilter[]>(
-    () => (showFilterBar ? ["all", ...availableKinds] : []),
-    [showFilterBar, availableKinds],
-  );
-  const activeFilter: LspReferenceFilter =
-    showFilterBar && (filter === "all" || availableKinds.includes(filter)) ? filter : "all";
-
+  // Codex 154702.c7580ba5b7.js, ep: unknown types follow the configured
+  // types in locale order. The empty key is reserved for the unfiltered view.
+  const order = capabilities?.referenceTypeOrder;
+  const visibleTabs = useMemo(() => {
+    if (method !== "references" || counts.size < 2) return [];
+    const keys = Array.isArray(order) ? order : [];
+    const rank = (type: string) => {
+      const index = keys.indexOf(type);
+      return index < 0 ? keys.length : index;
+    };
+    return ["", ...Array.from(counts.keys()).sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))];
+  }, [method, counts, order]);
+  const showFilterBar = visibleTabs.length > 0;
+  const activeFilter = visibleTabs.includes(filter) ? filter : "";
   const filtered = useMemo(
-    () => (activeFilter === "all" ? locations : locations.filter((loc) => loc.kind === activeFilter)),
+    () => activeFilter ? locations.filter((entry) => referenceType(entry) === activeFilter) : locations,
     [locations, activeFilter],
   );
 
@@ -149,7 +160,7 @@ export function FileViewerLspReferences({
       data-testid="file-viewer-lsp-panel"
       data-lsp-query-status={status}
       onKeyDown={(event) => {
-        if (event.key === "Tab" && showFilterBar && visibleTabs.length > 0) {
+        if (event.key === "Tab" && showFilterBar) {
           event.preventDefault();
           const idx = Math.max(0, visibleTabs.indexOf(activeFilter));
           setFilter(visibleTabs[(idx + (event.shiftKey ? -1 : 1) + visibleTabs.length) % visibleTabs.length]);
@@ -206,7 +217,7 @@ export function FileViewerLspReferences({
                   data-active={activeFilter === kind ? "true" : undefined}
                   onClick={() => setFilter(kind)}
                 >
-                  {filterLabel(kind)} ({counts[kind]})
+                  {filterLabel(kind)} ({kind ? counts.get(kind) : locations.length})
                 </button>
               ))}
             </div>
