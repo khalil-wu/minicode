@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { X } from "../lib/icons";
-import { SettingsSourceIcon } from "./SettingsSourceIcon";
+import { CopyDocument, DownloadIcon } from "../lib/codex-source-icons";
 import { copyText } from "../lib/clipboard";
 import { canImportThemeString, exportThemeString, parseThemeString, type CodeThemeAppearance } from "../lib/theme-sharing";
 import type { AppearanceVariant } from "../lib/appearance-colors";
@@ -118,9 +118,9 @@ export function AppearanceThemeSharing({ variant, snapshot, onImport, active = t
   };
   return <div className="appearance-theme-sharing">
     <button ref={trigger} type="button" className="appearance-theme-share-button" aria-label={importLabel} title={importLabel}
-      onClick={() => setOpen(true)}><SettingsSourceIcon icon="themeImport" size={20} /></button>
+      onClick={() => setOpen(true)}><DownloadIcon size={16} aria-hidden="true" /></button>
     <button type="button" className="appearance-theme-share-button" aria-label={copyLabel} title={copyLabel}
-      onClick={() => { void copyText(exampleValue, t("{variant}主题", { variant: variantLabel }), t("已复制{variant}主题", { variant: variantLabel })); }}><SettingsSourceIcon icon="themeCopy" size={20} /></button>
+      onClick={() => { void copyText(exampleValue, t("{variant}主题", { variant: variantLabel }), t("已复制{variant}主题", { variant: variantLabel })); }}><CopyDocument size={16} aria-hidden="true" /></button>
     {active && open && <ThemeImportDialog key={variant} variant={variant} exampleValue={exampleValue} onClose={close} onSubmit={submit}
       value={value} onValueChange={setValue} pending={pending} trigger={trigger} />}
   </div>;

@@ -29,6 +29,11 @@ function SettingsTrap({ children }: { children: ReactNode }) {
 
 it("copies the current complete theme using the existing clipboard action", () => {
   render(<AppearanceThemeSharing variant="light" snapshot={snapshot} onImport={vi.fn()} />);
+  for (const [label, artwork] of [["导入浅色主题", "arrow-down-open-base-light-16"], ["复制浅色主题", "square-on-square-light-16"]]) {
+    const icon = screen.getByRole("button", { name: label }).querySelector("svg")!;
+    expect(icon.getAttribute("data-source-icon")).toBe(artwork);
+    expect(icon.getAttribute("width")).toBe("16");
+  }
   fireEvent.click(screen.getByRole("button", { name: "复制浅色主题" }));
   expect(mocks.copyText).toHaveBeenCalledWith(exportThemeString(snapshot, "light"), "浅色主题", "已复制浅色主题");
 });
