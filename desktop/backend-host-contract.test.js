@@ -1483,6 +1483,27 @@ test("FE-004 Save As cannot acknowledge changes after export", (t) => {
 });
 
 for (const [format, sep] of [["csv", ","], ["tsv", "\t"]]) {
+  test("FE-006 saves edited formulas and exports their computed values in " + format, (t) => {
+    const host = require("./artifact-session-host").createArtifactSessionHost();
+    t.after(() => host.dispose());
+    const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "formula-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const filePath = path.join(dir, "calc." + format);
+    fs.writeFileSync(filePath, "4" + sep + "=A1+1");
+    const open = () => host.createSession({ artifactType: "spreadsheet", filePath }).sessionId;
+    const sessionId = open();
+    host.applyOps({ sessionId, ops: [
+      { type: "cell.set", cell: "B1", formula: "=A1+2" },
+      { type: "cell.set", cell: "C1", value: "=B1+1" },
+    ] });
+    host.markSaved({ sessionId });
+    assert.equal(fs.readFileSync(filePath, "utf8"), ["4", "=A1+2", "=B1+1"].join(sep));
+    const restored = open();
+    host.applyOps({ sessionId: restored, ops: [{ type: "cell.set", cell: "A1", value: 7 }] });
+    const out = host.exportSession({ sessionId: restored, format });
+    assert.equal(Buffer.from(out.dataBase64, "base64").toString(), ["7", "9", "10"].join(sep));
+  });
+
   test("FE-006 exports the selected sheet without rounding identifiers or saving " + format, (t) => {
     const host = require("./artifact-session-host").createArtifactSessionHost();
     t.after(() => host.dispose());
