@@ -59,7 +59,7 @@ import { WorkspaceSearchPanel } from "../panels/WorkspaceSearchPanel";
 import { currentFileWorkspaceOwner, fileWorkspaceScope, searchFileWorkspace } from "../protocol/file-workspace";
 import { searchWorkspaceText, type WorkspaceSearchFile } from "../protocol/workspace-search";
 import { openWorkspaceSourceFile } from "../workspace/openWorkspaceFolder";
-import { fsSearchFiles, isDesktop, pickDirectory } from "../desktop/runtime";
+import { fsSearchFiles, isDesktop, pickDirectory, subscribeRuntimeUpdates } from "../desktop/runtime";
 import { browserOwnerId, readBrowserWorkbench, writeBrowserWorkbench } from "../stores/browser-workbench";
 import {
   readFileMaskHistory,
@@ -107,6 +107,7 @@ import "./CommandPalette.css";
 import "./UnifiedSearchDialog.css";
 
 const EMPTY_CONVERSATIONS: never[] = [];
+const skipHostSubscription = () => () => {};
 
 interface PaletteAction {
   id: string;
@@ -276,20 +277,24 @@ const CommandPaletteActions = ({
   const [recentSearches, setRecentSearches] = useState<string[]>(() => readRecentSearches());
   const [fileMask, setFileMask] = useState("");
   const [maskHistory, setMaskHistory] = useState<string[]>(() => readFileMaskHistory());
-  const [searchFolder, setSearchFolder] = useState(workingDirectory);
-  const [scopeFileHits, setScopeFileHits] = useState<Array<{ path: string; name: string }>>([]);
-  const [scopeTextHits, setScopeTextHits] = useState<WorkspaceSearchFile[]>([]);
-  const [scopeSearchLoading, setScopeSearchLoading] = useState(false);
+  const [searchFolder, setSearchFolder] = useState<{ owner: string; path: string } | null>(null);
+  // A pending query has no result yet. An empty array is a completed search.
+  const [scopeFileHits, setScopeFileHits] = useState<Array<{ path: string; name: string }> | null>(null);
+  const [scopeTextHits, setScopeTextHits] = useState<WorkspaceSearchFile[] | null>(null);
   const [scopeSearchError, setScopeSearchError] = useState("");
   const inputRef = useRef<HTMLInputElement | null>(null);
   const scopeTabsRef = useRef<HTMLDivElement | null>(null);
   const maskInputRef = useRef<HTMLInputElement | null>(null);
   const availableSkills = useAppStore((s) => s.availableSkills);
   const isConnected = useAppStore((s) => s.isConnected);
-  const effectiveSearchRoot = searchFolder.trim() || workingDirectory.trim();
-  useEffect(() => {
-    setSearchFolder((current) => current || workingDirectory);
-  }, [workingDirectory]);
+  const currentHostId = useSyncExternalStore(
+    commandPaletteOpen && isDesktop() ? subscribeRuntimeUpdates : skipHostSubscription,
+    () => currentSearchHost().hostId,
+  );
+  const searchOwner = JSON.stringify([currentHostId, conversationId, workingDirectory]);
+  const effectiveSearchRoot = searchFolder?.owner === searchOwner ? searchFolder.path : workingDirectory.trim();
+  const searchFiles = commandPaletteOpen && !!effectiveSearchRoot && (paletteScope === "files" || paletteScope === "images");
+  const searchText = commandPaletteOpen && !!effectiveSearchRoot && !!query.trim() && (paletteScope === "text" || paletteScope === "code");
   useEffect(() => {
     if (!commandPaletteOpen) {
       setPaletteScope("all");
@@ -297,17 +302,15 @@ const CommandPaletteActions = ({
     }
   }, [commandPaletteOpen]);
   useEffect(() => {
-    if (!commandPaletteOpen || (paletteScope !== "files" && paletteScope !== "images") || !effectiveSearchRoot) {
-      setScopeFileHits([]);
-      return;
-    }
+    setScopeFileHits(null);
+    if (!searchFiles) return;
     let cancelled = false;
     const controller = new AbortController();
-    setScopeSearchLoading(true);
-    setScopeSearchError("");
     const timer = window.setTimeout(() => {
       const load = async () => {
         try {
+          // Both workspace search endpoints require a nonempty query. The native picker accepts an empty one.
+          if (!query.trim() && (isConnected || conversationId)) return [];
           if (isConnected) {
             const owner = currentFileWorkspaceOwner(useAppStore.getState());
             const response = await searchFileWorkspace({ ...owner, browserRoot: effectiveSearchRoot }, query.trim(), controller.signal);
@@ -317,7 +320,7 @@ const CommandPaletteActions = ({
             }));
             return (paletteScope === "images" ? items.filter((e) => IMAGE_EXT_RE.test(e.path)) : items).slice(0, 30);
           }
-          const local = await fsSearchFiles(effectiveSearchRoot, query.trim(), 50);
+          const local = await fsSearchFiles(effectiveSearchRoot, query.trim(), 50, "file", controller.signal);
           const mapped = local.map((e) => ({ path: e.path, name: e.name }));
           return (paletteScope === "images" ? mapped.filter((e) => IMAGE_EXT_RE.test(e.path)) : mapped).slice(0, 30);
         } catch {
@@ -325,25 +328,17 @@ const CommandPaletteActions = ({
         }
       };
       void load().then((hits) => {
-        if (!cancelled) {
-          setScopeFileHits(hits);
-          setScopeSearchLoading(false);
-        }
+        if (!cancelled) setScopeFileHits(hits);
       });
     }, 100);
     return () => { cancelled = true; window.clearTimeout(timer); controller.abort(); };
-  }, [commandPaletteOpen, paletteScope, effectiveSearchRoot, query, isConnected]);
+  }, [searchFiles, paletteScope, effectiveSearchRoot, searchOwner, conversationId, query, isConnected]);
   useEffect(() => {
-    if (!commandPaletteOpen || (paletteScope !== "text" && paletteScope !== "code") || !query.trim() || !effectiveSearchRoot) {
-      setScopeTextHits([]);
-      setScopeSearchError("");
-      if (paletteScope === "text" || paletteScope === "code") setScopeSearchLoading(false);
-      return;
-    }
+    setScopeTextHits(null);
+    setScopeSearchError("");
+    if (!searchText) return;
     let cancelled = false;
     const controller = new AbortController();
-    setScopeSearchLoading(true);
-    setScopeSearchError("");
     const activeMask = paletteScope === "code" ? (fileMask.trim() || CODE_MASK_DEFAULT) : fileMask;
     if (fileMask.trim()) setMaskHistory(rememberFileMask(fileMask));
     const timer = window.setTimeout(() => {
@@ -356,21 +351,17 @@ const CommandPaletteActions = ({
         owner.conversationId ? owner : undefined,
       )
         .then((result) => {
-          if (!cancelled) {
-            setScopeTextHits(result.files ?? []);
-            setScopeSearchLoading(false);
-          }
+          if (!cancelled) setScopeTextHits(result.files ?? []);
         })
         .catch((reason) => {
           if (!cancelled && !controller.signal.aborted) {
             setScopeTextHits([]);
             setScopeSearchError(reason instanceof Error ? reason.message : String(reason));
-            setScopeSearchLoading(false);
           }
         });
     }, 150);
     return () => { cancelled = true; window.clearTimeout(timer); controller.abort(); };
-  }, [commandPaletteOpen, paletteScope, effectiveSearchRoot, query, fileMask]);
+  }, [searchText, paletteScope, effectiveSearchRoot, searchOwner, query, fileMask]);
   const [activeIdx, setActiveIdx] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
   const activeOptionRef = useRef<HTMLButtonElement | null>(null);
@@ -380,11 +371,12 @@ const CommandPaletteActions = ({
   const paneFocusRef = useRef<{ kind: "chat" | "editor"; slotId: string; scope: string } | null>(null);
   const pendingEditorCommandRef = useRef<{ scope: string; workspaceRoot: string; path: string; commandId: string; slotId: string | null } | null>(null);
   const trimmedQuery = query.trim().toLowerCase();
-  const searchChatBodies = !desktopSearch || paletteScope === "chats"
-    || (paletteScope === "all" && (trimmedQuery.length >= 3 || /^\p{Script=Han}{2}$/u.test(trimmedQuery)));
+  const searchChatBodies = paletteScope === "chats"
+    || (paletteScope === "all" && (!desktopSearch || trimmedQuery.length >= 3 || /^\p{Script=Han}{2}$/u.test(trimmedQuery)));
   const bodySearch = useConversationSearch({
     query, enabled: commandPaletteOpen && globalSearchEnabled && !themePageActive && searchChatBodies, includeCrossHost: true,
   });
+  const searchLoading = bodySearch.loading || (searchFiles && scopeFileHits === null) || (searchText && scopeTextHits === null);
   // Closing the palette never dismisses a pending approval; the approval lives
   // in the composer. Esc and outside clicks must return to it.
   const closePaletteIfIdle = () => {
@@ -505,7 +497,6 @@ const CommandPaletteActions = ({
     run: () => runRuntimeSlashCommand(command.commandLine),
   }));
 
-  const currentHostId = currentSearchHost().hostId;
   const conversationCandidates = conversations.filter(
     (c) => !c.ephemeral && !c.archived && !c.attachedToThreadId && c.conversationType !== "side_chat",
   );
@@ -1179,7 +1170,7 @@ const CommandPaletteActions = ({
   const scopedExtraActions: PaletteAction[] = (() => {
     if (!commandPaletteOpen || paletteScope === "all" || paletteScope === "chats" || paletteScope === "actions") return [];
     if (paletteScope === "files" || paletteScope === "images") {
-      return scopeFileHits.map((hit) => ({
+      return (scopeFileHits ?? []).map((hit) => ({
         id: `scope-${paletteScope}:${hit.path}`,
         label: hit.name,
         preview: hit.path,
@@ -1190,7 +1181,7 @@ const CommandPaletteActions = ({
     }
     if (paletteScope === "text" || paletteScope === "code") {
       const results: PaletteAction[] = [];
-      for (const file of scopeTextHits) {
+      for (const file of scopeTextHits ?? []) {
         for (const match of file.matches.slice(0, 5)) {
           results.push({
             id: `scope-${paletteScope}:${file.path}:${match.line}:${match.column}`,
@@ -1272,7 +1263,7 @@ const CommandPaletteActions = ({
       }); },
     })),
   ] : [];
-  const showSuggestions = desktopSearch && !themePageActive && paletteScope === "all" && !trimmedQuery;
+  const showSuggestions = commandPaletteOpen && desktopSearch && !themePageActive && paletteScope === "all" && !trimmedQuery;
   // Subscribe only while showing recents. A later workspace switch must invalidate the old result.
   const recentSource = useAppStore(useShallow(state => showSuggestions ? {
     workingDirectory: state.workingDirectory, conversationId: state.conversationId,
@@ -1391,7 +1382,8 @@ const CommandPaletteActions = ({
     if (index < 0) return;
     e.preventDefault();
     e.stopPropagation();
-    if (trimmedQuery || !recentConversationActions[index]) return;
+    // The standard desktop search shows project names. It has no numbered chat slots.
+    if (desktopSearch || trimmedQuery || !filtered.includes(recentConversationActions[index])) return;
     recentConversationActions[index].run();
     useAppStore.setState({ commandPaletteOpen: false, commandPaletteInitialQuery: "" });
   };
@@ -1559,7 +1551,13 @@ const CommandPaletteActions = ({
               className="command-palette-folder-chip"
               onClick={() => {
                 if (isDesktop()) {
-                  void pickDirectory().then((picked) => { if (picked) setSearchFolder(picked); });
+                  void pickDirectory().then(picked => {
+                    const state = useAppStore.getState();
+                    if (picked && state.commandPaletteOpen && state.conversationId === conversationId
+                      && state.workingDirectory === workingDirectory && currentSearchHost().hostId === currentHostId) {
+                      setSearchFolder({ owner: searchOwner, path: picked });
+                    }
+                  });
                 }
               }}
             >
@@ -1568,8 +1566,8 @@ const CommandPaletteActions = ({
           </div>
         )}
         <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
-          {bodySearch.loading
-            ? (locale === "en-US" ? "Searching…" : "正在搜索…")
+          {searchLoading || bodySearch.error || scopeSearchError
+            ? null
             : filtered.length === 0
               ? (locale === "en-US" ? "No matching results" : "没有匹配结果")
               : (locale === "en-US"
@@ -1590,7 +1588,7 @@ const CommandPaletteActions = ({
             if (list.scrollHeight - list.scrollTop - list.clientHeight < 80) bodySearch.loadMore();
           }}
         >
-          {filtered.length === 0 && !bodySearch.loading && !bodySearch.error ? (
+          {filtered.length === 0 && !searchLoading && !bodySearch.error && !scopeSearchError ? (
             <div className="command-palette-state">
               {tr("没有匹配结果 — 试试其他关键词，或按 Esc 关闭")}</div>
           ) : (
@@ -1650,7 +1648,7 @@ const CommandPaletteActions = ({
               </Fragment>
             ))
           )}
-          {(bodySearch.loading || scopeSearchLoading) && <div role="status" className="command-palette-state">{tr("正在搜索…")}</div>}
+          {searchLoading && <div role="status" className="command-palette-state">{tr("正在搜索…")}</div>}
           {(bodySearch.error || scopeSearchError) && (
             <div role="alert" style={{ padding: "8px 16px", color: "var(--text-secondary)", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
               <span>{scopeSearchError || bodySearch.error}</span>
