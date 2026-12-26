@@ -36,10 +36,6 @@
   font-weight: 400;
 }
 
-.file-type-handlers-section > .settings-row {
-  padding-inline: 0;
-}
-
 [data-file-viewer-extension] .settings-row-description [role="alert"] {
   color: var(--color-text-danger);
 }
