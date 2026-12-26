@@ -372,6 +372,49 @@ describe("FileTypeHandlersTab UI & persistence", () => {
     }
   });
 
+  it.each(["registry failure", "workspace change"])("isolates an open viewer menu through %s and recovery", async scenario => {
+    const { runtimeCapabilities, workingDirectory } = useAppStore.getState();
+    const catalog = (viewer: PluginFileViewer): PluginViewerCatalog => ({ hostId: "local", fileViewers: [viewer], urlViewers: [] });
+    let resolve!: (value: PluginViewerCatalog) => void;
+    let reject!: (reason: Error) => void;
+    const pending = new Promise<PluginViewerCatalog>((ok, fail) => { resolve = ok; reject = fail; });
+    const load = vi.fn(async (_payload?: Record<string, unknown>) => catalog(BETA_VIEWER))
+      .mockResolvedValueOnce(catalog(ALPHA_VIEWER))
+      .mockReturnValueOnce(pending);
+    const { stub } = createDesktopStub({ catalogs: { local: load } });
+    const panel = render(<LanguageProvider locale="zh-CN"><FileTypeHandlersTab /></LanguageProvider>);
+    try {
+      fireEvent.click(await screen.findByRole("button", { name: /^选择 \.tsv 文件的查看器/ }));
+      const alpha = await screen.findByRole("menuitemradio", { name: "Sheet Alpha" });
+      if (scenario === "registry failure") {
+        act(() => useAppStore.setState({ runtimeCapabilities: {
+          ...runtimeCapabilities, mcp_registry_version: (runtimeCapabilities?.mcp_registry_version ?? 0) + 1,
+        } }));
+        await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+        expect(alpha.isConnected).toBe(true);
+        await act(async () => reject(new Error("registry offline")));
+        expect((await screen.findByRole("alert")).textContent).toContain("文件处理程序加载失败");
+        expect(screen.queryByText(".tsv")).toBeNull();
+        expect(screen.queryByRole("menu")).toBeNull();
+        fireEvent.click(screen.getByRole("button", { name: "重试" }));
+      } else {
+        act(() => useAppStore.setState({ workingDirectory: "/work-b" }));
+        await waitFor(() => expect(load).toHaveBeenCalledWith(expect.objectContaining({ workspace_root: "/work-b" })));
+        expect(screen.queryByText(".tsv")).toBeNull();
+        expect(screen.queryByRole("menu")).toBeNull();
+        await act(async () => resolve(catalog(BETA_VIEWER)));
+      }
+      fireEvent.click(await screen.findByRole("button", { name: /^选择 \.csv 文件的查看器/ }));
+      expect(await screen.findByRole("menuitemradio", { name: "Sheet Beta" })).toBeTruthy();
+      expect(screen.queryByRole("menuitemradio", { name: "Sheet Alpha" })).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(stub.preferences.set).not.toHaveBeenCalled();
+    } finally {
+      panel.unmount();
+      useAppStore.setState({ runtimeCapabilities, workingDirectory });
+    }
+  });
+
   it("does not replace a newer desktop change with the late initial preference snapshot", async () => {
     const { stub } = createDesktopStub({
       catalogs: { local: { hostId: "local", fileViewers: [ALPHA_VIEWER, BETA_VIEWER], urlViewers: [] } },
