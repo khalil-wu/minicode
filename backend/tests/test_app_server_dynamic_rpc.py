@@ -488,7 +488,8 @@ async def test_builtin_and_dynamic_clock_calls_dispatch_by_native_pair(tmp_path,
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("builtin_first", [False, True])
-async def test_reused_clock_call_id_across_turns_survives_cold_resume(tmp_path, monkeypatch, builtin_first):
+@pytest.mark.parametrize("same_turn", [False, True])
+async def test_reused_clock_call_id_survives_cold_resume(tmp_path, monkeypatch, builtin_first, same_turn):
     settings = _isolate_settings_env(monkeypatch, tmp_path)
     workspace, store = tmp_path / "workspace", tmp_path / "store"
     workspace.mkdir()
@@ -496,11 +497,12 @@ async def test_reused_clock_call_id_across_turns_survives_cold_resume(tmp_path, 
              {"namespace": "clock", "name": "sleep", "arguments": '{"duration_ms":1}'}]
     if builtin_first:
         calls.reverse()
+    requests = {1: calls[0], 2 if same_turn else 3: calls[1]}
 
     async def respond(request, _, writer):
-        if request.index in (1, 3):
+        if request.index in requests:
             frames = _provider_tool_item(request.index, {"type": "function_call", "id": f"fn{request.index}",
-                "status": "completed", "call_id": "shared", **calls[request.index // 2]})
+                "status": "completed", "call_id": "shared", **requests[request.index]})
         else:
             frames = _provider_final(f"resp{request.index}", "Done.")
         await send_sse(writer, frames)
@@ -514,19 +516,34 @@ async def test_reused_clock_call_id_across_turns_survives_cold_resume(tmp_path, 
             catalog = [{"name": "clock__sleep", "description": "Top-level sleep", "inputSchema": {}}]
             tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture", model="gpt-5.5",
                              dynamicTools=catalog))["thread"]["id"]
-            for call in calls:
-                await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": call["name"]}])
+            for prompt in (["Call both names."] if same_turn else [call["name"] for call in calls]):
+                await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": prompt}])
                 while (e := await receive()).get("method") != "turn/completed":
                     if e.get("method") == "item/tool/call":
-                        assert call["name"] == "clock__sleep"
+                        assert e["params"]["tool"] == "clock__sleep"
+                        assert same_turn or prompt == "clock__sleep"
                         await answer(e, {"success": True, "contentItems": [{"type": "inputText", "text": "handled"}]})
                 assert e["params"]["turn"]["status"] == "completed"
             items = [e["params"]["item"] for e in events if e.get("method") == "item/completed"
                      and e["params"]["item"]["id"] == "shared"]
             assert [i["type"] for i in items] == ["sleep" if "namespace" in c else "dynamicToolCall" for c in calls]
-        await _cold_resume_dynamic_thread(settings, workspace, store, tid, items)
-    assert len(endpoint.requests) == 5
-    for request in endpoint.requests[3:]:
+            starts = [e["params"]["item"] for e in events if e.get("method") == "item/started"
+                      and e["params"]["item"]["id"] == "shared"]
+            assert [(i["type"], i["startedAtMs"]) for i in starts] == [(i["type"], i["startedAtMs"]) for i in items]
+            assert items[1]["startedAtMs"] >= items[0]["completedAtMs"]
+            # thread_history.rs:1903–1928,1954–1963 upserts the latest payload in
+            # the original position, retaining the first recorded lifecycle times.
+            expected = [{**items[1], "startedAtMs": items[0]["startedAtMs"],
+                         "completedAtMs": items[0]["completedAtMs"]}] if same_turn else items
+            listed = (await rpc("thread/items/list", threadId=tid))["data"]
+            shared = [row for row in listed if row["item"]["id"] == "shared"]
+            assert [row["item"] for row in shared] == expected
+            assert [(row["startedAtMs"], row["completedAtMs"]) for row in shared] == [
+                (item["startedAtMs"], item["completedAtMs"]) for item in expected
+            ]
+        await _cold_resume_dynamic_thread(settings, workspace, store, tid, expected)
+    assert len(endpoint.requests) == (4 if same_turn else 5)
+    for request in endpoint.requests[-2:]:
         replay = [i for i in request.body["input"] if i.get("call_id") == "shared"]
         assert [i["type"] for i in replay] == ["function_call", "function_call_output"] * 2
         assert [(i.get("namespace"), i["name"]) for i in replay[::2]] == [

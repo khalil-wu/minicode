@@ -4274,6 +4274,7 @@ async def run_thread_turn(
     active_reasoning_summaries: list[str] = []
     reasoning_item_counter = 0
     item_started_at_ms = active_turn.item_started_at_ms
+    first_tool_times: dict[str, tuple[int, int]] = {}
     turn_completed_items: list[dict[str, Any]] = []
     recovered_blocks: list[dict[str, Any]] = []
     recovered_content = ""
@@ -4285,6 +4286,15 @@ async def run_thread_turn(
     emitted_hook_keys: set[tuple[str, str]] = set()
     active_tool_items: dict[str, dict[str, Any]] = {}
     turn_tool_calls = active_turn.tool_calls
+
+    def _retain_tool_history_times(record: dict[str, Any]) -> None:
+        # Codex 37103d7f thread_history.rs:1903–1928,1954–1963. Within a
+        # turn the latest item payload occupies the first slot and retains its
+        # recorded times, even when an extension and a dynamic tool share an ID.
+        iid = record.get("id")
+        start, end = record.get("startedAtMs"), record.get("completedAtMs")
+        if iid and start is not None and end is not None:
+            record["startedAtMs"], record["completedAtMs"] = first_tool_times.setdefault(iid, (start, end))
 
     def _record_turn_tool_call(call_record: dict[str, Any]) -> None:
         rec_id = str(call_record.get("id") or "")
@@ -4371,6 +4381,10 @@ async def run_thread_turn(
         # Prepare once so durable history and the notification share the first start.
         now_ms = int(time.time() * 1000)
         iid = str(item_payload.get("id") or "")
+        # core/src/session/mod.rs:3050–3106 consumes the live start on
+        # completion. Reuse the slot, but open a new notification interval.
+        if iid in first_tool_times and item_payload.get("type") in {"sleep", "dynamicToolCall"}:
+            item_started_at_ms[iid] = now_ms
         started_ms = item_started_at_ms.setdefault(iid, now_ms) if iid else now_ms
         enriched = dict(item_payload)
         enriched["startedAtMs"] = started_ms
@@ -4479,6 +4493,9 @@ async def run_thread_turn(
 
     def _record_turn_extra_item(v2_item: dict[str, Any]) -> None:
         eid = str(v2_item.get("id") or "")
+        if v2_item.get("type") == "sleep":
+            v2_item = dict(v2_item)
+            _retain_tool_history_times(v2_item)
         if eid:
             for idx, existing in enumerate(turn_extra_items):
                 if str(existing.get("id") or "") == eid:
@@ -7256,7 +7273,7 @@ async def run_thread_turn(
                     dynamic_item_begin = (
                         map_tool_name_to_v2_item_type(tname) == "dynamicToolCall"
                         and dynamic_call_is_executable
-                        and call_id not in item_started_at_ms
+                        and not prior_entry.get("dynamic_item_started")
                     )
                     should_emit_item_started = (
                         dynamic_item_begin
@@ -7637,6 +7654,7 @@ async def run_thread_turn(
                         )
                         for timing_key in ("startedAtMs", "completedAtMs", "durationMs"):
                             call_record[timing_key] = prepared_dynamic_completion[timing_key]
+                        _retain_tool_history_times(call_record)
                     _record_turn_tool_call(call_record)
                     immediate_pollution = pollution_sources_from_tool_calls([call_record])
                     if immediate_pollution:
@@ -8456,6 +8474,7 @@ async def run_thread_turn(
                         )
                         for timing_key in ("startedAtMs", "completedAtMs", "durationMs"):
                             interrupted_record[timing_key] = prepared_pending_dynamic[timing_key]
+                        _retain_tool_history_times(interrupted_record)
                         interrupted_record["contentItems"] = prepared_pending_dynamic["contentItems"]
                     _record_turn_tool_call(interrupted_record)
                     recorded_ids.add(pending_call_id)
