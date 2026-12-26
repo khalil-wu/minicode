@@ -1,34 +1,44 @@
+import { useSyncExternalStore } from "react";
+
 const MAX_TRACKED_INTERRUPTS = 256;
+// Codex xSXo / SISf: the stop belongs to one conversation and one turn.
+// MiniCode can also interrupt admission before a turn id has been assigned.
+const localInterrupts = new Set<string>();
+const listeners = new Set<() => void>();
+const subscribe = (notify: () => void) => {
+  listeners.add(notify);
+  return () => { listeners.delete(notify); };
+};
+const skip = () => () => {};
 
-const locallyInterruptedTurnIds = new Set<string>();
-const locallyInterruptedMessageIds = new Set<string>();
+function interruptKey(turnId?: string, messageId?: string, conversationId?: string | null) {
+  const turn = turnId?.trim();
+  const id = turn || messageId?.trim();
+  return id ? JSON.stringify([conversationId?.trim() ?? "", turn ? "turn" : "message", id]) : "";
+}
 
-function addBounded(set: Set<string>, value: string | undefined): void {
-  const normalized = typeof value === "string" ? value.trim() : "";
-  if (!normalized) return;
-  if (set.has(normalized)) {
-    set.delete(normalized);
-  } else if (set.size >= MAX_TRACKED_INTERRUPTS) {
-    const oldest = set.values().next().value;
-    if (oldest !== undefined) set.delete(oldest);
+export function markTurnLocallyInterrupted(turnId?: string, messageId?: string, conversationId?: string): void {
+  const key = interruptKey(turnId, messageId, conversationId);
+  if (!key || localInterrupts.has(key)) return;
+  if (localInterrupts.size >= MAX_TRACKED_INTERRUPTS) {
+    const oldest = localInterrupts.values().next().value;
+    if (oldest !== undefined) localInterrupts.delete(oldest);
   }
-  set.add(normalized);
+  localInterrupts.add(key);
+  listeners.forEach(notify => notify());
 }
 
-export function markTurnLocallyInterrupted(turnId?: string, messageId?: string): void {
-  addBounded(locallyInterruptedTurnIds, turnId);
-  addBounded(locallyInterruptedMessageIds, messageId);
+export function isTurnLocallyInterrupted(turnId?: string, messageId?: string, conversationId?: string | null): boolean {
+  return localInterrupts.has(interruptKey(turnId, messageId, conversationId));
 }
 
-export function isTurnLocallyInterrupted(turnId?: string, messageId?: string): boolean {
-  const normalizedTurnId = typeof turnId === "string" ? turnId.trim() : "";
-  if (normalizedTurnId && locallyInterruptedTurnIds.has(normalizedTurnId)) return true;
-  const normalizedMessageId = typeof messageId === "string" ? messageId.trim() : "";
-  if (normalizedMessageId && locallyInterruptedMessageIds.has(normalizedMessageId)) return true;
-  return false;
+// The terminal event can precede command.result. Refresh the rendered turn
+// without mutating the cached transcript shared by other conversation views.
+export function useLocalInterrupt(interrupted: boolean, turnId?: string, messageId?: string, conversationId?: string | null) {
+  const snapshot = () => interrupted && isTurnLocallyInterrupted(turnId, messageId, conversationId);
+  return useSyncExternalStore(interrupted ? subscribe : skip, snapshot, snapshot);
 }
 
 export function clearLocallyInterruptedTurnsForTests(): void {
-  locallyInterruptedTurnIds.clear();
-  locallyInterruptedMessageIds.clear();
+  localInterrupts.clear();
 }

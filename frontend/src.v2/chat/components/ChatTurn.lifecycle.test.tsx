@@ -511,7 +511,7 @@ describe("real item/terminal disclosure and child roles", () => {
       fireEvent.click(screen.getByRole("button", { name: "展开处理步骤" }));
       fireEvent.click(screen.getByRole("button", { name: "收起处理步骤" }));
     }
-    markTurnLocallyInterrupted("actual-turn", "assistant");
+    markTurnLocallyInterrupted("actual-turn", "assistant", "lifecycle");
     handle({ type: "done", conversation_id: "lifecycle", message_id: "assistant", turn_id: "actual-turn", status: "cancelled",
       reason: "user_interrupted", duration_ms: 196, usage: {} });
     rerender(<ChatTurn turn={turn()} conversationId="lifecycle" />);
@@ -527,7 +527,7 @@ describe("real item/terminal disclosure and child roles", () => {
   it("retains explicit activity-view folding for a cancelled turn", () => {
     const view = render(<ChatTurn turn={turn()} conversationId="lifecycle" allowCollapseBeforeFinal />);
     fireEvent.click(screen.getByRole("button", { name: "收起处理步骤" }));
-    markTurnLocallyInterrupted("actual-turn", "assistant");
+    markTurnLocallyInterrupted("actual-turn", "assistant", "lifecycle");
     handle({ type: "done", conversation_id: "lifecycle", message_id: "assistant", turn_id: "actual-turn", status: "cancelled",
       reason: "user_interrupted", duration_ms: 1000, usage: {} });
     view.rerender(<ChatTurn turn={turn()} conversationId="lifecycle" allowCollapseBeforeFinal />);

@@ -23,6 +23,9 @@ import { ChatTurn, HistoryCellRenderer } from "./ChatTurn";
 import { useAppStore } from "../../stores";
 import { promptDraftKey } from "../../stores/prompt-drafts";
 import { projectChatTurnToAgentLoop } from "../../agent-loop/projection/project-turn";
+import { clearLocallyInterruptedTurnsForTests } from "../localInterruptedTurns";
+import { projectMessagesToTurns } from "../chatSurfaceState";
+import { notifyClientCommandReceived, rejectClientCommandResult, resolveClientCommandResult, sendClientCommand, sendClientCommandAwaitResult } from "../../protocol/ws-outbox";
 
 const previousReducedMotion = useAppStore.getState().reducedMotion;
 beforeEach(() => useAppStore.setState({ reducedMotion: true }));
@@ -45,6 +48,41 @@ it("keeps progress explanations in completed work until the user expands its dis
   fireEvent.click(screen.getByRole("button", { name: "收起处理步骤" }));
   expect(screen.queryByText("已定位到重复发送，正在核对调用方。")).toBeNull();
   expect(screen.queryByText("Verification passed")).toBeNull();
+});
+
+it.each(["success", "error", "rejected", "shortcut"] as const)("attributes an interrupt to its own conversation only after a %s receipt", async outcome => {
+  const command = { type: "interrupt", conversation_id: "first", turn_id: "shared-turn", message_id: "shared-message", client_command_id: "stop" } as const;
+  const options = { sender: () => true, silent: true };
+  const pending = outcome === "shortcut" ? sendClientCommand(command, options) : sendClientCommandAwaitResult(command, "interrupt", options);
+  notifyClientCommandReceived("stop");
+  const [turn] = projectMessagesToTurns([{ id: command.message_id, turnId: command.turn_id, role: "assistant", content: "",
+    artifacts: [], timestamp: 5, terminalStatus: "interrupted", terminationReason: "user_cancelled", durationMs: 1000 }], false);
+  const view = render(<ChatTurn turn={turn} conversationId="first" />);
+  try {
+    expect(view.container.querySelector(".chat-turn")?.getAttribute("data-status")).toBe("interrupted");
+    await act(async () => {
+      if (outcome === "rejected") {
+        rejectClientCommandResult("stop", "rejected");
+        await expect(pending).rejects.toThrow("rejected");
+      } else {
+        expect(resolveClientCommandResult({ type: "command.result", command: "interrupt", client_command_id: "stop",
+          message: "", level: outcome === "error" ? "error" : "success" })).toBe(true);
+        await pending;
+      }
+    });
+    const accepted = outcome === "success" || outcome === "shortcut";
+    expect(view.container.querySelector(".chat-turn")?.getAttribute("data-status")).toBe(accepted ? "stopped" : "interrupted");
+    if (accepted) expect(screen.getByRole("status", { name: "你在 1秒 后停止了" })).toBeTruthy();
+    view.rerender(<ChatTurn turn={turn} conversationId="second" />);
+    expect(view.container.querySelector(".chat-turn")?.getAttribute("data-status")).toBe("interrupted");
+    view.rerender(<ChatTurn turn={{ ...turn, turnId: "other-turn" }} conversationId="first" />);
+    expect(view.container.querySelector(".chat-turn")?.getAttribute("data-status")).toBe("interrupted");
+    view.rerender(<ChatTurn turn={turn} conversationId="first" />);
+    expect(view.container.querySelector(".chat-turn")?.getAttribute("data-status")).toBe(accepted ? "stopped" : "interrupted");
+  } finally {
+    view.unmount();
+    clearLocallyInterruptedTurnsForTests();
+  }
 });
 
 it("shows the stopped state when a restored interrupted turn has no retained content", () => {
