@@ -1657,7 +1657,7 @@ export interface MiniCodeDesktop {
     list(): Promise<Array<ArtifactSessionSnapshot>>;
     applyOps<TState = unknown>(payload: ArtifactSessionApplyOpsPayload): Promise<ArtifactSessionApplyOpsResult<TState>>;
     export(payload: ArtifactSessionExportPayload): Promise<ArtifactSessionExportResult>;
-    markSaved(sessionId: string): Promise<ArtifactSessionSnapshot>;
+    markSaved(sessionId: string, expectedRevision?: number): Promise<ArtifactSessionSnapshot>;
     retrySync<TState = unknown>(sessionId: string): Promise<ArtifactSessionSnapshot<TState>>;
     close(sessionId: string): Promise<{ destroyed: boolean; sessionId: string }>;
     openSlideshow(payload: {

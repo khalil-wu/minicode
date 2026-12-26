@@ -1417,3 +1417,15 @@ for (const [ext, sep] of [["csv", ","], ["tsv", "\t"]]) {
     assert.equal(fs.readFileSync(filePath, "utf8"), first.replace("1.00", "4").replace('"plain"', ""));
   });
 }
+
+test("FE-004 Save As cannot acknowledge changes after export", (t) => {
+  const host = require("./artifact-session-host").createArtifactSessionHost();
+  t.after(() => host.dispose());
+  const { sessionId } = host.createSession({ artifactType: "spreadsheet" });
+  const { revision } = host.exportSession({ sessionId, format: "xlsx" });
+  host.applyOps({ sessionId, ops: [{ type: "cell.set", cell: "A1", value: "later" }] });
+  assert.throws(() => host.markSaved({ sessionId, expectedRevision: revision }), { code: "ERR_REVISION_CONFLICT" });
+  const current = host.getSession(sessionId);
+  assert.equal(current.dirty, true);
+  assert.equal(host.markSaved({ sessionId, expectedRevision: current.revision }).dirty, false);
+});

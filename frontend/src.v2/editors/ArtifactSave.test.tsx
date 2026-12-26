@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import * as saver from "../lib/save-blob";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { artifactSessionClient as client } from "../lib/artifact-session-client";
@@ -48,6 +49,32 @@ it.each(["spreadsheet", "presentation"] as const)("keeps %s edits made after a d
     await act(async () => {});
     expect(sync.dataset.tone).toBe("synced");
   } finally {
+    await client.close(sessionId);
+  }
+});
+
+it.each(["spreadsheet", "presentation"] as const)("retains %s edits while Save As is open", async (artifactType) => {
+  const workbook = artifactType === "spreadsheet";
+  const Editor = workbook ? WorkbookEditor : PresentationEditor;
+  const { snapshot: { sessionId } } = await client.create({ artifactType });
+  try {
+    vi.stubGlobal("__MINICODE_RUNTIME__", { desktop: { platformInfo: { isDesktop: true }, saveFile: vi.fn() } });
+    const save = vi.spyOn(saver, "saveBlobFile").mockResolvedValue(true).mockImplementationOnce(async () => {
+      await client.applyOps(sessionId, [workbook
+        ? { type: "cell.set", sheetId: "sheet-1", cell: "A1", value: "later" }
+        : { type: "slide.setSpeakerNotes", slideId: "slide-1", speakerNotes: "later" }]);
+      return true;
+    });
+    render(<Editor sessionId={sessionId} onClose={vi.fn()} />);
+    const sync = await screen.findByTestId(workbook ? "workbook-sync-state" : "presentation-sync-state");
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /保存|Save/ })); });
+    expect(save).toHaveBeenCalledOnce();
+    expect((await client.get(sessionId))?.dirty).toBe(true);
+    expect(sync.dataset.tone).toBe("dirty");
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /重试保存|Retry save/i })); });
+    expect(sync.dataset.tone).toBe("synced");
+  } finally {
+    vi.unstubAllGlobals();
     await client.close(sessionId);
   }
 });

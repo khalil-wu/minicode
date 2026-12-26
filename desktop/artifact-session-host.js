@@ -3553,8 +3553,11 @@ function createArtifactSessionHost({
     throw makeHostError(`Unsupported export format '${chosen}' for ${session.artifactType}.`, "ERR_UNSUPPORTED_FORMAT");
   };
 
-  const markSaved = ({ sessionId, filePath = null, force = false } = {}) => {
+  const markSaved = ({ sessionId, filePath = null, force = false, expectedRevision } = {}) => {
     const session = requireSession(sessionId);
+    if (expectedRevision !== undefined && session.revision !== expectedRevision) {
+      throw makeHostError("Document changed during save. Save again to include newer edits.", "ERR_REVISION_CONFLICT");
+    }
     const targetPath = typeof filePath === "string" && filePath.trim() ? filePath.trim() : session.filePath;
     if (targetPath) {
       const lower = targetPath.toLowerCase();

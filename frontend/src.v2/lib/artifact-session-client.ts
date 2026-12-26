@@ -1862,16 +1862,23 @@ export const artifactSessionClient = {
   async markSaved(
     sessionId: string,
     options?: {
+      expectedRevision?: number;
       requireFileWrite?: boolean;
       persistLocalBytes?: (payload: { filePath: string; format: ArtifactSourceFormat; bytes: Uint8Array; bytesBase64: string }) => Promise<void>;
     },
   ): Promise<ArtifactSessionSnapshot> {
     const api = desktop()?.artifactSession;
     if (api && typeof api.markSaved === "function") {
-      return api.markSaved(sessionId);
+      return api.markSaved(sessionId, options?.expectedRevision);
     }
     const session = localSessions.get(sessionId);
     if (!session) throw new Error(`Artifact session not found: ${sessionId}`);
+
+    const revision = options?.expectedRevision ?? session.revision;
+    const checkRevision = () => {
+      if (revision !== session.revision) throw new Error("Document changed during save. Save again to include newer edits.");
+    };
+    checkRevision();
 
     // A browser session cache cannot acknowledge a workspace file write.
     if (options?.requireFileWrite && (!session.filePath || !options.persistLocalBytes)) {
@@ -1897,6 +1904,7 @@ export const artifactSessionClient = {
       const bytesBase64 = bytesToBase64(bytes);
       if (options?.persistLocalBytes) {
         await options.persistLocalBytes({ filePath: session.filePath, format: fmt, bytes, bytesBase64 });
+        checkRevision();
       }
       localPersistedFiles.set(session.filePath, { format: fmt, bytesBase64, updatedAt: Date.now() });
     }

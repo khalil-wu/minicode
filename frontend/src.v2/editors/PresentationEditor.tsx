@@ -467,8 +467,10 @@ export function PresentationEditor({
     const run = (async (): Promise<boolean> => {
       try {
         const targetPath = snapshotRef.current?.filePath || filePath || null;
+        let expectedRevision: number | undefined;
         if (!targetPath && isDesktop() && typeof desktop()?.saveFile === "function") {
           const exported = await artifactSessionClient.exportSession(snapshot.sessionId, "pptx");
+          expectedRevision = exported.revision;
           const blob = base64ToBlob(exported.dataBase64, exported.mimeType);
           const safeName = (snapshot.title || "presentation").replace(/[^\w.-]+/g, "_").replace(/\.(pptx|html|json)$/i, "");
           const wrote = await saveBlobFile(blob, `${safeName}.pptx`);
@@ -478,6 +480,7 @@ export function PresentationEditor({
           }
         }
         const saved = await artifactSessionClient.markSaved(snapshot.sessionId, {
+          expectedRevision,
           requireFileWrite: Boolean(targetPath && routeSnapshot?.workspaceRoot),
         });
         // A save can finish after another edit or after switching documents.
