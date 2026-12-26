@@ -304,6 +304,17 @@ export const ProviderTab = ({
   const [activeIdentityOverride, setActiveIdentityOverride] = useState("");
   const detailDraftPinnedRef = useRef(false);
   const draftModelCounterRef = useRef(0);
+  const modelRowKeyCounterRef = useRef(0);
+  const modelRowKeysRef = useRef(new Map<string, string>());
+  const modelRowKey = (modelId: string): string => {
+    let key = modelRowKeysRef.current.get(modelId);
+    if (!key) {
+      modelRowKeyCounterRef.current += 1;
+      key = `model-row-${modelRowKeyCounterRef.current}`;
+      modelRowKeysRef.current.set(modelId, key);
+    }
+    return key;
+  };
   const operationRef = useRef<ProviderOperation>("");
   const [oauthNow, setOauthNow] = useState(() => Date.now());
   const detailDrafts = useRef(new Map<string, ProviderDraft>());
@@ -379,6 +390,7 @@ export const ProviderTab = ({
   });
 
   const restoreDetailDraft = (draft: ProviderDraft) => {
+    modelRowKeysRef.current.clear();
     setEditingProfileId(draft.profileId || "");
     setProviderAws(draft.aws); setAwsEndpoint(draft.awsEndpoint);
     setProvider(draft.provider); setDisplayName(draft.displayName); setApiKey(draft.apiKey);
@@ -436,6 +448,7 @@ export const ProviderTab = ({
     const fallback = defaultSectionForProvider(nextProvider);
     loadedEndpointRef.current = credentialEndpointIdentity(section?.base_url ?? fallback.base_url ?? "");
     manualMetadataEditsRef.current.clear();
+    modelRowKeysRef.current.clear();
     setEditingProfileId(String(section?.profile_id || "").trim().toLowerCase());
     setDisplayName(providerDisplayName(section));
     setApiKey(section?.api_key ?? "");
@@ -1178,10 +1191,15 @@ export const ProviderTab = ({
       return previousId;
     }
 
+    const existingRowKey = modelRowKeysRef.current.get(previousId);
+    if (existingRowKey) {
+      modelRowKeysRef.current.delete(previousId);
+      modelRowKeysRef.current.set(nextId, existingRowKey);
+    }
     setAvailableModelList((current) => current.map((item) => item === previousId ? nextId : item));
     setModelMetadata((current) => {
       const next = { ...current };
-      next[nextId] = next[nextId] ?? {};
+      next[nextId] = next[nextId] ?? next[previousId] ?? {};
       delete next[previousId];
       return next;
     });
@@ -1201,6 +1219,7 @@ export const ProviderTab = ({
   };
 
   const removeModelMapping = (modelId: string) => {
+    modelRowKeysRef.current.delete(modelId);
     const next = availableModelList.filter((item) => item !== modelId);
     setAvailableModelList(next);
     setModelMetadata((current) => {
@@ -1768,11 +1787,12 @@ export const ProviderTab = ({
 
       {searchTarget && ((searchTarget.startsWith("Responses") && effectiveWireApi !== "responses")
         || (searchTarget === tr("扩展思考 Token 预算") && effectiveWireApi !== "anthropic")
-        || (searchTarget === tr("OAuth 登录") && !oauthSupported)) && <Section title={searchTarget}>
+        || (searchTarget === tr("OAuth 登录") && !oauthSupported)) && <Section title={searchTarget} showDivider={false}>
           <p className="settings-page-note">{searchTarget === tr("OAuth 登录") ? tr("当前提供商未提供 OAuth 登录；可使用下方 API 密钥配置认证。") : tr("此选项仅适用于 {v0}。请在提供商列表选择对应接口后配置。", { v0: searchTarget.startsWith("Responses") ? "Responses API" : "Anthropic Messages" })}</p>
         </Section>}
 
-      <Section title={tr("显示名称")}>
+      <div className="provider-form-pair provider-form-pair-provider">
+      <Section title={tr("显示名称")} showDivider={false}>
         <input
           type="text"
           aria-label={tr("提供商显示名称")}
@@ -1785,7 +1805,7 @@ export const ProviderTab = ({
         />
       </Section>
 
-      <Section title={tr("提供商类型")}>
+      <Section title={tr("提供商类型")} showDivider={false}>
         <div className="provider-type-controls">
           <SelectMenu ariaLabel={tr("提供商类型")} className="settings-select settings-select-regular" value={isBedrockProvider ? "bedrock" : provider} disabled={busy}
             onValueChange={(value) => value === "bedrock" ? openBedrockSetup() : selectProviderPreset(value as ProviderId)}
@@ -1798,9 +1818,10 @@ export const ProviderTab = ({
           </button>
         </div>
       </Section>
+      </div>
 
       {providerConfig.hasBaseUrl && !isBedrockProvider && (
-        <Section title={tr("接口地址")}>
+        <Section title={tr("接口地址")} showDivider={false}>
           <input
             type="text"
             aria-label={tr("接口地址")}
@@ -1838,7 +1859,9 @@ export const ProviderTab = ({
         </Section>
       )}
 
-      {!isBedrockProvider && <Section title={tr("API 密钥")}>
+      {(!isBedrockProvider || showApiFormat || showFixedAnthropicFormat) && (
+        <div className="provider-form-pair provider-form-pair-auth">
+      {!isBedrockProvider && <Section title={tr("API 密钥")} showDivider={false}>
         <input
           type="text"
           aria-label={tr("API 密钥")}
@@ -1856,7 +1879,7 @@ export const ProviderTab = ({
       </Section>}
 
       {showApiFormat && (
-        <Section title={tr("API 格式")}>
+        <Section title={tr("API 格式")} showDivider={false}>
           <SelectMenu
             ariaLabel={tr("API 格式")}
             className="settings-select settings-select-regular"
@@ -1873,12 +1896,14 @@ export const ProviderTab = ({
       )}
 
       {showFixedAnthropicFormat && (
-        <Section title={tr("API 格式")}>
+        <Section title={tr("API 格式")} showDivider={false}>
           <div className="provider-input provider-readonly">Anthropic Messages</div>
         </Section>
       )}
+        </div>
+      )}
 
-      <Section title={tr("模型")} description={tr("只显示你添加的模型；模型 ID 会原样出现在 Composer 中。")}>
+      <Section title={tr("模型")} description={tr("只显示你添加的模型；模型 ID 会原样出现在 Composer 中。")} showDivider={false}>
         <div className="provider-models">
           <div className="provider-model-toolbar">
             <button type="button" onClick={discoverModels} disabled={!canDiscoverModels} title={baseUrlError || (hasRequiredBaseUrl ? tr("从接口获取模型列表") : tr("请先填写接口地址"))} className="settings-action-button provider-action">
@@ -1943,7 +1968,7 @@ export const ProviderTab = ({
               : discoveredModelList;
             const isHidden = !isDraft && hiddenModelSet.has(modelId);
             return (
-              <div key={modelId} className="provider-model-mapping" data-hidden-model={isHidden ? "true" : undefined} style={isHidden ? { opacity: 0.65 } : undefined}>
+              <div key={modelRowKey(modelId)} className="provider-model-mapping" data-hidden-model={isHidden ? "true" : undefined} style={isHidden ? { opacity: 0.65 } : undefined}>
                 {discoveredModelList.length > 0 ? (
                   <SelectMenu
                     ariaLabel={tr("{v0} 实际请求模型", { v0: modelId })}
@@ -2031,7 +2056,7 @@ export const ProviderTab = ({
       </Section>
 
       {(oauthSupported || oauthFlow) && (
-        <Section title={tr("OAuth 登录")}>
+        <Section title={tr("OAuth 登录")} showDivider={false}>
           <div style={{ display: "grid", gap: 10 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
               <span style={capabilityValueStyle}>{oauthConfigured ? tr("已登录") : oauthFlow ? oauthPhaseLabel(tr, oauthFlow.phase) : tr("未登录")}</span>
@@ -2095,12 +2120,13 @@ export const ProviderTab = ({
         <summary>
           {tr("高级设置")}</summary>
         <div style={{ display: "grid", gap: 10 }}>
-      {localDictationProvider && effectiveWireApi !== "anthropic" && <Section title={tr("听写模型")} description={tr("使用此服务的音频转录接口，留空以停用。随提供商配置保存。") }>
+      {localDictationProvider && effectiveWireApi !== "anthropic" && <Section title={tr("听写模型")} description={tr("使用此服务的音频转录接口，留空以停用。随提供商配置保存。")} showDivider={false}>
         <input aria-label={tr("转录模型")} value={dictationModel} disabled={busy} autoComplete="off"
           placeholder={tr("填写服务商支持的转录模型")} onChange={(event) => setDictationModel(event.target.value)} className="provider-input" />
       </Section>}
       <Section
         title={tr("网络连接")}
+        showDivider={false}
         description={proxyMode === "direct"
           ? tr("该 Provider 将忽略 MiniCode 与系统进程代理，直接连接上方接口地址。")
           : tr("遵循 MiniCode 的 LLM 代理、系统进程代理与 NO_PROXY 绕过规则。")}
@@ -2119,7 +2145,7 @@ export const ProviderTab = ({
       </Section>
 
       {modelName && !isDraftModelId(modelName) && (
-        <Section title={tr("当前模型行为")} description={tr("选择默认模型；下方行为设置仅应用于 {v0}，随提供商配置保存。", { v0: modelName })}>
+        <Section title={tr("当前模型行为")} description={tr("选择默认模型；下方行为设置仅应用于 {v0}，随提供商配置保存。", { v0: modelName })} showDivider={false}>
           <SelectMenu ariaLabel={tr("默认模型")} className="settings-select settings-select-regular" align="end" value={modelName} onValueChange={selectModel} disabled={busy}>
             {visibleConfiguredModels.map((id) => <option key={id} value={id}>{id}</option>)}
           </SelectMenu>
@@ -2244,7 +2270,7 @@ export const ProviderTab = ({
       )}
 
       {responsesCachingEnabled && (
-        <Section title={tr("Responses 提示词缓存")} description={tr("仅 Responses API 使用；Chat Completions 与 Anthropic Messages 不发送这个字段。")}>
+        <Section title={tr("Responses 提示词缓存")} description={tr("仅 Responses API 使用；Chat Completions 与 Anthropic Messages 不发送这个字段。")} showDivider={false}>
           <SettingSelect
             label={tr("提示词缓存")}
             value={promptCacheRetention || "off"}
@@ -2260,7 +2286,7 @@ export const ProviderTab = ({
       )}
 
       {effectiveWireApi === "responses" && (
-        <Section title={tr("Responses 推理摘要")} description={tr("控制是否请求 Provider 返回可见的推理摘要。")}>
+        <Section title={tr("Responses 推理摘要")} description={tr("控制是否请求 Provider 返回可见的推理摘要。")} showDivider={false}>
           <div style={{ display: "grid", gap: 10 }}>
             <SettingSelect
               label={tr("推理摘要")}
@@ -2278,7 +2304,7 @@ export const ProviderTab = ({
       )}
 
       {(backendProvider(provider) === "anthropic" || effectiveWireApi === "anthropic") && (
-        <Section title={tr("扩展思考 Token 预算")} description={tr("仅 Anthropic Messages 使用；0 表示关闭扩展思考，不是上下文窗口。")}>
+        <Section title={tr("扩展思考 Token 预算")} description={tr("仅 Anthropic Messages 使用；0 表示关闭扩展思考，不是上下文窗口。")} showDivider={false}>
           <input
             type="number"
             min={0}
@@ -2293,7 +2319,7 @@ export const ProviderTab = ({
         </Section>
       )}
 
-      <Section title={tr("请求最大输出 Token")} description={tr("0 表示自动/未设置，MiniCode 会从请求中省略该字段；正数才会作为本次输出上限发送。")}>
+      <Section title={tr("请求最大输出 Token")} description={tr("0 表示自动/未设置，MiniCode 会从请求中省略该字段；正数才会作为本次输出上限发送。")} showDivider={false}>
         <input
           type="number"
           min={0}
@@ -2307,7 +2333,7 @@ export const ProviderTab = ({
         />
       </Section>
 
-      <Section title={tr("辅助模型")}>
+      <Section title={tr("辅助模型")} showDivider={false}>
         <input
           type="text"
           aria-label={tr("辅助模型")}

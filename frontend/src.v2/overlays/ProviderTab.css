@@ -139,12 +139,12 @@
 .provider-settings .provider-settings-detail {
   display: grid;
   min-width: 0;
-  gap: 20px;
-  padding: 16px 0 24px 28px;
+  gap: 10px;
+  padding: 12px 0 16px 28px;
   container-type: inline-size;
 }
 
-.provider-settings > .provider-settings-detail { padding: 20px 0 24px; margin-top: 8px; border-top: 1px solid var(--border-subtle) !important; }
+.provider-settings > .provider-settings-detail { padding: 12px 0 16px; margin-top: 4px; border-top: 1px solid var(--border-subtle) !important; }
 
 .provider-settings .provider-detail-header {
   display: flex;
@@ -176,11 +176,40 @@
 .provider-settings .provider-settings-detail .settings-section {
   min-width: 0;
   padding: 0;
-  gap: 8px;
+  gap: 4px;
   border: 0;
   border-radius: 0 !important;
   background: transparent !important;
   box-shadow: none !important;
+}
+
+/* Override SettingsCenter.css section-heading dividers for compact form field labels. */
+.provider-settings .provider-settings-detail .settings-section-heading,
+.settings-center-main[data-settings-panel] .provider-settings .provider-settings-detail .settings-section-heading {
+  min-height: 0;
+  padding-bottom: 0;
+  border-bottom: 0;
+  gap: 2px;
+}
+
+.provider-form-pair {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 10px;
+}
+
+.provider-form-pair-provider {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
+}
+
+.provider-form-pair-auth {
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+}
+
+.provider-form-pair:has(> :only-child) {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .provider-settings .settings-section-heading .settings-section-title {
@@ -200,9 +229,9 @@
 .provider-settings .provider-input {
   width: 100%;
   min-width: 0;
-  min-height: 36px;
+  min-height: 32px;
   box-sizing: border-box;
-  padding: 6px 10px;
+  padding: 5px 10px;
   border: 1px solid var(--border-subtle);
   border-radius: 8px;
   background: var(--surface-base);
@@ -222,8 +251,8 @@
 .provider-settings .mc-select-menu { min-width: 0; max-width: 100%; }
 .provider-settings .mc-select-trigger { min-width: 0; max-width: 100%; }
 .provider-settings :is([role="alert"], [role="status"]) { min-width: 0; overflow-wrap: anywhere; }
-.provider-type-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.provider-type-controls .mc-select-menu { min-width: 0; width: min(260px, 100%); }
+.provider-type-controls { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.provider-type-controls .mc-select-menu { flex: 1 1 120px; min-width: 0; width: auto; max-width: 100%; }
 .provider-models { display: grid; min-width: 0; gap: 8px; }
 .provider-model-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .provider-model-empty { padding: 8px 0; color: var(--text-tertiary); }
@@ -234,7 +263,7 @@
 .provider-settings .provider-model-mapping > button { width: 28px; height: 28px; min-height: 28px; padding: 0; }
 .provider-settings .provider-model-mapping > .provider-model-remove { grid-column: 4; }
 .provider-advanced { min-width: 0; border-top: 1px solid var(--border-subtle); }
-.provider-advanced > summary { padding: 12px 0; color: var(--text-secondary); cursor: pointer; }
+.provider-advanced > summary { padding: 6px 0; color: var(--text-secondary); cursor: pointer; }
 
 .provider-settings .provider-detail-actions {
   display: flex;
@@ -265,6 +294,12 @@
   min-height: 22px;
   padding: 0 8px;
   font-size: var(--text-xs);
+}
+
+@container (max-width: 520px) {
+  .provider-form-pair,
+  .provider-form-pair-provider,
+  .provider-form-pair-auth { grid-template-columns: minmax(0, 1fr); }
 }
 
 @container (max-width: 480px) {
