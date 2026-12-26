@@ -394,4 +394,54 @@ describe("production Code entry", () => {
     expect(sourceProps.mock.calls.length).toBe(calls);
     portal.remove();
   });
+
+  it("releases a prior chat input surface on unmount so real shortcut round-trips from Models & Accounts do not leave focus stranded", () => {
+    useAppStore.setState({ conversationId: "code-conv-1", activeConversationDraftId: null,
+      pageNavigation: { activeRoot: "home", roots: {}, pending: null } });
+    render(<WorkbenchShell />);
+    const firstInput = screen.getByRole("textbox", { name: "Same MiniCode conversation" }) as HTMLTextAreaElement;
+    fireEvent.change(firstInput, { target: { value: "unsent code chat draft" } });
+    act(() => firstInput.focus());
+    expect(chatInputOwner).toHaveBeenCalledTimes(1);
+    expect(chatInputOwner).toHaveBeenCalledWith("chat");
+    chatInputOwner.mockClear();
+
+    // 1st entry into Models & Accounts unmounts CodeWorkspaceFrame and releases stale "chat" host focus
+    act(() => useAppStore.getState().openModelsAccounts());
+    expect(useAppStore.getState()).toMatchObject({ appMode: "code", modelsOpen: true });
+    expect(screen.queryByRole("main", { name: "original source workbench" })).toBeNull();
+    expect(chatInputOwner).toHaveBeenCalledTimes(1);
+    expect(chatInputOwner).toHaveBeenCalledWith("workbench");
+
+    // Real shortcut return: Cmd+, (Models -> Settings) -> Cmd+, (Settings -> Code)
+    chatInputOwner.mockClear();
+    act(() => useAppStore.getState().toggleSettings());
+    expect(useAppStore.getState()).toMatchObject({ appMode: "code", modelsOpen: false, settingsOpen: true });
+    act(() => useAppStore.getState().toggleSettings());
+    expect(useAppStore.getState()).toMatchObject({ appMode: "code", modelsOpen: false, settingsOpen: false });
+
+    const secondInput = screen.getByRole("textbox", { name: "Same MiniCode conversation" }) as HTMLTextAreaElement;
+    expect(sourceProps).toHaveBeenLastCalledWith({ workspaceRoot: "/workspace/demo", visible: true });
+    expect(document.activeElement).not.toBe(secondInput);
+    expect(chatInputOwner).not.toHaveBeenCalled();
+    expect(sourceCallbacks.current.chatInputEpoch?.current).toBe(0);
+    expect(secondInput.value).toBe("unsent code chat draft");
+    expect(useAppStore.getState().editorTabs[0].content).toBe("retained editor draft");
+
+    // 2nd entry into Models & Accounts (without focusing chat) -> Cmd+Shift+P -> Esc keeps workbench focus and drafts
+    act(() => useAppStore.getState().openModelsAccounts());
+    expect(useAppStore.getState()).toMatchObject({ appMode: "code", modelsOpen: true });
+    expect(chatInputOwner).not.toHaveBeenCalled();
+    act(() => useAppStore.getState().toggleCommandPalette());
+    expect(useAppStore.getState()).toMatchObject({ appMode: "code", modelsOpen: false, commandPaletteOpen: true });
+    act(() => useAppStore.getState().toggleCommandPalette());
+    expect(useAppStore.getState()).toMatchObject({ appMode: "code", modelsOpen: false, commandPaletteOpen: false });
+    const thirdInput = screen.getByRole("textbox", { name: "Same MiniCode conversation" }) as HTMLTextAreaElement;
+    expect(sourceProps).toHaveBeenLastCalledWith({ workspaceRoot: "/workspace/demo", visible: true });
+    expect(document.activeElement).not.toBe(thirdInput);
+    expect(chatInputOwner).not.toHaveBeenCalled();
+    expect(sourceCallbacks.current.chatInputEpoch?.current).toBe(0);
+    expect(thirdInput.value).toBe("unsent code chat draft");
+    expect(useAppStore.getState().editorTabs[0].content).toBe("retained editor draft");
+  });
 });

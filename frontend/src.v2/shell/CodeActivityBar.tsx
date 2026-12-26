@@ -20,11 +20,12 @@ export const CodeActivityBar = ({ className }: { className?: string }) => {
   const gitChanges = useAppStore((s) => s.gitChanges);
   const gitChangeCount = gitChanges.workingTree.length + gitChanges.staged.length + gitChanges.untracked.length;
   const effectiveCodeView = workspaceSearchOpen ? "search" : codeSidebarView;
-  const filesActive = explorerOpen && effectiveCodeView === "files" && !skillsMarketplaceOpen;
-  const searchActive = explorerOpen && effectiveCodeView === "search" && !skillsMarketplaceOpen;
-  const gitActive = explorerOpen && effectiveCodeView === "git" && !skillsMarketplaceOpen;
-  const debugActive = explorerOpen && effectiveCodeView === "debug" && !skillsMarketplaceOpen;
-  const testingActive = explorerOpen && effectiveCodeView === "testing" && !skillsMarketplaceOpen;
+  const pageOverlayOpen = skillsMarketplaceOpen || modelsOpen || settingsOpen;
+  const filesActive = explorerOpen && effectiveCodeView === "files" && !pageOverlayOpen;
+  const searchActive = explorerOpen && effectiveCodeView === "search" && !pageOverlayOpen;
+  const gitActive = explorerOpen && effectiveCodeView === "git" && !pageOverlayOpen;
+  const debugActive = explorerOpen && effectiveCodeView === "debug" && !pageOverlayOpen;
+  const testingActive = explorerOpen && effectiveCodeView === "testing" && !pageOverlayOpen;
   const activateSidebarView = (view: CodeSidebarView) => {
     const store = useAppStore.getState();
     const activeView = store.workspaceSearchOpen ? "search" : useCodeSidebarStore.getState().activeView;

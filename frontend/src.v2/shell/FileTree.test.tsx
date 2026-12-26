@@ -135,6 +135,53 @@ describe("Code activity bar view visibility", () => {
     expect(useCodeSidebarStore.getState().activeView).toBe(nextView);
     expect(useAppStore.getState().workspaceSearchOpen).toBe(false);
   });
+
+  it("opens Models & Accounts from CodeActivityBar without duplicating pressed views or losing unsaved edits", () => {
+    const dirtyTabs = [{ id: "dirty-1", path: "src/app.ts", content: "unsaved editor change", original: "disk", loading: false }];
+    useAppStore.setState({
+      appMode: "code",
+      editorExplorerOpen: true,
+      workspaceSearchOpen: false,
+      skillsMarketplaceOpen: false,
+      modelsOpen: false,
+      settingsOpen: false,
+      pendingConversationSwitchId: null,
+      pageNavigation: { activeRoot: "home", roots: {}, pending: null },
+      draft: "unsaved code chat draft",
+      editorTabs: dirtyTabs,
+    });
+    render(<CodeActivityBar />);
+    const explorerButton = screen.getByRole("button", { name: "资源管理器视图" });
+    const accountsButton = screen.getByTestId("code-activity-accounts");
+
+    expect(explorerButton.getAttribute("aria-pressed")).toBe("true");
+    expect(accountsButton.getAttribute("aria-pressed")).toBe("false");
+
+    fireEvent.click(accountsButton);
+    expect(useAppStore.getState()).toMatchObject({
+      appMode: "code",
+      modelsOpen: true,
+      settingsOpen: false,
+      draft: "unsaved code chat draft",
+      pageNavigation: { activeRoot: "models", pending: null },
+    });
+    expect(useAppStore.getState().editorTabs).toEqual(dirtyTabs);
+    expect(accountsButton.getAttribute("aria-pressed")).toBe("true");
+    expect(explorerButton.getAttribute("aria-pressed")).toBe("false");
+
+    // Switching to Settings via real toggleSettings() keeps sidebar views unpressed
+    act(() => useAppStore.getState().toggleSettings());
+    expect(useAppStore.getState()).toMatchObject({ appMode: "code", modelsOpen: false, settingsOpen: true });
+    expect(screen.getByRole("button", { name: "设置" }).getAttribute("aria-pressed")).toBe("true");
+    expect(accountsButton.getAttribute("aria-pressed")).toBe("false");
+    expect(explorerButton.getAttribute("aria-pressed")).toBe("false");
+
+    // Returning via toggleSettings() restores active sidebar view and retains edits
+    act(() => useAppStore.getState().toggleSettings());
+    expect(useAppStore.getState()).toMatchObject({ appMode: "code", modelsOpen: false, settingsOpen: false, draft: "unsaved code chat draft" });
+    expect(useAppStore.getState().editorTabs).toEqual(dirtyTabs);
+    expect(explorerButton.getAttribute("aria-pressed")).toBe("true");
+  });
 });
 
 describe("FileTree directory request ownership", () => {
