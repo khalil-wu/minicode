@@ -163,7 +163,7 @@
   margin-inline: 13px;
   padding: 6px 6px 20px;
   gap: 8px;
-  background: light-dark(#f5f5f5, rgba(255, 255, 255, .055));
+  background: var(--composer-project-background, light-dark(#f5f5f5, #282828));
   color: var(--text-primary);
   font-weight: 400;
 }
@@ -188,6 +188,17 @@
   padding: 2px !important;
   border-radius: var(--radius-full) !important;
 }
+.mc-main-surface[data-home="true"] .composer-dictation[data-phase="idle"] > .composer-voice-btn {
+  color: var(--text-primary);
+}
+.mc-main-surface[data-home="true"] .composer-footer:has(> .composer-dictation[data-phase="idle"]) {
+  column-gap: 0;
+}
+.mc-main-surface[data-home="true"] .composer-footer > .composer-dictation[data-phase="idle"] {
+  display: flex;
+  margin-inline-end: 8px;
+}
+.mc-main-surface[data-home="true"] .composer-realtime-start:enabled,
 :root #root .mc-main-surface[data-home="true"] .composer-send-btn:enabled:not([aria-disabled="true"]) {
   background: var(--composer-send-accent, var(--accent-primary)) !important;
   color: var(--text-on-accent) !important;
