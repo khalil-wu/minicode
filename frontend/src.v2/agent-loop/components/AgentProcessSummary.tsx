@@ -69,6 +69,11 @@ export function AgentProcessSummary({
                   ? t("用时 {duration}", { duration: durationLabel })
                   : t("本轮已完成");
   const accessibleStatusLabel = displayLabel || t("处理完成");
+  // SISf emits a static stopped row only for the client that requested the stop.
+  // Retain the accessible status on replay without adding a second timeline row.
+  if (status === "interrupted" && !hasTimelineItems) {
+    return <span className="sr-only" role="status" aria-label={accessibleStatusLabel} />;
+  }
   const content = (
     <span className="agent-loop-process-summary-body">
       <span className="chat-turn-process-summary-text">

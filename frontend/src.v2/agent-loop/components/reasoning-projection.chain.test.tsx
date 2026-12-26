@@ -49,6 +49,14 @@ it.each(["interrupted", "failed", "completed"] as const)("retains summary record
   }
 });
 
+it("does not reserve a work row for an interruption with no visible work", () => {
+  const turn = project({ ...message, blocks: [], durationMs: 1_500 });
+  const { container } = render(<AgentTurn turn={turn} renderCell={renderCell} />);
+  expect(screen.getByRole("status", { name: "已中断（用时 1秒）" }).classList.contains("sr-only")).toBe(true);
+  expect(container.querySelector('[data-zone="work"]')).toBeNull();
+  expect(container.querySelector(".agent-loop-process-summary-wrap")).toBeNull();
+});
+
 it("uses the latest summary once as a live status and removes it when interrupted", () => {
   const running = project({ ...message, terminalStatus: undefined, isStreaming: true,
     blocks: [...message.blocks!, { type: "thinking", content: "**Verifying references**", source: "provider", visibility: "timeline", providerReasoningType: "reasoning_summary_text" }] }, true);
