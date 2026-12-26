@@ -1893,3 +1893,126 @@ it("dismisses only the previous connection-test toast on retry, connection edits
     vi.mocked(pushToast).mockReset();
   }
 });
+
+it("blocks late connection-test notifications and clears dangling testing across isActive exits and re-entry", async () => {
+  const pushCalls: Array<{ id: string; message: string }> = [];
+  let seq = 0;
+  let lastDiscToastId = "";
+  vi.mocked(pushToast).mockImplementation((message) => {
+    seq += 1;
+    const text = String(message);
+    const id = `t-${seq}`;
+    pushCalls.push({ id, message: text });
+    if (!text.includes("连接测试失败") && !text.includes("连接成功") && !text.includes("仅返回了缓存")) {
+      lastDiscToastId = id;
+    }
+    return id;
+  });
+
+  const renderTab = (isActive: boolean) => (
+    <ProviderTab
+      selectedProvider="custom"
+      settingsPayload={disclosurePayload}
+      settingsPayloadRef={{ current: disclosurePayload }}
+      onProviderChange={vi.fn()}
+      isActive={isActive}
+    />
+  );
+
+  try {
+    const { rerender } = render(renderTab(true));
+    fireEvent.click(screen.getByRole("button", { name: "编辑 Local gateway" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "提供商显示名称" }), { target: { value: "Draft kept" } });
+
+    // Case 1: in-flight 200 settles while inactive (isActive=false, component kept mounted).
+    let resolveProbe1!: (value: Response) => void;
+    vi.mocked(fetchWithTimeout).mockImplementationOnce(
+      () => new Promise<Response>((resolve) => { resolveProbe1 = resolve; }),
+    );
+    fireEvent.click(screen.getByTestId("provider-test-connection-btn"));
+    expect(screen.getByTestId("provider-connection-test-status").textContent).toContain("正在测试");
+    rerender(renderTab(false));
+    await act(async () => {
+      resolveProbe1(Response.json({
+        provider: "custom",
+        models: ["local-model"],
+        selected_model: "local-model",
+        source: "live",
+        source_message: "ok",
+      }, { status: 200 }));
+    });
+    expect(pushCalls).toEqual([]);
+    expect(screen.queryByTestId("provider-connection-test-status")).toBeNull();
+
+    // Case 2: re-enter -> start Probe 2 -> leave -> re-enter before Probe 2 settles (503) -> start Probe 3.
+    rerender(renderTab(true));
+    expect((screen.getByRole("textbox", { name: "提供商显示名称" }) as HTMLInputElement).value).toBe("Draft kept");
+    expect((screen.getByTestId("provider-test-connection-btn") as HTMLButtonElement).disabled).toBe(false);
+
+    let resolveProbe2!: (value: Response) => void;
+    vi.mocked(fetchWithTimeout).mockImplementationOnce(
+      () => new Promise<Response>((resolve) => { resolveProbe2 = resolve; }),
+    );
+    fireEvent.click(screen.getByTestId("provider-test-connection-btn"));
+    expect(screen.getByTestId("provider-connection-test-status").textContent).toContain("正在测试");
+
+    rerender(renderTab(false));
+    rerender(renderTab(true));
+    expect(screen.queryByTestId("provider-connection-test-status")).toBeNull();
+    expect((screen.getByTestId("provider-test-connection-btn") as HTMLButtonElement).disabled).toBe(false);
+
+    let resolveProbe3!: (value: Response) => void;
+    vi.mocked(fetchWithTimeout).mockImplementationOnce(
+      () => new Promise<Response>((resolve) => { resolveProbe3 = resolve; }),
+    );
+    fireEvent.click(screen.getByTestId("provider-test-connection-btn"));
+    expect(screen.getByTestId("provider-connection-test-status").textContent).toContain("正在测试");
+
+    // Late 503 from Probe 2 must not emit a toast or clear Probe 3's active testing lock/status.
+    await act(async () => {
+      resolveProbe2(new Response(JSON.stringify({ error: "Late 503" }), {
+        status: 503,
+        headers: { "content-type": "application/json" },
+      }));
+    });
+    expect(pushCalls).toEqual([]);
+    expect(screen.getByTestId("provider-connection-test-status").textContent).toContain("正在测试");
+    expect((screen.getByTestId("provider-test-connection-btn") as HTMLButtonElement).disabled).toBe(true);
+
+    // Probe 3 resolves 200 live while active -> emits status and toast normally.
+    await act(async () => {
+      resolveProbe3(Response.json({
+        provider: "custom",
+        models: ["local-model", "local-model-2"],
+        selected_model: "local-model",
+        source: "live",
+        source_message: "ok",
+      }, { status: 200 }));
+    });
+    await waitFor(() => expect(pushCalls).toHaveLength(1));
+    expect(pushCalls[0].message).toContain("连接成功");
+    expect(screen.getByTestId("provider-connection-test-status").textContent).toContain("连接成功");
+    const probe3ToastId = pushCalls[0].id;
+
+    // Case 3: completed result, unrelated toast, and draft survive exit + re-entry.
+    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(Response.json({
+      provider: "custom",
+      models: ["local-model"],
+      selected_model: "local-model",
+      source: "live",
+      source_message: "ok",
+    }, { status: 200 }));
+    fireEvent.click(screen.getByRole("button", { name: "获取模型列表" }));
+    await waitFor(() => expect(lastDiscToastId).not.toBe(""));
+
+    rerender(renderTab(false));
+    await waitFor(() => expect(vi.mocked(dismissToast).mock.calls).toEqual([[probe3ToastId]]));
+    expect(dismissToast).not.toHaveBeenCalledWith(lastDiscToastId);
+
+    rerender(renderTab(true));
+    expect(screen.getByTestId("provider-connection-test-status").textContent).toContain("连接成功");
+    expect((screen.getByRole("textbox", { name: "提供商显示名称" }) as HTMLInputElement).value).toBe("Draft kept");
+  } finally {
+    vi.mocked(pushToast).mockReset();
+  }
+});
