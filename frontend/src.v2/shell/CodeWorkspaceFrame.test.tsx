@@ -157,6 +157,26 @@ describe("production Code entry", () => {
     expect(frame.style.getPropertyValue("--source-titlebar-height")).toBe("35px");
   });
 
+  it("projects source card metrics into the same chat pane and clears them when floating panels are off", () => {
+    const { container } = render(<WorkbenchShell />);
+    const input = screen.getByRole("textbox", { name: "Same MiniCode conversation" });
+    const chrome = { height: 35, titleBackground: "#fafafa", panelBackground: "#fff", foreground: "#222", border: "" };
+    const floatingChat = { gap: 6, outer: 4, top: 26, bottom: 32, radius: 8, stroke: 1, color: "#555", compact: false, zoom: 1.25 };
+    act(() => sourceCallbacks.current.onChromeChange?.({ ...chrome, floatingChat }));
+    const frame = container.querySelector<HTMLElement>('[data-source-floating-chat="default"]')!;
+    const value = (key: string) => frame.style.getPropertyValue("--source-chat-" + key);
+    expect(["gap", "outer", "top", "bottom", "radius", "stroke", "edge"].map(value))
+      .toEqual(["7.5px", "5px", "32.5px", "40px", "10px", "1.25px", "#555"]);
+    act(() => sourceCallbacks.current.onChromeChange?.({ ...chrome, floatingChat: { ...floatingChat, compact: true, gap: 0 } }));
+    expect(frame.dataset.sourceFloatingChat).toBe("compact");
+    expect(value("gap")).toBe("0px");
+    act(() => sourceCallbacks.current.onChromeChange?.(chrome));
+    expect(frame.dataset.sourceFloatingChat).toBeUndefined();
+    expect(value("edge")).toBe("");
+    expect(screen.getByRole("textbox", { name: "Same MiniCode conversation" })).toBe(input);
+    expect(useAppStore.getState().draft).toBe("retained chat draft");
+  });
+
   it("records each chat interaction for pending native file requests even when the composer already has focus", () => {
     render(<WorkbenchShell />);
     const input = screen.getByRole("textbox", { name: "Same MiniCode conversation" });

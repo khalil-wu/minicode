@@ -170,3 +170,12 @@ menu in src/vs/base/browser/ui/menu/menubar.css and the existing toolbar's
 action width. See also Layout.toggleMenuBar in src/vs/workbench/browser/layout.ts
 and BrowserTitlebarPart.updateLayout in titlebarPart.ts. No new command,
 menu or provider is added. The grid minimum still wins for wider layouts.
+
+Floating chat edges follow the same pinned Code OSS sources, Copyright (c)
+Microsoft Corporation, MIT. ChatHostPart.layout and media/chatHostPart.css
+in src/vs/workbench/browser/parts/chat reserve the editor card's margins.
+src/vs/workbench/browser/media/floatingPanels.css and
+src/vs/workbench/contrib/modernUI/browser/media/editorBorder.css provide
+the live spacing, border and corner radius. The adjacent parent chat uses
+those metrics with its own zoom, accounting for the source banner and
+status bar. The parent retains the conversation, input and draft.

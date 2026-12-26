@@ -153,13 +153,15 @@ export function CodeWorkspaceFrame() {
   const chatRegion = useRef<HTMLElement>(null);
   const split = useRef<HTMLDivElement>(null);
   const integrated = sourceChrome !== null;
+  const card = sourceChrome?.floatingChat;
+  const cardScale = (card?.zoom ?? 1) / parentWindow.zoomFactor;
   const sourceMinimumWidth = sourceChrome?.sourceMinimumWidth;
   const layoutBounds = useCallback((zoomFactor: number) => {
     if (!split.current) return;
     return layoutNativeSourceSplit(split.current, parentZoomFactor(zoomFactor), {
       chatWidth, chatOpen, integrated, sourceMinimumWidth, onConstrainChat: setChatWidth,
     });
-  }, [chatWidth, chatOpen, integrated, sourceMinimumWidth, sourceChrome?.height]);
+  }, [chatWidth, chatOpen, integrated, sourceMinimumWidth, sourceChrome?.height, card?.top, card?.bottom, cardScale]);
   useLayoutEffect(() => { layoutBounds(parentWindow.zoomFactor); }, [layoutBounds, parentWindow.zoomFactor]);
   const occluded = useSourceWorkbenchOcclusion(split);
   const shellVisible = !headerMenuOpen && !overlayOpen && !spotlightOpen;
@@ -193,6 +195,7 @@ export function CodeWorkspaceFrame() {
   <CodeSourceThemeContext.Provider value={sourceThemeStyle}>
   <div className="mc-desktop-shell mc-native-vscode-frame" data-app-mode="code" data-workbench="source-code"
     data-native-titlebar={isMacDesktop() || undefined} data-source-chrome={sourceChrome ? "integrated" : undefined}
+    data-source-floating-chat={card ? (card.compact ? "compact" : "default") : undefined}
     data-source-code-theme={sourceThemeStyle ? "true" : undefined}
     style={sourceChrome ? {
       ...sourceThemeStyle,
@@ -203,6 +206,15 @@ export function CodeWorkspaceFrame() {
       "--source-panel-foreground": sourceChrome.foreground,
       "--source-panel-border": sourceChrome.border || "transparent",
       "--source-chat-width": `${chatOpen ? chatWidth : 0}px`,
+      ...(card && {
+        "--source-chat-gap": `${card.gap * cardScale}px`,
+        "--source-chat-outer": `${card.outer * cardScale}px`,
+        "--source-chat-top": `${card.top * cardScale}px`,
+        "--source-chat-bottom": `${card.bottom * cardScale}px`,
+        "--source-chat-radius": `${card.radius * cardScale}px`,
+        "--source-chat-stroke": `${card.stroke * cardScale}px`,
+        "--source-chat-edge": card.color,
+      }),
     } as CSSProperties : undefined}>
     {!sourceChrome && <HeaderBar sourceWorkbench nativeTitlebar={isMacDesktop()} showConversationTitle={false}
       leftPanelControls="workbench-code-explorer" leftPanelAvailable={false} leftPanelOpen={false}

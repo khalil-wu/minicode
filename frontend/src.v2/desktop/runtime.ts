@@ -1168,6 +1168,11 @@ export interface VSCodeWorkbenchChrome {
   height: number;
   /** Live main workbench minimum, in DIP before the parent chat is allocated. */
   sourceMinimumWidth?: number;
+  /** Editor card metrics in source CSS pixels and the source WebContents zoom. */
+  floatingChat?: {
+    gap: number; outer: number; top: number; bottom: number;
+    radius: number; stroke: number; color: string; compact: boolean; zoom: number;
+  };
   title?: string;
   titleBackground: string;
   titleForeground?: string;
