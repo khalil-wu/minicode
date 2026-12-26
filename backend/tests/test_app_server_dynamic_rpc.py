@@ -200,9 +200,12 @@ def _provider_tool_item(index, item):
     ]
 
 
-async def _resume_dynamic_thread(workspace, store, tid):
+async def _resume_dynamic_thread(workspace, store, tid, cancelled=None):
     async with _permission_socket(workspace, store) as (rpc, receive, _, _):
-        await rpc("thread/resume", threadId=tid)
+        resumed = await rpc("thread/resume", threadId=tid)
+        if cancelled:
+            assert [item for turn in resumed["thread"]["turns"] for item in turn["items"]
+                    if item.get("type") == "dynamicToolCall"] == [cancelled]
         await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Continue."}])
         while (end := await receive()).get("method") != "turn/completed":
             assert end.get("method") != "item/tool/call"
@@ -210,9 +213,9 @@ async def _resume_dynamic_thread(workspace, store, tid):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("invoke_id", ["invoke1", "search1"])
+@pytest.mark.parametrize("invoke_id, interrupt", [("invoke1", False), ("search1", False), ("search1", True)])
 async def test_dynamic_search_indexes_parameter_text_and_keeps_result_deferred_across_restart(
-    tmp_path, monkeypatch, invoke_id,
+    tmp_path, monkeypatch, invoke_id, interrupt,
 ):
     settings = _isolate_settings_env(monkeypatch, tmp_path)
     workspace, store = tmp_path / "workspace", tmp_path / "store"
@@ -235,25 +238,39 @@ async def test_dynamic_search_indexes_parameter_text_and_keeps_result_deferred_a
 
     async with http_endpoint(respond) as endpoint:
         _write_phase_settings(settings, workspace, endpoint)
-        async with _permission_socket(workspace, store) as (rpc, receive, answer, _):
+        async with _permission_socket(workspace, store) as (rpc, receive, answer, events):
             tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture", model="gpt-5.5",
                              dynamicTools=catalog))["thread"]["id"]
-            await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Find the tool."}])
+            turn = (await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Find the tool."}]))["turn"]
             while (call := await receive()).get("method") != "item/tool/call":
                 assert call.get("method") != "turn/completed"
             assert (call["params"]["namespace"], call["params"]["tool"]) == ("sample", "slow")
-            await answer(call, {"success": True, "contentItems": [{"type": "inputText", "text": "Received."}]})
-            while (end := await receive()).get("method") != "turn/completed":
-                pass
-            assert end["params"]["turn"]["status"] == "completed"
+            cancelled = None
+            if interrupt:
+                await rpc("turn/interrupt", threadId=tid, turnId=turn["id"])
+            else:
+                await answer(call, {"success": True, "contentItems": [{"type": "inputText", "text": "Received."}]})
+            while not (ends := [event for event in events if event.get("method") == "turn/completed"]):
+                await receive()
+            [end] = ends
+            assert end["params"]["turn"]["status"] == ("interrupted" if interrupt else "completed")
+            if interrupt:
+                [cancelled] = [event["params"]["item"] for event in events if event.get("method") == "item/completed"
+                               and event["params"]["item"]["type"] == "dynamicToolCall"]
+                assert cancelled["id"] == invoke_id and cancelled["status"] == "failed"
+                await answer(call, {"success": True, "contentItems": [{"type": "inputText", "text": "LATE_RESULT"}]})
+                # Round-trip the same socket before shutdown so the late reply reaches the server.
+                assert tid in (await rpc("thread/loaded/list"))["data"]
+                assert "LATE_RESULT" not in json.dumps(events)
         if invoke_id == "search1":
             # Restart the app server without live thread, tool or provider caches.
             process = await asyncio.create_subprocess_exec(
                 sys.executable, "-B", "-c",
-                "import asyncio, sys; from pathlib import Path; "
+                "import asyncio, json, sys; from pathlib import Path; "
                 "from backend.tests.test_app_server_dynamic_rpc import _resume_dynamic_thread; "
-                "asyncio.run(_resume_dynamic_thread(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]))",
-                str(workspace), str(store), tid, cwd=Path(__file__).resolve().parents[2],
+                "asyncio.run(_resume_dynamic_thread(Path(sys.argv[1]), Path(sys.argv[2]), "
+                "sys.argv[3], json.loads(sys.argv[4])))",
+                str(workspace), str(store), tid, json.dumps(cancelled), cwd=Path(__file__).resolve().parents[2],
                 env={**os.environ, "MINICODE_STATE_ROOT": str(settings.parent)},
             )
             try:
@@ -264,7 +281,7 @@ async def test_dynamic_search_indexes_parameter_text_and_keeps_result_deferred_a
                     await process.wait()
         else:
             await _resume_dynamic_thread(workspace, store, tid)
-    assert len(endpoint.requests) == 4
+    assert len(endpoint.requests) == (3 if interrupt else 4)
     for request in endpoint.requests:
         body = request.body
         assert any(t["type"] == "tool_search" for t in body["tools"])
@@ -281,7 +298,11 @@ async def test_dynamic_search_indexes_parameter_text_and_keeps_result_deferred_a
                 "tool_search_call", "tool_search_output", "function_call", "function_call_output",
             ]
             [result] = [i for i in body["input"] if i.get("type") == "function_call_output" and i["call_id"] == invoke_id]
-            assert "Received." in str(result["output"])
+            if interrupt:
+                assert result["output"] == "dynamic tool call was cancelled before receiving a response"
+                assert "LATE_RESULT" not in json.dumps(body["input"])
+            else:
+                assert "Received." in str(result["output"])
 
 
 @pytest.mark.asyncio
