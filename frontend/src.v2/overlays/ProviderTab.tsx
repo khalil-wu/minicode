@@ -11,6 +11,11 @@ import { ModelBrandIcon } from "../components/ModelBrandIcon";
 import { SelectMenu } from "../components/SelectMenu";
 import type { BedrockGuidance, BedrockSignIn } from "./BedrockSetup";
 import { showConfirm } from "./DialogService";
+import {
+  collectReplacementProviderCandidates,
+  openDefaultProviderDeleteDialog,
+  resolveSavedActiveDefaultTarget,
+} from "./DefaultProviderDeleteDialog";
 import { isImeComposingEvent } from "../hooks/useFocusTrap";
 import type { EffortLevel } from "../stores/types";
 import { useAppStore } from "../stores";
@@ -819,9 +824,94 @@ export const ProviderTab = ({
       index,
     ].join("::");
 
-  const deleteHistoryEntry = async (entry: ProviderHistoryEntry, index: number) => {
+  const deleteHistoryEntry = async (entry: ProviderHistoryEntry, index: number, targetCard?: ProviderCard) => {
     const key = historyEntryKey(entry, index);
     if (!beginOperation("delete")) return;
+    const currentPayload = settingsPayloadRef.current ?? settingsPayload;
+    const savedActiveDefault = resolveSavedActiveDefaultTarget({
+      entry,
+      targetCard,
+      settingsPayload: currentPayload,
+      fallbackLabel: historyLabel(entry),
+    });
+
+    const executeDeleteRequest = async (replacementProfileId?: string) => {
+      setDeletingHistoryKey(key);
+      try {
+        const persistedTarget = replacementProfileId ? savedActiveDefault?.section : undefined;
+        const persistedProfileId = replacementProfileId
+          ? savedActiveDefault?.profileId
+          : entry.profile_id;
+        const requestProvider = persistedTarget?.provider || entry.provider || backendProvider(provider);
+        const res = await fetchWithTimeout(`${apiBase()}/api/llm/provider-history`, {
+          method: "DELETE",
+          headers: authHeaders({ "content-type": "application/json" }),
+          body: JSON.stringify({
+            confirm_sensitive_change: true,
+            ...(persistedProfileId ? { profile_id: persistedProfileId } : {}),
+            ...(replacementProfileId ? { replacement_profile_id: replacementProfileId } : {}),
+            provider: requestProvider,
+            provider_id: persistedTarget ? requestProvider : (entry.provider_id || ""),
+            base_url: persistedTarget?.base_url ?? entry.base_url ?? "",
+            model: persistedTarget?.model ?? entry.model ?? "",
+            wire_api: persistedTarget?.wire_api ?? entry.wire_api ?? "",
+            clear_api_key: true,
+          }),
+        }, { timeoutMessage: tr("删除提供商配置超时，请重试。") });
+        if (!res.ok) {
+          const text = await res.text().catch(() => "");
+          throw new Error(errorMessageFromResponseText(text, res.statusText));
+        }
+        const savedPayload = await res.json() as LLMSettingsPayload;
+        settingsPayloadRef.current = savedPayload;
+        onSettingsPayloadChange?.(savedPayload);
+        const deletedIdentity = targetCard?.identity
+          || cardIdentityForDraft(providerForHistoryEntry(entry), sectionFromHistoryEntry(entry) ?? {});
+        detailDrafts.current.delete(deletedIdentity);
+        initialDrafts.current.delete(deletedIdentity);
+        setActiveIdentityOverride((current) => (replacementProfileId || current === deletedIdentity ? "" : current));
+        if (detailKey.current === deletedIdentity) {
+          detailKey.current = "";
+          setEditingProfileId("");
+          clearDetailDraftPin();
+          setProviderView("list");
+          setSaveError("");
+        }
+        if (!detailDraftPinnedRef.current) {
+          const nextProvider = (replacementProfileId ? toActiveUiProvider(savedPayload) : "") || provider;
+          if (replacementProfileId && nextProvider !== provider) {
+            setProvider(nextProvider);
+            onProviderChange(nextProvider);
+          }
+          applyProviderSection(nextProvider, savedOrHistorySectionForUiProvider(savedPayload, nextProvider));
+        }
+        if (localDictationProvider) window.dispatchEvent(new CustomEvent("dictation:service-changed", { detail: { provider: entry.provider || backendProvider(provider) } }));
+        pushToast(tr("提供商配置已删除"), "success");
+      } finally {
+        setDeletingHistoryKey("");
+      }
+    };
+
+    if (savedActiveDefault) {
+      const candidates = collectReplacementProviderCandidates(
+        savedActiveDefault.profileId,
+        providerCards,
+        currentPayload,
+      );
+      try {
+        await openDefaultProviderDeleteDialog({
+          target: savedActiveDefault,
+          candidates,
+          onConfirm: async (replacementProfileId) => {
+            await executeDeleteRequest(replacementProfileId);
+          },
+        });
+      } finally {
+        endOperation("delete");
+      }
+      return;
+    }
+
     const confirmed = await showConfirm({
       title: tr("删除提供商配置"),
       message: tr("确定删除“{v0}”吗？保存的配置和凭据将被移除。", { v0: historyLabel(entry) }),
@@ -833,47 +923,11 @@ export const ProviderTab = ({
       endOperation("delete");
       return;
     }
-    setDeletingHistoryKey(key);
     try {
-      const res = await fetchWithTimeout(`${apiBase()}/api/llm/provider-history`, {
-        method: "DELETE",
-        headers: authHeaders({ "content-type": "application/json" }),
-        body: JSON.stringify({
-          confirm_sensitive_change: true,
-          ...(entry.profile_id ? { profile_id: entry.profile_id } : {}),
-          provider: entry.provider || backendProvider(provider),
-          provider_id: entry.provider_id || "",
-          base_url: entry.base_url || "",
-          model: entry.model || "",
-          wire_api: entry.wire_api || "",
-          clear_api_key: true,
-        }),
-      }, { timeoutMessage: tr("删除提供商配置超时，请重试。") });
-      if (!res.ok) {
-        const text = await res.text().catch(() => "");
-        throw new Error(errorMessageFromResponseText(text, res.statusText));
-      }
-      const savedPayload = await res.json() as LLMSettingsPayload;
-      settingsPayloadRef.current = savedPayload;
-      onSettingsPayloadChange?.(savedPayload);
-      const deletedIdentity = cardIdentityForDraft(providerForHistoryEntry(entry), sectionFromHistoryEntry(entry) ?? {});
-      detailDrafts.current.delete(deletedIdentity);
-      initialDrafts.current.delete(deletedIdentity);
-      setActiveIdentityOverride((current) => (current === deletedIdentity ? "" : current));
-      if (detailKey.current === deletedIdentity) {
-        detailKey.current = "";
-        setEditingProfileId("");
-        clearDetailDraftPin();
-        setProviderView("list");
-        setSaveError("");
-      }
-      if (!detailDraftPinnedRef.current) applyProviderSection(provider, savedOrHistorySectionForUiProvider(savedPayload, provider));
-      if (localDictationProvider) window.dispatchEvent(new CustomEvent("dictation:service-changed", { detail: { provider: entry.provider || backendProvider(provider) } }));
-      pushToast(tr("提供商配置已删除"), "success");
+      await executeDeleteRequest();
     } catch (error) {
       pushToast(tr("提供商删除失败：{v0}", { v0: formatProviderError(error) }), "error");
     } finally {
-      setDeletingHistoryKey("");
       endOperation("delete");
     }
   };
@@ -1798,7 +1852,7 @@ export const ProviderTab = ({
                 {card.entry && card.historyIndex != null && (
                   <button
                     type="button"
-                    onClick={() => void deleteHistoryEntry(card.entry!, card.historyIndex!)}
+                    onClick={() => void deleteHistoryEntry(card.entry!, card.historyIndex!, card)}
                     disabled={busy}
                     className="settings-action-button provider-icon-action provider-delete-action"
                     title={tr("删除已保存的提供商")}

@@ -1,0 +1,22 @@
+.mc-default-provider-delete-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mc-default-provider-delete-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mc-default-provider-delete-label {
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.mc-default-provider-delete-field .settings-select {
+  width: 100%;
+  min-width: 0;
+}
