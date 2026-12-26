@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { VoiceSettings } from "./VoiceSettings";
+import { LanguageProvider } from "../i18n";
 import { pushToast } from "./ToastContainer";
 import { useAppStore } from "../stores";
 import { defaultWorkbenchPreferences } from "../lib/workbench-preferences";
@@ -1021,4 +1022,128 @@ it("keeps Input Monitoring permission grant retryable after a failure", async ()
   fireEvent.click(button);
   await waitFor(() => expect(requestPermission).toHaveBeenCalledTimes(2));
   await waitFor(() => expect(screen.queryByTestId("voice-input-monitoring-card")).toBeNull());
+});
+
+it.each([
+  {
+    locale: "zh-CN" as const,
+    ariaLabel: "输出扬声器",
+    selectedPending: "已选择的扬声器",
+    pendingAria: "输出扬声器，当前：已选择的扬声器",
+    loadError: "未能加载音频设备。",
+    defaultChoice: "系统默认",
+    defaultWithNameAria: "输出扬声器，当前：系统默认（Built-in Speaker）",
+    unavailable: "你选择的设备不可用。语音功能将尝试使用系统默认设备。",
+    normalDescription: "选择用于语音播报与实时语音的输出设备。",
+    fakeUnavailableOption: "不可用的扬声器",
+  },
+  {
+    locale: "en-US" as const,
+    ariaLabel: "Output speaker",
+    selectedPending: "Selected speaker",
+    pendingAria: "Output speaker, current: Selected speaker",
+    loadError: "Couldn’t load audio devices.",
+    defaultChoice: "System default",
+    defaultWithNameAria: "Output speaker, current: System default（Built-in Speaker）",
+    unavailable: "Your selected device is unavailable. Voice will try the system default.",
+    normalDescription: "Choose the audio output device for voice playback.",
+    fakeUnavailableOption: "Unavailable speaker",
+  },
+])("tracks disconnected output speaker states with Codex $locale copy without losing the saved device", async (copy) => {
+  type Device = { deviceId: string; label: string; kind: string; groupId?: string };
+  let rejectInitial!: (reason: unknown) => void;
+  mediaDevices.enumerateDevices.mockReturnValueOnce(new Promise<Device[]>((_, reject) => { rejectInitial = reject; }));
+  useAppStore.getState().setWorkbenchPreferences({ voiceOutputDeviceId: "saved-spk" });
+
+  const view = render(
+    <LanguageProvider locale={copy.locale}>
+      <VoiceSettings active={false} />
+    </LanguageProvider>
+  );
+  try {
+    const initialTrigger = screen.getByRole("button", { name: copy.pendingAria }) as HTMLButtonElement;
+    expect(initialTrigger.disabled).toBe(true);
+    expect(initialTrigger.querySelector(".mc-select-trigger-label")?.textContent).toBe(copy.selectedPending);
+
+    // Pending initial enumeration keeps the localized "Selected speaker" label.
+    view.rerender(
+      <LanguageProvider locale={copy.locale}>
+        <VoiceSettings active />
+      </LanguageProvider>
+    );
+    await waitFor(() => expect(mediaDevices.enumerateDevices).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole("button", { name: copy.pendingAria }).querySelector(".mc-select-trigger-label")?.textContent).toBe(copy.selectedPending);
+
+    // Initial enumeration error surfaces loadError status while preserving saved-spk.
+    await act(async () => rejectInitial(new Error("Enumeration down")));
+    const speakerRow = screen.getByRole("button", { name: copy.pendingAria }).closest(".settings-row")!;
+    expect(speakerRow.querySelector('[role="status"]')?.textContent).toBe(copy.loadError);
+    expect(useAppStore.getState().workbenchPreferences.voiceOutputDeviceId).toBe("saved-spk");
+
+    // Resolved empty inventory matches Codex M(e): trigger falls back to default choice + unavailable status.
+    mediaDevices.enumerateDevices.mockResolvedValueOnce([]);
+    act(() => mediaDevices.dispatchEvent(new Event("devicechange")));
+    await waitFor(() => expect(speakerRow.querySelector('[role="status"]')?.textContent).toBe(copy.unavailable));
+    expect(speakerRow.querySelector(".mc-select-trigger-label")?.textContent).toBe(copy.defaultChoice);
+    expect(useAppStore.getState().workbenchPreferences.voiceOutputDeviceId).toBe("saved-spk");
+
+    // Resolved inventory with other speakers keeps default choice + default speaker name + unavailable status,
+    // without marking System default selected or injecting a fake unavailable option.
+    mediaDevices.enumerateDevices.mockResolvedValueOnce([
+      { deviceId: "default", label: "Default - Built-in Speaker", kind: "audiooutput", groupId: "g-builtin" },
+      { deviceId: "builtin", label: "Built-in Speaker", kind: "audiooutput", groupId: "g-builtin" },
+    ]);
+    act(() => mediaDevices.dispatchEvent(new Event("devicechange")));
+    const fallbackTrigger = await screen.findByRole("button", { name: copy.defaultWithNameAria });
+    expect(fallbackTrigger.querySelector(".mc-select-trigger-label")?.textContent).toBe(copy.defaultChoice);
+    expect(fallbackTrigger.querySelector(".mc-select-trigger-description")?.textContent).toBe("Built-in Speaker");
+    expect(speakerRow.querySelector('[role="status"]')?.textContent).toBe(copy.unavailable);
+    fireEvent.click(fallbackTrigger);
+    const listbox = await screen.findByRole("listbox", { name: copy.ariaLabel });
+    expect(listbox.querySelector('[role="option"][aria-selected="true"]')).toBeNull();
+    expect(screen.queryByRole("option", { name: copy.fakeUnavailableOption })).toBeNull();
+    expect(screen.queryByRole("option", { name: copy.selectedPending })).toBeNull();
+    fireEvent.keyDown(listbox, { key: "Escape" });
+
+    // Reconnecting saved-spk restores its label and normal description without calling getUserMedia.
+    mediaDevices.enumerateDevices.mockResolvedValueOnce([
+      { deviceId: "default", label: "Default - Built-in Speaker", kind: "audiooutput", groupId: "g-builtin" },
+      { deviceId: "builtin", label: "Built-in Speaker", kind: "audiooutput", groupId: "g-builtin" },
+      { deviceId: "saved-spk", label: "USB Studio Speakers", kind: "audiooutput", groupId: "g-usb" },
+    ]);
+    act(() => mediaDevices.dispatchEvent(new Event("devicechange")));
+    await waitFor(() => expect(speakerRow.querySelector(".mc-select-trigger-label")?.textContent).toBe("USB Studio Speakers"));
+    expect(speakerRow.querySelector('[role="status"]')).toBeNull();
+    expect(speakerRow.querySelector(".settings-row-description")?.textContent).toBe(copy.normalDescription);
+    expect(mediaDevices.getUserMedia).not.toHaveBeenCalled();
+    expect(useAppStore.getState().draft).toBe("keep current draft");
+
+    // A later failed refresh when saved-spk disappears reverts to "Selected speaker" + loadError status.
+    mediaDevices.enumerateDevices.mockResolvedValueOnce([
+      { deviceId: "builtin", label: "Built-in Speaker", kind: "audiooutput", groupId: "g-builtin" },
+    ]);
+    act(() => mediaDevices.dispatchEvent(new Event("devicechange")));
+    await waitFor(() => expect(speakerRow.querySelector('[role="status"]')?.textContent).toBe(copy.unavailable));
+    mediaDevices.enumerateDevices.mockRejectedValueOnce(new Error("Refresh failed"));
+    act(() => mediaDevices.dispatchEvent(new Event("devicechange")));
+    await waitFor(() => expect(speakerRow.querySelector('[role="status"]')?.textContent).toBe(copy.loadError));
+    expect(speakerRow.querySelector(".mc-select-trigger-label")?.textContent).toBe(copy.selectedPending);
+
+    // Recovering and explicitly choosing System default clears voiceOutputDeviceId and status.
+    mediaDevices.enumerateDevices.mockResolvedValueOnce([
+      { deviceId: "builtin", label: "Built-in Speaker", kind: "audiooutput", groupId: "g-builtin" },
+    ]);
+    act(() => mediaDevices.dispatchEvent(new Event("devicechange")));
+    await waitFor(() => expect(speakerRow.querySelector('[role="status"]')?.textContent).toBe(copy.unavailable));
+    fireEvent.click(speakerRow.querySelector(".mc-select-trigger") as HTMLElement);
+    fireEvent.click(await screen.findByRole("option", { name: copy.defaultChoice }));
+    expect(useAppStore.getState().workbenchPreferences.voiceOutputDeviceId).toBe("");
+    expect(speakerRow.querySelector('[role="status"]')).toBeNull();
+    expect(speakerRow.querySelector(".settings-row-description")?.textContent).toBe(copy.normalDescription);
+    expect(mediaDevices.getUserMedia).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    const restore = render(<LanguageProvider locale="zh-CN"><span /></LanguageProvider>);
+    restore.unmount();
+  }
 });
