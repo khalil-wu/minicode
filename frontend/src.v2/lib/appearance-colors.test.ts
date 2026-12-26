@@ -13,6 +13,8 @@ describe("Codex chrome color contracts", () => {
     expect(appearanceColorTokens(defaultAppearanceColors.light, "light")["--desktop-shell-background"]).toBe("#fbfbfb");
     const custom = appearanceColorTokens({ ...defaultAppearanceColors.light, surface: "#e8e8f0" }, "light");
     expect(custom["--desktop-shell-background"]).toBe(custom["--surface-sunken"]);
+    expect(appearanceColorTokens(defaultAppearanceColors.light, "light")["--composer-send-accent"]).toBe("#2c67c5");
+    expect(custom["--composer-send-accent"]).toBe(custom["--codex-base-accent"]);
   });
 
   it("keeps partial hex drafts separate from the six-digit committed value", () => {

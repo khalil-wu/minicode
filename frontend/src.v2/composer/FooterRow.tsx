@@ -1213,13 +1213,13 @@ const footerStyle: React.CSSProperties = {
 const footerLeftStyle: React.CSSProperties = {
   display: "flex",
   alignItems: "center",
-  gap: 4,
+  gap: "var(--composer-footer-controls-gap, 4px)",
   minWidth: 0,
 };
 
 const iconBtn: React.CSSProperties = {
   background: "transparent",
-  color: "var(--text-secondary)",
+  color: "var(--composer-action-color, var(--text-secondary))",
   border: "1px solid transparent",
   cursor: "pointer",
   width: 28,
@@ -1245,7 +1245,7 @@ const SendIconBtn = memo(({ sendState, isStopping, onSend, disabledReason }: { s
   return (
     <Button variant="ghost" onClick={onSend} disabled={disabled} loading={loading} aria-disabled={disabled || loading || undefined}
       title={disabledReason || label} aria-label={label} className="btn-send composer-send-btn border-0 inline-flex items-center justify-center" style={sendIconButtonStyle(sendState, disabled)}
-      icon={sendState === "stop" ? <StopFill size={13} className="anim-icon-swap" /> : <ArrowUp size={15} strokeWidth={2} className="anim-icon-swap" />} />
+      icon={sendState === "stop" ? <StopFill size={13} className="anim-icon-swap" /> : <ArrowUp size={16} strokeWidth={2} className="anim-icon-swap" />} />
   );
 });
 SendIconBtn.displayName = "SendIconBtn";

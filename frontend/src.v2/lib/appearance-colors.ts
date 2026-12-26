@@ -301,6 +301,7 @@ export function appearanceColorTokens(colors: AppearanceColorValues, variant: Ap
   const semantic = theme?.semanticColors;
   return {
     "--codex-base-accent": colors.accent,
+    "--composer-send-accent": defaultCodexPalette && light ? "#2c67c5" : colors.accent,
     "--codex-base-surface": colors.surface,
     "--codex-base-ink": colors.ink,
     "--desktop-shell-background": light && defaultCodexPalette && colors.ink.toLowerCase() === original.ink.toLowerCase() ? "#fbfbfb" : under,

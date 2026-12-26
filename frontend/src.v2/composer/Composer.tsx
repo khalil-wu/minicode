@@ -3205,6 +3205,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
         data-empty={!draft.length && !hasComposerAttachments && !selectedSkills.length && !selectedMentions.length && !quotedMessage && !selectionQuotes.length && !activeGoal && !activeSlashCommand && !commentState.comments.length
           && !hasPendingPrompt && !goalMode ? "true" : "false"}
         data-layout-mode={codeLayout ? "code" : "cowork"}
+        data-composer-placement={!minimal && !conversationId && !pendingConversationSwitchId && emptyConversation ? "home" : undefined}
         style={{
           position: "relative",
           left: undefined,
@@ -3224,7 +3225,7 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
         className="composer-surface-card"
         hidden={hasPendingApproval || Boolean(planImplementation)}
         style={{
-          padding: codeLayout ? "8px 10px 8px" : "12px 12px 8px",
+          padding: codeLayout ? "8px var(--composer-card-inset, 10px)" : "12px 12px 8px",
         }}
       >
       {dragOverKind && (

@@ -266,6 +266,11 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   box-shadow: none !important;
 }
 
+.mc-sidebar-action > .mc-sidebar-marquee {
+  font-size: calc(14px * var(--app-text-scale));
+  line-height: 1.5;
+}
+
 .mc-sidebar-action[data-active="true"],
 .mc-sidebar-catalog .mc-sidebar-action:hover,
 .mc-sidebar-nav > .mc-sidebar-action:hover {

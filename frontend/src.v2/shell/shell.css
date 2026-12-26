@@ -175,7 +175,7 @@ html[data-theme="dark"] #root {
 }
 
 .mc-main-surface[data-home="true"] .workbench-empty-state {
-  transform: translateY(-13px);
+  transform: translateY(-12px);
 }
 .mc-main-surface[data-home="true"] .workbench-empty-brand {
   gap: 24px;

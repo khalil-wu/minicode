@@ -522,6 +522,20 @@ describe("Composer goal bar", () => {
     expect(container.querySelector(".composer-container")?.getAttribute("data-layout-mode")).toBe("code");
   });
 
+  it("applies the home project rail only until a thread takes ownership", () => {
+    useAppStore.setState({ conversationId: null, messages: [], pendingConversationSwitchId: null });
+    const view = render(<Composer />);
+    const placement = () => view.container.querySelector(".composer-container")?.getAttribute("data-composer-placement");
+    expect(placement()).toBe("home");
+    act(() => useAppStore.setState({ pendingConversationSwitchId: "thread" }));
+    expect(placement()).toBeNull();
+    act(() => useAppStore.setState({ pendingConversationSwitchId: null, conversationId: "thread" }));
+    expect(placement()).toBeNull();
+    act(() => useAppStore.setState({ conversationId: null }));
+    view.rerender(<Composer minimal />);
+    expect(placement()).toBeNull();
+  });
+
   it("uses the same code-layout composer in Cowork mode", () => {
     useAppStore.setState({ appMode: "cowork" });
 
