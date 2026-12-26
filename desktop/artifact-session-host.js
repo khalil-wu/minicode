@@ -1431,6 +1431,13 @@ function buildXlsxExportBuffer(session) {
       rowsByNum.get(parsed.row).push({ col: parsed.col, ref: parsed.canonical, cell });
     }
     const rowHeights = sheet.rowHeights && typeof sheet.rowHeights === "object" ? sheet.rowHeights : {};
+    // A row can size the drawing grid even when it contains no cells.
+    for (const [key, height] of Object.entries(rowHeights)) {
+      const row = Number(key);
+      if (Number.isInteger(row) && row >= 1 && row <= 1048576 && Number.isFinite(Number(height)) && Number(height) > 0 && !rowsByNum.has(row)) {
+        rowsByNum.set(row, []);
+      }
+    }
     const rowXmlParts = [];
     for (const rowNum of [...rowsByNum.keys()].sort((a, b) => a - b)) {
       const cells = rowsByNum.get(rowNum).sort((a, b) => a.col - b.col);
@@ -2527,7 +2534,7 @@ function parseXlsxBufferToState(buffer) {
       }
 
       // Row heights & cells
-      const rowRe = /<row\b([^>]*)>([\s\S]*?)<\/row>/g;
+      const rowRe = /<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/g;
       let rm;
       while ((rm = rowRe.exec(sheetXml)) !== null) {
         const rAttrs = parseXmlAttrs(rm[1]);
@@ -2536,9 +2543,9 @@ function parseXlsxBufferToState(buffer) {
         if (Number.isInteger(rowNum) && Number.isFinite(ht) && ht > 0) {
           rowHeights[String(rowNum)] = ht;
         }
-        const cellRe = /<c\b([^>]*)(?:\/>|>([\s\S]*?)<\/c>)/g;
+        const cellRe = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g;
         let cellMatch;
-        while ((cellMatch = cellRe.exec(rm[2])) !== null) {
+        while ((cellMatch = cellRe.exec(rm[2] ?? "")) !== null) {
           const cAttrs = parseXmlAttrs(cellMatch[1]);
           const ref = parseCellRef(cAttrs.r)?.canonical;
           if (!ref) continue;
