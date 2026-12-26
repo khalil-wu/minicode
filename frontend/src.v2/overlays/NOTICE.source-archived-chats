@@ -1,0 +1,25 @@
+Archived chat settings and search
+
+Read-only source in Codex Desktop 26.1218.51550, webview.asar, webview/assets.
+The following factories carry no separate license declaration.
+
+async/601139.74049dc331.js gates sticky controls on archived inventory and
+uses krsY.t with apPt.W in the settings-row layout for empty results.
+tC passes the default search input and two filters to s4O5.t with wrapping.
+ty and tj size their triggers to 144 and 176 px at the desktop breakpoint.
+tj opens on ArrowDown. The existing MiniCode project menu handles selection.
+async/399202.20552bd498.js s4O5.t aligns controls with an 8 px gap.
+async/509236.9d5822ab29.js apPt.W centers text in a 4rem settings row.
+async/317020.5a3de4987d.js hVgX.P and async/224921.ae169f2666.js yq7A.J
+provide top padding, a sticky surface, fade and list spacing.
+async/756371.b3b4bae8a8.js P5rv.s uses an 18 px Kz0Z search icon and
+returns focus to the input before clearing. The search and clear paths are
+already held by SettingsHotkeySourceIcon. R60d.v in async/799781.06f9053f40.js
+uses a toolbar outline and the 14 px Pgyf arrow from MenuControlSourceIcon.
+async/953835.37b8cf3858.js zeOu.M6 registers filter-light-16.
+c1686baad7bb.css defines the 32 px page search and 28 px toolbar button.
+
+MiniCode keeps search accessible for nonpaged hosts whose searchable body
+results may be absent from the initial inventory and for active queries.
+The existing conversation directory and body-search services retain ownership
+of requests. Archive, restore, preview and deletion commands are unchanged.
