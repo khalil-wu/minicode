@@ -203,9 +203,11 @@ export function ComputerUseSettings({
         }}>{manage ? t("管理") : t("安装")}</Button>}
     </div>;
   };
+  const errorText = !isEn && model.error === "The settings conversation or workspace has changed"
+    ? "设置对应的对话或工作区已更改。" : model.error;
   if (!data) {
-    return <p className="settings-note" role={model.error ? "alert" : "status"}>
-      {model.error || (model.loading ? t("正在加载允许的应用…") : t("尚未连接"))}
+    return <p className="settings-note" role={errorText ? "alert" : "status"}>
+      {errorText || (model.loading ? t("正在加载允许的应用…") : t("尚未连接"))}
     </p>;
   }
 
@@ -213,7 +215,7 @@ export function ComputerUseSettings({
 
   return (
     <div className="settings-computer-use" data-testid="computer-use-desktop-default">
-      {model.error && <p className="settings-note" role="alert">{model.error}</p>}
+      {errorText && <p className="settings-note" role="alert">{errorText}</p>}
       {data.capabilities.persistent_approvals && approvedApps !== null && <section className="settings-group" aria-labelledby="computer-use-allowed-apps">
         <h3 className="settings-group-title" id="computer-use-allowed-apps">{t("始终允许的应用")}</h3>
         <div className="settings-card" aria-busy={busy}>

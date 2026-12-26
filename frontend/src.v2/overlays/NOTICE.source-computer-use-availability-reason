@@ -85,3 +85,18 @@ controls or original app interaction. The Electron fixture does not run
 the authenticated settings owner API or compare complete original page
 pixels. Complete Computer Use layout, remaining states, platform variants,
 plugin/browser subpages and the complete original IPC chain remain open.
+
+Settings owner and page entry
+
+Original so refetches the approval list on entry. MiniCode's existing
+request additionally carries the authenticated WebSocket owner, validated
+by backend/services/computer_use_settings.py _selection. The server uses
+session_lifecycle.workspace_path_for_conversation, which returns an empty
+path when no conversation is active. A draft's chosen project does not
+become that session's workspace. For materialized conversations use the
+existing conversationWorkspacePath summary projection. Changes to the
+selected project still retire outstanding reads and confirmations.
+
+A failed initial prefetch can retry on entry via the same read owner.
+A failed mutation is never replayed. A failed store read has no fabricated
+app list or controls. Browser status uses its own existing host request.

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { getWebSocket } from "./useWebSocket";
 import { useAppStore } from "../stores";
+import { conversationWorkspacePath } from "../stores/shared-helpers";
 import { sendClientCommand } from "../protocol/ws-outbox";
 import { useI18n } from "../i18n";
 import { captureMarketplaceReturnFocus } from "../lib/settings-navigation";
@@ -21,16 +22,25 @@ type Mutation = { kind: "remove"; app: ComputerUseApprovedApp; surfaceError?: bo
   | { kind: "plugin"; control: ComputerUsePluginControl; action: ComputerUsePluginAction };
 export type ComputerUseMutationResult = { ok: boolean; error: string; retired?: boolean };
 
-export function useComputerUseSettings(active: boolean) {
+export function useComputerUseSettings(active: boolean, visible = active) {
   const { t } = useI18n();
   const connected = useAppStore(state => state.isConnected);
   const conversationId = useAppStore(state => state.conversationId);
   const workingDirectory = useAppStore(state => state.workingDirectory);
+  // The server resolves its workspace from the active conversation summary.
+  // A selected Home project belongs to the draft until its first turn.
+  const sessionRoot = useAppStore(state => {
+    if (!state.conversationId) return null;
+    const conversation = state.conversations.find(item => item.id === state.conversationId);
+    const path = conversation ? conversationWorkspacePath(conversation) : state.workingDirectory;
+    return path && !path.startsWith("file:") ? path : null;
+  });
   const registryVersion = useAppStore(state => state.runtimeCapabilities?.mcp_registry_version);
   const sessionId = connected ? getWebSocket()?.sessionId : undefined;
+  // A project switch must still retire reads and open confirmations on Home.
   const owner = useMemo<ComputerUseSettingsOwner | null>(() => active && sessionId ? {
-    session_id: sessionId, conversation_id: conversationId, workspace_root: workingDirectory || null,
-  } : null, [active, sessionId, conversationId, workingDirectory]);
+    session_id: sessionId, conversation_id: conversationId, workspace_root: sessionRoot,
+  } : null, [active, sessionId, conversationId, sessionRoot, workingDirectory]);
   const current = useRef<Scope | null>(null);
   const lastRegistryVersionRef = useRef<number | undefined>(registryVersion);
   const [state, setState] = useState<State>({ scope: null, data: null, loading: false, error: "", removing: null, pluginPending: null });
@@ -73,6 +83,13 @@ export function useComputerUseSettings(active: boolean) {
     if (!scope || scope.lifetime.signal.aborted) return;
     readScope(scope, { silent: true });
   }, [registryVersion]);
+
+  // Settings prefetches availability for the sidebar. Retry a failed prefetch
+  // once when the user enters this page, without replaying any mutation.
+  useEffect(() => {
+    const scope = current.current;
+    if (visible && scope && !scope.data && !state.loading && state.error && scope === state.scope) readScope(scope);
+  }, [visible]);
 
   const originalScope = () => {
     const scope = view.scope;
