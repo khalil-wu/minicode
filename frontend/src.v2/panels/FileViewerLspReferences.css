@@ -4,7 +4,9 @@
 .mc-file-viewer-lsp-title code { font-family:var(--font-mono); color:var(--accent-primary); }
 .mc-file-viewer-lsp-lang { color:var(--text-muted); }
 .mc-file-viewer-lsp-close { display:inline-flex; padding:3px; border:0; border-radius:4px; background:transparent; color:var(--text-muted); cursor:pointer; }
-/* Desktop ep → fdHE search tabs, KiYZ button shortcut and filtered status. */
+/* Codex Desktop 26.1218.51550 webview/assets/async/154702.c7580ba5b7.js
+   ep → fdHE search tabs and KiYZ button shortcut (509236.9d5822ab29.js).
+   c1686baad7bb.css sets --text-xs--line-height and the tertiary key color. */
 .mc-file-viewer-lsp-filters,
 .mc-file-viewer-lsp-tabs {
   display: flex;
@@ -51,7 +53,7 @@
   border-radius: var(--radius-md);
   box-shadow: none;
   background: color-mix(in oklab, currentColor 10%, transparent);
-  color: var(--text-secondary);
+  color: var(--text-tertiary);
   font: var(--font-ui-weight) var(--text-xs)/16px var(--font-ui);
 }
 .mc-file-viewer-lsp-count {
@@ -61,7 +63,7 @@
   padding: 8px 12px;
   border-top: 1px solid var(--codex-border-default);
   color: var(--text-secondary);
-  font: var(--font-ui-weight) var(--text-xs)/1.333333 var(--font-ui);
+  font: var(--font-ui-weight) var(--text-xs)/calc(1 / .75) var(--font-ui);
   user-select: none;
 }
 .mc-file-viewer-lsp-list { overflow-y:auto; max-height:150px; display:grid; }
