@@ -479,6 +479,24 @@ describe("SelectMenu", () => {
     expect(change).toHaveBeenLastCalledWith("beta");
   });
 
+  it.each(["menuitem", "menuitemradio"] as const)("keeps a settings %s open across blur until focus lands outside", async itemRole => {
+    const change = vi.fn();
+    render(<><SelectMenu ariaLabel="Viewer" className="settings-select" itemRole={itemRole} value="beta" onValueChange={change}>
+      <option value="beta">Beta</option>
+    </SelectMenu><button>Outside</button></>);
+    const trigger = screen.getByRole("button", { name: /Viewer/ });
+    fireEvent.click(trigger);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("menu")));
+    const menu = screen.getByRole("menu");
+    act(() => menu.blur());
+    expect(screen.queryByRole("menu")).toBe(menu);
+    const outside = screen.getByRole("button", { name: "Outside" });
+    act(() => outside.focus());
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(outside);
+    expect(change).not.toHaveBeenCalled();
+  });
+
   it.each(["menuitem", "menuitemradio"] as const)("dismisses a settings %s when focus returns to its trigger", async itemRole => {
     const change = vi.fn();
     render(<SelectMenu ariaLabel="Viewer" className="settings-select" itemRole={itemRole} value="beta" onValueChange={change}>

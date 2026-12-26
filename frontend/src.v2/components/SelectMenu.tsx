@@ -190,6 +190,10 @@ export const SelectMenu = (props: SelectMenuProps) => {
       const path = event.composedPath();
       if (!path.includes(rootRef.current!) && !path.includes(menuRef.current!)) closeMenu();
     };
+    // 182679 MenuContent dismisses on focus outside, not a blur with no new target.
+    const closeOnOutsideFocus = (event: FocusEvent) => {
+      if (!event.composedPath().includes(menuRef.current!)) closeMenu();
+    };
     const handleDocumentEscape = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
       const activeEl = document.activeElement;
@@ -203,6 +207,7 @@ export const SelectMenu = (props: SelectMenuProps) => {
     };
     const closeOnViewportChange = () => setOpen(false);
     const closeOnScroll = (event: Event) => { if (!event.composedPath().includes(menuRef.current!)) setOpen(false); };
+    if (settingsMenu) document.addEventListener("focusin", closeOnOutsideFocus);
     document.addEventListener("pointerdown", close);
     document.addEventListener("keydown", handleDocumentEscape, true);
     if (!settingsSelect) {
@@ -210,12 +215,13 @@ export const SelectMenu = (props: SelectMenuProps) => {
       window.addEventListener("scroll", closeOnScroll, true);
     }
     return () => {
+      document.removeEventListener("focusin", closeOnOutsideFocus);
       document.removeEventListener("pointerdown", close);
       document.removeEventListener("keydown", handleDocumentEscape, true);
       window.removeEventListener("resize", closeOnViewportChange);
       window.removeEventListener("scroll", closeOnScroll, true);
     };
-  }, [open, settingsSelect]);
+  }, [open, settingsSelect, settingsMenu]);
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -440,9 +446,7 @@ export const SelectMenu = (props: SelectMenuProps) => {
   return (
     <div ref={rootRef} className={`mc-select-menu ${className}`.trim()} style={style} data-open={open ? "true" : "false"}
       onBlur={(event) => {
-        // 182679 MenuContent treats a return to the trigger as focus outside the menu.
-        if (settingsMenu && event.relatedTarget === triggerRef.current) closeMenu();
-        else if (!event.currentTarget.contains(event.relatedTarget) && !menuRef.current?.contains(event.relatedTarget)) closeMenu();
+        if (!settingsMenu && !event.currentTarget.contains(event.relatedTarget) && !menuRef.current?.contains(event.relatedTarget)) closeMenu();
       }}
     >
       <select
