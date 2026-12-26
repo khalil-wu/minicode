@@ -74,6 +74,7 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
   const [capturingRealtimeHotkey, setCapturingRealtimeHotkey] = useState(false);
   const [deviceError, setDeviceError] = useState("");
   const [devicesLoading, setDevicesLoading] = useState(true);
+  const [devicesLoaded, setDevicesLoaded] = useState(false);
   const [microphoneAccessPending, setMicrophoneAccessPending] = useState(false);
   const [microphoneAccessError, setMicrophoneAccessError] = useState("");
   const { service, error: serviceError, refresh: refreshService } = useVoiceService(effectiveActive);
@@ -174,6 +175,7 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
       if (!mountedRef.current || !activeRef.current || deviceRequestSeq.current !== requestId) return;
       setDevices(items.filter(device => device.kind === "audioinput" && device.deviceId.length > 0));
       setSpeakers(items.filter(device => device.kind === "audiooutput" && device.deviceId.length > 0));
+      setDevicesLoaded(true);
     } catch (reason) {
       if (!mountedRef.current || !activeRef.current || deviceRequestSeq.current !== requestId) return;
       setDeviceError(reason instanceof Error ? reason.message : String(reason));
@@ -292,7 +294,21 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
     ? speakerOptions.find(device => device.deviceId !== "communications" && device.groupId && device.groupId === defaultSpeaker.groupId && device.label.trim())
     : undefined;
   const defaultSpeakerName = (matchedDefaultSpeaker?.label ?? defaultSpeaker?.label?.replace(/^(?:Default|默认)\s*[-—]\s*/i, "") ?? "").trim();
-  const speakerDescription = !settings.voiceOutputDeviceId && defaultSpeakerName ? defaultSpeakerName : undefined;
+  // Match Codex 86746.29b39dbf81.js M(e) + zh-CN.keys audioDevices state copy.
+  const selectedSpeaker = speakerOptions.find(device => device.deviceId === settings.voiceOutputDeviceId);
+  const speakerPendingOrError = Boolean(settings.voiceOutputDeviceId && !selectedSpeaker && (!devicesLoaded || deviceError));
+  const speakerUnavailable = Boolean(settings.voiceOutputDeviceId && !selectedSpeaker && devicesLoaded && !deviceError);
+  const speakerLabel = speakerPendingOrError
+    ? tr("已选择的扬声器")
+    : speakerUnavailable
+      ? tr("系统默认")
+      : undefined;
+  const speakerDescription = (!settings.voiceOutputDeviceId || speakerUnavailable) && defaultSpeakerName ? defaultSpeakerName : undefined;
+  const speakerStatus = deviceError
+    ? tr("未能加载音频设备。")
+    : speakerUnavailable
+      ? tr("你选择的设备不可用。语音功能将尝试使用系统默认设备。")
+      : undefined;
   const playbackDuckingEnabled = duckingOverride ?? settings.voicePlaybackDucking;
   const dictationChimesEnabled = chimesMutedOverride !== null ? !chimesMutedOverride : settings.voiceDictationChimes;
   const togglePlaybackDucking = () => {
@@ -639,7 +655,11 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
       <div className="settings-row">
         <div className="settings-row-copy">
           <div className="settings-row-title">{locale === "en-US" ? "Output speaker" : "输出扬声器"}</div>
-          <div className="settings-row-description">{locale === "en-US" ? "Choose the audio output device for voice playback." : "选择用于语音播报与实时语音的输出设备。"}</div>
+          <div className="settings-row-description">
+            {speakerStatus
+              ? <span role="status">{speakerStatus}</span>
+              : (locale === "en-US" ? "Choose the audio output device for voice playback." : "选择用于语音播报与实时语音的输出设备。")}
+          </div>
         </div>
         <div className="settings-row-control voice-settings-device">
           <SelectMenu
@@ -649,6 +669,7 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
             align="end"
             menuWidth={240}
             value={settings.voiceOutputDeviceId}
+            selectedLabel={speakerLabel}
             selectedDescription={speakerDescription}
             optionDescriptions={defaultSpeakerName ? { "": defaultSpeakerName } : undefined}
             disabled={!microphoneSupported || !active}
