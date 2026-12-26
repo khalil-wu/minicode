@@ -84,11 +84,13 @@ export function useComputerUseSettings(active: boolean, visible = active) {
     readScope(scope, { silent: true });
   }, [registryVersion]);
 
-  // Settings prefetches availability for the sidebar. Retry a failed prefetch
-  // once when the user enters this page, without replaying any mutation.
+  // Desktop wcWY.so refreshes the approvals query on entry. The sidebar
+  // prefetch can be older than approvals written by another window.
   useEffect(() => {
     const scope = current.current;
-    if (visible && scope && !scope.data && !state.loading && state.error && scope === state.scope) readScope(scope);
+    if (visible && scope && scope === state.scope && !state.loading) {
+      readScope(scope, { silent: Boolean(scope.data) });
+    }
   }, [visible]);
 
   const originalScope = () => {
