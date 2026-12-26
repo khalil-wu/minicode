@@ -41,6 +41,10 @@ function visiblePage(state: AppStore, automationsOpen: boolean): PageTarget {
   if (state.skillsMarketplaceOpen) return { kind: "plugins", tab: state.skillsMarketplaceTab,
     plugin: state.skillsMarketplaceSelectedPluginId, category: state.skillsMarketplaceSelectedCategoryId, returnTarget: state.skillsMarketplaceReturnTarget,
     returnSettingsTab: state.skillsMarketplaceReturnSettingsTab };
+  return workspacePage(state);
+}
+
+function workspacePage(state: AppStore): PageTarget {
   if (state.activeConversationDraftId && state.conversationDrafts[state.activeConversationDraftId]) return { kind: "draft", id: state.activeConversationDraftId };
   if (state.conversationId) return { kind: "conversation", id: state.conversationId };
   return { kind: "home", options: currentNewConversationOptions(state) };
@@ -91,6 +95,36 @@ function requestPage(root: NavigationRoot, index: number, target: PageTarget) {
   if (target.kind === "home") useAppStore.setState(current => ({ pageNavigation: {
     ...current.pageNavigation, pending: { ...current.pageNavigation.pending!, target: requested },
   } }));
+}
+
+// The native Code titlebar can unmount HeaderBar while the editor changes
+// owners. Keep the live workspace unless Home has a settings page to resume.
+function modelsReturnTarget(state: AppStore): PageTarget {
+  const home = state.pageNavigation.roots.home;
+  const saved = home?.entries[home.index];
+  if (!saved || (state.appMode === "code" && saved.kind !== "settings")) return workspacePage(state);
+  return resolvedTarget(saved, state);
+}
+
+export function modelsReturnToChat(state: AppStore) {
+  return state.modelsOpen && state.appMode !== "code" && modelsReturnTarget(state).kind === "conversation";
+}
+
+export function closeModelsPage() {
+  const state = useAppStore.getState();
+  const navigation = state.pageNavigation;
+  if (!state.modelsOpen || state.pendingConversationSwitchId || navigation.pending) return;
+  const home = navigation.roots.home;
+  const target = modelsReturnTarget(state);
+  if (home && key(target) !== key(workspacePage(state))) {
+    requestPage("home", home.index, target);
+    return;
+  }
+  // Keep the live draft and panel focus. Only the Home rail action forces cowork.
+  useAppStore.setState({
+    modelsOpen: false,
+    pageNavigation: { ...navigation, activeRoot: "home", areas: visitedAreas(navigation, target) },
+  });
 }
 
 /** Rail destinations resume their own route history (native MpDc), rather than pushing a global visit. */
@@ -227,7 +261,8 @@ export function usePageHistory() {
       }
       return;
     }
-    const root = current.activeRoot === "projects" && areaOf(page) === "home"
+    // Shortcuts can dismiss Models directly and expose the existing workspace.
+    const root = (current.activeRoot === "projects" || current.activeRoot === "models") && areaOf(page) === "home"
       ? "home"
       : current.activeRoot;
     const history = current.roots[root] ?? { entries: [], index: -1 };
