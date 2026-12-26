@@ -1907,7 +1907,6 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
 }
 
 .provider-icon-action,
-.provider-use-action,
 .provider-detail-back {
   height: 32px;
   display: inline-flex;
@@ -1931,34 +1930,6 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
   border-color: var(--border-strong);
   background: var(--surface-hover);
   color: var(--text-primary);
-}
-
-.provider-delete-action:hover {
-  color: var(--state-danger);
-}
-
-.provider-use-action {
-  min-width: 76px;
-  gap: 6px;
-  padding: 0 10px;
-  font-size: var(--text-2xs);
-  font-weight: var(--fw-semibold);
-}
-
-.provider-use-action[data-active="false"] {
-  border-color: var(--text-primary);
-  background: var(--text-primary);
-  color: var(--surface-page);
-}
-
-.provider-use-action[data-active="false"]:disabled {
-  opacity: .5;
-  cursor: default;
-}
-
-.provider-use-action[data-active="true"] {
-  color: var(--state-success);
-  cursor: default;
 }
 
 .provider-empty-list {
