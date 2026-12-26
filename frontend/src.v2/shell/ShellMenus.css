@@ -1,7 +1,26 @@
-/* Rail menu is 228px wide; the thread overflow menu keeps a 220px min-width. */
-.context-menu-surface.mc-profile-menu-rail { width: 228px; }
+/* 946952.edf0b1fbea, rail dropdown and profile popover. The native
+   sidebar and profile both occupy 57 spacing units in the 09/10 captures.
+   G6yb (182679.127b0c668f) gives rows rounded-xl and single-line spacing.
+   Leave the thread overflow and contextual menus on their own surfaces. */
 .context-menu-surface.mc-chat-actions-menu { min-width: min(220px, calc(100vw - 16px)); }
-.context-menu-surface.mc-profile-help-menu {
-  min-width: min(220px, calc(100vw - 16px));
-  box-shadow: var(--menu-shadow);
+.context-menu-surface:is(.mc-rail-explore-menu, .mc-native-profile-menu, .mc-native-profile-help-menu)[role="menu"] {
+  --menu-shadow: 0 0 0 .5px var(--codex-border-default), 0 8px 16px -4px #0000001f;
+  --surface-hover: var(--codex-background-secondary-ghost-hover);
+  --border-subtle: var(--codex-border-default);
+  border-radius: var(--radius-2xl);
+  corner-shape: var(--codex-corner-shape);
+  -webkit-font-smoothing: antialiased;
 }
+.context-menu-surface:is(.mc-rail-explore-menu, .mc-native-profile-menu, .mc-native-profile-help-menu)[role="menu"] .mc-menu-item {
+  border-radius: var(--radius-xl);
+  corner-shape: var(--codex-corner-shape);
+}
+.context-menu-surface.mc-rail-explore-menu {
+  width: min(228px, calc(100vw - 16px));
+  min-width: min(172px, calc(100vw - 16px));
+  max-width: 240px;
+  --menu-background-color: var(--codex-surface-elevated-secondary);
+  --menu-backdrop-filter: none;
+}
+.context-menu-surface.mc-rail-explore-menu[data-side="right"] { margin-left: 3px; }
+.context-menu-surface.mc-rail-explore-menu .mc-menu-leading-icon { opacity: 1; }
