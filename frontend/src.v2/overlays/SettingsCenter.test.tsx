@@ -5272,6 +5272,7 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
     const { readFileSync } = await import("node:fs");
     const { resolve } = await import("node:path");
     const settingsCss = readFileSync(resolve(process.cwd(), "src.v2/overlays/SettingsCenter.css"), "utf8");
+    const shortcutsCss = readFileSync(resolve(process.cwd(), "src.v2/overlays/ShortcutsTab.css"), "utf8");
     const appearanceColorsCss = readFileSync(resolve(process.cwd(), "src.v2/overlays/AppearanceColors.css"), "utf8");
 
     expect(settingsCss).toMatch(/\.settings-workspace\s+\.settings-search,\s*\.settings-workspace-search\s*\{[^}]*height:\s*32px;[^}]*gap:\s*8px;[^}]*padding:\s*0 12px;[^}]*border:\s*1px solid var\(--app-color-border-heavy,[^;]+;[^}]*background:\s*transparent;/s);
@@ -5284,6 +5285,9 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
     expect(settingsCss).toMatch(/\.settings-panel-frame\s+\.settings-center-content\s*\{[^}]*width:\s*min\(48rem,\s*100%\);[^}]*padding:\s*0;/s);
     expect(settingsCss).toMatch(/\.settings-panel-frame\s+\.settings-page-heading\s+h1\s*\{[^}]*font-size:\s*var\(--text-heading-lg\);[^}]*font-weight:\s*400;[^}]*line-height:\s*1\.2;[^}]*letter-spacing:\s*inherit;/s);
     expect(settingsCss).toContain('html[data-reduced-motion="true"] .settings-workspace .settings-search');
+    expect(settingsCss).toContain(".settings-center-tab:not(.settings-back-button):hover");
+    expect(shortcutsCss).toMatch(/\.settings-panel-frame \.settings-shortcut-controls\s*\{[^}]*top:\s*calc\(-1 \* var\(--padding-panel\)\);/s);
+    expect(shortcutsCss).toMatch(/\.settings-shortcut-controls\s*\{[^}]*position:\s*sticky;[^}]*top:\s*0;/s);
 
     expect(appearanceColorsCss).toContain('html[data-reduced-motion="true"] .appearance-colors-advanced > summary > svg');
   });

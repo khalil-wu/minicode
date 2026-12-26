@@ -270,7 +270,7 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
 }
 
 /* E0CP.tt passes aria-current for the destination, isActive for the keyboard row. */
-:root #root .settings-center-tab:hover,
+:root #root .settings-center-tab:not(.settings-back-button):hover,
 :root #root .settings-center-tab[data-settings-panel][aria-current="page"],
 :root #root .settings-search-result[data-highlighted] {
   background: var(--settings-nav-hover) !important;
