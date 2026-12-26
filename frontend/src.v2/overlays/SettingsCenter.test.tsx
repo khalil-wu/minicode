@@ -788,6 +788,33 @@ describe("SettingsCenter reasoning effort visibility", () => {
     } finally { window.innerWidth = originalWidth; }
   });
 
+  it("spaces the desktop settings search between Back to app and the scrolling navigation", () => {
+    const style = document.createElement("style");
+    style.textContent = fs.readFileSync(path.resolve(__dirname, "SettingsCenter.css"), "utf8");
+    document.head.appendChild(style);
+    const root = document.documentElement;
+    const windowType = root.dataset.minicodeWindowType;
+    try {
+      root.dataset.minicodeWindowType = "electron";
+      const { container } = render(<SettingsCenter withGlobalRail />);
+      const back = screen.getByRole("link", { name: "返回应用" });
+      const search = screen.getByRole("searchbox", { name: "搜索设置" }).parentElement!;
+      const list = container.querySelector<HTMLElement>("[data-settings-nav-scroll-container]")!;
+      expect(back.nextElementSibling).toBe(search);
+      expect(search.parentElement?.nextElementSibling).toBe(list);
+      expect(getComputedStyle(back).marginBottom).toBe("8px");
+      expect(getComputedStyle(search).marginTop).toBe("8px");
+      expect(getComputedStyle(search).marginBottom).toBe("8px");
+      expect(getComputedStyle(list).paddingTop).toBe("4px");
+      root.dataset.minicodeWindowType = "web";
+      expect(getComputedStyle(search).marginBottom).toBe("0px");
+    } finally {
+      if (windowType === undefined) delete root.dataset.minicodeWindowType;
+      else root.dataset.minicodeWindowType = windowType;
+      style.remove();
+    }
+  });
+
   it.each([false, true])("offers the full-page Back to app link outside the settings category list with rail=%s", withGlobalRail => {
     useAppStore.setState({ settingsOpen: true, settingsTab: "general", draft: "Unsent chat" });
     const { container } = render(<SettingsCenter withGlobalRail={withGlobalRail} />);
