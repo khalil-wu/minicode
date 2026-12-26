@@ -65,6 +65,10 @@ export const ModelsAccountsPage = memo(function ModelsAccountsPage() {
   const payloadRef = useRef<LLMSettingsPayload | null>(null);
   const epoch = useRef(0);
   const request = useRef<AbortController | null>(null);
+  const searchVisitRef = useRef<{ target: string | null; status: "pending" | "consumed" | "aborted" }>({
+    target: null,
+    status: "pending",
+  });
   const [loadState, setLoadState] = useState<"idle" | "loading" | "ready" | "error">("idle");
   const [loadError, setLoadError] = useState("");
   const [apiHeaderActions, setApiHeaderActions] = useState<HTMLDivElement | null>(null);
@@ -107,32 +111,86 @@ export const ModelsAccountsPage = memo(function ModelsAccountsPage() {
   }, []);
 
   useEffect(() => {
-    if (!searchTarget) return;
+    if (!searchTarget) {
+      searchVisitRef.current = { target: null, status: "pending" };
+      return;
+    }
     if (!active) {
+      searchVisitRef.current = { target: null, status: "pending" };
       // ProviderTab stays mounted to retain drafts. End this visit's search so
       // the same field can open again without replaying it on a direct visit.
       const state = useAppStore.getState();
       if (!state.modelsOpen) state.setModelsSearchTarget(null);
       return;
     }
+    const page = pageRef.current;
+    if (!page) return;
+    if (searchVisitRef.current.target !== searchTarget) {
+      searchVisitRef.current = { target: searchTarget, status: "pending" };
+    }
+    if (searchVisitRef.current.status !== "pending") return;
+
     let highlight: HTMLElement | undefined;
-    let timer: number;
+    let timer: number | undefined;
+    let stopped = false;
+
+    const stopPending = () => {
+      if (stopped) return;
+      stopped = true;
+      observer.disconnect();
+      document.removeEventListener("focusin", handleFocusIn, true);
+      document.removeEventListener("keydown", handleKeyDown, true);
+    };
+
+    const abortPending = () => {
+      if (searchVisitRef.current.status === "pending") {
+        searchVisitRef.current.status = "aborted";
+      }
+      stopPending();
+    };
+
+    const handleFocusIn = (event: FocusEvent) => {
+      if (searchVisitRef.current.status !== "pending") return;
+      const focused = event.target;
+      if (!(focused instanceof HTMLElement)) return;
+      if (focused === document.body || focused === page || focused === headingRef.current) return;
+      abortPending();
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (searchVisitRef.current.status !== "pending") return;
+      if (event.key === "Tab" || event.key === "Escape") {
+        abortPending();
+      }
+    };
+
     const locate = () => {
-      const target = Array.from(pageRef.current?.querySelectorAll<HTMLElement>("h3, .settings-section-title, .settings-row-title, [aria-label]") ?? [])
+      if (stopped || searchVisitRef.current.status !== "pending") return;
+      const target = Array.from(page.querySelectorAll<HTMLElement>("h3, .settings-section-title, .settings-row-title, [aria-label]"))
         .find(element => element.textContent?.trim() === searchTarget || element.getAttribute("aria-label") === searchTarget);
       if (!target) return;
+      searchVisitRef.current.status = "consumed";
       for (let disclosure = target.closest("details"); disclosure; disclosure = disclosure.parentElement?.closest("details") ?? null) disclosure.open = true;
       highlight = target.closest<HTMLElement>(".settings-row, section") ?? target;
       highlight.classList.add("settings-search-highlight"); highlight.scrollIntoView?.({ block: "center" });
       // SelectMenu renders a hidden native select before its visible trigger.
       const control = ':is(input, textarea, select, button):not([aria-hidden="true"], [type="hidden"], :disabled)';
       (target.matches(control) ? target : highlight.querySelector<HTMLElement>(control))?.focus({ preventScroll: true });
-      timer = window.setTimeout(() => highlight?.classList.remove("settings-search-highlight"), 2200); observer.disconnect();
+      timer = window.setTimeout(() => highlight?.classList.remove("settings-search-highlight"), 2200);
+      stopPending();
     };
+
     const observer = new MutationObserver(locate);
-    observer.observe(pageRef.current!, { childList: true, subtree: true }); locate();
-    return () => { observer.disconnect(); window.clearTimeout(timer); highlight?.classList.remove("settings-search-highlight"); };
-  }, [active, searchTarget, payload]);
+    observer.observe(page, { childList: true, subtree: true });
+    document.addEventListener("focusin", handleFocusIn, true);
+    document.addEventListener("keydown", handleKeyDown, true);
+    locate();
+    return () => {
+      stopPending();
+      if (timer !== undefined) window.clearTimeout(timer);
+      highlight?.classList.remove("settings-search-highlight");
+    };
+  }, [active, searchTarget]);
 
   const accountSummary = official.error ? t("当前对话账号读取失败")
     : binding ? `${binding.label} · ${official.selection?.models.find(model => model.id === binding.model)?.name || binding.model || t("默认模型")}`

@@ -111,7 +111,7 @@ describe("ProviderRowFailure", () => {
     fireEvent.click(within(alert).getByRole("button", { name: "复制" }));
     await waitFor(() => expect(writeText).toHaveBeenLastCalledWith(expected));
 
-    // Plain-text upstream prose without markers is also omitted; HTTP status code stays.
+    // Plain-text upstream prose with or without an HTTP prefix is omitted from UI and clipboard.
     rerender(
       <LanguageProvider locale="zh-CN">
         <ProviderRowFailure
@@ -132,6 +132,24 @@ describe("ProviderRowFailure", () => {
     fireEvent.click(within(alert).getByRole("button", { name: "复制" }));
     await waitFor(() => expect(writeText).toHaveBeenLastCalledWith(expected));
 
+    rerender(
+      <LanguageProvider locale="en-US">
+        <ProviderRowFailure
+          message="Account ACME Corp suspended on cluster us-west-9"
+          busy={false}
+          onRetry={() => {}}
+        />
+      </LanguageProvider>,
+    );
+
+    alert = screen.getByRole("alert");
+    expected = "Model list check failed.";
+    expect(alert.querySelector("pre > code")?.textContent).toBe(expected);
+    expect(alert.textContent).not.toContain("ACME");
+    expect(alert.textContent).not.toContain("us-west-9");
+    fireEvent.click(within(alert).getByRole("button", { name: "Copy" }));
+    await waitFor(() => expect(writeText).toHaveBeenLastCalledWith(expected));
+
     // Deduplicates identical hint already contained in message.
     rerender(
       <LanguageProvider locale="en-US">
@@ -150,7 +168,20 @@ describe("ProviderRowFailure", () => {
     expect(alert.textContent?.toLowerCase()).not.toContain("inference");
     expect((within(alert).getByRole("button", { name: "Retry" }) as HTMLButtonElement).disabled).toBe(true);
 
-    // Preserves non-Chinese / non-English localized category labels when safe.
+    // Preserves localized labels produced by real i18n keys, while omitting unknown foreign prose.
+    rerender(
+      <LanguageProvider locale="en-US">
+        <ProviderRowFailure
+          message="Authentication failed · HTTP 401"
+          hint="You can try again"
+          busy={false}
+          onRetry={() => {}}
+        />
+      </LanguageProvider>,
+    );
+    alert = screen.getByRole("alert");
+    expect(alert.querySelector("pre > code")?.textContent).toBe("Authentication failed · HTTP 401\nYou can try again");
+
     rerender(
       <LanguageProvider locale="en-US">
         <ProviderRowFailure
@@ -162,7 +193,12 @@ describe("ProviderRowFailure", () => {
       </LanguageProvider>,
     );
     alert = screen.getByRole("alert");
-    expect(alert.querySelector("pre > code")?.textContent).toBe("認証に失敗しました · HTTP 401\nService temporairement indisponible");
+    expected = "HTTP 401";
+    expect(alert.querySelector("pre > code")?.textContent).toBe(expected);
+    expect(alert.textContent).not.toContain("認証に失敗しました");
+    expect(alert.textContent).not.toContain("temporairement");
+    fireEvent.click(within(alert).getByRole("button", { name: "Copy" }));
+    await waitFor(() => expect(writeText).toHaveBeenLastCalledWith(expected));
   });
 
   it("avoids repeating model-list wording in ProviderRowStatus title while keeping the non-inference note", () => {

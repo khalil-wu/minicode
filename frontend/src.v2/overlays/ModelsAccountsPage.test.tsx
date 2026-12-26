@@ -262,6 +262,124 @@ it("opens the advanced network setting and focuses the visible menu trigger", as
   await waitFor(() => expect(document.activeElement).toBe(trigger));
 });
 
+it("dismisses only the focused menu, replacement dialog, provider detail or page on each Escape", async () => {
+  const current = { ...payload.custom, provider: "custom", profile_id: "custom-current" };
+  const backup = { ...current, profile_id: "custom-backup", display_name: "Backup", base_url: "https://backup.invalid/v1" };
+  mocks.load.mockResolvedValueOnce({ ...payload, active_provider_id: current.profile_id, active_custom_provider_id: current.profile_id,
+    custom: current, provider_profiles: { [current.profile_id]: current, [backup.profile_id]: backup }, provider_history: [current, backup] });
+  openModelsAccounts();
+  render(<ModelsAccountsPage />);
+  const edit = await screen.findByRole("button", { name: "编辑 Local gateway" });
+  fireEvent.click(edit);
+  const actions = screen.getByRole("button", { name: "Local gateway 的操作" });
+  const escape = () => fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  actions.focus();
+  fireEvent.keyDown(actions, { key: "ArrowDown" });
+  const menu = await screen.findByRole("menu");
+  await waitFor(() => expect(menu.contains(document.activeElement)).toBe(true));
+  escape();
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(document.activeElement).toBe(actions);
+  expect(edit.getAttribute("aria-expanded")).toBe("true");
+  expect(useAppStore.getState().modelsOpen).toBe(true);
+
+  fireEvent.keyDown(actions, { key: "ArrowDown" });
+  fireEvent.click(screen.getByRole("menuitem", { name: "删除网关" }));
+  const dialog = await screen.findByRole("dialog");
+  const replace = screen.getByRole("button", { name: /切换到/ });
+  await waitFor(() => expect(document.activeElement).toBe(replace));
+  fireEvent.keyDown(replace, { key: "ArrowDown" });
+  const option = await screen.findByRole("option", { name: /Backup/ });
+  await waitFor(() => expect(document.activeElement).toBe(option));
+  escape();
+  expect(screen.queryByRole("listbox")).toBeNull();
+  expect(screen.getByRole("dialog")).toBe(dialog);
+  expect(document.activeElement).toBe(replace);
+  escape();
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(mocks.fetch).not.toHaveBeenCalled();
+  expect(actions.hasAttribute("disabled")).toBe(false);
+  expect(document.activeElement).toBe(actions);
+  expect(edit.getAttribute("aria-expanded")).toBe("true");
+  expect(useAppStore.getState().modelsOpen).toBe(true);
+
+  // Pointer-opened actions menu -> delete dialog -> Escape must also restore focus to actions.
+  fireEvent.click(actions);
+  fireEvent.click(await screen.findByRole("menuitem", { name: "删除网关" }));
+  const pointerDialog = await screen.findByRole("dialog");
+  await waitFor(() => expect(pointerDialog.contains(document.activeElement)).toBe(true));
+  escape();
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(actions.hasAttribute("disabled")).toBe(false);
+  expect(document.activeElement).toBe(actions);
+  expect(edit.getAttribute("aria-expanded")).toBe("true");
+  expect(useAppStore.getState().modelsOpen).toBe(true);
+
+  const url = screen.getByRole("textbox", { name: "接口地址" });
+  url.focus();
+  escape();
+  await waitFor(() => expect(document.activeElement).toBe(edit));
+  expect(edit.getAttribute("aria-expanded")).toBe("false");
+  expect(useAppStore.getState().modelsOpen).toBe(true);
+  escape();
+  expect(useAppStore.getState().modelsOpen).toBe(false);
+});
+
+it("keeps focus in a provider menu when a repeated settings search refreshes in the background", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({})));
+  mocks.fetch.mockImplementation(async () => Response.json({}));
+  const { SettingsCenter } = await import("./SettingsCenter");
+  render(<><PageHistoryOwner /><SettingsCenter /><ModelsAccountsPage /></>);
+  act(() => openSettings("general"));
+  const search = screen.getByRole("searchbox", { name: "搜索设置" });
+  fireEvent.change(search, { target: { value: "接口地址" } });
+  const select = () => fireEvent.click(screen.getByRole("button", { name: "接口地址，模型与账号" }));
+  select();
+  const field = await screen.findByRole("textbox", { name: "接口地址" });
+  await waitFor(() => expect(document.activeElement).toBe(field));
+  fireEvent.click(screen.getByTestId("models-accounts-back-btn"));
+  search.focus();
+  let refresh!: (next: LLMSettingsPayload) => void;
+  mocks.load.mockReturnValueOnce(new Promise<LLMSettingsPayload>(resolve => { refresh = resolve; }));
+  select();
+  await waitFor(() => expect(mocks.load).toHaveBeenCalledTimes(2));
+  expect(document.activeElement).toBe(field);
+  const trigger = screen.getByRole("button", { name: /^提供商类型/ });
+  trigger.focus();
+  fireEvent.keyDown(trigger, { key: "ArrowDown" });
+  const list = await screen.findByRole("listbox", { name: "提供商类型" });
+  await waitFor(() => expect(list.contains(document.activeElement)).toBe(true));
+  const option = document.activeElement;
+  await act(async () => refresh({ ...payload }));
+  expect(document.activeElement === option).toBe(true);
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  expect(screen.queryByRole("listbox")).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+  expect(screen.getByRole("textbox", { name: "接口地址" })).toBe(field);
+  expect(useAppStore.getState().modelsOpen).toBe(true);
+  fireEvent.keyDown(trigger, { key: "Escape" });
+  expect(screen.queryByRole("textbox", { name: "接口地址" })).toBeNull();
+  expect(useAppStore.getState().modelsOpen).toBe(true);
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  expect(useAppStore.getState()).toMatchObject({ modelsOpen: false, settingsOpen: true });
+  expect(screen.getByRole("searchbox", { name: "搜索设置" })).toHaveProperty("value", "接口地址");
+});
+
+it("stops waiting for a search result when the user navigates before the first read completes", async () => {
+  let finish!: (next: LLMSettingsPayload) => void;
+  mocks.load.mockReturnValueOnce(new Promise<LLMSettingsPayload>(resolve => { finish = resolve; }));
+  openModelsAccounts("接口地址");
+  render(<ModelsAccountsPage />);
+  await waitFor(() => expect(mocks.load).toHaveBeenCalledOnce());
+  const back = screen.getByTestId("models-accounts-back-btn");
+  fireEvent.keyDown(document.activeElement!, { key: "Tab", shiftKey: true });
+  back.focus();
+  await act(async () => finish(payload));
+  const field = await screen.findByRole("textbox", { name: "接口地址" });
+  expect(document.activeElement === back).toBe(true);
+  expect(field.closest(".settings-search-highlight")).toBeNull();
+});
+
 it("shares the full settings column and keeps the compact group spacing with long account names", async () => {
   const style = document.createElement("style");
   style.textContent = ["SettingsCenter.css", "ModelsAccountsPage.css"]

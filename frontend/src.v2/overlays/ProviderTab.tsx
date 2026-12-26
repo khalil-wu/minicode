@@ -311,6 +311,7 @@ export const ProviderTab = ({
   const activeRowIdentityRef = useRef("");
   const didMountRowConfigWatchRef = useRef(false);
   const [deletingHistoryKey, setDeletingHistoryKey] = useState("");
+  const deleteDialogOpenRef = useRef(false);
   const [activeOperation, setActiveOperation] = useState<ProviderOperation>("");
   const [providerView, setProviderView] = useState<"list" | "detail" | "bedrock">("list");
   const detailId = useId();
@@ -985,7 +986,7 @@ export const ProviderTab = ({
 
   const deleteHistoryEntry = async (entry: ProviderHistoryEntry, index: number, targetCard?: ProviderCard) => {
     const key = historyEntryKey(entry, index);
-    if (!beginOperation("delete")) return;
+    if (operationRef.current || deleteDialogOpenRef.current) return;
     const currentPayload = settingsPayloadRef.current ?? settingsPayload;
     const savedActiveDefault = resolveSavedActiveDefaultTarget({
       entry,
@@ -995,6 +996,9 @@ export const ProviderTab = ({
     });
 
     const executeDeleteRequest = async (replacementProfileId?: string) => {
+      if (!beginOperation("delete")) {
+        throw new Error(isEn ? "Another operation is in progress. Try again." : "正在执行其他操作，请稍后重试。");
+      }
       setDeletingHistoryKey(key);
       try {
         const persistedTarget = replacementProfileId ? savedActiveDefault?.section : undefined;
@@ -1048,6 +1052,7 @@ export const ProviderTab = ({
         pushToast(tr("提供商配置已删除"), "success");
       } finally {
         setDeletingHistoryKey("");
+        endOperation("delete");
       }
     };
 
@@ -1057,6 +1062,7 @@ export const ProviderTab = ({
         providerCards,
         currentPayload,
       );
+      deleteDialogOpenRef.current = true;
       try {
         await openDefaultProviderDeleteDialog({
           target: savedActiveDefault,
@@ -1066,28 +1072,29 @@ export const ProviderTab = ({
           },
         });
       } finally {
-        endOperation("delete");
+        deleteDialogOpenRef.current = false;
       }
       return;
     }
 
-    const confirmed = await showConfirm({
-      title: tr("删除提供商配置"),
-      message: tr("确定删除“{v0}”吗？保存的配置和凭据将被移除。", { v0: historyLabel(entry) }),
-      confirmLabel: tr("删除"),
-      cancelLabel: tr("取消"),
-      danger: true,
-    });
-    if (!confirmed) {
-      endOperation("delete");
-      return;
+    deleteDialogOpenRef.current = true;
+    let confirmed = false;
+    try {
+      confirmed = await showConfirm({
+        title: tr("删除提供商配置"),
+        message: tr("确定删除“{v0}”吗？保存的配置和凭据将被移除。", { v0: historyLabel(entry) }),
+        confirmLabel: tr("删除"),
+        cancelLabel: tr("取消"),
+        danger: true,
+      });
+    } finally {
+      deleteDialogOpenRef.current = false;
     }
+    if (!confirmed) return;
     try {
       await executeDeleteRequest();
     } catch (error) {
       pushToast(tr("提供商删除失败：{v0}", { v0: formatProviderError(error) }), "error");
-    } finally {
-      endOperation("delete");
     }
   };
 
