@@ -3258,6 +3258,44 @@ test("saved Code workspace reveals use the active configuration URI and only its
   assert.equal(selections.length, 3);
 });
 
+test("a background Code owner cannot take focus on startup or menu dismissal", async t => {
+  const f = await setup(t);
+  let foreground = false;
+  f.owner.isFocused = () => foreground;
+  await f.show();
+  assert.equal(f.views[0].focusCalls, undefined);
+  assert.equal(f.host.focus(f.owner), false);
+  assert.equal(f.views[0].focusCalls, undefined);
+  foreground = true;
+  assert.equal(f.host.focus(f.owner), true);
+  assert.equal(f.views[0].focusCalls, 1);
+});
+
+test("a background Code owner keeps chat input after file and Explorer work completes", async t => {
+  const gate = deferred();
+  const f = await setup(t, { executeJavaScript(_view, script) {
+    if (script.includes("_workbench.open") || script.includes("async function revealInSourceExplorer")) return gate.promise;
+  } });
+  let active = f.owner;
+  f.owner.isFocused = () => active === f.owner;
+  await f.show();
+  const request = { workspaceRoot: f.workspaceA, path: path.join(f.workspaceA, "a.ts") };
+  const opening = f.host.openFile(f.owner, request);
+  const revealing = f.host.openFile(f.owner, { ...request, revealInExplorer: true });
+  f.host.setInputSurface(f.owner, "chat");
+  active = f.newOwner();
+  await f.host.show(active, { workspaceRoot: f.workspaceB, bounds, windowKey: "second-window" });
+  gate.resolve();
+  await Promise.all([opening, revealing]);
+  assert.equal(f.host.getInputSurface(f.owner), "chat");
+  assert.equal(f.views[0].focusCalls, 1);
+  assert.equal(f.host.getInputSurface(active), "workbench");
+  active = f.owner;
+  await f.host.openFile(f.owner, request);
+  assert.equal(f.host.getInputSurface(f.owner), "workbench");
+  assert.equal(f.views[0].focusCalls, 2);
+});
+
 test("a late source file result cannot restore focus after its native owner is hidden", async t => {
   const gate = deferred();
   const f = await setup(t, { executeJavaScript: () => gate.promise });
