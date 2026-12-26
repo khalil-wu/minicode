@@ -66,3 +66,18 @@ All 48 tests in the three existing ComputerUseSettings suites pass.
 This addresses the Chrome browser-image consumer only. Full Computer Use
 layout, remaining extension badge states, platform states, plugin/browser subpage
 layout, permissions and the complete original IPC chain remain open.
+
+Desktop 26.1218.51550 settings row update
+
+Read-only source in /Applications/ChatGPT.app/Contents/Resources/webview.asar
+under webview/assets/async/401470.d297675e64.js. The Browser Use control
+list passes iconSize 36 to WFz9.N. Its I helper sets bordered on RvxA.v.
+Both the Chrome image and the extension badge are relative to the space
+inside this border. e9 places up to three 24 px images in the composite.
+The 24 px disclosure path is copied from WFz9 (chevron-down-md-light-24).
+The factory has no license header. WFz9 renders CqHs.k as a single full
+row with ariaExpanded, onToggleExpanded, no edge rounding, and the trailing
+icon rotated when expanded. CqHs.k is in 182679.127b0c668f.js.
+Both the install (se) and manage actions use secondary toolbar buttons.
+The plugin catalog, browser discovery, state changes, and URLs retain
+their existing MiniCode owners.

@@ -11,3 +11,32 @@
 .settings-computer-use-plugin-details { display: flex; align-items: center; flex: 1; gap: 12px; min-width: 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: start; cursor: pointer; }
 .settings-computer-use-plugin-details:focus-visible { border-radius: var(--radius-sm); outline: 2px solid var(--focus-ring); outline-offset: 4px; }
 .settings-computer-use-plugin-details:disabled { cursor: default; }
+
+/* RvxA.v wraps both the family icon and the e9 composite in a 36 px frame. */
+.settings-computer-use-browser-icon {
+  position: relative;
+  box-sizing: border-box;
+  overflow: hidden;
+  border: 1px solid var(--codex-border-default);
+  border-radius: var(--radius-md);
+}
+.settings-computer-use-browser-icon > img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.settings-computer-use-browser-icon > img:not(:only-of-type) { position: absolute; width: 24px; height: 24px; }
+.settings-computer-use-browser-icon > img:first-child:not(:only-of-type) { top: 0; left: 0; }
+.settings-computer-use-browser-icon > img:nth-child(2) { right: 0; top: 0; }
+.settings-computer-use-browser-icon > img:nth-child(2):last-child { top: auto; bottom: 0; }
+.settings-computer-use-browser-icon > img:nth-child(3) { bottom: 0; left: 50%; transform: translateX(-50%); }
+.settings-computer-use-disclosure {
+  width: 100%;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.settings-computer-use-disclosure:is(:hover, :focus) { background: var(--codex-background-secondary-ghost-hover); }
+.settings-computer-use-disclosure:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.settings-computer-use-disclosure > svg { flex: none; color: var(--text-secondary); }
+.settings-computer-use-disclosure[aria-expanded="true"] > svg { transform: rotate(180deg); }
