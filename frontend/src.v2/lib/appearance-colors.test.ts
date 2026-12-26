@@ -371,6 +371,20 @@ describe("applied custom chrome colors", () => {
     expect(root.style.getPropertyValue("--app-color-accent-purple")).toBe("#123456");
   });
 
+  it("uses the active accent for settings search highlights across theme changes", () => {
+    const style = document.documentElement.style;
+    const highlight = () => style.getPropertyValue("--color-background-attribution-highlight");
+    const active = () => style.getPropertyValue("--app-color-background-accent-active");
+    applyAppearanceColors("light", emptyAppearanceColors());
+    expect(highlight()).toBe("var(--app-color-background-accent-active)");
+    expect(active()).toBe("rgb(224, 240, 255)");
+    applyAppearanceColors("dark", emptyAppearanceColors());
+    expect(active()).toBe("rgb(15, 46, 74)");
+    applyAppearanceColors("light", { light: { ...defaultAppearanceColors.light, accent: "#2468ac" }, dark: null });
+    expect(active()).toBe("rgb(222, 232, 242)");
+    expect(highlight()).toBe("var(--app-color-background-accent-active)");
+  });
+
   it("derives Codex default blue text selection and lets custom themes override it", () => {
     expect(appearanceColorTokens(defaultAppearanceColors.light, "light")["--codex-background-text-selection"]).toBe("#e5f3ff");
     expect(appearanceColorTokens(defaultAppearanceColors.dark, "dark", darkDefaults)["--codex-background-text-selection"]).toBe("#00284d");
