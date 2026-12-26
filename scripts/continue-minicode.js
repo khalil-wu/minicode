@@ -92,8 +92,8 @@ done
   const target = { type: 'project', projectId: matches[0].projectId, environment: { type: 'local' } };
   const prompt = `阅读 HANDOFF.md 继续执行
 先核实 D 盘，读取 /Volumes/D/MiniCode/AGENTS.md 和五节交接。接续 ${source}，原任务 01a2a23b-9f88-75e3-861c-d06bdd5d7fa2。立即按第一步实际开发、开满子 agent 并轮换。保护用户修改和数据，仅 D 盘隔离树工作，每批验证后提交 codex/、合入 desktop-updates 并复验，不推送、不创建 PR。
-用户明确要求每一代会话都自动接力，直至全部验收或用户叫停。按 AGENTS.md 定期运行 scripts/continue-minicode.js 的 count，预留交接时间。仍有可推进工作时，禁止只汇报后结束。接近上限或本轮将结束就收尾、清理、更新 HANDOFF.md，运行同一脚本的 check 和 launch，并确认下一会话已经实际执行。无需用户确认，禁止重复创建。`;
-  const info = data(await tools.mcp__codex_app__create_thread({ title: 'MiniCode 持续对齐 · ' + head.slice(0, 9), target, prompt }));
+用户明确要求每一代会话都以最高推理强度（max）自动接力，直至全部验收或用户叫停。按 AGENTS.md 定期运行 scripts/continue-minicode.js 的 count，预留交接时间。仍有可推进工作时，禁止只汇报后结束。接近上限或本轮将结束就收尾、清理、更新 HANDOFF.md，运行同一脚本的 check 和 launch，并确认下一会话已经实际执行。无需用户确认，禁止重复创建。`;
+  const info = data(await tools.mcp__codex_app__create_thread({ title: 'MiniCode 持续对齐 · ' + head.slice(0, 9), target, prompt, thinking: 'max' }));
   const id = info.thread?.id ?? info.threadId ?? info.id;
   if (typeof id !== 'string' || !idPattern.test(id) || id === source || id === caller) throw Error('接续结果不确定，先核对侧栏和回执，勿重复创建');
   // The successor may already be running. Never recheck an empty runtime or a clean tree here.

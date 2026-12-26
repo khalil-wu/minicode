@@ -50,6 +50,7 @@ function host() {
       return wrap({ thread, turns: [{ items, nextItemCursor: 'second-page' }] });
     },
     async mcp__codex_app__create_thread(args) {
+      assert.equal(args.thinking, 'max');
       assert.equal(args.target.projectId, 'local-project');
       assert.equal(args.target.environment.type, 'local');
       assert.match(args.prompt, /^阅读 HANDOFF.md 继续执行/);
