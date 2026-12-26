@@ -1553,7 +1553,11 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       record.contents = record.view.webContents;
       registerVSCodeWebviewProtocol(record.contents, runtime.sourceRoot, getSessionRequestHandler(record.contents.session));
       record.contents.on("focus", () => {
-        if (getActiveWebContents(owner.win) === record.contents) setInputSurface(owner.win, "workbench");
+        // Like NativeHostService.onDidChangeFocus, recheck current focus when
+        // the event arrives. Another window or the parent chat may now own it.
+        if (getActiveWebContents(owner.win) !== record.contents || owner.win.isDestroyed?.()
+          || owner.win.isFocused?.() === false || record.contents.isFocused?.() === false) return;
+        setInputSurface(owner.win, "workbench");
       });
       record.contents.on("render-process-gone", (_event, details) => {
         if (details.reason === "clean-exit" || owner.disposed) return;
