@@ -303,7 +303,7 @@ export function appearanceColorTokens(colors: AppearanceColorValues, variant: Ap
     "--codex-base-accent": colors.accent,
     "--codex-base-surface": colors.surface,
     "--codex-base-ink": colors.ink,
-    "--desktop-shell-background": under,
+    "--desktop-shell-background": light && defaultCodexPalette && colors.ink.toLowerCase() === original.ink.toLowerCase() ? "#fbfbfb" : under,
     "--app-color-background-editor-opaque": editorOpaque,
     "--desktop-frame-border": border,
     "--surface-sunken": under,

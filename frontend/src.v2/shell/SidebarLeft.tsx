@@ -2,11 +2,11 @@ import { useI18n } from "../i18n";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { AppearanceDisclosureDown } from "../lib/appearance-disclosure-source-icons";
-import { BellBadge } from "../lib/codex-source-icons";
+import { ActivityFilter, ActivityFilterBadge, BellBadge } from "../lib/codex-source-icons";
 import { Bell, CalendarCheck, Plugin, Search, X } from "../lib/icons";
 import { CustomizePluginsIcon, CustomizeSkillsIcon } from "../lib/customize-source-icons";
 import { useAppStore } from "../stores";
-import { LEFT_SIDEBAR_DEFAULT_WIDTH, readLS, writeLS } from "../stores/shared-helpers";
+import { readLS, writeLS } from "../stores/shared-helpers";
 import { setCodeMainChatVisible } from "./code-main-chat";
 import { LeftSidebarResizeHandle, useLeftSidebarResize } from "./useLeftSidebarResize";
 import { ConfirmDialog, type ConfirmDialogState } from "./sidebarComponents";
@@ -70,7 +70,7 @@ export const SidebarLeft = ({
   const conversationId = useAppStore((s) => s.conversationId);
   const workingDirectory = useAppStore((s) => s.workingDirectory);
   const newChatActive = useAppStore(state => !state.conversationId && !state.pendingConversationSwitchId
-    && !state.workingDirectory && !state.skillsMarketplaceOpen
+    && (withGlobalRail || !state.workingDirectory) && !state.skillsMarketplaceOpen
     && (!state.activeConversationDraftId || state.conversationDrafts[state.activeConversationDraftId]?.sidebarSectionId == null));
   const startConversationDraft = useAppStore((s) => s.startConversationDraft);
   const toggleCommandPalette = useAppStore((s) => s.toggleCommandPalette);
@@ -130,11 +130,10 @@ export const SidebarLeft = ({
 
   const openAutomationsPanel = () => navigate(() => visitNavigationRoot("automations"));
 
-  const hasCustomSavedLeftWidth = readLS("minicode.layout.left-width") !== null;
-  const effectiveTotalWidth = withGlobalRail && !embedded && contentTotalWidth === LEFT_SIDEBAR_DEFAULT_WIDTH && !hasCustomSavedLeftWidth
-    ? 232
-    : contentTotalWidth;
-  const navigationWidth = withGlobalRail ? `calc(${effectiveTotalWidth}px - var(--desktop-rail-width))` : `${effectiveTotalWidth}px`;
+  const navigationWidth = withGlobalRail ? `calc(${contentTotalWidth}px - var(--desktop-rail-width))` : `${contentTotalWidth}px`;
+  const ActivityIcon = withGlobalRail
+    ? !activityView && needsAttention ? ActivityFilterBadge : ActivityFilter
+    : !activityView && needsAttention ? BellBadge : Bell;
   const sidebarWidth = embedded ? "100%" : isOpen ? navigationWidth : "0px";
 
   return (
@@ -170,7 +169,7 @@ export const SidebarLeft = ({
         {!skillsMarketplaceOpen && <HeaderShortcutTip title={activityHint} bindings={shortcutBindings.togglePriorityFilter}>
           <SourceNavigationButton className="mc-sidebar-bell" aria-label={activityLabel} aria-pressed={activityView}
             selected={false} onClick={toggleActivityView}>
-            {!activityView && needsAttention ? <BellBadge size={16} /> : <Bell size={16} />}
+            <ActivityIcon size={16} />
           </SourceNavigationButton>
         </HeaderShortcutTip>}
         {skillsMarketplaceOpen ? <button ref={catalogSearchTrigger} type="button" className="btn-ghost mc-icon-button"

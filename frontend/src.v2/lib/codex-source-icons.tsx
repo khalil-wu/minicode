@@ -2,6 +2,14 @@ import { createSourceIconElementFactory, createSourceIconFactory } from "./sourc
 
 // Static monochrome artwork from the desktop reference, in its original viewBox.
 const artwork = {
+  "filter-light-16": {
+    "viewBox": "0 0 16 16",
+    "body": "<path d=\"M10 11.475c0.2875 0 0.525 0.2375 0.525 0.525 0 0.2875-0.2375 0.525-0.525 0.525h-4c-0.2875 0-0.525-0.2375-0.525-0.525 0-0.2875 0.2375-0.525 0.525-0.525h4z\" fill=\"currentColor\"/> <path d=\"M12 7.475c0.2875 0 0.525 0.2375 0.525 0.525 0 0.2875-0.2375 0.525-0.525 0.525h-8c-0.2875 0-0.525-0.2375-0.525-0.525 0-0.2875 0.2375-0.525 0.525-0.525h8z\" fill=\"currentColor\"/> <path d=\"M14 3.475c0.2875 0 0.525 0.2375 0.525 0.525 0 0.2875-0.2375 0.525-0.525 0.525h-12c-0.2875 0-0.525-0.2375-0.525-0.525 0-0.2875 0.2375-0.525 0.525-0.525h12z\" fill=\"currentColor\"/>",
+  },
+  "filter-badge-light-16": {
+    "viewBox": "0 0 16 16",
+    "body": "<path d=\"M10 11.475c0.2875 0 0.525 0.2375 0.525 0.525 0 0.2875-0.2375 0.525-0.525 0.525h-4c-0.2875 0-0.525-0.2375-0.525-0.525 0-0.2875 0.2375-0.525 0.525-0.525h4z\" fill=\"currentColor\"/> <path d=\"M12 7.475c0.2875 0 0.525 0.2375 0.525 0.525 0 0.2875-0.2375 0.525-0.525 0.525h-8c-0.2875 0-0.525-0.2375-0.525-0.525 0-0.2875 0.2375-0.525 0.525-0.525h8z\" fill=\"currentColor\"/> <path d=\"M7 3.475c0.2875 0 0.525 0.2375 0.525 0.525 0 0.2875-0.2375 0.525-0.525 0.525h-5c-0.2875 0-0.525-0.2375-0.525-0.525 0-0.2875 0.2375-0.525 0.525-0.525h5z\" fill=\"currentColor\"/> <circle cx=\"12.3375\" cy=\"3.325\" r=\"2.525\" fill=\"var(--accent-icon, var(--accent-blue-icon, #3566F0))\"/>",
+  },
   "hook-light-20": {
     "viewBox": "0 0 20 20",
     "body": "<path d=\"M10 1.98438c1.75 0 3.17188 1.42187 3.17188 3.17187 0 1.51563-1.07813 2.78125-2.5 3.09375v5.54688c0 1.46875 1.1875 2.65625 2.65625 2.65625 1.46875 0.01562 2.67187-1.1875 2.67187-2.65625v-1.34375l-1.23437 0.90625c-0.29688 0.21875-0.71875 0.14062-0.92188-0.15625-0.21875-0.29688-0.15625-0.70313 0.14063-0.92188l1.92187-1.40625c0.59375-0.42187 1.42188 0 1.42188 0.73438v2.1875c0 2.20312-1.79688 4-4.01563 4-1.39062-0.01563-2.60937-0.71875-3.3125-1.79688-0.71875 1.0625-1.9375 1.78125-3.32812 1.78125-2.21875 0-4-1.79687-4-4v-2.17187c0-0.6875 0.71875-1.10938 1.29687-0.79688l0.125 0.0625 1.92188 1.40625c0.29687 0.21875 0.35937 0.625 0.14062 0.92188-0.20312 0.29687-0.625 0.375-0.92187 0.15625l-1.23438-0.90625v1.32812c0 1.46875 1.1875 2.67188 2.67188 2.67188 1.46875 0 2.65625-1.20313 2.65625-2.67188v-5.53125c-1.42188-0.3125-2.5-1.57812-2.5-3.09375 0-1.75 1.42187-3.17187 3.17187-3.17187zM10 3.3125c-1.01562 0-1.82812 0.82813-1.82812 1.84375 0 1.01563 0.8125 1.82813 1.82812 1.82813 1.01563 0 1.82813-0.8125 1.82813-1.82813 0-1.01562-0.8125-1.84375-1.82813-1.84375z\" fill-rule=\"evenodd\" clip-rule=\"evenodd\" fill=\"currentColor\"></path>"
@@ -603,6 +611,8 @@ export const ShortcutUnchecked = sourceIcon(["shortcut-unchecked-20"], false, fa
 export const RotateCounterclockwise = sourceIcon(["arrow-rotate-counterclockwise-light-16"], false, false);
 export const EraserBadge = sourceIcon(["eraser-badge-light-16"], false, false);
 export const Sliders = sourceIcon(["sliders-light-16"], false, false);
+export const ActivityFilter = sourceIcon(["filter-light-16"], false, false);
+export const ActivityFilterBadge = sourceIcon(["filter-badge-light-16"], false, false);
 export const BellBadge = sourceIcon(["bell-badge-light-16"], false, false);
 export const LoadingIndicator = sourceIcon(["loading-indicator-24"], false, false);
 

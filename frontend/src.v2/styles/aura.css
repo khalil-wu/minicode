@@ -45,7 +45,6 @@
   width: fit-content;
   margin-inline: auto;
   color: var(--text-primary);
-  font-weight: var(--fw-regular);
   letter-spacing: 0;
 }
 
