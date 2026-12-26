@@ -67,6 +67,14 @@ export const ModelsAccountsPage = memo(function ModelsAccountsPage() {
   const request = useRef<AbortController | null>(null);
   const [loadState, setLoadState] = useState<"idle" | "loading" | "ready" | "error">("idle");
   const [loadError, setLoadError] = useState("");
+  // The Home root can still point to Settings while a chat is active behind it.
+  const returnsToChat = useAppStore(state => {
+    const home = state.pageNavigation.roots.home;
+    if (!home) return Boolean(state.conversationId && !state.activeConversationDraftId);
+    const target = home.entries[home.index];
+    return target?.kind === "conversation"
+      || (target?.kind === "draft" && Boolean(state.conversationDrafts[target.id]?.conversationId));
+  });
   const exit = useCallback(() => visitNavigationRoot("home"), []);
   useEscapeKey(exit, active, pageRef);
 
@@ -131,7 +139,7 @@ export const ModelsAccountsPage = memo(function ModelsAccountsPage() {
 
   return <main ref={pageRef} className="settings-workspace settings-center models-accounts-workspace" hidden={!active} aria-label={t("模型与账号")} tabIndex={-1}>
     <div className="settings-panel-frame">
-      <ModelsToolbar active={active} label={t(conversationId ? "返回对话" : "返回")} onBack={exit} />
+      <ModelsToolbar active={active} label={t(returnsToChat ? "返回对话" : "返回")} onBack={exit} />
       <section className="settings-center-main" data-settings-panel="" aria-labelledby="models-accounts-title">
         <div className="settings-page-header">
           <header className="settings-page-heading">

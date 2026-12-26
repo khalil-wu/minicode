@@ -5,6 +5,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { DesktopWindowState } from "../desktop/runtime";
 import { LanguageProvider } from "../i18n";
+import { usePageHistory } from "../lib/page-navigation";
+import { openModelsAccounts, openSettings } from "../lib/settings-navigation";
 import { ModelsAccountsPage } from "./ModelsAccountsPage";
 vi.mock("./OfficialAgentsSettings", () => ({ OfficialAgentsSettings: () => <div>Official agent settings</div> }));
 import { useAppStore } from "../stores";
@@ -121,6 +123,35 @@ it.each([
   expect(screen.getByRole("heading", { name: api, level: 2 }).nextElementSibling?.classList.contains("settings-section-description")).toBe(true);
   fireEvent.click(button);
   expect(useAppStore.getState()).toMatchObject({ modelsOpen: false, conversationId: "active-chat", draft: "authored draft" });
+});
+
+function PageHistoryOwner() {
+  usePageHistory();
+  return null;
+}
+
+it.each([true, false])("labels Back for the saved Home destination and preserves history (settings=%s)", async fromSettings => {
+  useAppStore.setState({ conversationId: "chat-owner", activeConversationDraftId: null, appMode: "cowork", settingsTab: "general" });
+  mocks.fetch.mockResolvedValueOnce(Response.json({ binding: null, models: [] }));
+  render(<><PageHistoryOwner /><ModelsAccountsPage /></>);
+  if (fromSettings) act(() => openSettings("general"));
+  const home = useAppStore.getState().pageNavigation.roots.home!;
+  expect(home.entries[home.index].kind).toBe(fromSettings ? "settings" : "conversation");
+
+  act(() => openModelsAccounts(fromSettings ? "显示名称" : undefined));
+  if (fromSettings) await screen.findByRole("textbox", { name: "提供商显示名称" });
+  const back = screen.getByTestId("models-accounts-back-btn");
+  expect(back.textContent).toBe(fromSettings ? "返回" : "返回对话");
+  fireEvent.click(back);
+  expect(useAppStore.getState()).toMatchObject({
+    modelsOpen: false, settingsOpen: fromSettings, conversationId: "chat-owner", draft: "authored draft",
+    pageNavigation: { activeRoot: "home", pending: null, roots: { home } },
+  });
+  if (fromSettings) {
+    act(() => useAppStore.getState().toggleSettings());
+    expect(useAppStore.getState().pageNavigation.roots.home?.index).toBe(home.index - 1);
+    expect(useAppStore.getState().draft).toBe("authored draft");
+  }
 });
 
 it("retries a failed account lookup without losing the only way back", async () => {
