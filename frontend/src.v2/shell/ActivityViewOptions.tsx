@@ -56,7 +56,9 @@ export function ActivityViewOptions({ options, onChange, onRefresh, hasReadPrior
     </SourceNavigationButton>
     {menu && <ContextMenu id={menu.id} position={{ x: 0, y: 0 }} anchor={menu.anchor} align="start" ariaLabel={label}
       compactDropdown={menu.keyboard ? "keyboard" : "pointer"} focusFirst={menu.keyboard} className="mc-sidebar-section-menu mc-activity-options-menu"
-      style={{ minWidth: "min(172px, 100vw - 16px)", maxWidth: "min(240px, 100vw - 16px)" }}
+      // pVJk.W.Content, MenuList-QwKA59 (7132d46ae795.css). Keep placement
+      // synchronous so the first press is not treated as a shifted row.
+      style={{ minWidth: "min(172px, 100vw - 16px)", maxWidth: "min(240px, 100vw - 16px)", transitionProperty: "opacity, transform" }}
       returnFocusTo={menu.anchor} onClose={close} items={[
         { label: show, content: <span className="mc-activity-options-section"><span>{show}</span>
           {customized && <Tip content={reset}><button type="button" role="menuitem" tabIndex={-1} className="btn-ghost mc-icon-button" aria-label={reset}

@@ -1234,6 +1234,16 @@ describe('ConversationsTab project navigation', () => {
     expect(document.activeElement).toBe(menu)
     fireEvent.click(trigger, { detail: 1 })
     expect(screen.getByRole('menu')).toBe(menu)
+    // With reduced motion, a transition on top/left moves every item under
+    // the first pointer and trips the menu's stale-click protection.
+    expect(getComputedStyle(menu).transitionProperty).toBe('opacity, transform')
+    const pinned = within(menu).getByRole('menuitemcheckbox', { name: '置顶' })
+    fireEvent.mouseMove(pinned, { clientX: 338, clientY: 241 })
+    expect(fireEvent.pointerDown(pinned, { button: 0, clientX: 338, clientY: 241 })).toBe(true)
+    fireEvent.click(pinned, { detail: 1, clientX: 338, clientY: 241 })
+    expect(pinned.getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(within(menu).getByRole('menuitem', { name: '恢复默认设置' }))
+    expect(pinned.getAttribute('aria-checked')).toBe('false')
     fireEvent.keyDown(menu, { key: 'Escape' })
     expect(document.activeElement).toBe(trigger)
     fireEvent.keyDown(trigger, { key: 'ArrowDown' })
