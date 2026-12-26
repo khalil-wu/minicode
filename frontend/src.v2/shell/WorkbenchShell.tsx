@@ -3,7 +3,7 @@ import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, 
 import type { ReactNode } from "react";
 import { RefreshCw, X } from "../lib/icons";
 import { getWebSocket } from "../hooks/useWebSocket";
-import { openNewBrowserTab } from "../chat/openWebInBrowser";
+import type { RightStackTab } from "../stores/types";
 import { HeaderBar } from "./HeaderBar";
 import { SidebarLeft } from "./SidebarLeft";
 import { NavigationRail } from "./NavigationRail";
@@ -376,6 +376,7 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
   const showConversationTitle = !automationsOpen && !settingsOpen && !projectsOpen && !skillsMarketplaceOpen && appMode !== "chat";
   const compactPageGutter = !settingsOpen && !compact && leftPanelAvailable && !automationsOpen && !projectsOpen && leftSidebarWidth > 0;
   const [rightTabsTitlebar, setRightTabsTitlebar] = useState<HTMLDivElement | null>(null);
+  const retainedRightTab = useRef<RightStackTab | null>(null);
   const headerLeadingWidth = !compact && leftPanelAvailable && !automationsOpen && !projectsOpen && !settingsOpen
     ? effectiveLeftSidebarWidth(leftSidebarWidth, shellWidth, LEFT_SIDEBAR_RAIL_MIN_WIDTH, { rightPanelOpen, rightPanelExpanded }) : 0;
 
@@ -465,7 +466,9 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
       return;
     }
     if (nativeTitlebar && !rightPanelOpen && rightStackTab === "tasks") {
-      openNewBrowserTab();
+      // "tasks" is both the empty stack sentinel and a selectable Context tab.
+      // Only create a workspace tab if the current scope has nothing to restore.
+      useAppStore.getState().setRightStackTab(retainedRightTab.current ?? "newtab");
       return;
     }
     if (compact) {
@@ -549,7 +552,7 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
               modal={compact && !expandedRight} open={!settingsOpen && rightPanelAvailable && (expandedRight || (!compact && rightPanelOpen) || compactPanel === "right")}
               onClose={() => setCompactPanel(null)}
             >
-              <SidebarRight embedded={compact && !expandedRight} closeInTitlebar={nativeTitlebar}
+              <SidebarRight embedded={compact && !expandedRight} closeInTitlebar={nativeTitlebar} retainedTabRef={retainedRightTab}
                 titlebar={nativeTitlebar && !compact && !expandedRight ? rightTabsTitlebar : null}
                 visible={!settingsOpen && rightPanelAvailable && (expandedRight || (compact ? compactPanel === "right" : rightPanelOpen))} />
             </NarrowSidebarDrawer>
