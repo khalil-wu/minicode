@@ -272,12 +272,107 @@ it("keeps login actions visible when their account details are collapsed", async
   expect(screen.getByRole("textbox", { name: "授权代码" })).toBeTruthy();
 });
 
-it("shows a server authentication failure even before account details are opened", async () => {
-  fixture.fetch.mockResolvedValue(response({ providers, connections: [{ ...connection, auth: { status: "error", message: "Official session expired" } }] }));
+it("shows a server authentication failure even before account details are opened and offers inline verification retry", async () => {
+  let refreshed = false;
+  fixture.fetch.mockImplementation(async (url, init) => {
+    if (init?.method === "POST" && url.pathname.endsWith("/refresh")) {
+      refreshed = true;
+      return response({
+        connection: {
+          ...connection,
+          state: "ready",
+          can_run: true,
+          auth: { status: "signed_in", message: "Verified" },
+          operation: { id: "op-r1", type: "refresh", status: "completed" },
+        },
+      });
+    }
+    return response({ providers, connections: [{ ...connection, auth: { status: "error", message: "Official session expired" } }] });
+  });
   render(<OfficialAgentsSettings active />);
   const row = await screen.findByRole("button", { name: "Work account", exact: true });
   expect(row.getAttribute("aria-expanded")).toBe("false");
   expect(screen.getByRole("alert").textContent).toBe("Official session expired");
+  const retryVerify = screen.getByRole("button", { name: "验证连接" });
+  fireEvent.click(retryVerify);
+  await waitFor(() => expect(refreshed).toBe(true));
+  await screen.findByText("已登录");
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("omits empty list container spacing and supports retrying failed account loads without dropping existing rows", async () => {
+  let phase: "empty-fail" | "empty-ok" | "loaded" | "refresh-fail" = "empty-fail";
+  fixture.fetch.mockImplementation(async () => {
+    if (phase === "empty-fail") return response({ detail: "Backend unavailable" }, 503);
+    if (phase === "empty-ok") return response({ providers, connections: [] });
+    if (phase === "loaded") return response({ providers, connections: [connection] });
+    return response({ detail: "Refresh timed out" }, 504);
+  });
+  const { container, rerender } = render(<OfficialAgentsSettings active />);
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("Backend unavailable"));
+  expect(container.querySelector(".official-agents-list")).toBeNull();
+  expect(container.querySelector(".official-agents-empty")).toBeNull();
+  const addBtn = screen.getByRole("button", { name: /^添加官方智能体账号，/ });
+  expect(addBtn).toHaveProperty("disabled", true);
+  phase = "empty-ok";
+  fireEvent.click(screen.getByRole("button", { name: "重试" }));
+  await screen.findByText("尚未添加官方智能体账号。");
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(container.querySelector(".official-agents-list")).toBeNull();
+  expect(addBtn).toHaveProperty("disabled", false);
+
+  phase = "loaded";
+  rerender(<OfficialAgentsSettings active={false} />);
+  rerender(<OfficialAgentsSettings active />);
+  await screen.findByRole("button", { name: "Work account", exact: true });
+  expect(container.querySelector(".official-agents-list")).not.toBeNull();
+
+  phase = "refresh-fail";
+  rerender(<OfficialAgentsSettings active={false} />);
+  rerender(<OfficialAgentsSettings active />);
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("Refresh timed out"));
+  expect(screen.getByRole("button", { name: "Work account", exact: true })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "重试" })).toBeTruthy();
+});
+
+it("keeps long non-email account names titled, separates current and status badges, and does not show a GET retry button for write failures", async () => {
+  const longName = "Enterprise Production Official Agent With A Very Long Account Name";
+  const longConn = {
+    ...connection,
+    id: "long-1",
+    name: longName,
+    state: "error" as const,
+    auth: { status: "error" as const, label: "long.identity.person@company.example.com", plan: "Enterprise Max", message: "Expired" },
+    models: [{ id: "m1", name: "Model 1" }],
+  };
+  fixture.fetch.mockImplementation(async (_url, init) => init?.method === "POST"
+    ? response({ detail: "Write failed" }, 409)
+    : response({ providers, connections: [longConn] }));
+  const { container } = render(<OfficialAgentsSettings active currentConnectionId="long-1" />);
+  const row = await screen.findByRole("button", { name: longName, exact: true });
+  expect(row.getAttribute("title")).toBe(longName);
+  const meta = row.querySelector(".official-agent-summary-meta");
+  expect(meta).not.toBeNull();
+  expect(within(meta as HTMLElement).getByText("当前对话").classList.contains("is-current")).toBe(true);
+  expect(within(meta as HTMLElement).getByText("登录验证失败").getAttribute("data-state")).toBe("error");
+  expect(within(meta as HTMLElement).getByText("1 个模型")).toBeTruthy();
+  expect(container.querySelector(".official-agent-summary-main .official-agent-plan-tag")?.textContent).toBe("Enterprise Max");
+  fireEvent.click(row);
+  fireEvent.click(screen.getByRole("button", { name: "登录", exact: true }));
+  await waitFor(() => expect(screen.getAllByRole("alert")[0].textContent).toBe("Write failed"));
+  expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+});
+
+it("does not leak an email-shaped account name into the outer disclosure title attribute", async () => {
+  const emailName = "alice.dev@example.com";
+  fixture.fetch.mockResolvedValue(response({
+    providers,
+    connections: [{ ...connection, name: emailName, auth: { status: "signed_in", label: emailName } }],
+  }));
+  render(<OfficialAgentsSettings active />);
+  const row = await screen.findByRole("button", { name: emailName, exact: true });
+  expect(row.getAttribute("title")).toBeNull();
+  expect(within(row).getByText("al**ev@example.com")).toBeTruthy();
 });
 
 it("renders provider icons in the add-account menu, managed install button, and verify feedback", async () => {

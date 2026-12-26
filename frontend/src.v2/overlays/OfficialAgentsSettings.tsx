@@ -137,6 +137,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
   const detailsId = useId();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [loadFailed, setLoadFailed] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [verifyingIds, setVerifyingIds] = useState<Record<string, boolean>>({});
   const [feedback, setFeedback] = useState<Record<string, VerifyFeedback>>({});
@@ -170,10 +171,14 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
         setConnections(result.connections);
         setProviders(result.providers);
         setError("");
+        setLoadFailed(false);
         notifyOfficialAgentsChanged();
       }
     } catch (reason) {
-      if (!controller.signal.aborted && version === readVersion.current) setError(messageOf(reason));
+      if (!controller.signal.aborted && version === readVersion.current) {
+        setError(messageOf(reason));
+        setLoadFailed(true);
+      }
     } finally {
       if (!controller.signal.aborted && version === readVersion.current) setLoading(false);
     }
@@ -312,6 +317,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
     const operation = writeOperation.current = { id: Symbol(), controller: new AbortController() };
     const current = () => activeRef.current && writeOperation.current === operation && !operation.controller.signal.aborted;
     setBusy(key); setError("");
+    if (providers.length > 0) setLoadFailed(false);
     try { await run(operation.controller.signal, current); }
     catch (reason) {
       if (current()) {
@@ -604,6 +610,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
           menuWidth={300}
           renderOptionIcon={renderOptionIcon}
           optionDescriptions={optionDescriptions}
+          loading={busy === "add" || (loading && providers.length === 0)}
           disabled={Boolean(busy) || providers.length === 0}
           onValueChange={value => { if (value) void saveConnection("add", "", { provider: value }); }}
         >
@@ -617,12 +624,29 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
       installedConnections={connections}
       onInstalled={handleRegistryInstalled}
     />
-    {error && <p className="official-agents-error" role="alert">{error}</p>}
-    {loading && connections.length === 0 && <p className="settings-page-note" role="status">{tr("正在读取官方智能体账号…")}</p>}
+    {error && (
+      <div className="official-agents-error-row">
+        <p className="official-agents-error" role="alert">{error}</p>
+        {loadFailed && (
+          <button
+            type="button"
+            className="settings-action-button"
+            disabled={loading || Boolean(busy)}
+            onClick={() => void refresh()}
+          >
+            <RefreshCw size={12} className={loading ? "official-agent-spin" : undefined} aria-hidden="true" />
+            <span>{tr("重试")}</span>
+          </button>
+        )}
+      </div>
+    )}
+    {loading && connections.length === 0 && !error && (
+      <div className="settings-card official-agents-empty"><p className="settings-page-note" role="status">{tr("正在读取官方智能体账号…")}</p></div>
+    )}
     {!loading && connections.length === 0 && !error && (
       <div className="settings-card official-agents-empty"><p className="settings-page-note">{tr("尚未添加官方智能体账号。")}</p></div>
     )}
-    <div className="official-agents-list">{connections.map(connection => {
+    {connections.length > 0 && <div className="official-agents-list">{connections.map(connection => {
       const endpoint = `/${encodeURIComponent(connection.id)}`, operation = connection.operation;
       const provider = providerMap.get(connection.provider), providerName = provider?.name ?? connection.provider;
       const installationUrl = connection.runtime.installation_url || provider?.installation_url;
@@ -658,15 +682,19 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
 
       return <section key={connection.id} className="settings-group official-agent-card" aria-label={connection.name}>
         <div className="official-agent-summary">
-          <button type="button" className="official-agent-disclosure" aria-label={connection.name} aria-expanded={isExpanded} aria-controls={panelId} disabled={busy === connection.id}
+          <button type="button" className="official-agent-disclosure" aria-label={connection.name} title={connection.name.includes("@") ? undefined : connection.name} aria-expanded={isExpanded} aria-controls={panelId} disabled={busy === connection.id}
             onClick={() => setExpanded(rows => ({ ...rows, [connection.id]: !isExpanded }))}>
             <OfficialAccountIcon provider={connection.provider} agentId={connection.registry_agent_id} name={connection.name} size={16} />
-            <MaskedEmail className="official-agent-name" value={connection.name} />
-            {rawAccountIdentity && <MaskedEmail className="official-agent-identity" value={rawAccountIdentity} />}
-            {planLabel && <span className="official-agent-plan-tag">{planLabel}</span>}
-            {currentConnectionId === connection.id && <span className="official-agent-status">{tr("当前对话")}</span>}
-            <span className="official-agent-status">{status}</span>
-            {modelSummary && <span className="official-agent-selected-model">{modelSummary}</span>}
+            <span className="official-agent-summary-main">
+              <MaskedEmail className="official-agent-name" value={connection.name} />
+              {rawAccountIdentity && <MaskedEmail className="official-agent-identity" value={rawAccountIdentity} />}
+              {planLabel && <span className="official-agent-plan-tag">{planLabel}</span>}
+            </span>
+            <span className="official-agent-summary-meta">
+              {currentConnectionId === connection.id && <span className="official-agent-status is-current">{tr("当前对话")}</span>}
+              <span className="official-agent-status" data-state={state}>{status}</span>
+              {modelSummary && <span className="official-agent-selected-model">{modelSummary}</span>}
+            </span>
             <ChevronDown className="official-agent-chevron" size={16} aria-hidden="true" />
           </button>
           <button type="button" role="switch" className="settings-toggle" aria-label={tr("启用 {name}", { name: connection.name })} aria-checked={connection.enabled} data-active={connection.enabled} disabled={locked}
@@ -882,8 +910,23 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
             <p>{requiresActionMessage}</p>
           </div>
         )}
-        {!operationPending && connectionError && <p className="official-agents-error" role="alert">{connectionError}</p>}
+        {!operationPending && connectionError && (
+          <div className="official-agent-error-row">
+            <p className="official-agents-error" role="alert">{connectionError}</p>
+            {!isExpanded && (
+              <button
+                type="button"
+                className="settings-action-button"
+                disabled={locked}
+                onClick={() => verifyConnection(connection)}
+              >
+                {isVerifying && <RefreshCw size={12} className="official-agent-spin" aria-hidden="true" />}
+                <span>{tr(isVerifying ? "正在验证…" : "验证连接")}</span>
+              </button>
+            )}
+          </div>
+        )}
       </section>;
-    })}</div>
+    })}</div>}
   </div>;
 }
