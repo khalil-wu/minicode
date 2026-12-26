@@ -442,7 +442,6 @@
   "正在初始化…": "electron.onboarding.capabilitiesSetup.settingUp",
   "未检测到": "settings.codexMicro.connection.notDetected",
   "鉴权": "settings.mcp.server.login",
-  "未登录": "settings.chatGpt.security.sessions.signedOut",
   "正在登录…": "businessProfiles.authRecovery.signingIn",
   "默认模型": "settings.automations.model.default",
   "推理摘要": "settings.agent.configuration.reasoningSummary.label",

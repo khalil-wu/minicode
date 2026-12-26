@@ -363,7 +363,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
     });
 
   const verifyConnection = (connection: OfficialAgentConnection) => {
-    if (!activeRef.current || writeOperation.current) return;
+    if (!activeRef.current || writeOperation.current || !connection.enabled) return;
     setFeedback(prev => { const next = { ...prev }; delete next[connection.id]; return next; });
     setVerifyingIds(prev => ({ ...prev, [connection.id]: true }));
     pendingVerifications.current.set(connection.id, { baselineOpId: connection.operation?.id, seenPending: false });
@@ -653,6 +653,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
       const loginCommand = connection.auth.login_command || provider?.login_command;
       const modelSummary = connection.models.length > 0 ? tr("{count} 个模型", { count: connection.models.length }) : "";
       const operationPending = operation?.status === "pending", locked = Boolean(busy) || operationPending;
+      const actionsDisabled = locked || !connection.enabled;
       const isInstalling = operationPending && operation?.type === "install";
       const isVerifying = Boolean(verifyingIds[connection.id] || (operationPending && operation?.type === "refresh"));
       const authenticated = connection.auth.status === "signed_in";
@@ -721,7 +722,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
             </div>
             <div className="official-agent-actions">
               {state === "not_installed" && provider?.can_install_managed && (
-                <button type="button" className="settings-action-button" disabled={locked}
+                <button type="button" className="settings-action-button" disabled={actionsDisabled}
                   onClick={() => void saveConnection(connection.id, `${endpoint}/install`)}>
                   <Download size={13} aria-hidden="true" />
                   <span>{tr("一键安装运行时")}</span>
@@ -734,12 +735,12 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
               )}
               {connection.runtime.available && provider?.login_mode !== "terminal" && provider?.login_mode !== "native" && (
                 <>
-                  <button type="button" className="settings-action-button" disabled={locked}
+                  <button type="button" className="settings-action-button" disabled={actionsDisabled}
                     onClick={() => void saveConnection(connection.id, `${endpoint}/${authenticated ? "logout" : "login"}`)}>
                     {tr(authenticated ? "退出登录" : "登录")}
                   </button>
                   {!authenticated && connection.auth.status === "error" && Boolean(connection.auth.label) && (
-                    <button type="button" className="settings-action-button" disabled={locked}
+                    <button type="button" className="settings-action-button" disabled={actionsDisabled}
                       onClick={() => void saveConnection(connection.id, `${endpoint}/logout`)}>
                       {tr("退出登录")}
                     </button>
@@ -747,12 +748,12 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
                 </>
               )}
               {connection.runtime.available && authenticated && provider?.login_mode === "native" && connection.auth.supports_logout && (
-                <button type="button" className="settings-action-button" disabled={locked}
+                <button type="button" className="settings-action-button" disabled={actionsDisabled}
                   onClick={() => void saveConnection(connection.id, `${endpoint}/logout`)}>
                   {tr("退出登录")}
                 </button>
               )}
-              <button type="button" className="settings-action-button" disabled={locked} onClick={() => verifyConnection(connection)}>
+              <button type="button" className="settings-action-button" disabled={actionsDisabled} onClick={() => verifyConnection(connection)}>
                 {isVerifying && <RefreshCw size={12} className="official-agent-spin" aria-hidden="true" />}
                 <span>{tr(isVerifying ? "正在验证…" : "验证连接")}</span>
               </button>
@@ -788,7 +789,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
             return (
               <div key={method.id} className="official-agent-operation">
                 <div className="settings-row-title">{method.name}</div>{method.description && <p>{method.description}</p>}
-                {method.type === "agent" && <button type="button" className="settings-action-button" disabled={locked}
+                {method.type === "agent" && <button type="button" className="settings-action-button" disabled={actionsDisabled}
                   onClick={() => void saveConnection(connection.id, `${endpoint}/login`, { method_id: method.id })}>{tr("登录")}</button>}
                 {method.type === "terminal" && (
                   <>
@@ -820,7 +821,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
                                 spellCheck={false}
                                 className="settings-input"
                                 aria-label={envName}
-                                disabled={locked}
+                                disabled={actionsDisabled}
                                 placeholder={configured ? tr("已配置（输入新值覆盖）") : envName}
                                 value={envDrafts[draftKey] ?? ""}
                                 onChange={e => setEnvDrafts(prev => ({ ...prev, [draftKey]: e.target.value }))}
@@ -831,7 +832,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
                                   }
                                   if (e.key === "Enter") {
                                     e.preventDefault();
-                                    if (locked) return;
+                                    if (actionsDisabled) return;
                                     void saveEnvSecrets(connection, envNames);
                                   }
                                 }}
@@ -846,7 +847,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
                         <button
                           type="button"
                           className="settings-action-button"
-                          disabled={locked}
+                          disabled={actionsDisabled}
                           onClick={() => void saveEnvSecrets(connection, envNames)}
                         >
                           <LockKeyhole size={12} aria-hidden="true" />
@@ -917,7 +918,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
               <button
                 type="button"
                 className="settings-action-button"
-                disabled={locked}
+                disabled={actionsDisabled}
                 onClick={() => verifyConnection(connection)}
               >
                 {isVerifying && <RefreshCw size={12} className="official-agent-spin" aria-hidden="true" />}
