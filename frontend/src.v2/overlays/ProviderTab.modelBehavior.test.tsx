@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { ProviderTab } from "./ProviderTab";
 import { useEscapeKey } from "../hooks/useFocusTrap";
 import { fetchWithTimeout } from "../protocol/api";
-import { pushToast } from "./ToastContainer";
+import { dismissToast, pushToast } from "./ToastContainer";
 import type { LLMSettingsPayload } from "./settingsShared";
 import { useAppStore } from "../stores";
 
@@ -16,7 +16,7 @@ vi.mock("../protocol/api", async (importOriginal) => ({
   ...await importOriginal<typeof import("../protocol/api")>(),
   fetchWithTimeout: vi.fn(),
 }));
-vi.mock("./ToastContainer", () => ({ pushToast: vi.fn() }));
+vi.mock("./ToastContainer", () => ({ pushToast: vi.fn(), dismissToast: vi.fn() }));
 beforeEach(() => {
   vi.mocked(fetchWithTimeout).mockReset();
   ws.apply.mockReset().mockImplementation(async command => ({ command: command.type, level: "success", data: {} }));
@@ -1730,4 +1730,166 @@ it("isolates manual metadata edit tracking per profile draft across Escape, prof
   await waitFor(() => expect(fetchWithTimeout).toHaveBeenCalledTimes(1));
   const refreshBody = JSON.parse(String((vi.mocked(fetchWithTimeout).mock.calls[0][1] as RequestInit).body));
   expect(refreshBody.custom?.model_metadata?.["a-renamed"]).toBeUndefined();
+});
+
+it("dismisses only the previous connection-test toast on retry, connection edits, and exit", async () => {
+  let toastSeq = 0;
+  let lastDiscToastId = "";
+  const connToastIds: string[] = [];
+  vi.mocked(pushToast).mockImplementation((message) => {
+    toastSeq += 1;
+    const text = String(message);
+    if (text.includes("连接测试失败") || text.includes("连接成功") || text.includes("仅返回了缓存")) {
+      const id = `conn-toast-${connToastIds.length + 1}`;
+      connToastIds.push(id);
+      return id;
+    }
+    const id = `other-toast-${toastSeq}`;
+    lastDiscToastId = id;
+    return id;
+  });
+
+  try {
+    const { rerender, unmount } = render(
+      <ProviderTab
+        selectedProvider="custom"
+        settingsPayload={disclosurePayload}
+        settingsPayloadRef={{ current: disclosurePayload }}
+        onProviderChange={vi.fn()}
+        isActive
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "编辑 Local gateway" }));
+
+    // Probe 1 returns HTTP 503 -> emits conn-toast-1.
+    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(new Response(JSON.stringify({ error: "Upstream unavailable" }), {
+      status: 503,
+      headers: { "content-type": "application/json" },
+    }));
+    fireEvent.click(screen.getByTestId("provider-test-connection-btn"));
+    await waitFor(() => expect(connToastIds).toEqual(["conn-toast-1"]));
+    expect(screen.getByTestId("provider-connection-test-status").textContent).toContain("Upstream unavailable");
+
+    // Emit an unrelated toast via model discovery; it must never be dismissed by connection-test actions.
+    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(Response.json({
+      provider: "custom",
+      models: ["local-model"],
+      selected_model: "local-model",
+      source: "live",
+      source_message: "ok",
+    }, { status: 200 }));
+    fireEvent.click(screen.getByRole("button", { name: "获取模型列表" }));
+    await waitFor(() => expect(lastDiscToastId).not.toBe(""));
+    expect(dismissToast).not.toHaveBeenCalled();
+
+    // Unrelated display-name edit keeps the connection-test toast intact.
+    fireEvent.change(screen.getByRole("textbox", { name: "提供商显示名称" }), { target: { value: "Renamed gateway" } });
+    expect(dismissToast).not.toHaveBeenCalled();
+
+    // Retrying immediately dismisses conn-toast-1 BEFORE Probe 2 resolves.
+    let resolveProbe2!: (value: Response) => void;
+    vi.mocked(fetchWithTimeout).mockImplementationOnce(
+      () => new Promise<Response>((resolve) => { resolveProbe2 = resolve; }),
+    );
+    fireEvent.click(screen.getByTestId("provider-test-connection-btn"));
+    await waitFor(() => expect(vi.mocked(dismissToast).mock.calls).toEqual([["conn-toast-1"]]));
+    expect(connToastIds).toEqual(["conn-toast-1"]);
+
+    await act(async () => {
+      resolveProbe2(Response.json({
+        provider: "custom",
+        models: ["local-model", "local-model-2"],
+        selected_model: "local-model",
+        source: "live",
+        source_message: "ok",
+      }, { status: 200 }));
+    });
+    await waitFor(() => expect(connToastIds).toEqual(["conn-toast-1", "conn-toast-2"]));
+
+    // Editing base URL dismisses conn-toast-2 immediately.
+    fireEvent.change(screen.getByRole("textbox", { name: "接口地址" }), { target: { value: "http://127.0.0.1:2/v1" } });
+    await waitFor(() => expect(vi.mocked(dismissToast).mock.calls).toEqual([["conn-toast-1"], ["conn-toast-2"]]));
+
+    // Probe 3 succeeds -> Escape leaves detail view and dismisses conn-toast-3.
+    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(Response.json({
+      provider: "custom",
+      models: ["local-model"],
+      selected_model: "local-model",
+      source: "live",
+      source_message: "ok",
+    }, { status: 200 }));
+    fireEvent.click(screen.getByTestId("provider-test-connection-btn"));
+    await waitFor(() => expect(connToastIds).toEqual(["conn-toast-1", "conn-toast-2", "conn-toast-3"]));
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "提供商显示名称" }), { key: "Escape" });
+    await waitFor(() => expect(vi.mocked(dismissToast).mock.calls).toEqual([
+      ["conn-toast-1"],
+      ["conn-toast-2"],
+      ["conn-toast-3"],
+    ]));
+
+    // Reopen, Probe 4 succeeds -> switching tab inactive (isActive=false) dismisses conn-toast-4.
+    fireEvent.click(screen.getByRole("button", { name: "编辑 Local gateway" }));
+    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(Response.json({
+      provider: "custom",
+      models: ["local-model"],
+      selected_model: "local-model",
+      source: "live",
+      source_message: "ok",
+    }, { status: 200 }));
+    fireEvent.click(screen.getByTestId("provider-test-connection-btn"));
+    await waitFor(() => expect(connToastIds).toEqual(["conn-toast-1", "conn-toast-2", "conn-toast-3", "conn-toast-4"]));
+    rerender(
+      <ProviderTab
+        selectedProvider="custom"
+        settingsPayload={disclosurePayload}
+        settingsPayloadRef={{ current: disclosurePayload }}
+        onProviderChange={vi.fn()}
+        isActive={false}
+      />,
+    );
+    await waitFor(() => expect(vi.mocked(dismissToast).mock.calls).toEqual([
+      ["conn-toast-1"],
+      ["conn-toast-2"],
+      ["conn-toast-3"],
+      ["conn-toast-4"],
+    ]));
+
+    // Reactivate, Probe 5 succeeds -> unmount dismisses conn-toast-5.
+    rerender(
+      <ProviderTab
+        selectedProvider="custom"
+        settingsPayload={disclosurePayload}
+        settingsPayloadRef={{ current: disclosurePayload }}
+        onProviderChange={vi.fn()}
+        isActive
+      />,
+    );
+    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(Response.json({
+      provider: "custom",
+      models: ["local-model"],
+      selected_model: "local-model",
+      source: "live",
+      source_message: "ok",
+    }, { status: 200 }));
+    fireEvent.click(screen.getByTestId("provider-test-connection-btn"));
+    await waitFor(() => expect(connToastIds).toEqual([
+      "conn-toast-1",
+      "conn-toast-2",
+      "conn-toast-3",
+      "conn-toast-4",
+      "conn-toast-5",
+    ]));
+    unmount();
+    expect(vi.mocked(dismissToast).mock.calls).toEqual([
+      ["conn-toast-1"],
+      ["conn-toast-2"],
+      ["conn-toast-3"],
+      ["conn-toast-4"],
+      ["conn-toast-5"],
+    ]);
+    expect(dismissToast).not.toHaveBeenCalledWith(lastDiscToastId);
+  } finally {
+    vi.mocked(pushToast).mockReset();
+  }
 });

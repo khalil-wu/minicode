@@ -3,7 +3,7 @@ import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { CSSProperties } from "react";
 import { ChevronDown, Check, ExternalLink, Eye, EyeOff, LoaderCircle, LogIn, LogOut, Play, PlugZap, Plus, RefreshCw, Trash2 } from "../lib/icons";
-import { pushToast } from "./ToastContainer";
+import { dismissToast, pushToast } from "./ToastContainer";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
 import { commandResultSucceeded, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import type { ProviderOAuthCommand } from "../protocol/events";
@@ -301,6 +301,7 @@ export const ProviderTab = ({
   const didMountConnectionWatchRef = useRef(false);
   const connectionVersionRef = useRef(0);
   const modelsRefreshSeqRef = useRef(0);
+  const connectionToastIdRef = useRef<string | null>(null);
   const [deletingHistoryKey, setDeletingHistoryKey] = useState("");
   const [activeOperation, setActiveOperation] = useState<ProviderOperation>("");
   const [providerView, setProviderView] = useState<"list" | "detail" | "bedrock">("list");
@@ -362,9 +363,20 @@ export const ProviderTab = ({
   // connection-relevant inputs change, without serializing or copying secrets.
   const awsForEndpoint = providerAws && awsEndpoint === credentialEndpointIdentity(baseUrl) ? providerAws : null;
   const detailScope = detailKey.current === "new" ? "new" : (editingProfileId.trim().toLowerCase() || "edit");
+  const dismissConnectionToast = () => {
+    const toastId = connectionToastIdRef.current;
+    if (!toastId) return;
+    connectionToastIdRef.current = null;
+    dismissToast(toastId);
+  };
+  const showConnectionToast = (message: string, type: "success" | "warning" | "error") => {
+    dismissConnectionToast();
+    connectionToastIdRef.current = pushToast(message, type);
+  };
   const invalidateConnectionTest = () => {
     connectionVersionRef.current += 1;
     modelsRefreshSeqRef.current += 1;
+    dismissConnectionToast();
     setConnectionTest((current) => (current.status === "idle" ? current : { status: "idle" }));
   };
   useEffect(() => {
@@ -373,8 +385,14 @@ export const ProviderTab = ({
       mountedRef.current = false;
       connectionVersionRef.current += 1;
       modelsRefreshSeqRef.current += 1;
+      dismissConnectionToast();
     };
   }, []);
+  useEffect(() => {
+    if (!isActive || providerView !== "detail") {
+      dismissConnectionToast();
+    }
+  }, [isActive, providerView]);
   useEffect(() => {
     if (!didMountConnectionWatchRef.current) {
       didMountConnectionWatchRef.current = true;
@@ -598,6 +616,7 @@ export const ProviderTab = ({
   const openProviderList = () => {
     if (operationRef.current) return;
     rememberDetail();
+    dismissConnectionToast();
     detailViewOpenRef.current = false;
     setProviderView("list");
     requestAnimationFrame(() => detailTrigger.current?.focus({ preventScroll: true }));
@@ -605,6 +624,7 @@ export const ProviderTab = ({
   const clearTransientStatus = () => {
     connectionVersionRef.current += 1;
     modelsRefreshSeqRef.current += 1;
+    dismissConnectionToast();
     setModelsStatus("idle");
     setModelsResult(null);
     setConnectionTest({ status: "idle" });
@@ -1499,12 +1519,13 @@ export const ProviderTab = ({
   const testProviderConnection = async () => {
     if (baseUrlError) {
       setConnectionTest({ status: "error", message: baseUrlError });
-      pushToast(baseUrlError, "error");
+      showConnectionToast(baseUrlError, "error");
       return;
     }
     if (!beginOperation("test")) return;
     const requestVersion = ++connectionVersionRef.current;
     const isStale = () => !mountedRef.current || requestVersion !== connectionVersionRef.current;
+    dismissConnectionToast();
     setConnectionTest({ status: "testing" });
     const startedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
     try {
@@ -1525,7 +1546,7 @@ export const ProviderTab = ({
         if (isStale()) return;
         const message = errorMessageFromResponseText(text, res.statusText || `HTTP ${res.status}`);
         setConnectionTest({ status: "error", latencyMs: elapsedMs, statusCode: res.status, message });
-        pushToast(isEn ? `Connection test failed: ${message}` : `连接测试失败：${message}`, "error");
+        showConnectionToast(isEn ? `Connection test failed: ${message}` : `连接测试失败：${message}`, "error");
         return;
       }
       const data = await res.json() as LLMModelsRefreshResult & { cache_status?: string };
@@ -1537,7 +1558,7 @@ export const ProviderTab = ({
           ? `Connected (${elapsedMs} ms) · ${count} model(s) reachable`
           : `连接成功（${elapsedMs} ms）· 检测到 ${count} 个可用模型`;
         setConnectionTest({ status: "ok", latencyMs: elapsedMs, statusCode: data.status_code ?? 200, message });
-        pushToast(message, "success");
+        showConnectionToast(message, "success");
       } else if (isCached) {
         const message = isEn
           ? "Only cached model data was returned; live connection is not verified. Retry to check connectivity."
@@ -1548,7 +1569,7 @@ export const ProviderTab = ({
           statusCode: data.status_code ?? null,
           message,
         });
-        pushToast(message, "warning");
+        showConnectionToast(message, "warning");
       } else {
         const summary = modelDiscoveryFailureSummary(tr, data);
         setConnectionTest({
@@ -1558,14 +1579,14 @@ export const ProviderTab = ({
           message: summary,
           hint: data.hint,
         });
-        pushToast(summary, data.retryable ? "warning" : "error");
+        showConnectionToast(summary, data.retryable ? "warning" : "error");
       }
     } catch (error) {
       if (isStale()) return;
       const elapsedMs = Math.max(1, Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - startedAt));
       const message = formatProviderError(error);
       setConnectionTest({ status: "error", latencyMs: elapsedMs, message });
-      pushToast(isEn ? `Connection test failed: ${message}` : `连接测试失败：${message}`, "error");
+      showConnectionToast(isEn ? `Connection test failed: ${message}` : `连接测试失败：${message}`, "error");
     } finally {
       endOperation("test");
     }
