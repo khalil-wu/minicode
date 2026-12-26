@@ -168,6 +168,31 @@ test("native browser leaves the entire sidebar separator draggable and restores 
     if (process.platform === "darwin") {
       const header = page.locator(".mc-header");
       const workspace = page.locator(".mc-desktop-workspace .workbench-stage");
+      // Measure live CSS boxes before collapsing the panel. The titlebar and
+      // rail must share the same width owner, including a restored preference.
+      const home = page.locator('.mc-main-surface[data-home="true"]');
+      await expect(home.locator('.composer-send-btn')).toBeVisible();
+      const layout = await page.evaluate(() => {
+        const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+        const rail = box(".mc-navigation-rail");
+        const sidebar = box(".mc-sidebar-left");
+        const heading = box(".mc-sidebar-heading");
+        const first = box(".mc-navigation-rail-main button");
+        const second = box('.mc-navigation-rail-main button[aria-label="定时任务"]');
+        const card = box(".mc-main-surface[data-home=true] .composer-surface-card");
+        const send = box(".mc-main-surface[data-home=true] .composer-send-btn");
+        const attach = box(".mc-main-surface[data-home=true] .composer-attach-btn");
+        return {
+          toolbar: box(".mc-header").height,
+          rail: [rail.width, first.width, first.height, second.top - first.bottom],
+          alignment: [box(".mc-header-start").right - sidebar.right, heading.top - box(".mc-header").bottom],
+          composer: [card.width, card.bottom - send.bottom, send.width, attach.width, send.top - attach.top],
+        };
+      });
+      expect(layout.toolbar).toBeCloseTo(46, 1);
+      expect(layout.rail.map(Math.round)).toEqual([52, 36, 36, 8]);
+      for (const delta of layout.alignment) expect(Math.abs(delta)).toBeLessThan(0.1);
+      expect(layout.composer.map(Math.round)).toEqual([736, 8, 28, 28, 0]);
       const leftToggle = header.getByRole("button", { name: "收起左侧栏", exact: true });
       expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getWindowButtonPosition()))
         .toEqual({ x: 16, y: 16 });
