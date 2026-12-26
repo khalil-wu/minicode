@@ -242,7 +242,15 @@ export default function RealtimeVoiceOnboardingModal({
   const voiceOutputDeviceIdRef = useRef(voiceOutputDeviceId);
   voiceOutputDeviceIdRef.current = voiceOutputDeviceId;
   const appliedSinkIdRef = useRef("");
-  const outputSyncSeqRef = useRef(0);
+  const outputSyncEpochRef = useRef(0);
+  const outputSyncStateRef = useRef<{
+    promise: Promise<void>;
+    dirty: boolean;
+    checkInventory: boolean;
+    forceApply: boolean;
+    audio: SinkAwareAudioElement;
+    epoch: number;
+  } | null>(null);
   const previewGenerationRef = useRef(0);
   const previewAbortRef = useRef<AbortController | null>(null);
   const activeObjectUrlRef = useRef<string | null>(null);
@@ -260,7 +268,6 @@ export default function RealtimeVoiceOnboardingModal({
   const stopPreview = useCallback(() => {
     const hadActiveAudio = Boolean(activeVoiceIdRef.current || audioRef.current?.getAttribute("src"));
     previewGenerationRef.current += 1;
-    outputSyncSeqRef.current += 1;
     previewAbortRef.current?.abort();
     previewAbortRef.current = null;
     activeVoiceIdRef.current = null;
@@ -284,97 +291,111 @@ export default function RealtimeVoiceOnboardingModal({
     playbackCallbackRef.current?.(false);
   }, []);
 
-  // Match Codex 169865.c68bad071c.js (await setSinkId before playback, fallback to default)
-  // and 420814.4a566ba72b.js (re-sync on devicechange / preference change).
-  const applyAudioOutput = useCallback(async (
-    audio: HTMLAudioElement,
-    preferredId: string,
-    isCurrent: () => boolean,
-  ) => {
-    const sinkAwareAudio = audio as SinkAwareAudioElement;
-    if (typeof sinkAwareAudio.setSinkId !== "function") return;
-    const syncSeq = ++outputSyncSeqRef.current;
-    const canRecordSink = () => mountedRef.current && openRef.current && syncSeq === outputSyncSeqRef.current;
-    const targetId = normalizeOutputDeviceId(preferredId);
+  // Unified serialized output sync matching Codex 169865.c68bad071c.js (await setSinkId
+  // before playback, fallback to default) and 420814.4a566ba72b.js (single queued loop
+  // re-running when devicechange or preference updates arrive mid-flight).
+  const syncAudioOutput = useCallback((options?: { checkInventory?: boolean; force?: boolean }): Promise<void> => {
+    if (!mountedRef.current || !openRef.current) return Promise.resolve();
+    const audio = audioRef.current as SinkAwareAudioElement | null;
+    if (!audio || typeof audio.setSinkId !== "function") return Promise.resolve();
+    const checkInventory = options?.checkInventory ?? true;
+    const force = options?.force ?? false;
+    if (!force && !activeVoiceIdRef.current && !needsDefaultSinkReset(audio, appliedSinkIdRef.current)) {
+      return Promise.resolve();
+    }
 
+    const existing = outputSyncStateRef.current;
+    if (existing && existing.audio === audio && existing.epoch === outputSyncEpochRef.current) {
+      existing.dirty = true;
+      existing.checkInventory = existing.checkInventory || checkInventory;
+      return existing.promise;
+    }
+
+    const epoch = outputSyncEpochRef.current;
+    const run = {
+      promise: Promise.resolve(),
+      dirty: true,
+      checkInventory,
+      forceApply: force,
+      audio,
+      epoch,
+    };
+    const isRunCurrent = () =>
+      mountedRef.current &&
+      openRef.current &&
+      outputSyncEpochRef.current === epoch &&
+      audioRef.current === audio;
     const resetToDefault = async () => {
-      if (!needsDefaultSinkReset(sinkAwareAudio, appliedSinkIdRef.current)) return;
+      if (!needsDefaultSinkReset(audio, appliedSinkIdRef.current)) return;
       try {
-        await sinkAwareAudio.setSinkId!("");
-        if (canRecordSink()) appliedSinkIdRef.current = "";
+        await audio.setSinkId!("");
+        if (isRunCurrent()) appliedSinkIdRef.current = "";
       } catch {
         // Keep preview playable on the browser default sink if resetting fails.
       }
     };
 
-    if (!targetId) {
-      await resetToDefault();
-      return;
-    }
-
-    try {
-      await sinkAwareAudio.setSinkId(targetId);
-      if (canRecordSink()) appliedSinkIdRef.current = targetId;
-    } catch {
-      if (!isCurrent()) return;
-      await resetToDefault();
-    }
-  }, []);
-
-  const syncAudioOutput = useCallback(async () => {
-    if (!mountedRef.current || !openRef.current) return;
-    const audio = audioRef.current as SinkAwareAudioElement | null;
-    if (!audio || typeof audio.setSinkId !== "function") return;
-    if (!activeVoiceIdRef.current && !needsDefaultSinkReset(audio, appliedSinkIdRef.current)) return;
-
-    const syncSeq = ++outputSyncSeqRef.current;
-    const isSyncCurrent = () =>
-      mountedRef.current &&
-      openRef.current &&
-      syncSeq === outputSyncSeqRef.current &&
-      audioRef.current === audio;
-    const preferredId = normalizeOutputDeviceId(voiceOutputDeviceIdRef.current);
-
-    let targetId = preferredId;
-    if (preferredId && typeof navigator !== "undefined" && typeof navigator.mediaDevices?.enumerateDevices === "function") {
+    outputSyncStateRef.current = run;
+    const execute = async () => {
       try {
-        const items = await navigator.mediaDevices.enumerateDevices();
-        if (!isSyncCurrent()) return;
-        const connected = items.some((device) => device.kind === "audiooutput" && device.deviceId === preferredId);
-        if (!connected) targetId = "";
-      } catch {
-        if (!isSyncCurrent()) return;
-      }
-    }
+        while (run.dirty && isRunCurrent()) {
+          const shouldCheckInventory = run.checkInventory;
+          const shouldForceApply = run.forceApply;
+          run.dirty = false;
+          run.checkInventory = false;
+          run.forceApply = false;
 
-    if (!isSyncCurrent()) return;
-    const currentSink = typeof audio.sinkId === "string" ? audio.sinkId : appliedSinkIdRef.current;
-    if (!targetId) {
-      if (!needsDefaultSinkReset(audio, appliedSinkIdRef.current)) return;
-      try {
-        await audio.setSinkId("");
-        if (isSyncCurrent()) appliedSinkIdRef.current = "";
-      } catch {
-        // Keep preview playable if resetting back to default fails.
-      }
-      return;
-    }
+          const preferredId = normalizeOutputDeviceId(voiceOutputDeviceIdRef.current);
+          let targetId = preferredId;
+          if (
+            targetId &&
+            shouldCheckInventory &&
+            typeof navigator !== "undefined" &&
+            typeof navigator.mediaDevices?.enumerateDevices === "function"
+          ) {
+            try {
+              const items = await navigator.mediaDevices.enumerateDevices();
+              if (!isRunCurrent()) return;
+              const connected = items.some((device) => device.kind === "audiooutput" && device.deviceId === targetId);
+              if (!connected) targetId = "";
+            } catch {
+              if (!isRunCurrent()) return;
+            }
+          }
 
-    if (currentSink === targetId && appliedSinkIdRef.current === targetId) return;
-    try {
-      await audio.setSinkId(targetId);
-      if (isSyncCurrent()) appliedSinkIdRef.current = targetId;
-    } catch {
-      if (!isSyncCurrent()) return;
-      if (needsDefaultSinkReset(audio, appliedSinkIdRef.current)) {
-        try {
-          await audio.setSinkId("");
-          if (isSyncCurrent()) appliedSinkIdRef.current = "";
-        } catch {
-          // Keep preview playable if fallback reset fails.
+          if (!isRunCurrent()) return;
+          if (run.dirty || normalizeOutputDeviceId(voiceOutputDeviceIdRef.current) !== preferredId) {
+            run.dirty = true;
+            continue;
+          }
+
+          const currentSink = typeof audio.sinkId === "string" ? audio.sinkId : appliedSinkIdRef.current;
+          if (!targetId) {
+            await resetToDefault();
+            continue;
+          }
+
+          if (!shouldForceApply && currentSink === targetId && appliedSinkIdRef.current === targetId) continue;
+          try {
+            await audio.setSinkId!(targetId);
+            if (isRunCurrent()) appliedSinkIdRef.current = targetId;
+          } catch {
+            if (!isRunCurrent()) return;
+            if (run.dirty || normalizeOutputDeviceId(voiceOutputDeviceIdRef.current) !== preferredId) {
+              run.dirty = true;
+              continue;
+            }
+            await resetToDefault();
+          }
+        }
+      } finally {
+        if (outputSyncStateRef.current === run) {
+          outputSyncStateRef.current = null;
         }
       }
-    }
+    };
+    run.promise = execute();
+    return run.promise;
   }, []);
 
   const playVoicePreview = useCallback(async (voice: RealtimeVoiceCatalogItem) => {
@@ -420,7 +441,14 @@ export default function RealtimeVoiceOnboardingModal({
         }
         if (!isCurrent()) return;
         audio.pause();
-        await applyAudioOutput(audio, voiceOutputDeviceId, isCurrent);
+        let forceApply = true;
+        while (isCurrent()) {
+          const expected = normalizeOutputDeviceId(voiceOutputDeviceIdRef.current);
+          await syncAudioOutput({ checkInventory: false, force: forceApply });
+          forceApply = false;
+          if (!isCurrent()) return;
+          if (normalizeOutputDeviceId(voiceOutputDeviceIdRef.current) === expected && !outputSyncStateRef.current) break;
+        }
         if (!isCurrent()) return;
         audio.src = playbackSrc;
         await audio.play();
@@ -502,7 +530,7 @@ export default function RealtimeVoiceOnboardingModal({
       );
       playbackCallbackRef.current?.(false);
     }
-  }, [previewEnabled, stopPreview, applyAudioOutput, catalogVoices, voiceOutputDeviceId, isEn]);
+  }, [previewEnabled, stopPreview, syncAudioOutput, catalogVoices, isEn]);
 
   const checkMicPermission = async () => {
     setCheckingMic(true);
@@ -528,12 +556,15 @@ export default function RealtimeVoiceOnboardingModal({
     return () => {
       mountedRef.current = false;
       previewGenerationRef.current += 1;
-      outputSyncSeqRef.current += 1;
+      outputSyncEpochRef.current += 1;
+      outputSyncStateRef.current = null;
     };
   }, []);
 
   useEffect(() => {
     if (!open) {
+      outputSyncEpochRef.current += 1;
+      outputSyncStateRef.current = null;
       appliedSinkIdRef.current = "";
       stopPreview();
       return;
@@ -549,7 +580,7 @@ export default function RealtimeVoiceOnboardingModal({
     const mediaDevices = typeof navigator !== "undefined" ? navigator.mediaDevices : undefined;
     if (!mediaDevices || typeof mediaDevices.addEventListener !== "function") return;
     const handleDeviceChange = () => {
-      void syncAudioOutput();
+      void syncAudioOutput({ checkInventory: true });
     };
     mediaDevices.addEventListener("devicechange", handleDeviceChange);
     return () => {
@@ -561,7 +592,7 @@ export default function RealtimeVoiceOnboardingModal({
 
   useEffect(() => {
     if (!open) return;
-    void syncAudioOutput();
+    void syncAudioOutput({ checkInventory: true });
   }, [open, voiceOutputDeviceId, syncAudioOutput]);
 
   useEffect(() => {
