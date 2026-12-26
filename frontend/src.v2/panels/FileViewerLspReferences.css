@@ -6,7 +6,9 @@
 .mc-file-viewer-lsp-close { display:inline-flex; padding:3px; border:0; border-radius:4px; background:transparent; color:var(--text-muted); cursor:pointer; }
 /* Codex Desktop 26.1218.51550 webview/assets/async/154702.c7580ba5b7.js
    ep → fdHE search tabs and KiYZ button shortcut (509236.9d5822ab29.js).
-   c1686baad7bb.css sets --text-xs--line-height and the tertiary key color. */
+   c1686baad7bb.css sets --text-xs--line-height and the tertiary key color.
+   953835.37b8cf3858.js sets foreground-tertiary from the theme ink
+   separately from normal muted text in dark windows. */
 .mc-file-viewer-lsp-filters,
 .mc-file-viewer-lsp-tabs {
   display: flex;
@@ -32,7 +34,7 @@
   border: 0;
   border-radius: calc(var(--radius-2xl) - 5px);
   background: transparent;
-  color: var(--text-tertiary);
+  color: var(--codex-text-foreground-tertiary, var(--text-tertiary));
   font: var(--fw-medium, 500) var(--text-base)/1.5 var(--font-ui);
   cursor: var(--cursor-interaction, pointer);
 }
@@ -53,12 +55,23 @@
   border-radius: var(--radius-md);
   box-shadow: none;
   background: color-mix(in oklab, currentColor 10%, transparent);
-  color: var(--text-tertiary);
+  color: var(--codex-text-foreground-tertiary, var(--text-tertiary));
   font: var(--font-ui-weight) var(--text-xs)/16px var(--font-ui);
+}
+.mc-file-viewer-lsp-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  color: var(--text-secondary);
+  font: var(--font-ui-weight) var(--text-sm)/calc(1.25 / .875) var(--font-ui);
+  user-select: none;
 }
 .mc-file-viewer-lsp-count {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
+  gap: 8px;
   margin-top: auto;
   padding: 8px 12px;
   border-top: 1px solid var(--codex-border-default);

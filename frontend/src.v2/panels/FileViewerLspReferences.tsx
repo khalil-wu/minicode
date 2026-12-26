@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { AlertTriangle, MessageSquare, X } from "../lib/icons";
+import { AlertTriangle, LoaderCircle, MessageSquare, X } from "../lib/icons";
 import { useI18n } from "../i18n";
 import {
   type LspLocationEntry,
@@ -88,7 +88,7 @@ export function FileViewerLspReferences({
 
   const methodTitle: Record<LspNavMethod, [string, string]> = {
     definition: ["定义", "Definitions"],
-    typeDefinition: ["类型定义", "Type Definitions"],
+    typeDefinition: ["类型定义", "Type definitions"],
     implementation: ["实现", "Implementations"],
     references: ["引用", "References"],
   };
@@ -117,9 +117,13 @@ export function FileViewerLspReferences({
   const panelId = (index: number) => index === 0 ? panelPrefix : `${panelPrefix}-${index - 1}`;
   const selectedIndex = visibleTabs.indexOf(activeFilter);
   const activePanelId = showFilterBar ? panelId(selectedIndex) : undefined;
+  // ep uses a distinct references status for a successful zero, a partial
+  // count (including zero), and a request with no result yet. See zh-CN 35279–83.
+  const partial = status === "incomplete" || status === "unconfigured";
+  const emptyReferences = method === "references" && !loading && !partial && filtered.length === 0;
   const count = filtered.length.toLocaleString(locale);
-  const countLabel = status === "incomplete" || status === "unconfigured"
-    ? `${count}+`
+  const countLabel = loading ? (isEn ? "Loading…" : "正在加载…")
+    : partial ? `${count}+`
     : isEn ? `${count} ${filtered.length === 1 ? "Result" : "Results"}` : `${count} 条结果`;
 
   const selectFilter = (type: string) => {
@@ -274,10 +278,13 @@ export function FileViewerLspReferences({
           <div ref={resultList} className="mc-file-viewer-lsp-list"
             id={activePanelId} role={showFilterBar ? "tabpanel" : undefined}
             aria-labelledby={activePanelId ? `${activePanelId}-tab` : undefined}>
-            {loading && <div className="mc-file-viewer-lsp-state" role="status">{isEn ? "Querying language server…" : "正在查询语言服务器…"}</div>}
-            {!loading && filtered.length === 0 && (
+            {emptyReferences && (
+              <div className="mc-file-viewer-lsp-empty" role="status">{isEn ? "No usages found" : "未找到用法"}</div>
+            )}
+            {method !== "references" && loading && <div className="mc-file-viewer-lsp-state" role="status">{isEn ? "Querying language server…" : "正在查询语言服务器…"}</div>}
+            {method !== "references" && !loading && filtered.length === 0 && (
               <div className="mc-file-viewer-lsp-state">
-                <span>{isEn ? "No locations found." : "未找到匹配位置。"}</span>
+                <span>{isEn ? "No locations found" : "未找到任何位置"}</span>
                 <button type="button" className="mc-file-viewer-lsp-fix-btn" onClick={onFixInChat}>
                   <MessageSquare size={12} aria-hidden="true" />
                   <span>{isEn ? "Fix in chat" : "在聊天中修复"}</span>
@@ -294,7 +301,7 @@ export function FileViewerLspReferences({
                 aria-label={
                   isEn
                     ? `Open ${entry.relativePath}, line ${entry.line}, column ${entry.column}`
-                    : `打开 ${entry.relativePath} 第 ${entry.line} 行第 ${entry.column} 列`
+                    : `打开 ${entry.relativePath}，第 ${entry.line} 行，第 ${entry.column} 列`
                 }
                 onClick={() => onSelectLocation(entry)}
               >
@@ -310,8 +317,9 @@ export function FileViewerLspReferences({
               </button>
             ))}
           </div>
-          {method === "references" && !loading && filtered.length > 0 && (
-            <div className="mc-file-viewer-lsp-count" role="status" aria-label={countLabel}>
+          {method === "references" && !emptyReferences && (
+            <div className="mc-file-viewer-lsp-count" role="status" aria-busy={loading} aria-label={countLabel}>
+              {loading && <LoaderCircle aria-hidden="true" size={12} className="animate-spin" />}
               {countLabel}
             </div>
           )}

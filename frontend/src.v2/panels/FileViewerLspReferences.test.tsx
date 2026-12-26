@@ -9,6 +9,7 @@ vi.mock("../protocol/file-workspace", () => ({
 }));
 
 import * as apiMod from "../protocol/api";
+import { LanguageProvider } from "../i18n";
 import { FileViewerLspReferences } from "./FileViewerLspReferences";
 import {
   buildLspSnippetPreview,
@@ -375,6 +376,43 @@ describe("AUDIT261205-FE-008/FE-010: file-viewer-extras & FileViewerLspReference
     const visibleRows = panel.querySelectorAll('[data-location-result="true"]');
     expect(visibleRows).toHaveLength(1);
     expect(visibleRows[0].textContent).toContain("return compute_total(items)");
+  });
+
+  it.each([
+    { locale: "zh-CN" as const, loadingText: "正在加载…", empty: "未找到用法", count: "1 条结果", open: "打开 a.ts，第 1 行，第 1 列" },
+    { locale: "en-US" as const, loadingText: "Loading…", empty: "No usages found", count: "1 Result", open: "Open a.ts, line 1, column 1" },
+  ])("FE-010: distinguishes waiting, no usages and the filtered total in $locale", ({ locale, loadingText, empty, count, open }) => {
+    const props = {
+      method: "references" as const, symbolName: "x", language: "typescript", error: "",
+      onSelectLocation: vi.fn(), onFixInChat: vi.fn(), onClose: vi.fn(),
+    };
+    const view = (loading: boolean, locations: LspLocationEntry[]) => (
+      <LanguageProvider locale={locale}>
+        <FileViewerLspReferences {...props} loading={loading} status={loading ? undefined : "success"} locations={locations} />
+      </LanguageProvider>
+    );
+    const { rerender } = render(view(true, []));
+    expect(screen.getByRole("status").textContent).toBe(loadingText);
+    expect(screen.getByRole("status").getAttribute("aria-busy")).toBe("true");
+    rerender(view(false, []));
+    expect(screen.getByRole("status").textContent).toBe(empty);
+    expect(screen.queryByRole("tablist")).toBeNull();
+    expect(screen.queryByRole("button", { name: /在聊天中修复|Fix in chat/ })).toBeNull();
+    rerender(<LanguageProvider locale={locale}>
+      <FileViewerLspReferences {...props} loading={false} status="incomplete" locations={[]} />
+    </LanguageProvider>);
+    expect(screen.getByRole("status", { name: "0+" }).textContent).toBe("0+");
+    expect(screen.queryByText(empty)).toBeNull();
+
+    const locations = normalizeLspLocations([{
+      referenceType: "read", uri: "file:///ws/a.ts",
+      range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } },
+    }], "/ws", "/ws/a.ts", ["x()"], "x");
+    rerender(view(false, locations));
+    expect(screen.getByRole("status").textContent).toBe(count);
+    fireEvent.click(screen.getByRole("button", { name: open }));
+    expect(props.onSelectLocation).toHaveBeenCalledWith(locations[0]);
+    expect(props.onFixInChat).not.toHaveBeenCalled();
   });
 
   it("FE-010: orders raw types per service, keeps unknown types distinct and cycles only visible tabs", () => {
