@@ -88,6 +88,34 @@ describe("WorkbookEditor parity (FE-004, FE-005, FE-006)", () => {
     }
   });
 
+  it.each(["csv", "tsv"] as const)("uses fresh %s input after a file write, including an emptied file", async (format) => {
+    const filePath = "/repo/refresh." + format;
+    const open = (source?: string) => artifactSessionClient.create({
+      artifactType: "spreadsheet", sourceFormat: format, filePath,
+      sourceBytesBase64: source === undefined ? undefined : btoa(source),
+    });
+    const { snapshot: { sessionId } } = await open("first");
+    try {
+      await artifactSessionClient.applyOps(sessionId, [{ type: "cell.set", cell: "A1", value: "saved" }]);
+      await artifactSessionClient.markSaved(sessionId, {
+        requireFileWrite: true,
+        persistLocalBytes: async ({ bytesBase64 }) => { expect(atob(bytesBase64)).toBe("saved"); },
+      });
+    } finally {
+      await artifactSessionClient.close(sessionId);
+    }
+    for (const source of [undefined, "outside", ""]) {
+      const { snapshot } = await open(source);
+      try {
+        const result = await artifactSessionClient.exportSession(snapshot.sessionId, format);
+        expect(atob(result.dataBase64).trim()).toBe(source ?? "saved");
+      } finally {
+        await artifactSessionClient.close(snapshot.sessionId);
+      }
+    }
+    await expect(open("\xff")).rejects.toThrow(/UTF-8/);
+  });
+
   it.each(["csv", "tsv"] as const)("rejects damaged %s bytes and unfinished quotes", async (format) => {
     for (const source of ["\xff", '"unfinished']) {
       await expect(artifactSessionClient.create({

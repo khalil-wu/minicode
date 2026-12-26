@@ -1461,7 +1461,7 @@ const delimitedLayouts = new WeakMap<SpreadsheetSheetRecord, DelimitedLayout>();
 let localSessionSequence = 0;
 const localSessions = new Map<string, ArtifactSessionSnapshot>();
 const localEventListeners = new Set<(event: ArtifactSessionEvent) => void>();
-const localPersistedFiles = new Map<string, { format: ArtifactSourceFormat; bytesBase64: string; updatedAt: number }>();
+const localPersistedFiles = new Map<string, { format: ArtifactSourceFormat; bytesBase64: string; updatedAt: number; memoryOnly: boolean }>();
 
 export function getPersistedArtifactFile(filePath: string): { format: ArtifactSourceFormat; bytesBase64: string; updatedAt: number } | null {
   const key = filePath.trim();
@@ -1791,7 +1791,10 @@ export const artifactSessionClient = {
     const normalizedPath = payload.filePath?.trim() || null;
 
     if (!resolvedState) {
-      const persisted = normalizedPath ? localPersistedFiles.get(normalizedPath) : undefined;
+      const cached = normalizedPath ? localPersistedFiles.get(normalizedPath) : undefined;
+      // In-memory saves overlay the original input. After a file write, a fresh
+      // read (including an empty file) is authoritative on the next open.
+      const persisted = cached?.memoryOnly || payload.sourceBytesBase64 == null ? cached : undefined;
       const effectiveBase64 = persisted?.bytesBase64 ?? payload.sourceBytesBase64;
       const effectiveFormat = persisted?.format ?? inferClientSourceFormat(
         payload.artifactType,
@@ -1937,7 +1940,9 @@ export const artifactSessionClient = {
         await options.persistLocalBytes({ filePath: session.filePath, format: fmt, bytes, bytesBase64 });
         checkRevision();
       }
-      localPersistedFiles.set(session.filePath, { format: fmt, bytesBase64, updatedAt: Date.now() });
+      localPersistedFiles.set(session.filePath, {
+        format: fmt, bytesBase64, updatedAt: Date.now(), memoryOnly: !options?.persistLocalBytes,
+      });
     }
 
     session.dirty = false;
