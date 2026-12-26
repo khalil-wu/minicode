@@ -885,4 +885,203 @@ describe("ContextMenu keyboard navigation", () => {
     fireEvent.keyDown(trigger, { key: "Escape" });
     expect(closeUnderlying).toHaveBeenCalledTimes(1);
   });
+
+  it("respects explicit align=end on compactDropdown roots while preserving default start alignment for other menus", () => {
+    menuLayout(180, 108);
+    const prevWidth = window.innerWidth;
+    const prevDpr = window.devicePixelRatio;
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1362.5 });
+    Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: 1.6 });
+    const trigger = document.createElement("button");
+    document.body.appendChild(trigger);
+    let rect = { left: 1063.75, right: 1091.55, top: 200, bottom: 228, width: 27.8, height: 28 } as DOMRect;
+    vi.spyOn(trigger, "getBoundingClientRect").mockImplementation(() => rect);
+    try {
+      // Explicit align="end" (e.g. ProviderRowActions / upstream 999019): right-aligned to trigger
+      const endView = render(
+        <ContextMenu
+          anchor={trigger}
+          position={{ x: rect.right, y: rect.bottom }}
+          side="bottom"
+          align="end"
+          compactDropdown="pointer"
+          onClose={vi.fn()}
+          items={[{ id: "switch", label: "切换提供商" }]}
+        />,
+      );
+      const endMenu = screen.getByRole("menu");
+      const endLeft = Number.parseFloat(endMenu.style.left);
+      expect(endLeft).toBeCloseTo(910.375, 3);
+      expect(endLeft + 180).toBeLessThanOrEqual(rect.right);
+      endView.unmount();
+
+      // Omitted align on compactDropdown (e.g. BrowserIntegrationTab): keeps original start default
+      const defaultView = render(
+        <ContextMenu
+          anchor={trigger}
+          position={{ x: 0, y: 0 }}
+          compactDropdown="pointer"
+          onClose={vi.fn()}
+          items={[{ id: "open", label: "打开页面" }]}
+        />,
+      );
+      expect(Number.parseFloat(screen.getByRole("menu").style.left)).toBeCloseTo(1064.75, 3);
+      defaultView.unmount();
+
+      // Explicit align="start" (e.g. SidebarSortMenu / ActivityViewOptions): stays start-aligned
+      const startView = render(
+        <ContextMenu
+          anchor={trigger}
+          position={{ x: 0, y: 0 }}
+          align="start"
+          compactDropdown="pointer"
+          onClose={vi.fn()}
+          items={[{ id: "sort", label: "排序" }]}
+        />,
+      );
+      expect(Number.parseFloat(screen.getByRole("menu").style.left)).toBeCloseTo(1064.75, 3);
+      startView.unmount();
+
+      // Near left edge, align="end" clamps within viewport padding (snap(6) @ 1.6x + 1 = 7.25)
+      rect = { left: 10, right: 38, top: 200, bottom: 228, width: 28, height: 28 } as DOMRect;
+      const clampedView = render(
+        <ContextMenu
+          anchor={trigger}
+          position={{ x: rect.right, y: rect.bottom }}
+          align="end"
+          compactDropdown="pointer"
+          onClose={vi.fn()}
+          items={[{ id: "switch", label: "切换提供商" }]}
+        />,
+      );
+      expect(Number.parseFloat(screen.getByRole("menu").style.left)).toBeCloseTo(7.25, 3);
+      clampedView.unmount();
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: prevWidth });
+      Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: prevDpr });
+      trigger.remove();
+    }
+  });
+
+  it("allows the first click after initial placement settles while keeping displacement protection for real scroll", () => {
+    menuLayout(180, 108);
+    const pane = document.createElement("div");
+    const trigger = document.createElement("button");
+    pane.appendChild(trigger);
+    document.body.appendChild(pane);
+    let triggerBottom = 228;
+    let settledTop = 234; // pre-placement / pre-transition top on mount
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this === trigger) {
+        return { left: 800, right: 828, top: triggerBottom - 28, bottom: triggerBottom, width: 28, height: 28 } as DOMRect;
+      }
+      if (this.getAttribute("role") === "menuitem") {
+        return { left: 650, right: 820, top: settledTop, bottom: settledTop + 30, width: 170, height: 30 } as DOMRect;
+      }
+      return { left: 644, right: 824, top: settledTop - 6, bottom: settledTop + 102, width: 180, height: 108 } as DOMRect;
+    });
+
+    try {
+      const onSwitch = vi.fn();
+      const onClose = vi.fn();
+      const view1 = render(
+        <ContextMenu
+          anchor={trigger}
+          position={{ x: 828, y: 228 }}
+          side="bottom"
+          align="end"
+          compactDropdown="pointer"
+          onClose={onClose}
+          items={[
+            { id: "switch", label: "切换提供商", onClick: onSwitch },
+            { id: "edit", label: "编辑提供商" },
+          ]}
+        />,
+      );
+      const menu1 = screen.getByRole("menu");
+      // Default surface disables CSS transitions so reduced-motion 0.01ms never delays placement.
+      expect(menu1.style.transitionProperty).toBe("none");
+
+      // Simulate initial placement / animation completing before the pointer first enters the menu.
+      settledTop = 239;
+      const item1 = screen.getByRole("menuitem", { name: "切换提供商" });
+      fireEvent.mouseMove(item1, { clientX: 720, clientY: 250 });
+      expect(fireEvent.pointerDown(item1, { button: 0, clientX: 720, clientY: 250 })).toBe(true);
+      expect(fireEvent.mouseDown(item1, { button: 0, clientX: 720, clientY: 250 })).toBe(true);
+      fireEvent.click(item1, { detail: 1, clientX: 720, clientY: 250 });
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(onSwitch).toHaveBeenCalledTimes(1);
+      view1.unmount();
+
+      // Genuine scroll AFTER pointer intent still trips displacement protection until pointer moves >= 2px.
+      onSwitch.mockClear();
+      onClose.mockClear();
+      triggerBottom = 228;
+      settledTop = 239;
+      const view2 = render(
+        <ContextMenu
+          anchor={trigger}
+          position={{ x: 828, y: 228 }}
+          side="bottom"
+          align="end"
+          compactDropdown="pointer"
+          onClose={onClose}
+          items={[
+            { id: "switch", label: "切换提供商", onClick: onSwitch },
+            { id: "edit", label: "编辑提供商" },
+          ]}
+        />,
+      );
+      const item2 = screen.getByRole("menuitem", { name: "切换提供商" });
+      fireEvent.mouseMove(item2, { clientX: 720, clientY: 250 });
+      triggerBottom = 268;
+      settledTop = 279;
+      fireEvent.scroll(pane);
+      expect(fireEvent.pointerDown(item2, { button: 0, clientX: 720, clientY: 250 })).toBe(false);
+      fireEvent.click(item2, { detail: 1, clientX: 720, clientY: 250 });
+      expect(onSwitch).not.toHaveBeenCalled();
+      expect(onClose).not.toHaveBeenCalled();
+
+      // Deliberate pointer movement >= 2px clears the scroll shield and allows selection.
+      fireEvent.mouseMove(item2, { clientX: 724, clientY: 254 });
+      expect(fireEvent.pointerDown(item2, { button: 0, clientX: 724, clientY: 254 })).toBe(true);
+      fireEvent.click(item2, { detail: 1, clientX: 724, clientY: 254 });
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(onSwitch).toHaveBeenCalledTimes(1);
+      view2.unmount();
+
+      // Direct press without prior mouseMove after initial placement settles also works on first click.
+      onSwitch.mockClear();
+      onClose.mockClear();
+      triggerBottom = 228;
+      settledTop = 234;
+      const view3 = render(
+        <ContextMenu
+          anchor={trigger}
+          position={{ x: 828, y: 228 }}
+          side="bottom"
+          align="end"
+          compactDropdown="pointer"
+          style={{ transitionProperty: "opacity, transform" }}
+          onClose={onClose}
+          items={[
+            { id: "switch", label: "切换提供商", onClick: onSwitch },
+            { id: "edit", label: "编辑提供商" },
+          ]}
+        />,
+      );
+      expect(screen.getByRole("menu").style.transitionProperty).toBe("opacity, transform");
+      settledTop = 239;
+      const item3 = screen.getByRole("menuitem", { name: "切换提供商" });
+      expect(fireEvent.pointerDown(item3, { button: 0, clientX: 720, clientY: 250 })).toBe(true);
+      item3.focus();
+      expect(fireEvent.mouseDown(item3, { button: 0, clientX: 720, clientY: 250 })).toBe(true);
+      fireEvent.click(item3, { detail: 1, clientX: 720, clientY: 250 });
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(onSwitch).toHaveBeenCalledTimes(1);
+      view3.unmount();
+    } finally {
+      pane.remove();
+    }
+  });
 });
