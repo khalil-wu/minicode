@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { Button, IconButton } from "../components/Button";
+import { Button } from "../components/Button";
 import { BrandIcon } from "../components/BrandIcon";
-import { ChevronLeft, Trash2 } from "../lib/icons";
+import { ChevronLeft, LoaderCircle, Trash2 } from "../lib/icons";
 import { desktop, embeddedBrowserGetSettings, embeddedBrowserSetSettings, isDesktop, onEmbeddedBrowserSettingsChanged, type BrowserUseSettings, type BrowserUseSettingsMutation, type ChromiumBrowserFamily } from "../desktop/runtime";
 import { useChromiumBrowserStatus } from "../hooks/useChromiumBrowserStatus";
 import { BrowserUsePermissions } from "./BrowserUsePermissions";
@@ -216,7 +216,7 @@ export function ComputerUseSettings({
   return (
     <div className="settings-computer-use" data-testid="computer-use-desktop-default">
       {errorText && <p className="settings-note" role="alert">{errorText}</p>}
-      {data.capabilities.persistent_approvals && approvedApps !== null && <section className="settings-group" aria-labelledby="computer-use-allowed-apps">
+      {data.available && data.capabilities.persistent_approvals && approvedApps !== null && <section className="settings-group" aria-labelledby="computer-use-allowed-apps">
         <h3 className="settings-group-title" id="computer-use-allowed-apps">{t("始终允许的应用")}</h3>
         <div className="settings-card" aria-busy={busy}>
           {approvedApps.length === 0 ? (
@@ -234,9 +234,10 @@ export function ComputerUseSettings({
                     <span className="settings-row-copy"><span className="settings-row-title">{app.display_name}</span><span className="settings-row-description">{t("MiniCode 可直接使用此应用，无需询问")}</span></span>
                   </div>
                   {data?.capabilities.revoke_app_approval && (
-                    <IconButton variant="danger" label={t("移除 {displayName}", { displayName: app.display_name })} disabled={busy} onClick={() => void remove(app)}>
-                      <Trash2 size={16} />
-                    </IconButton>
+                    <button type="button" className="settings-action-button settings-computer-use-remove" data-danger="true"
+                      aria-label={t("移除 {displayName}", { displayName: app.display_name })} disabled={busy} onClick={() => void remove(app)}>
+                      <span><Trash2 size={16} /></span>
+                    </button>
                   )}
                 </div>
               );
@@ -272,27 +273,36 @@ export function ComputerUseSettings({
           </button>}
           {moreBrowsersExpanded && moreBrowsers.map(browserRow)}
           </>}
-        {data.controls.length === 0 && !supportsDesktopBrowserUse ? <div className="settings-row settings-computer-use-empty"><span className="settings-note">{t("电脑操控插件不可用")}</span></div>
-          : data.controls.map(control => {
-          const iconUrl = pluginIcon(control);
-          const controlAppSlug = normalizeComputerUseAppSlug(control.id || control.display_name);
-          return <div className="settings-row settings-computer-use-control" key={control.id} data-app-id={controlAppSlug} data-settings-anchor={controlAppSlug}>
-          <button type="button" className="settings-computer-use-plugin-details" data-plugin-id={control.plugin_id} disabled={busy}
-            aria-label={t("查看插件详情 {pluginName}", { pluginName: control.display_name })} onClick={() => model.openPluginDetails(control)}>
-            <BrandIcon className="settings-computer-use-plugin-icon" value={control.display_name} inferBrand={false} fallback="plugin" size={36} iconUrl={iconUrl} />
-            <span className="settings-row-copy"><span className="settings-row-title">{control.id === "any-app" ? t("任意应用") : control.display_name}</span>
-              <span className="settings-row-description">{t("让 MiniCode 控制电脑上的应用。")}</span>
-              {control.load_errors.length > 0 && <span className="settings-note" role="alert">{control.load_errors.join("；")}</span>}
-            </span>
-          </button>
-          {control.installed ? <button type="button" className="settings-toggle" role="switch" aria-checked={control.enabled}
-            aria-label={t("切换 {pluginName}", { pluginName: control.display_name })} data-active={control.enabled}
-            title={t(control.enabled ? "停用 {pluginName}" : "启用 {pluginName}", { pluginName: control.display_name })}
-            disabled={busy || !control.can_toggle} onClick={() => void model.updatePlugin(control, { action: "set_enabled", enabled: !control.enabled })}><span /></button>
-            : <Button size="sm" className="settings-action-button" disabled={busy || !control.can_install} loading={model.pluginPending === control.id}
-              aria-label={t("安装 {pluginName}", { pluginName: control.display_name })}
-              onClick={() => void model.updatePlugin(control, { action: "install" })}>{t("安装")}</Button>}
-        </div>; })}
+          {data.controls.length === 0 && !supportsDesktopBrowserUse ? <div className="settings-row settings-computer-use-empty"><span className="settings-note">{t("电脑操控插件不可用")}</span></div>
+            : data.controls.map(control => {
+              const iconUrl = pluginIcon(control);
+              const controlAppSlug = normalizeComputerUseAppSlug(control.id || control.display_name);
+              return (
+                <div className="settings-row settings-computer-use-control settings-computer-use-plugin-row" key={control.id} data-app-id={controlAppSlug} data-settings-anchor={controlAppSlug}>
+                  <button type="button" className="settings-computer-use-plugin-details" data-plugin-id={control.plugin_id} disabled={busy}
+                    aria-label={t("查看插件详情 {pluginName}", { pluginName: control.display_name })} onClick={() => model.openPluginDetails(control)}>
+                    <BrandIcon className="settings-computer-use-plugin-icon" value={control.display_name} inferBrand={false} fallback="plugin" size={36} iconUrl={iconUrl} />
+                    <span className="settings-row-copy"><span className="settings-row-title">{control.id === "any-app" ? t("任意应用") : control.display_name}</span>
+                      <span className="settings-row-description">{t("让 MiniCode 控制电脑上的应用。")}</span>
+                      {control.load_errors.length > 0 && <span className="settings-note" role="alert">{control.load_errors.join("；")}</span>}
+                    </span>
+                  </button>
+                  <div className="settings-computer-use-plugin-action">
+                    {control.installed ? <button type="button" className="settings-toggle" role="switch" aria-checked={control.enabled}
+                      aria-label={t("切换 {pluginName}", { pluginName: control.display_name })} data-active={control.enabled}
+                      title={t(control.enabled ? "停用 {pluginName}" : "启用 {pluginName}", { pluginName: control.display_name })}
+                      disabled={busy || !control.can_toggle} onClick={() => void model.updatePlugin(control, { action: "set_enabled", enabled: !control.enabled })}><span /></button>
+                    : <button type="button" className="settings-action-button" disabled={busy || !control.can_install}
+                      aria-busy={model.pluginPending === control.id || undefined}
+                      aria-label={t("安装 {pluginName}", { pluginName: control.display_name })}
+                      onClick={() => void model.updatePlugin(control, { action: "install" })}>
+                        {model.pluginPending === control.id && <LoaderCircle size={14} className="animate-spin shrink-0" aria-hidden="true" />}
+                        {t("安装")}
+                      </button>}
+                  </div>
+                </div>
+              );
+            })}
         </div>
       </section>
     </div>

@@ -1,16 +1,61 @@
 .settings-computer-use { display: grid; gap: 40px; }
 .settings-computer-use-app { display: flex; align-items: center; gap: 12px; min-width: 0; }
-.settings-computer-use-app-icon { width: 36px; height: 36px; flex: 0 0 36px; border-radius: var(--radius-sm); object-fit: contain; }
-.settings-computer-use-app-initial { display: grid; place-items: center; background: var(--surface-soft); color: var(--text-secondary); font-weight: var(--fw-medium); }
+.settings-computer-use-app-icon { width: 36px; height: 36px; flex: 0 0 36px; border-radius: var(--radius-md); object-fit: contain; }
+.settings-computer-use-app-initial { display: grid; place-items: center; background: color-mix(in oklab, var(--text-primary) 10%, transparent); color: var(--text-secondary); font-size: var(--text-sm); font-weight: var(--fw-semibold); }
 .settings-computer-use-control { min-height: 60px; }
-.settings-row.settings-computer-use-empty { justify-content: center; min-height: 64px; }
-.settings-row.settings-computer-use-empty .settings-note { color: var(--text-secondary); }
-.settings-computer-use-plugin-icon { box-sizing: border-box; overflow: hidden; border-radius: 8px; }
-.settings-computer-use-plugin-icon[data-brand="generic"] { border: 1px solid var(--border-subtle); }
+/* apPt.W settings-row and wcWY.sr in the installed desktop. */
+.settings-center-main[data-settings-panel] .settings-card > .settings-computer-use-empty {
+  justify-content: center;
+  min-height: var(--height-token-settings-row, 4rem);
+  padding: 0 16px;
+  text-align: center;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: calc(1.25 / .875);
+}
+.settings-action-button.settings-computer-use-remove {
+  flex: none;
+  padding: 4px;
+  height: auto;
+  min-height: 0;
+  border-radius: var(--radius-full);
+  corner-shape: round;
+}
+.settings-computer-use-remove > span { display: grid; place-items: center; width: 20px; height: 20px; }
+.settings-computer-use-plugin-icon { box-sizing: border-box; overflow: hidden; border-radius: var(--radius-md); border: 1px solid var(--codex-border-default); }
 .settings-computer-use-plugin-icon[data-brand="generic"] > svg { width: 20px; height: 20px; }
-.settings-computer-use-plugin-details { display: flex; align-items: center; flex: 1; gap: 12px; min-width: 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: start; cursor: pointer; }
-.settings-computer-use-plugin-details:focus-visible { border-radius: var(--radius-sm); outline: 2px solid var(--focus-ring); outline-offset: 4px; }
-.settings-computer-use-plugin-details:disabled { cursor: default; }
+/* CqHs.k puts vertical padding on the primary button, making the entire
+   label area clickable while keeping the secondary action independent. */
+.settings-center-main[data-settings-panel] .settings-card > .settings-computer-use-plugin-row {
+  flex-wrap: wrap;
+  gap: 0;
+  padding-block: 0;
+}
+.settings-computer-use-plugin-row:has(> button:not(:disabled)):is(:hover, :focus-within) { background: var(--codex-background-secondary-ghost-hover); }
+.settings-computer-use-plugin-action {
+  display: flex;
+  flex: none;
+  align-items: center;
+  margin-inline-start: auto;
+  max-width: 100%;
+  padding-block: 8px;
+}
+.settings-computer-use-plugin-details {
+  display: flex;
+  align-items: center;
+  flex: 1 1 16rem;
+  gap: 12px;
+  min-width: 0;
+  padding: 12px 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+#root .settings-computer-use-plugin-details:focus-visible { outline-offset: -2px; }
+.settings-computer-use-plugin-details:disabled { opacity: .6; cursor: default; }
 
 /* RvxA.v wraps both the family icon and the e9 composite in a 36 px frame. */
 .settings-computer-use-browser-icon {

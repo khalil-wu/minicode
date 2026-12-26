@@ -355,6 +355,15 @@ it("does not turn a failed initial native store read into None yet", async () =>
   expect(screen.queryByRole("button")).toBeNull();
 });
 
+it("keeps unavailable approval stores hidden while retaining the browser controls", async () => {
+  mocks.desktop = true;
+  mocks.fetch.mockResolvedValue(response(snapshot({ available: false, status: "unavailable" })));
+  render(<Harness />);
+  await screen.findByTestId("computer-use-open-chrome");
+  expect(screen.queryByRole("region", { name: "始终允许的应用" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "移除 Actual App A" })).toBeNull();
+});
+
 it("does not present session grants or a configured policy as permanent approval controls", async () => {
   mocks.fetch.mockResolvedValue(response(snapshot({ provider_id: "installed-source", navigation_visible: false,
     capabilities: { persistent_approvals: false, revoke_app_approval: false, persist_modes: ["session"], sound_mode: false, locked_use: false }, approved_apps: null })));
@@ -402,6 +411,47 @@ it("matches the active thread’s execution directory when the editor points to 
     cleanup();
     useAppStore.setState({ conversations: previous });
   }
+});
+
+it("revalidates a successful prefetch on each visit, preserving the last list until the current receipt arrives", async () => {
+  const updated = deferred<Response>();
+  mocks.fetch.mockResolvedValueOnce(response(snapshot({ approved_apps: [] })))
+    .mockResolvedValueOnce(response(snapshot()))
+    .mockImplementationOnce(() => updated.promise);
+  const view = render(<Harness visible={false} />);
+  await screen.findByText("暂无");
+  view.rerender(<Harness visible />);
+  const remove = await screen.findByRole("button", { name: "移除 Actual App A" });
+  expect(remove.querySelector('[data-source-icon="trash-light-16"]')).toBeTruthy();
+  expect(mocks.fetch).toHaveBeenCalledTimes(2);
+  view.rerender(<Harness visible={false} />);
+  view.rerender(<Harness visible />);
+  expect(screen.getByText("Actual App A")).toBeTruthy();
+  expect(screen.queryByText("正在加载允许的应用…")).toBeNull();
+  await act(async () => updated.resolve(response(snapshot({ approved_apps: [] }))));
+  await screen.findByText("暂无");
+  expect(screen.queryByText("Actual App A")).toBeNull();
+  expect(mocks.fetch).toHaveBeenCalledTimes(3);
+  for (const [url, options] of mocks.fetch.mock.calls) {
+    expect(url.href).toBe(mocks.fetch.mock.calls[0][0].href);
+    expect(options.method ?? "GET").toBe("GET");
+  }
+  expect(mocks.command).not.toHaveBeenCalled();
+});
+
+it("does not restart an approval mutation or read through it when switching tabs", async () => {
+  const removing = deferred<Response>();
+  mocks.fetch.mockResolvedValueOnce(response(snapshot())).mockImplementationOnce(() => removing.promise);
+  const view = render(<Harness />);
+  fireEvent.click(await screen.findByRole("button", { name: "移除 Actual App A" }));
+  await waitFor(() => expect(mocks.fetch).toHaveBeenCalledTimes(2));
+  view.rerender(<Harness visible={false} />);
+  view.rerender(<Harness visible />);
+  expect(mocks.fetch).toHaveBeenCalledTimes(2);
+  expect(mocks.fetch.mock.calls[1][1].signal.aborted).toBe(false);
+  await act(async () => removing.resolve(response(snapshot({ approved_apps: [] }))));
+  await screen.findByText("暂无");
+  expect(mocks.fetch).toHaveBeenCalledTimes(2);
 });
 
 it("recovers a refused read on tab re-entry without changing the request owner", async () => {
