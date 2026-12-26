@@ -747,6 +747,7 @@ function applySpreadsheetOp(session, op, clock, actorId) {
         _actor: actorId,
       };
       const idx = sheet.charts.findIndex((c) => c.id === id);
+      if (sheet.charts[idx]?.sourceAnchor) record.sourceAnchor = sheet.charts[idx].sourceAnchor;
       if (idx >= 0) sheet.charts[idx] = record;
       else sheet.charts.push(record);
       return { applied: true, sheetId: sheet.id, chartId: id };
@@ -779,6 +780,7 @@ function applySpreadsheetOp(session, op, clock, actorId) {
         _actor: actorId,
       };
       const idx = sheet.objects.findIndex((o) => o.id === id);
+      if (sheet.objects[idx]?.sourceAnchor) record.sourceAnchor = sheet.objects[idx].sourceAnchor;
       if (idx >= 0) sheet.objects[idx] = record;
       else sheet.objects.push(record);
       return { applied: true, sheetId: sheet.id, objectId: id };
@@ -1347,47 +1349,81 @@ function createXlsxStyleRegistry() {
   return { registerCellStyle, toXml };
 }
 
-function positionToSpreadsheetAnchor(position = {}, defaultWidth = 400, defaultHeight = 240) {
-  const x = Math.max(0, Number(position?.x) || 0);
-  const y = Math.max(0, Number(position?.y) || 0);
-  const width = Math.max(24, Number(position?.width) || defaultWidth);
-  const height = Math.max(24, Number(position?.height) || defaultHeight);
-  const defaultColPx = 64;
-  const defaultRowPx = 20;
-  const fromCol = Math.floor(x / defaultColPx);
-  const fromColOff = Math.round((x % defaultColPx) * EMU_PER_PX);
-  const fromRow = Math.floor(y / defaultRowPx);
-  const fromRowOff = Math.round((y % defaultRowPx) * EMU_PER_PX);
-  const endX = x + width;
-  const endY = y + height;
-  const toCol = Math.floor(endX / defaultColPx);
-  const toColOff = Math.round((endX % defaultColPx) * EMU_PER_PX);
-  const toRow = Math.floor(endY / defaultRowPx);
-  const toRowOff = Math.round((endY % defaultRowPx) * EMU_PER_PX);
-  return { fromCol, fromColOff, fromRow, fromRowOff, toCol, toColOff, toRow, toRowOff };
+// XLSX row heights are points. Drawing markers use zero-based rows and EMU offsets.
+function drawingRows(heights) {
+  let delta = 0;
+  const changes = Object.entries(heights).map(([row, ht]) => [Number(row), Number(ht)])
+    .filter(([row, ht]) => Number.isInteger(row) && row > 0 && Number.isFinite(ht) && ht > 0)
+    .sort(([a], [b]) => a - b)
+    .map(([row, ht]) => {
+      delta += ht * 96 / 72 - 20;
+      return { row, delta, bottom: row * 20 + delta };
+    });
+  function preceding(value, key) {
+    let lo = 0, hi = changes.length;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (changes[mid][key] <= value) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+  const top = row => row * 20 + (changes[preceding(row, "row") - 1]?.delta ?? 0);
+  return {
+    top,
+    at(y) {
+      const i = preceding(y, "bottom");
+      const row = Math.min(i < changes.length ? changes[i].row - 1 : Infinity,
+        Math.floor((y - (changes[i - 1]?.delta ?? 0)) / 20));
+      return { row, rowOff: pxToEmu(y - top(row)) };
+    },
+  };
 }
 
-// Inverse of positionToSpreadsheetAnchor, using the same default cell grid.
-function spreadsheetAnchorPosition(anchor, kind) {
+function drawingAnchorXml(item, rows, defaultWidth, defaultHeight) {
+  const marker = (name, m) => `<xdr:${name}><xdr:col>${Number(m.col)}</xdr:col><xdr:colOff>${Number(m.colOff ?? 0)}</xdr:colOff><xdr:row>${Number(m.row)}</xdr:row><xdr:rowOff>${Number(m.rowOff ?? 0)}</xdr:rowOff></xdr:${name}>`;
+  const { sourceAnchor } = item;
+  const position = item.position ?? {};
+  // Column widths depend on workbook font metrics. Keep native markers for unchanged drawings.
+  if (sourceAnchor && ["x", "y", "width", "height"].every(k => position[k] === sourceAnchor.position?.[k])) {
+    const { kind, from, to, editAs } = sourceAnchor;
+    const ext = `<xdr:ext cx="${pxToEmu(position.width)}" cy="${pxToEmu(position.height)}"/>`;
+    if (kind === "absoluteAnchor") return { kind, start: `<xdr:absoluteAnchor><xdr:pos x="${Math.round(position.x * EMU_PER_PX)}" y="${Math.round(position.y * EMU_PER_PX)}"/>${ext}` };
+    if (kind === "oneCellAnchor" && from) return { kind, start: `<xdr:oneCellAnchor>${marker("from", from)}${ext}` };
+    if (kind === "twoCellAnchor" && from && to) {
+      const attr = ["oneCell", "twoCell", "absolute"].includes(editAs) ? ` editAs="${editAs}"` : "";
+      return { kind, start: `<xdr:twoCellAnchor${attr}>${marker("from", from)}${marker("to", to)}` };
+    }
+  }
+  const point = (x, y) => ({ col: Math.floor(x / 64), colOff: pxToEmu(x % 64), ...rows.at(y) });
+  const x = Math.max(0, Number(position.x) || 0);
+  const y = Math.max(0, Number(position.y) || 0);
+  const end = point(x + Math.max(0, Number(position.width) || defaultWidth), y + Math.max(0, Number(position.height) || defaultHeight));
+  return { kind: "twoCellAnchor", start: `<xdr:twoCellAnchor>${marker("from", point(x, y))}${marker("to", end)}` };
+}
+
+function readDrawingAnchor(anchor, kind, rows) {
+  const sourceAnchor = { kind, editAs: parseXmlAttrs(anchor.slice(0, anchor.indexOf(">"))).editAs };
   const invalid = () => makeHostError("Invalid spreadsheet drawing anchor.", "ERR_IMPORT_FAILED");
-  const marker = (xml) => {
+  const marker = (name, xml) => {
     if (!xml) throw invalid();
     const values = {};
     for (const [, key, value] of xml.matchAll(/<xdr:(col|row|colOff|rowOff)>\s*(-?\d+)\s*<\/xdr:\1>/g)) {
       values[key] = Number(value);
     }
+    sourceAnchor[name] = values;
     return {
       x: values.col * 64 + (values.colOff ?? 0) / EMU_PER_PX,
-      y: values.row * 20 + (values.rowOff ?? 0) / EMU_PER_PX,
+      y: rows.top(values.row) + (values.rowOff ?? 0) / EMU_PER_PX,
     };
   };
   const pos = parseXmlAttrs(anchor.match(/<xdr:pos\b([^>]*)>/)?.[1] ?? "");
   const { x, y } = kind === "absoluteAnchor"
     ? { x: Number(pos.x) / EMU_PER_PX, y: Number(pos.y) / EMU_PER_PX }
-    : marker(anchor.match(/<xdr:from\b[^>]*>([\s\S]*?)<\/xdr:from>/)?.[1]);
+    : marker("from", anchor.match(/<xdr:from\b[^>]*>([\s\S]*?)<\/xdr:from>/)?.[1]);
   let width, height;
   if (kind === "twoCellAnchor") {
-    const end = marker(anchor.match(/<xdr:to\b[^>]*>([\s\S]*?)<\/xdr:to>/)?.[1]);
+    const end = marker("to", anchor.match(/<xdr:to\b[^>]*>([\s\S]*?)<\/xdr:to>/)?.[1]);
     width = end.x - x;
     height = end.y - y;
   } else {
@@ -1396,7 +1432,8 @@ function spreadsheetAnchorPosition(anchor, kind) {
     height = Number(ext.cy) / EMU_PER_PX;
   }
   if (![x, y, width, height].every(Number.isFinite)) throw invalid();
-  return { x, y, width, height };
+  sourceAnchor.position = { x, y, width, height };
+  return sourceAnchor;
 }
 
 function buildXlsxExportBuffer(session) {
@@ -1502,6 +1539,7 @@ function buildXlsxExportBuffer(session) {
     }
 
     // DrawingML parts for charts & objects (images, textboxes, checkboxes)
+    const rowsForDrawing = drawingRows(rowHeights);
     const charts = Array.isArray(sheet.charts) ? sheet.charts : [];
     const objects = Array.isArray(sheet.objects) ? sheet.objects : [];
     let drawingRefXml = "";
@@ -1520,11 +1558,9 @@ function buildXlsxExportBuffer(session) {
         contentTypeOverrides.push(`<Override PartName="/${chartPartPath}" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>`);
         drawingRels.push(`<Relationship Id="${chartRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart${chartNum}.xml"/>`);
 
-        const a = positionToSpreadsheetAnchor(chart.position, 480, 300);
+        const a = drawingAnchorXml(chart, rowsForDrawing, 480, 300);
         const cNvId = shapeIdSeq++;
-        anchorParts.push(`<xdr:twoCellAnchor>
-  <xdr:from><xdr:col>${a.fromCol}</xdr:col><xdr:colOff>${a.fromColOff}</xdr:colOff><xdr:row>${a.fromRow}</xdr:row><xdr:rowOff>${a.fromRowOff}</xdr:rowOff></xdr:from>
-  <xdr:to><xdr:col>${a.toCol}</xdr:col><xdr:colOff>${a.toColOff}</xdr:colOff><xdr:row>${a.toRow}</xdr:row><xdr:rowOff>${a.toRowOff}</xdr:rowOff></xdr:to>
+        anchorParts.push(`${a.start}
   <xdr:graphicFrame macro="">
     <xdr:nvGraphicFramePr><xdr:cNvPr id="${cNvId}" name="${escapeXml(chart.title || chart.id || `Chart ${chartNum}`)}"/>
       <xdr:cNvGraphicFramePr/>
@@ -1533,11 +1569,11 @@ function buildXlsxExportBuffer(session) {
     <a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="${chartRelId}"/></a:graphicData></a:graphic>
   </xdr:graphicFrame>
   <xdr:clientData/>
-</xdr:twoCellAnchor>`);
+</xdr:${a.kind}>`);
       }
 
       for (const obj of objects) {
-        const a = positionToSpreadsheetAnchor(obj.position, 240, 160);
+        const a = drawingAnchorXml(obj, rowsForDrawing, 240, 160);
         const cNvId = shapeIdSeq++;
         if (obj.kind === "image") {
           const decoded = decodeImageDataUrl(obj.src);
@@ -1557,31 +1593,27 @@ function buildXlsxExportBuffer(session) {
             blipAttr = `r:link="${imgRelId}"`;
           }
           if (blipAttr) {
-            anchorParts.push(`<xdr:twoCellAnchor>
-  <xdr:from><xdr:col>${a.fromCol}</xdr:col><xdr:colOff>${a.fromColOff}</xdr:colOff><xdr:row>${a.fromRow}</xdr:row><xdr:rowOff>${a.fromRowOff}</xdr:rowOff></xdr:from>
-  <xdr:to><xdr:col>${a.toCol}</xdr:col><xdr:colOff>${a.toColOff}</xdr:colOff><xdr:row>${a.toRow}</xdr:row><xdr:rowOff>${a.toRowOff}</xdr:rowOff></xdr:to>
+            anchorParts.push(`${a.start}
   <xdr:pic>
     <xdr:nvPicPr><xdr:cNvPr id="${cNvId}" name="${escapeXml(obj.id || `Image ${cNvId}`)}" descr="${escapeXml(obj.alt || "")}"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr>
     <xdr:blipFill><a:blip xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ${blipAttr}/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill>
     <xdr:spPr><a:xfrm><a:off x="${pxToEmu(obj.position?.x)}" y="${pxToEmu(obj.position?.y)}"/><a:ext cx="${pxToEmu(obj.position?.width, 240)}" cy="${pxToEmu(obj.position?.height, 160)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr>
   </xdr:pic>
   <xdr:clientData/>
-</xdr:twoCellAnchor>`);
+</xdr:${a.kind}>`);
           }
         } else {
           const textContent = obj.kind === "checkbox"
             ? `${obj.checked ? "[x]" : "[ ]"} ${obj.label || ""}`.trim()
             : String(obj.text || "");
-          anchorParts.push(`<xdr:twoCellAnchor>
-  <xdr:from><xdr:col>${a.fromCol}</xdr:col><xdr:colOff>${a.fromColOff}</xdr:colOff><xdr:row>${a.fromRow}</xdr:row><xdr:rowOff>${a.fromRowOff}</xdr:rowOff></xdr:from>
-  <xdr:to><xdr:col>${a.toCol}</xdr:col><xdr:colOff>${a.toColOff}</xdr:colOff><xdr:row>${a.toRow}</xdr:row><xdr:rowOff>${a.toRowOff}</xdr:rowOff></xdr:to>
+          anchorParts.push(`${a.start}
   <xdr:sp macro="" textlink="">
     <xdr:nvSpPr><xdr:cNvPr id="${cNvId}" name="${escapeXml(obj.id || `Shape ${cNvId}`)}"/><xdr:cNvSpPr txBox="1"/></xdr:nvSpPr>
     <xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:ln w="9525"><a:solidFill><a:srgbClr val="D0D7DE"/></a:solidFill></a:ln></xdr:spPr>
     <xdr:txBody><a:bodyPr wrap="square"/><a:lstStyle/><a:p><a:r><a:t>${escapeXml(textContent)}</a:t></a:r></a:p></xdr:txBody>
   </xdr:sp>
   <xdr:clientData/>
-</xdr:twoCellAnchor>`);
+</xdr:${a.kind}>`);
         }
       }
 
@@ -2599,13 +2631,15 @@ function parseXlsxBufferToState(buffer) {
         const drawingXml = readOfficeXml(entries, drawingPath, "xdr:wsDr");
         const drawingRels = parseRelsXml(entries, drawingPath);
 
+        const rowsForDrawing = drawingRows(rowHeights);
         const anchorRe = /<xdr:(twoCellAnchor|oneCellAnchor|absoluteAnchor)\b[\s\S]*?<\/xdr:\1>/g;
         let am;
         let objIdx = 0;
         while ((am = anchorRe.exec(drawingXml)) !== null) {
           objIdx += 1;
           const anchor = am[0];
-          const position = spreadsheetAnchorPosition(anchor, am[1]);
+          const sourceAnchor = readDrawingAnchor(anchor, am[1], rowsForDrawing);
+          const position = { ...sourceAnchor.position };
 
           const chartRefMatch = anchor.match(/<c:chart\b([^>]*)>/);
           if (chartRefMatch) {
@@ -2617,6 +2651,7 @@ function parseXlsxBufferToState(buffer) {
               dataRange: "",
               series: parsedChart.series,
               position,
+              sourceAnchor,
               options: {},
             });
             continue;
@@ -2633,6 +2668,7 @@ function parseXlsxBufferToState(buffer) {
               src,
               alt: cNvPrAttrs.descr || "",
               position,
+              sourceAnchor,
             });
             continue;
           }
@@ -2653,6 +2689,7 @@ function parseXlsxBufferToState(buffer) {
                 label: text.slice(3).trim(),
                 linkedCell: null,
                 position,
+                sourceAnchor,
               });
             } else {
               objects.push({
@@ -2660,6 +2697,7 @@ function parseXlsxBufferToState(buffer) {
                 kind: "textbox",
                 text,
                 position,
+                sourceAnchor,
               });
             }
           }
