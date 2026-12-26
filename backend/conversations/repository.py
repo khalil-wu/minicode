@@ -2397,7 +2397,7 @@ class ConversationRepository:
             record.agent_mode_revision += 1
             record.updated_at = utc_now_iso()
             record.message_count = len(record.transcript)
-            self._commit_metadata(record)
+            self._commit_metadata(record, content_changed=False)
             self._cache_record(record)
             return record
 
@@ -2455,7 +2455,7 @@ class ConversationRepository:
             before_commit()
             for record in prepared:
                 self._update_pinned_order_membership(record.id, False)
-                self._commit_metadata(record)
+                self._commit_metadata(record, content_changed=False)
                 self._cache_record(record)
 
     def _read_pinned_order(self) -> dict[str, Any]:
@@ -2771,7 +2771,7 @@ class ConversationRepository:
                     self.directory.committed(record.to_summary(), conversation_id=record.id,
                         revision=self._read_store_revision_unlocked())
             else:
-                self._commit_metadata(record)
+                self._commit_metadata(record, content_changed=False)
             summary = record.to_summary()
             if retain_history:
                 # Publish a new metadata owner over the unchanged, repository-
@@ -3075,7 +3075,8 @@ class ConversationRepository:
             if touch_updated_at:
                 record.updated_at = utc_now_iso()
             record.message_count = len(record.transcript)
-            self._commit_metadata(record, read_receipt_update=stored_read_receipt(record) if read_receipt_mutation else None)
+            self._commit_metadata(record, content_changed=False,
+                read_receipt_update=stored_read_receipt(record) if read_receipt_mutation else None)
             self._cache_record(record)
             return record
 
@@ -3085,7 +3086,7 @@ class ConversationRepository:
         transcript_from: int | None = None,
         base_record: ConversationRecord | None = None,
         admission: bool = False,
-        content_changed: bool = True,
+        content_changed: bool,
         read_receipt_update: dict[str, Any] | None = None,
         partial: bool = False,
     ) -> dict[str, Any] | None:
