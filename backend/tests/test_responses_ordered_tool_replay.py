@@ -3,6 +3,8 @@
 from copy import deepcopy
 import asyncio
 import json
+from pathlib import Path
+import sys
 
 import httpx
 import pytest
@@ -481,21 +483,40 @@ async def test_completed_custom_call_does_not_retype_a_later_function_with_reuse
             await adapter.aclose()
 
 
+def _search_settings(base_url, enabled):
+    return LLMSettings(api_key="fixture", provider="openai", model="fixture-model",
+                       base_url=base_url, wire_api="responses", proxy_mode="direct",
+                       supports_search_tool=enabled)
+
+
+async def _resume_from_disk(workspace, base_url, enabled):
+    settings = _search_settings(base_url, enabled)
+    async with httpx.AsyncClient(trust_env=False) as client:
+        adapter = OpenAIAdapter(settings, http_client=client)
+        try:
+            journal = ExecutionJournal("schedule-test", base_dir=workspace / "journals")
+            context = ContextBuilder(llm=adapter, workspace_root=workspace)
+            context.load_snapshot({"history": journal.reconstruct_history()})
+            resumed = [event async for event in adapter.stream_chat(context._history)]
+            assert any(event.type == StreamEventType.DONE for event in resumed)
+        finally:
+            await adapter.aclose()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("search_first", [True, False])
 @pytest.mark.parametrize("stream", ["terminal", "incremental", "disconnect", "cancel"])
 @pytest.mark.parametrize("enabled", [True, False])
-async def test_stream_client_search_and_function_reusing_call_id(tmp_path, monkeypatch, search_first, stream, enabled):
+async def test_stream_client_search_and_function_reusing_call_id(tmp_path, search_first, stream, enabled):
     cancel = asyncio.Event()
     waits = []
 
-    async def wait(delay, event):
-        waits.append(delay)
-        if stream == "cancel":
-            event.set()
-            raise asyncio.CancelledError
+    def observe(event):
+        if event.type == "agent.progress" and event.data.get("retry_attempt") == 1:
+            waits.append(event.data["retry_after_ms"])
+            if stream == "cancel":
+                asyncio.get_running_loop().call_soon(cancel.set)
 
-    monkeypatch.setattr("backend.agent.provider_stream_error_event.sleep_or_cancel", wait)
     search = {"type": "tool_search_call", "id": "tsc_1", "call_id": "call-1", "execution": "client",
               "arguments": {"query": "inspect"}}
     output = [search, function_call()] if search_first else [function_call(), search]
@@ -511,9 +532,7 @@ async def test_stream_client_search_and_function_reusing_call_id(tmp_path, monke
             await send_sse(writer, [terminal(f"response-{request.index}")])
 
     async with http_endpoint(respond) as endpoint, httpx.AsyncClient(trust_env=False) as client:
-        settings = LLMSettings(api_key="fixture", provider="openai", model="fixture-model",
-                               base_url=endpoint.url + "/v1", wire_api="responses", proxy_mode="direct",
-                               supports_search_tool=enabled)
+        settings = _search_settings(endpoint.url + "/v1", enabled)
         inspect, lookup = WorkTool("inspect"), WorkTool("tool_search")
         registry, native, _, ctx, loaded = search_context(tmp_path)
         tools = registry.get_tools() if enabled else [lookup]
@@ -523,11 +542,12 @@ async def test_stream_client_search_and_function_reusing_call_id(tmp_path, monke
             snapshot = ModelExecutionSnapshot(config=AppConfig(llm=settings), llm=adapter,
                                               provider=settings.provider, model=settings.model)
             state, context, events = await run_case(tmp_path, adapter, [inspect, *tools], model_execution=snapshot,
-                                                    cancel_event=cancel)
+                                                    cancel_event=cancel, observe=observe)
             assert len(waits) == int(stream in {"cancel", "disconnect"})
+            assert all(delay > 0 for delay in waits)
             if stream == "cancel":
                 assert cancel.is_set() and len(endpoint.requests) == 1
-                assert state.terminal_status != "completed"
+                assert state.terminal_status == "cancelled"
             else:
                 assert state.terminal_status == "completed", state.stopped_reason
             assert inspect.executions == 1
@@ -541,8 +561,21 @@ async def test_stream_client_search_and_function_reusing_call_id(tmp_path, monke
             recovered = ContextBuilder(llm=adapter, workspace_root=tmp_path)
             recovered.load_snapshot({"history": journal.reconstruct_history()})
             if stream == "cancel":
-                resumed = [event async for event in adapter.stream_chat(recovered._history)]
-                assert any(event.type == StreamEventType.DONE for event in resumed)
+                # A fresh interpreter has no journal caches or live provider session.
+                await adapter.aclose()
+                process = await asyncio.create_subprocess_exec(
+                    sys.executable, "-B", "-c",
+                    "import asyncio, sys; from pathlib import Path; "
+                    "from backend.tests.test_responses_ordered_tool_replay import _resume_from_disk; "
+                    "asyncio.run(_resume_from_disk(Path(sys.argv[1]), sys.argv[2], sys.argv[3] == 'True'))",
+                    str(tmp_path), settings.base_url, str(enabled), cwd=Path(__file__).resolve().parents[2],
+                )
+                try:
+                    assert await asyncio.wait_for(process.wait(), timeout=20) == 0
+                finally:
+                    if process.returncode is None:
+                        process.kill()
+                        await process.wait()
             assert len(endpoint.requests) == 2
             for replay in (endpoint.requests[1].body["input"], adapter._build_responses_input(restored._history),
                            adapter._build_responses_input(recovered._history)):
