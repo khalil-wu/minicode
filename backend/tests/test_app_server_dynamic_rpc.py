@@ -817,6 +817,111 @@ async def test_desktop_dynamic_request_and_result_follow_native_contract(tmp_pat
 
 
 @pytest.mark.asyncio
+async def test_pending_sleep_is_visible_only_on_running_resume(tmp_path, monkeypatch):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+
+    async def respond(request, _, writer):
+        assert request.index == 1
+        await send_sse(writer, _provider_tool_item(1, {
+            "type": "function_call", "id": "fn1", "call_id": "pending", "status": "completed",
+            "namespace": "clock", "name": "sleep", "arguments": json.dumps({"duration_ms": 30000}),
+        }))
+
+    async with http_endpoint(respond) as endpoint:
+        _write_phase_settings(settings, workspace, endpoint)
+        config = json.loads(settings.read_text())
+        config["features"]["sleep_tool"] = {"mode": "always_on"}
+        settings.write_text(json.dumps(config))
+        async with _permission_socket(workspace, store) as (rpc, receive, _, events):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture", model="gpt-5.5"))["thread"]["id"]
+            turn = (await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Sleep."}]))["turn"]
+            while (event := await receive()).get("params", {}).get("item", {}).get("type") != "sleep":
+                assert event.get("method") != "turn/completed"
+            assert event["method"] == "item/started"
+            started = event["params"]["item"]
+            [stored] = (await rpc("thread/read", threadId=tid, includeTurns=True))["thread"]["turns"]
+            assert not any(i["id"] == "pending" for i in stored["items"])
+            live = await rpc("thread/resume", threadId=tid, initialTurnsPage={"itemsView": "full"})
+            [active] = live["thread"]["turns"]
+            assert [i for i in active["items"] if i["id"] == "pending"] == [started]
+            assert live["initialTurnsPage"]["data"] == [active]
+            await rpc("turn/interrupt", threadId=tid, turnId=turn["id"])
+            while not any(e.get("method") == "turn/completed" for e in events):
+                await receive()
+        async with _permission_socket(workspace, store) as (rpc, _, _, _):
+            [closed] = (await rpc("thread/resume", threadId=tid))["thread"]["turns"]
+            assert closed["status"] == "interrupted"
+            assert not any(i["id"] == "pending" for i in closed["items"])
+
+
+@pytest.mark.asyncio
+async def test_live_dynamic_starts_keep_previous_history_until_completion(tmp_path, monkeypatch):
+    # Desktop 26.1218.51550, rollout/src/policy.rs:133–215. A dynamic
+    # request is visible on the wire before it has any durable thread item.
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+
+    async def respond(request, _, writer):
+        index = request.index
+        frames = (_provider_function_call(f"resp{index}", f"fc{index}", "shared", SPEC["name"],
+                                          {"input": f"request-{index}"})
+                  if index <= 2 else _provider_final(f"resp{index}", "Done."))
+        await send_sse(writer, frames)
+
+    async with http_endpoint(respond) as endpoint:
+        _write_phase_settings(settings, workspace, endpoint)
+        async with _permission_socket(workspace, store) as (rpc, receive, answer, events):
+            tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture",
+                             dynamicTools=[SPEC]))["thread"]["id"]
+            turn = (await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Call twice."}]))["turn"]
+            for index in (1, 2):
+                while (entry := await receive()).get("method") != "item/tool/call":
+                    assert entry.get("method") != "turn/completed"
+                assert entry["params"]["arguments"] == {"input": f"request-{index}"}
+                starts = [e["params"]["item"] for e in events if e.get("method") == "item/started"
+                          and e["params"]["item"]["id"] == "shared"]
+                assert len(starts) == index and starts[-1]["arguments"] == entry["params"]["arguments"]
+                finished = [e["params"]["item"] for e in events if e.get("method") == "item/completed"
+                            and e["params"]["item"]["id"] == "shared"]
+                assert len(finished) == index - 1
+                [active] = (await rpc("thread/read", threadId=tid, includeTurns=True))["thread"]["turns"]
+                assert active["status"] == "inProgress"
+                assert [item for item in active["items"] if item["id"] == "shared"] == finished
+                listed = (await rpc("thread/items/list", threadId=tid))["data"]
+                assert [row["item"] for row in listed if row["item"]["id"] == "shared"] == finished
+                timeline = (await rpc("thread/timeline/list", threadId=tid))["data"]
+                exact = (await rpc("thread/items/read", threadId=tid, turnId=turn["id"], itemIds=["shared"]))["data"]
+                for rows in (timeline, exact):
+                    assert [r["item"] for r in rows if r.get("item", {}).get("id") == "shared"] == finished
+                [page] = (await rpc("thread/turns/list", threadId=tid, itemsView="full"))["data"]
+                assert page == active
+                # Reconnecting clients also receive the current pending request.
+                resumed = await rpc("thread/resume", threadId=tid, initialTurnsPage={"itemsView": "full"})
+                [live] = resumed["thread"]["turns"]
+                assert resumed["initialTurnsPage"]["data"] == [live]
+                assert [item for item in live["items"] if item["id"] == "shared"] == starts[-1:]
+                if index == 1:
+                    await answer(entry, {"success": True, "contentItems": [{"type": "inputText", "text": "first"}]})
+            await rpc("turn/interrupt", threadId=tid, turnId=turn["id"])
+            while not any(e.get("method") == "turn/completed" for e in events):
+                await receive()
+            [first, last] = [e["params"]["item"] for e in events if e.get("method") == "item/completed"
+                             and e["params"]["item"]["id"] == "shared"]
+            assert first["success"] and last["status"] == "failed" and not last["success"]
+            assert last["startedAtMs"] == starts[-1]["startedAtMs"] >= first["completedAtMs"]
+            assert last["arguments"] == {"input": "request-2"}
+            restored = {**last, "startedAtMs": first["startedAtMs"], "completedAtMs": first["completedAtMs"]}
+        await _cold_resume_dynamic_thread(settings, workspace, store, tid, [restored])
+    assert len(endpoint.requests) == 3
+    replay = [item for item in endpoint.requests[-1].body["input"] if item.get("call_id") == "shared"]
+    assert [i["type"] for i in replay] == ["function_call", "function_call_output"] * 2
+    assert [i["output"] for i in replay[1::2]] == ["first", "dynamic tool call was cancelled before receiving a response"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("scenario", ["waiting", "disconnected", "sibling", "later_sibling"])
 async def test_interrupted_dynamic_request_retains_cancellation_and_ignores_late_result(tmp_path, monkeypatch, scenario):
     settings = _isolate_settings_env(monkeypatch, tmp_path)
@@ -857,6 +962,11 @@ async def test_interrupted_dynamic_request_retains_cancellation_and_ignores_late
                         call = entry
                 elif entry.get("method") == "item/completed" and entry["params"]["item"]["id"] == "call_sibling":
                     sibling_done = True
+            if with_sibling:
+                [active] = (await rpc("thread/resume", threadId=tid))["thread"]["turns"]
+                ordered = [(i["id"], i["status"]) for i in active["items"] if i["type"] == "dynamicToolCall"]
+                expected = [("call_sibling", "completed"), ("call_echo", "inProgress")]
+                assert ordered == (expected if scenario == "sibling" else expected[::-1])
             await rpc("turn/interrupt", threadId=tid, turnId=turn["id"])
             while not (ends := [event for event in events if event.get("method") == "turn/completed"]):
                 await receive()

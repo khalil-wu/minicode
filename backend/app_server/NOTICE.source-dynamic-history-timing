@@ -57,3 +57,13 @@ independently of the lifecycle timestamps.
 The desktop WebSocket follows protocol/thread_history.rs:732-822 for
 Extension items. The transcript and reconnect snapshot use the same
 sleep ID and timing from the handler events, including a missing end.
+
+Desktop 26.1218.51550 (0.180.0-alpha.5.1) running thread behavior was
+checked against the installed app server over WebSocket with a loopback
+Responses provider. See 37103d7f rollout/src/policy.rs:133-245 and
+app-server/src/request_processors/thread_processor.rs::resume_running_thread.
+Pending dynamic requests and sleeps appear in a live resume and its full
+initial page. The stored thread, turn, timeline and item APIs retain only
+the previous completed payload until another completion replaces it.
+An interrupted pending sleep disappears. A dispatched dynamic request
+finishes as failed. The in-process SDK's write-ahead record is unchanged.

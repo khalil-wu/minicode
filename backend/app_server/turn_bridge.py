@@ -132,9 +132,24 @@ class ActiveTurn:
     resolved_rpc_request_ids: set[str | int] = field(default_factory=set)
     initial_input_state: dict[str, Any] = field(default_factory=dict)
     item_started_at_ms: dict[str, int] = field(default_factory=dict)
+    live_tool_items: dict[str, dict[str, Any]] = field(default_factory=dict)
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
     auxiliary_shell_tasks: set[asyncio.Task[None]] = field(default_factory=set)
     aborted_shell_items: list[dict[str, Any]] = field(default_factory=list)
+
+    def include_live_tool_items(self, items: list[dict[str, Any]]) -> None:
+        """Merge pending tools by creation order only into a running resume reply."""
+        pending = copy.deepcopy(self.live_tool_items)
+        for index, item in enumerate(items):
+            if item["id"] in pending:
+                items[index] = pending.pop(item["id"])
+        if pending:
+            order = {key: n for n, key in enumerate(self.item_started_at_ms)}
+            for key, item in pending.items():
+                # Another call can finish while an earlier one still awaits its client.
+                pos = next((n for n, other in enumerate(items)
+                            if order.get(other["id"], -1) > order[key]), len(items))
+                items.insert(pos, item)
 
 
 _HIDDEN_VISIBILITIES = frozenset({"debug", "hidden", "internal", "redacted"})
@@ -4412,6 +4427,8 @@ async def run_thread_turn(
     ) -> None:
         enriched = dict(item_payload) if prepared_timing else _prepare_item_started(item_payload)
         set_message_wire_defaults(enriched)
+        if enriched.get("type") == "sleep":
+            active_turn.live_tool_items[enriched["id"]] = enriched
         payload = {
             "threadId": thread_id,
             "turnId": turn_id,
@@ -4434,6 +4451,8 @@ async def run_thread_turn(
     ) -> None:
         enriched = dict(item_payload) if prepared_timing else _prepare_item_completed(item_payload)
         set_message_wire_defaults(enriched)
+        if enriched.get("type") in {"dynamicToolCall", "sleep"}:
+            active_turn.live_tool_items.pop(enriched["id"], None)
         turn_completed_items.append(copy.deepcopy(enriched))
         payload = {
             "threadId": thread_id,
@@ -7224,7 +7243,10 @@ async def run_thread_turn(
                             and tool_status not in {"pending", "preview"}
                         )
                     )
-                    if is_dyn_tool and dyn_tool_name and dynamic_call_is_executable:
+                    # In the desktop API ItemStarted is transient (rollout/src/policy.rs).
+                    # Keep the last completed item and its identity visible until
+                    # the new invocation finishes, even if it reuses a call ID.
+                    if is_dyn_tool and dyn_tool_name and dynamic_call_is_executable and dynamic_result_format is None:
                         turn_dynamic_tool_calls[call_id] = {
                             "namespace": dyn_ns,
                             "tool": dyn_tool_name,
@@ -7315,7 +7337,10 @@ async def run_thread_turn(
                                 )
                             )
                             in_progress_record["startedAtMs"] = prepared_dynamic_start["startedAtMs"]
-                        _record_turn_tool_call(in_progress_record)
+                        if is_dyn_tool and dynamic_result_format is not None and prepared_dynamic_start is not None:
+                            active_turn.live_tool_items[call_id] = prepared_dynamic_start
+                        else:
+                            _record_turn_tool_call(in_progress_record)
                         await _persist_turn_progress("in_progress")
                         if prepared_dynamic_start is not None:
                             await _emit_item_started(prepared_dynamic_start, prepared_timing=True)
@@ -8409,7 +8434,10 @@ async def run_thread_turn(
                     active_tool_items.pop(pending_call_id, None)
                     if pending_entry.get("merged_command_id") or pending_entry.get("command_interaction"):
                         continue
-                    if pending_call_id in recorded_ids:
+                    # A previous result with this ID is still in history while
+                    # a new desktop request awaits its reply. The active entry
+                    # is removed by tool_result, so a leftover start needs its own end.
+                    if pending_call_id in recorded_ids and pending_call_id not in active_turn.live_tool_items:
                         continue
                     pending_name = str(pending_entry.get("name") or "run_command")
                     pending_args = dict(pending_entry.get("args") or {})
