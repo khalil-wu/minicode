@@ -197,7 +197,11 @@ def _profile_vault_deletions(
 
     existing_vault_names: set[str] = set()
     try:
-        existing_vault_names = set(EnvVault().list_names(prefix="MINICODE_PROFILE_"))
+        existing_vault_names = {
+            entry["name"]
+            for entry in EnvVault().list_names(prefix="MINICODE_PROFILE_")
+            if isinstance(entry, Mapping) and isinstance(entry.get("name"), str)
+        }
     except Exception:
         existing_vault_names = set()
     deletions: dict[str, tuple[None, str, str]] = {}
