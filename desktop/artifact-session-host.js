@@ -3148,7 +3148,7 @@ function buildDelimitedExportBuffer(session, delimiter = ",", { sheetId, valuesO
       const numericText = !cell?.formula && typeof cell?.numericSourceText === "string" && Number(cell.numericSourceText) === cell.value
         ? cell.numericSourceText : undefined;
       const original = valuesOnly && cell?.formula ? undefined : row?.fields[c] ?? numericText;
-      const raw = original ?? String(cell?.computed ?? cell?.value ?? "");
+      const raw = original ?? (!valuesOnly && cell?.formula ? cell.formula : String(cell?.computed ?? cell?.value ?? ""));
       const needsQuote = row?.quoted?.has(c) || raw.includes(delimiter) || raw.includes('"') || raw.includes("\n") || raw.includes("\r");
       cols.push(needsQuote ? `"${raw.replace(/"/g, '""')}"` : raw);
     }
