@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
-import { ArrowUpRight, ChevronDown, RefreshCw, X } from "../lib/icons";
+import { ArrowUpRight, AudioLines, RefreshCw, X } from "../lib/icons";
+import { PetMiniChevron, PetMiniCompose } from "./SourcePetBarIcons";
 import { desktop, type DesktopPet, type DesktopPetState, type DesktopPetVisibility } from "../desktop/runtime";
 import { formatShortcutForDisplay, shortcutFromEvent, toElectronAccelerator } from "../lib/keyboard-shortcuts";
 import { computePetLookDirection, PetSprite, type PetAnimation } from "../pets/PetSprite";
@@ -382,7 +383,7 @@ export function SourcePetsTab({ active = true, onCreatePet, isCreatingPet = fals
         disabled={busy || upgradingPetId === pet.id}
         onPointerMove={(event) => handleCardPointerMove(pet, event)}
         onPointerLeave={() => handleCardPointerLeave(pet.id)}
-        onClick={() => void run(() => api!.update({ selectedPetId: pet.id }))}
+        onClick={() => { if (state!.selectedPetId !== pet.id) void run(() => api!.update({ selectedPetId: pet.id })); }}
       >
         <span className="settings-pet-card-artwork"><PetSprite pet={pet} size={96} active={active} reducedMotion={state!.reducedMotion} lookDirection={state!.reducedMotion ? undefined : cardLookDirections[pet.id]} /></span>
         <span className="settings-pet-card-name">{pet.displayName}</span>
@@ -520,8 +521,8 @@ export function SourcePetsTab({ active = true, onCreatePet, isCreatingPet = fals
       <button type="button" className="settings-action-button settings-pets-pill-button settings-pet-customize" {...petSearchEntry("size")} onClick={() => setCustomizing(true)}>{formatMessage({ id: "settings.pets.preview.customize" })}</button>
     </div>}
     <section className="settings-group settings-pets-group" {...petSearchEntry("collection")} tabIndex={-1}>
-      <div className="settings-pets-heading"><h3 className="settings-group-title">{formatMessage({ id: "settings.mini.pets.title" })}</h3>
-        <div className="settings-pets-actions"><button type="button" className="settings-icon-button" aria-label={formatMessage({ id: "settings.pets.refresh" })} title={formatMessage({ id: "settings.pets.refresh" })} disabled={busy || loading} onClick={() => void run(() => api.refresh())}><RefreshCw size={16} className={loading ? "animate-spin" : undefined} /></button>
+      <div className="settings-section-heading settings-pets-heading"><h3 className="settings-group-title">{formatMessage({ id: "settings.mini.pets.title" })}</h3>
+        <div className="settings-pets-actions"><button type="button" className="settings-icon-button settings-refresh-button" aria-label={formatMessage({ id: "settings.pets.refresh" })} title={formatMessage({ id: "settings.pets.refresh" })} disabled={busy || loading} onClick={() => void run(() => api.refresh())}><RefreshCw size={16} className={loading ? "animate-spin" : undefined} /></button>
           <button type="button" className="settings-action-button settings-pets-pill-button" {...petSearchEntry("create")} aria-label={formatMessage({ id: "settings.mini.pets.create.accessibleLabel" })} disabled={creating || isCreatingPet || busy || loading} onClick={() => void create()}>{creating || isCreatingPet ? t("正在创建…") : formatMessage({ id: "settings.mini.pets.create.title" })}</button>
         </div>
       </div>
@@ -567,8 +568,8 @@ export function SourcePetsTab({ active = true, onCreatePet, isCreatingPet = fals
       {error && <p className="settings-pets-error" role="alert">{t("无法更新宠物状态：{v0}", { v0: error })}</p>}
       {state && <><div className="settings-pets-grid">
         <button type="button" className="settings-pet-card" aria-label={`${formatMessage({ id: "settings.mini.pets.none.title" })} ${formatMessage({ id: "settings.mini.pets.barOnly.description" })}`} aria-pressed={state.selectedPetId === null} disabled={busy}
-          onClick={() => void run(() => api.update({ selectedPetId: null }))}>
-          <span className="settings-pet-card-artwork"><PetMiniBar compact /></span><span className="settings-pet-card-name">{formatMessage({ id: "settings.mini.pets.none.title" })}</span><span className="settings-pet-card-description">{formatMessage({ id: "settings.mini.pets.barOnly.description" })}</span>
+          onClick={() => { if (state.selectedPetId !== null) void run(() => api.update({ selectedPetId: null })); }}>
+          <span className="settings-pet-card-artwork"><PetMiniBar /></span><span className="settings-pet-card-name">{formatMessage({ id: "settings.mini.pets.none.title" })}</span><span className="settings-pet-card-description">{formatMessage({ id: "settings.mini.pets.barOnly.description" })}</span>
         </button>
         {state.pets.filter(pet => pet.assetRef).map(card)}
         {state.pets.filter(pet => !pet.assetRef).map(card)}
@@ -588,28 +589,16 @@ export function SourcePetsTab({ active = true, onCreatePet, isCreatingPet = fals
   </>;
 }
 
-function PetMiniBar({ compact = false }: { compact?: boolean }) {
+// 193643.a83ed1265d.js eW/eZ and zeOu.ph (voice-regular-16).
+// Both previews are decorative. Only the surrounding tile changes the pet.
+function PetMiniBar() {
   return (
-    <span className={`settings-pet-mini-bar${compact ? " is-compact" : ""}`} aria-hidden="true">
-      <span className="settings-pet-mini-bar-item">
-        <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M8.5 3H4.2A1.7 1.7 0 0 0 2.5 4.7v7.1a1.7 1.7 0 0 0 1.7 1.7h7.1a1.7 1.7 0 0 0 1.7-1.7V7.5" />
-          <path d="M11.6 2.3a1.25 1.25 0 0 1 1.8 1.8L8.2 9.3l-2.3.5.5-2.3 5.2-5.2Z" />
-        </svg>
-      </span>
+    <span className="settings-pet-mini-bar" aria-hidden="true">
+      <span className="settings-pet-mini-bar-item"><PetMiniCompose size={20} /></span>
       <span className="settings-pet-mini-bar-divider" />
-      <span className="settings-pet-mini-bar-item">
-        <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round">
-          <path d="M3.5 6.8v2.4" />
-          <path d="M6.5 4.2v7.6" />
-          <path d="M9.5 5.6v4.8" />
-          <path d="M12.5 7v2" />
-        </svg>
-      </span>
+      <span className="settings-pet-mini-bar-item"><AudioLines size={16} /></span>
       <span className="settings-pet-mini-bar-divider" />
-      <span className="settings-pet-mini-bar-item">
-        <ChevronDown size={15} />
-      </span>
+      <span className="settings-pet-mini-bar-item"><PetMiniChevron size={20} /></span>
     </span>
   );
 }

@@ -2429,7 +2429,7 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
 
 /* Native ZEx5 default surfaces flatten inside settings; preview tiles and
    explicit form/outlined surfaces keep their own treatments. */
-.settings-center-main[data-settings-panel] .settings-card:not(.settings-pet-preview, .source-environment-action) {
+.settings-center-main[data-settings-panel] .settings-card:not(.source-environment-action) {
   border: 0;
   border-radius: 0 !important;
   background: transparent !important;
