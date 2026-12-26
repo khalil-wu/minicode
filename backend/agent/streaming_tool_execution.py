@@ -117,10 +117,17 @@ class StreamingToolExecution:
                               defer_dispatch=defer_dispatch)
         elif (
             event.type == StreamEventType.DONE
-            and self.started
             and not is_max_output_finish_reason(event.finish_reason)
             and event.finish_reason not in {"pause_turn", "compaction"}
         ):
+            if not self.started:
+                # A terminal-only Responses batch can reuse a function ID for
+                # native search. Dispatch via the same per-ID queue as streamed
+                # items so the ordinary batch deduper cannot rename the wire ID.
+                calls = stream_state.tool_calls
+                search_ids = {call.id for call in calls if call.native_type == "tool_search_call"}
+                if not any(call.id in search_ids and call.native_type != "tool_search_call" for call in calls):
+                    return
             await self.submit(stream_state.tool_calls, stream_state, stream_text, tracker)
 
     def release_deferred(self) -> None:

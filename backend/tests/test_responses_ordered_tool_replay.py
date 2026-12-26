@@ -479,14 +479,15 @@ async def test_completed_custom_call_does_not_retype_a_later_function_with_reuse
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("search_first", [True, False])
-async def test_stream_client_search_and_function_reusing_call_id(tmp_path, search_first):
+@pytest.mark.parametrize("terminal_only", [True, False])
+async def test_stream_client_search_and_function_reusing_call_id(tmp_path, search_first, terminal_only):
     search = {"type": "tool_search_call", "id": "tsc_1", "call_id": "call-1", "execution": "client",
               "arguments": {"query": "inspect"}}
     output = [search, function_call()] if search_first else [function_call(), search]
 
     async def respond(request, _reader, writer):
         if request.index == 1:
-            frames = [{"type": f"response.output_item.{phase}", "output_index": index, "item": item}
+            frames = [] if terminal_only else [{"type": f"response.output_item.{phase}", "output_index": index, "item": item}
                       for index, item in enumerate(output) for phase in ("added", "done")]
             await send_sse(writer, [*frames, terminal("first", output=output)])
         else:
