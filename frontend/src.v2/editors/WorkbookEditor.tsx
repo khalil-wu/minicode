@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -157,7 +158,7 @@ export function WorkbookEditor({
   const [selectionAnchor, setSelectionAnchor] = useState<CellCoord>({ col: 0, row: 0 });
   const [isPointerSelecting, setIsPointerSelecting] = useState<boolean>(false);
   const [addressDraft, setAddressDraft] = useState<string>("A1");
-  const [formulaDraft, setFormulaDraft] = useState<string>("");
+  const [formulaDraft, setFormulaDraft] = useState<string | null>(null);
   const [inlineEdit, setInlineEdit] = useState<{ ref: string; value: string } | null>(null);
   const [expandedCols, setExpandedCols] = useState<number>(DEFAULT_COLS);
   const [expandedRows, setExpandedRows] = useState<number>(DEFAULT_ROWS);
@@ -348,6 +349,8 @@ export function WorkbookEditor({
     [activeSheetId, sheets],
   );
   const selectedCellRecord = activeSheet?.cells?.[selectedCell];
+  const cellInput = selectedCellRecord?.formula ?? String(selectedCellRecord?.value ?? "");
+  const formulaInput = formulaDraft ?? cellInput;
 
   // Compute true usedRange across all populated cells in the active sheet (FE-005)
   const usedRange = useMemo(() => {
@@ -412,9 +415,10 @@ export function WorkbookEditor({
     return out;
   }, [rowWindow.startRow, rowWindow.endRow]);
 
-  useEffect(() => {
-    setFormulaDraft(selectedCellRecord?.formula ?? (selectedCellRecord?.value != null ? String(selectedCellRecord.value) : ""));
-  }, [selectedCell, selectedCellRecord?.formula, selectedCellRecord?.value]);
+  // Show the imported value on first render. A later passive effect can overwrite the first keystroke.
+  useLayoutEffect(() => {
+    setFormulaDraft(null);
+  }, [snapshot?.sessionId, activeSheet?.id, selectedCell, cellInput]);
 
   const revealCell = useCallback((coord: CellCoord) => {
     const ref = coordToRef(coord);
@@ -612,8 +616,7 @@ export function WorkbookEditor({
 
     if (event.key === "F2") {
       event.preventDefault();
-      const currentRaw = selectedCellRecord?.formula ?? (selectedCellRecord?.value != null ? String(selectedCellRecord.value) : "");
-      setInlineEdit({ ref: selectedCell, value: currentRaw });
+      setInlineEdit({ ref: selectedCell, value: cellInput });
       requestAnimationFrame(() => inlineInputRef.current?.focus());
       return;
     }
@@ -993,7 +996,7 @@ export function WorkbookEditor({
         className="mc-wb-formula-bar"
         onSubmit={(event) => {
           event.preventDefault();
-          void commitCellValue(selectedCell, formulaDraft);
+          void commitCellValue(selectedCell, formulaInput);
         }}
       >
         <input
@@ -1021,13 +1024,13 @@ export function WorkbookEditor({
           className="mc-wb-formula-input"
           aria-label={isEn ? "Formula or cell value" : "公式或单元格内容"}
           placeholder={isEn ? "Enter value or formula, e.g. =SUM(A1:A5)" : "输入数值或公式，例如 =SUM(A1:A5)"}
-          value={formulaDraft}
+          value={formulaInput}
           onChange={(event) => setFormulaDraft(event.target.value)}
           onKeyDown={(event) => {
             if (isImeComposingEvent(event)) return;
             if (event.key === "Escape") {
               event.preventDefault();
-              setFormulaDraft(selectedCellRecord?.formula ?? (selectedCellRecord?.value != null ? String(selectedCellRecord.value) : ""));
+              setFormulaDraft(null);
               gridWrapRef.current?.focus({ preventScroll: true });
             }
           }}
