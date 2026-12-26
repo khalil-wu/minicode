@@ -455,6 +455,30 @@ describe("SelectMenu", () => {
     expect(document.activeElement).toBe(trigger);
   });
 
+  it.each(["menuitem", "menuitemradio"] as const)("commits a drag into a settings %s on release, without duplicating clicks", itemRole => {
+    const change = vi.fn();
+    render(<SelectMenu ariaLabel="Viewer" className="settings-select" itemRole={itemRole} value="beta" onValueChange={change}>
+      <option value="builtin">Built-in</option><option value="beta">Beta</option><option value="locked" disabled>Locked</option>
+    </SelectMenu>);
+    const trigger = screen.getByRole("button", { name: /Viewer/ });
+    fireEvent.pointerDown(trigger, { button: 0 });
+    fireEvent.pointerUp(screen.getByRole(itemRole, { name: "Locked" }));
+    expect(change).not.toHaveBeenCalled();
+    fireEvent.pointerUp(screen.getByRole(itemRole, { name: "Built-in" }));
+    expect(change).toHaveBeenCalledExactlyOnceWith("builtin");
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    fireEvent.click(trigger);
+    const beta = screen.getByRole(itemRole, { name: "Beta" });
+    fireEvent.pointerDown(beta);
+    fireEvent.pointerUp(beta);
+    expect(change).toHaveBeenCalledTimes(1);
+    fireEvent.click(beta);
+    expect(change).toHaveBeenCalledTimes(2);
+    expect(change).toHaveBeenLastCalledWith("beta");
+  });
+
   it.each(["menuitem", "menuitemradio"] as const)("clears the hovered settings %s when the mouse leaves it", async itemRole => {
     const change = vi.fn();
     render(<SelectMenu ariaLabel="Viewer" className="settings-select" itemRole={itemRole} value="beta" onValueChange={change}>
