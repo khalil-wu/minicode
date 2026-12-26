@@ -20,7 +20,7 @@
  *      · settings-center-main 内 input/select/textarea 的高度 / 圆角 / 描边 / 字号
  *      · 通用次级文字与状态信息字号（state-pill / code / kbd…）
  *  - 设置导航单独处理分页选中与结果高亮，覆盖共享按钮的 hover 和 aria-current 样式。
- *  - 本文件拥有设置页布局、标题、间距和功能区块；公共壳对应原生 slate 分支。
+ *  - 本文件拥有设置页布局、标题、间距和功能区块；全页模式参考 hVgX.P 和 SqH1.z。
  *
  * 尺寸以桌面端 settings 消费者为准；字号继续乘用户 text scale。
  */
@@ -118,7 +118,8 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-workspace-sid
 }
 
 .settings-navigation-header { display: flex; flex-direction: column; flex-shrink: 0; padding-inline: 8px; }
-.settings-navigation-heading { display: flex; height: 32px; align-items: center; margin-inline-start: 8px; }
+.settings-navigation-header > .settings-back-button { margin-bottom: 8px; }
+.settings-back-button:dir(rtl) svg { transform: rotate(180deg); }
 .settings-workspace .settings-navigation-header > .settings-search { margin-bottom: 0; }
 .settings-navigation-header > .settings-search input::placeholder { color: var(--settings-nav-tertiary); }
 .settings-integration-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 40px; }
@@ -136,7 +137,6 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-workspace-sid
 .settings-integration-search-clear:hover { color: var(--text-primary); }
 .settings-mcp-search { display: flex; align-items: center; gap: 8px; padding: 7px 12px; border: 1px solid var(--border-subtle); border-radius: var(--radius-full); color: var(--text-muted); }
 .settings-mcp-search input { width: min(220px, 18vw); min-width: 100px; padding: 0; border: 0; background: transparent; color: var(--text-primary); font: inherit; outline: none; }
-.settings-navigation-heading > h1 { min-width: 0; flex: 1; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-primary); font-family: var(--font-brand); font-size: var(--text-heading-sm); font-weight: var(--fw-semibold); line-height: 24px; font-synthesis-weight: auto; }
 
 .settings-center-main {
   grid-column: 2;
@@ -152,7 +152,7 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-workspace-sid
   border-top: 0.5px solid var(--settings-hairline-border);
 }
 
-html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-center-main {
+html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-workspace .settings-center-main {
   border-top-left-radius: 12px;
   border-bottom-left-radius: 12px;
 }
@@ -164,10 +164,6 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-center-main {
   box-sizing: border-box;
 }
 
-.settings-workspace:not(.models-accounts-workspace) > .settings-center-main > .settings-center-content {
-  width: min(48rem, 100%);
-  padding: var(--padding-panel);
-}
 
 /* ── 侧栏：返回 / 搜索 / 分类导航 ─────────────────────────────────────── */
 
@@ -287,10 +283,6 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-center-main {
   outline-offset: -2px;
 }
 
-.settings-back-button:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 1px;
-}
 
 .settings-center-tab-label {
   min-width: 0;
@@ -314,12 +306,40 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-center-main {
   border-bottom: 1px solid transparent;
 }
 
-.settings-workspace:not(.models-accounts-workspace) > .settings-center-main > .settings-page-header {
-  padding-top: 16px;
-  margin-bottom: 0;
+.settings-panel-frame {
+  grid-column: 2;
+  grid-row: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--surface-base);
+  border-radius: 12px 0 0 12px;
+  border-inline-start: 0.5px solid var(--settings-hairline-border);
+  border-top: 0.5px solid var(--settings-hairline-border);
+}
+.settings-panel-toolbar { flex: 0 0 46px; -webkit-app-region: drag; }
+.settings-panel-frame:has(.settings-tab-pane:not([hidden]) > .personalization-instructions-page) > .settings-panel-toolbar {
+  display: none;
+}
+.settings-panel-frame > .settings-center-main {
+  flex: 1;
+  border: 0;
+  border-radius: 0;
+  scrollbar-width: thin;
+  scroll-padding-block: 4px;
+}
+.settings-panel-frame > .settings-center-main:not(:has(.settings-tab-pane:not([hidden]) > .personalization-instructions-page)) {
+  padding: var(--padding-panel);
+}
+.settings-panel-frame .settings-page-header {
+  border: 0;
+  padding: 0;
+  margin-bottom: 32px;
 }
 
-html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-page-header {
+html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-workspace .settings-page-header {
   -webkit-app-region: drag;
 }
 
@@ -339,9 +359,11 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
   margin: 0;
 }
 .settings-page-header > .settings-page-heading { width: min(42rem, 100%); margin-inline: auto; padding-inline: clamp(24px, 4vw, 48px); box-sizing: border-box; align-items: stretch; }
-.settings-workspace:not(.models-accounts-workspace) > .settings-center-main > .settings-page-header > .settings-page-heading {
+.settings-panel-frame .settings-page-header > .settings-page-heading {
   width: min(48rem, 100%);
-  padding-inline: var(--padding-panel);
+  padding-inline: 0;
+  flex-wrap: wrap;
+  align-items: flex-start;
 }
 .settings-page-heading-copy { display: grid; gap: 4px; min-width: 0; }
 .settings-page-header .settings-page-heading-copy { min-height: 60px; padding-block: 12px; align-content: center; box-sizing: border-box; }
@@ -381,9 +403,12 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
   letter-spacing: -0.01em;
 }
 
-.settings-workspace:not(.models-accounts-workspace) > .settings-center-main > .settings-page-header > .settings-page-heading h1 {
-  font-size: var(--text-xl);
-  font-weight: var(--fw-medium);
+.settings-panel-frame .settings-page-heading h1 {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: break-word;
+  font-size: var(--text-heading-lg);
+  font-weight: 400;
   line-height: 1.2;
   letter-spacing: inherit;
 }
@@ -396,47 +421,29 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
   font-weight: var(--font-ui-weight);
 }
 
-/* E0CP supplies jxU8.P with one layout for the whole settings workspace.
-   In slate, both the page title and content include the panel inset. */
-.settings-center > .settings-center-main {
-  scrollbar-width: thin;
-  scroll-padding-block: 4px;
-}
-.settings-center > .settings-center-main > .settings-page-header .settings-page-heading-copy > p {
-  text-wrap: balance;
-}
-.settings-center > .settings-center-main > .settings-page-header h1 {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-/* The classic toolbar precedes the heading and the inset is outside the
-   column. The full-width instructions editor provides its own toolbar. */
-.settings-center[data-settings-layout="classic"] > .settings-center-main:not(:has(.settings-tab-pane:not([hidden]) > .personalization-instructions-page)) {
-  padding-inline: var(--padding-panel);
-}
-.settings-center[data-settings-layout="classic"] > .settings-center-main > .settings-page-header {
-  padding-top: calc(46px + var(--padding-panel));
-  border: 0;
-  margin-bottom: 32px;
-}
-.settings-center[data-settings-layout="classic"] > .settings-center-main > .settings-page-header > .settings-page-heading {
-  padding-inline: 0;
-}
-.settings-center[data-settings-layout="classic"] > .settings-center-main > .settings-page-header .settings-page-heading-copy {
+/* hVgX.P uses the same full-page column with and without the global rail.
+   The non-scrolling toolbar and outside padding leave the full 48rem to content. */
+.settings-panel-frame .settings-page-heading-copy {
+  display: flex;
   flex: 1 1 16rem;
+  flex-direction: column;
   min-height: 0;
   padding: 0;
   gap: 6px;
 }
-.settings-center[data-settings-layout="classic"] > .settings-center-main > .settings-page-header > .settings-page-heading h1 {
-  font-size: var(--text-heading-lg);
-  font-weight: 400;
+.settings-panel-frame .settings-page-heading-actions {
+  max-width: 100%;
+  min-height: 0;
+  padding: 0;
 }
-.settings-center[data-settings-layout="classic"] > .settings-center-main > .settings-center-content {
-  padding: 0 0 var(--padding-panel);
-}
-.settings-center[data-settings-layout="classic"] > .settings-center-main > .settings-page-header .settings-page-heading p {
+.settings-panel-frame .settings-page-heading-copy > p {
+  text-wrap: balance;
+  font-size: var(--text-base);
   line-height: 1.5;
+}
+.settings-panel-frame .settings-center-content {
+  width: min(48rem, 100%);
+  padding: 0;
 }
 /* The native card only positions rows that own a divider. Leave the last
    row and select triggers in normal flow so they paint below keyboard focus. */
@@ -2205,6 +2212,13 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
     min-height: 44px;
     padding: 4px 8px;
   }
+
+  .settings-panel-frame {
+    grid-column: 1;
+    grid-row: 2;
+    border-radius: 0;
+  }
+  .settings-panel-toolbar { display: none; }
 
   .settings-center-main {
     grid-column: 1;

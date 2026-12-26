@@ -3,6 +3,11 @@ import { menuControlGlyphs } from "../lib/menu-control-source-icons";
 // Settings navigation and theme toolbar glyphs.
 const icons = {
   ...menuControlGlyphs,
+  settingsBack: { // 451501.83ee92752d.js dCMi.Y via zeOu.J
+    sourceName: "arrow-left-lg-light-16",
+    viewBox: "0 0 16 16",
+    paths: <path d="M6.9625 2.9625c0.2-0.2 0.5375-0.2 0.7375 0 0.2125 0.2 0.2125 0.5375 0 0.7375l-3.7625 3.775h9.4c0.2875 0 0.525 0.2375 0.525 0.525 0 0.2875-0.2375 0.525-0.525 0.525h-9.4l3.7625 3.775c0.2125 0.2 0.2125 0.5375 0 0.7375-0.2 0.2-0.5375 0.2-0.7375 0l-4.4375-4.425-0.05-0.075c-0.2625-0.3125-0.2625-0.7625 0-1.075l0.05-0.075 4.4375-4.425z" fill="currentColor" />,
+  },
   instructionsBack: { // tXt7, arrow-left-md-light-16
     sourceName: "arrow-left-md-light-16",
     viewBox: "0 0 16 16",
