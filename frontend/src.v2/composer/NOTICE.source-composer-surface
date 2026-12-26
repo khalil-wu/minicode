@@ -54,3 +54,10 @@ The default sidebar row uses text-sm on the button and text-base on its
 inner label, matching mnoz.P and w3cH.j. The title block is centered on
 the remaining space above the 40px project rail. Reference screenshots
 were taken with a 290px sidebar and 80 percent zoom.
+
+The available home voice controls in desktop sample 01-home-light-1090x744
+use a 16px microphone and voice-regular-16, 28px buttons and an 8px gap.
+The light and dark pairs in 01-home-light-1090x744 and r2-dark-02-home
+use frame RGB 251/30 and project surface RGB 245/40. These neutral values
+are scoped to the reference palette. The existing capability, permission
+and active-call decisions remain authoritative.

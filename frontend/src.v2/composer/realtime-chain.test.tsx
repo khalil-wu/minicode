@@ -315,7 +315,9 @@ describe("W5FE1-01: realtime controller resilience and mute sync", () => {
       });
 
       const { rerender } = render(<RealtimeComposerActions sendButton={<button>Send</button>} />);
-      fireEvent.click(screen.getByRole("button", { name: "开始语音聊天" }));
+      const startVoice = screen.getByRole("button", { name: "开始语音聊天" });
+      expect(startVoice.querySelector('[data-source-icon="voice-regular-16"]')?.getAttribute("width")).toBe("16");
+      fireEvent.click(startVoice);
       const dialog = await screen.findByTestId("realtime-voice-onboarding-modal");
       expect(dialog).toBeTruthy();
       fireEvent.click(screen.getByTestId("realtime-voice-option-coral"));

@@ -9,7 +9,10 @@ const darkDefaults = { codeThemeId: "codex" as const, ...defaultThemePreferences
   fonts: { code: null, ui: null, content: null } };
 
 describe("Codex chrome color contracts", () => {
-  it("uses the light frame sample only for the original palette", () => {
+  it("retains the desktop frame and project strip only for the original palettes", () => {
+    const dark = appearanceColorTokens(defaultAppearanceColors.dark, "dark", darkDefaults);
+    expect(dark["--desktop-shell-background"]).toBe("#1e1e1e");
+    expect(dark["--composer-project-background"]).toBe("#282828");
     expect(appearanceColorTokens(defaultAppearanceColors.light, "light")["--desktop-shell-background"]).toBe("#fbfbfb");
     const custom = appearanceColorTokens({ ...defaultAppearanceColors.light, surface: "#e8e8f0" }, "light");
     expect(custom["--desktop-shell-background"]).toBe(custom["--surface-sunken"]);

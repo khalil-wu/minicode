@@ -232,7 +232,7 @@ export function RealtimeComposerActions({ sendButton }: { sendButton: ReactNode 
             title={guardReason.message}
             disabled
           >
-            <AudioLines size={18} style={{ opacity: 0.45 }} />
+            <AudioLines size={16} style={{ opacity: 0.45 }} />
           </button>
         ) : (
           <button
@@ -242,7 +242,7 @@ export function RealtimeComposerActions({ sendButton }: { sendButton: ReactNode 
             title={label}
             onClick={startCallWithOnboardingCheck}
           >
-            <AudioLines size={18} />
+            <AudioLines size={16} />
           </button>
         )
       ) : sendButton}

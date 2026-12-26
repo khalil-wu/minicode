@@ -175,7 +175,7 @@ html[data-theme="dark"] #root {
 }
 
 .mc-main-surface[data-home="true"] .workbench-empty-state {
-  transform: translateY(-12px);
+  transform: translateY(-12.5px);
 }
 .mc-main-surface[data-home="true"] .workbench-empty-brand {
   gap: 24px;
@@ -405,6 +405,7 @@ html[data-theme="light"] .mc-desktop-shell:not([data-app-mode="code"]) {
   padding-inline-end: 0;
 }
 #root .mc-desktop-shell[data-native-titlebar="true"]:not([data-app-mode="code"]) .mc-header-right-toggle {
+  margin: 0;
   --navigation-button-text: var(--text-primary);
 }
 .mc-sidebar-left[data-sidebar-navigation-root="threads"] .mc-sidebar-heading-actions { gap: 8px; }

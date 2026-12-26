@@ -291,6 +291,7 @@ export function appearanceColorTokens(colors: AppearanceColorValues, variant: Ap
     && colors.surface.toLowerCase() === original.surface.toLowerCase()
     && authoredContrast === baseline
     && (!theme?.codeThemeId || theme.codeThemeId === "codex");
+  const defaultFrame = defaultCodexPalette && colors.ink.toLowerCase() === original.ink.toLowerCase();
   const textSelection = defaultCodexPalette ? (light ? "#e5f3ff" : "#00284d") : accentSelected;
   const border = alpha(ink, .06 + contrast * .04);
   const borderHeavy = alpha(ink, light ? .09 + contrast * .06 : .12 + contrast * .06);
@@ -304,7 +305,8 @@ export function appearanceColorTokens(colors: AppearanceColorValues, variant: Ap
     "--composer-send-accent": defaultCodexPalette && light ? "#2c67c5" : colors.accent,
     "--codex-base-surface": colors.surface,
     "--codex-base-ink": colors.ink,
-    "--desktop-shell-background": light && defaultCodexPalette && colors.ink.toLowerCase() === original.ink.toLowerCase() ? "#fbfbfb" : under,
+    "--desktop-shell-background": defaultFrame ? (light ? "#fbfbfb" : "#1e1e1e") : under,
+    "--composer-project-background": defaultFrame ? (light ? "#f5f5f5" : "#282828") : under,
     "--app-color-background-editor-opaque": editorOpaque,
     "--desktop-frame-border": border,
     "--surface-sunken": under,
