@@ -210,3 +210,24 @@ R9U2.l and xqfF.c
   shows sidebarElectron.archiveProjectThreads.archiving. Dismiss requests
   are ignored until completion. The close glyph is the existing 16px
   source path in SettingsHotkeySourceIcon.
+
+Desktop home geometry and activity icons
+
+The installed 26.1218.51550 webview/assets/c1686baad7bb.css declares
+--height-toolbar (46px) and --spacing-token-sidebar (275px before clamping).
+946952.edf0b1fbea.js, RSO8, chooses the toolbar height on the page surface.
+The rail buttons use size-9 with a 20px icon. The toolbar and sidebar now
+both consume the size from the existing resize owner. A saved width takes
+precedence over the default. No secondary width is applied at first launch.
+
+In 946952.edf0b1fbea.js lv, the filter presentation uses zeOu.M6 or the
+attention variant. filter-light-16 (x6VS) and filter-badge-light-16 (eSAQ)
+are from 953835.37b8cf3858.js. Their SVG path bodies are preserved in
+lib/codex-source-icons.tsx. Neither factory has a separate license statement.
+The standalone sidebar retains the bell presentation.
+
+628488.403eace152.js uses size-14, gap-6, heading-xl and font-normal.
+The local 26.1201 desktop samples 01–03 in ui-full-audit-20261208/codex
+have a 290 CSS px sidebar at 80% zoom. That is a comparison setting, not
+a replacement for the default. The central project prompt uses the normal
+weight even when the application body weight is 430.

@@ -9,6 +9,12 @@ const darkDefaults = { codeThemeId: "codex" as const, ...defaultThemePreferences
   fonts: { code: null, ui: null, content: null } };
 
 describe("Codex chrome color contracts", () => {
+  it("uses the light frame sample only for the original palette", () => {
+    expect(appearanceColorTokens(defaultAppearanceColors.light, "light")["--desktop-shell-background"]).toBe("#fbfbfb");
+    const custom = appearanceColorTokens({ ...defaultAppearanceColors.light, surface: "#e8e8f0" }, "light");
+    expect(custom["--desktop-shell-background"]).toBe(custom["--surface-sunken"]);
+  });
+
   it("keeps partial hex drafts separate from the six-digit committed value", () => {
     expect(colorInputDraft(" #ab!2c ")).toBe("#AB2C");
     expect(completeColorInput("#AB2C")).toBeNull();

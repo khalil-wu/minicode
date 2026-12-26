@@ -260,7 +260,7 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   overflow: hidden;
   background: transparent !important;
   color: color-mix(in oklab, var(--text-primary) 80%, transparent) !important;
-  font-size: calc(14px * var(--app-text-scale)) !important;
+  font-size: calc(13px * var(--app-text-scale)) !important;
   line-height: 1.5;
   font-weight: inherit !important;
   box-shadow: none !important;
@@ -270,10 +270,6 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
 .mc-sidebar-catalog .mc-sidebar-action:hover,
 .mc-sidebar-nav > .mc-sidebar-action:hover {
   background: var(--codex-background-secondary-ghost-hover) !important;
-}
-
-.mc-sidebar-action[data-active="true"] {
-  color: var(--text-primary) !important;
 }
 
 #root .mc-sidebar-action:focus-visible {

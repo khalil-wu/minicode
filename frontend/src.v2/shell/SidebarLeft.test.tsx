@@ -221,6 +221,22 @@ describe("SidebarLeft session status", () => {
     expect(useAppStore.getState().draft).toBe("Keep my draft");
   });
 
+  it("keeps the rail inside the initial sidebar width and shows the filter artwork for its activity toggle", () => {
+    useAppStore.setState({ leftSidebarWidth: 275, conversationId: "open", conversations: [
+      { id: "other", title: "Unread chat", updatedAt: new Date().toISOString(), hasUnreadTurn: true },
+    ] });
+    const { container } = render(<SidebarLeft withGlobalRail />);
+    expect(container.querySelector<HTMLElement>(".mc-sidebar-left")!.style.width)
+      .toBe("calc(275px - var(--desktop-rail-width))");
+    const filter = screen.getByRole("button", { name: "查看活动，有聊天需要关注" });
+    expect(filter.querySelector('[data-source-icon="filter-badge-light-16"]')).toBeTruthy();
+    fireEvent.click(filter);
+    expect(filter.getAttribute("aria-pressed")).toBe("true");
+    expect(filter.querySelector('[data-source-icon="filter-light-16"]')).toBeTruthy();
+    fireEvent.click(filter);
+    expect(filter.getAttribute("aria-pressed")).toBe("false");
+  });
+
   it("marks the Codex activity toggle when another chat needs attention", () => {
     localStorage.removeItem("minicode.sidebar.activityView");
     useAppStore.setState({ conversationId: "open", conversations: [
@@ -1221,6 +1237,9 @@ describe("SidebarLeft session status", () => {
     const newChat = within(screen.getByRole("navigation", { name: "工作区导航" })).getByRole("button", { name: "新聊天", exact: true });
     expect(newChat.getAttribute("aria-current")).toBe("page");
     expect(newChat.querySelector("svg")?.getAttribute("viewBox")).toBe("0 0 20 20");
+    act(() => { useAppStore.getState().startConversationDraft({ bindWorkspace: true, workspaceRoot: "C:/project" }); });
+    expect(newChat.getAttribute("aria-current")).toBe("page");
+    act(() => useAppStore.setState({ workingDirectory: "" }));
     act(() => { useAppStore.getState().startConversationDraft({ bindWorkspace: false, sidebarSectionId: "section-a" }); });
     expect(newChat.hasAttribute("aria-current")).toBe(false);
     fireEvent.click(newChat);

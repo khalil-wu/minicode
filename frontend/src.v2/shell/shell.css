@@ -23,7 +23,7 @@
    ════════════════════════════════════════════════════════ */
 
 :root {
-  --desktop-rail-width: 42px;
+  --desktop-rail-width: 52px;
   --height-toolbar: 40px;
   --height-toolbar-sm: 38px;
   --height-toolbar-pane: 40px;
@@ -77,7 +77,7 @@
 }
 
 .mc-desktop-shell[data-native-titlebar="true"]:not([data-app-mode="code"]):has(.mc-header-thread-title, .mc-header-right-tabs:not(:empty)) {
-  --header-height: 40px;
+  --header-height: 46px;
 }
 
 .mc-desktop-shell[data-app-mode="code"] {
@@ -175,17 +175,17 @@ html[data-theme="dark"] #root {
 }
 
 .mc-main-surface[data-home="true"] .workbench-empty-state {
-  transform: translateY(-11px);
+  transform: translateY(-13px);
 }
 .mc-main-surface[data-home="true"] .workbench-empty-brand {
-  gap: 28px;
+  gap: 24px;
 }
 html:not([data-full-width-pages="true"]) .mc-main-surface[data-home="true"] .chat-pane {
-  --mc-chat-width: 748px;
-  --chat-composer-axis-width: min(748px, calc(100% - 32px));
+  --mc-chat-width: calc(var(--thread-outer-width) - 32px);
+  --chat-composer-axis-width: min(var(--mc-chat-width), calc(100% - 32px));
 }
 #root .mc-main-surface[data-home="true"] .chat-pane .composer-container {
-  margin-bottom: 24px !important;
+  margin-bottom: 16px !important;
 }
 
 .mc-workbench-title {
@@ -209,16 +209,13 @@ html:not([data-full-width-pages="true"]) .mc-main-surface[data-home="true"] .cha
 .mc-desktop-shell[data-native-titlebar="true"] > .mc-header { position: absolute; inset: 0 0 auto 0; z-index: var(--z-header); }
 .mc-desktop-shell[data-native-titlebar="true"] > .mc-header[data-settings-open="true"] { -webkit-app-region: drag; }
 .mc-desktop-shell[data-native-titlebar="true"] > .mc-connection-banner { position: relative; z-index: calc(var(--z-header) + 1); margin-top: calc(var(--header-height) + 4px); }
-.mc-desktop-shell[data-native-titlebar="true"] .mc-navigation-rail { padding-top: calc(var(--header-height) + 2px); }
+.mc-desktop-shell[data-native-titlebar="true"] .mc-navigation-rail { padding-top: calc(var(--header-height) + 5px); }
 .mc-desktop-shell[data-native-titlebar="true"] .mc-sidebar-left:not([data-embedded="true"]) { padding-top: var(--header-height); }
 .mc-desktop-shell[data-native-titlebar="true"] .mc-desktop-workspace { box-shadow: none; }
 
-/* Codex 26.1201 main canvas sheet:
-   - Cowork outer shell uses crisp #f7f7f8 light frame; inset white card uses 12px left radii + 0.5px rgba(26,28,31,0.078) hairline.
-   - Active threads extend seamlessly behind the 40px thread header with 12px left radii + 0.5px vertical hairline. */
+/* Keep the sidebar and title bar on the same surface as the outer frame. */
 html[data-theme="light"] .mc-desktop-shell:not([data-app-mode="code"]) {
-  --desktop-shell-background: #f7f7f8;
-  --native-shell-background: #f7f7f8;
+  --native-shell-background: var(--desktop-shell-background);
 }
 .workbench-stage {
   background: var(--surface-base);
@@ -246,7 +243,7 @@ html[data-theme="light"] .mc-desktop-shell:not([data-app-mode="code"]) {
   padding-top: var(--header-height);
   border-top-left-radius: 12px;
   border-bottom-left-radius: 12px;
-  border-top: 0;
+  border-top: .5px solid var(--border-subtle);
   box-sizing: border-box;
 }
 .mc-desktop-shell[data-native-titlebar="true"] .scheduled-tasks-page {
@@ -268,14 +265,22 @@ html[data-theme="light"] .mc-desktop-shell:not([data-app-mode="code"]) {
   border-inline-start: 0;
   box-sizing: border-box;
 }
-.mc-navigation-rail { display: flex; flex-direction: column; align-items: center; width: var(--desktop-rail-width); min-width: var(--desktop-rail-width); padding: 6px 0; gap: 6px; }
-.mc-navigation-rail-main { display: flex; flex-direction: column; align-items: center; gap: 6px; flex: 1; }
+.mc-navigation-rail { display: flex; flex-direction: column; align-items: center; width: var(--desktop-rail-width); min-width: var(--desktop-rail-width); padding: 4px 0; gap: 8px; position: relative; }
+.mc-navigation-rail::after {
+  content: "";
+  position: absolute;
+  inset: calc(var(--header-height) + 10px) 0 8px auto;
+  width: .5px;
+  background: var(--border-subtle);
+  pointer-events: none;
+}
+.mc-navigation-rail-main { display: flex; flex-direction: column; align-items: center; gap: 8px; flex: 1; }
 .mc-navigation-rail button {
   position: relative;
   display: grid;
   place-items: center;
-  width: 29px;
-  height: 29px;
+  width: 36px;
+  height: 36px;
   border-radius: 8px;
   corner-shape: superellipse(1.5);
   background: transparent;
@@ -313,7 +318,7 @@ html[data-theme="light"] .mc-desktop-shell:not([data-app-mode="code"]) {
   background: light-dark(color-mix(in oklab, var(--text-primary) 12%, transparent), color-mix(in oklab, var(--text-primary) 16%, transparent));
   opacity: 1;
 }
-.mc-navigation-rail button > svg { position: relative; width: 18px; height: 18px; }
+.mc-navigation-rail button > svg { position: relative; width: 20px; height: 20px; }
 .mc-rail-unread-dot {
   position: absolute;
   top: 6px;
@@ -399,6 +404,9 @@ html[data-theme="light"] .mc-desktop-shell:not([data-app-mode="code"]) {
   z-index: var(--z-sticky);
   padding-inline-end: 0;
 }
+#root .mc-desktop-shell[data-native-titlebar="true"]:not([data-app-mode="code"]) .mc-header-right-toggle {
+  --navigation-button-text: var(--text-primary);
+}
 .mc-sidebar-left[data-sidebar-navigation-root="threads"] .mc-sidebar-heading-actions { gap: 8px; }
 /* RSO8.lM → cuHO.$ (lg, secondary ghost, start aligned) and pVJk.W.Content. */
 #root .mc-sidebar-left .mc-sidebar-mode-toggle {
@@ -474,7 +482,7 @@ html[data-theme="light"] .mc-desktop-shell:not([data-app-mode="code"]) {
 .mc-sidebar-catalog-search input::placeholder { color: var(--text-muted); }
 .mc-sidebar-catalog-search-clear { display: flex; flex: 0 0 16px; align-items: center; justify-content: center; width: 16px; height: 16px; padding: 0; border: 0; background: transparent; color: var(--text-secondary); cursor: pointer; }
 .mc-sidebar-catalog-search-clear:hover { color: var(--text-primary); }
-.mc-sidebar-brand { min-width: 0; flex: 1; font-family: var(--font-brand); font-size: 15px; font-weight: 600; letter-spacing: -0.01em; color: light-dark(#1a1c1f, #f3f4f6); }
+.mc-sidebar-brand { min-width: 0; flex: 1; font-family: var(--font-brand); font-size: 18px; font-weight: 600; letter-spacing: -0.01em; color: light-dark(#1a1c1f, #f3f4f6); }
 .mc-sidebar-recent-list { display: grid; gap: 1px; --conversation-row-indent: 8px; }
 .mc-sidebar-archive-status {
   display: flex;

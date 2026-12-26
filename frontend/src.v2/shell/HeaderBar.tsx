@@ -27,7 +27,6 @@ import { useEffect, useRef, useState, type ComponentPropsWithoutRef, type CSSPro
 import { desktop, isDesktop, runtime, type DesktopMenuKey, type DesktopWindowState } from "../desktop/runtime";
 import { getMacTitlebarInset } from "../desktop/platform";
 import { useAppStore } from "../stores";
-import { LEFT_SIDEBAR_DEFAULT_WIDTH, readLS } from "../stores/shared-helpers";
 import { getConnectionPresentation } from "./connectionPresentation";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { HeaderShortcutTip } from "./HeaderShortcutTip";
@@ -277,9 +276,6 @@ export const HeaderBar = ({
     return [{ label: tr("键盘快捷键"), onClick: () => { if (!state.shortcutsHelpOpen) state.toggleShortcutsHelp(); } }];
   };
 
-  const effectiveLeadingWidth = nativeTitlebar && leadingWidth === LEFT_SIDEBAR_DEFAULT_WIDTH && readLS("minicode.layout.left-width") === null
-    ? 232
-    : leadingWidth;
   const nativeNavigation = nativeTitlebar && !isCodeChrome && !settingsOrModelsOpen;
   const showNewChat = nativeTitlebar && leftPanelAvailable && !leftPanelOpen && !isCodeChrome;
   const newChat = () => window.dispatchEvent(new Event("new-conversation"));
@@ -325,7 +321,7 @@ export const HeaderBar = ({
       "--spacing-token-safe-header-left": `${getMacTitlebarInset(navigator.userAgent, windowState.isFullScreen) / windowState.zoomFactor + 6}px`,
     } as CSSProperties : undefined}>
       <div className="mc-header-start" data-sidebar-controls={nativeNavigation && leftPanelAvailable ? (leftPanelOpen ? "expanded" : "collapsed") : undefined}
-        style={nativeTitlebar && !nativeCodeChrome ? { minWidth: effectiveLeadingWidth } : undefined}>
+        style={nativeTitlebar && !nativeCodeChrome ? { minWidth: leadingWidth } : undefined}>
         {leftPanelAvailable && !nativeCodeChrome && (
           <SidebarHeaderControl
             buttonRef={sidebarToggleRef}
