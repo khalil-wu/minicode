@@ -21,6 +21,8 @@ type Agent = {
   local_binary?: string;
 };
 
+const EMPTY_AGENTS: Agent[] = [];
+
 const FEATURED_AGENT_IDS = [
   "qoder",
   "codebuddy-code",
@@ -60,11 +62,11 @@ export function OfficialAgentRegistry({
   const [query, setQuery] = useState("");
   const [scope, setScope] = useState<"recommended" | "all">("recommended");
   const [revision, setRevision] = useState(0);
-  const [agents, setAgents] = useState<Agent[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [directory, setDirectory] = useState<{ agents: Agent[]; error?: string }>();
+  const agents = directory?.agents ?? EMPTY_AGENTS;
   const [installing, setInstalling] = useState<string>();
   const [connectingLocal, setConnectingLocal] = useState<string>();
-  const [error, setError] = useState("");
+  const [actionError, setActionError] = useState("");
   const [notice, setNotice] = useState("");
   const owner = useRef(0), activeRef = useRef(active), mountedRef = useRef(true), installation = useRef<AbortController>();
   activeRef.current = active;
@@ -81,19 +83,21 @@ export function OfficialAgentRegistry({
     // Only invalidate directory reads on collapse; keep in-flight installs alive
     // so collapsing the ACP directory accordion does not silently abort a long install.
     ++owner.current;
+    if (!active) setDirectory(undefined);
   }, [active]);
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController(), requestOwner = owner.current;
-    setLoading(true); setError("");
     const timer = setTimeout(() => {
       const url = new URL("/api/official-agents/registry", apiBase()); url.searchParams.set("query", query);
       void fetchWithTimeout(url, { headers: authHeaders(), signal: controller.signal, cache: "no-store" }).then(async response => {
         if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
         return await response.json() as { agents: Agent[] };
-      }).then(result => { if (!controller.signal.aborted && owner.current === requestOwner) setAgents(result.agents); })
-        .catch(reason => { if (!controller.signal.aborted && owner.current === requestOwner) setError(errorText(reason)); })
-        .finally(() => { if (!controller.signal.aborted && owner.current === requestOwner) setLoading(false); });
+      }).then(result => {
+        if (!controller.signal.aborted && owner.current === requestOwner) setDirectory({ agents: result.agents });
+      }).catch(reason => {
+        if (!controller.signal.aborted && owner.current === requestOwner) setDirectory({ agents: [], error: errorText(reason) });
+      });
     }, 250);
     return () => { clearTimeout(timer); controller.abort(); };
   }, [active, query, revision]);
@@ -108,7 +112,7 @@ export function OfficialAgentRegistry({
     const controller = installation.current = new AbortController();
     if (kind === "install") setInstalling(agent.id);
     else setConnectingLocal(agent.id);
-    setError("");
+    setActionError("");
     setNotice("");
     const current = () => mountedRef.current && installation.current === controller && !controller.signal.aborted;
     try {
@@ -127,7 +131,7 @@ export function OfficialAgentRegistry({
           : "已连接本机 CLI。请验证连接并按智能体要求登录。"));
       }
     } catch (reason) {
-      if (current()) setError(errorText(reason));
+      if (current()) setActionError(errorText(reason));
     } finally {
       if (current()) {
         installation.current = undefined;
@@ -198,14 +202,27 @@ export function OfficialAgentRegistry({
             aria-label={t("搜索智能体目录")}
             placeholder={t("搜索智能体目录")}
             value={query}
-            onChange={event => setQuery(event.target.value)}
+            onChange={event => {
+              // Don't leave install actions for the previous search during the debounce.
+              setDirectory(undefined);
+              setActionError("");
+              setNotice("");
+              setQuery(event.target.value);
+            }}
           />
         </div>
       </div>
-      {error && <div className="official-agent-registry-message"><p className="official-agents-error" role="alert">{error}</p><button type="button" className="settings-action-button" onClick={() => setRevision(value => value + 1)}>{t("重试")}</button></div>}
+      {directory?.error && <div className="official-agent-registry-message">
+        <p className="official-agents-error" role="alert">{directory.error}</p>
+        <button type="button" className="settings-action-button" onClick={() => {
+          setDirectory(undefined);
+          setRevision(value => value + 1);
+        }}>{t("重试")}</button>
+      </div>}
+      {actionError && <p className="official-agent-registry-message official-agents-error" role="alert">{actionError}</p>}
       {notice && <p className="official-agent-registry-message settings-row-description" role="status">{notice}</p>}
-      {loading && <p className="official-agent-registry-message settings-row-description" role="status">{t("正在读取智能体目录…")}</p>}
-      {!loading && !error && visibleAgents.length === 0 && <p className="official-agent-registry-message settings-row-description">{t("没有找到匹配的智能体。")}</p>}
+      {!directory && <p className="official-agent-registry-message settings-row-description" role="status">{t("正在读取智能体目录…")}</p>}
+      {directory && !directory.error && visibleAgents.length === 0 && <p className="official-agent-registry-message settings-row-description">{t("没有找到匹配的智能体。")}</p>}
       <div className="official-agent-registry-list">
         {visibleAgents.map(agent => {
           const isAdded = installedIds.has(agent.id);
@@ -233,7 +250,8 @@ export function OfficialAgentRegistry({
             <div className="official-agent-actions">
               {agent.installation_url && (
                 <button type="button" className="settings-action-button" onClick={() => {
-                  void openPreferredWebLink(agent.installation_url).catch(reason => { if (activeRef.current) setError(errorText(reason)); });
+                  setActionError("");
+                  void openPreferredWebLink(agent.installation_url).catch(reason => { if (activeRef.current) setActionError(errorText(reason)); });
                 }}>{t("安装指南")}</button>
               )}
               {isAdded ? (
