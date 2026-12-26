@@ -440,7 +440,9 @@ export const SelectMenu = (props: SelectMenuProps) => {
   return (
     <div ref={rootRef} className={`mc-select-menu ${className}`.trim()} style={style} data-open={open ? "true" : "false"}
       onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget) && !menuRef.current?.contains(event.relatedTarget)) closeMenu();
+        // 182679 MenuContent treats a return to the trigger as focus outside the menu.
+        if (settingsMenu && event.relatedTarget === triggerRef.current) closeMenu();
+        else if (!event.currentTarget.contains(event.relatedTarget) && !menuRef.current?.contains(event.relatedTarget)) closeMenu();
       }}
     >
       <select
