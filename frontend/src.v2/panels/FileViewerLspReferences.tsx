@@ -8,8 +8,6 @@ import type {
   LspReferenceFilter,
 } from "./file-viewer-extras";
 
-const FILTERS: readonly LspReferenceFilter[] = ["all", "definition", "read", "write", "calls"];
-
 function localizedStatusNotice(status: LspQueryStatus | undefined, warning: string | undefined, isEn: boolean): string {
   if (status === "unconfigured") {
     return isEn
