@@ -1,6 +1,7 @@
 """Codex 37103d7f core/src/context_manager/history.rs keeps model item order in for_prompt."""
 
 from copy import deepcopy
+import asyncio
 import json
 
 import httpx
@@ -482,18 +483,30 @@ async def test_completed_custom_call_does_not_retype_a_later_function_with_reuse
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("search_first", [True, False])
-@pytest.mark.parametrize("terminal_only", [True, False])
+@pytest.mark.parametrize("stream", ["terminal", "incremental", "disconnect", "cancel"])
 @pytest.mark.parametrize("enabled", [True, False])
-async def test_stream_client_search_and_function_reusing_call_id(tmp_path, search_first, terminal_only, enabled):
+async def test_stream_client_search_and_function_reusing_call_id(tmp_path, monkeypatch, search_first, stream, enabled):
+    cancel = asyncio.Event()
+    waits = []
+
+    async def wait(delay, event):
+        waits.append(delay)
+        if stream == "cancel":
+            event.set()
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr("backend.agent.provider_stream_error_event.sleep_or_cancel", wait)
     search = {"type": "tool_search_call", "id": "tsc_1", "call_id": "call-1", "execution": "client",
               "arguments": {"query": "inspect"}}
     output = [search, function_call()] if search_first else [function_call(), search]
 
     async def respond(request, _reader, writer):
         if request.index == 1:
-            frames = [] if terminal_only else [{"type": f"response.output_item.{phase}", "output_index": index, "item": item}
+            frames = [] if stream == "terminal" else [{"type": f"response.output_item.{phase}", "output_index": index, "item": item}
                       for index, item in enumerate(output) for phase in ("added", "done")]
-            await send_sse(writer, [*frames, terminal("first", output=output)])
+            if stream in {"terminal", "incremental"}:
+                frames.append(terminal("first", output=output))
+            await send_sse(writer, frames)
         else:
             await send_sse(writer, [terminal(f"response-{request.index}")])
 
@@ -509,8 +522,14 @@ async def test_stream_client_search_and_function_reusing_call_id(tmp_path, searc
         try:
             snapshot = ModelExecutionSnapshot(config=AppConfig(llm=settings), llm=adapter,
                                               provider=settings.provider, model=settings.model)
-            state, context, events = await run_case(tmp_path, adapter, [inspect, *tools], model_execution=snapshot)
-            assert state.terminal_status == "completed", state.stopped_reason
+            state, context, events = await run_case(tmp_path, adapter, [inspect, *tools], model_execution=snapshot,
+                                                    cancel_event=cancel)
+            assert len(waits) == int(stream in {"cancel", "disconnect"})
+            if stream == "cancel":
+                assert cancel.is_set() and len(endpoint.requests) == 1
+                assert state.terminal_status != "completed"
+            else:
+                assert state.terminal_status == "completed", state.stopped_reason
             assert inspect.executions == 1
             assert (loaded in state.loaded_deferred_tools) == enabled
             if not enabled:
@@ -521,6 +540,10 @@ async def test_stream_client_search_and_function_reusing_call_id(tmp_path, searc
             journal = ExecutionJournal("schedule-test", base_dir=tmp_path / "journals")
             recovered = ContextBuilder(llm=adapter, workspace_root=tmp_path)
             recovered.load_snapshot({"history": journal.reconstruct_history()})
+            if stream == "cancel":
+                resumed = [event async for event in adapter.stream_chat(recovered._history)]
+                assert any(event.type == StreamEventType.DONE for event in resumed)
+            assert len(endpoint.requests) == 2
             for replay in (endpoint.requests[1].body["input"], adapter._build_responses_input(restored._history),
                            adapter._build_responses_input(recovered._history)):
                 paired = [i for i in replay if i.get("call_id") == "call-1"]
