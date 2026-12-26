@@ -81,8 +81,12 @@ export function ProviderRowStatus({
 }) {
   const { isEn, gatewayMessage } = useGatewayMessage();
   const label = rowStatusLabel(gatewayMessage, status);
+  const passedBase = message || label;
+  const mentionsModelList = /模型列表|model list/i.test(passedBase);
   const title = status === "passed"
-    ? `${message || label}${isEn ? " (model list check, not an inference turn)" : "（模型列表可达性检查，未执行推理回合）"}`
+    ? `${passedBase}${isEn
+      ? (mentionsModelList ? " (not an inference turn)" : " (model list check, not an inference turn)")
+      : (mentionsModelList ? "（未执行推理回合）" : "（模型列表可达性检查，未执行推理回合）")}`
     : status === "failed"
       ? message || label
       : status === "testing"
@@ -99,38 +103,30 @@ export function ProviderRowStatus({
   );
 }
 
-const SAFE_FAILURE_SEGMENTS = new Set<string>([
-  "请先填写接口地址",
-  "接口地址必须是以 http:// 或 https:// 开头的有效 URL。",
-  "仅返回了缓存的模型列表，尚未完成实时连接验证，请重试。",
-  "连接测试超时，请检查接口地址与网络代理。",
-  "配置不完整",
-  "鉴权失败",
-  "模型列表接口不存在",
-  "请求频率受限",
-  "Provider 暂时不可用",
-  "网络连接失败",
-  "Provider 返回了空模型列表",
-  "模型发现失败",
-  "可以重试",
-  "已保留手动输入的模型",
-  "Only cached model data was returned; live connection is not verified. Retry to check connectivity.",
-  "Connection test timed out.",
-  "Model discovery failed.",
-  "The provider model-list endpoint returned no models.",
-  "The provider does not expose a compatible /models endpoint. Keep the manual model or correct the Base URL.",
-  "The provider could not be reached. Check the Base URL, proxy, DNS, and network, then retry.",
-  "Complete the listed provider configuration before discovering models.",
-  "Keep the manually configured model or retry model discovery later.",
-  "The managed application network policy must permit this operation.",
-  "Enter a valid http:// or https:// Base URL before discovering models.",
-]);
-
-const SAFE_FAILURE_PATTERNS: RegExp[] = [
-  /^HTTP\s+[1-5]\d{2}$/i,
-  /^Missing provider configuration:\s*[a-z0-9_,\s]+\.?$/i,
-  /^(?:Bad Request|Unauthorized|Forbidden|Not Found|Request Timeout|Conflict|Too Many Requests|Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout)$/i,
+const UNSAFE_FAILURE_PATTERNS: RegExp[] = [
+  /[a-z][a-z0-9+.-]*:\/\/\S+/i,
+  /\S+@\S+\.\S+/,
+  /\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/,
+  /\b(?:localhost|[a-z0-9-]+(?:\.[a-z0-9-]+)+):\d{2,5}\b/i,
+  /\b(?:bearer|basic)\s+\S+/i,
+  /\b(?:sk|rk|pk|ghp|gho|ghu|ghs|xox[baprs])-[A-Za-z0-9_-]{6,}/i,
+  /\bAKIA[0-9A-Z]{16}\b/,
+  /\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|token|secret|password|passwd|authorization|cookie|set-cookie|x-api-key|session|credential)\s*[:=]/i,
+  /(?:^|\s)\/(?:Users|home|Volumes|private|var|tmp|etc|opt|usr)\/\S+/,
+  /[A-Za-z]:\\/,
+  /^\s*traceback\b/i,
+  /\bfile\s+"[^"]+"/i,
+  /^\s*at\s+\S+/,
+  /\b(?:exception|typeerror|valueerror|syntaxerror|referenceerror|runtimeerror|connectionerror|timeouterror|httpx\.|aiohttp\.|requests\.|urllib\.|errno|econnrefused|econnreset|enotfound|etimedout|getaddrinfo)\b/i,
+  /[<>{}[\]]/,
+  /^(?:upstream|response|body|raw|detail|error)\s*[:=]/i,
+  /^HTTP\s+[1-5]\d{2}\s*:/i,
 ];
+
+function isSafeFailureSegment(segment: string): boolean {
+  if (!segment || segment.length > 160) return false;
+  return !UNSAFE_FAILURE_PATTERNS.some((pattern) => pattern.test(segment));
+}
 
 function collectSafeSegments(raw: string | undefined, seen: Set<string>, out: string[], statusCodes: Set<string>): void {
   if (!raw) return;
@@ -140,11 +136,9 @@ function collectSafeSegments(raw: string | undefined, seen: Set<string>, out: st
     for (const match of trimmed.matchAll(/\bHTTP\s+([1-5]\d{2})\b/gi)) {
       statusCodes.add(`HTTP ${match[1]}`);
     }
-    if (SAFE_FAILURE_SEGMENTS.has(trimmed) || SAFE_FAILURE_PATTERNS.some((pattern) => pattern.test(trimmed))) {
-      if (!seen.has(trimmed)) {
-        seen.add(trimmed);
-        out.push(trimmed);
-      }
+    if (isSafeFailureSegment(trimmed) && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      out.push(trimmed);
     }
   }
 }

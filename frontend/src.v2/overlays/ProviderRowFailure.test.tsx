@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LanguageProvider } from "../i18n";
-import { ProviderRowFailure } from "./ProviderRowActions";
+import { ProviderRowFailure, ProviderRowStatus } from "./ProviderRowActions";
 import * as toastModule from "./ToastContainer";
 
 let originalClipboard: PropertyDescriptor | undefined;
@@ -149,6 +149,43 @@ describe("ProviderRowFailure", () => {
     expect(alert.textContent).toContain("Model list check failed.");
     expect(alert.textContent?.toLowerCase()).not.toContain("inference");
     expect((within(alert).getByRole("button", { name: "Retry" }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Preserves non-Chinese / non-English localized category labels when safe.
+    rerender(
+      <LanguageProvider locale="en-US">
+        <ProviderRowFailure
+          message="認証に失敗しました · HTTP 401"
+          hint="Service temporairement indisponible"
+          busy={false}
+          onRetry={() => {}}
+        />
+      </LanguageProvider>,
+    );
+    alert = screen.getByRole("alert");
+    expect(alert.querySelector("pre > code")?.textContent).toBe("認証に失敗しました · HTTP 401\nService temporairement indisponible");
+  });
+
+  it("avoids repeating model-list wording in ProviderRowStatus title while keeping the non-inference note", () => {
+    const { rerender } = render(
+      <LanguageProvider locale="zh-CN">
+        <ProviderRowStatus status="passed" message="连接成功（11 ms）· 模型列表接口可访问" />
+      </LanguageProvider>,
+    );
+    expect(screen.getByRole("status").getAttribute("title")).toBe("连接成功（11 ms）· 模型列表接口可访问（未执行推理回合）");
+
+    rerender(
+      <LanguageProvider locale="zh-CN">
+        <ProviderRowStatus status="passed" message="已连接" />
+      </LanguageProvider>,
+    );
+    expect(screen.getByRole("status").getAttribute("title")).toBe("已连接（模型列表可达性检查，未执行推理回合）");
+
+    rerender(
+      <LanguageProvider locale="en-US">
+        <ProviderRowStatus status="passed" message="Connected (11 ms) · Model list endpoint reachable" />
+      </LanguageProvider>,
+    );
+    expect(screen.getByRole("status").getAttribute("title")).toBe("Connected (11 ms) · Model list endpoint reachable (not an inference turn)");
   });
 
   it("ignores stale clipboard completion after the displayed failure summary changes", async () => {
@@ -178,10 +215,11 @@ describe("ProviderRowFailure", () => {
   it("moves failure card styles into ProviderRowFailure.css and leaves ProviderTab.css free of them", () => {
     const failureCss = readFileSync(resolve(process.cwd(), "src.v2/overlays/ProviderRowFailure.css"), "utf8");
     const tabCss = readFileSync(resolve(process.cwd(), "src.v2/overlays/ProviderTab.css"), "utf8");
-    expect(failureCss).toContain(".provider-row-test-error");
+    expect(failureCss).toContain("margin: 0 16px 16px;");
+    expect(failureCss).toMatch(/\.provider-settings\s+\.provider-card-actions\s+\.settings-action-button\.provider-actions-trigger\s*\{[^}]*width:\s*28px;[^}]*height:\s*28px;[^}]*min-width:\s*28px;[^}]*min-height:\s*28px;[^}]*padding:\s*0;[^}]*border:\s*0;[^}]*border-radius:\s*6px;/s);
+    expect(failureCss).toMatch(/\.provider-settings\s+\.provider-row-test-error\s+\.settings-action-button\.provider-row-copy-button\s*\{[^}]*width:\s*24px;[^}]*height:\s*24px;[^}]*min-width:\s*24px;[^}]*min-height:\s*24px;[^}]*border:\s*0;/s);
     expect(failureCss).toContain(".provider-row-test-error-details");
     expect(failureCss).toContain(".provider-row-test-error-pre");
-    expect(failureCss).toContain(".provider-row-copy-button");
     expect(failureCss).toContain(".provider-row-test-error-footer");
     expect(failureCss).toContain(".provider-row-retry-button");
     expect(failureCss).toContain("user-select: text");

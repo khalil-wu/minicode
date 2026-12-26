@@ -1,9 +1,52 @@
-/* ChatGPT 26.1218.51550, webview.asar 999019.448739ec49.js (WX8l.ec @15597):
- * two-layer outlined failure card (preformatted selectable summary + copy button,
- * bottom status message + Retry button).
+/* ChatGPT 26.1218.51550, webview.asar:
+ * - 999019.448739ec49.js (WX8l.ec @15597, WX8l.ed @20922): px-4 pb-4 wrapper around
+ *   two-layer outlined failure card (preformatted selectable summary + copy button,
+ *   bottom status message + Retry button).
+ * - 270627.66703f211d.js (ghostActive + tN) & c1686baad7bb.css: trigger hover/active colors.
+ * - 26-settings-10-archived-chats-bottom.json control #206 (80% zoom): 28x28, 16px icon,
+ *   6px radius, borderless.
+ * Higher specificity beats .provider-settings .settings-action-button in ProviderTab.css
+ * regardless of stylesheet import order.
  */
+.provider-settings .provider-card-actions .settings-action-button.provider-actions-trigger {
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  color: var(--text-primary);
+  background: transparent;
+}
+
+.provider-settings .provider-card-actions .settings-action-button.provider-actions-trigger:hover:not(:disabled) {
+  background: light-dark(
+    color-mix(in oklab, var(--text-primary) 8%, transparent),
+    color-mix(in oklab, var(--text-primary) 12%, transparent)
+  );
+}
+
+.provider-settings .provider-card-actions .settings-action-button.provider-actions-trigger:active:not(:disabled),
+.provider-settings .provider-card-actions .settings-action-button.provider-actions-trigger[aria-expanded="true"] {
+  background: light-dark(
+    color-mix(in oklab, var(--text-primary) 12%, transparent),
+    color-mix(in oklab, var(--text-primary) 16%, transparent)
+  );
+}
+
+.provider-settings .provider-card-actions .settings-action-button.provider-actions-trigger:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.provider-settings .provider-card-actions .settings-action-button.provider-actions-trigger > svg {
+  width: 16px;
+  height: 16px;
+}
+
 .provider-row-test-error {
-  margin: 0 0 10px 28px;
+  margin: 0 16px 16px;
   overflow: hidden;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg, 10px);
@@ -36,7 +79,8 @@
   color: inherit;
 }
 
-.provider-row-test-error .provider-row-copy-button {
+.provider-row-test-error .provider-row-copy-button,
+.provider-settings .provider-row-test-error .settings-action-button.provider-row-copy-button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -53,13 +97,24 @@
   cursor: pointer;
 }
 
-.provider-row-test-error .provider-row-copy-button:hover {
-  background: var(--surface-hover, color-mix(in oklab, var(--text-primary) 8%, transparent));
+.provider-row-test-error .provider-row-copy-button:hover,
+.provider-settings .provider-row-test-error .settings-action-button.provider-row-copy-button:hover {
+  background: light-dark(
+    color-mix(in oklab, var(--text-primary) 8%, transparent),
+    color-mix(in oklab, var(--text-primary) 12%, transparent)
+  );
   color: var(--text-primary);
 }
 
-.provider-row-test-error .provider-row-copy-button[data-copied="true"] {
+.provider-row-test-error .provider-row-copy-button[data-copied="true"],
+.provider-settings .provider-row-test-error .settings-action-button.provider-row-copy-button[data-copied="true"] {
   color: var(--text-primary);
+}
+
+.provider-row-test-error .provider-row-copy-button > svg,
+.provider-settings .provider-row-test-error .settings-action-button.provider-row-copy-button > svg {
+  width: 14px;
+  height: 14px;
 }
 
 .provider-row-test-error-footer {
@@ -80,6 +135,7 @@
   overflow-wrap: anywhere;
 }
 
-.provider-row-test-error .provider-row-retry-button {
+.provider-row-test-error .provider-row-retry-button,
+.provider-settings .provider-row-test-error .settings-action-button.provider-row-retry-button {
   flex-shrink: 0;
 }
