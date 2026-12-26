@@ -1226,6 +1226,58 @@ sys.stdout.buffer.write(out.getvalue())`, anchor,
           sourceBytesBase64 = host.exportSession({ sessionId: imported.sessionId, format }).dataBase64;
         }
       });
+      test(`FE-004 preserves custom grid and small graphics at ${anchor} offsets`, (t) => {
+        const host = require("./artifact-session-host").createArtifactSessionHost();
+        t.after(() => host.dispose());
+        const { sessionId } = host.createSession({ artifactType });
+        host.applyOps({ sessionId, ops: graphics });
+        const bytes = require("node:child_process").execFileSync(process.env.MINICODE_TEST_PYTHON || "python3", ["-c",
+          `import io, re, sys, zipfile
+out = io.BytesIO()
+with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as src, zipfile.ZipFile(out, "w") as dst:
+    for name in src.namelist():
+        data = src.read(name)
+        if name == "xl/worksheets/sheet1.xml":
+            data = data.replace(b'<sheetData>', b'<cols><col min="1" max="1" width="24" customWidth="1"/></cols><sheetData><row r="1" ht="30" customHeight="1"/>')
+        if name == "xl/drawings/drawing1.xml":
+            pos = b'<xdr:pos x="647700" y="219075"/>' if sys.argv[1] == 'absoluteAnchor' else b'<xdr:from><xdr:col>1</xdr:col><xdr:colOff>38100</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>28575</xdr:rowOff></xdr:from>'
+            data = re.sub(b'<xdr:from>.*?</xdr:to>', pos + b'<xdr:ext cx="95250" cy="47625"/>', data, flags=re.S)
+            data = data.replace(b'twoCellAnchor', sys.argv[1].encode())
+        dst.writestr(name, data)
+sys.stdout.buffer.write(out.getvalue())`, anchor,
+        ], { input: Buffer.from(host.exportSession({ sessionId, format }).dataBase64, "base64") });
+        let sourceBytesBase64 = bytes.toString("base64");
+        for (let pass = 0; pass < 2; pass++) {
+          const imported = host.createSession({ artifactType, sourceBytesBase64 });
+          const sheet = imported.state.sheets[0];
+          assert.deepEqual(sheet.objects.map(item => item.src), [logo, link]);
+          assert.equal(sheet.charts.length, 1);
+          assert.equal(sheet.rowHeights[1], 30);
+          assert.equal(sheet.columnWidths.A, 24);
+          for (const item of [...sheet.objects, ...sheet.charts]) {
+            assert.deepEqual(item.position, { x: 68, y: anchor === "absoluteAnchor" ? 23 : 43, width: 10, height: 5 });
+          }
+          host.applyOps({ sessionId: imported.sessionId, ops: [
+            { type: "chart.upsert", chart: { ...sheet.charts[0], title: "Updated" } },
+            { type: "object.upsert", object: { ...sheet.objects[0], alt: "Updated" } },
+          ] });
+          sourceBytesBase64 = host.exportSession({ sessionId: imported.sessionId, format }).dataBase64;
+          const xml = require("node:child_process").execFileSync(process.env.MINICODE_TEST_PYTHON || "python3", ["-c",
+            'import io, sys, zipfile; sys.stdout.buffer.write(zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())).read("xl/drawings/drawing1.xml"))',
+          ], { input: Buffer.from(sourceBytesBase64, "base64"), encoding: "utf8" });
+          assert.equal(xml.split("<xdr:" + anchor + ">").length - 1, 3);
+          assert.equal(xml.split('<xdr:ext cx="95250" cy="47625"/>').length - 1, 3);
+          const marker = anchor === "absoluteAnchor" ? '<xdr:pos x="647700" y="219075"/>' : '<xdr:col>1</xdr:col><xdr:colOff>38100</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>28575</xdr:rowOff>';
+          assert.equal(xml.split(marker).length - 1, 3);
+          const moved = { x: 5, y: 38, width: 10, height: 5 };
+          host.applyOps({ sessionId: imported.sessionId, ops: [
+            { type: "chart.upsert", chart: { ...sheet.charts[0], position: moved } },
+          ] });
+          const changed = host.exportSession({ sessionId: imported.sessionId, format });
+          const reopened = host.createSession({ artifactType, sourceBytesBase64: changed.dataBase64 });
+          assert.deepEqual(reopened.state.sheets[0].charts[0].position, moved);
+        }
+      });
     }
   }
   for (const damage of ["missing chart", "broken chart", "missing image", "empty image", "missing graphic relationships", "missing body", "duplicate body",
