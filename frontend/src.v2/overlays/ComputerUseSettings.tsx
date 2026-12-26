@@ -182,10 +182,17 @@ export function ComputerUseSettings({
     const setup = browser.setup.find(item => item.browserFamily === metadata.slug);
     const installUrl = setup?.storeUrl ?? status?.installUrl ?? null;
     const manage = status?.installedExtensionId != null || status?.detectionError != null;
-    const description = browser.loading ? (isEn ? "Use the browser extension for additional control" : "使用浏览器扩展程序获得更多控制能力")
+    const statusLabel = browser.loading ? (isEn ? "Use the browser extension for additional control" : "使用浏览器扩展程序获得更多控制能力")
       : status?.detectionError ? (isEn ? "Unable to check browser extension" : "无法检查浏览器扩展程序")
       : status?.installedExtensionId ? (isEn ? "Browser extension installed" : "浏览器扩展程序已安装")
       : (isEn ? "Browser extension not installed" : "浏览器扩展程序未安装");
+    // Codex 26.1218.51550: 401470.d297675e64.js XNz6.y + 509236.9d5822ab29.js EYq1.m.
+    const description = !browser.loading && !status?.detectionError
+      ? <span className="settings-computer-use-extension-status">
+          <span className="settings-computer-use-extension-dot" data-installed={status?.installedExtensionId ? "true" : "false"} aria-hidden="true" />
+          <span className="settings-computer-use-extension-label">{statusLabel}</span>
+        </span>
+      : statusLabel;
     return <div className="settings-row settings-computer-use-control" key={metadata.slug} data-app-id={metadata.slug}>
       <div className="settings-computer-use-app">
         <BrowserExtensionIcon icon={metadata.icon} />
@@ -288,16 +295,19 @@ export function ComputerUseSettings({
                     </span>
                   </button>
                   <div className="settings-computer-use-plugin-action">
+                    {/* Codex 26.1218.51550: 401470.d297675e64.js wcWY/WFz9.W uses settings.computerUse.install.button ("Enable")
+                        and settings.pluginControls.installTooltip ("Enable {pluginName}") for installPlugin (installs & enables). */}
                     {control.installed ? <button type="button" className="settings-toggle" role="switch" aria-checked={control.enabled}
                       aria-label={t("切换 {pluginName}", { pluginName: control.display_name })} data-active={control.enabled}
                       title={t(control.enabled ? "停用 {pluginName}" : "启用 {pluginName}", { pluginName: control.display_name })}
                       disabled={busy || !control.can_toggle} onClick={() => void model.updatePlugin(control, { action: "set_enabled", enabled: !control.enabled })}><span /></button>
                     : <button type="button" className="settings-action-button" disabled={busy || !control.can_install}
                       aria-busy={model.pluginPending === control.id || undefined}
-                      aria-label={t("安装 {pluginName}", { pluginName: control.display_name })}
+                      aria-label={t("启用 {pluginName}", { pluginName: control.display_name })}
+                      title={t("启用 {pluginName}", { pluginName: control.display_name })}
                       onClick={() => void model.updatePlugin(control, { action: "install" })}>
                         {model.pluginPending === control.id && <LoaderCircle size={14} className="animate-spin shrink-0" aria-hidden="true" />}
-                        {t("安装")}
+                        {t("启用")}
                       </button>}
                   </div>
                 </div>

@@ -212,6 +212,8 @@ it("uses installed local browser families and real statuses for primary rows and
   render(<Harness />);
   expect((await screen.findByTestId("computer-use-open-chrome")).textContent).toBe("管理");
   expect(screen.getByTestId("computer-use-open-edge").textContent).toBe("安装");
+  expect(screen.getByText("浏览器扩展程序已安装").closest(".settings-computer-use-extension-status")?.querySelector(".settings-computer-use-extension-dot")?.getAttribute("data-installed")).toBe("true");
+  expect(screen.getByText("浏览器扩展程序未安装").closest(".settings-computer-use-extension-status")?.querySelector(".settings-computer-use-extension-dot")?.getAttribute("data-installed")).toBe("false");
   fireEvent.click(screen.getByTestId("computer-use-open-edge"));
   expect(mocks.openUrl).toHaveBeenCalledWith({ browserFamily: "edge", url: chromeStoreUrl });
   expect(screen.queryByTestId("computer-use-open-brave")).toBeNull();
@@ -546,7 +548,10 @@ it("installs only the returned Any App control through its original owner and co
   mocks.fetch.mockImplementation(async (_url: URL, init?: RequestInit) => response(snapshot({ controls: [anyApp(init?.method === "POST"
     ? { installed: true, enabled: true, can_install: false, can_toggle: true } : {})] })));
   render(<Harness />);
-  fireEvent.click(await screen.findByRole("button", { name: "安装 Computer Use" }));
+  const enable = await screen.findByRole("button", { name: "启用 Computer Use" });
+  expect(enable.textContent).toBe("启用");
+  expect(enable.getAttribute("title")).toBe("启用 Computer Use");
+  fireEvent.click(enable);
   const toggle = await screen.findByRole("switch", { name: "切换 Computer Use" });
   expect(toggle.getAttribute("aria-checked")).toBe("true");
   const [url, init, options] = mocks.fetch.mock.calls[1];
@@ -575,18 +580,19 @@ it("does not project a requested plugin toggle before its actual mutation result
   expect(toggle.getAttribute("aria-checked")).toBe("false");
 });
 
-it("keeps Install text with the existing loading spinner while the actual package operation is pending", async () => {
+it("keeps Enable text with the existing loading spinner while the actual package operation is pending", async () => {
   const installing = deferred<Response>();
   mocks.fetch.mockImplementation(async (_url: URL, init?: RequestInit) => init?.method === "POST" ? installing.promise
     : response(snapshot({ controls: [anyApp()] })));
   render(<Harness />);
-  const install = await screen.findByRole("button", { name: "安装 Computer Use" });
+  const install = await screen.findByRole("button", { name: "启用 Computer Use" });
   fireEvent.click(install);
-  expect(install.textContent).toBe("安装");
+  expect(install.textContent).toBe("启用");
   expect(install.getAttribute("aria-busy")).toBe("true");
   expect((install as HTMLButtonElement).disabled).toBe(true);
   expect(install.querySelector("svg.animate-spin[aria-hidden='true']")).not.toBeNull();
   expect(screen.queryByText("安装中…")).toBeNull();
+  expect(screen.queryByText("启用中…")).toBeNull();
   await act(async () => installing.resolve(response(snapshot({ controls: [anyApp({ installed: true, enabled: true, can_toggle: true })] }))));
   expect(screen.getByRole("switch", { name: "切换 Computer Use" }).getAttribute("aria-checked")).toBe("true");
 });
@@ -618,7 +624,7 @@ it("uses the actual path and composer variant helper when no URL is declared and
   expect(icon.searchParams.get("variant")).toBe("composer");
   mocks.fetch.mockResolvedValue(response(snapshot({ controls: [anyApp()] })));
   act(() => window.dispatchEvent(new Event("focus")));
-  await screen.findByRole("button", { name: "安装 Computer Use" });
+  await screen.findByRole("button", { name: "启用 Computer Use" });
   expect(details.querySelector("img")).toBeNull();
   expect(details.querySelector("[data-brand='generic']")).not.toBeNull();
 });
@@ -638,9 +644,9 @@ it("preserves the original control and true error when plugin mutation is refuse
   mocks.fetch.mockImplementation(async (_url: URL, init?: RequestInit) => init?.method === "POST"
     ? new Response("Original plugin inventory changed", { status: 409 }) : response(snapshot({ controls: [anyApp()] })));
   render(<Harness />);
-  fireEvent.click(await screen.findByRole("button", { name: "安装 Computer Use" }));
+  fireEvent.click(await screen.findByRole("button", { name: "启用 Computer Use" }));
   expect(await screen.findByRole("alert")).toHaveProperty("textContent", "Original plugin inventory changed");
-  expect(screen.getByRole("button", { name: "安装 Computer Use" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "启用 Computer Use" })).toBeTruthy();
   expect(screen.queryByRole("switch")).toBeNull();
   expect(mocks.command).not.toHaveBeenCalled();
 });
@@ -662,10 +668,10 @@ it("does not send late plugin results or refresh commands into a newly selected 
   mocks.fetch.mockImplementation(async (_url: URL, init?: RequestInit) => init?.method === "POST" ? changing.promise
     : response(snapshot({ controls: [anyApp()] })));
   render(<Harness />);
-  fireEvent.click(await screen.findByRole("button", { name: "安装 Computer Use" }));
+  fireEvent.click(await screen.findByRole("button", { name: "启用 Computer Use" }));
   mocks.fetch.mockResolvedValue(response(snapshot({ owner: { session_id: "original-session", conversation_id: "B", workspace_root: "C:/project-B" }, controls: [] })));
   act(() => useAppStore.setState({ conversationId: "B", workingDirectory: "C:/project-B", draft: "B unsaved" }));
-  await waitFor(() => expect(screen.queryByRole("button", { name: "安装 Computer Use" })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole("button", { name: "启用 Computer Use" })).toBeNull());
   await act(async () => changing.resolve(response(snapshot({ controls: [anyApp({ installed: true, enabled: true })] }))));
   expect(screen.queryByRole("switch")).toBeNull();
   expect(mocks.command).not.toHaveBeenCalled();
@@ -689,7 +695,7 @@ it("FE-COMPUTER-USE-UNINSTALLED-CATALOG-ICON-LOST: renders declared catalog icon
   })));
   render(<Harness />);
   const details = await screen.findByRole("button", { name: "查看插件详情 Computer Use" });
-  expect(screen.getByRole("button", { name: "安装 Computer Use" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "启用 Computer Use" })).toBeTruthy();
   const darkUrl = new URL(details.querySelector("img")!.getAttribute("src")!);
   expect(darkUrl.pathname).toBe("/api/plugins/asset");
   expect(darkUrl.searchParams.get("plugin_path")).toBe("C:/bundled/computer-use");
@@ -771,4 +777,18 @@ it("does not invent an enabled Any App card or activate a guessed plugin when th
   expect(screen.queryByRole("region", { name: "始终允许的应用" })).toBeNull();
   expect(mocks.fetch).toHaveBeenCalledOnce();
   expect(mocks.command).not.toHaveBeenCalled();
+});
+
+it("omits the browser extension status dot while loading or when native detection fails (XNz6.y)", async () => {
+  mocks.desktop = true;
+  const gate = deferred<{ installUrl: string; installedExtensionId: null; detectionError: string }>();
+  mocks.browserStatus.mockImplementation(async ({ browserFamily }: { browserFamily: string }) =>
+    browserFamily === "chrome" ? gate.promise : { installUrl: chromeStoreUrl, installedExtensionId: null });
+  render(<Harness />);
+  const loadingText = await screen.findByText("使用浏览器扩展程序获得更多控制能力");
+  expect(loadingText.closest(".settings-computer-use-extension-status")).toBeNull();
+  await act(async () => gate.resolve({ installUrl: chromeStoreUrl, installedExtensionId: null, detectionError: "permission-denied" }));
+  const errText = await screen.findByText("无法检查浏览器扩展程序");
+  expect(errText.closest(".settings-computer-use-extension-status")).toBeNull();
+  expect(screen.getByTestId("computer-use-open-chrome").textContent).toBe("管理");
 });

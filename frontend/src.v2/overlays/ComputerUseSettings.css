@@ -85,3 +85,26 @@
 .settings-computer-use-disclosure:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 .settings-computer-use-disclosure > svg { flex: none; color: var(--text-secondary); }
 .settings-computer-use-disclosure[aria-expanded="true"] > svg { transform: rotate(180deg); }
+/* Codex 26.1218.51550: 401470.d297675e64.js XNz6.y (inline-flex max-w-full items-center gap-2),
+   509236.9d5822ab29.js EYq1.m (size-2 rounded-full), c1686baad7bb.css success/danger solid tokens. */
+.settings-computer-use-extension-status {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 8px;
+}
+.settings-computer-use-extension-dot {
+  display: block;
+  width: 8px;
+  height: 8px;
+  flex: 0 0 8px;
+  border-radius: 9999px;
+}
+.settings-computer-use-extension-dot[data-installed="true"] { background: light-dark(#00a240, #008635); }
+.settings-computer-use-extension-dot[data-installed="false"] { background: #e02e2a; }
+.settings-computer-use-extension-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
