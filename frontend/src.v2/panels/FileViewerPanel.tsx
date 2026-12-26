@@ -16,7 +16,7 @@ import { workspacePathWithin, workspaceRootsEqual } from "../lib/workspace-path"
 import { guessLanguageFromPath, useColorizedLines } from "../lib/monaco-colorize";
 import { apiBase, authHeaders, fetchWithTimeout } from "../protocol/api";
 import { appendWorkspaceOwner } from "../protocol/workspace-owner";
-import { fileWorkspaceComparisonOwner, readFileWorkspaceBranches, readFileWorkspaceComparisonDiff, readFileWorkspaceComparisonOriginal, readFileWorkspaceComparisonPreview,
+import { fileWorkspaceComparisonOwner, fileWorkspaceRequestOwner, readFileWorkspaceBranches, readFileWorkspaceComparisonDiff, readFileWorkspaceComparisonOriginal, readFileWorkspaceComparisonPreview,
   readFileWorkspaceDiff, readFileWorkspaceOriginal, readFileWorkspacePreview, reconcileWorkspaceFileTab, workspaceFileAbsolutePath, type FileWorkspaceBranches } from "../protocol/file-workspace";
 import type { WorkspaceFilePreviewResponse } from "../protocol/workspace";
 import { openWorkspaceSourceFile } from "../workspace/openWorkspaceFolder";
@@ -915,6 +915,9 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
     editorRead.current = operation;
     setOpeningRichEditor(true);
     try {
+      const workspaceOwner = (format === "csv" || format === "tsv")
+        && (tab.owner.conversationId || workspaceRootsEqual(tab.owner.browserRoot, tab.owner.executionCwd))
+        ? fileWorkspaceRequestOwner(tab.owner) : undefined;
       const blob = await readOriginal(operation.signal);
       // Import and conflict detection must use the same bytes, even for a complete text preview.
       const sourceBytesBase64 = bytesToBase64(new Uint8Array(await blob.arrayBuffer()));
@@ -923,6 +926,7 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
         artifactType: format === "pptx" ? "presentation" : "spreadsheet",
         filePath: absolutePath,
         workspaceRoot: tab.owner.executionCwd,
+        workspaceOwner,
         title: tab.title,
         sourceFormat: format,
         sourceBytesBase64,

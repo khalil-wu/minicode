@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { createHash } from "node:crypto";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WorkbookEditor } from "./WorkbookEditor";
 import {
@@ -22,6 +23,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   clearPersistedArtifactFilesForTests();
   closeArtifactEditor();
 });
@@ -192,6 +194,66 @@ describe("WorkbookEditor parity (FE-004, FE-005, FE-006)", () => {
     expect(screen.queryByRole("textbox")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /关闭|Close/ }));
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  });
+
+  it.each(["csv", "tsv"] as const)("saves %s against the original workspace bytes, including edits in flight", async (format) => {
+    const csv = format === "csv";
+    const filePath = "/repo/records." + format;
+    const bom = csv ? "\uFEFF" : "";
+    const source = '"初始"' + (csv ? "," : "\t") + '00123\r\n"a\nb"\r\n';
+    const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+    const encode = (text: string) => bytesToBase64(new TextEncoder().encode(text));
+    const owner = csv ? null : { session_id: "session", conversation_id: "original", environment_id: "local" };
+    const previous = await artifactSessionClient.create({ artifactType: "spreadsheet", filePath, sourceBytesBase64: btoa("cache") });
+    await artifactSessionClient.markSaved(previous.snapshot.sessionId);
+    await artifactSessionClient.close(previous.snapshot.sessionId);
+    const requests: { url: URL; body: Record<string, string> }[] = [];
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    vi.stubGlobal("fetch", async (url: string, options: RequestInit) => {
+      const body = JSON.parse(String(options.body));
+      requests.push({ url: new URL(url), body });
+      if (requests.length === 1) return Response.json({ detail: { actual_byte_hash: hash("other"), message: "File has changed on disk." } }, { status: 409 });
+      if (requests.length === 2) await pending;
+      return Response.json({ path: body.path, content: body.content, encoding: body.encoding,
+        content_hash: hash(body.content), byte_hash: hash(bom + body.content) });
+    });
+    openArtifactEditor({ artifactType: "spreadsheet", filePath, workspaceRoot: "/repo", workspaceOwner: owner,
+      sourceFormat: format, sourceBytesBase64: encode(bom + source) });
+    render(<WorkbookEditor {...getArtifactEditorRoute()} onClose={vi.fn()} />);
+    const input = await screen.findByLabelText(/公式或单元格内容|Formula or cell value/) as HTMLInputElement;
+    expect(input.value).toBe("初始");
+    const tone = () => screen.getByTestId("workbook-sync-state").getAttribute("data-tone");
+    const edit = async (value: string) => {
+      fireEvent.change(input, { target: { value } });
+      await act(async () => { fireEvent.submit(input.closest("form")!); });
+    };
+    const save = async () => { await act(async () => { fireEvent.click(screen.getByRole("button", { name: /^保存$|^Save$/ })); }); };
+    await edit("first");
+    await save();
+    expect(screen.getByTestId("workbook-save-error").textContent).toContain("File has changed on disk");
+    expect(tone()).toBe("dirty");
+    fireEvent.click(screen.getByRole("button", { name: /重试保存|Retry Save/ }));
+    await waitFor(() => expect(requests).toHaveLength(2));
+    await edit("second");
+    await act(async () => { release(); await pending; });
+    expect(tone()).toBe("dirty");
+    await save();
+    expect(tone()).toBe("synced");
+    await edit("third");
+    await save();
+    expect(tone()).toBe("synced");
+    expect(requests).toHaveLength(4);
+    for (const [index, { url, body }] of requests.entries()) {
+      expect(url.pathname).toBe("/api/workspace/file/compare-write");
+      expect(Object.fromEntries(url.searchParams)).toEqual({ workspace_root: "/repo", ...owner });
+      const before = source.replace("初始", ["初始", "初始", "first", "second"][index]);
+      const content = source.replace("初始", ["first", "first", "second", "third"][index]);
+      const encoding = csv ? "utf8bom" : "utf8";
+      expect(body).toEqual({ path: "records." + format, content, encoding, source_encoding: encoding,
+        expected_hash: hash(before), expected_byte_hash: hash(bom + before) });
+    }
+    expect(getPersistedArtifactFile(filePath)?.bytesBase64).toBe(btoa("cache"));
   });
 
   it("retains a dirty workspace XLSX when the browser has no file writer", async () => {
