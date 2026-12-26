@@ -1381,8 +1381,7 @@ it("invalidates connection test results on endpoint, API format, key, or proxy e
   const runProbeAndExpectOk = async () => {
     fireEvent.click(screen.getByTestId("provider-test-connection-btn"));
     const banner = await screen.findByTestId("provider-connection-test-status");
-    await waitFor(() => expect(banner.getAttribute("data-connection-state")).toBe("ok"));
-    expect(banner.textContent).toContain("连接成功");
+    await waitFor(() => expect(banner.textContent).toContain("连接成功"));
   };
 
   await runProbeAndExpectOk();
@@ -1390,29 +1389,27 @@ it("invalidates connection test results on endpoint, API format, key, or proxy e
   // Unrelated display name edit keeps the verified connection result intact.
   const nameInput = screen.getByRole("textbox", { name: "提供商显示名称" }) as HTMLInputElement;
   fireEvent.change(nameInput, { target: { value: "Gateway A Renamed" } });
-  expect(screen.getByTestId("provider-connection-test-status").getAttribute("data-connection-state")).toBe("ok");
   expect(screen.getByTestId("provider-connection-test-status").textContent).toContain("连接成功");
 
-  // Changing endpoint invalidates immediately, and reverting back does NOT resurrect stale success.
+  // Changing endpoint clears status immediately, and reverting back does NOT resurrect stale success.
   const urlInput = screen.getByRole("textbox", { name: "接口地址" }) as HTMLInputElement;
   fireEvent.change(urlInput, { target: { value: "https://b.example.invalid/v1" } });
-  expect(screen.getByTestId("provider-connection-test-status").getAttribute("data-connection-state")).toBe("untested");
-  expect(screen.getByTestId("provider-connection-test-status").textContent).not.toContain("连接成功");
+  expect(screen.queryByTestId("provider-connection-test-status")).toBeNull();
   fireEvent.change(urlInput, { target: { value: "https://a.example.invalid/v1" } });
-  expect(screen.getByTestId("provider-connection-test-status").getAttribute("data-connection-state")).toBe("untested");
+  expect(screen.queryByTestId("provider-connection-test-status")).toBeNull();
   expect(nameInput.value).toBe("Gateway A Renamed");
 
   // Changing API format invalidates a passing test.
   await runProbeAndExpectOk();
   fireEvent.click(screen.getByRole("button", { name: /API 格式/ }));
   fireEvent.click(await screen.findByRole("option", { name: "OpenAI Responses" }));
-  expect(screen.getByTestId("provider-connection-test-status").getAttribute("data-connection-state")).toBe("untested");
+  expect(screen.queryByTestId("provider-connection-test-status")).toBeNull();
 
   // Changing API key invalidates a passing test.
   await runProbeAndExpectOk();
   const keyInput = screen.getByRole("textbox", { name: "API 密钥" }) as HTMLInputElement;
-  fireEvent.change(keyInput, { target: { value: "sk-updated" } });
-  expect(screen.getByTestId("provider-connection-test-status").getAttribute("data-connection-state")).toBe("untested");
+  fireEvent.change(keyInput, { target: { value: "sk-fake-updated" } });
+  expect(screen.queryByTestId("provider-connection-test-status")).toBeNull();
 
   // Changing proxy mode invalidates a passing test.
   await runProbeAndExpectOk();
@@ -1420,11 +1417,11 @@ it("invalidates connection test results on endpoint, API format, key, or proxy e
   advanced.open = true;
   fireEvent.click(screen.getByRole("button", { name: /网络连接/ }));
   fireEvent.click(await screen.findByRole("option", { name: "直连（忽略代理）" }));
-  expect(screen.getByTestId("provider-connection-test-status").getAttribute("data-connection-state")).toBe("untested");
-  expect(keyInput.value).toBe("sk-updated");
+  expect(screen.queryByTestId("provider-connection-test-status")).toBeNull();
+  expect(keyInput.value).toBe("sk-fake-updated");
   expect(nameInput.value).toBe("Gateway A Renamed");
 
-  // Failure -> edit clears stale error -> cached hit stays untested -> live retry succeeds.
+  // Failure -> edit clears stale error -> cached hit is not treated as success -> live retry succeeds.
   vi.mocked(fetchWithTimeout).mockResolvedValueOnce(Response.json({
     provider: "custom",
     provider_id: "gw-a",
@@ -1436,12 +1433,10 @@ it("invalidates connection test results on endpoint, API format, key, or proxy e
     status_code: 401,
   }, { status: 200 }));
   fireEvent.click(screen.getByTestId("provider-test-connection-btn"));
-  await waitFor(() => expect(screen.getByTestId("provider-connection-test-status").getAttribute("data-connection-state")).toBe("error"));
-  expect(screen.getByTestId("provider-connection-test-status").getAttribute("role")).toBe("alert");
+  await waitFor(() => expect(screen.getByTestId("provider-connection-test-status").getAttribute("role")).toBe("alert"));
 
-  fireEvent.change(keyInput, { target: { value: "sk-fixed" } });
-  expect(screen.getByTestId("provider-connection-test-status").getAttribute("data-connection-state")).toBe("untested");
-  expect(screen.getByTestId("provider-connection-test-status").getAttribute("role")).toBe("status");
+  fireEvent.change(keyInput, { target: { value: "sk-fake-fixed" } });
+  expect(screen.queryByTestId("provider-connection-test-status")).toBeNull();
 
   vi.mocked(fetchWithTimeout).mockResolvedValueOnce(Response.json({
     provider: "custom",
@@ -1454,7 +1449,7 @@ it("invalidates connection test results on endpoint, API format, key, or proxy e
   }, { status: 200 }));
   fireEvent.click(screen.getByTestId("provider-test-connection-btn"));
   await waitFor(() => expect(screen.getByTestId("provider-connection-test-status").textContent).toContain("缓存"));
-  expect(screen.getByTestId("provider-connection-test-status").getAttribute("data-connection-state")).toBe("untested");
+  expect(screen.getByTestId("provider-connection-test-status").getAttribute("role")).toBe("alert");
   expect(screen.getByTestId("provider-connection-test-status").textContent).not.toContain("连接成功");
 
   await runProbeAndExpectOk();

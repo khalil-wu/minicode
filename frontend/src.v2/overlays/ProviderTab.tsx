@@ -286,15 +286,15 @@ export const ProviderTab = ({
   const [modelsSource, setModelsSource] = useState("");
   const [hiddenModelIds, setHiddenModelIds] = useState<string[]>([]);
   const [connectionTest, setConnectionTest] = useState<{
-    status: "idle" | "testing" | "ok" | "error" | "untested";
-    configKey?: string;
+    status: "idle" | "testing" | "ok" | "error";
     latencyMs?: number;
     message?: string;
     hint?: string;
     statusCode?: number | null;
   }>({ status: "idle" });
   const mountedRef = useRef(true);
-  const connectionTestSeqRef = useRef(0);
+  const didMountConnectionWatchRef = useRef(false);
+  const connectionVersionRef = useRef(0);
   const modelsRefreshSeqRef = useRef(0);
   const [deletingHistoryKey, setDeletingHistoryKey] = useState("");
   const [activeOperation, setActiveOperation] = useState<ProviderOperation>("");
@@ -347,60 +347,30 @@ export const ProviderTab = ({
 
   const providerConfig = PROVIDERS.find((p) => p.id === provider)!;
   const effectiveWireApi = effectiveCustomWireApi(provider, baseUrl, customWireApi);
-  // Mirror upstream 999019 configurationKey scoping: bind connection test results
-  // strictly to endpoint, API format, auth, headers, proxy, and AWS context so
-  // unrelated display-name edits preserve status while connection changes reset it.
-  const activeConnectionConfigKey = JSON.stringify({
-    provider: backendProvider(provider),
-    profile_id: detailKey.current === "new" ? "" : editingProfileId.trim().toLowerCase(),
-    profile_mode: detailKey.current === "new" ? "create" : (editingProfileId ? "edit" : ""),
-    base_url: baseUrl.trim(),
-    wire_api: effectiveWireApi,
-    api_key: apiKey.trim(),
-    headers: Object.entries(providerHeaders)
-      .map(([k, v]) => [k.trim().toLowerCase(), String(v ?? "").trim()] as const)
-      .sort(([a], [b]) => a.localeCompare(b)),
-    auth_header: Boolean(providerAuthHeader),
-    proxy_mode: proxyMode,
-    aws: providerAws && awsEndpoint === credentialEndpointIdentity(baseUrl) ? providerAws : null,
-  });
-  const latestConnectionConfigKeyRef = useRef(activeConnectionConfigKey);
-  latestConnectionConfigKeyRef.current = activeConnectionConfigKey;
-  const prevConnectionConfigKeyRef = useRef(activeConnectionConfigKey);
+  // Invalidate connection results via an opaque in-memory revision whenever
+  // connection-relevant inputs change, without serializing or copying secrets.
+  const awsForEndpoint = providerAws && awsEndpoint === credentialEndpointIdentity(baseUrl) ? providerAws : null;
+  const detailScope = detailKey.current === "new" ? "new" : (editingProfileId.trim().toLowerCase() || "edit");
+  const invalidateConnectionTest = () => {
+    connectionVersionRef.current += 1;
+    modelsRefreshSeqRef.current += 1;
+    setConnectionTest((current) => (current.status === "idle" ? current : { status: "idle" }));
+  };
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      connectionTestSeqRef.current += 1;
+      connectionVersionRef.current += 1;
       modelsRefreshSeqRef.current += 1;
     };
   }, []);
   useEffect(() => {
-    if (prevConnectionConfigKeyRef.current === activeConnectionConfigKey) return;
-    prevConnectionConfigKeyRef.current = activeConnectionConfigKey;
-    connectionTestSeqRef.current += 1;
-    modelsRefreshSeqRef.current += 1;
-    setConnectionTest((current) =>
-      current.status === "idle" || current.status === "untested"
-        ? current
-        : {
-            status: "untested",
-            message: isEn
-              ? "Configuration changed. Not yet tested — test connection again."
-              : "配置已更改，当前未测试，请重新测试连接。",
-          },
-    );
-  }, [activeConnectionConfigKey, isEn]);
-  const effectiveConnectionTest =
-    (connectionTest.status === "ok" || connectionTest.status === "error")
-    && connectionTest.configKey !== activeConnectionConfigKey
-      ? {
-          status: "untested" as const,
-          message: isEn
-            ? "Configuration changed. Not yet tested — test connection again."
-            : "配置已更改，当前未测试，请重新测试连接。",
-        }
-      : connectionTest;
+    if (!didMountConnectionWatchRef.current) {
+      didMountConnectionWatchRef.current = true;
+      return;
+    }
+    invalidateConnectionTest();
+  }, [provider, detailScope, baseUrl, effectiveWireApi, apiKey, providerHeaders, providerAuthHeader, proxyMode, awsForEndpoint]);
   const isBedrockProvider = provider === "custom" && !!providerAws && credentialEndpointIdentity(baseUrl) === awsEndpoint;
 
   const responsesCachingEnabled = effectiveWireApi === "responses";
@@ -564,7 +534,7 @@ export const ProviderTab = ({
     requestAnimationFrame(() => detailTrigger.current?.focus({ preventScroll: true }));
   };
   const clearTransientStatus = () => {
-    connectionTestSeqRef.current += 1;
+    connectionVersionRef.current += 1;
     modelsRefreshSeqRef.current += 1;
     setModelsStatus("idle");
     setModelsResult(null);
@@ -1408,18 +1378,14 @@ export const ProviderTab = ({
 
   const testProviderConnection = async () => {
     if (baseUrlError) {
-      setConnectionTest({ status: "error", configKey: activeConnectionConfigKey, message: baseUrlError });
+      setConnectionTest({ status: "error", message: baseUrlError });
       pushToast(baseUrlError, "error");
       return;
     }
     if (!beginOperation("test")) return;
-    const requestSeq = ++connectionTestSeqRef.current;
-    const requestConfigKey = activeConnectionConfigKey;
-    const isStale = () =>
-      !mountedRef.current
-      || requestSeq !== connectionTestSeqRef.current
-      || requestConfigKey !== latestConnectionConfigKeyRef.current;
-    setConnectionTest({ status: "testing", configKey: requestConfigKey });
+    const requestVersion = ++connectionVersionRef.current;
+    const isStale = () => !mountedRef.current || requestVersion !== connectionVersionRef.current;
+    setConnectionTest({ status: "testing" });
     const startedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
     try {
       const res = await fetchWithTimeout(`${apiBase()}/api/llm/models/refresh`, {
@@ -1438,7 +1404,7 @@ export const ProviderTab = ({
         const text = await res.text().catch(() => "");
         if (isStale()) return;
         const message = errorMessageFromResponseText(text, res.statusText || `HTTP ${res.status}`);
-        setConnectionTest({ status: "error", configKey: requestConfigKey, latencyMs: elapsedMs, statusCode: res.status, message });
+        setConnectionTest({ status: "error", latencyMs: elapsedMs, statusCode: res.status, message });
         pushToast(isEn ? `Connection test failed: ${message}` : `连接测试失败：${message}`, "error");
         return;
       }
@@ -1450,15 +1416,14 @@ export const ProviderTab = ({
         const message = isEn
           ? `Connected (${elapsedMs} ms) · ${count} model(s) reachable`
           : `连接成功（${elapsedMs} ms）· 检测到 ${count} 个可用模型`;
-        setConnectionTest({ status: "ok", configKey: requestConfigKey, latencyMs: elapsedMs, statusCode: data.status_code ?? 200, message });
+        setConnectionTest({ status: "ok", latencyMs: elapsedMs, statusCode: data.status_code ?? 200, message });
         pushToast(message, "success");
       } else if (isCached) {
         const message = isEn
           ? "Only cached model data was returned; live connection is not verified. Retry to check connectivity."
           : "仅返回了缓存的模型列表，尚未完成实时连接验证，请重试。";
         setConnectionTest({
-          status: "untested",
-          configKey: requestConfigKey,
+          status: "error",
           latencyMs: elapsedMs,
           statusCode: data.status_code ?? null,
           message,
@@ -1468,7 +1433,6 @@ export const ProviderTab = ({
         const summary = modelDiscoveryFailureSummary(tr, data);
         setConnectionTest({
           status: "error",
-          configKey: requestConfigKey,
           latencyMs: elapsedMs,
           statusCode: data.status_code ?? null,
           message: summary,
@@ -1480,7 +1444,7 @@ export const ProviderTab = ({
       if (isStale()) return;
       const elapsedMs = Math.max(1, Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - startedAt));
       const message = formatProviderError(error);
-      setConnectionTest({ status: "error", configKey: requestConfigKey, latencyMs: elapsedMs, message });
+      setConnectionTest({ status: "error", latencyMs: elapsedMs, message });
       pushToast(isEn ? `Connection test failed: ${message}` : `连接测试失败：${message}`, "error");
     } finally {
       endOperation("test");
@@ -1495,11 +1459,7 @@ export const ProviderTab = ({
     }
     if (!beginOperation("models")) return;
     const requestSeq = ++modelsRefreshSeqRef.current;
-    const requestConfigKey = activeConnectionConfigKey;
-    const isStale = () =>
-      !mountedRef.current
-      || requestSeq !== modelsRefreshSeqRef.current
-      || requestConfigKey !== latestConnectionConfigKeyRef.current;
+    const isStale = () => !mountedRef.current || requestSeq !== modelsRefreshSeqRef.current;
     setModelsStatus("loading");
     setModelsResult(null);
     const currentEndpoint = credentialEndpointIdentity(baseUrl);
@@ -1643,6 +1603,7 @@ export const ProviderTab = ({
     setCustomWireApi(effectiveNext);
     setPromptCacheRetention((current) =>
       promptCacheRetentionAfterWireChange(current, effectiveNext));
+    invalidateConnectionTest();
     clearDiscoveredModels();
   };
 
@@ -2007,6 +1968,7 @@ export const ProviderTab = ({
                 });
               }
               setBaseUrl(nextBaseUrl);
+              invalidateConnectionTest();
               clearDiscoveredModels();
             }}
             placeholder="https://api.example.com/v1"
@@ -2026,6 +1988,7 @@ export const ProviderTab = ({
           disabled={busy}
           onChange={(event) => {
             setApiKey(event.target.value);
+            invalidateConnectionTest();
             clearDiscoveredModels();
           }}
           placeholder={providerConfig.placeholder}
@@ -2080,28 +2043,19 @@ export const ProviderTab = ({
             <button type="button" onClick={addModelMapping} disabled={busy} title={tr("添加一个模型映射")} className="settings-action-button provider-action">
               <Plus size={14} />{tr("添加模型")}</button>
           </div>
-          {effectiveConnectionTest.status !== "idle" && (
+          {connectionTest.status !== "idle" && (
             <div
               data-testid="provider-connection-test-status"
-              data-connection-state={effectiveConnectionTest.status}
-              role={effectiveConnectionTest.status === "error" ? "alert" : "status"}
-              style={statusStyle(
-                effectiveConnectionTest.status === "error"
-                  ? "error"
-                  : effectiveConnectionTest.status === "testing"
-                    ? "testing"
-                    : effectiveConnectionTest.status === "untested"
-                      ? "idle"
-                      : "success",
-              )}
+              role={connectionTest.status === "error" ? "alert" : "status"}
+              style={statusStyle(connectionTest.status === "error" ? "error" : connectionTest.status === "testing" ? "testing" : "success")}
             >
-              {effectiveConnectionTest.status === "testing" && (isEn ? "Testing provider connection…" : "正在测试提供商连接…")}
-              {(effectiveConnectionTest.status === "ok" || effectiveConnectionTest.status === "untested") && <span>{effectiveConnectionTest.message}</span>}
-              {effectiveConnectionTest.status === "error" && (
+              {connectionTest.status === "testing" && (isEn ? "Testing provider connection…" : "正在测试提供商连接…")}
+              {connectionTest.status === "ok" && <span>{connectionTest.message}</span>}
+              {connectionTest.status === "error" && (
                 <span>
-                  {effectiveConnectionTest.statusCode ? `[HTTP ${effectiveConnectionTest.statusCode}] ` : ""}
-                  {effectiveConnectionTest.message}
-                  {effectiveConnectionTest.hint ? ` · ${effectiveConnectionTest.hint}` : ""}
+                  {connectionTest.statusCode ? `[HTTP ${connectionTest.statusCode}] ` : ""}
+                  {connectionTest.message}
+                  {connectionTest.hint ? ` · ${connectionTest.hint}` : ""}
                 </span>
               )}
             </div>
@@ -2305,6 +2259,7 @@ export const ProviderTab = ({
           disabled={busy}
           onValueChange={(value) => {
             setProxyMode(value as ProviderProxyMode);
+            invalidateConnectionTest();
             clearDiscoveredModels();
           }}
         >
