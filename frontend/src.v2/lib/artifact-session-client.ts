@@ -599,7 +599,7 @@ export function buildInitialSpreadsheetFromCsv(
   return workbook;
 }
 
-export function exportSheetToCsv(sheet: SpreadsheetSheetRecord, delimiter: "," | "\t" = ","): string {
+export function exportSheetToCsv(sheet: SpreadsheetSheetRecord, delimiter: "," | "\t" = ",", preserveFormulas = false): string {
   let maxRow = 0;
   let maxCol = 0;
   let hasAny = false;
@@ -617,7 +617,7 @@ export function exportSheetToCsv(sheet: SpreadsheetSheetRecord, delimiter: "," |
     for (let c = 0; c <= maxCol; c += 1) {
       const ref = `${columnIndexToLetters(c)}${r + 1}`;
       const cell = sheet.cells[ref];
-      const value = cell?.computed ?? cell?.value ?? "";
+      const value = preserveFormulas && cell?.formula ? cell.formula : cell?.computed ?? cell?.value ?? "";
       const raw = !cell?.formula && cell?.numericSourceText && Number(cell.numericSourceText) === value
         ? cell.numericSourceText : String(value);
       const needsQuote = raw.includes(delimiter) || raw.includes('"') || raw.includes("\n") || raw.includes("\r");
@@ -1894,7 +1894,7 @@ export const artifactSessionClient = {
         const wb = session.state as SpreadsheetArtifactState;
         if (fmt === "csv" || fmt === "tsv") {
           const sheet = wb.sheets.find((s) => s.id === wb.activeSheetId) || wb.sheets[0];
-          const text = sheet ? exportSheetToCsv(sheet, fmt === "tsv" ? "\t" : ",") : "";
+          const text = sheet ? exportSheetToCsv(sheet, fmt === "tsv" ? "\t" : ",", true) : "";
           bytes = new TextEncoder().encode(text);
         } else {
           bytes = buildXlsxBytesFromState(wb);

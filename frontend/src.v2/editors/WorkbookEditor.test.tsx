@@ -44,6 +44,34 @@ describe("WorkbookEditor parity (FE-004, FE-005, FE-006)", () => {
     }
   });
 
+  it.each(["csv", "tsv"] as const)("keeps %s formulas on save and recalculates them after reopen", async (format) => {
+    const sep = format === "tsv" ? "\t" : ",";
+    const filePath = "/repo/formula." + format;
+    const create = (sourceBytesBase64?: string) => artifactSessionClient.create({
+      artifactType: "spreadsheet", sourceFormat: format, filePath, sourceBytesBase64,
+    });
+    const { snapshot: { sessionId } } = await create(btoa("1" + sep + "=A1+2\n"));
+    try {
+      await artifactSessionClient.applyOps(sessionId, [{ type: "cell.set", cell: "A1", value: 4 }]);
+      let saved = "";
+      await artifactSessionClient.markSaved(sessionId, {
+        requireFileWrite: true,
+        persistLocalBytes: async ({ bytesBase64 }) => { saved = atob(bytesBase64); },
+      });
+      expect(saved).toBe("4" + sep + "=A1+2\n");
+    } finally {
+      await artifactSessionClient.close(sessionId);
+    }
+    const { snapshot: reopened } = await create();
+    try {
+      await artifactSessionClient.applyOps(reopened.sessionId, [{ type: "cell.set", cell: "A1", value: 7 }]);
+      const result = await artifactSessionClient.exportSession(reopened.sessionId, format);
+      expect(atob(result.dataBase64)).toBe("7" + sep + "9\n");
+    } finally {
+      await artifactSessionClient.close(reopened.sessionId);
+    }
+  });
+
   it("keeps unedited numeric text when exporting a browser CSV, including after styling", async () => {
     const { snapshot: { sessionId } } = await artifactSessionClient.create({
       artifactType: "spreadsheet", sourceFormat: "csv",
