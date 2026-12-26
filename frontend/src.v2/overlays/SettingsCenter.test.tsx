@@ -486,6 +486,58 @@ describe("SettingsCenter reasoning effort visibility", () => {
     await waitFor(() => expect(document.activeElement).toBe(field));
   });
 
+  it.each(["pending gateways", "live gateways", "initial provider"] as const)("keeps %s on the selected remote settings host without opening local accounts", async entry => {
+    const local = { id: "local", displayName: "Local", kind: "local" as const };
+    const remote = { id: "ssh-prod", displayName: "Prod Box", kind: "ssh" as const };
+    const previousHost = useSettingsHostStore.getState();
+    const request = vi.fn(async () => defaultAgentConfigSnapshot);
+    const navigation = useAppStore.getState().pageNavigation;
+    settingsNativeOverride.api = { listHosts: async () => [local, remote], request };
+    useSettingsHostStore.setState({ selectedHostId: remote.id, hosts: [local, remote] });
+    computerUseFixture.sessionId = "settings-session";
+    useAppStore.setState({ settingsTab: entry === "initial provider" ? "provider" : "general",
+      conversationId: "settings-owner", isConnected: true, draft: "keep draft" });
+    try {
+      if (entry === "pending gateways") publishSettingsDeepLink({ section: "general", subpath: "gateways" });
+      render(<SettingsCenter />);
+      if (entry === "live gateways") {
+        act(() => publishSettingsDeepLink({ section: "general", sectionPath: "gateways" }));
+      }
+      await act(async () => { await vi.dynamicImportSettled(); });
+      expect(useAppStore.getState()).toMatchObject({ settingsOpen: true, settingsTab: "config", modelsOpen: false, draft: "keep draft" });
+      expect(screen.queryByRole("main", { name: "模型与账号" })).toBeNull();
+      expect(useAppStore.getState().pageNavigation).toBe(navigation);
+      expect(request).toHaveBeenCalledWith(remote.id, "read-config", { workspace_root: null });
+      expect(fetchLLMSettingsMock).not.toHaveBeenCalled();
+      expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/api/official-agents"))).toEqual([]);
+      expect(sendClientCommand).not.toHaveBeenCalledWith({ type: "runtime.capabilities.inspect", source: "settings.provider" }, { silent: true });
+    } finally {
+      cleanup();
+      settingsNativeOverride.api = null;
+      useSettingsHostStore.setState(previousHost);
+    }
+  });
+
+  it("keeps the standalone models shortcut available after leaving remote settings", async () => {
+    const previousHost = useSettingsHostStore.getState();
+    const remote = { id: "ssh-prod", displayName: "Prod Box", kind: "ssh" as const };
+    const hosts = [...previousHost.hosts, remote];
+    settingsNativeOverride.api = { listHosts: async () => hosts, request: async () => defaultAgentConfigSnapshot };
+    useSettingsHostStore.setState({ selectedHostId: remote.id, hosts });
+    try {
+      render(<SettingsCenter />);
+      act(() => useAppStore.getState().toggleSettings());
+      act(() => openSettings("provider"));
+      expect(await screen.findByRole("button", { name: "编辑 DeepSeek" })).toBeTruthy();
+      expect(fetchLLMSettingsMock).toHaveBeenCalledOnce();
+      expect(useSettingsHostStore.getState().selectedHostId).toBe(remote.id);
+    } finally {
+      cleanup();
+      settingsNativeOverride.api = null;
+      useSettingsHostStore.setState(previousHost);
+    }
+  });
+
   it("does not fetch provider settings while General is open", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
     render(<SettingsCenter />);
@@ -5436,7 +5488,7 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
       error: "",
     });
     try {
-      // Case A: Local window viewing remote host "ssh-prod" -> plugins/connectors/advanced/archived/voice/gateways render guard card and never fetch local plugin/gateway APIs
+      // Case A: Local window viewing remote host "ssh-prod" -> plugins/connectors/advanced/archived/voice render a guard card without local reads
       act(() => {
         useAppStore.setState({ settingsOpen: true, settingsTab: "plugins" });
       });
