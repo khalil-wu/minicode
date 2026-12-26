@@ -195,9 +195,10 @@ export function NavigationRail({ onExpandSidebar }: { onExpandSidebar?: () => vo
           returnFocusTo={moreTrigger.current ?? undefined}
           side="right"
           align="start"
+          alignOffset={-2}
           onClose={() => setMoreMenu(null)}
           items={[
-            { label: tr("项目"), icon: <Folder size={15} />, onClick: () => visitNavigationRoot("projects") },
+            { label: tr("项目"), icon: <Folder size={16} />, onClick: () => visitNavigationRoot("projects") },
           ]}
         />}
       </div>

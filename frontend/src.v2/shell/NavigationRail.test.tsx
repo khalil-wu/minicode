@@ -71,7 +71,10 @@ it("routes every global rail destination without borrowing the owner, expanding 
   expect(useAppStore.getState()).toMatchObject({ modelsOpen: false, settingsOpen: true, skillsMarketplaceOpen: false });
   expect(within(rail).getByRole("button", { name: "探索" }).getAttribute("aria-current")).toBeNull();
   fireEvent.click(within(rail).getByRole("button", { name: "探索" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "项目", exact: true }));
+  const project = screen.getByRole("menuitem", { name: "项目", exact: true });
+  expect(project.querySelector('[data-source-icon="folder-light-16"]')?.getAttribute("width")).toBe("16");
+  expect(project.closest('[role="menu"]')?.getAttribute("data-side")).toBe("right");
+  fireEvent.click(project);
   expect(useAppStore.getState()).toMatchObject({ projectsOpen: true, skillsMarketplaceOpen: false, leftSidebarWidth: 0 });
   const current = useAppStore.getState();
   expect(current.conversationId).toBe(original.conversationId); expect(current.workingDirectory).toBe(original.workingDirectory);
