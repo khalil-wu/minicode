@@ -177,6 +177,24 @@ class WorkspaceGitLabMergeRequest(BaseModel):
     commit_title: str | None = None
 
 
+def _local_compare_write_receipt(file: WorkspaceFileResponse, workspace_root: str, path: str) -> WorkspaceFileResponse:
+    """Keep a local alias only when it still names the admitted root and saved file."""
+    root = Path(workspace_root)
+    relative = Path(WorkspaceService.normalize_workspace_relative(path))
+    if not root.is_absolute() or relative.is_absolute() or ".." in relative.parts or path.startswith("file:"):
+        return file
+    try:
+        if root.resolve(strict=True) != Path(file.workspace_root):
+            return file
+        # The executor already reports its admitted lexical name. WorkspaceService
+        # writes to the resolved target and reports its canonical relative path.
+        if relative.as_posix() != file.path and (root / relative).resolve(strict=True) != Path(file.workspace_root) / file.path:
+            return file
+    except (OSError, RuntimeError):
+        return file
+    return file.model_copy(update={"workspace_root": workspace_root, "path": relative.as_posix(), "name": relative.name})
+
+
 def create_workspace_router() -> APIRouter:
     remote_ripgrep = RemoteRipgrep()
     @asynccontextmanager
@@ -317,6 +335,11 @@ def create_workspace_router() -> APIRouter:
                     local_root = Path(bound) if bound and not bound.startswith("file:") else None
                 else:
                     local_root = ExecutorPath.parse(scope.cwd_uri).to_local_path()
+                    # A local alias of the captured cwd must use that same cwd for
+                    # canonical containment checks. Keep independent browser roots.
+                    if (editor_root is not None and browser_root == root and editor_root.to_local_path() != local_root
+                            and await to_thread_cancel_safe(editor_root.to_local_path().resolve) == local_root):
+                        editor_root = ExecutorPath.parse(scope.cwd_uri)
                 if local_root is not None and not await to_thread_cancel_safe(is_workspace_trusted, local_root):
                     raise HTTPException(403, "Workspace folder is not trusted.")
                 if (not context.turn_environment.is_remote and editor_root is None and browser
@@ -1444,7 +1467,7 @@ def create_workspace_router() -> APIRouter:
         service=Depends(_request_service),
     ) -> WorkspaceFileResponse:
         service = await _editor_file_service(http_request, service, request.path)
-        return await _call(
+        saved = await _call(
             service, "compare_and_write_file",
             path=request.path,
             expected_hash=request.expected_hash,
@@ -1452,6 +1475,10 @@ def create_workspace_router() -> APIRouter:
             **{name: getattr(request, name) for name in ("encoding", "source_encoding", "expected_byte_hash")
                if getattr(request, name) is not None},
         )
+        if ((saved.workspace_root, saved.path) == (workspace_root, request.path)
+                or isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote):
+            return saved
+        return await to_thread_cancel_safe(_local_compare_write_receipt, saved, workspace_root, request.path)
 
     @router.post("/directory", response_model=WorkspacePathResponse)
     async def workspace_create_directory_api(

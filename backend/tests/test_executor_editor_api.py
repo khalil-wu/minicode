@@ -708,6 +708,67 @@ async def test_registered_editor_file_uses_the_captured_executor_without_widenin
         await close_tool_execution_environment(captured)
 
 
+@pytest.mark.parametrize("executor_host", ["local"], indirect=True)
+@pytest.mark.parametrize("connected", [False, True])
+@pytest.mark.asyncio
+async def test_local_compare_write_reports_the_opened_alias_without_retargeting_the_owner(editor_server, tmp_path, connected):
+    from hashlib import sha256
+
+    server = editor_server
+    root = server.host.workspace.resolve()
+    link = root / "selected.csv"
+    original = root / "records.csv"
+    original.write_bytes(b"old,001\r\n")
+    alias = tmp_path / "workspace-alias"
+    try:
+        link.symlink_to(original.name)
+        alias.symlink_to(root, target_is_directory=True)
+    except OSError:
+        pytest.skip("File and directory symlinks are unavailable")
+    params = {"workspace_root": str(alias)}
+    if connected:
+        conversation = server.session.conversation_repo.create_conversation(
+            title="Alias", workspace_root=str(root), execution_cwd=str(root), permission_mode="confirm",
+        )
+        server.session.active_conversation_id = conversation.id
+        runtime = server.manager.execution_contexts.thread_runtime(server.session.conversation_repo.store_instance_id(), conversation.id)
+        runtime.thread_environments = server.host.owner
+        params.update(session_id=server.session.session_id, conversation_id=conversation.id)
+        raw = await server.client.get("/api/workspace/browser-raw", params={
+            "session_id": server.session.session_id, "conversation_id": conversation.id,
+            "execution_cwd": str(alias), "browser_root": str(alias), "path": link.name,
+        })
+    else:
+        raw = await server.client.get("/api/workspace/raw", params={**params, "path": link.name})
+    assert raw.status_code == 200 and raw.content == original.read_bytes(), raw.text
+    expected = sha256(raw.content).hexdigest()
+    for value in ("first", "second"):
+        body = {"path": link.name, "content": value + ",001\r\n", "encoding": "utf8", "source_encoding": "utf8",
+                "expected_hash": expected, "expected_byte_hash": expected}
+        saved = await server.client.put("/api/workspace/file/compare-write", params=params, json=body)
+        assert saved.status_code == 200, saved.text
+        assert link.is_symlink() and original.read_bytes() == body["content"].encode()
+        receipt = saved.json()
+        assert (receipt["workspace_root"], receipt["path"]) == (str(alias), link.name)
+        assert receipt.get("conversation_id") == params.get("conversation_id")
+        if connected:
+            assert receipt["path_uri"] == link.as_uri()
+        expected = sha256(original.read_bytes()).hexdigest()
+        assert receipt["byte_hash"] == receipt["content_hash"] == expected
+        stale = await server.client.put("/api/workspace/file/compare-write", params=params, json=body)
+        assert stale.status_code == 409
+    assert not (server.view / link.name).exists()
+    outside = server.view / "unrelated.csv"
+    outside.write_bytes(original.read_bytes())
+    link.unlink()
+    link.symlink_to(outside)
+    denied = await server.client.put("/api/workspace/file/compare-write", params=params, json={
+        **body, "expected_hash": expected, "expected_byte_hash": expected, "content": "must not write",
+    })
+    assert denied.status_code in {400, 403}
+    assert outside.read_bytes() == original.read_bytes() == b"second,001\r\n"
+
+
 @pytest.mark.parametrize("switch", ["conversation", "session"])
 @pytest.mark.asyncio
 async def test_compare_write_rechecks_conversation_after_waiting_for_trust(editor_server, monkeypatch, switch):
