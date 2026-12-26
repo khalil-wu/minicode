@@ -259,11 +259,14 @@ describe("CodeWorkspaceFrame source chat toggle across the retired viewport fixt
     stageWidth = width;
 
     render(<CodeWorkspaceFrame />);
-    await waitFor(() => expect(shellActionListener).toBeTypeOf("function"));
     const source = document.querySelector<HTMLElement>('[data-source-workbench="vscode"]')!;
+    // Shell actions are registered before show() and draft recovery finish.
+    await waitFor(() => {
+      expect(shellActionListener).toBeTypeOf("function");
+      expect(source.dataset.sourceStatus).toBe("ready");
+    });
     const chat = document.getElementById("workbench-main-chat")!;
     const chatInput = screen.getByRole("textbox", { name: "retained MiniCode chat" });
-    expect(source.dataset.sourceStatus).toBe("ready");
     expect(chat.hidden).toBe(false);
     expect(useAppStore.getState()).toMatchObject({ appMode: "code", conversationId: "owner-A", workingDirectory: workspaceRoot,
       draft: "retain this chat draft" });
