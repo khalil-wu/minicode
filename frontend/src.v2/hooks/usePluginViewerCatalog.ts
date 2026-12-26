@@ -22,13 +22,6 @@ import { subscribeWebSocketEvents } from "./useWebSocket";
 
 const viewerRegistryCommands = new Set(["mcp.restart", "mcp.add", "mcp.update", "mcp.remove", "mcp.toggle"]);
 
-export const PLUGINS_CATALOG_CHANGED_EVENT = "minicode:plugins-changed";
-
-export function emitPluginsCatalogChanged(): void {
-  if (typeof window === "undefined") return;
-  window.dispatchEvent(new CustomEvent(PLUGINS_CATALOG_CHANGED_EVENT));
-}
-
 export interface PluginViewerCatalogState {
   catalog: PluginViewerCatalog;
   isPending: boolean;
@@ -80,16 +73,8 @@ export function usePluginViewerCatalog(hostId: string, enabled = true): PluginVi
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const handlePluginsChanged = () => {
-      setReloadTick((tick) => tick + 1);
-    };
-    const unsubscribeExtensions = subscribeExtensionSettingsChanges("plugins", requestIdRef, handlePluginsChanged);
-    window.addEventListener(PLUGINS_CATALOG_CHANGED_EVENT, handlePluginsChanged);
-    return () => {
-      unsubscribeExtensions();
-      window.removeEventListener(PLUGINS_CATALOG_CHANGED_EVENT, handlePluginsChanged);
-    };
-  }, []);
+    return subscribeExtensionSettingsChanges("plugins", requestIdRef, refetch);
+  }, [refetch]);
 
   useEffect(() => {
     if (!enabled) {
