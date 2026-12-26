@@ -292,6 +292,10 @@ export const ProviderTab = ({
     hint?: string;
     statusCode?: number | null;
   }>({ status: "idle" });
+  const mountedRef = useRef(true);
+  const didMountConnectionWatchRef = useRef(false);
+  const connectionVersionRef = useRef(0);
+  const modelsRefreshSeqRef = useRef(0);
   const [deletingHistoryKey, setDeletingHistoryKey] = useState("");
   const [activeOperation, setActiveOperation] = useState<ProviderOperation>("");
   const [providerView, setProviderView] = useState<"list" | "detail" | "bedrock">("list");
@@ -343,6 +347,30 @@ export const ProviderTab = ({
 
   const providerConfig = PROVIDERS.find((p) => p.id === provider)!;
   const effectiveWireApi = effectiveCustomWireApi(provider, baseUrl, customWireApi);
+  // Invalidate connection results via an opaque in-memory revision whenever
+  // connection-relevant inputs change, without serializing or copying secrets.
+  const awsForEndpoint = providerAws && awsEndpoint === credentialEndpointIdentity(baseUrl) ? providerAws : null;
+  const detailScope = detailKey.current === "new" ? "new" : (editingProfileId.trim().toLowerCase() || "edit");
+  const invalidateConnectionTest = () => {
+    connectionVersionRef.current += 1;
+    modelsRefreshSeqRef.current += 1;
+    setConnectionTest((current) => (current.status === "idle" ? current : { status: "idle" }));
+  };
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      connectionVersionRef.current += 1;
+      modelsRefreshSeqRef.current += 1;
+    };
+  }, []);
+  useEffect(() => {
+    if (!didMountConnectionWatchRef.current) {
+      didMountConnectionWatchRef.current = true;
+      return;
+    }
+    invalidateConnectionTest();
+  }, [provider, detailScope, baseUrl, effectiveWireApi, apiKey, providerHeaders, providerAuthHeader, proxyMode, awsForEndpoint]);
   const isBedrockProvider = provider === "custom" && !!providerAws && credentialEndpointIdentity(baseUrl) === awsEndpoint;
 
   const responsesCachingEnabled = effectiveWireApi === "responses";
@@ -488,6 +516,7 @@ export const ProviderTab = ({
     const speechProvider = speech.speechProvider || settingsPayloadRef.current?.provider;
     setDictationModel(localDictationProvider && speechProvider === backendProvider(nextProvider) ? speech.speechModel : "");
     applyCapabilitySection(nextProvider, section ?? fallback, selectedModel);
+    clearTransientStatus();
   };
 
   const pinDetailDraft = () => {
@@ -505,6 +534,8 @@ export const ProviderTab = ({
     requestAnimationFrame(() => detailTrigger.current?.focus({ preventScroll: true }));
   };
   const clearTransientStatus = () => {
+    connectionVersionRef.current += 1;
+    modelsRefreshSeqRef.current += 1;
     setModelsStatus("idle");
     setModelsResult(null);
     setConnectionTest({ status: "idle" });
@@ -759,6 +790,7 @@ export const ProviderTab = ({
   };
 
   const clearDiscoveredModels = () => {
+    modelsRefreshSeqRef.current += 1;
     setDiscoveredModelList([]);
     setModelsStatus("idle");
     setModelsResult(null);
@@ -1351,6 +1383,8 @@ export const ProviderTab = ({
       return;
     }
     if (!beginOperation("test")) return;
+    const requestVersion = ++connectionVersionRef.current;
+    const isStale = () => !mountedRef.current || requestVersion !== connectionVersionRef.current;
     setConnectionTest({ status: "testing" });
     const startedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
     try {
@@ -1368,19 +1402,33 @@ export const ProviderTab = ({
       const elapsedMs = Math.max(1, Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - startedAt));
       if (!res.ok) {
         const text = await res.text().catch(() => "");
+        if (isStale()) return;
         const message = errorMessageFromResponseText(text, res.statusText || `HTTP ${res.status}`);
         setConnectionTest({ status: "error", latencyMs: elapsedMs, statusCode: res.status, message });
         pushToast(isEn ? `Connection test failed: ${message}` : `连接测试失败：${message}`, "error");
         return;
       }
-      const data = await res.json() as LLMModelsRefreshResult;
-      if (data.source === "live") {
+      const data = await res.json() as LLMModelsRefreshResult & { cache_status?: string };
+      if (isStale()) return;
+      const isCached = data.cache_status === "in_memory_hit" || data.cache_status === "disk_hit";
+      if (data.source === "live" && !isCached) {
         const count = Array.isArray(data.models) ? data.models.length : 0;
         const message = isEn
           ? `Connected (${elapsedMs} ms) · ${count} model(s) reachable`
           : `连接成功（${elapsedMs} ms）· 检测到 ${count} 个可用模型`;
         setConnectionTest({ status: "ok", latencyMs: elapsedMs, statusCode: data.status_code ?? 200, message });
         pushToast(message, "success");
+      } else if (isCached) {
+        const message = isEn
+          ? "Only cached model data was returned; live connection is not verified. Retry to check connectivity."
+          : "仅返回了缓存的模型列表，尚未完成实时连接验证，请重试。";
+        setConnectionTest({
+          status: "error",
+          latencyMs: elapsedMs,
+          statusCode: data.status_code ?? null,
+          message,
+        });
+        pushToast(message, "warning");
       } else {
         const summary = modelDiscoveryFailureSummary(tr, data);
         setConnectionTest({
@@ -1393,6 +1441,7 @@ export const ProviderTab = ({
         pushToast(summary, data.retryable ? "warning" : "error");
       }
     } catch (error) {
+      if (isStale()) return;
       const elapsedMs = Math.max(1, Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - startedAt));
       const message = formatProviderError(error);
       setConnectionTest({ status: "error", latencyMs: elapsedMs, message });
@@ -1409,6 +1458,8 @@ export const ProviderTab = ({
       return;
     }
     if (!beginOperation("models")) return;
+    const requestSeq = ++modelsRefreshSeqRef.current;
+    const isStale = () => !mountedRef.current || requestSeq !== modelsRefreshSeqRef.current;
     setModelsStatus("loading");
     setModelsResult(null);
     const currentEndpoint = credentialEndpointIdentity(baseUrl);
@@ -1432,9 +1483,11 @@ export const ProviderTab = ({
       }, { timeoutMessage: tr("发现模型超时，请检查接口后重试。") });
       if (!res.ok) {
         const text = await res.text().catch(() => "");
+        if (isStale()) return;
         throw new Error(errorMessageFromResponseText(text, res.statusText));
       }
       const data = await res.json() as LLMModelsRefreshResult;
+      if (isStale()) return;
       setModelsResult(data);
       setProxyMode(data.proxy_mode ?? proxyMode);
       if (data.source === "live") {
@@ -1505,6 +1558,7 @@ export const ProviderTab = ({
         pushToast(modelDiscoveryFailureSummary(tr, data), data.retryable ? "warning" : "error");
       }
     } catch (error) {
+      if (isStale()) return;
       setModelsStatus("error");
       pushToast(tr("模型发现失败：{v0}", { v0: formatProviderError(error) }), "error");
     } finally {
@@ -1549,6 +1603,8 @@ export const ProviderTab = ({
     setCustomWireApi(effectiveNext);
     setPromptCacheRetention((current) =>
       promptCacheRetentionAfterWireChange(current, effectiveNext));
+    invalidateConnectionTest();
+    clearDiscoveredModels();
   };
 
   const fallbackCardTitle = (nextProvider: ProviderId, section: ProviderSection) => {
@@ -1912,6 +1968,7 @@ export const ProviderTab = ({
                 });
               }
               setBaseUrl(nextBaseUrl);
+              invalidateConnectionTest();
               clearDiscoveredModels();
             }}
             placeholder="https://api.example.com/v1"
@@ -1931,6 +1988,7 @@ export const ProviderTab = ({
           disabled={busy}
           onChange={(event) => {
             setApiKey(event.target.value);
+            invalidateConnectionTest();
             clearDiscoveredModels();
           }}
           placeholder={providerConfig.placeholder}
@@ -2199,7 +2257,11 @@ export const ProviderTab = ({
           align="end"
           value={proxyMode}
           disabled={busy}
-          onValueChange={(value) => setProxyMode(value as ProviderProxyMode)}
+          onValueChange={(value) => {
+            setProxyMode(value as ProviderProxyMode);
+            invalidateConnectionTest();
+            clearDiscoveredModels();
+          }}
         >
           <option value="inherit">{tr("跟随全局代理")}</option>
           <option value="direct">{tr("直连（忽略代理）")}</option>
