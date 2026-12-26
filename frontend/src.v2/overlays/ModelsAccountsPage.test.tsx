@@ -18,7 +18,7 @@ vi.mock("../protocol/ws-outbox", async original => ({ ...await original<typeof i
 const payload: LLMSettingsPayload = { provider: "custom", active_model: "local-model", provider_history: [], custom: {
   display_name: "Local gateway", base_url: "http://127.0.0.1:9123/v1", model: "local-model", available_models: ["local-model"], wire_api: "chat", has_api_key: false, auth_header: false,
 } };
-beforeEach(() => { mocks.fetch.mockReset(); useAppStore.setState({ modelsOpen: false, modelsSearchTarget: null, settingsOpen: false, conversationId: null, isConnected: true, pendingConversationSwitchId: null, isStreaming: false, workingDirectory: "", draft: "authored draft", pageNavigation: { activeRoot: "home", roots: {}, pending: null } }); mocks.load.mockResolvedValue(payload); });
+beforeEach(() => { mocks.fetch.mockReset(); useAppStore.setState({ modelsOpen: false, modelsSearchTarget: null, settingsOpen: false, appMode: "cowork", activeConversationDraftId: null, conversationId: null, isConnected: true, pendingConversationSwitchId: null, isStreaming: false, workingDirectory: "", draft: "authored draft", pageNavigation: { activeRoot: "home", roots: {}, pending: null } }); mocks.load.mockResolvedValue(payload); });
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 it("loads only in its independent page and keeps the existing provider card consumer", async () => {
@@ -152,6 +152,25 @@ it.each([true, false])("labels Back for the saved Home destination and preserves
     expect(useAppStore.getState().pageNavigation.roots.home?.index).toBe(home.index - 1);
     expect(useAppStore.getState().draft).toBe("authored draft");
   }
+});
+
+it.each(["click", "Escape"])("returns to Code and its focused editor without switching the chat via %s", async action => {
+  useAppStore.setState({ appMode: "code", conversationId: "code-owner", activeConversationDraftId: null,
+    panelSlots: [{ id: "editor", kind: "editor", focused: true }, { id: "chat", kind: "chat", focused: false }] });
+  const slots = useAppStore.getState().panelSlots;
+  mocks.fetch.mockResolvedValueOnce(Response.json({ binding: null, models: [] }));
+  render(<><PageHistoryOwner /><ModelsAccountsPage /></>);
+  act(() => openModelsAccounts());
+  await screen.findByText("Official agent settings");
+  const back = screen.getByTestId("models-accounts-back-btn");
+  expect(back.textContent).toBe("返回");
+  if (action === "click") fireEvent.click(back);
+  else fireEvent.keyDown(back, { key: "Escape" });
+  expect(useAppStore.getState()).toMatchObject({
+    modelsOpen: false, appMode: "code", conversationId: "code-owner",
+    pageNavigation: { activeRoot: "home", pending: null }, draft: "authored draft",
+  });
+  expect(useAppStore.getState().panelSlots).toBe(slots);
 });
 
 it("retries a failed account lookup without losing the only way back", async () => {
