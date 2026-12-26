@@ -800,7 +800,12 @@ def _is_network_error(exc: Exception) -> bool:
 def _http_error_message(exc: Exception) -> str:
     response = getattr(exc, "response", None)
     if response is not None and _http_error_status(exc) is not None:
-        text = redact_secrets(str(getattr(response, "text", "") or "").strip())
+        try:
+            text = redact_secrets(str(getattr(response, "text", "") or "").strip())
+        except httpx.ResponseNotRead:
+            # Streaming discovery checks status before consuming the bounded
+            # model list. Use the status below without reading an error body.
+            text = ""
         if text:
             return text[:500]
         reason_phrase = str(getattr(response, "reason_phrase", "") or "").strip()

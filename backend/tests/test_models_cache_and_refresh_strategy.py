@@ -259,6 +259,47 @@ def test_http_etag_304_revalidates_in_place_and_401_invalidates_cache(tmp_path: 
     assert cache.load("1.0.0", identity=identity) is None
 
 
+def test_refresh_route_reports_unread_stream_errors_and_preserves_manual_models(monkeypatch):
+    from fastapi import FastAPI
+    from backend.api import routes_llm
+    from backend.config_helpers import SETTINGS_FILE
+
+    statuses = [401, 403, 404, 429, 503]
+    kinds = ["authentication_failed", "authentication_failed", "models_endpoint_not_found",
+             "rate_limited", "provider_unavailable"]
+    calls = []
+
+    async def upstream(request):
+        status = statuses[len(calls)]
+        calls.append(request.url.path)
+        return httpx.Response(status, stream=httpx.ByteStream(b"unread error body"))
+
+    monkeypatch.setattr(llm_provider_helpers, "application_http_client",
+        lambda *_args, **_kwargs: httpx.AsyncClient(transport=httpx.MockTransport(upstream)))
+    app = FastAPI()
+    app.include_router(routes_llm.router)
+    draft = {"provider": "custom", "profile_mode": "create", "custom": {
+        "base_url": "http://127.0.0.1:12345/v1", "model": "pinned", "available_models": ["pinned", "backup"],
+    }}
+    SETTINGS_FILE.write_text(json.dumps({"llm": {"provider": "custom", "custom": {"model": "original"}}}))
+    original = SETTINGS_FILE.read_bytes()
+
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            for status, kind in zip(statuses, kinds, strict=True):
+                result = await client.post("/api/llm/models/refresh", json=draft)
+                assert result.status_code == 200
+                data = result.json()
+                assert data["source"] == "manual" and data["failure_kind"] == kind
+                assert data["status_code"] == status and data["message"].startswith(f"HTTP {status}")
+                assert data["retryable"] is (status in (429, 503))
+                assert data["selected_model"] == "pinned" and data["models"] == ["pinned", "backup"]
+
+    asyncio.run(scenario())
+    assert calls == ["/v1/models"] * len(statuses)
+    assert SETTINGS_FILE.read_bytes() == original
+
+
 def test_four_refresh_strategies_and_refresh_if_new_etag(tmp_path: Path, monkeypatch) -> None:
     clear_in_memory_models_cache()
     cache = FileModelsCache(cache_path=tmp_path / "models_cache.json", cache_ttl_seconds=300.0)
