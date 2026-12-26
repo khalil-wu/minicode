@@ -4,12 +4,14 @@
  * - 953835.37b8cf3858.js (IRdD): arrow-left-arrow-right-light-16 artwork.
  * - 509236.9d5822ab29.js (EYq1.m): 8px circular status indicator dot.
  */
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { KeyboardEvent, MouseEvent } from "react";
-import { LoaderCircle, MoreHorizontal, RefreshCw, SquarePen, Trash2 } from "../lib/icons";
+import { Check, Copy, LoaderCircle, MoreHorizontal, RefreshCw, SquarePen, Trash2 } from "../lib/icons";
+import { copyText } from "../lib/clipboard";
 import { createSourceIconFactory } from "../lib/source-icon";
 import { useI18n } from "../i18n";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
+import "./ProviderRowFailure.css";
 
 const switchProviderIcon = createSourceIconFactory({
   "arrow-left-arrow-right-light-16": {
@@ -97,6 +99,88 @@ export function ProviderRowStatus({
   );
 }
 
+const SAFE_FAILURE_SEGMENTS = new Set<string>([
+  "请先填写接口地址",
+  "接口地址必须是以 http:// 或 https:// 开头的有效 URL。",
+  "仅返回了缓存的模型列表，尚未完成实时连接验证，请重试。",
+  "连接测试超时，请检查接口地址与网络代理。",
+  "配置不完整",
+  "鉴权失败",
+  "模型列表接口不存在",
+  "请求频率受限",
+  "Provider 暂时不可用",
+  "网络连接失败",
+  "Provider 返回了空模型列表",
+  "模型发现失败",
+  "可以重试",
+  "已保留手动输入的模型",
+  "Only cached model data was returned; live connection is not verified. Retry to check connectivity.",
+  "Connection test timed out.",
+  "Model discovery failed.",
+  "The provider model-list endpoint returned no models.",
+  "The provider does not expose a compatible /models endpoint. Keep the manual model or correct the Base URL.",
+  "The provider could not be reached. Check the Base URL, proxy, DNS, and network, then retry.",
+  "Complete the listed provider configuration before discovering models.",
+  "Keep the manually configured model or retry model discovery later.",
+  "The managed application network policy must permit this operation.",
+  "Enter a valid http:// or https:// Base URL before discovering models.",
+]);
+
+const SAFE_FAILURE_PATTERNS: RegExp[] = [
+  /^HTTP\s+[1-5]\d{2}$/i,
+  /^Missing provider configuration:\s*[a-z0-9_,\s]+\.?$/i,
+  /^(?:Bad Request|Unauthorized|Forbidden|Not Found|Request Timeout|Conflict|Too Many Requests|Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout)$/i,
+];
+
+function collectSafeSegments(raw: string | undefined, seen: Set<string>, out: string[], statusCodes: Set<string>): void {
+  if (!raw) return;
+  for (const part of raw.split(/\r?\n|\s·\s/)) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    for (const match of trimmed.matchAll(/\bHTTP\s+([1-5]\d{2})\b/gi)) {
+      statusCodes.add(`HTTP ${match[1]}`);
+    }
+    if (SAFE_FAILURE_SEGMENTS.has(trimmed) || SAFE_FAILURE_PATTERNS.some((pattern) => pattern.test(trimmed))) {
+      if (!seen.has(trimmed)) {
+        seen.add(trimmed);
+        out.push(trimmed);
+      }
+    }
+  }
+}
+
+function buildSafeFailureSummary(message: string, hint: string | undefined, isEn: boolean): string {
+  const seen = new Set<string>();
+  const statusCodes = new Set<string>();
+  const messageParts: string[] = [];
+  const hintParts: string[] = [];
+  collectSafeSegments(message, seen, messageParts, statusCodes);
+  collectSafeSegments(hint, seen, hintParts, statusCodes);
+
+  if (messageParts.length === 0 && hintParts.length === 0) {
+    const fallback = isEn ? "Model list check failed." : "模型列表检查失败。";
+    const statusPrefix = Array.from(statusCodes).join(" · ");
+    return statusPrefix ? `${statusPrefix} · ${fallback}` : fallback;
+  }
+
+  const lines: string[] = [];
+  if (messageParts.length > 0) {
+    for (const code of statusCodes) {
+      if (!messageParts.includes(code)) messageParts.unshift(code);
+    }
+    lines.push(messageParts.join(" · "));
+  }
+  if (hintParts.length > 0) {
+    if (messageParts.length === 0) {
+      for (const code of statusCodes) {
+        if (!hintParts.includes(code)) hintParts.unshift(code);
+      }
+    }
+    lines.push(hintParts.join(" · "));
+  }
+  return lines.join("\n");
+}
+
 export function ProviderRowFailure({
   message,
   hint,
@@ -108,22 +192,84 @@ export function ProviderRowFailure({
   busy: boolean;
   onRetry: () => void;
 }) {
-  const { gatewayMessage } = useGatewayMessage();
+  const { isEn, gatewayMessage } = useGatewayMessage();
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | undefined>(undefined);
+  const copySeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  const safeDetails = buildSafeFailureSummary(message, hint, isEn);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      copySeqRef.current += 1;
+      if (copyTimerRef.current !== undefined) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = undefined;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    copySeqRef.current += 1;
+    setCopied(false);
+    if (copyTimerRef.current !== undefined) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = undefined;
+    }
+  }, [safeDetails]);
+
+  const handleCopy = async () => {
+    const seq = ++copySeqRef.current;
+    const ok = await copyText(safeDetails, isEn ? "error summary" : "失败摘要");
+    if (!ok || !mountedRef.current || seq !== copySeqRef.current) return;
+    setCopied(true);
+    if (copyTimerRef.current !== undefined) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current && seq === copySeqRef.current) {
+        setCopied(false);
+        copyTimerRef.current = undefined;
+      }
+    }, 2000);
+  };
+
   const retryLabel = gatewayMessage("settings.gateways.test.retry", "Retry", "重试");
+  const copyLabel = copied
+    ? (isEn ? "Copied" : "已复制")
+    : (isEn ? "Copy" : "复制");
+  const statusText = gatewayMessage(
+    "settings.gateways.error.listCheck",
+    "Model list check failed. Check the endpoint, model, and credentials, then try again.",
+    "模型列表检查失败。请检查接口地址、模型和凭据后重试。",
+  );
+
   return (
     <div className="provider-row-test-error" role="alert">
-      <div className="provider-row-test-error-copy">
-        <span className="provider-row-test-error-message">{message}</span>
-        {hint && <span className="provider-row-test-error-hint">{hint}</span>}
+      <div className="provider-row-test-error-details">
+        <pre className="provider-row-test-error-pre"><code>{safeDetails}</code></pre>
+        <button
+          type="button"
+          className="settings-action-button provider-row-copy-button"
+          aria-label={copyLabel}
+          title={copyLabel}
+          data-copied={copied ? "true" : undefined}
+          onClick={() => void handleCopy()}
+        >
+          {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+        </button>
       </div>
-      <button
-        type="button"
-        className="settings-action-button provider-row-retry-button"
-        disabled={busy}
-        onClick={onRetry}
-      >
-        {retryLabel}
-      </button>
+      <div className="provider-row-test-error-footer">
+        <p className="provider-row-test-error-status">{statusText}</p>
+        <button
+          type="button"
+          className="settings-action-button provider-row-retry-button"
+          disabled={busy}
+          onClick={onRetry}
+        >
+          {retryLabel}
+        </button>
+      </div>
     </div>
   );
 }
