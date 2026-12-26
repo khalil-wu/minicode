@@ -44,7 +44,7 @@ class FakeVaultStore:
 
     def set_many(self, changes: dict[str, tuple[str | None, str, str]], *, publish=None) -> Any:
         self.set_many_calls.append(dict(changes))
-        result = publish() if publish is not None else None
+        previous = {name: (dict(self.entries[name]) if name in self.entries else None) for name in changes}
         for name, (value, description, scope) in changes.items():
             if value is None:
                 self.entries.pop(name, None)
@@ -55,7 +55,15 @@ class FakeVaultStore:
                     "scope": scope,
                     "credential_status": "stored",
                 }
-        return result
+        try:
+            return publish() if publish is not None else None
+        except Exception:
+            for name, old_entry in previous.items():
+                if old_entry is None:
+                    self.entries.pop(name, None)
+                else:
+                    self.entries[name] = old_entry
+            raise
 
 
 def _entry(value: str, *, credential_status: str = "stored") -> dict[str, str]:
@@ -165,16 +173,22 @@ def test_delete_non_default_profile_after_restart_clears_only_own_vault_records(
     store, settings_path = fake_vault_env
     alpha_text = helpers._profile_vault_names("alpha", SHARED_URL, image=False)[0]
     alpha_image = helpers._profile_vault_names("alpha", SHARED_URL, image=True)[0]
+    alpha_header = helpers._sensitive_headers_vault_name("custom", SHARED_URL, profile_id="alpha")
     beta_text = helpers._profile_vault_names("beta", SHARED_URL, image=False)[0]
     beta_image = helpers._profile_vault_names("beta", SHARED_URL, image=True)[0]
-    for name in (alpha_text, alpha_image, beta_text, beta_image):
+    beta_header = helpers._sensitive_headers_vault_name("custom", SHARED_URL, profile_id="beta")
+    builtin_header = helpers._sensitive_headers_vault_name("custom", SHARED_URL)
+    for name in (alpha_text, alpha_image, alpha_header, beta_text, beta_image, beta_header, builtin_header):
         monkeypatch.delenv(name, raising=False)
 
     store.entries = {
         alpha_text: _entry("fixture-alpha-text"),
         alpha_image: _entry("fixture-alpha-image"),
+        alpha_header: _entry(json.dumps({"X-Fixture-Token": "fixture-alpha-hdr"})),
         beta_text: _entry("fixture-beta-text"),
         beta_image: _entry("fixture-beta-image"),
+        beta_header: _entry(json.dumps({"X-Fixture-Token": "fixture-beta-hdr"})),
+        builtin_header: _entry(json.dumps({"X-Fixture-Token": "fixture-builtin-hdr"})),
         "UNRELATED_FIXTURE": _entry("fixture-unrelated"),
     }
 
@@ -223,15 +237,138 @@ def test_delete_non_default_profile_after_restart_clears_only_own_vault_records(
     assert set(result["provider_profiles"]) == {"beta"}
     assert (alpha_text in store.entries) is (not clear_api_key)
     assert (alpha_image in store.entries) is (not clear_api_key)
+    assert (alpha_header in store.entries) is (not clear_api_key)
     assert store.entries[beta_text]["value"] == "fixture-beta-text"
     assert store.entries[beta_image]["value"] == "fixture-beta-image"
+    assert store.entries[beta_header]["value"] == json.dumps({"X-Fixture-Token": "fixture-beta-hdr"})
+    assert store.entries[builtin_header]["value"] == json.dumps({"X-Fixture-Token": "fixture-builtin-hdr"})
     assert store.entries["UNRELATED_FIXTURE"]["value"] == "fixture-unrelated"
     if clear_api_key:
         assert store.set_many_calls == [
             {
                 alpha_text: (None, "", ""),
                 alpha_image: (None, "", ""),
+                alpha_header: (None, "", "provider_auth"),
             }
         ]
     else:
         assert store.set_many_calls == []
+
+
+def test_delete_non_default_profile_skips_absent_header_record(fake_vault_env, monkeypatch):
+    store, settings_path = fake_vault_env
+    alpha_text = helpers._profile_vault_names("alpha", SHARED_URL, image=False)[0]
+    alpha_header = helpers._sensitive_headers_vault_name("custom", SHARED_URL, profile_id="alpha")
+    beta_header = helpers._sensitive_headers_vault_name("custom", SHARED_URL, profile_id="beta")
+    for name in (alpha_text, alpha_header, beta_header):
+        monkeypatch.delenv(name, raising=False)
+    store.entries = {
+        alpha_text: _entry("fixture-alpha-text"),
+        beta_header: _entry(json.dumps({"X-Fixture-Token": "fixture-beta-hdr"})),
+    }
+    alpha_card = {
+        "provider": "custom",
+        "display_name": "Alpha",
+        "base_url": SHARED_URL,
+        "model": "shared-model",
+        "wire_api": "responses",
+    }
+    beta_card = {
+        "provider": "custom",
+        "display_name": "Beta",
+        "base_url": SHARED_URL,
+        "model": "shared-model",
+        "wire_api": "responses",
+    }
+    settings_path.write_text(
+        json.dumps(
+            {
+                "llm": {
+                    "provider": "custom",
+                    "active_custom_provider_id": "beta",
+                    "custom": beta_card,
+                    "provider_profiles": {"alpha": alpha_card, "beta": beta_card},
+                    "provider_history": [
+                        {**alpha_card, "profile_id": "alpha"},
+                        {**beta_card, "profile_id": "beta"},
+                    ],
+                }
+            }
+        )
+    )
+
+    config.delete_llm_provider_history(
+        {"profile_id": "alpha", "confirm_sensitive_change": True, "clear_api_key": True}
+    )
+
+    assert store.set_many_calls == [{alpha_text: (None, "", "")}]
+    assert beta_header in store.entries
+
+
+def test_delete_non_default_profile_rolls_back_header_and_settings_on_publish_failure(
+    fake_vault_env, monkeypatch
+):
+    store, settings_path = fake_vault_env
+    alpha_text = helpers._profile_vault_names("alpha", SHARED_URL, image=False)[0]
+    alpha_header = helpers._sensitive_headers_vault_name("custom", SHARED_URL, profile_id="alpha")
+    beta_header = helpers._sensitive_headers_vault_name("custom", SHARED_URL, profile_id="beta")
+    for name in (alpha_text, alpha_header, beta_header):
+        monkeypatch.delenv(name, raising=False)
+    alpha_header_val = json.dumps({"X-Fixture-Token": "fixture-alpha-hdr"})
+    beta_header_val = json.dumps({"X-Fixture-Token": "fixture-beta-hdr"})
+    store.entries = {
+        alpha_text: _entry("fixture-alpha-text"),
+        alpha_header: _entry(alpha_header_val),
+        beta_header: _entry(beta_header_val),
+    }
+    alpha_card = {
+        "provider": "custom",
+        "display_name": "Alpha",
+        "base_url": SHARED_URL,
+        "model": "shared-model",
+        "wire_api": "responses",
+    }
+    beta_card = {
+        "provider": "custom",
+        "display_name": "Beta",
+        "base_url": SHARED_URL,
+        "model": "shared-model",
+        "wire_api": "responses",
+    }
+    settings_path.write_text(
+        json.dumps(
+            {
+                "llm": {
+                    "provider": "custom",
+                    "active_custom_provider_id": "beta",
+                    "custom": beta_card,
+                    "provider_profiles": {"alpha": alpha_card, "beta": beta_card},
+                    "provider_history": [
+                        {**alpha_card, "profile_id": "alpha"},
+                        {**beta_card, "profile_id": "beta"},
+                    ],
+                }
+            }
+        )
+    )
+    before_bytes = settings_path.read_bytes()
+
+    def fail_reload() -> None:
+        raise OSError("reload failed")
+
+    with pytest.raises(OSError, match="reload failed"):
+        config.delete_llm_provider_history(
+            {"profile_id": "alpha", "confirm_sensitive_change": True, "clear_api_key": True},
+            after_publish=fail_reload,
+        )
+
+    assert settings_path.read_bytes() == before_bytes
+    assert store.entries[alpha_text]["value"] == "fixture-alpha-text"
+    assert store.entries[alpha_header]["value"] == alpha_header_val
+    assert store.entries[beta_header]["value"] == beta_header_val
+    assert store.set_many_calls == [
+        {
+            alpha_text: (None, "", ""),
+            alpha_header: (None, "", "provider_auth"),
+        }
+    ]
