@@ -79,12 +79,11 @@ def project_sleep_item(blocks: list[dict[str, Any]], data: dict[str, Any]) -> di
         previous = block.get("item") if block.get("type") == "thread_item" else None
         if not isinstance(previous, dict) or previous.get("type") != "sleep" or previous.get("id") != item["id"]:
             continue
-        # A reconnect can first see only the completion. Fill a missing
-        # start on replay without reopening an already completed item.
-        if previous.get("startedAtMs") is not None:
-            projected["startedAtMs"] = previous["startedAtMs"]
-        if projected["completedAtMs"] is None:
-            projected["completedAtMs"] = previous.get("completedAtMs")
+        # Codex thread_history.rs:1954–1963 fills each missing boundary
+        # independently. The latest payload keeps the first recorded times.
+        for key in ("startedAtMs", "completedAtMs"):
+            if previous.get(key) is not None:
+                projected[key] = previous[key]
         block["item"] = projected
         return projected
     blocks.append({"type": "thread_item", "item": projected})
@@ -268,6 +267,7 @@ class AgentTurnState:
     def __init__(self, *, now_ms: Callable[[], int]) -> None:
         self._now_ms = now_ms
         self._blocks: list[dict[str, Any]] = []
+        self._sleep_starts: dict[str, int] = {}
         self._citations: list[dict[str, Any]] = []
         self._usage: dict[str, int] = {}
         self._run_failed_message = ''
@@ -283,11 +283,16 @@ class AgentTurnState:
         project_context_compaction_item(self._blocks, item)
 
     def record_sleep_item(self, data: dict[str, Any], *, completed: bool) -> None:
-        # The tool announcement can precede argument validation. Record only
-        # the actual sleep lifecycle, sharing its timestamps with reconnect.
-        data.setdefault("completed_at_ms" if completed else "started_at_ms", self._now_ms())
-        projected = project_sleep_item(self._blocks, data)
-        data["started_at_ms"] = projected["startedAtMs"]
+        # Codex core/src/session/mod.rs:3050–3106 consumes each live start
+        # on completion. A later invocation may reuse the same history ID.
+        item_id = data["item"]["id"]
+        if completed:
+            data.setdefault("completed_at_ms", self._now_ms())
+            data.setdefault("started_at_ms", self._sleep_starts.pop(item_id, None))
+        else:
+            start = data.setdefault("started_at_ms", self._now_ms())
+            data["started_at_ms"] = self._sleep_starts.setdefault(item_id, start)
+        project_sleep_item(self._blocks, data)
 
     def append_agent_message_delta(
         self,
