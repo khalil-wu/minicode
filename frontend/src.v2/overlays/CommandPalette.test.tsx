@@ -1377,7 +1377,7 @@ describe("CommandPalette pending user action guard", () => {
       __resetOpenWebInBrowserForTests();
     }
 
-    // Reopen palette for Skills & Gateways deep-link queue check (W10FW7-07)
+    // Reopen the palette for Skills and the direct Models and accounts action (W10FW7-07).
     act(() => {
       useAppStore.setState({ commandPaletteOpen: true, settingsOpen: false });
     });
@@ -1394,12 +1394,12 @@ describe("CommandPalette pending user action guard", () => {
     fireEvent.click(within(dialog3).getByRole("tab", { name: "全部" }));
     fireEvent.change(within(dialog3).getByRole("combobox"), { target: { value: "gateways" } });
     fireEvent.click(within(dialog3).getByRole("option", { name: /模型提供商与网关设置/ }));
-    expect(useAppStore.getState().settingsOpen).toBe(true);
-    expect(consumePendingSettingsDeepLink()).toEqual({ section: "general", subpath: "gateways" });
+    expect(useAppStore.getState()).toMatchObject({ modelsOpen: true, settingsOpen: false, commandPaletteOpen: false });
+    expect(consumePendingSettingsDeepLink()).toBeNull();
 
     view.unmount();
 
-    // Standalone SpotlightPage renders as main surface with all 7 scopes and also queues Gateways deep-link cleanly
+    // Standalone Spotlight still queues the Gateways deep link.
     render(<SpotlightPage standalone />);
     const main = screen.getByRole("main", { name: "全局 Spotlight 搜索" });
     expect(within(main).getAllByRole("tab")).toHaveLength(7);

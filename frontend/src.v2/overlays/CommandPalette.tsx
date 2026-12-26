@@ -22,7 +22,7 @@ import { sendChatMessage } from "../chat/sendChatMessage";
 import { toBackendPermissionMode } from "../protocol/permissions";
 import { buildRuntimeSlashPaletteItems, executeRuntimeSlashCommand } from "../lib/runtime-commands";
 import { buildInterruptCommand } from "../lib/interrupt-command";
-import { openSettings, publishSettingsDeepLink } from "../lib/settings-navigation";
+import { openSettings } from "../lib/settings-navigation";
 import { openCodeReview } from "../lib/code-review-navigation";
 import { openFeedbackDiagnosticsModal } from "../lib/feedback-diagnostics-navigation";
 import { openArtifactEditor } from "../lib/artifact-editor-navigation";
@@ -1153,10 +1153,7 @@ const CommandPaletteActions = ({
       label: locale === "en-US" ? "Model Providers & Gateways" : "模型提供商与网关设置",
       keywords: "gateways bedrock mantle runtime gcp vertex ai custom provider",
       group: "导航",
-      run: () => {
-        publishSettingsDeepLink({ section: "general", subpath: "gateways" });
-        openSettings("general");
-      },
+      run: () => openSettings("provider"),
     },
     ...runtimeSlashActions,
   ];
