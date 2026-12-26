@@ -173,3 +173,32 @@ async def test_code_mode_nested_search_errors_keep_the_script_result_contract(tm
     assert builder.export_snapshot() == before and len(results) == 1
     assert results[0][0] is call and results[0][1].tool_search_output is None
     assert results[0][1].is_error and event.data["is_error"] and not state.loaded_deferred_tools
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("search_first", [True, False])
+@pytest.mark.parametrize("snapshot", [True, False])
+async def test_interrupted_search_and_function_share_id_in_journal(tmp_path, search_first, snapshot):
+    _, search, _, ctx, _ = search_context(tmp_path)
+    args = {"query": "inspect records", "limit": 1}
+    tools = (await search.execute(args, context=ctx)).tool_search_output
+    assert tools
+    lookup = {"id": "shared", "name": "tool_search", "native_type": "tool_search_call", "arguments": args}
+    ordinary = {"id": "shared", "name": "inspect", "arguments": {"path": "one"}}
+    calls = [lookup, ordinary] if search_first else [ordinary, lookup]
+    message = {"role": "assistant", "content": "", "timestamp_ms": 123, "tool_calls": calls}
+    journal = ExecutionJournal("shared", base_dir=tmp_path / "journal")
+    if snapshot:
+        journal.append_lifecycle("snapshot", {"context_snapshot": {"history": [message]}})
+    else:
+        journal.append_lifecycle("provider_item_committed", {"message": message})
+    for call in reversed(calls):
+        journal.append_tool_use(call)
+        result = ({"tool_search_output": tools} if call is lookup else
+                  {"status": "cancelled", "content": "cancelled", "is_error": True})
+        journal.append_tool_result({"id": "shared", **result}, tool_name=call["name"])
+    recovered = ExecutionJournal("shared", base_dir=tmp_path / "journal").reconstruct_history()
+    assert [m["role"] for m in recovered] == ["assistant", "tool", "tool"]
+    assert recovered[0]["tool_calls"] == calls
+    assert recovered[1 if not search_first else 2]["tool_search_output"] == tools
+    assert recovered[1 if search_first else 2]["content"] == "cancelled"
