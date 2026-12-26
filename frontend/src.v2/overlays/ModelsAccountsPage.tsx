@@ -107,7 +107,14 @@ export const ModelsAccountsPage = memo(function ModelsAccountsPage() {
   }, []);
 
   useEffect(() => {
-    if (!active || !searchTarget) return;
+    if (!searchTarget) return;
+    if (!active) {
+      // ProviderTab stays mounted to retain drafts. End this visit's search so
+      // the same field can open again without replaying it on a direct visit.
+      const state = useAppStore.getState();
+      if (!state.modelsOpen) state.setModelsSearchTarget(null);
+      return;
+    }
     let highlight: HTMLElement | undefined;
     let timer: number;
     const locate = () => {
@@ -117,7 +124,9 @@ export const ModelsAccountsPage = memo(function ModelsAccountsPage() {
       for (let disclosure = target.closest("details"); disclosure; disclosure = disclosure.parentElement?.closest("details") ?? null) disclosure.open = true;
       highlight = target.closest<HTMLElement>(".settings-row, section") ?? target;
       highlight.classList.add("settings-search-highlight"); highlight.scrollIntoView?.({ block: "center" });
-      (target.matches("input, textarea, select, button") ? target : highlight.querySelector<HTMLElement>("input, textarea, select, button"))?.focus({ preventScroll: true });
+      // SelectMenu renders a hidden native select before its visible trigger.
+      const control = ':is(input, textarea, select, button):not([aria-hidden="true"], [type="hidden"], :disabled)';
+      (target.matches(control) ? target : highlight.querySelector<HTMLElement>(control))?.focus({ preventScroll: true });
       timer = window.setTimeout(() => highlight?.classList.remove("settings-search-highlight"), 2200); observer.disconnect();
     };
     const observer = new MutationObserver(locate);

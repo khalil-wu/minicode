@@ -12,7 +12,7 @@ vi.mock("./OfficialAgentsSettings", () => ({ OfficialAgentsSettings: () => <div>
 import { useAppStore } from "../stores";
 import type { LLMSettingsPayload } from "./settingsShared";
 const mocks = vi.hoisted(() => ({ load: vi.fn(), fetch: vi.fn(), command: vi.fn() }));
-vi.mock("../hooks/useWebSocket", () => ({ getWebSocket: () => ({ sessionId: "models-session" }) }));
+vi.mock("../hooks/useWebSocket", () => ({ getWebSocket: () => ({ sessionId: "models-session" }), subscribeWebSocketEvents: () => () => {} }));
 vi.mock("../protocol/api", async original => ({ ...await original<typeof import("../protocol/api")>(), fetchLLMSettings: mocks.load, fetchWithTimeout: mocks.fetch }));
 vi.mock("../protocol/ws-outbox", async original => ({ ...await original<typeof import("../protocol/ws-outbox")>(), sendClientCommand: mocks.command }));
 const payload: LLMSettingsPayload = { provider: "custom", active_model: "local-model", provider_history: [], custom: {
@@ -198,6 +198,68 @@ it.each([
   await waitFor(() => expect(document.activeElement).toBe(field));
   expect(field.closest(".settings-search-highlight")).toBe(field.closest(".settings-section"));
   expect(useAppStore.getState().draft).toBe("authored draft");
+});
+
+it.each([
+  ["接口地址", "接口地址", "http://127.0.0.1:9011/v1"],
+  ["听写模型", "转录模型", "draft-transcription"],
+])("reopens the same settings result %s after collapsing the detail and leaving with Escape", async (title, label, draft) => {
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({})));
+  mocks.fetch.mockImplementation(async () => Response.json({}));
+  const { SettingsCenter } = await import("./SettingsCenter");
+  render(<><PageHistoryOwner /><SettingsCenter /><ModelsAccountsPage /></>);
+  act(() => openSettings("general"));
+  const search = screen.getByRole("searchbox", { name: "搜索设置" });
+  fireEvent.change(search, { target: { value: title } });
+  const select = () => fireEvent.click(screen.getByRole("button", { name: `${title}，模型与账号` }));
+  select();
+  const input = await screen.findByRole("textbox", { name: label });
+  await waitFor(() => expect(document.activeElement).toBe(input));
+  fireEvent.change(input, { target: { value: draft } });
+  fireEvent.keyDown(input, { key: "Escape" });
+  expect(screen.queryByRole("textbox", { name: label })).toBeNull();
+  expect(useAppStore.getState().modelsOpen).toBe(true);
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  expect(useAppStore.getState()).toMatchObject({ settingsOpen: true, modelsOpen: false });
+  expect(screen.getByRole("searchbox", { name: "搜索设置" })).toHaveProperty("value", title);
+  select();
+  const reopened = await screen.findByRole("textbox", { name: label });
+  await waitFor(() => expect(document.activeElement).toBe(reopened));
+  expect(reopened).toHaveProperty("value", draft);
+  if (title === "听写模型") expect(reopened.closest("details")?.open).toBe(true);
+  expect(useAppStore.getState().draft).toBe("authored draft");
+});
+
+it("does not reopen a collapsed search result on a direct visit or discard a manual draft", async () => {
+  render(<><PageHistoryOwner /><ModelsAccountsPage /></>);
+  act(() => openModelsAccounts("接口地址"));
+  const url = await screen.findByRole("textbox", { name: "接口地址" });
+  fireEvent.keyDown(url, { key: "Escape" });
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(useAppStore.getState()).toMatchObject({ modelsOpen: false, modelsSearchTarget: null });
+
+  act(() => openModelsAccounts());
+  const edit = await screen.findByRole("button", { name: "编辑 Local gateway" });
+  await waitFor(() => expect(mocks.load).toHaveBeenCalledTimes(2));
+  expect(edit.getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByRole("textbox", { name: "接口地址" })).toBeNull();
+  fireEvent.click(edit);
+  const name = screen.getByRole("textbox", { name: "提供商显示名称" });
+  fireEvent.change(name, { target: { value: "Unsaved provider name" } });
+  fireEvent.click(screen.getByTestId("models-accounts-back-btn"));
+  act(() => openModelsAccounts());
+  await waitFor(() => expect(mocks.load).toHaveBeenCalledTimes(3));
+  expect(screen.getByRole("textbox", { name: "提供商显示名称" })).toBe(name);
+  expect(name).toHaveProperty("value", "Unsaved provider name");
+  expect(document.activeElement).not.toBe(screen.getByRole("textbox", { name: "接口地址" }));
+});
+
+it("opens the advanced network setting and focuses the visible menu trigger", async () => {
+  openModelsAccounts("网络连接");
+  render(<ModelsAccountsPage />);
+  const trigger = await screen.findByRole("button", { name: /^网络连接/ });
+  expect(trigger.closest("details")?.open).toBe(true);
+  await waitFor(() => expect(document.activeElement).toBe(trigger));
 });
 
 it("shares the full settings column and keeps the compact group spacing with long account names", async () => {
