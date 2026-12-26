@@ -189,20 +189,14 @@
   color: var(--state-danger);
 }
 
-.file-type-handlers-status-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px 14px;
-  font-size: var(--text-sm);
-  color: var(--text-secondary);
-}
-
 .file-type-handlers-loading {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  font-size: var(--text-chrome);
+  font-weight: 400;
+  line-height: calc(1.25 / .875);
+  color: var(--text-secondary);
 }
 
 .file-type-handlers-empty {

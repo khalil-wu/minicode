@@ -380,7 +380,7 @@ export const FileTypeHandlersTab = ({ active = true }: { active?: boolean }) => 
               </div>
             </div>
           ) : showCatalogLoading ? (
-            <div className="file-type-handlers-status-row" role="status">
+            <div className="settings-row" role="status">
               <span className="file-type-handlers-loading">
                 <LoaderCircle className="settings-spin" aria-hidden="true" />
                 <span>{formatMessage({ id: "settings.fileTypeHandlers.loading" })}</span>
