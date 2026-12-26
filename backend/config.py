@@ -980,6 +980,8 @@ def delete_llm_provider_history(
     if raw_provider.lower() in profiles:
         if not profile_id:
             profile_id = raw_provider.lower()
+        if profile_id not in profiles:
+            raise SettingsError("Saved provider configuration was not found.")
         provider = _normalize_provider(str(profiles[profile_id].get("provider") or "custom"))
     elif profile_id in profiles:
         provider = _normalize_provider(str(profiles[profile_id].get("provider") or raw_provider or "custom"))
@@ -1011,17 +1013,19 @@ def delete_llm_provider_history(
 
     next_history: list[dict[str, Any]] = []
     removed_history: list[dict[str, Any]] = []
-    has_explicit_profile_target = bool(
-        is_valid_provider_profile_id(profile_id)
-        and (
-            profile_id in profiles
-            or any(
-                isinstance(entry, dict)
-                and str(entry.get("profile_id") or "").strip().lower() == profile_id
-                for entry in raw_history
-            )
-        )
-    )
+    # Older built-in history rows use the provider name as their ID. Every
+    # other supplied ID must still identify a card under the settings lock.
+    has_explicit_profile_target = bool(profile_id and profile_id != provider)
+    if has_explicit_profile_target and target_profile is None and not any(
+        isinstance(entry, dict) and str(entry.get("profile_id") or "").strip().lower() == profile_id
+        for entry in raw_history
+    ):
+        # Legacy slots can have a projected ID before their first save. Never
+        # downgrade a stale ID to an endpoint-wide delete of its siblings.
+        target_profile = get_provider_profiles(settings_data, resolve_credentials=False).get(profile_id)
+        if (target_profile is None or target_profile["provider"] != provider
+                or _provider_key_scope(target_profile["base_url"]) != target_scope):
+            raise SettingsError("Saved provider configuration was not found.")
     for entry in raw_history:
         if not isinstance(entry, dict):
             continue
