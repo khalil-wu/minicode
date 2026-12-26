@@ -23,9 +23,12 @@ vi.mock("./SidebarRight", () => ({ SidebarRight: () => null }));
 vi.mock("./NativeVSCodeWorkbenchSash", () => ({ NativeVSCodeWorkbenchSash: () => <div data-testid="source-chat-sash" /> }));
 vi.mock("../chat/ChatPane", () => ({ ChatPane: ({ active }: { active: boolean }) => {
   const draft = useAppStore(state => state.draft);
+  const conversationId = useAppStore(state => state.conversationId);
+  const activeConversationDraftId = useAppStore(state => state.activeConversationDraftId);
   const sourceStyle = useCodeSourceThemeStyle();
-  // ComposerTextarea and RichComposerEditor both request focus during mount.
-  return <textarea autoFocus data-composer-input aria-label="Same MiniCode conversation" data-chat-active={String(active)} data-source-text={sourceStyle?.["--text-primary"]}
+  // ComposerTextarea and RichComposerEditor both request focus during mount
+  // and when the composer document key changes on conversation/draft switch.
+  return <textarea key={`${conversationId ?? ""}:${activeConversationDraftId ?? ""}`} autoFocus data-composer-input aria-label="Same MiniCode conversation" data-chat-active={String(active)} data-source-text={sourceStyle?.["--text-primary"]}
     value={draft} onChange={event => useAppStore.getState().setDraft(event.target.value)} />;
 } }));
 vi.mock("../hooks/useDesktopPreferences", () => ({ useDesktopPreferences: () => ({ preferences: { showBottomPanel: true }, error: "", update: vi.fn() }) }));
@@ -567,5 +570,41 @@ describe("production Code entry", () => {
     expect(sourceCallbacks.current.chatInputEpoch?.current).toBe(0);
     expect(remountedInput.value).toBe("draft across blurred remount");
     expect(useAppStore.getState().editorTabs[0].content).toBe("retained editor draft");
+  });
+
+  it("clears composer autofocus on conversation and draft switches while blurred and workbench owns input", () => {
+    useAppStore.setState({ conversationId: "code-conv-a", activeConversationDraftId: null,
+      pageNavigation: { activeRoot: "home", roots: {}, pending: null } });
+    render(<WorkbenchShell />);
+    expect(sourceCallbacks.current.chatInputEpoch?.current).toBe(0);
+    expect(chatInputOwner).not.toHaveBeenCalled();
+
+    const suppressFocusIn = (event: FocusEvent) => event.stopPropagation();
+    document.addEventListener("focusin", suppressFocusIn, true);
+    try {
+      act(() => useAppStore.setState({ conversationId: "code-conv-b", activeConversationDraftId: null }));
+      const switchedInput = screen.getByRole("textbox", { name: "Same MiniCode conversation" }) as HTMLTextAreaElement;
+      expect(document.activeElement).not.toBe(switchedInput);
+
+      act(() => useAppStore.setState({ conversationId: null, activeConversationDraftId: "draft-1" }));
+      const draftInput = screen.getByRole("textbox", { name: "Same MiniCode conversation" }) as HTMLTextAreaElement;
+      expect(document.activeElement).not.toBe(draftInput);
+    } finally {
+      document.removeEventListener("focusin", suppressFocusIn, true);
+    }
+
+    if (document.activeElement) fireEvent.focusIn(document.activeElement);
+    expect(chatInputOwner).not.toHaveBeenCalled();
+    expect(sourceCallbacks.current.chatInputEpoch?.current).toBe(0);
+    expect(useAppStore.getState().editorTabs[0].content).toBe("retained editor draft");
+
+    // Once chat actually owns input, switching conversations must preserve composer focus.
+    const activeInput = screen.getByRole("textbox", { name: "Same MiniCode conversation" });
+    act(() => activeInput.focus());
+    expect(chatInputOwner).toHaveBeenCalledWith("chat");
+    expect(sourceCallbacks.current.chatInputEpoch?.current).toBe(1);
+    act(() => useAppStore.setState({ conversationId: "code-conv-c", activeConversationDraftId: null }));
+    const nextInput = screen.getByRole("textbox", { name: "Same MiniCode conversation" });
+    expect(document.activeElement).toBe(nextInput);
   });
 });

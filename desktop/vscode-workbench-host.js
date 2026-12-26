@@ -2072,9 +2072,15 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     try { await raceOwner(executeOriginalContents(contents, script), owner.controller.signal); }
     catch { throw new Error(reveal ? "Unable to reveal the resource in the original Code Explorer." : "Unable to open the file in the original Code workbench."); }
     assertCurrent();
-    if (request.preserveFocus !== true && canRestoreFocus(win) && inputSurfaces.get(win) === inputAtOpen) {
-      setInputSurface(win, "workbench");
-      contents.focus();
+    if (request.preserveFocus !== true && inputSurfaces.get(win) === inputAtOpen) {
+      if (canRestoreFocus(win)) {
+        setInputSurface(win, "workbench");
+        contents.focus();
+      } else if (getInputSurface(win) === "workbench") {
+        // Defer workbench focus restoration until this blurred window regains
+        // OS focus, matching show()'s NativeHostService.onDidChangeFocus path.
+        owner.pendingFocusRestore = record;
+      }
     }
     return publicState(record);
   }
