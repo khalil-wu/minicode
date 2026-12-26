@@ -11,6 +11,11 @@ const REALTIME_LOCK_CHANNEL = "minicode.realtime.voice.lock";
 const REALTIME_LOCK_TTL_MS = 15_000;
 const REALTIME_WINDOW_OWNER = `rt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
+const normalizeOutputDeviceId = (deviceId?: string | null): string => {
+  const trimmed = typeof deviceId === "string" ? deviceId.trim() : "";
+  return !trimmed || trimmed === "default" ? "" : trimmed;
+};
+
 type RealtimeWindowLock = { ownerId: string; conversationId: string | null; updatedAt: number };
 
 type StartOptions = { transferId?: string; context?: string; signal?: AbortSignal; voice?: string };
@@ -29,6 +34,7 @@ export class RealtimeController {
   private listeners = new Set<() => void>();
   private generation = 0;
   private audio: RealtimeAudio | null = null;
+  private audioOpened = false;
   private releasingAudio: Promise<void> | null = null;
   private requested = false;
   private accepted = false;
@@ -39,6 +45,10 @@ export class RealtimeController {
   private activating: Promise<void> | null = null;
   private transferId: string | undefined;
   private unwatch: (() => void) | null = null;
+  private unwatchDeviceChange: (() => void) | null = null;
+  private outputSyncRunning = false;
+  private outputSyncDirty = false;
+  private outputSyncNeedsEnumerate = false;
   private lockChannel: BroadcastChannel | null = null;
   private lockHeartbeat: ReturnType<typeof setInterval> | null = null;
   private lockWatching = false;
@@ -149,7 +159,73 @@ export class RealtimeController {
     void work.finally(() => { if (this.activating === work) this.activating = null; });
     return work;
   }
+  private clearWatchers() {
+    this.audioOpened = false;
+    this.unwatch?.();
+    this.unwatch = null;
+    this.unwatchDeviceChange?.();
+    this.unwatchDeviceChange = null;
+    this.outputSyncDirty = false;
+    this.outputSyncNeedsEnumerate = false;
+  }
+
+  // Coalesced output-speaker synchronization matching Codex 26.1218.51550
+  // 420814.4a566ba72b.js VoiceRoom (preference updates + mediaDevices devicechange).
+  private scheduleOutputDeviceSync(generation: number, { enumerate }: { enumerate: boolean }) {
+    if (!this.audioOpened || generation !== this.generation || !this.audio) return;
+    if (this.state.phase !== "starting" && this.state.phase !== "active") return;
+    this.outputSyncDirty = true;
+    if (enumerate) this.outputSyncNeedsEnumerate = true;
+    if (this.outputSyncRunning) return;
+    this.outputSyncRunning = true;
+    void (async () => {
+      try {
+        while (
+          this.outputSyncDirty
+          && this.audioOpened
+          && generation === this.generation
+          && this.audio
+          && (this.state.phase === "starting" || this.state.phase === "active")
+        ) {
+          const checkDevices = this.outputSyncNeedsEnumerate;
+          this.outputSyncDirty = false;
+          this.outputSyncNeedsEnumerate = false;
+          const audio = this.audio;
+          const preferred = normalizeOutputDeviceId(useAppStore.getState().workbenchPreferences?.voiceOutputDeviceId);
+          if (!preferred) {
+            await audio.setOutputDevice?.("");
+            continue;
+          }
+          if (checkDevices && typeof navigator !== "undefined" && typeof navigator.mediaDevices?.enumerateDevices === "function") {
+            let devices: MediaDeviceInfo[];
+            try {
+              devices = await navigator.mediaDevices.enumerateDevices();
+            } catch {
+              continue;
+            }
+            if (!this.audioOpened || generation !== this.generation || this.audio !== audio || (this.state.phase !== "starting" && this.state.phase !== "active")) return;
+            if (this.outputSyncDirty) continue;
+            const available = devices.some(device => device.kind === "audiooutput" && device.deviceId === preferred);
+            const active = normalizeOutputDeviceId(audio.getOutputDeviceId?.());
+            if (available) {
+              if (active !== preferred) {
+                await audio.setOutputDevice?.(preferred, { fallbackToDefaultOnError: true });
+              }
+            } else if (active !== "") {
+              await audio.setOutputDevice?.("");
+            }
+            continue;
+          }
+          await audio.setOutputDevice?.(preferred, { fallbackToDefaultOnError: true });
+        }
+      } finally {
+        this.outputSyncRunning = false;
+      }
+    })();
+  }
+
   private async releaseAudio() {
+    this.audioOpened = false;
     if (this.releasingAudio) return this.releasingAudio;
     const audio = this.audio;
     if (!audio) return;
@@ -161,7 +237,7 @@ export class RealtimeController {
   private retire() {
     if (this.retiring) return this.retiring;
     this.generation++;
-    this.unwatch?.(); this.unwatch = null;
+    this.clearWatchers();
     this.requested = this.accepted = this.started = false;
     this.publish({ phase: "stopping", level: 0 });
     const claim = this.nativeClaim;
@@ -221,7 +297,14 @@ export class RealtimeController {
       this.publish({ conversationId });
       this.unwatch = useAppStore.subscribe((state, previous) => {
         if (this.state.phase === "starting" && (state.conversationId !== previous.conversationId
-          || state.pendingConversationSwitchId !== previous.pendingConversationSwitchId)) void this.stop();
+          || state.pendingConversationSwitchId !== previous.pendingConversationSwitchId)) {
+          void this.stop();
+          return;
+        }
+        if ((this.state.phase === "starting" || this.state.phase === "active")
+          && state.workbenchPreferences?.voiceOutputDeviceId !== previous.workbenchPreferences?.voiceOutputDeviceId) {
+          this.scheduleOutputDeviceSync(generation, { enumerate: false });
+        }
       });
       const voice = desktop()?.realtimeVoice;
       if (voice) {
@@ -233,20 +316,32 @@ export class RealtimeController {
       if (generation !== this.generation) return;
       const audio = new RealtimeAudio();
       this.audio = audio;
-      await audio.open(capability.inputSampleRate, useAppStore.getState().workbenchPreferences.microphoneId, (frame, level) => {
+      const initialPrefs = useAppStore.getState().workbenchPreferences;
+      const initialOutputDeviceId = normalizeOutputDeviceId(initialPrefs?.voiceOutputDeviceId);
+      await audio.open(capability.inputSampleRate, initialPrefs?.microphoneId ?? "", (frame, level) => {
         if (generation !== this.generation || this.state.phase !== "active" || this.state.microphoneMuted) return;
         if (!sendClientCommand({ type: "thread/realtime/appendAudio", threadId: conversationId, conversation_id: conversationId, audio: frame }, { silent: true })) {
           this.onTransportClosed();
           return;
         }
         this.publish({ level });
-      });
+      }, initialOutputDeviceId);
       if (generation !== this.generation) {
         if (this.audio === audio) await this.releaseAudio().catch(() => {});
         return;
       }
+      this.audioOpened = true;
       audio.setMicrophoneMuted(this.state.microphoneMuted);
       audio.setOutputMuted(this.state.outputMuted);
+      if (typeof navigator !== "undefined" && typeof navigator.mediaDevices?.addEventListener === "function") {
+        const onDeviceChange = () => this.scheduleOutputDeviceSync(generation, { enumerate: true });
+        navigator.mediaDevices.addEventListener("devicechange", onDeviceChange);
+        this.unwatchDeviceChange = () => navigator.mediaDevices.removeEventListener("devicechange", onDeviceChange);
+      }
+      const latestOutputDeviceId = normalizeOutputDeviceId(useAppStore.getState().workbenchPreferences?.voiceOutputDeviceId);
+      if (latestOutputDeviceId !== initialOutputDeviceId) {
+        this.scheduleOutputDeviceSync(generation, { enumerate: false });
+      }
       this.requested = true;
       let resolvedVoice = typeof options.voice === "string" && options.voice.trim() ? options.voice.trim() : "";
       if (!resolvedVoice) {
@@ -298,7 +393,7 @@ export class RealtimeController {
     if (this.stopping) return this.stopping;
     if (this.state.phase === "inactive") return Promise.resolve(true);
     this.generation++;
-    this.unwatch?.(); this.unwatch = null;
+    this.clearWatchers();
     this.publish({ phase: "stopping", level: 0 });
     const conversationId = this.state.conversationId;
     const requested = this.requested;
@@ -367,7 +462,7 @@ export class RealtimeController {
   onTransportClosed = () => {
     if (this.state.phase === "inactive") return;
     this.generation++;
-    this.unwatch?.(); this.unwatch = null;
+    this.clearWatchers();
     this.publish({ phase: "stopping", level: 0 });
     void this.releaseAudio().catch(() => {});
     void this.markStopping().catch(() => {});

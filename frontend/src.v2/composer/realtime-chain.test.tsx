@@ -13,19 +13,22 @@ import type { RealtimeAudioChunk, RealtimeCapability, RealtimeEvent, RealtimeIte
 const fixtures = vi.hoisted(() => ({
   send: vi.fn(() => true), awaitResult: vi.fn(), toast: vi.fn(),
   open: vi.fn(), close: vi.fn(), play: vi.fn(), microphone: vi.fn(), output: vi.fn(),
+  setOutputDevice: vi.fn(), getOutputDeviceId: vi.fn(() => ""),
   frames: null as null | ((frame: RealtimeAudioChunk, level: number) => void),
 }));
 vi.mock("../protocol/ws-outbox", async importOriginal => ({ ...await importOriginal<object>(),
   sendClientCommand: fixtures.send, sendClientCommandAwaitResult: fixtures.awaitResult }));
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: fixtures.toast }));
 vi.mock("./realtime-audio", () => ({ RealtimeAudio: class {
-  open = async (...args: [number, string, (frame: RealtimeAudioChunk, level: number) => void]) => {
+  open = async (...args: [number, string, (frame: RealtimeAudioChunk, level: number) => void, string?]) => {
     fixtures.frames = args[2]; await fixtures.open(...args);
   };
   close = fixtures.close;
   play = fixtures.play;
   setMicrophoneMuted = fixtures.microphone;
   setOutputMuted = fixtures.output;
+  setOutputDevice = fixtures.setOutputDevice;
+  getOutputDeviceId = fixtures.getOutputDeviceId;
   interruptOutput = vi.fn();
 } }));
 
@@ -42,11 +45,14 @@ beforeEach(() => {
   vi.clearAllMocks();
   fixtures.open.mockResolvedValue(undefined);
   fixtures.close.mockResolvedValue(undefined);
+  fixtures.setOutputDevice.mockResolvedValue(true);
+  fixtures.getOutputDeviceId.mockReturnValue("");
   fixtures.send.mockReturnValue(true);
   fixtures.awaitResult.mockImplementation(async (command: { type: string }) => success(command.type));
   useAppStore.setState({ conversationId: "A", conversationMessages: {}, messages: [], isStreaming: false,
     isConnected: true, draft: "", attachments: [], selectedMentions: [], quotedMessage: null, goalMode: false,
-    pendingConversationCreateId: null, pendingConversationSwitchId: null, runtimeCapabilities: { realtime: capability } });
+    pendingConversationCreateId: null, pendingConversationSwitchId: null, runtimeCapabilities: { realtime: capability },
+    workbenchPreferences: { ...useAppStore.getState().workbenchPreferences, microphoneId: "", voiceOutputDeviceId: "" } });
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
@@ -359,5 +365,297 @@ describe("W5FE1-01: realtime controller resilience and mute sync", () => {
     } finally {
       window.__MINICODE_RUNTIME__ = prevRuntime;
     }
+  });
+});
+
+describe("realtime output speaker routing (Codex 26.1218 169865 / 420814 / 145476)", () => {
+  function setupSilentAudioMocks(options: { supportsSetSinkId?: boolean; setSinkId?: ReturnType<typeof vi.fn> } = {}) {
+    const stopTrack = vi.fn();
+    const fakeStream = {
+      getTracks: () => [{ stop: stopTrack }],
+      getAudioTracks: () => [{ enabled: true, stop: stopTrack }],
+    } as unknown as MediaStream;
+    const getUserMedia = vi.fn().mockResolvedValue(fakeStream);
+    Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia } });
+
+    const setSinkId = options.setSinkId ?? vi.fn(async () => {});
+    const resume = vi.fn(async () => {});
+    const close = vi.fn(async () => {});
+    const callOrder: string[] = [];
+    const wrappedSetSinkId = vi.fn(async (id: string) => {
+      callOrder.push(`setSinkId:${id}`);
+      return setSinkId(id);
+    });
+    const wrappedResume = vi.fn(async () => {
+      callOrder.push("resume");
+      return resume();
+    });
+    const origAC = globalThis.AudioContext;
+    const origAWN = globalThis.AudioWorkletNode;
+    class SilentAudioContext {
+      sampleRate = 24000;
+      state = "running";
+      currentTime = 0;
+      destination = {};
+      audioWorklet = { addModule: vi.fn(async () => {}) };
+      createGain() { return { gain: { value: 1 }, connect: vi.fn(), disconnect: vi.fn() }; }
+      createMediaStreamSource() { return { connect: vi.fn(), disconnect: vi.fn() }; }
+      createBuffer(channels: number, frames: number) {
+        return {
+          duration: frames / 24000,
+          getChannelData: () => new Float32Array(frames),
+          numberOfChannels: channels,
+        };
+      }
+      createBufferSource() {
+        return { buffer: null, onended: null, connect: vi.fn(), disconnect: vi.fn(), start: vi.fn(), stop: vi.fn() };
+      }
+      resume = wrappedResume;
+      close = vi.fn(async () => { this.state = "closed"; await close(); });
+      constructor() {
+        if (options.supportsSetSinkId !== false) {
+          (this as unknown as { setSinkId: typeof wrappedSetSinkId }).setSinkId = wrappedSetSinkId;
+        }
+      }
+    }
+    vi.stubGlobal("AudioContext", SilentAudioContext);
+    vi.stubGlobal("AudioWorkletNode", class {
+      port = { onmessage: null };
+      connect = vi.fn();
+      disconnect = vi.fn();
+    });
+    return {
+      setSinkId: wrappedSetSinkId,
+      resume: wrappedResume,
+      close,
+      stopTrack,
+      callOrder,
+      restore: () => {
+        vi.stubGlobal("AudioContext", origAC);
+        vi.stubGlobal("AudioWorkletNode", origAWN);
+      },
+    };
+  }
+
+  it("applies selected output device before resume, leaves default untouched, and handles unsupported AudioContext", async () => {
+    const { RealtimeAudio } = await vi.importActual<typeof import("./realtime-audio")>("./realtime-audio");
+
+    const selectedMock = setupSilentAudioMocks();
+    try {
+      const audio = new RealtimeAudio();
+      await audio.open(24000, "", () => {}, "spk-usb");
+      expect(selectedMock.setSinkId).toHaveBeenCalledWith("spk-usb");
+      expect(selectedMock.callOrder).toEqual(["setSinkId:spk-usb", "resume"]);
+      expect(audio.getOutputDeviceId()).toBe("spk-usb");
+      audio.play(frame);
+      await audio.close();
+      expect(audio.getOutputDeviceId()).toBe("");
+    } finally {
+      selectedMock.restore();
+    }
+
+    const defaultMock = setupSilentAudioMocks();
+    try {
+      const audio = new RealtimeAudio();
+      await audio.open(24000, "", () => {}, "default");
+      expect(defaultMock.setSinkId).not.toHaveBeenCalled();
+      expect(audio.getOutputDeviceId()).toBe("");
+      await audio.close();
+    } finally {
+      defaultMock.restore();
+    }
+
+    const unsupportedMock = setupSilentAudioMocks({ supportsSetSinkId: false });
+    try {
+      const audio = new RealtimeAudio();
+      await audio.open(24000, "", () => {}, "spk-usb");
+      expect(audio.getOutputDeviceId()).toBe("");
+      expect(await audio.setOutputDevice("spk-2")).toBe(false);
+      await audio.close();
+    } finally {
+      unsupportedMock.restore();
+    }
+  });
+
+  it("falls back to system default on unavailable speaker at open and during live switch, and guards post-close calls", async () => {
+    const { RealtimeAudio } = await vi.importActual<typeof import("./realtime-audio")>("./realtime-audio");
+
+    const openFail = vi.fn(async (id: string) => {
+      if (id === "spk-missing") throw new DOMException("Speaker not found", "NotFoundError");
+    });
+    const openMock = setupSilentAudioMocks({ setSinkId: openFail });
+    try {
+      const audio = new RealtimeAudio();
+      await audio.open(24000, "", () => {}, "spk-missing");
+      expect(openMock.setSinkId).toHaveBeenCalledWith("spk-missing");
+      expect(openMock.resume).toHaveBeenCalledOnce();
+      expect(audio.getOutputDeviceId()).toBe("");
+
+      // Switch to available speaker, then to unavailable speaker (falls back to ""), then switch back to default.
+      expect(await audio.setOutputDevice("spk-usb")).toBe(true);
+      expect(audio.getOutputDeviceId()).toBe("spk-usb");
+      expect(await audio.setOutputDevice("spk-missing", { fallbackToDefaultOnError: true })).toBe(false);
+      expect(openMock.setSinkId).toHaveBeenLastCalledWith("");
+      expect(audio.getOutputDeviceId()).toBe("");
+
+      // After close, setOutputDevice is a safe no-op.
+      await audio.close();
+      openMock.setSinkId.mockClear();
+      expect(await audio.setOutputDevice("spk-usb")).toBe(false);
+      expect(openMock.setSinkId).not.toHaveBeenCalled();
+    } finally {
+      openMock.restore();
+    }
+  });
+
+  it("wires voiceOutputDeviceId from store on start, startup race, live switch, devicechange disconnect/reconnect, and teardown", async () => {
+    let activeSink = "";
+    fixtures.setOutputDevice.mockImplementation(async (deviceId: string) => {
+      activeSink = !deviceId || deviceId === "default" ? "" : deviceId;
+      return true;
+    });
+    fixtures.getOutputDeviceId.mockImplementation(() => activeSink);
+
+    let deviceChangeHandler: (() => void) | null = null;
+    const addEventListener = vi.fn((event: string, listener: () => void) => {
+      if (event === "devicechange") deviceChangeHandler = listener;
+    });
+    const removeEventListener = vi.fn((event: string, listener: () => void) => {
+      if (event === "devicechange" && deviceChangeHandler === listener) deviceChangeHandler = null;
+    });
+    let availableOutputs: Array<{ kind: string; deviceId: string; label: string }> = [
+      { kind: "audiooutput", deviceId: "default", label: "Default" },
+      { kind: "audiooutput", deviceId: "spk-usb", label: "USB DAC" },
+    ];
+    const enumerateDevices = vi.fn(async () => availableOutputs);
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { addEventListener, removeEventListener, enumerateDevices },
+    });
+
+    // Startup race: initial preference is spk-init, changed to spk-usb while open() is still pending.
+    let finishOpen!: () => void;
+    fixtures.open.mockImplementationOnce(async (_rate: number, _mic: string, _onFrame: unknown, outputId?: string) => {
+      activeSink = outputId ?? "";
+      await new Promise<void>(resolve => { finishOpen = resolve; });
+    });
+    useAppStore.setState({
+      workbenchPreferences: { ...useAppStore.getState().workbenchPreferences, voiceOutputDeviceId: "spk-init" },
+    });
+
+    const controller = new RealtimeController();
+    const starting = controller.start(capability);
+    await waitFor(() => expect(fixtures.open).toHaveBeenCalledOnce());
+    expect(fixtures.open.mock.calls[0][3]).toBe("spk-init");
+
+    useAppStore.setState({
+      workbenchPreferences: { ...useAppStore.getState().workbenchPreferences, voiceOutputDeviceId: "spk-usb" },
+    });
+    finishOpen();
+    await starting;
+    controller.handleEvent(started);
+    await waitFor(() => expect(fixtures.setOutputDevice).toHaveBeenCalledWith("spk-usb", { fallbackToDefaultOnError: true }));
+    expect(activeSink).toBe("spk-usb");
+    expect(addEventListener).toHaveBeenCalledWith("devicechange", expect.any(Function));
+
+    // Unplug spk-usb -> devicechange falls back to system default "".
+    fixtures.setOutputDevice.mockClear();
+    availableOutputs = [{ kind: "audiooutput", deviceId: "default", label: "Default" }];
+    deviceChangeHandler!();
+    await waitFor(() => expect(fixtures.setOutputDevice).toHaveBeenCalledWith(""));
+    expect(activeSink).toBe("");
+
+    // Replug spk-usb -> devicechange restores preferred spk-usb.
+    fixtures.setOutputDevice.mockClear();
+    availableOutputs = [
+      { kind: "audiooutput", deviceId: "default", label: "Default" },
+      { kind: "audiooutput", deviceId: "spk-usb", label: "USB DAC" },
+    ];
+    deviceChangeHandler!();
+    await waitFor(() => expect(fixtures.setOutputDevice).toHaveBeenCalledWith("spk-usb", { fallbackToDefaultOnError: true }));
+    expect(activeSink).toBe("spk-usb");
+
+    // Live switch to system default "" via store.
+    fixtures.setOutputDevice.mockClear();
+    useAppStore.setState({
+      workbenchPreferences: { ...useAppStore.getState().workbenchPreferences, voiceOutputDeviceId: "" },
+    });
+    await waitFor(() => expect(fixtures.setOutputDevice).toHaveBeenCalledWith(""));
+    expect(activeSink).toBe("");
+
+    // Stop unsubscribes devicechange and store listener.
+    await controller.stop();
+    expect(removeEventListener).toHaveBeenCalledWith("devicechange", expect.any(Function));
+    expect(deviceChangeHandler).toBeNull();
+    fixtures.setOutputDevice.mockClear();
+    useAppStore.setState({
+      workbenchPreferences: { ...useAppStore.getState().workbenchPreferences, voiceOutputDeviceId: "spk-usb" },
+    });
+    await Promise.resolve();
+    expect(fixtures.setOutputDevice).not.toHaveBeenCalled();
+  });
+
+  it("coalesces rapid live output switches and cancels in-flight devicechange sync on transport close", async () => {
+    let activeSink = "";
+    let releaseFirstSwitch!: () => void;
+    let calls = 0;
+    fixtures.setOutputDevice.mockImplementation(async (deviceId: string) => {
+      calls++;
+      if (calls === 1) {
+        await new Promise<void>(resolve => { releaseFirstSwitch = resolve; });
+      }
+      activeSink = !deviceId || deviceId === "default" ? "" : deviceId;
+      return true;
+    });
+    fixtures.getOutputDeviceId.mockImplementation(() => activeSink);
+
+    let deviceChangeHandler: (() => void) | null = null;
+    let resolveEnumerate!: (devices: Array<{ kind: string; deviceId: string; label: string }>) => void;
+    const addEventListener = vi.fn((event: string, listener: () => void) => {
+      if (event === "devicechange") deviceChangeHandler = listener;
+    });
+    const removeEventListener = vi.fn((event: string, listener: () => void) => {
+      if (event === "devicechange" && deviceChangeHandler === listener) deviceChangeHandler = null;
+    });
+    const enumerateDevices = vi.fn(() => new Promise<Array<{ kind: string; deviceId: string; label: string }>>(resolve => {
+      resolveEnumerate = resolve;
+    }));
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { addEventListener, removeEventListener, enumerateDevices },
+    });
+
+    const controller = new RealtimeController();
+    await controller.start(capability);
+    controller.handleEvent(started);
+
+    // Burst three output switches while the first is in flight: spk-2 is coalesced out, spk-3 wins cleanly.
+    useAppStore.setState({
+      workbenchPreferences: { ...useAppStore.getState().workbenchPreferences, voiceOutputDeviceId: "spk-1" },
+    });
+    await waitFor(() => expect(fixtures.setOutputDevice).toHaveBeenCalledTimes(1));
+    useAppStore.setState({
+      workbenchPreferences: { ...useAppStore.getState().workbenchPreferences, voiceOutputDeviceId: "spk-2" },
+    });
+    useAppStore.setState({
+      workbenchPreferences: { ...useAppStore.getState().workbenchPreferences, voiceOutputDeviceId: "spk-3" },
+    });
+    expect(fixtures.setOutputDevice).toHaveBeenCalledTimes(1);
+    releaseFirstSwitch();
+    await waitFor(() => expect(fixtures.setOutputDevice).toHaveBeenCalledTimes(2));
+    expect(fixtures.setOutputDevice.mock.calls.map(call => call[0])).toEqual(["spk-1", "spk-3"]);
+    expect(activeSink).toBe("spk-3");
+
+    // In-flight devicechange enumeration must not touch setOutputDevice after transport closes.
+    fixtures.setOutputDevice.mockClear();
+    deviceChangeHandler!();
+    await waitFor(() => expect(enumerateDevices).toHaveBeenCalledOnce());
+    controller.onTransportClosed();
+    expect(removeEventListener).toHaveBeenCalledWith("devicechange", expect.any(Function));
+    expect(deviceChangeHandler).toBeNull();
+    resolveEnumerate([{ kind: "audiooutput", deviceId: "default", label: "Default" }]);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(fixtures.setOutputDevice).not.toHaveBeenCalled();
   });
 });
