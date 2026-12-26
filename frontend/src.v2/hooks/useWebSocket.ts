@@ -898,8 +898,8 @@ export const useWebSocketConnection = () => {
 
       ws.addEventListener("open", () => {
         if (!alive || ref.current !== ws) return;
-        const wasReconnect = hasConnectedOnce || reconnectAttempt.current > 0;
-        announceReconnectAfterRecovery = wasReconnect && !resyncCloseSeen;
+        // A cold sidecar can require several attempts before its first session is ready.
+        announceReconnectAfterRecovery = hasConnectedOnce && !resyncCloseSeen;
 
         const state = useAppStore.getState();
         const restoreConversationId = conversationIdForSessionRestore(state);
