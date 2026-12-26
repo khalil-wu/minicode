@@ -106,13 +106,16 @@ async def delete_provider_history(
             nonlocal config
             config = reload_application_config(load_config, revoke_destinations=revoked_endpoints)
 
+        payload = request.model_dump(exclude_unset=True)
         saved = delete_llm_provider_history(
-            request.model_dump(exclude_unset=True),
+            payload,
             after_publish=reload_config,
             revoked_endpoints=revoked_endpoints,
         )
     except SettingsError as exc:
-        raise LLMSettingsServiceError(str(exc), status_code=404) from exc
+        # A replacement depends on the current default and both saved cards.
+        status = 409 if "replacement_profile_id" in payload else 404
+        raise LLMSettingsServiceError(str(exc), status_code=status) from exc
     return SettingsMutationResult(saved, config=config)
 
 
