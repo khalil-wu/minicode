@@ -21,6 +21,7 @@ import {
   subscribeGitBasedReviewEnabled,
 } from "../protocol/git-preferences";
 import { desktop } from "../desktop/runtime";
+import { isMacDesktop } from "../desktop/platform";
 import { normalizeArtifactContentState } from "../lib/artifact-projection";
 import { buildApprovalResponseCommand } from "../protocol/prompt-responses";
 import {
@@ -385,7 +386,9 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
   appMode: "cowork" as const,
   codeModeAutoCollapsedLeftSidebar: false,
   workbenchLayout: readLS(LS.layout.workbench) === "tabs" ? "tabs" : "split",
-  rightStackTab: "tasks" as const,
+  // Match the native titlebar's empty-strip action on cold start. The
+  // window/draft layout in stores/index.ts still takes precedence.
+  rightStackTab: isMacDesktop() && readLS(LS.layout.rightOpen) === "1" ? "newtab" : "tasks",
   rightStackTabLocked: false,
   focusedSubagentId: null,
   focusedSubagentRequest: null,
