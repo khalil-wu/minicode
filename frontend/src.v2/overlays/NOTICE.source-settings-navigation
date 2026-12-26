@@ -86,3 +86,20 @@ Native page background, ChatGPT 26.1218.51550
   While settings is open the workspace is hidden, so the native frame
   behind both navigation columns supplies their common theme color.
   Other window layouts keep the standalone sidebar background.
+
+Full-page settings search spacing, ChatGPT 26.1218.51550
+  /Applications/ChatGPT.app/Contents/Resources/webview.asar, webview/assets/
+  UTF-16 offsets. webview/index.html at 2542 orders the base layer
+  before components so the header margins survive the global reset.
+  In async/133961.20573d6ada.js at 45826 and 47604 the
+  Back link has mb-2 and precedes the data-sidebar-header-search row.
+  R9i0.i in async/400763.e2c54e7bfb.js calls EzPn.j in
+  async/509236.9d5822ab29.js at 14252774. Its column gap uses
+  --sidebar-navigation-header-gap. In c1686baad7bb.css at 793756 the
+  Electron app frame sets that gap to 8px in addition to mb-2.
+  async/7132d46ae795.css at 19660 gives the search row another 8px
+  below it, before the scrolling list's own 4px top padding.
+  SettingsCenter keeps the extra gap on the adjacent Back and search
+  controls. When MiniCode places a separate host picker below search,
+  that picker already provides the bottom inset. The standalone shortcuts
+  dialog does not use this navigation header.

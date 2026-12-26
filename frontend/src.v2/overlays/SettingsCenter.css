@@ -120,7 +120,6 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-workspace-sid
 .settings-navigation-header { display: flex; flex-direction: column; flex-shrink: 0; padding-inline: 8px; }
 .settings-navigation-header > .settings-back-button { margin-bottom: 8px; }
 .settings-back-button:dir(rtl) svg { transform: rotate(180deg); }
-.settings-workspace .settings-navigation-header > .settings-search { margin-bottom: 0; }
 .settings-navigation-header > .settings-search input::placeholder { color: var(--settings-nav-tertiary); }
 .settings-integration-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 40px; }
 .settings-integration-tabs { position: relative; display: inline-flex; flex: 0 1 auto; min-width: 0; max-width: 100%; align-items: center; gap: 2px; margin: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
@@ -184,6 +183,11 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
   color: var(--text-secondary);
   box-shadow: none;
 }
+
+.settings-workspace .settings-navigation-header > .settings-search { margin-bottom: 0; }
+/* The native header gap follows Back. A separate host picker already has its own padding. */
+:root[data-minicode-window-type="electron"] .settings-navigation-header > .settings-back-button + .settings-search { margin-top: 8px; }
+:root[data-minicode-window-type="electron"] .settings-navigation-header > .settings-search:last-child { margin-bottom: 8px; }
 
 .settings-search input {
   min-width: 0;
