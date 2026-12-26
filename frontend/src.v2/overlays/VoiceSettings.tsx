@@ -135,8 +135,9 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
   const microphoneSupported = Boolean(navigator.mediaDevices?.enumerateDevices);
   const defaultMicrophone = devices.find(device => device.deviceId === "default");
   const microphones = devices.filter(device => device.deviceId !== "default");
+  // Match Codex 86746.29b39dbf81.js qNoS.G: skip "default" and "communications" aliases.
   const matchedDefaultMicrophone = defaultMicrophone?.groupId
-    ? microphones.find(device => device.groupId && device.groupId === defaultMicrophone.groupId && device.label.trim())
+    ? microphones.find(device => device.deviceId !== "communications" && device.groupId && device.groupId === defaultMicrophone.groupId && device.label.trim())
     : undefined;
   const defaultMicrophoneName = (matchedDefaultMicrophone?.label ?? defaultMicrophone?.label?.replace(/^(?:Default|默认)\s*[-—]\s*/i, "") ?? "").trim();
   const selectedMicrophone = devices.find(device => device.deviceId === settings.microphoneId);
@@ -144,25 +145,61 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
   const microphoneDescription = !settings.microphoneId && defaultMicrophoneName ? defaultMicrophoneName : undefined;
   const microphoneLoading = devicesLoading || microphoneAccessPending;
   const microphoneError = microphoneAccessError || deviceError;
+  const mountedRef = useRef(true);
+  const activeRef = useRef(effectiveActive);
+  activeRef.current = effectiveActive;
+  const deviceRequestSeq = useRef(0);
+  const accessRequestSeq = useRef(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      deviceRequestSeq.current += 1;
+      accessRequestSeq.current += 1;
+    };
+  }, []);
+  useEffect(() => {
+    if (!effectiveActive) {
+      deviceRequestSeq.current += 1;
+      accessRequestSeq.current += 1;
+      setDevicesLoading(false);
+      setMicrophoneAccessPending(false);
+    }
+  }, [effectiveActive]);
   const refreshMicrophones = useCallback(async () => {
+    const requestId = ++deviceRequestSeq.current;
     setDevicesLoading(true); setDeviceError("");
     try {
       const items = await navigator.mediaDevices.enumerateDevices();
+      if (!mountedRef.current || !activeRef.current || deviceRequestSeq.current !== requestId) return;
       setDevices(items.filter(device => device.kind === "audioinput" && device.deviceId.length > 0));
       setSpeakers(items.filter(device => device.kind === "audiooutput" && device.deviceId.length > 0));
-    } catch (reason) { setDeviceError(reason instanceof Error ? reason.message : String(reason)); }
-    finally { setDevicesLoading(false); }
+    } catch (reason) {
+      if (!mountedRef.current || !activeRef.current || deviceRequestSeq.current !== requestId) return;
+      setDeviceError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      if (mountedRef.current && deviceRequestSeq.current === requestId) setDevicesLoading(false);
+    }
   }, []);
   const requestMicrophoneAccess = async () => {
+    const accessId = ++accessRequestSeq.current;
     setMicrophoneAccessPending(true); setMicrophoneAccessError("");
     let stream: MediaStream | undefined;
     try {
       try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
-      catch (reason) { setMicrophoneAccessError(reason instanceof Error ? reason.message : String(reason)); }
-      await refreshMicrophones();
+      catch (reason) {
+        if (mountedRef.current && activeRef.current && accessRequestSeq.current === accessId) {
+          setMicrophoneAccessError(reason instanceof Error ? reason.message : String(reason));
+        }
+      }
+      if (mountedRef.current && activeRef.current && accessRequestSeq.current === accessId) {
+        await refreshMicrophones();
+      }
     } finally {
       stream?.getTracks().forEach(track => track.stop());
-      setMicrophoneAccessPending(false);
+      if (mountedRef.current && accessRequestSeq.current === accessId) {
+        setMicrophoneAccessPending(false);
+      }
     }
   };
 
@@ -252,7 +289,7 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
   const defaultSpeaker = speakers.find(device => device.deviceId === "default");
   const speakerOptions = speakers.filter(device => device.deviceId !== "default");
   const matchedDefaultSpeaker = defaultSpeaker?.groupId
-    ? speakerOptions.find(device => device.groupId && device.groupId === defaultSpeaker.groupId && device.label.trim())
+    ? speakerOptions.find(device => device.deviceId !== "communications" && device.groupId && device.groupId === defaultSpeaker.groupId && device.label.trim())
     : undefined;
   const defaultSpeakerName = (matchedDefaultSpeaker?.label ?? defaultSpeaker?.label?.replace(/^(?:Default|默认)\s*[-—]\s*/i, "") ?? "").trim();
   const speakerDescription = !settings.voiceOutputDeviceId && defaultSpeakerName ? defaultSpeakerName : undefined;
@@ -290,7 +327,7 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
   return <><div className="voice-settings-page">
     <section className="settings-group"><h3 className="settings-group-title">{tr("常规")}</h3><div className="settings-card">
       <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{tr("麦克风")}</div><div className="settings-row-description">{tr(microphoneSupported ? "用于语音聊天和听写" : "当前设备不支持选择麦克风。")}</div></div>
-        <div className="settings-row-control voice-settings-device"><SelectMenu ariaLabel={tr("麦克风设备")} className="settings-select" align="end" menuWidth={240} value={settings.microphoneId} selectedLabel={microphoneLabel} selectedDescription={microphoneDescription} optionDescriptions={defaultMicrophoneName ? { "": defaultMicrophoneName } : undefined} disabled={!microphoneSupported || !active} onValueChange={value => update({ microphoneId: value })}
+        <div className="settings-row-control voice-settings-device"><SelectMenu ariaLabel={tr("麦克风设备")} className="settings-select" popoverClassName="voice-settings-device-popover" align="end" menuWidth={240} value={settings.microphoneId} selectedLabel={microphoneLabel} selectedDescription={microphoneDescription} optionDescriptions={defaultMicrophoneName ? { "": defaultMicrophoneName } : undefined} disabled={!microphoneSupported || !active} onValueChange={value => update({ microphoneId: value })}
           onOpen={active ? () => void requestMicrophoneAccess() : undefined}
           status={microphoneLoading ? <div className="voice-microphone-message voice-microphone-loading" role="status"><span className="settings-refresh-spinner"><SettingsSourceIcon icon="spinner" size={12} /></span>{tr("正在加载麦克风")}</div>
             : microphoneError ? <div className="voice-microphone-message voice-microphone-error" role="alert"><span>{tr("无法加载麦克风")}</span><span>{microphoneError}</span></div>
@@ -608,6 +645,7 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
           <SelectMenu
             ariaLabel={locale === "en-US" ? "Output speaker" : "输出扬声器"}
             className="settings-select"
+            popoverClassName="voice-settings-device-popover"
             align="end"
             menuWidth={240}
             value={settings.voiceOutputDeviceId}

@@ -34,8 +34,24 @@
   flex-shrink: 0;
   color: var(--codex-text-foreground-tertiary, light-dark(#1a1c1f7e, #ffffff7f));
 }
-.settings-row-control.voice-settings-device { display: flex; align-items: center; flex-wrap: nowrap; }
-.voice-settings-device .mc-select-menu { min-width: 0; }
+/* Match Codex 182679.127b0c668f.js CqHs.i / AWNZ.ic control bounds (max-w-full,
+   min(160px, 40cqw), 24px gap-6) with no invented percentage cap. Allow this
+   device control to shrink while the row copy keeps its natural width so 120+
+   char labels cannot collapse the label or overflow the row/viewport. */
+.voice-settings-page .settings-row:has(> .voice-settings-device) > .settings-row-copy {
+  flex: 1 0 auto;
+  max-width: calc(100% - min(160px, 40cqw) - 24px);
+}
+.settings-row-control.voice-settings-device {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  flex-shrink: 1;
+  min-width: min(160px, 40cqw);
+  max-width: 100%;
+}
+.voice-settings-device .mc-select-menu { min-width: 0; max-width: 100%; }
+.voice-settings-device .mc-select-trigger { min-width: 0; }
 /* 86746.29b39dbf81.js qdiN.M renders the default label and secondary device name
    inline inside a single truncated run (.truncate + .ms-1.text-xs.text-secondary)
    so both share the 13px/18px typographic baseline. */
@@ -59,6 +75,12 @@
   color: var(--text-secondary);
   font-size: var(--text-xs);
   line-height: calc(1 / .75);
+}
+/* 86746.29b39dbf81.js qdiN.M renders the default device name inside a min-w-0 block
+   below the option label; allow unbroken 120+ char names to wrap inside the 240px menu. */
+.voice-settings-device-popover .mc-select-option-copy small {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .voice-history-title:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .voice-microphone-message { padding: 12px 8px; color: var(--text-secondary); font-size: var(--text-chrome); line-height: var(--leading-snug); overflow-wrap: anywhere; }
