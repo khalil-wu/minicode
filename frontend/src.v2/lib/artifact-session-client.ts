@@ -1933,14 +1933,34 @@ export const artifactSessionClient = {
 
   async exportSession(
     sessionId: string,
-    format: "xlsx" | "pptx" | "html" | "json",
+    format: "xlsx" | "pptx" | "html" | "json" | "csv" | "tsv",
+    sheetId?: string,
   ): Promise<ArtifactSessionExportResult> {
     const api = desktop()?.artifactSession;
     if (api && typeof api.export === "function") {
-      return api.export({ sessionId, format });
+      return api.export({ sessionId, format, ...(sheetId !== undefined ? { sheetId } : {}) });
     }
     const session = localSessions.get(sessionId);
     if (!session) throw new Error(`Artifact session not found: ${sessionId}`);
+    if (format === "csv" || format === "tsv") {
+      if (session.artifactType !== "spreadsheet") throw new Error("Expected a spreadsheet session.");
+      const wb = session.state as SpreadsheetArtifactState;
+      const sheet = sheetId == null
+        ? wb.sheets.find((s) => s.id === wb.activeSheetId) || wb.sheets[0]
+        : wb.sheets.find((s) => s.id === sheetId);
+      if (!sheet) throw new Error("Target sheet not found.");
+      const tsv = format === "tsv";
+      const bytes = new TextEncoder().encode(exportSheetToCsv(sheet, tsv ? "\t" : ","));
+      return {
+        sessionId,
+        artifactType: session.artifactType,
+        format,
+        mimeType: tsv ? "text/tab-separated-values;charset=utf-8" : "text/csv;charset=utf-8",
+        revision: session.revision,
+        sizeBytes: bytes.byteLength,
+        dataBase64: bytesToBase64(bytes),
+      };
+    }
     if (format === "xlsx" && session.artifactType === "spreadsheet") {
       const bytes = buildXlsxBytesFromState(session.state as SpreadsheetArtifactState);
       return {

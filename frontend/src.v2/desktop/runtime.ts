@@ -1505,7 +1505,8 @@ export interface ArtifactSessionApplyOpsResult<TState = unknown> {
 
 export interface ArtifactSessionExportPayload {
   sessionId: string;
-  format?: "xlsx" | "pptx" | "html" | "json";
+  format?: "xlsx" | "pptx" | "html" | "json" | "csv" | "tsv";
+  sheetId?: string;
 }
 
 export interface ArtifactSessionExportResult {
