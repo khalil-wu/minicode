@@ -171,6 +171,11 @@ export function CodeWorkspaceFrame() {
   // An overlapping chat menu must keep its own consumer active while the
   // native view yields; making chat inactive would dismiss that same menu.
   const chatVisible = chatOpen && shellVisible;
+  const chatInputEpoch = useRef(0);
+  const markChatInput = useCallback(() => {
+    chatInputEpoch.current++;
+    void desktop()?.vscodeWorkbench?.setInputSurface("chat").catch(() => {});
+  }, []);
   const wasChatOpen = useRef(chatOpen);
   useLayoutEffect(() => {
     const region = chatRegion.current;
@@ -180,13 +185,15 @@ export function CodeWorkspaceFrame() {
     region.inert = !chatVisible;
     // VS Code ToggleChatAction focuses the input only on explicit reveal.
     // Keep the editor's focus on startup, resize and overlay dismissal.
-    if (opened && chatVisible) region.querySelector<HTMLElement>("[data-composer-input]")?.focus({ preventScroll: true });
-  }, [chatOpen, chatVisible]);
-  const chatInputEpoch = useRef(0);
-  const markChatInput = () => {
-    chatInputEpoch.current++;
-    void desktop()?.vscodeWorkbench?.setInputSurface("chat").catch(() => {});
-  };
+    if (!opened || !chatVisible) return;
+    const input = region.querySelector<HTMLElement>("[data-composer-input]");
+    if (!input) return;
+    const epoch = chatInputEpoch.current;
+    input.focus({ preventScroll: true });
+    // The titlebar lives in a child WebContentsView. While it has native
+    // focus, the parent can change activeElement without firing focusin.
+    if (input.ownerDocument.activeElement === input && chatInputEpoch.current === epoch) markChatInput();
+  }, [chatOpen, chatVisible, markChatInput]);
   const resizeChat = (width: number) => {
     // Until the source chrome is available, keep the existing drag limits
     // from DEFAULT_EDITOR_MIN_DIMENSIONS and ActivitybarPart.ACTIVITYBAR_WIDTH.
