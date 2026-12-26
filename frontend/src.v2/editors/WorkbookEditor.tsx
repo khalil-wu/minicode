@@ -30,7 +30,6 @@ import {
   artifactSessionClient,
   buildInitialSpreadsheetFromCsv,
   columnIndexToLetters,
-  exportSheetToCsv,
   parseCellRef,
   SUPPORTED_ARTIFACT_CHART_TYPES,
   type ArtifactSourceFormat,
@@ -772,14 +771,17 @@ export function WorkbookEditor({
 
   const handleExportDelimited = async () => {
     if (!activeSheet || !snapshot) return;
-    const isTsv = effectiveDelimiter === "\t";
-    const text = exportSheetToCsv(activeSheet, effectiveDelimiter);
-    const ext = isTsv ? "tsv" : "csv";
-    const mime = isTsv ? "text/tab-separated-values;charset=utf-8" : "text/csv;charset=utf-8";
-    const safeName = `${snapshot.title || "workbook"}-${activeSheet.name}`.replace(/[^\w.-]+/g, "_");
-    const saved = await saveBlobFile(new Blob([text], { type: mime }), `${safeName}.${ext}`);
-    if (saved) {
-      pushToast(isEn ? `Exported ${safeName}.${ext}` : `已导出 ${safeName}.${ext}`, "success", 1800);
+    try {
+      const ext = effectiveDelimiter === "\t" ? "tsv" : "csv";
+      const exported = await artifactSessionClient.exportSession(snapshot.sessionId, ext, activeSheet.id);
+      const blob = base64ToBlob(exported.dataBase64, exported.mimeType);
+      const safeName = `${snapshot.title || "workbook"}-${activeSheet.name}`.replace(/[^\w.-]+/g, "_");
+      const saved = await saveBlobFile(blob, `${safeName}.${ext}`);
+      if (saved) {
+        pushToast(isEn ? `Exported ${safeName}.${ext}` : `已导出 ${safeName}.${ext}`, "success", 1800);
+      }
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), "error");
     }
   };
 

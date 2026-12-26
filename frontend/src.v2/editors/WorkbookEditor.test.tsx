@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WorkbookEditor } from "./WorkbookEditor";
 import {
+  artifactSessionClient,
   buildInitialSpreadsheetFromCsv,
   buildXlsxBytesFromState,
   bytesToBase64,
@@ -26,6 +27,23 @@ afterEach(() => {
 });
 
 describe("WorkbookEditor parity (FE-004, FE-005, FE-006)", () => {
+  it("exports the requested browser sheet as TSV without marking it saved", async () => {
+    const { snapshot } = await artifactSessionClient.create({
+      artifactType: "spreadsheet", initialState: buildInitialSpreadsheetFromCsv("first", "One"),
+    });
+    const { sessionId } = snapshot;
+    try {
+      await artifactSessionClient.applyOps(sessionId, [{ type: "sheet.add", sheetId: "second", name: "Two" }]);
+      const result = await artifactSessionClient.exportSession(sessionId, "tsv", "sheet-1");
+      expect(result.format).toBe("tsv");
+      expect(atob(result.dataBase64)).toBe("first\n");
+      expect((await artifactSessionClient.get(sessionId))?.dirty).toBe(true);
+      await expect(artifactSessionClient.exportSession(sessionId, "csv", "missing")).rejects.toThrow(/sheet/i);
+    } finally {
+      await artifactSessionClient.close(sessionId);
+    }
+  });
+
   it.each(["", "YmFk"])("keeps invalid Office input %j out of the editor", async (sourceBytesBase64) => {
     const onClose = vi.fn();
     render(<WorkbookEditor filePath="/repo/broken.xlsx" sourceBytesBase64={sourceBytesBase64} onClose={onClose} />);
