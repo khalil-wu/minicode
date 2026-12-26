@@ -2214,3 +2214,187 @@ it("uses row Actions menu with isolated saved-config testing, keyboard Escape la
     vi.mocked(pushToast).mockReset();
   }
 });
+
+it("activates persisted profiles without section payloads and isolates hiddenModelIds on legacy fallback", async () => {
+  const puts: Array<Record<string, unknown>> = [];
+  const baseProfiles: Record<string, NonNullable<LLMSettingsPayload["custom"]>> = {
+    a: {
+      profile_id: "a",
+      provider: "custom",
+      display_name: "本地网关 A",
+      base_url: "http://127.0.0.1:4101/v1",
+      model: "a-chat",
+      available_models: ["a-chat", "same-mini"],
+      model_metadata: { "same-mini": { context_window: 64000 } },
+      model_labels: { "a-chat": "a-chat", "same-mini": "A Mini" },
+      wire_api: "chat",
+      has_api_key: true,
+      api_key: "",
+    },
+    b: {
+      profile_id: "b",
+      provider: "custom",
+      display_name: "本地网关 B",
+      base_url: "http://127.0.0.1:4102/v1",
+      model: "b-chat",
+      available_models: ["b-chat", "same-mini"],
+      model_metadata: { "same-mini": { context_window: 128000 } },
+      model_labels: { "b-chat": "b-chat", "same-mini": "B Mini" },
+      wire_api: "chat",
+      has_api_key: true,
+      api_key: "",
+    },
+    "br-1": {
+      profile_id: "br-1",
+      provider: "custom",
+      display_name: "Bedrock East",
+      base_url: "https://bedrock-runtime.us-east-1.amazonaws.com",
+      aws: { region: "us-east-1" },
+      model: "claude-br",
+      available_models: ["claude-br", "same-mini"],
+      model_metadata: { "same-mini": { context_window: 200000 } },
+      model_labels: { "claude-br": "claude-br", "same-mini": "BR Mini" },
+      wire_api: "anthropic",
+      has_api_key: true,
+      api_key: "",
+    },
+  };
+  const legacyEntry = {
+    provider: "custom",
+    provider_id: "custom",
+    display_name: "Legacy No Profile",
+    base_url: "http://127.0.0.1:4103/v1",
+    model: "legacy-chat",
+    available_models: ["legacy-chat", "same-mini"],
+    wire_api: "chat" as const,
+    has_api_key: true,
+  };
+  const initialPayload: LLMSettingsPayload = {
+    provider: "custom",
+    active_provider_id: "a",
+    active_custom_provider_id: "a",
+    active_model: "a-chat",
+    custom: baseProfiles.a,
+    provider_profiles: baseProfiles,
+    provider_history: [
+      { ...baseProfiles.a, provider_id: "custom" },
+      { ...baseProfiles.b, provider_id: "custom" },
+      { ...baseProfiles["br-1"], provider_id: "custom" },
+      legacyEntry,
+    ],
+  };
+
+  vi.mocked(fetchWithTimeout).mockImplementation(async (_url, init) => {
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    puts.push(body);
+    const pid = String(body.profile_id || "");
+    if (pid && baseProfiles[pid]) {
+      const target = baseProfiles[pid];
+      return Response.json({
+        ...initialPayload,
+        provider: "custom",
+        active_provider_id: pid,
+        active_custom_provider_id: pid,
+        saved_profile_id: pid,
+        active_model: target.model,
+        custom: target,
+        provider_profiles: baseProfiles,
+      }, { status: 200 });
+    }
+    const customSection = (body.custom ?? {}) as NonNullable<LLMSettingsPayload["custom"]>;
+    return Response.json({
+      ...initialPayload,
+      provider: "custom",
+      active_provider_id: "",
+      active_custom_provider_id: "",
+      active_model: customSection.model || "legacy-chat",
+      custom: customSection,
+      provider_profiles: baseProfiles,
+    }, { status: 200 });
+  });
+
+  useAppStore.setState({ conversationId: "chat-ugv", workingDirectory: "/ws-ugv", currentProvider: "a", currentModel: "a-chat" });
+
+  function Harness() {
+    const [state, setState] = useState(initialPayload);
+    const ref = useRef<LLMSettingsPayload | null>(initialPayload);
+    return (
+      <ProviderTab
+        selectedProvider="custom"
+        settingsPayload={state}
+        settingsPayloadRef={ref}
+        onProviderChange={vi.fn()}
+        onSettingsPayloadChange={(next) => { ref.current = next; setState(next); }}
+      />
+    );
+  }
+
+  try {
+    render(<Harness />);
+
+    // Hide "same-mini" in A, edit display name draft, collapse via Escape.
+    fireEvent.click(screen.getByRole("button", { name: "编辑 本地网关 A" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "提供商显示名称" }), { target: { value: "本地网关 A 草稿" } });
+    fireEvent.click(screen.getByRole("switch", { name: "隐藏模型 same-mini" }));
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "提供商显示名称" }), { key: "Escape" });
+    await waitFor(() => expect(screen.getByRole("button", { name: "编辑 本地网关 A" }).getAttribute("aria-expanded")).toBe("false"));
+
+    // 1. Switch to persisted profile B -> MUST send section-less activate (preserves B's models, metadata, labels).
+    fireEvent.click(screen.getByRole("button", { name: "本地网关 B 的操作" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "切换提供商" }));
+    await waitFor(() => expect(puts).toHaveLength(1));
+    expect(puts[0]).toEqual({
+      confirm_sensitive_change: true,
+      validation_mode: "edit",
+      profile_mode: "activate",
+      profile_id: "b",
+      provider: "custom",
+    });
+    await waitFor(() => expect(ws.apply).toHaveBeenCalledWith(expect.objectContaining({
+      type: "llm.config.set",
+      provider: "b",
+      model: "b-chat",
+      conversation_id: "chat-ugv",
+    }), "llm.config.set", { silent: true }));
+
+    // Opening B preserves same-mini and its metadata; reopening A preserves A's draft and hidden state.
+    fireEvent.click(screen.getByRole("button", { name: "编辑 本地网关 B" }));
+    expect(screen.getByRole("switch", { name: "隐藏模型 same-mini" }).getAttribute("aria-checked")).toBe("true");
+    expect((screen.getByRole("spinbutton", { name: "same-mini 上下文窗口" }) as HTMLInputElement).value).toBe("128000");
+    fireEvent.keyDown(screen.getByRole("spinbutton", { name: "same-mini 上下文窗口" }), { key: "Escape" });
+    await waitFor(() => expect(screen.getByRole("button", { name: "编辑 本地网关 B" }).getAttribute("aria-expanded")).toBe("false"));
+
+    fireEvent.click(screen.getByRole("button", { name: "编辑 本地网关 A" }));
+    expect((screen.getByRole("textbox", { name: "提供商显示名称" }) as HTMLInputElement).value).toBe("本地网关 A 草稿");
+    expect(screen.getByRole("switch", { name: "显示模型 same-mini" }).getAttribute("aria-checked")).toBe("false");
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "提供商显示名称" }), { key: "Escape" });
+    await waitFor(() => expect(screen.getByRole("button", { name: "编辑 本地网关 A" }).getAttribute("aria-expanded")).toBe("false"));
+
+    // 2. Switch to persisted Bedrock profile while A's "same-mini" is hidden -> section-less activate.
+    fireEvent.click(screen.getByRole("button", { name: "Bedrock East 的操作" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "切换提供商" }));
+    await waitFor(() => expect(puts).toHaveLength(2));
+    expect(puts[1]).toEqual({
+      confirm_sensitive_change: true,
+      validation_mode: "edit",
+      profile_mode: "activate",
+      profile_id: "br-1",
+      provider: "custom",
+    });
+
+    // 3. Re-enter A so hiddenModelIds has "same-mini", collapse, then switch to no-profile legacy card.
+    fireEvent.click(screen.getByRole("button", { name: "编辑 本地网关 A" }));
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "提供商显示名称" }), { key: "Escape" });
+    await waitFor(() => expect(screen.getByRole("button", { name: "编辑 本地网关 A" }).getAttribute("aria-expanded")).toBe("false"));
+    fireEvent.click(screen.getByRole("button", { name: "Legacy No Profile 的操作" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "切换提供商" }));
+    await waitFor(() => expect(puts).toHaveLength(3));
+    expect(puts[2].profile_mode).toBe("activate");
+    expect(puts[2].profile_id).toBeUndefined();
+    expect((puts[2].custom as { available_models?: string[] }).available_models).toEqual(["legacy-chat", "same-mini"]);
+  } finally {
+    window.localStorage.removeItem("minicode.hiddenModels.a");
+    window.localStorage.removeItem("minicode.hiddenModels.b");
+    window.localStorage.removeItem("minicode.hiddenModels.br-1");
+  }
+});
