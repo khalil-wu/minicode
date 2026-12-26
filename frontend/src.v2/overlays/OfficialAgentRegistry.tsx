@@ -71,8 +71,7 @@ export function OfficialAgentRegistry({
   const agents = directory?.agents ?? EMPTY_AGENTS;
   const [installing, setInstalling] = useState<string>();
   const [connectingLocal, setConnectingLocal] = useState<string>();
-  const [actionError, setActionError] = useState("");
-  const [notice, setNotice] = useState("");
+  const [feedback, setFeedback] = useState<{ agentId: string; error?: string; notice?: string }>();
   const owner = useRef(0), activeRef = useRef(active), mountedRef = useRef(true), installation = useRef<AbortController>();
   activeRef.current = active;
   useEffect(() => {
@@ -107,6 +106,25 @@ export function OfficialAgentRegistry({
     return () => { clearTimeout(timer); controller.abort(); };
   }, [active, query, revision]);
 
+  // Keep the install alive through searches. Its message belongs to the original
+  // search and can be temporarily hidden by a filter or a collapsed directory.
+  const beginFeedback = (agentId: string) => {
+    const pending = { agentId };
+    setFeedback(pending);
+    return (message: { error: string } | { notice: string }) => {
+      setFeedback(current => current === pending ? { agentId, ...message } : current);
+    };
+  };
+
+  const openGuide = (agent: Agent) => {
+    const requestOwner = owner.current;
+    // Looking up instructions during an install must keep its eventual result visible.
+    const report = installation.current ? undefined : beginFeedback(agent.id);
+    void openPreferredWebLink(agent.installation_url).catch(reason => {
+      if (activeRef.current && owner.current === requestOwner) report?.({ error: errorText(reason) });
+    });
+  };
+
   const runAction = async (
     agent: Agent,
     kind: "install" | "connect-local",
@@ -117,8 +135,7 @@ export function OfficialAgentRegistry({
     const controller = installation.current = new AbortController();
     if (kind === "install") setInstalling(agent.id);
     else setConnectingLocal(agent.id);
-    setActionError("");
-    setNotice("");
+    const report = beginFeedback(agent.id);
     const current = () => mountedRef.current && installation.current === controller && !controller.signal.aborted;
     try {
       const endpoint = `/api/official-agents/registry/${encodeURIComponent(agent.id)}/${kind}`;
@@ -131,12 +148,12 @@ export function OfficialAgentRegistry({
       const result = await response.json() as { connection: OfficialAgentConnection };
       if (current()) {
         onInstalled(result.connection);
-        setNotice(t(kind === "install"
+        report({ notice: t(kind === "install"
           ? "已安装。请验证连接并按智能体要求登录。"
-          : "已连接本机 CLI。请验证连接并按智能体要求登录。"));
+          : "已连接本机 CLI。请验证连接并按智能体要求登录。") });
       }
     } catch (reason) {
-      if (current()) setActionError(errorText(reason));
+      if (current()) report({ error: errorText(reason) });
     } finally {
       if (current()) {
         installation.current = undefined;
@@ -175,6 +192,7 @@ export function OfficialAgentRegistry({
   }, [agents, hasBuiltinOverlap, query, scope]);
 
   const actionLocked = Boolean(installing || connectingLocal);
+  const visibleFeedback = feedback && visibleAgents.some(agent => agent.id === feedback.agentId) ? feedback : undefined;
 
   if (!active) return null;
   return <section className="settings-group official-agent-registry" aria-label={t("智能体目录")}>
@@ -213,8 +231,7 @@ export function OfficialAgentRegistry({
             onChange={event => {
               // Don't leave install actions for the previous search during the debounce.
               setDirectory(undefined);
-              setActionError("");
-              setNotice("");
+              setFeedback(undefined);
               setQuery(event.target.value);
             }}
           />
@@ -227,8 +244,8 @@ export function OfficialAgentRegistry({
           setRevision(value => value + 1);
         }}>{t("重试")}</button>
       </div>}
-      {actionError && <p className="official-agent-registry-message official-agents-error" role="alert">{actionError}</p>}
-      {notice && <p className="official-agent-registry-message settings-row-description" role="status">{notice}</p>}
+      {visibleFeedback?.error && <p className="official-agent-registry-message official-agents-error" role="alert">{visibleFeedback.error}</p>}
+      {visibleFeedback?.notice && <p className="official-agent-registry-message settings-row-description" role="status">{visibleFeedback.notice}</p>}
       {!directory && <p className="official-agent-registry-message settings-row-description" role="status">{t("正在读取智能体目录…")}</p>}
       {directory && !directory.error && visibleAgents.length === 0 && <p className="official-agent-registry-message settings-row-description">{t("没有找到匹配的智能体。")}</p>}
       <div className="official-agent-registry-list">
@@ -261,10 +278,7 @@ export function OfficialAgentRegistry({
             </div>
             <div className="official-agent-actions">
               {agent.installation_url && (
-                <button type="button" className="settings-action-button" onClick={() => {
-                  setActionError("");
-                  void openPreferredWebLink(agent.installation_url).catch(reason => { if (activeRef.current) setActionError(errorText(reason)); });
-                }}>{t("安装指南")}</button>
+                <button type="button" className="settings-action-button" onClick={() => openGuide(agent)}>{t("安装指南")}</button>
               )}
               {registryAdded ? (
                 <button type="button" className="settings-action-button" disabled>{t("已添加")}</button>
