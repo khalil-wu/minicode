@@ -3831,3 +3831,346 @@ test("an invalid saved authority fails without silently replacing recovery ident
   assert.equal(await fs.readFile(portFile, "utf8"), "0");
   assert.equal(f.processes.length, 1);
 });
+
+function createSourceCloseHarness({ confirmBeforeClose = "keyboardOnly", shutdownReason = 2, dataLossVeto = null, beforeUnloadHook = null, flushHook = null, armHook = null, resolveHostHook = null } = {}) {
+  const state = {
+    confirmBeforeClose,
+    shutdownReason,
+    dataLossVeto,
+    vetoes: [],
+    flushes: [],
+    handleExpectedShutdownCalls: [],
+    beforeUnloadVetoes: 0,
+    closeDispatches: 0,
+    onBeforeUnloadWraps: 0,
+    window: {},
+  };
+  let currentOnBeforeUnload = function onBeforeUnload(event) {
+    if (this.hasShutdownVeto()) event.preventDefault();
+  };
+  const lifecycleService = {
+    shutdownReason: undefined,
+    hasShutdownVeto() {
+      let vetoed = false;
+      const fire = (value, id) => {
+        if (value === true) { state.vetoes.push(id); vetoed = true; }
+      };
+      // Mirrors BrowserHostService.onBeforeShutdown (browserHostService.ts:120-140)
+      const reason = hostService.shutdownReason;
+      if (reason === 1 || reason === 2) {
+        if (state.confirmBeforeClose === "always" || (state.confirmBeforeClose === "keyboardOnly" && reason === 2)) {
+          fire(true, "veto.confirmBeforeClose");
+        }
+      }
+      hostService.shutdownReason = 1;
+      // Mirrors BrowserWorkingCopyBackupTracker / BrowserTextFileService vetoes
+      if (state.dataLossVeto) fire(true, state.dataLossVeto);
+      return vetoed;
+    },
+    get onBeforeUnload() { return currentOnBeforeUnload; },
+    set onBeforeUnload(fn) { state.onBeforeUnloadWraps += 1; currentOnBeforeUnload = fn; },
+    async withExpectedShutdown(reason) {
+      this.shutdownReason = reason;
+      state.flushes.push(reason);
+      if (flushHook) await flushHook(state);
+    },
+  };
+  const hostService = {
+    lifecycleService,
+    get shutdownReason() { return state.shutdownReason; },
+    set shutdownReason(value) { state.shutdownReason = value; },
+    async withExpectedShutdown(task) {
+      const previous = this.shutdownReason;
+      try {
+        this.shutdownReason = 3;
+        return await task();
+      } finally {
+        this.shutdownReason = previous;
+      }
+    },
+    async handleExpectedShutdown(reason) {
+      state.handleExpectedShutdownCalls.push(reason);
+      this.shutdownReason = 3;
+      return lifecycleService.withExpectedShutdown(reason);
+    },
+  };
+  const handlers = new Map();
+  const layout = { hostService };
+  const source = {
+    IWorkbenchLayoutService: {},
+    CommandsRegistry: {
+      registerCommand(id, handler) {
+        handlers.set(id, handler);
+        return { dispose: () => handlers.delete(id) };
+      },
+    },
+    commands: {
+      async executeCommand(id, ...args) {
+        if (id === "_minicode.checkWindowClose") {
+          const request = args[0];
+          if (lifecycleService.hasShutdownVeto()) return false;
+          if (request?.commitOriginalState === true) await lifecycleService.withExpectedShutdown(1);
+          return true;
+        }
+        if (handlers.has(id)) {
+          if (id.startsWith("_minicode.resolveHostService.") && resolveHostHook) await resolveHostHook(state);
+          return handlers.get(id)({ get: () => layout }, ...args);
+        }
+        throw new Error("Unknown command: " + id);
+      },
+    },
+  };
+  const triggerDirectBeforeUnload = () => {
+    let prevented = false;
+    lifecycleService.onBeforeUnload({ preventDefault() { prevented = true; } });
+    return prevented;
+  };
+  return {
+    state,
+    triggerDirectBeforeUnload,
+    async executeJavaScript(_view, script) {
+      if (script.includes("scopeSourceBeforeUnload") && armHook) await armHook(state);
+      if (!script.includes("_minicode.checkWindowClose") && !script.includes("__minicodeBeforeUnloadScope")) return true;
+      return runInNewContext(script.replace(/const source = await import[^;]+;/, ""), {
+        source, crypto, window: state.window,
+        document: { getElementById: () => ({ getAttribute: () => "/" }) },
+      });
+    },
+    close(view, options) {
+      state.closeDispatches += 1;
+      assert.equal(options.waitForBeforeUnload, true);
+      if (beforeUnloadHook) beforeUnloadHook(state);
+      if (triggerDirectBeforeUnload()) {
+        state.beforeUnloadVetoes += 1;
+        view.webContents.emit("will-prevent-unload");
+        return;
+      }
+      view.webContents.destroy();
+    },
+  };
+}
+
+test("host-initiated Code close suppresses web confirmBeforeClose on Cmd+Q and always with a single flush while preserving working-copy vetoes", async t => {
+  // 1. Clean workspace with Cmd held (HostShutdownReason.Keyboard = 2) under web default keyboardOnly
+  const cleanKeyboard = createSourceCloseHarness({ confirmBeforeClose: "keyboardOnly", shutdownReason: 2 });
+  const f1 = await setup(t, { executeJavaScript: cleanKeyboard.executeJavaScript, close: cleanKeyboard.close });
+  await f1.show();
+  assert.equal(await f1.host.checkWindowClose(f1.owner), true, "preflight must not fail on web veto.confirmBeforeClose when modifier is held");
+  assert.equal(cleanKeyboard.state.shutdownReason, 2, "preflight restores HostShutdownReason after withExpectedShutdown");
+  assert.deepEqual(cleanKeyboard.state.flushes, []);
+  assert.deepEqual(cleanKeyboard.state.handleExpectedShutdownCalls, []);
+  assert.equal(await f1.host.closeWindowSources(f1.owner), true, "commit + beforeunload must close cleanly on Cmd+Q");
+  assert.equal(cleanKeyboard.state.closeDispatches, 1);
+  assert.equal(cleanKeyboard.state.beforeUnloadVetoes, 0);
+  assert.deepEqual(cleanKeyboard.state.vetoes, []);
+  assert.deepEqual(cleanKeyboard.state.flushes, [1], "commitOriginalState must flush storage exactly once");
+  assert.deepEqual(cleanKeyboard.state.handleExpectedShutdownCalls, [], "must not call handleExpectedShutdown a second time");
+  assert.equal(f1.views[0].webContents.isDestroyed(), true);
+
+  // 2. Clean workspace with window.confirmBeforeClose = "always" and HostShutdownReason.Unknown = 1
+  const cleanAlways = createSourceCloseHarness({ confirmBeforeClose: "always", shutdownReason: 1 });
+  const f2 = await setup(t, { executeJavaScript: cleanAlways.executeJavaScript, close: cleanAlways.close });
+  await f2.show();
+  assert.equal(await f2.host.checkWindowClose(f2.owner), true);
+  assert.equal(await f2.host.closeWindowSources(f2.owner), true);
+  assert.deepEqual(cleanAlways.state.vetoes, []);
+  assert.deepEqual(cleanAlways.state.flushes, [1]);
+  assert.deepEqual(cleanAlways.state.handleExpectedShutdownCalls, []);
+  assert.equal(f2.views[0].webContents.isDestroyed(), true);
+
+  // 3. Dirty / pending-backup workspace STILL vetoes both preflight and commit without flushing or arming beforeunload
+  const dirty = createSourceCloseHarness({ confirmBeforeClose: "keyboardOnly", shutdownReason: 2, dataLossVeto: "veto.backups" });
+  const f3 = await setup(t, { executeJavaScript: dirty.executeJavaScript, close: dirty.close });
+  await f3.show();
+  assert.equal(await f3.host.checkWindowClose(f3.owner), false);
+  assert.equal(await f3.host.closeWindowSources(f3.owner), false);
+  assert.deepEqual(dirty.state.vetoes, ["veto.backups", "veto.backups"]);
+  assert.deepEqual(dirty.state.flushes, []);
+  assert.deepEqual(dirty.state.handleExpectedShutdownCalls, []);
+  assert.equal(dirty.state.closeDispatches, 0);
+  assert.equal(dirty.state.shutdownReason, 2);
+  assert.equal(f3.views[0].webContents.isDestroyed(), false);
+  assert.equal(f3.host.getState(f3.owner).status, "ready");
+
+  // 4. Late dirty edit arriving between commitOriginalState and native beforeunload STILL vetoes via will-prevent-unload
+  //    and restores shutdownReason/disarms scope so a subsequent non-host beforeunload still confirms!
+  const lateDirty = createSourceCloseHarness({
+    confirmBeforeClose: "keyboardOnly",
+    shutdownReason: 2,
+    beforeUnloadHook: state => { state.dataLossVeto = "veto.textFiles"; },
+  });
+  const f4 = await setup(t, { executeJavaScript: lateDirty.executeJavaScript, close: lateDirty.close });
+  await f4.show();
+  assert.equal(await f4.host.closeWindowSources(f4.owner), false);
+  assert.equal(lateDirty.state.closeDispatches, 1);
+  assert.equal(lateDirty.state.beforeUnloadVetoes, 1);
+  assert.deepEqual(lateDirty.state.flushes, [1]);
+  assert.deepEqual(lateDirty.state.vetoes, ["veto.textFiles"]);
+  assert.equal(lateDirty.state.shutdownReason, 2, "finally restores prior HostShutdownReason instead of leaking Api");
+  assert.equal(lateDirty.state.window.__minicodeBeforeUnloadScope?.token, null, "one-shot beforeunload scope is consumed");
+  assert.equal(f4.views[0].webContents.isDestroyed(), false);
+  assert.equal(f4.host.getState(f4.owner).status, "ready");
+  // Next direct non-host beforeunload must NOT have Api leaked and must still fire veto.confirmBeforeClose
+  lateDirty.state.dataLossVeto = null;
+  assert.equal(lateDirty.triggerDirectBeforeUnload(), true);
+  assert.deepEqual(lateDirty.state.vetoes, ["veto.textFiles", "veto.confirmBeforeClose"]);
+});
+
+test("cancelled, timed-out, or owner-changed Code closes never leak Api or armed beforeunload state", async t => {
+  // A. Owner validation flips false during commit preparation -> 1 flush, shutdownReason restored, arm never called
+  const flushGateA = deferred(), flushEnteredA = deferred();
+  const cancelledPrep = createSourceCloseHarness({
+    confirmBeforeClose: "keyboardOnly",
+    shutdownReason: 2,
+    flushHook: async () => { flushEnteredA.resolve(); await flushGateA.promise; },
+  });
+  const fA = await setup(t, { executeJavaScript: cancelledPrep.executeJavaScript, close: cancelledPrep.close });
+  await fA.show();
+  let currentA = true;
+  const closingA = fA.host.closeWindowSources(fA.owner, { isCurrent: () => currentA });
+  await flushEnteredA.promise;
+  currentA = false;
+  flushGateA.resolve();
+  assert.equal(await closingA, false);
+  assert.deepEqual(cancelledPrep.state.flushes, [1]);
+  assert.equal(cancelledPrep.state.closeDispatches, 0);
+  assert.equal(cancelledPrep.state.shutdownReason, 2, "must restore prior shutdownReason after cancelled prepare");
+  assert.equal(cancelledPrep.state.window.__minicodeBeforeUnloadScope, undefined, "must not arm beforeunload when prepare was cancelled");
+  assert.equal(cancelledPrep.triggerDirectBeforeUnload(), true, "subsequent non-host beforeunload still confirms");
+  assert.deepEqual(cancelledPrep.state.vetoes, ["veto.confirmBeforeClose"]);
+
+  // B. Owner validation flips false during beforeunload arming -> disarms token, restores non-Api confirmation
+  const armGateB = deferred(), armEnteredB = deferred();
+  const cancelledArm = createSourceCloseHarness({
+    confirmBeforeClose: "always",
+    shutdownReason: 1,
+    armHook: async () => { armEnteredB.resolve(); await armGateB.promise; },
+  });
+  const fB = await setup(t, { executeJavaScript: cancelledArm.executeJavaScript, close: cancelledArm.close });
+  await fB.show();
+  let currentB = true;
+  const closingB = fB.host.closeWindowSources(fB.owner, { isCurrent: () => currentB });
+  await armEnteredB.promise;
+  currentB = false;
+  armGateB.resolve();
+  assert.equal(await closingB, false);
+  await delay(10);
+  assert.deepEqual(cancelledArm.state.flushes, [1]);
+  assert.equal(cancelledArm.state.closeDispatches, 0);
+  assert.equal(cancelledArm.state.shutdownReason, 1);
+  assert.equal(cancelledArm.state.window.__minicodeBeforeUnloadScope?.token, null, "cancelled arm token must be disarmed");
+  assert.equal(cancelledArm.triggerDirectBeforeUnload(), true, "subsequent non-host beforeunload still confirms");
+  assert.deepEqual(cancelledArm.state.vetoes, ["veto.confirmBeforeClose"]);
+
+  // C. Preparation times out and resolves late -> shutdownReason restored, late completion cannot arm or close
+  const lateFlushC = deferred();
+  const timedOut = createSourceCloseHarness({
+    confirmBeforeClose: "keyboardOnly",
+    shutdownReason: 2,
+    flushHook: () => lateFlushC.promise,
+  });
+  const fC = await setup(t, { executeJavaScript: timedOut.executeJavaScript, close: timedOut.close });
+  await fC.show();
+  await assert.rejects(fC.host.closeWindowSources(fC.owner), /did not acknowledge/);
+  lateFlushC.resolve();
+  await delay(25);
+  assert.deepEqual(timedOut.state.flushes, [1]);
+  assert.equal(timedOut.state.closeDispatches, 0);
+  assert.equal(timedOut.state.shutdownReason, 2, "late flush completion restores prior shutdownReason");
+  assert.equal(timedOut.state.window.__minicodeBeforeUnloadScope, undefined);
+  assert.equal(timedOut.triggerDirectBeforeUnload(), true, "subsequent non-host beforeunload still confirms after timeout");
+  assert.deepEqual(timedOut.state.vetoes, ["veto.confirmBeforeClose"]);
+
+  // D. Arming times out and resolves late -> cancelled token set prevents late arm from sticking
+  const lateArmD = deferred(), armEnteredD = deferred();
+  const timedOutArm = createSourceCloseHarness({
+    confirmBeforeClose: "always",
+    shutdownReason: 1,
+    armHook: async () => { armEnteredD.resolve(); await lateArmD.promise; },
+  });
+  const fD = await setup(t, { executeJavaScript: timedOutArm.executeJavaScript, close: timedOutArm.close });
+  await fD.show();
+  const pendingD = fD.host.closeWindowSources(fD.owner);
+  await armEnteredD.promise;
+  await assert.rejects(pendingD, /did not acknowledge/);
+  lateArmD.resolve();
+  await delay(25);
+  assert.deepEqual(timedOutArm.state.flushes, [1]);
+  assert.equal(timedOutArm.state.closeDispatches, 0);
+  assert.equal(timedOutArm.state.shutdownReason, 1);
+  assert.equal(timedOutArm.state.window.__minicodeBeforeUnloadScope?.token, null, "late arm completion must respect cancelled token");
+  assert.equal(timedOutArm.triggerDirectBeforeUnload(), true, "subsequent non-host beforeunload still confirms after arm timeout");
+  assert.deepEqual(timedOutArm.state.vetoes, ["veto.confirmBeforeClose"]);
+
+  // E. First arm stalls inside host resolution and times out; immediate retry installs closure and hits native veto,
+  //    then stale first arm resolves late -> must reuse installed closure (single wrap), keep cancelled token,
+  //    never clobber state or re-arm, and leave subsequent non-host beforeunload confirming!
+  const staleResolve = deferred(), staleEntered = deferred();
+  let armResolves = 0;
+  const retryRace = createSourceCloseHarness({
+    confirmBeforeClose: "keyboardOnly",
+    shutdownReason: 2,
+    resolveHostHook: async () => {
+      // Call 1 = prepare1, Call 2 = arm1 (stall!), Call 3 = prepare2, Call 4 = arm2 (proceed!)
+      if (++armResolves === 2) { staleEntered.resolve(); await staleResolve.promise; }
+    },
+    beforeUnloadHook: state => { state.dataLossVeto = "veto.backups"; },
+  });
+  const fE = await setup(t, { executeJavaScript: retryRace.executeJavaScript, close: retryRace.close });
+  await fE.show();
+  const firstClose = fE.host.closeWindowSources(fE.owner);
+  await staleEntered.promise;
+  await assert.rejects(firstClose, /did not acknowledge/);
+  assert.equal(retryRace.state.closeDispatches, 0);
+  // Immediately retry while first arm is still suspended inside resolveHostService!
+  assert.equal(await fE.host.closeWindowSources(fE.owner), false, "retry observes real native beforeunload veto");
+  assert.equal(retryRace.state.closeDispatches, 1);
+  assert.equal(retryRace.state.beforeUnloadVetoes, 1);
+  assert.equal(retryRace.state.onBeforeUnloadWraps, 1, "must wrap onBeforeUnload only once");
+  const installedScope = retryRace.state.window.__minicodeBeforeUnloadScope;
+  assert.ok(installedScope);
+  assert.equal(installedScope.token, null);
+  // Now let the timed-out first arm finish AFTER the retry's native veto
+  staleResolve.resolve();
+  await delay(25);
+  assert.equal(retryRace.state.window.__minicodeBeforeUnloadScope, installedScope, "late first arm must reuse installed scope");
+  assert.equal(retryRace.state.onBeforeUnloadWraps, 1, "late first arm must not double-wrap onBeforeUnload");
+  assert.equal(installedScope.token, null, "late first arm must see its cancelled token and not re-arm");
+  assert.equal(retryRace.state.shutdownReason, 2);
+  retryRace.state.dataLossVeto = null;
+  assert.equal(retryRace.triggerDirectBeforeUnload(), true, "subsequent non-host beforeunload still confirms after late arm");
+  assert.deepEqual(retryRace.state.vetoes, ["veto.backups", "veto.confirmBeforeClose"]);
+});
+
+test("Close Workspace claim suppresses web confirmBeforeClose on Cmd+K F while preserving backup vetoes", async t => {
+  const harness = createSourceCloseHarness({ confirmBeforeClose: "keyboardOnly", shutdownReason: 2, dataLossVeto: "veto.backups" });
+  const f = await setup(t, {
+    folderNavigationNext(view) { return new Promise(resolve => { view.nextNavigation = resolve; }); },
+    executeJavaScript: harness.executeJavaScript,
+  });
+  const navigation = { ownerId: "stable-window", requestOwner: { session_id: "s1", conversation_id: "t1" }, isCurrent: () => true };
+  await f.show(f.workspaceA, { folderNavigation: navigation });
+  const source = f.views[0];
+  const target = new URL(source.url); target.search = "?ew=true";
+
+  // Dirty workspace must veto Close Folder claim even under withExpectedShutdown
+  source.nextNavigation({ sequence: 1, url: target.href });
+  await delay(25);
+  const dirtyReq = f.owner.sent.at(-1).payload;
+  assert.equal(await f.host.claimWorkspaceFolderRequest(f.owner, dirtyReq.requestId), null);
+  assert.deepEqual(harness.state.vetoes, ["veto.backups"]);
+  assert.deepEqual(harness.state.flushes, []);
+  await f.host.finishWorkspaceFolderRequest(f.owner, dirtyReq.requestId);
+
+  // Clean workspace with Cmd modifier held must succeed without flushing or leaking Api
+  harness.state.dataLossVeto = null;
+  harness.state.shutdownReason = 2;
+  source.nextNavigation({ sequence: 2, url: target.href });
+  await delay(25);
+  const cleanReq = f.owner.sent.at(-1).payload;
+  assert.deepEqual(await f.host.claimWorkspaceFolderRequest(f.owner, cleanReq.requestId), cleanReq);
+  assert.deepEqual(harness.state.vetoes, ["veto.backups"]);
+  assert.deepEqual(harness.state.flushes, []);
+  assert.deepEqual(harness.state.handleExpectedShutdownCalls, []);
+  assert.equal(harness.state.shutdownReason, 2);
+});

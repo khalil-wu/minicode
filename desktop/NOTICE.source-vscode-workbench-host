@@ -630,3 +630,35 @@ IPC synchronously applies host.resize and returns host.getState; its actual
 ready/visible/root/PID result and the current task epoch are checked before the
 original file command. Late replies cannot consume a switched or hidden task's
 request. The main file-admission visibility guard remains unchanged.
+
+In the pinned source, src/vs/workbench/browser/workbench.contribution.ts
+defaults window.confirmBeforeClose to "keyboardOnly" on web ("never" on
+desktop). BrowserHostService in src/vs/workbench/services/host/browser/
+browserHostService.ts observes ModifierKeyEmitter (src/vs/base/browser/dom.ts)
+and sets shutdownReason to HostShutdownReason.Keyboard (2) whenever a modifier
+key is active (such as Cmd during Cmd+Q or Cmd+K F), vetoing onBeforeShutdown
+with veto.confirmBeforeClose unless shutdownReason is HostShutdownReason.Api
+(3). For host-initiated checks, BrowserHostService.withExpectedShutdown sets
+HostShutdownReason.Api only for the awaited task and restores the previous
+shutdownReason in finally. MiniCode's native close confirmation lives in
+desktop/window-manager.js (see NOTICE.source-window-close-confirmation), while
+the embedded Code WebContentsView observes will-prevent-unload without a
+browser-tab "Leave site?" modal. Host-initiated _minicode.checkWindowClose
+checks run inside BrowserHostService.withExpectedShutdown without calling
+BrowserHostService.handleExpectedShutdown, so commitOriginalState invokes
+BrowserLifecycleService.withExpectedShutdown(ShutdownReason.CLOSE) and flushes
+storage only once (in desktop/patches/vscode-legacy-draft-recovery.patch) and
+restores shutdownReason on veto, throw, timeout, cancellation or owner change.
+Only after commit preparation and owner validation pass does closeOriginalContents
+arm a one-shot token on BrowserLifecycleService.onBeforeUnload (registered via
+dynamic this.onBeforeUnload in src/vs/workbench/services/lifecycle/browser/
+lifecycleService.ts) that temporarily sets HostShutdownReason.Api strictly for
+that synchronous onBeforeUnload veto pass and restores the previous
+shutdownReason in finally, without mutating window.confirmBeforeClose; any
+cancellation, timeout or owner change before native dispatch disarms that exact
+token. Every working-copy, backup, text-file and bulk-edit veto in
+BrowserWorkingCopyBackupTracker, BrowserTextFileService,
+StoredFileWorkingCopyManager and BulkEditService remains active across both
+preflight and native beforeunload. Native immediate-quit backup flush and
+files.hotExit="off" save/discard dialogs (NativeWorkingCopyBackupTracker vs
+BrowserWorkingCopyBackupTracker) remain OPEN.
