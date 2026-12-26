@@ -545,7 +545,16 @@ describe("real item/terminal disclosure and child roles", () => {
     expect(turn().status).toBe("interrupted");
     expect(turn().interruptedByThisClient).toBe(false);
     expect(screen.queryByText("你在 1秒 后停止了")).toBeNull();
-    expect(screen.getByRole("status", { name: "已中断（用时 1秒）" })).toBeTruthy();
+    expect(screen.getByRole("status", { name: "已中断（用时 1秒）" }).classList.contains("sr-only")).toBe(true);
+    expect(view.container.querySelector(".agent-loop-process-summary-wrap")).toBeNull();
+    expect(screen.getByText("我会先查询来源并核对日期。")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "收起处理步骤" })).toBeNull();
+
+    view.rerender(<ChatTurn turn={turn()} conversationId="lifecycle" allowCollapseBeforeFinal />);
+    fireEvent.click(screen.getByRole("button", { name: "收起处理步骤" }));
+    expect(screen.queryByText("我会先查询来源并核对日期。")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "展开处理步骤" }));
+    expect(screen.getByText("我会先查询来源并核对日期。")).toBeTruthy();
   });
 
   it.each(["runtime-first", "done-first"] as const)("keeps failed-final folding and its owned error across %s terminal delivery", (order) => {

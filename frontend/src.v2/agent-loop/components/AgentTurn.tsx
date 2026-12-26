@@ -201,6 +201,8 @@ export const AgentTurn = memo(function AgentTurn({
       }}
     />
   ) : null;
+  const interruptionOnly = turn.status === "interrupted"
+    && !showProcessStack && !workItems?.length && standaloneErrors.length === 0;
   const fileChanges = diffCells.length > 0 && turn.status !== "running" ? (
     <section className="chat-turn-diff-zone agent-loop-diff-area" data-zone="diff" aria-label="文件修改">
       {diffCells.map((cell) => renderCell({ key: cell.id, cell }))}
@@ -222,7 +224,7 @@ export const AgentTurn = memo(function AgentTurn({
         className: "chat-turn-user-cell agent-loop-user-cell",
       }))}
 
-      {(turn.hasProcessContent || Boolean(workItems?.length) || standaloneErrors.length > 0) && (
+      {interruptionOnly ? processSummary : (turn.hasProcessContent || Boolean(workItems?.length) || standaloneErrors.length > 0) && (
         <ProcessDetailReadingContext.Provider value={protectDetailReading}>
         <section
           className="chat-turn-process agent-loop-process agent-loop-work-area"
