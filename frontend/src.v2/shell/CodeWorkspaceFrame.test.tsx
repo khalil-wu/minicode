@@ -24,7 +24,8 @@ vi.mock("./NativeVSCodeWorkbenchSash", () => ({ NativeVSCodeWorkbenchSash: () =>
 vi.mock("../chat/ChatPane", () => ({ ChatPane: ({ active }: { active: boolean }) => {
   const draft = useAppStore(state => state.draft);
   const sourceStyle = useCodeSourceThemeStyle();
-  return <textarea data-composer-input aria-label="Same MiniCode conversation" data-chat-active={String(active)} data-source-text={sourceStyle?.["--text-primary"]}
+  // ComposerTextarea and RichComposerEditor both request focus during mount.
+  return <textarea autoFocus data-composer-input aria-label="Same MiniCode conversation" data-chat-active={String(active)} data-source-text={sourceStyle?.["--text-primary"]}
     value={draft} onChange={event => useAppStore.getState().setDraft(event.target.value)} />;
 } }));
 vi.mock("../hooks/useDesktopPreferences", () => ({ useDesktopPreferences: () => ({ preferences: { showBottomPanel: true }, error: "", update: vi.fn() }) }));
@@ -289,6 +290,12 @@ describe("production Code entry", () => {
     expect(screen.getByRole("main", { name: "original source workbench" })).toBeTruthy();
     expect(useAppStore.getState().editorTabs[0]).toMatchObject({ content: "retained editor draft", original: "disk" });
     expect(useAppStore.getState().draft).toBe("retained chat draft");
+    const input = screen.getByRole("textbox", { name: "Same MiniCode conversation" });
+    expect(document.activeElement).not.toBe(input);
+    expect(chatInputOwner).not.toHaveBeenCalled();
+    expect(sourceCallbacks.current.chatInputEpoch?.current).toBe(0);
+    act(() => input.focus());
+    expect(chatInputOwner).toHaveBeenCalledWith("chat");
   });
 
   it("releases the native region while app settings are open and restores the same workspace", () => {

@@ -232,7 +232,15 @@ export function CodeWorkspaceFrame() {
         onReset={() => resizeChat(Math.min(300, (split.current?.clientWidth ?? window.innerWidth) / 4))} />}
       <aside ref={chatRegion} id="workbench-main-chat" className="mc-native-vscode-chat" data-source-code-chat="true" aria-label="MiniCode"
         aria-hidden={!chatVisible || undefined} hidden={!chatOpen} style={{ width: chatWidth }}
-        onPointerDown={markChatInput} onFocusCapture={markChatInput}>
+        onPointerDown={markChatInput} onFocusCapture={event => {
+          // The shared composer autofocuses before this aside's ref attaches.
+          // Keep the host's previous input owner until the user enters chat.
+          if (!chatRegion.current && event.target.hasAttribute("data-composer-input")) {
+            event.target.blur();
+            return;
+          }
+          markChatInput();
+        }}>
         {sourceChrome && <div className="mc-native-vscode-chat-titlebar">MiniCode</div>}
         <PanelVisibilityContext.Provider value={chatVisible}>
           <SafeBoundary fallback={<ChatErrorFallback />}><ChatPane active={chatVisible} /></SafeBoundary>
