@@ -506,6 +506,36 @@ describe("realtime output speaker routing (Codex 26.1218 169865 / 420814 / 14547
     } finally {
       openMock.restore();
     }
+
+    // When both the new speaker and default fallback "" fail, do not falsely mark
+    // the output as back on "" and allow a subsequent retry to "".
+    let failDefaultOnce = true;
+    const doubleFail = vi.fn(async (id: string) => {
+      if (id === "spk-missing") throw new DOMException("Speaker not found", "NotFoundError");
+      if (id === "" && failDefaultOnce) {
+        failDefaultOnce = false;
+        throw new DOMException("Audio device busy", "AbortError");
+      }
+    });
+    const doubleFailMock = setupSilentAudioMocks({ setSinkId: doubleFail });
+    try {
+      const audio = new RealtimeAudio();
+      await audio.open(24000, "", () => {}, "spk-usb");
+      expect(audio.getOutputDeviceId()).toBe("spk-usb");
+
+      expect(await audio.setOutputDevice("spk-missing", { fallbackToDefaultOnError: true })).toBe(false);
+      expect(doubleFailMock.setSinkId).toHaveBeenLastCalledWith("");
+      expect(audio.getOutputDeviceId()).toBe("spk-usb");
+
+      // Retrying system default "" must still invoke setSinkId("") and update state on success.
+      doubleFailMock.setSinkId.mockClear();
+      expect(await audio.setOutputDevice("")).toBe(true);
+      expect(doubleFailMock.setSinkId).toHaveBeenCalledWith("");
+      expect(audio.getOutputDeviceId()).toBe("");
+      await audio.close();
+    } finally {
+      doubleFailMock.restore();
+    }
   });
 
   it("wires voiceOutputDeviceId from store on start, startup race, live switch, devicechange disconnect/reconnect, and teardown", async () => {
@@ -657,5 +687,119 @@ describe("realtime output speaker routing (Codex 26.1218 169865 / 420814 / 14547
     await Promise.resolve();
     await Promise.resolve();
     expect(fixtures.setOutputDevice).not.toHaveBeenCalled();
+  });
+
+  it("isolates outputSync per call instance so a hung call A neither swallows call B nor clears call B on late settlement", async () => {
+    let activeSink = "";
+    let releaseCallASwitch!: () => void;
+    let releaseCallBFirst!: () => void;
+    let callBInvocation = 0;
+    let phaseLabel: "A" | "B" = "A";
+
+    fixtures.setOutputDevice.mockImplementation(async (deviceId: string) => {
+      if (phaseLabel === "A") {
+        await new Promise<void>(resolve => { releaseCallASwitch = resolve; });
+        return false;
+      }
+      callBInvocation++;
+      if (callBInvocation === 1) {
+        await new Promise<void>(resolve => { releaseCallBFirst = resolve; });
+      }
+      activeSink = !deviceId || deviceId === "default" ? "" : deviceId;
+      return true;
+    });
+    fixtures.getOutputDeviceId.mockImplementation(() => activeSink);
+
+    let deviceChangeHandler: (() => void) | null = null;
+    const addEventListener = vi.fn((event: string, listener: () => void) => {
+      if (event === "devicechange") deviceChangeHandler = listener;
+    });
+    const removeEventListener = vi.fn((event: string, listener: () => void) => {
+      if (event === "devicechange" && deviceChangeHandler === listener) deviceChangeHandler = null;
+    });
+    const enumerateDevices = vi.fn(async () => [
+      { kind: "audiooutput", deviceId: "default", label: "Default" },
+      { kind: "audiooutput", deviceId: "spk-b1", label: "Speaker B1" },
+      { kind: "audiooutput", deviceId: "spk-b3", label: "Speaker B3" },
+    ]);
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { addEventListener, removeEventListener, enumerateDevices },
+    });
+
+    const controller = new RealtimeController();
+
+    // Call A starts and hangs inside setOutputDevice.
+    await controller.start(capability);
+    controller.handleEvent(started);
+    useAppStore.setState({
+      workbenchPreferences: { ...useAppStore.getState().workbenchPreferences, voiceOutputDeviceId: "spk-a-hung" },
+    });
+    await waitFor(() => expect(fixtures.setOutputDevice).toHaveBeenCalledTimes(1));
+
+    // Stop call A while its setOutputDevice promise is still hung.
+    await controller.stop();
+    expect(controller.getSnapshot().phase).toBe("inactive");
+    expect(deviceChangeHandler).toBeNull();
+
+    // Start call B while call A's promise is STILL pending.
+    phaseLabel = "B";
+    fixtures.setOutputDevice.mockClear();
+    useAppStore.setState({
+      workbenchPreferences: { ...useAppStore.getState().workbenchPreferences, voiceOutputDeviceId: "" },
+    });
+    await controller.start(capability);
+    controller.handleEvent(started);
+
+    // Call B switches to spk-b1 (must NOT be swallowed by call A's hung sync).
+    useAppStore.setState({
+      workbenchPreferences: { ...useAppStore.getState().workbenchPreferences, voiceOutputDeviceId: "spk-b1" },
+    });
+    await waitFor(() => expect(fixtures.setOutputDevice).toHaveBeenCalledTimes(1));
+    expect(fixtures.setOutputDevice).toHaveBeenLastCalledWith("spk-b1", { fallbackToDefaultOnError: true });
+
+    // Call A's hung promise settles late while Call B's first switch is in flight:
+    // Call A's finally MUST NOT clear Call B's running flag or allow overlapping switches in Call B.
+    releaseCallASwitch();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Rapid burst in Call B while spk-b1 is still in flight must STILL coalesce (spk-b2 skipped, spk-b3 queued).
+    useAppStore.setState({
+      workbenchPreferences: { ...useAppStore.getState().workbenchPreferences, voiceOutputDeviceId: "spk-b2" },
+    });
+    useAppStore.setState({
+      workbenchPreferences: { ...useAppStore.getState().workbenchPreferences, voiceOutputDeviceId: "spk-b3" },
+    });
+    expect(fixtures.setOutputDevice).toHaveBeenCalledTimes(1);
+
+    releaseCallBFirst();
+    await waitFor(() => expect(fixtures.setOutputDevice).toHaveBeenCalledTimes(2));
+    expect(fixtures.setOutputDevice.mock.calls.map(call => call[0])).toEqual(["spk-b1", "spk-b3"]);
+    expect(activeSink).toBe("spk-b3");
+
+    // Also verify a hung enumerateDevices() on call B does not block or clear call C.
+    let resolveHungEnumerate!: (devices: Array<{ kind: string; deviceId: string; label: string }>) => void;
+    enumerateDevices.mockImplementationOnce(() => new Promise(resolve => { resolveHungEnumerate = resolve; }));
+    deviceChangeHandler!();
+    await waitFor(() => expect(enumerateDevices).toHaveBeenCalledTimes(1));
+    await controller.stop();
+
+    fixtures.setOutputDevice.mockClear();
+    useAppStore.setState({
+      workbenchPreferences: { ...useAppStore.getState().workbenchPreferences, voiceOutputDeviceId: "spk-b1" },
+    });
+    await controller.start(capability);
+    controller.handleEvent(started);
+    useAppStore.setState({
+      workbenchPreferences: { ...useAppStore.getState().workbenchPreferences, voiceOutputDeviceId: "spk-b3" },
+    });
+    await waitFor(() => expect(fixtures.setOutputDevice).toHaveBeenCalledWith("spk-b3", { fallbackToDefaultOnError: true }));
+    resolveHungEnumerate([{ kind: "audiooutput", deviceId: "default", label: "Default" }]);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(activeSink).toBe("spk-b3");
+
+    await controller.stop();
   });
 });

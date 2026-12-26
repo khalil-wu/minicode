@@ -91,9 +91,11 @@ export class RealtimeAudio {
             this.outputSwitchAttempted = false;
           }
         } catch {
-          if (!this.closed && seq === this.outputDeviceSeq) this.activeOutputDeviceId = "";
+          // Both the requested speaker and default fallback failed; retain the
+          // last confirmed sink state and outputSwitchAttempted so a later ""
+          // retry still runs setSinkId("").
         }
-      } else if (this.activeOutputDeviceId === "") {
+      } else if (!hadNonDefaultSink && this.activeOutputDeviceId === "") {
         this.outputSwitchAttempted = false;
       }
       return false;
