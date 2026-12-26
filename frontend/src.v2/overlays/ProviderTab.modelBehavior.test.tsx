@@ -1158,3 +1158,161 @@ it("drops loaded and probed model metadata on rename while keeping only context 
     context_window_manual: true,
   });
 });
+
+it("initializes an existing provider profile on first searchTarget mount and preserves drafts without resetting on repeat locates", async () => {
+  const localProfilePayload: LLMSettingsPayload = {
+    provider: "custom",
+    active_model: "local-chat",
+    active_custom_provider_id: "local-gw",
+    provider_profiles: {
+      "local-gw": {
+        profile_id: "local-gw",
+        provider: "custom",
+        display_name: "local",
+        base_url: "http://127.0.0.1:1",
+        model: "local-chat",
+        available_models: ["local-chat"],
+        wire_api: "chat",
+        has_api_key: true,
+        api_key: "sk-local",
+      },
+      "other-gw": {
+        profile_id: "other-gw",
+        provider: "custom",
+        display_name: "Gateway B",
+        base_url: "https://other.example.invalid/v1",
+        model: "other-model",
+        available_models: ["other-model"],
+        wire_api: "chat",
+        has_api_key: true,
+        api_key: "sk-other",
+      },
+    },
+    provider_history: [
+      {
+        profile_id: "local-gw",
+        provider: "custom",
+        display_name: "local",
+        base_url: "http://127.0.0.1:1",
+        model: "local-chat",
+        available_models: ["local-chat"],
+        wire_api: "chat",
+        has_api_key: true,
+        api_key: "sk-local",
+      },
+      {
+        profile_id: "other-gw",
+        provider: "custom",
+        display_name: "Gateway B",
+        base_url: "https://other.example.invalid/v1",
+        model: "other-model",
+        available_models: ["other-model"],
+        wire_api: "chat",
+        has_api_key: true,
+        api_key: "sk-other",
+      },
+    ],
+  };
+  const payloadRef: { current: LLMSettingsPayload | null } = { current: localProfilePayload };
+
+  const { rerender, unmount } = render(
+    <ProviderTab
+      selectedProvider="custom"
+      settingsPayload={localProfilePayload}
+      settingsPayloadRef={payloadRef}
+      onProviderChange={vi.fn()}
+      searchTarget="接口地址"
+    />,
+  );
+
+  // First searchTarget mount opens the real active profile populated (not blank placeholders).
+  expect(screen.getByRole("button", { name: "编辑 local" }).getAttribute("aria-expanded")).toBe("true");
+  expect((screen.getByRole("textbox", { name: "提供商显示名称" }) as HTMLInputElement).value).toBe("local");
+  const urlInput = screen.getByRole("textbox", { name: "接口地址" }) as HTMLInputElement;
+  expect(urlInput.value).toBe("http://127.0.0.1:1");
+  expect((screen.getByRole("textbox", { name: "local-chat 实际请求模型" }) as HTMLInputElement).value).toBe("local-chat");
+  expect(screen.queryByText("尚未添加模型")).toBeNull();
+
+  // Authoring an unsaved edit survives payload refresh and repeat searchTarget locate without resetting.
+  fireEvent.change(urlInput, { target: { value: "http://127.0.0.1:2222/v1" } });
+  const refreshedPayload: LLMSettingsPayload = {
+    ...localProfilePayload,
+    provider_profiles: {
+      ...localProfilePayload.provider_profiles,
+      "local-gw": { ...localProfilePayload.provider_profiles!["local-gw"], base_url: "http://127.0.0.1:9999/v1" },
+    },
+  };
+  payloadRef.current = refreshedPayload;
+  rerender(
+    <ProviderTab
+      selectedProvider="custom"
+      settingsPayload={refreshedPayload}
+      settingsPayloadRef={payloadRef}
+      onProviderChange={vi.fn()}
+      searchTarget="显示名称"
+    />,
+  );
+  expect((screen.getByRole("textbox", { name: "接口地址" }) as HTMLInputElement).value).toBe("http://127.0.0.1:2222/v1");
+
+  // Saving preserves the real profile_id ("local-gw").
+  vi.mocked(fetchWithTimeout).mockResolvedValueOnce(Response.json(refreshedPayload));
+  fireEvent.click(screen.getByRole("button", { name: "保存", exact: true }));
+  await waitFor(() => expect(fetchWithTimeout).toHaveBeenCalledTimes(1));
+  const putBody = JSON.parse(String((vi.mocked(fetchWithTimeout).mock.calls[0][1] as RequestInit).body));
+  expect(putBody.profile_id).toBe("local-gw");
+  await waitFor(() => expect(screen.getByRole("button", { name: "编辑 local" }).getAttribute("aria-expanded")).toBe("false"));
+  await waitFor(() => expect(screen.getByRole("button", { name: "编辑 local" })).toHaveProperty("disabled", false));
+
+  // Refresh while searchTarget remains set after save must not reopen the form.
+  rerender(
+    <ProviderTab
+      selectedProvider="custom"
+      settingsPayload={{ ...refreshedPayload }}
+      settingsPayloadRef={payloadRef}
+      onProviderChange={vi.fn()}
+      searchTarget="显示名称"
+    />,
+  );
+  expect(screen.getByRole("button", { name: "编辑 local" }).getAttribute("aria-expanded")).toBe("false");
+
+  // Already editing another card with an unsaved draft keeps that card and draft intact on new searchTarget.
+  fireEvent.click(screen.getByRole("button", { name: "编辑 Gateway B" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "接口地址" }), { target: { value: "https://draft.example.invalid/v1" } });
+  rerender(
+    <ProviderTab
+      selectedProvider="custom"
+      settingsPayload={refreshedPayload}
+      settingsPayloadRef={payloadRef}
+      onProviderChange={vi.fn()}
+      searchTarget="接口地址"
+    />,
+  );
+  expect(screen.getByRole("button", { name: "编辑 Gateway B" }).getAttribute("aria-expanded")).toBe("true");
+  expect((screen.getByRole("textbox", { name: "接口地址" }) as HTMLInputElement).value).toBe("https://draft.example.invalid/v1");
+  unmount();
+
+  // Mounting with searchTarget while settingsPayload is still null waits for payload before initializing/pinning.
+  const asyncRef: { current: LLMSettingsPayload | null } = { current: null };
+  const asyncView = render(
+    <ProviderTab
+      selectedProvider="custom"
+      settingsPayload={null}
+      settingsPayloadRef={asyncRef}
+      onProviderChange={vi.fn()}
+      searchTarget="接口地址"
+    />,
+  );
+  asyncRef.current = localProfilePayload;
+  asyncView.rerender(
+    <ProviderTab
+      selectedProvider="custom"
+      settingsPayload={localProfilePayload}
+      settingsPayloadRef={asyncRef}
+      onProviderChange={vi.fn()}
+      searchTarget="接口地址"
+    />,
+  );
+  expect(screen.getByRole("button", { name: "编辑 local" }).getAttribute("aria-expanded")).toBe("true");
+  expect((screen.getByRole("textbox", { name: "接口地址" }) as HTMLInputElement).value).toBe("http://127.0.0.1:1");
+  expect((screen.getByRole("textbox", { name: "local-chat 实际请求模型" }) as HTMLInputElement).value).toBe("local-chat");
+});
