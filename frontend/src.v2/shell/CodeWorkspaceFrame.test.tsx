@@ -208,9 +208,47 @@ describe("production Code entry", () => {
     expect(screen.getByRole("textbox", { name: "Same MiniCode conversation" })).toBe(input);
     expect(document.activeElement).toBe(input);
     expect(chatInputOwner).toHaveBeenCalledWith("chat");
+    expect(chatInputOwner).toHaveBeenCalledTimes(1);
     act(() => sourceCallbacks.current.onShellAction?.({ kind: "mode", mode: "cowork" }));
     expect(useAppStore.getState().appMode).toBe("cowork");
     expect(useAppStore.getState().draft).toBe("source titlebar chat draft");
+  });
+
+  it("returns native keyboard input on explicit titlebar reveal when the parent receives no focus event", () => {
+    render(<WorkbenchShell />);
+    const input = screen.getByRole("textbox", { name: "Same MiniCode conversation" }) as HTMLTextAreaElement;
+    const toggle = () => act(() => sourceCallbacks.current.onShellAction?.({ kind: "toggle-chat" }));
+    input.setSelectionRange(2, 7);
+    toggle();
+    expect(chatInputOwner).not.toHaveBeenCalled();
+
+    // The child WebContentsView owns native focus. The parent can change
+    // activeElement without receiving focusin until Electron focuses it.
+    const suppressFocusIn = (event: FocusEvent) => event.stopPropagation();
+    document.addEventListener("focusin", suppressFocusIn, true);
+    try {
+      toggle();
+    } finally {
+      document.removeEventListener("focusin", suppressFocusIn, true);
+    }
+    expect(document.activeElement).toBe(input);
+    expect(chatInputOwner).toHaveBeenCalledTimes(1);
+    expect(chatInputOwner).toHaveBeenCalledWith("chat");
+    expect(sourceCallbacks.current.chatInputEpoch?.current).toBe(1);
+    expect([input.selectionStart, input.selectionEnd]).toEqual([2, 7]);
+    expect(useAppStore.getState().draft).toBe("retained chat draft");
+    expect(useAppStore.getState().editorTabs[0].content).toBe("retained editor draft");
+  });
+
+  it("keeps the native editor owner if the revealed input cannot accept focus", () => {
+    render(<WorkbenchShell />);
+    const input = screen.getByRole("textbox", { name: "Same MiniCode conversation" }) as HTMLTextAreaElement;
+    act(() => sourceCallbacks.current.onShellAction?.({ kind: "toggle-chat" }));
+    input.disabled = true;
+    act(() => sourceCallbacks.current.onShellAction?.({ kind: "toggle-chat" }));
+    expect(document.activeElement).not.toBe(input);
+    expect(chatInputOwner).not.toHaveBeenCalled();
+    expect(sourceCallbacks.current.chatInputEpoch?.current).toBe(0);
   });
 
   it("does not take focus from the workbench on startup or when an application overlay closes", () => {
