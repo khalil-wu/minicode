@@ -687,7 +687,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
   function setInputSurface(win, surface) {
     if (surface !== "chat" && surface !== "workbench") throw new TypeError("Code input surface must be chat or workbench.");
     if (!win || win.isDestroyed?.()) return;
-    inputSurfaces.set(win, surface);
+    inputSurfaces.set(win, { surface });
     // The source toolbar lives in a child WebContentsView. Focusing the
     // parent DOM input alone does not return native keystrokes to the parent.
     if (surface === "chat" && win.isFocused?.() && getActiveWebContents(win)?.isFocused?.()) {
@@ -695,7 +695,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     }
   }
 
-  function getInputSurface(win) { return inputSurfaces.get(win) ?? "workbench"; }
+  function getInputSurface(win) { return inputSurfaces.get(win)?.surface ?? "workbench"; }
 
   const readyRecords = owner => [...owner.records.values()].filter(record =>
     record.status === "ready" && record.contents && !record.contents.isDestroyed());
@@ -1903,10 +1903,16 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       if (!config.remoteAuthority) throw new Error('The original remote file authority is unavailable.');
       ${action}
     })()`;
+    // As in EditorPanes.shouldRestoreFocus, honour a newer input focus while
+    // opening. The parent chat and the source have separate active elements.
+    const inputAtOpen = inputSurfaces.get(win);
     try { await raceOwner(executeOriginalContents(contents, script), owner.controller.signal); }
     catch { throw new Error(reveal ? "Unable to reveal the resource in the original Code Explorer." : "Unable to open the file in the original Code workbench."); }
     assertCurrent();
-    if (request.preserveFocus !== true && canRestoreFocus(win)) { setInputSurface(win, "workbench"); contents.focus(); }
+    if (request.preserveFocus !== true && canRestoreFocus(win) && inputSurfaces.get(win) === inputAtOpen) {
+      setInputSurface(win, "workbench");
+      contents.focus();
+    }
     return publicState(record);
   }
 
