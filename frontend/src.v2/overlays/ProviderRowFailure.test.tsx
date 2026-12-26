@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LanguageProvider } from "../i18n";
-import { ProviderRowFailure } from "./ProviderRowActions";
+import { ProviderRowFailure, ProviderRowStatus } from "./ProviderRowActions";
 import * as toastModule from "./ToastContainer";
 
 let originalClipboard: PropertyDescriptor | undefined;
@@ -111,7 +111,7 @@ describe("ProviderRowFailure", () => {
     fireEvent.click(within(alert).getByRole("button", { name: "复制" }));
     await waitFor(() => expect(writeText).toHaveBeenLastCalledWith(expected));
 
-    // Plain-text upstream prose without markers is also omitted; HTTP status code stays.
+    // Plain-text upstream prose with or without an HTTP prefix is omitted from UI and clipboard.
     rerender(
       <LanguageProvider locale="zh-CN">
         <ProviderRowFailure
@@ -132,6 +132,24 @@ describe("ProviderRowFailure", () => {
     fireEvent.click(within(alert).getByRole("button", { name: "复制" }));
     await waitFor(() => expect(writeText).toHaveBeenLastCalledWith(expected));
 
+    rerender(
+      <LanguageProvider locale="en-US">
+        <ProviderRowFailure
+          message="Account ACME Corp suspended on cluster us-west-9"
+          busy={false}
+          onRetry={() => {}}
+        />
+      </LanguageProvider>,
+    );
+
+    alert = screen.getByRole("alert");
+    expected = "Model list check failed.";
+    expect(alert.querySelector("pre > code")?.textContent).toBe(expected);
+    expect(alert.textContent).not.toContain("ACME");
+    expect(alert.textContent).not.toContain("us-west-9");
+    fireEvent.click(within(alert).getByRole("button", { name: "Copy" }));
+    await waitFor(() => expect(writeText).toHaveBeenLastCalledWith(expected));
+
     // Deduplicates identical hint already contained in message.
     rerender(
       <LanguageProvider locale="en-US">
@@ -149,6 +167,61 @@ describe("ProviderRowFailure", () => {
     expect(alert.textContent).toContain("Model list check failed.");
     expect(alert.textContent?.toLowerCase()).not.toContain("inference");
     expect((within(alert).getByRole("button", { name: "Retry" }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Preserves localized labels produced by real i18n keys, while omitting unknown foreign prose.
+    rerender(
+      <LanguageProvider locale="en-US">
+        <ProviderRowFailure
+          message="Authentication failed · HTTP 401"
+          hint="You can try again"
+          busy={false}
+          onRetry={() => {}}
+        />
+      </LanguageProvider>,
+    );
+    alert = screen.getByRole("alert");
+    expect(alert.querySelector("pre > code")?.textContent).toBe("Authentication failed · HTTP 401\nYou can try again");
+
+    rerender(
+      <LanguageProvider locale="en-US">
+        <ProviderRowFailure
+          message="認証に失敗しました · HTTP 401"
+          hint="Service temporairement indisponible"
+          busy={false}
+          onRetry={() => {}}
+        />
+      </LanguageProvider>,
+    );
+    alert = screen.getByRole("alert");
+    expected = "HTTP 401";
+    expect(alert.querySelector("pre > code")?.textContent).toBe(expected);
+    expect(alert.textContent).not.toContain("認証に失敗しました");
+    expect(alert.textContent).not.toContain("temporairement");
+    fireEvent.click(within(alert).getByRole("button", { name: "Copy" }));
+    await waitFor(() => expect(writeText).toHaveBeenLastCalledWith(expected));
+  });
+
+  it("avoids repeating model-list wording in ProviderRowStatus title while keeping the non-inference note", () => {
+    const { rerender } = render(
+      <LanguageProvider locale="zh-CN">
+        <ProviderRowStatus status="passed" message="连接成功（11 ms）· 模型列表接口可访问" />
+      </LanguageProvider>,
+    );
+    expect(screen.getByRole("status").getAttribute("title")).toBe("连接成功（11 ms）· 模型列表接口可访问（未执行推理回合）");
+
+    rerender(
+      <LanguageProvider locale="zh-CN">
+        <ProviderRowStatus status="passed" message="已连接" />
+      </LanguageProvider>,
+    );
+    expect(screen.getByRole("status").getAttribute("title")).toBe("已连接（模型列表可达性检查，未执行推理回合）");
+
+    rerender(
+      <LanguageProvider locale="en-US">
+        <ProviderRowStatus status="passed" message="Connected (11 ms) · Model list endpoint reachable" />
+      </LanguageProvider>,
+    );
+    expect(screen.getByRole("status").getAttribute("title")).toBe("Connected (11 ms) · Model list endpoint reachable (not an inference turn)");
   });
 
   it("ignores stale clipboard completion after the displayed failure summary changes", async () => {
@@ -178,10 +251,11 @@ describe("ProviderRowFailure", () => {
   it("moves failure card styles into ProviderRowFailure.css and leaves ProviderTab.css free of them", () => {
     const failureCss = readFileSync(resolve(process.cwd(), "src.v2/overlays/ProviderRowFailure.css"), "utf8");
     const tabCss = readFileSync(resolve(process.cwd(), "src.v2/overlays/ProviderTab.css"), "utf8");
-    expect(failureCss).toContain(".provider-row-test-error");
+    expect(failureCss).toContain("margin: 0 16px 16px;");
+    expect(failureCss).toMatch(/\.provider-settings\s+\.provider-card-actions\s+\.settings-action-button\.provider-actions-trigger\s*\{[^}]*width:\s*28px;[^}]*height:\s*28px;[^}]*min-width:\s*28px;[^}]*min-height:\s*28px;[^}]*padding:\s*0;[^}]*border:\s*0;[^}]*border-radius:\s*6px;/s);
+    expect(failureCss).toMatch(/\.provider-settings\s+\.provider-row-test-error\s+\.settings-action-button\.provider-row-copy-button\s*\{[^}]*width:\s*24px;[^}]*height:\s*24px;[^}]*min-width:\s*24px;[^}]*min-height:\s*24px;[^}]*border:\s*0;/s);
     expect(failureCss).toContain(".provider-row-test-error-details");
     expect(failureCss).toContain(".provider-row-test-error-pre");
-    expect(failureCss).toContain(".provider-row-copy-button");
     expect(failureCss).toContain(".provider-row-test-error-footer");
     expect(failureCss).toContain(".provider-row-retry-button");
     expect(failureCss).toContain("user-select: text");

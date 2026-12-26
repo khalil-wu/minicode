@@ -4,12 +4,12 @@
  * - 953835.37b8cf3858.js (IRdD): arrow-left-arrow-right-light-16 artwork.
  * - 509236.9d5822ab29.js (EYq1.m): 8px circular status indicator dot.
  */
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent, MouseEvent } from "react";
 import { Check, Copy, LoaderCircle, MoreHorizontal, RefreshCw, SquarePen, Trash2 } from "../lib/icons";
 import { copyText } from "../lib/clipboard";
 import { createSourceIconFactory } from "../lib/source-icon";
-import { useI18n } from "../i18n";
+import { useI18n, type TranslationKey } from "../i18n";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import "./ProviderRowFailure.css";
 
@@ -81,8 +81,12 @@ export function ProviderRowStatus({
 }) {
   const { isEn, gatewayMessage } = useGatewayMessage();
   const label = rowStatusLabel(gatewayMessage, status);
+  const passedBase = message || label;
+  const mentionsModelList = /模型列表|model list/i.test(passedBase);
   const title = status === "passed"
-    ? `${message || label}${isEn ? " (model list check, not an inference turn)" : "（模型列表可达性检查，未执行推理回合）"}`
+    ? `${passedBase}${isEn
+      ? (mentionsModelList ? " (not an inference turn)" : " (model list check, not an inference turn)")
+      : (mentionsModelList ? "（未执行推理回合）" : "（模型列表可达性检查，未执行推理回合）")}`
     : status === "failed"
       ? message || label
       : status === "testing"
@@ -99,11 +103,9 @@ export function ProviderRowStatus({
   );
 }
 
-const SAFE_FAILURE_SEGMENTS = new Set<string>([
+const SAFE_FAILURE_I18N_KEYS: readonly TranslationKey[] = [
   "请先填写接口地址",
   "接口地址必须是以 http:// 或 https:// 开头的有效 URL。",
-  "仅返回了缓存的模型列表，尚未完成实时连接验证，请重试。",
-  "连接测试超时，请检查接口地址与网络代理。",
   "配置不完整",
   "鉴权失败",
   "模型列表接口不存在",
@@ -114,8 +116,15 @@ const SAFE_FAILURE_SEGMENTS = new Set<string>([
   "模型发现失败",
   "可以重试",
   "已保留手动输入的模型",
+];
+
+const STATIC_SAFE_FAILURE_SEGMENTS: readonly string[] = [
+  ...SAFE_FAILURE_I18N_KEYS,
+  "仅返回了缓存的模型列表，尚未完成实时连接验证，请重试。",
+  "连接测试超时，请检查接口地址与网络代理。",
   "Only cached model data was returned; live connection is not verified. Retry to check connectivity.",
   "Connection test timed out.",
+  "Request failed",
   "Model discovery failed.",
   "The provider model-list endpoint returned no models.",
   "The provider does not expose a compatible /models endpoint. Keep the manual model or correct the Base URL.",
@@ -124,7 +133,19 @@ const SAFE_FAILURE_SEGMENTS = new Set<string>([
   "Keep the manually configured model or retry model discovery later.",
   "The managed application network policy must permit this operation.",
   "Enter a valid http:// or https:// Base URL before discovering models.",
-]);
+  "Enter an endpoint first",
+  "Endpoint must be a valid http:// or https:// URL.",
+  "Incomplete configuration",
+  "Authentication failed",
+  "Model listing endpoint not found",
+  "Rate limited",
+  "Provider unavailable",
+  "Network connection failed",
+  "Provider returned an empty model list",
+  "Model discovery failed",
+  "You can try again",
+  "Manually entered models are preserved",
+];
 
 const SAFE_FAILURE_PATTERNS: RegExp[] = [
   /^HTTP\s+[1-5]\d{2}$/i,
@@ -132,7 +153,18 @@ const SAFE_FAILURE_PATTERNS: RegExp[] = [
   /^(?:Bad Request|Unauthorized|Forbidden|Not Found|Request Timeout|Conflict|Too Many Requests|Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout)$/i,
 ];
 
-function collectSafeSegments(raw: string | undefined, seen: Set<string>, out: string[], statusCodes: Set<string>): void {
+function isSafeFailureSegment(segment: string, allowedSegments: ReadonlySet<string>): boolean {
+  if (!segment) return false;
+  return allowedSegments.has(segment) || SAFE_FAILURE_PATTERNS.some((pattern) => pattern.test(segment));
+}
+
+function collectSafeSegments(
+  raw: string | undefined,
+  allowedSegments: ReadonlySet<string>,
+  seen: Set<string>,
+  out: string[],
+  statusCodes: Set<string>,
+): void {
   if (!raw) return;
   for (const part of raw.split(/\r?\n|\s·\s/)) {
     const trimmed = part.trim();
@@ -140,22 +172,25 @@ function collectSafeSegments(raw: string | undefined, seen: Set<string>, out: st
     for (const match of trimmed.matchAll(/\bHTTP\s+([1-5]\d{2})\b/gi)) {
       statusCodes.add(`HTTP ${match[1]}`);
     }
-    if (SAFE_FAILURE_SEGMENTS.has(trimmed) || SAFE_FAILURE_PATTERNS.some((pattern) => pattern.test(trimmed))) {
-      if (!seen.has(trimmed)) {
-        seen.add(trimmed);
-        out.push(trimmed);
-      }
+    if (isSafeFailureSegment(trimmed, allowedSegments) && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      out.push(trimmed);
     }
   }
 }
 
-function buildSafeFailureSummary(message: string, hint: string | undefined, isEn: boolean): string {
+function buildSafeFailureSummary(
+  message: string,
+  hint: string | undefined,
+  isEn: boolean,
+  allowedSegments: ReadonlySet<string>,
+): string {
   const seen = new Set<string>();
   const statusCodes = new Set<string>();
   const messageParts: string[] = [];
   const hintParts: string[] = [];
-  collectSafeSegments(message, seen, messageParts, statusCodes);
-  collectSafeSegments(hint, seen, hintParts, statusCodes);
+  collectSafeSegments(message, allowedSegments, seen, messageParts, statusCodes);
+  collectSafeSegments(hint, allowedSegments, seen, hintParts, statusCodes);
 
   if (messageParts.length === 0 && hintParts.length === 0) {
     const fallback = isEn ? "Model list check failed." : "模型列表检查失败。";
@@ -192,12 +227,21 @@ export function ProviderRowFailure({
   busy: boolean;
   onRetry: () => void;
 }) {
+  const { t } = useI18n();
   const { isEn, gatewayMessage } = useGatewayMessage();
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<number | undefined>(undefined);
   const copySeqRef = useRef(0);
   const mountedRef = useRef(true);
-  const safeDetails = buildSafeFailureSummary(message, hint, isEn);
+  const allowedSegments = useMemo(() => {
+    const allowed = new Set<string>(STATIC_SAFE_FAILURE_SEGMENTS);
+    for (const key of SAFE_FAILURE_I18N_KEYS) {
+      const localized = t(key).trim();
+      if (localized) allowed.add(localized);
+    }
+    return allowed;
+  }, [t]);
+  const safeDetails = buildSafeFailureSummary(message, hint, isEn, allowedSegments);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -303,6 +347,7 @@ export function ProviderRowActions({
 }) {
   const { gatewayMessage } = useGatewayMessage();
   const menuId = useId();
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
   const [menuState, setMenuState] = useState<{
     anchor: HTMLButtonElement;
     gesture: "pointer" | "keyboard";
@@ -387,7 +432,15 @@ export function ProviderRowActions({
         : <Trash2 size={14} aria-hidden="true" />,
       danger: true,
       disabled: busy,
-      onClick: onDelete,
+      onClick: () => {
+        // Ensure the actions trigger owns focus before the delete dialog mounts
+        // (pointer-opened compact menus intentionally skip focus restoration on select).
+        const anchor = menuState?.anchor ?? triggerRef.current;
+        if (anchor && document.activeElement !== anchor) {
+          anchor.focus({ preventScroll: true });
+        }
+        onDelete();
+      },
     });
   }
 
@@ -397,6 +450,7 @@ export function ProviderRowActions({
     <div className="provider-card-actions">
       {active && <ProviderRowStatus status={testState.status} message={testState.message} />}
       <button
+        ref={triggerRef}
         type="button"
         className="settings-action-button provider-icon-action provider-actions-trigger"
         aria-label={actionsLabel}
