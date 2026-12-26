@@ -3296,6 +3296,29 @@ test("a background Code owner keeps chat input after file and Explorer work comp
   assert.equal(f.views[0].focusCalls, 2);
 });
 
+test("file and Explorer completions keep a newer chat focus in the foreground Code window", async t => {
+  const gate = deferred();
+  const f = await setup(t, { executeJavaScript(_view, script) {
+    if (script.includes("_workbench.open") || script.includes("async function revealInSourceExplorer")) return gate.promise;
+  } });
+  f.owner.isFocused = () => true;
+  const state = await f.show(), view = f.views[0];
+  const request = { workspaceRoot: f.workspaceA, path: path.join(f.workspaceA, "a.ts") };
+  const opening = f.host.openFile(f.owner, request);
+  f.host.setInputSurface(f.owner, "chat");
+  const revealing = f.host.openFile(f.owner, { ...request, revealInExplorer: true });
+  // Moving from a file link to the composer can report the same surface again.
+  f.host.setInputSurface(f.owner, "chat");
+  gate.resolve();
+  for (const result of await Promise.all([opening, revealing])) assert.equal(result.presentationId, state.presentationId);
+  assert.equal(f.host.getInputSurface(f.owner), "chat");
+  assert.equal(view.focusCalls, 1);
+  // A new explicit request from chat may still focus the editor.
+  await f.host.openFile(f.owner, request);
+  assert.equal(f.host.getInputSurface(f.owner), "workbench");
+  assert.equal(view.focusCalls, 2);
+});
+
 test("a late source file result cannot restore focus after its native owner is hidden", async t => {
   const gate = deferred();
   const f = await setup(t, { executeJavaScript: () => gate.promise });
