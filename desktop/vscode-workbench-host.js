@@ -145,6 +145,69 @@ async function installSourceWindows(source, base, bridge, workspaceRoot) {
   finally { install.dispose(); }
 }
 
+// BrowserHostService defaults window.confirmBeforeClose to "keyboardOnly" on
+// web and treats any active modifier key (e.g. Cmd+Q) as Keyboard shutdown,
+// firing a browser-tab veto.confirmBeforeClose without a desktop dialog.
+// Run host-initiated close/folder checks inside BrowserHostService.withExpectedShutdown
+// so only that web-tab veto is suppressed while preserving every working-copy,
+// backup, text-file and bulk-edit veto and restoring shutdownReason in finally.
+async function checkSourceCloseCommand(source, base, args) {
+  let host;
+  try {
+    const { CommandsRegistry } = source.CommandsRegistry ? source : await import(base + "/out/vs/platform/commands/common/commands.js");
+    const { IWorkbenchLayoutService } = source.IWorkbenchLayoutService ? source : await import(base + "/out/vs/workbench/services/layout/browser/layoutService.js");
+    const id = "_minicode.resolveHostService." + crypto.randomUUID();
+    const resolver = CommandsRegistry.registerCommand(id, accessor => accessor.get(IWorkbenchLayoutService)?.hostService);
+    try { host = await source.commands.executeCommand(id); }
+    finally { resolver.dispose(); }
+  } catch { /* fall back to direct command execution */ }
+  const run = () => source.commands.executeCommand("_minicode.checkWindowClose", ...args);
+  return typeof host?.withExpectedShutdown === "function"
+    ? host.withExpectedShutdown(run)
+    : run();
+}
+
+// Scopes HostShutdownReason.Api strictly to the synchronous BrowserLifecycleService
+// onBeforeUnload veto pass of one host-dispatched contents.close(). Never calls
+// handleExpectedShutdown (no second storage flush), never mutates
+// window.confirmBeforeClose, and restores shutdownReason in finally; cancelling
+// before native close disarms the token without touching host state.
+async function scopeSourceBeforeUnload(source, base, key, token) {
+  let state = window[key];
+  if (!state) {
+    let host;
+    try {
+      const { CommandsRegistry } = source.CommandsRegistry ? source : await import(base + "/out/vs/platform/commands/common/commands.js");
+      const { IWorkbenchLayoutService } = source.IWorkbenchLayoutService ? source : await import(base + "/out/vs/workbench/services/layout/browser/layoutService.js");
+      const id = "_minicode.resolveHostService." + crypto.randomUUID();
+      const resolver = CommandsRegistry.registerCommand(id, accessor => accessor.get(IWorkbenchLayoutService)?.hostService);
+      try { host = await source.commands.executeCommand(id); }
+      finally { resolver.dispose(); }
+    } catch { return false; }
+    const lifecycle = host?.lifecycleService;
+    if (typeof lifecycle?.onBeforeUnload !== "function") return false;
+    const original = lifecycle.onBeforeUnload;
+    state = { token: null, cancelled: new Set() };
+    lifecycle.onBeforeUnload = function (event) {
+      if (state.token === null) return original.call(this, event);
+      state.token = null;
+      const previous = host.shutdownReason;
+      host.shutdownReason = 3;
+      try { return original.call(this, event); }
+      finally { host.shutdownReason = previous; }
+    };
+    window[key] = state;
+  }
+  const pendingCancelled = window[key + ":cancelled"];
+  if (pendingCancelled) {
+    for (const item of pendingCancelled) state.cancelled.add(item);
+    delete window[key + ":cancelled"];
+  }
+  if (state.cancelled.delete(token)) return false;
+  state.token = token;
+  return true;
+}
+
 // Each window owns a separate Code server. Its DiskFileSystemProvider locks
 // stop at that process. Queue the original FileService.writeFile call, including
 // its validateWriteFile check, without transferring buffers or options to Electron.
@@ -321,6 +384,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
   const inputSurfaces = new WeakMap();
   const shellStates = new WeakMap();
   const folderNavigationKey = "__minicodeWorkspaceFolderNavigation";
+  const beforeUnloadScopeKey = "__minicodeBeforeUnloadScope";
 
   const fileWrites = new Map();
 
@@ -460,14 +524,14 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       if (!current()) return null;
       return savedWorkspaceFile(welcome.source.workspaceRoot, localSourcePath(welcome.page.saved)).catch(() => undefined).then(async file => {
         if (!file || sourceFolderPath(file) !== welcome.page.saved || !current()) return null;
-        return await sourceCommand(owner, record, "_minicode.checkWindowClose") === true && current() ? pending.request : null;
+        return await checkSourceClose(owner, record) === true && current() ? pending.request : null;
       });
     }
     if (pending.request.kind === "empty") {
       // Navigation API cancellation precedes the source beforeunload. Reuse
       // its actual working-copy/backup veto before selecting the empty owner;
       // keep the live source and its recovery identity on either outcome.
-      return sourceCommand(owner, record, "_minicode.checkWindowClose").then(allowed =>
+      return checkSourceClose(owner, record).then(allowed =>
         allowed === true && record.folderNavigationPending === pending
           && folderNavigationCurrent(owner, record, pending.scope) ? pending.request : null);
     }
@@ -736,7 +800,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
         // A live but unresponsive hidden renderer must not hold every future
         // parent close on the same promise. Retire its observation on timeout.
         const deadline = AbortSignal.timeout(Math.max(shutdownTimeoutMs, 5000));
-        const allowed = await sourceCommand(owner, record, "_minicode.checkWindowClose", [], deadline);
+        const allowed = await checkSourceClose(owner, record, [], deadline);
         if (owner.disposed || owner.controller.signal.aborted || owner.records.get(record.workspaceRoot) !== record
           || record.contents !== contents || contents.isDestroyed()) return false;
         if (allowed !== true) return false;
@@ -755,11 +819,18 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     record.pendingUnload = contents;
     record.cancelFileWait?.();
     record.unload = new Promise((resolve, reject) => {
-      let timer, settled = false, timedOut = false, nativeCloseDispatched = false;
+      let timer, settled = false, timedOut = false, nativeCloseDispatched = false, armed = false;
+      const closeToken = crypto.randomUUID();
       const preparation = new AbortController();
+      const disarm = () => {
+        if (!armed || nativeCloseDispatched) return;
+        armed = false;
+        disarmSourceBeforeUnload(contents, closeToken);
+      };
       const finish = (allowed, error, stillPending = false) => {
         clearTimeout(timer);
         preparation.abort();
+        disarm();
         if (!stillPending) {
           contents.removeListener("destroyed", onClosed);
           contents.removeListener("will-prevent-unload", onVeto);
@@ -801,15 +872,27 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       // Reuse the existing source consumer and its original awaited state owner.
       // A cancelled/expired prepare must not dispatch a late native close. Actual
       // late close recovery remains owned by onClosed only after native dispatch.
-      void sourceCommand(owner, record, "_minicode.checkWindowClose", [{ commitOriginalState: true }], preparation.signal).then(allowed => {
-        if (settled || owner.disposed || owner.controller.signal.aborted || owner.records.get(record.workspaceRoot) !== record
-          || record.contents !== contents || contents.isDestroyed()) return;
-        try { if (!isCurrent()) { finish(false); return; } }
+      void checkSourceClose(owner, record, [{ commitOriginalState: true }], preparation.signal).then(async allowed => {
+        const stillCurrent = () => {
+          if (settled || owner.disposed || owner.controller.signal.aborted || owner.records.get(record.workspaceRoot) !== record
+            || record.contents !== contents || contents.isDestroyed()) return false;
+          return isCurrent();
+        };
+        try { if (!stillCurrent()) { finish(false); return; } }
         catch (error) { finish(false, error); return; }
         if (allowed !== true) { finish(false); return; }
+        armed = true;
+        try {
+          await armSourceBeforeUnload(owner, record, closeToken, preparation.signal);
+        } catch (error) {
+          finish(false, error);
+          return;
+        }
+        try { if (!stillCurrent()) { finish(false); return; } }
+        catch (error) { finish(false, error); return; }
         nativeCloseDispatched = true;
         try { contents.close({ waitForBeforeUnload: true }); }
-        catch (error) { finish(false, error); }
+        catch (error) { nativeCloseDispatched = false; finish(false, error); }
       }, error => finish(false, error));
     }).finally(() => { record.unload = null; });
     return record.unload;
@@ -1012,6 +1095,44 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     return getState(win);
   }
 
+  async function checkSourceClose(owner, record, args = [], signal) {
+    if (owner.disposed || owner.controller.signal.aborted || !record.contents || record.contents.isDestroyed()) throw abortError();
+    const script = `(async () => {
+      const base = document.getElementById('vscode-workbench-web-base-url').getAttribute('data-settings');
+      const source = await import(base + '/' + ${JSON.stringify(record.facadeModule || "out/vs/workbench/browser/web.factory.js")});
+      return (${checkSourceCloseCommand.toString()})(source, base, ${JSON.stringify(args)});
+    })()`;
+    try { return await raceOwner(executeOriginalContents(record.contents, script, signal), owner.controller.signal); }
+    catch {
+      if (signal?.aborted) throw new Error("The original Code window did not acknowledge closing.");
+      throw new Error("Unable to use the original Code draft recovery consumer.");
+    }
+  }
+
+  async function armSourceBeforeUnload(owner, record, token, signal) {
+    if (owner.disposed || owner.controller.signal.aborted || !record.contents || record.contents.isDestroyed()) throw abortError();
+    const script = `(async () => {
+      const base = document.getElementById('vscode-workbench-web-base-url').getAttribute('data-settings');
+      const source = await import(base + '/' + ${JSON.stringify(record.facadeModule || "out/vs/workbench/browser/web.factory.js")});
+      return (${scopeSourceBeforeUnload.toString()})(source, base, ${JSON.stringify(beforeUnloadScopeKey)}, ${JSON.stringify(token)});
+    })()`;
+    try { return await raceOwner(executeOriginalContents(record.contents, script, signal), owner.controller.signal); }
+    catch {
+      if (signal?.aborted) throw new Error("The original Code window did not acknowledge closing.");
+      throw new Error("Unable to use the original Code draft recovery consumer.");
+    }
+  }
+
+  function disarmSourceBeforeUnload(contents, token) {
+    if (!contents || contents.isDestroyed()) return;
+    const script = `(() => {
+      const k = ${JSON.stringify(beforeUnloadScopeKey)}, t = ${JSON.stringify(token)}, s = window[k];
+      if (s) { if (s.token === t) s.token = null; else s.cancelled.add(t); }
+      else { (window[k + ":cancelled"] ??= new Set()).add(t); }
+    })()`;
+    void executeOriginalContents(contents, script).catch(() => {});
+  }
+
   async function sourceCommand(owner, record, command, args = [], signal) {
     if (owner.disposed || owner.controller.signal.aborted || !record.contents || record.contents.isDestroyed()) throw abortError();
     const script = `(async () => {
@@ -1178,7 +1299,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     // folder selection that has passed workspace.set and show() may replace it.
     const current = () => ownsChrome(owner, record, contents, intent) && scope.isCurrent()
       && record.sourcePage === page && !record.pendingUnload && !owner.unloadCommit;
-    if (!current() || await sourceCommand(owner, record, "_minicode.checkWindowClose") !== true || !current()) return;
+    if (!current() || await checkSourceClose(owner, record) !== true || !current()) return;
     intent.restoringWorkspace = current;
     try { await reopenRecent(owner, record, sourceFolderPath(record.workspaceRoot), false); }
     finally { delete intent.restoringWorkspace; }
@@ -1202,7 +1323,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
         && uri.path === resource && !uri.query && !uri.fragment;
     })) return;
     if (await fs.realpath(file).catch(() => undefined) !== file || !(await fs.stat(file).catch(() => null))?.isFile() || !current()) return;
-    if (await sourceCommand(owner, record, "_minicode.checkWindowClose") !== true || !current()) return;
+    if (await checkSourceClose(owner, record) !== true || !current()) return;
     intent.restoringWorkspace = current;
     try { await reopenRecent(owner, record, resource, true); }
     finally { delete intent.restoringWorkspace; }
