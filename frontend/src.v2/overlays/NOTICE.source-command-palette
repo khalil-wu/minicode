@@ -44,3 +44,14 @@ The query placeholders follow tz in 340807 and the installed zh-CN locale.
 openInSidePanel. MiniCode uses local workspace history and the existing
 openWorkspaceFileTab owner. No remote file-history service is emulated.
 182679.127b0c668f.js PHnb.S uses the centered 16px menu icon slot.
+
+26.1218.51550, webview/assets/async/340807.817b7b34af.js of and oW
+(92142, 100317, 105130) route Tab and Shift+Tab from the search input,
+keep the query and restore input focus on scope selection. The bottom
+search rail uses fdHE.t in 509236.9d5822ab29.js (7963054, 7963992).
+The selected tab alone is tabbable. Left and Right wrap in reading
+direction, Home and End select the endpoints. Modifier checks follow
+hauU.r and aKvb.f in 182679.127b0c668f.js, with F6 handled by Zy28.f
+in 946952.edf0b1fbea.js. MiniCode keeps its existing F6 destinations
+and all nine scopes. The historical reference shows seven scopes,
+including Space and People, whose data sources differ from MiniCode's.

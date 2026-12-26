@@ -795,6 +795,63 @@ describe("CommandPalette pending user action guard", () => {
       };
     });
 
+    it("activates desktop scopes from the focused tab and returns to the query for typing", () => {
+      const input = screen.getByRole("combobox");
+      const rail = screen.getByRole("tablist");
+      const tabs = within(rail).getAllByRole("tab");
+      expect(tabs).toHaveLength(9);
+      fireEvent.change(input, { target: { value: "needle" } });
+      input.focus();
+      const move = (key: string, index: number) => {
+        fireEvent.keyDown(input, { key: "F6" });
+        expect(document.activeElement).toBe(within(rail).getByRole("tab", { selected: true }));
+        fireEvent.keyDown(document.activeElement!, { key });
+        expect(within(rail).getByRole("tab", { selected: true })).toBe(tabs[index]);
+        expect(tabs.filter(tab => tab.tabIndex === 0)).toEqual([tabs[index]]);
+        expect(document.activeElement).toBe(input);
+        expect((input as HTMLInputElement).value).toBe("needle");
+      };
+      move("ArrowLeft", 8);
+      move("ArrowRight", 0);
+      move("End", 8);
+      move("Home", 0);
+      rail.style.direction = "rtl";
+      move("ArrowLeft", 1);
+      move("ArrowRight", 0);
+    });
+
+    it("leaves modified scope keys and composition alone and keeps input Tab cycling", () => {
+      const input = screen.getByRole("combobox");
+      const rail = screen.getByRole("tablist");
+      const all = within(rail).getByRole("tab", { name: "全部" });
+      input.focus();
+      for (const modifier of [{ ctrlKey: true }, { altKey: true }, { metaKey: true }, { isComposing: true }, { keyCode: 229 }]) {
+        fireEvent.keyDown(input, { key: "Tab", ...modifier });
+        expect(all.getAttribute("aria-selected")).toBe("true");
+        fireEvent.keyDown(input, { key: "F6", ...modifier });
+        expect(document.activeElement).toBe(input);
+      }
+      fireEvent.keyDown(input, { key: "F6" });
+      for (const modifier of [{ ctrlKey: true }, { altKey: true }, { metaKey: true }, { shiftKey: true }, { isComposing: true }]) {
+        fireEvent.keyDown(all, { key: "ArrowRight", ...modifier });
+        expect(all.getAttribute("aria-selected")).toBe("true");
+        expect(document.activeElement).toBe(all);
+      }
+      fireEvent.keyDown(all, { key: "Tab" });
+      expect(all.getAttribute("aria-selected")).toBe("true");
+      input.focus();
+      fireEvent.keyDown(input, { key: "Tab", shiftKey: true });
+      expect(within(rail).getByRole("tab", { selected: true }).textContent).toBe("图像");
+      fireEvent.keyDown(input, { key: "Tab" });
+      expect(all.getAttribute("aria-selected")).toBe("true");
+      select("文本");
+      fireEvent.keyDown(input, { key: "F6" });
+      const mask = screen.getByRole("textbox", { name: "文件类型掩码" });
+      expect(document.activeElement).toBe(mask);
+      fireEvent.keyDown(mask, { key: "Tab" });
+      expect(within(rail).getByRole("tab", { selected: true }).textContent).toBe("文本");
+    });
+
     it("cancels the file debounce and ignores a late response after returning to All", async () => {
       select("文件");
       await advance(99);

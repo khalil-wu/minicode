@@ -1366,15 +1366,38 @@ const CommandPaletteActions = ({
     });
     setActiveIdx(0);
   };
+  const selectScope = (scope: CommandPaletteScope) => {
+    setPaletteScope(scope);
+    setActiveIdx(0);
+    inputRef.current?.focus();
+  };
+  // Desktop fdHE.t uses a single tab stop and automatically selects the focused scope.
+  const handleScopeKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.defaultPrevented || isImeComposing(event) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    const current = tabs.findIndex(tab => tab === event.target);
+    if (current < 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const rtl = getComputedStyle(event.currentTarget).direction === "rtl";
+    const step = event.key === (rtl ? "ArrowLeft" : "ArrowRight") ? 1 : -1;
+    const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1
+      : (current + step + tabs.length) % tabs.length;
+    tabs[next].focus();
+    selectScope(COMMAND_PALETTE_SCOPES[next]);
+  };
   const handleSurfaceKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     if (e.defaultPrevented || e.nativeEvent.isComposing || e.keyCode === 229 || e.repeat) return;
     if (e.key === "Tab") {
+      if (desktopSearch && (e.target !== inputRef.current || e.ctrlKey || e.metaKey || e.altKey)) return;
       e.preventDefault();
       e.stopPropagation();
       cyclePaletteScope(e.shiftKey ? -1 : 1);
       return;
     }
     if (e.key === "F6") {
+      if (desktopSearch && (e.ctrlKey || e.metaKey || e.altKey)) return;
       e.preventDefault();
       e.stopPropagation();
       if (paletteScope === "text" && document.activeElement !== maskInputRef.current && maskInputRef.current) {
@@ -1438,6 +1461,8 @@ const CommandPaletteActions = ({
       ref={scopeTabsRef}
       className="command-palette-scopes"
       role="tablist"
+      tabIndex={desktopSearch ? -1 : undefined}
+      onKeyDown={desktopSearch ? handleScopeKeyDown : undefined}
       aria-label={locale === "en-US" ? "Command menu scopes" : "命令菜单搜索作用域"}
     >
       {COMMAND_PALETTE_SCOPES.map((tab) => {
@@ -1448,13 +1473,10 @@ const CommandPaletteActions = ({
             type="button"
             role="tab"
             aria-selected={active}
+            tabIndex={desktopSearch && !active ? -1 : 0}
             className="command-palette-scope-tab"
             data-active={active ? "true" : undefined}
-            onClick={() => {
-              setPaletteScope(tab);
-              setActiveIdx(0);
-              inputRef.current?.focus();
-            }}
+            onClick={() => selectScope(tab)}
           >
             {scopeLabel(tab)}
           </button>
