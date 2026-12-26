@@ -17,36 +17,12 @@ from backend.sandbox import SandboxPolicy
 from backend.services import pet_hatch_service
 from backend.skills.manager import SkillManager
 from backend.tools import image_generation_tool
-from backend.tools.hatch_pet_tool import HatchPetTool
 
 
 def image_bytes(color: str) -> bytes:
     output = BytesIO()
     Image.new("RGB", (32, 32), color).save(output, format="PNG")
     return output.getvalue()
-
-
-def test_hatch_reads_conditional_review_through_the_captured_executor(monkeypatch):
-    from pathlib import PurePosixPath
-    from backend.tools import hatch_pet_tool
-    captured = object()
-    reads = []
-    class Service:
-        def __init__(self, context): assert context is captured
-        async def __aenter__(self): return self
-        async def __aexit__(self, *_args): pass
-        def resolve(self, value): return PurePosixPath("/captured") / value
-        async def read_bytes(self, path, **_kwargs):
-            reads.append(str(path))
-            if path.name == "direction-blind-validation.json": return b'{"ok":false}'
-            if path.name == "blind-review-resolution.json": raise PermissionError("Captured executor denied this QA file")
-            return b'{}'
-    monkeypatch.setattr(hatch_pet_tool, "uses_executor_io", lambda context: context is captured)
-    monkeypatch.setattr(hatch_pet_tool, "ExecutorWorkspaceService", Service)
-    monkeypatch.setattr(hatch_pet_tool, "local_image_path", lambda *_args: pytest.fail("Do not rebind executor reads to the controller"))
-    with pytest.raises(PermissionError, match="Captured executor denied"):
-        asyncio.run(hatch_pet_tool.read_hatch_files("run", captured))
-    assert reads[-1] == "/captured/run/qa/blind-review-resolution.json"
 
 
 def test_hatch_preparation_matches_the_new_conversation_provider_rule(monkeypatch):
@@ -146,7 +122,23 @@ def test_create_prepares_and_enables_the_exact_local_bundle_only_on_request(tmp_
         asyncio.run(pet_hatch_service.prepare_hatch_pet(SkillManager()))
 
 
-def test_publish_validates_v2_and_emits_selection_event_for_the_actual_pet(tmp_path, monkeypatch):
+def _collect_run_files(run: Path) -> dict[str, bytes]:
+    required = [
+        "pet_request.json",
+        "final/spritesheet-extended.webp",
+        "qa/review.json",
+        "qa/direction-semantics.json",
+        "qa/direction-blind-answer-key.json",
+        "qa/direction-blind-validation.json",
+    ]
+    files = {rel: (run / rel).read_bytes() for rel in required}
+    request = json.loads(files["pet_request.json"])
+    if isinstance(request.get("chroma_key"), dict) and request["chroma_key"].get("hex"):
+        files["qa/chroma-despill-extended.json"] = (run / "qa/chroma-despill-extended.json").read_bytes()
+    return files
+
+
+def test_publish_validates_v2_and_upgrades_existing_pet_atomically(tmp_path, monkeypatch):
     monkeypatch.setenv("MINICODE_CONFIG_DIR", str(tmp_path / "config"))
     run = tmp_path / "run"
     (run / "final").mkdir(parents=True)
@@ -168,24 +160,18 @@ def test_publish_validates_v2_and_emits_selection_event_for_the_actual_pet(tmp_p
             "direction-blind-validation": {"ok": True, "atlas_sha256": atlas_sha},
             "direction-semantics": {"directions": [{"label": label, "verdict": "pass", "reason": "Fixture only"} for label in labels]}}.items():
         (run / "qa" / f"{name}.json").write_text(json.dumps(data))
-    events = []
-    async def emit(kind, data): events.append((kind, data))
-    context = ToolExecutionContext(permission=PermissionContext(workspace_root=tmp_path), workspace_root=tmp_path,
-        sandbox_policy=SandboxPolicy(workspace_root=tmp_path), emit_event=emit, conversation_id="pet-conversation")
-    result = asyncio.run(HatchPetTool().execute({"action": "publish", "run_directory": str(run)}, context))
-    assert not result.is_error
+    result = pet_hatch_service.publish_hatched_pet(_collect_run_files(run))
+    assert result["pet_id"] == "custom:test-pet"
     published = tmp_path / "config" / "pets" / "test-pet"
     assert json.loads((published / "pet.json").read_text())["spriteVersionNumber"] == 2
     assert (published / "spritesheet.webp").read_bytes() == (run / "final" / "spritesheet-extended.webp").read_bytes()
-    assert events == [("pet.published", {"pet_id": "custom:test-pet", "conversation_id": "pet-conversation"})]
     # Re-publishing/upgrading an existing pet_id (including native_alpha without chroma_key) succeeds atomically.
     upgraded_request = {"pet_id": "test-pet", "display_name": "Test Pet v2", "description": "Upgraded native alpha"}
     (run / "pet_request.json").write_text(json.dumps(upgraded_request))
     (run / "qa" / "chroma-despill-extended.json").unlink()
-    republish = asyncio.run(HatchPetTool().execute({"action": "publish", "run_directory": str(run)}, context))
-    assert not republish.is_error
+    republish = pet_hatch_service.publish_hatched_pet(_collect_run_files(run))
+    assert republish["pet_id"] == "custom:test-pet"
     assert json.loads((published / "pet.json").read_text())["displayName"] == "Test Pet v2"
-    assert len(events) == 2
 
 
 def test_skl05_bundled_hatch_pet_fingerprints_refreshes_atomically_and_uses_builtin_scope(tmp_path, monkeypatch):
