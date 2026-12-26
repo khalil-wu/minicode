@@ -2,6 +2,7 @@ import {
   isAbsoluteWorkspacePath, normalizeWorkspacePath, workspacePathComparisonKey,
   workspacePathsEqual, workspacePathWithin, workspaceRootsEqual,
 } from "../lib/workspace-path";
+import { fileWorkspaceOwner, workspaceFileAbsolutePath } from "../protocol/file-workspace";
 import type { AppStore, QuickOpenResult } from "../stores/types";
 
 type RecentFileState = Pick<AppStore,
@@ -13,7 +14,7 @@ function localFile(raw: string, root: string): string | undefined {
   if (!raw || raw.includes("\0") || /(?:^|[\\/])\.{1,2}$|[\\/]$/.test(raw)) return;
   if (/^[a-z][\w+.-]*:/i.test(raw) && !/^(?:[a-z]:[\\/]|file:\/\/)/i.test(raw)) return;
   const path = normalizeWorkspacePath(raw);
-  const full = isAbsoluteWorkspacePath(path) ? path : normalizeWorkspacePath(root + "/" + path);
+  const full = workspaceFileAbsolutePath({ browserRoot: root }, path);
   if (!full || full.includes("\0") || workspacePathsEqual(full, root) || !workspacePathWithin(full, root)) return;
   return full;
 }
@@ -25,8 +26,8 @@ export function selectCommandRecentFiles(state: RecentFileState, hostId = "local
   const root = normalizeWorkspacePath(state.workingDirectory);
   if (hostId !== "local" || !isAbsoluteWorkspacePath(root) || state.pendingConversationSwitchId) return [];
   const thread = state.conversations.find(item => item.id === state.conversationId);
-  const bound = thread?.executionCwd || thread?.worktreePath || thread?.workspaceRoot;
-  if ((thread?.environment && thread.environment !== "local") || (bound && !workspaceRootsEqual(root, bound))) return [];
+  const current = fileWorkspaceOwner(state, state.conversationId);
+  if ((thread?.environment && thread.environment !== "local") || !workspaceRootsEqual(root, current.executionCwd)) return [];
 
   const files = new Map<string, { path: string; updatedAt: number; deleted: boolean }>();
   function record(raw: string, updatedAt = 0, deleted = false) {
@@ -48,12 +49,17 @@ export function selectCommandRecentFiles(state: RecentFileState, hostId = "local
   }
   // The viewer and closed-tab lists have no activation times. Keep their
   // newest-first order after timestamped entries, as in QuickOpen.
-  const scopeId = state.conversationId ? `conversation:${state.conversationId}` : `home:${root}`;
   for (const tab of [...state.workspaceFileTabs].reverse()) {
     const owner = tab.owner;
-    if (owner.scopeId !== scopeId || owner.conversationId !== state.conversationId || !workspaceRootsEqual(owner.browserRoot, root)
-      || !workspaceRootsEqual(owner.executionCwd, root) || (owner.environmentId && owner.environmentId !== "local")) continue;
-    if (tab.open && !tab.isDeleted && !tab.comparisonTarget) record(tab.path);
+    if (!tab.open || tab.isDeleted || tab.comparisonTarget || owner.scopeId !== current.scopeId
+      || owner.conversationId !== current.conversationId || !workspaceRootsEqual(owner.executionCwd, root)
+      || (owner.environmentId && owner.environmentId !== "local")) continue;
+    // Projectless viewer paths are relative to a shared browser root. Older
+    // tabs can still use the execution root until the store reconciles them.
+    const browserRoot = normalizeWorkspacePath(owner.browserRoot);
+    if (!workspaceRootsEqual(browserRoot, root) && !workspaceRootsEqual(browserRoot, current.browserRoot)) continue;
+    const absolute = localFile(tab.path, browserRoot);
+    if (absolute) record(absolute);
   }
   for (const path of [...state.closedEditorTabs].reverse()) record(path);
 
