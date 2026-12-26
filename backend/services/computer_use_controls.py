@@ -17,15 +17,32 @@ from backend.plugins.policy import _plugin_policy_from_stack
 ANY_APP_PLUGINS = ("computer-use@openai-bundled", "computer-use@minicode-bundled")
 
 
-def computer_use_plugin_controls(workspace_root, selected_plugin_id=None):
+def computer_use_plugin_controls(workspace_root, selected_plugin_id=None, *, disabled_bundle_manager=None):
     # Desktop Hr/qr uses this complete identity, not any similarly named plugin.
-    stack = load_config_layer_stack(cwd=Path(workspace_root) if workspace_root else None)
+    root = Path(workspace_root) if workspace_root else None
+    stack = load_config_layer_stack(
+        cwd=root,
+        requirements_path=getattr(disabled_bundle_manager, "_requirements_path", None),
+        managed_settings_dir=getattr(disabled_bundle_manager, "_managed_settings_dir", None),
+    )
     inventory = PluginManager(config_stack=stack).snapshot().to_dict()
     if not inventory["plugins_enabled"]:
         return [], None, None, stack
+    if disabled_bundle_manager is not None:
+        from backend.feature_flags import load_feature_flags
+
+        effective = stack.effective_config()
+        flags = load_feature_flags(effective, requirements=stack.requirements)
+        bundle = effective.get("plugins", {}).get(selected_plugin_id, {})
+        # Desktop XEf4/m9KI and xF7i gate the visible plugin independently
+        # of the hidden bundle's opt-in default.
+        if (stack.requirements.raw.get("allow_browser_and_computer_use") is False
+                or not flags.enabled("computer_use", default=True)
+                or "enabled" in bundle.get("mcp_servers", {}).get("cua_repl", {})):
+            return [], None, None, stack
+        selected_plugin_id = None
     policy = _plugin_policy_from_stack(stack)
-    marketplaces = MarketplaceRegistry(config_stack=stack, workspace_root=Path(workspace_root) if workspace_root else None,
-        include_bundled=True).list(policy=policy)
+    marketplaces = MarketplaceRegistry(config_stack=stack, workspace_root=root, include_bundled=True).list(policy=policy)
     candidates = [(identity,
         next((item for item in inventory["plugins"] if item["id"] == identity), None),
         next((record for record in marketplaces if record["name"] == identity.split("@", 1)[1]
@@ -62,6 +79,23 @@ def computer_use_plugin_controls(workspace_root, selected_plugin_id=None):
     mutable = inventory["feature_enabled"] and policy.managed_state(plugin_id) is None
     enabled_origin = stack.origins().get(f"plugins.{plugin_id}.enabled")
     writable_enabled = enabled_origin is None or enabled_origin.source.precedence <= ConfigLayerSource("user").precedence
+    if disabled_bundle_manager is not None:
+        from backend.mcp.cua_repl import is_computer_cua_declaration, plugin_cua_declaration
+
+        # An already-disabled server skips MCP policy evaluation. Check the
+        # actual visible declaration before offering an action on its behalf.
+        if not mutable or not writable_enabled or errors or (not installed and not installable):
+            return [], None, None, stack
+        candidate = installed or catalog
+        if not candidate.get("path") or (installed and not installed["trust"]["allowed"]):
+            return [], None, None, stack
+        try:
+            declared = plugin_cua_declaration(disabled_bundle_manager, candidate, config_stack=stack)
+        except (ValueError, OSError, RuntimeError):
+            return [], None, None, stack
+        if (declared is None or not declared.enabled or declared.environment_id != "local"
+                or not is_computer_cua_declaration(declared.name, declared.env)):
+            return [], None, None, stack
     control = {
         "kind": "plugin", "id": "any-app", "plugin_id": plugin_id,
         "plugin_name": "computer-use", "marketplace": plugin_id.split("@", 1)[1],

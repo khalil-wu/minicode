@@ -1,6 +1,7 @@
 """Real local plugin install/enablement through the Computer Use consumer."""
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,8 @@ from backend.tests.test_computer_use_settings import native_config, settings_cli
 
 
 PLUGIN_ID = "computer-use@openai-bundled"
+SYSTEM_ID = "unified-computer-use@minicode-bundled"
+VISIBLE_ID = "computer-use@minicode-bundled"
 
 
 @pytest.fixture
@@ -87,6 +90,121 @@ async def read(scope):
 def has_plugin_skill(scope):
     return any(skill.name == "computer-use:control" and skill.plugin_id == PLUGIN_ID
         for skill in scope.skills.list_metas())
+
+
+async def install_system_bundle(scope):
+    scope.manager._config_path.write_text('{"servers":{}}', encoding="utf-8")
+    await PluginManager().install_marketplace_plugin(
+        "minicode-bundled", "unified-computer-use", settings_file=scope.settings,
+        config_change_hook=routes_skills.run_config_change_hook, refresh=False,
+    )
+    scope.hooks.clear()
+    selected, = scope.manager.load_config()
+    assert selected.plugin_id == SYSTEM_ID and not selected.enabled and not selected.disabled_reason
+    return selected
+
+
+@pytest.mark.asyncio
+async def test_disabled_system_bundle_keeps_visible_opt_in_across_install_disable_and_reenable(control_scope):
+    scope = control_scope
+    original = await install_system_bundle(scope)
+    try:
+        async with scope.client:
+            snapshot = await read(scope)
+            assert snapshot["status"] == "disabled" and not snapshot["available"]
+            assert snapshot["provider_id"] == "minicode-native" and snapshot["navigation_visible"]
+            assert not snapshot["capabilities"]["persistent_approvals"]
+            control, = snapshot["controls"]
+            assert control["plugin_id"] == VISIBLE_ID and control["can_install"] and not control["installed"]
+            assert scope.hooks == [] and scope.manager.load_config() == [original]
+            for operation, enabled in (("install", True), ("set_enabled", False), ("set_enabled", True)):
+                body = action(scope, snapshot, operation, **({"enabled": enabled} if operation == "set_enabled" else {}))
+                result = await scope.client.post("/api/settings/computer-use/controls/plugin", json=body)
+                assert result.status_code == 200, result.text
+                current = result.json()
+                assert current["runtime_refresh"]["ok"] and current["selection_id"] != snapshot["selection_id"]
+                row, = current["controls"]
+                assert row["plugin_id"] == VISIBLE_ID and row["installed"] and row["can_toggle"]
+                assert row["enabled"] is enabled and current["available"] is enabled
+                selected, = scope.manager.load_config()
+                assert selected.plugin_id == (VISIBLE_ID if enabled else SYSTEM_ID)
+                assert selected.enabled is enabled and selected.name == "cua_repl"
+                assert scope.manager.get_client("cua_repl") is None
+                assert (await scope.client.post("/api/settings/computer-use/controls/plugin", json=body)).status_code == 409
+                snapshot = current
+            assert len(scope.hooks) == 3
+            assert json.loads(scope.settings.read_text())["plugins"][SYSTEM_ID] == {"enabled": True}
+    finally:
+        await scope.manager.stop_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changes", [
+    {"enabled": True},
+    {"disabled_reason": "Blocked by MiniCode MCP policy"},
+    {"environment_id": "remote"},
+    {"source": "local"},
+    {"source": "plugin:unified-computer-use@other", "plugin_id": "unified-computer-use@other"},
+    {"source": "plugin:other@minicode-bundled", "plugin_id": "other@minicode-bundled"},
+])
+async def test_only_the_local_default_system_declaration_can_defer_to_the_catalog(control_scope, monkeypatch, changes):
+    scope = control_scope
+    selected = await install_system_bundle(scope)
+    monkeypatch.setattr(scope.manager, "load_config", lambda: [replace(selected, **changes)])
+    async with scope.client:
+        assert (await read(scope))["controls"] == []
+        assert scope.hooks == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rule", [
+    "mcp", "managed_plugin", "host_requirement", "feature", "project", "bundle_override", "visible_override", "no_catalog",
+    "mixed", "unknown", "catalog_policy", "no_declaration",
+])
+async def test_hidden_bundle_cannot_offer_an_ineffective_or_blocked_install(control_scope, monkeypatch, rule):
+    scope = control_scope
+    await install_system_bundle(scope)
+    async with scope.client:
+        before = await read(scope)
+        assert before["controls"][0]["can_install"]
+        if rule == "no_catalog":
+            monkeypatch.setattr(MarketplaceRegistry, "list", lambda self, **kwargs: [])
+        elif rule in {"mixed", "unknown"}:
+            environments = SimpleNamespace(selections=lambda: (
+                SimpleNamespace(environment_id="local"), SimpleNamespace(environment_id="remote"),
+            ))
+            thread = SimpleNamespace(thread_environments=environments, cua_repl_companions=None)
+            monkeypatch.setattr(_state.ws_manager.execution_contexts, "thread_runtime_for",
+                lambda *_: thread if rule == "mixed" else None)
+        elif rule in {"catalog_policy", "no_declaration"}:
+            register_catalog(scope.root, include_cua=rule == "catalog_policy",
+                policy={"installation": "NOT_AVAILABLE"} if rule == "catalog_policy" else None)
+        elif rule in {"mcp", "managed_plugin"}:
+            managed = scope.root / "managed"
+            managed.mkdir()
+            monkeypatch.setattr(scope.manager, "_managed_settings_dir", managed)
+            policy = ({"denied_mcp_servers": [{"name": "cua_repl"}]} if rule == "mcp"
+                else {"enabled_plugins": {VISIBLE_ID: False}})
+            (managed / "managed-settings.json").write_text(json.dumps(policy))
+        elif rule in {"feature", "host_requirement"}:
+            monkeypatch.setenv("MINICODE_REQUIREMENTS_FILE", str(scope.root / "requirements.toml"))
+            (scope.root / "requirements.toml").write_text(
+                "[features]\ncomputer_use = false\n" if rule == "feature" else "allow_browser_and_computer_use = false\n"
+            )
+        elif rule == "project":
+            project = scope.root / ".minicode/config.toml"
+            project.parent.mkdir()
+            project.write_text(f'[plugins."{VISIBLE_ID}"]\nenabled = false\n')
+            monkeypatch.setattr("backend.workspace.trust.is_workspace_trusted", lambda root: True)
+        else:
+            settings = json.loads(scope.settings.read_text())
+            plugin = SYSTEM_ID if rule == "bundle_override" else VISIBLE_ID
+            settings["plugins"].setdefault(plugin, {})["mcp_servers"] = {"cua_repl": {"enabled": False}}
+            scope.settings.write_text(json.dumps(settings))
+        initial = scope.settings.read_bytes()
+        assert (await read(scope))["controls"] == []
+        denied = await scope.client.post("/api/settings/computer-use/controls/plugin", json=action(scope, before, "install"))
+        assert denied.status_code == 409 and scope.hooks == [] and scope.settings.read_bytes() == initial
 
 
 @pytest.mark.asyncio
