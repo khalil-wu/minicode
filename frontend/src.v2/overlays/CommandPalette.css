@@ -246,7 +246,8 @@
   padding: 7px 10px;
   font-size: var(--text-base, 14px);
   line-height: 1.5;
-  color: color-mix(in oklab, var(--text-primary) 75%, transparent);
+  color: var(--text-primary);
+  opacity: .75;
 }
 
 .command-palette-surface[data-unified-search] .command-palette-icon {
@@ -260,22 +261,43 @@
   white-space: nowrap;
 }
 
-.command-palette-surface[data-unified-search] .command-palette-option:is([aria-selected="true"], :hover, :focus-visible) {
-  color: var(--text-primary);
+.command-palette-surface[data-unified-search] .command-palette-option:is([aria-selected="true"], :hover, :focus-visible, :active) {
+  opacity: 1;
   background: var(--search-row-hover);
 }
 
-.command-palette-surface[data-unified-search] .command-palette-option > kbd {
-  display: block;
-  min-width: 0;
+@media (forced-colors: active) {
+  #root .command-palette-surface[data-unified-search] .command-palette-option[aria-selected="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+
+/* cyHB keeps the keyboard hint on the text baseline inside its own opacity layer. */
+.command-palette-accessory {
+  flex: 0 0 auto;
   max-width: 42%;
+  opacity: .8;
+}
+
+.command-palette-accessory > .mc-kbd {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: var(--radius-md);
+  box-shadow: none;
+  font: inherit;
+  font-size: var(--text-xs);
+  line-height: 1;
+  color: inherit;
+  background: color-mix(in oklab, currentColor 10%, transparent);
+}
+
+.command-palette-accessory > .mc-kbd > span {
   overflow: hidden;
   text-overflow: ellipsis;
-  padding: 0 6px;
-  border: 0;
-  border-radius: 9999px;
-  font: 430 12px/16px var(--font-ui);
-  background: var(--search-row-hover);
 }
 
 .command-palette-surface[data-unified-search] .command-palette-scopes {

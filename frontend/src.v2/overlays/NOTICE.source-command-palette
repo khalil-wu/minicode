@@ -15,3 +15,17 @@ The desktop entry uses the same command palette as the sidebar and shortcut.
 Open Folder closes the focus trap before the existing open-import-modal event
 reaches useDesktopEvents and openWorkspaceFolder. Other clients, file search
 and the Code quick pick retain their existing controls.
+
+26.1218.51550 shortcut and artwork sources under webview/assets/async/
+340807.817b7b34af.js tj → 10713.df7dec2e3e.js FKlL.K → 230553.c7abf727db.js
+cyHB.y wraps the right accessory at 80% opacity. 837246.2daede8606.js
+QZKF.M resolves the binding and renders 509236.9d5822ab29.js KiYZ.x.
+509236.9d5822ab29.js U9EF uses onPointerMove on selectable command items.
+The default keycap is an inline flex box with a 10% currentColor fill,
+medium radius, 6px horizontal and 2px vertical padding and unit line height.
+329b114c7b79.css applies 75% opacity to unselected rows. The Electron
+text-xs size is 12px in webview/assets/c1686baad7bb.css.
+The new-chat icon uses the existing matching EB0a body in
+SourceNavigationButton (953835.37b8cf3858.js). SearchFolderOpen uses the
+ljhg.Y body from 226176.2d3c9fe3ee.js. Neither factory carries a separate
+license declaration. Other FolderOpen consumers retain their existing paths.
