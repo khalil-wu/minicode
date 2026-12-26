@@ -44,6 +44,35 @@ describe("WorkbookEditor parity (FE-004, FE-005, FE-006)", () => {
     }
   });
 
+  it.each(["csv", "tsv"] as const)("preserves %s physical records on browser save", async (format) => {
+    const sep = format === "csv" ? "," : "\t";
+    const source = '\uFEFF"old"' + sep + '"a""b\nc"' + sep + '001\r\n\r\nx\r\n""' + sep;
+    const encode = (text: string) => bytesToBase64(new TextEncoder().encode(text));
+    const { snapshot: { sessionId } } = await artifactSessionClient.create({
+      artifactType: "spreadsheet", sourceFormat: format, filePath: "/repo/layout." + format,
+      sourceBytesBase64: encode(source),
+    });
+    try {
+      await artifactSessionClient.applyOps(sessionId, [{ type: "cell.set", cell: "A1", value: "new" }]);
+      let saved = "";
+      await artifactSessionClient.markSaved(sessionId, {
+        requireFileWrite: true,
+        persistLocalBytes: async ({ bytesBase64 }) => { saved = bytesBase64; },
+      });
+      expect(saved).toBe(encode(source.replace("old", "new")));
+    } finally {
+      await artifactSessionClient.close(sessionId);
+    }
+  });
+
+  it.each(["csv", "tsv"] as const)("rejects damaged %s bytes and unfinished quotes", async (format) => {
+    for (const source of ["\xff", '"unfinished']) {
+      await expect(artifactSessionClient.create({
+        artifactType: "spreadsheet", sourceFormat: format, sourceBytesBase64: btoa(source),
+      })).rejects.toThrow(/UTF-8|Unterminated/);
+    }
+  });
+
   it.each(["csv", "tsv"] as const)("keeps %s formulas on save and recalculates them after reopen", async (format) => {
     const sep = format === "tsv" ? "\t" : ",";
     const filePath = "/repo/formula." + format;

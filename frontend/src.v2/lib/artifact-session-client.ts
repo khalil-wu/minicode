@@ -18,7 +18,7 @@ import {
   type SpreadsheetObjectRecord,
   type SpreadsheetSheetRecord,
 } from "../desktop/runtime";
-import { parseDelimitedRecords } from "../panels/file-viewer-extras";
+import { parseDelimitedRecords, type DelimitedLayout } from "../panels/file-viewer-extras";
 import type { ArtifactSourceFormat } from "./artifact-editor-navigation";
 
 export {
@@ -551,12 +551,12 @@ export const MAX_CSV_IMPORT_CELLS = 100_000;
 export function buildInitialSpreadsheetFromCsv(
   csvText: string,
   sheetName = "Sheet1",
-  options?: { delimiter?: "," | "\t"; maxCols?: number; maxCells?: number },
+  options?: { delimiter?: "," | "\t"; maxCols?: number; maxCells?: number; layout?: DelimitedLayout },
 ): SpreadsheetArtifactState {
   const delimiter = options?.delimiter ?? ",";
   const maxColsLimit = options?.maxCols ?? MAX_CSV_IMPORT_COLS;
   const maxCellsLimit = options?.maxCells ?? MAX_CSV_IMPORT_CELLS;
-  const records = parseDelimitedRecords(csvText, delimiter);
+  const records = parseDelimitedRecords(csvText, delimiter, options?.layout);
   const detectedCols = records.reduce((max, rec) => Math.max(max, rec.length), 0);
   if (detectedCols > maxColsLimit) {
     throw new Error(`Delimited file exceeds maximum supported column limit (${detectedCols} > ${maxColsLimit}).`);
@@ -600,33 +600,38 @@ export function buildInitialSpreadsheetFromCsv(
 }
 
 export function exportSheetToCsv(sheet: SpreadsheetSheetRecord, delimiter: "," | "\t" = ",", preserveFormulas = false): string {
-  let maxRow = 0;
-  let maxCol = 0;
-  let hasAny = false;
+  const layout = preserveFormulas ? delimitedLayouts.get(sheet) : undefined;
+  const records = layout?.rows ?? [];
+  const defaultEnding = records[0]?.ending || "\n";
+  const finalEnding = records.at(-1)?.ending ?? (layout ? "" : defaultEnding);
+  let height = records.length;
+  let width = 0;
+  const widths = new Map<number, number>();
   for (const key of Object.keys(sheet.cells)) {
     const parsed = parseCellRef(key);
     if (!parsed) continue;
-    hasAny = true;
-    if (parsed.row > maxRow) maxRow = parsed.row;
-    if (parsed.col > maxCol) maxCol = parsed.col;
+    height = Math.max(height, parsed.row + 1);
+    width = Math.max(width, parsed.col + 1);
+    if (layout) widths.set(parsed.row, Math.max(widths.get(parsed.row) ?? 0, parsed.col + 1));
   }
-  if (!hasAny) return "";
-  const rows: string[] = [];
-  for (let r = 0; r <= maxRow; r += 1) {
+  const rows: string[] = [layout?.bom ? "\uFEFF" : ""];
+  for (let r = 0; r < height; r += 1) {
+    const record = records[r];
+    const rowWidth = record ? Math.max(record.width, widths.get(r) ?? 0) : width;
     const cols: string[] = [];
-    for (let c = 0; c <= maxCol; c += 1) {
+    for (let c = 0; c < rowWidth; c += 1) {
       const ref = `${columnIndexToLetters(c)}${r + 1}`;
       const cell = sheet.cells[ref];
       const value = preserveFormulas && cell?.formula ? cell.formula : cell?.computed ?? cell?.value ?? "";
       const raw = !cell?.formula && cell?.numericSourceText && Number(cell.numericSourceText) === value
         ? cell.numericSourceText : String(value);
-      const needsQuote = raw.includes(delimiter) || raw.includes('"') || raw.includes("\n") || raw.includes("\r");
+      const needsQuote = record?.quoted?.has(c) || raw.includes(delimiter) || raw.includes('"') || raw.includes("\n") || raw.includes("\r");
       const escaped = needsQuote ? `"${raw.replace(/"/g, '""')}"` : raw;
       cols.push(escaped);
     }
-    rows.push(cols.join(delimiter));
+    rows.push(cols.join(delimiter), r === height - 1 ? finalEnding : record?.ending || defaultEnding);
   }
-  return `${rows.join("\n")}\n`;
+  return rows.join("");
 }
 
 // ---------------------------------------------------------------------------
@@ -1445,6 +1450,8 @@ export function buildPptxBytesFromState(deck: PresentationArtifactState): Uint8A
 // Local Fallback Engine (used strictly when Electron artifactSession IPC is absent)
 // ---------------------------------------------------------------------------
 
+// Keep source layout out of serialized snapshots and release it with the sheet.
+const delimitedLayouts = new WeakMap<SpreadsheetSheetRecord, DelimitedLayout>();
 const localSessions = new Map<string, ArtifactSessionSnapshot>();
 const localEventListeners = new Set<(event: ArtifactSessionEvent) => void>();
 const localPersistedFiles = new Map<string, { format: ArtifactSourceFormat; bytesBase64: string; updatedAt: number }>();
@@ -1769,6 +1776,7 @@ export const artifactSessionClient = {
     }
     const id = payload.sessionId?.trim() || `local-art-${Date.now().toString(36)}`;
     const now = Date.now();
+    let layout: DelimitedLayout | undefined;
     let resolvedState: unknown = payload.initialState;
     const normalizedPath = payload.filePath?.trim() || null;
 
@@ -1785,8 +1793,15 @@ export const artifactSessionClient = {
         const bytes = base64ToBytes(effectiveBase64);
         if (payload.artifactType === "spreadsheet") {
           if (effectiveFormat === "csv" || effectiveFormat === "tsv") {
-            const text = new TextDecoder("utf-8").decode(bytes);
+            let text: string;
+            try {
+              text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+            } catch {
+              throw new Error("Delimited file is not valid UTF-8.");
+            }
+            layout = { bom: text.startsWith("\uFEFF"), rows: [] };
             resolvedState = buildInitialSpreadsheetFromCsv(text, "Sheet1", {
+              layout,
               delimiter: effectiveFormat === "tsv" || payload.delimiter === "\t" ? "\t" : ",",
             });
           } else {
@@ -1817,6 +1832,7 @@ export const artifactSessionClient = {
       updatedAt: now,
       state: JSON.parse(JSON.stringify(state)) as TState,
     };
+    if (layout) delimitedLayouts.set((snapshot.state as SpreadsheetArtifactState).sheets[0], layout);
     localSessions.set(id, snapshot as ArtifactSessionSnapshot);
     return { mode: "local-browser", snapshot };
   },

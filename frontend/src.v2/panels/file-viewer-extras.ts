@@ -10,17 +10,32 @@ export interface ParsedDelimitedTable {
   rows: string[][];
 }
 
+export interface DelimitedLayout {
+  bom: boolean;
+  rows: { width: number; quoted?: Set<number>; ending: string }[];
+}
+
 /**
  * RFC 4180 compliant CSV / TSV record parser supporting quoted fields,
  * escaped quotes (""), embedded CR/LF newlines, custom delimiter (comma or tab),
  * and preserving legitimate empty fields while trimming only trailing all-empty rows.
  */
-export function parseDelimitedRecords(content: string, delimiter: "," | "\t" = ","): string[][] {
+export function parseDelimitedRecords(content: string, delimiter: "," | "\t" = ",", layout?: DelimitedLayout): string[][] {
   const records: string[][] = [];
   let row: string[] = [];
   let field = "";
   let inQuotes = false;
   let fieldStarted = false;
+  let quoted: Set<number> | undefined;
+  function finishRow(ending: string) {
+    row.push(field);
+    layout?.rows.push({ width: row.length, quoted, ending });
+    records.push(row);
+    row = [];
+    quoted = undefined;
+    field = "";
+    fieldStarted = false;
+  }
 
   const normalized = content.replace(/^\uFEFF/, "");
   if (normalized.length === 0) return [];
@@ -42,6 +57,7 @@ export function parseDelimitedRecords(content: string, delimiter: "," | "\t" = "
     }
 
     if (ch === '"' && !fieldStarted) {
+      if (layout) (quoted ??= new Set()).add(row.length);
       inQuotes = true;
       fieldStarted = true;
     } else if (ch === delimiter) {
@@ -49,22 +65,19 @@ export function parseDelimitedRecords(content: string, delimiter: "," | "\t" = "
       field = "";
       fieldStarted = false;
     } else if (ch === "\r" || ch === "\n") {
-      if (ch === "\r" && normalized[i + 1] === "\n") i += 1;
-      row.push(field);
-      field = "";
-      fieldStarted = false;
-      records.push(row);
-      row = [];
+      const ending = ch === "\r" && normalized[i + 1] === "\n" ? "\r\n" : ch;
+      i += ending.length - 1;
+      finishRow(ending);
     } else {
       field += ch;
       fieldStarted = true;
     }
   }
 
-  if (fieldStarted || field.length > 0 || row.length > 0) {
-    row.push(field);
-    records.push(row);
-  }
+  // Preview stays permissive. Editable sources must round-trip intact.
+  if (layout && inQuotes) throw new Error("Unterminated quoted field.");
+  if (fieldStarted || field.length > 0 || row.length > 0) finishRow("");
+  if (layout) return records;
 
   // Only remove trailing all-empty rows (matching Codex 697097.19f96cd070.js parser).
   while (records.length > 0 && records[records.length - 1].every((cell) => cell.length === 0)) {
