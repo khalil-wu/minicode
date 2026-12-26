@@ -1,7 +1,11 @@
 """Real desktop Dynamic RPC and Responses replay from Codex 097a2c3a and 37103d7f."""
 from __future__ import annotations
 
+import asyncio
 import json
+import os
+from pathlib import Path
+import sys
 from uuid import UUID
 
 import pytest
@@ -196,8 +200,20 @@ def _provider_tool_item(index, item):
     ]
 
 
+async def _resume_dynamic_thread(workspace, store, tid):
+    async with _permission_socket(workspace, store) as (rpc, receive, _, _):
+        await rpc("thread/resume", threadId=tid)
+        await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Continue."}])
+        while (end := await receive()).get("method") != "turn/completed":
+            assert end.get("method") != "item/tool/call"
+        assert end["params"]["turn"]["status"] == "completed"
+
+
 @pytest.mark.asyncio
-async def test_dynamic_search_indexes_parameter_text_and_keeps_result_deferred_across_restart(tmp_path, monkeypatch):
+@pytest.mark.parametrize("invoke_id", ["invoke1", "search1"])
+async def test_dynamic_search_indexes_parameter_text_and_keeps_result_deferred_across_restart(
+    tmp_path, monkeypatch, invoke_id,
+):
     settings = _isolate_settings_env(monkeypatch, tmp_path)
     workspace, store = tmp_path / "workspace", tmp_path / "store"
     workspace.mkdir()
@@ -211,7 +227,7 @@ async def test_dynamic_search_indexes_parameter_text_and_keeps_result_deferred_a
             frames = _provider_tool_item(1, {"type": "tool_search_call", "id": "ts1", "call_id": "search1",
                 "execution": "client", "status": "completed", "arguments": {"query": "zebraline", "limit": 1}})
         elif request.index == 2:
-            frames = _provider_tool_item(2, {"type": "function_call", "id": "fn1", "call_id": "invoke1",
+            frames = _provider_tool_item(2, {"type": "function_call", "id": "fn1", "call_id": invoke_id,
                 "status": "completed", "namespace": "sample", "name": "slow", "arguments": "{}"})
         else:
             frames = _provider_final(f"resp{request.index}", "Done.")
@@ -230,12 +246,24 @@ async def test_dynamic_search_indexes_parameter_text_and_keeps_result_deferred_a
             while (end := await receive()).get("method") != "turn/completed":
                 pass
             assert end["params"]["turn"]["status"] == "completed"
-        async with _permission_socket(workspace, store) as (rpc, receive, _, _):
-            await rpc("thread/resume", threadId=tid)
-            await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Continue."}])
-            while (end := await receive()).get("method") != "turn/completed":
-                pass
-            assert end["params"]["turn"]["status"] == "completed"
+        if invoke_id == "search1":
+            # Restart the app server without live thread, tool or provider caches.
+            process = await asyncio.create_subprocess_exec(
+                sys.executable, "-B", "-c",
+                "import asyncio, sys; from pathlib import Path; "
+                "from backend.tests.test_app_server_dynamic_rpc import _resume_dynamic_thread; "
+                "asyncio.run(_resume_dynamic_thread(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]))",
+                str(workspace), str(store), tid, cwd=Path(__file__).resolve().parents[2],
+                env={**os.environ, "MINICODE_STATE_ROOT": str(settings.parent)},
+            )
+            try:
+                assert await asyncio.wait_for(process.wait(), timeout=30) == 0
+            finally:
+                if process.returncode is None:
+                    process.kill()
+                    await process.wait()
+        else:
+            await _resume_dynamic_thread(workspace, store, tid)
     assert len(endpoint.requests) == 4
     for request in endpoint.requests:
         body = request.body
@@ -249,7 +277,10 @@ async def test_dynamic_search_indexes_parameter_text_and_keeps_result_deferred_a
                 {"type": "function", "name": "slow", "description": "Query records", "strict": False,
                  "parameters": {"type": "object", **schema}, "defer_loading": True}]}]
         if request.index > 2:
-            [result] = [i for i in body["input"] if i.get("type") == "function_call_output" and i["call_id"] == "invoke1"]
+            assert [item["type"] for item in body["input"] if item.get("call_id") in {"search1", invoke_id}] == [
+                "tool_search_call", "tool_search_output", "function_call", "function_call_output",
+            ]
+            [result] = [i for i in body["input"] if i.get("type") == "function_call_output" and i["call_id"] == invoke_id]
             assert "Received." in str(result["output"])
 
 
