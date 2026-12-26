@@ -1,5 +1,8 @@
 .context-menu-surface.mc-native-profile-menu {
   width: 228px;
+  background: var(--codex-surface-elevated-secondary);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 /* PehK tU: an opaque flyout aligned to the bottom of the retained parent menu. */
@@ -18,7 +21,10 @@
 
 /* The rail trigger and the Help flyout have separate horizontal gutters.
    The embedded profile, anchored above the sidebar footer, remains flush. */
-.context-menu-surface.mc-native-profile-menu[data-side="right"] { margin-left: 2px; }
+.context-menu-surface.mc-native-profile-menu[data-side="right"] {
+  margin-left: 2.5px;
+  margin-top: -.5px;
+}
 .context-menu-surface.mc-native-profile-help-menu[data-side="right"] { margin-left: 6px; }
 .context-menu-surface.mc-native-profile-help-menu[data-side="left"] { margin-left: -6px; }
 .context-menu-surface.mc-native-profile-menu [data-menu-source-icon="submenu"] {
