@@ -1088,3 +1088,73 @@ it("portals the add-provider button into headerActionsContainer without renderin
     headerActions.remove();
   }
 });
+
+it("drops loaded and probed model metadata on rename while keeping only context windows manually edited in this session", async () => {
+  const payloadWithMeta: LLMSettingsPayload = {
+    provider: "custom",
+    active_model: "loaded-model",
+    provider_history: [
+      {
+        profile_id: "meta-gw",
+        provider: "custom",
+        display_name: "Meta Gateway",
+        base_url: "https://meta.example.invalid/v1",
+        model: "loaded-model",
+        available_models: ["loaded-model", "edited-model"],
+        wire_api: "chat",
+        has_api_key: true,
+        api_key: "sk-meta",
+        model_metadata: {
+          "loaded-model": {
+            context_window: 128000,
+            context_window_manual: true,
+            discovered_context_window: 256000,
+            reasoning_effort_levels: ["low", "high"],
+          },
+          "edited-model": {
+            context_window: 64000,
+            discovered_context_window: 200000,
+            reasoning_effort_levels: ["low", "medium", "high"],
+          },
+        },
+      },
+    ],
+  };
+
+  render(
+    <ProviderTab
+      selectedProvider="custom"
+      settingsPayload={payloadWithMeta}
+      settingsPayloadRef={{ current: payloadWithMeta }}
+      onProviderChange={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "编辑 Meta Gateway" }));
+
+  // Loaded model (even with persisted context_window_manual: true) drops all old metadata when replaced.
+  const loadedIdInput = screen.getByRole("textbox", { name: "loaded-model 实际请求模型" });
+  fireEvent.change(loadedIdInput, { target: { value: "fresh-model" } });
+  fireEvent.blur(loadedIdInput);
+  expect((screen.getByRole("spinbutton", { name: "fresh-model 上下文窗口" }) as HTMLInputElement).value).toBe("");
+
+  // Manually editing context window in this session carries ONLY context_window onto the renamed ID.
+  const editedContextInput = screen.getByRole("spinbutton", { name: "edited-model 上下文窗口" }) as HTMLInputElement;
+  fireEvent.change(editedContextInput, { target: { value: "98304" } });
+  const editedIdInput = screen.getByRole("textbox", { name: "edited-model 实际请求模型" });
+  fireEvent.change(editedIdInput, { target: { value: "edited-model-v2" } });
+  fireEvent.blur(editedIdInput);
+  expect((screen.getByRole("spinbutton", { name: "edited-model-v2 上下文窗口" }) as HTMLInputElement).value).toBe("98304");
+  expect(screen.queryByText(/200000|200,000|200k/i)).toBeNull();
+
+  // Save and inspect outgoing PUT payload to confirm probed/old capabilities were dropped on edited-model-v2.
+  vi.mocked(fetchWithTimeout).mockResolvedValueOnce(Response.json(payloadWithMeta));
+  fireEvent.click(screen.getByRole("button", { name: "保存", exact: true }));
+  await waitFor(() => expect(fetchWithTimeout).toHaveBeenCalledTimes(1));
+  const putBody = JSON.parse(String((vi.mocked(fetchWithTimeout).mock.calls[0][1] as RequestInit).body));
+  const savedMeta = putBody.model_metadata ?? putBody.custom?.model_metadata ?? {};
+  expect(savedMeta["fresh-model"] ?? {}).toEqual({});
+  expect(savedMeta["edited-model-v2"]).toEqual({
+    context_window: 98304,
+    context_window_manual: true,
+  });
+});

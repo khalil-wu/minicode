@@ -1200,13 +1200,33 @@ export const ProviderTab = ({
       modelRowKeysRef.current.set(nextId, existingRowKey);
     }
     setAvailableModelList((current) => current.map((item) => item === previousId ? nextId : item));
+    const preserveDraft = isDraftModelId(previousId);
+    const wasManualEdit = manualMetadataEditsRef.current.delete(previousId);
+    const previousSnapshot = modelMetadata[previousId];
+    const carryManualContext = !preserveDraft
+      && wasManualEdit
+      && Boolean(previousSnapshot?.context_window_manual && (previousSnapshot.context_window ?? 0) > 0);
     setModelMetadata((current) => {
       const next = { ...current };
-      next[nextId] = next[nextId] ?? next[previousId] ?? {};
+      const previousEntry = next[previousId];
+      if (!next[nextId]) {
+        if (preserveDraft && previousEntry) {
+          next[nextId] = previousEntry;
+        } else if (wasManualEdit && previousEntry?.context_window_manual && (previousEntry.context_window ?? 0) > 0) {
+          // Carry only a context window manually edited during this session;
+          // never inherit loaded/probed capabilities or metadata onto a new ID.
+          next[nextId] = {
+            context_window: previousEntry.context_window,
+            context_window_manual: true,
+          };
+        } else {
+          next[nextId] = {};
+        }
+      }
       delete next[previousId];
       return next;
     });
-    if (manualMetadataEditsRef.current.delete(previousId)) {
+    if (preserveDraft ? wasManualEdit : carryManualContext) {
       manualMetadataEditsRef.current.add(nextId);
     }
     setModelLabels((current) => {
