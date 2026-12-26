@@ -987,6 +987,31 @@ describe("Open-chain consumption for plugin file and URL viewers", () => {
 });
 
 describe("SettingsCenter conditional navigation for Viewers", () => {
+  it.each(["zh-CN", "en-US"] as const)("focuses the Files group from Viewers search in %s", async locale => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({})));
+    try {
+      createDesktopStub({
+        catalogs: { local: { hostId: "local", fileViewers: [ALPHA_VIEWER], urlViewers: [] } },
+        initialPreferredViewers: { [preferredViewerStorageKey("local", "csv")]: BUILT_IN_VIEWER_SELECTION },
+      });
+      useAppStore.setState({ settingsOpen: true, settingsTab: "general" });
+      render(<LanguageProvider locale={locale}><SettingsCenter /></LanguageProvider>);
+      const zh = locale === "zh-CN";
+      const title = zh ? "文件" : "Files";
+      await screen.findByRole("button", { name: zh ? "查看器" : "Viewers" });
+      fireEvent.change(document.getElementById("settings-search")!, { target: { value: zh ? "特定扩展名" : "particular extension" } });
+      fireEvent.click(await screen.findByRole("button", { name: zh ? "文件，查看器" : "Files, Viewers" }));
+      const group = await screen.findByRole("group", { name: title });
+      expect(group.id).toBe("file-handlers-files");
+      expect(group.dataset.settingsSearchEntry).toBe(group.id);
+      expect(group.tabIndex).toBe(-1);
+      await waitFor(() => expect(document.activeElement).toBe(group));
+      expect(group.classList.contains("settings-search-highlight")).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("shows Viewers tab in Integrations when plugin viewer preferences exist", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({})));
     createDesktopStub({
