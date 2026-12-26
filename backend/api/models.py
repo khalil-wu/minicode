@@ -267,6 +267,7 @@ class LLMSettingsUpdateRequest(BaseModel):
 
 class LLMProviderHistoryDeleteRequest(BaseModel):
     provider: str = "custom"
+    replacement_profile_id: str | None = None
     provider_id: str = ""
     profile_id: str = ""
     base_url: str = ""

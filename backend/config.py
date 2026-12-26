@@ -71,6 +71,7 @@ from backend.config_helpers import (
     _normalize_openai_base_url,
     _normalize_prompt_cache_retention,
     _normalize_provider,
+    _normalize_provider_profile_section,
     _normalize_proxy_mode,
     _normalize_wire_api,
     _normalized_provider_base_url,
@@ -89,6 +90,7 @@ from backend.config_helpers import (
     _responses_prompt_cache_retention_default,
     _scoped_vault_names,
     _select_custom_model,
+    _sensitive_headers_vault_name,
     _serialized_settings_update,
     _vault_api_key,
     _vault_has_scoped_provider_keys,
@@ -111,6 +113,7 @@ from backend.config_helpers import (
     normalize_custom_wire_api,
     resolve_context_window_details,
     resolve_legacy_custom_provider_id,
+    validate_provider_base_url,
 )
 from backend.config_providers import (
     _clear_runtime_api_key,
@@ -121,6 +124,7 @@ from backend.config_providers import (
     _next_image_settings,
     _next_model_metadata,
     _profile_vault_deletions,
+    _serialize_stored_profile,
     _set_runtime_api_key,
     _set_runtime_image_api_key,
     _upsert_llm_history,
@@ -891,6 +895,57 @@ def _history_entry_matches_delete(entry: dict[str, Any], target: dict[str, Any])
     return entry_identity == target_identity
 
 
+def _history_replacement(
+    settings_data: dict[str, Any],
+    profiles: dict[str, dict[str, Any]],
+    profile_id: str,
+    payload: dict[str, Any],
+) -> tuple[str, dict[str, Any]]:
+    # Desktop 26.1218.51550 WX8l.k -> xAQI.I: validate the current owner and
+    # replacement in the same transaction that removes the selected gateway.
+    replacement_id = str(payload["replacement_profile_id"] or "").strip().lower()
+    if not is_valid_provider_profile_id(profile_id) or profile_id not in profiles:
+        raise SettingsError("Deleting the default provider requires its saved profile ID.")
+    if (not is_valid_provider_profile_id(replacement_id) or replacement_id == profile_id
+            or replacement_id not in profiles):
+        raise SettingsError("Choose another saved provider profile as the replacement.")
+
+    # Projection can synthesize cards from history or legacy slots. Only
+    # writable saved profiles may participate in a destructive switch.
+    target = profiles[profile_id]
+    replacement = profiles[replacement_id]
+    for entry in (target, replacement):
+        if (not _has_meaningful_provider_config(entry)
+                or _normalize_provider(str(entry.get("provider") or "custom")) not in {"custom", "openai", "anthropic"}):
+            raise SettingsError("The saved provider profile is not available for this switch.")
+    if get_active_provider_id(settings_data) != profile_id or get_active_provider_id() != profile_id:
+        raise SettingsError("The default provider changed. Refresh settings before deleting it.")
+    target_provider = _normalize_provider(str(target.get("provider") or "custom"))
+    expected = _history_identity(target_provider, str(target.get("base_url") or ""), str(target.get("wire_api") or ""))
+    supplied = _history_identity(
+        target_provider, str(payload.get("base_url") or expected[1]), str(payload.get("wire_api") or expected[2]),
+    )
+    if (get_llm_provider(settings_data) != target_provider or supplied != expected
+            or str(payload.get("provider") or target_provider).strip().lower() not in {profile_id, target_provider}
+            or (payload.get("model") and str(payload["model"]).strip() != str(target.get("model") or "").strip())):
+        raise SettingsError("The selected provider changed. Refresh settings before deleting it.")
+
+    provider = _normalize_provider(str(replacement.get("provider") or "custom"))
+    validate_provider_base_url(
+        str(replacement.get("base_url") or ""), required=provider == "custom" and replacement.get("aws") is None,
+    )
+    model = replacement.get("model")
+    if not isinstance(model, str) or not model.strip() or model.strip().startswith("__draft_model_"):
+        raise SettingsError("Choose a replacement provider with a configured model.")
+    if provider == "anthropic" and _normalize_wire_api(str(replacement.get("wire_api") or ""), "anthropic") != "anthropic":
+        raise SettingsError("Invalid Anthropic replacement transport.")
+    # Use the same normalized, credential-free slot as profile_mode=activate.
+    section = _normalize_provider_profile_section(
+        provider, replacement, profile_id=replacement_id, resolve_credentials=False,
+    )
+    return replacement_id, _serialize_stored_profile(provider, section)
+
+
 @_serialized_settings_update
 def delete_llm_provider_history(
     payload: dict[str, Any],
@@ -915,6 +970,12 @@ def delete_llm_provider_history(
     )
 
     profile_id = str(payload.get("profile_id") or "").strip().lower()
+    replacement = None
+    if "replacement_profile_id" in payload:
+        try:
+            replacement = _history_replacement(settings_data, profiles, profile_id, payload)
+        except (TypeError, ValueError) as exc:
+            raise SettingsError("Invalid saved provider configuration.") from exc
     raw_provider = str(payload.get("provider") or "custom").strip()
     if raw_provider.lower() in profiles:
         if not profile_id:
@@ -1050,6 +1111,23 @@ def delete_llm_provider_history(
     else:
         llm_data.pop("provider_profiles", None)
 
+    if replacement is not None:
+        # A directly selected profile can lack a legacy custom slot. Preserve
+        # its identity so older conversations cannot drift to the last card.
+        if provider == "custom" and not str(llm_data.get("legacy_custom_provider_id") or "").strip():
+            llm_data["legacy_custom_provider_id"] = profile_id
+        replacement_id, section = replacement
+        next_provider = section["provider"]
+        llm_data["provider"] = next_provider
+        llm_data[next_provider] = section
+        if next_provider == "custom":
+            llm_data["active_custom_provider_id"] = replacement_id
+            llm_data.pop("active_provider_profile_id", None)
+        else:
+            llm_data["active_provider_profile_id"] = replacement_id
+        load_llm_settings(settings_data)
+        _upsert_llm_history(settings_data, next_provider, section, profile_id=replacement_id)
+
     credential_changes: dict[str, Any] = {}
     scope_changes: list[Any] = []
     if bool(payload.get("clear_api_key", True)):
@@ -1104,7 +1182,17 @@ def delete_llm_provider_history(
         seen_text_deletions: set[tuple[str, str]] = set()
         seen_image_deletions: set[tuple[str, str]] = set()
         for entry_provider, entry_pid, entry_base_url, image_base_url in removed_records:
-            if is_valid_provider_profile_id(entry_pid):
+            if replacement is not None and entry_pid == profile_id:
+                # A restarted process may only have vault entries. Look up the
+                # removed card's exact keys, never a sibling on the same URL.
+                names = list(_profile_vault_names(entry_pid, entry_base_url))
+                if image_base_url:
+                    names.extend(_profile_vault_names(entry_pid, image_base_url, image=True))
+                header = _sensitive_headers_vault_name(entry_provider, entry_base_url, profile_id=entry_pid)
+                for name in [*names, header]:
+                    if name not in credential_changes and (os.getenv(name) is not None or _vault_api_key(name)):
+                        credential_changes[name] = (None, "", "provider_auth" if name == header else "")
+            elif is_valid_provider_profile_id(entry_pid):
                 credential_changes.update(_profile_vault_deletions(entry_pid, entry_base_url, image=False))
                 if image_base_url:
                     credential_changes.update(_profile_vault_deletions(entry_pid, image_base_url, image=True))
