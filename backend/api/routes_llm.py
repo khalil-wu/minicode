@@ -511,8 +511,13 @@ def update_personalization_settings_api(
 # ── LLM model refresh / check ──
 
 
+class LLMModelsRefreshRequest(LLMSettingsUpdateRequest):
+    # RefreshStrategy.parse owns validation and the default online behavior.
+    refresh_strategy: str | None = None
+
+
 @router.post("/api/llm/models/refresh", response_model=LLMModelsRefreshResponse)
-async def refresh_llm_models_api(request: LLMSettingsUpdateRequest) -> LLMModelsRefreshResponse:
+async def refresh_llm_models_api(request: LLMModelsRefreshRequest) -> LLMModelsRefreshResponse:
     try:
         result = await refresh_llm_models(
             request,
