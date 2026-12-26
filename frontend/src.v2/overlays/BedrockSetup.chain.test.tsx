@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 import { useState } from "react";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { BedrockSetup, type BedrockGuidance } from "./BedrockSetup";
 import { ProviderTab } from "./ProviderTab";
@@ -12,7 +12,7 @@ const fixtures = vi.hoisted(() => ({ fetch: vi.fn(), command: vi.fn(), open: vi.
 vi.mock("../protocol/api", async importOriginal => ({ ...await importOriginal<object>(),
   apiBase: () => "http://owning-host", authHeaders: (headers: object = {}) => headers, fetchWithTimeout: fixtures.fetch }));
 vi.mock("../protocol/ws-outbox", async importOriginal => ({ ...await importOriginal<object>(), sendClientCommandAwaitResult: fixtures.command }));
-vi.mock("./ToastContainer", () => ({ pushToast: fixtures.toast }));
+vi.mock("./ToastContainer", () => ({ pushToast: fixtures.toast, dismissToast: vi.fn() }));
 vi.mock("../desktop/runtime", async importOriginal => ({ ...await importOriginal<object>(), openExternal: fixtures.open }));
 
 const response = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
@@ -212,7 +212,9 @@ it.each([
   expect(requests[0].body).not.toHaveProperty("endpoint");
   act(() => useAppStore.setState({ conversationId: "B", workingDirectory: "C:/B", currentModel: "B-model", currentProvider: "openai" }));
   await act(async () => commit(response(awsPayload)));
-  await screen.findByRole("button", { name: "Amazon Bedrock · API 默认" });
+  const bedrockRow = (await screen.findByRole("button", { name: "Amazon Bedrock 的操作" })).closest(".provider-card") as HTMLElement;
+  expect(bedrockRow.dataset.active).toBe("true");
+  expect(within(bedrockRow).getByRole("status").textContent).toBe("未测试");
   const apply = fixtures.command.mock.calls.find(([command]) => command.type === "llm.config.set");
   expect(apply?.[0]).toMatchObject({ provider: "custom", model: "gpt-bedrock", conversation_id: "A", workspace_root: "C:/A", source: "settings.provider.bedrock" });
   expect(useAppStore.getState().currentModel).toBe("B-model");
@@ -231,7 +233,9 @@ it("keeps a saved-but-unapplied credential result honest and retains the provide
   fireEvent.change(screen.getByLabelText("AWS 区域"), { target: { value: "us-east-2" } });
   fireEvent.click(screen.getByRole("button", { name: "继续" }));
   expect((await screen.findByRole("alert")).textContent).toContain("提供商已保存，但应用失败");
-  expect(screen.queryByRole("button", { name: "Amazon Bedrock · API 默认" })).toBeNull();
+  const bedrockRow = screen.getByRole("button", { name: "Amazon Bedrock 的操作" }).closest(".provider-card") as HTMLElement;
+  expect(bedrockRow.dataset.active).toBe("false");
+  expect(within(bedrockRow).queryByRole("status")).toBeNull();
   expect(fixtures.fetch.mock.calls.filter(([url]) => String(url).endsWith("/gov-cloud-check"))).toHaveLength(0);
   fireEvent.click(screen.getByRole("button", { name: "选择其他登录方式" }));
   fireEvent.click(screen.getByRole("button", { name: "返回" }));
@@ -254,7 +258,9 @@ it("rechecks a real GovCloud lookup failure without submitting the credentials a
   fireEvent.change(screen.getByLabelText("AWS 区域"), { target: { value: "us-east-2" } });
   fireEvent.click(screen.getByRole("button", { name: "继续" }));
   fireEvent.click(await screen.findByRole("button", { name: "再次检查" }));
-  await screen.findByRole("button", { name: "Amazon Bedrock · API 默认" });
+  const bedrockRow = (await screen.findByRole("button", { name: "Amazon Bedrock 的操作" })).closest(".provider-card") as HTMLElement;
+  expect(bedrockRow.dataset.active).toBe("true");
+  expect(within(bedrockRow).getByRole("status").textContent).toBe("未测试");
   expect(checks).toBe(2);
   expect(fixtures.fetch.mock.calls.filter(([url]) => String(url).endsWith("/bedrock/setup"))).toHaveLength(1);
 });

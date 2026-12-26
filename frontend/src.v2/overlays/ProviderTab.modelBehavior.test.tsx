@@ -98,7 +98,8 @@ it("preserves the open draft when another visible provider is deleted", async ()
   render(<ProviderTab selectedProvider="custom" settingsPayload={payload} settingsPayloadRef={{ current: payload }} onProviderChange={vi.fn()} />);
   fireEvent.click(screen.getByRole("button", { name: "编辑 Local gateway" }));
   fireEvent.change(screen.getByRole("textbox", { name: "提供商显示名称" }), { target: { value: "Retained gateway" } });
-  fireEvent.click(screen.getByRole("button", { name: "删除已保存的提供商 Other gateway" }));
+  fireEvent.click(screen.getByRole("button", { name: "Other gateway 的操作" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "删除提供商" }));
   fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "删除", exact: true }));
   await waitFor(() => expect(fetchWithTimeout).toHaveBeenCalledOnce());
   await waitFor(() => expect(screen.getByRole("button", { name: "保存", exact: true })).toHaveProperty("disabled", false));
@@ -113,7 +114,13 @@ it("shows and edits the actual configured provider when it has no saved history 
   render(<ProviderTab selectedProvider="custom" settingsPayload={payload} settingsPayloadRef={{ current: payload }} onProviderChange={vi.fn()} />);
 
   expect(screen.queryByText("尚未配置提供商")).toBeNull();
-  expect((screen.getByRole("button", { name: "Local gateway · API 默认" }) as HTMLButtonElement).disabled).toBe(true);
+  const activeRow = screen.getByRole("button", { name: "Local gateway 的操作" }).closest(".provider-card") as HTMLElement;
+  expect(activeRow.dataset.active).toBe("true");
+  expect(within(activeRow).getByRole("status").textContent).toBe("未测试");
+  fireEvent.click(screen.getByRole("button", { name: "Local gateway 的操作" }));
+  expect(screen.getByRole("menuitem", { name: "测试连接" })).toBeTruthy();
+  expect(screen.queryByRole("menuitem", { name: "切换提供商" })).toBeNull();
+  fireEvent.keyDown(document, { key: "Escape" });
   fireEvent.click(screen.getByRole("button", { name: "编辑 Local gateway" }));
   expect(screen.getByDisplayValue("http://127.0.0.1:9123/v1")).toBeTruthy();
   expect(screen.getByRole("button", { name: "默认模型，当前：local-model" })).toBeTruthy();
@@ -129,8 +136,10 @@ it.each([false, true])("persists an API profile without applying it to an offici
   vi.mocked(fetchWithTimeout).mockResolvedValueOnce(Response.json(saved));
   const payloadRef = { current: payload };
   render(<ProviderTab selectedProvider="custom" settingsPayload={payload} settingsPayloadRef={payloadRef} onProviderChange={vi.fn()} applyToConversation={false} />);
-  if (activate) fireEvent.click(screen.getByRole("button", { name: "将 Local gateway 设为 API 默认" }));
-  else {
+  if (activate) {
+    fireEvent.click(screen.getByRole("button", { name: "Local gateway 的操作" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "切换提供商" }));
+  } else {
     fireEvent.click(screen.getByRole("button", { name: "编辑 Local gateway" }));
     fireEvent.click(screen.getByRole("button", { name: "保存", exact: true }));
   }
@@ -692,8 +701,12 @@ it("renders multi custom cards independently and isolates create, edit, activate
 
   expect(screen.getByRole("button", { name: "编辑 Gateway Alpha" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "编辑 Gateway Beta" })).toBeTruthy();
-  expect((screen.getByRole("button", { name: "Gateway Alpha · API 默认" }) as HTMLButtonElement).disabled).toBe(true);
-  expect((screen.getByRole("button", { name: "将 Gateway Beta 设为 API 默认" }) as HTMLButtonElement).disabled).toBe(false);
+  const alphaRow = screen.getByRole("button", { name: "Gateway Alpha 的操作" }).closest(".provider-card") as HTMLElement;
+  const betaRow = screen.getByRole("button", { name: "Gateway Beta 的操作" }).closest(".provider-card") as HTMLElement;
+  expect(alphaRow.dataset.active).toBe("true");
+  expect(within(alphaRow).getByRole("status").textContent).toBe("未测试");
+  expect(betaRow.dataset.active).toBe("false");
+  expect(within(betaRow).queryByRole("status")).toBeNull();
 
   // 1. 新增卡发送 profile_mode="create" 且不携带 profile_id / provider，并用 saved_profile_id 绑定会话。
   fireEvent.click(screen.getByRole("button", { name: "添加提供商", exact: true }));
@@ -726,16 +739,22 @@ it("renders multi custom cards independently and isolates create, edit, activate
   expect(requests[1].body.profile_id).toBe("custom-a");
   expect((requests[1].body.custom as { profile_id?: string }).profile_id).toBe("custom-a");
 
-  // 3. 设为默认发送 profile_mode="activate" + profile_id + provider。
-  fireEvent.click(screen.getByRole("button", { name: "将 Gateway Beta 设为 API 默认" }));
+  // 3. 切换提供商发送 profile_mode="activate" + profile_id + provider。
+  fireEvent.click(screen.getByRole("button", { name: "Gateway Beta 的操作" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "切换提供商" }));
   await waitFor(() => expect(requests).toHaveLength(3));
   expect(requests[2].body.profile_mode).toBe("activate");
   expect(requests[2].body.profile_id).toBe("custom-b");
   expect(requests[2].body.provider).toBe("custom");
-  await waitFor(() => expect((screen.getByRole("button", { name: "Gateway Beta · API 默认" }) as HTMLButtonElement).disabled).toBe(true));
+  await waitFor(() => {
+    const nextBetaRow = screen.getByRole("button", { name: "Gateway Beta 的操作" }).closest(".provider-card") as HTMLElement;
+    expect(nextBetaRow.dataset.active).toBe("true");
+    expect(within(nextBetaRow).getByRole("status").textContent).toBe("未测试");
+  });
 
   // 4. 删除卡片发送精确 profile_id。
-  fireEvent.click(screen.getByRole("button", { name: "删除已保存的提供商 Gateway Alpha Edited" }));
+  fireEvent.click(screen.getByRole("button", { name: "Gateway Alpha Edited 的操作" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "删除网关" }));
   fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "删除", exact: true }));
   await waitFor(() => expect(requests).toHaveLength(4));
   expect(requests[3].method).toBe("DELETE");
@@ -2013,6 +2032,185 @@ it("blocks late connection-test notifications and clears dangling testing across
     expect(screen.getByTestId("provider-connection-test-status").textContent).toContain("连接成功");
     expect((screen.getByRole("textbox", { name: "提供商显示名称" }) as HTMLInputElement).value).toBe("Draft kept");
   } finally {
+    vi.mocked(pushToast).mockReset();
+  }
+});
+
+it("uses row Actions menu with isolated saved-config testing, keyboard Escape layering, and stale-response guards", async () => {
+  const pushCalls: Array<{ id: string; message: string }> = [];
+  let toastSeq = 0;
+  vi.mocked(pushToast).mockImplementation((message) => {
+    toastSeq += 1;
+    const id = `row-t-${toastSeq}`;
+    pushCalls.push({ id, message: String(message) });
+    return id;
+  });
+
+  const multiPayload: LLMSettingsPayload = {
+    provider: "custom",
+    active_provider_id: "gw-a",
+    active_model: "shared-m",
+    custom: {
+      profile_id: "gw-a",
+      provider: "custom",
+      display_name: "Alpha GW",
+      base_url: "https://alpha.saved.invalid/v1",
+      model: "shared-m",
+      available_models: ["shared-m"],
+      wire_api: "chat",
+      has_api_key: true,
+      api_key: "",
+    },
+    provider_history: [
+      {
+        profile_id: "gw-a",
+        provider: "custom",
+        display_name: "Alpha GW",
+        base_url: "https://alpha.saved.invalid/v1",
+        model: "shared-m",
+        available_models: ["shared-m"],
+        wire_api: "chat",
+        has_api_key: true,
+      },
+      {
+        profile_id: "oa-b",
+        provider: "openai",
+        display_name: "OpenAI Backup",
+        base_url: "https://oa.saved.invalid/v1",
+        model: "gpt-4.1",
+        available_models: ["gpt-4.1", "shared-m"],
+        wire_api: "responses",
+        has_api_key: true,
+      },
+    ],
+  };
+
+  function Harness({ isActive = true }: { isActive?: boolean }) {
+    const [state, setState] = useState(multiPayload);
+    const ref = useRef<LLMSettingsPayload | null>(multiPayload);
+    return (
+      <ProviderTab
+        selectedProvider="custom"
+        settingsPayload={state}
+        settingsPayloadRef={ref}
+        onProviderChange={vi.fn()}
+        onSettingsPayloadChange={(next) => { ref.current = next; setState(next); }}
+        isActive={isActive}
+      />
+    );
+  }
+
+  try {
+    const { rerender } = render(<Harness isActive />);
+
+    // Never auto-probes on mount; only active row displays status pill.
+    expect(fetchWithTimeout).not.toHaveBeenCalled();
+    const alphaRow = screen.getByRole("button", { name: "Alpha GW 的操作" }).closest(".provider-card") as HTMLElement;
+    const oaRow = screen.getByRole("button", { name: "OpenAI Backup 的操作" }).closest(".provider-card") as HTMLElement;
+    expect(within(alphaRow).getByRole("status").textContent).toBe("未测试");
+    expect(within(oaRow).queryByRole("status")).toBeNull();
+
+    // Open active custom row menu with keyboard -> verify exact order and labels.
+    const alphaMenuBtn = screen.getByRole("button", { name: "Alpha GW 的操作" });
+    fireEvent.keyDown(alphaMenuBtn, { key: "ArrowDown" });
+    const alphaMenu = await screen.findByRole("menu", { name: "Alpha GW 的操作" });
+    const alphaItems = within(alphaMenu).getAllByRole("menuitem");
+    expect(alphaItems.map((el) => el.textContent?.trim())).toEqual(["测试连接", "编辑网关", "删除网关"]);
+    expect(document.activeElement).toBe(alphaItems[0]);
+
+    // Escape closes only the menu and restores focus to the trigger.
+    fireEvent.keyDown(alphaMenu, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(alphaMenuBtn);
+
+    // Open inactive OpenAI row menu -> verify exact order and provider wording.
+    const oaMenuBtn = screen.getByRole("button", { name: "OpenAI Backup 的操作" });
+    fireEvent.click(oaMenuBtn);
+    const oaItems = within(await screen.findByRole("menu", { name: "OpenAI Backup 的操作" })).getAllByRole("menuitem");
+    expect(oaItems.map((el) => el.textContent?.trim())).toEqual(["切换提供商", "编辑提供商", "删除提供商"]);
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    // Edit OpenAI Backup with an unsaved draft AND hide "shared-m"; then Escape on Alpha menu must NOT collapse OpenAI detail.
+    fireEvent.click(screen.getByRole("button", { name: "编辑 OpenAI Backup" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "接口地址" }), { target: { value: "https://draft-oa.invalid/v1" } });
+    fireEvent.click(screen.getByRole("switch", { name: "隐藏模型 shared-m" }));
+    fireEvent.keyDown(alphaMenuBtn, { key: "ArrowDown" });
+    await screen.findByRole("menu", { name: "Alpha GW 的操作" });
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(alphaMenuBtn);
+    expect(screen.getByRole("button", { name: "编辑 OpenAI Backup" }).getAttribute("aria-expanded")).toBe("true");
+    expect((screen.getByRole("textbox", { name: "接口地址" }) as HTMLInputElement).value).toBe("https://draft-oa.invalid/v1");
+
+    // Manual row test on active Alpha GW (even while untested) uses Alpha's saved config only, never OpenAI draft.
+    window.localStorage.setItem("minicode.hiddenModels.gw-a", JSON.stringify({ ids: [] }));
+    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(Response.json({
+      provider: "custom",
+      models: ["shared-m"],
+      selected_model: "shared-m",
+      source: "live",
+      cache_status: "disk_hit",
+    }, { status: 200 }));
+    fireEvent.click(alphaMenuBtn);
+    fireEvent.click(screen.getByRole("menuitem", { name: "测试连接" }));
+    await waitFor(() => expect(fetchWithTimeout).toHaveBeenCalledTimes(1));
+    const reqBody = JSON.parse(String((vi.mocked(fetchWithTimeout).mock.calls[0][1] as RequestInit).body));
+    expect(reqBody.profile_id).toBe("gw-a");
+    expect(reqBody.profile_mode).toBe("edit");
+    expect(reqBody.provider).toBe("custom");
+    expect(reqBody.custom.base_url).toBe("https://alpha.saved.invalid/v1");
+    expect(reqBody.custom.available_models).toEqual(["shared-m"]);
+    expect((screen.getByRole("textbox", { name: "接口地址" }) as HTMLInputElement).value).toBe("https://draft-oa.invalid/v1");
+
+    // Cached hit must NOT be reported as connected; retry button is shown under active row.
+    await waitFor(() => expect(within(alphaRow).getByRole("status").textContent).toBe("连接失败"));
+    const failureAlert = screen.getByRole("alert");
+    expect(failureAlert.textContent).toContain("缓存");
+
+    // Retry succeeds with live 200 -> status pill shows 已连接 with non-inference clarification in title.
+    vi.mocked(fetchWithTimeout).mockResolvedValueOnce(Response.json({
+      provider: "custom",
+      models: ["shared-m"],
+      selected_model: "shared-m",
+      source: "live",
+      cache_status: "fetched",
+    }, { status: 200 }));
+    fireEvent.click(within(failureAlert).getByRole("button", { name: "重试" }));
+    await waitFor(() => expect(within(alphaRow).getByRole("status").textContent).toBe("已连接"));
+    expect(within(alphaRow).getByRole("status").getAttribute("title")).toContain("未执行推理回合");
+
+    // In-flight row test followed by isActive=false clears dangling Checking… and blocks late toast/state.
+    let resolveLate!: (value: Response) => void;
+    vi.mocked(fetchWithTimeout).mockImplementationOnce(
+      () => new Promise<Response>((resolve) => { resolveLate = resolve; }),
+    );
+    const pushesBeforeLate = pushCalls.length;
+    fireEvent.click(alphaMenuBtn);
+    fireEvent.click(screen.getByRole("menuitem", { name: "测试连接" }));
+    expect(within(alphaRow).getByRole("status").textContent).toBe("正在检查…");
+    rerender(<Harness isActive={false} />);
+    await act(async () => {
+      resolveLate(new Response(JSON.stringify({ error: "Late row failure" }), {
+        status: 503,
+        headers: { "content-type": "application/json" },
+      }));
+    });
+    expect(pushCalls).toHaveLength(pushesBeforeLate);
+    rerender(<Harness isActive />);
+    expect(within(alphaRow).getByRole("status").textContent).toBe("未测试");
+    expect((alphaMenuBtn as HTMLButtonElement).disabled).toBe(false);
+    // OpenAI draft survived the entire row test flow.
+    expect((screen.getByRole("textbox", { name: "接口地址" }) as HTMLInputElement).value).toBe("https://draft-oa.invalid/v1");
+
+    // Editing via row menu opens detail and closing returns focus to the … button.
+    fireEvent.click(alphaMenuBtn);
+    fireEvent.click(screen.getByRole("menuitem", { name: "编辑网关" }));
+    expect(screen.getByRole("button", { name: "编辑 Alpha GW" }).getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "返回提供商列表" }));
+    await waitFor(() => expect(document.activeElement).toBe(alphaMenuBtn));
+  } finally {
+    window.localStorage.removeItem("minicode.hiddenModels.gw-a");
+    window.localStorage.removeItem("minicode.hiddenModels.oa-b");
     vi.mocked(pushToast).mockReset();
   }
 });

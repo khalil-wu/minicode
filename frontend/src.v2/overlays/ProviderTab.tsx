@@ -11,6 +11,7 @@ import { ModelBrandIcon } from "../components/ModelBrandIcon";
 import { SelectMenu } from "../components/SelectMenu";
 import type { BedrockGuidance, BedrockSignIn } from "./BedrockSetup";
 import { showConfirm } from "./DialogService";
+import { ProviderRowActions, ProviderRowFailure, type ProviderRowTestState } from "./ProviderRowActions";
 import {
   collectReplacementProviderCandidates,
   openDefaultProviderDeleteDialog,
@@ -302,6 +303,13 @@ export const ProviderTab = ({
   const connectionVersionRef = useRef(0);
   const modelsRefreshSeqRef = useRef(0);
   const connectionToastIdRef = useRef<string | null>(null);
+  const [rowTestState, setRowTestState] = useState<ProviderRowTestState>({ status: "untested" });
+  const [rowSaveRevision, setRowSaveRevision] = useState(0);
+  const rowTestVersionRef = useRef(0);
+  const activeRowTestRunRef = useRef(0);
+  const rowTestToastIdRef = useRef<string | null>(null);
+  const activeRowIdentityRef = useRef("");
+  const didMountRowConfigWatchRef = useRef(false);
   const [deletingHistoryKey, setDeletingHistoryKey] = useState("");
   const [activeOperation, setActiveOperation] = useState<ProviderOperation>("");
   const [providerView, setProviderView] = useState<"list" | "detail" | "bedrock">("list");
@@ -376,6 +384,16 @@ export const ProviderTab = ({
     dismissConnectionToast();
     connectionToastIdRef.current = pushToast(message, type);
   };
+  const dismissRowTestToast = () => {
+    const toastId = rowTestToastIdRef.current;
+    if (!toastId) return;
+    rowTestToastIdRef.current = null;
+    dismissToast(toastId);
+  };
+  const showRowTestToast = (message: string, type: "success" | "warning" | "error") => {
+    dismissRowTestToast();
+    rowTestToastIdRef.current = pushToast(message, type);
+  };
   const invalidateConnectionTest = () => {
     connectionVersionRef.current += 1;
     modelsRefreshSeqRef.current += 1;
@@ -388,8 +406,11 @@ export const ProviderTab = ({
       mountedRef.current = false;
       connectionVersionRef.current += 1;
       activeConnectionRunRef.current = 0;
+      rowTestVersionRef.current += 1;
+      activeRowTestRunRef.current = 0;
       modelsRefreshSeqRef.current += 1;
       dismissConnectionToast();
+      dismissRowTestToast();
     };
   }, []);
   useEffect(() => {
@@ -403,6 +424,17 @@ export const ProviderTab = ({
       }
     }
   }, [isActive, providerView]);
+  useEffect(() => {
+    if (!isActive) {
+      dismissRowTestToast();
+      if (activeRowTestRunRef.current !== 0) {
+        rowTestVersionRef.current += 1;
+        activeRowTestRunRef.current = 0;
+        endOperation("test");
+        setRowTestState((current) => (current.status === "testing" ? { status: "untested" } : current));
+      }
+    }
+  }, [isActive]);
   useEffect(() => {
     if (!didMountConnectionWatchRef.current) {
       didMountConnectionWatchRef.current = true;
@@ -1061,14 +1093,15 @@ export const ProviderTab = ({
 
   const payload = (
     draft = draftFromState(),
-    options: { activate?: boolean; includeProvider?: boolean; metadataIdsFilter?: Set<string>; validationMode?: ProviderUrlValidationMode; profileMode?: "create" | "edit" | "activate" } = {},
+    options: { activate?: boolean; includeProvider?: boolean; metadataIdsFilter?: Set<string>; validationMode?: ProviderUrlValidationMode; profileMode?: "create" | "edit" | "activate"; hiddenIds?: ReadonlySet<string> } = {},
   ) => {
     const bp = backendProvider(draft.provider);
     const wireApi = effectiveCustomWireApi(draft.provider, draft.baseUrl, draft.customWireApi);
     const allConfiguredModels = draft.availableModelList
       .map((item) => item.trim())
       .filter((item) => item && !isDraftModelId(item));
-    const configuredModels = allConfiguredModels.filter((id) => !hiddenModelSet.has(id));
+    const activeHiddenIds = options.hiddenIds ?? hiddenModelSet;
+    const configuredModels = allConfiguredModels.filter((id) => !activeHiddenIds.has(id));
     const effectiveConfigured = configuredModels.length > 0 ? configuredModels : allConfiguredModels;
     const activeModel = effectiveConfigured.includes(draft.modelName.trim())
       ? draft.modelName.trim()
@@ -1259,16 +1292,20 @@ export const ProviderTab = ({
         ? effectiveCustomWireApi(draft.provider, section?.base_url || draft.baseUrl, ((section?.wire_api as CustomWireApi | undefined) || effectiveCustomWireApi(draft.provider, draft.baseUrl, draft.customWireApi)))
         : undefined;
       if (appliedWireApi) setCustomWireApi(appliedWireApi);
+      const savedIdentity = cardIdentityForDraft(draft.provider, {
+        profile_id: hasSavedProfile ? savedProfileId : undefined,
+        base_url: section?.base_url || draft.baseUrl,
+        wire_api: section?.wire_api || effectiveCustomWireApi(
+          draft.provider,
+          section?.base_url || draft.baseUrl,
+          draft.customWireApi,
+        ),
+      });
       if (options.activate) {
-        setActiveIdentityOverride(cardIdentityForDraft(draft.provider, {
-          profile_id: hasSavedProfile ? savedProfileId : undefined,
-          base_url: section?.base_url || draft.baseUrl,
-          wire_api: section?.wire_api || effectiveCustomWireApi(
-            draft.provider,
-            section?.base_url || draft.baseUrl,
-            draft.customWireApi,
-          ),
-        }));
+        setActiveIdentityOverride(savedIdentity);
+      }
+      if (options.activate || savedIdentity === activeRowIdentityRef.current) {
+        setRowSaveRevision((current) => current + 1);
       }
       if (!options.quiet) {
         pushToast(
@@ -1611,6 +1648,96 @@ export const ProviderTab = ({
     }
   };
 
+  const testRowConnection = async (card: ProviderCard) => {
+    const savedDraft = draftFromSection(card.provider, card.section);
+    const draftIsBedrock = savedDraft.provider === "custom"
+      && !!savedDraft.aws
+      && credentialEndpointIdentity(savedDraft.baseUrl) === savedDraft.awsEndpoint;
+    const draftHasBaseUrl = PROVIDERS.find((item) => item.id === savedDraft.provider)?.hasBaseUrl ?? false;
+    const savedBaseUrlError = !draftIsBedrock && draftHasBaseUrl
+      ? (!savedDraft.baseUrl.trim() ? tr("请先填写接口地址") : validateProviderBaseUrl(savedDraft.baseUrl, tr, "edit"))
+      : "";
+    if (savedBaseUrlError) {
+      setRowTestState({ status: "failed", message: savedBaseUrlError });
+      showRowTestToast(savedBaseUrlError, "error");
+      return;
+    }
+    if (!beginOperation("test")) return;
+    const targetIdentity = card.identity;
+    const requestVersion = ++rowTestVersionRef.current;
+    activeRowTestRunRef.current = requestVersion;
+    const isStale = () => (
+      !mountedRef.current
+      || !activeRef.current
+      || targetIdentity !== activeRowIdentityRef.current
+      || requestVersion !== rowTestVersionRef.current
+    );
+    dismissRowTestToast();
+    setRowTestState({ status: "testing" });
+    const startedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+    try {
+      const res = await fetchWithTimeout(`${apiBase()}/api/llm/models/refresh`, {
+        method: "POST",
+        headers: authHeaders({ "content-type": "application/json" }),
+        body: JSON.stringify(
+          payload(savedDraft, {
+            includeProvider: true,
+            validationMode: "edit",
+            profileMode: savedDraft.profileId ? "edit" : undefined,
+            hiddenIds: new Set(),
+          }),
+        ),
+      }, { timeoutMessage: isEn ? "Connection test timed out." : "连接测试超时，请检查接口地址与网络代理。" });
+      const elapsedMs = Math.max(1, Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - startedAt));
+      if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        if (isStale()) return;
+        const message = errorMessageFromResponseText(text, res.statusText || `HTTP ${res.status}`);
+        setRowTestState({ status: "failed", latencyMs: elapsedMs, statusCode: res.status, message });
+        showRowTestToast(isEn ? `Connection test failed: ${message}` : `连接测试失败：${message}`, "error");
+        return;
+      }
+      const data = await res.json() as LLMModelsRefreshResult & { cache_status?: string };
+      if (isStale()) return;
+      const isCached = data.cache_status === "in_memory_hit" || data.cache_status === "disk_hit";
+      if (data.source === "live" && !isCached) {
+        const count = Array.isArray(data.models) ? data.models.length : 0;
+        const message = isEn
+          ? `Connected (${elapsedMs} ms) · ${count} model(s) reachable`
+          : `连接成功（${elapsedMs} ms）· 检测到 ${count} 个可用模型`;
+        setRowTestState({ status: "passed", latencyMs: elapsedMs, statusCode: data.status_code ?? 200, message });
+        showRowTestToast(message, "success");
+      } else if (isCached) {
+        const message = isEn
+          ? "Only cached model data was returned; live connection is not verified. Retry to check connectivity."
+          : "仅返回了缓存的模型列表，尚未完成实时连接验证，请重试。";
+        setRowTestState({ status: "failed", latencyMs: elapsedMs, statusCode: data.status_code ?? null, message });
+        showRowTestToast(message, "warning");
+      } else {
+        const summary = modelDiscoveryFailureSummary(tr, data);
+        setRowTestState({
+          status: "failed",
+          latencyMs: elapsedMs,
+          statusCode: data.status_code ?? null,
+          message: summary,
+          hint: data.hint,
+        });
+        showRowTestToast(summary, data.retryable ? "warning" : "error");
+      }
+    } catch (error) {
+      if (isStale()) return;
+      const elapsedMs = Math.max(1, Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - startedAt));
+      const message = formatProviderError(error);
+      setRowTestState({ status: "failed", latencyMs: elapsedMs, message });
+      showRowTestToast(isEn ? `Connection test failed: ${message}` : `连接测试失败：${message}`, "error");
+    } finally {
+      if (activeRowTestRunRef.current === requestVersion) {
+        activeRowTestRunRef.current = 0;
+        endOperation("test");
+      }
+    }
+  };
+
   const discoverModels = async () => {
     if (baseUrlError) {
       setModelsStatus("error");
@@ -1915,6 +2042,37 @@ export const ProviderTab = ({
     }
     return activeProvider && activeSection ? cardIdentityForDraft(activeProvider, activeSection) : "";
   })();
+  activeRowIdentityRef.current = activeCardIdentity;
+  const activeCard = providerCards.find((card) => card.identity === activeCardIdentity) ?? null;
+  // Reset active-row test state whenever the active provider or its saved non-secret config changes.
+  const activeCardConfigRevision = activeCard
+    ? JSON.stringify([
+        activeCard.identity,
+        activeCard.provider,
+        activeCard.profileId ?? "",
+        activeCard.section.base_url ?? "",
+        activeCard.wireApi,
+        activeCard.section.proxy_mode ?? "inherit",
+        activeCard.section.auth_header === true,
+        activeCard.section.has_api_key === true,
+        activeCard.section.model ?? "",
+        activeCard.section.aws ? credentialEndpointIdentity(activeCard.section.base_url ?? "") : "",
+        Object.keys(activeCard.section.headers ?? {}).sort(),
+      ])
+    : "";
+  useEffect(() => {
+    if (!didMountRowConfigWatchRef.current) {
+      didMountRowConfigWatchRef.current = true;
+      return;
+    }
+    rowTestVersionRef.current += 1;
+    dismissRowTestToast();
+    if (activeRowTestRunRef.current !== 0) {
+      activeRowTestRunRef.current = 0;
+      endOperation("test");
+    }
+    setRowTestState((current) => (current.status === "untested" ? current : { status: "untested" }));
+  }, [activeCardConfigRevision, rowSaveRevision]);
   const draftCardIdentity = cardIdentityForDraft(provider, {
     profile_id: editingProfileId || undefined,
     base_url: baseUrl,
@@ -1998,37 +2156,33 @@ export const ProviderTab = ({
                 </span>
                 <ChevronDown size={16} className="provider-row-chevron" aria-hidden="true" />
               </button>
-              <div className="provider-card-actions">
-                <button
-                  type="button"
-                  onClick={() => void useProviderCard(card)}
-                  disabled={active || busy}
-                  className="settings-action-button provider-use-action"
-                  data-active={active ? "true" : "false"}
-                  aria-label={active ? tr("{v0} · API 默认", { v0: card.title }) : tr("将 {v0} 设为 API 默认", { v0: card.title })}
-                  title={active ? tr("API 默认") : tr("设为 API 默认")}
-                >
-                  {active ? <Check size={14} /> : <Play size={14} />}
-                  <span>{active ? tr("API 默认") : tr("设为默认")}</span>
-                </button>
-                {card.entry && card.historyIndex != null && (
-                  <button
-                    type="button"
-                    onClick={() => void deleteHistoryEntry(card.entry!, card.historyIndex!, card)}
-                    disabled={busy}
-                    className="settings-action-button provider-icon-action provider-delete-action"
-                    title={tr("删除已保存的提供商")}
-                    aria-label={deletingHistoryKey === historyEntryKey(card.entry, card.historyIndex)
-                      ? tr("正在删除提供商 {v0}", { v0: card.title })
-                      : tr("删除已保存的提供商 {v0}", { v0: card.title })}
-                  >
-                    {deletingHistoryKey === historyEntryKey(card.entry, card.historyIndex)
-                      ? <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />
-                      : <Trash2 size={14} />}
-                  </button>
-                )}
-              </div>
+              <ProviderRowActions
+                title={card.title}
+                isCustom={card.provider === "custom"}
+                active={active}
+                isPageActive={isActive}
+                busy={busy}
+                canDelete={Boolean(card.entry && card.historyIndex != null)}
+                deleting={Boolean(card.entry && card.historyIndex != null && deletingHistoryKey === historyEntryKey(card.entry, card.historyIndex))}
+                testState={active ? rowTestState : { status: "untested" }}
+                onTest={() => void testRowConnection(card)}
+                onSwitch={() => void useProviderCard(card)}
+                onEdit={(menuTrigger) => { detailTrigger.current = menuTrigger; editProviderCard(card); }}
+                onDelete={() => {
+                  if (card.entry && card.historyIndex != null) {
+                    void deleteHistoryEntry(card.entry, card.historyIndex, card);
+                  }
+                }}
+              />
             </div>
+            {active && rowTestState.status === "failed" && rowTestState.message && (
+              <ProviderRowFailure
+                message={rowTestState.message}
+                hint={rowTestState.hint}
+                busy={busy}
+                onRetry={() => void testRowConnection(card)}
+              />
+            )}
             {expanded && expandedDetails}
             </div>
           );
