@@ -354,6 +354,54 @@ def test_refresh_route_honors_offline_and_isolates_providers_at_the_same_url(mon
         clear_in_memory_models_cache()
 
 
+def test_refresh_replaces_only_the_matching_catalog_on_a_valid_empty_response(tmp_path, monkeypatch):
+    cache = FileModelsCache(tmp_path / "models_cache.json")
+    first = _draft_request(provider="custom", base_url="http://127.0.0.1:12345/v1", api_key="", model="manual")
+    first.profile_id = "custom-a"
+    second = SimpleNamespace(**{**vars(first), "profile_id": "custom-b"})
+    replies = [
+        (200, {"data": [{"id": "retired", "context_window": 8192}]}),
+        (200, {"data": [{"id": "unchanged"}]}),
+        (503, {"error": "temporarily unavailable"}),
+        (200, {"error": "not a catalog"}),
+        (200, {"data": [{}]}),
+        (200, {"data": []}),
+    ]
+    requests = []
+
+    async def upstream(request):
+        status, body = replies[len(requests)]
+        requests.append(request.headers.get("if-none-match"))
+        return httpx.Response(status, json=body, headers={"etag": f'"v{len(requests)}"'})
+
+    monkeypatch.setattr(llm_provider_helpers, "application_http_client",
+        lambda *_args, **_kwargs: httpx.AsyncClient(transport=httpx.MockTransport(upstream)))
+
+    async def refresh(draft, strategy="online"):
+        return await refresh_llm_models(draft, refresh_strategy=strategy, models_cache=cache)
+
+    async def scenario():
+        assert (await refresh(first))["models"] == ["retired", "manual"]
+        assert (await refresh(second))["models"] == ["unchanged", "manual"]
+        for _ in range(3):
+            assert (await refresh(first))["source"] == "manual"
+            assert (await refresh(first, "offline"))["models"] == ["retired", "manual"]
+        empty = await refresh(first)
+        assert empty["failure_kind"] == "model_list_empty" and empty["models"] == ["manual"]
+        assert (await refresh(first, "in_memory"))["models"] == ["manual"]
+        clear_in_memory_models_cache()
+        cold = await refresh(first, "offline")
+        assert cold["models"] == ["manual"] and "retired" not in cold["model_metadata"]
+        assert cold["etag"] == '"v6"'
+        assert (await refresh(second, "offline"))["models"] == ["unchanged", "manual"]
+        assert requests == [None, None, '"v1"', '"v1"', '"v1"', '"v1"']
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        clear_in_memory_models_cache()
+
+
 def test_four_refresh_strategies_and_refresh_if_new_etag(tmp_path: Path, monkeypatch) -> None:
     clear_in_memory_models_cache()
     cache = FileModelsCache(cache_path=tmp_path / "models_cache.json", cache_ttl_seconds=300.0)

@@ -327,26 +327,30 @@ def _model_created_from_item(item: Any) -> float | None:
     return None
 
 
-def _candidate_model_items(payload: Any) -> list[Any]:
+def _candidate_model_items(payload: Any) -> list[Any] | None:
+    """Distinguish an explicitly empty catalog from a missing model list."""
     if isinstance(payload, list):
         return payload
     if not isinstance(payload, dict):
-        return []
+        return None
     for key in ("data", "models", "available_models"):
         value = payload.get(key)
         if isinstance(value, list):
             return value
+    empty = None
     for key in ("result", "response"):
         nested = payload.get(key)
         if isinstance(nested, (dict, list)):
             items = _candidate_model_items(nested)
             if items:
                 return items
-    return []
+            if items is not None:
+                empty = items
+    return empty
 
 
 def _extract_model_ids(payload: Any) -> list[str]:
-    raw_items = _candidate_model_items(payload)
+    raw_items = _candidate_model_items(payload) or []
     model_items: list[tuple[str, float | None, int]] = []
     for index, item in enumerate(raw_items):
         model_id = _model_id_from_item(item)
@@ -438,10 +442,13 @@ def _positive_model_integer(item: dict[str, Any], keys: tuple[str, ...]) -> int:
     return 0
 
 
-def _extract_model_discovery(payload: Any) -> ModelDiscovery:
-    models = _extract_model_ids(payload)
+def _extract_model_discovery(payload: Any, *, require_catalog: bool = False) -> ModelDiscovery:
+    items = _candidate_model_items(payload)
+    models = _extract_model_ids(items)
+    if require_catalog and not models and (items != [] or isinstance(payload, dict) and payload.get("error")):
+        raise ValueError("Provider response did not contain a valid model list")
     model_metadata: dict[str, dict[str, Any]] = {}
-    for item in _candidate_model_items(payload):
+    for item in items or []:
         if not isinstance(item, dict):
             continue
         model_id = _model_id_from_item(item)
