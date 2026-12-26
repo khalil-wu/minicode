@@ -11,9 +11,9 @@ from backend.tools.file_tools import (
     WriteFileTool,
 )
 from backend.tools.file_tools_common import content_hash
-from backend.tools.fuzzy_search_tool import FuzzySearchTool
 from backend.tools.notebook_tool import NotebookEditTool
 from backend.tools.read_file import ReadFileTool
+from backend.workspace.fuzzy_search import get_global_fuzzy_search
 from backend.workspace.service import WorkspaceService
 from backend.tools.registry import ToolRegistry
 
@@ -293,10 +293,8 @@ def test_new_file_write_invalidates_fuzzy_file_tree_cache():
                 permission=PermissionContext(mode="auto"),
                 workspace_root=root,
             )
-            fuzzy = FuzzySearchTool(root)
-
-            before = await fuzzy.execute({"query": "fresh"}, context)
-            assert "未找到" in before.content
+            fuzzy = get_global_fuzzy_search(root)
+            assert fuzzy.search("fresh") == []
 
             written = await WriteFileTool().execute(
                 {"file_path": "fresh_module.py", "content": "pass\n"},
@@ -304,8 +302,7 @@ def test_new_file_write_invalidates_fuzzy_file_tree_cache():
             )
             assert written.is_error is False
 
-            after = await fuzzy.execute({"query": "fresh"}, context)
-            assert "fresh_module.py" in after.content
+            assert [match.path for match in fuzzy.search("fresh")] == [root / "fresh_module.py"]
 
     asyncio.run(_go())
 

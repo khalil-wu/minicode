@@ -37,7 +37,7 @@ def test_canonical_default_registry_respects_source_shell_authority(tmp_path, sh
         assert ("exec_command" in names) is shell_enabled
         assert ("write_stdin" in names) is (shell_enabled and unified_enabled)
         assert {"task", "task_status", "task_stop", "run_command", "monitor", "tool_exec", "tool_wait",
-            "read_file", "list_files", "web_fetch", "browser_control", "git_status", "preview_server",
+            "read_file", "list_files", "fuzzy_search", "web_fetch", "browser_control", "git_status", "preview_server",
             "create_worktree", "list_worktrees", "get_worktree_creation_status", "team_create",
             "schedule_cron", "schedule_cron_list", "schedule_cron_delete",
             "get_mcp_prompt", "subscribe_mcp_resource"}.isdisjoint(names)

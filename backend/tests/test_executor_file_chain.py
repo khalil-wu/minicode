@@ -18,13 +18,13 @@ from backend.services.checkpoint_service import list_checkpoints, rewind_checkpo
 from backend.tests.test_executor_tool_admission import batch, executor_host
 from backend.tools.apply_patch import ApplyPatchTool
 from backend.tools.edit_file import EditFileTool
-from backend.tools.fuzzy_search_tool import FuzzySearchTool
 from backend.tools.git_tools import GitCommitTool, GitDiffTool, GitLogTool, GitStatusTool
 from backend.tools.list_files import ListFilesTool
 from backend.tools.notebook_tool import NotebookEditTool
 from backend.tools.read_file import ReadFileTool
 from backend.tools.search_tools import GlobFilesTool, GrepFilesTool
 from backend.tools.write_file import WriteFileTool
+from backend.workspace.executor_editor import ExecutorEditorService
 from backend.workspace.executor_service import ExecutorWorkspaceService, executor_read_hash, text_hash
 from backend.workspace.executor_tool_io import generate_executor_tool_diff
 from backend.workspace.executor_context_restore import restored_executor_file_blocks
@@ -155,8 +155,10 @@ async def test_list_glob_grep_and_fuzzy_read_the_executor_tree_and_ignores(accep
     assert not glob.is_error and "src/sample.py" in glob.content, glob.content
     grep = await GrepFilesTool().execute({"pattern": "needle", "context": 1, "output_mode": "content"}, context)
     assert not grep.is_error and "src/sample.py:2:needle" in grep.content and "hidden.txt" not in grep.content, grep.content
-    fuzzy = await FuzzySearchTool().execute({"query": "smp"}, context)
-    assert not fuzzy.is_error and "src/sample.py" in fuzzy.content, fuzzy.content
+    async with ExecutorEditorService(context) as editor:
+        fuzzy = await editor.search("smp", include_tests=False)
+    assert [item["path"] for item in fuzzy["results"]] == ["src/sample.py"]
+    assert fuzzy["results"][0]["path_uri"] == (host.workspace / "src" / "sample.py").as_uri()
 
 
 @pytest.mark.asyncio
