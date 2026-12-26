@@ -167,7 +167,7 @@ test("native browser leaves the entire sidebar separator draggable and restores 
     await composer.fill("Unsent draft must survive every sidebar resize");
     if (process.platform === "darwin") {
       const header = page.locator(".mc-header");
-      const workspace = page.locator(".mc-desktop-workspace");
+      const workspace = page.locator(".mc-desktop-workspace .workbench-stage");
       const leftToggle = header.getByRole("button", { name: "收起左侧栏", exact: true });
       expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getWindowButtonPosition()))
         .toEqual({ x: 16, y: 16 });
@@ -179,10 +179,19 @@ test("native browser leaves the entire sidebar separator draggable and restores 
       await header.getByRole("button", { name: "打开右侧栏", exact: true }).click();
     }
     if (process.platform !== "darwin") await page.getByRole("button", { name: "新建标签页", exact: true }).click();
-    const address = page.getByRole("textbox", { name: "搜索或输入网址", exact: true });
+    const browserAddress = page.getByRole("textbox", { name: "搜索或输入网址", exact: true });
+    const address = process.platform === "darwin"
+      ? page.getByRole("combobox", { name: "搜索文件或输入 URL", exact: true })
+      : browserAddress;
     await expect(address).toBeVisible();
     if (process.platform === "darwin") {
-      await expect(page.locator(".mc-header-right-tabs").getByRole("tab", { name: "新标签页", exact: true })).toBeVisible();
+      await expect(address).toBeFocused();
+      await expect(browserAddress).toHaveCount(0);
+      const tabs = page.locator(".mc-header-right-tabs").getByRole("tab");
+      await expect(tabs).toHaveCount(1);
+      await expect(tabs).toHaveAccessibleName("打开 新标签页");
+      await expect(tabs).toHaveText("新标签页");
+      await expect(tabs).toHaveAttribute("aria-selected", "true");
       await expect(page.locator(".mc-sidebar-right .mc-sidebar-right-header")).toHaveCount(0);
       await page.screenshot({ path: testInfo.outputPath("browser-split.png"), animations: "disabled" });
     }
@@ -197,6 +206,7 @@ test("native browser leaves the entire sidebar separator draggable and restores 
         content: { width: content.width, height: content.height } } : null;
     });
     await expect.poll(nativeBounds).not.toBeNull();
+    await expect(browserAddress).toBeVisible();
     const handle = page.getByRole("separator", { name: "调整右侧栏宽度", exact: true });
     await page.evaluate(() => {
       (window as any).__sidebarResizeEvents = [];
