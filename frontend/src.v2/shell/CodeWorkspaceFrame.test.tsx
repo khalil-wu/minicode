@@ -34,6 +34,8 @@ vi.mock("../composer/useComposerPlugins", () => ({ useComposerPlugins: () => ({ 
 import { useAppStore } from "../stores";
 import * as desktopRuntime from "../desktop/runtime";
 import { closeAutomations } from "../lib/automations-navigation";
+import { closeModelsPage } from "../lib/page-navigation";
+import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
 import { WorkbenchShell } from "./WorkbenchShell";
 import { showConfirm } from "../overlays/DialogService";
 import { useCodeSourceThemeStyle } from "./codeSourceTheme";
@@ -442,6 +444,128 @@ describe("production Code entry", () => {
     expect(chatInputOwner).not.toHaveBeenCalled();
     expect(sourceCallbacks.current.chatInputEpoch?.current).toBe(0);
     expect(thirdInput.value).toBe("unsent code chat draft");
+    expect(useAppStore.getState().editorTabs[0].content).toBe("retained editor draft");
+  });
+
+  it("preserves chat focus across Command Palette Esc and unwinds overlapped Settings before returning to Code", async () => {
+    const SettingsAndPaletteHarness = () => {
+      const commandPaletteOpen = useAppStore(s => s.commandPaletteOpen);
+      const settingsOpen = useAppStore(s => s.settingsOpen);
+      const modelsOpen = useAppStore(s => s.modelsOpen);
+      const paletteRef = useFocusTrap(commandPaletteOpen);
+      const settingsRef = { current: null as HTMLElement | null };
+      const modelsRef = { current: null as HTMLElement | null };
+      useEscapeKey(() => useAppStore.getState().toggleSettings(), settingsOpen, settingsRef);
+      useEscapeKey(closeModelsPage, modelsOpen, modelsRef);
+      return <>
+        <WorkbenchShell />
+        {settingsOpen && <main ref={node => { settingsRef.current = node; }} aria-label="设置" tabIndex={-1} />}
+        {modelsOpen && <main ref={node => { modelsRef.current = node; }} aria-label="模型与账号" tabIndex={-1} />}
+        {commandPaletteOpen && (
+          <div ref={paletteRef} role="dialog" aria-modal="true" aria-label="命令面板" tabIndex={-1}
+            onKeyDown={event => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                useAppStore.getState().toggleCommandPalette();
+              }
+            }}>
+            <input role="combobox" aria-label="搜索命令或会话" />
+          </div>
+        )}
+      </>;
+    };
+
+    useAppStore.setState({ conversationId: "code-conv-palette", activeConversationDraftId: null,
+      pageNavigation: { activeRoot: "home", roots: {}, pending: null } });
+    render(<SettingsAndPaletteHarness />);
+    const aside = document.querySelector<HTMLElement>("#workbench-main-chat")!;
+    const composer = screen.getByRole("textbox", { name: "Same MiniCode conversation" }) as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: "chat draft before palette" } });
+    act(() => composer.focus());
+    expect(document.activeElement).toBe(composer);
+    expect(chatInputOwner).toHaveBeenCalledWith("chat");
+
+    // Mirror Chromium/Blink HTML inert semantics: setting inert=true clears
+    // focus inside the subtree before passive useEffect focus traps run.
+    let inertValue = aside.inert;
+    Object.defineProperty(aside, "inert", {
+      configurable: true,
+      get: () => inertValue,
+      set(next: boolean) {
+        inertValue = Boolean(next);
+        if (inertValue && document.activeElement instanceof HTMLElement && aside.contains(document.activeElement)) {
+          document.activeElement.blur();
+        }
+      },
+    });
+    try {
+      act(() => useAppStore.getState().toggleCommandPalette());
+      expect(aside.inert).toBe(false);
+      const combobox = screen.getByRole("combobox", { name: "搜索命令或会话" });
+      await waitFor(() => expect(document.activeElement).toBe(combobox));
+
+      // Esc from Command Palette returns focus directly to the retained chat composer.
+      fireEvent.keyDown(combobox, { key: "Escape" });
+      expect(useAppStore.getState().commandPaletteOpen).toBe(false);
+      expect(document.activeElement).toBe(composer);
+      expect(composer.value).toBe("chat draft before palette");
+      expect(useAppStore.getState().editorTabs[0].content).toBe("retained editor draft");
+    } finally {
+      delete (aside as { inert?: boolean }).inert;
+    }
+
+    // Overlapped Command Palette + Settings: first Esc closes only the palette,
+    // second Esc closes Settings and remounts Code with both drafts preserved.
+    chatInputOwner.mockClear();
+    act(() => useAppStore.setState({ settingsOpen: true, commandPaletteOpen: true }));
+    expect(screen.queryByRole("main", { name: "original source workbench" })).toBeNull();
+    const overlappedBox = screen.getByRole("combobox", { name: "搜索命令或会话" });
+    await waitFor(() => expect(document.activeElement).toBe(overlappedBox));
+    fireEvent.keyDown(overlappedBox, { key: "Escape" });
+    expect(useAppStore.getState()).toMatchObject({ settingsOpen: true, commandPaletteOpen: false });
+    expect(screen.queryByRole("main", { name: "original source workbench" })).toBeNull();
+
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(useAppStore.getState()).toMatchObject({ settingsOpen: false, commandPaletteOpen: false });
+    expect(screen.getByRole("main", { name: "original source workbench" })).toBeTruthy();
+    expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Same MiniCode conversation" }).value)
+      .toBe("chat draft before palette");
+    expect(useAppStore.getState().editorTabs[0].content).toBe("retained editor draft");
+  });
+
+  it("clears mount-only composer autofocus when Code remounts while the window is blurred", () => {
+    useAppStore.setState({ conversationId: "code-conv-blur", activeConversationDraftId: null,
+      pageNavigation: { activeRoot: "home", roots: {}, pending: null } });
+    render(<WorkbenchShell />);
+    const firstInput = screen.getByRole("textbox", { name: "Same MiniCode conversation" }) as HTMLTextAreaElement;
+    fireEvent.change(firstInput, { target: { value: "draft across blurred remount" } });
+    act(() => firstInput.focus());
+    expect(chatInputOwner).toHaveBeenCalledWith("chat");
+    chatInputOwner.mockClear();
+
+    // Enter Models & Accounts (unmounts CodeWorkspaceFrame and resets host surface to workbench).
+    act(() => useAppStore.getState().openModelsAccounts());
+    expect(chatInputOwner).toHaveBeenCalledWith("workbench");
+    chatInputOwner.mockClear();
+
+    // While the window is blurred, Chromium updates document.activeElement on
+    // mount autofocus without firing focusin until the window regains focus.
+    const suppressFocusIn = (event: FocusEvent) => event.stopPropagation();
+    document.addEventListener("focusin", suppressFocusIn, true);
+    try {
+      act(() => closeModelsPage());
+    } finally {
+      document.removeEventListener("focusin", suppressFocusIn, true);
+    }
+
+    const remountedInput = screen.getByRole("textbox", { name: "Same MiniCode conversation" }) as HTMLTextAreaElement;
+    expect(document.activeElement).not.toBe(remountedInput);
+    // Simulate Chromium dispatching deferred focusin to activeElement on window refocus.
+    if (document.activeElement) fireEvent.focusIn(document.activeElement);
+    expect(chatInputOwner).not.toHaveBeenCalled();
+    expect(sourceCallbacks.current.chatInputEpoch?.current).toBe(0);
+    expect(remountedInput.value).toBe("draft across blurred remount");
     expect(useAppStore.getState().editorTabs[0].content).toBe("retained editor draft");
   });
 });

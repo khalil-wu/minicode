@@ -757,6 +757,10 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     if (surface !== "chat" && surface !== "workbench") throw new TypeError("Code input surface must be chat or workbench.");
     if (!win || win.isDestroyed?.()) return;
     inputSurfaces.set(win, { surface });
+    if (surface === "chat") {
+      const owner = owners.get(win);
+      if (owner) owner.pendingFocusRestore = null;
+    }
     // The source toolbar lives in a child WebContentsView. Focusing the
     // parent DOM input alone does not return native keystrokes to the parent.
     if (surface === "chat" && win.isFocused?.() && getActiveWebContents(win)?.isFocused?.()) {
@@ -955,10 +959,22 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       return owner;
     }
     owner = { win, windowKey, records: new Map(), intent: null, active: null, disposed: false, migrationEpoch: 0,
+      pendingFocusRestore: null,
       shellState: shellStates.get(win),
       controller: new AbortController(), disposal: null };
     owner.closed = () => { void dispose(win); };
+    // NativeHostService.onDidChangeFocus rechecks focus when a blurred window
+    // becomes active. Consume a deferred show() restore once on window focus.
+    owner.focused = () => {
+      const pending = owner.pendingFocusRestore;
+      if (!pending || !canRestoreFocus(win)) return;
+      owner.pendingFocusRestore = null;
+      if (owner.disposed || getInputSurface(win) !== "workbench"
+        || getActiveWebContents(win) !== pending.contents) return;
+      focus(win);
+    };
     win.once("closed", owner.closed);
+    win.on("focus", owner.focused);
     owners.set(win, owner);
     return owner;
   }
@@ -1503,7 +1519,18 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     record.visible = visible;
     owner.active = record;
     setTitlebarHeight(owner.win, record.chrome ? record.chrome.height * (record.contents.getZoomFactor?.() || 1) : null);
-    if (visible && restoreFocus && canRestoreFocus(owner.win) && getInputSurface(owner.win) === "workbench") record.contents.focus();
+    if (!visible) {
+      owner.pendingFocusRestore = null;
+    } else if (restoreFocus) {
+      if (getInputSurface(owner.win) !== "workbench") {
+        owner.pendingFocusRestore = null;
+      } else if (canRestoreFocus(owner.win)) {
+        owner.pendingFocusRestore = null;
+        record.contents.focus();
+      } else {
+        owner.pendingFocusRestore = record;
+      }
+    }
   }
 
   function stopProcess(record) {
@@ -1556,6 +1583,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
   async function closeView(owner, record) {
     record.cancelFileWait?.();
     cancelOcclusionCapture(record);
+    if (owner.pendingFocusRestore === record) owner.pendingFocusRestore = null;
     if (owner.intent?.record === record) setTitlebarHeight(owner.win, null);
     if (record.closing) return record.closing;
     const view = record.view;
@@ -1697,6 +1725,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
         // the event arrives. Another window or the parent chat may now own it.
         if (getActiveWebContents(owner.win) !== record.contents || !canRestoreFocus(owner.win)
           || record.contents.isFocused?.() === false) return;
+        if (owner.pendingFocusRestore === record) owner.pendingFocusRestore = null;
         setInputSurface(owner.win, "workbench");
       });
       record.contents.on("render-process-gone", (_event, details) => {
@@ -2054,6 +2083,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     const owner = owners.get(win);
     if (!owner) return;
     owner.intent = null;
+    owner.pendingFocusRestore = null;
     setTitlebarHeight(win, null);
     for (const record of owner.records.values()) {
       record.cancelFileWait?.();
@@ -2235,6 +2265,8 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
   function focus(win) {
     const contents = getActiveWebContents(win);
     if (!contents || !canRestoreFocus(win)) return false;
+    const owner = owners.get(win);
+    if (owner) owner.pendingFocusRestore = null;
     contents.focus();
     return true;
   }
@@ -2245,8 +2277,10 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     if (owner.disposal) return owner.disposal;
     owner.disposed = true;
     owner.intent = null;
+    owner.pendingFocusRestore = null;
     owner.controller.abort();
     win.removeListener("closed", owner.closed);
+    win.removeListener("focus", owner.focused);
     owner.disposal = (async () => {
       const results = await Promise.allSettled([...owner.records.values()].map(async record => {
         await record.promise.catch(() => {});

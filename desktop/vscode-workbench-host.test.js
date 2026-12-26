@@ -3744,6 +3744,65 @@ test("a chat focus recorded during source startup is retained when the prepared 
   assert.throws(() => f.host.setInputSurface(f.owner, "foreign"), /input surface/);
 });
 
+test("a Code workbench shown while blurred restores native focus once when its window regains focus", async t => {
+  const f = await setup(t);
+  let foreground = false;
+  f.owner.isFocused = () => foreground;
+
+  await f.show();
+  const viewA = f.views[0];
+  assert.equal(viewA.visible, true);
+  assert.equal(viewA.focusCalls, undefined, "blurred show must not steal OS focus");
+
+  // A focus event emitted while still unfocused must not focus or drop the deferred restore.
+  f.owner.emit("focus");
+  assert.equal(viewA.focusCalls, undefined);
+
+  // Returning OS focus restores native workbench focus exactly once.
+  foreground = true;
+  f.owner.emit("focus");
+  assert.equal(viewA.focusCalls, 1);
+  f.owner.emit("focus");
+  assert.equal(viewA.focusCalls, 1, "deferred restore must be one-shot");
+
+  // Hide while focused, remount/show while blurred, then switch to chat before focus returns:
+  // chat must keep focus and the workbench must not steal it.
+  f.host.hide(f.owner);
+  foreground = false;
+  await f.show();
+  assert.equal(viewA.focusCalls, 1);
+  f.host.setInputSurface(f.owner, "chat");
+  foreground = true;
+  f.owner.emit("focus");
+  assert.equal(viewA.focusCalls, 1, "chat surface cancels deferred workbench focus");
+  assert.equal(f.host.getInputSurface(f.owner), "chat");
+
+  // Show while blurred, then hide before focus returns (e.g. entering Models/Settings):
+  // regaining focus must not focus the hidden view.
+  f.host.setInputSurface(f.owner, "workbench");
+  foreground = false;
+  await f.show();
+  f.host.hide(f.owner);
+  foreground = true;
+  f.owner.emit("focus");
+  assert.equal(viewA.focusCalls, 1, "hide cancels deferred workbench focus");
+
+  // Replacing workspace A with workspace B while blurred restores focus only to workspace B.
+  foreground = false;
+  await f.show(f.workspaceA);
+  await f.show(f.workspaceB);
+  const viewB = f.views[1];
+  assert.equal(viewA.focusCalls, 1);
+  assert.equal(viewB.focusCalls, undefined);
+  foreground = true;
+  f.owner.emit("focus");
+  assert.equal(viewA.focusCalls, 1);
+  assert.equal(viewB.focusCalls, 1);
+
+  await f.host.dispose(f.owner);
+  assert.equal(f.owner.listenerCount("focus"), 0, "dispose removes window focus listener");
+});
+
 test("disposeAll awaits owners already removed by a window close and drains every source process group", async t => {
   const f = await setup(t);
   await f.show();
