@@ -14,7 +14,7 @@ from backend.tests.guardian_http_fixture import http_endpoint, send_sse
 from backend.tests.test_app_server_dynamic_result_formats import ARGUMENTS, FROZEN_NATIVE_RESULTS, INVALID, SPEC
 from backend.tests.test_app_server_message_phase import _isolate_settings_env, _write_phase_settings
 from backend.tests.test_app_server_provider_permission_tool_chain import (
-    _permission_socket, _provider_final, _provider_function_call,
+    _permission_server, _permission_socket, _provider_final, _provider_function_call,
 )
 
 
@@ -655,6 +655,73 @@ async def test_unrenderable_historical_schema_is_skipped_without_rewriting_the_s
             names = [tool.get("name") for tool in body["tools"]]
             assert names.count(SPEC["name"]) == 1 and "unrenderable" not in names
         assert repository.get_conversation(tid).context_snapshot["app_server_dynamic_tools"] == catalog
+
+
+@pytest.mark.asyncio
+async def test_rejoined_clients_share_one_dynamic_response_and_one_durable_output(tmp_path, monkeypatch):
+    # Desktop 26.1218.51550: the standalone WebSocket listener keeps one
+    # pending server request across subscribers, even after the sender left.
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+
+    async def respond(request, _, writer):
+        frames = (_provider_function_call("resp1", "fc1", "one_call", SPEC["name"], ARGUMENTS)
+                  if request.index == 1 else _provider_final(f"resp{request.index}", "Done."))
+        usage = frames[-1]["response"]["usage"]
+        usage["total_tokens"] = usage["input_tokens"] + usage["output_tokens"]
+        await send_sse(writer, frames)
+
+    async def rejoin(peer):
+        rpc, receive, _, events = peer
+        [live] = (await rpc("thread/resume", threadId=tid))["thread"]["turns"]
+        assert [i for i in live["items"] if i["type"] == "dynamicToolCall"] == [started]
+        assert not any(e.get("method") == "item/tool/call" for e in events)
+        while (request := await receive()).get("method") != "item/tool/call":
+            assert request.get("method") != "turn/completed"
+        assert request == original
+
+    async with http_endpoint(respond) as endpoint:
+        _write_phase_settings(settings, workspace, endpoint)
+        async with _permission_server(workspace, store) as connect_client:
+            async with connect_client() as (rpc, receive, _, events):
+                tid = (await rpc("thread/start", cwd=str(workspace), modelProvider="phase_fixture",
+                                 dynamicTools=[SPEC]))["thread"]["id"]
+                await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "Call once."}])
+                while (original := await receive()).get("method") != "item/tool/call":
+                    assert original.get("method") != "turn/completed"
+                assert original["params"]["arguments"] == ARGUMENTS
+                [started] = [e["params"]["item"] for e in events if e.get("method") == "item/started"
+                             and e["params"]["item"]["type"] == "dynamicToolCall"]
+            async with connect_client() as first, connect_client() as second:
+                await rejoin(first)
+                await rejoin(second)
+                _, receive, answer, events = first
+                await answer(original, {"success": True, "contentItems": [{"type": "inputText", "text": "ACK-1"}]})
+                while (end := await receive()).get("method") != "turn/completed":
+                    pass
+                assert end["params"]["turn"]["status"] == "completed"
+                [completed] = [e["params"]["item"] for e in events if e.get("method") == "item/completed"
+                               and e["params"]["item"]["type"] == "dynamicToolCall"]
+                assert completed["id"] == started["id"] == "one_call"
+                assert completed["contentItems"] == [{"type": "inputText", "text": "ACK-1"}]
+                _, _, late_answer, _ = second
+                await late_answer(original, {"success": True, "contentItems": [{"type": "inputText", "text": "STALE-2"}]})
+                for rpc, _, _, events in (second, first):
+                    [saved] = (await rpc("thread/resume", threadId=tid))["thread"]["turns"]
+                    assert [i for i in saved["items"] if i["type"] == "dynamicToolCall"] == [completed]
+                    await rpc("thread/read", threadId=tid)
+                    assert [e for e in events if e.get("method") == "item/tool/call"] == [original]
+                    assert not any(e.get("method") == "item/started" and e["params"]["item"]["type"] == "dynamicToolCall"
+                                   for e in events)
+                    assert [e["params"]["item"] for e in events if e.get("method") == "item/completed"
+                            and e["params"]["item"]["type"] == "dynamicToolCall"] == [completed]
+        await _cold_resume_dynamic_thread(settings, workspace, store, tid, [completed])
+    assert len(endpoint.requests) == 3
+    for request in endpoint.requests[1:]:
+        [call, result] = [i for i in request.body["input"] if i.get("call_id") == "one_call"]
+        assert call["type"] == "function_call"
+        assert result["type"] == "function_call_output" and result["output"] == "ACK-1"
 
 
 @pytest.mark.asyncio

@@ -80,7 +80,7 @@ def _provider_final(response_id: str, text: str):
 
 
 @asynccontextmanager
-async def _permission_socket(workspace: Path, store: Path):
+async def _permission_server(workspace: Path, store: Path):
     service = AppServerService(repository=ConversationRepository(store), default_workspace=workspace)
 
     async def handle(connection):
@@ -88,37 +88,47 @@ async def _permission_socket(workspace: Path, store: Path):
         service.bind(session)
         await session.serve_forever()
 
+    @asynccontextmanager
+    async def connect_client():
+        async with connect(f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}", proxy=None) as socket:
+            events = []
+
+            async def receive():
+                event = json.loads(await asyncio.wait_for(socket.recv(), 15))
+                events.append(event)
+                return event
+
+            async def rpc(method, **params):
+                request_id = len(events) + 1
+                await socket.send(json.dumps({"jsonrpc": "2.0", "id": request_id,
+                                              "method": method, "params": params}))
+                while (reply := await receive()).get("id") != request_id or "method" in reply:
+                    pass
+                assert "error" not in reply, reply.get("error")
+                return reply["result"]
+
+            async def reply_to_request(request, result=None, *, error=None):
+                payload = {"result": result} if error is None else {"error": error}
+                await socket.send(json.dumps({"jsonrpc": "2.0", "id": request["id"], **payload}))
+
+            await rpc("initialize", clientInfo={"name": "permission-fixture", "version": "1"},
+                      capabilities={"experimentalApi": True})
+            await socket.send(json.dumps({"jsonrpc": "2.0", "method": "initialized", "params": {}}))
+            yield rpc, receive, reply_to_request, events
+
     try:
         async with serve(handle, "127.0.0.1", 0,
                          process_request=build_ws_process_request(service, WebsocketAuthPolicy()),
                          process_response=build_ws_process_response()) as server:
-            async with connect(f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}", proxy=None) as socket:
-                events = []
-
-                async def receive():
-                    event = json.loads(await asyncio.wait_for(socket.recv(), 15))
-                    events.append(event)
-                    return event
-
-                async def rpc(method, **params):
-                    request_id = len(events) + 1
-                    await socket.send(json.dumps({"jsonrpc": "2.0", "id": request_id,
-                                                  "method": method, "params": params}))
-                    while (reply := await receive()).get("id") != request_id:
-                        pass
-                    assert "error" not in reply, reply.get("error")
-                    return reply["result"]
-
-                async def reply_to_request(request, result=None, *, error=None):
-                    payload = {"result": result} if error is None else {"error": error}
-                    await socket.send(json.dumps({"jsonrpc": "2.0", "id": request["id"], **payload}))
-
-                await rpc("initialize", clientInfo={"name": "permission-fixture", "version": "1"},
-                          capabilities={"experimentalApi": True})
-                await socket.send(json.dumps({"jsonrpc": "2.0", "method": "initialized", "params": {}}))
-                yield rpc, receive, reply_to_request, events
+            yield connect_client
     finally:
         await service.shutdown()
+
+
+@asynccontextmanager
+async def _permission_socket(workspace: Path, store: Path):
+    async with _permission_server(workspace, store) as connect_client, connect_client() as client:
+        yield client
 
 
 def _items(payload):
