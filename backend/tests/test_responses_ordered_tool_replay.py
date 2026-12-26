@@ -8,14 +8,17 @@ import pytest
 
 from backend.agent.compaction import trim_compaction_input
 from backend.agent.context import ContextBuilder
+from backend.agent.execution_journal import ExecutionJournal
+from backend.agent.model_execution import ModelExecutionSnapshot
 from backend.agent.run_context import RunContext
-from backend.config import LLMSettings
+from backend.config import AppConfig, LLMSettings
 from backend.llm.base import LLMMessage, StreamEventType, ToolCallEvent
 from backend.llm.openai_adapter import OpenAIAdapter
 from backend.permissions.context import PermissionContext, ToolExecutionContext
 from backend.tests.guardian_http_fixture import http_endpoint, send_sse
 from backend.tests.test_committed_tool_scheduling import WorkTool, run_case
 from backend.tests.test_responses_websocket import function_call, terminal
+from backend.tests.test_tool_search_error_chain import search_context
 from backend.tools.base import ToolResult
 
 
@@ -480,7 +483,8 @@ async def test_completed_custom_call_does_not_retype_a_later_function_with_reuse
 @pytest.mark.asyncio
 @pytest.mark.parametrize("search_first", [True, False])
 @pytest.mark.parametrize("terminal_only", [True, False])
-async def test_stream_client_search_and_function_reusing_call_id(tmp_path, search_first, terminal_only):
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_stream_client_search_and_function_reusing_call_id(tmp_path, search_first, terminal_only, enabled):
     search = {"type": "tool_search_call", "id": "tsc_1", "call_id": "call-1", "execution": "client",
               "arguments": {"query": "inspect"}}
     output = [search, function_call()] if search_first else [function_call(), search]
@@ -495,23 +499,37 @@ async def test_stream_client_search_and_function_reusing_call_id(tmp_path, searc
 
     async with http_endpoint(respond) as endpoint, httpx.AsyncClient(trust_env=False) as client:
         settings = LLMSettings(api_key="fixture", provider="openai", model="fixture-model",
-                               base_url=endpoint.url + "/v1", wire_api="responses", proxy_mode="direct")
+                               base_url=endpoint.url + "/v1", wire_api="responses", proxy_mode="direct",
+                               supports_search_tool=enabled)
         inspect, lookup = WorkTool("inspect"), WorkTool("tool_search")
+        registry, native, _, ctx, loaded = search_context(tmp_path)
+        tools = registry.get_tools() if enabled else [lookup]
+        expected = (await native.execute(search["arguments"], context=ctx)).tool_search_output if enabled else []
         adapter = OpenAIAdapter(settings, http_client=client)
         try:
-            state, context, events = await run_case(tmp_path, adapter, [inspect, lookup])
+            snapshot = ModelExecutionSnapshot(config=AppConfig(llm=settings), llm=adapter,
+                                              provider=settings.provider, model=settings.model)
+            state, context, events = await run_case(tmp_path, adapter, [inspect, *tools], model_execution=snapshot)
             assert state.terminal_status == "completed", state.stopped_reason
             assert inspect.executions == 1
-            assert lookup.executions == 0  # This session has no native search capability.
-            assert sum("capability policy" in e.data.get("summary", "") for e in events if e.type == "tool_result") == 1
+            assert (loaded in state.loaded_deferred_tools) == enabled
+            if not enabled:
+                assert lookup.executions == 0
+            assert sum("capability policy" in e.data.get("summary", "") for e in events if e.type == "tool_result") == int(not enabled)
             restored = ContextBuilder(llm=adapter, workspace_root=tmp_path)
             restored.load_snapshot(json.loads(json.dumps(context.export_snapshot())))
-            for replay in (endpoint.requests[1].body["input"], adapter._build_responses_input(restored._history)):
+            journal = ExecutionJournal("schedule-test", base_dir=tmp_path / "journals")
+            recovered = ContextBuilder(llm=adapter, workspace_root=tmp_path)
+            recovered.load_snapshot({"history": journal.reconstruct_history()})
+            for replay in (endpoint.requests[1].body["input"], adapter._build_responses_input(restored._history),
+                           adapter._build_responses_input(recovered._history)):
                 paired = [i for i in replay if i.get("call_id") == "call-1"]
                 assert paired[:2] == output
                 assert [i["type"] for i in paired[2:]] == [
                     "tool_search_output" if i is search else "function_call_output" for i in output]
-                assert paired[2 if search_first else 3]["tools"] == []
+                results = paired[2 if search_first else 3]["tools"]
+                assert bool(results) == enabled
+                assert results == expected
                 assert "inspect finished" in paired[3 if search_first else 2]["output"]
         finally:
             await adapter.aclose()
