@@ -11,11 +11,13 @@ const darkDefaults = { codeThemeId: "codex" as const, ...defaultThemePreferences
 describe("Codex chrome color contracts", () => {
   it("retains the desktop frame and project strip only for the original palettes", () => {
     const dark = appearanceColorTokens(defaultAppearanceColors.dark, "dark", darkDefaults);
-    expect(dark["--desktop-shell-background"]).toBe("#1e1e1e");
+    expect(dark["--desktop-page-frame"]).toBe("#1e1e1e");
+    expect(dark["--desktop-shell-background"]).toBe(dark["--surface-sunken"]);
     expect(dark["--composer-project-background"]).toBe("#282828");
-    expect(appearanceColorTokens(defaultAppearanceColors.light, "light")["--desktop-shell-background"]).toBe("#fbfbfb");
+    expect(appearanceColorTokens(defaultAppearanceColors.light, "light")["--desktop-page-frame"]).toBe("#fbfbfb");
     const custom = appearanceColorTokens({ ...defaultAppearanceColors.light, surface: "#e8e8f0" }, "light");
     expect(custom["--desktop-shell-background"]).toBe(custom["--surface-sunken"]);
+    expect(custom["--desktop-page-frame"]).toBe(custom["--surface-sunken"]);
     expect(appearanceColorTokens(defaultAppearanceColors.light, "light")["--composer-send-accent"]).toBe("#2c67c5");
     expect(custom["--composer-send-accent"]).toBe(custom["--codex-base-accent"]);
   });

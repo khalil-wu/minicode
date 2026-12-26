@@ -565,7 +565,7 @@ html[data-desktop="true"] body {
   --menu-backdrop-filter: blur(8px);
   --codex-background-secondary-ghost-hover: var(--codex-background-secondary-soft-alpha);
   --codex-background-text-selection: #e5f3ff;
-  --desktop-shell-background: #fbfbfb;
+  --desktop-shell-background: #f7f7f8;
   --color-border: rgba(26, 28, 31, 0.078);
   --app-color-background-editor-opaque: rgb(255, 255, 255);
   --desktop-frame-border: #e5e5e5;

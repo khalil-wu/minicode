@@ -1245,7 +1245,7 @@ const SendIconBtn = memo(({ sendState, isStopping, onSend, disabledReason }: { s
   return (
     <Button variant="ghost" onClick={onSend} disabled={disabled} loading={loading} aria-disabled={disabled || loading || undefined}
       title={disabledReason || label} aria-label={label} className="btn-send composer-send-btn border-0 inline-flex items-center justify-center" style={sendIconButtonStyle(sendState, disabled)}
-      icon={sendState === "stop" ? <StopFill size={13} className="anim-icon-swap" /> : <ArrowUp size={16} strokeWidth={2} className="anim-icon-swap" />} />
+      icon={sendState === "stop" ? <StopFill size={13} className="anim-icon-swap" /> : <ArrowUp size={15} strokeWidth={2} className="anim-icon-swap" />} />
   );
 });
 SendIconBtn.displayName = "SendIconBtn";
