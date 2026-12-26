@@ -16,7 +16,6 @@ from backend.permissions.checker import PermissionChecker
 from backend.permissions.context import PermissionContext
 from backend.services.health_service import build_health_payload
 from backend.tools.base import PermissionLevel
-from backend.tools.schedule_cron_tool import ScheduleCronTool
 from backend.tools.write_file import WriteFileTool
 from backend.ws.events import ServerEventType
 
@@ -163,13 +162,6 @@ def test_auto_does_not_silently_accept_workspace_edits(tmp_path) -> None:
         context=checker.build_context(mode="bypass"),
         tool=tool,
     ) == PermissionLevel.AUTO
-
-
-def test_schedule_cron_does_not_expose_permission_bypass_to_the_model() -> None:
-    schema = ScheduleCronTool().get_schema()
-
-    assert set(schema.parameters["properties"]) == {"name", "prompt", "cron"}
-    assert schema.parameters["required"] == ["name", "prompt", "cron"]
 
 
 def test_compaction_serializes_assistant_tool_calls() -> None:

@@ -17,7 +17,6 @@ from backend.config import PermissionSettings
 from backend.conversations.repository import ConversationRepository
 from backend.llm.base import LLMAdapter, StreamEvent, StreamEventType
 from backend.permissions.checker import PermissionChecker
-from backend.permissions.context import PermissionContext, ToolExecutionContext
 from backend.services.scheduled_task_runner import run_scheduled_task
 from backend.tasks.scheduler import ScheduledTask, ScheduledTaskRun, TaskScheduler
 from backend.tools.base import PermissionLevel
@@ -199,34 +198,16 @@ async def test_scheduled_worker_owns_borrowers_until_cleanup_finishes(scheduled_
 
 
 @pytest.mark.asyncio
-async def test_cron_capability_tracks_the_actual_host_scheduler(scheduled_case, monkeypatch):
+async def test_running_scheduler_tracks_the_actual_host_scheduler(scheduled_case, monkeypatch):
     from backend.tasks import scheduler as scheduler_module
-    from backend.tools.schedule_cron_tool import ScheduleCronTool, ScheduleCronListTool, ScheduleCronDeleteTool
 
     monkeypatch.setattr(scheduler_module, "_GLOBAL_SCHEDULER", None)
-    registry = ToolRegistry()
-    tools = [ScheduleCronTool(), ScheduleCronListTool(), ScheduleCronDeleteTool()]
-    for tool in tools:
-        registry.register(tool)
-    checker = PermissionChecker(PermissionSettings())
-    permission = PermissionContext(mode="bypass")
-    context = ToolExecutionContext(permission=permission, workspace_root=scheduled_case.workspace)
 
-    def visible():
-        return {schema["function"]["name"] for schema in registry.get_schemas(
-            permission_checker=checker, permission_context=permission,
-        )}
-
-    assert visible() == set()
-    for tool, args in zip(tools, [
-        {"name": "Audit", "prompt": "Check status", "cron": "0 * * * *"}, {}, {"job_id": "missing"},
-    ]):
-        result = await tool.execute(args, context)
-        assert result.is_error and "no running scheduler" in result.content
+    assert scheduler_module.get_running_scheduler() is None
     assert scheduler_module._GLOBAL_SCHEDULER is None
 
     scheduler = scheduler_module.get_global_scheduler()
-    assert visible() == set()  # Constructing a host during startup is not execution readiness.
+    assert scheduler_module.get_running_scheduler() is None  # Constructing a host during startup is not execution readiness.
 
     async def on_fire(task, run):
         return {"status": "completed"}
@@ -234,30 +215,31 @@ async def test_cron_capability_tracks_the_actual_host_scheduler(scheduled_case, 
     scheduler_module.get_global_scheduler(on_fire=on_fire)
     await scheduler.start()
     try:
-        assert visible() == {tool.name for tool in tools}
-        created = await tools[0].execute({"name": "Audit", "prompt": "Check status", "cron": "0 * * * *"}, context)
-        assert not created.is_error
-        task_id = scheduler.list_tasks(workspace_root=str(scheduled_case.workspace))[0]["id"]
-        listed = await tools[1].execute({}, context)
-        assert not listed.is_error and task_id in listed.content
-        removed = await tools[2].execute({"job_id": task_id}, context)
-        assert not removed.is_error
+        assert scheduler_module.get_running_scheduler() is scheduler
+        created = scheduler.add_task(
+            name="Audit",
+            prompt="Check status",
+            schedule="0 * * * *",
+            workspace_root=str(scheduled_case.workspace),
+        )
+        listed = scheduler.list_tasks(workspace_root=str(scheduled_case.workspace))
+        assert [row["id"] for row in listed] == [created.id]
+        assert scheduler.remove_task(created.id, workspace_root=str(scheduled_case.workspace)) is True
+        assert scheduler.list_tasks(workspace_root=str(scheduled_case.workspace)) == []
     finally:
         await scheduler.stop()
-    assert visible() == set()
+    assert scheduler_module.get_running_scheduler() is None
 
 
 @pytest.mark.asyncio
-async def test_scheduler_without_callback_does_not_expose_cron(scheduled_case, monkeypatch):
+async def test_scheduler_without_callback_is_not_reported_as_running(scheduled_case, monkeypatch):
     from backend.tasks import scheduler as scheduler_module
-    from backend.tools.schedule_cron_tool import ScheduleCronTool
 
     monkeypatch.setattr(scheduler_module, "_GLOBAL_SCHEDULER", None)
     scheduler = scheduler_module.get_global_scheduler()
     await scheduler.start()
     try:
         assert scheduler_module.get_running_scheduler() is None
-        assert not ScheduleCronTool().is_capability_available()
     finally:
         await scheduler.stop()
 

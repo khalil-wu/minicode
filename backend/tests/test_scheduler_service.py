@@ -143,27 +143,17 @@ def test_scheduler_service_wraps_limit_timezone_and_heartbeat_errors(tmp_path, m
         asyncio.run(run_scheduled_task_now(scheduler, {"task_id": heartbeat.id}, workspace_root=str(root)))
 
 
-def test_schedule_cron_local_timezone_survives_non_timezone_edits_and_rejects_unknown_timezone(
+def test_local_timezone_schedule_survives_non_timezone_edits_and_rejects_unknown_timezone(
     tmp_path, monkeypatch
 ) -> None:
-    import asyncio
     import time
+    from datetime import datetime
     from zoneinfo import ZoneInfo
-    from backend.permissions.context import PermissionContext, ToolExecutionContext
-    from backend.tools import schedule_cron_tool as schedule_cron_module
-    from backend.tools.schedule_cron_tool import ScheduleCronTool
 
     monkeypatch.setattr(scheduler_module, "SCHEDULE_FILE", tmp_path / "global.json")
     root = tmp_path / "project"
     root.mkdir()
     scheduler = TaskScheduler()
-    monkeypatch.setattr(scheduler_module, "get_running_scheduler", lambda: scheduler)
-    tool = ScheduleCronTool()
-    tool_ctx = ToolExecutionContext(
-        permission=PermissionContext(mode="auto"),
-        workspace_root=root,
-        conversation_id="conv-local",
-    )
 
     try:
         for zone_name, rrule, expected_next_run in (
@@ -182,15 +172,17 @@ def test_schedule_cron_local_timezone_survives_non_timezone_edits_and_rejects_un
             if hasattr(time, "tzset"):
                 time.tzset()
             monkeypatch.setattr(scheduler_module, "get_localzone", lambda z=zone_name: ZoneInfo(z))
-            monkeypatch.setattr(schedule_cron_module, "datetime", __import__("datetime").datetime)
 
-            result = asyncio.run(
-                tool.execute(
-                    {"name": f"Local {zone_name}", "prompt": "Check local time", "cron": rrule},
-                    context=tool_ctx,
-                )
+            scheduler_module.validate_schedule(rrule, timezone="", dtstart=datetime.now().astimezone())
+            scheduler.add_task(
+                name=f"Local {zone_name}",
+                prompt="Check local time",
+                schedule=rrule,
+                permission_mode="confirm",
+                workspace_root=str(root),
+                conversation_id="conv-local",
+                auto_expire=True,
             )
-            assert not result.is_error, result.content
             created = next(
                 item
                 for item in scheduler.list_tasks(workspace_root=str(root))
