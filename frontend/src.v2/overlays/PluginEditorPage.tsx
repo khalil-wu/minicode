@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   Check,
@@ -296,7 +296,7 @@ export function PluginEditorPage({
   target: PluginEditorTarget;
   onClose?: () => void;
 }) {
-  const { t: tr, locale } = useI18n();
+  const { t: tr, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   const workingDirectory = useAppStore((s) => s.workingDirectory);
 
@@ -348,11 +348,6 @@ export function PluginEditorPage({
 
   const pluginRoot = plugin?.path ?? "";
   const activePluginId = plugin?.id || target.pluginId;
-
-  const handleClose = useCallback(() => {
-    if (onClose) onClose();
-    else closePluginEditor();
-  }, [onClose]);
 
   // 1. Resolve plugin metadata from real GET /api/plugins
   useEffect(() => {
@@ -996,7 +991,46 @@ export function PluginEditorPage({
     }
   };
 
-  const handleEditWithAgent = () => {
+  // Discard consent belongs to the exact buffers and workspace that opened it.
+  const pendingExit = useRef<AbortController | null>(null);
+  useLayoutEffect(() => () => {
+    pendingExit.current?.abort();
+    pendingExit.current = null;
+  }, [target.pluginId, target.pluginPath, workingDirectory, draftBuffers, savedBuffers]);
+
+  const leaveEditor = async (handoff: boolean) => {
+    if (pendingExit.current || savingFile) return;
+    if (dirtyPaths.length) {
+      const controller = new AbortController();
+      pendingExit.current = controller;
+      const { signal } = controller;
+      const prompt = {
+        title: formatMessage({ id: "settings.unsavedChanges.discardTitle" }),
+        message: formatMessage({ id: "settings.unsavedChanges.discardDescription" }),
+        confirmLabel: formatMessage({ id: "settings.unsavedChanges.discard" }),
+        cancelLabel: formatMessage({ id: "settings.unsavedChanges.keepEditing" }),
+        danger: true,
+      };
+      try {
+        const discard = await showConfirm({
+          ...prompt,
+          resolveOptions: () => signal.aborted ? null : prompt,
+          subscribe: listener => {
+            signal.addEventListener("abort", listener);
+            return () => signal.removeEventListener("abort", listener);
+          },
+        });
+        if (!discard || signal.aborted) return;
+      } finally {
+        if (pendingExit.current === controller) pendingExit.current = null;
+      }
+    }
+    if (handoff) prepareAgentDraft();
+    if (onClose) onClose();
+    else closePluginEditor();
+  };
+
+  const prepareAgentDraft = () => {
     const pluginLabel = plugin?.displayName || plugin?.name || target.pluginId;
     const prompt = [
       isEn
@@ -1009,10 +1043,9 @@ export function PluginEditorPage({
         : "",
     ].filter(Boolean).join("\n");
     const store = useAppStore.getState();
-    store.setDraft(prompt);
+    store.setDraft(store.draft ? `${store.draft}\n${prompt}` : prompt);
     if (store.settingsOpen) store.toggleSettings();
     if (store.skillsMarketplaceOpen) useAppStore.setState({ skillsMarketplaceOpen: false });
-    handleClose();
     pushToast(
       isEn ? "Prepared plugin edit context in Composer." : "已将插件编辑上下文填入输入框。",
       "success",
@@ -1037,7 +1070,7 @@ export function PluginEditorPage({
     >
       <header className="mc-plugin-editor-header">
         <div className="mc-plugin-editor-breadcrumb">
-          <button type="button" className="mc-plugin-editor-btn" onClick={handleClose} aria-label={tr("返回")}>
+          <button type="button" className="mc-plugin-editor-btn" disabled={savingFile} onClick={() => { void leaveEditor(false); }} aria-label={tr("返回")}>
             <ArrowLeft size={14} aria-hidden="true" />
             <span>{tr("插件")}</span>
           </button>
@@ -1060,7 +1093,7 @@ export function PluginEditorPage({
             {packaging ? <LoaderCircle size={13} className="animate-spin" aria-hidden="true" /> : <Download size={13} aria-hidden="true" />}
             <span>{isEn ? "Download ZIP" : "导出 ZIP"}</span>
           </button>
-          <button type="button" className="mc-plugin-editor-btn" onClick={handleEditWithAgent}>
+          <button type="button" className="mc-plugin-editor-btn" disabled={savingFile} onClick={() => { void leaveEditor(true); }}>
             <Sparkles size={13} aria-hidden="true" />
             <span>{isEn ? "Edit with Agent" : "用智能体编辑"}</span>
           </button>
@@ -1074,7 +1107,7 @@ export function PluginEditorPage({
             {savingFile ? <LoaderCircle size={13} className="animate-spin" aria-hidden="true" /> : <Save size={13} aria-hidden="true" />}
             <span>{tr("保存")}</span>
           </button>
-          <button type="button" className="mc-icon-btn" aria-label={tr("关闭")} onClick={handleClose}>
+          <button type="button" className="mc-icon-btn" aria-label={tr("关闭")} disabled={savingFile} onClick={() => { void leaveEditor(false); }}>
             <X size={15} aria-hidden="true" />
           </button>
         </div>
