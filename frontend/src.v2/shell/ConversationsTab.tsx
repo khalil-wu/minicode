@@ -1870,7 +1870,9 @@ export const ConversationsTab = memo(function ConversationsTab({
     const cursor = projectKey === undefined ? directory?.nextCursor : directory?.projectCursors[projectKey];
     const ariaLabel = scope === "project" ? tr("项目中的聊天") : tr("最近聊天");
     if (items.length === 0 && !cursor && loadingDirectory !== (projectKey ?? "recent")) {
-      if (scope === "project") return null;
+      if (scope === "project") return <div role="list" aria-label={ariaLabel}>
+        <div role="listitem" className="mc-workspace-empty">{tr("暂无聊天")}</div>
+      </div>;
       return <div role="list" aria-label={ariaLabel}>
         <div role="listitem" style={sidebarEmptyRowStyle}>{tr("暂无聊天")}</div>
       </div>;

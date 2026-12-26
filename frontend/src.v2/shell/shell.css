@@ -1411,15 +1411,15 @@ html[data-reduced-motion="true"] .mc-sidebar-section-disclosure { transition: no
 
 .mc-workspace-new-session,
 .mc-workspace-menu {
-  width: 18px;
-  height: 18px;
-  flex: 0 0 18px;
+  width: 20px;
+  height: 20px;
+  flex: 0 0 20px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   padding: 0;
   border: 0;
-  border-radius: 5px;
+  border-radius: var(--radius-full);
   background: transparent;
   color: var(--text-tertiary);
   cursor: pointer;
@@ -1428,8 +1428,8 @@ html[data-reduced-motion="true"] .mc-sidebar-section-disclosure { transition: no
 
 .mc-workspace-new-session > svg,
 .mc-workspace-menu > svg {
-  width: 15px;
-  height: 15px;
+  width: 14px;
+  height: 14px;
 }
 
 .mc-workspace-group-header:hover .mc-workspace-actions,
@@ -2042,26 +2042,52 @@ html[data-reduced-motion="true"] .session-status-spinner {
   animation: none;
 }
 
-/* Codex 26.1201 compact workspace toggles. */
+/* Desktop navigation uses the same 30px row for projects and chats.
+   946952.edf0b1fbea.js uses text-base for the label, px-8 py-1 for
+   an empty project and pb-2 below its conversation list. */
 .mc-sidebar-left {
-  --mc-sidebar-row-height: 26px;
-  --mc-sidebar-nav-text: color-mix(in oklab, var(--text-primary) 86%, transparent);
+  --mc-sidebar-row-height: 30px;
+  --mc-sidebar-nav-text: color-mix(in oklab, var(--text-primary) 80%, transparent);
 }
 /* O2Pr.d includes the separator in the pickup box except on the last row.
    Keep the virtual slot height unchanged for the last row as well. */
 .mc-sidebar-left .mc-pinned-slot:not([data-sidebar-thread-gap]),
 .mc-sidebar-left [data-sidebar-thread-gap] > [data-sidebar-sort-id] { padding-bottom: 1px; }
 .mc-sidebar-left .mc-sidebar-sortable-list { margin-bottom: -1px; }
-.mc-sidebar-left .mc-workspace-group-body-inner { padding-bottom: 6px; }
+.mc-sidebar-left .mc-workspace-group-body-inner { padding-bottom: 8px; }
+.mc-workspace-empty {
+  padding: 4px 32px;
+  color: var(--text-tertiary);
+  opacity: .5;
+  font-size: calc(14px * var(--app-text-scale));
+  line-height: 1.5;
+}
+.mc-workspace-group-body-inner .mc-sidebar-more-project-sessions {
+  justify-self: start;
+  height: 24px;
+  margin: 3px 0 4px 24px;
+  padding: 0 8px;
+  border-radius: var(--radius-full);
+  font-weight: 400;
+  line-height: 1;
+}
+.mc-workspace-group-body-inner .mc-sidebar-more-project-sessions:hover {
+  background: var(--codex-background-secondary-ghost-hover);
+}
 #root .mc-sidebar-left .mc-workspace-group-toggle,
 #root .mc-sidebar-left .mc-workspace-group-toggle:is(:hover, [data-active]) {
   color: var(--mc-sidebar-nav-text) !important;
 }
 :root #root :is(.mc-sidebar-left, .mc-pinned-drag-overlay, .mc-sidebar-sort-overlay) :is(.mc-workspace-group-header, .mc-workspace-group-toggle) {
-  min-height: 26px !important;
-  height: 26px !important;
-  border-radius: 8px !important;
+  min-height: var(--mc-sidebar-row-height, 30px) !important;
+  height: var(--mc-sidebar-row-height, 30px) !important;
+  border-radius: var(--radius-lg) !important;
   font-size: calc(13px * var(--app-text-scale)) !important;
+  line-height: calc(20 / 14);
+}
+.mc-workspace-group-toggle > .mc-workspace-label {
+  font-size: calc(14px * var(--app-text-scale));
+  line-height: 1.5;
 }
 :root #root :is(.mc-sidebar-left, .mc-pinned-drag-overlay, .mc-sidebar-sort-overlay) .mc-workspace-group-header:hover {
   background: light-dark(rgba(26, 28, 31, 0.04), rgba(255, 255, 255, 0.055)) !important;
@@ -2136,7 +2162,11 @@ html[data-reduced-motion="true"] .session-status-spinner {
   height: 14px !important;
 }
 /* Navigation icons follow the navigation text, as in Codex `.Navigation`. */
-#root .mc-sidebar-left .mc-workspace-folder-icon { color: var(--mc-sidebar-nav-text); }
+#root .mc-sidebar-left .mc-workspace-group-header[data-active="true"] .mc-workspace-group-toggle,
+#root .mc-sidebar-left .mc-workspace-group-toggle:hover {
+  --mc-sidebar-nav-text: var(--text-primary);
+}
+#root .mc-sidebar-left .mc-workspace-folder-icon { color: inherit; }
 /* The titlebar tab strip sits on the titlebar; only the tab itself is a surface. */
 [data-theme="light"] #root .mc-header-right-tabs > .mc-sidebar-right-header,
 [data-theme="dark"] #root .mc-header-right-tabs > .mc-sidebar-right-header { background: transparent !important; }

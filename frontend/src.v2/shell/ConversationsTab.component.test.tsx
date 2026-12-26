@@ -964,7 +964,9 @@ describe('ConversationsTab project navigation', () => {
       render(<ConversationsTab conversationId="" onSetConfirmDialog={vi.fn()} />)
       expect(screen.queryByText('开始你的第一个任务')).toBeNull()
       expect(screen.getByRole('region', { name: '工作区 Represented' })).toBeTruthy()
-      expect(screen.getByRole('region', { name: '工作区 Tools' })).toBeTruthy()
+      const tools = within(screen.getByRole('region', { name: '工作区 Tools' }))
+      expect(tools.getByRole('list', { name: '项目中的聊天' }).textContent).toBe('暂无聊天')
+      expect(tools.queryByRole('button', { name: '暂无聊天' })).toBeNull()
       fireEvent.click(screen.getByRole('button', { name: '在 Tools 中新建任务' }))
       expect(start).toHaveBeenCalledExactlyOnceWith({ bindWorkspace: true, workspaceRoot: 'D:\\External\\Tools', appMode: 'cowork' })
       expect(create).not.toHaveBeenCalled()
@@ -1199,6 +1201,7 @@ describe('ConversationsTab project navigation', () => {
     expect(rows()).toHaveLength(5)
     expect(container.querySelector('.mc-workspace-session-count')).toBeNull()
     expect(within(project()).queryByText('Project chat 6')).toBeNull()
+    expect(within(project()).queryByText('暂无聊天')).toBeNull()
     fireEvent.click(within(project()).getByRole('button', { name: '展开显示' }))
     expect(rows()).toHaveLength(7)
 
