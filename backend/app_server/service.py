@@ -7209,6 +7209,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
         )
         if recovered_turn_payload is not None:
             response["recoveredTurn"] = recovered_turn_payload
+        # Only the rejoining desktop receives outstanding calls, after its
+        # resume response. The stored thread and its cursors remain unchanged.
+        if active_ids and isinstance(session, JsonRpcSession) and session.connection_origin in {"websocket", "stdio"}:
+            replay = self._outgoing.replay_tool_calls(session, record.id)
+            if replay is not None:
+                session.after_response(replay)
         return response
 
     async def handle_thread_fork(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:

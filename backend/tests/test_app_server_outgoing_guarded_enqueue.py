@@ -31,6 +31,58 @@ async def test_server_request_ids_are_shared_across_connections_and_reject_wrong
             assert client.session._pending_outbound == {}
 
 
+@pytest.mark.asyncio
+async def test_pending_desktop_tool_calls_survive_disconnect_and_only_replay_to_the_resuming_thread(service_factory):
+    service = service_factory()
+    owner = service._outgoing
+    tasks, requests = [], []
+    try:
+        async with connected(service, origin="websocket") as first:
+            for tid, call_id in (("other", "shared"), ("live", "shared"), ("live", "second")):
+                params = {"threadId": tid, "turnId": "turn", "callId": call_id}
+                tasks.append(asyncio.create_task(first.session.send_request("item/tool/call", params, timeout=None)))
+                requests.append(await asyncio.wait_for(first.transport.outgoing.get(), 5))
+        assert not any(task.done() for task in tasks)
+        assert owner.replay_tool_calls(first.session, "unrelated") is None
+        async with connected(service, origin="websocket") as second:
+            replay = owner.replay_tool_calls(second.session, "live")
+            await replay()
+            assert [await asyncio.wait_for(second.transport.outgoing.get(), 5) for _ in range(2)] == requests[1:]
+            # A connection can only respond to requests actually sent to it.
+            for request, result in zip(requests, ("unrelated", "accepted", "finished")):
+                await second.transport.incoming.put(json.dumps({"id": request["id"], "result": result}))
+            assert await asyncio.wait_for(asyncio.gather(*tasks[1:]), 5) == ["accepted", "finished"]
+            assert not tasks[0].done()
+            assert owner.replay_tool_calls(second.session, "live") is None
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+    assert not owner._tool_calls
+
+
+@pytest.mark.asyncio
+async def test_resolved_desktop_tool_is_not_replayed_after_backpressure(service_factory):
+    service = service_factory()
+    owner = service._outgoing
+    async with connected(service, origin="websocket") as client:
+        call = asyncio.create_task(client.session.send_request("item/tool/call", {"threadId": "live"}))
+        original = await asyncio.wait_for(client.transport.outgoing.get(), 5)
+        permits = [await owner.reserve() for _ in range(CHANNEL_CAPACITY)]
+        replay = asyncio.create_task(owner.replay_tool_calls(client.session, "live")())
+        try:
+            await settled(lambda: bool(owner._waiters))
+            await client.transport.incoming.put(json.dumps({"id": original["id"], "result": "accepted"}))
+            assert await asyncio.wait_for(call, 5) == "accepted"
+        finally:
+            for permit in permits:
+                permit.release()
+        await asyncio.wait_for(replay, 5)
+        assert not owner._tool_calls and owner.available_capacity == CHANNEL_CAPACITY
+        await client.request("thread/loaded/list", {})
+        assert not [e for e in client.notifications if e["method"] == "item/tool/call"]
+
+
 async def fill_real_outgoing(owner, session, transport):
     transport.block_id = "writer-block"
     await session._send_response("writer-block", result={})

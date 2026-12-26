@@ -921,9 +921,15 @@ class JsonRpcSession:
         req_id = request_id if request_id is not None else self.next_request_id()
         if req_id in self._pending_outbound:
             raise ValueError("Server request ID already pending")
+        payload = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params or {}}
+        if (method == "item/tool/call" and request_id is None and self._outgoing is not None
+                and not self._owns_outgoing and self.connection_origin in {"websocket", "stdio"}
+                and params and params.get("threadId")):
+            return await self._outgoing.request_tool(
+                self, req_id, params["threadId"], json.dumps(payload, ensure_ascii=False), timeout,
+            )
         future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
         self._pending_outbound[req_id] = future
-        payload = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params or {}}
         try:
             await self._write_payload(payload)
             return await asyncio.wait_for(future, timeout=timeout)
@@ -1011,6 +1017,8 @@ class JsonRpcSession:
         if type(key) not in {str, int}:
             return
         future = self._pending_outbound.pop(key, None)
+        if future is None and self._outgoing is not None:
+            future = self._outgoing.tool_reply(self, key)
         if future is None or future.done():
             return
         err = message.get("error")
