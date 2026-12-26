@@ -1390,3 +1390,30 @@ for (const bytes of [Buffer.from([0xc3, 0x28]), Buffer.from('name\t"unfinished\n
     }), { code: "ERR_IMPORT_FAILED" });
   });
 }
+
+for (const [ext, sep] of [["csv", ","], ["tsv", "\t"]]) {
+  test("FE-004 keeps untouched fields across edits and save retries in " + ext, (t) => {
+    const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "codes-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const host = require("./artifact-session-host").createArtifactSessionHost();
+    t.after(() => host.dispose());
+    const filePath = path.join(dir, "codes." + ext);
+    const source = ["old", "00123", "9007199254740993", '" 34 "', "1.00", "=2+3", '"plain"', '=E1+2'].join(sep) + '\r\n""\r\n';
+    fs.writeFileSync(filePath, source);
+    const { sessionId } = host.createSession({ artifactType: "spreadsheet", filePath });
+    const apply = (...ops) => host.applyOps({ sessionId, ops });
+    assert.throws(() => apply({ type: "cell.clear", cell: "C1" }, { type: "cell.set", cell: "!" }), { code: "ERR_INVALID_OP" });
+    apply({ type: "cell.set", cell: "A1", value: "new" }, { type: "cell.style", cell: "B1", style: { bold: true } });
+    fs.writeFileSync(filePath, "outside");
+    assert.throws(() => host.markSaved({ sessionId }), { code: "ERR_EXTERNAL_CONFLICT" });
+    assert.equal(fs.readFileSync(filePath, "utf8"), "outside");
+    fs.writeFileSync(filePath, source);
+    host.markSaved({ sessionId });
+    const first = source.replace("old", "new");
+    assert.equal(fs.readFileSync(filePath, "utf8"), first);
+    apply({ type: "cell.set", cell: "E1", value: 4 }, { type: "cell.clear", cell: "G1" });
+    assert.equal(host.getSession(sessionId).state.sheets[0].cells.H1.computed, 6);
+    host.markSaved({ sessionId });
+    assert.equal(fs.readFileSync(filePath, "utf8"), first.replace("1.00", "4").replace('"plain"', ""));
+  });
+}

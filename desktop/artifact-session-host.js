@@ -2971,6 +2971,16 @@ function parseDelimitedRecords(content, delimiter = ",", layout = null) {
   let field = "";
   let inQuotes = false;
   let fieldStarted = false;
+  let quoted = null;
+  function finishRow(ending) {
+    row.push(field);
+    layout?.rows.push({ fields: row, quoted, ending });
+    records.push(row);
+    row = [];
+    quoted = null;
+    field = "";
+    fieldStarted = false;
+  }
 
   for (let i = 0; i < normalized.length; i += 1) {
     const ch = normalized[i];
@@ -2988,6 +2998,7 @@ function parseDelimitedRecords(content, delimiter = ",", layout = null) {
       continue;
     }
     if (ch === '"' && !fieldStarted) {
+      if (layout) (quoted ??= new Set()).add(row.length);
       inQuotes = true;
       fieldStarted = true;
     } else if (ch === delimiter) {
@@ -2997,12 +3008,7 @@ function parseDelimitedRecords(content, delimiter = ",", layout = null) {
     } else if (ch === "\r" || ch === "\n") {
       const ending = ch === "\r" && normalized[i + 1] === "\n" ? "\r\n" : ch;
       i += ending.length - 1;
-      layout?.rows.push({ width: row.length + 1, ending });
-      row.push(field);
-      field = "";
-      fieldStarted = false;
-      records.push(row);
-      row = [];
+      finishRow(ending);
     } else {
       field += ch;
       fieldStarted = true;
@@ -3010,9 +3016,7 @@ function parseDelimitedRecords(content, delimiter = ",", layout = null) {
   }
   if (inQuotes) throw makeHostError("Unterminated quoted field.", "ERR_IMPORT_FAILED");
   if (fieldStarted || field.length > 0 || row.length > 0) {
-    layout?.rows.push({ width: row.length + 1, ending: "" });
-    row.push(field);
-    records.push(row);
+    finishRow("");
   }
   while (records.length > 0 && records[records.length - 1].every((cell) => cell.length === 0)) {
     records.pop();
@@ -3070,7 +3074,7 @@ function buildDelimitedExportBuffer(session, delimiter = ",") {
   const sheet = wb.sheets.find((s) => s.id === wb.activeSheetId) || wb.sheets[0];
   if (!sheet) return Buffer.from("", "utf8");
   // Keep physical record boundaries separate from newlines inside quoted cells.
-  const layout = session.delimitedLayout;
+  const layout = session.delimitedLayout?.sheetId === sheet.id ? session.delimitedLayout : null;
   const rows = layout?.rows ?? [];
   const defaultEnding = rows[0]?.ending || "\n";
   const finalEnding = rows.at(-1)?.ending ?? (layout ? "" : defaultEnding);
@@ -3087,13 +3091,14 @@ function buildDelimitedExportBuffer(session, delimiter = ",") {
   const lines = [layout?.bom ? "\uFEFF" : ""];
   for (let r = 1; r <= maxRow; r += 1) {
     const row = rows[r - 1];
-    const width = row ? Math.max(row.width, widths.get(r) || 0) : maxWidth;
+    const width = row ? Math.max(row.fields.length, widths.get(r) || 0) : maxWidth;
     const cols = [];
     for (let c = 0; c < width; c += 1) {
       const ref = `${colIndexToLetters(c)}${r}`;
       const cell = sheet.cells[ref];
-      const raw = cell ? String(cell.computed ?? cell.value ?? "") : "";
-      const needsQuote = raw.includes(delimiter) || raw.includes('"') || raw.includes("\n") || raw.includes("\r");
+      const original = row?.fields[c];
+      const raw = original ?? String(cell?.computed ?? cell?.value ?? "");
+      const needsQuote = row?.quoted?.has(c) || raw.includes(delimiter) || raw.includes('"') || raw.includes("\n") || raw.includes("\r");
       cols.push(needsQuote ? `"${raw.replace(/"/g, '""')}"` : raw);
     }
     lines.push(cols.join(delimiter), r === maxRow ? finalEnding : row?.ending || defaultEnding);
@@ -3294,6 +3299,7 @@ function createArtifactSessionHost({
             }
             delimitedLayout = { bom: content.startsWith("\uFEFF"), rows: [] };
             resolvedInitialState = buildSpreadsheetStateFromDelimited(content, sep, sheetTitle, delimitedLayout);
+            delimitedLayout.sheetId = resolvedInitialState.activeSheetId;
           } else {
             resolvedInitialState = parseXlsxBufferToState(sourceBuf);
           }
@@ -3434,6 +3440,21 @@ function createArtifactSessionHost({
       session.syncState = "paused";
       emitSessionEvent(session.sessionId, { event: "session.paused", reason: session.pauseReason, revision: session.revision });
       throw makeHostError(session.pauseReason, "ERR_WRITE_LIMIT_EXCEEDED");
+    }
+    // Invalidate source text only once the entire batch has passed rollback checks.
+    for (const result of appliedResults) {
+      const layout = session.delimitedLayout;
+      if (!layout) break;
+      if (!result.applied || result.sheetId !== layout.sheetId) continue;
+      if (result.opType === "sheet.delete") session.delimitedLayout = null;
+      if (result.opType === "cell.set" || result.opType === "cell.clear") {
+        const { row, col } = parseCellRef(result.cell);
+        const record = layout.rows[row - 1];
+        if (record && col < record.fields.length) {
+          record.fields[col] = undefined;
+          record.quoted?.delete(col);
+        }
+      }
     }
     session.limits.opCount += ops.length;
     session.limits.estimatedBytes = estimatedBytes;
