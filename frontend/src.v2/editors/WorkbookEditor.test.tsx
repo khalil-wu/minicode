@@ -44,6 +44,29 @@ describe("WorkbookEditor parity (FE-004, FE-005, FE-006)", () => {
     }
   });
 
+  it("keeps simultaneous same-path browser sessions independent", async () => {
+    const create = (value: string) => artifactSessionClient.create({
+      artifactType: "spreadsheet", filePath: "/repo/shared.csv", sourceBytesBase64: btoa(value),
+    });
+    const clock = vi.spyOn(Date, "now").mockReturnValue(123456789);
+    const [first, second] = await Promise.all([create("one"), create("two")]).finally(() => clock.mockRestore());
+    const a = first.snapshot.sessionId;
+    const b = second.snapshot.sessionId;
+    try {
+      expect(a).not.toBe(b);
+      await expect(artifactSessionClient.create({
+        artifactType: "spreadsheet", sessionId: b,
+      })).rejects.toThrow(/already exists/);
+      await artifactSessionClient.applyOps(a, [{ type: "cell.set", cell: "A1", value: "edited" }]);
+      expect(atob((await artifactSessionClient.exportSession(a, "csv")).dataBase64)).toBe("edited\n");
+      await artifactSessionClient.close(a);
+      expect(atob((await artifactSessionClient.exportSession(b, "csv")).dataBase64)).toBe("two\n");
+    } finally {
+      await artifactSessionClient.close(a);
+      await artifactSessionClient.close(b);
+    }
+  });
+
   it.each(["csv", "tsv"] as const)("preserves %s physical records on browser save", async (format) => {
     const sep = format === "csv" ? "," : "\t";
     const source = '\uFEFF"old"' + sep + '"a""b\nc"' + sep + '001\r\n\r\nx\r\n""' + sep;

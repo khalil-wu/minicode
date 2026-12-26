@@ -1452,6 +1452,7 @@ export function buildPptxBytesFromState(deck: PresentationArtifactState): Uint8A
 
 // Keep source layout out of serialized snapshots and release it with the sheet.
 const delimitedLayouts = new WeakMap<SpreadsheetSheetRecord, DelimitedLayout>();
+let localSessionSequence = 0;
 const localSessions = new Map<string, ArtifactSessionSnapshot>();
 const localEventListeners = new Set<(event: ArtifactSessionEvent) => void>();
 const localPersistedFiles = new Map<string, { format: ArtifactSourceFormat; bytesBase64: string; updatedAt: number }>();
@@ -1774,7 +1775,8 @@ export const artifactSessionClient = {
       const snapshot = await api.create<TState>(payload as ArtifactSessionCreatePayload);
       return { mode: "desktop-host", snapshot };
     }
-    const id = payload.sessionId?.trim() || `local-art-${Date.now().toString(36)}`;
+    const id = payload.sessionId?.trim().slice(0, 128)
+      || `local-art-${globalThis.crypto?.randomUUID?.() ?? ++localSessionSequence}`;
     const now = Date.now();
     let layout: DelimitedLayout | undefined;
     let resolvedState: unknown = payload.initialState;
@@ -1832,6 +1834,8 @@ export const artifactSessionClient = {
       updatedAt: now,
       state: JSON.parse(JSON.stringify(state)) as TState,
     };
+    // Office parsing can yield, so check ownership immediately before registration.
+    if (localSessions.has(id)) throw new Error(`Artifact session already exists: ${id}`);
     if (layout) delimitedLayouts.set((snapshot.state as SpreadsheetArtifactState).sheets[0], layout);
     localSessions.set(id, snapshot as ArtifactSessionSnapshot);
     return { mode: "local-browser", snapshot };
