@@ -2728,11 +2728,80 @@ def _serialize_profile_payload(
     }
 
 
+def _replacement_profile_ids(
+    active_id: str,
+    active_provider: str,
+    profiles: Mapping[str, Mapping[str, Any]],
+    llm_data: Mapping[str, Any],
+    *,
+    from_disk: bool,
+) -> list[str]:
+    """Offer only alternatives backed by the same registry as _history_replacement."""
+
+    def registry(llm: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+        entries = llm.get("provider_profiles")
+        if not isinstance(entries, dict):
+            return {}
+        return {
+            str(pid).strip().lower(): entry for pid, entry in entries.items()
+            if isinstance(entry, dict) and is_valid_provider_profile_id(pid)
+        }
+
+    saved = registry(llm_data)
+    if active_id not in saved or len(saved) < 2:
+        return []
+    if from_disk:
+        # The effective layer includes TOML, project and managed settings. A
+        # write receipt already supplies the exact JSON snapshot being committed.
+        writable = _load_settings_json()
+        stored = registry(_get_llm_section(writable))
+        if (active_id not in stored or get_active_provider_id(writable) != active_id
+                or get_llm_provider(writable) != active_provider):
+            return []
+        saved = {pid: entry for pid, entry in stored.items() if saved.get(pid) == entry}
+
+    supported = {"custom", "openai", "anthropic"}
+    target = saved.get(active_id)
+    if target is None or not _has_meaningful_provider_config(target):
+        return []
+    target_provider = str(target.get("provider") or "custom").strip().lower()
+    if target_provider not in supported or target_provider != active_provider:
+        return []
+
+    eligible: list[str] = []
+    for pid, entry in saved.items():
+        if pid == active_id or pid not in profiles:
+            continue
+        section = profiles[pid]
+        provider = str(entry.get("provider") or "custom").strip().lower()
+        if provider not in supported or section["provider"] != provider:
+            continue
+        if section["auth_header"] and not section["has_api_key"]:
+            continue
+        # A display model can fall back to available_models, and Anthropic's
+        # displayed transport is normalized even for an incompatible stored one.
+        model = entry.get("model")
+        if not isinstance(model, str) or not model.strip() or model.strip().startswith("__draft_model_"):
+            continue
+        try:
+            validate_provider_base_url(
+                str(entry.get("base_url") or ""), required=provider == "custom" and entry.get("aws") is None,
+            )
+            wire = str(entry.get("wire_api") or "")
+            if provider == "anthropic" and _normalize_wire_api(wire, "anthropic") != "anthropic":
+                continue
+        except SettingsError:
+            continue
+        eligible.append(pid)
+    return eligible
+
+
 def get_llm_settings_payload(
     settings_data: dict[str, Any] | None = None,
     *,
     include_api_keys: bool = False,
 ) -> dict[str, Any]:
+    from_disk = settings_data is None
     if settings_data is None:
         settings_data = _load_effective_settings_json()
     llm_data = _get_llm_section(settings_data)
@@ -2986,6 +3055,9 @@ def get_llm_settings_payload(
             pid: _serialize_profile_payload(section, include_api_keys=include_api_keys)
             for pid, section in profiles.items()
         },
+        "replacement_profile_ids": _replacement_profile_ids(
+            active_provider_id, provider, profiles, llm_data, from_disk=from_disk,
+        ),
         "provider_history": _llm_history(settings_data, include_api_keys=include_api_keys),
         "active_model": (
             str(profiles[active_provider_id].get("model") or "")
