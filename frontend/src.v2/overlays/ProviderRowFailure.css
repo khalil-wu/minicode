@@ -1,0 +1,85 @@
+/* ChatGPT 26.1218.51550, webview.asar 999019.448739ec49.js (WX8l.ec @15597):
+ * two-layer outlined failure card (preformatted selectable summary + copy button,
+ * bottom status message + Retry button).
+ */
+.provider-row-test-error {
+  margin: 0 0 10px 28px;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg, 10px);
+  background: var(--surface-base);
+}
+
+.provider-row-test-error-details {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px;
+  background: var(--codex-surface-secondary, var(--surface-sunken));
+}
+
+.provider-row-test-error-pre {
+  margin: 0;
+  min-width: 0;
+  flex: 1;
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  line-height: 16px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.provider-row-test-error-pre > code {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: inherit;
+  color: inherit;
+}
+
+.provider-row-test-error .provider-row-copy-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  flex-shrink: 0;
+  border: 0;
+  border-radius: var(--radius-sm, 6px);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.provider-row-test-error .provider-row-copy-button:hover {
+  background: var(--surface-hover, color-mix(in oklab, var(--text-primary) 8%, transparent));
+  color: var(--text-primary);
+}
+
+.provider-row-test-error .provider-row-copy-button[data-copied="true"] {
+  color: var(--text-primary);
+}
+
+.provider-row-test-error-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.provider-row-test-error-status {
+  margin: 0;
+  min-width: 0;
+  color: var(--state-danger, #e02e2a);
+  font-size: var(--text-xs);
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
+.provider-row-test-error .provider-row-retry-button {
+  flex-shrink: 0;
+}
