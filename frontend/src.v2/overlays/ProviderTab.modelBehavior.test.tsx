@@ -822,3 +822,162 @@ it("UI13-09: renders configuredReasoningEffort selector, runs Test connection ch
   // Default reasoning effort selector is rendered inside Advanced -> Current model behavior
   expect(screen.getByRole("button", { name: /默认推理强度/ })).toBeTruthy();
 });
+
+it("keeps the 模型提供商 heading accessible while hiding duplicate text and tightening empty/grid/narrow CSS", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { resolve } = await import("node:path");
+  const css = readFileSync(resolve(process.cwd(), "src.v2/overlays/ProviderTab.css"), "utf8");
+
+  // Duplicate heading visually hidden via scoped sr-only rule; empty state removes dead 64px min-height.
+  expect(css).toMatch(/\.provider-settings\s+\.provider-settings-heading\s*\{[^}]*position:\s*absolute;[^}]*width:\s*1px;[^}]*height:\s*1px;[^}]*overflow:\s*hidden;/s);
+  expect(css).toMatch(/\.provider-settings\s+\.provider-empty-list\s*\{[^}]*min-height:\s*0;[^}]*padding:\s*12px 0;/s);
+  // 4-column model mapping grid matches model ID, context window, visibility switch, and remove button.
+  expect(css).toMatch(/\.provider-model-labels\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+120px\s+28px\s+28px;/s);
+  expect(css).toMatch(/\.provider-settings\s+\.provider-model-mapping\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+120px\s+28px\s+28px;/s);
+  expect(css).toMatch(/\.provider-settings\s+\.provider-model-mapping\s*>\s*\.provider-model-remove\s*\{[^}]*grid-column:\s*4;/s);
+  // Narrow container query keeps 3 columns (context, visibility, remove) with ID spanning full width.
+  expect(css).toMatch(/@container\s*\(max-width:\s*480px\)\s*\{[\s\S]*?\.provider-settings\s+\.provider-model-mapping\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+28px\s+28px;/);
+  // Overflow protection for long URLs, model names, display names, and buttons.
+  expect(css).toMatch(/\.provider-detail-title\s*\{[^}]*min-width:\s*0;[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/s);
+  expect(css).toMatch(/\.provider-settings\s+\.mc-select-menu\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%;/s);
+  expect(css).toMatch(/\.provider-field-error\s*\{[^}]*overflow-wrap:\s*anywhere;/s);
+
+  const emptyPayload: LLMSettingsPayload = { provider: "custom", active_model: "", provider_history: [] };
+  render(<ProviderTab selectedProvider="custom" settingsPayload={emptyPayload} settingsPayloadRef={{ current: emptyPayload }} onProviderChange={vi.fn()} />);
+
+  // Search locator (h3 textContent) and accessible heading remain intact.
+  const heading = screen.getByRole("heading", { level: 3, name: "模型提供商" });
+  expect(heading.textContent?.trim()).toBe("模型提供商");
+  expect(heading.parentElement?.classList.contains("provider-settings-heading")).toBe(true);
+  expect(screen.getByText("尚未配置提供商")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "添加提供商", exact: true })).toBeTruthy();
+});
+
+it("shows visible validation hints as required fields are completed and handles long URLs and model names", async () => {
+  const emptyPayload: LLMSettingsPayload = { provider: "custom", active_model: "", provider_history: [] };
+  render(<ProviderTab selectedProvider="custom" settingsPayload={emptyPayload} settingsPayloadRef={{ current: emptyPayload }} onProviderChange={vi.fn()} />);
+
+  fireEvent.click(screen.getByRole("button", { name: "添加提供商", exact: true }));
+  const saveButton = screen.getByRole("button", { name: "保存", exact: true }) as HTMLButtonElement;
+  expect(saveButton.disabled).toBe(true);
+  expect(screen.getByRole("status").textContent).toBe("请先填写接口地址");
+
+  const longInvalidUrl = `not-a-url-${"x".repeat(130)}`;
+  const urlInput = screen.getByRole("textbox", { name: "接口地址" });
+  fireEvent.change(urlInput, { target: { value: longInvalidUrl } });
+  expect(urlInput.getAttribute("aria-invalid")).toBe("true");
+  expect(screen.getByRole("alert").textContent).toContain("接口地址必须是以 http:// 或 https:// 开头的有效 URL。");
+
+  const longValidUrl = `https://gateway-${"a".repeat(110)}.example.invalid/v1`;
+  fireEvent.change(urlInput, { target: { value: longValidUrl } });
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByRole("status").textContent).toBe("请先添加模型");
+  expect(saveButton.disabled).toBe(true);
+
+  fireEvent.click(screen.getByRole("button", { name: "添加模型" }));
+  expect(screen.getByRole("status").textContent).toBe("请完成或删除空模型行");
+  expect(saveButton.disabled).toBe(true);
+
+  const longModelId = `vendor/long-reasoning-model-${"m".repeat(110)}`;
+  const modelInput = screen.getByPlaceholderText("实际请求模型 ID");
+  fireEvent.change(modelInput, { target: { value: longModelId } });
+  fireEvent.blur(modelInput);
+  expect(screen.queryByRole("status")).toBeNull();
+  expect(saveButton.disabled).toBe(false);
+  expect(screen.getByRole("button", { name: `移除 ${longModelId}` }).classList.contains("provider-model-remove")).toBe(true);
+
+  // Collapse retains long values, reopen restores them intact.
+  fireEvent.click(screen.getByRole("button", { name: "返回提供商列表" }));
+  expect(screen.queryByRole("textbox", { name: "接口地址" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "添加提供商", exact: true }));
+  expect(screen.getByRole("textbox", { name: "接口地址" })).toHaveProperty("value", longValidUrl);
+  expect((screen.getByRole("button", { name: "保存", exact: true }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+it("clears stale connection test and discovery state across add, restored draft, edit, and discard", async () => {
+  const payload: LLMSettingsPayload = {
+    provider: "custom",
+    active_model: "alpha",
+    custom: {
+      profile_id: "custom-a",
+      display_name: "Gateway A",
+      base_url: "https://gateway-a.invalid/v1",
+      model: "alpha",
+      available_models: ["alpha"],
+      wire_api: "responses",
+      auth_header: false,
+    },
+    provider_profiles: {
+      "custom-a": {
+        profile_id: "custom-a",
+        provider: "custom",
+        display_name: "Gateway A",
+        base_url: "https://gateway-a.invalid/v1",
+        model: "alpha",
+        available_models: ["alpha"],
+        wire_api: "responses",
+        auth_header: false,
+      },
+      "custom-b": {
+        profile_id: "custom-b",
+        provider: "custom",
+        display_name: "Gateway B",
+        base_url: "https://gateway-b.invalid/v1",
+        model: "beta",
+        available_models: ["beta"],
+        wire_api: "chat",
+        auth_header: false,
+      },
+    },
+    provider_history: [],
+  };
+
+  vi.mocked(fetchWithTimeout).mockImplementation(async () => new Response(JSON.stringify({
+    provider: "custom",
+    source: "live",
+    models: ["discovered-a1"],
+    selected_model: "discovered-a1",
+    source_message: "ok",
+  }), { status: 200 }));
+
+  render(<ProviderTab selectedProvider="custom" settingsPayload={payload} settingsPayloadRef={{ current: payload }} onProviderChange={vi.fn()} />);
+
+  // Author a draft in Add, then collapse it so later reopen hits the restored-draft branch.
+  fireEvent.click(screen.getByRole("button", { name: "添加提供商", exact: true }));
+  fireEvent.change(screen.getByRole("textbox", { name: "提供商显示名称" }), { target: { value: "Draft New" } });
+  fireEvent.click(screen.getByRole("button", { name: "返回提供商列表" }));
+
+  // Run connection test and discovery on Gateway A.
+  fireEvent.click(screen.getByRole("button", { name: "编辑 Gateway A" }));
+  fireEvent.click(screen.getByTestId("provider-test-connection-btn"));
+  expect((await screen.findByTestId("provider-connection-test-status")).textContent).toContain("连接成功");
+  fireEvent.click(screen.getByRole("button", { name: "获取模型列表" }));
+  expect(await screen.findByText(/已获取 1 个候选模型/)).toBeTruthy();
+
+  // Reopening the collapsed Add draft must NOT show Gateway A's test/discovery banners or candidate select.
+  fireEvent.click(screen.getByRole("button", { name: "添加提供商", exact: true }));
+  expect(screen.getByRole("textbox", { name: "提供商显示名称" })).toHaveProperty("value", "Draft New");
+  expect(screen.queryByTestId("provider-connection-test-status")).toBeNull();
+  expect(screen.queryByText(/已获取 1 个候选模型/)).toBeNull();
+
+  // Switch back to Gateway A, run discovery again, then switch to Gateway B -> Gateway B must NOT inherit discovered-a1 select.
+  fireEvent.click(screen.getByRole("button", { name: "编辑 Gateway A" }));
+  fireEvent.click(screen.getByRole("button", { name: "获取模型列表" }));
+  expect(await screen.findByText(/已获取 1 个候选模型/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "编辑 Gateway B" }));
+  expect(screen.queryByText(/已获取 1 个候选模型/)).toBeNull();
+  expect(screen.getByRole("textbox", { name: "beta 实际请求模型" })).toBeTruthy();
+
+  // Discarding edits clears stale status banners before the next open.
+  fireEvent.click(screen.getByRole("button", { name: "获取模型列表" }));
+  expect(await screen.findByText(/已获取 1 个候选模型/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "取消", exact: true }));
+  const confirmDialog = screen.queryByRole("dialog");
+  if (confirmDialog) {
+    fireEvent.click(within(confirmDialog).getByRole("button", { name: "放弃", exact: true }));
+  }
+  await waitFor(() => expect(screen.getByRole("button", { name: "编辑 Gateway B" }).getAttribute("aria-expanded")).toBe("false"));
+  fireEvent.click(screen.getByRole("button", { name: "编辑 Gateway B" }));
+  expect(screen.queryByText(/已获取 1 个候选模型/)).toBeNull();
+  expect(screen.getByRole("textbox", { name: "beta 实际请求模型" })).toBeTruthy();
+});

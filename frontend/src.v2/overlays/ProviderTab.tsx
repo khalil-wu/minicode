@@ -488,6 +488,13 @@ export const ProviderTab = ({
     setProviderView("list");
     requestAnimationFrame(() => detailTrigger.current?.focus({ preventScroll: true }));
   };
+  const clearTransientStatus = () => {
+    setModelsStatus("idle");
+    setModelsResult(null);
+    setConnectionTest({ status: "idle" });
+    setDiscoveredModelList([]);
+  };
+
   const cancelDetail = async () => {
     if (!beginOperation("discard")) return;
     const initial = initialDrafts.current.get(detailKey.current);
@@ -504,6 +511,7 @@ export const ProviderTab = ({
     detailKey.current = "";
     clearDetailDraftPin();
     setSaveError("");
+    clearTransientStatus();
     setProviderView("list");
     endOperation("discard");
     requestAnimationFrame(() => detailTrigger.current?.focus({ preventScroll: true }));
@@ -703,8 +711,7 @@ export const ProviderTab = ({
     setEditingProfileId(retainedProfileId);
     setDisplayName("");
     setApiKey("");
-    setModelsStatus("idle");
-    setModelsResult(null);
+    clearTransientStatus();
     setModelsSource("");
     onProviderChange(id);
   };
@@ -721,6 +728,7 @@ export const ProviderTab = ({
     if (providerView === "detail" && detailKey.current === "new") { openProviderList(); return; }
     rememberDetail();
     setSaveError("");
+    clearTransientStatus();
     detailKey.current = "new";
     const existingDraft = detailDrafts.current.get("new");
     if (existingDraft) {
@@ -744,8 +752,6 @@ export const ProviderTab = ({
     setEditingProfileId("");
     setDisplayName("");
     setApiKey("");
-    setModelsStatus("idle");
-    setModelsResult(null);
     setModelsSource("");
     pinDetailDraft();
     setProviderView("detail");
@@ -1132,9 +1138,7 @@ export const ProviderTab = ({
       loadedEndpointRef.current = credentialEndpointIdentity(card.section.base_url || "");
       restoreDetailDraft(savedDraft);
     } else { captureInitialDraft.current = true; applyProviderSection(card.provider, card.section); }
-    setModelsStatus("idle");
-    setModelsResult(null);
-    setConnectionTest({ status: "idle" });
+    clearTransientStatus();
     const storedHidden = readHiddenModelsRecord(card.profileId || key);
     setHiddenModelIds(storedHidden.ids);
     if (storedHidden.ids.length > 0) {
@@ -1743,6 +1747,16 @@ export const ProviderTab = ({
     </div>
   );
 
+  const saveBlockedHint = !busy && !baseUrlError
+    ? (!hasRequiredBaseUrl
+      ? tr("请先填写接口地址")
+      : hasIncompleteModelMapping
+        ? tr("请完成或删除空模型行")
+        : !hasRequiredModel
+          ? tr("请先添加模型")
+          : "")
+    : "";
+
   const providerDetails = (
     <div id={detailId} role="region" aria-label={draftTitle} className="provider-settings-detail">
       <div className="provider-detail-header" data-inline={inlineExpanded ? "true" : undefined}>
@@ -1993,7 +2007,7 @@ export const ProviderTab = ({
                     {isHidden ? <EyeOff size={14} /> : <Eye size={14} />}
                   </button>
                 )}
-                <button type="button" onClick={() => removeModelMapping(modelId)} disabled={busy} title={tr("移除模型映射")} className="settings-action-button provider-action" aria-label={tr("移除 {v0}", { v0: modelId })}><Trash2 size={14} /></button>
+                <button type="button" onClick={() => removeModelMapping(modelId)} disabled={busy} title={tr("移除模型映射")} className="settings-action-button provider-action provider-model-remove" aria-label={tr("移除 {v0}", { v0: modelId })}><Trash2 size={14} /></button>
                 {metadata.context_window_manual
                   && metadata.discovered_context_window
                   && metadata.discovered_context_window > 0
@@ -2308,9 +2322,10 @@ export const ProviderTab = ({
       </details>
 
       {saveError && <div ref={saveErrorRef} className="provider-save-error" role="alert" tabIndex={-1}>{saveError}</div>}
+      {!saveError && saveBlockedHint && <p className="provider-save-hint" role="status">{saveBlockedHint}</p>}
       <div className="provider-detail-actions">
         <button ref={cancelButtonRef} type="button" onClick={() => void cancelDetail()} disabled={busy} className="settings-action-button">{tr("取消")}</button>
-        <button type="button" onClick={() => void saveProvider()} disabled={!canSaveProvider} title={baseUrlError || (!hasRequiredBaseUrl ? tr("请先填写接口地址") : !hasRequiredModel ? tr("请先添加模型") : hasIncompleteModelMapping ? tr("请完成或删除空模型行") : tr("保存提供商"))} className="settings-action-button provider-save-button">{saving ? tr("正在保存…") : tr("保存")}</button>
+        <button type="button" onClick={() => void saveProvider()} disabled={!canSaveProvider} title={baseUrlError || (!hasRequiredBaseUrl ? tr("请先填写接口地址") : hasIncompleteModelMapping ? tr("请完成或删除空模型行") : !hasRequiredModel ? tr("请先添加模型") : tr("保存提供商"))} className="settings-action-button provider-save-button">{saving ? tr("正在保存…") : tr("保存")}</button>
       </div>
     </div>
   );
