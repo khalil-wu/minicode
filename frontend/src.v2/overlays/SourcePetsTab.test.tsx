@@ -113,6 +113,29 @@ it("preserves an unsuccessful selection and reports actual preparation or manife
   expect(screen.queryByText("已创建智能伙伴")).toBeNull();
 });
 
+it("uses the native Mini artwork in both previews and skips writes when reselecting the active tile", async () => {
+  const view = render(<SourcePetsTab onCreatePet={vi.fn()} />);
+  const selected = await screen.findByRole("button", { name: "Codex The original Codex companion." });
+  const bars = view.container.querySelectorAll(".settings-pet-mini-bar");
+  expect(bars).toHaveLength(2);
+  for (const bar of bars) {
+    expect(bar.getAttribute("aria-hidden")).toBe("true");
+    expect(bar.querySelector("button")).toBeNull();
+    expect(Array.from(bar.querySelectorAll("svg"), svg => [svg.dataset.sourceIcon, svg.getAttribute("width")])).toEqual([
+      ["square-and-pencil-light-20", "20"],
+      ["voice-regular-16", "16"],
+      ["chevron-down-md-light-20", "20"],
+    ]);
+  }
+  fireEvent.click(selected);
+  expect(api.update).not.toHaveBeenCalled();
+  const none = screen.getByRole("button", { name: "无 轻量级 Codex 小伙伴" });
+  fireEvent.click(none);
+  await waitFor(() => expect(none.getAttribute("aria-pressed")).toBe("true"));
+  fireEvent.click(none);
+  expect(api.update).toHaveBeenCalledExactlyOnceWith({ selectedPetId: null });
+});
+
 it("selects None independently of Mini visibility and keeps the existing size", async () => {
   state.size = 180; state.miniOpen = true;
   const view = render(<SourcePetsTab onCreatePet={vi.fn()} />);
