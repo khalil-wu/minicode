@@ -1516,3 +1516,75 @@ it("ignores late connection test and discovery responses settled after unmount",
   expect(document.body.textContent).not.toContain("已获取");
   expect(pushToast).not.toHaveBeenCalled();
 });
+
+it("preserves uncommitted model IDs on Escape before blur and avoids exposing internal draft IDs on duplicate blur", async () => {
+  const payload: LLMSettingsPayload = {
+    provider: "custom",
+    active_model: "alpha",
+    active_custom_provider_id: "gw-kbd",
+    provider_profiles: {
+      "gw-kbd": {
+        profile_id: "gw-kbd",
+        provider: "custom",
+        display_name: "Kbd Gateway",
+        base_url: "https://kbd.example.invalid/v1",
+        model: "alpha",
+        available_models: ["alpha"],
+        wire_api: "chat",
+        has_api_key: true,
+        api_key: "sk-fake-kbd",
+      },
+    },
+    provider_history: [
+      {
+        profile_id: "gw-kbd",
+        provider: "custom",
+        display_name: "Kbd Gateway",
+        base_url: "https://kbd.example.invalid/v1",
+        model: "alpha",
+        available_models: ["alpha"],
+        wire_api: "chat",
+        has_api_key: true,
+        api_key: "sk-fake-kbd",
+      },
+    ],
+  };
+
+  render(
+    <ProviderTab
+      selectedProvider="custom"
+      settingsPayload={payload}
+      settingsPayloadRef={{ current: payload }}
+      onProviderChange={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "编辑 Kbd Gateway" }));
+
+  // Duplicate ID on a new draft row must clear back to "" instead of exposing "__draft_model_*".
+  fireEvent.click(screen.getByRole("button", { name: "添加模型" }));
+  const draftInput = screen.getAllByPlaceholderText("实际请求模型 ID")[1] as HTMLInputElement;
+  draftInput.focus();
+  fireEvent.change(draftInput, { target: { value: "alpha" } });
+  fireEvent.blur(draftInput);
+  expect(draftInput.value).toBe("");
+  expect(draftInput.value).not.toContain("__draft_model_");
+
+  // Type into the draft row and press Escape WITHOUT blurring; reopening must keep the typed ID.
+  draftInput.focus();
+  fireEvent.change(draftInput, { target: { value: "unblurred-draft-model" } });
+  fireEvent.keyDown(draftInput, { key: "Escape" });
+  await waitFor(() => expect(screen.getByRole("button", { name: "编辑 Kbd Gateway" }).getAttribute("aria-expanded")).toBe("false"));
+
+  fireEvent.click(screen.getByRole("button", { name: "编辑 Kbd Gateway" }));
+  expect((screen.getByRole("textbox", { name: "unblurred-draft-model 实际请求模型" }) as HTMLInputElement).value).toBe("unblurred-draft-model");
+
+  // Edit an existing model row and press Escape WITHOUT blurring; reopening must keep the edited ID.
+  const existingInput = screen.getByRole("textbox", { name: "alpha 实际请求模型" }) as HTMLInputElement;
+  existingInput.focus();
+  fireEvent.change(existingInput, { target: { value: "alpha-renamed-on-esc" } });
+  fireEvent.keyDown(existingInput, { key: "Escape" });
+  await waitFor(() => expect(screen.getByRole("button", { name: "编辑 Kbd Gateway" }).getAttribute("aria-expanded")).toBe("false"));
+
+  fireEvent.click(screen.getByRole("button", { name: "编辑 Kbd Gateway" }));
+  expect((screen.getByRole("textbox", { name: "alpha-renamed-on-esc 实际请求模型" }) as HTMLInputElement).value).toBe("alpha-renamed-on-esc");
+});
