@@ -677,7 +677,13 @@ async def test_rejoining_during_a_tool_call_keeps_the_live_and_durable_catalog(t
             while (call := await receive()).get("method") != "item/tool/call":
                 assert call.get("method") != "turn/completed"
             assert call["params"]["tool"] == SPEC["name"]
+            mark = len(events)
             await rpc("thread/resume", threadId=tid, dynamicTools=[])
+            # The original request and the replay share one reply. Neither
+            # admission nor reading the stored thread should dispatch a tool.
+            assert not any(e.get("method") == "item/tool/call" for e in events[mark:])
+            await rpc("thread/read", threadId=tid)
+            assert [e for e in events[mark:] if e.get("method") == "item/tool/call"] == [call]
             await answer(call, {"success": True, "contentItems": [{"type": "inputText", "text": "Received."}]})
             while (end := await receive()).get("method") != "turn/completed":
                 pass
@@ -903,8 +909,14 @@ async def test_live_dynamic_starts_keep_previous_history_until_completion(tmp_pa
                 [live] = resumed["thread"]["turns"]
                 assert resumed["initialTurnsPage"]["data"] == [live]
                 assert [item for item in live["items"] if item["id"] == "shared"] == starts[-1:]
+                # A second dispatch of the same call ID has a new RPC ID.
+                # Drain the replay before reading the next invocation.
+                assert entry["id"] == index - 1
+                while (replayed := await receive()).get("method") != "item/tool/call":
+                    assert replayed.get("method") != "turn/completed"
+                assert replayed == entry
                 if index == 1:
-                    await answer(entry, {"success": True, "contentItems": [{"type": "inputText", "text": "first"}]})
+                    await answer(replayed, {"success": True, "contentItems": [{"type": "inputText", "text": "first"}]})
             await rpc("turn/interrupt", threadId=tid, turnId=turn["id"])
             while not any(e.get("method") == "turn/completed" for e in events):
                 await receive()
@@ -962,6 +974,8 @@ async def test_interrupted_dynamic_request_retains_cancellation_and_ignores_late
                         call = entry
                 elif entry.get("method") == "item/completed" and entry["params"]["item"]["id"] == "call_sibling":
                     sibling_done = True
+            original_calls = [e for e in events if e.get("method") == "item/tool/call"]
+            assert len(original_calls) == 1 + int(with_sibling)
             if with_sibling:
                 [active] = (await rpc("thread/resume", threadId=tid))["thread"]["turns"]
                 ordered = [(i["id"], i["status"]) for i in active["items"] if i["type"] == "dynamicToolCall"]
@@ -983,7 +997,10 @@ async def test_interrupted_dynamic_request_retains_cancellation_and_ignores_late
             while (end := await receive()).get("method") != "turn/completed":
                 pass
             assert end["params"]["turn"]["status"] == "completed"
-            assert sum(event.get("method") == "item/tool/call" for event in events) == 1 + int(with_sibling)
+            # Only the unresolved request replays on resume. No new request or
+            # sibling replay is allowed on interrupt, a late reply or the next turn.
+            expected_calls = original_calls + ([call] if with_sibling else [])
+            assert [e for e in events if e.get("method") == "item/tool/call"] == expected_calls
             assert "LATE_RESULT" not in json.dumps(events)
         async with _permission_socket(workspace, store) as (rpc, receive, _, events):
             resumed = await rpc("thread/resume", threadId=tid)

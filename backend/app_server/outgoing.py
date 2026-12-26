@@ -23,6 +23,14 @@ class _Envelope:
 
 
 @dataclass
+class _PendingToolCall:
+    thread_id: str
+    text: str
+    reply: asyncio.Future[Any]
+    recipients: set[Any]
+
+
+@dataclass
 class _Connection:
     transport: Any
     disconnectable: bool
@@ -74,6 +82,7 @@ class OutgoingMessageQueue:
     def __init__(self) -> None:
         # outgoing_message.rs owns one sequence across all connection writers.
         self.server_request_ids = count()
+        self._tool_calls: dict[str | int, _PendingToolCall] = {}
         self._available = CHANNEL_CAPACITY
         self._waiters: deque[asyncio.Future[OutgoingPermit]] = deque()
         self._queue: asyncio.Queue[_Envelope] = asyncio.Queue()
@@ -138,12 +147,62 @@ class OutgoingMessageQueue:
             future.set_result(OutgoingPermit(self))
             break
 
+    async def request_tool(
+        self, connection: Any, request_id: str | int, thread_id: str, text: str, timeout: float | None,
+    ) -> Any:
+        # A desktop request belongs to the turn, even if the originating
+        # connection closes while the client is still handling it.
+        permit = await self.reserve()
+        try:
+            if connection not in self._connections or self.closed:
+                raise OutgoingClosed()
+            if request_id in self._tool_calls:
+                raise ValueError("Server request ID already pending")
+            reply = asyncio.get_running_loop().create_future()
+            permit.send(connection, text)
+            self._tool_calls[request_id] = _PendingToolCall(thread_id, text, reply, {connection})
+        finally:
+            permit.release()
+        try:
+            return await asyncio.wait_for(reply, timeout=timeout)
+        finally:
+            self._tool_calls.pop(request_id, None)
+            if not reply.done():
+                reply.cancel()
+
+    def tool_reply(self, connection: Any, request_id: str | int) -> asyncio.Future[Any] | None:
+        call = self._tool_calls.get(request_id)
+        return call.reply if call and connection in call.recipients else None
+
+    def replay_tool_calls(self, connection: Any, thread_id: str) -> Callable[[], Awaitable[None]] | None:
+        # Capture only requests already dispatched at the resume boundary.
+        pending = [call for call in self._tool_calls.values() if call.thread_id == thread_id]
+        if not pending:
+            return None
+
+        async def replay() -> None:
+            for call in pending:
+                permit = await self.reserve()
+                try:
+                    if connection not in self._connections:
+                        return
+                    # Cancellation or a reply may win while the writer is full.
+                    if not call.reply.done():
+                        permit.send(connection, call.text)
+                        call.recipients.add(connection)
+                finally:
+                    permit.release()
+
+        return replay
+
     def detach(self, connection: Any, *, request_disconnect: bool = False) -> tuple[asyncio.Task[None], ...]:
         state = self._connections.pop(connection, None)
         if state is None:
             return ()
         tasks = (state.task,) if state.task is not None else ()
         state.closed = True
+        for call in self._tool_calls.values():
+            call.recipients.discard(connection)
         while not state.queue.empty():
             _finish(state.queue.get_nowait(), OutgoingClosed())
         if state.task is not None and state.task is not asyncio.current_task():
@@ -219,6 +278,9 @@ class OutgoingMessageQueue:
         if self.closed:
             return
         self.closed = True
+        for call in self._tool_calls.values():
+            call.reply.cancel()
+        self._tool_calls.clear()
         while self._waiters:
             future = self._waiters.popleft()
             if not future.done():
