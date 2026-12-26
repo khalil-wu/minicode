@@ -1163,7 +1163,10 @@ export const ProviderTab = ({
     };
   };
 
-  const saveProvider = async (draft = draftFromState(), options: { activate?: boolean; quiet?: boolean } = {}) => {
+  const saveProvider = async (
+    draft = draftFromState(),
+    options: { activate?: boolean; quiet?: boolean; activatePersistedProfileOnly?: boolean } = {},
+  ) => {
     const draftIsBedrock = draft.provider === "custom" && !!draft.aws && credentialEndpointIdentity(draft.baseUrl) === draft.awsEndpoint;
     const draftHasBaseUrl = PROVIDERS.find((item) => item.id === draft.provider)?.hasBaseUrl ?? false;
     const profileMode: "create" | "edit" | "activate" = options.activate
@@ -1195,10 +1198,24 @@ export const ProviderTab = ({
     setSaving(true);
     setSaveError("");
     try {
+      const requestBody = options.activatePersistedProfileOnly
+        ? {
+            confirm_sensitive_change: true,
+            validation_mode: validationMode,
+            profile_mode: "activate" as const,
+            profile_id: draft.profileId.trim().toLowerCase(),
+            provider: backendProvider(draft.provider),
+          }
+        : payload(draft, {
+            activate: options.activate,
+            validationMode,
+            profileMode,
+            ...(options.activate ? { hiddenIds: new Set<string>() } : {}),
+          });
       const res = await fetchWithTimeout(`${apiBase()}/api/llm/settings`, {
         method: "PUT",
         headers: authHeaders({ "content-type": "application/json" }),
-        body: JSON.stringify(payload(draft, { activate: options.activate, validationMode, profileMode })),
+        body: JSON.stringify(requestBody),
       }, { timeoutMessage: tr("保存提供商配置超时，请重试。") });
       if (!res.ok) {
         const text = await res.text().catch(() => "");
@@ -1416,9 +1433,22 @@ export const ProviderTab = ({
     rememberDetail();
     setProviderView("list");
     clearDetailDraftPin();
-    setProvider(card.provider);
-    applyProviderSection(card.provider, card.section);
-    await saveProvider(draftFromSection(card.provider, card.section), { activate: true });
+    const savedPayload = settingsPayloadRef.current ?? settingsPayload;
+    const profileId = String(card.profileId || card.section.profile_id || "").trim().toLowerCase();
+    const persistedProfiles = savedPayload?.provider_profiles;
+    const isPersistedProfile = Boolean(
+      profileId
+      && persistedProfiles
+      && Object.prototype.hasOwnProperty.call(persistedProfiles, profileId),
+    );
+    if (!isPersistedProfile) {
+      setProvider(card.provider);
+      applyProviderSection(card.provider, card.section);
+    }
+    await saveProvider(draftFromSection(card.provider, card.section), {
+      activate: true,
+      activatePersistedProfileOnly: isPersistedProfile,
+    });
   };
 
   const addModelMapping = () => {
