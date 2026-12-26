@@ -1939,7 +1939,8 @@ it.each([
 it.each(["csv", "tsv"] as const)("uses the current %s bytes for both import and save conflict detection", async ext => {
   const { closeArtifactEditor, getArtifactEditorRoute } = await import("../lib/artifact-editor-navigation");
   const path = "report." + ext;
-  const owner = { scopeId: "home:/project", conversationId: null, executionCwd: "/project", browserRoot: "/project" };
+  const owner = { scopeId: ext === "csv" ? "home:/project" : "conversation:file-source",
+    conversationId: ext === "csv" ? null : "file-source", executionCwd: "/project", browserRoot: "/project" };
   const delimiter = ext === "tsv" ? "\t" : ",";
   const current = "new" + delimiter + "value\r\n";
   mocks.preview.mockResolvedValue({ path, file_name: path, kind: "text", media_type: "text/plain",
@@ -1950,7 +1951,8 @@ it.each(["csv", "tsv"] as const)("uses the current %s bytes for both import and 
   try {
     fireEvent.click(await screen.findByTestId("file-viewer-open-rich-editor"));
     await waitFor(() => expect(getArtifactEditorRoute()).toMatchObject({ open: true, filePath: "/project/" + path,
-      sourceFormat: ext, delimiter, sourceBytesBase64: btoa(current), initialCsvContent: undefined }));
+      sourceFormat: ext, delimiter, sourceBytesBase64: btoa(current), initialCsvContent: undefined,
+      workspaceOwner: ext === "csv" ? null : { session_id: "file-viewer-session", conversation_id: "file-source" } }));
   } finally { closeArtifactEditor(); }
 });
 

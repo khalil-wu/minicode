@@ -331,7 +331,7 @@ const AppContent = () => {
         <ChunkErrorBoundary resetKey={`workbook:${artifactEditorRoute.sessionId || artifactEditorRoute.filePath || "new"}`}>
           <Suspense fallback={<RouteLoading label={isEn ? "Loading workbook editor" : "正在加载电子表格编辑器"} />}>
             <WorkbookEditor
-              key={JSON.stringify([artifactEditorRoute.sessionId, artifactEditorRoute.workspaceRoot, artifactEditorRoute.filePath])}
+              key={artifactEditorRoute.importId ?? JSON.stringify([artifactEditorRoute.sessionId, artifactEditorRoute.workspaceRoot, artifactEditorRoute.filePath])}
               {...artifactEditorRoute}
               onClose={closeArtifactEditor}
             />

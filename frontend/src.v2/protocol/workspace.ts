@@ -95,7 +95,7 @@ const ws = (
   path: string,
   workspaceRoot: string,
   params: Record<string, string | number | boolean | undefined> = {},
-  owner?: WorkspaceRequestOwner,
+  owner?: WorkspaceRequestOwner | null,
 ): string => {
   if (!workspaceRoot.trim()) throw new Error("Workspace folder is missing.");
   const root = workspaceRoot;
@@ -104,7 +104,7 @@ const ws = (
   for (const [key, value] of Object.entries(params)) {
     if (value !== undefined) url.searchParams.set(key, typeof value === "string" && ["path", "file"].includes(key) ? workspaceRequestPath(value, root) : String(value));
   }
-  appendWorkspaceOwner(url, owner);
+  if (owner !== null) appendWorkspaceOwner(url, owner);
   return url.toString();
 };
 
@@ -211,7 +211,7 @@ export const compareWriteWorkspaceFile = async (
   expectedHash: string,
   content: string,
   workspaceRoot: string,
-  owner?: WorkspaceRequestOwner,
+  owner?: WorkspaceRequestOwner | null,
   options?: { encoding?: string; sourceEncoding?: string; expectedByteHash?: string },
 ): Promise<WorkspaceCompareWriteResult> => {
   try {

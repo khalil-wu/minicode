@@ -17,6 +17,7 @@ import {
   Trash2,
   X,
 } from "../lib/icons";
+import type { WorkspaceRequestOwner } from "../protocol/workspace-owner";
 import { useI18n } from "../i18n";
 import {
   desktop,
@@ -45,6 +46,7 @@ export interface WorkbookEditorProps {
   sessionId?: string | null;
   filePath?: string | null;
   workspaceRoot?: string | null;
+  workspaceOwner?: WorkspaceRequestOwner | null;
   title?: string;
   initialCsvContent?: string;
   delimiter?: "," | "\t";
@@ -134,6 +136,7 @@ export function WorkbookEditor({
   sessionId: initialSessionId,
   filePath,
   workspaceRoot,
+  workspaceOwner,
   title,
   initialCsvContent,
   delimiter: propDelimiter,
@@ -267,7 +270,7 @@ export function WorkbookEditor({
           sourceBytesBase64: initialState ? undefined : sourceBytesBase64,
           sourceFormat,
           delimiter: effectiveDelimiter,
-        });
+        }, workspaceRoot ? { root: workspaceRoot, owner: workspaceOwner } : undefined);
         if (!active) {
           if (!initialSessionId) {
             void artifactSessionClient.close(handle.snapshot.sessionId).catch(() => {});
@@ -292,6 +295,8 @@ export function WorkbookEditor({
     };
   }, [
     filePath,
+    workspaceRoot,
+    workspaceOwner,
     initialCsvContent,
     initialSessionId,
     isEn,
@@ -728,7 +733,7 @@ export function WorkbookEditor({
       } catch (err) {
         const detail = err instanceof Error ? err.message : String(err);
         const message = isEn
-          ? `Changes may not be written to the XLSX file. Keep this workbook open and try again. (${detail})`
+          ? `Changes may not be written to this file. Keep this workbook open and try again. (${detail})`
           : `更改可能尚未写入工作簿文件，请保持此窗口打开并重试。（${detail}）`;
         setSaveError(message);
         pushToast(message, "error", 4500);

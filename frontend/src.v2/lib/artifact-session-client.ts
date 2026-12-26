@@ -18,6 +18,11 @@ import {
   type SpreadsheetObjectRecord,
   type SpreadsheetSheetRecord,
 } from "../desktop/runtime";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
+import { compareWriteWorkspaceFile } from "../protocol/workspace";
+import type { WorkspaceRequestOwner } from "../protocol/workspace-owner";
+import { isAbsoluteWorkspacePath, normalizeWorkspacePath, workspacePathWithin } from "./workspace-path";
 import { parseDelimitedRecords, type DelimitedLayout } from "../panels/file-viewer-extras";
 import type { ArtifactSourceFormat } from "./artifact-editor-navigation";
 
@@ -1458,6 +1463,35 @@ export function buildPptxBytesFromState(deck: PresentationArtifactState): Uint8A
 
 // Keep source layout out of serialized snapshots and release it with the sheet.
 const delimitedLayouts = new WeakMap<SpreadsheetSheetRecord, DelimitedLayout>();
+type WorkbookWorkspace = { root: string; owner?: WorkspaceRequestOwner | null };
+type LocalWriter = (payload: { filePath: string; format: ArtifactSourceFormat; bytes: Uint8Array; bytesBase64: string }) => Promise<void>;
+const workspaceWriters = new WeakMap<ArtifactSessionSnapshot, LocalWriter>();
+
+function delimitedVersion(bytes: Uint8Array) {
+  // Match workspace/text_codec.py. The text hash excludes one UTF-8 BOM.
+  const bom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+  const byteHash = bytesToHex(sha256(bytes));
+  return { byteHash, contentHash: bom ? bytesToHex(sha256(bytes.subarray(3))) : byteHash,
+    encoding: bom ? "utf8bom" : "utf8" };
+}
+
+function workspaceWriter({ root, owner }: WorkbookWorkspace, path: string, original: Uint8Array): LocalWriter {
+  let version = delimitedVersion(original);
+  return async ({ bytes }) => {
+    const next = delimitedVersion(bytes);
+    const content = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    const result = await compareWriteWorkspaceFile(path, version.contentHash, content, root, owner, {
+      encoding: next.encoding, sourceEncoding: version.encoding, expectedByteHash: version.byteHash,
+    });
+    if (!result.ok) throw new Error(result.message);
+    if (result.file.byte_hash !== next.byteHash || result.file.content_hash !== next.contentHash) {
+      throw new Error("Saved file does not match the submitted workbook.");
+    }
+    // The disk advanced even if markSaved will reject a newer in-memory edit.
+    version = next;
+  };
+}
+
 let localSessionSequence = 0;
 const localSessions = new Map<string, ArtifactSessionSnapshot>();
 const localEventListeners = new Set<(event: ArtifactSessionEvent) => void>();
@@ -1774,7 +1808,7 @@ export const artifactSessionClient = {
     return typeof desktop()?.artifactSession?.create === "function";
   },
 
-  async create<TState>(payload: ArtifactSessionCreateOptions): Promise<ArtifactSessionHandle<TState>> {
+  async create<TState>(payload: ArtifactSessionCreateOptions, workspace?: WorkbookWorkspace): Promise<ArtifactSessionHandle<TState>> {
     const api = desktop()?.artifactSession;
     if (api && typeof api.create === "function") {
       if (typeof api.ensureHost === "function") {
@@ -1787,11 +1821,12 @@ export const artifactSessionClient = {
       || `local-art-${globalThis.crypto?.randomUUID?.() ?? ++localSessionSequence}`;
     const now = Date.now();
     let layout: DelimitedLayout | undefined;
+    let writer: LocalWriter | undefined;
     let resolvedState: unknown = payload.initialState;
     const normalizedPath = payload.filePath?.trim() || null;
 
     if (!resolvedState) {
-      const cached = normalizedPath ? localPersistedFiles.get(normalizedPath) : undefined;
+      const cached = !workspace && normalizedPath ? localPersistedFiles.get(normalizedPath) : undefined;
       // In-memory saves overlay the original input. After a file write, a fresh
       // read (including an empty file) is authoritative on the next open.
       const persisted = cached?.memoryOnly || payload.sourceBytesBase64 == null ? cached : undefined;
@@ -1811,6 +1846,15 @@ export const artifactSessionClient = {
               text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
             } catch {
               throw new Error("Delimited file is not valid UTF-8.");
+            }
+            if (workspace && workspace.owner !== undefined && !payload.sessionId
+              && normalizedPath && normalizedPath === payload.filePath
+              && isAbsoluteWorkspacePath(normalizeWorkspacePath(workspace.root))
+              && workspacePathWithin(normalizedPath, workspace.root)
+              && normalizedPath.toLowerCase().endsWith("." + effectiveFormat)
+              && (!workspace.owner || (workspace.owner.session_id && workspace.owner.conversation_id
+                && !workspace.owner.path_uri && (!workspace.owner.environment_id || workspace.owner.environment_id === "local")))) {
+              writer = workspaceWriter(workspace, normalizedPath, bytes);
             }
             layout = { bom: text.startsWith("\uFEFF"), rows: [] };
             resolvedState = buildInitialSpreadsheetFromCsv(text, "Sheet1", {
@@ -1848,6 +1892,7 @@ export const artifactSessionClient = {
     // Office parsing can yield, so check ownership immediately before registration.
     if (localSessions.has(id)) throw new Error(`Artifact session already exists: ${id}`);
     if (layout) delimitedLayouts.set((snapshot.state as SpreadsheetArtifactState).sheets[0], layout);
+    if (writer) workspaceWriters.set(snapshot, writer);
     localSessions.set(id, snapshot as ArtifactSessionSnapshot);
     return { mode: "local-browser", snapshot };
   },
@@ -1898,7 +1943,7 @@ export const artifactSessionClient = {
     options?: {
       expectedRevision?: number;
       requireFileWrite?: boolean;
-      persistLocalBytes?: (payload: { filePath: string; format: ArtifactSourceFormat; bytes: Uint8Array; bytesBase64: string }) => Promise<void>;
+      persistLocalBytes?: LocalWriter;
     },
   ): Promise<ArtifactSessionSnapshot> {
     const api = desktop()?.artifactSession;
@@ -1915,7 +1960,9 @@ export const artifactSessionClient = {
     checkRevision();
 
     // A browser session cache cannot acknowledge a workspace file write.
-    if (options?.requireFileWrite && (!session.filePath || !options.persistLocalBytes)) {
+    const writeWorkspace = workspaceWriters.get(session);
+    const persistLocalBytes = writeWorkspace ?? options?.persistLocalBytes;
+    if (options?.requireFileWrite && (!session.filePath || !persistLocalBytes)) {
       throw new Error("File writes are unavailable");
     }
     if (session.filePath) {
@@ -1936,11 +1983,11 @@ export const artifactSessionClient = {
         bytes = new TextEncoder().encode(JSON.stringify(session, null, 2));
       }
       const bytesBase64 = bytesToBase64(bytes);
-      if (options?.persistLocalBytes) {
-        await options.persistLocalBytes({ filePath: session.filePath, format: fmt, bytes, bytesBase64 });
+      if (persistLocalBytes) {
+        await persistLocalBytes({ filePath: session.filePath, format: fmt, bytes, bytesBase64 });
         checkRevision();
       }
-      localPersistedFiles.set(session.filePath, {
+      if (!writeWorkspace) localPersistedFiles.set(session.filePath, {
         format: fmt, bytesBase64, updatedAt: Date.now(), memoryOnly: !options?.persistLocalBytes,
       });
     }
