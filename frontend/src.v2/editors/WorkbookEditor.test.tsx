@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { createHash } from "node:crypto";
+import { Profiler } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WorkbookEditor } from "./WorkbookEditor";
@@ -29,6 +30,37 @@ afterEach(() => {
 });
 
 describe("WorkbookEditor parity (FE-004, FE-005, FE-006)", () => {
+  it("renders the imported formula before the first edit can be submitted", async () => {
+    const label = /公式或单元格内容|Formula or cell value/;
+    const commits: string[] = [];
+    render(
+      <Profiler id="workbook" onRender={() => {
+        const input = screen.queryByLabelText<HTMLInputElement>(label);
+        if (input) commits.push(input.value);
+      }}>
+        <WorkbookEditor sourceFormat="csv" sourceBytesBase64={btoa("=2+3,other")} onClose={vi.fn()} />
+      </Profiler>,
+    );
+    const input = await screen.findByLabelText<HTMLInputElement>(label);
+    expect(commits[0]).toBe("=2+3");
+    fireEvent.change(input, { target: { value: "first" } });
+    await act(async () => { fireEvent.submit(input.form!); });
+    expect(input.value).toBe("first");
+    expect(document.querySelector('[data-cell-ref="A1"]')?.textContent).toBe("first");
+  });
+
+  it("clears an unapplied formula when switching sheets with identical blank cells", async () => {
+    render(<WorkbookEditor onClose={vi.fn()} />);
+    const input = await screen.findByLabelText<HTMLInputElement>(/公式或单元格内容|Formula or cell value/);
+    fireEvent.change(input, { target: { value: "draft" } });
+    fireEvent.click(screen.getByRole("button", { name: /新建工作表|Add sheet/ }));
+    await screen.findByRole("tab", { name: "Sheet2", selected: true });
+    expect(input.value).toBe("");
+    fireEvent.change(input, { target: { value: "second" } });
+    fireEvent.click(screen.getAllByRole("tab")[0]);
+    expect(input.value).toBe("");
+  });
+
   it("exports the requested browser sheet as TSV without marking it saved", async () => {
     const { snapshot } = await artifactSessionClient.create({
       artifactType: "spreadsheet", initialState: buildInitialSpreadsheetFromCsv("first", "One"),
