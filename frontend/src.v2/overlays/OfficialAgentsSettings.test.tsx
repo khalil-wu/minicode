@@ -1,4 +1,6 @@
 /* @vitest-environment jsdom */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LanguageProvider } from "../i18n";
@@ -373,6 +375,15 @@ it("does not leak an email-shaped account name into the outer disclosure title a
   const row = await screen.findByRole("button", { name: emailName, exact: true });
   expect(row.getAttribute("title")).toBeNull();
   expect(within(row).getByText("al**ev@example.com")).toBeTruthy();
+});
+
+it("keeps the add-account select intrinsic-width, toolbar-height, vertically centered, and flush with the heading row", () => {
+  const css = readFileSync(resolve(process.cwd(), "src.v2/overlays/OfficialAgentsSettings.css"), "utf8");
+  expect(css).toMatch(/\.official-agents-toolbar\s*>\s*\.settings-select\s*\{[^}]*width:\s*max-content;[^}]*min-width:\s*0;[^}]*max-width:\s*100%;/s);
+  expect(css).toMatch(/\.official-agents-toolbar\s+\.mc-select-native-proxy\s*\{[^}]*height:\s*1px;[^}]*min-height:\s*0;[^}]*border:\s*0;/s);
+  expect(css).toMatch(/\.official-agents-toolbar\s+\.settings-select\s+\.mc-select-trigger\s*\{[^}]*height:\s*28px;[^}]*min-height:\s*28px;/s);
+  expect(css).toMatch(/\.settings-center-main\[data-settings-panel\]\s+\.official-agents-settings\s*>\s*\.settings-section-heading\.settings-section-heading-row\s*\{[^}]*align-items:\s*center;[^}]*padding-block:\s*12px;/s);
+  expect(css).toMatch(/\.official-agents-empty\s*\{[^}]*padding:\s*12px 0;/s);
 });
 
 it("renders provider icons in the add-account menu, managed install button, and verify feedback", async () => {
