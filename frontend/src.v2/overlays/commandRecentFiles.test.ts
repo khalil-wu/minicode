@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
 import { useAppStore } from "../stores";
+import { currentFileWorkspaceOwner } from "../protocol/file-workspace";
 import type { EditorTab } from "../stores/types";
 import { selectCommandRecentFiles } from "./commandRecentFiles";
 
@@ -91,6 +92,52 @@ describe("desktop search recent files", () => {
       editorTabs: [{ ...tab("error", 9), error: "load failed" }, tab("inactive", 0), { ...tab("wait", 2), loading: true },
         { ...tab("outside", 4), workspaceOwner: { session_id: "a", conversation_id: "", path_uri: "file:///outside" } }],
     })).toEqual(["/repo/notes.txt"]);
+  });
+
+  it("reopens a projectless file from a broader browser root without duplicating the viewer tab", () => {
+    const before = useAppStore.getState();
+    const cwd = "C:/tasks/2026-10-25/report";
+    try {
+      useAppStore.setState({ ...base, conversationId: "a", workingDirectory: cwd, draft: "keep this",
+        conversations: [{ id: "a", title: "A", updatedAt: "", executionCwd: cwd, projectlessBrowserRoot: "C:/tasks" }] });
+      const state = useAppStore.getState();
+      const owner = currentFileWorkspaceOwner(state);
+      const path = cwd + "/outputs/alignment-check.md";
+      const id = state.openWorkspaceFileTab(owner, path);
+      const active = useAppStore.getState();
+      expect(active.workspaceFileTabs[0]).toMatchObject({ id, owner, path: "2026-10-25/report/outputs/alignment-check.md" });
+      const hits = selectCommandRecentFiles(active);
+      expect(hits).toEqual([{ path, name: "alignment-check.md" }]);
+      expect(active.openWorkspaceFileTab(currentFileWorkspaceOwner(active), hits[0].path, hits[0].name)).toBe(id);
+      expect(useAppStore.getState().workspaceFileTabs).toHaveLength(1);
+      expect(useAppStore.getState()).toMatchObject({ rightStackTab: `file:${id}`, draft: "keep this" });
+      active.addFileChange({ path: "outputs/alignment-check.md", event: "deleted", timestamp: 1 });
+      expect(selectCommandRecentFiles(useAppStore.getState())).toEqual([]);
+    } finally {
+      useAppStore.setState(before, true);
+    }
+  });
+
+  it("restricts projectless viewer history to files inside the active execution root", () => {
+    const owner = { scopeId: "conversation:t", conversationId: "t", browserRoot: "/tasks", executionCwd: "/tasks/one" };
+    const view = { id: "v", owner, path: "one/report.md", title: "report.md", open: true, pinned: false, pane: "right" as const };
+    const state = { workingDirectory: owner.executionCwd, conversationId: "t",
+      conversations: [{ id: "t", title: "T", updatedAt: "", executionCwd: owner.executionCwd, projectlessBrowserRoot: "/tasks" }] };
+    expect(paths({ ...state, workspaceFileTabs: [
+      view, { ...view, path: "other/secret.md" }, { ...view, path: "one/../other/hidden.md" },
+      { ...view, path: "one/remote.md", owner: { ...owner, environmentId: "ssh" } },
+      { ...view, path: "one/stale.md", owner: { ...owner, executionCwd: "/tasks/other" } },
+      { ...view, path: "tasks/one/alien.md", owner: { ...owner, browserRoot: "/" } },
+      { ...view, path: "one/deleted.md", isDeleted: true }, { ...view, path: "one/closed.md", open: false },
+    ] })).toEqual(["/tasks/one/report.md"]);
+  });
+
+  it("keeps an absolute POSIX path when previewing from the filesystem root", () => {
+    const owner = { scopeId: "conversation:t", conversationId: "t", browserRoot: "/", executionCwd: "/tasks/one" };
+    expect(paths({ workingDirectory: owner.executionCwd, conversationId: "t",
+      conversations: [{ id: "t", title: "T", updatedAt: "", executionCwd: owner.executionCwd, projectlessBrowserRoot: "/" }],
+      workspaceFileTabs: [{ id: "v", owner, path: "tasks/one/data.txt", title: "data.txt", open: true, pinned: false, pane: "right" }],
+    })).toEqual(["/tasks/one/data.txt"]);
   });
 
   it("caps the deduplicated list at ten, sorted by latest activation", () => {
