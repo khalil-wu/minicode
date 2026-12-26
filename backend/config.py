@@ -1200,6 +1200,9 @@ def delete_llm_provider_history(
                 credential_changes.update(_profile_vault_deletions(entry_pid, entry_base_url, image=False))
                 if image_base_url:
                     credential_changes.update(_profile_vault_deletions(entry_pid, image_base_url, image=True))
+                header = _sensitive_headers_vault_name(entry_provider, entry_base_url, profile_id=entry_pid)
+                if header not in credential_changes and _vault_api_key(header):
+                    credential_changes[header] = (None, "", "provider_auth")
 
             text_key = (entry_provider, _provider_key_scope(entry_base_url))
             if text_key not in retained_text_scopes and text_key not in seen_text_deletions:
