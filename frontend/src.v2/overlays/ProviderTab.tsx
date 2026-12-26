@@ -612,16 +612,42 @@ export const ProviderTab = ({
     } finally { endOperation("bedrock"); }
   };
 
+  const handledSearchTargetRef = useRef("");
   useEffect(() => {
-    if (!searchTarget) return;
-    if (!detailKey.current) {
-      const section = savedOrHistorySectionForUiProvider(settingsPayloadRef.current, selectedProvider);
-      detailKey.current = cardIdentityForDraft(selectedProvider, section ?? {});
-      captureInitialDraft.current = true;
+    if (!searchTarget) {
+      handledSearchTargetRef.current = "";
+      return;
     }
+    if (handledSearchTargetRef.current === searchTarget) return;
+    if (!detailKey.current) {
+      const activePayload = settingsPayloadRef.current ?? settingsPayload;
+      if (!activePayload) return;
+      const section = savedOrHistorySectionForUiProvider(activePayload, selectedProvider);
+      const key = cardIdentityForDraft(selectedProvider, section ?? {});
+      detailKey.current = key;
+      const savedDraft = detailDrafts.current.get(key);
+      setProvider(selectedProvider);
+      if (savedDraft) {
+        loadedEndpointRef.current = credentialEndpointIdentity(section?.base_url || "");
+        restoreDetailDraft(savedDraft);
+      } else {
+        captureInitialDraft.current = true;
+        applyProviderSection(selectedProvider, section);
+      }
+      const profileKey = String(section?.profile_id || "").trim().toLowerCase() || key;
+      const storedHidden = readHiddenModelsRecord(profileKey);
+      setHiddenModelIds(storedHidden.ids);
+      if (storedHidden.ids.length > 0) {
+        setAvailableModelList((current) => [...new Set([...current, ...storedHidden.ids])]);
+        if (storedHidden.metadata) {
+          setModelMetadata((current) => ({ ...storedHidden.metadata, ...current }));
+        }
+      }
+    }
+    handledSearchTargetRef.current = searchTarget;
     pinDetailDraft();
     setProviderView("detail");
-  }, [searchTarget]);
+  }, [searchTarget, settingsPayload, selectedProvider]);
 
   useEffect(() => {
     if (detailDraftPinnedRef.current) return;
