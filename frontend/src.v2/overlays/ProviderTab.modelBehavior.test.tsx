@@ -1056,3 +1056,35 @@ it("removes section-heading dividers and tightens add-form spacing inside Provid
   expect(detail.querySelectorAll('.settings-section-heading[data-divider="true"]')).toHaveLength(0);
   expect(detail.querySelectorAll(".provider-form-pair").length).toBeGreaterThanOrEqual(2);
 });
+
+it("portals the add-provider button into headerActionsContainer without rendering an empty action row", async () => {
+  const headerActions = document.createElement("div");
+  document.body.appendChild(headerActions);
+  try {
+    const emptyPayload: LLMSettingsPayload = { provider: "custom", active_model: "", provider_history: [] };
+    const { container } = render(
+      <ProviderTab
+        selectedProvider="custom"
+        settingsPayload={emptyPayload}
+        settingsPayloadRef={{ current: emptyPayload }}
+        onProviderChange={vi.fn()}
+        headerActionsContainer={headerActions}
+      />,
+    );
+
+    const addButton = screen.getByRole("button", { name: "添加提供商", exact: true });
+    expect(headerActions.contains(addButton)).toBe(true);
+    expect(container.querySelector(".provider-settings-header")).toBeNull();
+    expect(screen.getByRole("heading", { level: 3, name: "模型提供商" }).parentElement?.classList.contains("provider-settings-heading")).toBe(true);
+
+    fireEvent.click(addButton);
+    expect(addButton.getAttribute("aria-expanded")).toBe("true");
+    const urlInput = screen.getByRole("textbox", { name: "接口地址" });
+    urlInput.focus();
+    fireEvent.keyDown(urlInput, { key: "Escape" });
+    await waitFor(() => expect(addButton.getAttribute("aria-expanded")).toBe("false"));
+    await waitFor(() => expect(document.activeElement).toBe(addButton));
+  } finally {
+    headerActions.remove();
+  }
+});

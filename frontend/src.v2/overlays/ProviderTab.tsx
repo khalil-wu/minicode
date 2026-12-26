@@ -1,5 +1,6 @@
 import { useI18n, type Translate, type TranslationKey } from "../i18n";
 import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { CSSProperties } from "react";
 import { ChevronDown, Check, ExternalLink, Eye, EyeOff, LoaderCircle, LogIn, LogOut, Play, PlugZap, Plus, RefreshCw, Trash2 } from "../lib/icons";
 import { pushToast } from "./ToastContainer";
@@ -228,6 +229,7 @@ export const ProviderTab = ({
   onSettingsPayloadChange,
   searchTarget,
   isActive = true,
+  headerActionsContainer,
 }: {
   selectedProvider: ProviderId;
   applyToConversation?: boolean;
@@ -237,6 +239,7 @@ export const ProviderTab = ({
   onSettingsPayloadChange?: (payload: LLMSettingsPayload) => void;
   searchTarget?: string;
   isActive?: boolean;
+  headerActionsContainer?: HTMLElement | null;
 }) => {
   const { t: tr, locale } = useI18n();
   const isEn = locale === "en-US";
@@ -1669,6 +1672,13 @@ export const ProviderTab = ({
 
   const inlineExpanded = providerView !== "list" && providerCards.some(card => card.identity === detailKey.current);
 
+  const addButton = (
+    <button type="button" onClick={(event) => { detailTrigger.current = event.currentTarget; addProvider(); }} disabled={busy} className="settings-action-button provider-add-button" aria-expanded={providerView !== "list" && detailKey.current === "new"} aria-controls={detailId}>
+      <Plus size={14} />
+      <span>{tr("添加提供商")}</span>
+    </button>
+  );
+
   const providerList = () => (
     <div className="provider-settings" onKeyDown={(event) => {
       if (isImeComposingEvent(event)) return;
@@ -1676,15 +1686,21 @@ export const ProviderTab = ({
         event.preventDefault(); event.stopPropagation(); openProviderList();
       }
     }}>
-      <div className="provider-settings-header">
-        <div className="provider-settings-heading">
-          <h3>{tr("模型提供商")}</h3>
+      {headerActionsContainer ? (
+        <>
+          <div className="provider-settings-heading">
+            <h3>{tr("模型提供商")}</h3>
+          </div>
+          {createPortal(addButton, headerActionsContainer)}
+        </>
+      ) : (
+        <div className="provider-settings-header">
+          <div className="provider-settings-heading">
+            <h3>{tr("模型提供商")}</h3>
+          </div>
+          {addButton}
         </div>
-        <button type="button" onClick={(event) => { detailTrigger.current = event.currentTarget; addProvider(); }} disabled={busy} className="settings-action-button provider-add-button" aria-expanded={providerView !== "list" && detailKey.current === "new"} aria-controls={detailId}>
-          <Plus size={14} />
-          <span>{tr("添加提供商")}</span>
-        </button>
-      </div>
+      )}
 
       {providerCards.length > 0 ? (
         <div className="provider-card-list">

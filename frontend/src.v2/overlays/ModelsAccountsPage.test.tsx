@@ -254,3 +254,69 @@ it("UI13-09: always renders an accessible in-page Back button even when no conve
   fireEvent.click(backBtn);
   expect(useAppStore.getState().modelsOpen).toBe(false);
 });
+
+it("mounts the add-provider button inside the API services header row and keeps loading/error/focus semantics", async () => {
+  const css = readFileSync(resolve(__dirname, "ProviderTab.css"), "utf8");
+  const headerRule = css.match(/\.settings-center-main\[data-settings-panel\]\s+\.models-accounts-body\s*>\s*\.settings-group\s*>\s*\.settings-section-heading\.models-api-header\s*\{([^}]*)\}/s);
+  expect(headerRule?.[1]).toMatch(/display:\s*grid;/);
+  expect(headerRule?.[1]).toMatch(/grid-template-columns:\s*minmax\(0,\s*1fr\)\s+auto;/);
+  expect(headerRule?.[1]).toMatch(/column-gap:\s*16px;/);
+  expect(headerRule?.[1]).toMatch(/row-gap:\s*2px;/);
+  expect(headerRule?.[1]).toMatch(/align-items:\s*center;/);
+  expect(css).toMatch(/\.models-api-header:has\(>\s*\.models-api-header-actions:empty\)\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);/s);
+  expect(css).toMatch(/@media\s*\(max-width:\s*760px\)\s*\{[\s\S]*?\.models-api-header-actions\s*\{[^}]*grid-column:\s*1;[^}]*grid-row:\s*3;[^}]*justify-content:\s*flex-start;/);
+  for (const block of css.match(/\.models-api-header[^{]*\{[^}]*\}/g) ?? []) {
+    expect(block).not.toMatch(/position:\s*absolute/);
+    expect(block).not.toMatch(/margin[^:]*:[^;]*-\d/);
+  }
+
+  // While initial load is pending, the header action slot stays empty (no dead button).
+  let resolveLoad!: (value: LLMSettingsPayload) => void;
+  mocks.load.mockReturnValueOnce(new Promise<LLMSettingsPayload>(resolve => { resolveLoad = resolve; }));
+  useAppStore.setState({ modelsOpen: true });
+  render(<ModelsAccountsPage />);
+  const apiHeading = screen.getByRole("heading", { level: 2, name: "API 服务" });
+  const header = apiHeading.closest("header")!;
+  expect(header.classList.contains("models-api-header")).toBe(true);
+  const actionsSlot = header.querySelector(".models-api-header-actions")!;
+  expect(actionsSlot.children).toHaveLength(0);
+  expect(screen.queryByRole("button", { name: "添加提供商" })).toBeNull();
+
+  // After payload loads, the button mounts inside the header row with no standalone row below the divider.
+  await act(async () => { resolveLoad(payload); });
+  const addButton = await screen.findByRole("button", { name: "添加提供商", exact: true });
+  expect(actionsSlot.contains(addButton)).toBe(true);
+  expect(header.contains(addButton)).toBe(true);
+  expect(document.querySelector(".provider-settings-header")).toBeNull();
+  expect(screen.getByRole("heading", { level: 3, name: "模型提供商" })).toBeTruthy();
+
+  // Opening the add form from the header sets aria-expanded/aria-controls; Escape collapses and returns focus.
+  fireEvent.click(addButton);
+  expect(addButton.getAttribute("aria-expanded")).toBe("true");
+  const detailId = addButton.getAttribute("aria-controls")!;
+  const detail = document.getElementById(detailId)!;
+  expect(detail).toBeTruthy();
+  const urlInput = screen.getByRole("textbox", { name: "接口地址" });
+  urlInput.focus();
+  fireEvent.keyDown(urlInput, { key: "Escape" });
+  await waitFor(() => expect(addButton.getAttribute("aria-expanded")).toBe("false"));
+  await waitFor(() => expect(document.activeElement).toBe(addButton));
+
+  // Refresh error keeps the loaded button and header intact.
+  act(() => useAppStore.setState({ modelsOpen: false }));
+  mocks.load.mockRejectedValueOnce(new Error("refresh offline"));
+  act(() => useAppStore.setState({ modelsOpen: true }));
+  await screen.findByText("模型设置刷新失败，编辑草稿已保留");
+  expect(actionsSlot.contains(screen.getByRole("button", { name: "添加提供商", exact: true }))).toBe(true);
+});
+
+it("leaves the API services header action slot empty when initial load fails", async () => {
+  mocks.load.mockRejectedValueOnce(new Error("initial offline"));
+  useAppStore.setState({ modelsOpen: true });
+  render(<ModelsAccountsPage />);
+  await screen.findByText("模型设置暂时不可用");
+  const apiHeading = screen.getByRole("heading", { level: 2, name: "API 服务" });
+  const actionsSlot = apiHeading.closest("header")!.querySelector(".models-api-header-actions")!;
+  expect(actionsSlot.children).toHaveLength(0);
+  expect(screen.queryByRole("button", { name: "添加提供商" })).toBeNull();
+});
