@@ -368,19 +368,18 @@ describe("RealtimeVoiceOnboardingModal FE-031 regression suite", () => {
         />,
       );
 
-      // 1) Start Alloy, then switch to Coral before spk-1 settles -> resolving Alloy must NOT play Alloy.
+      // 1) Start Alloy, then switch to Coral before spk-1 settles -> only one serialized
+      //    setSinkId("spk-1") runs, stale Alloy never plays, and Coral plays after it settles.
       fireEvent.click(screen.getByTestId("realtime-voice-option-alloy"));
       await waitFor(() => expect(sink.setSinkId).toHaveBeenCalledTimes(1));
-      const staleAlloy = pending.get("spk-1")!;
-      pending.delete("spk-1");
+      const inFlightSpk1 = pending.get("spk-1")!;
       fireEvent.click(screen.getByTestId("realtime-voice-option-coral"));
-      await waitFor(() => expect(sink.setSinkId).toHaveBeenCalledTimes(2));
-      const activeCoral = pending.get("spk-1")!;
-
-      await act(async () => { staleAlloy.resolve(); });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(sink.setSinkId).toHaveBeenCalledTimes(1);
       expect(sink.play).not.toHaveBeenCalled();
 
-      await act(async () => { activeCoral.resolve(); });
+      await act(async () => { inFlightSpk1.resolve(); });
       await waitFor(() => expect(sink.play).toHaveBeenCalledTimes(1));
       expect(sink.order.at(-1)).toBe("play:https://samples.example/coral.mp3");
 
@@ -391,6 +390,9 @@ describe("RealtimeVoiceOnboardingModal FE-031 regression suite", () => {
       const stoppedPending = pending.get("spk-1")!;
       fireEvent.click(screen.getByTestId("realtime-voice-preview-stop"));
       await act(async () => { stoppedPending.reject(new DOMException("gone", "NotFoundError")); });
+      // Resolving the serialized fallback reset to "" completes step 2 without playing or alerting.
+      await waitFor(() => expect(pending.has("")).toBe(true));
+      await act(async () => { pending.get("")!.resolve(); });
       expect(sink.play).toHaveBeenCalledTimes(1);
       expect(screen.queryByTestId("realtime-voice-preview-error")).toBeNull();
 
@@ -414,6 +416,208 @@ describe("RealtimeVoiceOnboardingModal FE-031 regression suite", () => {
       expect(devices.getActiveDeviceChangeListeners()).toBe(0);
       await act(async () => { unmountedPending.resolve(); });
       expect(sink.play).toHaveBeenCalledTimes(1);
+    });
+
+    it("serializes slow device B switching to fast device C before play so a late B ack never overwrites C", async () => {
+      const order: string[] = [];
+      let currentSinkId = "";
+      let activeCalls = 0;
+      let maxConcurrent = 0;
+      let resolveB!: () => void;
+      let resolveC!: () => void;
+      let setSinkBStarted!: () => void;
+      const bStarted = new Promise<void>((resolve) => { setSinkBStarted = resolve; });
+
+      const setSinkId = vi.fn(async (id: string) => {
+        activeCalls += 1;
+        maxConcurrent = Math.max(maxConcurrent, activeCalls);
+        order.push(`select:${id}`);
+        try {
+          if (id === "spk-b") {
+            setSinkBStarted();
+            await new Promise<void>((resolve) => { resolveB = resolve; });
+          } else if (id === "spk-c") {
+            await new Promise<void>((resolve) => { resolveC = resolve; });
+          }
+          currentSinkId = id;
+          order.push(`ready:${id}`);
+        } finally {
+          activeCalls -= 1;
+        }
+      });
+      const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => {
+        order.push(`play:${currentSinkId}`);
+        return Promise.resolve();
+      });
+      vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+      Object.defineProperty(HTMLMediaElement.prototype, "setSinkId", {
+        configurable: true,
+        writable: true,
+        value: setSinkId,
+      });
+      Object.defineProperty(HTMLMediaElement.prototype, "sinkId", {
+        configurable: true,
+        get: () => currentSinkId,
+      });
+      installMockMediaDevices([
+        { deviceId: "spk-b", kind: "audiooutput", label: "Speaker B" },
+        { deviceId: "spk-c", kind: "audiooutput", label: "Speaker C" },
+      ]);
+      useAppStore.setState({ workbenchPreferences: { ...defaultWorkbenchPreferences, voiceOutputDeviceId: "spk-b" } });
+
+      render(<RealtimeVoiceOnboardingModal open voices={sampleVoices} onClose={vi.fn()} onComplete={vi.fn()} />);
+
+      // Start preview on slow device B.
+      fireEvent.click(screen.getByTestId("realtime-voice-option-alloy"));
+      await bStarted;
+      expect(play).not.toHaveBeenCalled();
+
+      // Switch setting to fast device C while setSinkId(B) is still pending.
+      act(() => {
+        useAppStore.setState({ workbenchPreferences: { ...defaultWorkbenchPreferences, voiceOutputDeviceId: "spk-c" } });
+      });
+      // Give React effects a tick to run; C must NOT run concurrently with B.
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(order).toEqual(["select:spk-b"]);
+      expect(maxConcurrent).toBe(1);
+      expect(play).not.toHaveBeenCalled();
+
+      // When slow B finishes, C must be selected and awaited before play().
+      await act(async () => { resolveB(); });
+      await waitFor(() => expect(order).toContain("select:spk-c"));
+      expect(play).not.toHaveBeenCalled();
+      expect(maxConcurrent).toBe(1);
+
+      await act(async () => { resolveC(); });
+      await waitFor(() => expect(play).toHaveBeenCalledTimes(1));
+      expect(order).toEqual([
+        "select:spk-b",
+        "ready:spk-b",
+        "select:spk-c",
+        "ready:spk-c",
+        "play:spk-c",
+      ]);
+      expect(currentSinkId).toBe("spk-c");
+      expect(useAppStore.getState().workbenchPreferences.voiceOutputDeviceId).toBe("spk-c");
+    });
+
+    it("skips redundant fallback reset when slow device B rejects after preference moved to C", async () => {
+      const order: string[] = [];
+      let currentSinkId = "";
+      let rejectB!: (err: unknown) => void;
+      let setSinkBStarted!: () => void;
+      const bStarted = new Promise<void>((resolve) => { setSinkBStarted = resolve; });
+
+      const setSinkId = vi.fn(async (id: string) => {
+        order.push(`select:${id}`);
+        if (id === "spk-b") {
+          setSinkBStarted();
+          await new Promise<void>((_, reject) => { rejectB = reject; });
+        }
+        currentSinkId = id;
+        order.push(`ready:${id}`);
+      });
+      const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => {
+        order.push(`play:${currentSinkId}`);
+        return Promise.resolve();
+      });
+      vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+      Object.defineProperty(HTMLMediaElement.prototype, "setSinkId", {
+        configurable: true,
+        writable: true,
+        value: setSinkId,
+      });
+      Object.defineProperty(HTMLMediaElement.prototype, "sinkId", {
+        configurable: true,
+        get: () => currentSinkId,
+      });
+      installMockMediaDevices([
+        { deviceId: "spk-b", kind: "audiooutput", label: "Speaker B" },
+        { deviceId: "spk-c", kind: "audiooutput", label: "Speaker C" },
+      ]);
+      useAppStore.setState({ workbenchPreferences: { ...defaultWorkbenchPreferences, voiceOutputDeviceId: "spk-b" } });
+
+      render(<RealtimeVoiceOnboardingModal open voices={sampleVoices} onClose={vi.fn()} onComplete={vi.fn()} />);
+      fireEvent.click(screen.getByTestId("realtime-voice-option-alloy"));
+      await bStarted;
+      act(() => {
+        useAppStore.setState({ workbenchPreferences: { ...defaultWorkbenchPreferences, voiceOutputDeviceId: "spk-c" } });
+      });
+      await act(async () => { rejectB(new DOMException("gone", "NotFoundError")); });
+      await waitFor(() => expect(play).toHaveBeenCalledTimes(1));
+      expect(order).toEqual([
+        "select:spk-b",
+        "select:spk-c",
+        "ready:spk-c",
+        "play:spk-c",
+      ]);
+      expect(currentSinkId).toBe("spk-c");
+    });
+
+    it("does not stick after a second play on the same device and still switches to a new device or default on failure", async () => {
+      const order: string[] = [];
+      let currentSinkId = "";
+      let failC = false;
+      const setSinkId = vi.fn(async (id: string) => {
+        order.push(`select:${id}`);
+        if (id === "spk-c" && failC) {
+          throw new DOMException("Speaker C unavailable", "NotFoundError");
+        }
+        currentSinkId = id;
+        order.push(`ready:${id}`);
+      });
+      const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => {
+        order.push(`play:${currentSinkId}`);
+        return Promise.resolve();
+      });
+      vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+      Object.defineProperty(HTMLMediaElement.prototype, "setSinkId", {
+        configurable: true,
+        writable: true,
+        value: setSinkId,
+      });
+      Object.defineProperty(HTMLMediaElement.prototype, "sinkId", {
+        configurable: true,
+        get: () => currentSinkId,
+      });
+      installMockMediaDevices([
+        { deviceId: "spk-b", kind: "audiooutput", label: "Speaker B" },
+        { deviceId: "spk-c", kind: "audiooutput", label: "Speaker C" },
+      ]);
+      useAppStore.setState({ workbenchPreferences: { ...defaultWorkbenchPreferences, voiceOutputDeviceId: "spk-b" } });
+
+      render(<RealtimeVoiceOnboardingModal open voices={sampleVoices} onClose={vi.fn()} onComplete={vi.fn()} />);
+
+      // Play twice on the same device B.
+      fireEvent.click(screen.getByTestId("realtime-voice-option-alloy"));
+      await waitFor(() => expect(play).toHaveBeenCalledTimes(1));
+      fireEvent.click(screen.getByTestId("realtime-voice-option-coral"));
+      await waitFor(() => expect(play).toHaveBeenCalledTimes(2));
+      expect(currentSinkId).toBe("spk-b");
+
+      // Switching to C must actually invoke setSinkId(C) (never stuck on a settled runner).
+      act(() => {
+        useAppStore.setState({ workbenchPreferences: { ...defaultWorkbenchPreferences, voiceOutputDeviceId: "spk-c" } });
+      });
+      await waitFor(() => expect(currentSinkId).toBe("spk-c"));
+
+      // Play again on C, then switch to failing C after moving back through B -> falls back to "" instead of staying on B.
+      order.length = 0;
+      act(() => {
+        useAppStore.setState({ workbenchPreferences: { ...defaultWorkbenchPreferences, voiceOutputDeviceId: "spk-b" } });
+      });
+      await waitFor(() => expect(currentSinkId).toBe("spk-b"));
+      failC = true;
+      order.length = 0;
+      act(() => {
+        useAppStore.setState({ workbenchPreferences: { ...defaultWorkbenchPreferences, voiceOutputDeviceId: "spk-c" } });
+      });
+      await waitFor(() => expect(currentSinkId).toBe(""));
+      expect(order).toEqual(["select:spk-c", "select:", "ready:"]);
+      fireEvent.click(screen.getByTestId("realtime-voice-option-alloy"));
+      await waitFor(() => expect(play).toHaveBeenCalledTimes(3));
+      expect(order.at(-1)).toBe("play:");
     });
   });
 });
