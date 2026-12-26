@@ -176,12 +176,23 @@ export function CodeWorkspaceFrame() {
     chatInputEpoch.current++;
     void desktop()?.vscodeWorkbench?.setInputSurface("chat").catch(() => {});
   }, []);
-  useLayoutEffect(() => () => {
-    // Leaving Code unmounts this chat pane. Release a prior "chat" input owner
-    // so the host can restore native editor focus when Code mounts again.
-    if (chatInputEpoch.current > 0) {
-      void desktop()?.vscodeWorkbench?.setInputSurface("workbench").catch(() => {});
+  useLayoutEffect(() => {
+    const region = chatRegion.current;
+    const active = region?.ownerDocument.activeElement;
+    // While the window or parent WebContents is unfocused, the shared composer's
+    // mount autofocus updates activeElement without firing focusin, bypassing
+    // onFocusCapture until the window refocuses. Clear that mount-only focus now.
+    if (region && chatInputEpoch.current === 0 && active instanceof HTMLElement
+      && region.contains(active) && active.closest("[data-composer-input]")) {
+      active.blur();
     }
+    return () => {
+      // Leaving Code unmounts this chat pane. Release a prior "chat" input owner
+      // so the host can restore native editor focus when Code mounts again.
+      if (chatInputEpoch.current > 0) {
+        void desktop()?.vscodeWorkbench?.setInputSurface("workbench").catch(() => {});
+      }
+    };
   }, []);
   const wasChatOpen = useRef(chatOpen);
   useLayoutEffect(() => {
@@ -189,7 +200,10 @@ export function CodeWorkspaceFrame() {
     const opened = chatOpen && !wasChatOpen.current;
     wasChatOpen.current = chatOpen;
     if (!region) return;
-    region.inert = !chatVisible;
+    // Only a collapsed chat pane is inert. Marking an open chat pane inert in
+    // useLayoutEffect blurs the focused composer before an opening overlay's
+    // useFocusTrap effect captures previouslyFocusedRef, stranding Esc return.
+    region.inert = !chatOpen;
     // VS Code ToggleChatAction focuses the input only on explicit reveal.
     // Keep the editor's focus on startup, resize and overlay dismissal.
     if (!opened || !chatVisible) return;
@@ -249,7 +263,7 @@ export function CodeWorkspaceFrame() {
         onPointerDown={markChatInput} onFocusCapture={event => {
           // The shared composer autofocuses before this aside's ref attaches.
           // Keep the host's previous input owner until the user enters chat.
-          if (!chatRegion.current && event.target.hasAttribute("data-composer-input")) {
+          if (!chatRegion.current && event.target instanceof HTMLElement && event.target.closest("[data-composer-input]")) {
             event.target.blur();
             return;
           }
