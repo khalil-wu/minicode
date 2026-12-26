@@ -5,6 +5,7 @@ import type { VSCodeWorkbenchChrome } from "../desktop/runtime";
 
 const sourceProps = vi.hoisted(() => vi.fn());
 const sourceCallbacks = vi.hoisted(() => ({ current: {} as {
+  chatInputEpoch?: { readonly current: number };
   onChromeChange?: (chrome: VSCodeWorkbenchChrome | null) => void;
   onShellAction?: (action: { kind: "toggle-chat" } | { kind: "mode"; mode: "cowork" }) => void;
 } }));
@@ -154,6 +155,18 @@ describe("production Code entry", () => {
     expect(frame.style.getPropertyValue("--source-titlebar-height")).toBe("28px");
     act(() => receive?.({ isMaximized: false, isFocused: true, zoomFactor: 1, isFullScreen: false }));
     expect(frame.style.getPropertyValue("--source-titlebar-height")).toBe("35px");
+  });
+
+  it("records each chat interaction for pending native file requests even when the composer already has focus", () => {
+    render(<WorkbenchShell />);
+    const input = screen.getByRole("textbox", { name: "Same MiniCode conversation" });
+    const epoch = sourceCallbacks.current.chatInputEpoch;
+    expect(epoch?.current).toBe(0);
+    act(() => input.focus());
+    expect(epoch?.current).toBe(1);
+    fireEvent.pointerDown(input);
+    expect(epoch?.current).toBe(2);
+    expect(chatInputOwner).toHaveBeenCalledTimes(2);
   });
 
   it("uses the source chrome handshake and retains the same draft through its actual shell actions", () => {

@@ -884,6 +884,34 @@ describe("complete source workbench presentation", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("preserves newer chat input across a pending resize and an already queued Explorer reveal", async () => {
+    const ready = { workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 42, presentationId: "source" };
+    fixture.show.mockResolvedValue(ready);
+    const chatInputEpoch = { current: 1 };
+    const frame = () => <NativeVSCodeWorkbench workspaceRoot="/workspace" chatInputEpoch={chatInputEpoch} />;
+    const view = render(frame());
+    await waitFor(() => expect(fixture.folderRequestListener).toBeTypeOf("function"));
+    let finish!: (state: unknown) => void;
+    fixture.resize.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; })).mockResolvedValue(ready);
+    fixture.state.editorOpenRequests = [{ id: "open", path: "file.txt", preserveFocus: false }];
+    fixture.state.activeEditorOpenRequestId = "open";
+    fixture.state.fileTreeRevealRequests = [{ id: "folder", path: "src", kind: "folder", workspaceRoot: "/workspace" }];
+    view.rerender(frame());
+    await waitFor(() => expect(finish).toBeTypeOf("function"));
+    expect(fixture.openFile).not.toHaveBeenCalled();
+    chatInputEpoch.current++;
+    await act(async () => finish(ready));
+    await waitFor(() => expect(fixture.state.fileTreeRevealRequests).toEqual([]));
+    expect(fixture.openFile.mock.calls.map(([intent]) => intent)).toEqual([
+      expect.objectContaining({ path: "file.txt", preserveFocus: true }),
+      { workspaceRoot: "/workspace", path: "src", revealInExplorer: true, preserveFocus: true },
+    ]);
+    fixture.state.editorOpenRequests = [{ id: "new", path: "next.txt" }];
+    fixture.state.activeEditorOpenRequestId = "new";
+    view.rerender(frame());
+    await waitFor(() => expect(fixture.openFile).toHaveBeenLastCalledWith(expect.objectContaining({ path: "next.txt", preserveFocus: false })));
+  });
+
   it("requests original startup only for the file queue and serializes a reveal behind the selected file", async () => {
     const ready = { workspaceRoot: "/workspace", status: "ready", visible: true, serverPid: 42, presentationId: "retained-source" };
     fixture.show.mockResolvedValue(ready);

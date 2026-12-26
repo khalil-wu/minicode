@@ -2495,7 +2495,8 @@ function registerIpcHandlers() {
         throw new Error("Cannot reveal a path outside the Code workspace.");
       }
       if (!stat.isFile() && !stat.isDirectory()) throw new TypeError("Code reveal must identify a file or directory.");
-      return host.openFile(win, { workspaceRoot: requestedRoot, path: filePath, revealInExplorer: true });
+      return host.openFile(win, { workspaceRoot: requestedRoot, path: filePath, revealInExplorer: true,
+        ...(payload.preserveFocus === true && { preserveFocus: true }) });
     }
     if (!stat.isFile()) throw new TypeError("Code file intent must identify a file.");
     // Pass only the original editor's file/selection options. The source

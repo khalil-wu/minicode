@@ -3191,6 +3191,10 @@ test("source Explorer reveals use the workspace URI without opening or replacing
   f.host.setInputSurface(f.owner, "chat");
   const view = f.views[0], originalURL = view.url;
   const relative = "src #100%/single ' quote.ts";
+  await f.host.openFile(f.owner, { workspaceRoot: f.workspaceA, path: path.join(f.workspaceA, relative), revealInExplorer: true, preserveFocus: true });
+  assert.match(view.scripts.at(-1), /revealInExplorer/);
+  assert.equal(f.host.getInputSurface(f.owner), "chat");
+  assert.equal(view.focusCalls, 1);
   const result = await f.host.openFile(f.owner, { workspaceRoot: f.workspaceA, path: path.join(f.workspaceA, relative), revealInExplorer: true });
   assert.equal(result.serverPid, state.serverPid);
   assert.equal(result.presentationId, state.presentationId);
