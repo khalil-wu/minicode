@@ -3259,8 +3259,8 @@ function registerIpcHandlers() {
   ipcMain.handle("minicode:artifactSession:export", withMainSender("minicode:artifactSession:export", (_event, payload = {}) => {
     return requireArtifactHost().exportSession(payload);
   }));
-  ipcMain.handle("minicode:artifactSession:markSaved", withMainSender("minicode:artifactSession:markSaved", (_event, sessionId) => {
-    return requireArtifactHost().markSaved({ sessionId });
+  ipcMain.handle("minicode:artifactSession:markSaved", withMainSender("minicode:artifactSession:markSaved", (_event, sessionId, expectedRevision) => {
+    return requireArtifactHost().markSaved({ sessionId, expectedRevision });
   }));
   ipcMain.handle("minicode:artifactSession:retrySync", withMainSender("minicode:artifactSession:retrySync", (_event, sessionId) => {
     return requireArtifactHost().retrySync({ sessionId });

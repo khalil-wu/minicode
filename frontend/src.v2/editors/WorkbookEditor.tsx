@@ -704,8 +704,10 @@ export function WorkbookEditor({
     const run = (async (): Promise<boolean> => {
       try {
         const targetPath = snapshotRef.current?.filePath || filePath || null;
+        let expectedRevision: number | undefined;
         if (!targetPath && isDesktop() && typeof desktop()?.saveFile === "function") {
           const exported = await artifactSessionClient.exportSession(snapshot.sessionId, "xlsx");
+          expectedRevision = exported.revision;
           const blob = base64ToBlob(exported.dataBase64, exported.mimeType);
           const safeName = (snapshot.title || "workbook").replace(/[^\w.-]+/g, "_").replace(/\.(xlsx|csv|tsv|json)$/i, "");
           const wrote = await saveBlobFile(blob, `${safeName}.xlsx`);
@@ -715,6 +717,7 @@ export function WorkbookEditor({
           }
         }
         const saved = await artifactSessionClient.markSaved(snapshot.sessionId, {
+          expectedRevision,
           requireFileWrite: Boolean(targetPath && routeSnapshot?.workspaceRoot),
         });
         // A save can finish after another edit or after switching documents.
