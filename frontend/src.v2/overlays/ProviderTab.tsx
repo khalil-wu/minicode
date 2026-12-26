@@ -322,6 +322,9 @@ export const ProviderTab = ({
   const pendingModelIdEditsRef = useRef(new Map<string, string>());
   const detailViewOpenRef = useRef(false);
   detailViewOpenRef.current = providerView === "detail";
+  const activeRef = useRef(isActive);
+  activeRef.current = isActive;
+  const activeConnectionRunRef = useRef(0);
   const modelRowKey = (modelId: string): string => {
     let key = modelRowKeysRef.current.get(modelId);
     if (!key) {
@@ -384,6 +387,7 @@ export const ProviderTab = ({
     return () => {
       mountedRef.current = false;
       connectionVersionRef.current += 1;
+      activeConnectionRunRef.current = 0;
       modelsRefreshSeqRef.current += 1;
       dismissConnectionToast();
     };
@@ -391,6 +395,12 @@ export const ProviderTab = ({
   useEffect(() => {
     if (!isActive || providerView !== "detail") {
       dismissConnectionToast();
+      if (activeConnectionRunRef.current !== 0) {
+        connectionVersionRef.current += 1;
+        activeConnectionRunRef.current = 0;
+        endOperation("test");
+        setConnectionTest((current) => (current.status === "testing" ? { status: "idle" } : current));
+      }
     }
   }, [isActive, providerView]);
   useEffect(() => {
@@ -1524,7 +1534,13 @@ export const ProviderTab = ({
     }
     if (!beginOperation("test")) return;
     const requestVersion = ++connectionVersionRef.current;
-    const isStale = () => !mountedRef.current || requestVersion !== connectionVersionRef.current;
+    activeConnectionRunRef.current = requestVersion;
+    const isStale = () => (
+      !mountedRef.current
+      || !activeRef.current
+      || !detailViewOpenRef.current
+      || requestVersion !== connectionVersionRef.current
+    );
     dismissConnectionToast();
     setConnectionTest({ status: "testing" });
     const startedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
@@ -1588,7 +1604,10 @@ export const ProviderTab = ({
       setConnectionTest({ status: "error", latencyMs: elapsedMs, message });
       showConnectionToast(isEn ? `Connection test failed: ${message}` : `连接测试失败：${message}`, "error");
     } finally {
-      endOperation("test");
+      if (activeConnectionRunRef.current === requestVersion) {
+        activeConnectionRunRef.current = 0;
+        endOperation("test");
+      }
     }
   };
 
