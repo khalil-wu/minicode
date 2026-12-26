@@ -339,3 +339,15 @@ it("leaves the API services header action slot empty when initial load fails", a
   expect(actionsSlot.children).toHaveLength(0);
   expect(screen.queryByRole("button", { name: "添加提供商" })).toBeNull();
 });
+
+it("scopes outline select trigger weight, borders, hover feedback, focus ring, padding, and chevron to ModelsAccountsPage", () => {
+  const css = readFileSync(resolve(process.cwd(), "src.v2/overlays/ModelsAccountsPage.css"), "utf8");
+  expect(css).toContain(".models-accounts-workspace .settings-center-main .settings-select .mc-select-trigger");
+  expect(css).toContain(":root[data-minicode-window-type=\"electron\"] .models-accounts-workspace .settings-center-main .settings-select:not([data-open=\"true\"]) .mc-select-trigger:hover:not(:active)");
+  expect(css).toMatch(/background:\s*var\(--codex-background-neutral-soft-alpha\);\s*border-color:\s*var\(--codex-border-default\);\s*font-weight:\s*var\(--font-ui-weight\);/);
+  expect(css).toMatch(/\.models-accounts-workspace \.settings-center-main \.settings-select \.mc-select-trigger\s*\{[^}]*display:\s*flex;[^}]*justify-content:\s*space-between;[^}]*gap:\s*4px;[^}]*padding:\s*0 12px;/s);
+  expect(css).toMatch(/\.models-accounts-workspace \.settings-center-main \.settings-select \.mc-select-trigger:active:not\(:disabled\)\s*\{[^}]*background:\s*var\(--codex-background-secondary-ghost-hover\);[^}]*border-color:\s*var\(--codex-border-default\);/s);
+  expect(css).toMatch(/#root \.models-accounts-workspace \.settings-center-main \.settings-select \.mc-select-trigger:focus-visible\s*\{[^}]*box-shadow:\s*0 0 0 2px var\(--codex-ring-secondary\);/s);
+  expect(css).toMatch(/\.models-accounts-workspace \.settings-center-main \.settings-select \.mc-select-trigger\s*>\s*svg\s*\{[^}]*flex-shrink:\s*0;[^}]*color:\s*var\(--codex-text-foreground-tertiary/s);
+  expect(css).not.toMatch(/^\s*\.settings-select\b/m);
+});
