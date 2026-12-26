@@ -1096,6 +1096,11 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-workspace.set
   border-right-color: transparent;
 }
 
+/* The settings page is a sibling of the shell. Let the rail and sidebar share its page fill. */
+html:has(.mc-desktop-shell[data-native-titlebar="true"][data-app-shell-page-surface="true"]) .settings-workspace-sidebar {
+  background: transparent !important;
+}
+
 .settings-center-main {
   font-size: var(--mc-font-secondary);
   line-height: 1.5;
