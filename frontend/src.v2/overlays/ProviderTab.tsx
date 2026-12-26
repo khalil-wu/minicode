@@ -427,12 +427,12 @@ export const ProviderTab = ({
   useEffect(() => {
     if (!isActive) {
       dismissRowTestToast();
+      rowTestVersionRef.current += 1;
       if (activeRowTestRunRef.current !== 0) {
-        rowTestVersionRef.current += 1;
         activeRowTestRunRef.current = 0;
         endOperation("test");
-        setRowTestState((current) => (current.status === "testing" ? { status: "untested" } : current));
       }
+      setRowTestState((current) => (current.status === "untested" ? current : { status: "untested" }));
     }
   }, [isActive]);
   useEffect(() => {
@@ -1593,6 +1593,109 @@ export const ProviderTab = ({
     }
   };
 
+  const executeConnectionProbe = async (
+    requestBody: Record<string, unknown>,
+    isStale: () => boolean,
+  ): Promise<
+    | { ok: true; latencyMs: number; statusCode: number; detailMessage: string; rowMessage: string }
+    | {
+        ok: false;
+        latencyMs: number;
+        statusCode: number | null;
+        detailMessage: string;
+        rowMessage: string;
+        hint?: string;
+        toastType: "warning" | "error";
+        detailToastMessage: string;
+        rowToastMessage: string;
+      }
+    | null
+  > => {
+    const startedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+    const elapsed = () => Math.max(1, Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - startedAt));
+    try {
+      const res = await fetchWithTimeout(`${apiBase()}/api/llm/models/refresh`, {
+        method: "POST",
+        headers: authHeaders({ "content-type": "application/json" }),
+        body: JSON.stringify(requestBody),
+      }, { timeoutMessage: isEn ? "Connection test timed out." : "连接测试超时，请检查接口地址与网络代理。" });
+      const latencyMs = elapsed();
+      if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        if (isStale()) return null;
+        const rawMessage = errorMessageFromResponseText(text, res.statusText || `HTTP ${res.status}`);
+        const rowMessage = safeHttpFailureSummary(tr, isEn, res.status);
+        return {
+          ok: false,
+          latencyMs,
+          statusCode: res.status,
+          detailMessage: rawMessage,
+          rowMessage,
+          toastType: "error",
+          detailToastMessage: isEn ? `Connection test failed: ${rawMessage}` : `连接测试失败：${rawMessage}`,
+          rowToastMessage: isEn ? `Connection test failed: ${rowMessage}` : `连接测试失败：${rowMessage}`,
+        };
+      }
+      const data = await res.json() as LLMModelsRefreshResult & { cache_status?: string };
+      if (isStale()) return null;
+      const isCached = data.cache_status === "in_memory_hit" || data.cache_status === "disk_hit";
+      if (data.source === "live" && !isCached) {
+        // The backend merges manually entered models into data.models (llm_provider_service.py:2442+),
+        // so report model-list endpoint reachability without claiming an available model count or inference check.
+        const rowMessage = isEn
+          ? `Connected (${latencyMs} ms) · Model list endpoint reachable`
+          : `连接成功（${latencyMs} ms）· 模型列表接口可访问`;
+        const detailMessage = isEn
+          ? `Connected (${latencyMs} ms) · Model list endpoint reachable (no inference turn run)`
+          : `连接成功（${latencyMs} ms）· 模型列表接口可访问，未执行推理回合`;
+        return { ok: true, latencyMs, statusCode: data.status_code ?? 200, detailMessage, rowMessage };
+      }
+      if (isCached) {
+        const message = isEn
+          ? "Only cached model data was returned; live connection is not verified. Retry to check connectivity."
+          : "仅返回了缓存的模型列表，尚未完成实时连接验证，请重试。";
+        return {
+          ok: false,
+          latencyMs,
+          statusCode: data.status_code ?? null,
+          detailMessage: message,
+          rowMessage: message,
+          toastType: "warning",
+          detailToastMessage: message,
+          rowToastMessage: message,
+        };
+      }
+      const summary = modelDiscoveryFailureSummary(tr, data);
+      const rowMessage = safeDiscoveryFailureSummary(tr, data);
+      return {
+        ok: false,
+        latencyMs,
+        statusCode: data.status_code ?? null,
+        detailMessage: summary,
+        rowMessage,
+        hint: data.hint,
+        toastType: data.retryable ? "warning" : "error",
+        detailToastMessage: summary,
+        rowToastMessage: isEn ? `Connection test failed: ${rowMessage}` : `连接测试失败：${rowMessage}`,
+      };
+    } catch (error) {
+      if (isStale()) return null;
+      const latencyMs = elapsed();
+      const rawMessage = formatProviderError(error);
+      const rowMessage = safeCaughtFailureSummary(tr, isEn, error);
+      return {
+        ok: false,
+        latencyMs,
+        statusCode: null,
+        detailMessage: rawMessage,
+        rowMessage,
+        toastType: "error",
+        detailToastMessage: isEn ? `Connection test failed: ${rawMessage}` : `连接测试失败：${rawMessage}`,
+        rowToastMessage: isEn ? `Connection test failed: ${rowMessage}` : `连接测试失败：${rowMessage}`,
+      };
+    }
+  };
+
   const testProviderConnection = async () => {
     if (baseUrlError) {
       setConnectionTest({ status: "error", message: baseUrlError });
@@ -1610,66 +1713,29 @@ export const ProviderTab = ({
     );
     dismissConnectionToast();
     setConnectionTest({ status: "testing" });
-    const startedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
     try {
-      const res = await fetchWithTimeout(`${apiBase()}/api/llm/models/refresh`, {
-        method: "POST",
-        headers: authHeaders({ "content-type": "application/json" }),
-        body: JSON.stringify(
-          payload(undefined, {
-            includeProvider: true,
-            validationMode: providerUrlValidationMode,
-            profileMode: detailKey.current === "new" ? "create" : (editingProfileId ? "edit" : undefined),
-          }),
-        ),
-      }, { timeoutMessage: isEn ? "Connection test timed out." : "连接测试超时，请检查接口地址与网络代理。" });
-      const elapsedMs = Math.max(1, Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - startedAt));
-      if (!res.ok) {
-        const text = await res.text().catch(() => "");
-        if (isStale()) return;
-        const message = errorMessageFromResponseText(text, res.statusText || `HTTP ${res.status}`);
-        setConnectionTest({ status: "error", latencyMs: elapsedMs, statusCode: res.status, message });
-        showConnectionToast(isEn ? `Connection test failed: ${message}` : `连接测试失败：${message}`, "error");
-        return;
-      }
-      const data = await res.json() as LLMModelsRefreshResult & { cache_status?: string };
-      if (isStale()) return;
-      const isCached = data.cache_status === "in_memory_hit" || data.cache_status === "disk_hit";
-      if (data.source === "live" && !isCached) {
-        const count = Array.isArray(data.models) ? data.models.length : 0;
-        const message = isEn
-          ? `Connected (${elapsedMs} ms) · ${count} model(s) reachable`
-          : `连接成功（${elapsedMs} ms）· 检测到 ${count} 个可用模型`;
-        setConnectionTest({ status: "ok", latencyMs: elapsedMs, statusCode: data.status_code ?? 200, message });
-        showConnectionToast(message, "success");
-      } else if (isCached) {
-        const message = isEn
-          ? "Only cached model data was returned; live connection is not verified. Retry to check connectivity."
-          : "仅返回了缓存的模型列表，尚未完成实时连接验证，请重试。";
-        setConnectionTest({
-          status: "error",
-          latencyMs: elapsedMs,
-          statusCode: data.status_code ?? null,
-          message,
-        });
-        showConnectionToast(message, "warning");
+      const outcome = await executeConnectionProbe(
+        payload(undefined, {
+          includeProvider: true,
+          validationMode: providerUrlValidationMode,
+          profileMode: detailKey.current === "new" ? "create" : (editingProfileId ? "edit" : undefined),
+        }),
+        isStale,
+      );
+      if (!outcome || isStale()) return;
+      if (outcome.ok) {
+        setConnectionTest({ status: "ok", latencyMs: outcome.latencyMs, statusCode: outcome.statusCode, message: outcome.detailMessage });
+        showConnectionToast(outcome.detailMessage, "success");
       } else {
-        const summary = modelDiscoveryFailureSummary(tr, data);
         setConnectionTest({
           status: "error",
-          latencyMs: elapsedMs,
-          statusCode: data.status_code ?? null,
-          message: summary,
-          hint: data.hint,
+          latencyMs: outcome.latencyMs,
+          statusCode: outcome.statusCode,
+          message: outcome.detailMessage,
+          ...(outcome.hint ? { hint: outcome.hint } : {}),
         });
-        showConnectionToast(summary, data.retryable ? "warning" : "error");
+        showConnectionToast(outcome.detailToastMessage, outcome.toastType);
       }
-    } catch (error) {
-      if (isStale()) return;
-      const elapsedMs = Math.max(1, Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - startedAt));
-      const message = formatProviderError(error);
-      setConnectionTest({ status: "error", latencyMs: elapsedMs, message });
-      showConnectionToast(isEn ? `Connection test failed: ${message}` : `连接测试失败：${message}`, "error");
     } finally {
       if (activeConnectionRunRef.current === requestVersion) {
         activeConnectionRunRef.current = 0;
@@ -1704,62 +1770,24 @@ export const ProviderTab = ({
     );
     dismissRowTestToast();
     setRowTestState({ status: "testing" });
-    const startedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
     try {
-      const res = await fetchWithTimeout(`${apiBase()}/api/llm/models/refresh`, {
-        method: "POST",
-        headers: authHeaders({ "content-type": "application/json" }),
-        body: JSON.stringify(
-          payload(savedDraft, {
-            includeProvider: true,
-            validationMode: "edit",
-            profileMode: savedDraft.profileId ? "edit" : undefined,
-            hiddenIds: new Set(),
-          }),
-        ),
-      }, { timeoutMessage: isEn ? "Connection test timed out." : "连接测试超时，请检查接口地址与网络代理。" });
-      const elapsedMs = Math.max(1, Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - startedAt));
-      if (!res.ok) {
-        const text = await res.text().catch(() => "");
-        if (isStale()) return;
-        const message = errorMessageFromResponseText(text, res.statusText || `HTTP ${res.status}`);
-        setRowTestState({ status: "failed", latencyMs: elapsedMs, statusCode: res.status, message });
-        showRowTestToast(isEn ? `Connection test failed: ${message}` : `连接测试失败：${message}`, "error");
-        return;
-      }
-      const data = await res.json() as LLMModelsRefreshResult & { cache_status?: string };
-      if (isStale()) return;
-      const isCached = data.cache_status === "in_memory_hit" || data.cache_status === "disk_hit";
-      if (data.source === "live" && !isCached) {
-        const count = Array.isArray(data.models) ? data.models.length : 0;
-        const message = isEn
-          ? `Connected (${elapsedMs} ms) · ${count} model(s) reachable`
-          : `连接成功（${elapsedMs} ms）· 检测到 ${count} 个可用模型`;
-        setRowTestState({ status: "passed", latencyMs: elapsedMs, statusCode: data.status_code ?? 200, message });
-        showRowTestToast(message, "success");
-      } else if (isCached) {
-        const message = isEn
-          ? "Only cached model data was returned; live connection is not verified. Retry to check connectivity."
-          : "仅返回了缓存的模型列表，尚未完成实时连接验证，请重试。";
-        setRowTestState({ status: "failed", latencyMs: elapsedMs, statusCode: data.status_code ?? null, message });
-        showRowTestToast(message, "warning");
+      const outcome = await executeConnectionProbe(
+        payload(savedDraft, {
+          includeProvider: true,
+          validationMode: "edit",
+          profileMode: savedDraft.profileId ? "edit" : undefined,
+          hiddenIds: new Set(),
+        }),
+        isStale,
+      );
+      if (!outcome || isStale()) return;
+      if (outcome.ok) {
+        setRowTestState({ status: "passed", latencyMs: outcome.latencyMs, statusCode: outcome.statusCode, message: outcome.rowMessage });
+        showRowTestToast(outcome.rowMessage, "success");
       } else {
-        const summary = modelDiscoveryFailureSummary(tr, data);
-        setRowTestState({
-          status: "failed",
-          latencyMs: elapsedMs,
-          statusCode: data.status_code ?? null,
-          message: summary,
-          hint: data.hint,
-        });
-        showRowTestToast(summary, data.retryable ? "warning" : "error");
+        setRowTestState({ status: "failed", latencyMs: outcome.latencyMs, statusCode: outcome.statusCode, message: outcome.rowMessage });
+        showRowTestToast(outcome.rowToastMessage, outcome.toastType);
       }
-    } catch (error) {
-      if (isStale()) return;
-      const elapsedMs = Math.max(1, Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - startedAt));
-      const message = formatProviderError(error);
-      setRowTestState({ status: "failed", latencyMs: elapsedMs, message });
-      showRowTestToast(isEn ? `Connection test failed: ${message}` : `连接测试失败：${message}`, "error");
     } finally {
       if (activeRowTestRunRef.current === requestVersion) {
         activeRowTestRunRef.current = 0;
@@ -2074,22 +2102,12 @@ export const ProviderTab = ({
   })();
   activeRowIdentityRef.current = activeCardIdentity;
   const activeCard = providerCards.find((card) => card.identity === activeCardIdentity) ?? null;
-  // Reset active-row test state whenever the active provider or its saved non-secret config changes.
-  const activeCardConfigRevision = activeCard
-    ? JSON.stringify([
-        activeCard.identity,
-        activeCard.provider,
-        activeCard.profileId ?? "",
-        activeCard.section.base_url ?? "",
-        activeCard.wireApi,
-        activeCard.section.proxy_mode ?? "inherit",
-        activeCard.section.auth_header === true,
-        activeCard.section.has_api_key === true,
-        activeCard.section.model ?? "",
-        activeCard.section.aws ? credentialEndpointIdentity(activeCard.section.base_url ?? "") : "",
-        Object.keys(activeCard.section.headers ?? {}).sort(),
-      ])
-    : "";
+  const activePersistedSectionRef = activeCard
+    ? (activeCard.profileId
+      ? settingsPayload?.provider_profiles?.[activeCard.profileId]
+      : settingsPayload?.[backendProvider(activeCard.provider)])
+    : undefined;
+  // Reset active-row test state via real payload/section references rather than serializing URLs or credentials.
   useEffect(() => {
     if (!didMountRowConfigWatchRef.current) {
       didMountRowConfigWatchRef.current = true;
@@ -2102,7 +2120,7 @@ export const ProviderTab = ({
       endOperation("test");
     }
     setRowTestState((current) => (current.status === "untested" ? current : { status: "untested" }));
-  }, [activeCardConfigRevision, rowSaveRevision]);
+  }, [activeCardIdentity, settingsPayload, activePersistedSectionRef, rowSaveRevision]);
   const draftCardIdentity = cardIdentityForDraft(provider, {
     profile_id: editingProfileId || undefined,
     base_url: baseUrl,
@@ -2893,6 +2911,40 @@ const modelDiscoveryFailureSummary = (tr: Translate, result: LLMModelsRefreshRes
     tr("已保留手动输入的模型"),
   ].filter(Boolean);
   return [label, ...Array.from(new Set(details))].join(" · ");
+};
+
+const safeHttpFailureSummary = (tr: Translate, isEn: boolean, statusCode: number): string => {
+  const category = statusCode === 401 || statusCode === 403
+    ? tr("鉴权失败")
+    : statusCode === 404
+      ? tr("模型列表接口不存在")
+      : statusCode === 429
+        ? tr("请求频率受限")
+        : statusCode >= 500
+          ? tr("Provider 暂时不可用")
+          : isEn
+            ? "Request failed"
+            : tr("模型发现失败");
+  return `${category} · HTTP ${statusCode}`;
+};
+
+const safeDiscoveryFailureSummary = (tr: Translate, result: LLMModelsRefreshResult): string => {
+  const kind = String(result.failure_kind || "model_discovery_failed").trim();
+  const label = tr(MODEL_DISCOVERY_FAILURE_LABELS[kind] || "模型发现失败");
+  const details = [
+    result.status_code ? `HTTP ${result.status_code}` : "",
+    result.retryable ? tr("可以重试") : "",
+  ].filter(Boolean);
+  return [label, ...Array.from(new Set(details))].join(" · ");
+};
+
+const safeCaughtFailureSummary = (tr: Translate, isEn: boolean, error: unknown): string => {
+  const name = error instanceof Error ? error.name : "";
+  const msg = error instanceof Error ? error.message.toLowerCase() : "";
+  if (name === "AbortError" || msg.includes("timed out") || msg.includes("timeout") || msg.includes("超时")) {
+    return isEn ? "Connection test timed out." : "连接测试超时，请检查接口地址与网络代理。";
+  }
+  return tr("网络连接失败");
 };
 
 const SettingSelect = ({
