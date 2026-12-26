@@ -3591,6 +3591,28 @@ test("a retained hidden workbench cannot reclaim chat input through a late focus
   assert.equal(f.host.getInputSurface(f.owner), "workbench");
 });
 
+test("late focus from a background Code window cannot reroute chat shortcuts", async t => {
+  const f = await setup(t), peer = f.newOwner();
+  let active = f.owner;
+  f.owner.isFocused = () => active === f.owner;
+  peer.isFocused = () => active === peer;
+  await f.show();
+  const source = f.host.getActiveWebContents(f.owner);
+  f.host.setInputSurface(f.owner, "chat");
+  active = peer;
+  await f.host.show(peer, { workspaceRoot: f.workspaceB, bounds, windowKey: "second-window" });
+  source.emit("focus");
+  assert.equal(f.host.getInputSurface(f.owner), "chat");
+  assert.equal(f.host.getInputSurface(peer), "workbench");
+  active = f.owner;
+  source.isFocused = () => false;
+  source.emit("focus");
+  assert.equal(f.host.getInputSurface(f.owner), "chat");
+  source.isFocused = () => true;
+  source.emit("focus");
+  assert.equal(f.host.getInputSurface(f.owner), "workbench");
+});
+
 test("chat focus moves keyboard input from the visible source view to its active parent only", async t => {
   const f = await setup(t);
   await f.show();
