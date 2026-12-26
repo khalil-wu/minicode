@@ -159,6 +159,7 @@ export const SelectMenu = (props: SelectMenuProps) => {
     if (restoreFocus) triggerRef.current?.focus({ preventScroll: true });
   };
   const openedByKeyboard = useRef(false);
+  const [pressedItems] = useState(() => new WeakSet<HTMLButtonElement>());
   const typeahead = useRef({ value: "", time: 0 });
   const menuId = useId();
   const options = useMemo(() => optionsFromChildren(children), [children]);
@@ -169,6 +170,7 @@ export const SelectMenu = (props: SelectMenuProps) => {
   const radioMenu = itemRole === "menuitemradio";
   const toolbarChevron = props.triggerChevron ? props.triggerChevron === "toolbar" : radioMenu;
   const commandMenu = radioMenu || itemRole === "menuitem";
+  const settingsMenu = settingsSelect && commandMenu && !search;
   const popupRole = search ? "dialog" : multiple || commandMenu ? "menu" : "listbox";
   const optionSelector = multiple || commandMenu ? '[role^="menuitem"]' : '[role="option"]';
   const actionOption = search && options.find(option => option.value === search.actionValue);
@@ -359,7 +361,6 @@ export const SelectMenu = (props: SelectMenuProps) => {
       return;
     }
     // 182679 MenuContent and RovingFocusGroupItem share the first/last keys.
-    const settingsMenu = settingsSelect && commandMenu && !search;
     if (settingsMenu && option && (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey)) return;
     const navigationKey = settingsMenu && event.key === "PageUp" ? "Home"
       : settingsMenu && event.key === "PageDown" ? "End"
@@ -408,7 +409,12 @@ export const SelectMenu = (props: SelectMenuProps) => {
         disabled={option.disabled}
         onPointerMove={search && !option.disabled ? () => setActiveSearchValue(option.value) : undefined}
         onMouseMove={search ? undefined : event => { if (!option.disabled) event.currentTarget.focus({ preventScroll: true }); }}
-        onPointerLeave={settingsSelect && commandMenu && !search ? event => {
+        onPointerDown={settingsMenu ? event => { pressedItems.add(event.currentTarget); } : undefined}
+        onPointerUp={settingsMenu ? event => {
+          // 182679 MenuItem: release after dragging from the trigger has no native click.
+          if (!event.defaultPrevented && !pressedItems.has(event.currentTarget)) event.currentTarget.click();
+        } : undefined}
+        onPointerLeave={settingsMenu ? event => {
           // 182679 MenuContent.onItemLeave returns focus to the menu for mouse input.
           if (event.pointerType === "mouse") menuRef.current?.focus();
         } : undefined}
