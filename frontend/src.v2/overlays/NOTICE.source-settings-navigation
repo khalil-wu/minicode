@@ -29,3 +29,18 @@ MiniCode maps keyboard defaults through the saved keymap and existing
 menu.execute / preload / HeaderBar / navigatePageHistory path. The current
 instructions page reuses its Back and Escape confirmation. No change here
 to mouse bindings, the hosting feature flag or push/replace behavior.
+
+Full-page settings in ChatGPT 26.1218.51550, webview.asar/webview/assets/async/
+  133961.20573d6ada.js ta, offsets 45800 and 47381. The navigation header
+  renders a w3cH.j link for onBack before the search row. The separate
+  dialog context uses a heading. Full-page navigation is supplied by pnwJ.L
+  in 946952.edf0b1fbea.js. The dialog host is gated in 151612.a343cc3fa0.js.
+  451501.83ee92752d.js dCMi.Y, arrow-left-lg-light-16, path at 45854.
+  SettingsSourceIcon preserves the 16px artwork used via zeOu.J / TtDP.u.
+  526985.efc5d6e955.js hVgX.P and SqH1.z. The full page reserves the toolbar
+  outside the scroll area, then places padding outside both 48rem columns.
+  This choice follows the dialog context rather than the global rail.
+  The original components rendered under the installed c1686baad7bb.css.
+  At 1360x960, a native left edge at 276 gives a heading at (434,67),
+  width 768, with the next group starting at y=154.796875. This fixture
+  tests the components, not the separate dialog or a full reference window.

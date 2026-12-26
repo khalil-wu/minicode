@@ -993,9 +993,14 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
       <aside ref={sidebarRef} className="settings-workspace-sidebar" data-sidebar-navigation-root="settings">
         <nav className="settings-workspace-sidebar-content" aria-label={formatMessage({ id: "settings.nav.ariaLabel", defaultMessage: tr("设置") })}>
           <div className="settings-navigation-header">
-            <div className="settings-navigation-heading">
-              <h1>{tr("设置")}</h1>
-            </div>
+            <button type="button" role="link" className="settings-center-tab settings-back-button"
+              onClick={() => {
+                if (pageRef.current && handleInstructionsHistory(pageRef.current, -1)) return;
+                toggleSettings();
+              }}>
+              <span className="settings-center-tab-icon" aria-hidden="true"><SettingsSourceIcon icon="settingsBack" /></span>
+              <span className="settings-center-tab-label">{formatMessage({ id: "settings.nav.back" })}</span>
+            </button>
             <div className="settings-search">
               <Search size={16} aria-hidden="true" />
               <input ref={settingsSearchRef} id="settings-search" role="searchbox" autoComplete="off" value={settingsQuery}
@@ -1105,7 +1110,9 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
         <LeftSidebarResizeHandle {...resizeHandleProps} />
       </aside>
 
-      <section className="settings-center-main" data-settings-panel={effectiveExtraSection ? effectiveExtraSection.kind : activeTab} ref={contentRef} onScroll={(event) => { if (!(activeTab === "general" && licensesOpen)) pagePositions.current.set(activeTab, event.currentTarget.scrollTop); }} aria-labelledby="settings-page-title">
+      <div className="settings-panel-frame">
+        <div className="settings-panel-toolbar" aria-hidden="true" />
+        <section className="settings-center-main" data-settings-panel={effectiveExtraSection ? effectiveExtraSection.kind : activeTab} ref={contentRef} onScroll={(event) => { if (!(activeTab === "general" && licensesOpen)) pagePositions.current.set(activeTab, event.currentTarget.scrollTop); }} aria-labelledby="settings-page-title">
             {!(activeTab === "general" && licensesOpen) && <div className="settings-page-header"><header className="settings-page-heading">
               <div className="settings-page-heading-copy">
               <div className="settings-page-heading-title-row">
@@ -1269,7 +1276,8 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
               </div>)}
             </div>
           </div>
-      </section>
+        </section>
+      </div>
     </main>
   );
 });

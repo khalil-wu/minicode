@@ -762,6 +762,20 @@ describe("SettingsCenter reasoning effort visibility", () => {
     } finally { window.innerWidth = originalWidth; }
   });
 
+  it.each([false, true])("offers the full-page Back to app link outside the settings category list with rail=%s", withGlobalRail => {
+    useAppStore.setState({ settingsOpen: true, settingsTab: "general", draft: "Unsent chat" });
+    const { container } = render(<SettingsCenter withGlobalRail={withGlobalRail} />);
+    const nav = screen.getByRole("navigation", { name: "设置" });
+    const back = within(nav).getByRole("link", { name: "返回应用" });
+    expect(back.tabIndex).toBe(0);
+    expect(back.closest("[data-settings-nav-scroll-container]")).toBeNull();
+    expect(back.querySelector('[data-source-icon="arrow-left-lg-light-16"]')).toBeTruthy();
+    expect(container.querySelector(".settings-panel-toolbar + .settings-center-main")).toBeTruthy();
+    fireEvent.change(within(nav).getByRole("searchbox"), { target: { value: "通知" } });
+    fireEvent.click(back);
+    expect(useAppStore.getState()).toMatchObject({ settingsOpen: false, draft: "Unsent chat" });
+  });
+
   it("allows nonmodal settings focus to reach the rail and preserves explicit navigation", async () => {
     useAppStore.setState({ settingsOpen: false, draft: "Retained workspace draft" });
     render(<><button onClick={() => useAppStore.getState().toggleSettings()}>Open settings</button>
@@ -5254,7 +5268,7 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
     view.unmount();
   });
 
-  it("AUDIT261204-W8VIS-05 & W8VIS-10: aligns the transparent 32px search pill, default slate settings rhythm, and reduced motion", async () => {
+  it("AUDIT261204-W8VIS-05 & W8VIS-10: aligns the transparent 32px search pill, installed full-page settings rhythm, and reduced motion", async () => {
     const { readFileSync } = await import("node:fs");
     const { resolve } = await import("node:path");
     const settingsCss = readFileSync(resolve(process.cwd(), "src.v2/overlays/SettingsCenter.css"), "utf8");
@@ -5262,12 +5276,13 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
 
     expect(settingsCss).toMatch(/\.settings-workspace\s+\.settings-search,\s*\.settings-workspace-search\s*\{[^}]*height:\s*32px;[^}]*gap:\s*8px;[^}]*padding:\s*0 12px;[^}]*border:\s*1px solid var\(--app-color-border-heavy,[^;]+;[^}]*background:\s*transparent;/s);
     expect(settingsCss).not.toMatch(/\.settings-workspace\s+\.settings-search:focus-within|\.settings-workspace\s+\.settings-search:has\(input/);
-    expect(settingsCss).toMatch(/\.settings-workspace:not\(\.models-accounts-workspace\)\s*>\s*\.settings-center-main\s*>\s*\.settings-center-content\s*\{[^}]*width:\s*min\(48rem,\s*100%\);[^}]*padding:\s*var\(--padding-panel\);/s);
-    expect(settingsCss).toMatch(/\.settings-workspace:not\(\.models-accounts-workspace\)\s*>\s*\.settings-center-main\s*>\s*\.settings-page-header\s*\{[^}]*padding-top:\s*16px;[^}]*margin-bottom:\s*0;/s);
-    expect(settingsCss).toMatch(/\.settings-center\s*>\s*\.settings-center-main\s*\{[^}]*scrollbar-width:\s*thin;/s);
-    expect(settingsCss).toMatch(/\[data-settings-layout="classic"\]\s*>\s*\.settings-center-main\s*>\s*\.settings-page-header\s*\{[^}]*padding-top:\s*calc\(46px \+ var\(--padding-panel\)\);[^}]*margin-bottom:\s*32px;/s);
-    expect(settingsCss).toMatch(/\.settings-workspace:not\(\.models-accounts-workspace\)\s*>\s*\.settings-center-main\s*>\s*\.settings-page-header\s*>\s*\.settings-page-heading\s*\{[^}]*width:\s*min\(48rem,\s*100%\);[^}]*padding-inline:\s*var\(--padding-panel\);/s);
-    expect(settingsCss).toMatch(/\.settings-workspace:not\(\.models-accounts-workspace\)\s*>\s*\.settings-center-main\s*>\s*\.settings-page-header\s*>\s*\.settings-page-heading\s+h1\s*\{[^}]*font-size:\s*var\(--text-xl\);[^}]*font-weight:\s*var\(--fw-medium\);[^}]*line-height:\s*1\.2;[^}]*letter-spacing:\s*inherit;/s);
+    expect(settingsCss).toMatch(/\.settings-panel-toolbar\s*\{[^}]*flex:\s*0 0 46px;[^}]*-webkit-app-region:\s*drag;/s);
+    expect(settingsCss).toMatch(/\.settings-panel-frame\s*>\s*\.settings-center-main\s*\{[^}]*scrollbar-width:\s*thin;/s);
+    expect(settingsCss).toMatch(/\.settings-panel-frame\s*>\s*\.settings-center-main:not\(:has\([^{}]+\)\)\s*\{[^}]*padding:\s*var\(--padding-panel\);/s);
+    expect(settingsCss).toMatch(/\.settings-panel-frame\s+\.settings-page-header\s*\{[^}]*padding:\s*0;[^}]*margin-bottom:\s*32px;/s);
+    expect(settingsCss).toMatch(/\.settings-panel-frame\s+\.settings-page-header\s*>\s*\.settings-page-heading\s*\{[^}]*width:\s*min\(48rem,\s*100%\);[^}]*padding-inline:\s*0;/s);
+    expect(settingsCss).toMatch(/\.settings-panel-frame\s+\.settings-center-content\s*\{[^}]*width:\s*min\(48rem,\s*100%\);[^}]*padding:\s*0;/s);
+    expect(settingsCss).toMatch(/\.settings-panel-frame\s+\.settings-page-heading\s+h1\s*\{[^}]*font-size:\s*var\(--text-heading-lg\);[^}]*font-weight:\s*400;[^}]*line-height:\s*1\.2;[^}]*letter-spacing:\s*inherit;/s);
     expect(settingsCss).toContain('html[data-reduced-motion="true"] .settings-workspace .settings-search');
 
     expect(appearanceColorsCss).toContain('html[data-reduced-motion="true"] .appearance-colors-advanced > summary > svg');
