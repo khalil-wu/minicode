@@ -7,6 +7,7 @@ import {
   type PluginViewerCatalog,
 } from "../lib/plugin-viewer-preferences";
 import {
+  clearPluginViewerCatalogCache,
   fetchPluginViewerCatalog,
   getCachedPluginViewerCatalog,
   usePluginViewerPreferences,
@@ -65,7 +66,9 @@ export function usePluginViewerCatalog(hostId: string, enabled = true): PluginVi
       if (result?.type !== "command.result" || result.replayed || !viewerRegistryCommands.has(result.command)) return;
       if (result.conversation_id !== "" || typeof result.workspace_root !== "string"
         || !workspaceRootsEqual(result.workspace_root, workspaceRoot ?? "")) return;
-      if (commandResultSucceeded(result)) refetch();
+      if (!commandResultSucceeded(result)) return;
+      clearPluginViewerCatalogCache(hostId, workspaceRoot);
+      refetch();
     });
   }, [draft, enabled, hostId, refetch, workspaceRoot]);
 

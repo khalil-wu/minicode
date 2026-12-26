@@ -378,6 +378,14 @@ describe("FileTypeHandlersTab UI & persistence", () => {
       viewers = [BETA_VIEWER];
       emit({ command: "mcp.add" });
       expect(await screen.findByRole("menuitemradio", { name: "Sheet Beta" })).toBeTruthy();
+      viewers = [];
+      load.mockRejectedValueOnce(new Error("registry offline"));
+      emit({ command: "mcp.remove" });
+      expect((await screen.findByRole("alert")).textContent).toContain("文件处理程序加载失败");
+      expect(screen.queryByRole("menuitemradio", { name: "Sheet Beta" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "重试" }));
+      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+      expect(screen.getAllByRole("menuitemradio")).toHaveLength(1);
       expect(stub.preferences.set).not.toHaveBeenCalled();
     } finally {
       panel.unmount();
