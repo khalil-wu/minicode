@@ -15,6 +15,28 @@ const actions = (changes: boolean): NewTabAction[] => [
 ];
 afterEach(() => { vi.useRealTimers(); cleanup(); localStorage.removeItem("minicode.newTab.clicks"); localStorage.removeItem("minicode.newTab.pins"); });
 
+it("uses the full panel height to position shortcuts and leaves overlay space inside the content column", () => {
+  const style = document.createElement("style");
+  style.textContent = fs.readFileSync(path.join(process.cwd(), "src.v2/shell/NewTabPage.css"), "utf8");
+  document.head.appendChild(style);
+  try {
+    render(<div id="root"><NewTabPage actions={actions(false)} onSelect={vi.fn()} /></div>);
+    const css = (selector: string) => getComputedStyle(document.querySelector<HTMLElement>(selector)!);
+    expect(parseFloat(css("[data-new-tab-scroll-root]").paddingBottom || "0")).toBe(0);
+    const column = css(".mc-new-tab-content");
+    expect(column.paddingTop).toContain("25cqh");
+    expect(column.paddingTop).toContain("--right-panel-composer-overlay-top-reserve");
+    expect(column.paddingBottom).toContain("--right-panel-composer-overlay-reserve");
+    expect(column.gap).toBe("32px");
+    expect(css(".mc-new-tab-section").gap).toBe("12px");
+    expect(css(".mc-new-tab-grid").gap).toBe("8px");
+    expect(css(".mc-new-tab-card").minHeight).toBe("88px");
+    expect(css(".mc-new-tab-section-header > button").borderRadius).toBe("10px");
+  } finally {
+    style.remove();
+  }
+});
+
 it("shows the Codex default four shortcuts and drops review without changes", () => {
   expect(newTabShortcuts(actions(true), Date.now()).map(action => action.id)).toEqual(["sidechat", "diff", "terminal", "files"]);
   expect(newTabShortcuts(actions(false), Date.now()).map(action => action.id)).toEqual(["sidechat", "terminal", "files", "browser"]);
