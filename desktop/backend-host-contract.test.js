@@ -1486,3 +1486,15 @@ sys.stdout.buffer.write(out.getvalue())`,
     sourceBytesBase64 = host.exportSession({ sessionId: session.sessionId }).dataBase64;
   }
 });
+
+test("FE-006 keeps numeric source text from a renderer-provided initial sheet until edited", (t) => {
+  const host = require("./artifact-session-host").createArtifactSessionHost();
+  t.after(() => host.dispose());
+  const { sessionId } = host.createSession({ artifactType: "spreadsheet", initialState: {
+    sheets: [{ id: "sheet-1", cells: { A1: { value: 123, numericSourceText: "00123" } } }],
+  } });
+  const read = () => Buffer.from(host.exportSession({ sessionId, format: "csv" }).dataBase64, "base64").toString();
+  assert.equal(read(), "00123\n");
+  host.applyOps({ sessionId, ops: [{ type: "cell.set", cell: "A1", value: 123 }] });
+  assert.equal(read(), "123\n");
+});

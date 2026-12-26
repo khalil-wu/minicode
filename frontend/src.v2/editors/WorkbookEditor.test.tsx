@@ -44,6 +44,25 @@ describe("WorkbookEditor parity (FE-004, FE-005, FE-006)", () => {
     }
   });
 
+  it("keeps unedited numeric text when exporting a browser CSV, including after styling", async () => {
+    const { snapshot: { sessionId } } = await artifactSessionClient.create({
+      artifactType: "spreadsheet", sourceFormat: "csv",
+      sourceBytesBase64: btoa("00123,9007199254740993,1.00,=C1+2"),
+    });
+    try {
+      await artifactSessionClient.applyOps(sessionId, [{ type: "cell.style", cell: "A1", style: { bold: false } }]);
+      const download = async () => atob((await artifactSessionClient.exportSession(sessionId, "csv")).dataBase64);
+      expect(await download()).toBe("00123,9007199254740993,1.00,3\n");
+      await artifactSessionClient.applyOps(sessionId, [
+        { type: "cell.set", cell: "A1", value: 123 }, { type: "cell.clear", cell: "B1" },
+        { type: "cell.set", cell: "C1", value: 4 },
+      ]);
+      expect(await download()).toBe("123,,4,6\n");
+    } finally {
+      await artifactSessionClient.close(sessionId);
+    }
+  });
+
   it.each(["", "YmFk"])("keeps invalid Office input %j out of the editor", async (sourceBytesBase64) => {
     const onClose = vi.fn();
     render(<WorkbookEditor filePath="/repo/broken.xlsx" sourceBytesBase64={sourceBytesBase64} onClose={onClose} />);
