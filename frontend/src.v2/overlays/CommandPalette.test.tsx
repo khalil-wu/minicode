@@ -727,6 +727,172 @@ describe("CommandPalette pending user action guard", () => {
     }
   });
 
+  it("cancels pending file searches on scope changes and keeps chat shortcuts out of other scopes", () => {
+    const runtime = window.__MINICODE_RUNTIME__;
+    const previous = useAppStore.getState();
+    const requestConversationSwitch = vi.fn();
+    window.__MINICODE_RUNTIME__ = { ...runtime, desktop: {
+      ...runtime?.desktop, platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+    } as never };
+    try {
+      useAppStore.setState({
+        workingDirectory: "/repo", conversationId: null, commandPaletteInitialQuery: "",
+        conversations: ["one", "two"].map(id => ({ id, title: id, updatedAt: "2026-10-31" })),
+        shortcutBindings: resolveShortcutKeymap([], "tabs"), requestConversationSwitch,
+      });
+      render(<CommandPalette />);
+      const input = screen.getByRole("combobox");
+      const select = (name: string) => fireEvent.click(screen.getByRole("tab", { name }));
+      select("文件");
+      expect(screen.getByText("正在搜索…")).toBeTruthy();
+      select("全部");
+      expect(screen.queryByText("正在搜索…")).toBeNull();
+      const mac = /Mac/i.test(navigator.platform);
+      fireEvent.keyDown(input, { key: "2", code: "Digit2", ctrlKey: mac, altKey: !mac });
+      expect(requestConversationSwitch).not.toHaveBeenCalled();
+      select("操作");
+      fireEvent.keyDown(input, { key: "2", code: "Digit2", ctrlKey: mac, altKey: !mac });
+      expect(requestConversationSwitch).not.toHaveBeenCalled();
+      expect(screen.getByRole("combobox")).toBe(input);
+      select("文件");
+      act(() => useAppStore.setState({ workingDirectory: "/changed" }));
+      expect(screen.getByRole("button", { name: "changed" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "repo" })).toBeNull();
+    } finally {
+      window.__MINICODE_RUNTIME__ = runtime;
+      useAppStore.setState(previous);
+    }
+  });
+
+  describe("desktop workspace search", () => {
+    const select = (name: string) => fireEvent.click(screen.getByRole("tab", { name }));
+    const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    const requests: { url: URL; signal: AbortSignal; reply: (payload: unknown) => void }[] = [];
+    const pickDirectory = vi.fn<() => Promise<string | null>>();
+
+    beforeEach(() => {
+      const runtime = window.__MINICODE_RUNTIME__;
+      const previous = useAppStore.getState();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      requests.length = 0;
+      const fetch = vi.spyOn(globalThis, "fetch").mockImplementation((input, init) =>
+        new Promise(resolve => requests.push({
+          url: new URL(String(input)), signal: init!.signal!,
+          reply: payload => resolve(new Response(JSON.stringify(payload))),
+        })));
+      window.__MINICODE_RUNTIME__ = { desktop: {
+        platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" }, pickDirectory,
+      } as never };
+      useAppStore.setState({ commandPaletteInitialQuery: "", workingDirectory: "/repo",
+        conversationId: "first", pendingConversationSwitchId: null, isConnected: true });
+      const view = render(<CommandPalette />);
+      return () => {
+        view.unmount();
+        fetch.mockRestore();
+        vi.useRealTimers();
+        window.__MINICODE_RUNTIME__ = runtime;
+        useAppStore.setState(previous);
+      };
+    });
+
+    it("cancels the file debounce and ignores a late response after returning to All", async () => {
+      select("文件");
+      await advance(99);
+      select("全部");
+      await advance(100);
+      expect(requests).toHaveLength(0);
+      select("文件");
+      fireEvent.change(screen.getByRole("combobox"), { target: { value: "stale" } });
+      await advance(100);
+      expect(requests).toHaveLength(1);
+      select("全部");
+      fireEvent.change(screen.getByRole("combobox"), { target: { value: "" } });
+      expect(requests[0].signal.aborted).toBe(true);
+      await act(async () => requests[0].reply({ results: [{ path: "stale.md" }] }));
+      expect(screen.queryByText("正在搜索…")).toBeNull();
+      expect(screen.getByRole("option", { name: /新聊天/ })).toBeTruthy();
+      select("文件");
+      expect(screen.queryByRole("option", { name: /stale.md/ })).toBeNull();
+    });
+
+    it("does not send an empty file query after the debounce", async () => {
+      select("文件");
+      await advance(100);
+      expect(requests).toHaveLength(0);
+      expect(screen.queryByText("正在搜索…")).toBeNull();
+    });
+
+    it("keeps chat search errors and requests out of the Code file scope", async () => {
+      act(() => useAppStore.setState({ appMode: "code" }));
+      select("文本");
+      fireEvent.change(screen.getByRole("combobox"), { target: { value: "needle" } });
+      await advance(200);
+      expect(bodySearchRequest).not.toHaveBeenCalled();
+      act(() => useAppStore.setState({ isConnected: false }));
+      expect(screen.queryByRole("alert")).toBeNull();
+      await act(async () => requests[0].reply({ files: [] }));
+      expect(screen.queryByText("正在搜索…")).toBeNull();
+    });
+
+    it.each(["文本", "代码"])("keeps %s loading across a disconnect and reconnect until its own response", async scope => {
+      select(scope);
+      fireEvent.change(screen.getByRole("combobox"), { target: { value: "needle" } });
+      await advance(150);
+      expect(requests[0].url.pathname).toBe("/api/workspace/browser-search-content");
+      for (const isConnected of [false, true]) {
+        act(() => useAppStore.setState({ isConnected }));
+        expect(screen.getByText("正在搜索…")).toBeTruthy();
+        expect(within(screen.getByRole("listbox")).queryByText(/没有匹配结果/)).toBeNull();
+        expect(requests[0].signal.aborted).toBe(false);
+      }
+      await act(async () => requests[0].reply({ files: [
+        { path: "src/result.ts", matches: [{ line: 4, column: 1, snippet: "needle" }] },
+      ] }));
+      expect(screen.getByText("src/result.ts:4")).toBeTruthy();
+      expect(screen.queryByText("正在搜索…")).toBeNull();
+      expect(requests).toHaveLength(1);
+    });
+
+    it("invalidates the picked folder and in-flight results when the chat or workspace changes", async () => {
+      select("文件");
+      fireEvent.change(screen.getByRole("combobox"), { target: { value: "md" } });
+      pickDirectory.mockResolvedValueOnce("/repo/sub");
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "repo" })); });
+      await advance(100);
+      expect(requests[0].url.searchParams.get("browser_root")).toBe("/repo/sub");
+      act(() => useAppStore.setState({ conversationId: "second" }));
+      expect(requests[0].signal.aborted).toBe(true);
+      expect(screen.getByRole("button", { name: "repo" })).toBeTruthy();
+      await advance(100);
+      expect(requests[1].url.searchParams.get("conversation_id")).toBe("second");
+      await act(async () => requests[1].reply({ results: [{ path: "current.md" }] }));
+      await act(async () => requests[0].reply({ results: [{ path: "late.md" }] }));
+      expect(screen.getByRole("option", { name: /current.md/ })).toBeTruthy();
+      expect(screen.queryByRole("option", { name: /late.md/ })).toBeNull();
+      act(() => useAppStore.setState({ workingDirectory: "/another" }));
+      expect(screen.queryByRole("option", { name: /current.md/ })).toBeNull();
+      await advance(100);
+      expect(requests[2].url.searchParams.get("browser_root")).toBe("/another");
+    });
+
+    it("restarts a text query on a host-only runtime change", async () => {
+      select("文本");
+      fireEvent.change(screen.getByRole("combobox"), { target: { value: "needle" } });
+      await advance(150);
+      const remoteHost = { id: "ssh-lab", displayName: "Lab", kind: "ssh" as const,
+        platform: "linux", home: "/home/lab", generation: "1" };
+      window.__MINICODE_RUNTIME__!.remoteHost = remoteHost;
+      act(() => { window.dispatchEvent(new CustomEvent("minicode:runtime-updated", { detail: { remoteHost } })); });
+      expect(requests[0].signal.aborted).toBe(true);
+      await advance(150);
+      expect(requests).toHaveLength(2);
+      await act(async () => requests[0].reply({ files: [] }));
+      expect(screen.getByText("正在搜索…")).toBeTruthy();
+      await act(async () => requests[1].reply({ files: [] }));
+      expect(screen.queryByText("正在搜索…")).toBeNull();
+    });
+  });
+
   it("reveals only recent files for the active desktop owner and opens the selection in the workspace viewer", () => {
     const runtime = window.__MINICODE_RUNTIME__;
     const prev = useAppStore.getState();
@@ -916,7 +1082,7 @@ describe("CommandPalette pending user action guard", () => {
     }
   });
 
-  it("executes recent-conversation numbered shortcuts according to platform/target config without breaking filtering or modal guards", () => {
+  it.each(["cowork", "code"] as const)("executes only visible recent-conversation numbered shortcuts in %s across platforms and target configs", appMode => {
     const platformSpy = vi.spyOn(navigator, "platform", "get");
     const originalSwitch = useAppStore.getState().requestConversationSwitch;
     const requestSwitch = vi.fn();
@@ -937,6 +1103,7 @@ describe("CommandPalette pending user action guard", () => {
           runtimeSession: null,
           slashCommands: [],
           draft: "Keep shortcut draft",
+          appMode,
           primaryNumberShortcutTarget: scenario.target,
           shortcutBindings: resolveShortcutKeymap([], scenario.target),
           conversationId: "conv-current",
@@ -972,6 +1139,11 @@ describe("CommandPalette pending user action guard", () => {
 
         // Clearing filter restores numbered shortcut execution for the exact conversation ID.
         fireEvent.change(input, { target: { value: "" } });
+        fireEvent.click(screen.getByRole("tab", { name: "命令" }));
+        fireEvent.keyDown(input, scenario.pressValid);
+        expect(requestSwitch).not.toHaveBeenCalled();
+        expect(useAppStore.getState().commandPaletteOpen).toBe(true);
+        fireEvent.click(screen.getByRole("tab", { name: "聊天" }));
         fireEvent.keyDown(input, scenario.pressValid);
         expect(requestSwitch).toHaveBeenCalledExactlyOnceWith("conv-2");
         expect(useAppStore.getState().commandPaletteOpen).toBe(false);
