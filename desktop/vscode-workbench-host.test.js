@@ -3832,7 +3832,7 @@ test("an invalid saved authority fails without silently replacing recovery ident
   assert.equal(f.processes.length, 1);
 });
 
-function createSourceCloseHarness({ confirmBeforeClose = "keyboardOnly", shutdownReason = 2, dataLossVeto = null, beforeUnloadHook = null, flushHook = null, armHook = null } = {}) {
+function createSourceCloseHarness({ confirmBeforeClose = "keyboardOnly", shutdownReason = 2, dataLossVeto = null, beforeUnloadHook = null, flushHook = null, armHook = null, resolveHostHook = null } = {}) {
   const state = {
     confirmBeforeClose,
     shutdownReason,
@@ -3842,7 +3842,11 @@ function createSourceCloseHarness({ confirmBeforeClose = "keyboardOnly", shutdow
     handleExpectedShutdownCalls: [],
     beforeUnloadVetoes: 0,
     closeDispatches: 0,
+    onBeforeUnloadWraps: 0,
     window: {},
+  };
+  let currentOnBeforeUnload = function onBeforeUnload(event) {
+    if (this.hasShutdownVeto()) event.preventDefault();
   };
   const lifecycleService = {
     shutdownReason: undefined,
@@ -3863,9 +3867,8 @@ function createSourceCloseHarness({ confirmBeforeClose = "keyboardOnly", shutdow
       if (state.dataLossVeto) fire(true, state.dataLossVeto);
       return vetoed;
     },
-    onBeforeUnload(event) {
-      if (this.hasShutdownVeto()) event.preventDefault();
-    },
+    get onBeforeUnload() { return currentOnBeforeUnload; },
+    set onBeforeUnload(fn) { state.onBeforeUnloadWraps += 1; currentOnBeforeUnload = fn; },
     async withExpectedShutdown(reason) {
       this.shutdownReason = reason;
       state.flushes.push(reason);
@@ -3909,7 +3912,10 @@ function createSourceCloseHarness({ confirmBeforeClose = "keyboardOnly", shutdow
           if (request?.commitOriginalState === true) await lifecycleService.withExpectedShutdown(1);
           return true;
         }
-        if (handlers.has(id)) return handlers.get(id)({ get: () => layout }, ...args);
+        if (handlers.has(id)) {
+          if (id.startsWith("_minicode.resolveHostService.") && resolveHostHook) await resolveHostHook(state);
+          return handlers.get(id)({ get: () => layout }, ...args);
+        }
         throw new Error("Unknown command: " + id);
       },
     },
@@ -4095,6 +4101,45 @@ test("cancelled, timed-out, or owner-changed Code closes never leak Api or armed
   assert.equal(timedOutArm.state.window.__minicodeBeforeUnloadScope?.token, null, "late arm completion must respect cancelled token");
   assert.equal(timedOutArm.triggerDirectBeforeUnload(), true, "subsequent non-host beforeunload still confirms after arm timeout");
   assert.deepEqual(timedOutArm.state.vetoes, ["veto.confirmBeforeClose"]);
+
+  // E. First arm stalls inside host resolution and times out; immediate retry installs closure and hits native veto,
+  //    then stale first arm resolves late -> must reuse installed closure (single wrap), keep cancelled token,
+  //    never clobber state or re-arm, and leave subsequent non-host beforeunload confirming!
+  const staleResolve = deferred(), staleEntered = deferred();
+  let armResolves = 0;
+  const retryRace = createSourceCloseHarness({
+    confirmBeforeClose: "keyboardOnly",
+    shutdownReason: 2,
+    resolveHostHook: async () => {
+      // Call 1 = prepare1, Call 2 = arm1 (stall!), Call 3 = prepare2, Call 4 = arm2 (proceed!)
+      if (++armResolves === 2) { staleEntered.resolve(); await staleResolve.promise; }
+    },
+    beforeUnloadHook: state => { state.dataLossVeto = "veto.backups"; },
+  });
+  const fE = await setup(t, { executeJavaScript: retryRace.executeJavaScript, close: retryRace.close });
+  await fE.show();
+  const firstClose = fE.host.closeWindowSources(fE.owner);
+  await staleEntered.promise;
+  await assert.rejects(firstClose, /did not acknowledge/);
+  assert.equal(retryRace.state.closeDispatches, 0);
+  // Immediately retry while first arm is still suspended inside resolveHostService!
+  assert.equal(await fE.host.closeWindowSources(fE.owner), false, "retry observes real native beforeunload veto");
+  assert.equal(retryRace.state.closeDispatches, 1);
+  assert.equal(retryRace.state.beforeUnloadVetoes, 1);
+  assert.equal(retryRace.state.onBeforeUnloadWraps, 1, "must wrap onBeforeUnload only once");
+  const installedScope = retryRace.state.window.__minicodeBeforeUnloadScope;
+  assert.ok(installedScope);
+  assert.equal(installedScope.token, null);
+  // Now let the timed-out first arm finish AFTER the retry's native veto
+  staleResolve.resolve();
+  await delay(25);
+  assert.equal(retryRace.state.window.__minicodeBeforeUnloadScope, installedScope, "late first arm must reuse installed scope");
+  assert.equal(retryRace.state.onBeforeUnloadWraps, 1, "late first arm must not double-wrap onBeforeUnload");
+  assert.equal(installedScope.token, null, "late first arm must see its cancelled token and not re-arm");
+  assert.equal(retryRace.state.shutdownReason, 2);
+  retryRace.state.dataLossVeto = null;
+  assert.equal(retryRace.triggerDirectBeforeUnload(), true, "subsequent non-host beforeunload still confirms after late arm");
+  assert.deepEqual(retryRace.state.vetoes, ["veto.backups", "veto.confirmBeforeClose"]);
 });
 
 test("Close Workspace claim suppresses web confirmBeforeClose on Cmd+K F while preserving backup vetoes", async t => {

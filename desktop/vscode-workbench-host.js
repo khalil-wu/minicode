@@ -184,19 +184,24 @@ async function scopeSourceBeforeUnload(source, base, key, token) {
       try { host = await source.commands.executeCommand(id); }
       finally { resolver.dispose(); }
     } catch { return false; }
-    const lifecycle = host?.lifecycleService;
-    if (typeof lifecycle?.onBeforeUnload !== "function") return false;
-    const original = lifecycle.onBeforeUnload;
-    state = { token: null, cancelled: new Set() };
-    lifecycle.onBeforeUnload = function (event) {
-      if (state.token === null) return original.call(this, event);
-      state.token = null;
-      const previous = host.shutdownReason;
-      host.shutdownReason = 3;
-      try { return original.call(this, event); }
-      finally { host.shutdownReason = previous; }
-    };
-    window[key] = state;
+    // Re-read after await so a late first arm reuses the already-installed
+    // closure and cancelled-token set instead of double-wrapping or clobbering.
+    state = window[key];
+    if (!state) {
+      const lifecycle = host?.lifecycleService;
+      if (typeof lifecycle?.onBeforeUnload !== "function") return false;
+      const original = lifecycle.onBeforeUnload;
+      state = { token: null, cancelled: new Set() };
+      lifecycle.onBeforeUnload = function (event) {
+        if (state.token === null) return original.call(this, event);
+        state.token = null;
+        const previous = host.shutdownReason;
+        host.shutdownReason = 3;
+        try { return original.call(this, event); }
+        finally { host.shutdownReason = previous; }
+      };
+      window[key] = state;
+    }
   }
   const pendingCancelled = window[key + ":cancelled"];
   if (pendingCancelled) {
