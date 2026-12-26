@@ -79,14 +79,40 @@ async def test_sleep_ws_reconnect_and_reopened_store_keep_completed_sleeps(
             assert events[-1]["status"] == ("cancelled" if interrupt else "completed")
             return conv.id, [e for e in events if (e.get("item") or {}).get("type") == "sleep"]
 
+    def resume_interrupted_turn(tid):
+        _state.ws_manager.reset_for_tests()
+        with TestClient(app) as client, live_websocket(client, "sleep-resume") as ws:
+            _receive_until_event(ws, "llm.model.updated")
+            ws.send_json({"type": "conversation.switch", "conversation_id": tid})
+            _receive_until_event(ws, "conversation.switched", conversation_id=tid, is_hydrating=False, max_attempts=100)
+            events = send_user(ws, tid, user_id="resume-user", answer_id="resume-answer", content="Continue after sleep.")
+            wait_idle(client, _state.ws_manager.get_session("sleep-resume"), tid)
+            assert events[-1]["status"] == "completed"
+
     async with http_endpoint(respond) as endpoint:
         _write_phase_settings(settings, workspace, endpoint)
         config = json.loads(settings.read_text())
         config["features"]["sleep_tool"] = {"mode": "always_on"}
         settings.write_text(json.dumps(config))
         tid, events = await asyncio.to_thread(run_turn)
+        assert len(endpoint.requests) == len(durations) + int(not interrupt)
+        restored = ConversationRepository(store).get_conversation(tid).transcript[-1]
+        if interrupt:
+            await asyncio.to_thread(resume_interrupted_turn, tid)
+            assert len(endpoint.requests) == len(durations) + 1
+            # The desktop retains only completed sleep items. Responses still
+            # needs one output for each call, even when the call ID repeats.
+            inputs = endpoint.requests[-1].body["input"]
+            replay = [item for item in inputs if item.get("call_id") == "sleep1"]
+            assert [item["type"] for item in replay] == ["function_call", "function_call_output"] * len(durations)
+            assert tuple(json.loads(item["arguments"])["duration_ms"] for item in replay[::2]) == durations
+            outputs = [item["output"] for item in replay[1::2]]
+            assert all(output.endswith("Sleep completed.") for output in outputs[:-1])
+            assert outputs[-1].startswith("aborted by user after ")
+            users = [json.dumps(item["content"]) for item in inputs if item.get("role") == "user"]
+            assert sum("<turn_aborted>" in content for content in users[:-1]) == 1
+            assert "Continue after sleep." in users[-1]
 
-    assert len(endpoint.requests) == len(durations) + int(not interrupt)
     previous_end = 0
     completed = durations[:-1] if interrupt else durations
     pairs = events[:-1] if interrupt else events
@@ -109,7 +135,6 @@ async def test_sleep_ws_reconnect_and_reopened_store_keep_completed_sleeps(
         assert get_stream_content_blocks(streams[tid]) == [expected]
         if event["type"] == "item.completed":
             persisted = [expected]
-    restored = ConversationRepository(store).get_conversation(tid).transcript[-1]
     # rollout/src/policy.rs:215,231–245 keeps completed sleeps only. Stopping
     # a later sleep with the same ID must not change the earlier payload.
     assert [block for block in restored["blocks"] if block["type"] == "thread_item"] == persisted
