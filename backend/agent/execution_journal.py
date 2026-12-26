@@ -1093,6 +1093,31 @@ class ExecutionJournal:
         history: list[dict[str, Any]] = []
         start_index = 0
         extension_cursor: dict[str, Any] = {}
+
+        # Codex normalize.rs pairs search outputs separately from functions.
+        # Both can be committed before either tool starts running.
+        pending: set[tuple[str, bool]] = set()
+        claimed: dict[str, bool] = {}
+
+        def call_key(call: dict[str, Any]) -> tuple[str, bool]:
+            return str(call.get("id") or "").strip(), call.get("native_type") == "tool_search_call"
+
+        def call_keys(message: dict[str, Any]) -> set[tuple[str, bool]]:
+            return {call_key(call) for call in message.get("tool_calls") or []
+                    if isinstance(call, dict) and call.get("id")}
+
+        def consume_result(call_id: str, result: dict[str, Any]) -> bool:
+            # Cancellation may omit the typed output. Only one claim per
+            # wire ID can be open in the journal at any given time.
+            search = claimed.pop(call_id, result.get("tool_search_output") is not None)
+            key = (call_id, search)
+            if key not in pending and not search:
+                key = (call_id, True)  # legacy untyped search result
+            if key not in pending:
+                return False
+            pending.remove(key)
+            return True
+
         # A context snapshot is a typed replacement item, not a second store.
         # Start from the newest replacement and apply later append-only facts.
         # This preserves opaque provider items, signatures, encrypted
@@ -1109,23 +1134,14 @@ class ExecutionJournal:
                 for item in snapshot_history
                 if isinstance(item, dict)
             ]
-            pending_tool_call_ids: set[str] = set()
             for item in history:
-                if str(item.get("role") or "") == "assistant":
-                    for tool_call in item.get("tool_calls") or []:
-                        if isinstance(tool_call, dict):
-                            call_id = str(tool_call.get("id") or "").strip()
-                            if call_id:
-                                pending_tool_call_ids.add(call_id)
-                elif str(item.get("role") or "") == "tool":
-                    call_id = str(item.get("tool_call_id") or "").strip()
-                    if call_id:
-                        pending_tool_call_ids.discard(call_id)
+                if item.get("role") == "assistant":
+                    pending.update(call_keys(item))
+                elif item.get("role") == "tool":
+                    consume_result(str(item.get("tool_call_id") or "").strip(), item)
             start_index = index + 1
             extension_cursor = dict(_extension_snapshot_cursor(snapshot))
             break
-        else:
-            pending_tool_call_ids = set()
 
         for event in events[start_index:]:
             payload = event.payload
@@ -1142,12 +1158,11 @@ class ExecutionJournal:
                     continue
                 stamp = message.get("timestamp_ms")
                 existing = next((item for item in reversed(history) if stamp is not None and item.get("role") == "assistant" and item.get("timestamp_ms") == stamp), None)
-                old_ids = {call.get("id") for call in (existing or {}).get("tool_calls", [])}
+                pending.update(call_keys(message) - call_keys(existing or {}))
                 if existing is None:
                     history.append(deepcopy(message))
                 else:
                     existing.update(deepcopy(message))
-                pending_tool_call_ids.update(call["id"] for call in message.get("tool_calls", []) if call.get("id") and call["id"] not in old_ids)
                 continue
             if event.event_type == "user_prompt":
                 content = str(
@@ -1168,12 +1183,7 @@ class ExecutionJournal:
                         message[key] = payload[key]
                 if isinstance(tool_calls, list) and tool_calls:
                     message["tool_calls"] = tool_calls
-                    pending_tool_call_ids.update(
-                        str(tool_call.get("id") or "").strip()
-                        for tool_call in tool_calls
-                        if isinstance(tool_call, dict)
-                        and str(tool_call.get("id") or "").strip()
-                    )
+                    pending.update(call_keys(message))
                 history.append(message)
                 continue
             if event.event_type == "tool_use":
@@ -1182,11 +1192,13 @@ class ExecutionJournal:
                     continue
                 if isinstance(tool_call, dict) and tool_call.get("id"):
                     call_id = str(tool_call["id"]).strip()
-                    if call_id in pending_tool_call_ids:
+                    key = call_key(tool_call)
+                    claimed[call_id] = key[1]
+                    if key in pending:
                         # A streamed provider item already introduced this
                         # call. Update its authorized arguments, not its count.
                         for message in reversed(history):
-                            matched = next((call for call in message.get("tool_calls", []) if call.get("id") == call_id), None)
+                            matched = next((call for call in message.get("tool_calls", []) if call_key(call) == key), None)
                             if matched is not None:
                                 matched.update(deepcopy(tool_call))
                                 break
@@ -1198,11 +1210,11 @@ class ExecutionJournal:
                             "tool_calls": [tool_call],
                         }
                     )
-                    pending_tool_call_ids.add(str(tool_call["id"]).strip())
+                    pending.add(key)
                 continue
             if event.event_type == "tool_result":
                 call_id = str(payload.get("tool_call_id") or payload.get("call_id") or "").strip()
-                if not call_id or call_id not in pending_tool_call_ids:
+                if not call_id or not consume_result(call_id, payload):
                     continue
                 history.append(
                     {
@@ -1217,7 +1229,6 @@ class ExecutionJournal:
                            for field in ("mcp_output", "code_mode_output", "tool_search_output", "history_notes_output", "native_tool_output") if field in payload},
                     }
                 )
-                pending_tool_call_ids.discard(call_id)
                 continue
             if event.event_type == "system":
                 if bool(payload.get("transcript_only")):
