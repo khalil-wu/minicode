@@ -283,7 +283,9 @@ export const SelectMenu = (props: SelectMenuProps) => {
     return () => { active = false; };
   }, [open, settingsSelect, search, multiple, radioMenu, optionSelector]);
   useEffect(() => {
-    if (!open) return;
+    // Desktop settings menus focus on open only. A preference refresh can
+    // rebuild their options after a blur without moving focus off the body.
+    if (!open || settingsMenu) return;
     let active = true;
     queueMicrotask(() => {
       if (!active || !menuRef.current) return;
@@ -295,7 +297,7 @@ export const SelectMenu = (props: SelectMenuProps) => {
       (selectedOption ?? first ?? menuRef.current).focus({ preventScroll: true });
     });
     return () => { active = false; };
-  }, [open, options, search, multiple, radioMenu, optionSelector]);
+  }, [open, options, search, multiple, radioMenu, optionSelector, settingsMenu]);
 
   const openMenu = (keyboard = false) => {
     if (effectiveDisabled || !visible) return;
