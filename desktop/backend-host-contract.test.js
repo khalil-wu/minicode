@@ -1458,3 +1458,31 @@ for (const [format, sep] of [["csv", ","], ["tsv", "\t"]]) {
     assert.deepEqual(host.getSession(sessionId), before);
   });
 }
+
+test("FE-004 empty custom-height rows and adjacent blank cells survive XLSX round trips", (t) => {
+  const host = require("./artifact-session-host").createArtifactSessionHost();
+  t.after(() => host.dispose());
+  const artifactType = "spreadsheet";
+  const seed = host.createSession({ artifactType });
+  const bytes = require("node:child_process").execFileSync(process.env.MINICODE_TEST_PYTHON || "python3", ["-c",
+    `import io, re, sys, zipfile
+out = io.BytesIO()
+with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as src, zipfile.ZipFile(out, "w") as dst:
+    for name in src.namelist():
+        data = src.read(name)
+        if name == "xl/worksheets/sheet1.xml":
+            rows = b'<row r="1" ht="30"/><row r="2" ht="42"><c r="A2"/><c r="B2"><v>37</v></c></row><row r="3" ht="22"/>'
+            data = re.sub(b'<sheetData>.*?</sheetData>', b'<sheetData>' + rows + b'</sheetData>', data, flags=re.S)
+        dst.writestr(name, data)
+sys.stdout.buffer.write(out.getvalue())`,
+  ], { input: Buffer.from(host.exportSession({ sessionId: seed.sessionId }).dataBase64, "base64") });
+  let sourceBytesBase64 = bytes.toString("base64");
+  for (let pass = 0; pass < 2; pass++) {
+    const session = host.createSession({ artifactType, sourceBytesBase64 });
+    const sheet = session.state.sheets[0];
+    assert.deepEqual(sheet.rowHeights, { 1: 30, 2: 42, 3: 22 });
+    assert.equal(sheet.cells.B2?.value, 37);
+    assert.equal(sheet.cells.A2?.value ?? null, null);
+    sourceBytesBase64 = host.exportSession({ sessionId: session.sessionId }).dataBase64;
+  }
+});
