@@ -37,3 +37,20 @@ focus. Input descendants, links, buttons, editable/draggable/focusable nodes,
 non-left buttons and already-prevented events retain their original behavior.
 The exact original handler ran in the component host; real MiniCode before
 the port lost focus to the body on the same padding click.
+
+Desktop home composer
+
+Installed 26.1218.51550, webview/assets/c1686baad7bb.css, offsets
+1780205–1780874, supplies the 13px home inset, 20px line, two-line minimum,
+8px input/footer gap, 8px bottom spacing and .5 placeholder opacity.
+628488.403eace152.js uses the home inset for desktop placement. The
+existing project trigger's home presentation omits its disclosure icon.
+The 26.1201 light desktop captures 01–03 and 05 use 28px hit areas on
+the footer and 16px icons. The default send color is blue-500 in sRGB.
+User palettes still supply the accent. Model, voice, permission and
+location availability remain owned by the existing runtime.
+
+The default sidebar row uses text-sm on the button and text-base on its
+inner label, matching mnoz.P and w3cH.j. The title block is centered on
+the remaining space above the 40px project rail. Reference screenshots
+were taken with a 290px sidebar and 80 percent zoom.
