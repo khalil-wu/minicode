@@ -99,12 +99,15 @@ it("keeps unverified agent connections distinct from billing tax ID verification
       <span data-testid="agent-signed-out">{t("未登录")}</span>
       <span data-testid="agent-disabled">{t("已停用")}</span>
       <span data-testid="billing-tax-unverified">{formatMessage({ id: "settings.consumerBilling.taxIdVerification.unverified" })}</span>
+      <span data-testid="security-session-signed-out">{formatMessage({ id: "settings.chatGpt.security.sessions.signedOut" })}</span>
     </>;
   }
   const view = render(<LanguageProvider locale="zh-CN"><StatusFixture /></LanguageProvider>);
   await waitFor(() => expect(getCachedLocaleMessages("zh-CN")).toBe(loadedZh));
   expect(screen.getByTestId("agent-unverified").textContent).toBe("尚未验证");
   expect(screen.getByTestId("billing-tax-unverified").textContent).toBe("验证未通过");
+  expect(screen.getByTestId("agent-signed-out").textContent).toBe("未登录");
+  expect(screen.getByTestId("security-session-signed-out").textContent).toBe("已退出登录");
   expect(screen.getByTestId("agent-error").textContent).toBe("登录验证失败");
   expect(screen.getByTestId("agent-disabled").textContent).toBe("已停用");
   expect(new Set([
@@ -116,7 +119,10 @@ it("keeps unverified agent connections distinct from billing tax ID verification
   view.rerender(<LanguageProvider locale="en-US"><StatusFixture /></LanguageProvider>);
   await waitFor(() => expect(screen.getByTestId("agent-unverified").textContent).toBe("Not verified"));
   expect(screen.getByTestId("billing-tax-unverified").textContent).toBe("Not verified");
+  expect(screen.getByTestId("agent-signed-out").textContent).toBe("Signed out");
+  expect(screen.getByTestId("security-session-signed-out").textContent).toBe("Signed out");
   expect(formatSourceMessage("fr-FR", { id: "settings.consumerBilling.taxIdVerification.unverified" }, undefined, loadedFr)).toBe("Non vérifié");
+  expect(formatSourceMessage("fr-FR", { id: "settings.chatGpt.security.sessions.signedOut" }, undefined, loadedFr)).toBe("Déconnecté");
 });
 
 it("uses all 66 actual native names and searches native, English and current UI labels without accents", () => {

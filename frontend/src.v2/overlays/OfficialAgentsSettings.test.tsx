@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { LanguageProvider, translate } from "../i18n";
+import { LanguageProvider } from "../i18n";
 import { findLocaleCatalog } from "../i18n/locale";
 import { getCachedLocaleMessages, loadLocaleMessages } from "../i18n/locale-loader";
 import { useAppStore } from "../stores";
@@ -731,14 +731,79 @@ it("renders newly added unverified connections as 尚未验证 rather than 验�
     expect(within(newRow).getByText("尚未验证")).toBeTruthy();
     expect(within(newRow).queryByText("验证未通过")).toBeNull();
     expect(within(screen.getByRole("button", { name: "Failed Codex", exact: true })).getByText("登录验证失败")).toBeTruthy();
-    expect(within(screen.getByRole("button", { name: "Signed Out Codex", exact: true })).getByText(translate("zh-CN", "未登录"))).toBeTruthy();
+    const signedOutRow = screen.getByRole("button", { name: "Signed Out Codex", exact: true });
+    expect(within(signedOutRow).getByText("未登录")).toBeTruthy();
+    expect(within(signedOutRow).queryByText("已退出登录")).toBeNull();
     expect(within(screen.getByRole("button", { name: "Disabled Codex", exact: true })).getByText("已停用")).toBeTruthy();
 
     view.rerender(<LanguageProvider locale="en-US"><OfficialAgentsSettings active /></LanguageProvider>);
     await waitFor(() => expect(within(screen.getByRole("button", { name: "New Codex", exact: true })).getByText("Not verified")).toBeTruthy());
+    expect(within(screen.getByRole("button", { name: "Signed Out Codex", exact: true })).getByText("Signed out")).toBeTruthy();
   } finally {
     vi.unstubAllGlobals();
     document.documentElement.lang = "";
     document.documentElement.dir = "";
   }
+});
+
+it("disables backend-rejected actions for disabled connections while keeping enable, edit, uninstall, and remove available", async () => {
+  const disabledConn = {
+    ...connection,
+    id: "disabled-1",
+    name: "Disabled Account",
+    enabled: false,
+    state: "disabled" as const,
+    can_run: false,
+    error: "Previous probe failed",
+    runtime: { available: true, version: "1.2.3", path: "/usr/local/bin/fixture", managed_installed: true, managed_size_bytes: 1024 * 1024 },
+    auth: {
+      status: "signed_out" as const,
+      message: "Official session expired",
+      methods: [{ id: "env-m", name: "Env", type: "env_var" as const, env_var_names: ["FIXTURE_TOKEN"] }],
+    },
+  };
+  fixture.fetch.mockResolvedValue(response({
+    providers: [{ ...providers[0], login_mode: "browser" as const }],
+    connections: [disabledConn],
+  }));
+  render(<OfficialAgentsSettings active />);
+  const row = await screen.findByRole("button", { name: "Disabled Account", exact: true });
+  expect(row.getAttribute("aria-expanded")).toBe("false");
+  expect(screen.getByRole("button", { name: "验证连接" })).toHaveProperty("disabled", true);
+  fireEvent.click(row);
+  expect(screen.getByRole("button", { name: "登录", exact: true })).toHaveProperty("disabled", true);
+  expect(screen.getByRole("button", { name: "验证连接" })).toHaveProperty("disabled", true);
+  const envInput = screen.getByLabelText("FIXTURE_TOKEN") as HTMLInputElement;
+  expect(envInput.disabled).toBe(true);
+  expect(screen.getByRole("button", { name: "保存并验证" })).toHaveProperty("disabled", true);
+  fireEvent.keyDown(envInput, { key: "Enter" });
+  expect(writes()).toHaveLength(0);
+  // Actions allowed by backend while disabled remain interactive
+  expect(screen.getByRole("switch", { name: "启用 Disabled Account" })).toHaveProperty("disabled", false);
+  expect(screen.getByRole("button", { name: "编辑", exact: true })).toHaveProperty("disabled", false);
+  expect(screen.getByRole("button", { name: /卸载运行时/ })).toHaveProperty("disabled", false);
+  expect(screen.getByRole("button", { name: "移除 Disabled Account", exact: true })).toHaveProperty("disabled", false);
+});
+
+it("also disables logout on a disabled signed-in connection because backend launch_spec rejects disabled rows", async () => {
+  const disabledSignedIn = {
+    ...connection,
+    id: "disabled-signed-in",
+    name: "Disabled Signed In",
+    enabled: false,
+    state: "disabled" as const,
+    can_run: false,
+    runtime: { available: true, version: "1.2.3", path: "/usr/local/bin/fixture" },
+    auth: { status: "signed_in" as const, label: "user@example.com", supports_logout: true },
+  };
+  fixture.fetch.mockResolvedValue(response({
+    providers: [{ ...providers[0], login_mode: "browser" as const }],
+    connections: [disabledSignedIn],
+  }));
+  render(<OfficialAgentsSettings active />);
+  const row = await screen.findByRole("button", { name: "Disabled Signed In", exact: true });
+  fireEvent.click(row);
+  expect(screen.getByRole("button", { name: "退出登录" })).toHaveProperty("disabled", true);
+  expect(screen.getByRole("button", { name: "验证连接" })).toHaveProperty("disabled", true);
+  expect(writes()).toHaveLength(0);
 });
