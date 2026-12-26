@@ -3276,6 +3276,7 @@ describe("SidebarRight diagnostics", () => {
 
     act(() => useAppStore.getState().setRightStackTab("diff"));
     act(() => useAppStore.getState().setRightStackTab("sidechat"));
+    await act(async () => { await vi.dynamicImportSettled(); });
     expect(await screen.findByRole("textbox", { name: "侧边对话消息" })).toBeTruthy();
 
     const diffTab = screen.getByRole("tab", { name: "打开变更" });
@@ -3310,7 +3311,18 @@ describe("SidebarRight diagnostics", () => {
     await waitFor(() => expect(screen.queryByRole("tab", { name: "打开侧边聊天" })).toBeNull());
 
     fireEvent.click(screen.getByRole("button", { name: "新建标签页" }));
-    fireEvent.click(await screen.findByRole("button", { name: /侧边聊天/ }));
+    // A queued adjacent-tab activation from the close must not take the new tab back.
+    await act(async () => { await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve())); });
+    expect(useAppStore.getState().rightStackTab).toBe("newtab");
+    const shortcut = await screen.findByRole("button", { name: /侧边聊天/ });
+    const icon = shortcut.querySelector('svg[data-source-icon="plus-chat-bubble-right-light-16"]');
+    expect(icon?.getAttribute("viewBox")).toBe("0 0 16 16");
+    const paths = icon!.querySelectorAll("path");
+    expect(paths).toHaveLength(2);
+    expect(paths[0].getAttribute("d")).toMatch(/^M8 5\.3c0\.2875 /);
+    expect(paths[1].getAttribute("d")).toMatch(/^M8 1\.8125c3\.575 /);
+    fireEvent.click(paths[0]);
+    expect(useAppStore.getState().rightStackTab).toBe("sidechat");
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "侧边对话消息" })));
   });
 
