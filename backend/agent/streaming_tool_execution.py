@@ -30,10 +30,10 @@ class StreamingToolExecution:
     def __init__(self, owner: Any, iteration_id: str) -> None:
         self.owner = owner
         self.iteration_id = iteration_id
-        self.calls: dict[str, Any] = {}
+        self.calls: dict[tuple[str, bool], Any] = {}
         self.history_message = None
         self.tasks: list[asyncio.Task] = []
-        self._reads: list[asyncio.Task] = []
+        self._reads: dict[str, asyncio.Task] = {}
         self._write: asyncio.Task | None = None
         self._slots = asyncio.Semaphore(_parallel_tool_concurrency(1_000_000))
         self._events: asyncio.Queue = asyncio.Queue(maxsize=64)
@@ -56,13 +56,16 @@ class StreamingToolExecution:
         retained = []
         for item in items:
             kind = item.get("type")
-            if kind in {"function_call", "custom_tool_call"}:
-                if str(item.get("call_id") or item.get("id") or "") not in self.calls:
+            if kind in {"function_call", "custom_tool_call"} or (
+                kind == "tool_search_call" and item.get("execution", "client") == "client"
+            ):
+                call_id = str(item.get("call_id") or item.get("id") or "")
+                if (call_id, kind == "tool_search_call") not in self.calls:
                     continue
             elif kind == "anthropic_message":
                 item = {**item, "content": [
                     block for block in item["content"]
-                    if block.get("type") != "tool_use" or block.get("id") in self.calls
+                    if block.get("type") != "tool_use" or (block.get("id"), False) in self.calls
                 ]}
             retained.append(item)
         return retained
@@ -70,14 +73,15 @@ class StreamingToolExecution:
     async def submit(self, calls: list[Any], stream_state: Any, stream_text: Any, tracker: Any,
                      *, defer_dispatch: bool = False) -> None:
         for call in calls:
-            previous = self.calls.get(call.id)
+            key = (call.id, call.native_type == "tool_search_call")
+            previous = self.calls.get(key)
             if previous is not None:
                 if previous.name != call.name or previous.arguments != call.arguments:
                     raise ValueError(f"Provider changed committed tool call {call.id}")
                 continue
             owner = self.owner
             prepared = prepare_tool_transition(state=owner.agent_state, tool_calls=[call], tool_registry=owner.tool_registry, tool_context=owner.tool_context).tool_calls[0]
-            self.calls[call.id] = deepcopy(call)
+            self.calls[key] = deepcopy(call)
             stream_state.committed_tool_ids.add(call.id)
             self._tracker = tracker
             self.history_message = owner.context_builder.append_assistant_tool_calls(
@@ -91,15 +95,19 @@ class StreamingToolExecution:
             concurrent = batch_tool_calls([prepared], owner.tool_registry)[0][0]
             dependencies = ([self._write] if self._write is not None else [])
             if not concurrent:
-                dependencies += self._reads
+                dependencies.extend(self._reads.values())
+            elif prepared.id in self._reads:
+                # Cancellation and cleanup receipts are owned by the wire ID.
+                # Never let two variants overwrite each other's live receipt.
+                dependencies.append(self._reads[prepared.id])
             allowed = self._remaining is None or len(self.calls) <= self._remaining
             task = asyncio.create_task(self._run(prepared, dependencies, tracker, allowed, epoch_ms(), time.monotonic()), name=f"tool:{prepared.id}")
             self.tasks.append(task)
             if concurrent:
-                self._reads.append(task)
+                self._reads[prepared.id] = task
             else:
                 self._write = task
-                self._reads = []
+                self._reads.clear()
 
     async def submit_event(self, event: StreamEvent, stream_state: Any, stream_text: Any, tracker: Any,
                            *, defer_dispatch: bool = False) -> None:

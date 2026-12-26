@@ -717,18 +717,19 @@ class StreamAttemptState:
     def merge_tool_calls(self, incoming: list[ToolCallEvent]) -> None:
         if not incoming:
             return
-        by_id: dict[str, list[int]] = {}
+        by_id: dict[tuple[str, bool], list[int]] = {}
         for index, tool_call in enumerate(self.tool_calls):
-            by_id.setdefault(tool_call.id, []).append(index)
-        incoming_occurrences: dict[str, int] = {}
+            by_id.setdefault((tool_call.id, tool_call.native_type == "tool_search_call"), []).append(index)
+        incoming_occurrences: dict[tuple[str, bool], int] = {}
         for tool_call in incoming:
-            occurrence = incoming_occurrences.get(tool_call.id, 0)
-            incoming_occurrences[tool_call.id] = occurrence + 1
-            matching_indexes = by_id.get(tool_call.id, [])
+            key = (tool_call.id, tool_call.native_type == "tool_search_call")
+            occurrence = incoming_occurrences.get(key, 0)
+            incoming_occurrences[key] = occurrence + 1
+            matching_indexes = by_id.get(key, [])
             if occurrence >= len(matching_indexes):
                 index = len(self.tool_calls)
                 self.tool_calls.append(tool_call)
-                by_id.setdefault(tool_call.id, []).append(index)
+                by_id.setdefault(key, []).append(index)
             else:
                 self.tool_calls[matching_indexes[occurrence]] = tool_call
 
