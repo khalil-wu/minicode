@@ -1,22 +1,218 @@
-.mc-default-provider-delete-form {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
+/* Scoped to DefaultProviderDeleteDialog only (999019 WX8l.k / 182679 R9U2.l, xqfF, krsY.t, CqHs.i). */
+
+.mc-dialog-panel.mc-service-dialog-panel.mc-default-provider-delete-panel {
+  width: min(448px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+  padding: 20px;
+  border-radius: 24px;
+  corner-shape: round;
+  background: var(--codex-surface-elevated-secondary, var(--surface-raised));
+  box-shadow:
+    0 0 0 0.5px var(--codex-border-default, var(--border-subtle)),
+    0 8px 10px -6px rgba(0, 0, 0, 0.1),
+    0 20px 25px -5px rgba(0, 0, 0, 0.1);
 }
 
-.mc-default-provider-delete-field {
+.mc-default-provider-delete-panel .mc-default-provider-delete-form {
   display: flex;
   flex-direction: column;
+  gap: 0;
+  min-width: 0;
+}
+
+.mc-default-provider-delete-panel .mc-default-provider-delete-header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.mc-default-provider-delete-panel .mc-default-provider-delete-title {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: var(--text-heading-md, 20px);
+  font-weight: var(--fw-medium, 500);
+  line-height: 28px;
+  letter-spacing: normal;
+  overflow-wrap: anywhere;
+}
+
+.mc-default-provider-delete-panel .mc-default-provider-delete-description {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm, 13px);
+  font-weight: var(--fw-regular, 400);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.mc-default-provider-delete-panel .mc-default-provider-delete-error {
+  margin-top: 12px;
+  color: var(--color-text-danger, var(--state-danger));
+  font-size: var(--text-sm, 13px);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.mc-default-provider-delete-panel .mc-default-provider-delete-section {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  padding-top: 12px;
+}
+
+/* 182679 krsY.t variant="form" contentOverflow="visible" */
+.mc-default-provider-delete-panel .mc-default-provider-delete-card {
+  width: 100%;
+  min-width: 0;
+  overflow: visible;
+  border: 1px solid var(--codex-border-subtle, var(--border-subtle));
+  border-radius: 20px;
+  background: var(--surface-base);
+}
+
+[data-theme="dark"] .mc-default-provider-delete-panel .mc-default-provider-delete-card {
+  background: color-mix(in srgb, var(--codex-surface-secondary, var(--surface-sunken)) 92%, transparent);
+}
+
+/* 182679 CqHs.i label left, control right */
+.mc-default-provider-delete-panel .mc-default-provider-delete-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 48px;
+  min-width: 0;
+  padding: 10px 16px;
+}
+
+.mc-default-provider-delete-panel .mc-default-provider-delete-label {
+  flex: 0 0 auto;
+  max-width: 45%;
+  min-width: 0;
+  color: var(--text-primary);
+  font-size: var(--text-sm, 13px);
+  font-weight: var(--fw-medium, 500);
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+.mc-default-provider-delete-panel .mc-default-provider-delete-control {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* 184594 d9AY.j ghostActive menu trigger: icon + current label + chevron, no overflow */
+.mc-default-provider-delete-panel .mc-default-provider-delete-select {
+  flex: 0 1 auto;
+  width: auto;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.mc-default-provider-delete-panel .mc-default-provider-delete-select .mc-select-trigger {
+  width: auto;
+  max-width: 100%;
+  min-width: 0;
+  height: 28px;
+  min-height: 28px;
+  grid-template-columns: minmax(0, 1fr) 14px;
+  gap: 6px;
+  padding: 0 8px;
+  border-color: transparent;
+  border-radius: var(--radius-lg, 10px);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--text-sm, 13px);
+  line-height: 18px;
+}
+
+.mc-default-provider-delete-panel .mc-default-provider-delete-select .mc-select-trigger:hover:not(:disabled),
+.mc-default-provider-delete-panel .mc-default-provider-delete-select[data-open="true"] .mc-select-trigger {
+  border-color: transparent;
+  background: var(--codex-background-secondary-ghost-hover, var(--surface-hover));
+}
+
+.mc-default-provider-delete-panel .mc-default-provider-delete-select .mc-select-trigger-value {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   gap: 6px;
 }
 
-.mc-default-provider-delete-label {
-  font-size: var(--text-sm);
-  font-weight: 500;
+.mc-default-provider-delete-panel .mc-default-provider-delete-select .mc-select-trigger-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mc-default-provider-delete-panel .mc-default-provider-delete-select .mc-select-trigger > svg {
+  flex-shrink: 0;
+  color: var(--text-tertiary);
+}
+
+.mc-select-popover.mc-default-provider-delete-popover {
+  z-index: var(--z-context-menu, 1250);
+  max-width: min(360px, calc(100vw - 16px));
+}
+
+/* 182679 xqfF.E footer + 953835 mIrB.$ dialogAction buttons */
+.mc-default-provider-delete-panel .mc-default-provider-delete-actions {
+  margin-top: 20px;
+  gap: 12px;
+}
+
+.mc-dialog-panel.mc-service-dialog-panel.mc-default-provider-delete-panel .mc-dialog-btn {
+  min-height: 36px;
+  padding: 0 16px;
+  flex-shrink: 0;
+  border-radius: var(--radius-lg, 10px);
+  corner-shape: round;
+  font-size: var(--text-sm, 13px);
+  font-weight: var(--fw-medium, 500);
+  line-height: 20px;
+}
+
+.mc-dialog-panel.mc-service-dialog-panel.mc-default-provider-delete-panel .mc-dialog-btn[data-variant="secondary"] {
+  border-color: transparent;
+  background: var(--codex-background-secondary-soft, color-mix(in srgb, var(--text-primary) 5%, transparent));
   color: var(--text-primary);
 }
 
-.mc-default-provider-delete-field .settings-select {
-  width: 100%;
-  min-width: 0;
+.mc-dialog-panel.mc-service-dialog-panel.mc-default-provider-delete-panel .mc-dialog-btn[data-variant="secondary"]:hover:not(:disabled) {
+  background: var(--codex-background-secondary-soft-alpha, color-mix(in srgb, var(--text-primary) 10%, transparent));
+  color: var(--text-primary);
+}
+
+.mc-dialog-panel.mc-service-dialog-panel.mc-default-provider-delete-panel .mc-dialog-btn[data-variant="danger"] {
+  border-color: transparent;
+  background: var(--color-background-danger-soft-alpha);
+  color: var(--color-text-danger-soft-alpha);
+}
+
+.mc-dialog-panel.mc-service-dialog-panel.mc-default-provider-delete-panel .mc-dialog-btn[data-variant="danger"]:hover:not(:disabled) {
+  background: var(--color-background-danger-soft-alpha-hover);
+  color: var(--color-text-danger-soft-alpha);
+}
+
+@media (max-width: 360px) {
+  .mc-default-provider-delete-panel .mc-default-provider-delete-row {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .mc-default-provider-delete-panel .mc-default-provider-delete-label {
+    max-width: 100%;
+  }
+
+  .mc-default-provider-delete-panel .mc-default-provider-delete-control {
+    justify-content: flex-start;
+  }
 }
