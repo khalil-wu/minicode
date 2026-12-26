@@ -256,6 +256,98 @@ describe("WorkbookEditor parity (FE-004, FE-005, FE-006)", () => {
     expect(getPersistedArtifactFile(filePath)?.bytesBase64).toBe(btoa("cache"));
   });
 
+  it("refuses a file write without a verified local owner and matching root", async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const owner = { session_id: "s", conversation_id: "c" };
+    for (const [filePath, workspace] of [
+      ["/repo/data.csv", { root: "/repo" }],
+      ["/repo-other/data.csv", { root: "/repo", owner: null }],
+      ["/repo/../outside/data.csv", { root: "/repo", owner }],
+      ["/repo/data.csv", { root: "/repo", owner: { ...owner, conversation_id: "" } }],
+      ["/repo/data.csv", { root: "/repo", owner: { ...owner, environment_id: "peer" } }],
+      ["/repo/data.csv", { root: "/repo", owner: { ...owner, path_uri: "file:///other/data.csv" } }],
+    ] as const) {
+      const { snapshot: { sessionId } } = await artifactSessionClient.create({
+        artifactType: "spreadsheet", filePath, sourceBytesBase64: btoa("before"),
+      }, workspace);
+      try {
+        await artifactSessionClient.applyOps(sessionId, [{ type: "cell.set", cell: "A1", value: "draft" }]);
+        await expect(artifactSessionClient.markSaved(sessionId, { requireFileWrite: true })).rejects.toThrow(/writes are unavailable/);
+        expect((await artifactSessionClient.get(sessionId))?.dirty).toBe(true);
+      } finally {
+        await artifactSessionClient.close(sessionId);
+      }
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("retains an empty import and its version after read-only or mismatched write receipts", async () => {
+    const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+    const owner = { session_id: "session", conversation_id: "origin", environment_id: "local" };
+    const { snapshot: { sessionId } } = await artifactSessionClient.create({
+      artifactType: "spreadsheet", filePath: "/repo/empty.csv", sourceBytesBase64: "",
+    }, { root: "/repo", owner });
+    const bodies: Record<string, string>[] = [];
+    const receipt = { ...owner, workspace_root: "/repo", path: "empty.csv", content: "draft", byte_hash: hash("draft"), content_hash: hash("draft") };
+    const responses = [Response.json({ detail: "Read-only workspace" }, { status: 403 }),
+      ...[{ byte_hash: hash("other") }, { content_hash: hash("other") }, { conversation_id: "other" },
+        { path: "other.csv" }, { workspace_root: "/other" }, { environment_id: "peer" }, {}]
+        .map(change => Response.json({ ...receipt, ...change }))];
+    vi.stubGlobal("fetch", async (_url: string, options: RequestInit) => {
+      bodies.push(JSON.parse(String(options.body)));
+      return responses.shift();
+    });
+    try {
+      await artifactSessionClient.applyOps(sessionId, [{ type: "cell.set", cell: "A1", value: "draft" }]);
+      const save = () => artifactSessionClient.markSaved(sessionId, { requireFileWrite: true });
+      await expect(save()).rejects.toThrow(/Read-only/);
+      while (responses.length > 1) {
+        await expect(save()).rejects.toThrow(/does not match/);
+        expect((await artifactSessionClient.get(sessionId))?.dirty).toBe(true);
+      }
+      expect((await save()).dirty).toBe(false);
+      for (const body of bodies) expect(body).toMatchObject({ content: "draft", expected_byte_hash: hash(""), expected_hash: hash("") });
+    } finally {
+      await artifactSessionClient.close(sessionId);
+    }
+  });
+
+  it("keeps concurrent same-path saves bound to their original owners and input bytes after reconnect", async () => {
+    const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+    const { bindWorkspaceOwnerRuntime } = await import("../protocol/workspace-owner");
+    const requests: { params: Record<string, string>; body: Record<string, string> }[] = [];
+    vi.stubGlobal("fetch", async (url: string, options: RequestInit) => {
+      const body = JSON.parse(String(options.body));
+      const params = Object.fromEntries(new URL(url).searchParams);
+      requests.push({ params, body });
+      return Response.json({ ...params, path: body.path, content: body.content, byte_hash: hash(body.content), content_hash: hash(body.content) });
+    });
+    const ids: string[] = [];
+    try {
+      const names = ["home", "first", "second"];
+      for (const name of names) {
+        const owner = name === "home" ? null : { session_id: "before", conversation_id: name };
+        const { snapshot: { sessionId } } = await artifactSessionClient.create({
+          artifactType: "spreadsheet", filePath: "/repo/same.tsv", sourceBytesBase64: btoa(name + "\t001"),
+        }, { root: "/repo", owner });
+        ids.push(sessionId);
+        await artifactSessionClient.applyOps(sessionId, [{ type: "cell.set", cell: "A1", value: name + "-edit" }]);
+      }
+      bindWorkspaceOwnerRuntime(() => ({ session_id: "after", conversation_id: "unrelated", workspace_root: "/other" }));
+      await Promise.all(ids.map(id => artifactSessionClient.markSaved(id, { requireFileWrite: true })));
+      expect(requests).toHaveLength(3);
+      for (const name of names) {
+        const request = requests.find(({ body }) => body.content === name + "-edit\t001");
+        expect(request?.params).toEqual({ workspace_root: "/repo", ...(name === "home" ? {} : { session_id: "after", conversation_id: name }) });
+        expect(request?.body).toMatchObject({ path: "same.tsv", expected_byte_hash: hash(name + "\t001") });
+      }
+    } finally {
+      bindWorkspaceOwnerRuntime(() => undefined);
+      await Promise.all(ids.map(id => artifactSessionClient.close(id)));
+    }
+  });
+
   it("retains a dirty workspace XLSX when the browser has no file writer", async () => {
     const filePath = "/repo/existing.xlsx";
     const sourceBytesBase64 = bytesToBase64(buildXlsxBytesFromState(buildInitialSpreadsheetFromCsv("Item,Value\nQ1,150", "Sheet1")));
