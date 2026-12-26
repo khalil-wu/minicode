@@ -22,7 +22,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { compareWriteWorkspaceFile } from "../protocol/workspace";
 import type { WorkspaceRequestOwner } from "../protocol/workspace-owner";
-import { isAbsoluteWorkspacePath, normalizeWorkspacePath, workspacePathWithin } from "./workspace-path";
+import { isAbsoluteWorkspacePath, normalizeWorkspacePath, workspaceFilePathsEqual, workspacePathWithin, workspaceRootsEqual } from "./workspace-path";
 import { parseDelimitedRecords, type DelimitedLayout } from "../panels/file-viewer-extras";
 import type { ArtifactSourceFormat } from "./artifact-editor-navigation";
 
@@ -1484,7 +1484,14 @@ function workspaceWriter({ root, owner }: WorkbookWorkspace, path: string, origi
       encoding: next.encoding, sourceEncoding: version.encoding, expectedByteHash: version.byteHash,
     });
     if (!result.ok) throw new Error(result.message);
-    if (result.file.byte_hash !== next.byteHash || result.file.content_hash !== next.contentHash) {
+    const file = result.file;
+    // Two conversations can write identical bytes. Only advance this import's version
+    // when the workspace and any executor identity in the receipt also match it.
+    if (file.byte_hash !== next.byteHash || file.content_hash !== next.contentHash
+      || !workspaceFilePathsEqual(file.path, path, root)
+      || (file.workspace_root != null && !workspaceRootsEqual(file.workspace_root, root))
+      || (file.conversation_id != null && file.conversation_id !== owner?.conversation_id)
+      || (file.environment_id != null && file.environment_id !== (owner?.environment_id || "local"))) {
       throw new Error("Saved file does not match the submitted workbook.");
     }
     // The disk advanced even if markSaved will reject a newer in-memory edit.

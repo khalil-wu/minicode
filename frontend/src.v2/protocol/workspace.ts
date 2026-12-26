@@ -2,6 +2,7 @@ import { appendWorkspaceOwner, setWorkspaceSearchEmptyReason, workspaceRequestPa
 import { ApiError, apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "./api";
 
 export interface WorkspaceFileResponse {
+  workspace_root?: string;
   session_id?: string; conversation_id?: string; environment_id?: string; path_uri?: string; read_only?: boolean;
   path: string;
   content: string;
