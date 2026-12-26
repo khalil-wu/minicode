@@ -814,3 +814,209 @@ it("aligns voice select triggers with R60d.v 430 weight, inline baseline device 
   expect(useAppStore.getState().workbenchPreferences.microphoneId).toBe("usb-mic");
   expect(useAppStore.getState().draft).toBe("keep current draft");
 });
+
+it("handles 120+ character device names safely, excludes communications aliases, and wraps popover descriptions", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { resolve } = await import("node:path");
+  const css = readFileSync(resolve(process.cwd(), "src.v2/overlays/VoiceSettings.css"), "utf8");
+  expect(css).toMatch(/\.settings-row-control\.voice-settings-device\s*\{[^}]*max-width:\s*60%;/s);
+  expect(css).toMatch(/\.voice-settings-device\s+\.mc-select-menu\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%;/s);
+  expect(css).toMatch(/\.voice-settings-device\s+\.mc-select-trigger\s*\{[^}]*min-width:\s*0;/s);
+  expect(css).toMatch(/\.voice-settings-device-popover\s+\.mc-select-option-copy\s+small\s*\{[^}]*min-width:\s*0;[^}]*overflow-wrap:\s*anywhere;/s);
+
+  const longMicName = `USB Long ${"声卡".repeat(72)} (Built-in)`;
+  const longSpeakerName = `HDMI_Display_Monitor_Speaker_${"Y".repeat(100)}_Output`;
+  expect(longMicName.length).toBeGreaterThan(120);
+  expect(longSpeakerName.length).toBeGreaterThan(120);
+
+  mediaDevices.enumerateDevices.mockResolvedValue([
+    { deviceId: "default", label: "Default - Alias Mic", kind: "audioinput", groupId: "mic-g1" },
+    { deviceId: "communications", label: "Communications - Alias Mic", kind: "audioinput", groupId: "mic-g1" },
+    { deviceId: "hw-mic-long", label: longMicName, kind: "audioinput", groupId: "mic-g1" },
+    { deviceId: "default", label: "Default - Alias Speaker", kind: "audiooutput", groupId: "spk-g1" },
+    { deviceId: "communications", label: "Communications - Alias Speaker", kind: "audiooutput", groupId: "spk-g1" },
+    { deviceId: "hw-spk-long", label: longSpeakerName, kind: "audiooutput", groupId: "spk-g1" },
+  ]);
+
+  render(<VoiceSettings />);
+  const micTrigger = await screen.findByRole("button", { name: `麦克风设备，当前：系统默认（${longMicName}）` });
+  const micRow = micTrigger.closest(".settings-row")!;
+  expect(micRow.querySelector(".settings-row-copy .settings-row-title")?.textContent).toBe("麦克风");
+  expect(micRow.querySelector(".settings-row-copy .settings-row-description")?.textContent).toBe("用于语音聊天和听写");
+  expect(micTrigger.getAttribute("title")).toBe(`系统默认 (${longMicName})`);
+  expect(micTrigger.querySelector(".mc-select-trigger-label")?.textContent).toBe("系统默认");
+  expect(micTrigger.querySelector(".mc-select-trigger-description")?.textContent).toBe(longMicName);
+
+  const spkTrigger = screen.getByRole("button", { name: `输出扬声器，当前：系统默认（${longSpeakerName}）` });
+  expect(spkTrigger.getAttribute("title")).toBe(`系统默认 (${longSpeakerName})`);
+  expect(spkTrigger.querySelector(".mc-select-trigger-description")?.textContent).toBe(longSpeakerName);
+
+  fireEvent.click(micTrigger);
+  const micPopover = await screen.findByRole("listbox", { name: "麦克风设备" });
+  expect(micPopover.classList.contains("voice-settings-device-popover")).toBe(true);
+  expect(micPopover.querySelector(".mc-select-option-copy small")?.textContent).toBe(longMicName);
+  fireEvent.click(screen.getByRole("option", { name: longMicName }));
+  await waitFor(() => expect(useAppStore.getState().workbenchPreferences.microphoneId).toBe("hw-mic-long"));
+  expect(micTrigger.getAttribute("title")).toBe(longMicName);
+  expect(micTrigger.querySelector(".mc-select-trigger-label")?.textContent).toBe(longMicName);
+  expect(micTrigger.querySelector(".mc-select-trigger-description")).toBeNull();
+
+  fireEvent.click(spkTrigger);
+  const spkPopover = await screen.findByRole("listbox", { name: "输出扬声器" });
+  expect(spkPopover.classList.contains("voice-settings-device-popover")).toBe(true);
+  expect(spkPopover.querySelector(".mc-select-option-copy small")?.textContent).toBe(longSpeakerName);
+  fireEvent.click(screen.getByRole("option", { name: longSpeakerName }));
+  expect(useAppStore.getState().workbenchPreferences.voiceOutputDeviceId).toBe("hw-spk-long");
+  expect(spkTrigger.getAttribute("title")).toBe(longSpeakerName);
+  expect(useAppStore.getState().draft).toBe("keep current draft");
+});
+
+it("recovers cleanly when retrying microphone access after denial, empty inventory, and changing errors", async () => {
+  const recoveredStop = vi.fn();
+  mediaDevices.enumerateDevices
+    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce([
+      { deviceId: "default", label: "Default - USB Mic", kind: "audioinput", groupId: "g1" },
+      { deviceId: "hw-1", label: "USB Mic", kind: "audioinput", groupId: "g1" },
+    ]);
+  mediaDevices.getUserMedia
+    .mockRejectedValueOnce(new DOMException("Permission denied by user", "NotAllowedError"))
+    .mockRejectedValueOnce(new DOMException("Microphone in use", "NotReadableError"))
+    .mockResolvedValueOnce({ getTracks: () => [{ stop: recoveredStop }] });
+
+  render(<VoiceSettings />);
+  await waitFor(() => expect(mediaDevices.enumerateDevices).toHaveBeenCalledTimes(1));
+  const trigger = screen.getByRole("button", { name: "麦克风设备，当前：系统默认" });
+
+  // Attempt 1: permission denied with empty inventory shows alert, never "未找到麦克风".
+  fireEvent.click(trigger);
+  expect((await screen.findByRole("alert")).textContent).toContain("Permission denied by user");
+  expect(screen.queryByText("未找到麦克风")).toBeNull();
+
+  // Attempt 2: reopen retry surfaces the new error instead of retaining the stale denial.
+  fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
+  fireEvent.click(trigger);
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Microphone in use"));
+  expect(screen.getByRole("alert").textContent).not.toContain("Permission denied by user");
+  expect(screen.queryByText("未找到麦克风")).toBeNull();
+
+  // Attempt 3: reopen retry succeeds, clears alert, exposes hardware label, and releases track.
+  fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
+  fireEvent.click(trigger);
+  await waitFor(() => expect(screen.getByRole("option", { name: "USB Mic" })).toBeTruthy());
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(recoveredStop).toHaveBeenCalledTimes(1);
+});
+
+it("ignores stale microphone access and enumeration responses after a newer retry or deactivation", async () => {
+  type Stream = { getTracks: () => { stop: ReturnType<typeof vi.fn> }[] };
+  type Device = { deviceId: string; label: string; kind: string; groupId?: string };
+  let rejectAttempt1!: (reason: unknown) => void;
+  let resolveEnum1!: (devices: Device[]) => void;
+  let rejectEnumSlow!: (reason: unknown) => void;
+  let resolveEnumOverlap!: (devices: Device[]) => void;
+  let resolveEnumOverlapFast!: (devices: Device[]) => void;
+  let resolveHiddenAccess!: (stream: Stream) => void;
+  const stopAttempt2 = vi.fn();
+  const stopHidden = vi.fn();
+
+  mediaDevices.enumerateDevices
+    .mockResolvedValueOnce([]) // initial mount
+    .mockImplementationOnce(() => new Promise<Device[]>(resolve => { resolveEnum1 = resolve; })) // devicechange #1 (slow)
+    .mockResolvedValueOnce([{ deviceId: "fresh", label: "Fresh Mic", kind: "audioinput", groupId: "g-fresh" }]) // retry #2 enumerate
+    .mockImplementationOnce(() => new Promise<Device[]>((_resolve, reject) => { rejectEnumSlow = reject; })) // older enum #3 (slow fail)
+    .mockResolvedValueOnce([{ deviceId: "latest", label: "Latest Mic", kind: "audioinput", groupId: "g-latest" }]) // newer enum #4 (fast win)
+    .mockImplementationOnce(() => new Promise<Device[]>(resolve => { resolveEnumOverlapFast = resolve; })) // enum #5 (finishes first)
+    .mockImplementationOnce(() => new Promise<Device[]>(resolve => { resolveEnumOverlap = resolve; })); // enum #6 (still pending)
+
+  mediaDevices.getUserMedia
+    .mockImplementationOnce(() => new Promise<Stream>((_resolve, reject) => { rejectAttempt1 = reject; })) // attempt #1 (stale fail)
+    .mockResolvedValueOnce({ getTracks: () => [{ stop: stopAttempt2 }] }) // attempt #2 (fast win)
+    .mockImplementationOnce(() => new Promise<Stream>(resolve => { resolveHiddenAccess = resolve; })); // attempt #3 (deactivated)
+
+  const view = render(<VoiceSettings />);
+  await waitFor(() => expect(mediaDevices.enumerateDevices).toHaveBeenCalledTimes(1));
+  const trigger = screen.getByRole("button", { name: "麦克风设备，当前：系统默认" });
+
+  // Open attempt #1 (getUserMedia hangs), also trigger a slow devicechange refresh.
+  fireEvent.click(trigger);
+  act(() => mediaDevices.dispatchEvent(new Event("devicechange")));
+  await waitFor(() => expect(mediaDevices.enumerateDevices).toHaveBeenCalledTimes(2));
+  expect(screen.getByRole("status").textContent).toContain("正在加载麦克风");
+
+  // Close and reopen retry #2 -> succeeds immediately with Fresh Mic.
+  fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
+  fireEvent.click(trigger);
+  await waitFor(() => expect(screen.getByRole("option", { name: "Fresh Mic" })).toBeTruthy());
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(stopAttempt2).toHaveBeenCalledTimes(1);
+
+  // Stale attempt #1 rejection and slow devicechange #1 empty result must NOT clobber retry #2.
+  await act(async () => {
+    rejectAttempt1(new DOMException("Stale NotAllowedError", "NotAllowedError"));
+    resolveEnum1([]);
+  });
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByRole("option", { name: "Fresh Mic" })).toBeTruthy();
+
+  // Overlapping devicechange: slow failure #3 settles AFTER fast success #4 -> Latest Mic stays intact.
+  act(() => mediaDevices.dispatchEvent(new Event("devicechange")));
+  act(() => mediaDevices.dispatchEvent(new Event("devicechange")));
+  await waitFor(() => expect(screen.getByRole("option", { name: "Latest Mic" })).toBeTruthy());
+  await act(async () => {
+    rejectEnumSlow(new Error("Stale enumeration error"));
+  });
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByRole("option", { name: "Latest Mic" })).toBeTruthy();
+
+  // Overlapping refresh #5 settles before #6 -> loading stays visible until #6 finishes.
+  act(() => mediaDevices.dispatchEvent(new Event("devicechange")));
+  act(() => mediaDevices.dispatchEvent(new Event("devicechange")));
+  await act(async () => {
+    resolveEnumOverlapFast([]);
+  });
+  expect(screen.getByRole("status").textContent).toContain("正在加载麦克风");
+  expect(screen.queryByText("未找到麦克风")).toBeNull();
+  await act(async () => {
+    resolveEnumOverlap([{ deviceId: "settled", label: "Settled Mic", kind: "audioinput", groupId: "g-settled" }]);
+  });
+  await waitFor(() => expect(screen.getByRole("option", { name: "Settled Mic" })).toBeTruthy());
+  expect(screen.queryByRole("status")).toBeNull();
+
+  // Deactivate while attempt #3 getUserMedia is pending: track is stopped without firing an extra enumerateDevices().
+  fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
+  fireEvent.click(trigger);
+  await waitFor(() => expect(mediaDevices.getUserMedia).toHaveBeenCalledTimes(3));
+  const enumCountBeforeHide = mediaDevices.enumerateDevices.mock.calls.length;
+  view.rerender(<VoiceSettings active={false} />);
+  await act(async () => resolveHiddenAccess({ getTracks: () => [{ stop: stopHidden }] }));
+  expect(stopHidden).toHaveBeenCalledTimes(1);
+  expect(mediaDevices.enumerateDevices).toHaveBeenCalledTimes(enumCountBeforeHide);
+});
+
+it("keeps Input Monitoring permission grant retryable after a failure", async () => {
+  const getSetup = vi.fn()
+    .mockResolvedValueOnce({ supported: true, holdHotkey: "Alt", microphone: "granted", inputMonitoring: "denied", accessibility: true })
+    .mockResolvedValueOnce({ supported: true, holdHotkey: "Alt", microphone: "granted", inputMonitoring: "granted", accessibility: true });
+  const requestPermission = vi.fn()
+    .mockRejectedValueOnce(new Error("Input monitoring request failed"))
+    .mockResolvedValueOnce(undefined);
+  bridge = {
+    ...nativeBridge(),
+    getSetup: getSetup as never,
+    requestPermission: requestPermission as never,
+  } as never;
+
+  render(<VoiceSettings />);
+  const button = await screen.findByTestId("voice-request-input-monitoring") as HTMLButtonElement;
+  fireEvent.click(button);
+  await waitFor(() => expect(pushToast).toHaveBeenCalledWith("Input monitoring request failed", "error"));
+  await waitFor(() => expect(button.disabled).toBe(false));
+  expect(screen.getByTestId("voice-input-monitoring-card")).toBeTruthy();
+
+  fireEvent.click(button);
+  await waitFor(() => expect(requestPermission).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(screen.queryByTestId("voice-input-monitoring-card")).toBeNull());
+});

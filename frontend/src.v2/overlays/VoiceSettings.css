@@ -34,8 +34,13 @@
   flex-shrink: 0;
   color: var(--codex-text-foreground-tertiary, light-dark(#1a1c1f7e, #ffffff7f));
 }
-.settings-row-control.voice-settings-device { display: flex; align-items: center; flex-wrap: nowrap; }
-.voice-settings-device .mc-select-menu { min-width: 0; }
+/* Keep the row copy and both row edges intact for 120+ char device labels:
+   SettingsCenter.css sets .settings-row-control { max-width: 100%; flex-shrink: 0 }
+   alongside a 24px row gap, so capping this control at 60% preserves >=40%-24px
+   for the label while leaving normal ~264px triggers unchanged on 768px rows. */
+.settings-row-control.voice-settings-device { display: flex; align-items: center; flex-wrap: nowrap; max-width: 60%; }
+.voice-settings-device .mc-select-menu { min-width: 0; max-width: 100%; }
+.voice-settings-device .mc-select-trigger { min-width: 0; }
 /* 86746.29b39dbf81.js qdiN.M renders the default label and secondary device name
    inline inside a single truncated run (.truncate + .ms-1.text-xs.text-secondary)
    so both share the 13px/18px typographic baseline. */
@@ -59,6 +64,12 @@
   color: var(--text-secondary);
   font-size: var(--text-xs);
   line-height: calc(1 / .75);
+}
+/* 86746.29b39dbf81.js qdiN.M renders the default device name inside a min-w-0 block
+   below the option label; allow unbroken 120+ char names to wrap inside the 240px menu. */
+.voice-settings-device-popover .mc-select-option-copy small {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .voice-history-title:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .voice-microphone-message { padding: 12px 8px; color: var(--text-secondary); font-size: var(--text-chrome); line-height: var(--leading-snug); overflow-wrap: anywhere; }
