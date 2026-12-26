@@ -29,7 +29,6 @@ import {
 import {
   artifactSessionClient,
   cropRatioToPercent,
-  getArtifactEditorRoute,
   isSlideshowOpen,
   normalizeCropRatio,
   normalizeSlideCropForHost,
@@ -51,6 +50,7 @@ import "./PresentationEditor.css";
 export interface PresentationEditorProps {
   sessionId?: string | null;
   filePath?: string | null;
+  workspaceRoot?: string | null;
   title?: string;
   sourceFormat?: ArtifactSourceFormat;
   sourceBytesBase64?: string;
@@ -67,9 +67,10 @@ function base64ToBlob(base64: string, mimeType: string): Blob {
 export function PresentationEditor({
   sessionId: initialSessionId,
   filePath,
+  workspaceRoot,
   title,
-  sourceFormat: propSourceFormat,
-  sourceBytesBase64: propSourceBytesBase64,
+  sourceFormat,
+  sourceBytesBase64,
   onClose,
 }: PresentationEditorProps) {
   const { locale } = useI18n();
@@ -96,17 +97,6 @@ export function PresentationEditor({
 
   snapshotRef.current = snapshot;
   const slideshowOpen = isSlideshowOpen(slideshowState);
-
-  const routeSnapshot = useMemo(() => {
-    const route = getArtifactEditorRoute();
-    const matchesRoute = route.open
-      && route.artifactType === "presentation"
-      && ((route.filePath ?? null) === (filePath ?? null) || (route.title ?? "") === (title ?? ""));
-    return matchesRoute ? route : null;
-  }, [filePath, title]);
-
-  const effectiveSourceFormat = propSourceFormat ?? routeSnapshot?.sourceFormat;
-  const effectiveSourceBytesBase64 = propSourceBytesBase64 ?? routeSnapshot?.sourceBytesBase64;
 
   useEffect(() => {
     currentRevisionRef.current = snapshot?.revision ?? -1;
@@ -151,8 +141,8 @@ export function PresentationEditor({
           artifactType: "presentation",
           title: title || filePath?.split(/[/\\]/).pop() || (isEn ? "Untitled Presentation" : "未命名演示文稿"),
           filePath: filePath ?? null,
-          sourceBytesBase64: effectiveSourceBytesBase64,
-          sourceFormat: effectiveSourceFormat,
+          sourceBytesBase64,
+          sourceFormat,
         });
         if (!active) {
           if (!initialSessionId) {
@@ -176,7 +166,7 @@ export function PresentationEditor({
     return () => {
       active = false;
     };
-  }, [filePath, initialSessionId, isEn, title, effectiveSourceBytesBase64, effectiveSourceFormat]);
+  }, [filePath, initialSessionId, isEn, title, sourceBytesBase64, sourceFormat]);
 
   useEffect(() => {
     if (!snapshot?.sessionId) return;
@@ -481,7 +471,7 @@ export function PresentationEditor({
         }
         const saved = await artifactSessionClient.markSaved(snapshot.sessionId, {
           expectedRevision,
-          requireFileWrite: Boolean(targetPath && routeSnapshot?.workspaceRoot),
+          requireFileWrite: Boolean(targetPath && workspaceRoot),
         });
         // A save can finish after another edit or after switching documents.
         const current = snapshotRef.current;

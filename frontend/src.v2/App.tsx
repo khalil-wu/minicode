@@ -331,10 +331,8 @@ const AppContent = () => {
         <ChunkErrorBoundary resetKey={`workbook:${artifactEditorRoute.sessionId || artifactEditorRoute.filePath || "new"}`}>
           <Suspense fallback={<RouteLoading label={isEn ? "Loading workbook editor" : "正在加载电子表格编辑器"} />}>
             <WorkbookEditor
-              sessionId={artifactEditorRoute.sessionId}
-              filePath={artifactEditorRoute.filePath}
-              title={artifactEditorRoute.title}
-              initialCsvContent={artifactEditorRoute.initialCsvContent}
+              key={JSON.stringify([artifactEditorRoute.sessionId, artifactEditorRoute.workspaceRoot, artifactEditorRoute.filePath])}
+              {...artifactEditorRoute}
               onClose={closeArtifactEditor}
             />
           </Suspense>
@@ -344,9 +342,8 @@ const AppContent = () => {
         <ChunkErrorBoundary resetKey={`presentation:${artifactEditorRoute.sessionId || artifactEditorRoute.filePath || "new"}`}>
           <Suspense fallback={<RouteLoading label={isEn ? "Loading presentation editor" : "正在加载演示文稿编辑器"} />}>
             <PresentationEditor
-              sessionId={artifactEditorRoute.sessionId}
-              filePath={artifactEditorRoute.filePath}
-              title={artifactEditorRoute.title}
+              key={JSON.stringify([artifactEditorRoute.sessionId, artifactEditorRoute.workspaceRoot, artifactEditorRoute.filePath])}
+              {...artifactEditorRoute}
               onClose={closeArtifactEditor}
             />
           </Suspense>

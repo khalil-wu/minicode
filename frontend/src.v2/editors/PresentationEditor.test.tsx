@@ -7,6 +7,7 @@ import {
   bytesToBase64,
   clearPersistedArtifactFilesForTests,
   closeArtifactEditor,
+  getArtifactEditorRoute,
   openArtifactEditor,
   getPersistedArtifactFile,
 } from "../lib/artifact-session-client";
@@ -44,7 +45,7 @@ describe("PresentationEditor parity (FE-004, FE-007)", () => {
       activeSlideId: "slide-1", slides: [{ id: "slide-1", background: "#ffffff", elements: [], speakerNotes: "Original" }],
     }));
     openArtifactEditor({ artifactType: "presentation", filePath, workspaceRoot: "/repo", sourceFormat: "pptx", sourceBytesBase64 });
-    render(<PresentationEditor filePath={filePath} onClose={vi.fn()} />);
+    render(<PresentationEditor {...getArtifactEditorRoute()} onClose={vi.fn()} />);
     const input = await screen.findByRole("textbox", { name: /演讲者备注|Speaker notes/ });
     fireEvent.change(input, { target: { value: "Edited" } });
     const tone = () => screen.getByTestId("presentation-sync-state").getAttribute("data-tone");
