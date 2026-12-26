@@ -342,6 +342,36 @@ describe("FileTypeHandlersTab UI & persistence", () => {
     await waitFor(() => expect(getPrefs().preferredViewers).toEqual({ [csv]: "default", [compound]: "default" }));
   });
 
+  it("keeps the open menu usable when an MCP registry refresh removes the focused viewer", async () => {
+    const previous = useAppStore.getState().runtimeCapabilities;
+    let viewers = [ALPHA_VIEWER, BETA_VIEWER];
+    const { stub } = createDesktopStub({
+      catalogs: { local: async () => ({ hostId: "local", fileViewers: viewers, urlViewers: [] }) },
+    });
+    const panel = render(<LanguageProvider locale="zh-CN"><FileTypeHandlersTab /></LanguageProvider>);
+    try {
+      const trigger = await screen.findByRole("button", { name: /^选择 \.csv 文件的查看器/ });
+      fireEvent.keyDown(trigger, { key: "ArrowDown" });
+      const alpha = await screen.findByRole("menuitemradio", { name: "Sheet Alpha" });
+      act(() => alpha.focus());
+      expect(document.activeElement).toBe(alpha);
+      viewers = [BETA_VIEWER];
+      act(() => useAppStore.setState({ runtimeCapabilities: {
+        ...previous, mcp_registry_version: (previous?.mcp_registry_version ?? 0) + 1,
+      } }));
+      await waitFor(() => expect(alpha.isConnected).toBe(false));
+      expect(document.activeElement).toBe(document.body);
+      expect(screen.getByRole("menuitemradio", { name: "Sheet Beta" })).toBeTruthy();
+      expect(stub.preferences.set).not.toHaveBeenCalled();
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+    } finally {
+      panel.unmount();
+      useAppStore.setState({ runtimeCapabilities: previous });
+    }
+  });
+
   it("does not replace a newer desktop change with the late initial preference snapshot", async () => {
     const { stub } = createDesktopStub({
       catalogs: { local: { hostId: "local", fileViewers: [ALPHA_VIEWER, BETA_VIEWER], urlViewers: [] } },

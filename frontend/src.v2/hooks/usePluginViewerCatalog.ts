@@ -42,6 +42,7 @@ export function usePluginViewerCatalog(hostId: string, enabled = true): PluginVi
   const [isFetching, setIsFetching] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
+  const loadedScope = useRef<{ hostId: string; workspaceRoot: string | null } | null>(null);
   const requestIdRef = useRef(0);
 
   const refetch = useCallback(() => {
@@ -63,6 +64,7 @@ export function usePluginViewerCatalog(hostId: string, enabled = true): PluginVi
 
   useEffect(() => {
     if (!enabled) {
+      loadedScope.current = null;
       requestIdRef.current += 1;
       setIsFetching(false);
       setIsPending(false);
@@ -72,9 +74,12 @@ export function usePluginViewerCatalog(hostId: string, enabled = true): PluginVi
     const controller = new AbortController();
     const initialCached = getCachedPluginViewerCatalog(hostId, workspaceRoot);
     if (initialCached) {
+      loadedScope.current = { hostId, workspaceRoot };
       setCatalog(initialCached);
       setIsPending(false);
-    } else {
+    } else if (loadedScope.current?.hostId !== hostId || loadedScope.current.workspaceRoot !== workspaceRoot) {
+      // Keep mounted viewer rows during registry refreshes, never across scopes.
+      loadedScope.current = null;
       setCatalog(emptyPluginViewerCatalog(hostId));
       setIsPending(true);
     }
@@ -83,6 +88,7 @@ export function usePluginViewerCatalog(hostId: string, enabled = true): PluginVi
     void fetchPluginViewerCatalog(hostId, workspaceRoot, controller.signal)
       .then((next) => {
         if (controller.signal.aborted || reqId !== requestIdRef.current) return;
+        loadedScope.current = { hostId, workspaceRoot };
         setCatalog(next);
         setError(null);
         setIsPending(false);
@@ -90,6 +96,10 @@ export function usePluginViewerCatalog(hostId: string, enabled = true): PluginVi
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted || reqId !== requestIdRef.current) return;
+        if (!initialCached) {
+          loadedScope.current = null;
+          setCatalog(emptyPluginViewerCatalog(hostId));
+        }
         const message = err instanceof Error ? err.message : String(err);
         setError(message || "Failed to load file handlers");
         setIsPending(false);
