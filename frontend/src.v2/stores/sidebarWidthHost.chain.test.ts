@@ -31,6 +31,25 @@ it("initializes the expanded host width before layout, importing a collapsed leg
   expect(loadInitialLayout()).toMatchObject({ leftSidebarWidth: 391.25, leftSidebarExpandedWidth: 391.25 });
 });
 
+it("restores fractional desktop widths and prioritizes the stored ratio after resizing", () => {
+  const runtime = window.__MINICODE_RUNTIME__;
+  try {
+    window.__MINICODE_RUNTIME__ = { desktop: { platformInfo: { platform: "darwin" } } } as never;
+    host.width = 290;
+    const range = window.innerWidth - 290 - 2 * 320;
+    const manual = 320 + range / 4 + 0.25;
+    localStorage.setItem(LS.layout.rightWidth, String(manual));
+    expect(loadInitialLayout()).toMatchObject({
+      rightSidebarWidth: manual,
+      rightSidebarWidthRatio: (manual - 320) / range,
+    });
+    localStorage.setItem(LS.layout.rightWidthRatio, "0.5");
+    expect(loadInitialLayout().rightSidebarWidthRatio).toBe(0.5);
+  } finally {
+    window.__MINICODE_RUNTIME__ = runtime;
+  }
+});
+
 it("saves only completed width changes while existing windows and their collapse remain independent", async () => {
   const first = windowStore(), second = windowStore();
   first.getState().setLeftSidebarWidth(383.75, { persist: false });
