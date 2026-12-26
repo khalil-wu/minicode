@@ -579,6 +579,7 @@ export function buildInitialSpreadsheetFromCsv(
       const isNumericLiteral = !isFormula && trimmed !== "" && trimmed === raw && Number.isFinite(Number(trimmed));
       const parsedValue = isFormula ? null : (isNumericLiteral ? Number(trimmed) : raw);
       cells[canonical] = {
+        ...(isNumericLiteral && String(parsedValue) !== raw ? { numericSourceText: raw } : {}),
         value: parsedValue,
         formula: isFormula ? trimmed : null,
         computed: isFormula ? null : parsedValue,
@@ -616,7 +617,9 @@ export function exportSheetToCsv(sheet: SpreadsheetSheetRecord, delimiter: "," |
     for (let c = 0; c <= maxCol; c += 1) {
       const ref = `${columnIndexToLetters(c)}${r + 1}`;
       const cell = sheet.cells[ref];
-      const raw = cell ? String(cell.computed ?? cell.value ?? "") : "";
+      const value = cell?.computed ?? cell?.value ?? "";
+      const raw = !cell?.formula && cell?.numericSourceText && Number(cell.numericSourceText) === value
+        ? cell.numericSourceText : String(value);
       const needsQuote = raw.includes(delimiter) || raw.includes('"') || raw.includes("\n") || raw.includes("\r");
       const escaped = needsQuote ? `"${raw.replace(/"/g, '""')}"` : raw;
       cols.push(escaped);
