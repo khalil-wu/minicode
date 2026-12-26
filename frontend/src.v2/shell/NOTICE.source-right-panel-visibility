@@ -25,3 +25,19 @@ the complete titlebar layout, replacement-header states or animation parity.
 Source extracts, hashes and interaction evidence:
 output/continue-parity-20261208-resume/right-header-current/
 Original bundled files are read-only; original notices are retained in them.
+
+Titlebar reopening at an empty or retained workspace
+
+Installed ChatGPT.app 26.1218.51550, webview.asar, webview/assets/async/
+509236.9d5822ab29.js. NG0E at 15013809 identifies Show tabs. p6yR.y at
+15010100 checks the scoped active tab and then the first retained tab. An
+empty strip invokes uzSN.b at 14990323, which resolves the gc8j kind
+workspace-new-tab. No original factory is copied here. The earlier 26.1201
+capture in ui-full-audit-20261208/scripts/capture-codex-all.mjs lines 371-376
+records one click followed by the 25-right-panel-newtab capture.
+
+WorkbenchShell handles the native toggle. SidebarRight reports the current
+scope's retained tab using its existing ordered tab list, distinguishing an
+explicit Context tab from the empty tasks sentinel. The existing store action
+setRightStackTab reveals the panel or compact drawer. NewTabSearch owns focus
+and switches to the browser only when a URL is submitted.

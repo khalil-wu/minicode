@@ -1372,6 +1372,26 @@ describe("SidebarRight activity", () => {
     expect(screen.queryByRole("tab", { name: /打开产物/ })).toBeNull();
   });
 
+  it("distinguishes a retained context tab from an empty strip across conversations", () => {
+    useAppStore.setState({ conversationId: "a", rightPanelOpen: false, rightStackTab: "tasks" });
+    const retained = { current: null };
+    const result = render(<SidebarRight retainedTabRef={retained} />);
+    expect(retained.current).toBeNull();
+    act(() => useAppStore.getState().setRightStackTab("diff"));
+    act(() => useAppStore.getState().setRightPanelOpen(false));
+    act(() => useAppStore.setState({ rightStackTab: "tasks" }));
+    expect(retained.current).toBe("diff");
+    act(() => useAppStore.getState().setRightStackTab("tasks"));
+    act(() => useAppStore.getState().setRightPanelOpen(false));
+    expect(retained.current).toBe("tasks");
+    act(() => useAppStore.setState({ conversationId: "b" }));
+    expect(retained.current).toBeNull();
+    act(() => useAppStore.setState({ conversationId: "a" }));
+    expect(retained.current).toBe("tasks");
+    result.unmount();
+    expect(retained.current).toBeNull();
+  });
+
   it("opens the requested agent panel without adding a default context placeholder", async () => {
     useAppStore.setState({ rightPanelOpen: false, rightStackTab: "tasks" });
     render(<SidebarRight />);

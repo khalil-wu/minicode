@@ -226,6 +226,36 @@ describe("WorkbenchShell narrow navigation", () => {
     expect(screen.getByRole("textbox", { name: "主对话输入" })).toBeTruthy();
   });
 
+  it.each([390, 1440])("opens an empty native tab strip without launching the browser at %i px", width => {
+    useMiniCodeShell(true);
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+    useAppStore.setState({ rightPanelOpen: false, draft: "主对话草稿", rightStackTab: "tasks" });
+    const request = vi.fn();
+    subscribeBrowserRequests(request);
+    render(<WorkbenchShell />);
+    fireEvent.click(screen.getByRole("button", { name: "打开右侧栏" }));
+    expect(useAppStore.getState()).toMatchObject({
+      rightPanelOpen: true, rightStackTab: "newtab", draft: "主对话草稿", compactPanel: width === 390 ? "right" : null,
+    });
+    expect(request).not.toHaveBeenCalled();
+    expect(screen.getByTestId("right-sidebar").dataset.visible).toBe("true");
+    expect(localStorage.getItem("minicode.layout.right-open")).toBe("1");
+  });
+
+  it.each(["files", "diff", "newtab", "browser"] as const)("keeps a retained native %s tab when the panel is toggled", tab => {
+    useMiniCodeShell(true);
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+    useAppStore.setState({ rightStackTab: tab, draft: "unsent" });
+    const request = vi.fn();
+    subscribeBrowserRequests(request);
+    render(<WorkbenchShell />);
+    fireEvent.click(screen.getByRole("button", { name: "关闭右侧栏" }));
+    expect(useAppStore.getState().rightPanelOpen).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "打开右侧栏" }));
+    expect(useAppStore.getState()).toMatchObject({ rightPanelOpen: true, rightStackTab: tab, draft: "unsent" });
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it("uses the existing side panel as the primary workspace and releases it for composer focus", () => {
     useMiniCodeShell();
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });

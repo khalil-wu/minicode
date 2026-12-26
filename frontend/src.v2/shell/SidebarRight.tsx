@@ -19,7 +19,7 @@ import {
   Target,
 } from "../lib/icons";
 import { createSourceIconFactory } from "../lib/source-icon";
-import { lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { createPortal } from "react-dom";
 import { useAppStore } from "../stores";
 import { hasFocusedInspectorRecord } from "../stores/inspector-slice";
@@ -105,6 +105,7 @@ interface SidebarRightProps {
   initialTab?: StackTab | "details" | "context";
   closeInTitlebar?: boolean;
   titlebar?: HTMLElement | null;
+  retainedTabRef?: Ref<StackTab | null>;
 }
 
 // Codex 448563.WwnD.Sb indexes from the leading edge. Slot nine is
@@ -263,7 +264,7 @@ function completedSideChatAssistantCount(thread: SideChatThread): number {
   return count;
 }
 
-export const SidebarRight = ({ embedded = false, visible = true, initialTab, closeInTitlebar = false, titlebar }: SidebarRightProps) => {
+export const SidebarRight = ({ embedded = false, visible = true, initialTab, closeInTitlebar = false, titlebar, retainedTabRef }: SidebarRightProps) => {
   const { t: tr, locale } = useI18n();
   const isEn = locale === "en-US";
   const mainConversationTitle = useAppStore((s) => s.conversations.find((item) => item.id === s.conversationId)?.title || tr("主聊天"));
@@ -556,6 +557,8 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
     const position = (tab: SharedTab) => tabOrder.includes(tab.key) ? tabOrder.indexOf(tab.key) : tabOrder.length + sharedTabs.indexOf(tab);
     return position(left) - position(right);
   });
+  const retainedTab = orderedTabs.find(tab => tab.panel.id === activeTab)?.panel.id ?? orderedTabs[0]?.panel.id ?? null;
+  useImperativeHandle(retainedTabRef, () => retainedTab, [retainedTab]);
   const sharedTabKeys = sharedTabs.map(tab => tab.key).join("\n");
   const tabMenuFrame = tabMenu ? orderedTabs.find(tab => tab.key === tabMenu.key) : undefined;
   useEffect(() => {
