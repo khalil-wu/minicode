@@ -293,7 +293,6 @@ export function describeUnsupportedBinaryFile(filePath: string, mediaType: strin
 }
 
 export type LspReferenceKind = "definition" | "read" | "write" | "calls";
-export type LspReferenceFilter = "all" | LspReferenceKind;
 export type LspNavMethod = "definition" | "typeDefinition" | "implementation" | "references";
 export type FileViewerLspStatus = "ready" | "indexing" | "paused" | "unavailable" | "unsupported";
 export type LspQueryStatus =
@@ -306,7 +305,6 @@ export type LspQueryStatus =
   | "timeout"
   | "cancelled"
   | "error";
-export type LspRawReferenceType = "declaration" | "write" | "call" | "read";
 
 export interface LspLocationRange {
   start: { line: number; character: number };
@@ -332,7 +330,7 @@ export interface LspLocationEntry {
   preview?: LspSnippetPreview | null;
   previewStatus: "ready" | "loading" | "unavailable";
   kind?: LspReferenceKind;
-  referenceType?: LspRawReferenceType;
+  referenceType?: string;
 }
 
 const BACKEND_BUILTIN_LSP_LANGUAGES = new Set([
@@ -498,16 +496,6 @@ export function mapLspReferenceType(raw: unknown): LspReferenceKind | undefined 
   if (normalized === "declaration" || normalized === "definition") return "definition";
   if (normalized === "write") return "write";
   if (normalized === "call" || normalized === "calls") return "calls";
-  if (normalized === "read") return "read";
-  return undefined;
-}
-
-function normalizeRawReferenceType(raw: unknown): LspRawReferenceType | undefined {
-  if (typeof raw !== "string") return undefined;
-  const normalized = raw.trim().toLowerCase();
-  if (normalized === "declaration" || normalized === "definition") return "declaration";
-  if (normalized === "write") return "write";
-  if (normalized === "call" || normalized === "calls") return "call";
   if (normalized === "read") return "read";
   return undefined;
 }
@@ -704,7 +692,7 @@ export function normalizeLspLocations(
     const relativePath = rootNorm && path.toLowerCase().startsWith(`${rootNorm.toLowerCase()}/`)
       ? path.slice(rootNorm.length + 1)
       : path;
-    const rawRefType = normalizeRawReferenceType(record.referenceType);
+    const rawRefType = typeof record.referenceType === "string" ? record.referenceType : undefined;
     // Source snippets are previews; only the language server supplies semantic kinds.
     const serverKind = mapLspReferenceType(record.referenceType);
     const isCurrentFile = path.toLowerCase() === currentNorm.toLowerCase();

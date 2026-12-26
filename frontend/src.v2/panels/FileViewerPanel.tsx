@@ -35,9 +35,7 @@ import {
   resolveIdentifierFromMouseEvent,
   type FileViewerLspStatus,
   type GitDeliveryGitHubPayload,
-  type LspLocationEntry,
   type LspNavMethod,
-  type LspQueryStatus,
   type LspServerStatusProbe,
 } from "./file-viewer-extras";
 import {
@@ -45,7 +43,7 @@ import {
   CODE_NAVIGATION_STATUS_REFRESH_EVENT,
 } from "../protocol/code-navigation-settings";
 import { FileViewerCsvPreview } from "./FileViewerCsvPreview";
-import { FileViewerLspReferences } from "./FileViewerLspReferences";
+import { FileViewerLspReferences, type LspNavigationPanel } from "./FileViewerLspReferences";
 import { saveBlobFile } from "../lib/save-blob";
 import { copyText } from "../lib/clipboard";
 import { pushToast } from "../overlays/ToastContainer";
@@ -355,15 +353,7 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
   }, [active]);
   const delimitedType = useMemo(() => isDelimitedTableFile(tab.path), [tab.path]);
   const [renderCsvTable, setRenderCsvTable] = useState(Boolean(isDelimitedTableFile(tab.path)));
-  const [lspPanel, setLspPanel] = useState<{
-    method: LspNavMethod;
-    symbolName: string;
-    loading: boolean;
-    error: string;
-    status?: LspQueryStatus;
-    warning?: string;
-    locations: LspLocationEntry[];
-  } | null>(null);
+  const [lspPanel, setLspPanel] = useState<LspNavigationPanel | null>(null);
   const [lspServerProbeState, setLspServerProbeState] = useState<{
     key: string;
     probe: LspServerStatusProbe;
@@ -811,6 +801,7 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
       error: "",
       status: outcome.status,
       warning: outcome.warning,
+      capabilities: outcome.capabilities,
       locations: outcome.locations,
     });
 
@@ -1280,14 +1271,8 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
     </div></FileBrowserFrame>} />
     {lspPanel && (
       <FileViewerLspReferences
-        method={lspPanel.method}
-        symbolName={lspPanel.symbolName}
+        {...lspPanel}
         language={language}
-        loading={lspPanel.loading}
-        error={lspPanel.error}
-        status={lspPanel.status}
-        warning={lspPanel.warning}
-        locations={lspPanel.locations}
         onSelectLocation={(entry) => {
           if (entry.path.toLowerCase() === absolutePath.toLowerCase()) {
             setJumpLine(entry.line);

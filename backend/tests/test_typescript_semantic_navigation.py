@@ -11,8 +11,30 @@ import pytest
 from fastapi import FastAPI
 
 from backend.config import PROJECT_ROOT
-from backend.lsp.editor import EditorLanguageServers, editor_language_servers
+from backend.lsp.editor import EditorLanguageServers, _set_reference_type_order, editor_language_servers
 from backend.workspace.api import create_workspace_router
+
+
+@pytest.mark.parametrize("server_id", [
+    "jdtls", "kotlin-lsp", "ty", "rust-analyzer", "sourcekit-lsp", "typescript", "typescript-language-server",
+])
+def test_reference_type_order_respects_server_capabilities(server_id: str) -> None:
+    caps = {"referencesProvider": {}}
+    _set_reference_type_order(caps, server_id)
+    assert caps["referenceTypeOrder"] == ["read", "write", "call", "declaration"]
+    partial = {"referencesProvider": True, "referenceTypeOrder": ["custom"]}
+    _set_reference_type_order(partial, server_id)
+    assert partial["referenceTypeOrder"] == ["custom"]
+    unsupported = {"referencesProvider": False}
+    _set_reference_type_order(unsupported, server_id)
+    assert "referenceTypeOrder" not in unsupported
+
+
+@pytest.mark.parametrize("server_id", ["pyright", "gopls", "kotlin-language-server", "custom"])
+def test_other_servers_keep_their_own_reference_types(server_id: str) -> None:
+    caps = {"referencesProvider": True}
+    _set_reference_type_order(caps, server_id)
+    assert "referenceTypeOrder" not in caps
 
 
 def _find_real_tsserver_for_test() -> Path | None:
@@ -160,6 +182,9 @@ async def test_real_tsserver_semantic_definition_type_impl_references_and_exclus
             # 4. References on outer `fmt` -> both occurrences on line 4 + aliasRef + import, NO comment/string/shadow
             refs_outer = await post_lsp(client, "references", [app_doc], line=4, character=12)
             assert refs_outer["status"] == "success"
+            assert refs_outer["capabilities"]["referenceTypeOrder"] == ["read", "write", "call", "declaration"]
+            running = (await client.get(status_url)).json()
+            assert running["capabilities"]["referenceTypeOrder"] == refs_outer["capabilities"]["referenceTypeOrder"]
             outer_locs = refs_outer["result"]
             outer_lines = [loc["range"]["start"]["line"] for loc in outer_locs]
             assert 2 not in outer_lines, f"Comment/string line leaked into references: {outer_locs}"
@@ -442,6 +467,7 @@ async def test_language_status_and_error_states_unavailable_paused_timeout_unsup
             )
             assert req_refs.status_code == 200, req_refs.text
             assert req_refs.json()["status"] == "unconfigured"
+            assert req_refs.json()["capabilities"]["referenceTypeOrder"] == ["read", "write", "call", "declaration"]
             assert req_refs.json()["result"][0]["referenceType"] == "declaration"
 
             # 5. Unsupported capability (typeDefinitionProvider=False) -> status=unsupported

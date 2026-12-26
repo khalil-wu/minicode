@@ -34,8 +34,8 @@ import { copyGitApplyCommand, gitApplyCommand } from "../chat/diff/copy-git-appl
 import { copyText } from "../lib/clipboard";
 import { currentFileWorkspaceOwner, fileWorkspaceOwner, readFileWorkspaceApplyPatch, readFileWorkspaceBranches, readFileWorkspaceChanges, readFileWorkspacePreview, workspaceFileAbsolutePath, type FileWorkspaceComparison } from "../protocol/file-workspace";
 import { getWebSocket } from "../hooks/useWebSocket";
-import { hydrateCrossFileLspPreviews, queryFileViewerLsp, resolveIdentifierFromMouseEvent, type LspLocationEntry, type LspNavMethod, type LspQueryStatus } from "./file-viewer-extras";
-import { FileViewerLspReferences } from "./FileViewerLspReferences";
+import { hydrateCrossFileLspPreviews, queryFileViewerLsp, resolveIdentifierFromMouseEvent, type LspNavMethod } from "./file-viewer-extras";
+import { FileViewerLspReferences, type LspNavigationPanel } from "./FileViewerLspReferences";
 import { ChangesFileJump, ChangedFilesTree } from "../chat/diff/ChangesFileNavigation";
 import { readGitReviewOptions, type GitReviewOptions } from "../chat/diff/git-review-options";
 import { useGitReviewSelection } from "../chat/diff/git-review-selection";
@@ -1785,15 +1785,7 @@ const DiffBody = memo(({ lines, annotationSourceKey, language, viewMode = "unifi
     character: number;
     symbolName: string;
   } | null>(null);
-  const [lspPanel, setLspPanel] = useState<{
-    method: LspNavMethod;
-    symbolName: string;
-    loading: boolean;
-    error: string;
-    status?: LspQueryStatus;
-    warning?: string;
-    locations: LspLocationEntry[];
-  } | null>(null);
+  const [lspPanel, setLspPanel] = useState<LspNavigationPanel | null>(null);
   const lspRequestRef = useRef<{ token: symbol; controller: AbortController } | null>(null);
   const invalidateDiffLspNavigation = (clearPanel = true) => {
     const current = lspRequestRef.current;
@@ -2052,6 +2044,7 @@ const DiffBody = memo(({ lines, annotationSourceKey, language, viewMode = "unifi
       error: "",
       status: outcome.status,
       warning: outcome.warning,
+      capabilities: outcome.capabilities,
       locations: outcome.locations,
     });
 
@@ -2119,14 +2112,8 @@ const DiffBody = memo(({ lines, annotationSourceKey, language, viewMode = "unifi
     </div>
     {lspPanel && (
       <FileViewerLspReferences
-        method={lspPanel.method}
-        symbolName={lspPanel.symbolName}
+        {...lspPanel}
         language={lang}
-        loading={lspPanel.loading}
-        error={lspPanel.error}
-        status={lspPanel.status}
-        warning={lspPanel.warning}
-        locations={lspPanel.locations}
         onSelectLocation={(entry) => {
           openDiffSourceFile(entry.path, effectiveWorkspaceRoot || undefined, entry.line);
         }}

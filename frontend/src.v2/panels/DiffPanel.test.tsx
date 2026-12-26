@@ -2616,6 +2616,7 @@ describe("Source ordinary Diff annotations", () => {
           new Response(
             JSON.stringify({
               status: "success",
+              capabilities: { referenceTypeOrder: ["call"] },
               result: [
                 {
                   uri: "file:///workspace/src/lib.ts",
@@ -2641,6 +2642,7 @@ describe("Source ordinary Diff annotations", () => {
           new Response(
             JSON.stringify({
               status: "success",
+              capabilities: { referenceTypeOrder: ["definition"] },
               result: [{ uri: "file:///workspace/src/stale.ts", range: { start: { line: 0, character: 0 }, end: { line: 0, character: 4 } } }],
             }),
             { status: 200 },
@@ -2648,6 +2650,7 @@ describe("Source ordinary Diff annotations", () => {
         );
         await Promise.resolve();
       });
+      expect(within(panelAfterB).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["全部 (2)", "调用 (1)", "定义 (1)"]);
       expect(openSourceSpy).not.toHaveBeenCalled();
       expect(within(screen.getByTestId("file-viewer-lsp-panel")).getByRole("tab", { name: /调用 \(1\)/ })).toBeTruthy();
 

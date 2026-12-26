@@ -375,6 +375,39 @@ describe("AUDIT261205-FE-008/FE-010: file-viewer-extras & FileViewerLspReference
     expect(visibleRows[0].textContent).toContain("return compute_total(items)");
   });
 
+  it("FE-010: orders raw types per service, keeps unknown types distinct and cycles only visible tabs", () => {
+    const locations = normalizeLspLocations(
+      ["declaration", "write", "alias", "read", "call", "alias", "all", undefined].map((referenceType, line) => ({
+        referenceType, uri: "file:///ws/a.ts",
+        range: { start: { line, character: 0 }, end: { line, character: 1 } },
+      })),
+      "/ws", "/ws/a.ts", Array(8).fill("x()"), "x",
+    );
+    const props = {
+      method: "references" as const, symbolName: "x", language: "typescript", loading: false,
+      error: "", locations, onSelectLocation: vi.fn(), onFixInChat: vi.fn(), onClose: vi.fn(),
+    };
+    const { rerender } = render(<FileViewerLspReferences {...props} />);
+    const tabs = () => screen.getAllByRole("tab").map((tab) => tab.textContent);
+    expect(tabs()).toEqual(["全部 (8)", "alias (2)", "all (1)", "调用 (1)", "定义 (1)", "读取 (1)", "写入 (1)"]);
+    const order = ["missing", "write", "read", "write", "call", "declaration"];
+    rerender(<FileViewerLspReferences {...props} capabilities={{ referenceTypeOrder: order }} />);
+    expect(tabs()).toEqual(["全部 (8)", "写入 (1)", "读取 (1)", "调用 (1)", "定义 (1)", "alias (2)", "all (1)"]);
+    const panel = screen.getByTestId("file-viewer-lsp-panel");
+    fireEvent.click(screen.getByRole("tab", { name: "alias (2)" }));
+    expect(panel.querySelectorAll("[data-location-result]")).toHaveLength(2);
+    fireEvent.keyDown(panel, { key: "Tab" });
+    expect(screen.getByRole("tab", { selected: true }).textContent).toBe("all (1)");
+    expect(panel.querySelectorAll("[data-location-result]")).toHaveLength(1);
+    fireEvent.keyDown(panel, { key: "Tab" });
+    expect(panel.querySelectorAll("[data-location-result]")).toHaveLength(8);
+    fireEvent.keyDown(panel, { key: "Tab", shiftKey: true });
+    expect(screen.getByRole("tab", { selected: true }).textContent).toBe("all (1)");
+    rerender(<FileViewerLspReferences {...props} locations={locations.slice(0, 2)} capabilities={{ referenceTypeOrder: ["write"] }} />);
+    expect(tabs()).toEqual(["全部 (2)", "写入 (1)", "定义 (1)"]);
+    expect(screen.getByRole("tab", { selected: true }).textContent).toBe("全部 (2)");
+  });
+
   it("FE-010: respects AbortSignal during cross-file preview hydration", async () => {
     const controller = new AbortController();
     let resolveRead!: (value: unknown) => void;
