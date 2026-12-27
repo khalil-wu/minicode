@@ -38,15 +38,21 @@
   box-shadow: 0 0 0 2px var(--codex-ring-secondary);
 }
 
-/* MrQ5.Content uses m-px at the end edge and a 5px visible gap (Lhpx.ot). */
+/* MrQ5.Content uses m-px at the end edge and a 5px visible gap (Lhpx.ot).
+   webview.asar v26.1218.51550: c1686baad7bb.css@92936,102504,256880,38154 paints a
+   single .5px ring (inset in dark mode) plus --shadow-xl. */
 .mc-select-popover:is(.settings-send-shortcut-menu, .settings-speed-menu, .settings-shortcut-external-menu, .settings-notification-menu)[data-settings-select="true"] {
   --codex-background-secondary-soft-alpha: var(--general-select-hover);
   --menu-surface: var(--codex-base-surface);
   --settings-menu-ring: 0 0 0 .5px color-mix(in oklab, var(--codex-base-ink) 8%, transparent);
-  --settings-menu-shadow: var(--settings-menu-ring), var(--settings-menu-ring), 0 8px 16px -4px rgb(0 0 0 / 12%);
+  --settings-menu-shadow: var(--settings-menu-ring), 0 8px 16px -4px rgb(0 0 0 / 12%);
   margin-inline-start: -1px;
   padding: 6px;
   outline: none;
+}
+
+:where([data-theme="dark"]) .mc-select-popover:is(.settings-send-shortcut-menu, .settings-speed-menu, .settings-shortcut-external-menu, .settings-notification-menu)[data-settings-select="true"] {
+  --settings-menu-shadow: inset var(--settings-menu-ring), 0 8px 16px -4px rgb(0 0 0 / 12%);
 }
 
 /* 950469.so keeps the icon on the label line only. */

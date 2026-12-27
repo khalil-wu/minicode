@@ -116,10 +116,18 @@ it("applies the source icon, highlight and ring styles only to the custom sectio
     const dropdown = getComputedStyle(menu);
     // jsdom does not expose the WebKit font smoothing property.
     expect(style.textContent).toMatch(/\.context-menu-surface\.mc-sidebar-section-menu\s*\{[^}]*-webkit-font-smoothing:\s*antialiased/);
-    expect(dropdown.getPropertyValue("--menu-shadow").match(/var\(--section-menu-ring\)/g)).toHaveLength(2);
+    document.documentElement.setAttribute("data-theme", "light");
+    const lightDropdownShadow = getComputedStyle(menu).getPropertyValue("--menu-shadow").trim();
+    expect(lightDropdownShadow.match(/var\(--section-menu-ring\)/g)).toHaveLength(1);
+    expect(lightDropdownShadow).not.toContain("inset");
     expect(dropdown.getPropertyValue("--surface-hover")).toBe("var(--codex-background-secondary-ghost-hover)");
     expect(dropdown.getPropertyValue("--section-menu-ring")).toBe("0 0 0 .5px var(--codex-border-default)");
     expect(dropdown.getPropertyValue("--border-subtle")).toBe("var(--codex-border-default)");
+    document.documentElement.setAttribute("data-theme", "dark");
+    const darkDropdownShadow = getComputedStyle(menu).getPropertyValue("--menu-shadow").trim();
+    expect(darkDropdownShadow.match(/var\(--section-menu-ring\)/g)).toHaveLength(1);
+    expect(darkDropdownShadow).toContain("inset var(--section-menu-ring)");
+    document.documentElement.removeAttribute("data-theme");
     const icons = menu.querySelectorAll(".mc-menu-leading-icon");
     expect(icons).toHaveLength(5);
     for (const icon of icons) expect(getComputedStyle(icon).opacity).toBe("1");
@@ -134,7 +142,15 @@ it("applies the source icon, highlight and ring styles only to the custom sectio
     expect(popup.overscrollBehavior).toBe("contain");
     expect(popup.getPropertyValue("--menu-background-color")).toBe("var(--codex-surface-elevated-secondary)");
     expect(popup.getPropertyValue("--menu-backdrop-filter")).toBe("none");
-    expect(popup.getPropertyValue("--menu-shadow").match(/var\(--section-menu-ring\)/g)).toHaveLength(1);
+    document.documentElement.setAttribute("data-theme", "light");
+    const lightPopupShadow = getComputedStyle(context).getPropertyValue("--menu-shadow").trim();
+    expect(lightPopupShadow.match(/var\(--section-menu-ring\)/g)).toHaveLength(1);
+    expect(lightPopupShadow).not.toContain("inset");
+    document.documentElement.setAttribute("data-theme", "dark");
+    const darkPopupShadow = getComputedStyle(context).getPropertyValue("--menu-shadow").trim();
+    expect(darkPopupShadow.match(/var\(--section-menu-ring\)/g)).toHaveLength(1);
+    expect(darkPopupShadow).toContain("inset var(--section-menu-ring)");
+    document.documentElement.removeAttribute("data-theme");
     expect(popup.getPropertyValue("--mc-menu-item-padding")).toBe("6px");
     expect(popup.getPropertyValue("--surface-hover")).toBe("var(--codex-background-secondary-ghost-hover)");
     expect(popup.getPropertyValue("--border-subtle").replace(/,\s*/g, ", ")).toBe("color-mix(in oklab, var(--codex-border-default) 60%, transparent)");

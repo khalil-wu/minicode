@@ -395,3 +395,37 @@ it("aligns ModelPickerMenu .composer-effort-control (.SimpleView-ZBgvlc) and .co
   });
   expect(declsFor(".composer-model-options")["margin-block-end"]).toBeUndefined();
 });
+
+it("aligns --codex-model-picker-overlay-shadow to single outer .5px ring in light mode and single inset .5px ring in dark mode (c1686baad7bb.css@92936,102504,256880,38154)", () => {
+  const tokensCss = readFileSync(resolve(__dirname, "./tokens.css"), "utf8");
+  const styleEl = document.createElement("style");
+  styleEl.textContent = tokensCss;
+  document.head.appendChild(styleEl);
+
+  const lightHost = document.createElement("div");
+  lightHost.setAttribute("data-theme", "light");
+  const nestedDark = document.createElement("div");
+  nestedDark.setAttribute("data-theme", "dark");
+  lightHost.appendChild(nestedDark);
+  document.body.appendChild(lightHost);
+
+  const prevRootTheme = document.documentElement.getAttribute("data-theme");
+  const expectedLight = "0 0 0 .5px var(--codex-border-default), 0 8px 16px -4px #0000001f";
+  const expectedDark = "inset 0 0 0 .5px var(--codex-border-default), 0 8px 16px -4px #0000001f";
+  try {
+    document.documentElement.removeAttribute("data-theme");
+    expect(getComputedStyle(document.documentElement).getPropertyValue("--codex-model-picker-overlay-shadow").trim().replace(/\s*,\s*/g, ", ")).toBe(expectedDark);
+
+    document.documentElement.setAttribute("data-theme", "dark");
+    expect(getComputedStyle(document.documentElement).getPropertyValue("--codex-model-picker-overlay-shadow").trim().replace(/\s*,\s*/g, ", ")).toBe(expectedDark);
+
+    document.documentElement.setAttribute("data-theme", "light");
+    expect(getComputedStyle(lightHost).getPropertyValue("--codex-model-picker-overlay-shadow").trim().replace(/\s*,\s*/g, ", ")).toBe(expectedLight);
+    expect(getComputedStyle(nestedDark).getPropertyValue("--codex-model-picker-overlay-shadow").trim().replace(/\s*,\s*/g, ", ")).toBe(expectedDark);
+  } finally {
+    if (prevRootTheme === null) document.documentElement.removeAttribute("data-theme");
+    else document.documentElement.setAttribute("data-theme", prevRootTheme);
+    lightHost.remove();
+    styleEl.remove();
+  }
+});
