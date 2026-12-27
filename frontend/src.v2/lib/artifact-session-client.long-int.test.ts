@@ -1,0 +1,565 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  artifactSessionClient,
+  buildInitialSpreadsheetFromCsv,
+  buildXlsxBytesFromState,
+  bytesToBase64,
+  base64ToBytes,
+  clearPersistedArtifactFilesForTests,
+  exportSheetToCsv,
+  parseXlsxBytesToState,
+} from "./artifact-session-client";
+import type { SpreadsheetArtifactState, SpreadsheetCellRecord } from "../desktop/runtime";
+
+type CellWithExact = SpreadsheetCellRecord & { computedNumericText?: string };
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    let c = i;
+    for (let k = 0; k < 8; k += 1) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(data: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (let i = 0; i < data.length; i += 1) {
+    crc = CRC32_TABLE[(crc ^ data[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function readStoredZip(bytes: Uint8Array): Map<string, Uint8Array> {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const decoder = new TextDecoder("utf-8");
+  const out = new Map<string, Uint8Array>();
+  let eocdOffset = -1;
+  for (let i = bytes.length - 22; i >= 0; i -= 1) {
+    if (view.getUint32(i, true) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset < 0) throw new Error("Missing ZIP EOCD signature");
+  const cdCount = view.getUint16(eocdOffset + 10, true);
+  let cdOffset = view.getUint32(eocdOffset + 16, true);
+  for (let i = 0; i < cdCount; i += 1) {
+    if (view.getUint32(cdOffset, true) !== 0x02014b50) throw new Error("Invalid ZIP central directory header");
+    const method = view.getUint16(cdOffset + 10, true);
+    if (method !== 0) throw new Error(`Expected stored ZIP entry, got method ${method}`);
+    const compSize = view.getUint32(cdOffset + 20, true);
+    const nameLen = view.getUint16(cdOffset + 28, true);
+    const extraLen = view.getUint16(cdOffset + 30, true);
+    const commentLen = view.getUint16(cdOffset + 32, true);
+    const localOffset = view.getUint32(cdOffset + 42, true);
+    const name = decoder.decode(bytes.subarray(cdOffset + 46, cdOffset + 46 + nameLen));
+    const localNameLen = view.getUint16(localOffset + 26, true);
+    const localExtraLen = view.getUint16(localOffset + 28, true);
+    const dataStart = localOffset + 30 + localNameLen + localExtraLen;
+    out.set(name, bytes.slice(dataStart, dataStart + compSize));
+    cdOffset += 46 + nameLen + extraLen + commentLen;
+  }
+  return out;
+}
+
+function writeStoredZip(entries: Map<string, Uint8Array>): Uint8Array {
+  const encoder = new TextEncoder();
+  const localParts: Uint8Array[] = [];
+  const centralParts: Uint8Array[] = [];
+  let offset = 0;
+  for (const [name, data] of entries.entries()) {
+    const nameBytes = encoder.encode(name);
+    const sum = crc32(data);
+    const local = new Uint8Array(30 + nameBytes.length);
+    const lv = new DataView(local.buffer);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint16(6, 0x0800, true);
+    lv.setUint16(8, 0, true);
+    lv.setUint32(14, sum, true);
+    lv.setUint32(18, data.length, true);
+    lv.setUint32(22, data.length, true);
+    lv.setUint16(26, nameBytes.length, true);
+    local.set(nameBytes, 30);
+    localParts.push(local, data);
+
+    const central = new Uint8Array(46 + nameBytes.length);
+    const cv = new DataView(central.buffer);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, 20, true);
+    cv.setUint16(6, 20, true);
+    cv.setUint16(8, 0x0800, true);
+    cv.setUint16(10, 0, true);
+    cv.setUint32(16, sum, true);
+    cv.setUint32(20, data.length, true);
+    cv.setUint32(24, data.length, true);
+    cv.setUint16(28, nameBytes.length, true);
+    cv.setUint32(42, offset, true);
+    central.set(nameBytes, 46);
+    centralParts.push(central);
+    offset += local.length + data.length;
+  }
+  const centralSize = centralParts.reduce((s, p) => s + p.length, 0);
+  const eocd = new Uint8Array(22);
+  const ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(8, entries.size, true);
+  ev.setUint16(10, entries.size, true);
+  ev.setUint32(12, centralSize, true);
+  ev.setUint32(16, offset, true);
+  const total = offset + centralSize + eocd.length;
+  const out = new Uint8Array(total);
+  let cursor = 0;
+  for (const part of [...localParts, ...centralParts, eocd]) {
+    out.set(part, cursor);
+    cursor += part.length;
+  }
+  return out;
+}
+
+function patchZipXml(bytes: Uint8Array, patcher: (xmlByPath: Map<string, string>) => void): Uint8Array {
+  const decoder = new TextDecoder("utf-8");
+  const encoder = new TextEncoder();
+  const rawEntries = readStoredZip(bytes);
+  const xmlMap = new Map<string, string>();
+  for (const [name, data] of rawEntries.entries()) {
+    xmlMap.set(name, decoder.decode(data));
+  }
+  patcher(xmlMap);
+  const patched = new Map<string, Uint8Array>();
+  for (const [name, xml] of xmlMap.entries()) {
+    patched.set(name, encoder.encode(xml));
+  }
+  return writeStoredZip(patched);
+}
+
+function extractXmlMap(bytes: Uint8Array): Map<string, string> {
+  const decoder = new TextDecoder("utf-8");
+  const out = new Map<string, string>();
+  for (const [name, data] of readStoredZip(bytes).entries()) {
+    out.set(name, decoder.decode(data));
+  }
+  return out;
+}
+
+interface ParsedCellXml {
+  raw: string;
+  t: string | null;
+  v: string | null;
+  f: string | null;
+  text: string | null;
+}
+
+function extractCells(sheetXml: string): Record<string, ParsedCellXml> {
+  const cells: Record<string, ParsedCellXml> = {};
+  const cellRe = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g;
+  let m: RegExpExecArray | null;
+  while ((m = cellRe.exec(sheetXml)) !== null) {
+    const attrs = m[1];
+    const body = m[2] || "";
+    const refMatch = attrs.match(/\br="([^"]+)"/);
+    if (!refMatch) continue;
+    cells[refMatch[1]] = {
+      raw: m[0],
+      t: attrs.match(/\bt="([^"]+)"/)?.[1] ?? null,
+      v: body.match(/<v(?:\s[^>]*)?>([\s\S]*?)<\/v>/)?.[1] ?? null,
+      f: body.match(/<f(?:\s[^>]*)?>([\s\S]*?)<\/f>/)?.[1] ?? null,
+      text: body.match(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/)?.[1] ?? null,
+    };
+  }
+  return cells;
+}
+
+function buildLongIntSeedXlsx(): Uint8Array {
+  const base = buildXlsxBytesFromState({
+    activeSheetId: "sheet-1",
+    sheets: [
+      { id: "sheet-1", name: "Sheet1", cells: {}, charts: [], objects: [] },
+      { id: "sheet-2", name: "Sheet2", cells: {}, charts: [], objects: [] },
+    ],
+  });
+
+  const row1 = [
+    '<row r="1">',
+    '<c r="A1" t="inlineStr"><is><t>before</t></is></c>',
+    '<c r="B1"><v>9007199254740993</v></c>',
+    '<c r="C1"><v>12345678901234567890</v></c>',
+    '<c r="D1"><v>-12345678901234567890</v></c>',
+    '<c r="E1"><v>1000000000000000000000</v></c>',
+    '<c r="F1"><v>999999999999999999999999999999</v></c>',
+    '<c r="G1"><v>1.50</v></c>',
+    '<c r="H1"><v>1.23E+20</v></c>',
+    '<c r="I1"><v>00123</v></c>',
+    '<c r="J1"><v>-0</v></c>',
+    '<c r="K1"><v>9007199254740991</v></c>',
+    '<c r="L1"><v>-9007199254740991</v></c>',
+    '<c r="M1"><v>9007199254740992</v></c>',
+    '<c r="N1"><v>3.141592653589793</v></c>',
+    '<c r="O1"><v>-42.75</v></c>',
+    '<c r="P1" t="s"><v>0</v></c>',
+    '<c r="Q1" t="b"><v>1</v></c>',
+    '<c r="R1" t="str"><f>&quot;00123&quot;</f><v>00123</v></c>',
+    '<c r="S1"><f>1+2</f><v>3</v></c>',
+    '<c r="T1"><f>B1</f><v>9007199254740993</v></c>',
+    '<c r="U1"><f>T1</f><v>9007199254740993</v></c>',
+    '<c r="V1"><f>IF(1=1,B1,0)</f><v>9007199254740993</v></c>',
+    '<c r="W1"><f>IF(1=2,0,C1)</f><v>12345678901234567890</v></c>',
+    '<c r="X1"><f>12345678901234567890</f><v>12345678901234567890</v></c>',
+    '<c r="Y1"><f>-12345678901234567890</f><v>-12345678901234567890</v></c>',
+    '<c r="Z1" t="n"><v>9007199254740993</v></c>',
+    '<c r="AA1"><v>0</v></c>',
+    '<c r="AB1"><f>N1</f><v>3.141592653589793</v></c>',
+    '<c r="AC1"><f>K1</f><v>9007199254740991</v></c>',
+    '<c r="AD1"><f>IF(1=1,B1+0,0)</f><v>9007199254740992</v></c>',
+    '<c r="AE1"><f>SUM(B1:B1)</f><v>9007199254740992</v></c>',
+    '<c r="AF1"><f>0.1+0.2</f><v>0.3</v></c>',
+    '<c r="AG1"><f>IF(S1=3,B1,0)</f><v>9007199254740993</v></c>',
+    "</row>",
+  ].join("");
+
+  const sharedStringsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="1" uniqueCount="1"><si><t>0012345678901234567890</t></si></sst>';
+  const contentTypesAdd = '<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>';
+  const wbRelsAdd = '<Relationship Id="rIdSharedStrings" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/>';
+
+  return patchZipXml(base, (xml) => {
+    xml.set("xl/worksheets/sheet1.xml", xml.get("xl/worksheets/sheet1.xml")!.replace(/<sheetData>[\s\S]*?<\/sheetData>/, `<sheetData>${row1}</sheetData>`));
+    xml.set("xl/worksheets/sheet2.xml", xml.get("xl/worksheets/sheet2.xml")!.replace(/<sheetData>[\s\S]*?<\/sheetData>/, '<sheetData><row r="1"><c r="A1"><f>Sheet1!B1</f><v>9007199254740993</v></c></row></sheetData>'));
+    xml.set("xl/sharedStrings.xml", sharedStringsXml);
+    xml.set("[Content_Types].xml", xml.get("[Content_Types].xml")!.replace("</Types>", `${contentTypesAdd}</Types>`));
+    xml.set("xl/_rels/workbook.xml.rels", xml.get("xl/_rels/workbook.xml.rels")!.replace("</Relationships>", `${wbRelsAdd}</Relationships>`));
+  });
+}
+
+const EXPECTED_NUMERIC_V: Record<string, string> = {
+  B1: "9007199254740993",
+  C1: "12345678901234567890",
+  D1: "-12345678901234567890",
+  E1: "1000000000000000000000",
+  F1: "999999999999999999999999999999",
+  G1: "1.50",
+  H1: "1.23E+20",
+  I1: "00123",
+  J1: "-0",
+  K1: "9007199254740991",
+  L1: "-9007199254740991",
+  M1: "9007199254740992",
+  N1: "3.141592653589793",
+  O1: "-42.75",
+  Q1: "1",
+  R1: "00123",
+  S1: "3",
+  T1: "9007199254740993",
+  U1: "9007199254740993",
+  V1: "9007199254740993",
+  W1: "12345678901234567890",
+  X1: "12345678901234567890",
+  Y1: "-12345678901234567890",
+  Z1: "9007199254740993",
+  AA1: "0",
+  AB1: "3.141592653589793",
+  AC1: "9007199254740991",
+  AD1: "9007199254740992",
+  AE1: "9007199254740992",
+  AF1: "0.3",
+  AG1: "9007199254740993",
+};
+
+const openSessions: string[] = [];
+
+afterEach(async () => {
+  while (openSessions.length > 0) {
+    await artifactSessionClient.close(openSessions.pop()!);
+  }
+  clearPersistedArtifactFilesForTests();
+});
+
+describe("browser fallback artifact-session-client XLSX long-integer fidelity", () => {
+  it("preserves >15-digit integers, formatting variants, and formula propagation across XLSX round-trip", async () => {
+    const inputBytes = buildLongIntSeedXlsx();
+    const { mode, snapshot } = await artifactSessionClient.create<SpreadsheetArtifactState>({
+      artifactType: "spreadsheet",
+      sourceFormat: "xlsx",
+      sourceBytesBase64: bytesToBase64(inputBytes),
+    });
+    expect(mode).toBe("local-browser");
+    openSessions.push(snapshot.sessionId);
+
+    const exported = await artifactSessionClient.exportSession(snapshot.sessionId, "xlsx");
+    const xml = extractXmlMap(base64ToBytes(exported.dataBase64));
+    const s1 = extractCells(xml.get("xl/worksheets/sheet1.xml")!);
+    const s2 = extractCells(xml.get("xl/worksheets/sheet2.xml")!);
+
+    expect(s1.A1.text).toBe("before");
+    for (const [ref, expectedV] of Object.entries(EXPECTED_NUMERIC_V)) {
+      expect(s1[ref]?.v, `Sheet1!${ref} <v> mismatch`).toBe(expectedV);
+    }
+    expect(s1.P1.t).toBe("inlineStr");
+    expect(s1.P1.text).toBe("0012345678901234567890");
+    expect(s1.Q1.t).toBe("b");
+    expect(s1.R1.t).toBe("str");
+    expect(s1.R1.f).toBe("&quot;00123&quot;");
+    expect(s1.T1.f).toBe("B1");
+    expect(s1.U1.f).toBe("T1");
+    expect(s1.V1.f).toBe("IF(1=1,B1,0)");
+    expect(s1.W1.f).toBe("IF(1=2,0,C1)");
+    expect(s1.X1.f).toBe("12345678901234567890");
+    expect(s1.Y1.f).toBe("-12345678901234567890");
+    expect(s2.A1.f).toBe("Sheet1!B1");
+    expect(s2.A1.v).toBe("9007199254740993");
+
+    // Verify computedNumericText is cleared on arithmetic/aggregate formulas
+    const state = snapshot.state.sheets[0].cells as Record<string, CellWithExact>;
+    expect(state.B1.numericSourceText).toBe("9007199254740993");
+    expect(state.T1.computedNumericText).toBe("9007199254740993");
+    expect(state.U1.computedNumericText).toBe("9007199254740993");
+    expect(state.V1.computedNumericText).toBe("9007199254740993");
+    expect(state.W1.computedNumericText).toBe("12345678901234567890");
+    expect(state.X1.computedNumericText).toBe("12345678901234567890");
+    expect(state.Y1.computedNumericText).toBe("-12345678901234567890");
+    expect(state.AG1.computedNumericText).toBe("9007199254740993");
+    expect(state.AD1.computedNumericText).toBeUndefined();
+    expect(state.AE1.computedNumericText).toBeUndefined();
+  });
+
+  it("editing only A1 leaves B1 and all adjacent cells byte-for-byte exact across export, markSaved, and reopen", async () => {
+    const filePath = "/virtual/ledger.xlsx";
+    const inputBytes = buildLongIntSeedXlsx();
+    const { snapshot } = await artifactSessionClient.create<SpreadsheetArtifactState>({
+      artifactType: "spreadsheet",
+      filePath,
+      sourceFormat: "xlsx",
+      sourceBytesBase64: bytesToBase64(inputBytes),
+    });
+    openSessions.push(snapshot.sessionId);
+
+    const beforeXml = extractXmlMap(base64ToBytes((await artifactSessionClient.exportSession(snapshot.sessionId, "xlsx")).dataBase64));
+    const beforeCells = extractCells(beforeXml.get("xl/worksheets/sheet1.xml")!);
+
+    await artifactSessionClient.applyOps(snapshot.sessionId, [
+      { type: "cell.set", sheetId: "sheet-1", cell: "A1", value: "after" },
+    ]);
+
+    const afterXml = extractXmlMap(base64ToBytes((await artifactSessionClient.exportSession(snapshot.sessionId, "xlsx")).dataBase64));
+    const afterCells = extractCells(afterXml.get("xl/worksheets/sheet1.xml")!);
+    const afterS2 = extractCells(afterXml.get("xl/worksheets/sheet2.xml")!);
+
+    expect(afterCells.A1.text).toBe("after");
+    for (const ref of Object.keys(EXPECTED_NUMERIC_V)) {
+      expect(afterCells[ref]?.raw, `Editing A1 rewrote adjacent cell ${ref}`).toBe(beforeCells[ref]?.raw);
+    }
+    expect(afterCells.P1.raw).toBe(beforeCells.P1.raw);
+    expect(afterS2.A1.v).toBe("9007199254740993");
+
+    await artifactSessionClient.markSaved(snapshot.sessionId);
+    await artifactSessionClient.close(snapshot.sessionId);
+    openSessions.pop();
+
+    const reopened = await artifactSessionClient.create<SpreadsheetArtifactState>({
+      artifactType: "spreadsheet",
+      filePath,
+    });
+    openSessions.push(reopened.snapshot.sessionId);
+    const reopenedXml = extractXmlMap(base64ToBytes((await artifactSessionClient.exportSession(reopened.snapshot.sessionId, "xlsx")).dataBase64));
+    const reopenedCells = extractCells(reopenedXml.get("xl/worksheets/sheet1.xml")!);
+    const reopenedS2 = extractCells(reopenedXml.get("xl/worksheets/sheet2.xml")!);
+    expect(reopenedCells.A1.text).toBe("after");
+    for (const [ref, expectedV] of Object.entries(EXPECTED_NUMERIC_V)) {
+      expect(reopenedCells[ref]?.v, `Reopened Sheet1!${ref} <v> mismatch`).toBe(expectedV);
+    }
+    expect(reopenedCells.P1.text).toBe("0012345678901234567890");
+    expect(reopenedS2.A1.v).toBe("9007199254740993");
+  });
+
+  it("editing B1 to the same IEEE-754 double drops stale text & updates dependents; validates op.numericSourceText", async () => {
+    const inputBytes = buildLongIntSeedXlsx();
+    const { snapshot } = await artifactSessionClient.create<SpreadsheetArtifactState>({
+      artifactType: "spreadsheet",
+      sourceFormat: "xlsx",
+      sourceBytesBase64: bytesToBase64(inputBytes),
+    });
+    openSessions.push(snapshot.sessionId);
+
+    // Styling B1 must preserve exact raw text
+    await artifactSessionClient.applyOps(snapshot.sessionId, [
+      { type: "cell.style", sheetId: "sheet-1", cell: "B1", style: { italic: true } },
+    ]);
+    let s1 = extractCells(extractXmlMap(base64ToBytes((await artifactSessionClient.exportSession(snapshot.sessionId, "xlsx")).dataBase64)).get("xl/worksheets/sheet1.xml")!);
+    expect(s1.B1.v).toBe("9007199254740993");
+    expect(s1.T1.v).toBe("9007199254740993");
+
+    // Ordinary edit to 9007199254740992 (same IEEE-754 double as 9007199254740993) drops stale text & updates =B1 chain
+    await artifactSessionClient.applyOps(snapshot.sessionId, [
+      { type: "cell.set", sheetId: "sheet-1", cell: "B1", value: 9007199254740992 },
+    ]);
+    let xml = extractXmlMap(base64ToBytes((await artifactSessionClient.exportSession(snapshot.sessionId, "xlsx")).dataBase64));
+    s1 = extractCells(xml.get("xl/worksheets/sheet1.xml")!);
+    let s2 = extractCells(xml.get("xl/worksheets/sheet2.xml")!);
+    expect(s1.B1.v).toBe("9007199254740992");
+    expect(s1.T1.v).toBe("9007199254740992");
+    expect(s1.U1.v).toBe("9007199254740992");
+    expect(s1.V1.v).toBe("9007199254740992");
+    expect(s1.AG1.v).toBe("9007199254740992");
+    expect(s2.A1.v).toBe("9007199254740992");
+    // Unrelated cell C1 stays exact
+    expect(s1.C1.v).toBe("12345678901234567890");
+
+    const afterDrop = await artifactSessionClient.get<SpreadsheetArtifactState>(snapshot.sessionId);
+    const dropCells = afterDrop!.state.sheets[0].cells as Record<string, CellWithExact>;
+    expect(dropCells.B1.numericSourceText).toBeUndefined();
+    expect(dropCells.T1.computedNumericText).toBeUndefined();
+    expect(dropCells.U1.computedNumericText).toBeUndefined();
+    expect(dropCells.V1.computedNumericText).toBeUndefined();
+    expect(dropCells.AG1.computedNumericText).toBeUndefined();
+
+    // Validated op.numericSourceText: matching accepted; mismatched, whitespace-only, and string-value rejected
+    await artifactSessionClient.applyOps(snapshot.sessionId, [
+      { type: "cell.set", sheetId: "sheet-1", cell: "B1", value: Number("9007199254740995"), numericSourceText: "9007199254740995" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C1", value: 42, numericSourceText: "00123" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D1", value: 0, numericSourceText: "   " },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E1", value: "9007199254740993", numericSourceText: "9007199254740993" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F1", formula: "=B1", numericSourceText: "9007199254740995" },
+    ]);
+    xml = extractXmlMap(base64ToBytes((await artifactSessionClient.exportSession(snapshot.sessionId, "xlsx")).dataBase64));
+    s1 = extractCells(xml.get("xl/worksheets/sheet1.xml")!);
+    s2 = extractCells(xml.get("xl/worksheets/sheet2.xml")!);
+    expect(s1.B1.v).toBe("9007199254740995");
+    expect(s1.T1.v).toBe("9007199254740995");
+    expect(s2.A1.v).toBe("9007199254740995");
+    expect(s1.C1.v).toBe("42");
+    expect(s1.D1.v).toBe("0");
+    expect(s1.E1.t).toBe("inlineStr");
+    expect(s1.E1.text).toBe("9007199254740993");
+    expect(s1.F1.f).toBe("B1");
+    expect(s1.F1.v).toBe("9007199254740995");
+
+    const finalState = await artifactSessionClient.get<SpreadsheetArtifactState>(snapshot.sessionId);
+    const finalCells = finalState!.state.sheets[0].cells as Record<string, CellWithExact>;
+    expect(finalCells.C1.numericSourceText).toBeUndefined();
+    expect(finalCells.D1.numericSourceText).toBeUndefined();
+    expect(finalCells.E1.numericSourceText).toBeUndefined();
+    expect(finalCells.F1.numericSourceText).toBeUndefined();
+    expect(finalCells.F1.computedNumericText).toBe("9007199254740995");
+  });
+
+  it("keeps whitespace-only <v> and overflow > Number.MAX_VALUE as strings instead of 0 or Infinity", async () => {
+    const seed = buildXlsxBytesFromState({
+      activeSheetId: "sheet-1",
+      sheets: [{
+        id: "sheet-1",
+        name: "Sheet1",
+        cells: {
+          A1: { value: 9007199254740992, formula: null, computed: 9007199254740992, numericSourceText: "9007199254740993" },
+          B1: { value: 123, formula: null, computed: 123, numericSourceText: "00123" },
+        },
+        charts: [],
+        objects: [],
+      }],
+    });
+    const seedXml = extractXmlMap(seed);
+    const seedCells = extractCells(seedXml.get("xl/worksheets/sheet1.xml")!);
+    expect(seedCells.A1.v).toBe("9007199254740993");
+    expect(seedCells.B1.v).toBe("00123");
+
+    const patched = patchZipXml(seed, (xml) => {
+      xml.set(
+        "xl/worksheets/sheet1.xml",
+        xml.get("xl/worksheets/sheet1.xml")!.replace(
+          /<sheetData>[\s\S]*?<\/sheetData>/,
+          '<sheetData><row r="1"><c r="A1"><v>   </v></c><c r="B1"><v>1e999</v></c><c r="C1"><v>12345678901234567890</v></c></row></sheetData>',
+        ),
+      );
+    });
+    const state = await parseXlsxBytesToState(patched);
+    const cells = state.sheets[0].cells;
+    expect(cells.A1.value).toBe("   ");
+    expect(cells.A1.numericSourceText).toBeUndefined();
+    expect(cells.B1.value).toBe("1e999");
+    expect(cells.B1.numericSourceText).toBeUndefined();
+    expect(cells.C1.numericSourceText).toBe("12345678901234567890");
+    // Exported XML keeps whitespace and overflow as inlineStr, not numeric 0/Infinity
+    const roundTripped = extractCells(extractXmlMap(buildXlsxBytesFromState(state)).get("xl/worksheets/sheet1.xml")!);
+    expect(roundTripped.A1.t).toBe("inlineStr");
+    expect(roundTripped.A1.text).toBe("   ");
+    expect(roundTripped.B1.t).toBe("inlineStr");
+    expect(roundTripped.B1.text).toBe("1e999");
+    expect(roundTripped.C1.v).toBe("12345678901234567890");
+  });
+
+  it("CSV and TSV round-trips preserve long integers on XLSX export, valuesOnly CSV/TSV export, and formula save", async () => {
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder("utf-8");
+
+    for (const [ext, sep] of [["csv", ","], ["tsv", "\t"]] as const) {
+      const filePath = `/virtual/records.${ext}`;
+      const source = `before${sep}9007199254740993${sep}12345678901234567890${sep}00123${sep}1.50${sep}=B1${sep}   ${sep} 42 \r\n`;
+      const { snapshot } = await artifactSessionClient.create<SpreadsheetArtifactState>({
+        artifactType: "spreadsheet",
+        filePath,
+        sourceFormat: ext,
+        sourceBytesBase64: bytesToBase64(encoder.encode(source)),
+      });
+      openSessions.push(snapshot.sessionId);
+
+      // Whitespace-only and padded strings are not coerced to numbers
+      expect(snapshot.state.sheets[0].cells.G1.value).toBe("   ");
+      expect(snapshot.state.sheets[0].cells.H1.value).toBe(" 42 ");
+
+      await artifactSessionClient.applyOps(snapshot.sessionId, [
+        { type: "cell.set", sheetId: "sheet-1", cell: "A1", value: "after" },
+      ]);
+
+      // Standalone XLSX export preserves exact numeric digits and formula ref
+      const xlsxExport = await artifactSessionClient.exportSession(snapshot.sessionId, "xlsx");
+      const cells = extractCells(extractXmlMap(base64ToBytes(xlsxExport.dataBase64)).get("xl/worksheets/sheet1.xml")!);
+      expect(cells.A1.text).toBe("after");
+      expect(cells.B1.v).toBe("9007199254740993");
+      expect(cells.C1.v).toBe("12345678901234567890");
+      expect(cells.D1.v).toBe("00123");
+      expect(cells.E1.v).toBe("1.50");
+      expect(cells.F1.f).toBe("B1");
+      expect(cells.F1.v).toBe("9007199254740993");
+
+      // valuesOnly CSV/TSV export evaluates =B1 without losing precision
+      const exportedText = decoder.decode(base64ToBytes((await artifactSessionClient.exportSession(snapshot.sessionId, ext)).dataBase64));
+      expect(exportedText).toBe(`after${sep}9007199254740993${sep}12345678901234567890${sep}00123${sep}1.50${sep}9007199254740993${sep}   ${sep} 42 \n`);
+
+      // Formula-preserving save keeps =B1 and CRLF intact
+      let savedText = "";
+      await artifactSessionClient.markSaved(snapshot.sessionId, {
+        persistLocalBytes: async ({ bytes }) => {
+          savedText = decoder.decode(bytes);
+        },
+      });
+      expect(savedText).toBe(`after${sep}9007199254740993${sep}12345678901234567890${sep}00123${sep}1.50${sep}=B1${sep}   ${sep} 42 \r\n`);
+
+      // Adding a fresh formula referencing B1 keeps expression on save and evaluates exactly on export
+      await artifactSessionClient.applyOps(snapshot.sessionId, [
+        { type: "cell.set", sheetId: "sheet-1", cell: "I1", formula: "=B1" },
+      ]);
+      const exportedText2 = decoder.decode(base64ToBytes((await artifactSessionClient.exportSession(snapshot.sessionId, ext)).dataBase64));
+      expect(exportedText2).toBe(`after${sep}9007199254740993${sep}12345678901234567890${sep}00123${sep}1.50${sep}9007199254740993${sep}   ${sep} 42 ${sep}9007199254740993\n`);
+      await artifactSessionClient.markSaved(snapshot.sessionId, {
+        persistLocalBytes: async ({ bytes }) => {
+          savedText = decoder.decode(bytes);
+        },
+      });
+      expect(savedText).toBe(`after${sep}9007199254740993${sep}12345678901234567890${sep}00123${sep}1.50${sep}=B1${sep}   ${sep} 42 ${sep}=B1\r\n`);
+
+      await artifactSessionClient.close(snapshot.sessionId);
+      openSessions.pop();
+    }
+  });
+
+  it("exportSheetToCsv rejects stale/whitespace numericSourceText and preserves valid exact numeric text", () => {
+    const wb = buildInitialSpreadsheetFromCsv("9007199254740993,12345678901234567890,=A1\n", "Sheet1");
+    expect(exportSheetToCsv(wb.sheets[0])).toBe("9007199254740993,12345678901234567890,9007199254740993\n");
+
+    const sheet = wb.sheets[0];
+    sheet.cells.D1 = { value: 0, formula: null, computed: 0, numericSourceText: "   " };
+    sheet.cells.E1 = { value: 42, formula: null, computed: 42, numericSourceText: "00123" };
+    expect(exportSheetToCsv(sheet)).toBe("9007199254740993,12345678901234567890,9007199254740993,0,42\n");
+  });
+});
