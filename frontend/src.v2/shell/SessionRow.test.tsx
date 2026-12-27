@@ -10,6 +10,7 @@ import { useState } from "react";
 import type { DragMoveEvent, DragStartEvent } from "@dnd-kit/core";
 import { useSidebarThreadDrag } from "./sidebarThreadDrag";
 import { showPrompt } from "../overlays/DialogService";
+import { useFocusTrap } from "../hooks/useFocusTrap";
 import { ArchivedSessionRow, SessionRow } from "./SessionRow";
 
 const callbacks = {
@@ -1046,5 +1047,91 @@ describe("SessionRow hydration status", () => {
       threadId: "plain-thread-2",
       title: "Plain Thread",
     });
+  });
+
+  it("guards inline rename IME/defaultPrevented Escape, stops propagation, and respects active focus traps", async () => {
+    const onCommitRename = vi.fn();
+    const onCancelRename = vi.fn();
+    const parentKeyDown = vi.fn();
+    function TrapOverlay() {
+      const ref = useFocusTrap<HTMLDivElement>(true);
+      return (
+        <div ref={ref} role="dialog" aria-modal="true" aria-label="Trap">
+          <button type="button">Trap action</button>
+        </div>
+      );
+    }
+
+    const rowProps = {
+      conversation: {
+        id: "ime-thread",
+        title: "IME Thread",
+        updatedAt: "today",
+        workspaceRoot: "/repo",
+      },
+      sessionStatus: "idle" as const,
+      active: false,
+      menuOpen: false,
+      renameValue: "Renamed",
+      waitingLabel: null,
+      ...callbacks,
+      onCommitRename,
+      onCancelRename,
+    };
+
+    const { rerender } = render(
+      <div onKeyDown={parentKeyDown}>
+        <SessionRow {...rowProps} renaming />
+      </div>,
+    );
+    const input = screen.getByRole("textbox", { name: "重命名 IME Thread" });
+    const imeEsc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    Object.defineProperty(imeEsc, "isComposing", { value: true });
+    act(() => { input.dispatchEvent(imeEsc); });
+    fireEvent.keyDown(input, { key: "Escape", keyCode: 229 });
+    expect(parentKeyDown).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: "Process" });
+    expect(onCancelRename).not.toHaveBeenCalled();
+    expect(onCommitRename).not.toHaveBeenCalled();
+
+    const preventedEsc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    preventedEsc.preventDefault();
+    act(() => { input.dispatchEvent(preventedEsc); });
+    expect(onCancelRename).not.toHaveBeenCalled();
+
+    // Normal Escape cancels rename and restores focus to row button when no trap is active
+    parentKeyDown.mockClear();
+    const validEsc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    act(() => { input.dispatchEvent(validEsc); });
+    expect(validEsc.defaultPrevented).toBe(true);
+    expect(parentKeyDown).not.toHaveBeenCalled();
+    expect(onCancelRename).toHaveBeenCalledTimes(1);
+    rerender(
+      <div onKeyDown={parentKeyDown}>
+        <SessionRow {...rowProps} renaming={false} />
+      </div>,
+    );
+    await waitFor(() => expect(document.activeElement?.getAttribute("data-interactive-row-button")).toBe("true"));
+
+    // Escape followed immediately by mounting a focus trap must not steal focus from the trap
+    rerender(
+      <div onKeyDown={parentKeyDown}>
+        <SessionRow {...rowProps} renaming />
+      </div>,
+    );
+    const input2 = screen.getByRole("textbox", { name: "重命名 IME Thread" });
+    act(() => {
+      fireEvent.keyDown(input2, { key: "Escape" });
+      rerender(
+        <div onKeyDown={parentKeyDown}>
+          <SessionRow {...rowProps} renaming={false} />
+          <TrapOverlay />
+        </div>,
+      );
+    });
+    const trapBtn = screen.getByRole("button", { name: "Trap action" });
+    trapBtn.focus();
+    await act(async () => { await Promise.resolve(); });
+    expect(document.activeElement).toBe(trapBtn);
   });
 });

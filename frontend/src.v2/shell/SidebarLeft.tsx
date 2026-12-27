@@ -25,6 +25,7 @@ import { SidebarNewChatIcon } from "./SidebarNewChatIcon";
 import { HeaderShortcutTip } from "./HeaderShortcutTip";
 import { SidebarSearchIcon } from "./SidebarSearchIcon";
 import { AccountRailAvatar, ProfileAccountMenu } from "./AccountMenu";
+import { isImeComposingEvent } from "../hooks/useFocusTrap";
 import "./ShellMenus.css";
 
 const ACTIVITY_VIEW_KEY = "minicode.sidebar.activityView";
@@ -188,7 +189,11 @@ export const SidebarLeft = ({
         <Search size={16} aria-hidden="true" />
         <input ref={catalogSearchInput} id="customize-installed-search" type="text" autoComplete="off" autoFocus value={catalogQuery} aria-label={tr("搜索已安装插件")} placeholder={tr("搜索已安装插件")}
           onChange={event => setCatalogQuery(event.target.value)} onKeyDown={event => {
-            if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+            if (isImeComposingEvent(event)) {
+              if (event.key === "Escape") event.stopPropagation();
+              return;
+            }
+            if (event.defaultPrevented || event.key !== "Escape") return;
             event.preventDefault(); event.stopPropagation(); setCatalogQuery(null); catalogSearchTrigger.current?.focus();
           }} />
         {catalogQuery.length > 0 && <button type="button" className="mc-sidebar-catalog-search-clear" aria-label={tr("清除搜索")} onClick={() => { catalogSearchInput.current?.focus(); setCatalogQuery(""); }}><X size={16} aria-hidden="true" /></button>}

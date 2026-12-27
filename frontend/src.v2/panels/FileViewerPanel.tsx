@@ -269,7 +269,39 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
   const queryRef = useRef(query);
   queryRef.current = query;
   const hitsLenRef = useRef(0);
+  const findReturnFocusRef = useRef<HTMLElement | null>(null);
+  const captureFindReturnFocus = () => {
+    const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (!activeEl?.closest(".mc-file-viewer-find")) {
+      findReturnFocusRef.current =
+        activeEl && activeEl !== document.body && activeEl !== document.documentElement
+          ? activeEl
+          : panelRootRef.current;
+    }
+  };
+  const closeFind = (restoreFocus = true) => {
+    setFind(false);
+    setQuery("");
+    if (isPdfFileRef.current) dispatchPdfFindCommand("close");
+    if (restoreFocus) {
+      const target = findReturnFocusRef.current;
+      findReturnFocusRef.current = null;
+      const restoreTarget =
+        target && target.isConnected && target !== document.body && target !== document.documentElement
+          ? target
+          : panelRootRef.current?.isConnected
+            ? panelRootRef.current
+            : null;
+      if (restoreTarget) {
+        queueMicrotask(() => {
+          if (hasActiveFocusTrap()) return;
+          if (restoreTarget.isConnected) restoreTarget.focus({ preventScroll: true });
+        });
+      }
+    }
+  };
   const openOrFocusFind = () => {
+    captureFindReturnFocus();
     setExternalFindActive(false);
     setFind(true);
     setFindFocusNonce(value => value + 1);
@@ -362,6 +394,7 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
         return;
       }
       setExternalFindActive(false);
+      if (detail.focus !== false) captureFindReturnFocus();
       if (typeof detail.query === "string") {
         setQuery(detail.query);
         if (isPdfFileRef.current) dispatchPdfFindCommand("search", detail.query);
@@ -376,7 +409,10 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
     if (!active) return;
     const onGoToLine = () => {
       openGoToLine();
-      queueMicrotask(() => goToLineInputRef.current?.focus());
+      queueMicrotask(() => {
+        if (hasActiveFocusTrap()) return;
+        goToLineInputRef.current?.focus();
+      });
     };
     window.addEventListener("file-viewer:goto-line", onGoToLine);
     return () => {
@@ -1053,29 +1089,26 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
       </div>
     </div>}
     beforeContent={<>
-      {find && <div className="mc-file-viewer-find"><Search size={14} /><input ref={findInput} aria-label={t("在文件中搜索")} value={query} onChange={event => {
+      {find && <div className="mc-file-viewer-find" onKeyDown={event => {
+        if (isImeComposingEvent(event)) {
+          if (event.key === "Escape") event.stopPropagation();
+          return;
+        }
+        if (event.key === "Escape" && !event.defaultPrevented) {
+          event.preventDefault();
+          event.stopPropagation();
+          closeFind(true);
+        }
+      }}><Search size={14} /><input ref={findInput} aria-label={t("在文件中搜索")} value={query} onChange={event => {
         const nextQuery = event.target.value;
         setQuery(nextQuery);
         if (isPdfFile) dispatchPdfFindCommand("search", nextQuery);
       }} onKeyDown={event => {
-      const native = event.nativeEvent as globalThis.KeyboardEvent | undefined;
-      const composing = Boolean(
-        native?.isComposing
-        || (event as unknown as { isComposing?: boolean }).isComposing
-        || event.keyCode === 229
-        || native?.keyCode === 229
-        || event.key === "Process",
-      );
-      if (composing) {
+      if (isImeComposingEvent(event)) {
         if (event.key === "Escape" || event.key === "Enter") event.stopPropagation();
         return;
       }
-      if (event.key === "Escape") {
-        event.stopPropagation();
-        setFind(false);
-        setQuery("");
-        if (isPdfFile) dispatchPdfFindCommand("close");
-      }
+      if (event.defaultPrevented) return;
       if (event.key === "Enter" && effectiveFindTotal) {
         event.preventDefault();
         if (isPdfFile) {
@@ -1090,11 +1123,7 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
     }}><ChevronUp size={14} /></button><button type="button" aria-label={t("下一个匹配项")} disabled={!effectiveFindTotal} onClick={() => {
       if (isPdfFile) dispatchPdfFindCommand("next", query);
       else setHit(value => (value + 1) % hits.length);
-    }}><ChevronDown size={14} /></button><button type="button" aria-label={t("关闭搜索")} onClick={() => {
-      setFind(false);
-      setQuery("");
-      if (isPdfFile) dispatchPdfFindCommand("close");
-    }}><X size={14} /></button></div>}
+    }}><ChevronDown size={14} /></button><button type="button" aria-label={t("关闭搜索")} onClick={() => closeFind(true)}><X size={14} /></button></div>}
       {goToLineOpen && (
         <form
           className="mc-file-viewer-goto"

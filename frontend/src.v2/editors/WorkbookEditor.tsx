@@ -1036,13 +1036,18 @@ export function WorkbookEditor({
           onChange={(event) => setAddressDraft(event.target.value)}
           onBlur={handleAddressJump}
           onKeyDown={(event) => {
-            if (isImeComposingEvent(event)) return;
+            if (isImeComposingEvent(event)) {
+              if (event.key === "Escape" || event.key === "Enter") event.stopPropagation();
+              return;
+            }
+            if (event.defaultPrevented) return;
             if (event.key === "Enter") {
               event.preventDefault();
               event.stopPropagation();
               handleAddressJump();
             } else if (event.key === "Escape") {
               event.preventDefault();
+              event.stopPropagation();
               setAddressDraft(formatSelectionAddress(selectionAnchor, activeCoord));
             }
           }}
@@ -1055,9 +1060,14 @@ export function WorkbookEditor({
           value={formulaInput}
           onChange={(event) => setFormulaDraft(event.target.value)}
           onKeyDown={(event) => {
-            if (isImeComposingEvent(event)) return;
+            if (isImeComposingEvent(event)) {
+              if (event.key === "Escape") event.stopPropagation();
+              return;
+            }
+            if (event.defaultPrevented) return;
             if (event.key === "Escape") {
               event.preventDefault();
+              event.stopPropagation();
               setFormulaDraft(null);
               gridWrapRef.current?.focus({ preventScroll: true });
             }
@@ -1161,8 +1171,8 @@ export function WorkbookEditor({
                                 onChange={(e) => setInlineEdit({ ref, value: e.target.value })}
                                 onBlur={() => void commitInlineEdit()}
                                 onKeyDown={(e) => {
-                                  if (isImeComposingEvent(e)) return;
                                   e.stopPropagation();
+                                  if (isImeComposingEvent(e) || e.defaultPrevented) return;
                                   if (e.key === "Enter") {
                                     e.preventDefault();
                                     void commitInlineEdit().then(() => {

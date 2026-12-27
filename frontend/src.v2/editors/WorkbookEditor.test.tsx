@@ -784,4 +784,54 @@ describe("WorkbookEditor parity (FE-004, FE-005, FE-006)", () => {
       window.__MINICODE_RUNTIME__ = prevRuntime;
     }
   });
+
+  it("guards address bar, formula bar, and inline cell editor Escape against IME and keeps outer dialog open", async () => {
+    const onClose = vi.fn();
+    const parentSpy = vi.fn();
+    const view = render(
+      <div onKeyDown={parentSpy}>
+        <WorkbookEditor
+          title="ime.csv"
+          sourceFormat="csv"
+          sourceBytesBase64={btoa("10,20\n30,40")}
+          onClose={onClose}
+        />
+      </div>,
+    );
+    await waitFor(() => expect(view.container.querySelector('[data-cell-ref="A1"]')?.textContent).toBe("10"));
+
+    // 1. Address bar
+    const addressInput = await screen.findByLabelText<HTMLInputElement>(/单元格地址|Cell address/);
+    fireEvent.change(addressInput, { target: { value: "Z99" } });
+    fireEvent.keyDown(addressInput, { key: "Escape", keyCode: 229 });
+    fireEvent.keyDown(addressInput, { key: "Escape", isComposing: true });
+    expect(addressInput.value).toBe("Z99");
+    expect(parentSpy).not.toHaveBeenCalled();
+    fireEvent.keyDown(addressInput, { key: "Escape" });
+    expect(addressInput.value).toBe("A1");
+    expect(onClose).not.toHaveBeenCalled();
+
+    // 2. Formula bar
+    const formulaInput = await screen.findByLabelText<HTMLInputElement>(/公式或单元格内容|Formula or cell value/);
+    fireEvent.change(formulaInput, { target: { value: "=1+2" } });
+    parentSpy.mockClear();
+    fireEvent.keyDown(formulaInput, { key: "Escape", keyCode: 229 });
+    fireEvent.keyDown(formulaInput, { key: "Escape", isComposing: true });
+    expect(formulaInput.value).toBe("=1+2");
+    expect(parentSpy).not.toHaveBeenCalled();
+    fireEvent.keyDown(formulaInput, { key: "Escape" });
+    expect(formulaInput.value).toBe("10");
+    expect(onClose).not.toHaveBeenCalled();
+
+    // 3. Inline cell editor
+    fireEvent.doubleClick(view.container.querySelector('[data-cell-ref="A1"]')!);
+    const inlineInput = await screen.findByLabelText<HTMLInputElement>(/编辑单元格 A1|Edit cell A1/);
+    parentSpy.mockClear();
+    fireEvent.keyDown(inlineInput, { key: "Escape", keyCode: 229 });
+    expect(parentSpy).not.toHaveBeenCalled();
+    expect(screen.getByLabelText(/编辑单元格 A1|Edit cell A1/)).toBeTruthy();
+    fireEvent.keyDown(inlineInput, { key: "Escape" });
+    expect(screen.queryByLabelText(/编辑单元格 A1|Edit cell A1/)).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+  });
 });

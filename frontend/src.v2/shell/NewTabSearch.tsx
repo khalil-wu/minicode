@@ -9,6 +9,7 @@ import { useAppStore } from "../stores";
 import { fsSearchFiles, isDesktop } from "../desktop/runtime";
 import { searchWorkspaceFiles } from "../protocol/workspace";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
+import { isImeComposingEvent } from "../hooks/useFocusTrap";
 
 export interface NewTabSearchFile { path: string; name: string }
 
@@ -128,7 +129,11 @@ export function NewTabSearch({ active, onOpenFile, onOpenUrl }: {
             aria-activedescendant={expanded && selection >= 0 && suggestions[selection] ? `${listId}-${selection}` : undefined}
             value={query} onFocus={() => setFocused(true)} onChange={event => setQuery(event.target.value)}
             onKeyDown={event => {
-              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+              if (isImeComposingEvent(event)) {
+                if (event.key === "Escape") event.stopPropagation();
+                return;
+              }
+              if (event.defaultPrevented) return;
               if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setFocused(false); input.current?.blur(); }
               else if (event.key === "Enter") { event.preventDefault(); commitQuery(); }
               else if (expanded && suggestions.length && (event.key === "ArrowDown" || event.key === "ArrowUp")) {

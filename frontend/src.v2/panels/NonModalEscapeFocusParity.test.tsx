@@ -313,6 +313,8 @@ vi.mock("pdfjs-dist/web/pdf_viewer.mjs", () => {
 });
 
 import { BrowserSiteInfo } from "./BrowserPageActions";
+import { SidebarProjectHoverCard } from "../shell/SidebarSecondaryOverlays";
+import { PanelTabRename } from "../shell/PanelTabContent";
 import { BrowserCuaPipControl } from "./BrowserAgentControlOverlay";
 import { BrowserDownloadsControl } from "./BrowserDownloadsPopover";
 import { TerminalShellProfilePicker } from "./TerminalShellProfilePicker";
@@ -811,6 +813,139 @@ describe("Non-modal dialog/popover Escape layering and focus restoration", () =>
     trapButton.focus();
     await act(async () => { await Promise.resolve(); });
     expect(document.activeElement).toBe(trapButton);
+  });
+
+  it("FileViewerPanel find bar guards IME/defaultPrevented Escape, dismisses from buttons, and respects active focus traps", async () => {
+    const owner = { scopeId: "fv-find-esc", conversationId: null, executionCwd: "/repo", browserRoot: "/repo" };
+    useAppStore.setState({ workingDirectory: "/repo", conversationId: null, workspaceFileTabs: [] });
+    const tabId = useAppStore.getState().openWorkspaceFileTab(owner, "src/find-esc.py");
+    const parentSpy = vi.fn();
+    const view = render(
+      <div onKeyDown={parentSpy}>
+        <FileViewerPanel tabId={tabId} />
+      </div>,
+    );
+    const panel = await screen.findByRole("region", { name: "文件查看器：find-esc.py" });
+    panel.focus();
+    fireEvent.keyDown(panel, { key: "f", ctrlKey: true });
+    const findInput = await screen.findByRole("textbox", { name: "在文件中搜索" });
+    await waitFor(() => expect(document.activeElement).toBe(findInput));
+
+    // IME composing Escape (isComposing, keyCode 229, key Process) must not dismiss or bubble
+    parentSpy.mockClear();
+    const imeEsc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    Object.defineProperty(imeEsc, "isComposing", { value: true });
+    act(() => { findInput.dispatchEvent(imeEsc); });
+    fireEvent.keyDown(findInput, { key: "Escape", keyCode: 229 });
+    expect(parentSpy).not.toHaveBeenCalled();
+    fireEvent.keyDown(findInput, { key: "Process" });
+    expect(screen.getByRole("textbox", { name: "在文件中搜索" })).toBeTruthy();
+
+    // defaultPrevented Escape must not dismiss
+    const prevented = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    prevented.preventDefault();
+    act(() => { findInput.dispatchEvent(prevented); });
+    expect(screen.getByRole("textbox", { name: "在文件中搜索" })).toBeTruthy();
+
+    // Normal Escape from close button dismisses, prevents default, stops propagation, and restores focus to panel
+    const closeBtn = screen.getByRole("button", { name: "关闭搜索" });
+    closeBtn.focus();
+    parentSpy.mockClear();
+    const btnEsc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    act(() => { closeBtn.dispatchEvent(btnEsc); });
+    expect(btnEsc.defaultPrevented).toBe(true);
+    expect(parentSpy).not.toHaveBeenCalled();
+    expect(screen.queryByRole("textbox", { name: "在文件中搜索" })).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(panel));
+
+    // If a focus trap mounts when find closes, microtask focus restore must not steal focus
+    panel.focus();
+    fireEvent.keyDown(panel, { key: "f", ctrlKey: true });
+    const reopened = await screen.findByRole("textbox", { name: "在文件中搜索" });
+    act(() => {
+      fireEvent.keyDown(reopened, { key: "Escape" });
+      view.rerender(
+        <div onKeyDown={parentSpy}>
+          <FileViewerPanel tabId={tabId} />
+          <ActiveTrapHarness />
+        </div>,
+      );
+    });
+    const trapButton = screen.getByRole("button", { name: "Modal button" });
+    trapButton.focus();
+    await act(async () => { await Promise.resolve(); });
+    expect(document.activeElement).toBe(trapButton);
+  });
+
+  it("SidebarProjectHoverCard and PanelTabRename guard IME/defaultPrevented Escape and stop propagation", () => {
+    const cancelProjectRename = vi.fn();
+    const projectParentSpy = vi.fn();
+    render(
+      <div onKeyDown={projectParentSpy}>
+        <SidebarProjectHoverCard
+          left={20}
+          top={20}
+          label="Demo"
+          path="/repo"
+          totalCount={1}
+          activeCount={0}
+          unreadCount={0}
+          waitingCount={0}
+          primaryFolder="repo"
+          pinned={false}
+          renaming
+          renameValue="Demo"
+          onRenameValueChange={vi.fn()}
+          onStartRename={vi.fn()}
+          onCancelRename={cancelProjectRename}
+          onKeepOpen={vi.fn()}
+          onScheduleClose={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </div>,
+    );
+    const projectInput = screen.getByRole("textbox", { name: "项目名称" });
+    fireEvent.keyDown(projectInput, { key: "Escape", isComposing: true });
+    fireEvent.keyDown(projectInput, { key: "Escape", keyCode: 229 });
+    fireEvent.keyDown(projectInput, { key: "Enter", keyCode: 229 });
+    fireEvent.keyDown(projectInput, { key: "Process" });
+    expect(cancelProjectRename).not.toHaveBeenCalled();
+    const preventedProject = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    preventedProject.preventDefault();
+    act(() => { projectInput.dispatchEvent(preventedProject); });
+    expect(cancelProjectRename).not.toHaveBeenCalled();
+    const validProjectEsc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    act(() => { projectInput.dispatchEvent(validProjectEsc); });
+    expect(validProjectEsc.defaultPrevented).toBe(true);
+    expect(cancelProjectRename).toHaveBeenCalledTimes(1);
+
+    const finishTabRename = vi.fn();
+    const tabParentSpy = vi.fn();
+    render(
+      <div onKeyDown={tabParentSpy}>
+        <PanelTabRename
+          icon={null}
+          label="标签页标题"
+          rename={{ value: "Tab 1", onRename: vi.fn(), onFinish: finishTabRename }}
+        />
+      </div>,
+    );
+    const tabInput = screen.getByRole("textbox", { name: "标签页标题" });
+    fireEvent.keyDown(tabInput, { key: "Escape", isComposing: true });
+    fireEvent.keyDown(tabInput, { key: "Escape", keyCode: 229 });
+    expect(tabParentSpy).not.toHaveBeenCalled();
+    fireEvent.keyDown(tabInput, { key: "Process" });
+    expect(finishTabRename).not.toHaveBeenCalled();
+    const preventedTab = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    preventedTab.preventDefault();
+    act(() => { tabInput.dispatchEvent(preventedTab); });
+    expect(finishTabRename).not.toHaveBeenCalled();
+    tabParentSpy.mockClear();
+    const validTabEsc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    act(() => { tabInput.dispatchEvent(validTabEsc); });
+    expect(validTabEsc.defaultPrevented).toBe(true);
+    expect(tabParentSpy).not.toHaveBeenCalled();
+    expect(finishTabRename).toHaveBeenCalledTimes(1);
   });
 
   it("DiffPanel PatchFailureDetailsDialog guards IME/defaultPrevented Escape, stops propagation, and restores focus", async () => {
