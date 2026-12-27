@@ -284,6 +284,28 @@ test("normalizeLoopbackCdpEndpoint reuses isLoopbackHost and keeps ::ffff:0:0/96
   assert.throws(() => normalizeLoopbackCdpEndpoint("http://[::1%25lo0]:9222"), /Invalid Chrome DevTools endpoint/);
   assert.throws(() => normalizeLoopbackCdpEndpoint("http://[::ffff:sub.localhost]:9222"), /Invalid Chrome DevTools endpoint/);
 
+  // Batch 34: normalizeHostnameForPolicy boundary cases across CDP endpoint / WS validation / navigation policy
+  assert.equal(normalizeLoopbackCdpEndpoint("http://LOCALHOST.:9222"), "http://localhost.:9222");
+  assert.equal(
+    validateWebSocketDebuggerUrl("ws://127.0.0.1:9222/devtools/page-1", "http://LOCALHOST.:9222"),
+    "ws://127.0.0.1:9222/devtools/page-1",
+  );
+  assert.equal(
+    validateWebSocketDebuggerUrl("ws://[::1]:9222/devtools/page-1", "http://LOCALHOST.:9222"),
+    "ws://[::1]:9222/devtools/page-1",
+  );
+  assert.equal(
+    validateWebSocketDebuggerUrl("ws://localhost.:9222/devtools/page-1", "http://localhost:9222"),
+    "ws://localhost.:9222/devtools/page-1",
+  );
+  assert.throws(() => normalizeLoopbackCdpEndpoint("http://0.1.2.3:9222"), /must be local/);
+  assert.throws(() => normalizeLoopbackCdpEndpoint("http://[::ffff:0.1.2.3]:9222"), /must be local/);
+  assert.throws(() => normalizeLoopbackCdpEndpoint("http://localhost.localdomain.:9222"), /must be local/);
+  assert.throws(() => normalizeLoopbackCdpEndpoint("http://[0:0::1].:9222"), /Invalid Chrome DevTools endpoint/);
+  assert.equal(isPrivateOrLocalBrowserHost("0.1.2.3"), true);
+  assert.equal(isPrivateOrLocalBrowserHost("::ffff:0.1.2.3"), true);
+  assert.equal(isPrivateOrLocalBrowserHost("localhost.localdomain."), true);
+
   // ::ffff:8.8.8.8 remains fail-closed in navigation policy while rejected as a CDP discovery endpoint
   assert.equal(isPrivateOrLocalBrowserHost("::ffff:8.8.8.8"), true);
   assert.equal(isPrivateOrLocalBrowserHost("[::ffff:808:808]"), true);

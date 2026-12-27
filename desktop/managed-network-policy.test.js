@@ -179,15 +179,25 @@ test("isLoopbackHost enforces RFC 4291 8-hextet IPv6, strict decimal IPv4, and r
   // (" [::1] ", "::ffff:sub.localhost", "[::1", "::1]") now have exact parity.
   const intentionalBlockOnlyDiffs = new Set([
     "0.0.0.0",
+    "0.1.2.3",
+    "0.255.255.255",
     "::",
     "0:0:0:0:0:0:0:0",
     "0::0",
     "::ffff:0.0.0.0",
+    "::ffff:0.1.2.3",
+    "::ffff:0.255.255.255",
+    "0:0:0:0:0:ffff::",
+    "0:0:0:0:0:ffff::0",
+    "0:0:0:0:0:ffff::1",
     "0:0:0:0:0:ffff:0::",
+    "::ffff:00ff:ffff",
     "::0.0.0.0",
     "localhost.localdomain",
+    "localhost.localdomain.",
+    "LOCALHOST.LOCALDOMAIN",
   ]);
-  for (const host of [...mustBeTrue, ...mustBeFalse]) {
+  for (const host of [...mustBeTrue, ...mustBeFalse, ...intentionalBlockOnlyDiffs]) {
     if (intentionalBlockOnlyDiffs.has(host)) {
       assert.equal(sandboxIsLoopbackHost(host), true, `sandbox-services expected block-true for ${JSON.stringify(host)}`);
       assert.equal(policy.isLoopbackHost(host), false, `managed-network-policy expected exempt-false for ${JSON.stringify(host)}`);
@@ -325,6 +335,9 @@ test("readManagedBlockedHosts merges env and policy JSON, session tracking uses 
     const src = fs.readFileSync(path.join(__dirname, rel), "utf8");
     assert.equal(src.includes("parseIpv4Host"), false, `${rel} must not contain local parseIpv4Host`);
     assert.equal(/^(?:const\s+parseIpv6Hextets\s*=|function\s+parseIpv6Hextets\s*\()/m.test(src), false, `${rel} must not contain local parseIpv6Hextets`);
+    // Batch 34: normalizeHostnameForPolicy deduplication (aliases normalizeHostname / normalizeNetworkHost)
+    assert.equal(src.includes("normalizeHostnameForPolicy"), true, `${rel} must reuse normalizeHostnameForPolicy`);
+    assert.equal(/^(?:const\s+normalize(?:Hostname|NetworkHost)\s*=|function\s+normalize(?:Hostname|NetworkHost)\s*\()/m.test(src), false, `${rel} must not define a duplicate local hostname normalizer`);
   }
   const widgetSrc = fs.readFileSync(path.join(__dirname, "visualization-sandbox/widget-runtime.js"), "utf8");
   assert.equal(/\brequire\s*\(/.test(widgetSrc), false, "widget-runtime.js must remain zero-require");

@@ -11,6 +11,7 @@ const {
   buildMcpAnnotationRuntimeScript,
 } = require("./mcp-annotation-runtime");
 const {
+  normalizeHostnameForPolicy: normalizeHostname,
   parseStrictIpv4Octets,
   parseIpv6Hextets,
   isManagedBlockedUrl,
@@ -88,14 +89,6 @@ const visualizationOrigin = value => {
   }
   return originOf(parsed);
 };
-const normalizeHostname = value => {
-  let host = String(value || "").trim();
-  if (!host) return "";
-  if (host.startsWith("[") && host.endsWith("]")) {
-    host = host.slice(1, -1).trim();
-  }
-  return host.replace(/\.+$/, "").toLowerCase();
-};
 const isLoopbackIpv6Hextets = h => (
   h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0
   && h[4] === 0 && h[5] === 0 && h[6] === 0 && (h[7] === 0 || h[7] === 1)
@@ -140,6 +133,8 @@ const isAlwaysBlockedIpv4 = ipv4 => {
     || (a === 203 && b === 0 && c === 113)
     || a >= 224;
 };
+// Intentionally broader than managed-network-policy.isLoopbackHost (deny-rule exemption):
+// includes 0.0.0.0/8, ::, ::ffff:0.0.0.0/104, and localhost.localdomain so sandboxes block them.
 const isLoopbackHost = hostname => {
   const normalized = normalizeHostname(hostname);
   if (!normalized) return false;
