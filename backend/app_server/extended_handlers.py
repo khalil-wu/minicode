@@ -212,9 +212,12 @@ class AppServerExtendedHandlersMixin:
         """Search conversation titles, summaries, and transcripts across stored threads."""
         from backend.app_server import service as _svc
 
-        search_term = str(params.get("searchTerm") or "").strip()
+        raw_search_term = params.get("searchTerm")
+        if raw_search_term is not None and not isinstance(raw_search_term, str):
+            raise JsonRpcError(INVALID_PARAMS, "searchTerm must be a string")
+        search_term = (raw_search_term or "").strip()
         if not search_term:
-            raise JsonRpcError(INVALID_PARAMS, "searchTerm must be a non-empty string")
+            raise JsonRpcError(INVALID_REQUEST, "thread/search requires a non-empty searchTerm")
         needle = search_term.lower()
         raw_archived = params.get("archived")
         if raw_archived is not None and not isinstance(raw_archived, bool):
@@ -223,9 +226,22 @@ class AppServerExtendedHandlersMixin:
         sort_dir = str(params.get("sortDirection") or "desc").strip().lower()
         if sort_dir not in {"asc", "desc"}:
             raise JsonRpcError(INVALID_PARAMS, "sortDirection must be asc or desc")
-        sort_key = str(params.get("sortKey") or "updated_at").strip()
+        raw_sort_key = params.get("sortKey")
+        if raw_sort_key is None:
+            sort_key = "created_at"
+        elif isinstance(raw_sort_key, str) and raw_sort_key.strip() in {
+            "createdAt",
+            "created_at",
+            "updatedAt",
+            "updated_at",
+            "recencyAt",
+            "recency_at",
+        }:
+            sort_key = raw_sort_key.strip()
+        else:
+            raise JsonRpcError(INVALID_PARAMS, f"Invalid sortKey: {raw_sort_key!r}")
         start = _parse_offset_cursor(params.get("cursor"))
-        limit = _parse_page_limit(params.get("limit"), default=20, maximum=100)
+        limit = _parse_page_limit(params.get("limit"), default=25, maximum=100, clamp_zero=True)
 
         def _to_unix_sec(raw_ts: Any) -> int:
             ms = _svc._normalize_timestamp_ms(raw_ts)
@@ -316,9 +332,17 @@ class AppServerExtendedHandlersMixin:
                             }
                         )
             reverse = sort_dir == "desc"
-            key_attr = "createdAt" if sort_key in {"createdAt", "created_at"} else "updatedAt"
+            if sort_key in {"createdAt", "created_at"}:
+                key_attr = "createdAt"
+            elif sort_key in {"recencyAt", "recency_at"}:
+                key_attr = "recencyAt"
+            else:
+                key_attr = "updatedAt"
             matches.sort(
-                key=lambda item: (item["thread"].get(key_attr, 0), item["thread"].get("id", "")),
+                key=lambda item: (
+                    item["thread"].get(key_attr, item["thread"].get("updatedAt", 0)),
+                    item["thread"].get("id", ""),
+                ),
                 reverse=reverse,
             )
             return matches
@@ -1914,7 +1938,9 @@ class AppServerExtendedHandlersMixin:
         if scope not in {"all", "installed", "marketplace"}:
             raise JsonRpcError(INVALID_PARAMS, f"Unsupported plugin search scope: {scope}")
         start = _parse_offset_cursor(params.get("cursor"))
-        limit = _parse_page_limit(params.get("limit"), default=25, maximum=100)
+        limit = _parse_page_limit(params.get("limit"), default=16, maximum=1000, clamp_zero=True)
+        if not search_term:
+            return {"data": [], "nextCursor": None}
 
         def _collect() -> list[dict[str, Any]]:
             results: list[dict[str, Any]] = []
@@ -2755,7 +2781,10 @@ class AppServerExtendedHandlersMixin:
 
     async def handle_thread_section_create(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         """Create a new thread section via ThreadSectionStore."""
-        name = _non_empty_str(params.get("name"), "name")
+        raw_name = params.get("name")
+        if not isinstance(raw_name, str) or not raw_name.strip():
+            raise JsonRpcError(INVALID_PARAMS, "section name must not be empty")
+        name = raw_name.strip()
         appearance = self._validate_thread_section_appearance(params.get("appearance"))
         try:
             section = await to_thread_cancel_safe(
@@ -2770,8 +2799,18 @@ class AppServerExtendedHandlersMixin:
 
     async def handle_thread_section_update(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         """Update an existing thread section via ThreadSectionStore."""
-        section_id = _non_empty_str(params.get("sectionId"), "sectionId")
-        name = _non_empty_str(params.get("name"), "name")
+        from backend.conversations.thread_sections import is_builtin_pinned_section_id
+
+        raw_name = params.get("name")
+        if not isinstance(raw_name, str) or not raw_name.strip():
+            raise JsonRpcError(INVALID_PARAMS, "section name must not be empty")
+        name = raw_name.strip()
+        raw_sid = params.get("sectionId")
+        if not isinstance(raw_sid, str) or not raw_sid.strip():
+            raise JsonRpcError(INVALID_PARAMS, "sectionId must not be empty")
+        section_id = raw_sid.strip()
+        if is_builtin_pinned_section_id(section_id):
+            raise JsonRpcError(INVALID_PARAMS, "the built-in pinned section cannot be renamed")
         updates: dict[str, Any] = {}
         if "appearance" in params:
             updates["appearance"] = self._validate_thread_section_appearance(params.get("appearance"))
@@ -2780,15 +2819,26 @@ class AppServerExtendedHandlersMixin:
                 lambda: self.repository.thread_sections.update(section_id, name, **updates)
             )
         except (ValueError, KeyError) as exc:
+            if str(exc) == "Section not found":
+                raise JsonRpcError(INVALID_PARAMS, f"thread section not found: {section_id}") from exc
             raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
         return {"section": self._serialize_thread_section(section)}
 
     async def handle_thread_section_delete(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         """Delete a thread section via ThreadSectionStore."""
-        section_id = _non_empty_str(params.get("sectionId"), "sectionId")
+        from backend.conversations.thread_sections import is_builtin_pinned_section_id
+
+        raw_sid = params.get("sectionId")
+        if not isinstance(raw_sid, str) or not raw_sid.strip():
+            raise JsonRpcError(INVALID_PARAMS, "sectionId must not be empty")
+        section_id = raw_sid.strip()
+        if is_builtin_pinned_section_id(section_id):
+            raise JsonRpcError(INVALID_PARAMS, "the built-in pinned section cannot be deleted")
         try:
             await to_thread_cancel_safe(self.repository.thread_sections.delete, section_id)
         except (ValueError, KeyError) as exc:
+            if str(exc) == "Section not found":
+                raise JsonRpcError(INVALID_PARAMS, f"thread section not found: {section_id}") from exc
             raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
         return {}
 
