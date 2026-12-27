@@ -2677,6 +2677,7 @@ function applyLocalOp(
         if (wb.sheets.some((s) => s.id === id)) return { applied: false, reason: "duplicate_sheet" };
         const name = typeof op.name === "string" && op.name.trim() ? op.name.trim().slice(0, 64) : `Sheet${wb.sheets.length + 1}`;
         wb.sheets.push({ id, name, cells: {}, charts: [], objects: [] });
+        evaluateWorkbookFormulas(wb);
         // Align with desktop/artifact-session-host.js: sheet.add keeps wb.activeSheetId unchanged.
         return { applied: true, sheetId: id };
       }
@@ -2686,6 +2687,7 @@ function applyLocalOp(
         const name = typeof op.name === "string" ? op.name.trim().slice(0, 64) : "";
         if (!name) throw new Error("Sheet name is required.");
         s.name = name;
+        evaluateWorkbookFormulas(wb);
         return { applied: true, sheetId: s.id };
       }
       case "sheet.delete": {
@@ -2694,6 +2696,7 @@ function applyLocalOp(
         if (idx < 0) return { applied: false, reason: "not_found" };
         wb.sheets.splice(idx, 1);
         if (wb.activeSheetId === op.sheetId) wb.activeSheetId = wb.sheets[0].id;
+        evaluateWorkbookFormulas(wb);
         return { applied: true, sheetId: op.sheetId };
       }
       case "sheet.reorder": {
@@ -2712,10 +2715,13 @@ function applyLocalOp(
         const s = findSheet(op.sheetId);
         const parsed = parseCellRef(String(op.cell || ""));
         if (!s || !parsed) throw new Error(`Invalid cell ref: ${String(op.cell || "")}`);
+        const existing = s.cells[parsed.canonical];
+        if (existing && !compareClock(effectiveClock, effectiveActor, existing._clock || 0, existing._actor || "")) {
+          return { applied: false, reason: "lww_stale" };
+        }
         const formula = typeof op.formula === "string" && op.formula.trim()
           ? op.formula.trim()
           : (typeof op.value === "string" && op.value.trim().startsWith("=") ? op.value.trim() : null);
-        const existing = s.cells[parsed.canonical];
         delimitedLayouts.get(s)?.rows[parsed.row]?.formulaSources?.delete(parsed.col);
         const nextValue = formula ? null : ((op.value as string | number | boolean | null) ?? null);
         const exactNumeric = !formula ? getExactNumericSourceText(op.numericSourceText, nextValue) : null;
@@ -2727,9 +2733,11 @@ function applyLocalOp(
           style: op.style && typeof op.style === "object"
             ? { ...(existing?.style || {}), ...(op.style as Record<string, unknown>) }
             : (existing?.style || null),
+          _clock: effectiveClock,
+          _actor: effectiveActor,
         };
         evaluateWorkbookFormulas(wb);
-        return { applied: true, cell: parsed.canonical, computed: s.cells[parsed.canonical].computed };
+        return { applied: true, sheetId: s.id, cell: parsed.canonical, computed: s.cells[parsed.canonical].computed };
       }
       case "cell.clear": {
         const s = findSheet(op.sheetId);

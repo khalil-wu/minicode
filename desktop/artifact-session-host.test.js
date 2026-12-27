@@ -2992,3 +2992,99 @@ test("host Batch 30 parity: upstream 908223 IF arity/MissingArg semantics and sh
     ops: [{ type: "sheet.reorder", order: "bad" }],
   }));
 });
+
+test("host Batch 31 parity: sheet.* re-evaluates cross-sheet formulas and cell.set LWW/sheetId", (t) => {
+  const host = createArtifactSessionHost();
+  t.after(() => host.dispose());
+
+  const created = host.createSession({
+    artifactType: "spreadsheet",
+    title: "Batch 31 Parity",
+  });
+
+  const getS1 = (snap) => snap.state.sheets.find((s) => s.id === "sheet-1").cells;
+
+  const init = host.applyOps({
+    sessionId: created.sessionId,
+    ops: [
+      { type: "sheet.add", sheetId: "sheet-2", name: "Sheet2" },
+      { type: "cell.set", sheetId: "sheet-2", cell: "A1", value: 10 },
+      { type: "cell.set", sheetId: "sheet-2", cell: "A2", value: 20 },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B1", formula: "=Sheet2!A1" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B2", formula: "=SUM(Sheet2!A1:A2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B3", formula: "=COUNTA(Sheet2!A1)" },
+    ],
+  });
+  assert.equal(getS1(init.snapshot).B1.computed, 10);
+  assert.equal(getS1(init.snapshot).B2.computed, 30);
+  assert.equal(getS1(init.snapshot).B3.computed, 1);
+
+  const renamedAway = host.applyOps({
+    sessionId: created.sessionId,
+    ops: [{ type: "sheet.rename", sheetId: "sheet-2", name: "Data" }],
+  });
+  assert.equal(getS1(renamedAway.snapshot).B1.computed, "#REF!");
+  assert.equal(getS1(renamedAway.snapshot).B2.computed, "#REF!");
+  assert.equal(getS1(renamedAway.snapshot).B3.computed, 1);
+
+  const readded = host.applyOps({
+    sessionId: created.sessionId,
+    ops: [{ type: "sheet.add", sheetId: "sheet-3", name: "Sheet2" }],
+  });
+  assert.equal(getS1(readded.snapshot).B1.computed, 0);
+  assert.equal(getS1(readded.snapshot).B2.computed, 0);
+  assert.equal(getS1(readded.snapshot).B3.computed, 0);
+
+  const filled = host.applyOps({
+    sessionId: created.sessionId,
+    ops: [
+      { type: "cell.set", sheetId: "sheet-3", cell: "A1", value: 5 },
+      { type: "cell.set", sheetId: "sheet-3", cell: "A2", value: 7 },
+    ],
+  });
+  assert.equal(getS1(filled.snapshot).B1.computed, 5);
+  assert.equal(getS1(filled.snapshot).B2.computed, 12);
+  assert.equal(getS1(filled.snapshot).B3.computed, 1);
+
+  const deleted = host.applyOps({
+    sessionId: created.sessionId,
+    ops: [{ type: "sheet.delete", sheetId: "sheet-3" }],
+  });
+  assert.equal(getS1(deleted.snapshot).B1.computed, "#REF!");
+  assert.equal(getS1(deleted.snapshot).B2.computed, "#REF!");
+  assert.equal(getS1(deleted.snapshot).B3.computed, 1);
+
+  const renamedBack = host.applyOps({
+    sessionId: created.sessionId,
+    ops: [{ type: "sheet.rename", sheetId: "sheet-2", name: "Sheet2" }],
+  });
+  assert.equal(getS1(renamedBack.snapshot).B1.computed, 10);
+  assert.equal(getS1(renamedBack.snapshot).B2.computed, 30);
+  assert.equal(getS1(renamedBack.snapshot).B3.computed, 1);
+
+  const lww = host.applyOps({
+    sessionId: created.sessionId,
+    ops: [
+      { type: "cell.set", sheetId: "sheet-1", cell: "C1", value: "first", clock: 10, actorId: "a" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C1", value: "stale-clock", clock: 5, actorId: "z" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C1", value: "stale-actor", clock: 10, actorId: "0" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C1", value: "tie-win", clock: 10, actorId: "b" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C1", value: "newer", clock: 12, actorId: "a" },
+    ],
+  });
+  assert.equal(lww.results[0].applied, true);
+  assert.equal(lww.results[0].sheetId, "sheet-1");
+  assert.equal(lww.results[0].cell, "C1");
+  assert.equal(lww.results[0].computed, "first");
+  assert.deepEqual(lww.results[1], { opType: "cell.set", clock: 5, actorId: "z", applied: false, reason: "lww_stale" });
+  assert.deepEqual(lww.results[2], { opType: "cell.set", clock: 10, actorId: "0", applied: false, reason: "lww_stale" });
+  assert.equal(lww.results[3].applied, true);
+  assert.equal(lww.results[3].sheetId, "sheet-1");
+  assert.equal(lww.results[3].computed, "tie-win");
+  assert.equal(lww.results[4].applied, true);
+  assert.equal(lww.results[4].sheetId, "sheet-1");
+  assert.equal(lww.results[4].computed, "newer");
+  assert.equal(getS1(lww.snapshot).C1.value, "newer");
+  assert.equal(getS1(lww.snapshot).C1._clock, 12);
+  assert.equal(getS1(lww.snapshot).C1._actor, "a");
+});
