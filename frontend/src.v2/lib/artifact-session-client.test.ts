@@ -1712,8 +1712,8 @@ describe("artifact-session-client rollback and whitespace parity", () => {
     expect(cells.B32?.computed).toBe(13);
     expect(cells.B33?.computed).toBe(151);
     expect(cells.B34?.computed).toBe(13.5);
-    expect(cells.B35?.computed).toBe(0);
-    expect(cells.B36?.computed).toBe(0);
+    expect(cells.B35?.computed).toBe("#VALUE!");
+    expect(cells.B36?.computed).toBe("#VALUE!");
 
     for (let n = 1; n <= 8; n += 1) {
       expect(cells[`C${n}`]?.computed, `C${n} should be #DIV/0!`).toBe("#DIV/0!");
@@ -2044,12 +2044,12 @@ describe("artifact-session-client rollback and whitespace parity", () => {
     expect(cells.F1?.computed).toBe(5);
     expect(cells.F2?.computed).toBe(3.5);
     expect(cells.F3?.computed).toBe(5);
-    expect(cells.F4?.computed).toBe(0);
+    expect(cells.F4?.computed).toBe("#VALUE!");
     expect(cells.F5?.computed).toBe(1);
     expect(cells.F6?.computed).toBe(0);
     expect(cells.F7?.computed).toBe(0);
     expect(cells.F8?.computed).toBe(0);
-    expect(cells.F9?.computed).toBe(5);
+    expect(cells.F9?.computed).toBe("#VALUE!");
     expect(cells.F10?.computed).toBe(10);
     expect(cells.F11?.computed).toBe("#DIV/0!");
     expect(cells.F12?.computed).toBe("#ERROR!");
@@ -2063,8 +2063,8 @@ describe("artifact-session-client rollback and whitespace parity", () => {
     expect(cells.F20?.computed).toBe(1300);
     expect(cells.F21?.computed).toBe(-1300);
     expect(cells.F22?.computed).toBe(3.1);
-    expect(cells.F23?.computed).toBe(0);
-    expect(cells.F24?.computed).toBe(3);
+    expect(cells.F23?.computed).toBe("#VALUE!");
+    expect(cells.F24?.computed).toBe("#VALUE!");
     expect(cells.F25?.computed).toBe("#DIV/0!");
     expect(cells.F26?.computed).toBe("#ERROR!");
     expect(cells.F27?.computed).toBe(4.14);
@@ -2426,5 +2426,138 @@ describe("artifact-session-client rollback and whitespace parity", () => {
     expect(csvCells.A2?.computedNumericText).toBeUndefined();
     expect(csvCells.B2?.computed).toBe(1.01);
     expect(csvCells.B2?.computedNumericText).toBeUndefined();
+  });
+
+  it("Batch 25 parity: ABS/ROUND reject non-numeric strings, multi-cell ranges, trailing commas, and excess args with Excel scalar semantics", () => {
+    const wb: SpreadsheetArtifactState = {
+      activeSheetId: "sheet-1",
+      sheets: [
+        {
+          id: "sheet-1",
+          name: "Sheet1",
+          cells: {
+            A1: { value: -5, formula: null, computed: -5, style: null },
+            A2: { value: 2, formula: null, computed: 2, style: null },
+            A3: { value: "abc", formula: null, computed: "abc", style: null },
+            A4: { value: "", formula: null, computed: "", style: null },
+            A5: { value: "1.005", formula: null, computed: "1.005", style: null },
+            A6: { value: "2", formula: null, computed: "2", style: null },
+            A7: { value: "-7", formula: null, computed: "-7", style: null },
+            B1: { value: 9, formula: null, computed: 9, style: null },
+            D1: { value: null, formula: "=1/0", computed: null, style: null },
+            D2: { value: 2, formula: null, computed: 2, style: null },
+            // Non-numeric strings -> #VALUE!
+            C1: { value: null, formula: '=ROUND("abc",2)', computed: null, style: null },
+            C2: { value: null, formula: '=ROUND(1.005,"abc")', computed: null, style: null },
+            C3: { value: null, formula: '=ABS("abc")', computed: null, style: null },
+            C4: { value: null, formula: '=ROUND("",0)', computed: null, style: null },
+            C5: { value: null, formula: '=ROUND(1.005,"")', computed: null, style: null },
+            C6: { value: null, formula: '=ABS("")', computed: null, style: null },
+            C7: { value: null, formula: '=ABS("   ")', computed: null, style: null },
+            C8: { value: null, formula: '=ABS("0x10")', computed: null, style: null },
+            C9: { value: null, formula: '=ROUND("0x10",0)', computed: null, style: null },
+            C10: { value: null, formula: '=ROUND(1.005,"0x10")', computed: null, style: null },
+            C11: { value: null, formula: "=ABS(A3)", computed: null, style: null },
+            C12: { value: null, formula: "=ROUND(A3,2)", computed: null, style: null },
+            C13: { value: null, formula: "=ROUND(1.005,A3)", computed: null, style: null },
+            C14: { value: null, formula: "=ABS(A4)", computed: null, style: null },
+            // Numeric text, boolean, and empty-cell coercion
+            C15: { value: null, formula: '=ROUND("1.005",2)', computed: null, style: null },
+            C16: { value: null, formula: '=ROUND("1.005","2")', computed: null, style: null },
+            C17: { value: null, formula: '=ROUND(" 1.005 "," 2 ")', computed: null, style: null },
+            C18: { value: null, formula: "=ROUND(A5,A6)", computed: null, style: null },
+            C19: { value: null, formula: "=ROUND(TRUE,0)", computed: null, style: null },
+            C20: { value: null, formula: "=ROUND(FALSE,0)", computed: null, style: null },
+            C21: { value: null, formula: "=ROUND(1.234,TRUE)", computed: null, style: null },
+            C22: { value: null, formula: "=ROUND(1.234,FALSE)", computed: null, style: null },
+            C23: { value: null, formula: '=ABS("-5.25")', computed: null, style: null },
+            C24: { value: null, formula: '=ABS(" 5.25 ")', computed: null, style: null },
+            C25: { value: null, formula: "=ABS(A7)", computed: null, style: null },
+            C26: { value: null, formula: "=ABS(TRUE)", computed: null, style: null },
+            C27: { value: null, formula: "=ABS(FALSE)", computed: null, style: null },
+            C28: { value: null, formula: "=ABS(Z99)", computed: null, style: null },
+            C29: { value: null, formula: "=ROUND(Z99,2)", computed: null, style: null },
+            C30: { value: null, formula: "=ROUND(1.005,Z99)", computed: null, style: null },
+            // Multi-cell ranges -> #VALUE!; single-cell ranges -> scalar; missing sheet -> #REF!
+            E1: { value: null, formula: "=ABS(A1:A2)", computed: null, style: null },
+            E2: { value: null, formula: "=ROUND(A1:A2,0)", computed: null, style: null },
+            E3: { value: null, formula: "=ROUND(1.005,A1:A2)", computed: null, style: null },
+            E4: { value: null, formula: "=ABS(A1:B1)", computed: null, style: null },
+            E5: { value: null, formula: "=ABS(A2:A1)", computed: null, style: null },
+            E6: { value: null, formula: "=ABS(Sheet1!A1:A2)", computed: null, style: null },
+            E7: { value: null, formula: "=ABS(NoSuchSheet!A1:A2)", computed: null, style: null },
+            E8: { value: null, formula: "=ROUND(NoSuchSheet!A1:A2,0)", computed: null, style: null },
+            E9: { value: null, formula: "=ABS(D1:D2)", computed: null, style: null },
+            E10: { value: null, formula: "=ABS(A1:A1)", computed: null, style: null },
+            E11: { value: null, formula: "=ABS($A$1:$a$1)", computed: null, style: null },
+            E12: { value: null, formula: "=ROUND(A1:A1,2)", computed: null, style: null },
+            E13: { value: null, formula: "=ABS(A3:A3)", computed: null, style: null },
+            E14: { value: null, formula: "=ABS(D1:D1)", computed: null, style: null },
+            E15: { value: null, formula: "=ABS(Z99:Z99)", computed: null, style: null },
+            // Error ordering & syntax priority
+            E16: { value: null, formula: "=ROUND(A1:A2,1+)", computed: null, style: null },
+            E17: { value: null, formula: '=ROUND("abc",1/0)', computed: null, style: null },
+            E18: { value: null, formula: '=ROUND(1/0,"abc")', computed: null, style: null },
+            // Trailing comma & excess args
+            F1: { value: null, formula: "=ABS(5,)", computed: null, style: null },
+            F2: { value: null, formula: "=ROUND(2.5,)", computed: null, style: null },
+            F3: { value: null, formula: "=IF(1=2,ROUND(2.5,),5)", computed: null, style: null },
+            F4: { value: null, formula: "=ABS(1,2)", computed: null, style: null },
+            F5: { value: null, formula: '=ABS("abc",1/0)', computed: null, style: null },
+            F6: { value: null, formula: "=ROUND(1,2,3)", computed: null, style: null },
+            F7: { value: null, formula: '=ROUND(1,2,"abc")', computed: null, style: null },
+            // Aggregate functions still ignore text/blanks in ranges
+            G1: { value: null, formula: "=SUM(A1:A4)", computed: null, style: null },
+            G2: { value: null, formula: "=SUM(A5:A6)", computed: null, style: null },
+            G3: { value: null, formula: "=AVERAGE(A1:A4)", computed: null, style: null },
+          },
+          charts: [],
+          objects: [],
+        },
+      ],
+    };
+
+    evaluateWorkbookFormulas(wb);
+    const c = wb.sheets[0].cells;
+
+    for (let i = 1; i <= 14; i += 1) {
+      expect(c[`C${i}`]?.computed, `C${i}`).toBe("#VALUE!");
+    }
+    expect(c.C15?.computed).toBe(1.01);
+    expect(c.C16?.computed).toBe(1.01);
+    expect(c.C17?.computed).toBe(1.01);
+    expect(c.C18?.computed).toBe(1.01);
+    expect(c.C19?.computed).toBe(1);
+    expect(c.C20?.computed).toBe(0);
+    expect(c.C21?.computed).toBe(1.2);
+    expect(c.C22?.computed).toBe(1);
+    expect(c.C23?.computed).toBe(5.25);
+    expect(c.C24?.computed).toBe(5.25);
+    expect(c.C25?.computed).toBe(7);
+    expect(c.C26?.computed).toBe(1);
+    expect(c.C27?.computed).toBe(0);
+    expect(c.C28?.computed).toBe(0);
+    expect(c.C29?.computed).toBe(0);
+    expect(c.C30?.computed).toBe(1);
+
+    for (const k of ["E1", "E2", "E3", "E4", "E5", "E6", "E9", "E13", "E17"]) {
+      expect(c[k]?.computed, k).toBe("#VALUE!");
+    }
+    expect(c.E7?.computed).toBe("#REF!");
+    expect(c.E8?.computed).toBe("#REF!");
+    expect(c.E10?.computed).toBe(5);
+    expect(c.E11?.computed).toBe(5);
+    expect(c.E12?.computed).toBe(-5);
+    expect(c.E14?.computed).toBe("#DIV/0!");
+    expect(c.E15?.computed).toBe(0);
+    expect(c.E16?.computed).toBe("#ERROR!");
+    expect(c.E18?.computed).toBe("#DIV/0!");
+
+    for (let i = 1; i <= 7; i += 1) {
+      expect(c[`F${i}`]?.computed, `F${i}`).toBe("#ERROR!");
+    }
+    expect(c.G1?.computed).toBe(-3);
+    expect(c.G2?.computed).toBe(0);
+    expect(c.G3?.computed).toBe(-1.5);
   });
 });

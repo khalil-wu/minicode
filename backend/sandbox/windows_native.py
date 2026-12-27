@@ -15,7 +15,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass, replace
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import secrets
 import subprocess
 import sys
@@ -24,7 +24,16 @@ from typing import Any, Iterable, Mapping
 
 from backend.config import DATA_ROOT, PROJECT_ROOT, STATE_ROOT
 from backend.runtime_env import sanitized_subprocess_env
-from backend.sandbox.policy import ResolvedSandboxPolicy, SandboxEnforcement
+from backend.sandbox.policy import (
+    FileSystemAccessMode,
+    FileSystemPath,
+    FileSystemSpecialPath,
+    ResolvedSandboxPolicy,
+    SandboxEnforcement,
+    WritableRoot,
+    _dedupe_resolved_entries,
+    _trusted_temp_directory_candidates,
+)
 
 
 _RUNNER_ENV = "MINICODE_WINDOWS_SANDBOX_EXECUTABLE"
@@ -472,11 +481,197 @@ def _permission_profile(resolved: ResolvedSandboxPolicy, cwd: Path) -> dict[str,
 
 
 def _normalize_windows_path(path: Path) -> Path:
+    if sys.platform != "win32" and PureWindowsPath(str(path)).is_absolute() and not path.is_absolute():
+        return Path(os.path.normcase(str(path)))
     try:
         resolved = path.resolve(strict=False)
     except OSError:
         resolved = path
     return Path(os.path.normcase(str(resolved)))
+
+
+def ordered_env_entries(env: Mapping[str, str]) -> list[tuple[str, str]]:
+    """Sort and case-insensitively deduplicate Windows environment entries.
+
+    Mirrors ``codex-rs/windows-sandbox-rs/src/process.rs:68-82`` so key
+    resolution matches the serialized child environment block instead of
+    dict insertion order.
+    """
+    items = sorted(env.items(), key=lambda pair: (pair[0].upper(), pair[0]))
+    deduped: list[tuple[str, str]] = []
+    for key, value in items:
+        if deduped and deduped[-1][0].upper() == key.upper():
+            continue
+        deduped.append((key, value))
+    return deduped
+
+
+def _is_absolute_workload_temp_path(value: str) -> bool:
+    if not value or "\x00" in value:
+        return False
+    if sys.platform == "win32":
+        return Path(value).is_absolute()
+    return Path(value).is_absolute() or PureWindowsPath(value).is_absolute()
+
+
+def _concrete_workload_temp_path(value: str) -> Path:
+    if sys.platform != "win32" and PureWindowsPath(value).is_absolute() and not Path(value).is_absolute():
+        return Path(value)
+    try:
+        return Path(value).resolve(strict=False)
+    except OSError:
+        return Path(value)
+
+
+def resolve_workload_temp_paths(
+    resolved: ResolvedSandboxPolicy,
+    workload_env: Mapping[str, str],
+    *,
+    cwd: Path | None = None,
+) -> ResolvedSandboxPolicy:
+    """Replace ``:tmpdir`` with absolute child-env ``TEMP``/``TMP`` and drop ``:slash_tmp``.
+
+    Mirrors ``codex-rs/sandboxing/src/windows.rs:236-242`` and
+    ``codex-rs/windows-sandbox-rs/src/resolved_permissions.rs:179-209``.
+    Uses :func:`ordered_env_entries` order, never falls back to host
+    ``TEMP``/``TMP``, and preserves ``access`` and ``missing_path_behavior``.
+    """
+    has_tmpdir = False
+    has_slash_tmp = False
+    for entry in resolved.entries:
+        if entry.path.kind == "special":
+            if entry.path.value is FileSystemSpecialPath.TMPDIR:
+                has_tmpdir = True
+            elif entry.path.value is FileSystemSpecialPath.SLASH_TMP:
+                has_slash_tmp = True
+    if not has_tmpdir and not has_slash_tmp:
+        return resolved
+
+    temp_values = [
+        value
+        for key, value in ordered_env_entries(workload_env)
+        if key.upper() in {"TEMP", "TMP"} and _is_absolute_workload_temp_path(value)
+    ]
+
+    new_entries: list[Any] = []
+    for entry in resolved.entries:
+        if entry.path.kind == "special":
+            if entry.path.value is FileSystemSpecialPath.TMPDIR:
+                for temp_value in temp_values:
+                    new_entries.append(
+                        replace(entry, path=FileSystemPath.path(temp_value))
+                    )
+                continue
+            if entry.path.value is FileSystemSpecialPath.SLASH_TMP:
+                continue
+        new_entries.append(entry)
+
+    # Identify host temp paths previously injected by :tmpdir / :slash_tmp and
+    # keep any path that is still explicitly covered by a non-special entry.
+    stale_temp_keys: set[Path] = set()
+    if has_tmpdir:
+        for candidate in _trusted_temp_directory_candidates(Path(tempfile.gettempdir())):
+            stale_temp_keys.add(_normalize_windows_path(candidate))
+    if has_slash_tmp:
+        for candidate in _trusted_temp_directory_candidates(Path("/tmp")):
+            stale_temp_keys.add(_normalize_windows_path(candidate))
+
+    kept_concrete_access: dict[Path, tuple[Path, FileSystemAccessMode]] = {}
+    access_rank = {
+        FileSystemAccessMode.WRITE: 0,
+        FileSystemAccessMode.READ: 1,
+        FileSystemAccessMode.DENY: 2,
+    }
+    for entry in new_entries:
+        if entry.path.kind != "path":
+            continue
+        if entry.missing_path_behavior == "skip":
+            raw_val = str(entry.path.value)
+            if not (
+                sys.platform != "win32"
+                and PureWindowsPath(raw_val).is_absolute()
+                and not Path(raw_val).is_absolute()
+            ) and not _concrete_workload_temp_path(raw_val).exists():
+                continue
+        for concrete in _entry_concrete_paths(entry, cwd):
+            prev = kept_concrete_access.get(concrete)
+            if prev is None or access_rank[entry.access] > access_rank[prev[1]]:
+                # Preserve the canonical Path object for this explicit entry.
+                raw_path = Path(entry.path.value)
+                concrete_path = (
+                    raw_path
+                    if (
+                        sys.platform != "win32"
+                        and PureWindowsPath(str(raw_path)).is_absolute()
+                        and not raw_path.is_absolute()
+                    )
+                    else _concrete_workload_temp_path(str(raw_path if raw_path.is_absolute() else (cwd or Path.cwd()) / raw_path))
+                )
+                kept_concrete_access[concrete] = (concrete_path, entry.access)
+
+    def _keep_stale_free_path(path: Path) -> bool:
+        return _normalize_windows_path(path) not in stale_temp_keys
+
+    existing_resolved = [
+        (path, access) for path, access in resolved.resolved_entries if _keep_stale_free_path(path)
+    ]
+    recomputed_stale_pairs = [
+        kept_concrete_access[key]
+        for key in sorted(stale_temp_keys & set(kept_concrete_access), key=str)
+    ]
+    new_resolved_pairs: list[tuple[Path, FileSystemAccessMode]] = []
+    for entry in resolved.entries:
+        if entry.path.kind == "special" and entry.path.value is FileSystemSpecialPath.TMPDIR:
+            for temp_value in temp_values:
+                temp_path = _concrete_workload_temp_path(temp_value)
+                if entry.missing_path_behavior == "skip" and not (
+                    sys.platform != "win32" and PureWindowsPath(temp_value).is_absolute() and not Path(temp_value).is_absolute()
+                ) and not temp_path.exists():
+                    continue
+                new_resolved_pairs.append((temp_path, entry.access))
+
+    merged_resolved = _dedupe_resolved_entries(
+        [*existing_resolved, *recomputed_stale_pairs, *new_resolved_pairs]
+    )
+
+    readable = [path for path in resolved.readable_roots if _keep_stale_free_path(path)]
+    unreadable = [path for path in resolved.unreadable_roots if _keep_stale_free_path(path)]
+    writable = [root for root in resolved.writable_roots if _keep_stale_free_path(root.root)]
+    seen_readable = {_normalize_windows_path(p) for p in readable}
+    seen_unreadable = {_normalize_windows_path(p) for p in unreadable}
+    seen_writable = {_normalize_windows_path(r.root) for r in writable}
+
+    for path, access in (*recomputed_stale_pairs, *new_resolved_pairs):
+        norm = _normalize_windows_path(path)
+        if access is FileSystemAccessMode.DENY:
+            if norm not in seen_unreadable:
+                seen_unreadable.add(norm)
+                unreadable.append(path)
+        elif access is FileSystemAccessMode.READ:
+            if norm not in seen_readable:
+                seen_readable.add(norm)
+                readable.append(path)
+        elif access is FileSystemAccessMode.WRITE:
+            if norm not in seen_writable:
+                seen_writable.add(norm)
+                writable.append(WritableRoot(root=path))
+
+    # Re-sync full_disk_read / full_disk_write flags when deny/read temp rules change.
+    has_deny = bool(unreadable) or bool(resolved.unreadable_globs)
+    has_read_narrowing = bool(readable) or has_deny
+    full_disk_read = resolved.root_read_baseline and not has_deny
+    full_disk_write = resolved.root_write_baseline and not has_read_narrowing
+
+    return replace(
+        resolved,
+        entries=tuple(new_entries),
+        resolved_entries=tuple(merged_resolved),
+        readable_roots=tuple(readable),
+        writable_roots=tuple(writable),
+        unreadable_roots=tuple(unreadable),
+        full_disk_read=full_disk_read,
+        full_disk_write=full_disk_write,
+    )
 
 
 def permission_profile_supports_windows_restricted_token_sandbox(
@@ -617,14 +812,26 @@ def resolve_windows_elevated_read_roots(
 
 def command_launcher_env(args: list[str], private_temp: Path) -> dict[str, str]:
     """Keep policy-specific capability identities out of the workload environment."""
+    private_temp_str = str(private_temp.resolve())
     profile = json.loads(args[args.index("--permission-profile") + 1])
     file_system = profile.get("file_system")
     if isinstance(file_system, dict) and isinstance(file_system.get("entries"), list):
-        file_system["entries"].sort(key=_json)
+        normalized_entries = []
+        for entry in file_system["entries"]:
+            path_obj = entry.get("path") if isinstance(entry, dict) else None
+            if (
+                isinstance(path_obj, dict)
+                and path_obj.get("type") == "path"
+                and path_obj.get("path") == private_temp_str
+            ):
+                entry = {**entry, "path": {**path_obj, "path": "<private-temp>"}}
+            normalized_entries.append(entry)
+        normalized_entries.sort(key=_json)
+        file_system["entries"] = normalized_entries
     roots = json.loads(args[args.index("--write-roots-json") + 1])
     scope = {
         "profile": profile,
-        "write_roots": sorted("<private-temp>" if root == str(private_temp.resolve()) else root for root in roots),
+        "write_roots": sorted("<private-temp>" if root == private_temp_str else root for root in roots),
     }
     for option in ("--deny-read-paths-json", "--deny-write-paths-json"):
         scope[option] = sorted(json.loads(args[args.index(option) + 1])) if option in args else []
@@ -699,24 +906,35 @@ def prepare_command(
         private_temp = STATE_ROOT / "sandbox-native-temp" / secrets.token_hex(12)
         private_temp.mkdir(parents=True)
         preparation.callback(private_temp.rmdir)
-        write_roots = [
-            str(root.root.resolve())
-            for root in resolved.writable_roots
-            if root.root.resolve() != Path(tempfile.gettempdir()).resolve()
-        ]
-        write_roots.append(str(private_temp.resolve()))
-        profile = _permission_profile(resolved, cwd)
-        read_roots_override, read_roots_include_platform_defaults = (
-            resolve_windows_elevated_read_roots(resolved, cwd)
-        )
         child_env = {
             key: value
             for key, value in scrub_launch_transport_env(env).items()
-            if key.upper() != POLICY_SCOPE_ENV
+            if key.upper() not in {POLICY_SCOPE_ENV, "TEMP", "TMP"}
         }
         if not resolved.allow_network and not resolved.enforce_managed_network:
             child_env = scrub_offline_proxy_env(child_env)
         child_env.update({"TEMP": str(private_temp), "TMP": str(private_temp)})
+        resolved = resolve_workload_temp_paths(resolved, child_env, cwd=cwd)
+        if has_reopened_writable_descendant(resolved.writable_roots):
+            raise ValueError(
+                "windows elevated sandbox cannot reopen writable descendants under read-only carveouts directly; refusing to run unsandboxed"
+            )
+        private_temp_resolved = private_temp.resolve()
+        host_temp_resolved = Path(tempfile.gettempdir()).resolve()
+        write_roots = list(
+            dict.fromkeys(
+                str(root.root.resolve())
+                for root in resolved.writable_roots
+                if root.root.resolve() == private_temp_resolved
+                or root.root.resolve() != host_temp_resolved
+            )
+        )
+        if str(private_temp_resolved) not in write_roots:
+            write_roots.append(str(private_temp_resolved))
+        profile = _permission_profile(resolved, cwd)
+        read_roots_override, read_roots_include_platform_defaults = (
+            resolve_windows_elevated_read_roots(resolved, cwd)
+        )
         args = [
             str(runtime.executable), "--run-as-windows-sandbox",
             "--codex-home", str(runtime.home), "--command-cwd", str(cwd),

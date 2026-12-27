@@ -195,10 +195,21 @@ function PluginCatalogSkeleton({ label }: { label: string }) {
 type MarketplaceRemoval = { source: PluginMarketplace; api: string; headers: HeadersInit; workspaceRoot: string };
 
 const runtimeErrors = (payload: PluginSettingsPayload): string[] => {
-  if (payload.runtime_refresh?.ok !== false) return [];
-  const errors = [...(payload.runtime_refresh.errors || []), ...(payload.runtime_refresh.warnings || [])];
+  if (payload?.runtime_refresh?.ok !== false) return [];
+  const rawErrors = Array.isArray(payload.runtime_refresh.errors) ? payload.runtime_refresh.errors : [];
+  const rawWarnings = Array.isArray(payload.runtime_refresh.warnings) ? payload.runtime_refresh.warnings : [];
+  const errors = [...rawErrors, ...rawWarnings];
   return errors.length ? errors : [translateApp("运行时能力刷新未完成。")];
 };
+
+const normalizeMarketplaces = (marketplaces: unknown): PluginMarketplace[] => (
+  (Array.isArray(marketplaces) ? marketplaces : [])
+    .filter((source): source is PluginMarketplace => Boolean(source && typeof source === "object"))
+    .map((source) => ({
+      ...source,
+      plugins: Array.isArray(source.plugins) ? source.plugins : [],
+    }))
+);
 
 const normalizePlugins = (plugins: PluginEntry[] | undefined, pluginsEnabled = true): PluginEntry[] => (
   (Array.isArray(plugins) ? plugins : []).map((plugin) => ({
@@ -225,9 +236,9 @@ const reportRuntimeRefresh = (payload: PluginSettingsPayload): boolean => {
 const operationError = (error: unknown): string =>
   error instanceof Error ? error.message : String(error || translateApp("未知错误"));
 
-const pluginErrorText = (plugin: PluginEntry): string => (plugin.load_errors ?? []).map((error) =>
+const pluginErrorText = (plugin: PluginEntry): string => (Array.isArray(plugin.load_errors) ? plugin.load_errors : []).map((error) =>
   error === "dependency-unsatisfied"
-    ? (plugin.dependencies?.length ? translateApp("插件依赖尚未满足，请检查：{deps}", { deps: plugin.dependencies.join("、") }) : translateApp("插件依赖尚未满足"))
+    ? (Array.isArray(plugin.dependencies) && plugin.dependencies.length ? translateApp("插件依赖尚未满足，请检查：{deps}", { deps: plugin.dependencies.join("、") }) : translateApp("插件依赖尚未满足"))
     : error,
 ).join("；");
 
@@ -522,11 +533,12 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
       const query = new URLSearchParams({ workspace_root: workspaceRoot });
       const response = await fetchWithTimeout(`${apiBase()}/api/plugins/marketplaces?${query}`, { cache: "no-store", headers: authHeaders(), signal: controller.signal });
       await requireSuccessfulResponse(response, t("插件来源加载失败"));
-      const payload = await response.json() as { marketplaces: PluginMarketplace[] };
+      const payload = await response.json() as { marketplaces?: PluginMarketplace[] } | null;
       if (!controller.signal.aborted && workspaceRootsEqual(workspaceRoot, useAppStore.getState().workingDirectory)) {
-        setMarketplaces(payload.marketplaces);
+        const nextMarketplaces = normalizeMarketplaces(payload?.marketplaces);
+        setMarketplaces(nextMarketplaces);
         setMarketplacesLoaded(true);
-        onMarketplacesChange?.(payload.marketplaces.filter(source => !source.isBuiltIn && source.isConfigured !== false).length);
+        onMarketplacesChange?.(nextMarketplaces.filter(source => !source.isBuiltIn && source.isConfigured !== false).length);
         return true;
       }
     } catch (error) {
@@ -571,10 +583,10 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
     const seq = ++loadSeqRef.current;
     setLoading(true);
     setLoadError("");
-    setRuntimeWarnings(payload.runtime_refresh?.ok === false ? payload.runtime_refresh.warnings || [t("运行时尚未完成插件加载，请刷新后查看组件状态。")] : []);
+    setRuntimeWarnings(payload?.runtime_refresh?.ok === false ? (Array.isArray(payload.runtime_refresh.warnings) ? payload.runtime_refresh.warnings : [t("运行时尚未完成插件加载，请刷新后查看组件状态。")]) : []);
     try {
       const scopedPayload = await readPluginSettings(workspaceRoot);
-      const updatedPlugins = normalizePlugins(scopedPayload.plugins, scopedPayload.plugins_enabled);
+      const updatedPlugins = normalizePlugins(scopedPayload?.plugins, scopedPayload?.plugins_enabled);
       if (loadSeqRef.current === seq && ownsView()) {
         setPlugins(updatedPlugins);
         onPluginsChange?.(updatedPlugins.length);
@@ -597,10 +609,10 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
     try {
       const payload = await readPluginSettings(workspaceRoot);
       if (loadSeqRef.current !== seq || !workspaceRootsEqual(workspaceRoot, useAppStore.getState().workingDirectory)) return;
-      const inventory = normalizePlugins(payload.plugins, payload.plugins_enabled);
+      const inventory = normalizePlugins(payload?.plugins, payload?.plugins_enabled);
       setPlugins(inventory);
       onPluginsChange?.(inventory.length);
-      setRuntimeWarnings(payload.runtime_refresh?.ok === false ? payload.runtime_refresh.warnings || [t("运行时尚未完成插件加载，请刷新后查看组件状态。")] : []);
+      setRuntimeWarnings(payload?.runtime_refresh?.ok === false ? (Array.isArray(payload.runtime_refresh.warnings) ? payload.runtime_refresh.warnings : [t("运行时尚未完成插件加载，请刷新后查看组件状态。")]) : []);
       if (options.showToast) pushToast(t("插件列表已刷新"), "success");
     } catch (error) {
       if (loadSeqRef.current !== seq || !workspaceRootsEqual(workspaceRoot, useAppStore.getState().workingDirectory)) return;
@@ -881,9 +893,10 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
   const hasWorkspaceDirectory = directory === "workspace" || Boolean(workspaceSource);
   const hasTeamsDirectory = useMemo(() => (
     directory === "teams"
-    || marketplaces.some(source => source.directory === "teams" && (source.plugins.length > 0 || Boolean(source.error)))
+    || marketplaces.some(source => source.directory === "teams" && ((Array.isArray(source.plugins) ? source.plugins.length : 0) > 0 || Boolean(source.error)))
     || (Boolean(workspaceSource) && marketplaces.some(source =>
-      (source.teams?.length ?? 0) > 0 || source.plugins.slice(0, 50).some(plugin => (plugin.teams?.length ?? 0) > 0)))
+      (Array.isArray(source.teams) && source.teams.length > 0)
+      || (Array.isArray(source.plugins) ? source.plugins : []).slice(0, 50).some(plugin => Array.isArray(plugin.teams) && plugin.teams.length > 0)))
   ), [directory, marketplaces, workspaceSource]);
   const workspaceTabLabel = workspaceSource?.workspaceName?.trim()
     || workspaceSource?.organization?.name?.trim()
@@ -893,13 +906,13 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
     if (directory === "workspace") return source.directory === "workspace" || source.organization?.structure === "workspace";
     if (directory === "teams") {
       return source.directory === "teams"
-        || (source.teams?.length ?? 0) > 0
-        || source.plugins.some(plugin => (plugin.teams?.length ?? 0) > 0);
+        || (Array.isArray(source.teams) && source.teams.length > 0)
+        || (Array.isArray(source.plugins) ? source.plugins : []).some(plugin => Array.isArray(plugin.teams) && plugin.teams.length > 0);
     }
     return (source.directory ?? "personal") === directory;
   }), [marketplaces, directory]);
   const directoryTabs = useMemo<readonly PluginDirectoryTab[]>(() => {
-    const showPersonal = directory === "personal" || !marketplacesLoaded || marketplaces.some(source => (source.directory ?? "personal") === "personal" && (source.plugins.length > 0 || Boolean(source.error)));
+    const showPersonal = directory === "personal" || !marketplacesLoaded || marketplaces.some(source => (source.directory ?? "personal") === "personal" && ((Array.isArray(source.plugins) ? source.plugins.length : 0) > 0 || Boolean(source.error)));
     const tabs: PluginDirectoryTab[] = ["public"];
     if (hasWorkspaceDirectory) tabs.push("workspace");
     if (hasTeamsDirectory) tabs.push("teams");
@@ -909,9 +922,10 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
   const catalogSections = useMemo(() => {
     const sections = new Map<string, { title: string; items: { plugin: CatalogPlugin; source: PluginMarketplace }[] }>();
     for (const source of directorySources) {
-      const pluginsForDirectory = directory === "teams" && source.directory !== "teams" && (source.teams?.length ?? 0) === 0
-        ? source.plugins.filter(plugin => (plugin.teams?.length ?? 0) > 0)
-        : source.plugins;
+      const sourcePlugins = Array.isArray(source.plugins) ? source.plugins : [];
+      const pluginsForDirectory = directory === "teams" && source.directory !== "teams" && !(Array.isArray(source.teams) && source.teams.length > 0)
+        ? sourcePlugins.filter(plugin => Array.isArray(plugin.teams) && plugin.teams.length > 0)
+        : sourcePlugins;
       for (const plugin of pluginsForDirectory) {
         const title = directory === "personal" ? marketplaceName(source) : plugin.interface?.category || plugin.category || marketplaceName(source);
         const key = directory === "personal" ? source.name : title;
@@ -931,8 +945,9 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
   const selectedMarketplace = directory === "personal" ? directorySources.find(source => source.name === selectedCategoryId) : undefined;
   const categoryTitle = selectedCategory?.title || (selectedMarketplace ? marketplaceName(selectedMarketplace) : undefined);
   const catalogOrigin = (source: PluginMarketplace) => {
-    const Icon = source.source.source === "git" || source.source.source === "github" ? GitBranch
-      : ["directory", "local", "file"].includes(source.source.source) ? Folder : null;
+    const sourceKind = source.source?.source;
+    const Icon = sourceKind === "git" || sourceKind === "github" ? GitBranch
+      : ["directory", "local", "file"].includes(sourceKind || "") ? Folder : null;
     return Icon && <span className="plugin-catalog-origin" role="img" aria-label={marketplaceName(source)} title={marketplaceName(source)}><Icon size={16} aria-hidden="true" /></span>;
   };
   const catalogLogo = (plugin: CatalogPlugin, size: number) => {
@@ -1073,10 +1088,15 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
       method: "POST", headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify({ ...params, workspace_root: workingDirectory }),
     }, { timeoutMs: LONG_HTTP_TIMEOUT_MS, timeoutMessage: t("添加插件市场超时，请刷新查看状态。") });
     await requireSuccessfulResponse(response, t("添加插件市场失败"));
-    const payload = await response.json() as { marketplace: PluginMarketplace; already_added: boolean };
+    const payload = await response.json() as { marketplace?: PluginMarketplace; already_added?: boolean } | null;
+    const addedMarketplace = payload?.marketplace;
     publishExtensionSettingsChange("marketplaces", owner, marketplaceRequestRef);
     const reloaded = await loadMarketplaces();
-    if (reloaded) pushToast(t(payload.already_added ? "已添加过插件市场：{name}" : "已添加插件市场：{name}", { name: payload.marketplace.name }), "success");
+    if (!addedMarketplace?.name) {
+      if (!reloaded) pushToast(t("插件市场已添加，但目录刷新失败。"), "warning");
+      return;
+    }
+    if (reloaded) pushToast(t(payload?.already_added ? "已添加过插件市场：{name}" : "已添加插件市场：{name}", { name: addedMarketplace.name }), "success");
     else pushToast(t("插件市场已添加，但目录刷新失败。"), "warning");
     if (!extensionSettingsOwnerMatches(owner) || !workspaceRootsEqual(workingDirectory, useAppStore.getState().workingDirectory)) return;
     setQuery("");
@@ -1084,7 +1104,7 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
     if (catalog) setDirectory("personal");
     else if (!useAppStore.getState().skillsMarketplaceOpen) useAppStore.getState().toggleSkillsMarketplace("settings", "plugins");
     useAppStore.setState({ skillsMarketplaceTab: "plugins", skillsMarketplaceSelectedPluginId: null,
-      skillsMarketplaceSelectedCategoryId: payload.marketplace.name });
+      skillsMarketplaceSelectedCategoryId: addedMarketplace.name });
   };
 
   const loadMarketplacePlugins = useCallback(async (name: string, signal: AbortSignal) => {
@@ -1093,7 +1113,7 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
     const response = await fetchWithTimeout(`${target.api}/api/plugins?${query}`, { cache: "no-store", headers: target.headers, signal });
     await requireSuccessfulResponse(response, t("无法加载已安装插件"));
     const payload = await response.json() as PluginSettingsPayload;
-    return normalizePlugins(payload.plugins, payload.plugins_enabled).filter(plugin => plugin.marketplace?.toLocaleLowerCase() === name.toLocaleLowerCase());
+    return normalizePlugins(payload?.plugins, payload?.plugins_enabled).filter(plugin => plugin.marketplace?.toLocaleLowerCase() === name.toLocaleLowerCase());
   }, [removingMarketplace]);
 
   const uninstallMarketplacePlugin = async (plugin: PluginEntry) => {
@@ -1128,14 +1148,15 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
     const query = new URLSearchParams({ workspace_root: target.workspaceRoot });
     const response = await fetchWithTimeout(`${target.api}/api/plugins/marketplaces/${encodeURIComponent(source.name)}?${query}`, { method: "DELETE", headers: target.headers });
     await requireSuccessfulResponse(response, t("移除插件市场失败"));
-    const payload = await response.json() as { marketplaces: PluginMarketplace[] };
+    const payload = await response.json() as { marketplaces?: PluginMarketplace[] } | null;
     if (removalOwnerActive(target)) {
       if (workspaceRootsEqual(target.workspaceRoot, useAppStore.getState().workingDirectory)) {
+        const nextMarketplaces = normalizeMarketplaces(payload?.marketplaces);
         marketplaceRequestRef.current?.abort();
         setMarketplacesLoading(false);
         setMarketplaceError("");
-        setMarketplaces(payload.marketplaces);
-        onMarketplacesChange?.(payload.marketplaces.filter(entry => !entry.isBuiltIn && entry.isConfigured !== false).length);
+        setMarketplaces(nextMarketplaces);
+        onMarketplacesChange?.(nextMarketplaces.filter(entry => !entry.isBuiltIn && entry.isConfigured !== false).length);
       } else {
         await loadMarketplaces();
       }
@@ -1244,7 +1265,8 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
         const installed = plugins.find((plugin) => (plugin.id || plugin.name) === detail.id);
         const entry = detail.catalog;
         const name = installed?.displayName || entry?.interface?.displayName || installed?.name || entry?.name || detail.id;
-        const starterPrompts = (installed?.defaultPrompt || entry?.defaultPrompt || []).map(prompt => prompt.trim()).filter(Boolean);
+        const rawPrompts = installed?.defaultPrompt ?? entry?.defaultPrompt;
+        const starterPrompts = (Array.isArray(rawPrompts) ? rawPrompts : []).map(prompt => prompt.trim()).filter(Boolean);
         const shortDescription = installed?.shortDescription || entry?.interface?.shortDescription || installed?.description || entry?.description;
         const longDescription = installed?.longDescription || entry?.interface?.longDescription || entry?.longDescription || installed?.description || entry?.description;
         const componentSkills = installed ? pluginSkills.filter(skill => skill.source_level === "plugin" && skill.path
@@ -1259,9 +1281,9 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
           { label: t("插件服务条款"), url: installed?.termsOfServiceUrl || entry?.interface?.termsOfServiceUrl },
         ];
         const hasInformation = developer || category || capabilities?.length || version || informationLinks.some(link => link.url);
-        const failures = installed?.load_errors || (entry?.load_error ? [entry.load_error] : []);
+        const failures = Array.isArray(installed?.load_errors) ? installed.load_errors : (entry?.load_error ? [entry.load_error] : []);
         const mcpPrefix = `plugin:${installed?.id || detail.id}:`;
-        const declaredMcp = installed?.mcp_server_names || [];
+        const declaredMcp = Array.isArray(installed?.mcp_server_names) ? installed.mcp_server_names : [];
         const componentMcp = mcpServers.filter(server => (server.pluginId === installed?.id && declaredMcp.includes(server.pluginServerName || ""))
           || declaredMcp.some(name => server.name === `${mcpPrefix}${name}`));
         const componentName = (server: typeof mcpServers[number]) => server.pluginServerName || server.name.slice(mcpPrefix.length);

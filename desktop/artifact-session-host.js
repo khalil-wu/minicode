@@ -469,16 +469,6 @@ function evaluateWorkbookFormulas(workbook) {
   const FORMULA_ERRORS = new Set([...OOXML_ERROR_VALUES, "#CYCLE!", "#LIMIT!", "#ERROR!"]);
   const isFormulaError = (val) => typeof val === "string" && FORMULA_ERRORS.has(val);
 
-  const toComparableNumber = (raw) => {
-    if (typeof raw === "number" && Number.isFinite(raw)) return raw;
-    if (typeof raw === "boolean") return raw ? 1 : 0;
-    if (typeof raw === "string") {
-      const num = parseDecimalNumberString(raw);
-      if (num !== null) return num;
-    }
-    return null;
-  };
-
   // Arithmetic coercion matching Excel: empty cells (null/undefined) coerce to 0,
   // decimal numeric strings coerce to their numeric value, booleans coerce to 1/0,
   // and non-numeric strings (including "", whitespace, and JS hex/bin/oct strings) yield null (#VALUE!).
@@ -869,6 +859,9 @@ function evaluateWorkbookFormulas(workbook) {
             }
             if (tokens[pos]?.type === "op" && tokens[pos].value === ",") {
               pos += 1;
+              if (!isAggregateFn && tokens[pos]?.type === "op" && tokens[pos].value === ")") {
+                return false;
+              }
             } else {
               break;
             }
@@ -1001,6 +994,16 @@ function evaluateWorkbookFormulas(workbook) {
     if (fnName === "ABS" || fnName === "ROUND") {
       const values = [];
       let firstError = null;
+      const recordScalarValue = (val) => {
+        if (isFormulaError(val)) {
+          if (val === "#ERROR!") return "#ERROR!";
+          if (firstError === null) firstError = val;
+        } else if (toArithmeticNumber(val) === null && firstError === null) {
+          firstError = "#VALUE!";
+        }
+        values.push(val);
+        return null;
+      };
       for (const arg of args) {
         const trimmed = arg.trim();
         if (!trimmed) return "#ERROR!";
@@ -1008,39 +1011,42 @@ function evaluateWorkbookFormulas(workbook) {
           const { sheet: rangeSheet, ref: rangeExpr } = resolveSheetAndRef(trimmed, sheet);
           if (!rangeSheet) {
             if (firstError === null) firstError = "#REF!";
+            values.push(null);
             continue;
           }
           const [startRef, endRef] = rangeExpr.split(":");
-          let expanded;
-          try {
-            expanded = expandCellRange(startRef, endRef);
-          } catch (err) {
-            const code = err?.code === "ERR_FORMULA_RANGE_TOO_LARGE" ? "#LIMIT!" : "#REF!";
-            if (firstError === null) firstError = code;
+          const startParsed = parseCellRef(startRef);
+          const endParsed = parseCellRef(endRef);
+          if (!startParsed || !endParsed) {
+            if (firstError === null) firstError = "#REF!";
+            values.push(null);
             continue;
           }
-          for (const ref of expanded) {
-            const val = evaluateCell(rangeSheet, ref, depth + 1);
-            if (isFormulaError(val)) {
-              if (val === "#ERROR!") return "#ERROR!";
-              if (firstError === null) firstError = val;
-            }
-            values.push(val);
+          if (startParsed.canonical !== endParsed.canonical) {
+            // Excel non-array scalar functions reject multi-cell ranges with #VALUE!.
+            if (firstError === null) firstError = "#VALUE!";
+            values.push(null);
+            continue;
           }
+          const val = evaluateCell(rangeSheet, startParsed.canonical, depth + 1);
+          const fatal = recordScalarValue(val);
+          if (fatal) return fatal;
         } else {
           if (!validateFormulaSyntax(trimmed, depth + 1)) return "#ERROR!";
           const val = evaluateFormulaString(trimmed, sheet, depth + 1, true);
-          if (isFormulaError(val)) {
-            if (val === "#ERROR!") return "#ERROR!";
-            if (firstError === null) firstError = val;
-          }
-          values.push(val);
+          const fatal = recordScalarValue(val);
+          if (fatal) return fatal;
         }
       }
+      if (fnName === "ABS" && values.length > 1) return "#ERROR!";
+      if (fnName === "ROUND" && values.length > 2) return "#ERROR!";
       if (firstError !== null) return firstError;
-      const nums = values.map(toComparableNumber).filter((v) => v !== null);
-      if (fnName === "ABS") return nums.length ? Math.abs(nums[0]) : 0;
-      return roundExcelDecimal(nums[0] ?? 0, nums[1] ?? 0);
+      const num = values.length > 0 ? toArithmeticNumber(values[0]) : 0;
+      if (num === null) return "#VALUE!";
+      if (fnName === "ABS") return Math.abs(num);
+      const digits = values.length > 1 ? toArithmeticNumber(values[1]) : 0;
+      if (digits === null) return "#VALUE!";
+      return roundExcelDecimal(num, digits);
     }
     return "#ERROR!";
   };

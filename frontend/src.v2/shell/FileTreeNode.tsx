@@ -386,7 +386,15 @@ export const TreeNode = memo(({
                 e.preventDefault();
                 const treeRow = e.currentTarget.closest<HTMLElement>('[role="treeitem"]');
                 onCancelInlineRename?.();
-                if (!hasActiveFocusTrap()) treeRow?.focus();
+                if (!hasActiveFocusTrap()) {
+                  const prev = submittingRenameRef.current;
+                  submittingRenameRef.current = true;
+                  try {
+                    treeRow?.focus();
+                  } finally {
+                    submittingRenameRef.current = prev;
+                  }
+                }
               } else if (e.key === "Enter") {
                 e.preventDefault();
                 if (submittingRenameRef.current) return;

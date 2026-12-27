@@ -134,6 +134,9 @@ class ConversationThreadRuntime:
     # Provenance lasts for this runtime, including reconnects and compaction.
     history_initialization: str | None = None
     initial_context_window_id: str | None = None
+    # codex-rs core/src/codex_thread.rs:950,1263 & core/src/session/mod.rs:1283,5008.
+    multi_agent_version: str | None = None
+    agent_status: Any = None
     # codex-rs core/src/compact.rs:68 (AutoCompactionDisabled) and core/src/mcp.rs:48 (McpServersDisabled).
     auto_compaction_disabled: bool = False
     mcp_servers_disabled: bool = False

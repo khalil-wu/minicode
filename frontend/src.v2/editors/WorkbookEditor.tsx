@@ -164,13 +164,21 @@ export function WorkbookEditor({
   const [untitledName] = useState(isEn ? "Untitled Workbook" : "未命名工作簿");
   const dialogRef = useFocusTrap(true);
   const inlineFocusRafRef = useRef<number | null>(null);
+  const revealCellRafRef = useRef<number | null>(null);
   const cancelPendingInlineFocus = useCallback(() => {
     if (inlineFocusRafRef.current !== null) {
       cancelAnimationFrame(inlineFocusRafRef.current);
       inlineFocusRafRef.current = null;
     }
   }, []);
+  const cancelPendingRevealCell = useCallback(() => {
+    if (revealCellRafRef.current !== null) {
+      cancelAnimationFrame(revealCellRafRef.current);
+      revealCellRafRef.current = null;
+    }
+  }, []);
   useEffect(() => cancelPendingInlineFocus, [cancelPendingInlineFocus]);
+  useEffect(() => cancelPendingRevealCell, [cancelPendingRevealCell]);
   // WorkbookEditor owns a modal focus trap itself, so check the real focus trap
   // stack for any other active trap before reclaiming focus.
   const focusInlineInput = useCallback(() => {
@@ -459,7 +467,9 @@ export function WorkbookEditor({
     const ref = coordToRef(coord);
     const wrap = gridWrapRef.current;
     if (!wrap) return;
-    requestAnimationFrame(() => {
+    cancelPendingRevealCell();
+    revealCellRafRef.current = requestAnimationFrame(() => {
+      revealCellRafRef.current = null;
       const td = wrap.querySelector<HTMLElement>(`td[data-cell-ref="${ref}"]`);
       if (td) {
         td.scrollIntoView?.({ block: "nearest", inline: "nearest" });
@@ -469,7 +479,7 @@ export function WorkbookEditor({
         setScrollTop(targetTop);
       }
     });
-  }, [totalRows]);
+  }, [cancelPendingRevealCell, totalRows]);
 
   const selectCoord = useCallback(
     (next: CellCoord, { extendSelection = false, focusGrid = false } = {}) => {

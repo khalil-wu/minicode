@@ -459,8 +459,6 @@
   "imagePreviewDialog.zoomIn": "Zoom in image",
   "imagePreviewDialog.zoomOut": "Zoom out image",
   "imageTextEditing.revertIndividualChange": "Revert this change",
-  "imagegen.request.nextQuestion": "Next question",
-  "imagegen.request.previousQuestion": "Previous question",
   "implementPlanRequest.prompt": "Implement this plan?",
   "inbox.automations.customFrequency.label": "Repeats",
   "inbox.automations.customInterval.ariaLabel": "Repeat interval",
@@ -964,7 +962,6 @@
   "settings.hotkeySetter.capturePrompt": "Press shortcut",
   "settings.hostDropdown.title": "Host",
   "settings.ide.defaultOpenTarget.label": "Default file open destination",
-  "settings.ide.language.auto": "Auto detect",
   "settings.ide.language.autoOption": "Auto detect",
   "settings.ide.language.description": "Choose the language for menus and controls",
   "settings.ide.language.label": "App language",
@@ -1597,5 +1594,7 @@
   "settings.keyboardShortcuts.send.customTitle": "Send message (custom)",
   "sidebarElectron.customSections.optionsAriaLabel": "Options for {sectionName}",
   "wham.message.modal.repoAndDiffStats.linesAdded": "+{linesAdded}",
-  "wham.message.modal.repoAndDiffStats.linesRemoved": "-{linesRemoved}"
+  "wham.message.modal.repoAndDiffStats.linesRemoved": "-{linesRemoved}",
+  "requestInputPanel.nextQuestion": "Next question",
+  "requestInputPanel.previousQuestion": "Previous question"
 }

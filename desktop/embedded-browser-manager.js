@@ -2339,41 +2339,104 @@ function isAllowedNavigationUrl(value) {
   }
 }
 
+function normalizeNetworkHost(host) {
+  return String(host || "").trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+}
+
+function parseIpv4Host(host) {
+  if (net.isIP(host) !== 4) return null;
+  const parts = host.split(".").map((part) => Number(part));
+  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return null;
+  return parts;
+}
+
+function extractIpv4FromMappedIpv6(normalized) {
+  const match = /^(?:::ffff:|0:0:0:0:0:ffff:)(.+)$/i.exec(normalized);
+  if (!match) return null;
+  const tail = match[1];
+  const dotted = parseIpv4Host(tail);
+  if (dotted) return dotted;
+  const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail);
+  if (!hexMatch) return null;
+  const hi = Number.parseInt(hexMatch[1], 16);
+  const lo = Number.parseInt(hexMatch[2], 16);
+  return [(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff];
+}
+
+function isLoopbackIpv4(ipv4) {
+  return ipv4[0] === 127 || ipv4[0] === 0;
+}
+
+function isPrivateLanIpv4(ipv4) {
+  const [a, b] = ipv4;
+  return a === 10
+    || (a === 100 && b >= 64 && b <= 127)
+    || (a === 172 && b >= 16 && b <= 31)
+    || (a === 192 && b === 168);
+}
+
+function isAlwaysBlockedIpv4(ipv4) {
+  const [a, b, c] = ipv4;
+  return isLoopbackIpv4(ipv4)
+    || (a === 169 && b === 254)
+    || (a === 192 && b === 0 && (c === 0 || c === 2))
+    || (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100)))
+    || (a === 203 && b === 0 && c === 113)
+    || a >= 224;
+}
+
 function isLoopbackHost(host) {
-  const normalized = String(host || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+  const normalized = normalizeNetworkHost(host);
+  if (!normalized) return false;
   if (normalized === "localhost" || normalized === "localhost.localdomain" || normalized.endsWith(".localhost")) return true;
-  if (normalized.startsWith("::ffff:")) return isLoopbackHost(normalized.slice(7));
-  return net.isIP(normalized) > 0 && (normalized === "::1" || normalized === "::" || normalized.startsWith("127.") || normalized === "0.0.0.0");
+  if (net.isIP(normalized) === 6) {
+    if (normalized === "::1" || normalized === "::") return true;
+    const mapped = extractIpv4FromMappedIpv6(normalized);
+    if (mapped) return isLoopbackIpv4(mapped);
+    return false;
+  }
+  const ipv4 = parseIpv4Host(normalized);
+  return ipv4 ? isLoopbackIpv4(ipv4) : false;
+}
+
+function isAlwaysBlockedNonLoopbackHost(host) {
+  const normalized = normalizeNetworkHost(host);
+  if (!normalized || isLoopbackHost(normalized)) return false;
+  if (net.isIP(normalized) === 6) {
+    const mapped = extractIpv4FromMappedIpv6(normalized);
+    if (mapped) return isAlwaysBlockedIpv4(mapped);
+    return /^ff[0-9a-f]{2}:/.test(normalized) || /^2001:0?db8:/.test(normalized);
+  }
+  const ipv4 = parseIpv4Host(normalized);
+  return ipv4 ? isAlwaysBlockedIpv4(ipv4) : false;
+}
+
+function isAlwaysBlockedHost(host) {
+  return isLoopbackHost(host) || isAlwaysBlockedNonLoopbackHost(host);
+}
+
+function isPrivateNetworkHost(host) {
+  const normalized = normalizeNetworkHost(host);
+  if (!normalized || isAlwaysBlockedHost(normalized)) return false;
+  if (
+    normalized.endsWith(".local")
+    || normalized.endsWith(".internal")
+    || normalized.endsWith(".lan")
+    || normalized.endsWith(".home.arpa")
+  ) {
+    return true;
+  }
+  if (net.isIP(normalized) === 6) {
+    const mapped = extractIpv4FromMappedIpv6(normalized);
+    if (mapped) return isPrivateLanIpv4(mapped);
+    return /^(?:(?:fc|fd)[0-9a-f]{2}|fe[89ab][0-9a-f]):/.test(normalized);
+  }
+  const ipv4 = parseIpv4Host(normalized);
+  return ipv4 ? isPrivateLanIpv4(ipv4) : false;
 }
 
 function isPrivateOrLinkLocalHost(host) {
-  const normalized = String(host || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
-  if (!normalized || isLoopbackHost(normalized)) return false;
-  if (net.isIP(normalized) === 6) {
-    // WHATWG URL normalization renders IPv4-mapped literals in compressed
-    // hexadecimal form (for example ::ffff:7f00:1).  Treat the entire mapped
-    // family as non-public rather than attempting a lossy text conversion.
-    if (normalized.startsWith("::ffff:")) return true;
-    return normalized.startsWith("fc")
-      || normalized.startsWith("fd")
-      || /^fe[89ab]/.test(normalized)
-      || normalized.startsWith("ff")
-      || normalized.startsWith("2001:db8:");
-  }
-  if (net.isIP(normalized) !== 4) return false;
-  const parts = normalized.split(".").map((part) => Number(part));
-  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return false;
-  const [a, b] = parts;
-  return a === 0
-    || a === 10
-    || a === 127
-    || (a === 100 && b >= 64 && b <= 127)
-    || (a === 169 && b === 254)
-    || (a === 172 && b >= 16 && b <= 31)
-    || (a === 192 && (b === 0 || b === 168))
-    || (a === 198 && (b === 18 || b === 19 || b === 51))
-    || (a === 203 && b === 0)
-    || a >= 224;
+  return isAlwaysBlockedNonLoopbackHost(host) || isPrivateNetworkHost(host);
 }
 
 function approvedPrivateOrigin(entry, value) {
@@ -2477,7 +2540,7 @@ function assessNavigationTarget(value, conversationId = "", entry = null, contro
 }
 
 async function hostResolvesToPrivateNetwork(host) {
-  const normalized = String(host || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+  const normalized = normalizeNetworkHost(host);
   if (!normalized || net.isIP(normalized) > 0 || normalized.endsWith(".localhost")) return false;
   let timer;
   try {
@@ -7484,6 +7547,11 @@ module.exports = {
   releaseWindow,
   assertNavigationUrl,
   isAllowedNavigationUrl,
+  isLoopbackHost,
+  isAlwaysBlockedNonLoopbackHost,
+  isAlwaysBlockedHost,
+  isPrivateNetworkHost,
+  isPrivateOrLinkLocalHost,
   assessNavigationTarget,
   assessNavigationTargetForRequest,
   actualPeerNavigationError,

@@ -68,13 +68,27 @@ export function PresentationEditorSlideshow({
   }, [fullscreen]);
 
   useEffect(() => {
+    const isExternalOverlayNode = (node: EventTarget | null): boolean => {
+      if (!(node instanceof Element) || node === document.body || node === document.documentElement) {
+        return false;
+      }
+      if (stageRootRef.current?.contains(node)) return false;
+      return Boolean(
+        node.closest('[role="dialog"][aria-modal="true"], [role="alertdialog"], [role="menu"], [role="listbox"]'),
+      );
+    };
+    const isExternalOverlayActive = (event: KeyboardEvent): boolean => (
+      isExternalOverlayNode(event.target) || isExternalOverlayNode(document.activeElement)
+    );
     const handleComposingEscapeCapture = (event: KeyboardEvent) => {
       if (event.key === "Escape" && isImeComposingEvent(event)) {
+        if (isExternalOverlayActive(event)) return;
         event.stopPropagation();
         event.stopImmediatePropagation();
       }
     };
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (isExternalOverlayActive(event)) return;
       if (isImeComposingEvent(event)) {
         if (event.key === "Escape") {
           event.stopPropagation();
@@ -84,15 +98,6 @@ export function PresentationEditorSlideshow({
       }
       if (event.defaultPrevented) return;
       if (event.key === "Escape") {
-        const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-        if (
-          active
-          && active !== document.body
-          && !stageRootRef.current?.contains(active)
-          && active.closest('[role="dialog"][aria-modal="true"], [role="menu"], [role="listbox"]')
-        ) {
-          return;
-        }
         event.preventDefault();
         event.stopPropagation();
         onClose();

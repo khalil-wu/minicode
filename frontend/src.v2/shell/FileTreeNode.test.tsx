@@ -564,4 +564,41 @@ describe("TreeNode", () => {
       cancelRafSpy.mockRestore();
     }
   });
+
+  it("does not double-invoke onCancelInlineRename when Escape returns focus to the tree row and fires synchronous blur", () => {
+    const onCancelInlineRename = vi.fn();
+    render(
+      <TreeNode
+        node={{ name: "app.ts", path: "src/app.ts", is_dir: false }}
+        depth={0}
+        gitMap={new Map()}
+        loadingPaths={new Set()}
+        expandedPaths={new Set()}
+        query=""
+        workingDirectory="/workspace"
+        activeEditorPath={null}
+        density="compact"
+        renamingPath="src/app.ts"
+        onToggleExpanded={vi.fn()}
+        onContextMenu={vi.fn()}
+        onCancelInlineRename={onCancelInlineRename}
+      />,
+    );
+
+    const row = screen.getByRole("treeitem");
+    const input = screen.getByRole("textbox", { name: "重命名" }) as HTMLInputElement;
+    input.focus();
+    expect(document.activeElement).toBe(input);
+
+    // onCancelInlineRename is a spy that does NOT unmount the input, so focusing
+    // treeRow fires a synchronous blur event on the input.
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(document.activeElement).toBe(row);
+    expect(onCancelInlineRename).toHaveBeenCalledTimes(1);
+
+    // Subsequent unrelated blur when focus genuinely leaves the input still cancels.
+    input.focus();
+    input.blur();
+    expect(onCancelInlineRename).toHaveBeenCalledTimes(2);
+  });
 });

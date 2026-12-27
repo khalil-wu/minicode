@@ -1037,4 +1037,90 @@ describe("FileTree directory request ownership", () => {
       cancelRafSpy.mockRestore();
     }
   });
+
+  it("cancels pending applyInclude retry rAFs on unmount", async () => {
+    let nextRafId = 1;
+    const rafCallbacks = new Map<number, FrameRequestCallback>();
+    let lastRetryCb: FrameRequestCallback | null = null;
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      const id = nextRafId++;
+      rafCallbacks.set(id, cb);
+      lastRetryCb = cb;
+      return id;
+    });
+    const cancelRafSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+      rafCallbacks.delete(id);
+    });
+    const runNextRaf = () => {
+      const first = rafCallbacks.entries().next();
+      if (first.done) return false;
+      const [id, cb] = first.value;
+      rafCallbacks.delete(id);
+      act(() => {
+        cb(0);
+      });
+      return true;
+    };
+
+    const prevMode = useAppStore.getState().appMode;
+    const prevSearchOpen = useAppStore.getState().workspaceSearchOpen;
+    const prevSidebarView = useCodeSidebarStore.getState().activeView;
+    mocks.listWorkspaceTree.mockResolvedValue({
+      name: "workspace-a",
+      path: ".",
+      is_dir: true,
+      children: [{ name: "alpha.ts", path: "alpha.ts", is_dir: false }],
+    });
+
+    try {
+      act(() => {
+        useAppStore.setState({ appMode: "code", workspaceSearchOpen: true });
+        useCodeSidebarStore.setState({ activeView: "search" });
+      });
+      const view = render(<FileTree />);
+      // Drain any initial mount rAFs first
+      while (rafCallbacks.size > 0) runNextRaf();
+
+      const querySelectorSpy = vi.spyOn(view.container.firstElementChild as HTMLElement, "querySelector").mockImplementation((selector: string) => {
+        if (selector === ".workspace-search-details input:first-of-type") return null;
+        if (selector === '.workspace-search-details-toggle[aria-expanded="false"]') return null;
+        return HTMLElement.prototype.querySelector.call(view.container.firstElementChild, selector);
+      });
+
+      act(() => {
+        window.dispatchEvent(new CustomEvent("filetree:find-in-folder", {
+          detail: { folderGlob: "src/**", workspaceRoot: useAppStore.getState().workingDirectory },
+        }));
+      });
+      // Initial applyInclude rAF is queued
+      expect(rafCallbacks.size).toBe(1);
+      // Run attempt 0 -> fails to find includeInput -> queues retry attempt 1
+      const callsBeforeRetry = querySelectorSpy.mock.calls.length;
+      expect(runNextRaf()).toBe(true);
+      expect(querySelectorSpy.mock.calls.length).toBeGreaterThan(callsBeforeRetry);
+      expect(rafCallbacks.size).toBe(1);
+      const retryRafId = rafCallbacks.keys().next().value!;
+      const capturedRetryCb = lastRetryCb!;
+
+      // Unmount must cancel the retry rAF (not just the initial rAF)
+      view.unmount();
+      expect(cancelRafSpy).toHaveBeenCalledWith(retryRafId);
+      expect(rafCallbacks.size).toBe(0);
+
+      // Even if a stale retry callback fires after unmount, it is a no-op
+      const callsAfterUnmount = querySelectorSpy.mock.calls.length;
+      act(() => {
+        capturedRetryCb(0);
+      });
+      expect(querySelectorSpy.mock.calls.length).toBe(callsAfterUnmount);
+      querySelectorSpy.mockRestore();
+    } finally {
+      act(() => {
+        useAppStore.setState({ appMode: prevMode, workspaceSearchOpen: prevSearchOpen });
+        useCodeSidebarStore.setState({ activeView: prevSidebarView });
+      });
+      rafSpy.mockRestore();
+      cancelRafSpy.mockRestore();
+    }
+  });
 });

@@ -2223,4 +2223,37 @@ describe('ConversationsTab project navigation', () => {
     localStorage.removeItem('minicode.sidebar.showProjectChatsInRecents')
     }
   })
+
+  it('guards undefined and malformed sidebar sections payloads without throwing flatMap TypeError', async () => {
+    const { SIDEBAR_SECTIONS_EVENT } = await import('../protocol/thread-metadata')
+    useAppStore.setState({ isConnected: true })
+    try {
+      render(<ConversationsTab conversationId="conv-represented" onSetConfirmDialog={vi.fn()} />)
+      const dispatch = (detail: unknown) => act(() => {
+        window.dispatchEvent(new CustomEvent(SIDEBAR_SECTIONS_EVENT, { detail }))
+      })
+
+      dispatch(undefined)
+      expect(screen.getByTestId('conversation-list')).toBeTruthy()
+
+      dispatch({})
+      expect(screen.getByTestId('conversation-list')).toBeTruthy()
+
+      dispatch([
+        null,
+        { id: 'sec-missing', name: 'Missing keys', appearance: null },
+        { id: 'sec-bad', name: 'Non-array keys', appearance: null, item_keys: {} },
+      ])
+      expect(screen.getByText('Missing keys')).toBeTruthy()
+      expect(screen.getByText('Non-array keys')).toBeTruthy()
+
+      dispatch([
+        { id: 'sec-ok', name: 'Valid Section', appearance: null, item_keys: ['thread:conv-represented'] },
+      ])
+      expect(screen.getByText('Valid Section')).toBeTruthy()
+      expect(within(screen.getByRole('region', { name: 'Valid Section' })).getByText('Existing workspace task')).toBeTruthy()
+    } finally {
+      useAppStore.setState({ isConnected: false })
+    }
+  })
 })

@@ -1080,7 +1080,17 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
     const folderGlob = pendingFindInFolderRef.current;
     if (folderGlob === null) return;
     pendingFindInFolderRef.current = null;
+    let cancelled = false;
+    let rafId: number | null = null;
+    const scheduleAttempt = (attempt: number) => {
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        if (cancelled) return;
+        applyInclude(attempt);
+      });
+    };
     const applyInclude = (attempt: number) => {
+      if (cancelled) return;
       const root = rootRef.current;
       if (!root) return;
       const includeSelector = `.workspace-search-details input:first-of-type`;
@@ -1090,12 +1100,12 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
         if (toggleBtn) {
           toggleBtn.click();
           if (attempt < 4) {
-            window.requestAnimationFrame(() => applyInclude(attempt + 1));
+            scheduleAttempt(attempt + 1);
           }
           return;
         }
         if (attempt < 4) {
-          window.requestAnimationFrame(() => applyInclude(attempt + 1));
+          scheduleAttempt(attempt + 1);
         }
         return;
       }
@@ -1109,8 +1119,14 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
       const queryEl = root.querySelector<HTMLInputElement>(".workspace-search-input input");
       if (!hasActiveFocusTrap()) queryEl?.focus();
     };
-    const raf = window.requestAnimationFrame(() => applyInclude(0));
-    return () => window.cancelAnimationFrame(raf);
+    scheduleAttempt(0);
+    return () => {
+      cancelled = true;
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    };
   }, [effectiveCodeView, workspaceSearchOpen, findInFolderEpoch]);
 
   const renderCodeResizeSash = () => (
