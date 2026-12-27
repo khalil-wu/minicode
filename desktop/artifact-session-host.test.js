@@ -1183,3 +1183,194 @@ test("host XLSX Batch 17 parity: scientific notation literals and left-to-right 
     assert.equal(cells[ref]?.computed, expected, `${ref} should be ${expected}`);
   }
 });
+
+test("host XLSX Batch 18 parity: 15-sig-digit IEEE-754 precision, SUM/aggregate text semantics, and unchosen IF syntax validation", (t) => {
+  const host = createArtifactSessionHost();
+  t.after(() => host.dispose());
+
+  const created = host.createSession({
+    artifactType: "spreadsheet",
+    title: "Batch 18 Parity",
+  });
+  const applied = host.applyOps({
+    sessionId: created.sessionId,
+    ops: [
+      { type: "sheet.add", sheetId: "sheet-2", name: "Sheet 2" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A1", value: 1 },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A2", value: "abc" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A3", value: "12" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A4", value: true },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A5", value: "" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A6", value: null },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A7", formula: "=1/0" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A8", formula: "=A9" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A9", formula: "=A8" },
+      { type: "cell.set", sheetId: "sheet-2", cell: "A1", value: 7 },
+      { type: "cell.set", sheetId: "sheet-2", cell: "A2", value: "99" },
+      // 1. 15-significant-digit IEEE-754 precision (cleans 0.1+0.2, preserves small sci-notation)
+      { type: "cell.set", sheetId: "sheet-1", cell: "B1", formula: "=1e-12+1e-12" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B2", formula: "=1e-12+2e-12" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B3", formula: "=1e-11/2" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B4", formula: "=1e-10/3" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B5", formula: "=1/3" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B6", formula: "=0.1+0.2" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B7", formula: "=0.1+0.2=0.3" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B8", formula: "=1.000000000001+1" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B9", formula: "=1e-15+1e-15" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B10", formula: "=IF(1=1,1e-12+1e-12,0)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B11", formula: "=IF(1=2,0,1e-12+1e-12)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B12", formula: "=SUM(1e-12,1e-12)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B13", formula: "=1e-7/1e5" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B14", formula: "=9007199254740993" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B15", formula: "=0.3-0.1" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B16", formula: "=1.005*100" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B17", value: 3.141592653589793 },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B18", formula: "=IF(1=1,B17,0)" },
+      // 2. Aggregate text / boolean / ref / literal semantics
+      { type: "cell.set", sheetId: "sheet-1", cell: "C1", formula: '=SUM(1,"abc")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C2", formula: '=SUM("abc")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C3", formula: '=SUM(1,"")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C4", formula: '=SUM(1,"   ")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C5", formula: '=SUM("a:b",1)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C6", formula: '=SUM(1,IF(1=1,"abc",0))' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C7", formula: '=AVERAGE(1,"abc")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C8", formula: '=AVG(1,"abc")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C9", formula: '=MIN(1,"abc")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C10", formula: '=MAX(1,"abc")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C11", formula: '=SUM(1,"12")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C12", formula: '=SUM(1," 12.5 ")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C13", formula: '=SUM(1,IF(1=1,"12",0))' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C14", formula: "=SUM(1,TRUE)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C15", formula: "=SUM(1,FALSE)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C16", formula: '=AVERAGE(10,"20")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C17", formula: "=AVERAGE(10,TRUE)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C18", formula: '=MIN(10,"2")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C19", formula: '=MAX(10,"20")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C20", formula: '=COUNT(1,"abc")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C21", formula: '=COUNT(1,"2")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C22", formula: "=COUNT(1,TRUE)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C23", formula: '=COUNT(1,"")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C24", formula: "=SUM(A1:A6)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C25", formula: "=SUM(A1:A6,5)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C26", formula: "=AVERAGE(A1:A6)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C27", formula: "=MIN(A1:A6)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C28", formula: "=MAX(A1:A6)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C29", formula: "=COUNT(A1:A6)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C30", formula: "=SUM(A2,1)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C31", formula: "=SUM(A3,1)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C32", formula: "=SUM(A4,1)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C33", formula: "=COUNT(A3,1)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C34", formula: "=COUNT(A4,1)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C35", formula: '=SUM(A1:A2,"abc")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C36", formula: "=SUM('Sheet 2'!A1:A2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C37", formula: '=SUM(1,"abc",1/0)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C38", formula: '=SUM(1,1/0,"abc")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C39", formula: '=SUM(1,"abc",(1+))' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C40", formula: "=SUM(NoSuchSheet!A1:B2,(1+))" },
+      // 3. IF unchosen branch syntax validation & arity parity
+      { type: "cell.set", sheetId: "sheet-1", cell: "D1", formula: "=IF(1=1,5,1/0)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D2", formula: "=IF(1=2,1/0,5)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D3", formula: "=IF(1=2,A7,5)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D4", formula: "=IF(1=2,A8,5)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D5", formula: "=IF(1=2,NoSuchSheet!A1,5)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D6", formula: "=IF(1=2,XFE1,5)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D7", formula: "=IF(1=1,5,UnknownFn(1,2))" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D8", formula: '=IF(1=1,5,SUM(1,"abc"))' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D9", formula: '=IF(1=1,5,"a""b,c)")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D10", formula: "=IF(1=1,5,SUM('Sheet 2'!A1:B2,1))" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D11", formula: "=IF(1=1,5,(1+2)*3)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D12", formula: "=IF(1=1,5,1=2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D13", formula: "=IF(1=2,1/0)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D14", formula: "=IF(1=1,5,)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D15", formula: "=IF(1=1,9007199254740993,1/0)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D16", formula: "=IF(1/0,1,A8)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E1", formula: "=IF(1=1,5,1+)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E2", formula: "=IF(1=2,1+,5)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E3", formula: "=IF(1=1,5,(1+2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E4", formula: "=IF(1=1,5,1e)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E5", formula: "=IF(1=1,5,1e+)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E6", formula: "=IF(1=1,5,1e2e3)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E7", formula: "=IF(1=1,5,1.2.3e4)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E8", formula: "=IF(1=1,5,1@2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E9", formula: "=IF(1=1,5,1=)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E10", formula: "=IF(1=2,1+*2,5)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E11", formula: "=IF(1=2,1 2,5)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E12", formula: "=IF(1=1,5,())" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E13", formula: "=IF(1=1,5,SUM(1,2+))" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E14", formula: "=IF(1=2,IF(1=1,1+,2),5)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E15", formula: "=IF(1=1,1/0,1+)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E16", formula: "=IF(1/0,1+,5)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E17", formula: "=IF(1/0,1,1+)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E18", formula: "=IF(1=1,5,1/0,99)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E19", formula: "=IF(1=1)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E20", formula: '=IF(1=2,"unclosed,5)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E21", formula: "=IF(1=1,5,'Sheet 2'!)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E22", formula: "=IF(1=1,5,SUM(A1:))" },
+    ],
+  });
+  const cells = applied.snapshot.state.sheets[0].cells;
+
+  assert.equal(cells.B1?.computed, 2e-12);
+  assert.equal(cells.B2?.computed, 3e-12);
+  assert.equal(cells.B3?.computed, 5e-12);
+  assert.equal(cells.B4?.computed, Number((1e-10 / 3).toPrecision(15)));
+  assert.equal(cells.B5?.computed, Number((1 / 3).toPrecision(15)));
+  assert.equal(cells.B6?.computed, 0.3);
+  assert.equal(cells.B7?.computed, false);
+  assert.equal(cells.B8?.computed, 2.000000000001);
+  assert.equal(cells.B9?.computed, 2e-15);
+  assert.equal(cells.B10?.computed, 2e-12);
+  assert.equal(cells.B11?.computed, 2e-12);
+  assert.equal(cells.B12?.computed, 2e-12);
+  assert.equal(cells.B13?.computed, 1e-12);
+  assert.equal(cells.B14?.computed, 9007199254740992);
+  assert.equal(cells.B14?.computedNumericText, "9007199254740993");
+  assert.equal(cells.B15?.computed, 0.2);
+  assert.equal(cells.B16?.computed, 100.5);
+  assert.equal(cells.B18?.computed, 3.141592653589793);
+
+  for (const ref of ["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9", "C10", "C35", "C37"]) {
+    assert.equal(cells[ref]?.computed, "#VALUE!", `${ref} should be #VALUE!`);
+  }
+  assert.equal(cells.C11?.computed, 13);
+  assert.equal(cells.C12?.computed, 13.5);
+  assert.equal(cells.C13?.computed, 13);
+  assert.equal(cells.C14?.computed, 2);
+  assert.equal(cells.C15?.computed, 1);
+  assert.equal(cells.C16?.computed, 15);
+  assert.equal(cells.C17?.computed, 5.5);
+  assert.equal(cells.C18?.computed, 2);
+  assert.equal(cells.C19?.computed, 20);
+  assert.equal(cells.C20?.computed, 1);
+  assert.equal(cells.C21?.computed, 2);
+  assert.equal(cells.C22?.computed, 2);
+  assert.equal(cells.C23?.computed, 1);
+  assert.equal(cells.C24?.computed, 1);
+  assert.equal(cells.C25?.computed, 6);
+  assert.equal(cells.C26?.computed, 1);
+  assert.equal(cells.C27?.computed, 1);
+  assert.equal(cells.C28?.computed, 1);
+  assert.equal(cells.C29?.computed, 1);
+  assert.equal(cells.C30?.computed, 1);
+  assert.equal(cells.C31?.computed, 1);
+  assert.equal(cells.C32?.computed, 1);
+  assert.equal(cells.C33?.computed, 1);
+  assert.equal(cells.C34?.computed, 1);
+  assert.equal(cells.C36?.computed, 7);
+  assert.equal(cells.C38?.computed, "#DIV/0!");
+  assert.equal(cells.C39?.computed, "#ERROR!");
+  assert.equal(cells.C40?.computed, "#ERROR!");
+
+  for (let n = 1; n <= 12; n += 1) {
+    assert.equal(cells[`D${n}`]?.computed, 5, `D${n} should be 5`);
+  }
+  assert.equal(cells.D13?.computed, false);
+  assert.equal(cells.D14?.computed, 5);
+  assert.equal(cells.D15?.computed, 9007199254740992);
+  assert.equal(cells.D15?.computedNumericText, "9007199254740993");
+  assert.equal(cells.D16?.computed, "#DIV/0!");
+
+  for (let n = 1; n <= 22; n += 1) {
+    assert.equal(cells[`E${n}`]?.computed, "#ERROR!", `E${n} should be #ERROR!`);
+  }
+});

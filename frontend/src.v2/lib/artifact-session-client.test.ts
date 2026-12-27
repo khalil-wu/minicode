@@ -1350,4 +1350,205 @@ describe("artifact-session-client rollback and whitespace parity", () => {
       expect(cells[ref]?.computed, `${ref} should be ${expected}`).toBe(expected);
     }
   });
+
+  it("matches host Batch 18 parity: 15-sig-digit IEEE-754 precision, SUM/aggregate text semantics, and unchosen IF syntax validation", () => {
+    const wb: SpreadsheetArtifactState = {
+      activeSheetId: "sheet-1",
+      sheets: [
+        {
+          id: "sheet-1",
+          name: "Batch18",
+          cells: {
+            A1: { value: 1, formula: null, computed: 1, style: null },
+            A2: { value: "abc", formula: null, computed: "abc", style: null },
+            A3: { value: "12", formula: null, computed: "12", style: null },
+            A4: { value: true, formula: null, computed: true, style: null },
+            A5: { value: "", formula: null, computed: "", style: null },
+            A6: { value: null, formula: null, computed: null, style: null },
+            A7: { value: null, formula: "=1/0", computed: null, style: null },
+            A8: { value: null, formula: "=A9", computed: null, style: null },
+            A9: { value: null, formula: "=A8", computed: null, style: null },
+            // 1. 15-significant-digit IEEE-754 precision (cleans 0.1+0.2, preserves small sci-notation)
+            B1: { value: null, formula: "=1e-12+1e-12", computed: null, style: null },
+            B2: { value: null, formula: "=1e-12+2e-12", computed: null, style: null },
+            B3: { value: null, formula: "=1e-11/2", computed: null, style: null },
+            B4: { value: null, formula: "=1e-10/3", computed: null, style: null },
+            B5: { value: null, formula: "=1/3", computed: null, style: null },
+            B6: { value: null, formula: "=0.1+0.2", computed: null, style: null },
+            B7: { value: null, formula: "=0.1+0.2=0.3", computed: null, style: null },
+            B8: { value: null, formula: "=1.000000000001+1", computed: null, style: null },
+            B9: { value: null, formula: "=1e-15+1e-15", computed: null, style: null },
+            B10: { value: null, formula: "=IF(1=1,1e-12+1e-12,0)", computed: null, style: null },
+            B11: { value: null, formula: "=IF(1=2,0,1e-12+1e-12)", computed: null, style: null },
+            B12: { value: null, formula: "=SUM(1e-12,1e-12)", computed: null, style: null },
+            B13: { value: null, formula: "=1e-7/1e5", computed: null, style: null },
+            B14: { value: null, formula: "=9007199254740993", computed: null, style: null },
+            B15: { value: null, formula: "=0.3-0.1", computed: null, style: null },
+            B16: { value: null, formula: "=1.005*100", computed: null, style: null },
+            B17: { value: 3.141592653589793, formula: null, computed: 3.141592653589793, style: null },
+            B18: { value: null, formula: "=IF(1=1,B17,0)", computed: null, style: null },
+            // 2. Aggregate text / boolean / ref / literal semantics
+            C1: { value: null, formula: '=SUM(1,"abc")', computed: null, style: null },
+            C2: { value: null, formula: '=SUM("abc")', computed: null, style: null },
+            C3: { value: null, formula: '=SUM(1,"")', computed: null, style: null },
+            C4: { value: null, formula: '=SUM(1,"   ")', computed: null, style: null },
+            C5: { value: null, formula: '=SUM("a:b",1)', computed: null, style: null },
+            C6: { value: null, formula: '=SUM(1,IF(1=1,"abc",0))', computed: null, style: null },
+            C7: { value: null, formula: '=AVERAGE(1,"abc")', computed: null, style: null },
+            C8: { value: null, formula: '=AVG(1,"abc")', computed: null, style: null },
+            C9: { value: null, formula: '=MIN(1,"abc")', computed: null, style: null },
+            C10: { value: null, formula: '=MAX(1,"abc")', computed: null, style: null },
+            C11: { value: null, formula: '=SUM(1,"12")', computed: null, style: null },
+            C12: { value: null, formula: '=SUM(1," 12.5 ")', computed: null, style: null },
+            C13: { value: null, formula: '=SUM(1,IF(1=1,"12",0))', computed: null, style: null },
+            C14: { value: null, formula: "=SUM(1,TRUE)", computed: null, style: null },
+            C15: { value: null, formula: "=SUM(1,FALSE)", computed: null, style: null },
+            C16: { value: null, formula: '=AVERAGE(10,"20")', computed: null, style: null },
+            C17: { value: null, formula: "=AVERAGE(10,TRUE)", computed: null, style: null },
+            C18: { value: null, formula: '=MIN(10,"2")', computed: null, style: null },
+            C19: { value: null, formula: '=MAX(10,"20")', computed: null, style: null },
+            C20: { value: null, formula: '=COUNT(1,"abc")', computed: null, style: null },
+            C21: { value: null, formula: '=COUNT(1,"2")', computed: null, style: null },
+            C22: { value: null, formula: "=COUNT(1,TRUE)", computed: null, style: null },
+            C23: { value: null, formula: '=COUNT(1,"")', computed: null, style: null },
+            C24: { value: null, formula: "=SUM(A1:A6)", computed: null, style: null },
+            C25: { value: null, formula: "=SUM(A1:A6,5)", computed: null, style: null },
+            C26: { value: null, formula: "=AVERAGE(A1:A6)", computed: null, style: null },
+            C27: { value: null, formula: "=MIN(A1:A6)", computed: null, style: null },
+            C28: { value: null, formula: "=MAX(A1:A6)", computed: null, style: null },
+            C29: { value: null, formula: "=COUNT(A1:A6)", computed: null, style: null },
+            C30: { value: null, formula: "=SUM(A2,1)", computed: null, style: null },
+            C31: { value: null, formula: "=SUM(A3,1)", computed: null, style: null },
+            C32: { value: null, formula: "=SUM(A4,1)", computed: null, style: null },
+            C33: { value: null, formula: "=COUNT(A3,1)", computed: null, style: null },
+            C34: { value: null, formula: "=COUNT(A4,1)", computed: null, style: null },
+            C35: { value: null, formula: '=SUM(A1:A2,"abc")', computed: null, style: null },
+            C36: { value: null, formula: "=SUM('Sheet 2'!A1:A2)", computed: null, style: null },
+            C37: { value: null, formula: '=SUM(1,"abc",1/0)', computed: null, style: null },
+            C38: { value: null, formula: '=SUM(1,1/0,"abc")', computed: null, style: null },
+            C39: { value: null, formula: '=SUM(1,"abc",(1+))', computed: null, style: null },
+            C40: { value: null, formula: "=SUM(NoSuchSheet!A1:B2,(1+))", computed: null, style: null },
+            // 3. IF unchosen branch syntax validation & arity parity
+            D1: { value: null, formula: "=IF(1=1,5,1/0)", computed: null, style: null },
+            D2: { value: null, formula: "=IF(1=2,1/0,5)", computed: null, style: null },
+            D3: { value: null, formula: "=IF(1=2,A7,5)", computed: null, style: null },
+            D4: { value: null, formula: "=IF(1=2,A8,5)", computed: null, style: null },
+            D5: { value: null, formula: "=IF(1=2,NoSuchSheet!A1,5)", computed: null, style: null },
+            D6: { value: null, formula: "=IF(1=2,XFE1,5)", computed: null, style: null },
+            D7: { value: null, formula: "=IF(1=1,5,UnknownFn(1,2))", computed: null, style: null },
+            D8: { value: null, formula: '=IF(1=1,5,SUM(1,"abc"))', computed: null, style: null },
+            D9: { value: null, formula: '=IF(1=1,5,"a""b,c)")', computed: null, style: null },
+            D10: { value: null, formula: "=IF(1=1,5,SUM('Sheet 2'!A1:B2,1))", computed: null, style: null },
+            D11: { value: null, formula: "=IF(1=1,5,(1+2)*3)", computed: null, style: null },
+            D12: { value: null, formula: "=IF(1=1,5,1=2)", computed: null, style: null },
+            D13: { value: null, formula: "=IF(1=2,1/0)", computed: null, style: null },
+            D14: { value: null, formula: "=IF(1=1,5,)", computed: null, style: null },
+            D15: { value: null, formula: "=IF(1=1,9007199254740993,1/0)", computed: null, style: null },
+            D16: { value: null, formula: "=IF(1/0,1,A8)", computed: null, style: null },
+            E1: { value: null, formula: "=IF(1=1,5,1+)", computed: null, style: null },
+            E2: { value: null, formula: "=IF(1=2,1+,5)", computed: null, style: null },
+            E3: { value: null, formula: "=IF(1=1,5,(1+2)", computed: null, style: null },
+            E4: { value: null, formula: "=IF(1=1,5,1e)", computed: null, style: null },
+            E5: { value: null, formula: "=IF(1=1,5,1e+)", computed: null, style: null },
+            E6: { value: null, formula: "=IF(1=1,5,1e2e3)", computed: null, style: null },
+            E7: { value: null, formula: "=IF(1=1,5,1.2.3e4)", computed: null, style: null },
+            E8: { value: null, formula: "=IF(1=1,5,1@2)", computed: null, style: null },
+            E9: { value: null, formula: "=IF(1=1,5,1=)", computed: null, style: null },
+            E10: { value: null, formula: "=IF(1=2,1+*2,5)", computed: null, style: null },
+            E11: { value: null, formula: "=IF(1=2,1 2,5)", computed: null, style: null },
+            E12: { value: null, formula: "=IF(1=1,5,())", computed: null, style: null },
+            E13: { value: null, formula: "=IF(1=1,5,SUM(1,2+))", computed: null, style: null },
+            E14: { value: null, formula: "=IF(1=2,IF(1=1,1+,2),5)", computed: null, style: null },
+            E15: { value: null, formula: "=IF(1=1,1/0,1+)", computed: null, style: null },
+            E16: { value: null, formula: "=IF(1/0,1+,5)", computed: null, style: null },
+            E17: { value: null, formula: "=IF(1/0,1,1+)", computed: null, style: null },
+            E18: { value: null, formula: "=IF(1=1,5,1/0,99)", computed: null, style: null },
+            E19: { value: null, formula: "=IF(1=1)", computed: null, style: null },
+            E20: { value: null, formula: '=IF(1=2,"unclosed,5)', computed: null, style: null },
+            E21: { value: null, formula: "=IF(1=1,5,'Sheet 2'!)", computed: null, style: null },
+            E22: { value: null, formula: "=IF(1=1,5,SUM(A1:))", computed: null, style: null },
+          },
+          charts: [],
+          objects: [],
+        },
+        {
+          id: "sheet-2",
+          name: "Sheet 2",
+          cells: {
+            A1: { value: 7, formula: null, computed: 7, style: null },
+            A2: { value: "99", formula: null, computed: "99", style: null },
+          },
+          charts: [],
+          objects: [],
+        },
+      ],
+    };
+
+    evaluateWorkbookFormulas(wb);
+    const cells = wb.sheets[0].cells;
+
+    expect(cells.B1?.computed).toBe(2e-12);
+    expect(cells.B2?.computed).toBe(3e-12);
+    expect(cells.B3?.computed).toBe(5e-12);
+    expect(cells.B4?.computed).toBe(Number((1e-10 / 3).toPrecision(15)));
+    expect(cells.B5?.computed).toBe(Number((1 / 3).toPrecision(15)));
+    expect(cells.B6?.computed).toBe(0.3);
+    expect(cells.B7?.computed).toBe(false);
+    expect(cells.B8?.computed).toBe(2.000000000001);
+    expect(cells.B9?.computed).toBe(2e-15);
+    expect(cells.B10?.computed).toBe(2e-12);
+    expect(cells.B11?.computed).toBe(2e-12);
+    expect(cells.B12?.computed).toBe(2e-12);
+    expect(cells.B13?.computed).toBe(1e-12);
+    expect(cells.B14?.computed).toBe(9007199254740992);
+    expect(cells.B14?.computedNumericText).toBe("9007199254740993");
+    expect(cells.B15?.computed).toBe(0.2);
+    expect(cells.B16?.computed).toBe(100.5);
+    expect(cells.B18?.computed).toBe(3.141592653589793);
+
+    for (const ref of ["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9", "C10", "C35", "C37"]) {
+      expect(cells[ref]?.computed, `${ref} should be #VALUE!`).toBe("#VALUE!");
+    }
+    expect(cells.C11?.computed).toBe(13);
+    expect(cells.C12?.computed).toBe(13.5);
+    expect(cells.C13?.computed).toBe(13);
+    expect(cells.C14?.computed).toBe(2);
+    expect(cells.C15?.computed).toBe(1);
+    expect(cells.C16?.computed).toBe(15);
+    expect(cells.C17?.computed).toBe(5.5);
+    expect(cells.C18?.computed).toBe(2);
+    expect(cells.C19?.computed).toBe(20);
+    expect(cells.C20?.computed).toBe(1);
+    expect(cells.C21?.computed).toBe(2);
+    expect(cells.C22?.computed).toBe(2);
+    expect(cells.C23?.computed).toBe(1);
+    expect(cells.C24?.computed).toBe(1);
+    expect(cells.C25?.computed).toBe(6);
+    expect(cells.C26?.computed).toBe(1);
+    expect(cells.C27?.computed).toBe(1);
+    expect(cells.C28?.computed).toBe(1);
+    expect(cells.C29?.computed).toBe(1);
+    expect(cells.C30?.computed).toBe(1);
+    expect(cells.C31?.computed).toBe(1);
+    expect(cells.C32?.computed).toBe(1);
+    expect(cells.C33?.computed).toBe(1);
+    expect(cells.C34?.computed).toBe(1);
+    expect(cells.C36?.computed).toBe(7);
+    expect(cells.C38?.computed).toBe("#DIV/0!");
+    expect(cells.C39?.computed).toBe("#ERROR!");
+    expect(cells.C40?.computed).toBe("#ERROR!");
+
+    for (let n = 1; n <= 12; n += 1) {
+      expect(cells[`D${n}`]?.computed, `D${n} should be 5`).toBe(5);
+    }
+    expect(cells.D13?.computed).toBe(false);
+    expect(cells.D14?.computed).toBe(5);
+    expect(cells.D15?.computed).toBe(9007199254740992);
+    expect(cells.D15?.computedNumericText).toBe("9007199254740993");
+    expect(cells.D16?.computed).toBe("#DIV/0!");
+
+    for (let n = 1; n <= 22; n += 1) {
+      expect(cells[`E${n}`]?.computed, `E${n} should be #ERROR!`).toBe("#ERROR!");
+    }
+  });
 });
