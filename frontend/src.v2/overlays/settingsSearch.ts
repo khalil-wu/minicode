@@ -334,12 +334,12 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
     ["自动同步", "自动同步已连接来源中新增和更新的内容", "同步 导入 sync"],
   ]),
   ...options("config", [
-    ["审批策略", "选择 MiniCode 何时请求批准。", "approval policy 权限"],
+    ["审批策略", "选择 MiniCode 何时请求批准", "approval policy 权限"],
     ["沙箱模式", "选择代理可在何处读取或编辑文件。", "sandbox mode 沙箱设置 权限 只读"],
-    ["允许网络访问", "允许工作区写入沙箱访问网络。", "network sandbox 网络"],
-    ["网页搜索", "选择 MiniCode 如何访问网页。", "web search internet live cached indexed 网页 搜索 联网"],
-    ["回复详细程度", "选择 MiniCode 在回复中包含多少细节。", "verbosity low medium high"],
-    ["推理摘要", "选择 MiniCode 如何概述推理过程。", "reasoning summary"],
+    ["允许网络访问", "当沙盒设为工作空间写入时允许网络访问", "network sandbox 网络"],
+    ["网页搜索", "选择 MiniCode 访问网络的方式", "web search internet live cached indexed 网页 搜索 联网"],
+    ["回复详细程度", "选择 MiniCode 回复包含细节的详细程度", "verbosity low medium high"],
+    ["推理摘要", "选择 MiniCode 总结其推理的方式", "reasoning summary"],
   ]),
   ...options("codeReview", [
     ["启用代码导航", "在编辑器中启用跳转到定义、查找引用、悬停提示与语言服务器诊断。", "code navigation review lsp language server definition references 代码导航 代码审查 语言 定义 引用"],

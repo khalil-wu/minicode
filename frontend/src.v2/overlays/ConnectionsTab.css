@@ -44,8 +44,18 @@
 .remote-connections-empty { display: grid; justify-items: center; padding: 28px 16px; gap: 12px; border: 1px solid var(--border-subtle); border-radius: 16px; background: var(--surface-base); color: var(--text-secondary); }
 .remote-connections-empty-icon { display: flex; align-items: center; gap: 2px; color: var(--text-primary); }
 .remote-connections-empty p { margin: 0; font-size: var(--text-sm); line-height: 18px; }
+.settings-center-main[data-settings-panel="connections"] .remote-connections-heading {
+  box-sizing: border-box;
+  min-height: 46px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--codex-border-default);
+}
+.settings-center-main[data-settings-panel="connections"] .remote-connections-heading .settings-group-title {
+  min-height: 0;
+  padding-bottom: 0;
+}
 .settings-center-main[data-settings-panel="connections"] .remote-connections .settings-card > .remote-connection-row { padding: 12px 0; }
-.settings-center-main[data-settings-panel="connections"] .remote-connections-empty { padding: 28px 0; border: 0; border-radius: 0; background: transparent; }
+.settings-center-main[data-settings-panel="connections"] .remote-connections-empty { padding: 24px 12px; gap: 12px; border: 0; border-radius: 0; background: transparent; }
 #root .remote-connections-empty .settings-action-button[data-primary="true"] { border-color: transparent; background: var(--text-primary); color: var(--surface-page); }
 .remote-connection-backdrop { position: fixed; inset: 0; z-index: var(--z-dialog); display: grid; place-items: center; padding: 16px; background: var(--backdrop-strong); font-family: var(--font-ui); }
 .remote-connection-backdrop[data-dialog-variant="default"] { background: var(--dialog-overlay); }
