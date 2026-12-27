@@ -94,9 +94,19 @@ const parseIpv4Host = host => {
   return parts;
 };
 const extractIpv4FromMappedIpv6 = normalized => {
-  const match = /^(.*?)((?:::)|:)ffff:(.+)$/i.exec(normalized);
+  const match = /^(.*?)((?:::)|:)ffff(::|:)(.*)$/i.exec(normalized);
   if (!match) return null;
-  const [, head, sep, tail] = match;
+  const [, head, sep, postSep, tail] = match;
+  if (postSep === "::") {
+    if (sep !== ":" || !head || head.includes("::")) return null;
+    const groups = head.split(":");
+    if (groups.length !== 5 || groups.some(seg => !/^0{1,4}$/.test(seg))) return null;
+    if (tail === "") return [0, 0, 0, 0];
+    if (!/^[0-9a-f]{1,4}$/i.test(tail)) return null;
+    const lo = Number.parseInt(tail, 16);
+    return [0, 0, (lo >> 8) & 0xff, lo & 0xff];
+  }
+  if (!tail) return null;
   if (sep === "::") {
     const left = head ? head.split(":") : [];
     if (left.length > 4 || left.some(seg => !/^0{1,4}$/.test(seg))) return null;

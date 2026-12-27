@@ -2743,6 +2743,12 @@ test("3-way IPv4/IPv6 parity matrix aligns sandbox-services, widget-runtime, and
     { url: "http://[0:0:0::ffff:7f00:1]", rawHost: "0:0:0::ffff:7f00:1", category: "loopback" },
     { url: "http://[0::0:ffff:0.0.0.0]", rawHost: "0::0:ffff:0.0.0.0", category: "loopback" },
     { url: "http://[0:0:0:0::ffff:7f00:0001]", rawHost: "0:0:0:0::ffff:7f00:0001", category: "loopback" },
+    { url: "http://[0:0:0:0:0:ffff::]", rawHost: "0:0:0:0:0:ffff::", category: "loopback" },
+    { url: "http://[0:0:0:0:0:ffff::0]", rawHost: "0:0:0:0:0:ffff::0", category: "loopback" },
+    { url: "http://[0:0:0:0:0:ffff::1]", rawHost: "0:0:0:0:0:ffff::1", category: "loopback" },
+    { url: "http://[0:0:0:0:0:ffff::7f00]", rawHost: "0:0:0:0:0:ffff::7f00", category: "loopback" },
+    { url: "http://[0000:0000:0000:0000:0000:ffff::a9fe]", rawHost: "0000:0000:0000:0000:0000:ffff::a9fe", category: "loopback" },
+    { url: "http://[0000:0000:0000:0000:0000:FFFF::c612]", rawHost: "0000:0000:0000:0000:0000:FFFF::c612", category: "loopback" },
 
     // Always-blocked non-loopback (metadata, documentation, benchmark, multicast, reserved)
     { url: "http://169.254.169.254", rawHost: "169.254.169.254", category: "alwaysBlockedNonLoopback" },
@@ -2908,7 +2914,9 @@ test("3-way IPv4/IPv6 parity matrix aligns sandbox-services, widget-runtime, and
   assert.equal(rawWidgetBlocked("http://[0::ffff:127.0.0.+1]", false), true);
   assert.equal(rawWidgetBlocked("http://[0::ffff:127.0.0.+1]", true), true);
 
-  // Malformed / over-segment / non-zero IPv4-mapped IPv6 prefixes must NOT be misclassified as mapped IPv4
+  // Malformed / over-segment / non-zero IPv4-mapped IPv6 prefixes must NOT be misclassified as mapped IPv4.
+  // Note: 0:0:0:0:0:ffff:7f00:: is rejected by raw non-URL extractIpv4FromMappedIpv6 per Batch 28 contract,
+  // though Node net.isIP("0:0:0:0:0:ffff:7f00::") === 6 and WHATWG URL normalizes it to [::ffff:7f00:0] (127.0.0.0).
   for (const malformedMapped of [
     "0:0:0:0:0:0:ffff:10.0.0.1",
     "0:0:0:0:0::ffff:10.0.0.1",
@@ -2919,6 +2927,18 @@ test("3-way IPv4/IPv6 parity matrix aligns sandbox-services, widget-runtime, and
     ":::ffff:10.0.0.1",
     "::0::ffff:10.0.0.1",
     "1::ffff:10.0.0.1",
+    "::ffff::",
+    "0::ffff::",
+    "0:0:0:0:0:ffff:7f00::",
+    "0:0:0:0:0:ffff:0::",
+    "0:0:0:0:0:ffff::1:2",
+    "0:0:0:0:ffff::1",
+    "0:0:0:0:0:ffff::127.0.0.1",
+    "0:0:0:0:0:ffff::00001",
+    "0:0:0:0:0:0:ffff::",
+    "0:0::0:ffff::",
+    "0:0:0:0:0:ffff:",
+    "0:0:0:0:0:ffff:::",
   ]) {
     assert.equal(sandboxIsLoopbackHost(malformedMapped), false, `sandbox isLoopbackHost must reject ${malformedMapped}`);
     assert.equal(sandboxIsAlwaysBlockedNonLoopbackHost(malformedMapped), false, `sandbox isAlwaysBlockedNonLoopbackHost must reject ${malformedMapped}`);
@@ -2928,6 +2948,65 @@ test("3-way IPv4/IPv6 parity matrix aligns sandbox-services, widget-runtime, and
     assert.equal(browser.isPrivateNetworkHost(malformedMapped), false, `browser isPrivateNetworkHost must reject ${malformedMapped}`);
     assert.equal(browser.actualPeerNavigationError(peerEntry, "https://example.com/", malformedMapped), "", `actualPeerNavigationError must ignore ${malformedMapped}`);
     assert.equal(rawWidgetBlocked(`http://[${malformedMapped}]`, false), false, `raw widget-runtime must not misclassify ${malformedMapped} as mapped IPv4`);
+  }
+
+  // Exact decoded octet parity across all 3 raw non-URL extractIpv4FromMappedIpv6 implementations
+  const extractFnFromFile = (relPath, isArrow) => {
+    const src = fs.readFileSync(path.join(__dirname, relPath), "utf8");
+    const marker = isArrow ? "const extractIpv4FromMappedIpv6 = " : "function extractIpv4FromMappedIpv6(";
+    const start = src.indexOf(marker);
+    assert.notEqual(start, -1, `missing extractIpv4FromMappedIpv6 in ${relPath}`);
+    const bodyOpen = src.indexOf("{", start);
+    let depth = 0;
+    let end = -1;
+    for (let i = bodyOpen; i < src.length; i += 1) {
+      if (src[i] === "{") depth += 1;
+      else if (src[i] === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          end = i + 1;
+          break;
+        }
+      }
+    }
+    assert.notEqual(end, -1, `unterminated extractIpv4FromMappedIpv6 in ${relPath}`);
+    const block = src.slice(start, end) + (isArrow ? ";" : "");
+    const ctx = {
+      parseIpv4Host: host => (/^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){3}$/.test(host) ? host.split(".").map(Number) : null),
+      parseStrictIpv4Octets: host => (/^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){3}$/.test(host) ? host.split(".").map(Number) : null),
+      result: null,
+    };
+    vm.runInNewContext(`${block}\nresult = extractIpv4FromMappedIpv6;`, ctx);
+    return ctx.result;
+  };
+  const extractors = [
+    ["sandbox-services.js", extractFnFromFile("sandbox-services.js", true)],
+    ["widget-runtime.js", extractFnFromFile("visualization-sandbox/widget-runtime.js", false)],
+    ["embedded-browser-manager.js", extractFnFromFile("embedded-browser-manager.js", false)],
+  ];
+  for (const [input, expected] of [
+    ["0:0:0:0:0:ffff::", [0, 0, 0, 0]],
+    ["0:0:0:0:0:ffff::0", [0, 0, 0, 0]],
+    ["0:0:0:0:0:ffff::1", [0, 0, 0, 1]],
+    ["0:0:0:0:0:ffff::7f00", [0, 0, 127, 0]],
+    ["0000:0000:0000:0000:0000:ffff::a9fe", [0, 0, 169, 254]],
+    ["0000:0000:0000:0000:0000:FFFF::c612", [0, 0, 198, 18]],
+    ["::ffff::", null],
+    ["0::ffff::", null],
+    ["0:0:0:0:0:ffff:7f00::", null],
+    ["0:0:0:0:0:ffff:0::", null],
+    ["0:0:0:0:0:ffff::1:2", null],
+    ["0:0:0:0:ffff::1", null],
+    ["0:0:0:0:0:ffff::127.0.0.1", null],
+    ["0:0:0:0:0:ffff::00001", null],
+    ["0:0:0:0:0:0:ffff::", null],
+    ["0:0::0:ffff::", null],
+  ]) {
+    for (const [name, fn] of extractors) {
+      const raw = fn(input);
+      const actual = raw === null ? null : Array.from(raw);
+      assert.deepEqual(actual, expected, `${name} extractIpv4FromMappedIpv6(${JSON.stringify(input)}) mismatch`);
+    }
   }
   // ffff:10.0.0.1 is rejected as non-mapped IPv4 by Node modules (net.isIP === 0) and fails closed via ^ff[0-9a-f]{2}: multicast rule in raw widget-runtime.
   assert.equal(sandboxIsPrivateNetworkHost("ffff:10.0.0.1"), false);

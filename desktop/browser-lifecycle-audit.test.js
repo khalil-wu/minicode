@@ -2290,6 +2290,13 @@ test("actualPeerNavigationError, responseStarted, and assessNavigationTarget han
       "0::0:0:ffff:198.18.0.1",
       "0:0:0:0::ffff:100.64.0.1",
       "0::ffff:ffff:ffff",
+      "0:0:0:0:0:ffff::",
+      "[0:0:0:0:0:ffff::]",
+      "0:0:0:0:0:ffff::0",
+      "0:0:0:0:0:ffff::1",
+      "0:0:0:0:0:ffff::7f00",
+      "0000:0000:0000:0000:0000:ffff::a9fe",
+      "0000:0000:0000:0000:0000:FFFF::c612",
       "2001:0db8::1",
       "[2001:0db8:0000:0000:0000:0000:0000:0001]",
     ]) {
@@ -2298,7 +2305,29 @@ test("actualPeerNavigationError, responseStarted, and assessNavigationTarget han
       assert.equal(h.manager.actualPeerNavigationError(entry, targetUrl, peerIp, "PROXY 127.0.0.1:7890"), "");
     }
 
-    // 2. Public mapped IPv6 and malformed IPv4 octets rejected by net.isIP(host) === 4 are allowed
+    // 1b. Post-ffff zero-compressed mapped IPv6 host helper + assessNavigationTarget checks
+    for (const postFfffHost of [
+      "0:0:0:0:0:ffff::",
+      "0:0:0:0:0:ffff::0",
+      "0:0:0:0:0:ffff::1",
+      "0:0:0:0:0:ffff::7f00",
+      "0000:0000:0000:0000:0000:ffff::a9fe",
+      "0000:0000:0000:0000:0000:FFFF::c612",
+    ]) {
+      assert.equal(h.manager.isLoopbackHost(postFfffHost), true, `expected isLoopbackHost true for ${postFfffHost}`);
+      assert.equal(h.manager.isAlwaysBlockedNonLoopbackHost(postFfffHost), false);
+      assert.equal(h.manager.isAlwaysBlockedHost(postFfffHost), true);
+      assert.equal(h.manager.isPrivateNetworkHost(postFfffHost), false);
+      assert.equal(h.manager.isPrivateOrLinkLocalHost(postFfffHost), false);
+      const nav = h.manager.assessNavigationTarget(`http://[${postFfffHost}]/`, "peer-audit", entry);
+      assert.equal(nav.allowed, false);
+      assert.equal(nav.risk, "local");
+      assert.equal(nav.requiresPrivateNetworkApproval, true);
+    }
+
+    // 2. Public mapped IPv6 and malformed IPv4 octets rejected by net.isIP(host) === 4 are allowed.
+    // Note: 0:0:0:0:0:ffff:7f00:: is rejected by raw non-URL extractIpv4FromMappedIpv6 per Batch 28 contract,
+    // though Node net.isIP returns 6 and WHATWG URL normalizes it to [::ffff:7f00:0] (127.0.0.0).
     for (const peerIp of [
       "0000:0000:0000:0000:0000:ffff:93.184.216.34",
       "0000:0000:0000:0000:0000:FFFF:5db8:d822",
@@ -2311,6 +2340,15 @@ test("actualPeerNavigationError, responseStarted, and assessNavigationTarget han
       "::0:0:0:0:0:ffff:10.0.0.1",
       "0::0::ffff:10.0.0.1",
       ":::ffff:10.0.0.1",
+      "::ffff::",
+      "0::ffff::",
+      "0:0:0:0:0:ffff:7f00::",
+      "0:0:0:0:0:ffff:0::",
+      "0:0:0:0:0:ffff::1:2",
+      "0:0:0:0:ffff::1",
+      "0:0:0:0:0:ffff::127.0.0.1",
+      "0:0:0:0:0:0:ffff::",
+      "0:0::0:ffff::",
       "127.0.0.01",
       "10.0.0.01",
       "127.0.0.",
@@ -2361,6 +2399,24 @@ test("actualPeerNavigationError, responseStarted, and assessNavigationTarget han
     await new Promise(setImmediate);
     assert.equal(publicContents.stopCalls, 4, "responseStarted must stop navigation for compressed mapped metadata peer 0000::ffff:a9fe:a9fe");
     assert.equal(h.events.filter(ev => ev?.type === "error").length, errCountAfterFirst + 3);
+    h.responseStarted({
+      webContentsId: publicContents.id,
+      resourceType: "mainFrame",
+      url: targetUrl,
+      ip: "0:0:0:0:0:ffff::",
+    });
+    await new Promise(setImmediate);
+    assert.equal(publicContents.stopCalls, 5, "responseStarted must stop navigation for post-ffff compressed mapped loopback peer 0:0:0:0:0:ffff::");
+    assert.equal(h.events.filter(ev => ev?.type === "error").length, errCountAfterFirst + 4);
+    h.responseStarted({
+      webContentsId: publicContents.id,
+      resourceType: "mainFrame",
+      url: targetUrl,
+      ip: "0000:0000:0000:0000:0000:ffff::a9fe",
+    });
+    await new Promise(setImmediate);
+    assert.equal(publicContents.stopCalls, 6, "responseStarted must stop navigation for post-ffff compressed mapped loopback peer 0000:0000:0000:0000:0000:ffff::a9fe");
+    assert.equal(h.events.filter(ev => ev?.type === "error").length, errCountAfterFirst + 5);
 
     // 4. Contract check: non-loopback always-blocked targets remain approvable private targets in embedded browser navigation
     for (const [idx, navUrl] of ["http://169.254.169.254/", "http://198.18.0.1/", "http://[ff00::1]/", "http://[2001:0db8::1]/"].entries()) {
