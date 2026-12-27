@@ -92,21 +92,42 @@ describe("AgentProcessSummary", () => {
     },
   );
 
-  it("waits for a full elapsed second and freezes whole seconds at completion", () => {
+  it("waits for a live start time and a full elapsed second, then freezes whole seconds at completion", () => {
     vi.useFakeTimers();
     vi.setSystemTime(100_000);
-    const props = { processExpanded: true, hasTimelineItems: true, startedAt: 99_050, onToggle: () => undefined };
-    const view = render(<AgentProcessSummary {...props} status="running" durationMs={null} />);
+    const props = { processExpanded: true, hasTimelineItems: true, onToggle: () => undefined };
+    const view = render(<AgentProcessSummary {...props} status="running" durationMs={47_000} />);
+    const status = view.container.querySelector('[data-status="running"]');
+    expect(status?.getAttribute("data-running")).toBe("true");
     expect(screen.getByText("处理中")).toBeTruthy();
-    expect(screen.queryByText(/不到|0秒|0\.9/)).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+    for (const startedAt of [Number.NaN, Number.NEGATIVE_INFINITY, Number.POSITIVE_INFINITY]) {
+      view.rerender(<AgentProcessSummary {...props} status="running" durationMs={47_000} startedAt={startedAt} />);
+      expect(screen.getByText("处理中")).toBeTruthy();
+      expect(vi.getTimerCount()).toBe(0);
+    }
+    act(() => vi.advanceTimersByTime(2_000));
+    view.rerender(<AgentProcessSummary {...props} status="running" durationMs={47_000} startedAt={101_050} />);
+    expect(screen.getByText("处理中")).toBeTruthy();
+    expect(screen.queryByText(/不到|0秒|0\.9|47秒/)).toBeNull();
     act(() => vi.advanceTimersByTime(1000));
     expect(screen.getByText("处理中，已用时 1秒")).toBeTruthy();
+    expect(status?.hasAttribute("data-running")).toBe(false);
     view.rerender(<AgentProcessSummary {...props} status="completed" durationMs={1_950} />);
+    expect(vi.getTimerCount()).toBe(0);
     act(() => vi.advanceTimersByTime(5000));
     expect(screen.getByText("用时 1秒")).toBeTruthy();
     view.rerender(<AgentProcessSummary {...props} status="completed" durationMs={950} />);
     expect(screen.getByText("用时 0秒")).toBeTruthy();
     expect(screen.queryByText(/不到|已完成/)).toBeNull();
+  });
+
+  it("shows the live elapsed label at exactly one second", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(100_000);
+    render(<AgentProcessSummary status="running" processExpanded={false} hasTimelineItems={false}
+      durationMs={null} startedAt={99_000} onToggle={() => undefined} />);
+    expect(screen.getByRole("status", { name: "处理中，已用时 1秒" })).toBeTruthy();
   });
 
   it("shows Codex-aligned plain stopped wording without an alert icon", () => {

@@ -5,6 +5,8 @@
  * That projection is not a terminal state: the backend stream slot, announced
  * by the active-stream snapshot and stream_resume, owns the message until done.
  */
+import { act, render, screen } from "@testing-library/react";
+import { createElement } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.hoisted(() => {
@@ -21,8 +23,10 @@ vi.hoisted(() => {
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn() }));
 
 import { useAppStore } from "../stores";
+import { projectMessagesToTurns } from "./chatSurfaceState";
 import { handleSessionEvent } from "./sessionEvents";
 import { handleChatStreamEvent } from "./chatStreamEvents";
+import { ChatTurn } from "./components/ChatTurn";
 import { normalizeInboundServerEvent } from "../protocol/server-event-validation";
 
 // Module-level stream fences outlive a test; each case gets its own turn identity.
@@ -223,6 +227,68 @@ describe("renderer reload while a turn is running", () => {
     expect(assistant?.terminalStatus).toBe("partial");
     expect(assistant?.isStreaming).toBeFalsy();
   });
+
+  it("shows live elapsed time from stream_resume after a targeted checkpoint restore", () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    const clock = Date.now();
+    const checkpoint = conversationPayload(true);
+    const commentary = { type: "text", itemId: "restore_work", content: "Checking results.",
+      source: "commentary", status: "completed", isStreaming: false };
+    const answer = { type: "text", itemId: "restore_final", content: "A readable result.",
+      source: "model_final", status: "partial", isStreaming: false };
+    const transcript = checkpoint.transcript.map(message => message.id === A
+      ? { ...message, duration_ms: 47_000, blocks: [commentary, answer] } : message);
+    const conversation = { ...checkpoint, transcript };
+    const [, switched, resume, , , , answerCompleted, completed] = wire(true);
+    const currentTurn = () => {
+      const state = useAppStore.getState();
+      const turn = projectMessagesToTurns(state.messages, state.isStreaming).find(item => item.id === A);
+      if (!turn) throw new Error("Missing restored conversation turn");
+      return turn;
+    };
+    try {
+      deliver({ ...switched, conversation, session: { ...runtimeSnapshot(true), active_conversation: conversation,
+        pending_turn_inputs: [{ conversation_id: C, mode: "steer", message_id: `${A}_steer`, user_message_id: `${A}_steer_user`,
+          target_message_id: A, content: "Check again.", queued_at_ms: clock }],
+      } });
+      expect(useAppStore.getState().messages.find(message => message.id === A)).toMatchObject({
+        isStreaming: true, terminalStatus: "partial", durationMs: 47_000,
+      });
+      expect(currentTurn()).toMatchObject({ status: "streaming", startedAt: undefined, durationMs: 47_000 });
+      const row = () => createElement(ChatTurn, { turn: currentTurn(), conversationId: C });
+      const view = render(row());
+      try {
+        const disclosure = screen.getByRole("button", { name: "展开处理步骤" });
+        expect(disclosure.textContent).toBe("处理中");
+        expect(screen.getByText(answer.content)).toBeTruthy();
+        act(() => deliver({ ...resume, started_at: clock - 49_000, phase: "reply",
+          content_blocks: [commentary, { ...answer, status: "in_progress", isStreaming: true }],
+          tool_calls_pending: [], tool_states: [], last_event_type: "agent_message.delta",
+        }));
+        expect(currentTurn()).toMatchObject({ status: "streaming", startedAt: clock - 49_000 });
+        view.rerender(row());
+        expect(screen.getByRole("button", { name: "展开处理步骤" })).toBe(disclosure);
+        expect(disclosure.textContent).toBe("处理中，已用时 49秒");
+        act(() => vi.advanceTimersByTime(1_000));
+        expect(disclosure.textContent).toBe("处理中，已用时 50秒");
+        act(() => {
+          deliver({ ...answerCompleted, item: { id: answer.itemId, type: "agent_message", text: answer.content,
+            source: answer.source, status: "completed" } });
+          deliver({ ...completed, duration_ms: 50_950 });
+        });
+        expect(currentTurn()).toMatchObject({ status: "completed", durationMs: 50_950 });
+        view.rerender(row());
+        expect(disclosure.textContent).toBe("用时 50秒");
+        act(() => vi.advanceTimersByTime(1_000));
+        expect(disclosure.textContent).toBe("用时 50秒");
+      } finally {
+        view.unmount();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps the newest live item and the recent-page cursor through deferred restore and session sync", () => {
     const events = wire(true);
     const snapshot = conversationPayload(true);

@@ -4,6 +4,8 @@ import path from "node:path";
 import { gunzipSync } from "node:zlib";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { AgentProcessSummary } from "../agent-loop/components/AgentProcessSummary";
+import { PersistentTurnProgress } from "../composer/PersistentTurn";
 import { AppLanguageBridge, LanguageProvider, formatSourceMessage, useI18n } from "./index";
 import { findLocaleCatalog, getLanguageChoices, getLocaleCatalogs, languageMatches, localeDirection, localesEqual, normalizeLocale, resolveLocale, resolveLocaleSelection } from "./locale";
 import { getCachedLocaleMessages, loadLocaleMessages } from "./locale-loader";
@@ -76,6 +78,42 @@ describe("actual Source locale resources and mounted consumers", () => {
     expect(rest).toEqual(expectedRest);
     if (locale === "de-DE") expect(loaded["settings.consumerBilling.cancelPlanButton"]).toBe("Verträge hier kündigen");
   });
+});
+
+it("switches live work and persistent timers to the original Hungarian duration format", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+  try {
+    const now = 100_000_000;
+    vi.setSystemTime(now);
+    const progress = (locale: string, startedAt?: number) => <LanguageProvider locale={locale}>
+      <AgentProcessSummary status="running" processExpanded={false} hasTimelineItems={false}
+        startedAt={startedAt} durationMs={47_000} onToggle={() => undefined} />
+      <PersistentTurnProgress turn={{ isSleeping: false, startedAtMs: now - 90_061_000 }} />
+      <PersistentTurnProgress turn={{ isSleeping: true, startedAtMs: now, durationMs: 47_000 }} />
+    </LanguageProvider>;
+    const view = render(progress("en-US", now - 47_000));
+    const summary = screen.getByRole("status", { name: "Working for 47s" });
+    const [working, sleeping] = screen.getAllByRole("timer");
+    expect(working.textContent).toBe("Working 1d 1h 1m 1s");
+    expect(sleeping.textContent).toBe("Sleeping 47s");
+
+    view.rerender(progress("hu-HU", now - 47_000));
+    await act(async () => { await loadLocaleMessages(findLocaleCatalog("hu-HU")!); });
+    expect(screen.getByRole("status", { name: "47mp óta dolgozik" })).toBe(summary);
+    expect(working.textContent).toBe("Dolgozom (1nap 1ó 1p 1mp)");
+    expect(sleeping.textContent).toBe("Alvó állapot – még 47mp");
+    act(() => vi.advanceTimersByTime(1_000));
+    expect(screen.getByRole("status", { name: "48mp óta dolgozik" })).toBe(summary);
+    expect(working.textContent).toBe("Dolgozom (1nap 1ó 1p 2mp)");
+    expect(sleeping.textContent).toBe("Alvó állapot – még 46mp");
+    view.rerender(progress("hu-HU"));
+    expect(screen.getByRole("status", { name: "Folyamatban" })).toBe(summary);
+    act(() => vi.advanceTimersByTime(46_000));
+    expect(sleeping.textContent).toBe("Alvó állapot – még 0mp");
+  } finally {
+    cleanup();
+    vi.useRealTimers();
+  }
 });
 
 it("retains newer Chinese messages after loading an older catalog and honors catalog overrides", async () => {
