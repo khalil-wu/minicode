@@ -163,15 +163,21 @@
   background: var(--codex-background-primary-solid-hover);
 }
 
+/* webview.asar v26.1218.51550: c1686baad7bb.css@92936,102504,256880,38154 paints a
+   single .5px ring (inset in dark mode) plus --shadow-xl via --menu-box-shadow. */
 .context-menu-surface.skills-add-menu:not(.mc-editor-menu-surface) {
   min-width: 120px;
   background: var(--menu-background-color);
   backdrop-filter: var(--menu-backdrop-filter);
   border-radius: 16px;
   corner-shape: round;
-  box-shadow:
-    0 0 0 0.5px light-dark(rgba(26, 28, 31, 0.08), rgba(255, 255, 255, 0.12)),
-    0 8px 16px -4px rgba(0, 0, 0, 0.12);
+  --skills-add-menu-ring: 0 0 0 0.5px light-dark(rgba(26, 28, 31, 0.08), rgba(255, 255, 255, 0.12));
+  --menu-shadow: var(--skills-add-menu-ring), 0 8px 16px -4px rgba(0, 0, 0, 0.12);
+  box-shadow: var(--menu-shadow);
+}
+
+:where([data-theme="dark"]) .context-menu-surface.skills-add-menu:not(.mc-editor-menu-surface) {
+  --menu-shadow: inset var(--skills-add-menu-ring), 0 8px 16px -4px rgba(0, 0, 0, 0.12);
 }
 
 .context-menu-surface.skills-add-menu:not(.mc-editor-menu-surface) .mc-menu-item {

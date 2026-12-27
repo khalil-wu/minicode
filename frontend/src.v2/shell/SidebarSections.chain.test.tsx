@@ -786,7 +786,8 @@ it("keeps opaque context menu --shadow-lg parity and matches :where([data-theme=
     sideRightMenu.className = "context-menu-surface mc-sidebar-section-menu";
     sideRightMenu.setAttribute("data-side", "right");
     const activityMenu = document.createElement("div");
-    activityMenu.className = "context-menu-surface mc-activity-options-menu";
+    // ActivityViewOptions.tsx renders ContextMenu with "mc-sidebar-section-menu mc-activity-options-menu".
+    activityMenu.className = "context-menu-surface mc-sidebar-section-menu mc-activity-options-menu";
     const modeMenu = document.createElement("div");
     modeMenu.className = "mc-sidebar-mode-menu";
     document.body.append(convMenu, sideRightMenu, activityMenu, modeMenu);
@@ -819,6 +820,7 @@ it("keeps opaque context menu --shadow-lg parity and matches :where([data-theme=
     }
 
     assertScopes(activityMenu, "--menu-shadow", (val, dark) => {
+      expect(getComputedStyle(activityMenu).getPropertyValue("--section-menu-ring").trim()).toBe("0 0 0 .5px var(--codex-border-default)");
       expect(val.match(/var\(--section-menu-ring\)/g)).toHaveLength(1);
       expect(val).toContain("0 8px 16px -4px #0000001f");
       if (dark) expect(val).toContain("inset var(--section-menu-ring)");
