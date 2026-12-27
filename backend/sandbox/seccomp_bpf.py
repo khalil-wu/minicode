@@ -132,7 +132,9 @@ def seccomp_mode_for_policy(resolved: Any) -> tuple[str | None, bool]:
         return "proxy_routed", allow_all_unix
     if not getattr(resolved, "allow_network", False):
         return "restricted", allow_all_unix
-    if not getattr(resolved, "root_write_baseline", False):
+    # codex-rs/linux-sandbox/src/seccomp.rs:63 checks has_full_disk_write_access(),
+    # so ROOT:WRITE narrowed by read-only/deny carveouts still blocks io_uring & AF_VSOCK.
+    if not getattr(resolved, "full_disk_write", False):
         return "vm_socket_restricted", allow_all_unix
     return None, allow_all_unix
 

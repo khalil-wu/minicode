@@ -568,6 +568,8 @@ def prepare_command(
             "--windows-sandbox-private-desktop-name", desktop.name,
         ]
         if resolved.enforce_managed_network:
+            if not resolved.network_proxy_restricting_sid:
+                raise ValueError("elevated Windows managed network requires network_proxy_restricting_sid")
             args.extend(("--proxy-enforced", "--require-existing-sandbox", "--network-proxy-restricting-sid", resolved.network_proxy_restricting_sid))
         for root in workspace_roots:
             args.extend(("--workspace-root", str(root.resolve())))

@@ -2452,7 +2452,7 @@ def _bubblewrap_command(
     ]
     if seccomp_fd is not None:
         args.extend(("--seccomp", str(seccomp_fd)))
-    if not resolved.allow_network:
+    if not resolved.allow_network or resolved.enforce_managed_network:
         args.append("--unshare-net")
 
     if resolved.root_read_baseline:
@@ -3069,13 +3069,20 @@ def _seatbelt_profile(
             # local binding, or Unix-socket grants (seatbelt.rs:338-342 intent).
             rules.append(MACOS_SEATBELT_NETWORK_POLICY)
     elif resolved.allow_network:
-        # codex-rs/sandboxing/src/seatbelt.rs:349-358: full network emits
+        # codex-rs/sandboxing/src/seatbelt.rs:354-362: full network emits
         # outbound/inbound + optional unix-socket rules instead of network*.
         rules.append("(allow network-outbound)")
         rules.append("(allow network-inbound)")
         _append_unix_socket_policy(managed_network_cfg)
         rules.append(MACOS_SEATBELT_NETWORK_POLICY)
         rules.append(MACOS_SEATBELT_TLS_TRUST_POLICY)
+    else:
+        # codex-rs/sandboxing/src/seatbelt.rs:310-340: offline mode with
+        # explicit unix-socket access enters the restricted network branch
+        # (scoped AF_UNIX + network helper policy, no IP or TLS trust policy).
+        has_unix_sockets = _append_unix_socket_policy(managed_network_cfg)
+        if has_unix_sockets:
+            rules.append(MACOS_SEATBELT_NETWORK_POLICY)
 
     # Phase 3 (LAST): Keep daemon socket denies (higher priority than global
     # unix-socket allowlists), ancestor directory file-write-unlink denies, and
