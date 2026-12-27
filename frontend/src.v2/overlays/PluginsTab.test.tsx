@@ -1830,4 +1830,48 @@ describe("PluginsTab loading", () => {
     await waitFor(() => expect(onMarketplacesChange).toHaveBeenCalledWith(0));
     expect(await screen.findByText("没有找到插件")).toBeTruthy();
   });
+
+  it("strips non-object items and entries missing id or name inside source.plugins", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+      const url = new URL(input);
+      if (url.pathname === "/api/plugins/marketplaces") {
+        return Response.json({
+          marketplaces: [
+            {
+              name: "public-mixed",
+              status: "ready",
+              directory: "public",
+              source: { source: "remote" },
+              plugins: [
+                null,
+                "not-an-object",
+                123,
+                [],
+                { name: "missing-id", description: "Should be stripped" },
+                { id: "missing-name@pub", description: "Should be stripped" },
+                { id: "   ", name: "blank-id", description: "Should be stripped" },
+                { id: "blank-name@pub", name: "", description: "Should be stripped" },
+                { id: "ok@pub", name: "ok-plugin", description: "Healthy plugin" },
+              ],
+            },
+            {
+              name: "teams-invalid-only",
+              status: "ready",
+              directory: "teams",
+              source: { source: "remote" },
+              plugins: [null, { id: "no-name" }],
+            },
+          ],
+        });
+      }
+      return Response.json({ plugins: [] });
+    }));
+
+    render(<PluginsTab catalog />);
+    expect(await screen.findByText("ok-plugin")).toBeTruthy();
+    expect(screen.queryByText("missing-id")).toBeNull();
+    expect(screen.queryByText("blank-id")).toBeNull();
+    expect(screen.queryByText("Should be stripped")).toBeNull();
+    expect(screen.queryByRole("tab", { name: "团队" })).toBeNull();
+  });
 });

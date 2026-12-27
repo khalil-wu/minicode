@@ -1816,7 +1816,7 @@ test("host XLSX/CSV Batch 20 parity: parseDecimalNumberString on import, empty I
   assert.equal(cells.F4?.computed, "#VALUE!");
   assert.equal(cells.F5?.computed, 1);
   assert.equal(cells.F6?.computed, 0);
-  assert.equal(cells.F7?.computed, 0);
+  assert.equal(cells.F7?.computed, "#ERROR!");
   assert.equal(cells.F8?.computed, 0);
   assert.equal(cells.F9?.computed, "#VALUE!");
   assert.equal(cells.F10?.computed, 10);
@@ -1826,7 +1826,7 @@ test("host XLSX/CSV Batch 20 parity: parseDecimalNumberString on import, empty I
   assert.equal(cells.F14?.computed, 3.14);
   assert.equal(cells.F15?.computed, 3);
   assert.equal(cells.F16?.computed, -3);
-  assert.equal(cells.F17?.computed, 3);
+  assert.equal(cells.F17?.computed, "#ERROR!");
   assert.equal(cells.F18?.computed, 0);
   assert.equal(cells.F19?.computed, 1200);
   assert.equal(cells.F20?.computed, 1300);
@@ -2303,4 +2303,53 @@ test("host Batch 25 parity: ABS/ROUND reject non-numeric strings, multi-cell ran
   assert.equal(c.G1?.computed, -3);
   assert.equal(c.G2?.computed, 0);
   assert.equal(c.G3?.computed, -1.5);
+});
+
+test("host Batch 26 parity: enforce ABS/ROUND missing required args and import error codes", (t) => {
+  const host = createArtifactSessionHost({});
+  t.after(() => host.dispose?.());
+  const session = host.createSession({
+    artifactType: "spreadsheet",
+    initialState: {
+      activeSheetId: "sheet-1",
+      sheets: [{ id: "sheet-1", name: "Sheet1", cells: {}, charts: [], objects: [] }],
+    },
+  });
+  const applied = host.applyOps({
+    sessionId: session.sessionId,
+    ops: [
+      { type: "cell.set", sheetId: "sheet-1", cell: "A1", formula: "=ABS()" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A2", formula: "=ROUND()" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A3", formula: "=ROUND(2.5)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A4", formula: "=ROUND(1/0)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A5", formula: "=IF(FALSE,ABS(),1)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A6", formula: "=IF(FALSE,ROUND(),1)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A7", formula: "=IF(FALSE,ROUND(2.5),1)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A8", formula: "=IF(TRUE,ABS(),1)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A9", formula: "=IF(TRUE,ROUND(2.5),1)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A10", formula: "=IF(FALSE,ABS(1,2),1)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A11", formula: "=IF(FALSE,ROUND(1,2,3),1)" },
+    ],
+  });
+  const c = applied.snapshot.state.sheets[0].cells;
+  assert.equal(c.A1?.computed, "#ERROR!");
+  assert.equal(c.A2?.computed, "#ERROR!");
+  assert.equal(c.A3?.computed, "#ERROR!");
+  assert.equal(c.A4?.computed, "#ERROR!");
+  assert.equal(c.A5?.computed, 1);
+  assert.equal(c.A6?.computed, 1);
+  assert.equal(c.A7?.computed, 1);
+  assert.equal(c.A8?.computed, "#ERROR!");
+  assert.equal(c.A9?.computed, "#ERROR!");
+  assert.equal(c.A10?.computed, 1);
+  assert.equal(c.A11?.computed, 1);
+
+  assert.throws(
+    () => buildSpreadsheetStateFromDelimited('a,b\n"unterminated', ",", "Sheet1"),
+    (err) => err && err.code === "ERR_IMPORT_FAILED" && err.message === "Unterminated quoted field.",
+  );
+  assert.throws(
+    () => buildSpreadsheetStateFromDelimited(Array.from({ length: 501 }, (_, i) => `c${i}`).join(","), ",", "Sheet1"),
+    (err) => err && err.code === "ERR_IMPORT_LIMIT_EXCEEDED",
+  );
 });

@@ -2351,7 +2351,7 @@ function parseIpv4Host(host) {
 }
 
 function extractIpv4FromMappedIpv6(normalized) {
-  const match = /^(?:::ffff:|0:0:0:0:0:ffff:)(.+)$/i.exec(normalized);
+  const match = /^(?:::ffff:|(?:0{1,4}:){5}ffff:)(.+)$/i.exec(normalized);
   if (!match) return null;
   const tail = match[1];
   const dotted = parseIpv4Host(tail);

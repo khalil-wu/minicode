@@ -37,12 +37,12 @@ describe("installed F9Qp rate limit display", () => {
     expect(formatSourceRateLimitWindow(minutes, (descriptor, values) => formatSourceMessage("zh-CN", descriptor, values))).toBe(chinese);
   });
 
-  it("keeps sentence descriptors and exact tolerance boundaries", () => {
-    const format = (minutes: number, variant?: "summary" | "sentence") => formatSourceRateLimitWindow(minutes,
-      (descriptor, values) => formatSourceMessage("en-US", descriptor, values), variant);
-    expect(format(525_600, "sentence")).toBe("annual limit");
-    expect(format(86_400, "sentence")).toBe("2 month limit");
-    expect(format(10_080, "sentence")).toBe("weekly limit");
+  it("keeps dynamic title descriptors and exact tolerance boundaries", () => {
+    const format = (minutes: number) => formatSourceRateLimitWindow(minutes,
+      (descriptor, values) => formatSourceMessage("en-US", descriptor, values));
+    expect(format(525_600)).toBe("Annual");
+    expect(format(86_400)).toBe("2 Months");
+    expect(format(10_080)).toBe("Weekly");
     expect(format(41_039)).toBe("5 Weeks");
     expect(format(45_361)).toBe("5 Weeks");
     expect(format(499_319)).toBe("12 Months");

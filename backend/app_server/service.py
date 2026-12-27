@@ -5438,10 +5438,23 @@ class AppServerService(AppServerExtendedHandlersMixin):
             return
         if normalized.get("type") == "notLoaded":
             self._thread_status_cache.pop(tid, None)
-            self._thread_multi_agent_versions.pop(tid, None)
-            self._thread_agent_statuses.pop(tid, None)
+            self._clear_thread_agent_state(tid)
         else:
             self._thread_status_cache[tid] = normalized
+            status_type = normalized.get("type")
+            if status_type == "active":
+                self._set_thread_agent_status(tid, "running")
+            elif status_type == "systemError":
+                current_owner = self._thread_runtimes.get((self._store_id(), tid))
+                if self._resolve_thread_agent_status(tid, current_owner) != "errored":
+                    self._set_thread_agent_status(tid, "errored", owner=current_owner)
+            elif status_type == "idle":
+                current_owner = self._thread_runtimes.get((self._store_id(), tid))
+                current_status = self._resolve_thread_agent_status(tid, current_owner)
+                if current_status is None:
+                    self._set_thread_agent_status(tid, "pending_init", owner=current_owner)
+                elif current_status == "running":
+                    self._set_thread_agent_status(tid, "completed", owner=current_owner)
         if normalized.get("type") == "active":
             self._cancel_idle_unload(tid)
         await self._broadcast_notification(
@@ -5761,7 +5774,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 remove_listener(self._on_background_command_completed)
         self._command_executions.clear()
         self._command_finalize_locks.clear()
-        for rt in list(self._thread_runtimes.values()):
+        for (_sid, rt_tid), rt in list(self._thread_runtimes.items()):
+            self._clear_thread_agent_state(rt_tid, runtime=rt)
             await self._close_thread_runtime(rt)
         self._thread_runtimes.clear()
         if self._environment_manager_lease is not None:
@@ -7296,7 +7310,13 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._ensure_not_draining()
         validate_start_history_mode(params)
         record, cfg, instruction_sources = await self._create_thread_session(params)
-        self.thread_runtime(self._store_id(), record.id).history_initialization = "new"
+        owner = self.thread_runtime(self._store_id(), record.id)
+        owner.history_initialization = "new"
+        explicit_mav = self._extract_explicit_multi_agent_version(record, params=params)
+        if explicit_mav is not None:
+            self._set_thread_multi_agent_version(record.id, explicit_mav, owner=owner, only_if_unset=True)
+        if owner.agent_status is None:
+            self._set_thread_agent_status(record.id, "pending_init", owner=owner)
         self._loaded_threads[record.id] = cfg.thread_unload_delay_secs
         self._session_end_fired.discard(record.id)
         self._subscribe_thread(record.id, session)
@@ -7753,9 +7773,15 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 record, cfg, instruction_sources = await self._load_thread_for_resume(tid, params)
             cold = record.id not in self._loaded_threads
             if cold:
-                self.thread_runtime(self._store_id(), record.id).history_initialization = (
+                owner = self.thread_runtime(self._store_id(), record.id)
+                owner.history_initialization = (
                     "supplied_history" if raw_history is not None else "cold_resume"
                 )
+                explicit_mav = self._extract_explicit_multi_agent_version(record, params=params)
+                if explicit_mav is not None:
+                    self._set_thread_multi_agent_version(record.id, explicit_mav, owner=owner, only_if_unset=True)
+                if owner.agent_status is None:
+                    self._set_thread_agent_status(record.id, "pending_init", owner=owner)
             self._loaded_threads.setdefault(record.id, cfg.thread_unload_delay_secs)
             self._session_end_fired.discard(record.id)
             self._subscribe_thread(record.id, session)
@@ -8102,6 +8128,18 @@ class AppServerService(AppServerExtendedHandlersMixin):
         instruction_sources = await self._start_thread_instructions(cloned, cfg, effective_cwd)
         cloned_rt = self.thread_runtime(self._store_id(), cloned.id)
         cloned_rt.history_initialization = "warm_fork" if warm else "cold_fork"
+        # codex-rs thread_processor.rs:5634-5715: inherit multi_agent_version on fork.
+        source_rt = self._thread_runtimes.get((self._store_id(), source.id))
+        inherited_mav = self._extract_explicit_multi_agent_version(
+            cloned,
+            params=params,
+        ) or self._resolve_thread_multi_agent_version(source.id, source_rt)
+        if inherited_mav is not None:
+            self._set_thread_multi_agent_version(
+                cloned.id, inherited_mav, owner=cloned_rt, only_if_unset=True
+            )
+        if cloned_rt.agent_status is None:
+            self._set_thread_agent_status(cloned.id, "pending_init", owner=cloned_rt)
         if raw_pred_mode:
             # codex-rs thread_processor.rs:5438-5459 (AutoCompactionDisabled, McpServersDisabled).
             cloned_rt.auto_compaction_disabled = True
@@ -8157,6 +8195,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
     async def _close_and_drop_thread_runtime(self, tid: str) -> None:
         popped_rt = self._thread_runtimes.pop((self._store_id(), tid), None)
+        self._clear_thread_agent_state(tid, runtime=popped_rt)
         if popped_rt is not None:
             await self._close_thread_runtime(popped_rt)
 
@@ -9047,6 +9086,71 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if raw is None:
             raw = self._thread_agent_statuses.get(tid)
         return _normalize_agent_status(raw)
+
+    def _set_thread_multi_agent_version(
+        self,
+        tid: str,
+        version: Any,
+        *,
+        owner: Any = None,
+        only_if_unset: bool = False,
+    ) -> None:
+        """Write multi_agent_version to owner runtime (fallback dict when no owner exists)."""
+        normalized = version.strip() if isinstance(version, str) and version.strip() else None
+        if normalized is None:
+            return
+        rt = owner if owner is not None else self._thread_runtimes.get((self._store_id(), tid))
+        if rt is not None:
+            if not only_if_unset or getattr(rt, "multi_agent_version", None) is None:
+                rt.multi_agent_version = normalized
+        elif not only_if_unset or tid not in self._thread_multi_agent_versions:
+            self._thread_multi_agent_versions[tid] = normalized
+
+    def _set_thread_agent_status(
+        self,
+        tid: str,
+        status: Any,
+        *,
+        owner: Any = None,
+    ) -> None:
+        """Write agent_status to owner runtime (fallback dict when no owner exists)."""
+        if _normalize_agent_status(status) is None:
+            return
+        value = copy.deepcopy(status) if isinstance(status, Mapping) else status
+        rt = owner if owner is not None else self._thread_runtimes.get((self._store_id(), tid))
+        if rt is not None:
+            rt.agent_status = value
+        else:
+            self._thread_agent_statuses[tid] = value
+
+    def _clear_thread_agent_state(self, tid: str, *, runtime: Any = None) -> None:
+        """Clear multi_agent_version & agent_status from fallback dicts and owner runtime."""
+        self._thread_multi_agent_versions.pop(tid, None)
+        self._thread_agent_statuses.pop(tid, None)
+        rt = runtime if runtime is not None else self._thread_runtimes.get((self._store_id(), tid))
+        if rt is not None:
+            rt.multi_agent_version = None
+            rt.agent_status = None
+
+    @staticmethod
+    def _extract_explicit_multi_agent_version(
+        record: Any,
+        *,
+        params: Mapping[str, Any] | None = None,
+    ) -> str | None:
+        """Read explicit multi_agent_version from RPC params or persisted context snapshot."""
+        if isinstance(params, Mapping):
+            for key in ("multiAgentVersion", "multi_agent_version"):
+                val = params.get(key)
+                if isinstance(val, str) and val.strip():
+                    return val.strip()
+        snapshot = getattr(record, "context_snapshot", None)
+        if isinstance(snapshot, Mapping):
+            for key in ("multi_agent_version", "multiAgentVersion"):
+                val = snapshot.get(key)
+                if isinstance(val, str) and val.strip():
+                    return val.strip()
+        return None
 
     def _enrich_loaded_threads(self, threads: list[dict[str, Any]]) -> None:
         """Overlay live status, settings, and sub-agent state onto listed threads.
@@ -10318,6 +10422,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 self._loaded_threads.pop(tid, None)
                 self._unsubscribe_thread(tid)
                 popped_rt = self._thread_runtimes.pop((store_id, tid), None)
+                self._clear_thread_agent_state(tid, runtime=popped_rt)
                 if popped_rt is not None:
                     await self._close_thread_runtime(popped_rt)
                 if self._queued_messages.pop(tid, None) is not None:
@@ -10460,9 +10565,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._loaded_threads.pop(tid, None)
         self._unsubscribe_thread(tid)
         self._thread_status_cache.pop(tid, None)
-        self._thread_multi_agent_versions.pop(tid, None)
-        self._thread_agent_statuses.pop(tid, None)
         popped_rt = self._thread_runtimes.pop((store_id, tid), None)
+        self._clear_thread_agent_state(tid, runtime=popped_rt)
         if popped_rt is not None:
             await self._close_thread_runtime(popped_rt)
         if ws_manager is not None:

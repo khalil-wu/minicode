@@ -1123,4 +1123,101 @@ describe("FileTree directory request ownership", () => {
       cancelRafSpy.mockRestore();
     }
   });
+
+  it("cancels pending applyInclude retry rAF scheduled by toggleBtn.click() on unmount", async () => {
+    let nextRafId = 1;
+    const rafCallbacks = new Map<number, FrameRequestCallback>();
+    let lastRetryCb: FrameRequestCallback | null = null;
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      const id = nextRafId++;
+      rafCallbacks.set(id, cb);
+      lastRetryCb = cb;
+      return id;
+    });
+    const cancelRafSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+      rafCallbacks.delete(id);
+    });
+    const runNextRaf = () => {
+      const first = rafCallbacks.entries().next();
+      if (first.done) return false;
+      const [id, cb] = first.value;
+      rafCallbacks.delete(id);
+      act(() => {
+        cb(0);
+      });
+      return true;
+    };
+
+    const prevMode = useAppStore.getState().appMode;
+    const prevSearchOpen = useAppStore.getState().workspaceSearchOpen;
+    const prevSidebarView = useCodeSidebarStore.getState().activeView;
+    mocks.listWorkspaceTree.mockResolvedValue({
+      name: "workspace-a",
+      path: ".",
+      is_dir: true,
+      children: [{ name: "alpha.ts", path: "alpha.ts", is_dir: false }],
+    });
+
+    try {
+      act(() => {
+        useAppStore.setState({ appMode: "code", workspaceSearchOpen: true });
+        useCodeSidebarStore.setState({ activeView: "search" });
+      });
+      const view = render(<FileTree />);
+      // Drain any initial mount rAFs first
+      while (rafCallbacks.size > 0) runNextRaf();
+
+      // Ensure the real search details toggle starts collapsed (prior test may have left include populated)
+      const existingInclude = view.container.querySelector<HTMLInputElement>(".workspace-search-details input:first-of-type");
+      if (existingInclude) {
+        const valueSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+        act(() => {
+          if (valueSetter) valueSetter.call(existingInclude, "");
+          else existingInclude.value = "";
+          existingInclude.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        const expandedToggle = view.container.querySelector<HTMLButtonElement>('.workspace-search-details-toggle[aria-expanded="true"]');
+        if (expandedToggle) fireEvent.click(expandedToggle);
+      }
+
+      const toggleBtn = view.container.querySelector<HTMLButtonElement>('.workspace-search-details-toggle[aria-expanded="false"]');
+      expect(toggleBtn).toBeTruthy();
+      expect(view.container.querySelector(".workspace-search-details input:first-of-type")).toBeNull();
+      const clickSpy = vi.spyOn(toggleBtn!, "click");
+
+      act(() => {
+        window.dispatchEvent(new CustomEvent("filetree:find-in-folder", {
+          detail: { folderGlob: "packages/**", workspaceRoot: useAppStore.getState().workingDirectory },
+        }));
+      });
+      // Initial applyInclude rAF is queued
+      expect(rafCallbacks.size).toBe(1);
+
+      // Run attempt 0 -> takes the toggleBtn.click() branch -> schedules retry attempt 1
+      expect(runNextRaf()).toBe(true);
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+      expect(rafCallbacks.size).toBe(1);
+      const retryRafId = rafCallbacks.keys().next().value!;
+      const capturedRetryCb = lastRetryCb!;
+
+      // Unmount must cancel the retry rAF scheduled by toggleBtn.click()
+      view.unmount();
+      expect(cancelRafSpy).toHaveBeenCalledWith(retryRafId);
+      expect(rafCallbacks.size).toBe(0);
+
+      // Invoking the stale retry callback after unmount must be a no-op (no DOM mutation / error)
+      act(() => {
+        capturedRetryCb(0);
+      });
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+      clickSpy.mockRestore();
+    } finally {
+      act(() => {
+        useAppStore.setState({ appMode: prevMode, workspaceSearchOpen: prevSearchOpen });
+        useCodeSidebarStore.setState({ activeView: prevSidebarView });
+      });
+      rafSpy.mockRestore();
+      cancelRafSpy.mockRestore();
+    }
+  });
 });

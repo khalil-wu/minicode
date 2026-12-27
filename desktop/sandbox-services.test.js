@@ -2583,7 +2583,13 @@ test("widget-runtime buildDocumentCsp allows private LAN connectDomains strictly
 test("3-way IPv4/IPv6 parity matrix aligns sandbox-services, widget-runtime, and embedded-browser-manager", () => {
   const fs = require("node:fs");
   const path = require("node:path");
-  const { createSandboxServices } = require("./sandbox-services");
+  const {
+    createSandboxServices,
+    isLoopbackHost: sandboxIsLoopbackHost,
+    isAlwaysBlockedNonLoopbackHost: sandboxIsAlwaysBlockedNonLoopbackHost,
+    isAlwaysBlockedHost: sandboxIsAlwaysBlockedHost,
+    isPrivateNetworkHost: sandboxIsPrivateNetworkHost,
+  } = require("./sandbox-services");
   const widgetRuntime = require("./visualization-sandbox/widget-runtime");
 
   // Load embedded-browser-manager with mocked electron (matching browser-lifecycle-audit.test.js).
@@ -2703,6 +2709,12 @@ test("3-way IPv4/IPv6 parity matrix aligns sandbox-services, widget-runtime, and
     { url: "http://[::ffff:192.0.1.1]", rawHost: "::ffff:192.0.1.1", category: "public" },
     { url: "http://[::ffff:198.51.1.1]", rawHost: "::ffff:198.51.1.1", category: "public" },
     { url: "http://[::ffff:203.0.1.1]", rawHost: "::ffff:203.0.1.1", category: "public" },
+    { url: "http://[0000:0000:0000:0000:0000:ffff:93.184.216.34]", rawHost: "0000:0000:0000:0000:0000:ffff:93.184.216.34", category: "public" },
+    { url: "http://[0000:0000:0000:0000:0000:FFFF:5db8:d822]", rawHost: "0000:0000:0000:0000:0000:FFFF:5db8:d822", category: "public" },
+    // Malformed IPv4 octets (must not coerce via Number() into valid IPv4 addresses)
+    { url: "http://127.0.0.+1", rawHost: "127.0.0.+1", category: "public" },
+    { url: "http://192.168.1.+1", rawHost: "192.168.1.+1", category: "public" },
+    { url: "http://198.18.0.+1", rawHost: "198.18.0.+1", category: "public" },
 
     // Loopback (always blocked)
     { url: "http://localhost:3000", rawHost: "localhost", category: "loopback" },
@@ -2718,8 +2730,11 @@ test("3-way IPv4/IPv6 parity matrix aligns sandbox-services, widget-runtime, and
     { url: "http://[::ffff:127.0.0.1]", rawHost: "::ffff:127.0.0.1", category: "loopback" },
     { url: "http://[::ffff:7f00:1]", rawHost: "::ffff:7f00:1", category: "loopback" },
     { url: "http://[0:0:0:0:0:ffff:127.0.0.1]", rawHost: "0:0:0:0:0:ffff:127.0.0.1", category: "loopback" },
+    { url: "http://[0000:0000:0000:0000:0000:ffff:127.0.0.1]", rawHost: "0000:0000:0000:0000:0000:ffff:127.0.0.1", category: "loopback" },
+    { url: "http://[00:0:000:0000:0:FFFF:7f00:0001]", rawHost: "00:0:000:0000:0:FFFF:7f00:0001", category: "loopback" },
     { url: "http://[::ffff:0.0.0.0]", rawHost: "::ffff:0.0.0.0", category: "loopback" },
     { url: "http://[0:0:0:0:0:ffff:0.0.0.0]", rawHost: "0:0:0:0:0:ffff:0.0.0.0", category: "loopback" },
+    { url: "http://[0000:0000:0000:0000:0000:ffff:0.0.0.0]", rawHost: "0000:0000:0000:0000:0000:ffff:0.0.0.0", category: "loopback" },
 
     // Always-blocked non-loopback (metadata, documentation, benchmark, multicast, reserved)
     { url: "http://169.254.169.254", rawHost: "169.254.169.254", category: "alwaysBlockedNonLoopback" },
@@ -2737,6 +2752,9 @@ test("3-way IPv4/IPv6 parity matrix aligns sandbox-services, widget-runtime, and
     { url: "http://[::ffff:198.18.0.1]", rawHost: "::ffff:198.18.0.1", category: "alwaysBlockedNonLoopback" },
     { url: "http://[::ffff:c612:1]", rawHost: "::ffff:c612:1", category: "alwaysBlockedNonLoopback" },
     { url: "http://[0:0:0:0:0:ffff:198.18.0.1]", rawHost: "0:0:0:0:0:ffff:198.18.0.1", category: "alwaysBlockedNonLoopback" },
+    { url: "http://[0000:0000:0000:0000:0000:ffff:198.18.0.1]", rawHost: "0000:0000:0000:0000:0000:ffff:198.18.0.1", category: "alwaysBlockedNonLoopback" },
+    { url: "http://[0000:0000:0000:0000:0000:FFFF:c612:0001]", rawHost: "0000:0000:0000:0000:0000:FFFF:c612:0001", category: "alwaysBlockedNonLoopback" },
+    { url: "http://[0000:0000:0000:0000:0000:ffff:169.254.169.254]", rawHost: "0000:0000:0000:0000:0000:ffff:169.254.169.254", category: "alwaysBlockedNonLoopback" },
     { url: "http://[::ffff:198.51.100.1]", rawHost: "::ffff:198.51.100.1", category: "alwaysBlockedNonLoopback" },
     { url: "http://[::ffff:203.0.113.1]", rawHost: "::ffff:203.0.113.1", category: "alwaysBlockedNonLoopback" },
     { url: "http://[::ffff:224.0.0.1]", rawHost: "::ffff:224.0.0.1", category: "alwaysBlockedNonLoopback" },
@@ -2746,6 +2764,7 @@ test("3-way IPv4/IPv6 parity matrix aligns sandbox-services, widget-runtime, and
     { url: "http://[2001:db8::]", rawHost: "2001:db8::", category: "alwaysBlockedNonLoopback" },
     { url: "http://[2001:db8::1]", rawHost: "2001:db8::1", category: "alwaysBlockedNonLoopback" },
     { url: "http://[2001:0db8::1]", rawHost: "2001:0db8::1", category: "alwaysBlockedNonLoopback" },
+    { url: "http://[2001:0db8:0000:0000:0000:0000:0000:0001]", rawHost: "2001:0db8:0000:0000:0000:0000:0000:0001", category: "alwaysBlockedNonLoopback" },
 
     // Private LAN (blocked by default, allowed with opt-in local-network / private LAN)
     { url: "http://10.0.0.1", rawHost: "10.0.0.1", category: "private" },
@@ -2757,6 +2776,9 @@ test("3-way IPv4/IPv6 parity matrix aligns sandbox-services, widget-runtime, and
     { url: "http://[::ffff:10.0.0.1]", rawHost: "::ffff:10.0.0.1", category: "private" },
     { url: "http://[0:0:0:0:0:ffff:10.0.0.1]", rawHost: "0:0:0:0:0:ffff:10.0.0.1", category: "private" },
     { url: "http://[0:0:0:0:0:ffff:0a00:0001]", rawHost: "0:0:0:0:0:ffff:0a00:0001", category: "private" },
+    { url: "http://[0000:0000:0000:0000:0000:ffff:10.0.0.1]", rawHost: "0000:0000:0000:0000:0000:ffff:10.0.0.1", category: "private" },
+    { url: "http://[0000:0000:0000:0000:0000:ffff:0a00:0001]", rawHost: "0000:0000:0000:0000:0000:ffff:0a00:0001", category: "private" },
+    { url: "http://[00:0:000:0000:0:FFFF:192.168.1.1]", rawHost: "00:0:000:0000:0:FFFF:192.168.1.1", category: "private" },
     { url: "http://[::ffff:100.64.0.1]", rawHost: "::ffff:100.64.0.1", category: "private" },
     { url: "http://[::ffff:172.16.0.1]", rawHost: "::ffff:172.16.0.1", category: "private" },
     { url: "http://[::ffff:192.168.1.1]", rawHost: "::ffff:192.168.1.1", category: "private" },
@@ -2777,9 +2799,13 @@ test("3-way IPv4/IPv6 parity matrix aligns sandbox-services, widget-runtime, and
     const expectDefaultBlocked = category !== "public";
     const expectOptInBlocked = category === "loopback" || category === "alwaysBlockedNonLoopback";
 
-    // 1) sandbox-services.js
+    // 1) sandbox-services.js (URL-level + raw host helpers without URL normalization)
     assert.equal(sandboxOrdinaryBlocked(url), expectDefaultBlocked, `sandbox-services ordinary mismatch for ${url} (${category})`);
     assert.equal(sandboxLocalNetBlocked(url), expectOptInBlocked, `sandbox-services local-network mismatch for ${url} (${category})`);
+    assert.equal(sandboxIsLoopbackHost(rawHost), category === "loopback", `sandbox-services isLoopbackHost mismatch for ${rawHost} (${category})`);
+    assert.equal(sandboxIsAlwaysBlockedNonLoopbackHost(rawHost), category === "alwaysBlockedNonLoopback", `sandbox-services isAlwaysBlockedNonLoopbackHost mismatch for ${rawHost} (${category})`);
+    assert.equal(sandboxIsAlwaysBlockedHost(rawHost), expectOptInBlocked, `sandbox-services isAlwaysBlockedHost mismatch for ${rawHost} (${category})`);
+    assert.equal(sandboxIsPrivateNetworkHost(rawHost), category === "private", `sandbox-services isPrivateNetworkHost mismatch for ${rawHost} (${category})`);
 
     // 2) widget-runtime.js
     const defaultCsp = widgetRuntime.buildDocumentCsp({ connectDomains: [url], includeDefaultDomains: false }, { allowPrivateNetwork: false });
@@ -2810,5 +2836,27 @@ test("3-way IPv4/IPv6 parity matrix aligns sandbox-services, widget-runtime, and
 
     const peerErr = browser.actualPeerNavigationError(peerEntry, "https://example.com/", rawHost);
     assert.equal(Boolean(peerErr), expectDefaultBlocked, `browser actualPeerNavigationError mismatch for ${rawHost} (${category}): ${peerErr}`);
+  }
+
+  // Raw non-URL malformed IPv4 octets (isIP(host) === 4 guard across both Node modules)
+  for (const malformed of [
+    "10.0.0.01",
+    "127.0.0.01",
+    "0127.0.0.1",
+    "127.0.0.",
+    "10..0.1",
+    "10.0.0. 1",
+    "192.168.1.+1",
+    "198.18.0.+1",
+    "169.254.169.254.1",
+    "00.0.0.0",
+  ]) {
+    assert.equal(sandboxIsLoopbackHost(malformed), false, `sandbox isLoopbackHost must reject malformed IPv4 ${malformed}`);
+    assert.equal(sandboxIsAlwaysBlockedNonLoopbackHost(malformed), false, `sandbox isAlwaysBlockedNonLoopbackHost must reject malformed IPv4 ${malformed}`);
+    assert.equal(sandboxIsPrivateNetworkHost(malformed), false, `sandbox isPrivateNetworkHost must reject malformed IPv4 ${malformed}`);
+    assert.equal(browser.isLoopbackHost(malformed), false, `browser isLoopbackHost must reject malformed IPv4 ${malformed}`);
+    assert.equal(browser.isAlwaysBlockedNonLoopbackHost(malformed), false, `browser isAlwaysBlockedNonLoopbackHost must reject malformed IPv4 ${malformed}`);
+    assert.equal(browser.isPrivateNetworkHost(malformed), false, `browser isPrivateNetworkHost must reject malformed IPv4 ${malformed}`);
+    assert.equal(browser.actualPeerNavigationError(peerEntry, "https://example.com/", malformed), "", `actualPeerNavigationError must ignore malformed IPv4 ${malformed}`);
   }
 });

@@ -217,4 +217,68 @@ describe("PresentationEditorSlideshow IME and Escape handling", () => {
       unmount();
     }
   });
+
+  it("does not swallow navigation keys when ctrlKey, metaKey, or altKey is pressed", () => {
+    const onClose = vi.fn();
+    const onStep = vi.fn();
+    const threeSlides: PresentationSlideRecord[] = [
+      { id: "slide-1", background: "#ffffff", elements: [], speakerNotes: "" },
+      { id: "slide-2", background: "#ffffff", elements: [], speakerNotes: "" },
+      { id: "slide-3", background: "#ffffff", elements: [], speakerNotes: "" },
+    ];
+    const { unmount } = render(
+      <PresentationEditorSlideshow
+        title="Demo"
+        slides={threeSlides}
+        currentSlideIndex={1}
+        withNotes={false}
+        fullscreen={false}
+        isEn={true}
+        onStep={onStep}
+        onToggleNotes={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+
+    try {
+      const navKeys = ["ArrowRight", "ArrowDown", "PageDown", " ", "ArrowLeft", "ArrowUp", "PageUp", "Home", "End"];
+      const modifiers: Array<Pick<KeyboardEventInit, "ctrlKey" | "metaKey" | "altKey">> = [
+        { ctrlKey: true },
+        { metaKey: true },
+        { altKey: true },
+      ];
+
+      for (const modifier of modifiers) {
+        for (const key of navKeys) {
+          const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...modifier });
+          window.dispatchEvent(event);
+          expect(event.defaultPrevented).toBe(false);
+        }
+      }
+      expect(onStep).not.toHaveBeenCalled();
+      expect(onClose).not.toHaveBeenCalled();
+
+      // Unmodified navigation keys still prevent default and step from the middle slide
+      const expectedSteps: Array<[string, number]> = [
+        ["ArrowRight", 2],
+        ["ArrowDown", 2],
+        ["PageDown", 2],
+        [" ", 2],
+        ["ArrowLeft", 0],
+        ["ArrowUp", 0],
+        ["PageUp", 0],
+        ["Home", 0],
+        ["End", 2],
+      ];
+      for (const [key, expected] of expectedSteps) {
+        onStep.mockClear();
+        const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+        window.dispatchEvent(event);
+        expect(event.defaultPrevented).toBe(true);
+        expect(onStep).toHaveBeenCalledWith(expected);
+      }
+    } finally {
+      unmount();
+    }
+  });
 });

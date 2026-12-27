@@ -2255,3 +2255,90 @@ test("enforces popups (with redirects), multi-file automaticDownloads bursts, pd
     h.manager.disposeAll();
   }
 });
+
+test("actualPeerNavigationError, responseStarted, and assessNavigationTarget handle zero-padded IPv4-mapped IPv6, raw 2001:0db8::1, and malformed IPv4 peers", async () => {
+  const promptTargets = [];
+  const h = browserHarness({
+    async showMessageBox(_owner, options) {
+      promptTargets.push(options.detail || options.message || "");
+      return { response: 1 };
+    },
+  });
+  h.manager.init({ lookupHostAddresses: async () => [{ address: "93.184.216.34", family: 4 }] });
+  const entry = { conversationId: "peer-audit", approvedPrivateOrigins: new Set() };
+  const targetUrl = "https://example.com/";
+
+  try {
+    // 1. Direct actualPeerNavigationError checks (DIRECT blocks, proxy exempts)
+    for (const peerIp of [
+      "0000:0000:0000:0000:0000:ffff:127.0.0.1",
+      "[0000:0000:0000:0000:0000:ffff:127.0.0.1]",
+      "00:0:000:0000:0:FFFF:7f00:0001",
+      "0000:0000:0000:0000:0000:ffff:0.0.0.0",
+      "0000:0000:0000:0000:0000:ffff:10.0.0.1",
+      "0000:0000:0000:0000:0000:ffff:0a00:0001",
+      "00:0:000:0000:0:FFFF:192.168.1.1",
+      "0000:0000:0000:0000:0000:ffff:169.254.169.254",
+      "0000:0000:0000:0000:0000:ffff:198.18.0.1",
+      "0000:0000:0000:0000:0000:FFFF:c612:0001",
+      "2001:0db8::1",
+      "[2001:0db8:0000:0000:0000:0000:0000:0001]",
+    ]) {
+      const err = h.manager.actualPeerNavigationError(entry, targetUrl, peerIp, "DIRECT");
+      assert.match(err, /local or private peer/, `expected DIRECT peer block for ${peerIp}`);
+      assert.equal(h.manager.actualPeerNavigationError(entry, targetUrl, peerIp, "PROXY 127.0.0.1:7890"), "");
+    }
+
+    // 2. Public mapped IPv6 and malformed IPv4 octets rejected by net.isIP(host) === 4 are allowed
+    for (const peerIp of [
+      "0000:0000:0000:0000:0000:ffff:93.184.216.34",
+      "0000:0000:0000:0000:0000:FFFF:5db8:d822",
+      "0000:0000:0000:0000:0000:ffff:192.0.1.1",
+      "127.0.0.01",
+      "10.0.0.01",
+      "127.0.0.",
+      "10..0.1",
+      "192.168.1.+1",
+      "198.18.0.+1",
+    ]) {
+      assert.equal(h.manager.actualPeerNavigationError(entry, targetUrl, peerIp, "DIRECT"), "", `expected allow for ${peerIp}`);
+    }
+
+    // 3. Real responseStarted -> actualPeerNavigationError -> stop() + emit("error") on public tab with zero-padded mapped peer
+    await h.manager.create({ id: "peer-tab", conversation_id: "peer-audit", window_instance_id: "fixture-window", url: targetUrl });
+    const publicContents = h.views[0].webContents;
+    h.responseStarted({
+      webContentsId: publicContents.id,
+      resourceType: "mainFrame",
+      url: targetUrl,
+      ip: "0000:0000:0000:0000:0000:ffff:127.0.0.1",
+    });
+    await new Promise(setImmediate);
+    assert.equal(publicContents.stopCalls, 1, "responseStarted must stop navigation for zero-padded mapped loopback peer");
+    assert.ok(h.events.some(ev => ev?.type === "error" && /local or private peer/.test(String(ev.error || ""))), "expected peer error event");
+
+    // 4. Contract check: non-loopback always-blocked targets remain approvable private targets in embedded browser navigation
+    for (const [idx, navUrl] of ["http://169.254.169.254/", "http://198.18.0.1/", "http://[ff00::1]/", "http://[2001:0db8::1]/"].entries()) {
+      const blocked = h.manager.assessNavigationTarget(navUrl, "peer-audit", entry);
+      assert.equal(blocked.allowed, false);
+      assert.equal(blocked.risk, "private");
+      assert.equal(blocked.requiresPrivateNetworkApproval, true);
+      const beforePrompts = promptTargets.length;
+      await h.manager.create({ id: `approved-${idx}`, conversation_id: "peer-audit", window_instance_id: "fixture-window", url: navUrl });
+      assert.equal(promptTargets.length, beforePrompts + 1, `expected private-network approval prompt for ${navUrl}`);
+      const approvedContents = h.views[idx + 1].webContents;
+      const beforeErrors = h.events.filter(ev => ev?.type === "error").length;
+      h.responseStarted({
+        webContentsId: approvedContents.id,
+        resourceType: "mainFrame",
+        url: navUrl,
+        ip: "0000:0000:0000:0000:0000:ffff:198.18.0.1",
+      });
+      await new Promise(setImmediate);
+      assert.equal(approvedContents.stopCalls, 0, `approved private origin ${navUrl} must allow mapped peer`);
+      assert.equal(h.events.filter(ev => ev?.type === "error").length, beforeErrors);
+    }
+  } finally {
+    h.manager.disposeAll();
+  }
+});

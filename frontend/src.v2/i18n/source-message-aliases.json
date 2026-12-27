@@ -355,7 +355,6 @@
   "已通过": "pullRequestSidePanel.checks.status.passed",
   "附件": "restricted.aeonMessaging.roomUi.attachment",
   "没有匹配的项目": "prismImport.source.noMatches",
-  "删除排队消息": "composer.queuedMessage.delete",
   "关闭排队": "composer.queuedMessage.turnOff",
   "开启排队": "composer.queuedMessage.turnOn",
   "跟进行为": "settings.general.followUpQueueMode.label",

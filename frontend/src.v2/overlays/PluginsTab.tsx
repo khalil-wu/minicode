@@ -202,12 +202,19 @@ const runtimeErrors = (payload: PluginSettingsPayload): string[] => {
   return errors.length ? errors : [translateApp("运行时能力刷新未完成。")];
 };
 
+const isValidCatalogPlugin = (plugin: unknown): plugin is CatalogPlugin => {
+  if (!plugin || typeof plugin !== "object" || Array.isArray(plugin)) return false;
+  const entry = plugin as Record<string, unknown>;
+  return typeof entry.id === "string" && entry.id.trim().length > 0
+    && typeof entry.name === "string" && entry.name.trim().length > 0;
+};
+
 const normalizeMarketplaces = (marketplaces: unknown): PluginMarketplace[] => (
   (Array.isArray(marketplaces) ? marketplaces : [])
-    .filter((source): source is PluginMarketplace => Boolean(source && typeof source === "object"))
+    .filter((source): source is PluginMarketplace => Boolean(source && typeof source === "object" && !Array.isArray(source)))
     .map((source) => ({
       ...source,
-      plugins: Array.isArray(source.plugins) ? source.plugins : [],
+      plugins: Array.isArray(source.plugins) ? source.plugins.filter(isValidCatalogPlugin) : [],
     }))
 );
 
