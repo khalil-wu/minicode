@@ -584,32 +584,6 @@
   color: var(--state-warning);
 }
 
-.inline-prompt-feedback {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-top: 8px;
-}
-
-.inline-prompt-feedback-input {
-  width: 100%;
-  padding: 7px 9px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  resize: vertical;
-  background: var(--surface-base);
-  color: var(--text-primary);
-  font: inherit;
-  font-size: var(--text-sm);
-  line-height: 1.5;
-}
-
-.inline-prompt-feedback-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
 .inline-prompt-plan-expand {
   justify-self: start;
 }

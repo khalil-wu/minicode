@@ -953,8 +953,6 @@ button.mc-chat-context-source:hover::before,
   outline-offset: -2px;
 }
 .mc-chat-context-section-count[hidden] { display: none; }
-.mc-chat-context-workspace { justify-content: flex-start; color: var(--text-muted); }
-.mc-chat-context-workspace > span { flex: 0 1 auto !important; }
 .mc-chat-context-source-disclosure { opacity: 1; transform: rotate(-90deg); transition: transform var(--transition-fast); }
 .mc-chat-context-source-disclosure[data-expanded="true"] { opacity: 0; transform: rotate(0deg); }
 .mc-chat-context-section-title:hover > .mc-chat-context-source-disclosure,

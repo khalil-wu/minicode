@@ -239,26 +239,6 @@
   border-radius: var(--radius-md-base);
 }
 
-.settings-worktrees-detail-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.settings-worktrees-detail-heading {
-  margin: 0;
-  color: var(--text-secondary);
-  font-size: var(--text-chrome);
-  font-weight: var(--fw-medium);
-  line-height: calc(18 / 13);
-}
-
-.settings-worktrees-known-chats {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
 .settings-worktrees-creation-select { max-width: 260px; }
 .settings-worktrees-snapshot-copy { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .settings-worktrees-snapshot-info { display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; padding: 0; border: 0; border-radius: var(--radius-full); background: transparent; color: var(--text-tertiary); cursor: pointer; flex: 0 0 auto; }

@@ -18,7 +18,6 @@
 .skills-workspace-scroll { grid-column: 1; grid-row: 2; }
 .skills-workspace[data-sidebar-visible="true"] { grid-template-rows: 0 minmax(0, 1fr); }
 .skills-workspace-toolbar [hidden] { display: none; }
-.skills-catalog-heading { margin-inline: 8px; }
 
 .skills-workspace-toolbar {
   display: flex;
@@ -411,21 +410,6 @@
   color: var(--text-muted);
   cursor: default;
   box-shadow: none;
-}
-
-.skills-connection-state {
-  color: var(--text-muted);
-
-}
-
-.skills-connection-connected {
-  color: var(--state-success);
-}
-
-.skills-connection-failed,
-.skills-connection-error {
-  color: var(--state-danger);
-
 }
 
 .skills-empty-state {
