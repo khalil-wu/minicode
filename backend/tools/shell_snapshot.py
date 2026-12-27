@@ -17,6 +17,13 @@ import time
 from fnmatch import fnmatchcase
 import anyio
 
+from backend.network.credential_broker import (
+    AWS_CA_BUNDLE_ENV_KEY,
+    PROXY_ENV_KEYS,
+    is_managed_mitm_ca_trust_bundle_path,
+    is_managed_proxy_env_var,
+    marked_credential_dummy_env_keys,
+)
 from backend.runtime_env import (
     ShellEnvironmentPolicy,
     _UNIX_CORE_ENV_NAMES,
@@ -121,6 +128,7 @@ _EXCLUDED_ENV_KEYS = frozenset(
         "CLIENT_SECRET",
         "AWS_SECRET_ACCESS_KEY",
         "AWS_SESSION_TOKEN",
+        "AWS_SECURITY_TOKEN",
         "AWS_ACCESS_KEY_ID",
         "AWS_BEARER_TOKEN_BEDROCK",
         "CODEX_EXEC_SERVER_NOISE_AUTH_TOKEN",
@@ -134,8 +142,31 @@ _EXCLUDED_ENV_KEYS = frozenset(
         "MINICODE_EVAL_API_KEY",
         "MINICODE_AUDIT_API_KEY",
         "MINICODE_OAUTH_TOKEN",
+        *(key.upper() for key in PROXY_ENV_KEYS),
     }
 )
+# Aligned with codex-rs/network-proxy/src/aws_sigv4.rs:235-277.
+_AWS_SIGV4_DUMMY_SECRET = "codex-local-aws-secret"
+_AWS_SIGV4_SNAPSHOT_ENV_KEYS: tuple[str, ...] = (
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_SECURITY_TOKEN",
+    AWS_CA_BUNDLE_ENV_KEY,
+)
+
+
+def aws_sigv4_snapshot_env_keys(env: Mapping[str, str]) -> tuple[str, ...] | None:
+    """Return AWS SigV4 env keys to exclude from snapshots when brokered/managed.
+
+    Aligned with `codex-rs/network-proxy/src/aws_sigv4.rs:266-277`.
+    """
+    aws_ca_bundle = env.get(AWS_CA_BUNDLE_ENV_KEY)
+    if env.get("AWS_SECRET_ACCESS_KEY") == _AWS_SIGV4_DUMMY_SECRET or (
+        aws_ca_bundle is not None and is_managed_mitm_ca_trust_bundle_path(aws_ca_bundle)
+    ):
+        return _AWS_SIGV4_SNAPSHOT_ENV_KEYS
+    return None
 _EXCLUDED_ENV_PREFIXES = (
     "MINICODE_",
     "ANTIGRAVITY_",
@@ -204,7 +235,7 @@ _UNSAFE_REPLAY_SETOPTS = frozenset(
 )
 
 
-def is_excluded_snapshot_env_key(key: str) -> bool:
+def is_excluded_snapshot_env_key(key: str, value: str | None = None) -> bool:
     """Return True when an environment variable should never be captured."""
     if not key or not _ENV_NAME_RE.match(key):
         return True
@@ -214,6 +245,8 @@ def is_excluded_snapshot_env_key(key: str) -> bool:
     if any(upper.startswith(prefix) for prefix in _EXCLUDED_ENV_PREFIXES):
         return True
     if any(upper.endswith(suffix) for suffix in _EXCLUDED_ENV_SUFFIXES):
+        return True
+    if value is not None and is_managed_proxy_env_var(key, value):
         return True
     return False
 
@@ -366,15 +399,26 @@ def _format_snapshot_content(
         else:
             tail_bytes = after_env
 
-        captured_env: dict[str, str] = {}
+        raw_env: dict[str, str] = {}
         for entry in env_raw.split(b"\x00"):
             if b"=" not in entry:
                 continue
             raw_key, raw_val = entry.split(b"=", 1)
             key = raw_key.decode("utf-8", errors="ignore")
-            if is_excluded_snapshot_env_key(key) or key in readonly_keys:
+            raw_env[key] = raw_val.decode("utf-8", errors="replace")
+
+        brokered_dummy_keys = set(marked_credential_dummy_env_keys(raw_env))
+        aws_snapshot_keys = set(aws_sigv4_snapshot_env_keys(raw_env) or ())
+        captured_env: dict[str, str] = {}
+        for key, value in raw_env.items():
+            if (
+                key in readonly_keys
+                or key in brokered_dummy_keys
+                or key in aws_snapshot_keys
+                or is_excluded_snapshot_env_key(key, value)
+            ):
                 continue
-            captured_env[key] = raw_val.decode("utf-8", errors="replace")
+            captured_env[key] = value
 
         if env_policy is not None:
             resolved_policy = ShellEnvironmentPolicy.from_mapping(env_policy)

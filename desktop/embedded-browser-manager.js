@@ -26,6 +26,7 @@ const { canonicalJson, publicBrowserCommand } = require("./browser-command-captu
 const { browserNumberShortcut } = require("./browser-shortcuts");
 const { isConnectorOAuthCallbackUrl } = require("./deep-link");
 const {
+  normalizeHostnameForPolicy: normalizeNetworkHost,
   parseStrictIpv4Octets,
   parseIpv6Hextets,
   isManagedBlockedUrl,
@@ -2341,15 +2342,6 @@ function isAllowedNavigationUrl(value) {
   }
 }
 
-function normalizeNetworkHost(host) {
-  let normalized = String(host || "").trim();
-  if (!normalized) return "";
-  if (normalized.startsWith("[") && normalized.endsWith("]")) {
-    normalized = normalized.slice(1, -1).trim();
-  }
-  return normalized.replace(/\.+$/, "").toLowerCase();
-}
-
 function isLoopbackIpv6Hextets(h) {
   return h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0
     && h[4] === 0 && h[5] === 0 && h[6] === 0 && (h[7] === 0 || h[7] === 1);
@@ -2405,6 +2397,8 @@ function isAlwaysBlockedIpv4(ipv4) {
     || a >= 224;
 }
 
+// Intentionally broader than managed-network-policy.isLoopbackHost (deny-rule exemption):
+// includes 0.0.0.0/8, ::, ::ffff:0.0.0.0/104, and localhost.localdomain to require local approval.
 function isLoopbackHost(host) {
   const normalized = normalizeNetworkHost(host);
   if (!normalized) return false;

@@ -290,9 +290,218 @@
 .plugin-marketplace-dialog footer button { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-height: 32px; padding: 6px 16px; border-radius: var(--radius-lg); font-family: inherit; font-size: var(--text-base); line-height: 18px; cursor: pointer; }
 .plugin-marketplace-dialog footer button > svg { width: 16px; height: 16px; }
 .plugin-marketplace-dialog footer .settings-action-button { border: 1px solid var(--border-subtle); background: light-dark(color-mix(in oklab, var(--text-primary) 2%, transparent), rgb(255 255 255 / 3%)); }
-/* Upstream plugins.installModal.needsApps (323920.532161c220.js) uses CcBj size="dialog" (860372.ef7d37dcc3.js): min-h-9 px-3 text-sm font-medium.
-   Scoped to .plugin-install-dialog so AddMarketplaceDialog (size="medium", 32px) stays undisturbed. */
-.plugin-marketplace-dialog.plugin-install-dialog footer button { height: auto; min-height: 36px; padding: 6px 12px; font-size: var(--text-sm); font-weight: var(--fw-medium); }
+/* Upstream plugins.installModal split (323920.532161c220.js, 509236.9d5822ab29.js Ql9w, 182679.127b0c668f.js xqfF.R):
+   - preview: Ql9w confirmation sheet (352px, centered 64px icon header, size-9 circular close, stacked 44px beaconAction).
+   - connect: needsApps shell (480px, padding 0, bg-surface-elevated-secondary p-6 horizontal footer, 36px dialog buttons).
+   - tools: MiniCode diagnostic modal (600px, 36px dialog buttons).
+   Scoped away from AddMarketplaceDialog (size="medium", 32px). */
+.plugin-marketplace-dialog.plugin-install-dialog.plugin-install-dialog-preview {
+  width: min(352px, calc(100vw - 32px));
+  max-width: min(352px, calc(100vw - 32px));
+  max-height: min(720px, calc(100vh - 32px));
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  padding: 32px;
+  overflow: hidden;
+}
+.plugin-marketplace-dialog.plugin-install-dialog.plugin-install-dialog-preview > .plugin-marketplace-close {
+  right: auto;
+  inset-inline-end: 24px;
+  top: 24px;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-full);
+  background: light-dark(#f3f3f3, #212121);
+  color: var(--text-primary);
+}
+.plugin-marketplace-dialog.plugin-install-dialog.plugin-install-dialog-preview > .plugin-marketplace-close:hover {
+  background: var(--codex-background-secondary-ghost-hover);
+}
+.plugin-install-preview-scroll {
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.plugin-install-preview-header {
+  display: flex;
+  width: 100%;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  text-align: center;
+  user-select: none;
+}
+.plugin-install-preview-icon {
+  position: relative;
+  display: flex;
+  width: 64px;
+  height: 64px;
+  box-sizing: border-box;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  border-radius: 20px;
+  background: var(--surface-base);
+  color: var(--text-primary);
+  box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+}
+.plugin-install-preview-heading {
+  display: flex;
+  width: 100%;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+.plugin-marketplace-dialog.plugin-install-dialog.plugin-install-dialog-preview h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: var(--fw-semibold);
+  line-height: 26px;
+}
+.plugin-marketplace-dialog.plugin-install-dialog.plugin-install-dialog-preview header p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: 20px;
+}
+.plugin-install-preview-description {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: 20px;
+  color: var(--text-primary);
+}
+.plugin-install-preview-capabilities {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.plugin-install-preview-capability-chip {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-hover);
+}
+.plugin-install-includes {
+  font-size: var(--text-sm);
+}
+.plugin-install-includes > summary {
+  cursor: pointer;
+  font-weight: var(--fw-medium);
+  color: var(--text-primary);
+}
+.plugin-install-includes-list {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+.plugin-install-computer-use-optin {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--status-warn);
+  background: var(--surface-hover);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.plugin-marketplace-dialog.plugin-install-dialog.plugin-install-dialog-preview footer.plugin-install-preview-actions {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 12px;
+  margin-top: 0;
+}
+.plugin-marketplace-dialog.plugin-install-dialog.plugin-install-dialog-preview footer.plugin-install-preview-actions button {
+  width: 100%;
+  height: auto;
+  min-height: 44px;
+  padding: 0 16px;
+  justify-content: center;
+  font-size: var(--text-sm);
+  font-weight: var(--fw-medium);
+}
+.plugin-marketplace-dialog.plugin-install-dialog.plugin-install-dialog-connect {
+  width: min(480px, calc(100vw - 32px));
+  max-width: min(480px, calc(100vw - 32px));
+  max-height: min(720px, calc(100vh - 32px));
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+}
+.plugin-install-connect-header {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  padding: 36px 24px 16px;
+  text-align: center;
+}
+.plugin-install-connect-header-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+.plugin-marketplace-dialog.plugin-install-dialog.plugin-install-dialog-connect h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: var(--fw-semibold);
+  line-height: 24px;
+}
+.plugin-marketplace-dialog.plugin-install-dialog.plugin-install-dialog-connect header p {
+  max-width: 432px;
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: 20px;
+}
+.plugin-install-connect-body {
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow-y: auto;
+  display: grid;
+  gap: 12px;
+  padding: 0 24px 20px;
+}
+.plugin-install-connect-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+}
+.plugin-marketplace-dialog.plugin-install-dialog.plugin-install-dialog-connect footer.plugin-install-connect-footer {
+  flex-shrink: 0;
+  padding: 24px;
+  margin-top: 0;
+  background: var(--codex-surface-elevated-secondary);
+}
+.plugin-marketplace-dialog.plugin-install-dialog.plugin-install-dialog-connect footer button,
+.plugin-marketplace-dialog.plugin-install-dialog.plugin-install-dialog-tools footer button {
+  height: auto;
+  min-height: 36px;
+  padding: 6px 12px;
+  font-size: var(--text-sm);
+  font-weight: var(--fw-medium);
+}
 .plugin-marketplace-submit-error { color: var(--state-danger); font-size: var(--mc-font-secondary); overflow-wrap: anywhere; }
 .plugin-marketplace-settings { display: grid; gap: 8px; }
 .plugin-marketplace-settings .settings-action-button { display: inline-flex; align-items: center; gap: 4px; height: 28px; min-height: 28px; padding: 0 8px; border: 1px solid transparent; font: inherit; font-size: var(--text-chrome); line-height: 18px; }

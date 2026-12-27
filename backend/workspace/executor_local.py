@@ -24,6 +24,12 @@ from backend.async_cleanup import to_thread_cancel_safe
 from backend.environments.errors import ExecutorClosed, ExecutorProtocolError
 from backend.environments.events import ProcessEventLog
 from backend.environments.process import ProcessOutputChunk, ProcessRead
+from backend.network.credential_broker import (
+    PROXY_ACTIVE_ENV_KEY,
+    PROXY_ENV_KEYS,
+    is_managed_proxy_env_var,
+    strip_managed_proxy_env,
+)
 from backend.network.policy import NetworkExecutionPolicy
 from backend.sandbox import SandboxRunner
 from backend.sandbox.runner import SandboxUnavailableError
@@ -62,6 +68,10 @@ CREDENTIAL_MASKING_FALLBACK_WARNING = (
     "Credential masking is unavailable for this shell snapshot; running with unmasked credentials."
 )
 _SUPPORTED_SNAPSHOT_SHELLS = frozenset({"bash", "zsh", "sh"})
+_LEGACY_PROXY_ACTIVE_ENV_KEYS = frozenset({
+    "CODEX_PROXY_ACTIVE",
+    "MINICODE_PROXY_ACTIVE",
+})
 _NON_INHERITABLE_SNAPSHOT_ENV = frozenset({
     "PWD",
     "OLDPWD",
@@ -69,20 +79,11 @@ _NON_INHERITABLE_SNAPSHOT_ENV = frozenset({
     "_",
     "CODEX_THREAD_ID",
     "CODEX_TOOL_CALL_ID",
-    "CODEX_PROXY_ACTIVE",
-    "MINICODE_PROXY_ACTIVE",
+    *_LEGACY_PROXY_ACTIVE_ENV_KEYS,
 })
 _MANAGED_PROXY_ENV_KEYS = frozenset({
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "ALL_PROXY",
-    "NO_PROXY",
-    "http_proxy",
-    "https_proxy",
-    "all_proxy",
-    "no_proxy",
-    "CODEX_PROXY_ACTIVE",
-    "MINICODE_PROXY_ACTIVE",
+    *PROXY_ENV_KEYS,
+    *_LEGACY_PROXY_ACTIVE_ENV_KEYS,
 })
 
 
@@ -223,7 +224,7 @@ def _parse_captured_snapshot_bytes(
         if "=" not in decoded:
             continue
         key, val = decoded.split("=", 1)
-        if not key or key in _NON_INHERITABLE_SNAPSHOT_ENV:
+        if not key:
             continue
         if key.startswith((
             SNAPSHOT_STATE_ENV_PREFIX,
@@ -233,9 +234,14 @@ def _parse_captured_snapshot_bytes(
         )):
             continue
         environment[key] = val
-    if "CODEX_PROXY_ACTIVE" in environment or "MINICODE_PROXY_ACTIVE" in environment:
-        for proxy_key in _MANAGED_PROXY_ENV_KEYS:
-            environment.pop(proxy_key, None)
+    if PROXY_ACTIVE_ENV_KEY in environment or any(
+        legacy_key in environment for legacy_key in _LEGACY_PROXY_ACTIVE_ENV_KEYS
+    ):
+        strip_managed_proxy_env(environment)
+        for legacy_key in _LEGACY_PROXY_ACTIVE_ENV_KEYS:
+            environment.pop(legacy_key, None)
+    for blocked in _NON_INHERITABLE_SNAPSHOT_ENV:
+        environment.pop(blocked, None)
     if isinstance(env_policy, Mapping):
         from backend.runtime_env import ShellEnvironmentPolicy
         from backend.tools.shell_snapshot import _apply_policy_to_mapping
@@ -295,7 +301,7 @@ def _apply_credential_masking_to_snapshot(
     brokered_keys = sorted(set(brokered_keys_fn(env) if callable(brokered_keys_fn) else ()))
     export_lines: list[str] = []
     for key in brokered_keys:
-        if key in _MANAGED_PROXY_ENV_KEYS:
+        if key in _MANAGED_PROXY_ENV_KEYS or is_managed_proxy_env_var(key, env.get(key, "")):
             continue
         if not _is_valid_posix_env_name(key):
             raise RuntimeError(f"shell snapshot cannot safely replay credential key `{key}`")

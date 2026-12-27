@@ -109,7 +109,8 @@
 .remote-connection-color-swatch[data-color="black"] { color: var(--codex-icon-primary); }
 .remote-connection-color-swatch:is([data-color="orange"], [data-color="green"], [data-color="pink"]) { filter: brightness(var(--connection-swatch-brightness, .8)); }
 .remote-connection-color-swatch[data-color="yellow"] { filter: brightness(var(--connection-swatch-brightness, .6)); }
-[data-theme="dark"] .remote-connection-color-menu { --connection-swatch-brightness: 1; }
+/* webview.asar v26.1218.51550: 509236.9d5822ab29.js@13399093 applies dark:brightness-100, compiled to :where([data-theme=dark]) in c1686baad7bb.css@1482188. */
+:where([data-theme="dark"]) .remote-connection-color-menu { --connection-swatch-brightness: 1; }
 .remote-connection-dialog footer { justify-content: flex-end; }
 .remote-connection-dialog .settings-action-button { min-height: 36px; padding-inline: 14px; border-radius: var(--mc-control-radius); font-size: var(--mc-font-body); line-height: 1.2; }
 .remote-connection-error { overflow-wrap: anywhere; }

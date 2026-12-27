@@ -110,6 +110,7 @@ describe("PluginInstallModal", () => {
     const dialog = screen.getByTestId("plugin-install-modal");
     expect(dialog.classList.contains("plugin-marketplace-dialog")).toBe(true);
     expect(dialog.classList.contains("plugin-install-dialog")).toBe(true);
+    expect(dialog.classList.contains("plugin-install-dialog-preview")).toBe(true);
     expect(dialog.getAttribute("role")).toBe("dialog");
     expect(dialog.getAttribute("aria-modal")).toBe("true");
 
@@ -117,12 +118,16 @@ describe("PluginInstallModal", () => {
     expect(within(dialog).getByText(/Acme Inc\..*v1\.4\.0.*OpenAI Official/)).toBeTruthy();
     expect(within(dialog).getByText("Screen capture")).toBeTruthy();
     const included = screen.getByTestId("plugin-install-included-items");
+    expect(included.tagName).toBe("DETAILS");
+    expect((included as HTMLDetailsElement).open).toBe(true);
     expect(included.textContent).toContain("Issue Triage");
     expect(included.textContent).toContain("acme-api");
 
     const confirm = screen.getByTestId("plugin-install-confirm") as HTMLButtonElement;
     expect(confirm.disabled).toBe(true);
     expect(confirm.classList.contains("plugin-primary-button")).toBe(true);
+    // Consent mode renders the stacked Cancel action (upstream t85j._ when nE is true)
+    expect(screen.getByTestId("plugin-install-cancel")).toBeTruthy();
 
     const optIn = within(screen.getByTestId("plugin-install-computer-use-optin")).getByRole("checkbox");
     fireEvent.click(optIn);
@@ -163,6 +168,8 @@ describe("PluginInstallModal", () => {
     );
 
     expect(screen.getByTestId("plugin-install-included-items").textContent).toBeTruthy();
+    // Non-consent preview omits the stacked Cancel action (upstream Ql9w / t85j._)
+    expect(screen.queryByTestId("plugin-install-cancel")).toBeNull();
     fireEvent.click(screen.getByTestId("plugin-install-confirm"));
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
     expect(screen.queryByTestId("plugin-install-connect-apps")).toBeNull();
@@ -227,6 +234,8 @@ describe("PluginInstallModal", () => {
     fireEvent.click(screen.getByTestId("plugin-install-confirm"));
     const connectDialog = await screen.findByTestId("plugin-install-connect-apps");
     expect(connectDialog.classList.contains("plugin-install-dialog")).toBe(true);
+    expect(connectDialog.classList.contains("plugin-install-dialog-connect")).toBe(true);
+    expect(connectDialog.classList.contains("plugin-install-dialog-preview")).toBe(false);
     await waitFor(() => expect(within(connectDialog).getByRole("alert").textContent).toContain("Apps endpoint down"));
     expect(within(connectDialog).getByText("acme-api")).toBeTruthy();
 
@@ -302,6 +311,7 @@ describe("PluginInstallModal", () => {
 
     const dialog = screen.getByTestId("plugin-app-tools-dialog");
     expect(dialog.classList.contains("plugin-install-dialog")).toBe(true);
+    expect(dialog.classList.contains("plugin-install-dialog-tools")).toBe(true);
     expect(screen.getByTestId("plugin-tools-disabled-config-hint").textContent).toContain('plugins."acme-suite"');
 
     const disabledHintCopy = within(screen.getByTestId("plugin-tools-disabled-config-hint")).getByRole("button");
@@ -404,22 +414,43 @@ describe("PluginInstallModal", () => {
     expect(onClose).toHaveBeenCalledTimes(2);
   });
 
-  it("keeps PluginInstallModal dialog footer button geometry scoped away from AddMarketplaceDialog", () => {
+  it("keeps PluginInstallModal preview (352px/44px beaconAction) and connect (480px/36px dialog) geometry scoped away from AddMarketplaceDialog", () => {
     const css = readFileSync(resolve(__dirname, "./PluginsTab.css"), "utf8");
     const baseFooterBtn = css.match(/\.plugin-marketplace-dialog footer button\s*\{[^}]*\}/)?.[0] ?? "";
-    const installFooterBtn = css.match(/\.plugin-marketplace-dialog\.plugin-install-dialog footer button\s*\{[^}]*\}/)?.[0] ?? "";
+    const previewShell = css.match(/\.plugin-marketplace-dialog\.plugin-install-dialog\.plugin-install-dialog-preview\s*\{[^}]*\}/)?.[0] ?? "";
+    const previewClose = css.match(/\.plugin-marketplace-dialog\.plugin-install-dialog\.plugin-install-dialog-preview\s*>\s*\.plugin-marketplace-close\s*\{[^}]*\}/)?.[0] ?? "";
+    const previewActions = css.match(/\.plugin-marketplace-dialog\.plugin-install-dialog\.plugin-install-dialog-preview footer\.plugin-install-preview-actions\s*\{[^}]*\}/)?.[0] ?? "";
+    const previewFooterBtn = css.match(/\.plugin-marketplace-dialog\.plugin-install-dialog\.plugin-install-dialog-preview footer\.plugin-install-preview-actions button\s*\{[^}]*\}/)?.[0] ?? "";
+    const connectShell = css.match(/\.plugin-marketplace-dialog\.plugin-install-dialog\.plugin-install-dialog-connect\s*\{[^}]*\}/)?.[0] ?? "";
+    const connectFooter = css.match(/\.plugin-marketplace-dialog\.plugin-install-dialog\.plugin-install-dialog-connect footer\.plugin-install-connect-footer\s*\{[^}]*\}/)?.[0] ?? "";
+    const dialogFooterBtn = css.match(/\.plugin-marketplace-dialog\.plugin-install-dialog\.plugin-install-dialog-connect footer button,\s*\.plugin-marketplace-dialog\.plugin-install-dialog\.plugin-install-dialog-tools footer button\s*\{[^}]*\}/)?.[0] ?? "";
 
     // AddMarketplaceDialog stays at upstream CcBj size="medium" (32px, px-4, text-base)
     expect(baseFooterBtn).toContain("min-height: 32px;");
     expect(baseFooterBtn).toContain("padding: 6px 16px;");
     expect(baseFooterBtn).toContain("font-size: var(--text-base);");
 
-    // PluginInstallModal aligns with upstream CcBj size="dialog" (36px, px-3, text-sm, font-medium)
-    expect(installFooterBtn).toContain("height: auto;");
-    expect(installFooterBtn).toContain("min-height: 36px;");
-    expect(installFooterBtn).toContain("padding: 6px 12px;");
-    expect(installFooterBtn).toContain("font-size: var(--text-sm);");
-    expect(installFooterBtn).toContain("font-weight: var(--fw-medium);");
+    // preview step aligns with upstream Ql9w confirmation sheet (352px, size-9 close, stacked 44px beaconAction)
+    expect(previewShell).toContain("max-width: min(352px, calc(100vw - 32px));");
+    expect(previewShell).toContain("max-height: min(720px, calc(100vh - 32px));");
+    expect(previewClose).toContain("width: 36px;");
+    expect(previewClose).toContain("height: 36px;");
+    expect(previewActions).toContain("flex-direction: column;");
+    expect(previewActions).toContain("gap: 12px;");
+    expect(previewFooterBtn).toContain("width: 100%;");
+    expect(previewFooterBtn).toContain("min-height: 44px;");
+    expect(previewFooterBtn).toContain("font-size: var(--text-sm);");
+    expect(previewFooterBtn).toContain("font-weight: var(--fw-medium);");
+
+    // connect step aligns with upstream needsApps shell (480px, surface-elevated-secondary p-6 footer, 36px size="dialog")
+    expect(connectShell).toContain("width: min(480px, calc(100vw - 32px));");
+    expect(connectFooter).toContain("padding: 24px;");
+    expect(connectFooter).toContain("background: var(--codex-surface-elevated-secondary);");
+    expect(dialogFooterBtn).toContain("height: auto;");
+    expect(dialogFooterBtn).toContain("min-height: 36px;");
+    expect(dialogFooterBtn).toContain("padding: 6px 12px;");
+    expect(dialogFooterBtn).toContain("font-size: var(--text-sm);");
+    expect(dialogFooterBtn).toContain("font-weight: var(--fw-medium);");
 
     const marketplaceSrc = readFileSync(resolve(__dirname, "./PluginMarketplaceDialog.tsx"), "utf8");
     expect(marketplaceSrc).not.toContain("plugin-install-dialog");

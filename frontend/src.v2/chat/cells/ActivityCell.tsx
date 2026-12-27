@@ -876,11 +876,11 @@ function ImageViewGallery({
       onLoadCapture={imageViewLoadCapture}
       onErrorCapture={imageViewErrorCapture}
     >
-      {entries.map((entry, index) => {
+      {entries.map((entry) => {
         const failed = unavailableSources.get(entry.id) === entry.src;
         return (
           <div
-            key={`${index}:${entry.src}`}
+            key={entry.id}
             className="activity-cell-artifact-card activity-cell-image-view-card"
             data-artifact-id={entry.artifactId || undefined}
             data-artifact-conversation-id={conversationId || undefined}

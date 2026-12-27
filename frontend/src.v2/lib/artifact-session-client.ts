@@ -2619,6 +2619,7 @@ function createDefaultState(artifactType: ArtifactSessionType): unknown {
   }
   if (artifactType === "presentation") {
     return {
+      aspectRatio: "16:9",
       activeSlideId: "slide-1",
       slides: [
         {
@@ -2645,21 +2646,48 @@ function createDefaultState(artifactType: ArtifactSessionType): unknown {
   return { blocks: [] };
 }
 
-function validateStrictHostCrop(crop: unknown): SlideElementCrop | null {
-  if (crop === null || crop === undefined) return null;
-  if (typeof crop !== "object") throw new Error("Invalid presentation crop payload.");
+const SUPPORTED_BORDER_STYLES = new Set<SlideElementBorder["style"]>(["none", "solid", "dashed", "dotted", "double"]);
+const SUPPORTED_SLIDE_ELEMENT_KINDS = new Set<SlideElementRecord["kind"]>(["text", "shape", "image", "chart"]);
+const CROP_KEYS: ReadonlyArray<keyof SlideElementCrop> = [
+  "top",
+  "right",
+  "bottom",
+  "left",
+  "topLeft",
+  "topRight",
+  "bottomLeft",
+  "bottomRight",
+];
+
+function validateStrictHostCrop(crop: unknown): Partial<SlideElementCrop> | null {
+  if (!crop || typeof crop !== "object") return null;
   const src = crop as Record<string, unknown>;
-  const out: SlideElementCrop = { top: 0, right: 0, bottom: 0, left: 0 };
-  for (const key of ["top", "right", "bottom", "left"] as const) {
+  const out: Partial<SlideElementCrop> = {};
+  for (const key of CROP_KEYS) {
     if (src[key] !== undefined) {
       const n = Number(src[key]);
       if (!Number.isFinite(n) || n < 0 || n > 1) {
-        throw new Error(`Invalid presentation crop.${key} value (expected 0..1).`);
+        throw makeArtifactOpError(`Invalid presentation crop.${key} value (expected 0..1).`, "ERR_INVALID_OP");
       }
       out[key] = n;
     }
   }
   return out;
+}
+
+function normalizeHostBorder(border: unknown): SlideElementBorder | null {
+  if (!border || typeof border !== "object") return null;
+  const src = border as Record<string, unknown>;
+  const style = typeof src.style === "string" ? src.style.trim().toLowerCase() : "solid";
+  if (!SUPPORTED_BORDER_STYLES.has(style as SlideElementBorder["style"])) {
+    throw makeArtifactOpError(`Unsupported border style: ${style}`, "ERR_INVALID_OP");
+  }
+  const width = src.width !== undefined ? Number(src.width) : 1;
+  if (!Number.isFinite(width) || width < 0 || width > 64) {
+    throw makeArtifactOpError("Border width must be between 0 and 64.", "ERR_INVALID_OP");
+  }
+  const color = typeof src.color === "string" && src.color.trim() ? src.color.trim().slice(0, 64) : "#000000";
+  return { style: style as SlideElementBorder["style"], color, width };
 }
 
 const SUPPORTED_OBJECT_KINDS = new Set<SpreadsheetObjectRecord["kind"]>(["image", "textbox", "checkbox"]);
@@ -2688,7 +2716,31 @@ function createInitialSpreadsheetState(initialState: unknown): SpreadsheetArtifa
   return state;
 }
 
-function makeArtifactOpError(message: string, code: "ERR_INVALID_OP" | "ERR_SHEET_NOT_FOUND" = "ERR_INVALID_OP"): Error & { code: string } {
+function createInitialPresentationState(initialState: unknown): PresentationArtifactState {
+  const raw = initialState && typeof initialState === "object" ? (initialState as Record<string, unknown>) : null;
+  const rawSlides = raw && Array.isArray(raw.slides) ? raw.slides : [];
+  const slides: PresentationSlideRecord[] = rawSlides.length > 0
+    ? rawSlides.map((item, idx) => {
+      const s = item && typeof item === "object" ? (item as Record<string, unknown>) : {};
+      return {
+        id: typeof s.id === "string" && s.id.trim() ? s.id.trim() : `slide-${idx + 1}`,
+        background: sanitizeCssBackground(s.background),
+        elements: Array.isArray(s.elements) ? [...(s.elements as SlideElementRecord[])] : [],
+        speakerNotes: typeof s.speakerNotes === "string" ? s.speakerNotes : "",
+      };
+    })
+    : [{ id: "slide-1", background: "#ffffff", elements: [], speakerNotes: "" }];
+  return {
+    slides,
+    activeSlideId: slides[0].id,
+    aspectRatio: typeof raw?.aspectRatio === "string" ? raw.aspectRatio : "16:9",
+  };
+}
+
+function makeArtifactOpError(
+  message: string,
+  code: "ERR_INVALID_OP" | "ERR_SHEET_NOT_FOUND" | "ERR_SLIDE_NOT_FOUND" = "ERR_INVALID_OP",
+): Error & { code: string } {
   const err = new Error(message) as Error & { code: string };
   err.code = code;
   return err;
@@ -2757,7 +2809,8 @@ function applyLocalOp(
           ? op.formula.trim()
           : (typeof op.value === "string" && op.value.trim().startsWith("=") ? op.value.trim() : null);
         delimitedLayouts.get(s)?.rows[parsed.row]?.formulaSources?.delete(parsed.col);
-        const nextValue = formula ? null : ((op.value as string | number | boolean | null) ?? null);
+        let nextValue = op.formula ? null : ((op.value as string | number | boolean | null) ?? null);
+        if (formula && nextValue === formula) nextValue = null;
         const exactNumeric = !formula ? getExactNumericSourceText(op.numericSourceText, nextValue) : null;
         s.cells[parsed.canonical] = {
           ...(exactNumeric !== null ? { numericSourceText: exactNumeric } : {}),
@@ -2910,34 +2963,41 @@ function applyLocalOp(
         const id = typeof op.slideId === "string" && op.slideId.trim()
           ? op.slideId.trim()
           : `slide-${deck.slides.length + 1}-${Date.now().toString(36)}`;
+        if (deck.slides.some((s) => s.id === id)) return { applied: false, reason: "duplicate_slide" };
         const slide: PresentationSlideRecord = {
           id,
           background: sanitizeCssBackground(op.background),
           elements: [],
           speakerNotes: typeof op.speakerNotes === "string" ? op.speakerNotes : "",
         };
-        const idx = typeof op.index === "number" && op.index >= 0 && op.index <= deck.slides.length
-          ? op.index
+        const idx = Number.isInteger(op.index) && (op.index as number) >= 0 && (op.index as number) <= deck.slides.length
+          ? (op.index as number)
           : deck.slides.length;
         deck.slides.splice(idx, 0, slide);
-        deck.activeSlideId = id;
+        // Align with desktop/artifact-session-host.js: slide.add keeps deck.activeSlideId unchanged.
         return { applied: true, slideId: id, index: idx };
       }
       case "slide.delete": {
-        if (deck.slides.length <= 1) throw new Error("Presentation must retain at least one slide.");
-        deck.slides = deck.slides.filter((s) => s.id !== op.slideId);
+        if (deck.slides.length <= 1) {
+          throw makeArtifactOpError("Presentation must retain at least one slide.", "ERR_INVALID_OP");
+        }
+        const idx = deck.slides.findIndex((s) => s.id === op.slideId);
+        if (idx < 0) return { applied: false, reason: "not_found" };
+        deck.slides.splice(idx, 1);
         if (deck.activeSlideId === op.slideId) deck.activeSlideId = deck.slides[0].id;
-        return { applied: true };
+        return { applied: true, slideId: op.slideId };
       }
       case "slide.reorder": {
-        if (!Array.isArray(op.order)) return { applied: false };
+        if (!Array.isArray(op.order)) {
+          throw makeArtifactOpError("slide.reorder requires an order array.", "ERR_INVALID_OP");
+        }
         const map = new Map(deck.slides.map((s) => [s.id, s]));
         const next: PresentationSlideRecord[] = [];
         for (const id of op.order) {
-          const s = map.get(String(id));
+          const s = map.get(id as string);
           if (s) {
             next.push(s);
-            map.delete(String(id));
+            map.delete(id as string);
           }
         }
         for (const rem of map.values()) next.push(rem);
@@ -2946,47 +3006,75 @@ function applyLocalOp(
       }
       case "slide.setSpeakerNotes": {
         const slide = findSlide(op.slideId);
-        if (!slide) return { applied: false };
+        if (!slide) throw makeArtifactOpError("Target slide not found.", "ERR_SLIDE_NOT_FOUND");
+        if (!compareClock(effectiveClock, effectiveActor, slide._notesClock || 0, slide._notesActor || "")) {
+          return { applied: false, reason: "lww_stale" };
+        }
         slide.speakerNotes = typeof op.speakerNotes === "string" ? op.speakerNotes : "";
-        return { applied: true };
+        slide._notesClock = effectiveClock;
+        slide._notesActor = effectiveActor;
+        return { applied: true, slideId: slide.id };
       }
       case "slide.updateBackground": {
         const slide = findSlide(op.slideId);
-        if (!slide) return { applied: false };
+        if (!slide) throw makeArtifactOpError("Target slide not found.", "ERR_SLIDE_NOT_FOUND");
         slide.background = sanitizeCssBackground(op.background);
-        return { applied: true };
+        return { applied: true, slideId: slide.id };
       }
       case "element.upsert": {
         const slide = findSlide(op.slideId);
-        const el = op.element as Partial<SlideElementRecord> | undefined;
-        if (!slide || !el || !el.kind) return { applied: false };
-        const id = el.id?.trim() || `el-${Date.now().toString(36)}`;
+        if (!slide || !op.element || typeof op.element !== "object") {
+          throw makeArtifactOpError("element.upsert requires slideId and element payload.", "ERR_INVALID_OP");
+        }
+        const el = op.element as Partial<SlideElementRecord>;
+        const kind = String(el.kind || "").trim().toLowerCase() as SlideElementRecord["kind"];
+        if (!SUPPORTED_SLIDE_ELEMENT_KINDS.has(kind)) {
+          throw makeArtifactOpError(`Unsupported slide element kind: ${kind}`, "ERR_INVALID_OP");
+        }
+        if (
+          kind === "chart"
+          && el.chartType
+          && !SUPPORTED_ARTIFACT_CHART_TYPES.includes(String(el.chartType).toLowerCase() as ArtifactChartType)
+        ) {
+          throw makeArtifactOpError(`Unsupported chart type: ${String(el.chartType)}`, "ERR_INVALID_OP");
+        }
+        const id = typeof el.id === "string" && el.id.trim()
+          ? el.id.trim()
+          : `el-${Date.now().toString(36)}`;
         const idx = slide.elements.findIndex((item) => item.id === id);
         const existing = idx >= 0 ? slide.elements[idx] : undefined;
+        if (existing && !compareClock(effectiveClock, effectiveActor, existing._clock || 0, existing._actor || "")) {
+          return { applied: false, reason: "lww_stale" };
+        }
         const validatedCrop = el.crop !== undefined ? validateStrictHostCrop(el.crop) : (existing?.crop ?? null);
+        const validatedBorder = el.border !== undefined ? normalizeHostBorder(el.border) : (existing?.border ?? null);
         const merged: SlideElementRecord = {
           ...(existing || {}),
           ...el,
           id,
-          kind: el.kind,
-          x: Number.isFinite(Number(el.x)) ? Number(el.x) : (existing?.x ?? 60),
-          y: Number.isFinite(Number(el.y)) ? Number(el.y) : (existing?.y ?? 60),
-          width: Number.isFinite(Number(el.width)) ? Number(el.width) : (existing?.width ?? 280),
-          height: Number.isFinite(Number(el.height)) ? Number(el.height) : (existing?.height ?? 140),
+          kind,
+          x: Number.isFinite(Number(el.x)) ? Number(el.x) : (existing?.x ?? 0),
+          y: Number.isFinite(Number(el.y)) ? Number(el.y) : (existing?.y ?? 0),
+          width: Number.isFinite(Number(el.width)) ? Number(el.width) : (existing?.width ?? 320),
+          height: Number.isFinite(Number(el.height)) ? Number(el.height) : (existing?.height ?? 180),
           ...(validatedCrop ? { crop: validatedCrop } : {}),
+          ...(validatedBorder ? { border: validatedBorder } : {}),
+          _clock: effectiveClock,
+          _actor: effectiveActor,
         };
         if (idx >= 0) slide.elements[idx] = merged;
         else slide.elements.push(merged);
-        return { applied: true, elementId: id };
+        return { applied: true, slideId: slide.id, elementId: id };
       }
       case "element.delete": {
         const slide = findSlide(op.slideId);
         if (!slide) return { applied: false };
+        const before = slide.elements.length;
         slide.elements = slide.elements.filter((e) => e.id !== op.elementId);
-        return { applied: true };
+        return { applied: slide.elements.length !== before };
       }
       default:
-        throw new Error(`Unsupported presentation op: ${op.type}`);
+        throw makeArtifactOpError(`Unsupported presentation op: ${String(op.type || "")}`, "ERR_INVALID_OP");
     }
   }
   if (op.type === "block.upsert") {
@@ -3011,7 +3099,7 @@ function applyLocalOp(
     else doc.blocks.push(nextBlock);
     return { applied: true, blockId: id };
   }
-  throw new Error(`Unsupported document op: ${op.type}`);
+  throw makeArtifactOpError(`Unsupported document op: ${op.type}`, "ERR_INVALID_OP");
 }
 
 export interface ArtifactSessionHandle<TState> {
@@ -3090,6 +3178,8 @@ export const artifactSessionClient = {
     let clonedState = JSON.parse(JSON.stringify(state)) as TState;
     if (payload.artifactType === "spreadsheet") {
       clonedState = createInitialSpreadsheetState(clonedState) as TState;
+    } else if (payload.artifactType === "presentation") {
+      clonedState = createInitialPresentationState(clonedState) as TState;
     }
     const snapshot: ArtifactSessionSnapshot<TState> = {
       sessionId: id,
@@ -3137,6 +3227,9 @@ export const artifactSessionClient = {
     }
     const session = localSessions.get(sessionId);
     if (!session) throw new Error(`Artifact session not found: ${sessionId}`);
+    if (!Array.isArray(ops) || ops.length === 0) {
+      throw makeArtifactOpError("applyOps requires a non-empty ops array.", "ERR_INVALID_OP");
+    }
     // Snapshot all mutable per-session fields and spreadsheet delimited layout metadata
     // so a mid-batch throw leaves zero partial mutation (matching host restoreSnapshot).
     const rollbackSnapshot = {
@@ -3205,6 +3298,9 @@ export const artifactSessionClient = {
     let results: ArtifactSessionApplyOpsResult<TState>["results"];
     try {
       results = ops.map((op) => {
+        if (!op || typeof op !== "object" || typeof op.type !== "string") {
+          throw makeArtifactOpError("Each CRDT operation must be an object with a string type.", "ERR_INVALID_OP");
+        }
         const incomingClock = Number.isInteger(op.clock) ? (op.clock as number) : session.lamportClock + 1;
         session.lamportClock = Math.max(session.lamportClock, incomingClock) + 1;
         const effectiveClock = Number.isInteger(op.clock) ? (op.clock as number) : session.lamportClock;

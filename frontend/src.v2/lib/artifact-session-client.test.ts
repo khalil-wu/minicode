@@ -3635,4 +3635,215 @@ describe("artifact-session-client rollback and whitespace parity", () => {
       await artifactSessionClient.close(anchored.snapshot.sessionId);
     }
   });
+
+  it("Batch 34 W6: aligns applyOps input guards, cell.set whitespace/padded formula edges, and presentation init/op parity with host", async () => {
+    const wb = await artifactSessionClient.create<SpreadsheetArtifactState>({
+      artifactType: "spreadsheet",
+      title: "Guards",
+    });
+    const emptyPres = await artifactSessionClient.create<PresentationArtifactState>({
+      artifactType: "presentation",
+      initialState: { slides: [] },
+    });
+    const partialPres = await artifactSessionClient.create<PresentationArtifactState>({
+      artifactType: "presentation",
+      initialState: {
+        aspectRatio: 42,
+        slides: [
+          { id: "   ", background: "url(javascript:alert(1))", elements: "bad", speakerNotes: 99 },
+          { id: " s2 ", background: "#0f172a", elements: [], speakerNotes: "Keep" },
+        ],
+      },
+    });
+    const oneSlide = await artifactSessionClient.create<PresentationArtifactState>({
+      artifactType: "presentation",
+      initialState: { slides: [{ id: "only" }] },
+    });
+    try {
+      // 1. applyOps input validation + rollback
+      for (const badOps of [[], null, undefined, "not-an-array"]) {
+        await expect(
+          artifactSessionClient.applyOps(wb.snapshot.sessionId, badOps as never),
+        ).rejects.toMatchObject({
+          code: "ERR_INVALID_OP",
+          message: "applyOps requires a non-empty ops array.",
+        });
+      }
+      for (const badOp of [null, undefined, "str", 42, {}, { type: 123 }]) {
+        await expect(
+          artifactSessionClient.applyOps(wb.snapshot.sessionId, [
+            { type: "cell.set", sheetId: "sheet-1", cell: "Z9", value: "rollback", clock: 1, actorId: "a" },
+            badOp as never,
+          ]),
+        ).rejects.toMatchObject({
+          code: "ERR_INVALID_OP",
+          message: "Each CRDT operation must be an object with a string type.",
+        });
+        expect((await artifactSessionClient.get<SpreadsheetArtifactState>(wb.snapshot.sessionId))!.state.sheets[0].cells.Z9).toBeUndefined();
+      }
+
+      // 2. cell.set whitespace-only op.formula and padded-formula op.value edge cases
+      const edgeRes = await artifactSessionClient.applyOps<SpreadsheetArtifactState>(wb.snapshot.sessionId, [
+        { type: "cell.set", sheetId: "sheet-1", cell: "A1", formula: "   ", value: "hello", clock: 10, actorId: "a" },
+        { type: "cell.set", sheetId: "sheet-1", cell: "A2", formula: "   ", value: " =1+2 ", clock: 11, actorId: "a" },
+        { type: "cell.set", sheetId: "sheet-1", cell: "A3", value: " =1+2 ", clock: 12, actorId: "a" },
+      ]);
+      const cells = edgeRes.snapshot.state.sheets[0].cells;
+      expect({ value: cells.A1.value, formula: cells.A1.formula, computed: cells.A1.computed }).toEqual({
+        value: null, formula: null, computed: null,
+      });
+      expect({ value: cells.A2.value, formula: cells.A2.formula, computed: cells.A2.computed }).toEqual({
+        value: null, formula: "=1+2", computed: 3,
+      });
+      expect({ value: cells.A3.value, formula: cells.A3.formula, computed: cells.A3.computed }).toEqual({
+        value: " =1+2 ", formula: "=1+2", computed: 3,
+      });
+
+      // 3. Presentation initial state normalization
+      expect(emptyPres.snapshot.state).toEqual({
+        slides: [{ id: "slide-1", background: "#ffffff", elements: [], speakerNotes: "" }],
+        activeSlideId: "slide-1",
+        aspectRatio: "16:9",
+      });
+      expect(partialPres.snapshot.state).toEqual({
+        slides: [
+          { id: "slide-1", background: "#ffffff", elements: [], speakerNotes: "" },
+          { id: "s2", background: "#0f172a", elements: [], speakerNotes: "Keep" },
+        ],
+        activeSlideId: "slide-1",
+        aspectRatio: "16:9",
+      });
+
+      // 4. Presentation slide.* & element.* ops
+      const addRes = await artifactSessionClient.applyOps<PresentationArtifactState>(emptyPres.snapshot.sessionId, [
+        { type: "slide.add", slideId: "slide-2", index: 1.5, background: "url(javascript:x)", speakerNotes: "N2", clock: 10, actorId: "a" },
+        { type: "slide.add", slideId: "slide-2", clock: 11, actorId: "a" },
+        { type: "slide.add", slideId: "slide-3", index: 0, background: "#112233", clock: 12, actorId: "a" },
+      ]);
+      expect(addRes.results[0]).toEqual({ opType: "slide.add", clock: 10, actorId: "a", applied: true, slideId: "slide-2", index: 1 });
+      expect(addRes.results[1]).toEqual({ opType: "slide.add", clock: 11, actorId: "a", applied: false, reason: "duplicate_slide" });
+      expect(addRes.results[2]).toEqual({ opType: "slide.add", clock: 12, actorId: "a", applied: true, slideId: "slide-3", index: 0 });
+      expect(addRes.snapshot.state.activeSlideId).toBe("slide-1");
+      expect(addRes.snapshot.state.slides.map((s) => s.id)).toEqual(["slide-3", "slide-1", "slide-2"]);
+      expect(addRes.snapshot.state.slides[2].background).toBe("#ffffff");
+
+      await expect(
+        artifactSessionClient.applyOps(emptyPres.snapshot.sessionId, [{ type: "slide.reorder", order: "bad" }]),
+      ).rejects.toMatchObject({
+        code: "ERR_INVALID_OP",
+        message: "slide.reorder requires an order array.",
+      });
+      const reorderRes = await artifactSessionClient.applyOps<PresentationArtifactState>(emptyPres.snapshot.sessionId, [
+        { type: "slide.reorder", order: ["slide-2", 999], clock: 13, actorId: "a" },
+      ]);
+      expect(reorderRes.results[0]).toEqual({ opType: "slide.reorder", clock: 13, actorId: "a", applied: true });
+      expect(reorderRes.snapshot.state.slides.map((s) => s.id)).toEqual(["slide-2", "slide-3", "slide-1"]);
+
+      const notesBgRes = await artifactSessionClient.applyOps<PresentationArtifactState>(emptyPres.snapshot.sessionId, [
+        { type: "slide.setSpeakerNotes", slideId: "slide-1", speakerNotes: "Fresh", clock: 20, actorId: "b" },
+        { type: "slide.setSpeakerNotes", slideId: "slide-1", speakerNotes: "Stale", clock: 19, actorId: "z" },
+        { type: "slide.updateBackground", slideId: "slide-1", background: "#abcdef", clock: 21, actorId: "b" },
+      ]);
+      expect(notesBgRes.results[0]).toEqual({ opType: "slide.setSpeakerNotes", clock: 20, actorId: "b", applied: true, slideId: "slide-1" });
+      expect(notesBgRes.results[1]).toEqual({ opType: "slide.setSpeakerNotes", clock: 19, actorId: "z", applied: false, reason: "lww_stale" });
+      expect(notesBgRes.results[2]).toEqual({ opType: "slide.updateBackground", clock: 21, actorId: "b", applied: true, slideId: "slide-1" });
+      const slide1After = notesBgRes.snapshot.state.slides.find((s) => s.id === "slide-1")!;
+      expect(slide1After.speakerNotes).toBe("Fresh");
+      expect(slide1After._notesClock).toBe(20);
+      expect(slide1After._notesActor).toBe("b");
+      expect(slide1After.background).toBe("#abcdef");
+
+      const delRes = await artifactSessionClient.applyOps<PresentationArtifactState>(emptyPres.snapshot.sessionId, [
+        { type: "slide.delete", slideId: "missing", clock: 22, actorId: "b" },
+        { type: "slide.delete", slideId: "slide-1", clock: 23, actorId: "b" },
+      ]);
+      expect(delRes.results[0]).toEqual({ opType: "slide.delete", clock: 22, actorId: "b", applied: false, reason: "not_found" });
+      expect(delRes.results[1]).toEqual({ opType: "slide.delete", clock: 23, actorId: "b", applied: true, slideId: "slide-1" });
+      expect(delRes.snapshot.state.activeSlideId).toBe("slide-2");
+
+      await expect(
+        artifactSessionClient.applyOps(oneSlide.snapshot.sessionId, [{ type: "slide.delete", slideId: "only" }]),
+      ).rejects.toMatchObject({
+        code: "ERR_INVALID_OP",
+        message: "Presentation must retain at least one slide.",
+      });
+
+      for (const [elOp, expectedMsg] of [
+        [{ type: "element.upsert", slideId: "slide-2", element: null }, "element.upsert requires slideId and element payload."],
+        [{ type: "element.upsert", slideId: "slide-2", element: { kind: "video" } }, "Unsupported slide element kind: video"],
+        [{ type: "element.upsert", slideId: "slide-2", element: { kind: "chart", chartType: "radar" } }, "Unsupported chart type: radar"],
+        [{ type: "element.upsert", slideId: "slide-2", element: { kind: "image", crop: { topLeft: 2 } } }, "Invalid presentation crop.topLeft value (expected 0..1)."],
+        [{ type: "element.upsert", slideId: "slide-2", element: { kind: "shape", border: { style: "groove" } } }, "Unsupported border style: groove"],
+        [{ type: "element.upsert", slideId: "slide-2", element: { kind: "shape", border: { style: "solid", width: 80 } } }, "Border width must be between 0 and 64."],
+        [{ type: "slide.unknown", slideId: "slide-2" }, "Unsupported presentation op: slide.unknown"],
+      ] as Array<[Record<string, unknown> & { type: string }, string]>) {
+        await expect(
+          artifactSessionClient.applyOps(emptyPres.snapshot.sessionId, [elOp]),
+        ).rejects.toMatchObject({
+          code: "ERR_INVALID_OP",
+          message: expectedMsg,
+        });
+      }
+      const elRes = await artifactSessionClient.applyOps<PresentationArtifactState>(emptyPres.snapshot.sessionId, [
+        {
+          type: "element.upsert",
+          slideId: "slide-2",
+          element: { id: "e1", kind: " IMAGE ", crop: { topLeft: 0.25 }, border: { style: " DASHED ", color: " #123456 " } },
+          clock: 30,
+          actorId: "b",
+        },
+        {
+          type: "element.upsert",
+          slideId: "slide-2",
+          element: { id: "e1", kind: "image", text: "stale" },
+          clock: 29,
+          actorId: "z",
+        },
+        {
+          type: "element.upsert",
+          slideId: "slide-2",
+          element: { id: "e2", kind: "shape", crop: "bad", border: "bad" },
+          clock: 31,
+          actorId: "b",
+        },
+      ]);
+      expect(elRes.results[0]).toEqual({ opType: "element.upsert", clock: 30, actorId: "b", applied: true, slideId: "slide-2", elementId: "e1" });
+      expect(elRes.results[1]).toEqual({ opType: "element.upsert", clock: 29, actorId: "z", applied: false, reason: "lww_stale" });
+      expect(elRes.snapshot.state.slides[0].elements[0]).toEqual({
+        id: "e1",
+        kind: "image",
+        x: 0,
+        y: 0,
+        width: 320,
+        height: 180,
+        crop: { topLeft: 0.25 },
+        border: { style: "dashed", color: "#123456", width: 1 },
+        _clock: 30,
+        _actor: "b",
+      });
+      expect(elRes.snapshot.state.slides[0].elements[1]).toEqual({
+        id: "e2",
+        kind: "shape",
+        x: 0,
+        y: 0,
+        width: 320,
+        height: 180,
+        crop: "bad",
+        border: "bad",
+        _clock: 31,
+        _actor: "b",
+      });
+      const elDelRes = await artifactSessionClient.applyOps<PresentationArtifactState>(emptyPres.snapshot.sessionId, [
+        { type: "element.delete", slideId: "slide-2", elementId: "missing", clock: 32, actorId: "b" },
+        { type: "element.delete", slideId: "slide-2", elementId: "e2", clock: 33, actorId: "b" },
+      ]);
+      expect(elDelRes.results[0].applied).toBe(false);
+      expect(elDelRes.results[1].applied).toBe(true);
+    } finally {
+      await artifactSessionClient.close(wb.snapshot.sessionId);
+      await artifactSessionClient.close(emptyPres.snapshot.sessionId);
+      await artifactSessionClient.close(partialPres.snapshot.sessionId);
+      await artifactSessionClient.close(oneSlide.snapshot.sessionId);
+    }
+  });
 });

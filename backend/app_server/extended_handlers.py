@@ -764,11 +764,22 @@ class AppServerExtendedHandlersMixin:
     async def _notify_queue_changed(self, session: JsonRpcSession | None, tid: str) -> None:
         await self._broadcast_notification("thread/queue/changed", {"threadId": tid}, trigger_session=session)
 
+    @staticmethod
+    def _validate_queue_user_input_image_urls(raw_input: Any) -> None:
+        from .turn_bridge import validate_user_input_image_urls
+
+        try:
+            validate_user_input_image_urls(raw_input)
+        except ValueError as exc:
+            raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
+
     async def handle_thread_queue_add(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         """Add a queued follow-up submission matching common.rs thread/queue/add."""
         from .thread_items import required_string
 
         client_msg_id = required_string(params, "clientUserMessageId")
+        # codex-rs thread_queue_processor.rs:81: validate remote image URLs before require_thread.
+        self._validate_queue_user_input_image_urls(params.get("input"))
         tid = await self._require_existing_thread(params, persisted_for="queued submissions")
         queue_record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
         if queue_record is not None:
@@ -804,6 +815,8 @@ class AppServerExtendedHandlersMixin:
 
     async def handle_thread_queue_update(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         """Update an existing queued submission in place, preserving metadata when omitted or empty."""
+        # codex-rs thread_queue_processor.rs:139: validate remote image URLs before require_thread.
+        self._validate_queue_user_input_image_urls(params.get("input"))
         tid = await self._require_existing_thread(params, persisted_for="queued submissions")
         queue_record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
         if queue_record is not None:

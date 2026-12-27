@@ -3009,7 +3009,32 @@ test("3-way IPv4/IPv6 parity matrix aligns sandbox-services, widget-runtime, and
     assert.equal(dedupSrc.includes("parseIpv4Host"), false, `${dedupFile} must not define/reference local parseIpv4Host`);
     assert.equal(/^(?:const\s+parseIpv6Hextets\s*=|function\s+parseIpv6Hextets\s*\()/m.test(dedupSrc), false, `${dedupFile} must import parseIpv6Hextets from managed-network-policy`);
     assert.equal(dedupSrc.includes("parseStrictIpv4Octets"), true, `${dedupFile} must use shared parseStrictIpv4Octets`);
+    assert.equal(dedupSrc.includes("normalizeHostnameForPolicy"), true, `${dedupFile} must reuse normalizeHostnameForPolicy`);
+    assert.equal(/^(?:const\s+normalize(?:Hostname|NetworkHost)\s*=|function\s+normalize(?:Hostname|NetworkHost)\s*\()/m.test(dedupSrc), false, `${dedupFile} must not define local normalizeHostname/normalizeNetworkHost`);
     assert.equal(dedupSrc.includes('require("./managed-network-policy")'), true, `${dedupFile} must import managed-network-policy`);
+  }
+  // Batch 34: intentional isLoopbackHost policy divergence (block/approval vs deny-rule exemption)
+  for (const blockOnlyHost of [
+    "0.0.0.0",
+    "0.1.2.3",
+    "0.255.255.255",
+    "::",
+    "::0.0.0.0",
+    "::ffff:0.0.0.0",
+    "::ffff:0.1.2.3",
+    "0:0:0:0:0:ffff::",
+    "0:0:0:0:0:ffff::1",
+    "localhost.localdomain",
+    "localhost.localdomain.",
+  ]) {
+    assert.equal(sandboxIsLoopbackHost(blockOnlyHost), true, `sandbox isLoopbackHost must block ${blockOnlyHost}`);
+    assert.equal(browser.isLoopbackHost(blockOnlyHost), true, `browser isLoopbackHost must require approval for ${blockOnlyHost}`);
+    assert.equal(sharedNetworkPolicy.isLoopbackHost(blockOnlyHost), false, `managed-network-policy must NOT exempt ${blockOnlyHost}`);
+  }
+  for (const sharedNonLoopback of ["::1%lo0", "::1%25lo0", "::ffff:127.0.0.1%lo0", "::ffff:8.8.8.8", "::127.0.0.1", "127.0.0.01"]) {
+    assert.equal(sandboxIsLoopbackHost(sharedNonLoopback), false, `sandbox isLoopbackHost must reject ${sharedNonLoopback}`);
+    assert.equal(browser.isLoopbackHost(sharedNonLoopback), false, `browser isLoopbackHost must reject ${sharedNonLoopback}`);
+    assert.equal(sharedNetworkPolicy.isLoopbackHost(sharedNonLoopback), false, `managed-network-policy must reject ${sharedNonLoopback}`);
   }
   const widgetRuntimeSrc = fs.readFileSync(path.join(__dirname, "visualization-sandbox/widget-runtime.js"), "utf8");
   assert.equal(/\brequire\s*\(/.test(widgetRuntimeSrc), false, "widget-runtime.js must remain strictly zero-require");

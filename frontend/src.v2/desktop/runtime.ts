@@ -1419,6 +1419,10 @@ export interface SlideElementCrop {
   right: number;
   bottom: number;
   left: number;
+  topLeft?: number;
+  topRight?: number;
+  bottomLeft?: number;
+  bottomRight?: number;
 }
 
 export interface SlideElementBorder {
@@ -1444,8 +1448,10 @@ export interface SlideElementRecord {
   shape?: "rect" | "rounded" | "ellipse" | "callout";
   chartType?: ArtifactChartType;
   series?: Array<{ label: string; value: number; color?: string }>;
-  crop?: SlideElementCrop | null;
+  crop?: Partial<SlideElementCrop> | null;
   border?: SlideElementBorder | null;
+  _clock?: number;
+  _actor?: string;
 }
 
 export interface PresentationSlideRecord {
@@ -1453,6 +1459,8 @@ export interface PresentationSlideRecord {
   background: string;
   elements: SlideElementRecord[];
   speakerNotes: string;
+  _notesClock?: number;
+  _notesActor?: string;
 }
 
 export interface PresentationArtifactState {

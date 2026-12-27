@@ -291,7 +291,9 @@ describe("QueuedMessageList", () => {
 
     // Paused queue banner + one-click Resume button
     expect(screen.getByTestId("queued-paused-banner")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "恢复队列" }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "恢复队列" }));
+    });
     expect(sendClientCommand).toHaveBeenCalledWith({
       type: "user_message.queue.start",
       conversation_id: "conv-queue",

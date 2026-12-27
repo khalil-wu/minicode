@@ -3386,3 +3386,217 @@ test("host Batch 33 parity: createInitialDocumentState, cell.set error, chart.*/
     );
   }
 });
+
+test("Batch 34 W6: applyOps input guards, cell.set whitespace/padded formula edges, and presentation init/op parity", () => {
+  const host = createArtifactSessionHost();
+
+  // 1. applyOps input validation + rollback
+  const wb = host.createSession({ artifactType: "spreadsheet", title: "Guards" });
+  for (const badOps of [[], null, undefined, "not-an-array"]) {
+    assert.throws(
+      () => host.applyOps({ sessionId: wb.sessionId, ops: badOps }),
+      (err) => err && err.code === "ERR_INVALID_OP" && err.message === "applyOps requires a non-empty ops array.",
+    );
+  }
+  for (const badOp of [null, undefined, "str", 42, {}, { type: 123 }]) {
+    assert.throws(
+      () => host.applyOps({
+        sessionId: wb.sessionId,
+        ops: [
+          { type: "cell.set", sheetId: "sheet-1", cell: "Z9", value: "rollback", clock: 1, actorId: "a" },
+          badOp,
+        ],
+      }),
+      (err) => err && err.code === "ERR_INVALID_OP" && err.message === "Each CRDT operation must be an object with a string type.",
+    );
+    assert.equal(host.getSession(wb.sessionId).state.sheets[0].cells.Z9, undefined);
+  }
+
+  // 2. cell.set whitespace-only op.formula and padded-formula op.value edge cases
+  const edgeRes = host.applyOps({
+    sessionId: wb.sessionId,
+    ops: [
+      { type: "cell.set", sheetId: "sheet-1", cell: "A1", formula: "   ", value: "hello", clock: 10, actorId: "a" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A2", formula: "   ", value: " =1+2 ", clock: 11, actorId: "a" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A3", value: " =1+2 ", clock: 12, actorId: "a" },
+    ],
+  });
+  const cells = edgeRes.snapshot.state.sheets[0].cells;
+  assert.deepEqual(
+    { value: cells.A1.value, formula: cells.A1.formula, computed: cells.A1.computed },
+    { value: null, formula: null, computed: null },
+  );
+  assert.deepEqual(
+    { value: cells.A2.value, formula: cells.A2.formula, computed: cells.A2.computed },
+    { value: null, formula: "=1+2", computed: 3 },
+  );
+  assert.deepEqual(
+    { value: cells.A3.value, formula: cells.A3.formula, computed: cells.A3.computed },
+    { value: " =1+2 ", formula: "=1+2", computed: 3 },
+  );
+
+  // 3. Presentation initial state normalization
+  const emptyPres = host.createSession({ artifactType: "presentation", initialState: { slides: [] } });
+  assert.deepEqual(emptyPres.state, {
+    slides: [{ id: "slide-1", background: "#ffffff", elements: [], speakerNotes: "" }],
+    activeSlideId: "slide-1",
+    aspectRatio: "16:9",
+  });
+  const partialPres = host.createSession({
+    artifactType: "presentation",
+    initialState: {
+      aspectRatio: 42,
+      slides: [
+        { id: "   ", background: "url(javascript:alert(1))", elements: "bad", speakerNotes: 99 },
+        { id: " s2 ", background: "#0f172a", elements: [], speakerNotes: "Keep" },
+      ],
+    },
+  });
+  assert.deepEqual(partialPres.state, {
+    slides: [
+      { id: "slide-1", background: "#ffffff", elements: [], speakerNotes: "" },
+      { id: "s2", background: "#0f172a", elements: [], speakerNotes: "Keep" },
+    ],
+    activeSlideId: "slide-1",
+    aspectRatio: "16:9",
+  });
+
+  // 4. Presentation slide.* & element.* ops
+  const addRes = host.applyOps({
+    sessionId: emptyPres.sessionId,
+    ops: [
+      { type: "slide.add", slideId: "slide-2", index: 1.5, background: "url(javascript:x)", speakerNotes: "N2", clock: 10, actorId: "a" },
+      { type: "slide.add", slideId: "slide-2", clock: 11, actorId: "a" },
+      { type: "slide.add", slideId: "slide-3", index: 0, background: "#112233", clock: 12, actorId: "a" },
+    ],
+  });
+  assert.deepEqual(addRes.results[0], { opType: "slide.add", clock: 10, actorId: "a", applied: true, slideId: "slide-2", index: 1 });
+  assert.deepEqual(addRes.results[1], { opType: "slide.add", clock: 11, actorId: "a", applied: false, reason: "duplicate_slide" });
+  assert.deepEqual(addRes.results[2], { opType: "slide.add", clock: 12, actorId: "a", applied: true, slideId: "slide-3", index: 0 });
+  assert.equal(addRes.snapshot.state.activeSlideId, "slide-1");
+  assert.deepEqual(addRes.snapshot.state.slides.map((s) => s.id), ["slide-3", "slide-1", "slide-2"]);
+  assert.equal(addRes.snapshot.state.slides[2].background, "#ffffff");
+
+  assert.throws(
+    () => host.applyOps({ sessionId: emptyPres.sessionId, ops: [{ type: "slide.reorder", order: "bad" }] }),
+    (err) => err && err.code === "ERR_INVALID_OP" && err.message === "slide.reorder requires an order array.",
+  );
+  const reorderRes = host.applyOps({
+    sessionId: emptyPres.sessionId,
+    ops: [{ type: "slide.reorder", order: ["slide-2", 999], clock: 13, actorId: "a" }],
+  });
+  assert.deepEqual(reorderRes.results[0], { opType: "slide.reorder", clock: 13, actorId: "a", applied: true });
+  assert.deepEqual(reorderRes.snapshot.state.slides.map((s) => s.id), ["slide-2", "slide-3", "slide-1"]);
+
+  const notesBgRes = host.applyOps({
+    sessionId: emptyPres.sessionId,
+    ops: [
+      { type: "slide.setSpeakerNotes", slideId: "slide-1", speakerNotes: "Fresh", clock: 20, actorId: "b" },
+      { type: "slide.setSpeakerNotes", slideId: "slide-1", speakerNotes: "Stale", clock: 19, actorId: "z" },
+      { type: "slide.updateBackground", slideId: "slide-1", background: "#abcdef", clock: 21, actorId: "b" },
+    ],
+  });
+  assert.deepEqual(notesBgRes.results[0], { opType: "slide.setSpeakerNotes", clock: 20, actorId: "b", applied: true, slideId: "slide-1" });
+  assert.deepEqual(notesBgRes.results[1], { opType: "slide.setSpeakerNotes", clock: 19, actorId: "z", applied: false, reason: "lww_stale" });
+  assert.deepEqual(notesBgRes.results[2], { opType: "slide.updateBackground", clock: 21, actorId: "b", applied: true, slideId: "slide-1" });
+  const slide1After = notesBgRes.snapshot.state.slides.find((s) => s.id === "slide-1");
+  assert.equal(slide1After.speakerNotes, "Fresh");
+  assert.equal(slide1After._notesClock, 20);
+  assert.equal(slide1After._notesActor, "b");
+  assert.equal(slide1After.background, "#abcdef");
+
+  const delRes = host.applyOps({
+    sessionId: emptyPres.sessionId,
+    ops: [
+      { type: "slide.delete", slideId: "missing", clock: 22, actorId: "b" },
+      { type: "slide.delete", slideId: "slide-1", clock: 23, actorId: "b" },
+    ],
+  });
+  assert.deepEqual(delRes.results[0], { opType: "slide.delete", clock: 22, actorId: "b", applied: false, reason: "not_found" });
+  assert.deepEqual(delRes.results[1], { opType: "slide.delete", clock: 23, actorId: "b", applied: true, slideId: "slide-1" });
+  assert.equal(delRes.snapshot.state.activeSlideId, "slide-2");
+
+  // Single-slide delete guard
+  const oneSlide = host.createSession({ artifactType: "presentation", initialState: { slides: [{ id: "only" }] } });
+  assert.throws(
+    () => host.applyOps({ sessionId: oneSlide.sessionId, ops: [{ type: "slide.delete", slideId: "only" }] }),
+    (err) => err && err.code === "ERR_INVALID_OP" && err.message === "Presentation must retain at least one slide.",
+  );
+
+  // element.upsert & element.delete
+  for (const [elOp, expectedMsg] of [
+    [{ type: "element.upsert", slideId: "slide-2", element: null }, "element.upsert requires slideId and element payload."],
+    [{ type: "element.upsert", slideId: "slide-2", element: { kind: "video" } }, "Unsupported slide element kind: video"],
+    [{ type: "element.upsert", slideId: "slide-2", element: { kind: "chart", chartType: "radar" } }, "Unsupported chart type: radar"],
+    [{ type: "element.upsert", slideId: "slide-2", element: { kind: "image", crop: { topLeft: 2 } } }, "Invalid presentation crop.topLeft value (expected 0..1)."],
+    [{ type: "element.upsert", slideId: "slide-2", element: { kind: "shape", border: { style: "groove" } } }, "Unsupported border style: groove"],
+    [{ type: "element.upsert", slideId: "slide-2", element: { kind: "shape", border: { style: "solid", width: 80 } } }, "Border width must be between 0 and 64."],
+    [{ type: "slide.unknown", slideId: "slide-2" }, "Unsupported presentation op: slide.unknown"],
+  ]) {
+    assert.throws(
+      () => host.applyOps({ sessionId: emptyPres.sessionId, ops: [elOp] }),
+      (err) => err && err.code === "ERR_INVALID_OP" && err.message === expectedMsg,
+    );
+  }
+  const elRes = host.applyOps({
+    sessionId: emptyPres.sessionId,
+    ops: [
+      {
+        type: "element.upsert",
+        slideId: "slide-2",
+        element: { id: "e1", kind: " IMAGE ", crop: { topLeft: 0.25 }, border: { style: " DASHED ", color: " #123456 " } },
+        clock: 30,
+        actorId: "b",
+      },
+      {
+        type: "element.upsert",
+        slideId: "slide-2",
+        element: { id: "e1", kind: "image", text: "stale" },
+        clock: 29,
+        actorId: "z",
+      },
+      {
+        type: "element.upsert",
+        slideId: "slide-2",
+        element: { id: "e2", kind: "shape", crop: "bad", border: "bad" },
+        clock: 31,
+        actorId: "b",
+      },
+    ],
+  });
+  assert.deepEqual(elRes.results[0], { opType: "element.upsert", clock: 30, actorId: "b", applied: true, slideId: "slide-2", elementId: "e1" });
+  assert.deepEqual(elRes.results[1], { opType: "element.upsert", clock: 29, actorId: "z", applied: false, reason: "lww_stale" });
+  assert.deepEqual(elRes.snapshot.state.slides[0].elements[0], {
+    id: "e1",
+    kind: "image",
+    x: 0,
+    y: 0,
+    width: 320,
+    height: 180,
+    crop: { topLeft: 0.25 },
+    border: { style: "dashed", color: "#123456", width: 1 },
+    _clock: 30,
+    _actor: "b",
+  });
+  assert.deepEqual(elRes.snapshot.state.slides[0].elements[1], {
+    id: "e2",
+    kind: "shape",
+    x: 0,
+    y: 0,
+    width: 320,
+    height: 180,
+    crop: "bad",
+    border: "bad",
+    _clock: 31,
+    _actor: "b",
+  });
+  const elDelRes = host.applyOps({
+    sessionId: emptyPres.sessionId,
+    ops: [
+      { type: "element.delete", slideId: "slide-2", elementId: "missing", clock: 32, actorId: "b" },
+      { type: "element.delete", slideId: "slide-2", elementId: "e2", clock: 33, actorId: "b" },
+    ],
+  });
+  assert.equal(elDelRes.results[0].applied, false);
+  assert.equal(elDelRes.results[1].applied, true);
+});

@@ -9785,6 +9785,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._post_turn_dispatch_tasks[tid] = dispatch_task
 
     async def handle_thread_goal_set(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
+        # codex-rs thread_goal_processor.rs:138-140: Feature::Goals check runs
+        # before thread_id parsing, state_db/persistence lookup, and archived check.
+        default_workspace = Path(self.default_workspace)
+        default_cfg = await to_thread_cancel_safe(load_config, cwd=default_workspace, resolve_credentials=False)
+        if not default_cfg.feature_flags.enabled("goals"):
+            raise JsonRpcError(INVALID_REQUEST, "goals feature is disabled")
         tid = str(params.get("threadId") or "").strip()
         if not tid:
             raise JsonRpcError(INVALID_PARAMS, "threadId is required")
@@ -9801,9 +9807,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
             )
 
         workspace = Path(record.execution_cwd or record.workspace_root or self.default_workspace)
-        cfg = await to_thread_cancel_safe(load_config, cwd=workspace, resolve_credentials=False)
-        if not cfg.feature_flags.enabled("goals"):
-            raise JsonRpcError(INVALID_REQUEST, "goals feature is disabled")
+        if workspace.resolve() == default_workspace.resolve():
+            cfg = default_cfg
+        else:
+            cfg = await to_thread_cancel_safe(load_config, cwd=workspace, resolve_credentials=False)
+            if not cfg.feature_flags.enabled("goals"):
+                raise JsonRpcError(INVALID_REQUEST, "goals feature is disabled")
         effective_cfg = (
             cfg.config_layer_stack.effective_config()
             if cfg.config_layer_stack is not None
@@ -17184,6 +17193,34 @@ class AppServerService(AppServerExtendedHandlersMixin):
             llm = replace(llm, model=model)
         return _realtime_config(config, llm, configured_provider=configured_provider)
 
+    @staticmethod
+    def _validate_realtime_existing_call_options(params: Mapping[str, Any]) -> None:
+        # codex-rs turn_processor.rs:1250-1278: validate unsupported options for
+        # ExistingCall transport before prepare_realtime_conversation_thread / load_thread.
+        transport = params.get("transport")
+        if not isinstance(transport, Mapping) or transport.get("type") != "existingCall":
+            return
+        initial_items = params.get("initialItems")
+        if params.get("includeStartupContext") is True:
+            unsupported_option: str | None = "includeStartupContext"
+        elif params.get("prompt") is not None:
+            unsupported_option = "prompt"
+        elif isinstance(initial_items, list) and len(initial_items) > 0:
+            unsupported_option = "initialItems"
+        elif params.get("model") is not None:
+            unsupported_option = "model"
+        elif params.get("voice") is not None:
+            unsupported_option = "voice"
+        elif params.get("delegationAckFiller") is not None:
+            unsupported_option = "delegationAckFiller"
+        else:
+            unsupported_option = None
+        if unsupported_option is not None:
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                f"existingCall transport does not support {unsupported_option}",
+            )
+
     async def handle_thread_realtime_start(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         from datetime import datetime, timezone
         from pydantic import ValidationError
@@ -17192,6 +17229,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         from backend.realtime.runtime import RealtimeRuntime
         from backend.realtime.session import startup_context
 
+        self._validate_realtime_existing_call_options(params)
         tid = await self._require_existing_thread(params)
         record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
         if record is None or getattr(record, "archived", False):
