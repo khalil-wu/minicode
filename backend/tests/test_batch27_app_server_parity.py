@@ -148,7 +148,7 @@ async def test_create_thread_stamps_multi_agent_version_on_snapshot_and_live_run
     # Grandchild inherits parent's live v2 runtime.
     grandchild = await execute_codex_app_tool(
         "create_thread",
-        {"prompt": "nested v2", "title": "grandchildv2marker"},
+        {"prompt": "nested v2", "title": "nestedv2marker"},
         meta={"threadId": child_id, "spawn_version": ""},
         repository=svc.repository,
         bootstrap=bootstrap,
@@ -164,8 +164,12 @@ async def test_create_thread_stamps_multi_agent_version_on_snapshot_and_live_run
     svc._loaded_threads[child_id] = 60.0
     svc._loaded_threads[child_v1_id] = 60.0
     searched_v2 = await svc.handle_thread_search({"searchTerm": "childv2marker"}, sess)
+    assert len(searched_v2["data"]) == 1
+    assert searched_v2["data"][0]["thread"]["id"] == child_id
     assert searched_v2["data"][0]["thread"]["canAcceptDirectInput"] is False
     searched_v1 = await svc.handle_thread_search({"searchTerm": "childv1marker"}, sess)
+    assert len(searched_v1["data"]) == 1
+    assert searched_v1["data"][0]["thread"]["id"] == child_v1_id
     assert searched_v1["data"][0]["thread"]["canAcceptDirectInput"] is True
 
     # Cold reload + thread/resume still restores persisted context_snapshot.multi_agent_version.
