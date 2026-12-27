@@ -1675,7 +1675,7 @@ describe("FooterRow permission picker", () => {
     const slider = reasoningThumb();
     chooseEffortIndex(1);
     fireEvent.pointerUp(slider);
-    await waitFor(() => expect(showChoice).toHaveBeenCalledWith(expect.objectContaining({ title: "要将 Ultra 与完全访问搭配使用吗？", cancelDisabled: false })));
+    await waitFor(() => expect(showChoice).toHaveBeenCalledWith(expect.objectContaining({ title: "要在完整访问权限下使用 Ultra 吗？", cancelDisabled: false })));
     await act(async () => {});
     if (choice === null) expect(sendClientCommandAwaitResult).not.toHaveBeenCalled();
     else {

@@ -1792,7 +1792,6 @@
   "互联网和已连接的应用": "Internet and connected apps",
   "访问网站、发送数据并使用已启用的插件": "Access websites, send data, and use enabled plugins",
   "这会带来敏感数据丢失或泄露、提示注入等风险。你可以将其关闭。": "This comes with risks like loss or exposure of sensitive data and prompt injection. You can turn this off.",
-  "要将 Ultra 与完全访问搭配使用吗？": "Use Ultra with Full access?",
   "开启 Ultra 和完全访问后，MiniCode 可在未经询问的前提下运行命令、联网检索、编辑电脑内任意路径文件，同时启用深度推理。你可切换至管控更严格的权限模式，或使用完全访问。": "With Ultra and Full access on, MiniCode can use extended reasoning while running commands, using the internet, and editing files anywhere on your computer without asking. Switch to a more restricted permission mode or use Full access.",
   "开启 Ultra 和完全访问后，MiniCode 可在未经询问的前提下运行命令、联网检索、编辑电脑内任意路径文件，同时启用深度推理。目前没有可用的更严格权限模式。": "With Ultra and Full access on, MiniCode can use extended reasoning while running commands, using the internet, and editing files anywhere on your computer without asking. No more restricted permission mode is currently available.",
   "使用完全访问": "Use Full access",

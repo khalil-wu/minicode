@@ -431,7 +431,7 @@ test("Ultra and Full access have separate Continue, Full access and close choice
   try {
     await run.launch(); const owner = await run.firstConversation(); await run.selection(model, "high");
     await run.input().fill("UNSENT_ULTRA_PERMISSION_DRAFT"); await run.fullAccess(true);
-    const dialog = () => run.page.getByRole("dialog", { name: "要将 Ultra 与完全访问搭配使用吗？", exact: true });
+    const dialog = () => run.page.getByRole("dialog", { name: "要在完整访问权限下使用 Ultra 吗？", exact: true });
     await run.scenario(scenarios[0], async () => {
       const mark = run.wire.length; await (await run.power()).press("ArrowRight"); await expect(dialog()).toBeVisible(); await run.capture("01-ultra-full-access-close-dialog.png");
       await dialog().press("Escape"); await expect(dialog()).toHaveCount(0); await run.selection(model, "high");
