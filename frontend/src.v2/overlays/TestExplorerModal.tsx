@@ -1,9 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, FileCode2, Play, RefreshCcw, Terminal } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
 import { useFocusTrap } from "../hooks/useFocusTrap";
 import { appendOutputLog } from "../lib/output-channels";
+import { isValidSpotlightReturnFocus, useSpotlightStore } from "./spotlight-store";
+import {
+  acknowledgeOverlayReturnFocus,
+  clearOverlayReturnFocus,
+  getOverlayReturnFocus,
+} from "./CommandPaletteHandoff";
 import { requestTerminalTaskCommand } from "../lib/workspace-tasks";
 import {
   fetchWorkspaceTests,
@@ -152,6 +158,7 @@ export function TestExplorerPanel({
       <div className="flex items-center gap-2 px-3 py-2 border-b" style={{ borderColor: "var(--border-subtle)" }}>
         <input
           ref={inputRef}
+          autoFocus={!embedded}
           className="command-palette-input flex-1 border-0"
           placeholder={tr("搜索测试文件或用例...")}
           value={query}
@@ -337,7 +344,49 @@ export function TestExplorerModal({
   onClose: () => void;
 }) {
   const { t: tr } = useI18n();
-  const dialogRef = useFocusTrap(open);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+  returnFocusRef.current = open && typeof document !== "undefined"
+    ? isValidSpotlightReturnFocus(getOverlayReturnFocus("testExplorer"))
+    : null;
+  const dialogRef = useFocusTrap(open, returnFocusRef);
+  const inertedWorkbenchChatRef = useRef<HTMLElement | null>(null);
+
+  // Runs synchronously in commit before useFocusTrap's passive cleanup so a
+  // stale #workbench-main-chat focus cannot be restored when TestExplorerModal
+  // closes while workbench owns input.
+  useLayoutEffect(() => {
+    if (!open) return;
+    acknowledgeOverlayReturnFocus("testExplorer");
+    if (dialogRef.current && !dialogRef.current.contains(document.activeElement)) {
+      dialogRef.current.focus({ preventScroll: true });
+    }
+    return () => {
+      const chat = document.getElementById("workbench-main-chat");
+      if (chat && chat.dataset.inputSurface === "workbench" && !chat.inert) {
+        chat.inert = true;
+        inertedWorkbenchChatRef.current = chat;
+      }
+      if (returnFocusRef.current && !isValidSpotlightReturnFocus(returnFocusRef.current)) {
+        returnFocusRef.current = null;
+      }
+    };
+  }, [dialogRef, open]);
+  // Declared after useFocusTrap so its cleanup runs right after focus restore.
+  useEffect(() => {
+    if (!open) return;
+    return () => {
+      returnFocusRef.current = null;
+      const state = useAppStore.getState();
+      if (!state.testExplorerOpen) clearOverlayReturnFocus("testExplorer");
+      const chat = inertedWorkbenchChatRef.current;
+      inertedWorkbenchChatRef.current = null;
+      if (!chat || !chat.isConnected || chat.hidden) return;
+      const overlayStillOpen = state.commandPaletteOpen || state.quickOpenVisible
+        || state.shortcutsHelpOpen || state.liveArtifactsOpen || state.taskRunnerOpen
+        || state.testExplorerOpen || state.pullRequestsOpen || useSpotlightStore.getState().open;
+      if (!overlayStillOpen) chat.inert = false;
+    };
+  }, [open]);
 
   if (!open) return null;
 

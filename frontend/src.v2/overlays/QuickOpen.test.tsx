@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   searchWorkspaceFiles: vi.fn(),
   fsSearchFiles: vi.fn(),
   isDesktop: false,
+  useRealFocusTrap: false,
 }));
 
 vi.mock("../protocol/workspace", () => ({
@@ -18,13 +19,20 @@ vi.mock("../desktop/runtime", () => ({
   runtime: () => undefined,
   fsSearchFiles: (...args: unknown[]) => mocks.fsSearchFiles(...args),
 }));
-vi.mock("../hooks/useFocusTrap", () => ({
-  useFocusTrap: () => undefined,
-  hasActiveFocusTrap: () => false,
-}));
+vi.mock("../hooks/useFocusTrap", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../hooks/useFocusTrap")>();
+  return {
+    useFocusTrap: (isActive: boolean, fallbackFocusRef?: { current: HTMLElement | null }) =>
+      mocks.useRealFocusTrap ? actual.useFocusTrap(isActive, fallbackFocusRef) : undefined,
+    hasActiveFocusTrap: () => (mocks.useRealFocusTrap ? actual.hasActiveFocusTrap() : false),
+    getPreviouslyFocusedElement: (container?: HTMLElement | null) =>
+      mocks.useRealFocusTrap ? actual.getPreviouslyFocusedElement(container) : null,
+  };
+});
 
 import { QuickOpen } from "./QuickOpen";
 import { CommandPalette } from "./CommandPalette";
+import { clearAllOverlayReturnFocus, getOverlayReturnFocus, handoffOverlayReturnFocus } from "./CommandPaletteHandoff";
 import { registerWorkspaceEditorSurface } from "../panels/applyWorkspaceBufferEdits";
 import { useAppStore } from "../stores";
 import { resetEditorDraftStorageForTests } from "../stores/editor-drafts";
@@ -47,6 +55,8 @@ describe("QuickOpen", () => {
     mocks.searchWorkspaceFiles.mockReset();
     mocks.fsSearchFiles.mockReset();
     mocks.isDesktop = false;
+    mocks.useRealFocusTrap = false;
+    clearAllOverlayReturnFocus();
     useAppStore.setState({
       quickOpenVisible: true,
       quickOpenResults: [],
@@ -65,6 +75,8 @@ describe("QuickOpen", () => {
 
   afterEach(async () => {
     cleanup();
+    clearAllOverlayReturnFocus();
+    mocks.useRealFocusTrap = false;
     await resetEditorDraftStorageForTests();
     vi.clearAllTimers();
     vi.useRealTimers();
@@ -601,5 +613,71 @@ describe("QuickOpen", () => {
     const view = render(<QuickOpen />);
     const liveStatus = view.container.querySelector('[role="status"][aria-live="polite"]');
     expect(liveStatus?.textContent).toContain("共 2 个匹配文件");
+  });
+
+  it("hands off return focus from non-code QuickOpen > prefix to CommandPalette and restores it on Escape", () => {
+    mocks.useRealFocusTrap = true;
+    useAppStore.setState({
+      appMode: "cowork",
+      quickOpenVisible: false,
+      commandPaletteOpen: false,
+      commandPaletteInitialQuery: "",
+    });
+    render(
+      <>
+        <button type="button">Trigger button</button>
+        <QuickOpen />
+        <CommandPalette />
+      </>,
+    );
+    const trigger = screen.getByRole("button", { name: "Trigger button" });
+
+    // 1. Direct non-code QuickOpen -> `>打开设置` -> CommandPalette -> Escape restores trigger.
+    trigger.focus();
+    expect(document.activeElement).toBe(trigger);
+    act(() => useAppStore.getState().toggleQuickOpen());
+    const qoInput = screen.getByRole("combobox", { name: "搜索文件" });
+    expect(document.activeElement).toBe(qoInput);
+
+    fireEvent.change(qoInput, { target: { value: ">打开设置" } });
+    fireEvent.keyDown(qoInput, { key: "Enter" });
+
+    expect(useAppStore.getState().quickOpenVisible).toBe(false);
+    expect(useAppStore.getState().commandPaletteOpen).toBe(true);
+    expect(useAppStore.getState().commandPaletteInitialQuery).toBe("打开设置");
+    expect(getOverlayReturnFocus("quickOpen")).toBeNull();
+    expect(getOverlayReturnFocus("commandPalette")).toBe(trigger);
+    const paletteInput = screen.getByRole<HTMLInputElement>("combobox", { name: "搜索命令或会话" });
+    expect(paletteInput.value).toBe("打开设置");
+    expect(document.activeElement).toBe(paletteInput);
+
+    fireEvent.keyDown(paletteInput, { key: "Escape" });
+    expect(useAppStore.getState().commandPaletteOpen).toBe(false);
+    expect(getOverlayReturnFocus("commandPalette")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    // 2. Prior quickOpen handoff target is forwarded across non-code `>` prefix -> CommandPalette -> Escape.
+    trigger.blur();
+    handoffOverlayReturnFocus("quickOpen", trigger);
+    act(() => useAppStore.getState().toggleQuickOpen());
+    const qoInput2 = screen.getByRole("combobox", { name: "搜索文件" });
+    expect(document.activeElement).toBe(qoInput2);
+    expect(getOverlayReturnFocus("quickOpen")).toBe(trigger);
+
+    fireEvent.change(qoInput2, { target: { value: ">theme" } });
+    fireEvent.keyDown(qoInput2, { key: "Enter" });
+
+    expect(useAppStore.getState().quickOpenVisible).toBe(false);
+    expect(useAppStore.getState().commandPaletteOpen).toBe(true);
+    expect(getOverlayReturnFocus("quickOpen")).toBeNull();
+    expect(getOverlayReturnFocus("commandPalette")).toBe(trigger);
+    const paletteInput2 = screen.getByRole<HTMLInputElement>("combobox", { name: "搜索命令或会话" });
+    expect(paletteInput2.value).toBe("theme");
+    expect(document.activeElement).toBe(paletteInput2);
+
+    fireEvent.keyDown(paletteInput2, { key: "Escape" });
+    expect(useAppStore.getState().commandPaletteOpen).toBe(false);
+    expect(getOverlayReturnFocus("commandPalette")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
   });
 });

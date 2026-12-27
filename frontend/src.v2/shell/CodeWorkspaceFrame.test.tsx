@@ -33,6 +33,18 @@ vi.mock("../chat/ChatPane", () => ({ ChatPane: ({ active }: { active: boolean })
 } }));
 vi.mock("../hooks/useDesktopPreferences", () => ({ useDesktopPreferences: () => ({ preferences: { showBottomPanel: true }, error: "", update: vi.fn() }) }));
 vi.mock("../composer/useComposerPlugins", () => ({ useComposerPlugins: () => ({ plugins: [], loading: false, error: "", refresh: vi.fn() }) }));
+vi.mock("../lib/workspace-tasks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/workspace-tasks")>()),
+  discoverWorkspaceTasksDetailed: vi.fn().mockResolvedValue({ tasks: [], errors: [] }),
+}));
+vi.mock("../lib/workspace-tests", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/workspace-tests")>()),
+  fetchWorkspaceTests: vi.fn().mockResolvedValue({ suites: [], truncated: false }),
+}));
+vi.mock("../protocol/workspace-prs", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../protocol/workspace-prs")>()),
+  fetchWorkspacePullRequests: vi.fn().mockResolvedValue({ items: [], message: "" }),
+}));
 
 import { useAppStore } from "../stores";
 import * as desktopRuntime from "../desktop/runtime";
@@ -44,7 +56,10 @@ import { showConfirm } from "../overlays/DialogService";
 import { CommandPalette } from "../overlays/CommandPalette";
 import { QuickOpen } from "../overlays/QuickOpen";
 import { SpotlightPage } from "../overlays/SpotlightPage";
-import { clearAllOverlayReturnFocus, getOverlayReturnFocus } from "../overlays/CommandPaletteHandoff";
+import { TaskRunnerModal } from "../overlays/TaskRunnerModal";
+import { TestExplorerModal } from "../overlays/TestExplorerModal";
+import { PullRequestsModal } from "../overlays/PullRequestsModal";
+import { clearAllOverlayReturnFocus, getOverlayReturnFocus, type OverlayFocusHandoffKey } from "../overlays/CommandPaletteHandoff";
 import { useSpotlightStore } from "../overlays/spotlight-store";
 import { useCodeSourceThemeStyle } from "./codeSourceTheme";
 import { LS } from "../stores/shared-helpers";
@@ -1353,6 +1368,179 @@ describe("production Code entry", () => {
       expect(useAppStore.getState().workspaceSearchTarget).toBeNull();
       expect(useAppStore.getState().commandPaletteOpen).toBe(false);
       expect(getOverlayReturnFocus("fileContentSearch")).toBeNull();
+      expect(document.activeElement).not.toBe(composer);
+      expect(aside.dataset.inputSurface).toBe("workbench");
+      expect(chatInputOwner).not.toHaveBeenCalled();
+      expect(aside.inert).toBe(false);
+      expect(sourceProps).toHaveBeenLastCalledWith({ workspaceRoot: "/workspace/demo", visible: true });
+      expect(useAppStore.getState().editorTabs[0].content).toBe("retained editor draft");
+    } finally {
+      clearAllOverlayReturnFocus();
+      delete (document as { activeElement?: Element | null }).activeElement;
+      delete (aside as { inert?: boolean }).inert;
+    }
+  });
+
+  it.each<{
+    name: string;
+    optionQuery: string;
+    optionMatcher: RegExp;
+    handoffKey: OverlayFocusHandoffKey;
+    storeFlag: "taskRunnerOpen" | "testExplorerOpen" | "pullRequestsOpen";
+    dialogLabel: string;
+    inputPlaceholder: string;
+    hasCloseButton: boolean;
+  }>([
+    {
+      name: "TaskRunnerModal",
+      optionQuery: "运行工作区任务",
+      optionMatcher: /运行工作区任务/,
+      handoffKey: "taskRunner",
+      storeFlag: "taskRunnerOpen",
+      dialogLabel: "工作区任务",
+      inputPlaceholder: "搜索工作区任务...",
+      hasCloseButton: false,
+    },
+    {
+      name: "TestExplorerModal",
+      optionQuery: "测试资源管理器",
+      optionMatcher: /测试资源管理器/,
+      handoffKey: "testExplorer",
+      storeFlag: "testExplorerOpen",
+      dialogLabel: "测试资源管理器",
+      inputPlaceholder: "搜索测试文件或用例...",
+      hasCloseButton: false,
+    },
+    {
+      name: "PullRequestsModal",
+      optionQuery: "Pull Requests",
+      optionMatcher: /Pull Requests/,
+      handoffKey: "pullRequests",
+      storeFlag: "pullRequestsOpen",
+      dialogLabel: "Pull Requests",
+      inputPlaceholder: "筛选编号、标题、分支或作者...",
+      hasCloseButton: true,
+    },
+  ])("preserves focus handoff across CommandPalette -> $name without flickering the workbench", async (spec) => {
+    clearAllOverlayReturnFocus();
+    const HandoffHarness = () => {
+      const commandPaletteOpen = useAppStore(s => s.commandPaletteOpen);
+      const taskRunnerOpen = useAppStore(s => s.taskRunnerOpen);
+      const testExplorerOpen = useAppStore(s => s.testExplorerOpen);
+      const pullRequestsOpen = useAppStore(s => s.pullRequestsOpen);
+      const setTaskRunnerOpen = useAppStore(s => s.setTaskRunnerOpen);
+      const setTestExplorerOpen = useAppStore(s => s.setTestExplorerOpen);
+      const setPullRequestsOpen = useAppStore(s => s.setPullRequestsOpen);
+      return <>
+        <WorkbenchShell />
+        {commandPaletteOpen && <CommandPalette />}
+        {taskRunnerOpen && <TaskRunnerModal open={taskRunnerOpen} onClose={() => setTaskRunnerOpen(false)} />}
+        {testExplorerOpen && <TestExplorerModal open={testExplorerOpen} onClose={() => setTestExplorerOpen(false)} />}
+        {pullRequestsOpen && <PullRequestsModal open={pullRequestsOpen} onClose={() => setPullRequestsOpen(false)} />}
+      </>;
+    };
+
+    render(<HandoffHarness />);
+    const aside = document.querySelector<HTMLElement>("#workbench-main-chat")!;
+    const composer = screen.getByRole("textbox", { name: "Same MiniCode conversation" }) as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: `${spec.name} handoff draft` } });
+
+    let inertValue = aside.inert;
+    Object.defineProperty(aside, "inert", {
+      configurable: true,
+      get: () => inertValue,
+      set(next: boolean) {
+        inertValue = Boolean(next);
+        aside.toggleAttribute("inert", inertValue);
+        if (inertValue && document.activeElement instanceof HTMLElement && aside.contains(document.activeElement)) {
+          document.activeElement.blur();
+        }
+      },
+    });
+
+    const openTargetFromPalette = async () => {
+      const paletteInput = await screen.findByRole("combobox", { name: "搜索命令或会话" });
+      await waitFor(() => expect(document.activeElement).toBe(paletteInput));
+      sourceProps.mockClear();
+      fireEvent.change(paletteInput, { target: { value: spec.optionQuery } });
+      const option = await screen.findByRole("option", { name: spec.optionMatcher });
+      fireEvent.click(option);
+      expect(useAppStore.getState().commandPaletteOpen).toBe(false);
+      expect(useAppStore.getState()[spec.storeFlag]).toBe(true);
+      // Synchronous same-commit transition: appOverlayOpen must never drop transiently.
+      expect(sourceProps.mock.calls.some(([arg]) => (arg as { visible: boolean }).visible)).toBe(false);
+      await screen.findByRole("dialog", { name: spec.dialogLabel });
+      const modalInput = screen.getByPlaceholderText(spec.inputPlaceholder);
+      await waitFor(() => expect(document.activeElement).toBe(modalInput));
+      return modalInput;
+    };
+
+    try {
+      // 1. Chat composer -> CommandPalette -> modal -> Escape
+      act(() => composer.focus());
+      expect(aside.dataset.inputSurface).toBe("chat");
+      act(() => useAppStore.getState().toggleCommandPalette());
+      const modalInputEsc = await openTargetFromPalette();
+      expect(getOverlayReturnFocus(spec.handoffKey)).toBe(composer);
+      expect(getOverlayReturnFocus("commandPalette")).toBeNull();
+      fireEvent.keyDown(modalInputEsc, { key: "Escape" });
+      expect(useAppStore.getState()[spec.storeFlag]).toBe(false);
+      expect(getOverlayReturnFocus(spec.handoffKey)).toBeNull();
+      expect(document.activeElement).toBe(composer);
+      expect(composer.value).toBe(`${spec.name} handoff draft`);
+      expect(aside.dataset.inputSurface).toBe("chat");
+      expect(sourceProps).toHaveBeenLastCalledWith({ workspaceRoot: "/workspace/demo", visible: true });
+
+      // 2. Chat composer -> CommandPalette -> modal -> backdrop click
+      act(() => useAppStore.getState().toggleCommandPalette());
+      const modalInputBackdrop = await openTargetFromPalette();
+      expect(getOverlayReturnFocus(spec.handoffKey)).toBe(composer);
+      const backdrop = document.querySelector<HTMLElement>(".overlay-backdrop")!;
+      act(() => modalInputBackdrop.blur());
+      fireEvent.click(backdrop);
+      expect(useAppStore.getState()[spec.storeFlag]).toBe(false);
+      expect(getOverlayReturnFocus(spec.handoffKey)).toBeNull();
+      expect(document.activeElement).toBe(composer);
+      expect(aside.dataset.inputSurface).toBe("chat");
+
+      // 3. Close button (when present, e.g. PullRequestsModal)
+      if (spec.hasCloseButton) {
+        act(() => useAppStore.getState().toggleCommandPalette());
+        await openTargetFromPalette();
+        expect(getOverlayReturnFocus(spec.handoffKey)).toBe(composer);
+        fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+        expect(useAppStore.getState()[spec.storeFlag]).toBe(false);
+        expect(getOverlayReturnFocus(spec.handoffKey)).toBeNull();
+        expect(document.activeElement).toBe(composer);
+        expect(aside.dataset.inputSurface).toBe("chat");
+      }
+
+      // 4. Chat composer -> CommandPalette -> modal -> mid-open flip to workbench -> Escape
+      act(() => useAppStore.getState().toggleCommandPalette());
+      const modalInputFlipped = await openTargetFromPalette();
+      expect(getOverlayReturnFocus(spec.handoffKey)).toBe(composer);
+      chatInputOwner.mockClear();
+      aside.dataset.inputSurface = "workbench";
+      fireEvent.keyDown(modalInputFlipped, { key: "Escape" });
+      expect(useAppStore.getState()[spec.storeFlag]).toBe(false);
+      expect(getOverlayReturnFocus(spec.handoffKey)).toBeNull();
+      expect(document.activeElement).not.toBe(composer);
+      expect(aside.dataset.inputSurface).toBe("workbench");
+      expect(chatInputOwner).not.toHaveBeenCalled();
+      expect(aside.inert).toBe(false);
+      expect(sourceProps).toHaveBeenLastCalledWith({ workspaceRoot: "/workspace/demo", visible: true });
+
+      // 5. Workbench focused (stale chat activeElement) -> CommandPalette -> modal -> Escape
+      expect(aside.dataset.inputSurface).toBe("workbench");
+      Object.defineProperty(document, "activeElement", { configurable: true, get: () => composer });
+      act(() => useAppStore.getState().toggleCommandPalette());
+      delete (document as { activeElement?: Element | null }).activeElement;
+      const modalInputWb = await openTargetFromPalette();
+      expect(getOverlayReturnFocus(spec.handoffKey)).toBeNull();
+      chatInputOwner.mockClear();
+      fireEvent.keyDown(modalInputWb, { key: "Escape" });
+      expect(useAppStore.getState()[spec.storeFlag]).toBe(false);
+      expect(getOverlayReturnFocus(spec.handoffKey)).toBeNull();
       expect(document.activeElement).not.toBe(composer);
       expect(aside.dataset.inputSurface).toBe("workbench");
       expect(chatInputOwner).not.toHaveBeenCalled();

@@ -1,6 +1,12 @@
 import { isValidSpotlightReturnFocus } from "./spotlight-store";
 
-export type OverlayFocusHandoffKey = "commandPalette" | "quickOpen" | "fileContentSearch";
+export type OverlayFocusHandoffKey =
+  | "commandPalette"
+  | "quickOpen"
+  | "fileContentSearch"
+  | "taskRunner"
+  | "testExplorer"
+  | "pullRequests";
 
 interface HandoffEntry {
   target: HTMLElement | null;
@@ -11,6 +17,9 @@ const entries: Record<OverlayFocusHandoffKey, HandoffEntry> = {
   commandPalette: { target: null, pending: false },
   quickOpen: { target: null, pending: false },
   fileContentSearch: { target: null, pending: false },
+  taskRunner: { target: null, pending: false },
+  testExplorer: { target: null, pending: false },
+  pullRequests: { target: null, pending: false },
 };
 
 /**
@@ -62,4 +71,7 @@ export function clearAllOverlayReturnFocus(force = true): void {
   clearOverlayReturnFocus("commandPalette", force);
   clearOverlayReturnFocus("quickOpen", force);
   clearOverlayReturnFocus("fileContentSearch", force);
+  clearOverlayReturnFocus("taskRunner", force);
+  clearOverlayReturnFocus("testExplorer", force);
+  clearOverlayReturnFocus("pullRequests", force);
 }
