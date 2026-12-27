@@ -159,6 +159,7 @@ def test_seatbelt_managed_network_unix_socket_rules(tmp_path: Path) -> None:
     assert "(allow system-socket (socket-domain AF_UNIX))" in allow_all_profile
     assert "(allow network-outbound (remote unix-socket))" in allow_all_profile
     assert "(allow network-bind (local unix-socket))" in allow_all_profile
+    assert "(allow network-inbound (local unix-socket))" not in allow_all_profile
 
     allowlist_policy = replace(
         SandboxPolicy.workspace_default(tmp_path),
@@ -177,9 +178,11 @@ def test_seatbelt_managed_network_unix_socket_rules(tmp_path: Path) -> None:
     assert "(allow system-socket (socket-domain AF_UNIX))" in allowlist_profile
     assert f'(allow network-outbound (remote unix-socket (subpath "{resolved_dir}")))' in allowlist_profile
     assert f'(allow network-bind (local unix-socket (subpath "{resolved_dir}")))' in allowlist_profile
+    assert f'(allow network-inbound (local unix-socket (subpath "{resolved_dir}")))' not in allowlist_profile
     assert "relative/ignored.sock" not in allowlist_profile
     assert "path-literal" not in allowlist_profile
-    assert allowlist_profile.count(f'(subpath "{resolved_dir}")') == 3
+    # Upstream seatbelt.rs:283-302 emits network-bind + network-outbound (2 rules).
+    assert allowlist_profile.count(f'(subpath "{resolved_dir}")') == 2
 
     only_relative_policy = replace(
         SandboxPolicy.workspace_default(tmp_path),

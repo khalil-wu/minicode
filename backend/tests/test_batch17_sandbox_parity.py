@@ -212,9 +212,15 @@ def test_seatbelt_real_sandbox_check_network_mach_services_and_sysctl(allow_netw
             "    rc = lib.sandbox_check(pid, b'mach-lookup', 2 | no_report, ctypes.c_char_p(svc))\n"
             "    assert rc >= 0, f'mach sandbox_check failed for {svc}: {rc}'\n"
             "    return rc == 0\n"
+            # Under :minimal (include_minimal=True), upstream
+            # seatbelt_read_only_platform_defaults.sbpl:118,128,130 grants
+            # dirhelper, opendirectoryd.membership, and trustd.agent offline,
+            # while the remaining 3 network services stay gated on network access.
+            "minimal_offline = ('com.apple.bsd.dirhelper', 'com.apple.system.opendirectoryd.membership', 'com.apple.trustd.agent')\n"
             f"for svc in {_NETWORK_ONLY_MACH_SERVICES!r}:\n"
             "    got = mach_allowed(svc.encode('ascii'))\n"
-            f"    assert got is {allow_network!r}, f'{{svc}} got={{got}} expected={allow_network}'\n"
+            f"    expected = True if ({allow_network!r} or svc in minimal_offline) else False\n"
+            "    assert got is expected, f'{svc} got={got} expected={expected}'\n"
             # sysctl-read: allowed entry succeeds, non-allowlisted entry fails with EPERM.
             "def sysctl_by_name(name):\n"
             "    size = ctypes.c_size_t(0)\n"

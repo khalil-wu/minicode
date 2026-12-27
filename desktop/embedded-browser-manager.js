@@ -4371,9 +4371,13 @@ function attachViewEvents(entry) {
     } };
   });
 
-  webContents.on("will-navigate", (event, url, _isInPlace, isMainFrame) => {
-    const mainFrame = typeof isMainFrame === "boolean" ? isMainFrame : event?.isMainFrame !== false;
-    const targetUrl = typeof url === "string" ? url : event?.url || "";
+  // Electron 43.8.6 electron.d.ts:17735 guarantees Event<WebContentsWillNavigateEventParams>
+  // (event.url, event.isMainFrame); args 2..6 are @deprecated.
+  // Keep `!== false` for undefined event.isMainFrame until legacy emits in
+  // desktop/browser-lifecycle-audit.test.js (lines 572, 2166, 2171) are migrated.
+  webContents.on("will-navigate", (event, url) => {
+    const mainFrame = event?.isMainFrame !== false;
+    const targetUrl = typeof event?.url === "string" ? event.url : (typeof url === "string" ? url : "");
     if (mainFrame && isConnectorOAuthCallbackUrl(targetUrl)) {
       event.preventDefault();
       if (typeof onDeepLink === "function") {
@@ -4404,10 +4408,13 @@ function attachViewEvents(entry) {
       emit(entry, "error", { error: browserText("Blocked automatic cross-site redirect without user activation.", "已阻止未经用户交互的跨站自动重定向。") });
     }
   });
-  webContents.on("will-redirect", (event, url, _isInPlace, isMainFrame) => {
-    const mainFrame = typeof isMainFrame === "boolean" ? isMainFrame : event?.isMainFrame !== false;
+  // Upstream app.asar:.vite/build/early-bootstrap-601-123723b3f74b8be0.js @4454975 (b):
+  // Electron 43.8.6 electron.d.ts:17866 guarantees Event<WebContentsWillRedirectEventParams>
+  // (event.url, event.isMainFrame); args 2..6 are @deprecated.
+  webContents.on("will-redirect", (event, url) => {
+    const mainFrame = Boolean(event?.isMainFrame);
     if (!mainFrame) return;
-    const targetUrl = typeof url === "string" ? url : event?.url || "";
+    const targetUrl = typeof event?.url === "string" ? event.url : (typeof url === "string" ? url : "");
     if (isConnectorOAuthCallbackUrl(targetUrl)) {
       event.preventDefault();
       if (typeof onDeepLink === "function") {

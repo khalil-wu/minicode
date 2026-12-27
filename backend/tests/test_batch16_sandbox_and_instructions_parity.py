@@ -179,11 +179,13 @@ def test_seatbelt_tls_trust_and_network_policy_follow_network_mode(tmp_path: Pat
     assert '(allow network-outbound (remote ip "localhost:*"))' in local_bind
     assert '(global-name "com.apple.TrustEvaluationAgent")' in local_bind
 
-    # Full network enabled: yes TrustEvaluationAgent and network policy.
+    # Full network enabled: outbound/inbound (not network*), TrustEvaluationAgent, and network policy.
     full_net = _seatbelt_profile(
         _restricted_read_policy(tmp_path, allow_network=True), daemon_socket_dirs=()
     )
-    assert "(allow network*)" in full_net
+    assert "(allow network*)" not in full_net
+    assert "(allow network-outbound)" in full_net
+    assert "(allow network-inbound)" in full_net
     assert '(global-name "com.apple.TrustEvaluationAgent")' in full_net
     assert "(socket-domain AF_SYSTEM)" in full_net
 

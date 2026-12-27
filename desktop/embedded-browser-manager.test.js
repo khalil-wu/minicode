@@ -1711,24 +1711,30 @@ test("W11DESK-06: embedded browser main-frame will-navigate and will-redirect in
   // 1. Main-frame will-navigate intercepts connector/oauth_callback
   const navUrl = "minicode://connector/oauth_callback?code=c123&state=s456&returnTo=%2Fsettings%2Fconnectors";
   let navPrevented = false;
-  createdContents.emit("will-navigate", { preventDefault() { navPrevented = true; } }, navUrl);
+  createdContents.emit("will-navigate", { url: navUrl, isMainFrame: true, preventDefault() { navPrevented = true; } }, "https://ignored.example/");
   assert.equal(navPrevented, true);
   assert.equal(interceptedDeepLinks.length, 1);
   assert.equal(interceptedDeepLinks[0].url, navUrl);
   assert.equal(interceptedDeepLinks[0].win, fakeWin);
 
-  // 2. Main-frame will-redirect intercepts connector/oauth_callback
+  // 2. Main-frame will-redirect intercepts connector/oauth_callback (Electron 43 event.url & event.isMainFrame)
   const redirUrl = "minicode://connector/oauth_callback?code=c789&state=s000&returnTo=https%3A%2F%2Fdocs.example%2Fdone";
   let redirPrevented = false;
-  createdContents.emit("will-redirect", { preventDefault() { redirPrevented = true; } }, redirUrl, false, true);
+  createdContents.emit("will-redirect", { url: redirUrl, isMainFrame: true, preventDefault() { redirPrevented = true; } }, "https://ignored.example/", false, false);
   assert.equal(redirPrevented, true);
   assert.equal(interceptedDeepLinks.length, 2);
   assert.equal(interceptedDeepLinks[1].url, redirUrl);
 
-  // 3. Sub-frame will-redirect is ignored (not intercepted as top-level OAuth callback)
+  // 3. Sub-frame will-redirect is ignored even when legacy 4th arg is true
   let subPrevented = false;
-  createdContents.emit("will-redirect", { preventDefault() { subPrevented = true; } }, redirUrl, false, false);
+  createdContents.emit("will-redirect", { url: redirUrl, isMainFrame: false, preventDefault() { subPrevented = true; } }, redirUrl, false, true);
   assert.equal(subPrevented, false);
+  assert.equal(interceptedDeepLinks.length, 2);
+
+  // 4. Legacy 4-arg will-redirect without event.isMainFrame is ignored
+  let legacyPrevented = false;
+  createdContents.emit("will-redirect", { url: redirUrl, preventDefault() { legacyPrevented = true; } }, redirUrl, false, true);
+  assert.equal(legacyPrevented, false);
   assert.equal(interceptedDeepLinks.length, 2);
 
   // No browser error banner was emitted for valid OAuth callbacks.

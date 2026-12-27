@@ -98,4 +98,17 @@ describe("FileViewerCsvPreview", () => {
     fireEvent.click(screen.getByRole("button", { name: "Raw text" }));
     expect(onShowRaw).toHaveBeenCalledTimes(1);
   });
+
+  it("preserves intermediate all-empty rows, untrimmed headers, and Column N fallback for empty headers", () => {
+    const csv = ['"  item  ",,qty', "Apple,a,1", "", "Banana,b,2", ""].join("\n");
+    render(<FileViewerCsvPreview content={csv} delimiter="," onShowRaw={vi.fn()} />);
+
+    expect(screen.getByText("3 / 3 rows · 3 columns")).toBeTruthy();
+    const itemBtn = screen.getByRole("button", { name: "Sort by item" });
+    expect(itemBtn.getAttribute("aria-label")).toBe("Sort by   item  ");
+    expect(itemBtn.textContent).toBe("  item  ");
+    expect(screen.getByRole("button", { name: "Sort by Column 2" })).toBeTruthy();
+    expect(readColumnValues(1)).toEqual(["Apple", "", "Banana"]);
+    expect(readColumnValues(3)).toEqual(["1", "", "2"]);
+  });
 });

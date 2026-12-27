@@ -2213,4 +2213,119 @@ describe("artifact-session-client rollback and whitespace parity", () => {
     expect(cells.D22?.computed).toBe(1.01);
     expect(cells.D23?.computed).toBe(0);
   });
+
+  it("supports invariant text collation, & concatenation operator, error literals, and concat length limit", () => {
+    const workbook: SpreadsheetArtifactState = {
+      activeSheetId: "sheet-1",
+      sheets: [
+        {
+          id: "sheet-1",
+          name: "Sheet1",
+          cells: {
+            A1: { value: "hello", formula: null, computed: "hello", style: null },
+            A2: { value: 42, formula: null, computed: 42, style: null },
+            A3: { value: true, formula: null, computed: true, style: null },
+            A4: { value: false, formula: null, computed: false, style: null },
+            A5: { value: "a".repeat(20_000), formula: null, computed: null, style: null },
+            B1: { value: null, formula: '="I"="i"', computed: null, style: null },
+            B2: { value: null, formula: '="İ"="i"', computed: null, style: null },
+            B3: { value: null, formula: '="I"="ı"', computed: null, style: null },
+            B4: { value: null, formula: '="é"="É"', computed: null, style: null },
+            B5: { value: null, formula: '="e"="é"', computed: null, style: null },
+            B6: { value: null, formula: '="cafe"="café"', computed: null, style: null },
+            B7: { value: null, formula: '="é"<"f"', computed: null, style: null },
+            B8: { value: null, formula: '="z">"ä"', computed: null, style: null },
+            B9: { value: null, formula: '="ö"<"z"', computed: null, style: null },
+            C1: { value: null, formula: '="a"&"b"', computed: null, style: null },
+            C2: { value: null, formula: "=1&2", computed: null, style: null },
+            C3: { value: null, formula: '=TRUE&"!"', computed: null, style: null },
+            C4: { value: null, formula: '=FALSE&"!"', computed: null, style: null },
+            C5: { value: null, formula: '=Z99&"x"', computed: null, style: null },
+            C6: { value: null, formula: '="x"&Z99', computed: null, style: null },
+            C7: { value: null, formula: "=Z99&Z98", computed: null, style: null },
+            C8: { value: null, formula: '=(Z99)&"x"', computed: null, style: null },
+            C9: { value: null, formula: '=#DIV/0!&"x"', computed: null, style: null },
+            C10: { value: null, formula: '="x"&#REF!', computed: null, style: null },
+            C11: { value: null, formula: '=(1/0)&"x"', computed: null, style: null },
+            C12: { value: null, formula: '=A1&"-"&A2&"-"&A3&"-"&A4', computed: null, style: null },
+            C13: { value: null, formula: "=1+2&3", computed: null, style: null },
+            C14: { value: null, formula: "=1&2+3", computed: null, style: null },
+            C15: { value: null, formula: "=(1&2)+3", computed: null, style: null },
+            C16: { value: null, formula: '="a"&"b"="ab"', computed: null, style: null },
+            C17: { value: null, formula: '=1&2="12"', computed: null, style: null },
+            C18: { value: null, formula: "=1&2=12", computed: null, style: null },
+            C19: { value: null, formula: '=Sheet2!A1&":"&Sheet2!Z99&"ok"', computed: null, style: null },
+            C20: { value: null, formula: '=IF(TRUE,"ok",#DIV/0!)', computed: null, style: null },
+            C21: { value: null, formula: '=IF(FALSE,"ok",#div/0!&"x")', computed: null, style: null },
+            C22: { value: null, formula: '=IF(TRUE,1,"a"&)', computed: null, style: null },
+            C23: { value: null, formula: "=A5&A5", computed: null, style: null },
+            C24: { value: null, formula: '="a"&&"b"', computed: null, style: null },
+            C25: { value: null, formula: "=#DIV/0!=#DIV/0!", computed: null, style: null },
+            C26: { value: null, formula: '=#N/A&"x"', computed: null, style: null },
+            C27: { value: null, formula: "=#REF!A1", computed: null, style: null },
+            C28: { value: null, formula: '="a=b"&"=c"', computed: null, style: null },
+            C29: { value: null, formula: '=IF(TRUE,#DIV/0!&"x","ok")', computed: null, style: null },
+            C30: { value: null, formula: '=IF(#DIV/0!&"x","a","b")', computed: null, style: null },
+            C31: { value: null, formula: '=IF(FALSE,"ok",#DIV/0!&)', computed: null, style: null },
+          },
+          charts: [],
+          objects: [],
+        },
+        {
+          id: "sheet-2",
+          name: "Sheet2",
+          cells: {
+            A1: { value: "S2", formula: null, computed: "S2", style: null },
+          },
+          charts: [],
+          objects: [],
+        },
+      ],
+    };
+
+    evaluateWorkbookFormulas(workbook);
+    const cells = workbook.sheets[0].cells;
+
+    expect(cells.B1?.computed).toBe(true);
+    expect(cells.B2?.computed).toBe(false);
+    expect(cells.B3?.computed).toBe(false);
+    expect(cells.B4?.computed).toBe(true);
+    expect(cells.B5?.computed).toBe(false);
+    expect(cells.B6?.computed).toBe(false);
+    expect(cells.B7?.computed).toBe(true);
+    expect(cells.B8?.computed).toBe(true);
+    expect(cells.B9?.computed).toBe(true);
+
+    expect(cells.C1?.computed).toBe("ab");
+    expect(cells.C2?.computed).toBe("12");
+    expect(cells.C3?.computed).toBe("TRUE!");
+    expect(cells.C4?.computed).toBe("FALSE!");
+    expect(cells.C5?.computed).toBe("x");
+    expect(cells.C6?.computed).toBe("x");
+    expect(cells.C7?.computed).toBe("");
+    expect(cells.C8?.computed).toBe("x");
+    expect(cells.C9?.computed).toBe("#DIV/0!");
+    expect(cells.C10?.computed).toBe("#REF!");
+    expect(cells.C11?.computed).toBe("#DIV/0!");
+    expect(cells.C12?.computed).toBe("hello-42-TRUE-FALSE");
+    expect(cells.C13?.computed).toBe("33");
+    expect(cells.C14?.computed).toBe("15");
+    expect(cells.C15?.computed).toBe(15);
+    expect(cells.C16?.computed).toBe(true);
+    expect(cells.C17?.computed).toBe(true);
+    expect(cells.C18?.computed).toBe(false);
+    expect(cells.C19?.computed).toBe("S2:ok");
+    expect(cells.C20?.computed).toBe("ok");
+    expect(cells.C21?.computed).toBe("#DIV/0!");
+    expect(cells.C22?.computed).toBe("#ERROR!");
+    expect(cells.C23?.computed).toBe("#LIMIT!");
+    expect(cells.C24?.computed).toBe("#ERROR!");
+    expect(cells.C25?.computed).toBe("#DIV/0!");
+    expect(cells.C26?.computed).toBe("#N/A");
+    expect(cells.C27?.computed).toBe("#ERROR!");
+    expect(cells.C28?.computed).toBe("a=b=c");
+    expect(cells.C29?.computed).toBe("#DIV/0!");
+    expect(cells.C30?.computed).toBe("#DIV/0!");
+    expect(cells.C31?.computed).toBe("#ERROR!");
+  });
 });

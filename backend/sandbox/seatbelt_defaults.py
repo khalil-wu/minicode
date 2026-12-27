@@ -1,33 +1,10 @@
 """Codex system runtime rules for the macOS ``:minimal`` profile."""
 
-MACOS_MACH_LOOKUP_DEFAULTS = r"""; Allow IPC to core directory, logging, and system agents.
+# codex-rs/sandboxing/src/seatbelt_base_policy.sbpl:91,104
+MACOS_MACH_LOOKUP_DEFAULTS = r"""; Allow IPC to base system agents required in every Seatbelt profile.
 (allow mach-lookup
-  (global-name "com.apple.CoreServices.coreservicesd")
-  (global-name "com.apple.DiskArbitration.diskarbitrationd")
-  (global-name "com.apple.FSEvents")
   (global-name "com.apple.PowerManagement.control")
-  (global-name "com.apple.analyticsd")
-  (global-name "com.apple.analyticsd.messagetracer")
-  (global-name "com.apple.appsleep")
-  (global-name "com.apple.audio.AudioComponentRegistrar")
-  (global-name "com.apple.audio.audiohald")
-  (global-name "com.apple.audio.systemsoundserver")
-  (global-name "com.apple.coreservices.launchservicesd")
-  (global-name "com.apple.diagnosticd")
-  (global-name "com.apple.distributed_notifications@Uv3")
-  (global-name "com.apple.dt.automationmode.reader")
-  (global-name "com.apple.espd")
-  (global-name "com.apple.logd")
-  (global-name "com.apple.logd.events")
-  (global-name "com.apple.lsd.mapdb")
-  (global-name "com.apple.secinitd")
-  (global-name "com.apple.securityd.xpc")
-  (global-name "com.apple.system.DirectoryService.libinfo_v1")
-  (global-name "com.apple.system.logger")
-  (global-name "com.apple.system.notification_center")
-  (global-name "com.apple.system.opendirectoryd.libinfo")
-  (global-name "com.apple.trustd")
-  (global-name "com.apple.xpc.activity.unmanaged"))
+  (global-name "com.apple.system.opendirectoryd.libinfo"))
 """
 
 # codex-rs/sandboxing/src/seatbelt_base_policy.sbpl:23-77
@@ -227,6 +204,30 @@ MACOS_READ_ONLY_PLATFORM_DEFAULTS = r"""; macOS platform defaults included when 
 ; Some processes read /var metadata during startup.
 (allow file-read-metadata (subpath "/var"))
 (allow file-read-metadata (subpath "/private/var"))
+
+; Allow IPC to analytics, logging, trust, and other system agents.
+; codex-rs/sandboxing/src/seatbelt_read_only_platform_defaults.sbpl:115-131,145-146
+; (PowerManagement.control and opendirectoryd.libinfo live in MACOS_MACH_LOOKUP_DEFAULTS.)
+(allow mach-lookup
+  (global-name "com.apple.analyticsd")
+  (global-name "com.apple.analyticsd.messagetracer")
+  (global-name "com.apple.appsleep")
+  (global-name "com.apple.audio.AudioComponentRegistrar")
+  (global-name "com.apple.audio.audiohald")
+  (global-name "com.apple.bsd.dirhelper")
+  (global-name "com.apple.diagnosticd")
+  (global-name "com.apple.dt.automationmode.reader")
+  (global-name "com.apple.espd")
+  (global-name "com.apple.logd")
+  (global-name "com.apple.logd.events")
+  (global-name "com.apple.secinitd")
+  (global-name "com.apple.system.DirectoryService.libinfo_v1")
+  (global-name "com.apple.system.logger")
+  (global-name "com.apple.system.notification_center")
+  (global-name "com.apple.system.opendirectoryd.membership")
+  (global-name "com.apple.trustd")
+  (global-name "com.apple.trustd.agent")
+  (global-name "com.apple.xpc.activity.unmanaged"))
 
 ; Allow IPC to the syslog socket for logging.
 (allow network-outbound (literal "/private/var/run/syslog"))

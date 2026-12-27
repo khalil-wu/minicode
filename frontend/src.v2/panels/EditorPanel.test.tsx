@@ -1815,8 +1815,27 @@ describe("EditorPanel", () => {
       try {
         document.documentElement.removeAttribute("data-theme");
         expect(getComputedStyle(capsule).boxShadow).toBe("var(--codex-shadow-viewer-surface)");
+        // Self-matching controlSurface: ancestor data-theme="dark" must not trigger the dark override directly.
         container.setAttribute("data-theme", "dark");
+        expect(getComputedStyle(capsule).boxShadow).toBe("var(--codex-shadow-viewer-surface)");
+        // Nested dark -> light regression: capsule inside light wrapper (and explicit light) keeps viewer surface shadow.
+        const nestedLight = document.createElement("div");
+        nestedLight.setAttribute("data-theme", "light");
+        const nestedCapsule = document.createElement("div");
+        nestedCapsule.className = "mc-editor-breadcrumb-capsule";
+        nestedLight.appendChild(nestedCapsule);
+        container.appendChild(nestedLight);
+        try {
+          expect(getComputedStyle(nestedCapsule).boxShadow).toBe("var(--codex-shadow-viewer-surface)");
+          nestedCapsule.setAttribute("data-theme", "light");
+          expect(getComputedStyle(nestedCapsule).boxShadow).toBe("var(--codex-shadow-viewer-surface)");
+        } finally {
+          nestedLight.remove();
+        }
+        // Self-matching [data-theme="dark"] on the capsule applies the dark ring override.
+        capsule.setAttribute("data-theme", "dark");
         expect(getComputedStyle(capsule).boxShadow).toBe("0 0 0 var(--hairline-width) var(--codex-border-default), var(--codex-shadow-xl-spread)");
+        capsule.removeAttribute("data-theme");
         container.removeAttribute("data-theme");
       } finally {
         if (prevRootTheme === null) document.documentElement.removeAttribute("data-theme");

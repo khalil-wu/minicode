@@ -1966,3 +1966,107 @@ test("host XLSX Batch 21 parity: reject single-quoted literals, case-insensitive
   assert.equal(cells.D22?.computed, 1.01);
   assert.equal(cells.D23?.computed, 0);
 });
+
+test("Batch 22 W6: invariant text collation, & concatenation operator, error literals, and concat length limit", (t) => {
+  const host = createArtifactSessionHost();
+  t.after(() => host.dispose());
+
+  const created = host.createSession({ artifactType: "spreadsheet", title: "B22 W6" });
+  const applied = host.applyOps({
+    sessionId: created.sessionId,
+    ops: [
+      { type: "sheet.add", sheetId: "sheet-2", name: "Sheet2" },
+      { type: "cell.set", sheetId: "sheet-2", cell: "A1", value: "S2" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A1", value: "hello" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A2", value: 42 },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A3", value: true },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A4", value: false },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A5", value: "a".repeat(20_000) },
+      // 1. Invariant en-US accent-sensitive collation (independent of tr-TR / sv-SE host locales)
+      { type: "cell.set", sheetId: "sheet-1", cell: "B1", formula: '="I"="i"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B2", formula: '="İ"="i"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B3", formula: '="I"="ı"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B4", formula: '="é"="É"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B5", formula: '="e"="é"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B6", formula: '="cafe"="café"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B7", formula: '="é"<"f"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B8", formula: '="z">"ä"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B9", formula: '="ö"<"z"' },
+      // 2. Excel & string concatenation operator, coercion, precedence, and error propagation
+      { type: "cell.set", sheetId: "sheet-1", cell: "C1", formula: '="a"&"b"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C2", formula: "=1&2" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C3", formula: '=TRUE&"!"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C4", formula: '=FALSE&"!"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C5", formula: '=Z99&"x"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C6", formula: '="x"&Z99' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C7", formula: "=Z99&Z98" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C8", formula: '=(Z99)&"x"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C9", formula: '=#DIV/0!&"x"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C10", formula: '="x"&#REF!' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C11", formula: '=(1/0)&"x"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C12", formula: '=A1&"-"&A2&"-"&A3&"-"&A4' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C13", formula: "=1+2&3" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C14", formula: "=1&2+3" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C15", formula: "=(1&2)+3" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C16", formula: '="a"&"b"="ab"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C17", formula: '=1&2="12"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C18", formula: "=1&2=12" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C19", formula: '=Sheet2!A1&":"&Sheet2!Z99&"ok"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C20", formula: '=IF(TRUE,"ok",#DIV/0!)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C21", formula: '=IF(FALSE,"ok",#div/0!&"x")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C22", formula: '=IF(TRUE,1,"a"&)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C23", formula: '=A5&A5' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C24", formula: '="a"&&"b"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C25", formula: "=#DIV/0!=#DIV/0!" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C26", formula: '=#N/A&"x"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C27", formula: "=#REF!A1" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C28", formula: '="a=b"&"=c"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C29", formula: '=IF(TRUE,#DIV/0!&"x","ok")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C30", formula: '=IF(#DIV/0!&"x","a","b")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C31", formula: '=IF(FALSE,"ok",#DIV/0!&)' },
+    ],
+  });
+  const cells = applied.snapshot.state.sheets[0].cells;
+
+  assert.equal(cells.B1?.computed, true);
+  assert.equal(cells.B2?.computed, false);
+  assert.equal(cells.B3?.computed, false);
+  assert.equal(cells.B4?.computed, true);
+  assert.equal(cells.B5?.computed, false);
+  assert.equal(cells.B6?.computed, false);
+  assert.equal(cells.B7?.computed, true);
+  assert.equal(cells.B8?.computed, true);
+  assert.equal(cells.B9?.computed, true);
+
+  assert.equal(cells.C1?.computed, "ab");
+  assert.equal(cells.C2?.computed, "12");
+  assert.equal(cells.C3?.computed, "TRUE!");
+  assert.equal(cells.C4?.computed, "FALSE!");
+  assert.equal(cells.C5?.computed, "x");
+  assert.equal(cells.C6?.computed, "x");
+  assert.equal(cells.C7?.computed, "");
+  assert.equal(cells.C8?.computed, "x");
+  assert.equal(cells.C9?.computed, "#DIV/0!");
+  assert.equal(cells.C10?.computed, "#REF!");
+  assert.equal(cells.C11?.computed, "#DIV/0!");
+  assert.equal(cells.C12?.computed, "hello-42-TRUE-FALSE");
+  assert.equal(cells.C13?.computed, "33");
+  assert.equal(cells.C14?.computed, "15");
+  assert.equal(cells.C15?.computed, 15);
+  assert.equal(cells.C16?.computed, true);
+  assert.equal(cells.C17?.computed, true);
+  assert.equal(cells.C18?.computed, false);
+  assert.equal(cells.C19?.computed, "S2:ok");
+  assert.equal(cells.C20?.computed, "ok");
+  assert.equal(cells.C21?.computed, "#DIV/0!");
+  assert.equal(cells.C22?.computed, "#ERROR!");
+  assert.equal(cells.C23?.computed, "#LIMIT!");
+  assert.equal(cells.C24?.computed, "#ERROR!");
+  assert.equal(cells.C25?.computed, "#DIV/0!");
+  assert.equal(cells.C26?.computed, "#N/A");
+  assert.equal(cells.C27?.computed, "#ERROR!");
+  assert.equal(cells.C28?.computed, "a=b=c");
+  assert.equal(cells.C29?.computed, "#DIV/0!");
+  assert.equal(cells.C30?.computed, "#DIV/0!");
+  assert.equal(cells.C31?.computed, "#ERROR!");
+});

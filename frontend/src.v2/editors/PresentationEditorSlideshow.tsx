@@ -69,7 +69,11 @@ export function PresentationEditorSlideshow({
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || isImeComposingEvent(event)) return;
+      if (isImeComposingEvent(event)) {
+        if (event.key === "Escape") event.stopPropagation();
+        return;
+      }
+      if (event.defaultPrevented) return;
       if (event.key === "Escape") {
         const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
         if (

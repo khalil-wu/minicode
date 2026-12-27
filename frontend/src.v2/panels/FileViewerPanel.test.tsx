@@ -1995,7 +1995,7 @@ it("applies the dark controlSurface override only to .mc-file-view-mode and keep
       shadows.set(rule.selector.replace(/\s+/g, " ").trim(), decl.value.trim());
     });
   });
-  expect(shadows.get(":where([data-theme=\"dark\"]) .mc-file-view-mode")).toBe(
+  expect(shadows.get(".mc-file-view-mode:where([data-theme=\"dark\"])")).toBe(
     "0 0 0 var(--hairline-width) var(--codex-border-default), var(--codex-shadow-xl-spread)",
   );
   expect(shadows.get(".mc-file-view-mode-group::before")).toBe("var(--codex-shadow-viewer-surface)");
@@ -2010,7 +2010,12 @@ it("applies the dark controlSurface override only to .mc-file-view-mode and keep
   const groupedBtn = document.createElement("button");
   groupedBtn.className = "mc-file-view-mode";
   group.appendChild(groupedBtn);
-  host.append(btn, group);
+  const nestedLight = document.createElement("div");
+  nestedLight.setAttribute("data-theme", "light");
+  const nestedLightBtn = document.createElement("button");
+  nestedLightBtn.className = "mc-file-view-mode";
+  nestedLight.appendChild(nestedLightBtn);
+  host.append(btn, group, nestedLight);
   const prevRootTheme = document.documentElement.getAttribute("data-theme");
   document.documentElement.removeAttribute("data-theme");
   document.head.appendChild(style);
@@ -2018,7 +2023,15 @@ it("applies the dark controlSurface override only to .mc-file-view-mode and keep
   try {
     expect(getComputedStyle(btn).boxShadow).toBe("var(--codex-shadow-viewer-surface)");
     expect(getComputedStyle(groupedBtn).boxShadow).toBe("none");
+    // Self-matching controlSurface: ancestor data-theme="dark" must not trigger the dark override directly.
     host.setAttribute("data-theme", "dark");
+    expect(getComputedStyle(btn).boxShadow).toBe("var(--codex-shadow-viewer-surface)");
+    expect(getComputedStyle(nestedLightBtn).boxShadow).toBe("var(--codex-shadow-viewer-surface)");
+    // Nested dark -> light with explicit data-theme="light" on the control also stays on --codex-shadow-viewer-surface.
+    nestedLightBtn.setAttribute("data-theme", "light");
+    expect(getComputedStyle(nestedLightBtn).boxShadow).toBe("var(--codex-shadow-viewer-surface)");
+    // Self-matching [data-theme="dark"] on the control applies the dark ring override.
+    btn.setAttribute("data-theme", "dark");
     expect(getComputedStyle(btn).boxShadow).toBe(
       "0 0 0 var(--hairline-width) var(--codex-border-default), var(--codex-shadow-xl-spread)",
     );

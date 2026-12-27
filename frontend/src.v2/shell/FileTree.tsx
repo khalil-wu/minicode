@@ -300,6 +300,7 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
     setInlineCreateDraft("");
     submittingCreateRef.current = false;
     const raf = window.requestAnimationFrame(() => {
+      if (hasActiveFocusTrap()) return;
       inlineCreateInputRef.current?.focus();
     });
     return () => window.cancelAnimationFrame(raf);
@@ -996,7 +997,11 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
   useLayoutEffect(syncTreeTabStops, [syncTreeTabStops, tree, expandedPaths, searchResults, query, activeEditorPath, loading]);
 
   const navigateTree = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (event.defaultPrevented || isImeComposingEvent(event)) return;
+    if (isImeComposingEvent(event)) {
+      if (event.key === "Escape") event.stopPropagation();
+      return;
+    }
+    if (event.defaultPrevented) return;
     if (event.target instanceof HTMLElement && (event.target.tagName === "INPUT" || event.target.tagName === "TEXTAREA")) return;
     const current = (event.target as HTMLElement).closest<HTMLElement>('[role="treeitem"]');
     if (event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "n" && query.trim().length === 0 && workingDirectory) {

@@ -1061,6 +1061,11 @@ def _build_thread_settings_snapshot(
     }
 
 
+# Matches handle_initialize userAgent version (service.py:5814-5816).
+# NOTE: pyproject.toml currently declares 0.2.4; unifying the two is tracked separately.
+_APP_SERVER_CLI_VERSION = "0.1.0"
+
+
 def _serialize_thread(
     summary_or_record: Any,
     *,
@@ -1073,6 +1078,7 @@ def _serialize_thread(
     selection = dict(getattr(summary_or_record, "model_selection", {}) or {})
     provider = str(selection.get("provider") or "").strip()
     model = str(selection.get("model") or "").strip()
+    reasoning_effort = str(selection.get("reasoning_effort") or "").strip() or None
     name = _extract_thread_name(summary_or_record)
     preview = preview_override if preview_override is not None else _extract_thread_preview(summary_or_record)
     updated_sec = _to_unix_sec(getattr(summary_or_record, "updated_at", None))
@@ -1080,8 +1086,17 @@ def _serialize_thread(
     parent = str(getattr(summary_or_record, "parent_conversation_id", "") or "").strip() or None
     is_fork = getattr(summary_or_record, "branch_kind", "") == "fork"
     spawned = parent and not is_fork and _thread_source_matches_kinds(summary_or_record, {"subAgentThreadSpawn"})
+    raw_cli_version = getattr(summary_or_record, "cli_version", None)
+    raw_originator = getattr(summary_or_record, "originator", None)
+    raw_agent_nickname = getattr(summary_or_record, "agent_nickname", None)
+    raw_agent_role = getattr(summary_or_record, "agent_role", None)
+    # codex-rs app-server-protocol/src/protocol/v2/thread_data.rs:205-299 &
+    # thread_processor.rs:6740-6815: zero skip_serializing_if on Thread; every
+    # upstream field (including nullable fields) is emitted unconditionally.
     payload: dict[str, Any] = {
         "id": str(summary_or_record.id),
+        "environments": None,
+        "extra": None,
         "sessionId": str(summary_or_record.id),
         # Local list summaries omit the fork source. A stored thread exposes its immediate source.
         "forkedFromId": parent if is_fork and not isinstance(summary_or_record, ConversationSummary) else None,
@@ -1097,14 +1112,21 @@ def _serialize_thread(
         "createdAt": _to_unix_sec(getattr(summary_or_record, "created_at", None)),
         "updatedAt": updated_sec,
         "recencyAt": _to_unix_sec(recency_raw) or updated_sec,
+        "status": {"type": "active", "activeFlags": []} if active_turn_ids else {"type": "notLoaded"},
+        "path": None,
+        "cliVersion": raw_cli_version if isinstance(raw_cli_version, str) and raw_cli_version else _APP_SERVER_CLI_VERSION,
+        "originator": raw_originator if isinstance(raw_originator, str) and raw_originator else None,
+        "source": session_source(summary_or_record, lambda _id: None),
+        "canAcceptDirectInput": None,
+        "agentNickname": raw_agent_nickname if isinstance(raw_agent_nickname, str) and raw_agent_nickname else None,
+        "agentRole": raw_agent_role if isinstance(raw_agent_role, str) and raw_agent_role else None,
+        "modelProvider": provider,
+        "model": model or None,
+        "reasoningEffort": reasoning_effort,
         "archived": bool(getattr(summary_or_record, "archived", False)),
         "permissionMode": str(getattr(summary_or_record, "permission_mode", "confirm") or "confirm"),
         "modelSelection": selection,
     }
-    if provider:
-        payload["modelProvider"] = provider
-    if model:
-        payload["model"] = model
     snapshot = getattr(summary_or_record, "context_snapshot", None)
     policy = snapshot.get("app_server_policy") if isinstance(snapshot, dict) else None
     if isinstance(policy, dict):
@@ -7133,6 +7155,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 )
         thread["environments"] = copy.deepcopy(settings["environments"])
         thread["status"] = copy.deepcopy(self._thread_status_cache.get(record.id, {"type": "idle"}))
+        # codex-rs thread_processor.rs:6982, 6995-6998 (build_thread_from_snapshot).
+        thread["reasoningEffort"] = settings["effort"]
+        thread["canAcceptDirectInput"] = (
+            True if session_source_kind(record) != "subAgentThreadSpawn" else None
+        )
         if record.ephemeral:
             thread.update(path=None, name=None)
         response = _build_thread_lifecycle_response(thread, config=cfg, record=record, settings_snap=settings, **options)
@@ -11243,7 +11270,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
             resolve_model_override_params(params, cwd=turn_cwd)
         except ValueError as exc:
             msg = str(exc)
-            # turn_processor.rs:562-571 returns invalid_request with exact messages for toolOutput.
+            # turn_processor.rs:562-571 & message_processor.rs:125 return INVALID_REQUEST
+            # for serde deserialization errors and toolOutput validation errors.
+            if msg.startswith("Invalid request: "):
+                raise JsonRpcError(INVALID_REQUEST, msg) from exc
             if msg == "toolOutput.name must be a non-empty string":
                 raise JsonRpcError(INVALID_REQUEST, "`toolOutput.name` must not be empty") from exc
             if (

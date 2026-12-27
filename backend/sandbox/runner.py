@@ -2764,7 +2764,8 @@ def _seatbelt_profile(
         # /Applications only to process profiles, never to FileSystemHelper.
         rules.append('(allow file-read* (subpath "/Applications"))')
     if resolved.root_write_baseline and not has_nested_reopen:
-        rules.append("(allow file-write*)")
+        # codex-rs/sandboxing/src/seatbelt.rs:895-898
+        rules.append(r'(allow file-write* (regex #"^/"))')
 
     # Phase 1: Emit ALL allow rules BEFORE any deny rules so overlapping writable
     # roots can never override prior carveouts under Seatbelt's last-match-wins semantics.
@@ -2980,12 +2981,65 @@ def _seatbelt_profile(
                     f'(deny file-write-unlink (require-all (vnode-type DIRECTORY) (regex #"{ancestor_regex}")))'
                 )
 
-    if resolved.enforce_managed_network:
-        from collections.abc import Mapping
+    def _append_unix_socket_policy(network_cfg: Mapping[str, Any]) -> bool:
+        """Emit upstream-aligned AF_UNIX rules (codex-rs/sandboxing/src/seatbelt.rs:265-302)."""
+        if bool(
+            network_cfg.get("dangerouslyAllowAllUnixSockets")
+            or network_cfg.get("dangerously_allow_all_unix_sockets")
+        ):
+            rules.append("(allow system-socket (socket-domain AF_UNIX))")
+            rules.append("(allow network-bind (local unix-socket))")
+            rules.append("(allow network-outbound (remote unix-socket))")
+            return True
+        normalized_sockets: list[Path] = []
+        seen_sockets: set[str] = set()
+        for raw_socket in (
+            network_cfg.get("allowUnixSockets")
+            or network_cfg.get("allow_unix_sockets")
+            or ()
+        ):
+            socket_str = str(raw_socket or "").strip()
+            if not socket_str or "\x00" in socket_str:
+                continue
+            socket_path = Path(socket_str)
+            # codex-rs/sandboxing/src/seatbelt.rs:212-224 ignores relative
+            # entries and canonicalizes symlinks for Seatbelt matching.
+            if not socket_path.is_absolute():
+                logger.warning("ignoring allowUnixSockets entry because it is not absolute: %s", socket_str)
+                continue
+            try:
+                socket_path = socket_path.resolve(strict=False)
+            except OSError:
+                pass
+            socket_key = str(socket_path)
+            if socket_key in seen_sockets:
+                continue
+            seen_sockets.add(socket_key)
+            normalized_sockets.append(socket_path)
+        if not normalized_sockets:
+            return False
+        # codex-rs/sandboxing/src/seatbelt.rs:283-302 grants AF_UNIX
+        # system-socket and uses subpath so sockets inside approved
+        # directories work (without network-inbound on unix sockets).
+        rules.append("(allow system-socket (socket-domain AF_UNIX))")
+        for socket_path in normalized_sockets:
+            escaped_socket = literal(socket_path)
+            rules.append(f'(allow network-bind (local unix-socket (subpath "{escaped_socket}")))')
+            rules.append(f'(allow network-outbound (remote unix-socket (subpath "{escaped_socket}")))')
+        return True
 
-        network = resolved.managed_network if isinstance(resolved.managed_network, Mapping) else {}
+    from collections.abc import Mapping
+
+    managed_network_cfg = (
+        resolved.managed_network if isinstance(resolved.managed_network, Mapping) else {}
+    )
+    if resolved.enforce_managed_network:
         seen_ports: set[int] = set()
-        for raw_port in network.get("loopbackPorts") or network.get("loopback_ports") or ():
+        for raw_port in (
+            managed_network_cfg.get("loopbackPorts")
+            or managed_network_cfg.get("loopback_ports")
+            or ()
+        ):
             if isinstance(raw_port, bool):
                 continue
             try:
@@ -2996,7 +3050,8 @@ def _seatbelt_profile(
                 seen_ports.add(port)
                 rules.append(f'(allow network-outbound (remote ip "localhost:{port}"))')
         allow_local_binding = bool(
-            network.get("allowLocalBinding") or network.get("allow_local_binding")
+            managed_network_cfg.get("allowLocalBinding")
+            or managed_network_cfg.get("allow_local_binding")
         )
         if allow_local_binding:
             # codex-rs/sandboxing/src/seatbelt.rs:314-319 allows local binding
@@ -3008,49 +3063,17 @@ def _seatbelt_profile(
             # codex-rs/sandboxing/src/seatbelt.rs:321-323 keeps
             # TrustEvaluationAgent out of Unix-socket-only profiles.
             rules.append(MACOS_SEATBELT_TLS_TRUST_POLICY)
-        if bool(network.get("dangerouslyAllowAllUnixSockets") or network.get("dangerously_allow_all_unix_sockets")):
-            # codex-rs/sandboxing/src/seatbelt.rs:278-290 requires AF_UNIX system-socket.
-            rules.append("(allow system-socket (socket-domain AF_UNIX))")
-            rules.append("(allow network-outbound (remote unix-socket))")
-            rules.append("(allow network-inbound (local unix-socket))")
-            rules.append("(allow network-bind (local unix-socket))")
-        else:
-            normalized_sockets: list[Path] = []
-            seen_sockets: set[str] = set()
-            for raw_socket in network.get("allowUnixSockets") or network.get("allow_unix_sockets") or ():
-                socket_str = str(raw_socket or "").strip()
-                if not socket_str or "\x00" in socket_str:
-                    continue
-                socket_path = Path(socket_str)
-                # codex-rs/sandboxing/src/seatbelt.rs:212-224 ignores relative
-                # entries and canonicalizes symlinks for Seatbelt matching.
-                if not socket_path.is_absolute():
-                    logger.warning("ignoring allowUnixSockets entry because it is not absolute: %s", socket_str)
-                    continue
-                try:
-                    socket_path = socket_path.resolve(strict=False)
-                except OSError:
-                    pass
-                socket_key = str(socket_path)
-                if socket_key in seen_sockets:
-                    continue
-                seen_sockets.add(socket_key)
-                normalized_sockets.append(socket_path)
-            if normalized_sockets:
-                # codex-rs/sandboxing/src/seatbelt.rs:283-302 grants AF_UNIX
-                # system-socket and uses subpath so sockets inside approved
-                # directories work.
-                rules.append("(allow system-socket (socket-domain AF_UNIX))")
-                for socket_path in normalized_sockets:
-                    escaped_socket = literal(socket_path)
-                    rules.append(f'(allow network-outbound (remote unix-socket (subpath "{escaped_socket}")))')
-                    rules.append(f'(allow network-inbound (local unix-socket (subpath "{escaped_socket}")))')
-                    rules.append(f'(allow network-bind (local unix-socket (subpath "{escaped_socket}")))')
-        # codex-rs/sandboxing/src/seatbelt.rs:329 appends safe AF_SYSTEM
-        # sockets and network helper mach-lookup rules for managed network.
-        rules.append(MACOS_SEATBELT_NETWORK_POLICY)
+        has_unix_sockets = _append_unix_socket_policy(managed_network_cfg)
+        if seen_ports or allow_local_binding or has_unix_sockets:
+            # Fail closed when managed network is active with no usable ports,
+            # local binding, or Unix-socket grants (seatbelt.rs:338-342 intent).
+            rules.append(MACOS_SEATBELT_NETWORK_POLICY)
     elif resolved.allow_network:
-        rules.append("(allow network*)")
+        # codex-rs/sandboxing/src/seatbelt.rs:349-358: full network emits
+        # outbound/inbound + optional unix-socket rules instead of network*.
+        rules.append("(allow network-outbound)")
+        rules.append("(allow network-inbound)")
+        _append_unix_socket_policy(managed_network_cfg)
         rules.append(MACOS_SEATBELT_NETWORK_POLICY)
         rules.append(MACOS_SEATBELT_TLS_TRUST_POLICY)
 

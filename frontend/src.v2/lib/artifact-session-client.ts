@@ -231,6 +231,30 @@ function formulaValueRank(val: FormulaValue): number {
   return 1;
 }
 
+const MAX_FORMULA_STRING_LENGTH = 32_767;
+const FORMULA_TEXT_COLLATOR = new Intl.Collator("en-US", { sensitivity: "accent" });
+const FORMULA_ERROR_LITERAL_LIST = ["#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#NULL!", "#N/A"];
+
+function matchFormulaErrorLiteral(text: string, start: number): string | null {
+  if (text[start] !== "#") return null;
+  const upperSlice = text.slice(start, start + 8).toUpperCase();
+  for (const code of FORMULA_ERROR_LITERAL_LIST) {
+    if (upperSlice.startsWith(code)) {
+      const nextCh = text[start + code.length] || "";
+      if (code === "#N/A" && /[A-Za-z0-9_$!]/.test(nextCh)) return null;
+      if (code !== "#N/A" && /[A-Za-z0-9_$]/.test(nextCh)) return null;
+      return code;
+    }
+  }
+  return null;
+}
+
+function toConcatString(val: FormulaValue): string {
+  if (val === null || val === undefined) return "";
+  if (typeof val === "boolean") return val ? "TRUE" : "FALSE";
+  return String(val);
+}
+
 function compareFormulaValues(left: FormulaValue, op: string, right: FormulaValue): boolean {
   // Excel/OOXML uncoerced empty-cell equality: a direct empty cell reference (null)
   // compares equal to "", 0, FALSE, or another empty cell, while standalone =Z99 still yields 0.
@@ -255,8 +279,9 @@ function compareFormulaValues(left: FormulaValue, op: string, right: FormulaValu
   } else if (leftRank === 2) {
     cmp = Number(lhs) - Number(rhs);
   } else {
-    // Excel text comparisons are case-insensitive while remaining accent-sensitive.
-    cmp = String(lhs ?? "").localeCompare(String(rhs ?? ""), undefined, { sensitivity: "accent" });
+    // Excel text comparisons are case-insensitive and accent-sensitive, using an
+    // explicit invariant locale so host LC_ALL (e.g. tr-TR I/i, sv-SE ä/ö) cannot alter results.
+    cmp = FORMULA_TEXT_COLLATOR.compare(String(lhs ?? ""), String(rhs ?? ""));
   }
   if (op === "=") return cmp === 0;
   if (op === "<>" || op === "!=") return cmp !== 0;
@@ -287,6 +312,9 @@ function getExactNumericSourceText(rawText: unknown, val: unknown): string | nul
 
 // Exact decimal scaling for Excel ROUND (half away from zero) so binary float
 // representations like 1.005, 2.675, and -1.005 round without scaling drift.
+// Operates on the IEEE-754 double value (matching Excel's 15-significant-digit
+// numeric precision); >15-digit `numericSourceText` is preserved for raw cell
+// round-trip/export only and is NOT fed into ROUND.
 function roundExcelDecimal(val: number, rawDigits = 0): number {
   if (!Number.isFinite(val) || val === 0) return 0;
   const digits = Math.max(-10, Math.min(10, Math.trunc(rawDigits))) || 0;
@@ -338,6 +366,7 @@ function roundExcelDecimal(val: number, rawDigits = 0): number {
 type FormulaToken =
   | { type: "num"; value: number; raw: string }
   | { type: "str"; value: string }
+  | { type: "err"; value: string }
   | { type: "ident"; value: string }
   | { type: "sheet"; value: string }
   | { type: "op"; value: string };
@@ -422,13 +451,19 @@ function tokenizeFormula(body: string): FormulaToken[] {
       }
       continue;
     }
+    const errLiteral = matchFormulaErrorLiteral(body, i);
+    if (errLiteral) {
+      tokens.push({ type: "err", value: errLiteral });
+      i += errLiteral.length;
+      continue;
+    }
     const two = body.slice(i, i + 2);
     if (two === "<=" || two === ">=" || two === "<>" || two === "!=") {
       tokens.push({ type: "op", value: two });
       i += 2;
       continue;
     }
-    if ("+-*/(),:=<>".includes(ch)) {
+    if ("+-*/(),:=<>&".includes(ch)) {
       tokens.push({ type: "op", value: ch });
       i += 1;
       continue;
@@ -505,10 +540,19 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
 
       const validateComparisonSyntax = (d: number): void => {
         if (d > MAX_FORMULA_DEPTH) throw new Error("#ERROR!");
-        validateAddSubSyntax(d + 1);
+        validateConcatSyntax(d + 1);
         while (pos < tokens.length) {
           const cur = tokens[pos];
           if (cur.type !== "op" || !["=", "<>", "!=", "<", "<=", ">", ">="].includes(cur.value)) break;
+          pos += 1;
+          validateConcatSyntax(d + 1);
+        }
+      };
+
+      const validateConcatSyntax = (d: number): void => {
+        if (d > MAX_FORMULA_DEPTH) throw new Error("#ERROR!");
+        validateAddSubSyntax(d + 1);
+        while (pos < tokens.length && tokens[pos].type === "op" && tokens[pos].value === "&") {
           pos += 1;
           validateAddSubSyntax(d + 1);
         }
@@ -546,7 +590,7 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
         if (d > MAX_FORMULA_DEPTH) throw new Error("#ERROR!");
         const tok = tokens[pos];
         if (!tok) throw new Error("#ERROR!");
-        if (tok.type === "num" || tok.type === "str") {
+        if (tok.type === "num" || tok.type === "str" || tok.type === "err") {
           pos += 1;
           return;
         }
@@ -643,7 +687,7 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
 
       const parseComparison = (d: number, preserveEmpty = false): FormulaValue => {
         if (d > MAX_FORMULA_DEPTH) throw new Error("#ERROR!");
-        let left = parseAddSub(d + 1, true);
+        let left = parseConcat(d + 1, true);
         let hasComparison = false;
         while (pos < tokens.length) {
           const cur = tokens[pos];
@@ -651,7 +695,7 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
           hasComparison = true;
           const op = cur.value;
           pos += 1;
-          const rightResult = evalRuntimeRight(() => parseAddSub(d + 1, true));
+          const rightResult = evalRuntimeRight(() => parseConcat(d + 1, true));
           if (isFormulaErrorValue(left)) throw new Error(left);
           if (rightResult.err !== null) throw new Error(rightResult.err);
           if (isFormulaErrorValue(rightResult.value)) throw new Error(rightResult.value);
@@ -660,6 +704,24 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
           computedWithOp = true;
         }
         return !hasComparison && left === null && !preserveEmpty ? 0 : left;
+      };
+
+      const parseConcat = (d: number, preserveEmpty = false): FormulaValue => {
+        if (d > MAX_FORMULA_DEPTH) throw new Error("#ERROR!");
+        let left = parseAddSub(d + 1, preserveEmpty);
+        while (pos < tokens.length && tokens[pos].type === "op" && tokens[pos].value === "&") {
+          pos += 1;
+          const rightResult = evalRuntimeRight(() => parseAddSub(d + 1, true));
+          if (isFormulaErrorValue(left)) throw new Error(left);
+          if (rightResult.err !== null) throw new Error(rightResult.err);
+          if (isFormulaErrorValue(rightResult.value)) throw new Error(rightResult.value);
+          const combined = `${toConcatString(left)}${toConcatString(rightResult.value)}`;
+          if (combined.length > MAX_FORMULA_STRING_LENGTH) throw new Error("#LIMIT!");
+          left = combined;
+          lastExact = null;
+          computedWithOp = true;
+        }
+        return left;
       };
 
       const parseAddSub = (d: number, preserveEmpty = false): FormulaValue => {
@@ -735,20 +797,30 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
       const parseFunctionArgList = (fnName: string, d: number): FormulaValue => {
         if (d > MAX_FORMULA_DEPTH) throw new Error("#ERROR!");
         if (fnName === "IF") {
+          const condStart = pos;
           const condResult = evalRuntimeRight(() => {
             const v = parseComparison(d + 1);
             if (isFormulaErrorValue(v)) throw new Error(v);
             return v;
           });
+          if (condResult.err !== null) {
+            pos = condStart;
+            validateComparisonSyntax(d + 1);
+          }
           if (tokens[pos]?.type !== "op" || tokens[pos].value !== ",") throw new Error("#ERROR!");
           pos += 1;
           const condTruthy = condResult.err === null && isTruthyFormulaValue(condResult.value);
           if (condTruthy) {
             lastExact = null;
             computedWithOp = false;
+            const trueStart = pos;
             const trueResult = tokens[pos]?.type === "op" && (tokens[pos].value === "," || tokens[pos].value === ")")
               ? { value: 0 as FormulaValue, err: null }
               : evalRuntimeRight(() => parseComparison(d + 1));
+            if (trueResult.err !== null) {
+              pos = trueStart;
+              validateComparisonSyntax(d + 1);
+            }
             const trueExact = lastExact;
             const trueWithOp = computedWithOp;
             if (tokens[pos]?.type === "op" && tokens[pos].value === ",") {
@@ -779,7 +851,12 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
             } else {
               lastExact = null;
               computedWithOp = false;
+              const falseStart = pos;
               falseResult = evalRuntimeRight(() => parseComparison(d + 1));
+              if (falseResult.err !== null) {
+                pos = falseStart;
+                validateComparisonSyntax(d + 1);
+              }
               falseExact = lastExact;
               falseWithOp = computedWithOp;
             }
@@ -966,6 +1043,10 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
           lastExact = String(tok.value) !== tok.raw ? tok.raw : null;
           computedWithOp = false;
           return tok.value;
+        }
+        if (tok.type === "err") {
+          pos += 1;
+          throw new Error(tok.value);
         }
         if (tok.type === "str") {
           pos += 1;

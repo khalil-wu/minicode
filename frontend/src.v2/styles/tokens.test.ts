@@ -233,30 +233,56 @@ it("aligns --alpha-30, --scrollbar-color, --color-border-subtle, and --color-bor
   }
 });
 
-it("keeps @container style(--theme-variant: dark) fallback on the 3 controlSurface sites and compiles cleanly in LightningCSS", async () => {
+it("keeps self-matching :where([data-theme=\"dark\"]) and @container style(--theme-variant: dark) fallback on the 3 controlSurface sites and compiles cleanly in LightningCSS", async () => {
   const postcss = (await import("postcss")).default;
   const lightningcss = await import("lightningcss");
   const expectedRing = "0 0 0 var(--hairline-width) var(--codex-border-default), var(--codex-shadow-xl-spread)";
   const sites = [
-    { path: "../panels/EditorChrome.css", selector: ".mc-editor-breadcrumb-capsule:where(:not([data-theme]))" },
-    { path: "../panels/FileViewModeButton.css", selector: ".mc-file-view-mode:where(:not([data-theme]))" },
-    { path: "../shell/NewTabPage.css", selector: ".mc-new-tab-search-field:where(:not([data-theme]))" },
+    {
+      path: "../panels/EditorChrome.css",
+      darkSelector: '.mc-editor-breadcrumb-capsule:where([data-theme="dark"])',
+      containerSelector: ".mc-editor-breadcrumb-capsule:where(:not([data-theme]))",
+    },
+    {
+      path: "../panels/FileViewModeButton.css",
+      darkSelector: '.mc-file-view-mode:where([data-theme="dark"])',
+      containerSelector: ".mc-file-view-mode:where(:not([data-theme]))",
+    },
+    {
+      path: "../shell/NewTabPage.css",
+      darkSelector: '.mc-new-tab-search-field:where([data-theme="dark"])',
+      containerSelector: ".mc-new-tab-search-field:where(:not([data-theme]))",
+    },
   ] as const;
 
   for (const site of sites) {
     const css = readFileSync(resolve(__dirname, site.path), "utf8");
     const root = postcss.parse(css);
-    let found = "";
+    let foundDark = "";
+    let foundContainer = "";
+    let foundLightOverride = false;
+    root.walkRules((rule) => {
+      if (rule.parent?.type === "root" && rule.selector.replace(/\s+/g, " ").trim() === site.darkSelector) {
+        rule.walkDecls("box-shadow", (decl) => {
+          foundDark = decl.value.replace(/\s*,\s*/g, ", ").trim();
+        });
+      }
+      if (site.path === "../shell/NewTabPage.css" && rule.selector.replace(/\s+/g, " ").trim() === '[data-theme="light"] .mc-new-tab-search-field') {
+        rule.walkDecls("box-shadow", () => { foundLightOverride = true; });
+      }
+    });
     root.walkAtRules("container", (atRule) => {
       if (atRule.params.replace(/\s+/g, " ").trim() !== "style(--theme-variant: dark)") return;
       atRule.walkRules((rule) => {
-        if (rule.selector.replace(/\s+/g, " ").trim() !== site.selector) return;
+        if (rule.selector.replace(/\s+/g, " ").trim() !== site.containerSelector) return;
         rule.walkDecls("box-shadow", (decl) => {
-          found = decl.value.replace(/\s*,\s*/g, ", ").trim();
+          foundContainer = decl.value.replace(/\s*,\s*/g, ", ").trim();
         });
       });
     });
-    expect(found, site.path).toBe(expectedRing);
+    expect(foundDark, `${site.path} self-matching dark`).toBe(expectedRing);
+    expect(foundContainer, `${site.path} style container fallback`).toBe(expectedRing);
+    expect(foundLightOverride, `${site.path} non-upstream light box-shadow override`).toBe(false);
 
     const compiled = lightningcss.transform({
       filename: site.path,
@@ -266,9 +292,64 @@ it("keeps @container style(--theme-variant: dark) fallback on the 3 controlSurfa
     });
     expect(compiled.warnings, site.path).toEqual([]);
     const out = compiled.code.toString();
+    expect(out, site.path).toContain(site.darkSelector.replace(/"dark"/g, "dark"));
     expect(out, site.path).toContain("@container style(--theme-variant:dark)");
-    expect(out, site.path).toContain(site.selector);
+    expect(out, site.path).toContain(site.containerSelector);
   }
+});
+
+it("defines --color-text, --alpha-base, and @supports color-mix upgrade for --alpha-30 matching upstream a22ebfba2edf.css@23574", async () => {
+  const postcss = (await import("postcss")).default;
+  const lightningcss = await import("lightningcss");
+  const tokensCss = readFileSync(resolve(__dirname, "./tokens.css"), "utf8");
+  const root = postcss.parse(tokensCss);
+
+  const scopeDecls = new Map<string, Map<string, string>>();
+  let supportsAlpha30: { selector: string; value: string } | null = null;
+  root.walkRules((rule) => {
+    const sel = rule.selector.replace(/\s+/g, " ").trim();
+    if (rule.parent?.type === "root" && [":root", '[data-theme="light"]', '[data-theme="dark"]'].includes(sel)) {
+      const map = scopeDecls.get(sel) ?? new Map<string, string>();
+      rule.walkDecls((decl) => {
+        if (decl.prop === "--color-text" || decl.prop === "--alpha-base") {
+          map.set(decl.prop, decl.value.trim());
+        }
+      });
+      scopeDecls.set(sel, map);
+    }
+  });
+  root.walkAtRules("supports", (atRule) => {
+    if (!atRule.params.replace(/\s+/g, " ").includes("color-mix(in lab, red, red)")) return;
+    atRule.walkRules((rule) => {
+      rule.walkDecls("--alpha-30", (decl) => {
+        supportsAlpha30 = {
+          selector: rule.selector.replace(/\s+/g, " ").trim(),
+          value: decl.value.replace(/\s+/g, " ").trim(),
+        };
+      });
+    });
+  });
+
+  for (const sel of [":root", '[data-theme="light"]', '[data-theme="dark"]']) {
+    expect(scopeDecls.get(sel)?.get("--color-text"), `${sel} --color-text`).toBe("var(--text-primary)");
+    expect(scopeDecls.get(sel)?.get("--alpha-base"), `${sel} --alpha-base`).toBe("var(--color-text)");
+  }
+  expect(supportsAlpha30).toEqual({
+    selector: ':root, [data-theme="light"], [data-theme="dark"]',
+    value: "color-mix(in oklab, var(--alpha-base) 30%, transparent)",
+  });
+
+  const compiled = lightningcss.transform({
+    filename: "./tokens.css",
+    code: Buffer.from(tokensCss),
+    minify: true,
+    targets: { chrome: 148 << 16 },
+  });
+  expect(compiled.warnings).toEqual([]);
+  const out = compiled.code.toString();
+  expect(out).toContain("--color-text:var(--text-primary)");
+  expect(out).toContain("--alpha-base:var(--color-text)");
+  expect(out).toContain("@supports (color:color-mix(in lab, red, red)){:root,[data-theme=light],[data-theme=dark]{--alpha-30:color-mix(in oklab, var(--alpha-base) 30%, transparent)}}");
 });
 
 it("aligns ModelPickerMenu .composer-model-view-panel padding to upstream 4px and removes dead [data-panel=simple] rule", async () => {

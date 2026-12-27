@@ -575,7 +575,11 @@ export function WorkbookEditor({
   };
 
   const handleGridKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (isImeComposingEvent(event)) return;
+    if (isImeComposingEvent(event)) {
+      if (event.key === "Escape") event.stopPropagation();
+      return;
+    }
+    if (event.defaultPrevented) return;
     if (inlineEdit) return;
 
     const mod = event.metaKey || event.ctrlKey;

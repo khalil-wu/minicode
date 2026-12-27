@@ -382,14 +382,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-.agent-loop-process-summary-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  line-height: 0;
-}
-
 .agent-loop-process-summary svg {
   color: inherit;
 }
@@ -596,8 +588,7 @@
   .activity-cell-detail-path,
   .activity-cell-plan-summary,
   .activity-cell-plan-step,
-  .activity-cell-error-label,
-  .exec-cell-expanded-heading
+  .activity-cell-error-label
 ) {
   font-size: var(--text-sm);
 }
@@ -673,8 +664,7 @@
   user-select: none;
 }
 
-.agent-loop-process-cell .activity-cell-tool-icon[data-running="true"],
-.agent-loop-process-cell .exec-cell-status-info {
+.agent-loop-process-cell .activity-cell-tool-icon[data-running="true"] {
   color: var(--text-muted);
   animation: none;
 }

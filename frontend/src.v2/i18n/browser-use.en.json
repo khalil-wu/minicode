@@ -86,7 +86,6 @@
   "清除内置浏览器的{label}？": "Clear {label} in the in-app browser?",
   "{label}已清除": "{label} cleared",
   "无法重置下载文件夹。": "Unable to reset the downloads folder.",
-  "无法保存下载文件夹。": "Unable to save the downloads folder.",
   "无法更改下载文件夹": "Unable to change the downloads folder",
   "无法保存下载询问偏好。": "Unable to save the download prompt preference.",
   "无法保存浏览器设置。": "Unable to save browser settings.",
