@@ -93,7 +93,8 @@ def _patch_skill_dirs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[s
     return {"user": user_dir, "builtin": builtin_dir, "managed": managed_dir, "config_home": config_home}
 
 
-def test_skills_list_interface_and_full_description_parity(
+@pytest.mark.asyncio
+async def test_skills_list_interface_and_full_description_parity(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _patch_skill_dirs(monkeypatch, tmp_path)
@@ -125,7 +126,7 @@ def test_skills_list_interface_and_full_description_parity(
         default_workspace=ws,
     )
     session = _RpcSessionRecorder()
-    res = asyncio.run(service.handle_skills_list({"cwds": [str(ws)]}, session))
+    res = await service.handle_skills_list({"cwds": [str(ws)]}, session)
     by_name = {s["name"]: s for s in res["data"][0]["skills"]}
 
     rich = by_name["orchard-notes"]
@@ -142,7 +143,8 @@ def test_skills_list_interface_and_full_description_parity(
     assert "interface" not in plain
 
 
-def test_skills_list_scope_enum_and_repo_priority(
+@pytest.mark.asyncio
+async def test_skills_list_scope_enum_and_repo_priority(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     dirs = _patch_skill_dirs(monkeypatch, tmp_path)
@@ -170,7 +172,7 @@ def test_skills_list_scope_enum_and_repo_priority(
     desktop_priority = {"repo": 0, "user": 1, "system": 2, "admin": 3}
 
     for cwds in ([str(ws_with_repo), str(ws_without_repo)], [str(ws_without_repo), str(ws_with_repo)]):
-        res = asyncio.run(service.handle_skills_list({"cwds": cwds, "forceReload": True}, session))
+        res = await service.handle_skills_list({"cwds": cwds, "forceReload": True}, session)
         all_skills = [skill for entry in res["data"] for skill in entry["skills"]]
         assert all(skill["scope"] in desktop_priority for skill in all_skills)
 
@@ -188,7 +190,8 @@ def test_skills_list_scope_enum_and_repo_priority(
         assert Path(chosen["orchard-notes"]["path"]).resolve() == repo_file.resolve()
 
 
-def test_skills_list_file_diagnostics_scoped_to_broken_workspace(
+@pytest.mark.asyncio
+async def test_skills_list_file_diagnostics_scoped_to_broken_workspace(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _patch_skill_dirs(monkeypatch, tmp_path)
@@ -211,7 +214,7 @@ def test_skills_list_file_diagnostics_scoped_to_broken_workspace(
         default_workspace=ws_broken,
     )
     session = _RpcSessionRecorder()
-    res = asyncio.run(service.handle_skills_list({"cwds": [str(ws_broken), str(ws_clean)]}, session))
+    res = await service.handle_skills_list({"cwds": [str(ws_broken), str(ws_clean)]}, session)
 
     broken_entry, clean_entry = res["data"][0], res["data"][1]
     assert [s["name"] for s in broken_entry["skills"] if s["scope"] == "repo"] == ["good-skill"]
@@ -229,14 +232,15 @@ def test_skills_list_file_diagnostics_scoped_to_broken_workspace(
         name="broken-skill",
         description="Now valid description.",
     )
-    res_fixed = asyncio.run(
-        service.handle_skills_list({"cwds": [str(ws_broken), str(ws_clean)], "forceReload": True}, session)
+    res_fixed = await service.handle_skills_list(
+        {"cwds": [str(ws_broken), str(ws_clean)], "forceReload": True}, session
     )
     assert res_fixed["data"][0]["errors"] == []
     assert sorted(s["name"] for s in res_fixed["data"][0]["skills"] if s["scope"] == "repo") == ["broken-skill", "good-skill"]
 
 
-def test_skills_list_reload_cache_and_invalidation(
+@pytest.mark.asyncio
+async def test_skills_list_reload_cache_and_invalidation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _patch_skill_dirs(monkeypatch, tmp_path)
@@ -250,35 +254,33 @@ def test_skills_list_reload_cache_and_invalidation(
     )
     session = _RpcSessionRecorder()
 
-    first = asyncio.run(service.handle_skills_list({"cwds": [str(ws)], "forceReload": False}, session))
+    first = await service.handle_skills_list({"cwds": [str(ws)], "forceReload": False}, session)
     assert [s["name"] for s in first["data"][0]["skills"] if s["scope"] == "repo"] == ["initial-skill"]
 
     # Add a new skill on disk and perform a non-skill config/batchWrite (changing only model).
     _write_skill(ws / ".agents" / "skills", "late-orchard", name="late-orchard", description="Added later.")
     with patch.object(service, "_apply_config_writes", return_value={"status": "ok"}):
-        asyncio.run(
-            service.handle_config_batch_write(
-                {"cwd": str(ws), "edits": [{"keyPath": "model", "value": "gpt-5.4", "mergeStrategy": "upsert"}]},
-                session,
-            )
+        await service.handle_config_batch_write(
+            {"cwd": str(ws), "edits": [{"keyPath": "model", "value": "gpt-5.4", "mergeStrategy": "upsert"}]},
+            session,
         )
 
     # Normal read retains cached snapshot.
-    cached = asyncio.run(service.handle_skills_list({"cwds": [str(ws)], "forceReload": False}, session))
+    cached = await service.handle_skills_list({"cwds": [str(ws)], "forceReload": False}, session)
     assert [s["name"] for s in cached["data"][0]["skills"] if s["scope"] == "repo"] == ["initial-skill"]
 
     # forceReload rescans disk and picks up late-orchard.
-    reloaded = asyncio.run(service.handle_skills_list({"cwds": [str(ws)], "forceReload": True}, session))
+    reloaded = await service.handle_skills_list({"cwds": [str(ws)], "forceReload": True}, session)
     assert sorted(s["name"] for s in reloaded["data"][0]["skills"] if s["scope"] == "repo") == ["initial-skill", "late-orchard"]
 
     # Next normal read reuses the refreshed snapshot (even if another skill is added on disk).
     _write_skill(ws / ".agents" / "skills", "third-skill", name="third-skill", description="Added third.")
-    reused = asyncio.run(service.handle_skills_list({"cwds": [str(ws)], "forceReload": False}, session))
+    reused = await service.handle_skills_list({"cwds": [str(ws)], "forceReload": False}, session)
     assert sorted(s["name"] for s in reused["data"][0]["skills"] if s["scope"] == "repo") == ["initial-skill", "late-orchard"]
 
     # Explicit mutation (skills/extraRoots/set) invalidates cache so forceReload=False rescans.
-    asyncio.run(service.handle_skills_extra_roots_set({"roots": []}, session))
-    after_invalidation = asyncio.run(service.handle_skills_list({"cwds": [str(ws)], "forceReload": False}, session))
+    await service.handle_skills_extra_roots_set({"roots": []}, session)
+    after_invalidation = await service.handle_skills_list({"cwds": [str(ws)], "forceReload": False}, session)
     assert sorted(s["name"] for s in after_invalidation["data"][0]["skills"] if s["scope"] == "repo") == [
         "initial-skill",
         "late-orchard",
@@ -286,7 +288,8 @@ def test_skills_list_reload_cache_and_invalidation(
     ]
 
 
-def test_setup_codex_recommended_catalog_detail_and_local_install(
+@pytest.mark.asyncio
+async def test_setup_codex_recommended_catalog_detail_and_local_install(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     curated_onboard = Path(__file__).resolve().parents[1] / "skills" / "curated" / "onboard-new-user" / "SKILL.md"
@@ -311,7 +314,7 @@ def test_setup_codex_recommended_catalog_detail_and_local_install(
 
     install_root = tmp_path / "installed-skills"
     install_root.mkdir()
-    result = asyncio.run(install_marketplace_skill("onboard-new-user", skills_dir=install_root))
+    result = await install_marketplace_skill("onboard-new-user", skills_dir=install_root)
     assert result["installed"] is True
     assert result["skill"]["name"] == "setup-codex"
     assert result["skill"]["id"] == "onboard-new-user"
@@ -337,7 +340,7 @@ def test_setup_codex_recommended_catalog_detail_and_local_install(
     assert metas[0].name == "setup-codex"
 
 
-def _run_native_history_notes_app_server_turn(
+async def _run_native_history_notes_app_server_turn(
     tmp_path: Path,
     *,
     use_registered_factory: bool,
@@ -413,7 +416,7 @@ def _run_native_history_notes_app_server_turn(
             assert len(completed) == 1
             return tid, completed[0]["params"]["turn"]["status"]
 
-        tid, turn_status = asyncio.run(_go())
+        tid, turn_status = await _go()
         return model_requests, note_requests, tid, turn_status
 
 
@@ -429,9 +432,10 @@ def _extract_tool_names(request_body: dict) -> set[str]:
     return names
 
 
-def test_app_server_native_history_notes_activation_registered_and_default(tmp_path: Path) -> None:
+@pytest.mark.asyncio
+async def test_app_server_native_history_notes_activation_registered_and_default(tmp_path: Path) -> None:
     for idx, use_registered in enumerate((True, False)):
-        model_reqs, note_reqs, tid, turn_status = _run_native_history_notes_app_server_turn(
+        model_reqs, note_reqs, tid, turn_status = await _run_native_history_notes_app_server_turn(
             tmp_path / f"case-{idx}",
             use_registered_factory=use_registered,
             use_native_notes=True,
@@ -459,9 +463,10 @@ def test_app_server_native_history_notes_activation_registered_and_default(tmp_p
         assert read_calls[0]["body"]["path"] == "orchard.md"
 
 
-def test_app_server_native_history_notes_hint_503_and_disabled_gate(tmp_path: Path) -> None:
+@pytest.mark.asyncio
+async def test_app_server_native_history_notes_hint_503_and_disabled_gate(tmp_path: Path) -> None:
     # Hint failure (HTTP 503): tools remain registered, no failed hint injected, turn completes.
-    model_reqs_503, note_reqs_503, _tid, status_503 = _run_native_history_notes_app_server_turn(
+    model_reqs_503, note_reqs_503, _tid, status_503 = await _run_native_history_notes_app_server_turn(
         tmp_path / "hint-503",
         use_registered_factory=True,
         use_native_notes=True,
@@ -474,7 +479,7 @@ def test_app_server_native_history_notes_hint_503_and_disabled_gate(tmp_path: Pa
     assert HINT_PREFIX not in str(model_reqs_503[0]["body"])
 
     # Disabled extension: 0 native tools, 0 note backend requests.
-    model_reqs_off, note_reqs_off, _tid2, status_off = _run_native_history_notes_app_server_turn(
+    model_reqs_off, note_reqs_off, _tid2, status_off = await _run_native_history_notes_app_server_turn(
         tmp_path / "disabled",
         use_registered_factory=True,
         use_native_notes=False,

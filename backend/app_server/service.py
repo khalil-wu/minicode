@@ -6268,7 +6268,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
             return JsonRpcError(code, message, data=payload)
 
         if not isinstance(edits, list) or not edits:
-            raise _write_error(INVALID_PARAMS, "At least one config edit is required", "configValidationError")
+            # config_processor.rs:947-953 maps ConfigWriteErrorCode errors to invalid_request.
+            raise _write_error(INVALID_REQUEST, "At least one config edit is required", "configValidationError")
 
         effective_cwd = (cwd or self.default_workspace).resolve()
         stack_before = await to_thread_cancel_safe(load_config_layer_stack, cwd=effective_cwd)
@@ -6323,7 +6324,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 )
             if candidate not in writable_paths:
                 raise _write_error(
-                    INVALID_PARAMS,
+                    INVALID_REQUEST,
                     f"Unsupported config filePath: {file_path}",
                     "configPathNotFound",
                     {"filePath": str(candidate)},
@@ -6379,10 +6380,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 raise _write_error(INVALID_PARAMS, "keyPath must be a non-empty string", "configValidationError")
             segments = raw_key_path.strip().split(".")
             if any(not seg or seg in _FORBIDDEN_CONFIG_KEY_SEGMENTS for seg in segments):
-                raise _write_error(INVALID_PARAMS, f"Invalid config keyPath: {raw_key_path}", "configValidationError")
+                raise _write_error(INVALID_REQUEST, f"Invalid config keyPath: {raw_key_path}", "configValidationError")
             strategy = str(raw_edit.get("mergeStrategy") or "upsert").strip().lower()
             if strategy not in {"upsert", "replace"}:
-                raise _write_error(INVALID_PARAMS, f"Unsupported mergeStrategy: {strategy}", "configValidationError")
+                raise _write_error(INVALID_REQUEST, f"Unsupported mergeStrategy: {strategy}", "configValidationError")
             value = raw_edit.get("value")
 
             if target_source.kind == "project" and segments[0] in _PROJECT_LOCAL_CONFIG_DENYLIST:
@@ -6475,7 +6476,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             except RequirementViolation as exc:
                 raise _write_error(INVALID_REQUEST, str(exc), "configRequirementReadonly") from exc
             except ValueError as exc:
-                raise _write_error(INVALID_PARAMS, str(exc), "configValidationError") from exc
+                raise _write_error(INVALID_REQUEST, str(exc), "configValidationError") from exc
 
             parsed_edits.append((segments, value, strategy))
 
@@ -6518,8 +6519,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
             except Exception:
                 layer_ver = ""
             if normalized_expected_version not in {current_sha, layer_ver}:
+                # config_processor.rs:947-953 + config_manager_service.rs:341-348:
+                # ConfigVersionConflict returns INVALID_REQUEST.
                 raise _write_error(
-                    INVALID_PARAMS,
+                    INVALID_REQUEST,
                     "Config version mismatch",
                     "configVersionConflict",
                     {
@@ -6620,7 +6623,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 await to_thread_cancel_safe(load_config, cwd=effective_cwd, resolve_credentials=False)
         except (SettingsError, ValueError) as exc:
             await to_thread_cancel_safe(_rollback_prior_file, prior_existed, prior_bytes)
-            raise _write_error(INVALID_PARAMS, str(exc), "configValidationError") from exc
+            raise _write_error(INVALID_REQUEST, str(exc), "configValidationError") from exc
 
         new_version = await to_thread_cancel_safe(_file_sha256, target_path)
         after_stack = await to_thread_cancel_safe(load_config_layer_stack, cwd=effective_cwd)
@@ -6711,7 +6714,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
     async def handle_config_batch_write(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         raw_cwd = params.get("cwd")
         cwd = Path(raw_cwd.strip()).expanduser().resolve() if isinstance(raw_cwd, str) and raw_cwd.strip() else self.default_workspace
-        edits = params.get("edits") if isinstance(params.get("edits"), list) else []
+        raw_edits = params.get("edits")
+        if not isinstance(raw_edits, list):
+            raise JsonRpcError(INVALID_PARAMS, "edits must be an array")
+        edits = raw_edits
         result = await self._apply_config_writes(
             edits,
             file_path=params.get("filePath"),
@@ -10124,6 +10130,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
             resolve_model_override_params(params, cwd=turn_cwd)
         except ValueError as exc:
             msg = str(exc)
+            # turn_processor.rs:562-571 returns invalid_request with exact message for empty toolOutput.name.
+            if msg == "toolOutput.name must be a non-empty string":
+                raise JsonRpcError(INVALID_REQUEST, "`toolOutput.name` must not be empty") from exc
             if (
                 "Remote image URLs" in msg
                 or "cannot both be set" in msg
@@ -10282,17 +10291,17 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 raise JsonRpcError(INVALID_REQUEST, f"expected active turn id `{turn_id}` but found `{actual}`")
             raise JsonRpcError(INVALID_REQUEST, "no active turn to steer")
         if not active.accepting_steer or active.cancel_event.is_set() or active.turn_input_queue.sealed:
+            # turn_processor.rs:1152-1192: ActiveTurnNotSteerable returns invalid_request
+            # with TurnError payload containing message and codexErrorInfo.
             active_kind = str(getattr(active, "task_kind", "") or "").strip().lower()
-            err_data = (
-                {"codexErrorInfo": {"activeTurnNotSteerable": {"turnKind": active_kind}}}
-                if active_kind in {"review", "compact"}
-                else None
-            )
-            raise JsonRpcError(
-                INVALID_PARAMS if err_data is not None else INVALID_REQUEST,
-                f"Turn can no longer accept steer: {tid}/{turn_id}" if err_data is not None else "no active turn to steer",
-                data=err_data,
-            )
+            if active_kind in {"review", "compact"}:
+                non_steerable_msg = f"cannot steer a {active_kind} turn"
+                err_data = {
+                    "message": non_steerable_msg,
+                    "codexErrorInfo": {"activeTurnNotSteerable": {"turnKind": active_kind}},
+                }
+                raise JsonRpcError(INVALID_REQUEST, non_steerable_msg, data=err_data)
+            raise JsonRpcError(INVALID_REQUEST, "no active turn to steer")
         try:
             steer_text, steer_attachments, steer_skills = _parse_turn_input(
                 params.get("input"),
@@ -10355,6 +10364,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     raise JsonRpcError(INVALID_REQUEST, f"thread not found: {tid}")
                 raise JsonRpcError(INVALID_REQUEST, "no active turn to interrupt")
             turns = targets
+        elif not turns and tid not in self._loaded_threads and _session in self._sessions:
+            # turn_processor.rs:1473 calls load_thread before checking is_startup_interrupt.
+            raise JsonRpcError(INVALID_REQUEST, f"thread not found: {tid}")
         self._cancel_post_turn_dispatch(tid)
         await self._interrupt_active_turns(turns, reason="user_interrupted")
         return {}
@@ -14982,11 +14994,20 @@ class AppServerService(AppServerExtendedHandlersMixin):
         }
 
     async def handle_thread_queue_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        from .extended_handlers import _paginate_slice, _parse_offset_cursor, _parse_page_limit as _parse_ext_limit
+        from .extended_handlers import _paginate_slice, _parse_page_limit as _parse_ext_limit
 
         tid = await self._require_existing_thread(params, persisted_for="queued submissions")
         await self._merge_shared_durable_queue_for_thread_async(tid)
-        start = _parse_offset_cursor(params.get("cursor"))
+        # thread_queue_processor.rs:103-109 returns invalid_request on unparseable cursor strings.
+        raw_cursor = params.get("cursor")
+        if raw_cursor is None:
+            start = 0
+        elif not isinstance(raw_cursor, str):
+            raise JsonRpcError(INVALID_PARAMS, f"Invalid cursor: {raw_cursor!r}")
+        elif not raw_cursor or not raw_cursor.isascii() or not raw_cursor.isdigit():
+            raise JsonRpcError(INVALID_REQUEST, f"invalid queue pagination cursor: {raw_cursor}")
+        else:
+            start = int(raw_cursor)
         limit = _parse_ext_limit(params.get("limit"), default=25, maximum=100, clamp_zero=True)
         all_items = copy.deepcopy(self._queued_messages.get(tid, []))
         page, next_cursor = _paginate_slice(all_items, start=start, limit=limit)
