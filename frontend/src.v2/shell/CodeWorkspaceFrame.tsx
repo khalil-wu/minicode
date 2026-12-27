@@ -271,6 +271,21 @@ export function CodeWorkspaceFrame() {
     // focus, the parent can change activeElement without firing focusin.
     if (input.ownerDocument.activeElement === input && chatInputEpoch.current === epoch) markChatInput();
   }, [chatOpen, chatVisible, appOverlayOpen, markChatInput, releaseChatInput]);
+  useLayoutEffect(() => {
+    const region = chatRegion.current;
+    if (!region || !appOverlayOpen || !chatOpen) return;
+    const syncOverlayInert = () => {
+      const nextInert = region.dataset.inputSurface !== "chat";
+      if (region.inert !== nextInert) region.inert = nextInert;
+    };
+    syncOverlayInert();
+    const observer = new MutationObserver(syncOverlayInert);
+    observer.observe(region, {
+      attributes: true,
+      attributeFilter: ["data-input-surface"],
+    });
+    return () => observer.disconnect();
+  }, [appOverlayOpen, chatOpen]);
   useEffect(() => {
     const region = chatRegion.current;
     if (!region) return;

@@ -56,6 +56,8 @@ import { showConfirm } from "../overlays/DialogService";
 import { CommandPalette } from "../overlays/CommandPalette";
 import { QuickOpen } from "../overlays/QuickOpen";
 import { SpotlightPage } from "../overlays/SpotlightPage";
+import { KeyboardShortcutsHelp } from "../overlays/KeyboardShortcutsHelp";
+import { LiveArtifacts } from "../overlays/LiveArtifacts";
 import { TaskRunnerModal } from "../overlays/TaskRunnerModal";
 import { TestExplorerModal } from "../overlays/TestExplorerModal";
 import { PullRequestsModal } from "../overlays/PullRequestsModal";
@@ -1649,5 +1651,283 @@ describe("production Code entry", () => {
     expect(useAppStore.getState().commandPaletteOpen).toBe(false);
     expect(document.activeElement).toBe(composer);
     expect(sourceProps).toHaveBeenLastCalledWith({ workspaceRoot: "/workspace/demo", visible: true });
+  });
+
+  it("guards KeyboardShortcutsHelp focus return across Escape, backdrop, close, and mid-open workbench flips", async () => {
+    const Harness = () => {
+      const shortcutsHelpOpen = useAppStore(s => s.shortcutsHelpOpen);
+      return <>
+        <WorkbenchShell />
+        {shortcutsHelpOpen && <KeyboardShortcutsHelp />}
+      </>;
+    };
+
+    render(<Harness />);
+    const aside = document.querySelector<HTMLElement>("#workbench-main-chat")!;
+    const composer = screen.getByRole("textbox", { name: "Same MiniCode conversation" }) as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: "shortcuts help draft" } });
+
+    let inertValue = aside.inert;
+    Object.defineProperty(aside, "inert", {
+      configurable: true,
+      get: () => inertValue,
+      set(next: boolean) {
+        inertValue = Boolean(next);
+        aside.toggleAttribute("inert", inertValue);
+        if (inertValue && document.activeElement instanceof HTMLElement && aside.contains(document.activeElement)) {
+          document.activeElement.blur();
+        }
+      },
+    });
+
+    try {
+      // 1. Chat owns input -> Escape restores composer focus & draft
+      act(() => composer.focus());
+      expect(aside.dataset.inputSurface).toBe("chat");
+      act(() => useAppStore.setState({ shortcutsHelpOpen: true }));
+      const dialog1 = await screen.findByRole("dialog");
+      await waitFor(() => expect(dialog1.contains(document.activeElement)).toBe(true));
+      fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+      expect(useAppStore.getState().shortcutsHelpOpen).toBe(false);
+      expect(document.activeElement).toBe(composer);
+      expect(composer.value).toBe("shortcuts help draft");
+      expect(aside.inert).toBe(false);
+
+      // 2. Chat owns input -> backdrop click restores composer focus
+      act(() => useAppStore.setState({ shortcutsHelpOpen: true }));
+      const dialog2 = await screen.findByRole("dialog");
+      await waitFor(() => expect(dialog2.contains(document.activeElement)).toBe(true));
+      const backdrop2 = document.querySelector<HTMLElement>(".mc-shortcuts-help-backdrop")!;
+      act(() => (document.activeElement as HTMLElement).blur());
+      fireEvent.click(backdrop2);
+      expect(useAppStore.getState().shortcutsHelpOpen).toBe(false);
+      expect(document.activeElement).toBe(composer);
+      expect(aside.inert).toBe(false);
+
+      // 3. Chat owns input -> close button restores composer focus
+      act(() => useAppStore.setState({ shortcutsHelpOpen: true }));
+      const dialog3 = await screen.findByRole("dialog");
+      await waitFor(() => expect(dialog3.contains(document.activeElement)).toBe(true));
+      fireEvent.click(dialog3.querySelector<HTMLButtonElement>(".mc-shortcuts-help-close")!);
+      expect(useAppStore.getState().shortcutsHelpOpen).toBe(false);
+      expect(document.activeElement).toBe(composer);
+      expect(aside.inert).toBe(false);
+
+      // 4. Mid-open chat -> workbench flip -> Escape must NOT steal focus back to chat
+      act(() => useAppStore.setState({ shortcutsHelpOpen: true }));
+      const dialog4 = await screen.findByRole("dialog");
+      await waitFor(() => expect(dialog4.contains(document.activeElement)).toBe(true));
+      chatInputOwner.mockClear();
+      aside.dataset.inputSurface = "workbench";
+      fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+      expect(useAppStore.getState().shortcutsHelpOpen).toBe(false);
+      expect(aside.contains(document.activeElement)).toBe(false);
+      expect(chatInputOwner).not.toHaveBeenCalled();
+      expect(aside.inert).toBe(false);
+      expect(sourceProps).toHaveBeenLastCalledWith({ workspaceRoot: "/workspace/demo", visible: true });
+
+      // 5. Mid-open chat -> workbench flip -> backdrop click must NOT steal focus back to chat
+      act(() => composer.focus());
+      act(() => useAppStore.setState({ shortcutsHelpOpen: true }));
+      const dialog5 = await screen.findByRole("dialog");
+      await waitFor(() => expect(dialog5.contains(document.activeElement)).toBe(true));
+      chatInputOwner.mockClear();
+      aside.dataset.inputSurface = "workbench";
+      const backdrop5 = document.querySelector<HTMLElement>(".mc-shortcuts-help-backdrop")!;
+      act(() => (document.activeElement as HTMLElement).blur());
+      fireEvent.click(backdrop5);
+      expect(useAppStore.getState().shortcutsHelpOpen).toBe(false);
+      expect(aside.contains(document.activeElement)).toBe(false);
+      expect(chatInputOwner).not.toHaveBeenCalled();
+      expect(aside.inert).toBe(false);
+
+      // 6. Mid-open chat -> workbench flip -> close button must NOT steal focus back to chat
+      act(() => composer.focus());
+      act(() => useAppStore.setState({ shortcutsHelpOpen: true }));
+      const dialog6 = await screen.findByRole("dialog");
+      await waitFor(() => expect(dialog6.contains(document.activeElement)).toBe(true));
+      chatInputOwner.mockClear();
+      aside.dataset.inputSurface = "workbench";
+      fireEvent.click(dialog6.querySelector<HTMLButtonElement>(".mc-shortcuts-help-close")!);
+      expect(useAppStore.getState().shortcutsHelpOpen).toBe(false);
+      expect(aside.contains(document.activeElement)).toBe(false);
+      expect(chatInputOwner).not.toHaveBeenCalled();
+      expect(aside.inert).toBe(false);
+
+      // 7. Workbench focused (stale chat activeElement) -> Escape must NOT steal focus back to chat
+      Object.defineProperty(document, "activeElement", { configurable: true, get: () => composer });
+      act(() => useAppStore.setState({ shortcutsHelpOpen: true }));
+      delete (document as { activeElement?: Element | null }).activeElement;
+      const dialog7 = await screen.findByRole("dialog");
+      await waitFor(() => expect(dialog7.contains(document.activeElement)).toBe(true));
+      chatInputOwner.mockClear();
+      fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+      expect(useAppStore.getState().shortcutsHelpOpen).toBe(false);
+      expect(aside.contains(document.activeElement)).toBe(false);
+      expect(chatInputOwner).not.toHaveBeenCalled();
+      expect(aside.inert).toBe(false);
+    } finally {
+      delete (document as { activeElement?: Element | null }).activeElement;
+      delete (aside as { inert?: boolean }).inert;
+    }
+  });
+
+  it("guards LiveArtifacts focus return across Escape, backdrop, close, and mid-open workbench flips", async () => {
+    const Harness = () => {
+      const liveArtifactsOpen = useAppStore(s => s.liveArtifactsOpen);
+      return <>
+        <WorkbenchShell />
+        {liveArtifactsOpen && <LiveArtifacts />}
+      </>;
+    };
+
+    render(<Harness />);
+    const aside = document.querySelector<HTMLElement>("#workbench-main-chat")!;
+    const composer = screen.getByRole("textbox", { name: "Same MiniCode conversation" }) as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: "live artifacts draft" } });
+
+    let inertValue = aside.inert;
+    Object.defineProperty(aside, "inert", {
+      configurable: true,
+      get: () => inertValue,
+      set(next: boolean) {
+        inertValue = Boolean(next);
+        aside.toggleAttribute("inert", inertValue);
+        if (inertValue && document.activeElement instanceof HTMLElement && aside.contains(document.activeElement)) {
+          document.activeElement.blur();
+        }
+      },
+    });
+
+    try {
+      // 1. Chat owns input -> Escape restores composer focus & draft
+      act(() => composer.focus());
+      expect(aside.dataset.inputSurface).toBe("chat");
+      act(() => useAppStore.setState({ liveArtifactsOpen: true }));
+      const dialog1 = await screen.findByRole("dialog", { name: "实时制品" });
+      await waitFor(() => expect(dialog1.contains(document.activeElement)).toBe(true));
+      fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+      expect(useAppStore.getState().liveArtifactsOpen).toBe(false);
+      expect(document.activeElement).toBe(composer);
+      expect(composer.value).toBe("live artifacts draft");
+      expect(aside.inert).toBe(false);
+
+      // 2. Chat owns input -> backdrop click restores composer focus
+      act(() => useAppStore.setState({ liveArtifactsOpen: true }));
+      const dialog2 = await screen.findByRole("dialog", { name: "实时制品" });
+      await waitFor(() => expect(dialog2.contains(document.activeElement)).toBe(true));
+      const backdrop2 = document.querySelector<HTMLElement>(".overlay-backdrop")!;
+      act(() => (document.activeElement as HTMLElement).blur());
+      fireEvent.click(backdrop2);
+      expect(useAppStore.getState().liveArtifactsOpen).toBe(false);
+      expect(document.activeElement).toBe(composer);
+      expect(aside.inert).toBe(false);
+
+      // 3. Chat owns input -> close button restores composer focus
+      act(() => useAppStore.setState({ liveArtifactsOpen: true }));
+      const dialog3 = await screen.findByRole("dialog", { name: "实时制品" });
+      await waitFor(() => expect(dialog3.contains(document.activeElement)).toBe(true));
+      fireEvent.click(screen.getByRole("button", { name: "关闭实时制品" }));
+      expect(useAppStore.getState().liveArtifactsOpen).toBe(false);
+      expect(document.activeElement).toBe(composer);
+      expect(aside.inert).toBe(false);
+
+      // 4. Mid-open chat -> workbench flip -> Escape must NOT steal focus back to chat
+      act(() => useAppStore.setState({ liveArtifactsOpen: true }));
+      const dialog4 = await screen.findByRole("dialog", { name: "实时制品" });
+      await waitFor(() => expect(dialog4.contains(document.activeElement)).toBe(true));
+      chatInputOwner.mockClear();
+      aside.dataset.inputSurface = "workbench";
+      fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+      expect(useAppStore.getState().liveArtifactsOpen).toBe(false);
+      expect(aside.contains(document.activeElement)).toBe(false);
+      expect(chatInputOwner).not.toHaveBeenCalled();
+      expect(aside.inert).toBe(false);
+      expect(sourceProps).toHaveBeenLastCalledWith({ workspaceRoot: "/workspace/demo", visible: true });
+
+      // 5. Mid-open chat -> workbench flip -> backdrop click must NOT steal focus back to chat
+      act(() => composer.focus());
+      act(() => useAppStore.setState({ liveArtifactsOpen: true }));
+      const dialog5 = await screen.findByRole("dialog", { name: "实时制品" });
+      await waitFor(() => expect(dialog5.contains(document.activeElement)).toBe(true));
+      chatInputOwner.mockClear();
+      aside.dataset.inputSurface = "workbench";
+      const backdrop5 = document.querySelector<HTMLElement>(".overlay-backdrop")!;
+      act(() => (document.activeElement as HTMLElement).blur());
+      fireEvent.click(backdrop5);
+      expect(useAppStore.getState().liveArtifactsOpen).toBe(false);
+      expect(aside.contains(document.activeElement)).toBe(false);
+      expect(chatInputOwner).not.toHaveBeenCalled();
+      expect(aside.inert).toBe(false);
+
+      // 6. Mid-open chat -> workbench flip -> close button must NOT steal focus back to chat
+      act(() => composer.focus());
+      act(() => useAppStore.setState({ liveArtifactsOpen: true }));
+      const dialog6 = await screen.findByRole("dialog", { name: "实时制品" });
+      await waitFor(() => expect(dialog6.contains(document.activeElement)).toBe(true));
+      chatInputOwner.mockClear();
+      aside.dataset.inputSurface = "workbench";
+      fireEvent.click(screen.getByRole("button", { name: "关闭实时制品" }));
+      expect(useAppStore.getState().liveArtifactsOpen).toBe(false);
+      expect(aside.contains(document.activeElement)).toBe(false);
+      expect(chatInputOwner).not.toHaveBeenCalled();
+      expect(aside.inert).toBe(false);
+
+      // 7. Workbench focused (stale chat activeElement) -> Escape must NOT steal focus back to chat
+      Object.defineProperty(document, "activeElement", { configurable: true, get: () => composer });
+      act(() => useAppStore.setState({ liveArtifactsOpen: true }));
+      delete (document as { activeElement?: Element | null }).activeElement;
+      const dialog7 = await screen.findByRole("dialog", { name: "实时制品" });
+      await waitFor(() => expect(dialog7.contains(document.activeElement)).toBe(true));
+      chatInputOwner.mockClear();
+      fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+      expect(useAppStore.getState().liveArtifactsOpen).toBe(false);
+      expect(aside.contains(document.activeElement)).toBe(false);
+      expect(chatInputOwner).not.toHaveBeenCalled();
+      expect(aside.inert).toBe(false);
+    } finally {
+      delete (document as { activeElement?: Element | null }).activeElement;
+      delete (aside as { inert?: boolean }).inert;
+    }
+  });
+
+  it("observes direct data-input-surface mutations on #workbench-main-chat while appOverlayOpen is true", async () => {
+    render(<WorkbenchShell />);
+    const aside = document.querySelector<HTMLElement>("#workbench-main-chat")!;
+    const composer = screen.getByRole("textbox", { name: "Same MiniCode conversation" }) as HTMLTextAreaElement;
+
+    act(() => composer.focus());
+    expect(aside.dataset.inputSurface).toBe("chat");
+    expect(aside.inert).toBe(false);
+
+    // Open overlay while chat owns input -> chat stays non-inert.
+    act(() => useAppStore.setState({ commandPaletteOpen: true }));
+    expect(aside.inert).toBe(false);
+
+    // Direct DOM mutation (mirroring clearStaleChatFocus) flips inert to true without toggling appOverlayOpen.
+    await act(async () => {
+      aside.dataset.inputSurface = "workbench";
+    });
+    expect(aside.inert).toBe(true);
+
+    // Direct DOM mutation back to "chat" (mirroring supersede script) clears inert while overlay remains open.
+    await act(async () => {
+      aside.dataset.inputSurface = "chat";
+    });
+    expect(aside.inert).toBe(false);
+
+    // Flipping back to "workbench" sets inert again; closing overlay releases inert in passive effect.
+    await act(async () => {
+      aside.dataset.inputSurface = "workbench";
+    });
+    expect(aside.inert).toBe(true);
+    act(() => useAppStore.setState({ commandPaletteOpen: false }));
+    expect(aside.inert).toBe(false);
+
+    // Observer is disconnected once appOverlayOpen becomes false.
+    await act(async () => {
+      aside.dataset.inputSurface = "workbench";
+    });
+    expect(aside.inert).toBe(false);
   });
 });
