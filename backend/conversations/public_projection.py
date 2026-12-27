@@ -1136,6 +1136,32 @@ def build_structured_turn_error(
     return turn_error
 
 
+def project_guardian_abort_error(terminal: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Project the strict Guardian error from the committed query terminal."""
+    if terminal.get("status") != "cancelled" or terminal.get("reason") != "guardian_denials":
+        return None
+    error = terminal.get("error")
+    if not isinstance(error, Mapping) or error.get("codex_error_info") != "too_many_denials":
+        return None
+    message = error.get("message")
+    if not isinstance(message, str) or not message.strip():
+        return None
+    return build_structured_turn_error(message, error_type="too_many_denials")
+
+
+def read_guardian_abort_error(message: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Read a saved strict Guardian error from a terminal transcript row."""
+    if message.get("terminal_status") not in ("interrupted", "cancelled"):
+        return None
+    error = message.get("turn_error")
+    if not isinstance(error, Mapping) or error.get("codexErrorInfo") != "tooManyDenials":
+        return None
+    text = error.get("message")
+    if not isinstance(text, str) or not text.strip():
+        return None
+    return {"message": public_text(text, max_chars=12_000), "codexErrorInfo": "tooManyDenials"}
+
+
 def project_public_transcript_message(value: Any, *, defer_turn_diff: bool = False) -> dict[str, Any]:
     source = _with_tool_artifact_ownership(value) if isinstance(value, Mapping) else {}
     data_url_budget = [_MAX_PUBLIC_DATA_URL_CHARS]

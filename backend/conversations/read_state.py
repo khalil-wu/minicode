@@ -4,6 +4,8 @@ from __future__ import annotations
 from copy import deepcopy
 from uuid import uuid4
 
+from backend.conversations.public_projection import read_guardian_abort_error
+
 
 class ReadStateConflict(ValueError):
     def __init__(self, read_state: dict, metadata_revision: int):
@@ -51,7 +53,8 @@ def publish_turn_attention(record, message: dict) -> bool:
     text = str(message.get("content") or "")
     goal = record.goal if isinstance(getattr(record, "goal", None), dict) else {}
     if record.thread_source == "user" and record.conversation_type == "main":
-        has_error = status == "failed" or bool(message.get("failure_message"))
+        has_error = (status == "failed" or bool(message.get("failure_message"))
+                     or read_guardian_abort_error(message) is not None)
         parsed_hb = heartbeat_assistant_message(text, heartbeat=False) if text.strip() else None
         is_silent_heartbeat = (
             (parsed_hb is not None and parsed_hb.get("decision") == "DONT_NOTIFY")

@@ -27,6 +27,7 @@ from backend.mcp.codex_json_schema import ToolInputSchemaError, parse_tool_input
 from backend.agent.turn_input import TurnInput, TurnInputQueue
 from backend.agent.turn_state import complete_agent_message_block, content_from_blocks, record_user_input_block
 from backend.async_cleanup import to_thread_cancel_safe
+from backend.conversations.public_projection import project_guardian_abort_error
 from backend.ids import new_uuid7
 from .dynamic_tools import dynamic_tool_registrations
 from .protocol import JsonRpcSession, v2_turn_error
@@ -4356,6 +4357,7 @@ async def run_thread_turn(
     done_status = ""
     done_reason = ""
     error_payload: dict[str, Any] | None = None
+    interruption_error: dict[str, Any] | None = None
     recoverable_error_payload: dict[str, Any] | None = None
     completed_emitted = False
     last_notified_goal_key: tuple[Any, ...] | None = None
@@ -4820,11 +4822,12 @@ async def run_thread_turn(
                 assistant_msg["duration_ms"] = max(0, completed_at_ms - turn_started_at_ms)
             if is_review_task:
                 assistant_msg["root_turn_id"] = turn_id
-            if persisted_terminal_status == "failed" and isinstance(error_obj, dict) and error_obj:
+            if persisted_terminal_status in {"failed", "interrupted"} and error_obj:
                 assistant_msg["turn_error"] = copy.deepcopy(error_obj)
-                err_message = str(error_obj.get("message") or "").strip()
-                if err_message:
-                    assistant_msg["failure_message"] = err_message
+                if persisted_terminal_status == "failed":
+                    err_message = str(error_obj.get("message") or "").strip()
+                    if err_message:
+                        assistant_msg["failure_message"] = err_message
             if reasoning_text:
                 assistant_msg["thinking"] = reasoning_text
             if turn_tool_calls:
@@ -8009,7 +8012,7 @@ async def run_thread_turn(
                         })
                     if done_status == "cancelled":
                         status = "interrupted"
-                        error_payload = None
+                        interruption_error = project_guardian_abort_error(data)
                     elif done_status == "failed":
                         status = "failed"
                         if error_payload is None:
@@ -8170,9 +8173,9 @@ async def run_thread_turn(
         elif active_turn.cancel_event.is_set() and status == "completed":
             status = "interrupted"
         if status == "interrupted":
-            # Cancellation owns this outcome. Earlier provider errors are
-            # already notified and are not an error attached to the abort.
-            error_payload = None
+            # Only the query's committed Guardian abort can attach an error
+            # to this interruption. Earlier provider errors were already sent.
+            error_payload = interruption_error
             _discard_interrupted_response_messages()
 
         async def _finish_retained_query() -> None:
@@ -8192,7 +8195,8 @@ async def run_thread_turn(
             else:
                 terminal_reason = done_reason
             result = await terminal.finish_retained(
-                status=terminal_status, reason=terminal_reason, error=error_payload,
+                status=terminal_status, reason=terminal_reason,
+                error=error_payload if status == "failed" else None,
             )
             if result is None:
                 return
@@ -8201,6 +8205,7 @@ async def run_thread_turn(
                 status = "failed"
             elif result.status == "cancelled":
                 status = "interrupted"
+                error_payload = project_guardian_abort_error(result.terminal_event.data)
             events = [*result.evidence_events]
             if result.completion_event is not None:
                 events.append(result.completion_event)
@@ -8743,29 +8748,15 @@ async def run_thread_turn(
                                     break
                         if not final_attention_text and final_chunks:
                             final_attention_text = "".join(final_chunks)
-                        has_err = status == "failed" or error_payload is not None
-                        should_mark = bool(
-                            has_err
-                            or (status == "completed" and bool(final_attention_text.strip()))
-                            or (status == "interrupted" and (has_err or bool(final_attention_text.strip())))
-                        )
                         attention_msg = {
                             "id": assistant_msg_id,
                             "turn_id": turn_id,
                             "content": final_attention_text,
-                            "terminal_status": (
-                                "failed"
-                                if has_err
-                                else ("cancelled" if status == "interrupted" else "completed")
-                            ),
-                            "failure_message": (
-                                str(error_payload.get("message") or "")
-                                if isinstance(error_payload, Mapping)
-                                else ""
-                            ),
+                            "terminal_status": status,
+                            "turn_error": error_payload,
                             "metadata": {
                                 "completion_notification": {
-                                    "should_mark_unread": should_mark,
+                                    "should_mark_unread": bool(error_payload or final_attention_text.strip()),
                                 }
                             },
                         }

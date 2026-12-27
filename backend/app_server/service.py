@@ -70,7 +70,7 @@ from backend.config import (
 )
 from backend.terminal.manager import BackgroundCommandManager
 from backend.conversations.models import ConversationSummary
-from backend.conversations.public_projection import _nonnegative_int
+from backend.conversations.public_projection import _nonnegative_int, read_guardian_abort_error
 from backend.conversations.read_state import initial_read_state
 from backend.conversations.repository import ConversationRepository
 from backend.feature_flags import feature_flags_payload, load_feature_flags
@@ -1642,7 +1642,7 @@ def _extract_transcript_turns(
             if turn["id"] not in active_set:
                 if terminal in {"interrupted", "cancelled", "in_progress", "partial", "running"}:
                     turn["status"] = "interrupted"
-                    turn["error"] = None
+                    turn["error"] = v2_turn_error(read_guardian_abort_error(msg))
                 elif terminal == "failed":
                     turn["status"] = "failed"
                     raw_turn_error = msg.get("turn_error")

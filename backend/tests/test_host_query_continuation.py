@@ -333,6 +333,70 @@ async def test_after_task_claim_steer_rejects_then_ordinary_start_runs(host_case
 
 
 @pytest.mark.asyncio
+async def test_retained_terminal_commits_strict_guardian_abort_for_its_own_turn(host_case, monkeypatch):
+    case = host_case
+    service, rpc = case.service, case.rpc
+    tid = (await service.handle_thread_start({"cwd": str(case.workspace)}, rpc))["thread"]["id"]
+    turn = f"turn-{uuid4().hex}"
+    active = ActiveTurn(tid, turn, asyncio.Event(), cwd=case.workspace)
+    service._active_turns[(tid, turn)] = active
+    real_query = SDKSession.query
+    message = "Automatic approval review rejected too many approval requests for this turn."
+    raw_error = {"message": message, "codex_error_info": "too_many_denials"}
+    public_error = {"message": message, "codexErrorInfo": "tooManyDenials", "additionalDetails": None, "misalignment": None}
+
+    async def interrupt_after_sampling(sdk, prompt, **overrides):
+        async for event in real_query(sdk, prompt, **overrides):
+            yield event
+        assert active.run_context.retained_query_terminal is not None
+        assert case.runtime.get_run(turn).status == "running"
+        active.run_context.cancel_reason = "guardian_denials"
+        active.run_context.turn_abort_error = {"turn_id": turn, **raw_error}
+        active.cancel_event.set()
+
+    monkeypatch.setattr(SDKSession, "query", interrupt_after_sampling)
+    try:
+        await run_thread_turn(session=rpc, service=service, thread_id=tid, turn_id=turn,
+            params={"input": [{"type": "text", "text": "initial input"}]}, active_turn=active)
+        terminal, = [event.payload for event in active.run_context.execution_journal.read_events()
+            if event.event_type == "terminal"]
+        assert (terminal["run_id"], terminal["status"], terminal["reason"], terminal["error"]) == (
+            turn, "cancelled", "guardian_denials", raw_error,
+        )
+        run = case.runtime.get_run(turn)
+        assert (run.status, run.terminal_reason, run.error) == ("cancelled", "guardian_denials", message)
+        assert active.completed_event.is_set() and active.run_context.retained_query_terminal is None
+        service._active_turns.pop((tid, turn))
+
+        warm = await service.handle_thread_read({"threadId": tid, "includeTurns": True}, rpc)
+        assert warm["readState"]["firstUnread"] == {"type": "turn", "turnId": turn}
+        monkeypatch.setattr(SDKSession, "query", real_query)
+        response = await service.handle_turn_start({"threadId": tid,
+            "input": [{"type": "text", "text": "ordinary followup"}]}, rpc)
+        next_turn = response["turn"]["id"]
+        next_active = service._active_turns[(tid, next_turn)]
+        await asyncio.wait_for(next_active.task, timeout=10)
+        assert next_active.run_context.turn_abort_error is None
+        assert case.runtime.get_run(next_turn).status == "completed"
+        assert not [params for method, params in rpc.events if method == "error"]
+        expected = [(turn, "interrupted", public_error), (next_turn, "completed", None)]
+        assert [(item["id"], item["status"], item["error"]) for item in
+            (params["turn"] for method, params in rpc.events if method == "turn/completed")] == expected
+
+        cold_service = AppServerService(repository=ConversationRepository(case.repository._base_dir),
+            default_workspace=case.workspace)
+        try:
+            cold = await cold_service.handle_thread_read({"threadId": tid, "includeTurns": True}, rpc)
+        finally:
+            await cold_service.shutdown()
+        assert cold["readState"]["firstUnread"] == warm["readState"]["firstUnread"]
+        assert [(item["id"], item["status"], item["error"]) for item in cold["thread"]["turns"]] == expected
+    finally:
+        service._active_turns.clear()
+        await service.shutdown()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("outcome", ["completed", "failed", "cancelled", "consumer_closed"])
 async def test_standalone_sdk_keeps_canonical_terminal_and_provider_cleanup(host_case, outcome):
     case = host_case

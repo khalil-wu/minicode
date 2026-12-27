@@ -256,6 +256,9 @@ def _run_callback_guardian_scenario(tmp_path, monkeypatch, *, conversation_id: s
             emit_event=kwargs["emit_event"],
             conversation_id=conversation_id,
             metadata={"assistant_message_id": assistant_message_id},
+            turn_id=kwargs["metadata"].get("turn_id") or kwargs["metadata"]["run_id"],
+            run_context=kwargs["run_context"],
+            cancel_event=kwargs["run_context"].cancel_event,
         )
         late_emit["cb_ctx"] = cb_ctx
         async for ev in run_steps(cb_ctx):
@@ -395,3 +398,58 @@ def test_runtime_callback_guardian_in_progress_aborts_on_stop_across_reload(tmp_
     assert len(reviews) == 1
     assert reviews[0]["review"]["status"] == "aborted"
     assert isinstance(reviews[0]["review"].get("completed_at_ms"), int)
+    done, = [event for event in host.events if event["type"] == "done"]
+    assert "turn_error" not in done and "error" not in done
+
+
+def test_runtime_callback_strict_abort_keeps_same_turn_error_and_unread(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from backend.agent.guardian.config import AutoReviewConfig
+    from backend.agent.guardian.contract import GuardianAssessment
+    from backend.agent.guardian.service import GuardianReviewService
+    from backend.conversations.repository import ConversationRepository
+
+    guardian = GuardianReviewService(lambda: None)
+    denial = GuardianAssessment("low", "low", "deny", "Action is outside the approved scope.")
+
+    async def run_steps(cb_ctx):
+        cb_ctx.model_execution = SimpleNamespace(
+            model_info=None, config=AutoReviewConfig(circuit_break_action="strict"),
+        )
+        for _ in range(3):
+            await guardian._record_denial(cb_ctx, cb_ctx.turn_id, denial)
+        assert cb_ctx.cancel_event.is_set()
+        yield AgentEvent.done(status="cancelled", reason="user_interrupted")
+
+    conversation_id = "conv_guardian_strict"
+    host, run_async, scenario = _run_callback_guardian_scenario(
+        tmp_path,
+        monkeypatch,
+        conversation_id=conversation_id,
+        assistant_message_id="assistant-guardian-strict",
+        user_message_id="user-guardian-strict",
+        user_text="Run guarded checks",
+        run_steps=run_steps,
+    )
+    run_async(scenario())
+
+    warning, = [event for event in host.events if event["type"] == "guardian_warning"]
+    done, = [event for event in host.events if event["type"] == "done"]
+    turn_id = done["turn_id"]
+    message = warning["message"]
+    expected = {"message": message, "codexErrorInfo": "tooManyDenials"}
+    assert warning["interruption"] and warning["turn_id"] == turn_id
+    assert host.events.index(warning) < host.events.index(done)
+    assert (done["status"], done["reason"], done["turn_error"]) == ("cancelled", "guardian_denials", expected)
+    assert done["error"] == {"message": message, "codex_error_info": "too_many_denials"}
+    assert not [event for event in host.events if event["type"] == "error"]
+
+    cold = ConversationRepository(host.conversation_repo._base_dir).get_conversation_view(conversation_id)
+    assert cold is not None
+    saved = cold["transcript"][-1]
+    assert (saved["id"], saved["turn_id"], saved["content"]) == (done["message_id"], turn_id, "")
+    assert (saved["terminal_status"], saved["termination_reason"], saved["turn_error"]) == (
+        "cancelled", "guardian_denials", expected,
+    )
+    assert cold["read_state"]["firstUnread"] == {"type": "turn", "turnId": turn_id}
