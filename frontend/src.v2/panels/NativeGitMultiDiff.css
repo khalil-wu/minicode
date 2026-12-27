@@ -38,8 +38,8 @@
   --vscode-list-hoverBackground: #f2f2f2; --vscode-menu-separatorBackground: #3b3b3b33;
   font-family: -apple-system, system-ui, sans-serif;
 }
-[data-theme="dark"] .mc-native-multidiff-title-actions,
-[data-theme="dark"] .context-view.mc-native-code-context-menu {
+:where([data-theme="dark"]) .mc-native-multidiff-title-actions,
+:where([data-theme="dark"]) .context-view.mc-native-code-context-menu {
   --vscode-menu-background: #1f1f1f; --vscode-menu-border: #cccccc33; --vscode-menu-foreground: #cccccc;
   --vscode-list-hoverBackground: #2a2d2e; --vscode-menu-separatorBackground: #cccccc33;
 }

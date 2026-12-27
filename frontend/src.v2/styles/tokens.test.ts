@@ -981,3 +981,211 @@ it("aligns ui-polish dropdown, queued, conversation, and prompt-history menus to
     }
   }
 });
+
+it("keeps bookmark-popover on single outer .5px ring matching upstream bRpw default popover across light, root-dark, and nested-dark", () => {
+  const bookmarksCss = readFileSync(resolve(__dirname, "../overlays/BrowserBookmarksSettings.css"), "utf8");
+  const styleEl = document.createElement("style");
+  styleEl.textContent = bookmarksCss;
+  document.head.appendChild(styleEl);
+
+  const prevRootTheme = document.documentElement.getAttribute("data-theme");
+  const norm = (v: string) => v.trim().replace(/\s*,\s*/g, ", ");
+  const expectedPopoverShadow = "0 0 0 .5px var(--bookmark-border), 0 4px 8px -2px #0000001a";
+
+  const lightHost = document.createElement("div");
+  lightHost.setAttribute("data-theme", "light");
+  const lightPopover = document.createElement("div");
+  lightPopover.className = "bookmark-popover";
+  const darkWrap = document.createElement("div");
+  darkWrap.setAttribute("data-theme", "dark");
+  const nestedPopover = document.createElement("div");
+  nestedPopover.className = "bookmark-popover";
+  darkWrap.appendChild(nestedPopover);
+  lightHost.append(lightPopover, darkWrap);
+  document.body.appendChild(lightHost);
+
+  try {
+    document.documentElement.setAttribute("data-theme", "light");
+    for (const el of [lightPopover, nestedPopover]) {
+      const shadow = norm(getComputedStyle(el).boxShadow);
+      expect(shadow).toBe(expectedPopoverShadow);
+      expect(shadow).not.toContain("inset");
+      expect(shadow.match(/0 0 0 \.5px/g)).toHaveLength(1);
+    }
+
+    document.documentElement.setAttribute("data-theme", "dark");
+    const rootPopover = document.createElement("div");
+    rootPopover.className = "bookmark-popover";
+    document.body.appendChild(rootPopover);
+    try {
+      const shadow = norm(getComputedStyle(rootPopover).boxShadow);
+      expect(shadow).toBe(expectedPopoverShadow);
+      expect(shadow).not.toContain("inset");
+      expect(shadow.match(/0 0 0 \.5px/g)).toHaveLength(1);
+    } finally {
+      rootPopover.remove();
+    }
+  } finally {
+    if (prevRootTheme === null) document.documentElement.removeAttribute("data-theme");
+    else document.documentElement.setAttribute("data-theme", prevRootTheme);
+    lightHost.remove();
+    styleEl.remove();
+  }
+});
+
+it("applies :where([data-theme=\"dark\"]) overrides for ConnectionsTab color menu and NativeGitMultiDiff menus across light, root-dark, and nested-dark", () => {
+  const connectionsCss = readFileSync(resolve(__dirname, "../overlays/ConnectionsTab.css"), "utf8");
+  const multiDiffCss = readFileSync(resolve(__dirname, "../panels/NativeGitMultiDiff.css"), "utf8");
+
+  expect(connectionsCss).toContain(':where([data-theme="dark"]) .remote-connection-color-menu');
+  expect(connectionsCss).not.toMatch(/^\s*\[data-theme="dark"\]\s+\.remote-connection-color-menu\b/m);
+  expect(multiDiffCss).toContain(':where([data-theme="dark"]) .mc-native-multidiff-title-actions');
+  expect(multiDiffCss).toContain(':where([data-theme="dark"]) .context-view.mc-native-code-context-menu');
+
+  const styleEl = document.createElement("style");
+  styleEl.textContent = `${connectionsCss}\n${multiDiffCss}`;
+  document.head.appendChild(styleEl);
+
+  const prevRootTheme = document.documentElement.getAttribute("data-theme");
+  const makeFixture = (parent: HTMLElement) => {
+    const colorMenu = document.createElement("div");
+    colorMenu.className = "remote-connection-color-menu";
+    const titleActions = document.createElement("div");
+    titleActions.className = "mc-native-multidiff-title-actions";
+    const contextMenu = document.createElement("div");
+    contextMenu.className = "context-view mc-native-code-context-menu";
+    parent.append(colorMenu, titleActions, contextMenu);
+    return { colorMenu, titleActions, contextMenu };
+  };
+
+  const lightHost = document.createElement("div");
+  lightHost.setAttribute("data-theme", "light");
+  const light = makeFixture(lightHost);
+  const darkWrap = document.createElement("div");
+  darkWrap.setAttribute("data-theme", "dark");
+  const nested = makeFixture(darkWrap);
+  lightHost.appendChild(darkWrap);
+  document.body.appendChild(lightHost);
+
+  try {
+    document.documentElement.setAttribute("data-theme", "light");
+    expect(getComputedStyle(light.colorMenu).getPropertyValue("--connection-swatch-brightness").trim()).toBe("");
+    for (const el of [light.titleActions, light.contextMenu]) {
+      const cs = getComputedStyle(el);
+      expect(cs.getPropertyValue("--vscode-menu-background").trim()).toBe("#ffffff");
+      expect(cs.getPropertyValue("--vscode-menu-border").trim()).toBe("#cecece");
+      expect(cs.getPropertyValue("--vscode-menu-foreground").trim()).toBe("#3b3b3b");
+      expect(cs.getPropertyValue("--vscode-list-hoverBackground").trim()).toBe("#f2f2f2");
+      expect(cs.getPropertyValue("--vscode-menu-separatorBackground").trim()).toBe("#3b3b3b33");
+    }
+
+    expect(getComputedStyle(nested.colorMenu).getPropertyValue("--connection-swatch-brightness").trim()).toBe("1");
+    for (const el of [nested.titleActions, nested.contextMenu]) {
+      const cs = getComputedStyle(el);
+      expect(cs.getPropertyValue("--vscode-menu-background").trim()).toBe("#1f1f1f");
+      expect(cs.getPropertyValue("--vscode-menu-border").trim()).toBe("#cccccc33");
+      expect(cs.getPropertyValue("--vscode-menu-foreground").trim()).toBe("#cccccc");
+      expect(cs.getPropertyValue("--vscode-list-hoverBackground").trim()).toBe("#2a2d2e");
+      expect(cs.getPropertyValue("--vscode-menu-separatorBackground").trim()).toBe("#cccccc33");
+    }
+
+    document.documentElement.setAttribute("data-theme", "dark");
+    const rootWrap = document.createElement("div");
+    const root = makeFixture(rootWrap);
+    document.body.appendChild(rootWrap);
+    try {
+      expect(getComputedStyle(root.colorMenu).getPropertyValue("--connection-swatch-brightness").trim()).toBe("1");
+      for (const el of [root.titleActions, root.contextMenu]) {
+        const cs = getComputedStyle(el);
+        expect(cs.getPropertyValue("--vscode-menu-background").trim()).toBe("#1f1f1f");
+        expect(cs.getPropertyValue("--vscode-menu-border").trim()).toBe("#cccccc33");
+        expect(cs.getPropertyValue("--vscode-menu-foreground").trim()).toBe("#cccccc");
+        expect(cs.getPropertyValue("--vscode-list-hoverBackground").trim()).toBe("#2a2d2e");
+        expect(cs.getPropertyValue("--vscode-menu-separatorBackground").trim()).toBe("#cccccc33");
+      }
+    } finally {
+      rootWrap.remove();
+    }
+  } finally {
+    if (prevRootTheme === null) document.documentElement.removeAttribute("data-theme");
+    else document.documentElement.setAttribute("data-theme", prevRootTheme);
+    lightHost.remove();
+    styleEl.remove();
+  }
+});
+
+it("aligns .mc-image-preview-menu to borderless single .5px ring (inset in root-dark, nested-dark, and self-dark) while preserving .mc-image-preview-resize-menu", () => {
+  const tokensCss = readFileSync(resolve(__dirname, "./tokens.css"), "utf8");
+  const imgCss = readFileSync(resolve(__dirname, "../components/image-preview/image-preview.css"), "utf8");
+
+  const styleEl = document.createElement("style");
+  styleEl.textContent = `${tokensCss}\n${imgCss}`;
+  document.head.appendChild(styleEl);
+
+  const prevRootTheme = document.documentElement.getAttribute("data-theme");
+  const norm = (v: string) => v.trim().replace(/\s*,\s*/g, ", ");
+  const expectedLight = "0 0 0 .5px var(--codex-border-default), var(--codex-shadow-xl)";
+  const expectedDark = "inset 0 0 0 .5px var(--codex-border-default), var(--codex-shadow-xl)";
+
+  const lightHost = document.createElement("div");
+  lightHost.setAttribute("data-theme", "light");
+  const lightMenu = document.createElement("div");
+  lightMenu.className = "mc-image-preview-menu";
+  const selfDarkMenu = document.createElement("div");
+  selfDarkMenu.className = "mc-image-preview-menu";
+  selfDarkMenu.setAttribute("data-theme", "dark");
+  const lightResize = document.createElement("div");
+  lightResize.className = "mc-image-preview-menu mc-image-preview-resize-menu";
+
+  const darkWrap = document.createElement("div");
+  darkWrap.setAttribute("data-theme", "dark");
+  const nestedMenu = document.createElement("div");
+  nestedMenu.className = "mc-image-preview-menu";
+  const nestedResize = document.createElement("div");
+  nestedResize.className = "mc-image-preview-menu mc-image-preview-resize-menu";
+  darkWrap.append(nestedMenu, nestedResize);
+
+  lightHost.append(lightMenu, selfDarkMenu, lightResize, darkWrap);
+  document.body.appendChild(lightHost);
+
+  try {
+    document.documentElement.setAttribute("data-theme", "light");
+    expect(getComputedStyle(lightMenu).borderTopWidth).toBe("0px");
+    expect(norm(getComputedStyle(lightMenu).boxShadow)).toBe(expectedLight);
+    expect(norm(getComputedStyle(lightResize).boxShadow)).toBe(expectedLight);
+    expect(getComputedStyle(lightResize).minWidth).toBe("160px");
+
+    for (const el of [selfDarkMenu, nestedMenu]) {
+      const cs = getComputedStyle(el);
+      expect(cs.borderTopWidth).toBe("0px");
+      expect(norm(cs.boxShadow)).toBe(expectedDark);
+      expect(cs.backgroundColor).toBe("rgba(34, 36, 40, 0.96)");
+    }
+    expect(norm(getComputedStyle(nestedResize).boxShadow)).toBe(expectedDark);
+    expect(getComputedStyle(nestedResize).minWidth).toBe("160px");
+    expect(getComputedStyle(nestedResize).backgroundColor).not.toBe("rgba(34, 36, 40, 0.96)");
+
+    document.documentElement.setAttribute("data-theme", "dark");
+    const rootMenu = document.createElement("div");
+    rootMenu.className = "mc-image-preview-menu";
+    const rootResize = document.createElement("div");
+    rootResize.className = "mc-image-preview-menu mc-image-preview-resize-menu";
+    document.body.append(rootMenu, rootResize);
+    try {
+      expect(getComputedStyle(rootMenu).borderTopWidth).toBe("0px");
+      expect(norm(getComputedStyle(rootMenu).boxShadow)).toBe(expectedDark);
+      expect(getComputedStyle(rootMenu).backgroundColor).toBe("rgba(34, 36, 40, 0.96)");
+      expect(norm(getComputedStyle(rootResize).boxShadow)).toBe(expectedDark);
+      expect(getComputedStyle(rootResize).minWidth).toBe("160px");
+      expect(getComputedStyle(rootResize).backgroundColor).not.toBe("rgba(34, 36, 40, 0.96)");
+    } finally {
+      rootMenu.remove();
+      rootResize.remove();
+    }
+  } finally {
+    if (prevRootTheme === null) document.documentElement.removeAttribute("data-theme");
+    else document.documentElement.setAttribute("data-theme", prevRootTheme);
+    lightHost.remove();
+    styleEl.remove();
+  }
+});

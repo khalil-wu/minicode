@@ -452,21 +452,22 @@
   padding: 5px;
   outline: none;
   border-radius: 14px;
-  border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.12));
+  /* webview.asar v26.1218.51550: 56613.162f4de5d2.js (nA.A -> G6yb) -> p2IL.M -> --menu-box-shadow (c1686baad7bb.css@92936,102528,256858,38154): borderless single .5px ring (inset in dark mode) + --shadow-xl. */
+  border: 0;
   background: var(--surface-overlay, #ffffff);
   color: var(--text-primary, #111827);
   font-family: var(--font-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
   font-size: 14px;
   font-weight: 430;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
+  box-shadow: 0 0 0 .5px var(--codex-border-default), var(--codex-shadow-xl);
   backdrop-filter: blur(16px);
 }
 
-.mc-image-preview-menu[data-theme="dark"] {
-  border-color: rgba(255, 255, 255, 0.14);
+:where([data-theme="dark"]) .mc-image-preview-menu,
+.mc-image-preview-menu:where([data-theme="dark"]) {
   background: rgba(34, 36, 40, 0.96);
   color: #f3f4f6;
-  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.45);
+  box-shadow: inset 0 0 0 .5px var(--codex-border-default), var(--codex-shadow-xl);
 }
 
 .mc-image-preview-resize-menu {
