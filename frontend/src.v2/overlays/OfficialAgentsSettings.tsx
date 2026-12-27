@@ -111,8 +111,16 @@ const hasBadOptionalString = (value: unknown): boolean => (
   value !== undefined && typeof value !== "string"
 );
 
+const isValidOptionalNullableString = (value: unknown): boolean => (
+  value === undefined || value === null || typeof value === "string"
+);
+
 const hasBadOptionalBoolean = (value: unknown): boolean => (
   value !== undefined && typeof value !== "boolean"
+);
+
+const isValidManagedSizeBytes = (value: unknown): boolean => (
+  value === undefined || value === null || (typeof value === "number" && Number.isFinite(value) && value >= 0)
 );
 
 const isValidLoginMode = (value: unknown): value is Provider["login_mode"] => (
@@ -123,6 +131,10 @@ const isValidRuntimeKind = (value: unknown): value is Provider["runtime_kind"] =
   value === undefined || value === "cli" || value === "sdk"
 );
 
+const isValidAuthMethodType = (value: unknown): value is AuthMethod["type"] => (
+  value === "agent" || value === "terminal" || value === "env_var"
+);
+
 const isValidStringArray = (value: unknown): value is string[] | undefined => (
   value === undefined || (Array.isArray(value) && value.every(item => typeof item === "string"))
 );
@@ -130,6 +142,78 @@ const isValidStringArray = (value: unknown): value is string[] | undefined => (
 const normalizeStringArray = (value: unknown): string[] | undefined => (
   Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : undefined
 );
+
+const isValidAuthMethod = (value: unknown): value is AuthMethod => (
+  isRecord(value)
+  && typeof value.id === "string" && value.id.length > 0
+  && typeof value.name === "string"
+  && isValidAuthMethodType(value.type)
+  && !hasBadOptionalString(value.description)
+  && !hasBadOptionalString(value.command)
+  && !hasBadOptionalString(value.link)
+  && isValidStringArray(value.env_var_names)
+);
+
+function normalizeAuthMethods(value: unknown): AuthMethod[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  let changed = false;
+  const out: AuthMethod[] = [];
+  for (const item of value) {
+    if (isValidAuthMethod(item)) {
+      out.push(item);
+      continue;
+    }
+    changed = true;
+    if (!isRecord(item) || typeof item.id !== "string" || !item.id || !isValidAuthMethodType(item.type)) {
+      continue;
+    }
+    out.push({
+      ...item,
+      id: item.id,
+      name: typeof item.name === "string" ? item.name : item.id,
+      type: item.type,
+      description: optionalString(item.description),
+      command: optionalString(item.command),
+      link: optionalString(item.link),
+      env_var_names: normalizeStringArray(item.env_var_names),
+    });
+  }
+  return changed ? out : (value as AuthMethod[]);
+}
+
+type ConnectionModel = OfficialAgentConnection["models"][number];
+
+const isValidModel = (value: unknown): value is ConnectionModel => (
+  isRecord(value)
+  && typeof value.id === "string" && value.id.length > 0
+  && typeof value.name === "string"
+  && !hasBadOptionalString(value.description)
+  && isValidStringArray(value.reasoning_efforts)
+);
+
+function normalizeModels(value: unknown): ConnectionModel[] {
+  if (!Array.isArray(value)) return [];
+  let changed = false;
+  const out: ConnectionModel[] = [];
+  for (const item of value) {
+    if (isValidModel(item)) {
+      out.push(item);
+      continue;
+    }
+    changed = true;
+    if (!isRecord(item) || typeof item.id !== "string" || !item.id) {
+      continue;
+    }
+    out.push({
+      ...item,
+      id: item.id,
+      name: typeof item.name === "string" ? item.name : item.id,
+      description: optionalString(item.description),
+      reasoning_efforts: normalizeStringArray(item.reasoning_efforts),
+    });
+  }
+  return changed ? out : (value as ConnectionModel[]);
+}
 
 function normalizeConnection(raw: unknown): OfficialAgentConnection | null {
   if (!isRecord(raw) || typeof raw.id !== "string" || !raw.id) return null;
@@ -139,14 +223,22 @@ function normalizeConnection(raw: unknown): OfficialAgentConnection | null {
   const rawQuota = isRecord(raw.quota) ? raw.quota : null;
   const validRuntime = rawRuntime !== null
     && typeof rawRuntime.available === "boolean"
-    && !hasBadOptionalString(rawRuntime.installation_url);
+    && isValidOptionalNullableString(rawRuntime.version)
+    && isValidOptionalNullableString(rawRuntime.path)
+    && !hasBadOptionalString(rawRuntime.installation_url)
+    && !hasBadOptionalBoolean(rawRuntime.managed_installed)
+    && isValidManagedSizeBytes(rawRuntime.managed_size_bytes);
   const validAuth = rawAuth !== null
-    && typeof rawAuth.status === "string"
-    && !hasBadOptionalString(rawAuth.login_command);
+    && (rawAuth.status === "signed_in" || rawAuth.status === "signed_out" || rawAuth.status === "error" || rawAuth.status === "unknown")
+    && !hasBadOptionalString(rawAuth.label)
+    && !hasBadOptionalString(rawAuth.plan)
+    && !hasBadOptionalString(rawAuth.message)
+    && !hasBadOptionalString(rawAuth.login_command)
+    && !hasBadOptionalBoolean(rawAuth.supports_logout);
   const validMethods = rawAuth?.methods === undefined
-    || (Array.isArray(rawAuth.methods) && rawAuth.methods.every(isRecord));
+    || (Array.isArray(rawAuth.methods) && rawAuth.methods.every(isValidAuthMethod));
   const validEnvVars = isValidStringArray(rawAuth?.configured_env_vars);
-  const validModels = Array.isArray(raw.models) && raw.models.every(isRecord);
+  const validModels = Array.isArray(raw.models) && raw.models.every(isValidModel);
   const validArgs = isValidStringArray(raw.arguments);
   const validQuota = raw.quota == null || (rawQuota !== null && Array.isArray(rawQuota.windows));
   const validOp = raw.operation == null || rawOperation !== null;
@@ -176,18 +268,32 @@ function normalizeConnection(raw: unknown): OfficialAgentConnection | null {
   const runtime: OfficialAgentConnection["runtime"] = {
     ...(rawRuntime ?? {}),
     available: typeof rawRuntime?.available === "boolean" ? rawRuntime.available : false,
+    ...(rawRuntime && !isValidOptionalNullableString(rawRuntime.version) ? { version: undefined } : {}),
+    ...(rawRuntime && !isValidOptionalNullableString(rawRuntime.path) ? { path: undefined } : {}),
     ...(rawRuntime && hasBadOptionalString(rawRuntime.installation_url)
       ? { installation_url: undefined }
+      : {}),
+    ...(rawRuntime && hasBadOptionalBoolean(rawRuntime.managed_installed)
+      ? { managed_installed: undefined }
+      : {}),
+    ...(rawRuntime && !isValidManagedSizeBytes(rawRuntime.managed_size_bytes)
+      ? { managed_size_bytes: null }
       : {}),
   };
   const auth: OfficialAgentConnection["auth"] = {
     ...(rawAuth ?? {}),
     status,
+    ...(rawAuth && hasBadOptionalString(rawAuth.label) ? { label: undefined } : {}),
+    ...(rawAuth && hasBadOptionalString(rawAuth.plan) ? { plan: undefined } : {}),
+    ...(rawAuth && hasBadOptionalString(rawAuth.message) ? { message: undefined } : {}),
     ...(rawAuth && hasBadOptionalString(rawAuth.login_command)
       ? { login_command: undefined }
       : {}),
+    ...(rawAuth && hasBadOptionalBoolean(rawAuth.supports_logout)
+      ? { supports_logout: undefined }
+      : {}),
     ...(rawAuth?.methods !== undefined
-      ? { methods: asArray<unknown>(rawAuth.methods).filter(isRecord) as AuthMethod[] }
+      ? { methods: normalizeAuthMethods(rawAuth.methods) }
       : {}),
     ...(rawAuth?.configured_env_vars !== undefined
       ? { configured_env_vars: asArray<unknown>(rawAuth.configured_env_vars).filter((item): item is string => typeof item === "string") }
@@ -209,7 +315,7 @@ function normalizeConnection(raw: unknown): OfficialAgentConnection | null {
     can_run: Boolean(raw.can_run),
     runtime,
     auth,
-    models: asArray<unknown>(raw.models).filter(isRecord) as OfficialAgentConnection["models"],
+    models: normalizeModels(raw.models),
     quota,
     operation: rawOperation ? (rawOperation as OfficialAgentConnection["operation"]) : null,
   };

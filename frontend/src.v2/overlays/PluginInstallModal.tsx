@@ -321,8 +321,8 @@ export default function PluginInstallModal(props: PluginInstallModalProps) {
             )}
           </div>
 
-          <footer style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginTop: 14 }}>
-            <div style={{ display: "flex", gap: 8 }}>
+          <footer style={{ justifyContent: "space-between", marginTop: 8 }}>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 12 }}>
               <button
                 type="button"
                 className="settings-action-button"
@@ -523,7 +523,7 @@ export default function PluginInstallModal(props: PluginInstallModalProps) {
               </label>
             )}
 
-            <footer style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
+            <footer style={{ marginTop: 8 }}>
               <button type="button" className="settings-action-button" disabled={busy} onClick={onClose}>
                 {t("取消")}
               </button>
@@ -625,7 +625,7 @@ export default function PluginInstallModal(props: PluginInstallModalProps) {
               ))}
             </div>
 
-            <footer style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
+            <footer style={{ marginTop: 8 }}>
               <button
                 type="button"
                 className="settings-action-button"
