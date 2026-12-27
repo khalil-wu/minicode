@@ -9,7 +9,7 @@ from backend.services.local_environment_settings import (
     project_git_repositories, read_environment, save_environment, select_environment, selected_config, source_checkout_root,
 )
 from backend.workspace.recent_projects import RecentProjectStore
-from backend.workspace.trust import is_workspace_trusted
+from backend.workspace import trust as _workspace_trust
 
 router = APIRouter()
 
@@ -17,7 +17,7 @@ router = APIRouter()
 def _root(value: str) -> Path:
     root = Path(value).expanduser().resolve()
     if not root.is_dir(): raise HTTPException(409, "Project folder does not exist.")
-    if not is_workspace_trusted(root): raise HTTPException(403, "Project folder is not trusted.")
+    if not _workspace_trust.is_workspace_trusted(root): raise HTTPException(403, "Project folder is not trusted.")
     return root
 
 
