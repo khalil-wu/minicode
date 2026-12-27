@@ -267,9 +267,13 @@ MACOS_READ_ONLY_PLATFORM_DEFAULTS = r"""; macOS platform defaults included when 
 (allow file-read-metadata (literal "/dev/stderr"))
 (allow file-read-metadata (regex "^/dev/tty[^/]*$"))
 (allow file-read-metadata (regex "^/dev/pty[^/]*$"))
+; Retained for exact :minimal semantics: MACOS_SEATBELT_PTY_POLICY scopes
+; /dev/ttys[0-9]+ read/write to (extension "com.apple.sandbox.pty"), whereas
+; upstream seatbelt_read_only_platform_defaults.sbpl:176 allows it under
+; :minimal. The /dev/ptmx read/write and /dev/ttys[0-9]+ ioctl rules from lines
+; 177-178 are deduplicated because MACOS_SEATBELT_PTY_POLICY already grants
+; strict supersets (including file-ioctl on /dev/ptmx and unanchored regex).
 (allow file-read* file-write* (regex "^/dev/ttys[0-9]+$"))
-(allow file-read* file-write* (literal "/dev/ptmx"))
-(allow file-ioctl (regex "^/dev/ttys[0-9]+$"))
 
 ; Allow metadata traversal for firmlink parents.
 (allow file-read-metadata (literal "/System/Volumes") (vnode-type DIRECTORY))

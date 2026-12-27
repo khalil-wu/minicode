@@ -2646,6 +2646,89 @@ def _seatbelt_profile(
                 else:
                     break
 
+    def _is_strict_ancestor(parent: Path, child: Path) -> bool:
+        return any(
+            cv != pv and cv.is_relative_to(pv)
+            for pv in _path_variants(parent)
+            for cv in _path_variants(child)
+        )
+
+    def _has_nested_reopen() -> bool:
+        for denied in resolved.unreadable_roots:
+            if any(
+                _is_strict_ancestor(denied, candidate)
+                for candidate in (
+                    *resolved.readable_roots,
+                    *(root.root for root in resolved.writable_roots),
+                )
+            ):
+                return True
+        for writable in resolved.writable_roots:
+            if any(
+                _is_strict_ancestor(readonly, other.root)
+                for readonly in writable.read_only_subpaths
+                for other in resolved.writable_roots
+            ):
+                return True
+        return False
+
+    def _build_access_policy(
+        action: str,
+        access_roots: list[tuple[Path, tuple[Path, ...], tuple[str, ...]]],
+    ) -> list[str]:
+        """Build upstream-style ``(allow <action> (require-all ... (require-not ...)))`` rules.
+
+        Mirrors ``codex-rs/sandboxing/src/seatbelt.rs:475-577`` so an excluded
+        ancestor never overrides a narrower child ``READ``/``WRITE`` grant.
+        """
+        components: list[str] = []
+        for root_path, excluded_paths, metadata_names in access_roots:
+            root_filters = (
+                ['(subpath "/")']
+                if root_path == Path("/")
+                else (
+                    [f'(literal "{literal(root_path)}")']
+                    if root_path.is_file()
+                    else [
+                        f'(literal "{literal(root_path)}")',
+                        f'(subpath "{literal(root_path)}")',
+                    ]
+                )
+            )
+            require_not: list[str] = []
+            seen_excluded: set[Path] = set()
+            for excluded in excluded_paths:
+                for variant in _path_variants(excluded):
+                    if variant in seen_excluded:
+                        continue
+                    seen_excluded.add(variant)
+                    escaped_excl = literal(variant)
+                    require_not.append(f'(require-not (literal "{escaped_excl}"))')
+                    require_not.append(f'(require-not (subpath "{escaped_excl}"))')
+            root_str = str(root_path).rstrip("/") or "/"
+            escaped_root_re = re.escape(root_str).replace('"', '\\"')
+            for name in metadata_names:
+                escaped_name_re = re.escape(name).replace('"', '\\"')
+                if root_str == "/":
+                    require_not.append(
+                        f'(require-not (regex #"^/{escaped_name_re}(/.*)?$"))'
+                    )
+                else:
+                    require_not.append(
+                        f'(require-not (regex #"^{escaped_root_re}/{escaped_name_re}(/.*)?$"))'
+                    )
+            if not require_not:
+                components.extend(root_filters)
+            else:
+                suffix = " ".join(require_not)
+                for rf in root_filters:
+                    components.append(f"(require-all {rf} {suffix})")
+        if not components:
+            return []
+        return [f"(allow {action}\n{' '.join(components)}\n)"]
+
+    has_nested_reopen = _has_nested_reopen()
+
     include_process_defaults = (
         resolved.include_platform_defaults
         and profile in {
@@ -2668,7 +2751,8 @@ def _seatbelt_profile(
     rules.append(MACOS_SEATBELT_IOKIT_ROOT_DOMAIN_POLICY)
     rules.append(MACOS_MACH_LOOKUP_DEFAULTS)
     if resolved.root_read_baseline:
-        rules.append("(allow file-read*)")
+        if not has_nested_reopen:
+            rules.append("(allow file-read*)")
         # codex-rs/sandboxing/src/seatbelt.rs:1011-1013 gates cfprefsd and
         # user-preference-read behind full-disk read access because
         # preferences IPC can expose data outside restricted read roots.
@@ -2679,15 +2763,47 @@ def _seatbelt_profile(
         # codex-rs/sandboxing/src/seatbelt.rs:841-845,1014-1016: grant
         # /Applications only to process profiles, never to FileSystemHelper.
         rules.append('(allow file-read* (subpath "/Applications"))')
-    if resolved.root_write_baseline:
+    if resolved.root_write_baseline and not has_nested_reopen:
         rules.append("(allow file-write*)")
 
     # Phase 1: Emit ALL allow rules BEFORE any deny rules so overlapping writable
     # roots can never override prior carveouts under Seatbelt's last-match-wins semantics.
-    for root in resolved.readable_roots:
-        rules.append(f"(allow file-read* {filters_for(root)})")
-    for root in resolved.writable_roots:
-        rules.append(f"(allow file-read* file-write* {filters_for(root.root)})")
+    if has_nested_reopen:
+        read_access_roots: list[tuple[Path, tuple[Path, ...], tuple[str, ...]]] = []
+        if resolved.root_read_baseline:
+            read_access_roots.append((Path("/"), resolved.unreadable_roots, ()))
+        for r_root in (*resolved.readable_roots, *(wr.root for wr in resolved.writable_roots)):
+            excluded = tuple(
+                unreadable
+                for unreadable in resolved.unreadable_roots
+                if _is_strict_ancestor(r_root, unreadable)
+            )
+            read_access_roots.append((r_root, excluded, ()))
+        rules.extend(_build_access_policy("file-read*", read_access_roots))
+
+        write_access_roots: list[tuple[Path, tuple[Path, ...], tuple[str, ...]]] = []
+        if resolved.root_write_baseline:
+            all_ro = tuple(
+                ro
+                for wr in resolved.writable_roots
+                for ro in wr.read_only_subpaths
+            )
+            write_access_roots.append(
+                (Path("/"), (*all_ro, *resolved.unreadable_roots), ())
+            )
+        for wr in resolved.writable_roots:
+            excluded = tuple(
+                cand
+                for cand in (*wr.read_only_subpaths, *resolved.unreadable_roots)
+                if _is_strict_ancestor(wr.root, cand)
+            )
+            write_access_roots.append((wr.root, excluded, wr.protected_metadata_names))
+        rules.extend(_build_access_policy("file-write*", write_access_roots))
+    else:
+        for root in resolved.readable_roots:
+            rules.append(f"(allow file-read* {filters_for(root)})")
+        for root in resolved.writable_roots:
+            rules.append(f"(allow file-read* file-write* {filters_for(root.root)})")
 
     protected_ancestors: set[Path] = set()
     if include_process_defaults:
@@ -2765,25 +2881,65 @@ def _seatbelt_profile(
         for readonly in root.read_only_subpaths:
             # codex-rs/sandboxing/src/seatbelt.rs:536-557 emits literal+subpath
             # exclusions for both the logical path and its resolved target.
-            for variant in _path_variants(readonly):
-                rules.append(f"(deny file-write* {filters_for(variant, directory=True)})")
+            if not has_nested_reopen:
+                for variant in _path_variants(readonly):
+                    rules.append(f"(deny file-write* {filters_for(variant, directory=True)})")
             _collect_protected_ancestors(root.root, readonly, protected_ancestors)
         for name in root.protected_metadata_names:
             protected = root.root / name
-            if protected not in root.read_only_subpaths:
+            if not has_nested_reopen and protected not in root.read_only_subpaths:
                 rules.append(
                     f"(deny file-write* {filters_for(protected, directory=_protected_metadata_target_is_directory(name))})"
                 )
             _collect_protected_ancestors(root.root, protected, protected_ancestors)
-    for unreadable in resolved.unreadable_roots:
-        # codex-rs/sandboxing/src/seatbelt.rs:528-557,892-960: emit dual
-        # logical + resolved literal/subpath denies and protect ancestors.
-        for variant in _path_variants(unreadable):
-            rules.append(
-                f"(deny file-read* file-read-metadata file-write* {filters_for(variant, directory=True)})"
-            )
-        for root in resolved.writable_roots:
-            _collect_protected_ancestors(root.root, unreadable, protected_ancestors)
+    if has_nested_reopen:
+        # Emit depth-ordered metadata (and platform-default-safe read) denies for
+        # unreadable roots, reopening strictly nested READ/WRITE children via
+        # require-all/require-not so narrower grants survive while parent metadata
+        # and deeper unreadable grandchildren remain denied.
+        nested_events: list[tuple[int, int, str, Path]] = []
+        for unreadable in resolved.unreadable_roots:
+            for variant in _path_variants(unreadable):
+                nested_events.append((len(variant.parts), 2, "deny", variant))
+            for root in resolved.writable_roots:
+                _collect_protected_ancestors(root.root, unreadable, protected_ancestors)
+        for grant_root in (
+            *resolved.readable_roots,
+            *(wr.root for wr in resolved.writable_roots),
+        ):
+            if any(_is_strict_ancestor(unreadable, grant_root) for unreadable in resolved.unreadable_roots):
+                nested_events.append((len(grant_root.parts), 0, "allow", grant_root))
+        seen_nested: set[tuple[str, Path]] = set()
+        for _depth, _prio, kind, event_path in sorted(nested_events, key=lambda item: (item[0], item[1], str(item[3]))):
+            if (kind, event_path) in seen_nested:
+                continue
+            seen_nested.add((kind, event_path))
+            if kind == "deny":
+                rules.append(
+                    f"(deny file-read* file-read-metadata {filters_for(event_path, directory=True)})"
+                )
+            else:
+                excluded = tuple(
+                    unreadable
+                    for unreadable in resolved.unreadable_roots
+                    if _is_strict_ancestor(event_path, unreadable)
+                )
+                rules.extend(
+                    _build_access_policy(
+                        "file-read* file-read-metadata",
+                        [(event_path, excluded, ())],
+                    )
+                )
+    else:
+        for unreadable in resolved.unreadable_roots:
+            # codex-rs/sandboxing/src/seatbelt.rs:528-557,892-960: emit dual
+            # logical + resolved literal/subpath denies and protect ancestors.
+            for variant in _path_variants(unreadable):
+                rules.append(
+                    f"(deny file-read* file-read-metadata file-write* {filters_for(variant, directory=True)})"
+                )
+            for root in resolved.writable_roots:
+                _collect_protected_ancestors(root.root, unreadable, protected_ancestors)
 
     glob_ancestor_deny_rules: list[str] = []
     for pattern in resolved.unreadable_globs:
@@ -3381,24 +3537,9 @@ def _nested_symlink_component(path: Path) -> Path | None:
 
 
 def _seatbelt_policy_supported(resolved: ResolvedSandboxPolicy) -> bool:
-    """Seatbelt deny rules cannot reopen a more-specific nested allow or accept nested symlink writable roots."""
+    """Seatbelt rejects nested symlink writable roots."""
 
-    for denied in resolved.unreadable_roots:
-        if any(
-            path != denied and path.is_relative_to(denied)
-            for path in (
-                *resolved.readable_roots,
-                *(root.root for root in resolved.writable_roots),
-            )
-        ):
-            return False
     for writable in resolved.writable_roots:
         if _nested_symlink_component(writable.root) is not None:
-            return False
-        if any(
-            other.root != writable.root and other.root.is_relative_to(readonly)
-            for readonly in writable.read_only_subpaths
-            for other in resolved.writable_roots
-        ):
             return False
     return True
