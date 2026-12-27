@@ -23,6 +23,12 @@ import tempfile
 from typing import Any, Iterable, Mapping
 
 from backend.config import DATA_ROOT, PROJECT_ROOT, STATE_ROOT
+from backend.network.credential_broker import (
+    PROXY_ENV_KEYS,
+    WINDOWS_SANDBOX_PROXY_PORTS_ENV_KEY,
+    is_managed_proxy_env_var,
+    strip_managed_proxy_env,
+)
 from backend.runtime_env import sanitized_subprocess_env
 from backend.sandbox.policy import (
     FileSystemAccessMode,
@@ -48,35 +54,15 @@ LAUNCH_ENV_CHUNK_BYTES = 16 * 1024
 LAUNCH_ENV_MAX_BYTES = 16 * 1024 * 1024
 LAUNCH_ENV_MAX_CHUNKS = LAUNCH_ENV_MAX_BYTES // (LAUNCH_ENV_CHUNK_BYTES - 3) + 1
 LAUNCH_ENV_UTF16_THRESHOLD = 24_000
-# Aligned with codex-rs/network-proxy/src/proxy.rs:640-680 (PROXY_ENV_KEYS)
+# Aligned with codex-rs/network-proxy/src/proxy.rs:627-705 (PROXY_ENV_KEYS)
 # plus Windows sandbox proxy-port markers. Compared case-insensitively via `.upper()`.
-_OFFLINE_SCRUB_ENV_KEYS = frozenset({
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "ALL_PROXY",
-    "NO_PROXY",
-    "WS_PROXY",
-    "WSS_PROXY",
-    "FTP_PROXY",
-    "YARN_HTTP_PROXY",
-    "YARN_HTTPS_PROXY",
-    "YARN_NO_PROXY",
-    "NPM_CONFIG_HTTP_PROXY",
-    "NPM_CONFIG_HTTPS_PROXY",
-    "NPM_CONFIG_PROXY",
-    "NPM_CONFIG_NOPROXY",
-    "BUNDLE_HTTP_PROXY",
-    "BUNDLE_HTTPS_PROXY",
-    "BUNDLE_NO_PROXY",
-    "PIP_PROXY",
-    "DOCKER_HTTP_PROXY",
-    "DOCKER_HTTPS_PROXY",
-    "CODEX_NETWORK_PROXY_ACTIVE",
-    "CODEX_NETWORK_ALLOW_LOCAL_BINDING",
-    "ELECTRON_GET_USE_PROXY",
-    "NODE_USE_ENV_PROXY",
-    "CODEX_WINDOWS_SANDBOX_PROXY_PORTS",
+_WINDOWS_OFFLINE_EXTRA_SCRUB_ENV_KEYS = frozenset({
+    WINDOWS_SANDBOX_PROXY_PORTS_ENV_KEY,
     "MINICODE_WINDOWS_SANDBOX_PROXY_PORTS",
+})
+_OFFLINE_SCRUB_ENV_KEYS = frozenset({
+    *(key.upper() for key in PROXY_ENV_KEYS),
+    *(key.upper() for key in _WINDOWS_OFFLINE_EXTRA_SCRUB_ENV_KEYS),
 })
 _PRIVATE_DESKTOP_PREFIX = "MiniCodeSandboxDesktop-"
 _RUNTIME_VERSION = "minicode-windows-sandbox 0.158.0-alpha.2.1 owner-v3"
@@ -358,10 +344,13 @@ def scrub_launch_transport_env(env: Mapping[str, str]) -> dict[str, str]:
 
 def scrub_offline_proxy_env(env: Mapping[str, str]) -> dict[str, str]:
     """Remove host proxy overrides so Codex 127.0.0.1:9 offline blackhole cannot be bypassed."""
+    cleaned = {str(key): str(value) for key, value in env.items()}
+    strip_managed_proxy_env(cleaned)
     return {
         key: value
-        for key, value in env.items()
+        for key, value in cleaned.items()
         if key.upper() not in _OFFLINE_SCRUB_ENV_KEYS
+        and not is_managed_proxy_env_var(key.upper(), value)
     }
 
 
