@@ -796,6 +796,11 @@ function escapeXmlText(text: unknown): string {
     .replace(/'/g, "&apos;");
 }
 
+function openATag(text: unknown): string {
+  const s = String(text ?? "");
+  return /^\s|\s$|[\r\n\t]| {2}/.test(s) ? `<a:t xml:space="preserve">` : "<a:t>";
+}
+
 function escapeHtmlText(text: unknown): string {
   return String(text ?? "")
     .replace(/&/g, "&amp;")
@@ -1574,13 +1579,13 @@ export function buildPptxBytesFromState(deck: PresentationArtifactState): Uint8A
         const prst = el.shape === "ellipse" ? "ellipse" : el.shape === "rounded" ? "roundRect" : "rect";
         const fillHex = /^#([0-9a-f]{6})$/i.exec((el.fill || "").trim())?.[1]?.toUpperCase();
         const fillXml = fillHex ? `<a:solidFill><a:srgbClr val="${fillHex}"/></a:solidFill>` : `<a:noFill/>`;
-        const tx = el.text ? `<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>${escapeXmlText(el.text)}</a:t></a:r></a:p></p:txBody>` : "";
+        const tx = el.text ? `<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r>${openATag(el.text)}${escapeXmlText(el.text)}</a:t></a:r></a:p></p:txBody>` : "";
         return `<p:sp><p:nvSpPr><p:cNvPr id="${idNum}" name="${escapeXmlText(el.id)}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>${xfrm}<a:prstGeom prst="${prst}"><a:avLst/></a:prstGeom>${fillXml}</p:spPr>${tx}</p:sp>`;
       }
       const colorHex = /^#([0-9a-f]{6})$/i.exec((el.color || "").trim())?.[1]?.toUpperCase() || "111827";
       const sz = Math.round((el.fontSize || 18) * 100);
       const paras = String(el.text || el.title || el.alt || "").split(/\r?\n/).map((line) => (
-        `<a:p><a:r><a:rPr lang="en-US" sz="${sz}"><a:solidFill><a:srgbClr val="${colorHex}"/></a:solidFill></a:rPr><a:t>${escapeXmlText(line)}</a:t></a:r></a:p>`
+        `<a:p><a:r><a:rPr lang="en-US" sz="${sz}"><a:solidFill><a:srgbClr val="${colorHex}"/></a:solidFill></a:rPr>${openATag(line)}${escapeXmlText(line)}</a:t></a:r></a:p>`
       )).join("");
       return `<p:sp><p:nvSpPr><p:cNvPr id="${idNum}" name="${escapeXmlText(el.id)}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr>${xfrm}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/>${paras}</p:txBody></p:sp>`;
     }).join("");
@@ -1595,7 +1600,7 @@ export function buildPptxBytesFromState(deck: PresentationArtifactState): Uint8A
       slideRels.push(`<Relationship Id="rIdNotes" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide${n}.xml"/>`);
       const notesParagraphs = String(slide.speakerNotes)
         .split(/\r?\n/)
-        .map((line) => `<a:p><a:r><a:t>${escapeXmlText(line)}</a:t></a:r></a:p>`)
+        .map((line) => `<a:p><a:r>${openATag(line)}${escapeXmlText(line)}</a:t></a:r></a:p>`)
         .join("");
       extra.push({
         name: `ppt/notesSlides/notesSlide${n}.xml`,
@@ -2215,7 +2220,65 @@ export const artifactSessionClient = {
     }
     const session = localSessions.get(sessionId);
     if (!session) throw new Error(`Artifact session not found: ${sessionId}`);
-    const prevClock = session.lamportClock;
+    // Snapshot all mutable per-session fields and spreadsheet delimited layout metadata
+    // so a mid-batch throw leaves zero partial mutation (matching host restoreSnapshot).
+    const rollbackSnapshot = {
+      state: JSON.parse(JSON.stringify(session.state)),
+      annotations: JSON.parse(JSON.stringify(session.annotations)),
+      lamportClock: session.lamportClock,
+      revision: session.revision,
+      dirty: session.dirty,
+      paused: session.paused,
+      pauseReason: session.pauseReason,
+      syncState: session.syncState,
+      lastSavedRevision: session.lastSavedRevision,
+      updatedAt: session.updatedAt,
+      limits: { ...session.limits },
+    };
+    const prevDelimitedLayouts: Array<{
+      sheetId: string;
+      layout: DelimitedLayout;
+      formulaSourcesByRow: Array<{ row: number; entries: Array<[number, string]> }>;
+    }> = [];
+    if (session.artifactType === "spreadsheet") {
+      const wb = session.state as SpreadsheetArtifactState;
+      for (const sheet of wb.sheets || []) {
+        const layout = delimitedLayouts.get(sheet);
+        if (!layout) continue;
+        const formulaSourcesByRow: Array<{ row: number; entries: Array<[number, string]> }> = [];
+        for (let r = 0; r < layout.rows.length; r += 1) {
+          const sources = layout.rows[r]?.formulaSources;
+          if (sources) {
+            formulaSourcesByRow.push({ row: r, entries: Array.from(sources.entries()) });
+          }
+        }
+        prevDelimitedLayouts.push({ sheetId: sheet.id, layout, formulaSourcesByRow });
+      }
+    }
+    const restoreSnapshot = () => {
+      session.state = rollbackSnapshot.state;
+      session.annotations = rollbackSnapshot.annotations;
+      session.lamportClock = rollbackSnapshot.lamportClock;
+      session.revision = rollbackSnapshot.revision;
+      session.dirty = rollbackSnapshot.dirty;
+      session.paused = rollbackSnapshot.paused;
+      session.pauseReason = rollbackSnapshot.pauseReason;
+      session.syncState = rollbackSnapshot.syncState;
+      session.lastSavedRevision = rollbackSnapshot.lastSavedRevision;
+      session.updatedAt = rollbackSnapshot.updatedAt;
+      session.limits = rollbackSnapshot.limits;
+      if (prevDelimitedLayouts.length > 0) {
+        const restoredWb = session.state as SpreadsheetArtifactState;
+        for (const saved of prevDelimitedLayouts) {
+          for (const { row, entries } of saved.formulaSourcesByRow) {
+            const record = saved.layout.rows[row];
+            if (record) record.formulaSources = new Map(entries);
+          }
+          const restoredSheet = restoredWb.sheets.find((s) => s.id === saved.sheetId);
+          if (restoredSheet) delimitedLayouts.set(restoredSheet, saved.layout);
+        }
+      }
+    };
     let results: ArtifactSessionApplyOpsResult<TState>["results"];
     try {
       results = ops.map((op) => {
@@ -2229,7 +2292,7 @@ export const artifactSessionClient = {
         return { opType: op.type, clock: effectiveClock, actorId: effectiveActor, ...res };
       });
     } catch (err) {
-      session.lamportClock = prevClock;
+      restoreSnapshot();
       throw err;
     }
     session.revision += 1;

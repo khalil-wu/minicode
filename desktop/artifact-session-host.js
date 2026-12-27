@@ -111,6 +111,11 @@ function escapeXml(text) {
     .replace(/'/g, "&apos;");
 }
 
+function openATag(text) {
+  const s = String(text ?? "");
+  return /^\s|\s$|[\r\n\t]| {2}/.test(s) ? `<a:t xml:space="preserve">` : "<a:t>";
+}
+
 function escapeHtml(text) {
   return String(text ?? "")
     .replace(/&/g, "&amp;")
@@ -1152,7 +1157,7 @@ function normalizeOoxmlChartSeries(chart) {
 
 function buildChartPartXml(chart) {
   const chartType = String(chart?.type || chart?.chartType || "bar").trim().toLowerCase();
-  const titleText = typeof chart?.title === "string" && chart.title.trim() ? chart.title.trim() : "";
+  const titleText = typeof chart?.title === "string" && chart.title.trim() ? chart.title : "";
   const normalized = normalizeOoxmlChartSeries(chart);
   const { categories, seriesList, isScatterXY } = normalized;
 
@@ -1208,7 +1213,7 @@ function buildChartPartXml(chart) {
   }
 
   const titleXml = titleText
-    ? `<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr b="1" sz="1400"/></a:pPr><a:r><a:rPr lang="en-US" b="1" sz="1400"/><a:t>${escapeXml(titleText)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>`
+    ? `<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr b="1" sz="1400"/></a:pPr><a:r><a:rPr lang="en-US" b="1" sz="1400"/>${openATag(titleText)}${escapeXml(titleText)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>`
     : `<c:autoTitleDeleted val="1"/>`;
 
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -1682,7 +1687,7 @@ function buildXlsxExportBuffer(session) {
   <xdr:sp macro="" textlink="">
     <xdr:nvSpPr><xdr:cNvPr id="${cNvId}" name="${escapeXml(obj.id || `Shape ${cNvId}`)}"/><xdr:cNvSpPr txBox="1"/></xdr:nvSpPr>
     <xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:ln w="9525"><a:solidFill><a:srgbClr val="D0D7DE"/></a:solidFill></a:ln></xdr:spPr>
-    <xdr:txBody><a:bodyPr wrap="square"/><a:lstStyle/><a:p><a:r><a:t>${escapeXml(textContent)}</a:t></a:r></a:p></xdr:txBody>
+    <xdr:txBody><a:bodyPr wrap="square"/><a:lstStyle/><a:p><a:r>${openATag(textContent)}${escapeXml(textContent)}</a:t></a:r></a:p></xdr:txBody>
   </xdr:sp>
   <xdr:clientData/>
 </xdr:${a.kind}>`);
@@ -1839,7 +1844,7 @@ function buildPptxTextBodyXml(el, { defaultColor = "1F2328", defaultFontSizePt =
     ? `<a:latin typeface="${escapeXml(el.fontFamily.trim().slice(0, 64))}"/>`
     : "";
   const paragraphs = lines.map((line) => (
-    `<a:p>${pPrXml}<a:r><a:rPr ${rPrAttrs.join(" ")}><a:solidFill><a:srgbClr val="${rgb}"/></a:solidFill>${fontFamilyXml}</a:rPr><a:t>${escapeXml(line)}</a:t></a:r></a:p>`
+    `<a:p>${pPrXml}<a:r><a:rPr ${rPrAttrs.join(" ")}><a:solidFill><a:srgbClr val="${rgb}"/></a:solidFill>${fontFamilyXml}</a:rPr>${openATag(line)}${escapeXml(line)}</a:t></a:r></a:p>`
   )).join("");
   return `<p:txBody><a:bodyPr wrap="square"/><a:lstStyle/>${paragraphs}</p:txBody>`;
 }
@@ -1981,7 +1986,7 @@ function buildPptxExportBuffer(session) {
       overrides.push(`<Override PartName="/ppt/notesSlides/notesSlide${n}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml"/>`);
       const notesParagraphs = String(slide.speakerNotes)
         .split(/\r?\n/)
-        .map((line) => `<a:p><a:r><a:t>${escapeXml(line)}</a:t></a:r></a:p>`)
+        .map((line) => `<a:p><a:r>${openATag(line)}${escapeXml(line)}</a:t></a:r></a:p>`)
         .join("");
       const notesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <p:notes xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
@@ -2400,7 +2405,7 @@ function parseChartPartXml(xmlText, fallbackId = "chart-1") {
     while ((tm = tRe.exec(titleMatch[0])) !== null) {
       parts.push(decodeXmlEntities(tm[1]));
     }
-    title = parts.join("").trim();
+    title = parts.join("");
   }
 
   const extractPts = (block) => {

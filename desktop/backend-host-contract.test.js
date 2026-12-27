@@ -1796,3 +1796,231 @@ test("parsePptxBufferToState preserves <a:t xml:space=\"preserve\"> leading/trai
   assert.equal(chart.title, "Q4 Revenue");
   assert.equal(parsed.slides[0].speakerNotes, "Note & context\nLine 2");
 });
+
+function readZipEntriesForTest(buffer) {
+  const zlib = require("node:zlib");
+  let eocdOffset = -1;
+  for (let i = buffer.length - 22; i >= 0; i -= 1) {
+    if (buffer.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  assert.ok(eocdOffset >= 0, "Missing ZIP EOCD signature");
+  const cdCount = buffer.readUInt16LE(eocdOffset + 10);
+  let cdOffset = buffer.readUInt32LE(eocdOffset + 16);
+  const out = new Map();
+  for (let i = 0; i < cdCount; i += 1) {
+    assert.equal(buffer.readUInt32LE(cdOffset), 0x02014b50, "Invalid central directory header");
+    const method = buffer.readUInt16LE(cdOffset + 10);
+    const compSize = buffer.readUInt32LE(cdOffset + 20);
+    const nameLen = buffer.readUInt16LE(cdOffset + 28);
+    const extraLen = buffer.readUInt16LE(cdOffset + 30);
+    const commentLen = buffer.readUInt16LE(cdOffset + 32);
+    const localOffset = buffer.readUInt32LE(cdOffset + 42);
+    const name = buffer.toString("utf8", cdOffset + 46, cdOffset + 46 + nameLen);
+    const localNameLen = buffer.readUInt16LE(localOffset + 26);
+    const localExtraLen = buffer.readUInt16LE(localOffset + 28);
+    const dataStart = localOffset + 30 + localNameLen + localExtraLen;
+    const raw = buffer.subarray(dataStart, dataStart + compSize);
+    out.set(name, method === 0 ? Buffer.from(raw) : zlib.inflateRawSync(raw));
+    cdOffset += 46 + nameLen + extraLen + commentLen;
+  }
+  return out;
+}
+
+test("host PPTX and XLSX exports emit <a:t xml:space=\"preserve\"> for whitespace-sensitive text and round-trip verbatim", () => {
+  const { createArtifactSessionHost, parsePptxBufferToState, parseXlsxBufferToState } = require("./artifact-session-host");
+  const host = createArtifactSessionHost();
+
+  const pptxSession = host.createSession({
+    artifactType: "presentation",
+    title: "Whitespace Deck",
+    initialState: {
+      activeSlideId: "slide-1",
+      aspectRatio: "16:9",
+      slides: [
+        {
+          id: "slide-1",
+          background: "#FFFFFF",
+          speakerNotes: "plain note\n  spaced  note\twith tab ",
+          elements: [
+            {
+              id: "tb-ws",
+              kind: "text",
+              x: 40,
+              y: 40,
+              width: 320,
+              height: 120,
+              text: "plain\n  lead\nmid  double\ntab\there\ntrail ",
+            },
+            {
+              id: "sh-ws",
+              kind: "shape",
+              shape: "rect",
+              x: 40,
+              y: 180,
+              width: 240,
+              height: 80,
+              fill: "#2563EB",
+              text: "  shape  text\t",
+            },
+          ],
+        },
+      ],
+    },
+  });
+  const pptxBuf = Buffer.from(host.exportSession({ sessionId: pptxSession.sessionId, format: "pptx" }).dataBase64, "base64");
+  const pptxEntries = readZipEntriesForTest(pptxBuf);
+  const slideXml = pptxEntries.get("ppt/slides/slide1.xml").toString("utf8");
+  const notesXml = pptxEntries.get("ppt/notesSlides/notesSlide1.xml").toString("utf8");
+
+  assert.ok(slideXml.includes("<a:t>plain</a:t>"));
+  assert.ok(slideXml.includes('<a:t xml:space="preserve">  lead</a:t>'));
+  assert.ok(slideXml.includes('<a:t xml:space="preserve">mid  double</a:t>'));
+  assert.ok(slideXml.includes('<a:t xml:space="preserve">tab\there</a:t>'));
+  assert.ok(slideXml.includes('<a:t xml:space="preserve">trail </a:t>'));
+  assert.ok(slideXml.includes('<a:t xml:space="preserve">  shape  text\t</a:t>'));
+  assert.ok(notesXml.includes("<a:t>plain note</a:t>"));
+  assert.ok(notesXml.includes('<a:t xml:space="preserve">  spaced  note\twith tab </a:t>'));
+
+  const parsedPptx = parsePptxBufferToState(pptxBuf);
+  assert.equal(parsedPptx.slides[0].elements.find((e) => e.id === "tb-ws").text, "plain\n  lead\nmid  double\ntab\there\ntrail ");
+  assert.equal(parsedPptx.slides[0].elements.find((e) => e.id === "sh-ws").text, "  shape  text\t");
+  assert.equal(parsedPptx.slides[0].speakerNotes, "plain note\n  spaced  note\twith tab");
+
+  const xlsxSession = host.createSession({
+    artifactType: "spreadsheet",
+    title: "Whitespace Sheet",
+    initialState: {
+      activeSheetId: "sheet-1",
+      sheets: [
+        {
+          id: "sheet-1",
+          name: "Sheet1",
+          cells: {
+            A1: { value: "Cat", formula: null, computed: "Cat", style: null },
+            B1: { value: "Val", formula: null, computed: "Val", style: null },
+            A2: { value: "X", formula: null, computed: "X", style: null },
+            B2: { value: 10, formula: null, computed: 10, style: null },
+          },
+          charts: [
+            {
+              id: "ch-ws",
+              type: "bar",
+              title: "  Q4  Revenue\t2026 ",
+              dataRange: "A1:B2",
+              series: [{ name: "Val", categories: ["X"], values: [10] }],
+              position: { x: 20, y: 20, width: 320, height: 200 },
+              options: {},
+            },
+          ],
+          objects: [
+            {
+              id: "tb-ws",
+              kind: "textbox",
+              text: "  Cell  Note\tLine 1\n  Line 2  ",
+              position: { x: 40, y: 240, width: 200, height: 80 },
+            },
+            {
+              id: "tb-plain",
+              kind: "textbox",
+              text: "plain box",
+              position: { x: 40, y: 340, width: 200, height: 40 },
+            },
+          ],
+        },
+      ],
+    },
+  });
+  const xlsxBuf = Buffer.from(host.exportSession({ sessionId: xlsxSession.sessionId, format: "xlsx" }).dataBase64, "base64");
+  const xlsxEntries = readZipEntriesForTest(xlsxBuf);
+  const drawingXml = xlsxEntries.get("xl/drawings/drawing1.xml").toString("utf8");
+  const chartXml = xlsxEntries.get("xl/charts/chart1.xml").toString("utf8");
+
+  assert.ok(drawingXml.includes('<a:t xml:space="preserve">  Cell  Note\tLine 1\n  Line 2  </a:t>'));
+  assert.ok(drawingXml.includes("<a:t>plain box</a:t>"));
+  assert.ok(chartXml.includes('<a:t xml:space="preserve">  Q4  Revenue\t2026 </a:t>'));
+
+  const parsedXlsx = parseXlsxBufferToState(xlsxBuf);
+  const sheet = parsedXlsx.sheets[0];
+  assert.equal(sheet.objects.find((o) => o.id === "tb-ws").text, "  Cell  Note\tLine 1\n  Line 2  ");
+  assert.equal(sheet.objects.find((o) => o.id === "tb-plain").text, "plain box");
+  assert.equal(sheet.charts[0].title, "  Q4  Revenue\t2026 ");
+});
+
+test("parseXlsxBufferToState imports spreadsheet <xdr:sp> drawing <a:t xml:space=\"preserve\"> multi-run text verbatim", () => {
+  const { parseXlsxBufferToState } = require("./artifact-session-host");
+  const { buildBoundedZipBuffer } = require("./crash-reporter");
+  const files = {
+    "[Content_Types].xml":
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+      '<Default Extension="xml" ContentType="application/xml"/>' +
+      '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+      '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' +
+      '<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>' +
+      "</Types>",
+    "_rels/.rels":
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' +
+      "</Relationships>",
+    "xl/workbook.xml":
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+      '<sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets>' +
+      "</workbook>",
+    "xl/_rels/workbook.xml.rels":
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>' +
+      "</Relationships>",
+    "xl/worksheets/sheet1.xml":
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+      '<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>ok</t></is></c></row></sheetData>' +
+      '<drawing r:id="rIdDraw"/>' +
+      "</worksheet>",
+    "xl/worksheets/_rels/sheet1.xml.rels":
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rIdDraw" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/>' +
+      "</Relationships>",
+    "xl/drawings/drawing1.xml":
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">' +
+      '<xdr:twoCellAnchor>' +
+      '<xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>' +
+      '<xdr:to><xdr:col>3</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>4</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>' +
+      '<xdr:sp macro="" textlink="">' +
+      '<xdr:nvSpPr><xdr:cNvPr id="2" name="tb-drawing-ws"/><xdr:cNvSpPr txBox="1"/></xdr:nvSpPr>' +
+      '<xdr:txBody><a:bodyPr wrap="square"/><a:lstStyle/>' +
+      '<a:p><a:r><a:t xml:space="preserve">  Lead &amp; </a:t></a:r><a:r><a:t>mid</a:t></a:r><a:r><a:t xml:space="preserve" lang="en-US">  trail\t</a:t></a:r></a:p>' +
+      "</xdr:txBody></xdr:sp><xdr:clientData/></xdr:twoCellAnchor>" +
+      '<xdr:twoCellAnchor>' +
+      '<xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>5</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>' +
+      '<xdr:to><xdr:col>2</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>6</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>' +
+      '<xdr:sp macro="" textlink="">' +
+      '<xdr:nvSpPr><xdr:cNvPr id="3" name="cb-drawing-ws"/><xdr:cNvSpPr txBox="1"/></xdr:nvSpPr>' +
+      '<xdr:txBody><a:bodyPr wrap="square"/><a:lstStyle/>' +
+      '<a:p><a:r><a:t xml:space="preserve">[x]  Checked item </a:t></a:r></a:p>' +
+      "</xdr:txBody></xdr:sp><xdr:clientData/></xdr:twoCellAnchor>" +
+      "</xdr:wsDr>",
+  };
+  const { buffer } = buildBoundedZipBuffer(
+    Object.entries(files).map(([name, xml]) => ({ name, data: Buffer.from(xml, "utf8") })),
+  );
+  const parsed = parseXlsxBufferToState(buffer);
+  assert.equal(parsed.sheets.length, 1);
+  const tb = parsed.sheets[0].objects.find((o) => o.id === "tb-drawing-ws");
+  assert.ok(tb, "expected tb-drawing-ws textbox");
+  assert.equal(tb.kind, "textbox");
+  assert.equal(tb.text, "  Lead & mid  trail\t");
+  const cb = parsed.sheets[0].objects.find((o) => o.id === "cb-drawing-ws");
+  assert.ok(cb, "expected cb-drawing-ws checkbox");
+  assert.equal(cb.kind, "checkbox");
+  assert.equal(cb.checked, true);
+  assert.equal(cb.label, "Checked item");
+});
