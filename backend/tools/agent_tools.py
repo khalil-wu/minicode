@@ -2205,7 +2205,7 @@ class TaskTool(BaseTool):
         subagent_config["legacy_role_alias"] = (subagent_metadata or {}).get("_legacy_role_alias")
         coordination = _child_coordination_options(context,
             context.model_execution.config if context.model_execution is not None else llm_resolution.config,
-            version=(subagent_metadata or {}).get("_source_spawn_version", ""))
+            version=(subagent_metadata or {}).get("_source_spawn_version", "") or getattr(llm_resolution, "spawn_version", ""))
         subagent_config["source_spawn_version"] = coordination["version"]
         subagent_config["team_mode"] = team_mode = _is_team_subagent(subagent_config)
         raw_execution_profile = (
@@ -2994,6 +2994,9 @@ class TaskTool(BaseTool):
                             "fork_turns": fork_turns,
                             "source_role_overrides": llm_resolution.role_overrides,
                             "source_role_name": llm_resolution.source_role_name,
+                            "source_spawn_version": subagent_config["source_spawn_version"],
+                            **({"agent_nickname": str(getattr(subagent_record, "nickname", "") or "").strip()}
+                               if str(getattr(subagent_record, "nickname", "") or "").strip() else {}),
                             "legacy_role_alias": subagent_config["legacy_role_alias"],
                             "team_name": str(subagent_config.get("team_name") or ""),
                             "teammate_name": str(
@@ -3100,11 +3103,22 @@ class TaskTool(BaseTool):
             # conversation's workspace as the artifact owner so a later raw/read
             # request can satisfy the same composite owner scope.
             artifact_owner_workspace = artifact_owner_workspace_root(context)
+            resolved_agent_nickname = str(getattr(subagent_record, "nickname", "") or "").strip()
+            resolved_spawn_version = str(
+                subagent_config.get("source_spawn_version")
+                or getattr(llm_resolution, "spawn_version", "")
+                or ""
+            ).strip()
+            resolved_source_role = str(getattr(llm_resolution, "source_role_name", "") or "").strip()
             subagent_metadata_payload = {
                 **inherited_subagent_metadata,
                 "parent_run_id": parent_run_id,
                 "agent_role": f"subagent:{agent_type}",
                 "agent_mode": "subagent",
+                **({"agent_nickname": resolved_agent_nickname} if resolved_agent_nickname else {}),
+                **({"source_role_name": resolved_source_role} if resolved_source_role else {}),
+                **({"source_spawn_version": resolved_spawn_version, "multi_agent_version": resolved_spawn_version}
+                   if resolved_spawn_version else {}),
                 "query_source": "background" if background else "subagent",
                 "run_id": subagent_id,
                 "agent_id": subagent_id,

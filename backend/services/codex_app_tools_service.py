@@ -2660,15 +2660,57 @@ async def execute_codex_app_tool(
             raise AppToolError("create_thread title must not be empty.", code="ERR_INVALID_ARGS")
         title = str(raw_title).strip() if raw_title is not None else prompt[:60]
         workspace_root = str(args.get("workspaceRoot") or args.get("cwd") or "").strip()
-        if not workspace_root and calling_thread_id:
-            caller_summary = _safe_get_summary(repo, calling_thread_id)
-            if caller_summary is not None:
-                workspace_root = str(getattr(caller_summary, "workspace_root", "") or "").strip()
+        caller_summary = _safe_get_summary(repo, calling_thread_id) if calling_thread_id else None
+        if not workspace_root and caller_summary is not None:
+            workspace_root = str(getattr(caller_summary, "workspace_root", "") or "").strip()
         model_override = str(args.get("model") or "").strip()
+        is_spawn = bool(calling_thread_id)
+        meta_map = meta if isinstance(meta, Mapping) else {}
+        agent_nickname = str(
+            args.get("agentNickname")
+            or args.get("agent_nickname")
+            or meta_map.get("agentNickname")
+            or meta_map.get("agent_nickname")
+            or ""
+        ).strip()
+        agent_role = str(
+            args.get("agentRole")
+            or args.get("agent_role")
+            or meta_map.get("agentRole")
+            or meta_map.get("agent_role")
+            or ""
+        ).strip()
+        cli_version = str(
+            args.get("cliVersion")
+            or args.get("cli_version")
+            or meta_map.get("cliVersion")
+            or meta_map.get("cli_version")
+            or (getattr(caller_summary, "cli_version", "") if caller_summary is not None else "")
+            or ""
+        ).strip()
+        if not cli_version:
+            with suppress(Exception):
+                from backend.app_server.service import _resolve_package_version
+
+                cli_version = str(_resolve_package_version() or "").strip()
+        originator = str(
+            args.get("originator")
+            or meta_map.get("originator")
+            or (getattr(caller_summary, "originator", "") if caller_summary is not None else "")
+            or ""
+        ).strip()
+        if not originator:
+            app_server = getattr(resolved_bootstrap, "app_server", None) if resolved_bootstrap is not None else None
+            originator = str(getattr(app_server, "_default_originator", "") or "").strip()
         created = repo.create_conversation(
             title=title,
             workspace_root=workspace_root,
             parent_conversation_id=calling_thread_id or "",
+            thread_source="subAgentThreadSpawn" if is_spawn else "user",
+            cli_version=cli_version,
+            originator=originator,
+            agent_nickname=agent_nickname,
+            agent_role=agent_role,
             model_selection={"model": model_override} if model_override else None,
         )
         new_id = str(created.id)

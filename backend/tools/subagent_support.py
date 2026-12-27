@@ -354,6 +354,7 @@ class _SubagentLLMResolution:
     role_overrides: dict[str, Any] = field(default_factory=dict)
     source_role_name: str | None = None
     nickname_candidates: tuple[str, ...] = DEFAULT_AGENT_NICKNAMES
+    spawn_version: str = ""
 
 
 async def _close_subagent_llm(adapter: Any) -> None:
@@ -556,7 +557,8 @@ async def _resolve_subagent_llm(
         return _SubagentLLMResolution(llm=inherited_llm, config=child_config,
             provider=parent_provider, model=parent_model, effort=parent_effort, owns_llm=False,
             effort_explicit=False, role_overrides=source_overrides,
-            source_role_name=source_role_name, nickname_candidates=nickname_candidates)
+            source_role_name=source_role_name, nickname_candidates=nickname_candidates,
+            spawn_version=spawn_version)
     if not model_inherits:
         target_model = requested_model
         alias = requested_model.strip().lower()
@@ -624,6 +626,7 @@ async def _resolve_subagent_llm(
                 role_overrides=source_overrides,
                 source_role_name=source_role_name,
                 nickname_candidates=nickname_candidates,
+                spawn_version=spawn_version,
             )
         raise ValueError("Unable to resolve the child provider/model from the parent turn.")
 
@@ -754,6 +757,7 @@ async def _resolve_subagent_llm(
             role_overrides=source_overrides,
             source_role_name=source_role_name,
             nickname_candidates=nickname_candidates,
+            spawn_version=spawn_version,
         )
 
     from backend.llm.model_registry import create_session_llm
@@ -856,6 +860,7 @@ async def _resolve_subagent_llm(
         role_overrides=source_overrides,
         source_role_name=source_role_name,
         nickname_candidates=nickname_candidates,
+        spawn_version=spawn_version,
     )
 
 
