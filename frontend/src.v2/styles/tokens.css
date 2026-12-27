@@ -66,8 +66,12 @@
   --codex-background-secondary-ghost-hover: var(--codex-background-secondary-soft-alpha);
   --codex-background-text-selection: #00284d;
   --desktop-shell-background: #161719;
-  /* webview.asar v26.1218.51550: 953835.37b8cf3858.js tmDd dark default contrast=60 -> --app-color-border */
+  /* webview.asar v26.1218.51550: a22ebfba2edf.css@18577,@52281 / c1686baad7bb.css@50527,@84231 (base alpha-30 literal; no root --alpha-base yet). */
+  --alpha-30: #ffffff4d;
+  --scrollbar-color: var(--alpha-30);
+  /* webview.asar v26.1218.51550: 953835.37b8cf3858.js tmDd dark default contrast=60 -> --app-color-border / --app-color-border-heavy */
   --color-border: rgba(255, 255, 255, 0.084);
+  --color-border-strong: rgba(255, 255, 255, 0.156);
   --app-color-background-editor-opaque: rgb(40, 40, 40);
   --desktop-frame-border: #ffffff0d;
   --desktop-edge-glow: none;
@@ -583,7 +587,10 @@ html[data-desktop="true"] body {
   --codex-background-secondary-ghost-hover: var(--codex-background-secondary-soft-alpha);
   --codex-background-text-selection: #e5f3ff;
   --desktop-shell-background: #f7f7f8;
+  --alpha-30: #0d0d0d4d;
+  --scrollbar-color: var(--alpha-30);
   --color-border: rgba(26, 28, 31, 0.078);
+  --color-border-strong: rgba(26, 28, 31, 0.117);
   --app-color-background-editor-opaque: rgb(255, 255, 255);
   --desktop-frame-border: #e5e5e5;
   --desktop-edge-glow: none;
@@ -855,7 +862,10 @@ html[data-desktop="true"] body {
   --codex-border-subtle: rgba(255, 255, 255, 0.042);
   --codex-border-default: rgba(255, 255, 255, 0.084);
   --codex-border-strong: rgba(255, 255, 255, 0.156);
+  --alpha-30: #ffffff4d;
+  --scrollbar-color: var(--alpha-30);
   --color-border: rgba(255, 255, 255, 0.084);
+  --color-border-strong: rgba(255, 255, 255, 0.156);
   --shadow-refined: 0 1px 2px oklch(0 0 0 / 0.24), 0 4px 14px oklch(0 0 0 / 0.28);
   --shadow-refined-hover: 0 2px 4px oklch(0 0 0 / 0.30), 0 8px 24px oklch(0 0 0 / 0.36);
   --editor-background: #181818;

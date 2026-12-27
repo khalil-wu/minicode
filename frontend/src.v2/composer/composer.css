@@ -1436,8 +1436,8 @@ html[data-reduced-motion="true"] :is(.composer-model-menu, .composer-model-menu 
 .composer-model-views[data-transitions-ready="true"] { transition: height var(--duration-model-picker-view) var(--easing-enter); }
 .composer-model-view-track { position: relative; width: 100%; height: 100%; overflow: clip; }
 .composer-model-view-track:last-child { position: absolute; inset-block-start: 0; inset-inline: 0; }
-.composer-model-view-panel { display: flex; flex-direction: column; width: 100%; padding: 6px; box-sizing: border-box; }
-.composer-model-view-panel[data-panel="simple"] { padding: 12px 14px; gap: 8px; }
+/* webview.asar v26.1218.51550: 0d623638d9d8.css@8397 .ViewPanel-7FY74b (padding: var(--spacing), a22ebfba2edf.css@4434 --spacing: .25rem); no data-panel="simple" panel variant upstream. */
+.composer-model-view-panel { display: flex; flex-direction: column; width: 100%; padding: 4px; box-sizing: border-box; }
 .composer-model-title-motion, .composer-effort-motion, .composer-model-list-motion { opacity: 1; translate: 0; }
 .composer-model-title-motion[data-active="false"], .composer-effort-motion[data-active="false"], .composer-model-list-motion[data-active="false"] { opacity: 0; }
 .composer-model-title-motion[data-active="false"], .composer-effort-motion[data-active="false"] { translate: 0 10px; }

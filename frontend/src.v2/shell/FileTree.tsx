@@ -37,6 +37,7 @@ import { useWorkbenchStatusStore } from "./workbenchStatusStore";
 import { apiBase, authHeaders, fetchWithTimeout } from "../protocol/api";
 import { appendWorkspaceOwner, workspaceHasConversation, workspaceRequestOwner, workspaceRequestPath } from "../protocol/workspace-owner";
 import { formatBytes } from "../lib/format-bytes";
+import { hasActiveFocusTrap, isImeComposingEvent } from "../hooks/useFocusTrap";
 import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { WorkspaceSearchPanel } from "../panels/WorkspaceSearchPanel";
@@ -995,7 +996,7 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
   useLayoutEffect(syncTreeTabStops, [syncTreeTabStops, tree, expandedPaths, searchResults, query, activeEditorPath, loading]);
 
   const navigateTree = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+    if (event.defaultPrevented || isImeComposingEvent(event)) return;
     if (event.target instanceof HTMLElement && (event.target.tagName === "INPUT" || event.target.tagName === "TEXTAREA")) return;
     const current = (event.target as HTMLElement).closest<HTMLElement>('[role="treeitem"]');
     if (event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "n" && query.trim().length === 0 && workingDirectory) {
@@ -1607,6 +1608,7 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
     setFindOpen(false);
     if (returnFocusToTree) {
       window.requestAnimationFrame(() => {
+        if (hasActiveFocusTrap()) return;
         const target = listRef.current?.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]')
           ?? listRef.current?.querySelector<HTMLElement>('[role="treeitem"]');
         target?.focus();
@@ -1674,6 +1676,11 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={(event) => {
+                if (isImeComposingEvent(event)) {
+                  if (event.key === "Escape") event.stopPropagation();
+                  return;
+                }
+                if (event.defaultPrevented) return;
                 if (event.key === "Escape") {
                   event.preventDefault();
                   event.stopPropagation();
@@ -1972,6 +1979,7 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
             onChange={(e) => setInlineCreateDraft(e.target.value)}
             onKeyDown={(e) => {
               e.stopPropagation();
+              if (isImeComposingEvent(e) || e.defaultPrevented) return;
               if (e.key === "Escape") {
                 e.preventDefault();
                 setInlineCreate(null);

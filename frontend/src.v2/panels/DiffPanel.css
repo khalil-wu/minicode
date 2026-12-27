@@ -70,7 +70,6 @@
 .mc-diff-conflict-banner { margin: 8px 8px 4px; padding: 8px 10px; border: 1px solid color-mix(in oklch, var(--state-danger, #d9534f) 32%, transparent);
   border-radius: 6px; background: color-mix(in oklch, var(--state-danger, #d9534f) 8%, transparent);
   color: var(--state-danger, #d9534f); font-size: var(--text-xs); line-height: 1.4; }
-.mc-diff-show-more { margin: 8px; padding: 5px 8px; border: 0; border-radius: 5px; background: var(--surface-soft); color: var(--text-secondary); font: inherit; font-size: var(--text-xs); cursor: pointer; }
 @media (prefers-reduced-motion: reduce) {
   html:not([data-reduced-motion="false"]) .mc-diff-file-section-body, html:not([data-reduced-motion="false"]) .mc-diff-file-disclosure { transition: none; }
 }
@@ -290,11 +289,6 @@ html[data-diff-marker-style="symbols"] .mc-diff-code-row .mc-diff-code-content {
   padding: 0 6px;
   color: var(--text-muted);
   font-size: var(--text-xs);
-}
-.mc-diff-file-group-title {
-  padding: 8px 6px 4px;
-  color: var(--text-muted);
-  font-size: var(--text-xxs);
 }
 .mc-diff-file-row { display: flex; align-items: center; gap: 2px; }
 .mc-diff-file-row > button { background: transparent; }

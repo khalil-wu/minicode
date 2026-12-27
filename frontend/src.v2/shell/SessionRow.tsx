@@ -18,6 +18,7 @@ import { canOpenThreadWindow, openThreadWindow, threadWindowModifier } from "./t
 import { SidebarMarqueeText } from "./SidebarMarqueeText";
 import { SidebarThreadSelection, writeThreadDragData } from "./sidebarThreadDrag";
 import { canUpdateThreadReadState } from "../chat/threadReadState";
+import { hasActiveFocusTrap, isImeComposingEvent } from "../hooks/useFocusTrap";
 import {
   sessionRowStyle,
   sessionMainButtonStyle,
@@ -355,7 +356,7 @@ const SessionRowComponent = ({
   useEffect(() => {
     if (!hoverCardOpen) return;
     const onEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || cardRenamingRef.current) return;
+      if (event.key !== "Escape" || event.defaultPrevented || isImeComposingEvent(event) || cardRenamingRef.current) return;
       closeHoverCardImmediately();
     };
     const onViewportChange = (event: Event) => {
@@ -567,18 +568,28 @@ const SessionRowComponent = ({
               onChange={(e) => onSetRenameValue(e.target.value)}
               onBlur={onCommitRename}
               onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (isImeComposingEvent(e)) {
+                  if (e.key === "Escape") e.stopPropagation();
+                  return;
+                }
+                if (e.defaultPrevented) return;
                 if (e.key === "Enter") {
                   e.preventDefault();
                   e.stopPropagation();
                   onCommitRename();
-                  queueMicrotask(() => rowRef.current?.querySelector<HTMLButtonElement>(":scope > button")?.focus({ preventScroll: true }));
+                  queueMicrotask(() => {
+                    if (hasActiveFocusTrap()) return;
+                    rowRef.current?.querySelector<HTMLButtonElement>(":scope > button")?.focus({ preventScroll: true });
+                  });
                 }
                 if (e.key === "Escape") {
                   e.preventDefault();
                   e.stopPropagation();
                   onCancelRename();
-                  queueMicrotask(() => rowRef.current?.querySelector<HTMLButtonElement>(":scope > button")?.focus({ preventScroll: true }));
+                  queueMicrotask(() => {
+                    if (hasActiveFocusTrap()) return;
+                    rowRef.current?.querySelector<HTMLButtonElement>(":scope > button")?.focus({ preventScroll: true });
+                  });
                 }
               }}
               style={renameInputStyle}
@@ -814,7 +825,11 @@ const SessionRowComponent = ({
                   }}
                   onKeyDown={(event) => {
                     if (event.key === " ") event.stopPropagation();
-                    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                    if (isImeComposingEvent(event)) {
+                      if (event.key === "Escape") event.stopPropagation();
+                      return;
+                    }
+                    if (event.defaultPrevented) return;
                     if (event.key === "Enter") {
                       event.preventDefault();
                       event.stopPropagation();

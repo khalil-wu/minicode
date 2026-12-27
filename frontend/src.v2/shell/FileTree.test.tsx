@@ -576,6 +576,14 @@ describe("FileTree directory request ownership", () => {
     fireEvent.keyDown(readmeRow, { key: "/" });
     const findInput = screen.getByRole("textbox", { name: "搜索工作区文件" });
     fireEvent.change(findInput, { target: { value: "index" } });
+    fireEvent.keyDown(findInput, { key: "Escape", isComposing: true });
+    fireEvent.keyDown(findInput, { key: "Escape", keyCode: 229 });
+    fireEvent.keyDown(findInput, { key: "Process" });
+    expect(screen.getByRole("textbox", { name: "搜索工作区文件" })).toBeTruthy();
+    const preventedFindEsc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    preventedFindEsc.preventDefault();
+    act(() => { findInput.dispatchEvent(preventedFindEsc); });
+    expect(screen.getByRole("textbox", { name: "搜索工作区文件" })).toBeTruthy();
     fireEvent.keyDown(findInput, { key: "Escape" });
     expect(screen.queryByRole("textbox", { name: "搜索工作区文件" })).toBeNull();
     await waitFor(() => expect(document.activeElement?.getAttribute("role")).toBe("treeitem"));

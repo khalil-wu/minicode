@@ -2,8 +2,9 @@
 
 Cross-checked against codex-rs app-server/src/request_processors/:
 1. `thread/list` `projectId` validation (thread_processor.rs:2798-2816):
-   - Empty/whitespace `projectId` returns INVALID_PARAMS "projectId must not be empty".
-   - Missing or deleted `projectId` returns INVALID_PARAMS "project not found: <id>".
+   - Empty `projectId` (`""`) returns INVALID_PARAMS "projectId must not be empty".
+   - Whitespace-only (`"   "`), missing, or deleted `projectId` returns INVALID_PARAMS
+     "project not found: <id>" (raw `.is_empty()` aligned in Batch 20 W7).
    - `projectId: null` filters unassigned threads without calling project lookup.
    - Valid `projectId` (by id or path) filters matching threads (whether bound by
      project path or project id).
@@ -128,12 +129,17 @@ async def test_thread_list_project_id_validation_and_filtering(tmp_path: Path, m
     svc = _make_service(tmp_path)
     sess = _DummySession()
 
-    # Empty / whitespace projectId -> exact upstream INVALID_PARAMS message
-    for bad in ("", "   "):
-        with pytest.raises(JsonRpcError) as exc:
-            await svc.handle_thread_list({"projectId": bad}, sess)
-        assert exc.value.code == INVALID_PARAMS
-        assert exc.value.message == "projectId must not be empty"
+    # Empty projectId -> exact upstream INVALID_PARAMS message (raw .is_empty(), no trim).
+    with pytest.raises(JsonRpcError) as exc:
+        await svc.handle_thread_list({"projectId": ""}, sess)
+    assert exc.value.code == INVALID_PARAMS
+    assert exc.value.message == "projectId must not be empty"
+
+    # Whitespace-only projectId is not empty in Rust (raw .is_empty()) -> project lookup fails.
+    with pytest.raises(JsonRpcError) as exc:
+        await svc.handle_thread_list({"projectId": "   "}, sess)
+    assert exc.value.code == INVALID_PARAMS
+    assert exc.value.message == "project not found:    "
 
     # Non-string projectId -> INVALID_PARAMS
     with pytest.raises(JsonRpcError) as exc:

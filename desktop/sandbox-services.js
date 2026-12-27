@@ -29,7 +29,11 @@ function isPersistentMcpAppPartition(partition) {
   return MCP_APP_PARTITION_DIR_RE.test(partition.slice("persist:".length));
 }
 const MAX_DIAGNOSTIC_ENTRIES = 50;
+const MAX_CONSOLE_DIAGNOSTIC_ENTRIES = 50;
+const MAX_CONSOLE_MESSAGE_CHARS = 4096;
 const VISUALIZATION_SCHEME = "minicode-visualization";
+const VISUALIZATION_PARTITION_PREFIX = "minicode-visualization-sandbox:";
+const LOCAL_NETWORK_VISUALIZATION_PREFIX = "local-network-visualization-";
 const VISUALIZATION_GUEST_CHANNEL = "minicode:visualization:guest-init";
 const VISUALIZATION_HOST_CHANNEL = "minicode:visualization:host-init";
 const REQUIRED_PORTS = ["navigate", "notifyMcpAppsHostContext", "notifyMcpAppsToolCancelled",
@@ -66,6 +70,21 @@ const originOf = url => `${url.protocol}//${url.host}`;
 const safeParseUrl = value => {
   if (typeof value !== "string" || !value) return null;
   try { return new URL(value); } catch { return null; }
+};
+// Upstream app.asar:.vite/build/early-bootstrap.js @272998 (module 17984 mn.J) adapted to MiniCode's scheme/host.
+const visualizationOrigin = value => {
+  const parsed = safeParseUrl(value);
+  if (
+    !parsed
+    || parsed.protocol !== `${VISUALIZATION_SCHEME}:`
+    || parsed.port !== ""
+    || parsed.username !== ""
+    || parsed.password !== ""
+    || !VISUALIZATION_HOST_RE.test(parsed.hostname)
+  ) {
+    return null;
+  }
+  return originOf(parsed);
 };
 const normalizeHostname = value => String(value || "").replace(/^\[|\]$/g, "").replace(/\.+$/, "").toLowerCase();
 const parseIpv4Host = host => {
@@ -281,6 +300,15 @@ function createSandboxServices({
   const visualizationSessions = new Map();
   const mcpSessions = new Map();
   const surfaceDiagnostics = new Map();
+  let diagnosticSeq = 0;
+  const getDiagnosticBucket = (surfaceId) => {
+    let bucket = surfaceDiagnostics.get(surfaceId);
+    if (!bucket) {
+      bucket = { entries: [], consoleEntries: [], consoleLimitNotice: null };
+      surfaceDiagnostics.set(surfaceId, bucket);
+    }
+    return bucket;
+  };
   const report = (reason, details) => logger(`visualization_sandbox.init_rejected ${JSON.stringify({ reason, ...details })}`);
   const guestSurface = contents => guests.get(contents.id)?.surface;
   const partitionsRegistryPath = userDataDir ? path.join(userDataDir, MCP_APP_PARTITIONS_REGISTRY_FILE) : "";
@@ -332,10 +360,22 @@ function createSandboxServices({
   };
 
   const recordDiagnostic = (surfaceId, entry) => {
-    const list = surfaceDiagnostics.get(surfaceId) || [];
-    list.push({ at: Date.now(), ...entry });
-    if (list.length > MAX_DIAGNOSTIC_ENTRIES) list.splice(0, list.length - MAX_DIAGNOSTIC_ENTRIES);
-    surfaceDiagnostics.set(surfaceId, list);
+    const bucket = getDiagnosticBucket(surfaceId);
+    bucket.entries.push({ seq: diagnosticSeq++, at: Date.now(), ...entry });
+    if (bucket.entries.length > MAX_DIAGNOSTIC_ENTRIES) {
+      bucket.entries.splice(0, bucket.entries.length - MAX_DIAGNOSTIC_ENTRIES);
+    }
+  };
+  const recordConsoleDiagnostic = (surfaceId, entry) => {
+    const bucket = getDiagnosticBucket(surfaceId);
+    bucket.consoleEntries.push({ seq: diagnosticSeq++, at: Date.now(), ...entry });
+    if (bucket.consoleEntries.length > MAX_CONSOLE_DIAGNOSTIC_ENTRIES) {
+      bucket.consoleEntries.splice(0, bucket.consoleEntries.length - MAX_CONSOLE_DIAGNOSTIC_ENTRIES);
+    }
+  };
+  const recordConsoleLimitNotice = (surfaceId, entry) => {
+    const bucket = getDiagnosticBucket(surfaceId);
+    bucket.consoleLimitNotice = { seq: diagnosticSeq++, at: Date.now(), ...entry };
   };
 
   function getMcpSession(partition) {
@@ -481,8 +521,30 @@ function createSandboxServices({
       event.preventDefault();
       item?.cancel?.();
     };
-    isolated.setPermissionCheckHandler(() => false);
-    isolated.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+    // Upstream app.asar:.vite/build/early-bootstrap-601-123723b3f74b8be0.js @956586 (mk), @4451812 (n):
+    // Only partitions starting with `<prefix>:local-network-visualization-` use `permissionHandling: "electron"`
+    // and allow `local-network` when requestingUrl origin matches surface.origin. Standard Electron 43.8.6
+    // lacks the custom Owl `FromPartitionOptions.permissionHandling` option, so we track it here.
+    // All other visualization sandboxes and all other permissions remain strictly default-deny.
+    const permissionHandling = partition.startsWith(`${VISUALIZATION_PARTITION_PREFIX}${LOCAL_NETWORK_VISUALIZATION_PREFIX}`)
+      ? "electron"
+      : "browser";
+    const isVisualizationPermissionAllowed = (contents, permission, requestingUrl) => {
+      const surface = contents ? guestSurface(contents) : null;
+      return permissionHandling === "electron"
+        && permission === "local-network"
+        && Boolean(surface)
+        && surface.kind === "visualization"
+        && surface.sandboxId.startsWith(LOCAL_NETWORK_VISUALIZATION_PREFIX)
+        && surface.disableNetwork !== true
+        && visualizationOrigin(requestingUrl) === surface.origin;
+    };
+    isolated.setPermissionCheckHandler((contents, permission, requestingOrigin) => (
+      isVisualizationPermissionAllowed(contents, permission, requestingOrigin)
+    ));
+    isolated.setPermissionRequestHandler((contents, permission, callback, details) => {
+      callback(isVisualizationPermissionAllowed(contents, permission, details?.requestingUrl));
+    });
     isolated.on("will-download", onWillDownload);
     isolated.webRequest.onBeforeRequest((request, callback) => {
       const url = safeParseUrl(request.url);
@@ -656,7 +718,12 @@ function createSandboxServices({
   function getSurfaceDiagnostics(ownerId, id) {
     const surface = surfaces.get(id);
     if (surface && surface.ownerId !== ownerId) return [];
-    return (surfaceDiagnostics.get(id) || []).slice();
+    const bucket = surfaceDiagnostics.get(id);
+    if (!bucket) return [];
+    const combined = [...bucket.entries, ...bucket.consoleEntries];
+    if (bucket.consoleLimitNotice) combined.push(bucket.consoleLimitNotice);
+    combined.sort((a, b) => a.seq - b.seq);
+    return combined.map(({ seq: _seq, ...entry }) => entry);
   }
 
   function prepareVisualization(ownerId, {
@@ -680,7 +747,7 @@ function createSandboxServices({
     const url = new URL(`${VISUALIZATION_SCHEME}://${hostname}/`);
     url.search = new URLSearchParams({ app: "skybridge", locale, deviceType: "desktop", backgroundMode: "transparent" }).toString();
     url.hash = new URLSearchParams({ initId, sandboxId }).toString();
-    const partition = `minicode-visualization-sandbox:${sandboxId}`;
+    const partition = `${VISUALIZATION_PARTITION_PREFIX}${sandboxId}`;
     const networkDisabled = Boolean(
       disableNetwork || disableNetworkRequests || csp?.disableNetwork || csp?.disableNetworkRequests,
     );
@@ -1161,18 +1228,38 @@ function createSandboxServices({
           // Ignore popup errors when window is closing
         }
       });
-      guest.on("console-message", (cEvent, legacyLevel, legacyMessage, legacyLine, legacySourceId) => {
-        const isObj = cEvent && typeof cEvent === "object"
-          && (typeof cEvent.message === "string" || typeof cEvent.lineNumber === "number");
-        const level = isObj ? cEvent.level : legacyLevel;
-        const message = isObj ? cEvent.message : legacyMessage;
-        const line = isObj ? cEvent.lineNumber : legacyLine;
-        const sourceId = isObj ? cEvent.sourceId : legacySourceId;
-        recordDiagnostic(surface.id, {
+      // Upstream app.asar:.vite/build/early-bootstrap-601-123723b3f74b8be0.js @4455761 (x=0,P=e=>...):
+      // Single-arg Electron 35+/43 Event<WebContentsConsoleMessageEventParams> listener with a dedicated
+      // 50-message warning/error cap per sandbox webview (separate from recordDiagnostic).
+      let consoleWarnErrorCount = 0;
+      guest.on("console-message", (details) => {
+        if (!details || typeof details !== "object") return;
+        const { level, message, lineNumber, sourceId } = details;
+        if (level !== "warning" && level !== "error") return;
+        consoleWarnErrorCount += 1;
+        if (consoleWarnErrorCount > MAX_CONSOLE_DIAGNOSTIC_ENTRIES) {
+          if (consoleWarnErrorCount === MAX_CONSOLE_DIAGNOSTIC_ENTRIES + 1) {
+            const description = `Stopped capturing console warnings and errors after ${MAX_CONSOLE_DIAGNOSTIC_ENTRIES} messages for this sandbox webview; capture resumes when a new webview is created.`;
+            recordConsoleLimitNotice(surface.id, {
+              type: "console_limit_reached",
+              messageLimit: MAX_CONSOLE_DIAGNOSTIC_ENTRIES,
+              description,
+            });
+            logger(`sandbox.console_limit_reached ${JSON.stringify({
+              surfaceId: surface.id,
+              kind: surface.kind,
+              sandboxId: surface.sandboxId,
+              messageLimit: MAX_CONSOLE_DIAGNOSTIC_ENTRIES,
+              description,
+            })}`);
+          }
+          return;
+        }
+        recordConsoleDiagnostic(surface.id, {
           type: "console",
           level,
-          message: String(message || "").slice(0, 500),
-          line: Number(line) || 0,
+          message: String(message || "").slice(0, MAX_CONSOLE_MESSAGE_CHARS),
+          line: Number(lineNumber) || 0,
           sourceId: String(sourceId || "").slice(0, 200),
         });
       });

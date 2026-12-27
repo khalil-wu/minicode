@@ -244,10 +244,11 @@ it("falls back to Google search on plain-text Enter, supports ArrowDown file sel
 });
 
 it("renders the two-layer Codex search capsule DOM and focuses the input when clicking the outer capsule", () => {
-  const { container } = render(<>
+  const parentSpy = vi.fn();
+  const { container } = render(<div onKeyDown={parentSpy}>
     <button type="button">Outside trigger</button>
     <NewTabSearch active onOpenFile={vi.fn()} onOpenUrl={vi.fn()} />
-  </>);
+  </div>);
   const field = container.querySelector<HTMLElement>(".mc-new-tab-search-field");
   const inner = field?.querySelector<HTMLElement>(":scope > .mc-new-tab-search-inner");
   const icon = inner?.querySelector(":scope > svg.mc-new-tab-search-icon");
@@ -262,5 +263,17 @@ it("renders the two-layer Codex search capsule DOM and focuses the input when cl
   screen.getByRole("button", { name: "Outside trigger" }).focus();
   expect(document.activeElement).not.toBe(input);
   fireEvent.click(field!);
+  expect(document.activeElement).toBe(input);
+
+  // IME composing Escape (isComposing, keyCode 229, key Process) and defaultPrevented Escape must not blur
+  fireEvent.keyDown(input!, { key: "Escape", isComposing: true });
+  fireEvent.keyDown(input!, { key: "Escape", keyCode: 229 });
+  expect(parentSpy).not.toHaveBeenCalled();
+  fireEvent.keyDown(input!, { key: "Process" });
+  expect(document.activeElement).toBe(input);
+
+  const prevented = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+  prevented.preventDefault();
+  input!.dispatchEvent(prevented);
   expect(document.activeElement).toBe(input);
 });

@@ -2856,10 +2856,18 @@ class AppServerExtendedHandlersMixin:
             section_id = None
         elif isinstance(raw_sid, str) and raw_sid.strip():
             section_id = raw_sid.strip()
+        elif isinstance(raw_sid, str):
+            # codex-rs thread_processor.rs:807-812: invalid_request (-32600).
+            raise JsonRpcError(INVALID_REQUEST, "sectionId must not be empty")
         else:
             raise JsonRpcError(INVALID_PARAMS, "sectionId must be a non-empty string or null")
         raw_before = params.get("beforeThreadId")
-        if raw_before is not None and (not isinstance(raw_before, str) or not raw_before.strip()):
+        if raw_before is not None and not isinstance(raw_before, str):
+            raise JsonRpcError(INVALID_PARAMS, "beforeThreadId must be a non-empty string")
+        # codex-rs thread_processor.rs:813-817: invalid_request (-32600).
+        if section_id is None and raw_before is not None:
+            raise JsonRpcError(INVALID_REQUEST, "beforeThreadId requires a non-null sectionId")
+        if raw_before is not None and not raw_before.strip():
             raise JsonRpcError(INVALID_PARAMS, "beforeThreadId must be a non-empty string")
         before_key = f"thread:{raw_before.strip()}" if isinstance(raw_before, str) and raw_before.strip() else None
         try:

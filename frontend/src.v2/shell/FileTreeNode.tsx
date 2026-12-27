@@ -4,6 +4,7 @@ import { ChevronRight, LoaderCircle } from "../lib/icons";
 import type { WorkspaceTreeNode } from "../protocol/workspace";
 import { useAppStore } from "../stores";
 import { pushToast } from "../overlays/ToastContainer";
+import { hasActiveFocusTrap, isImeComposingEvent } from "../hooks/useFocusTrap";
 import { desktop, fsPrepareDrag, isDesktop } from "../desktop/runtime";
 import { normalizeWorkspacePath, workspaceFilePathComparisonKey, workspaceRootsEqual } from "../lib/workspace-path";
 import {
@@ -375,11 +376,12 @@ export const TreeNode = memo(({
             onDoubleClick={(e) => e.stopPropagation()}
             onKeyDown={(e) => {
               e.stopPropagation();
+              if (isImeComposingEvent(e) || e.defaultPrevented) return;
               if (e.key === "Escape") {
                 e.preventDefault();
                 const treeRow = e.currentTarget.closest<HTMLElement>('[role="treeitem"]');
                 onCancelInlineRename?.();
-                treeRow?.focus();
+                if (!hasActiveFocusTrap()) treeRow?.focus();
               } else if (e.key === "Enter") {
                 e.preventDefault();
                 if (submittingRenameRef.current) return;

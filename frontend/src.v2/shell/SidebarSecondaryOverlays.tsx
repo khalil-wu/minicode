@@ -5,7 +5,7 @@ import { saveProject } from "../lib/project-registry";
 import { openSettings } from "../lib/settings-navigation";
 import { desktop, isDesktop } from "../desktop/runtime";
 import { useAppStore } from "../stores";
-import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
+import { isImeComposingEvent, useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
 import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { pushToast } from "../overlays/ToastContainer";
 
@@ -81,7 +81,18 @@ export function SidebarProjectHoverCard({
               aria-label={isEn ? "Project name" : "项目名称"}
               value={renameValue}
               onChange={(event) => onRenameValueChange(event.target.value)}
-              onKeyDown={(event) => { if (event.key === "Escape") onCancelRename(); }}
+              onKeyDown={(event) => {
+                if (isImeComposingEvent(event)) {
+                  if (event.key === "Escape" || event.key === "Enter") event.stopPropagation();
+                  return;
+                }
+                if (event.defaultPrevented) return;
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  onCancelRename();
+                }
+              }}
               style={{ flex: 1, minWidth: 0, fontSize: "var(--text-xs)", padding: "2px 6px", borderRadius: 4, border: "1px solid var(--focus-ring)", background: "var(--surface-base)", color: "var(--text-primary)" }}
             />
             <button type="submit" className="mc-icon-button mc-icon-button-compact" aria-label={tr("保存")}><Check size={12} /></button>

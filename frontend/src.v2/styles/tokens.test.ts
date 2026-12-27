@@ -183,3 +183,101 @@ it("defines --theme-variant matching upstream a22ebfba2edf.css across root, dark
     styleEl.remove();
   }
 });
+
+it("aligns --alpha-30, --scrollbar-color, and --color-border-strong across root, dark, light, and nested theme boundaries", () => {
+  const tokensCss = readFileSync(resolve(__dirname, "./tokens.css"), "utf8");
+  const styleEl = document.createElement("style");
+  styleEl.textContent = tokensCss;
+  document.head.appendChild(styleEl);
+
+  const lightHost = document.createElement("div");
+  lightHost.setAttribute("data-theme", "light");
+  const nestedDark = document.createElement("div");
+  nestedDark.setAttribute("data-theme", "dark");
+  lightHost.appendChild(nestedDark);
+  document.body.appendChild(lightHost);
+
+  const prevRootTheme = document.documentElement.getAttribute("data-theme");
+  try {
+    document.documentElement.removeAttribute("data-theme");
+    const rootStyle = getComputedStyle(document.documentElement);
+    expect(rootStyle.getPropertyValue("--alpha-30").trim()).toBe("#ffffff4d");
+    expect(rootStyle.getPropertyValue("--scrollbar-color").trim()).toBe("var(--alpha-30)");
+    expect(rootStyle.getPropertyValue("--color-border-strong").trim().replace(/\s*,\s*/g, ", ")).toBe("rgba(255, 255, 255, 0.156)");
+
+    document.documentElement.setAttribute("data-theme", "dark");
+    const darkStyle = getComputedStyle(document.documentElement);
+    expect(darkStyle.getPropertyValue("--alpha-30").trim()).toBe("#ffffff4d");
+    expect(darkStyle.getPropertyValue("--scrollbar-color").trim()).toBe("var(--alpha-30)");
+    expect(darkStyle.getPropertyValue("--color-border-strong").trim().replace(/\s*,\s*/g, ", ")).toBe("rgba(255, 255, 255, 0.156)");
+
+    document.documentElement.setAttribute("data-theme", "light");
+    const lightStyle = getComputedStyle(lightHost);
+    expect(lightStyle.getPropertyValue("--alpha-30").trim()).toBe("#0d0d0d4d");
+    expect(lightStyle.getPropertyValue("--scrollbar-color").trim()).toBe("var(--alpha-30)");
+    expect(lightStyle.getPropertyValue("--color-border-strong").trim().replace(/\s*,\s*/g, ", ")).toBe("rgba(26, 28, 31, 0.117)");
+
+    const nestedDarkStyle = getComputedStyle(nestedDark);
+    expect(nestedDarkStyle.getPropertyValue("--alpha-30").trim()).toBe("#ffffff4d");
+    expect(nestedDarkStyle.getPropertyValue("--scrollbar-color").trim()).toBe("var(--alpha-30)");
+    expect(nestedDarkStyle.getPropertyValue("--color-border-strong").trim().replace(/\s*,\s*/g, ", ")).toBe("rgba(255, 255, 255, 0.156)");
+  } finally {
+    if (prevRootTheme === null) document.documentElement.removeAttribute("data-theme");
+    else document.documentElement.setAttribute("data-theme", prevRootTheme);
+    lightHost.remove();
+    styleEl.remove();
+  }
+});
+
+it("keeps @container style(--theme-variant: dark) fallback on the 3 controlSurface sites and compiles cleanly in LightningCSS", async () => {
+  const postcss = (await import("postcss")).default;
+  const lightningcss = await import("lightningcss");
+  const expectedRing = "0 0 0 var(--hairline-width) var(--codex-border-default), var(--codex-shadow-xl-spread)";
+  const sites = [
+    { path: "../panels/EditorChrome.css", selector: ".mc-editor-breadcrumb-capsule:where(:not([data-theme]))" },
+    { path: "../panels/FileViewModeButton.css", selector: ".mc-file-view-mode:where(:not([data-theme]))" },
+    { path: "../shell/NewTabPage.css", selector: ".mc-new-tab-search-field:where(:not([data-theme]))" },
+  ] as const;
+
+  for (const site of sites) {
+    const css = readFileSync(resolve(__dirname, site.path), "utf8");
+    const root = postcss.parse(css);
+    let found = "";
+    root.walkAtRules("container", (atRule) => {
+      if (atRule.params.replace(/\s+/g, " ").trim() !== "style(--theme-variant: dark)") return;
+      atRule.walkRules((rule) => {
+        if (rule.selector.replace(/\s+/g, " ").trim() !== site.selector) return;
+        rule.walkDecls("box-shadow", (decl) => {
+          found = decl.value.replace(/\s*,\s*/g, ", ").trim();
+        });
+      });
+    });
+    expect(found, site.path).toBe(expectedRing);
+
+    const compiled = lightningcss.transform({
+      filename: site.path,
+      code: Buffer.from(css),
+      minify: true,
+      targets: { chrome: 148 << 16 },
+    });
+    expect(compiled.warnings, site.path).toEqual([]);
+    const out = compiled.code.toString();
+    expect(out, site.path).toContain("@container style(--theme-variant:dark)");
+    expect(out, site.path).toContain(site.selector);
+  }
+});
+
+it("aligns ModelPickerMenu .composer-model-view-panel padding to upstream 4px and removes dead [data-panel=simple] rule", async () => {
+  const postcss = (await import("postcss")).default;
+  const composerCss = readFileSync(resolve(__dirname, "../composer/composer.css"), "utf8");
+  const root = postcss.parse(composerCss);
+  const panelDecls: Array<{ selector: string; prop: string; value: string }> = [];
+  root.walkRules((rule) => {
+    if (!rule.selector.includes(".composer-model-view-panel")) return;
+    rule.walkDecls((decl) => {
+      panelDecls.push({ selector: rule.selector.trim(), prop: decl.prop, value: decl.value.trim() });
+    });
+  });
+  expect(panelDecls.some((d) => d.selector.includes('data-panel="simple"'))).toBe(false);
+  expect(panelDecls).toContainEqual({ selector: ".composer-model-view-panel", prop: "padding", value: "4px" });
+});

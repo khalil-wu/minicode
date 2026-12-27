@@ -131,11 +131,14 @@ describe("permission choice dialogs", () => {
     document.head.appendChild(styleEl);
 
     const prevTheme = document.documentElement.getAttribute("data-theme");
+    const prevColorBorder = document.documentElement.style.getPropertyValue("--color-border");
     const panel = document.createElement("div");
     panel.className = "mc-dialog-panel mc-service-dialog-panel";
     panel.setAttribute("data-confirm-variant", "priority-archive");
     document.body.appendChild(panel);
     try {
+      // Clear any inline --color-border applied by appearance boot so tokens.css theme blocks govern resolution.
+      document.documentElement.style.removeProperty("--color-border");
       document.documentElement.setAttribute("data-theme", "dark");
       expect(getComputedStyle(panel).getPropertyValue("--color-border").trim().replace(/\s*\/\s*/g, " / ")).toBe(
         "rgb(from var(--codex-base-ink) r g b / .084)",
@@ -146,6 +149,8 @@ describe("permission choice dialogs", () => {
         "rgba(26, 28, 31, 0.078)",
       );
     } finally {
+      if (prevColorBorder) document.documentElement.style.setProperty("--color-border", prevColorBorder);
+      else document.documentElement.style.removeProperty("--color-border");
       if (prevTheme === null) document.documentElement.removeAttribute("data-theme");
       else document.documentElement.setAttribute("data-theme", prevTheme);
       panel.remove();

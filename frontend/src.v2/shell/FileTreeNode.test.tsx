@@ -16,6 +16,7 @@ vi.hoisted(() => {
 
 import { useAppStore } from "../stores";
 import { workspaceFilePathComparisonKey } from "../lib/workspace-path";
+import { useFocusTrap } from "../hooks/useFocusTrap";
 import { TreeNode } from "./FileTreeNode";
 
 const originalOpenEditorFile = useAppStore.getState().openEditorFile;
@@ -257,5 +258,82 @@ describe("TreeNode", () => {
       />,
     );
     expect(container.querySelector(".file-tree-folder-git-dot")).toBeNull();
+  });
+
+  it("guards inline rename IME/defaultPrevented Escape and Enter and respects active focus traps", () => {
+    const onCancelInlineRename = vi.fn();
+    const onCommitInlineRename = vi.fn(async () => true);
+    const parentKeyDown = vi.fn();
+    function TrapOverlay() {
+      const ref = useFocusTrap<HTMLDivElement>(true);
+      return (
+        <div ref={ref} role="dialog" aria-modal="true" aria-label="Trap">
+          <button type="button">Trap action</button>
+        </div>
+      );
+    }
+
+    const { rerender } = render(
+      <div onKeyDown={parentKeyDown}>
+        <TreeNode
+          node={{ name: "app.ts", path: "src/app.ts", is_dir: false }}
+          depth={0}
+          gitMap={new Map()}
+          loadingPaths={new Set()}
+          expandedPaths={new Set()}
+          query=""
+          workingDirectory="/workspace"
+          activeEditorPath={null}
+          density="compact"
+          renamingPath="src/app.ts"
+          onToggleExpanded={vi.fn()}
+          onContextMenu={vi.fn()}
+          onCancelInlineRename={onCancelInlineRename}
+          onCommitInlineRename={onCommitInlineRename}
+        />
+      </div>,
+    );
+
+    const input = screen.getByRole("textbox", { name: "重命名" });
+    fireEvent.keyDown(input, { key: "Escape", isComposing: true });
+    fireEvent.keyDown(input, { key: "Escape", keyCode: 229 });
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+    fireEvent.keyDown(input, { key: "Process" });
+    expect(onCancelInlineRename).not.toHaveBeenCalled();
+    expect(onCommitInlineRename).not.toHaveBeenCalled();
+    expect(parentKeyDown).not.toHaveBeenCalled();
+
+    const prevented = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    prevented.preventDefault();
+    input.dispatchEvent(prevented);
+    expect(onCancelInlineRename).not.toHaveBeenCalled();
+
+    // When a focus trap is active, Escape cancels rename without stealing focus from the trap
+    rerender(
+      <div onKeyDown={parentKeyDown}>
+        <TreeNode
+          node={{ name: "app.ts", path: "src/app.ts", is_dir: false }}
+          depth={0}
+          gitMap={new Map()}
+          loadingPaths={new Set()}
+          expandedPaths={new Set()}
+          query=""
+          workingDirectory="/workspace"
+          activeEditorPath={null}
+          density="compact"
+          renamingPath="src/app.ts"
+          onToggleExpanded={vi.fn()}
+          onContextMenu={vi.fn()}
+          onCancelInlineRename={onCancelInlineRename}
+          onCommitInlineRename={onCommitInlineRename}
+        />
+        <TrapOverlay />
+      </div>,
+    );
+    const trapBtn = screen.getByRole("button", { name: "Trap action" });
+    trapBtn.focus();
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "重命名" }), { key: "Escape" });
+    expect(onCancelInlineRename).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(trapBtn);
   });
 });

@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { isImeComposingEvent } from "../hooks/useFocusTrap";
 
 /**
  * Visual subtree ported from installed Codex webview 223015.1289ef1650.js, faua.
@@ -61,10 +62,15 @@ export function PanelTabRename({ icon, rename, label }: {
       onFocus={event => event.currentTarget.select()}
       onBlur={event => { if (event.currentTarget.dataset.cancelRename !== "true") finish(event.currentTarget); }}
       onKeyDown={event => {
-        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+        if (isImeComposingEvent(event)) {
+          if (event.key === "Escape") event.stopPropagation();
+          return;
+        }
+        if (event.defaultPrevented) return;
         if (event.key === "Enter") { event.preventDefault(); finish(event.currentTarget); }
         else if (event.key === "Escape") {
           event.preventDefault();
+          event.stopPropagation();
           if (!event.currentTarget.readOnly) { event.currentTarget.dataset.cancelRename = "true"; rename.onFinish(); }
         }
       }}

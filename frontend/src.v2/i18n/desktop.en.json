@@ -192,7 +192,6 @@
   "已开启": "Active",
   "完成": "Done",
   "进行中": "Active",
-  "没有已开启的子代理": "No active subagents",
   "再显示 {count} 个": "Show {count} more",
   "{count} 个等待中": "{count} waiting",
   "{seconds}秒": "{seconds}s",
