@@ -122,7 +122,12 @@ it("writes composer behaviors through the desktop owner without changing the loc
 
 it("persists native idle updates without changing the unsent draft", () => {
   render(<GeneralTab />);
-  fireEvent.click(screen.getByRole("switch", { name: "在空闲时更新应用" }));
+  const licensesRow = screen.getByText("打开源许可证").closest(".settings-row")!;
+  const pluginsSwitch = screen.getByRole("switch", { name: "启用插件" });
+  const idleUpdatesSwitch = screen.getByRole("switch", { name: "在空闲时更新应用" });
+  expect(licensesRow.compareDocumentPosition(pluginsSwitch) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(pluginsSwitch.compareDocumentPosition(idleUpdatesSwitch) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  fireEvent.click(idleUpdatesSwitch);
   expect(fixture.update).toHaveBeenCalledExactlyOnceWith({ autoInstallUpdatesWhenIdle: true });
   expect(useAppStore.getState().draft).toBe("Original unsent draft");
 });

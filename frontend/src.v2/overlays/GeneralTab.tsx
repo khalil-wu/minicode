@@ -483,6 +483,7 @@ const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean
       <SettingsRow title={formatMessage({ id: "settings.openSourceLicenses.rowLabel" })} description={formatMessage({ id: "settings.openSourceLicenses.rowDescription" }) }>
         <button type="button" className="settings-action-button" onClick={onOpenLicenses}>{formatMessage({ id: "settings.openSourceLicenses.view" })}</button>
       </SettingsRow>
+      <PluginsFeaturePreference active={active} />
       <ManualUpdateCheckRow active={active} />
       <SettingsRow
         title={formatMessage({ id: "settings.general.autoInstallUpdates.label" })}
@@ -502,7 +503,6 @@ const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean
           <span />
         </button>
       </SettingsRow>
-      <PluginsFeaturePreference active={active} />
     </SettingsGroup>
 
     {active && fullAccessConfirmation && <FullAccessAvailabilityDialog onClose={() => setFullAccessConfirmation(false)} onConfirm={() => {

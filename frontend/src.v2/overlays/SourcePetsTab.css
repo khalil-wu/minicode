@@ -38,7 +38,8 @@
 }
 [data-theme="dark"] .settings-pet-preview-stage > .settings-pet-mini-bar { box-shadow: 0 3px 16px #00000059; }
 .settings-pet-preview-stage .settings-pet-mini-bar-item:last-child { transform: translateY(-1px); }
-.settings-pet-preview .settings-pet-customize { position: absolute; right: 16px; bottom: 16px; border-color: var(--codex-border-default); background: var(--surface-base); font-weight: var(--fw-regular); }
+.settings-pet-preview .settings-pet-customize { position: absolute; right: 16px; bottom: 16px; border-color: var(--codex-border-default); background: var(--surface-base); font-weight: var(--font-ui-weight); }
+.settings-pets-pill-button { font-weight: var(--font-ui-weight); }
 .settings-section-heading.settings-pets-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .settings-pets-heading .settings-group-title { margin: 0; }
 .settings-pets-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
@@ -55,12 +56,13 @@
 .settings-pet-card-shell { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .settings-pet-card-shell > .settings-pet-card { flex: 1; width: 100%; }
 .settings-pet-card-upgrade { align-self: center; min-height: 28px; padding-inline: 12px; font-size: var(--text-xs); }
-.settings-pets-subtitle { margin: 0; color: var(--text-secondary); font-size: var(--text-sm); }
+.settings-pets-subtitle { margin: 0; color: var(--text-secondary); font-size: var(--text-sm); line-height: 20px; }
 .settings-pets-inline-shortcut { display: inline-flex; align-items: center; vertical-align: middle; gap: 4px; }
-.settings-pets-shortcut-pill, .settings-pets-shortcut-clear { display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 8px; font: inherit; color: inherit; cursor: pointer; }
-.settings-pets-shortcut-pill { padding: 4px 8px; font-size: var(--text-xs); line-height: 1; background: color-mix(in oklab, currentColor 10%, transparent); }
-.settings-pets-shortcut-clear { padding: 2px; background: transparent; }
-.settings-pets-inline-shortcut button:hover:not(:disabled) { background: var(--surface-hover); color: var(--text-primary); }
+.settings-pets-shortcut-pill, .settings-pets-shortcut-clear { display: inline-flex; align-items: center; justify-content: center; border: 0; font: inherit; cursor: pointer; }
+.settings-pets-shortcut-pill { height: 28px; padding: 0 8px; gap: 4px; border-radius: 9999px; font-size: var(--text-sm); font-weight: var(--font-ui-weight); line-height: 18px; color: var(--text-primary); white-space: nowrap; background: color-mix(in oklab, var(--text-primary) 5%, transparent); }
+.settings-pets-shortcut-clear { padding: 2px; border-radius: 8px; color: inherit; background: transparent; }
+.settings-pets-shortcut-pill:hover:not(:disabled) { background: color-mix(in oklab, var(--text-primary) 10%, transparent); color: var(--text-primary); }
+.settings-pets-shortcut-clear:hover:not(:disabled) { background: var(--surface-hover); color: var(--text-primary); }
 .settings-pets-inline-shortcut button:focus-visible, .settings-pets-shortcut-pill[data-shortcut-recording] { outline: 2px solid var(--focus-ring); }
 .settings-pets-group .settings-action-button { border-color: transparent; font-weight: var(--fw-regular); }
 .settings-pets-actions .settings-refresh-button { --mc-control-radius: 8px; width: 26px; height: 26px; padding: 4px; }

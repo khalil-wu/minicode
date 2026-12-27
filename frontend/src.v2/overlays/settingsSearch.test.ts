@@ -178,5 +178,8 @@ describe("Native Settings search destinations", () => {
 
     const appshots = catalog.filter(entry => entry.tab === "appshots");
     expect(appshots.find(entry => entry.title === "播放音效")?.description).toBe("截取窗口时播放提示音");
+
+    const worktreeRoot = catalog.find(entry => entry.tab === "worktrees" && entry.title === "工作树根目录");
+    expect(worktreeRoot?.description).toBe("留空以使用默认位置");
   });
 });
