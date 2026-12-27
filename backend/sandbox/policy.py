@@ -1192,6 +1192,41 @@ def resolve_permission_profile(
             if _matches_workspace_root(root, protected_roots)
             and not _has_explicit_metadata_write(concrete, root / name)
         )
+        if not full_disk_write and protected_roots:
+            # When ROOT:WRITE is active without an explicit workspace_root:WRITE
+            # entry (and narrower read/deny/glob entries enforce a managed write
+            # policy), still protect workspace metadata unless an explicit entry
+            # makes that workspace root non-writable or reopens the metadata path.
+            concrete_tuple = tuple(concrete)
+            for ws_root in sorted(protected_roots, key=str):
+                if _matches_workspace_root(ws_root, {root}):
+                    continue
+                if any(_matches_workspace_root(ws_root, {wp}) for wp in write_paths):
+                    continue
+                ws_candidates = _path_candidates(ws_root)
+                ws_access = max(
+                    (
+                        _resolve_concrete_access(
+                            candidate,
+                            concrete_tuple,
+                            baseline=FileSystemAccessMode.WRITE,
+                        )
+                        for candidate in ws_candidates
+                    ),
+                    key=_access_precedence,
+                )
+                if ws_access in {FileSystemAccessMode.READ, FileSystemAccessMode.DENY}:
+                    continue
+                for name in DEFAULT_PROTECTED_METADATA_NAMES:
+                    if not any(
+                        _has_explicit_metadata_write(concrete, candidate / name)
+                        for candidate in ws_candidates
+                    ):
+                        narrower_read.append(ws_root / name)
+                narrower_read.extend(
+                    path for path in _resolved_gitdir_paths(ws_root)
+                    if all(path != explicit_path for explicit_path, _ in concrete)
+                )
         writable.insert(
             0,
             WritableRoot(
