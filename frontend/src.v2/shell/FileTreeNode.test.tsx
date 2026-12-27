@@ -965,4 +965,96 @@ describe("TreeNode", () => {
       outsideBtn.remove();
     }
   });
+
+  it("cycles F2 rename selection stem -> full name -> extension -> stem matching VS Code explorerViewer.ts", async () => {
+    const onCancel = vi.fn();
+    const renderNode = (name: string, isDir: boolean, renamingPath: string | null) => (
+      <TreeNode
+        node={{ name, path: `src/${name}`, is_dir: isDir }}
+        depth={0}
+        gitMap={new Map()}
+        loadingPaths={new Set()}
+        expandedPaths={new Set()}
+        query=""
+        workingDirectory="/workspace"
+        activeEditorPath={null}
+        density="compact"
+        renamingPath={renamingPath}
+        onToggleExpanded={vi.fn()}
+        onContextMenu={vi.fn()}
+        onCancelInlineRename={onCancel}
+      />
+    );
+
+    // 1. Multi-dot file cycles stem -> full -> extension -> stem -> full, ignores modified/composing F2,
+    //    and uses live edited input value.
+    const view = render(renderNode("example.spec.ts", false, "src/example.spec.ts"));
+    const input = screen.getByRole("textbox", { name: "重命名" }) as HTMLInputElement;
+    await waitFor(() => {
+      expect(input.selectionStart).toBe(0);
+      expect(input.selectionEnd).toBe(12);
+    });
+
+    // Shift+F2 / Ctrl+F2 / IME-composing F2 must not cycle selection.
+    fireEvent.keyDown(input, { key: "F2", shiftKey: true });
+    expect([input.selectionStart, input.selectionEnd]).toEqual([0, 12]);
+    fireEvent.keyDown(input, { key: "F2", ctrlKey: true });
+    expect([input.selectionStart, input.selectionEnd]).toEqual([0, 12]);
+    fireEvent.keyDown(input, { key: "F2", isComposing: true });
+    expect([input.selectionStart, input.selectionEnd]).toEqual([0, 12]);
+
+    // prefix -> all (0..15)
+    fireEvent.keyDown(input, { key: "F2" });
+    expect([input.selectionStart, input.selectionEnd]).toEqual([0, 15]);
+    // all -> suffix (13..15: "ts")
+    fireEvent.keyDown(input, { key: "F2" });
+    expect([input.selectionStart, input.selectionEnd]).toEqual([13, 15]);
+    // suffix -> prefix (0..12: "example.spec")
+    fireEvent.keyDown(input, { key: "F2" });
+    expect([input.selectionStart, input.selectionEnd]).toEqual([0, 12]);
+    // Live edit uses current input value (next.mjs: dot at 4, length 8)
+    fireEvent.change(input, { target: { value: "next.mjs" } });
+    fireEvent.keyDown(input, { key: "F2" }); // prefix -> all
+    expect([input.selectionStart, input.selectionEnd]).toEqual([0, 8]);
+    fireEvent.keyDown(input, { key: "F2" }); // all -> suffix
+    expect([input.selectionStart, input.selectionEnd]).toEqual([5, 8]);
+    fireEvent.keyDown(input, { key: "F2" }); // suffix -> prefix
+    expect([input.selectionStart, input.selectionEnd]).toEqual([0, 4]);
+
+    // Restarting rename resets state back to "prefix" (first F2 selects all, not suffix).
+    view.rerender(renderNode("example.spec.ts", false, null));
+    view.rerender(renderNode("example.spec.ts", false, "src/example.spec.ts"));
+    const reopened = screen.getByRole("textbox", { name: "重命名" }) as HTMLInputElement;
+    await waitFor(() => expect([reopened.selectionStart, reopened.selectionEnd]).toEqual([0, 12]));
+    fireEvent.keyDown(reopened, { key: "F2" });
+    expect([reopened.selectionStart, reopened.selectionEnd]).toEqual([0, 15]);
+
+    // 2. Dotfile matches VS Code fd90a6de (initial 0..len; F2 checks dotIndex !== -1).
+    view.rerender(renderNode(".gitignore", false, "src/.gitignore"));
+    const dotInput = screen.getByRole("textbox", { name: "重命名" }) as HTMLInputElement;
+    await waitFor(() => expect([dotInput.selectionStart, dotInput.selectionEnd]).toEqual([0, 10]));
+    fireEvent.keyDown(dotInput, { key: "F2" }); // prefix -> all (0..10)
+    expect([dotInput.selectionStart, dotInput.selectionEnd]).toEqual([0, 10]);
+    fireEvent.keyDown(dotInput, { key: "F2" }); // all -> suffix (1..10)
+    expect([dotInput.selectionStart, dotInput.selectionEnd]).toEqual([1, 10]);
+    fireEvent.keyDown(dotInput, { key: "F2" }); // suffix -> prefix (0..0)
+    expect([dotInput.selectionStart, dotInput.selectionEnd]).toEqual([0, 0]);
+
+    // 3. Extensionless file and directory are no-ops on F2.
+    view.rerender(renderNode("Makefile", false, "src/Makefile"));
+    const noExtInput = screen.getByRole("textbox", { name: "重命名" }) as HTMLInputElement;
+    await waitFor(() => expect([noExtInput.selectionStart, noExtInput.selectionEnd]).toEqual([0, 8]));
+    noExtInput.setSelectionRange(2, 5);
+    fireEvent.keyDown(noExtInput, { key: "F2" });
+    expect([noExtInput.selectionStart, noExtInput.selectionEnd]).toEqual([2, 5]);
+
+    view.rerender(renderNode("components.v2", true, "src/components.v2"));
+    const dirInput = screen.getByRole("textbox", { name: "重命名" }) as HTMLInputElement;
+    await waitFor(() => expect([dirInput.selectionStart, dirInput.selectionEnd]).toEqual([0, 13]));
+    dirInput.setSelectionRange(1, 4);
+    fireEvent.keyDown(dirInput, { key: "F2" });
+    expect([dirInput.selectionStart, dirInput.selectionEnd]).toEqual([1, 4]);
+
+    view.unmount();
+  });
 });

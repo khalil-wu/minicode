@@ -274,6 +274,7 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
   const [inlineCreate, setInlineCreate] = useState<{ kind: InlineCreateKind; parentDir: string } | null>(null);
   const [inlineCreateDraft, setInlineCreateDraft] = useState("");
   const inlineCreateInputRef = useRef<HTMLInputElement | null>(null);
+  const inlineCreateReturnFocusPathRef = useRef<string | null>(null);
   const submittingCreateRef = useRef(false);
   const selectionAnchorRef = useRef<string | null>(null);
   const clearPendingScrollTimer = useCallback(() => {
@@ -285,6 +286,7 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
   const startInlineRename = useCallback((path: string) => {
     renameCommitSeqRef.current += 1;
     clearPendingScrollTimer();
+    inlineCreateReturnFocusPathRef.current = null;
     setInlineCreate(null);
     setRenamingPath(path);
   }, [clearPendingScrollTimer]);
@@ -315,6 +317,7 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
     clearPendingScrollTimer();
     setSelectedPaths(new Set());
     setRenamingPath(null);
+    inlineCreateReturnFocusPathRef.current = null;
     setInlineCreate(null);
     selectionAnchorRef.current = null;
   }, [clearPendingScrollTimer, workingDirectory, query]);
@@ -1061,6 +1064,7 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
           ? targetNode.path
           : parentTreePath(targetNode.path, workingDirectory);
       setRenamingPath(null);
+      inlineCreateReturnFocusPathRef.current = rowPath ?? focusedTreePathRef.current;
       setInlineCreate({ kind: event.shiftKey ? "folder" : "file", parentDir });
       return;
     }
@@ -1496,6 +1500,7 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
         pushToast(tr("文件名不能包含路径分隔符或遍历模式。"), "warning", 3000);
         return;
       }
+      inlineCreateReturnFocusPathRef.current = null;
       setInlineCreate(null);
       return;
     }
@@ -1507,6 +1512,7 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
           : tr("工作区已切换，新建文件夹已取消；请在当前工作区重新选择。"),
         "warning",
       );
+      inlineCreateReturnFocusPathRef.current = null;
       setInlineCreate(null);
       return;
     }
@@ -1520,6 +1526,7 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
       } else {
         await createWorkspaceDirectory(targetPath, targetRoot);
       }
+      inlineCreateReturnFocusPathRef.current = null;
       setInlineCreate(null);
       await refresh();
       const current = useAppStore.getState();
@@ -1885,6 +1892,7 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
                 void createFile();
               } else {
                 setRenamingPath(null);
+                inlineCreateReturnFocusPathRef.current = focusedTreePathRef.current;
                 setInlineCreate({ kind: "file", parentDir: "." });
               }
             }}
@@ -1903,6 +1911,7 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
                 void createFolder();
               } else {
                 setRenamingPath(null);
+                inlineCreateReturnFocusPathRef.current = focusedTreePathRef.current;
                 setInlineCreate({ kind: "folder", parentDir: "." });
               }
             }}
@@ -2054,7 +2063,15 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
               if (isImeComposingEvent(e) || e.defaultPrevented) return;
               if (e.key === "Escape") {
                 e.preventDefault();
+                const returnPath = inlineCreateReturnFocusPathRef.current ?? focusedTreePathRef.current;
+                inlineCreateReturnFocusPathRef.current = null;
                 setInlineCreate(null);
+                if (!hasActiveFocusTrap() && returnPath) {
+                  const rows = Array.from(listRef.current?.querySelectorAll<HTMLElement>('[role="treeitem"]') ?? []);
+                  const target = rows.find((row) => row.dataset.treePath === returnPath)
+                    ?? rows.find((row) => isSameTreePath(row.dataset.treePath, returnPath, workingDirectory));
+                  target?.focus();
+                }
               } else if (e.key === "Enter") {
                 e.preventDefault();
                 void handleCommitInlineCreate();

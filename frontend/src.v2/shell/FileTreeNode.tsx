@@ -107,6 +107,7 @@ export const TreeNode = memo(({
   const suppressBlurRef = useRef(false);
   const blurredAttemptRef = useRef<number | null>(null);
   const renameAttemptRef = useRef(0);
+  const renameSelectionStateRef = useRef<"prefix" | "all" | "suffix">("prefix");
   const hasQuery = query.trim().length > 0;
   const compacted = useMemo(
     () => (compactFolders && node.is_dir && !hasQuery
@@ -123,6 +124,7 @@ export const TreeNode = memo(({
     submittingRenameRef.current = false;
     suppressBlurRef.current = false;
     blurredAttemptRef.current = null;
+    renameSelectionStateRef.current = "prefix";
     const raf = requestAnimationFrame(() => {
       const input = renameInputRef.current;
       if (!input || hasActiveFocusTrap()) return;
@@ -134,6 +136,7 @@ export const TreeNode = memo(({
       renameAttemptRef.current += 1;
       suppressBlurRef.current = false;
       blurredAttemptRef.current = null;
+      renameSelectionStateRef.current = "prefix";
     };
   }, [isRenaming, targetNode.is_dir, targetNode.name, targetNode.path]);
   const expanded = compacted.chainPaths.some((p) => expandedPaths.has(p))
@@ -392,7 +395,22 @@ export const TreeNode = memo(({
             onKeyDown={(e) => {
               e.stopPropagation();
               if (isImeComposingEvent(e) || e.defaultPrevented) return;
-              if (e.key === "Escape") {
+              if (e.key === "F2" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+                const value = e.currentTarget.value;
+                const dotIndex = value.lastIndexOf(".");
+                if (targetNode.is_dir || dotIndex === -1) return;
+                e.preventDefault();
+                if (renameSelectionStateRef.current === "prefix") {
+                  renameSelectionStateRef.current = "all";
+                  e.currentTarget.setSelectionRange(0, value.length);
+                } else if (renameSelectionStateRef.current === "all") {
+                  renameSelectionStateRef.current = "suffix";
+                  e.currentTarget.setSelectionRange(dotIndex + 1, value.length);
+                } else {
+                  renameSelectionStateRef.current = "prefix";
+                  e.currentTarget.setSelectionRange(0, dotIndex);
+                }
+              } else if (e.key === "Escape") {
                 e.preventDefault();
                 renameAttemptRef.current += 1;
                 blurredAttemptRef.current = null;

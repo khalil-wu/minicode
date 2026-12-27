@@ -81,7 +81,7 @@ import { useImageViewWindowLayout } from "../../components/image-preview/image-v
 import { computeFitZoomPercent, computeZoomRamp, pinchPoints, wheelZoomPoint, type ImageDimensions } from "../../components/image-preview/image-preview-zoom-core";
 import { registerImagePreviewZoomHandler, retainImagePreviewContext, type ImagePreviewZoomCommand } from "../../lib/image-preview-zoom";
 import { ImageViewDialog } from "../../components/image-preview/ImageViewDialog";
-import { useFocusTrap, useEscapeKey } from "../../hooks/useFocusTrap";
+import { FocusTrapParentContext, useFocusTrap, useEscapeKey } from "../../hooks/useFocusTrap";
 import { useWorkbenchFocusGuard } from "../../hooks/useWorkbenchFocusGuard";
 import { Tip } from "../../components/Tooltip";
 import "../../components/image-preview/image-view-dialog.css";
@@ -3560,7 +3560,9 @@ function MarkdownTablePreview({ children, triggerRef, onClose }: {
       <div className="md-prose md-table-preview">
         <div className="md-table-scroller md-table-preview-scroller" role="region" aria-label={labels.scroll} tabIndex={0}>
           <div className="md-table-preview-content">
-            <MarkdownTablePreviewContext.Provider value={previewContext}>{children}</MarkdownTablePreviewContext.Provider>
+            <FocusTrapParentContext.Provider value={dialogRef}>
+              <MarkdownTablePreviewContext.Provider value={previewContext}>{children}</MarkdownTablePreviewContext.Provider>
+            </FocusTrapParentContext.Provider>
             <div aria-hidden="true" className="md-table-preview-bottom" />
           </div>
           <div aria-hidden="true" className="md-table-preview-end" />

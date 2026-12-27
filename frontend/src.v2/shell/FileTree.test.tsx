@@ -715,8 +715,8 @@ describe("FileTree directory request ownership", () => {
       predictionError: false,
     });
     mocks.listWorkspaceTree.mockResolvedValue(rootNode("workspace-a"));
+    const view = render(<FileTree />);
     try {
-      render(<FileTree />);
       fireEvent.click(screen.getByRole("button", { name: "资源管理器视图" }));
       await screen.findByRole("treeitem", { name: "src" });
       const panes = screen.getByTestId("explorer-bottom-viewpanes");
@@ -731,6 +731,7 @@ describe("FileTree directory request ownership", () => {
       fireEvent.click(symBtn);
       expect(useAppStore.getState().activeEditorPath).toBe("src/app.ts");
     } finally {
+      view.unmount();
       publishWorkbenchEditorStatus(null);
     }
   });
@@ -1315,5 +1316,59 @@ describe("FileTree directory request ownership", () => {
     } finally {
       externalEditor.remove();
     }
+  });
+
+  it("restores focus to the previously focused tree row on inlineCreate Escape unless a focus trap is active", async () => {
+    mocks.listWorkspaceTree.mockResolvedValue({
+      name: "workspace-a",
+      path: ".",
+      is_dir: true,
+      children: [
+        { name: "alpha.ts", path: "alpha.ts", is_dir: false },
+        { name: "beta.ts", path: "beta.ts", is_dir: false },
+      ],
+    });
+    function TrapOverlay() {
+      const ref = useFocusTrap(true);
+      return (
+        <div ref={ref} tabIndex={-1}>
+          <button type="button">Modal trap action</button>
+        </div>
+      );
+    }
+
+    const view = render(<FileTree />);
+    const beta = await screen.findByRole("treeitem", { name: "beta.ts" });
+
+    // 1. Alt+N from beta.ts -> Escape restores focus to beta.ts.
+    act(() => beta.focus());
+    fireEvent.keyDown(beta, { key: "n", altKey: true });
+    const createInput1 = await screen.findByRole("textbox", { name: "新建文件" });
+    act(() => createInput1.focus());
+    fireEvent.keyDown(createInput1, { key: "Escape" });
+    expect(screen.queryByRole("textbox", { name: "新建文件" })).toBeNull();
+    expect(document.activeElement).toBe(beta);
+
+    // 2. Toolbar "New file" after focusing beta.ts -> Escape restores focus to beta.ts.
+    fireEvent.click(screen.getByRole("button", { name: "在根目录新建文件" }));
+    const createInput2 = await screen.findByRole("textbox", { name: "新建文件" });
+    act(() => createInput2.focus());
+    fireEvent.keyDown(createInput2, { key: "Escape" });
+    expect(screen.queryByRole("textbox", { name: "新建文件" })).toBeNull();
+    expect(document.activeElement).toBe(beta);
+
+    // 3. Active focus trap guards Escape focus restoration (does not steal focus from trap).
+    act(() => beta.focus());
+    fireEvent.keyDown(beta, { key: "n", altKey: true });
+    const createInput3 = await screen.findByRole("textbox", { name: "新建文件" });
+    const trap = render(<TrapOverlay />);
+    const trapBtn = screen.getByRole("button", { name: "Modal trap action" });
+    act(() => trapBtn.focus());
+    fireEvent.keyDown(createInput3, { key: "Escape" });
+    expect(screen.queryByRole("textbox", { name: "新建文件" })).toBeNull();
+    expect(document.activeElement).toBe(trapBtn);
+
+    trap.unmount();
+    view.unmount();
   });
 });
