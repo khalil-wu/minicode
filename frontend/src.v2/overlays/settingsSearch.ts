@@ -213,10 +213,25 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
       enTitle: "Available reasoning levels",
       enDescription: "Choose which reasoning levels appear in the model picker. Availability varies by model.",
     }],
-    ["开源许可证", "已打包依赖的第三方声明。", "open source licenses third party notices 开源 许可证 声明"],
+    ["打开源许可证", "捆绑依赖项的第三方声明", "open source licenses third party notices 开源 许可证 声明", {
+      titleId: "settings.openSourceLicenses.rowLabel",
+      descriptionId: "settings.openSourceLicenses.rowDescription",
+      enTitle: "Open source licenses",
+      enDescription: "Third-party notices for bundled dependencies",
+    }],
     ["插件", "允许 MiniCode 使用已安装的插件。", "plugins enable feature 启用 插件"],
-    ["显示上下文窗口使用情况", "在输入框上方或底部显示当前上下文用量。", "context window usage composer token 上下文 窗口 使用情况"],
-    ["纯文本编辑器", "编写消息时，将代码、Markdown 和链接保留为纯文本", "plain text rich composer 纯文本输入 富文本 输入 代码 列表 链接"],
+    ["显示上下文使用情况", "查看当前聊天距离上下文上限还有多少空间", "context window usage composer token 上下文 窗口 使用情况 显示上下文窗口使用情况", {
+      titleId: "settings.general.contextUsageIndicator.label",
+      descriptionId: "settings.composer.contextUsage.help",
+      enTitle: "Show context usage",
+      enDescription: "See how close the current chat is to its context limit",
+    }],
+    ["纯文本编辑器", "撰写消息和查看 Codex 提示词时，将代码、Markdown 和链接保留为纯文本", "plain text rich composer 纯文本输入 富文本 输入 代码 列表 链接", {
+      titleId: "settings.general.composer.plainTextMode.label",
+      descriptionId: "settings.general.composer.plainTextMode.messageFormattingDescription",
+      enTitle: "Plain text composer",
+      enDescription: "Keep code, Markdown, and links as literal text when writing messages and viewing your Codex prompts",
+    }],
     ["发送消息", "选择按 Enter 时是发送提示词还是换行", "send enter shortcut 换行 输入 发送快捷键"],
     ["后续消息处理方式", "任务运行时发送新消息的方式。", "follow-up queue steer 跟进行为 队列 排队 引导 补充 消息"],
     ["弹出窗口快捷键", "为弹出窗口设置全局快捷键。不设置则保持关闭。", "popout window hotkey global shortcut 弹出 窗口 快捷键"],
@@ -263,7 +278,7 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
     // FMyD.e / EYQD.$: memory rows expose their localized title and
     // description only. Do not add aliases that the native catalog does not
     // register (for example "重置" or "INSTRUCTIONS.md").
-    ["启用 MiniCode 记忆功能", "根据 {v0} 上的聊天创建记忆，并使用这些记忆为今后在 {v0} 上的聊天提供个性化体验。", "", { settingId: PERSONALIZATION_SETTING_IDS.enable, keywordsId: "MiniCode memory" }],
+    ["启用 MiniCode 记忆功能", "根据 {v0} 上的聊天创建记忆，并使用这些记忆为今后在 {v0} 上的聊天提供个性化体验", "", { settingId: PERSONALIZATION_SETTING_IDS.enable, keywordsId: "MiniCode memory" }],
     ["允许从使用工具的聊天中生成记忆", "从使用过 MCP 工具或网页搜索的聊天生成记忆", "", { settingId: PERSONALIZATION_SETTING_IDS.toolAssisted }],
     ["删除 MiniCode 记忆", "删除 {v0} 上的全部 MiniCode 记忆", "", { settingId: PERSONALIZATION_SETTING_IDS.reset }],
     // 26.1212.21740, settings.personalization.agents.fileDescription.

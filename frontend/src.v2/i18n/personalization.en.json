@@ -7,7 +7,7 @@
   "正在读取记忆设置…": "Loading memory settings…",
   "启用 MiniCode 记忆功能": "Enable MiniCode memories",
   "启用 MiniCode 记忆": "Enable MiniCode memories",
-  "根据 {v0} 上的聊天创建记忆，并使用这些记忆为今后在 {v0} 上的聊天提供个性化体验。": "Create memories from chats on {v0} and use them to personalize future chats on {v0}.",
+  "根据 {v0} 上的聊天创建记忆，并使用这些记忆为今后在 {v0} 上的聊天提供个性化体验": "Create memories from chats on {v0} and use them to personalize future chats on {v0}",
   "允许从使用工具的聊天中生成记忆": "Allow memories from tool-assisted chats",
   "从使用过 MCP 工具或网页搜索的聊天生成记忆": "Generate memories from chats that used MCP tools or web search",
   "删除 MiniCode 记忆": "Delete MiniCode memories",

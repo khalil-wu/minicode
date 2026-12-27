@@ -701,6 +701,7 @@
   "settings.agent.importSettings.sectionTitle.v2": "从其他 AI 应用导入",
   "settings.agent.modelFeatures.reasoningEfforts.description": "选择要在模型选择器中显示的推理级别。可用级别因模型而异。",
   "settings.agent.modelFeatures.reasoningEfforts.label": "可用推理级别",
+  "settings.agent.modelFeatures.reasoningEfforts.saveError": "无法保存推理强度偏好设置",
   "settings.agent.permissionsMode.default.title": "默认权限",
   "settings.agent.permissionsMode.default.toggle": "默认权限始终显示",
   "settings.agent.permissionsMode.fullAccess.confirm.title": "要启用完整访问权限吗？",

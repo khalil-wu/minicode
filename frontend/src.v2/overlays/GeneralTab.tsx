@@ -299,7 +299,7 @@ const resetHiddenGlobalEffort = async (level: string) => {
 };
 
 const ReasoningEffortVisibility = ({ active }: { active: boolean }) => {
-  const { t, locale, formatMessage } = useI18n();
+  const { t, formatMessage } = useI18n();
   const models = useAppStore(state => state.availableModelOptions);
   const { preferences, update } = useDesktopPreferences();
   const [saving, setSaving] = useState(false);
@@ -319,20 +319,15 @@ const ReasoningEffortVisibility = ({ active }: { active: boolean }) => {
       if (!reset) for (const level of ["max", "ultra"]) {
         if (enabled.includes(level) && !normalizedNext.includes(level)) await resetHiddenGlobalEffort(level);
       }
-      await update({ enabledReasoningEfforts: normalizedNext });
+      const saved = await update({ enabledReasoningEfforts: normalizedNext }, { silent: true });
+      if (saved === false) {
+        pushToast(formatMessage({ id: "settings.agent.modelFeatures.reasoningEfforts.saveError" }), "error");
+      }
     } catch (reason) { pushToast(reason instanceof Error ? reason.message : String(reason), "error"); }
     finally { setSaving(false); }
   };
-  const label = formatMessage({
-    id: "settings.agent.modelFeatures.reasoningEfforts.label",
-    defaultMessage: locale === "zh-CN" ? "可用推理级别" : "Available reasoning levels",
-  });
-  const description = formatMessage({
-    id: "settings.agent.modelFeatures.reasoningEfforts.description",
-    defaultMessage: locale === "zh-CN"
-      ? "选择要在模型选择器中显示的推理级别。可用级别因模型而异。"
-      : "Choose which reasoning levels appear in the model picker. Availability varies by model.",
-  });
+  const label = formatMessage({ id: "settings.agent.modelFeatures.reasoningEfforts.label" });
+  const description = formatMessage({ id: "settings.agent.modelFeatures.reasoningEfforts.description" });
   return <SettingsRow title={label} description={description}
     searchAnchor={searchableAvailable ? AVAILABLE_REASONING_SETTING_ID : undefined}>
     <SelectMenu multiple ariaLabel={label} className="settings-select settings-select-regular" align="end" menuWidth={240}
