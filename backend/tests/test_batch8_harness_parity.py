@@ -136,3 +136,33 @@ def test_view_image_invalid_data_matches_codex_rs_error_message(tmp_path: Path) 
     assert result.is_error is True
     assert result.content == "unable to process image: invalid or unsupported image data"
     assert not (result.runtime_metadata or {}).get("code_mode_result")
+
+
+def test_commands_plugins_default_roots_resolve_state_root_dynamically(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """default_plugin_roots() must resolve backend.config.STATE_ROOT dynamically."""
+    import backend.commands.plugins as plugin_commands
+    import backend.config as backend_config
+
+    monkeypatch.delenv("MINICODE_PLUGINS_DIR", raising=False)
+    monkeypatch.setattr(plugin_commands, "STATE_ROOT", None)
+
+    dynamic_state = tmp_path / "dynamic-state"
+    monkeypatch.setattr(backend_config, "STATE_ROOT", dynamic_state)
+    roots = plugin_commands.default_plugin_roots()
+    assert roots == [
+        dynamic_state / "extensions" / "plugins" / "installed",
+        dynamic_state / "extensions" / "plugins" / "store",
+        dynamic_state / "extensions" / "plugins",
+    ]
+
+    override_state = tmp_path / "override-state"
+    monkeypatch.setattr(plugin_commands, "STATE_ROOT", override_state)
+    overridden = plugin_commands.default_plugin_roots()
+    assert overridden == [
+        override_state / "extensions" / "plugins" / "installed",
+        override_state / "extensions" / "plugins" / "store",
+        override_state / "extensions" / "plugins",
+    ]

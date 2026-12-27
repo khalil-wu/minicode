@@ -7,7 +7,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from backend.atomic_io import canonical_file_path_key
-from backend.config import STATE_ROOT
+from backend import config as _backend_config
 from backend.plugins.layout import (
     PLUGIN_MANIFEST_DIRECTORIES,
     find_plugin_manifest_path,
@@ -15,6 +15,17 @@ from backend.plugins.layout import (
     plugin_manifest_path,
 )
 from backend.plugins.manifest import plugin_directory_for_manifest
+
+# Compatibility seam for tests that monkeypatch backend.commands.plugins.STATE_ROOT.
+# Leave unset (None) so production and config-isolated callers always resolve
+# backend.config.STATE_ROOT dynamically instead of freezing at import time.
+STATE_ROOT: Path | None = None
+
+
+def _state_root() -> Path:
+    if STATE_ROOT is not None:
+        return Path(STATE_ROOT)
+    return Path(_backend_config.STATE_ROOT)
 
 
 def default_plugin_roots() -> list[Path]:
@@ -24,9 +35,10 @@ def default_plugin_roots() -> list[Path]:
     if explicit:
         roots.extend(Path(part).expanduser() for part in explicit.split(os.pathsep) if part.strip())
 
-    roots.append(STATE_ROOT / "extensions" / "plugins" / "installed")
-    roots.append(STATE_ROOT / "extensions" / "plugins" / "store")
-    roots.append(STATE_ROOT / "extensions" / "plugins")
+    state_root = _state_root()
+    roots.append(state_root / "extensions" / "plugins" / "installed")
+    roots.append(state_root / "extensions" / "plugins" / "store")
+    roots.append(state_root / "extensions" / "plugins")
     seen: set[str] = set()
     unique: list[Path] = []
     for root in roots:
