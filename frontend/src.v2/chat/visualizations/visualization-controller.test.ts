@@ -916,4 +916,121 @@ describe("dashboard callback wiring (upstream 881902 parity)", () => {
     f.finished.resolve();
     await running;
   });
+
+  it("gates readiness on __codex_dashboard_painted__ when waitForDashboardPaint is enabled and falls back after 5s timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      const onDashboardPainted = vi.fn();
+      const f = fixture();
+      f.controller.update({
+        ...f.options,
+        waitForDashboardPaint: true,
+        onDashboardPainted,
+      });
+      const running = f.controller.start();
+      await flush();
+      await f.measured();
+      f.ready.resolve();
+      await flush();
+
+      expect(f.controller.getSnapshot()).toMatchObject({ status: "pending", ready: false });
+      expect(f.api.setAdditionalGlobals).toHaveBeenCalledWith({
+        additionalGlobals: { dashboardPaintRequested: true },
+      });
+
+      const call = (name: string, args: unknown) =>
+        f.handlers().callTool.call({ signal: new AbortController().signal }, name, args);
+      await expect(call("__codex_dashboard_painted__", {})).resolves.toEqual({});
+      expect(onDashboardPainted).toHaveBeenCalledTimes(1);
+      expect(f.controller.getSnapshot()).toMatchObject({ status: "ready", ready: true });
+
+      // Timeout path on a second controller
+      const f2 = fixture();
+      f2.controller.update({
+        ...f2.options,
+        waitForDashboardPaint: true,
+      });
+      const running2 = f2.controller.start();
+      await flush();
+      await f2.measured();
+      f2.ready.resolve();
+      await flush();
+      expect(f2.controller.getSnapshot()).toMatchObject({ status: "pending", ready: false });
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(f2.api.setAdditionalGlobals).toHaveBeenCalledWith({
+        additionalGlobals: { dashboardPaintRequested: false },
+      });
+      expect(f2.controller.getSnapshot()).toMatchObject({ status: "ready", ready: true });
+
+      f.finished.resolve();
+      f2.finished.resolve();
+      await running;
+      await running2;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("allows __codex_dashboard_source_demand__ under dashboardVersionQueries when allowInteractions is false and updates callbacks live", async () => {
+    const docState = {
+      dashboardVisible: true,
+      dashboardAnnotateMode: false,
+      dashboardEditMode: true,
+      dashboardTextSession: "11111111-1111-4111-8111-111111111111",
+    };
+    const setDashboardDemand = vi.fn();
+    const requestDashboardRefresh = vi.fn(() => true);
+    const dashboardSources = {
+      getDashboardViewProgress: vi.fn(() => null),
+      setDashboardDemand,
+      requestDashboardRefresh,
+    };
+    const onDashboardTextEdits = vi.fn(() => true);
+    const f = fixture();
+    f.controller.update({
+      ...f.options,
+      allowInteractions: false,
+      dashboardVersionQueries: true,
+      dashboardDocumentState: () => docState,
+      dashboardBindings: { sales: { type: "file", path: "./sales.csv" } },
+      dashboardSources,
+      onDashboardTextEdits,
+    });
+    const running = f.controller.start();
+    await flush();
+    await f.measured();
+    f.ready.resolve();
+    await flush();
+
+    const call = (name: string, args: unknown) =>
+      f.handlers().callTool.call({ signal: new AbortController().signal }, name, args);
+    await expect(call("__codex_dashboard_source_demand__", { names: ["sales"] })).resolves.toEqual({});
+    expect(setDashboardDemand).toHaveBeenCalledWith(["sales"]);
+    await expect(call("__codex_dashboard_refresh__", { name: "sales" })).rejects.toThrow("Inline visualizations cannot call tools");
+
+    const onDashboardTextEditsNext = vi.fn(() => true);
+    f.controller.update({
+      ...f.options,
+      allowInteractions: true,
+      dashboardVersionQueries: true,
+      dashboardDocumentState: () => docState,
+      dashboardBindings: { sales: { type: "file", path: "./sales.csv" } },
+      dashboardSources,
+      onDashboardTextEdits: onDashboardTextEditsNext,
+    });
+    // Wait for reload triggered by allowInteractions toggle
+    await flush();
+    await f.measured();
+    f.ready.resolve();
+    await flush();
+    await expect(call("__codex_dashboard_refresh__", { name: "sales" })).resolves.toEqual({
+      structuredContent: { requested: true },
+      content: [],
+    });
+    expect(requestDashboardRefresh).toHaveBeenCalledWith("sales");
+
+    f.finished.resolve();
+    await running;
+  });
 });

@@ -50,12 +50,40 @@ export interface VisualizationFrameOptions {
   dashboardDocumentState?: VisualizationHostContext["dashboardDocumentState"];
   dashboardBindings?: VisualizationHostContext["dashboardBindings"];
   dashboardSources?: VisualizationHostContext["dashboardSources"];
+  dashboardVersionQueries?: VisualizationHostContext["dashboardVersionQueries"];
   consumeDashboardEditGesture?: VisualizationHostContext["consumeDashboardEditGesture"];
+  copyDashboardChart?: VisualizationHostContext["copyDashboardChart"];
+  notifyImageCopied?: VisualizationHostContext["notifyImageCopied"];
+  loadDashboardTextAssets?: VisualizationHostContext["loadDashboardTextAssets"];
+  onDashboardTextEdits?: VisualizationHostContext["onDashboardTextEdits"];
+  loadDashboardSourcesAsset?: VisualizationHostContext["loadDashboardSourcesAsset"];
+  onDashboardSourcesGuestAction?: VisualizationHostContext["onDashboardSourcesGuestAction"];
   onDashboardLayoutChange?: VisualizationHostContext["onDashboardLayoutChange"];
   onDashboardTabLabels?: VisualizationHostContext["onDashboardTabLabels"];
   onDashboardSourceInspection?: VisualizationHostContext["onDashboardSourceInspection"];
   onDashboardView?: VisualizationHostContext["onDashboardView"];
+  onDashboardPainted?: () => void;
+  waitForDashboardPaint?: boolean;
 }
+
+export type VisualizationDashboardOptions = Pick<VisualizationFrameOptions,
+  | "dashboardDocumentState"
+  | "dashboardBindings"
+  | "dashboardSources"
+  | "dashboardVersionQueries"
+  | "consumeDashboardEditGesture"
+  | "copyDashboardChart"
+  | "notifyImageCopied"
+  | "loadDashboardTextAssets"
+  | "onDashboardTextEdits"
+  | "loadDashboardSourcesAsset"
+  | "onDashboardSourcesGuestAction"
+  | "onDashboardLayoutChange"
+  | "onDashboardTabLabels"
+  | "onDashboardSourceInspection"
+  | "onDashboardView"
+  | "onDashboardPainted"
+  | "waitForDashboardPaint">;
 
 export interface VisualizationRuntimeWarning {
   id: string;
@@ -119,6 +147,8 @@ interface VisualizationGuestRun {
   attachedOnce: boolean;
   environmentReady: boolean;
   contentMeasured: boolean;
+  waitingForDashboardPaint: boolean;
+  dashboardPaintTimer: ReturnType<typeof setTimeout> | null;
   runtimeErrorReported: boolean;
   failed: boolean;
 }
@@ -430,6 +460,29 @@ export class VisualizationFrameController {
     this.clearDesignTweaks();
     return true;
   };
+  private completeReadyIfPainted(guest: VisualizationGuestRun) {
+    if (this.guest !== guest || guest.lifetime.signal.aborted || this.isDisposed || guest.failed) return;
+    if (!guest.environmentReady || !guest.contentMeasured) return;
+    if (guest.waitingForDashboardPaint) {
+      if (guest.dashboardPaintTimer === null && guest.api !== null) {
+        const api = guest.api;
+        const setPaintRequested = (requested: boolean) => {
+          void api.setAdditionalGlobals({ additionalGlobals: { dashboardPaintRequested: requested } })
+            .catch(error => this.options.diagnostic("visualization_sandbox.paint_request_failed", error));
+        };
+        guest.dashboardPaintTimer = setTimeout(() => {
+          guest.dashboardPaintTimer = null;
+          setPaintRequested(false);
+          guest.waitingForDashboardPaint = false;
+          this.completeReadyIfPainted(guest);
+        }, 5_000);
+        setPaintRequested(true);
+      }
+      return;
+    }
+    if (this.snapshot.status !== "failed") this.autoRecoveryAttempts = 0;
+    this.patch({ ready: true, ...(this.snapshot.status !== "failed" ? { status: "ready" as const } : {}) });
+  }
   private measured = (guest: VisualizationGuestRun, height: number, width: number | null) => {
     if (this.guest !== guest || guest.lifetime.signal.aborted) return;
     guest.contentMeasured = true;
@@ -444,11 +497,14 @@ export class VisualizationFrameController {
       this.inlineHeightCache = { fragment: this.options.fragment, height, width };
       this.options.onInlineHeightCached?.(height, width);
     }
-    const ready = guest.environmentReady && guest.contentMeasured;
+    const ready = guest.environmentReady && guest.contentMeasured && !guest.waitingForDashboardPaint;
     if (ready && this.snapshot.status !== "failed") this.autoRecoveryAttempts = 0;
     this.patch({ ...(this.snapshot.displayMode === "fullscreen" ? { fullscreenHeight: height } : {}),
       ...(inline ? { height, measuredWidth: width } : {}), ready,
       ...(ready && this.snapshot.status !== "failed" ? { status: "ready" as const } : {}) });
+    if (guest.environmentReady && guest.contentMeasured && guest.waitingForDashboardPaint) {
+      this.completeReadyIfPainted(guest);
+    }
   };
   private scheduleActiveRecovery() {
     if (this.recoveryScheduled || this.isDisposed) return;
@@ -607,6 +663,7 @@ export class VisualizationFrameController {
     const guest: VisualizationGuestRun = { lifetime: new AbortController(), desktop: options.desktop,
       prepared,
       api: null, element: null, identity: null, attachedOnce: prepared !== null, environmentReady: false, contentMeasured: false,
+      waitingForDashboardPaint: Boolean(options.waitForDashboardPaint), dashboardPaintTimer: null,
       runtimeErrorReported: false, failed: false };
     const signal = guest.lifetime.signal;
     this.guest = guest;
@@ -726,12 +783,28 @@ export class VisualizationFrameController {
         },
         previewKey: this.previewKey,
         annotations: async payload => this.handleAnnotationMessage(payload),
-        dashboardDocumentState: () => this.canUseDashboardDocument(guest, true)
+        dashboardDocumentState: () => this.canUseDashboardDocument(guest, false)
           ? this.options.dashboardDocumentState?.()
           : undefined,
         isDashboardReady: () => guest.environmentReady && !guest.failed,
         get dashboardBindings() { return controller.options.dashboardBindings; },
         get dashboardSources() { return controller.options.dashboardSources; },
+        get dashboardVersionQueries() { return controller.options.dashboardVersionQueries; },
+        dashboardPainted: () => {
+          if (guest.dashboardPaintTimer !== null) {
+            clearTimeout(guest.dashboardPaintTimer);
+            guest.dashboardPaintTimer = null;
+          }
+          guest.waitingForDashboardPaint = false;
+          this.options.onDashboardPainted?.();
+          this.completeReadyIfPainted(guest);
+        },
+        get copyDashboardChart() { return controller.options.copyDashboardChart; },
+        get notifyImageCopied() { return controller.options.notifyImageCopied; },
+        get loadDashboardTextAssets() { return controller.options.loadDashboardTextAssets; },
+        get onDashboardTextEdits() { return controller.options.onDashboardTextEdits; },
+        get loadDashboardSourcesAsset() { return controller.options.loadDashboardSourcesAsset; },
+        get onDashboardSourcesGuestAction() { return controller.options.onDashboardSourcesGuestAction; },
         recordDashboardEditGesture: (action, resetKey) => {
           if (!this.isDashboardReadyForEdit(guest)) return false;
           if (this.options.dashboardDocumentState?.()?.dashboardLayoutResetKey !== resetKey) return false;
@@ -789,10 +862,7 @@ export class VisualizationFrameController {
         if (signal.aborted || this.guest !== guest) return;
         if (environmentReady.safeParse(event).success) {
           guest.environmentReady = true;
-          if (guest.contentMeasured) {
-            if (this.snapshot.status !== "failed") this.autoRecoveryAttempts = 0;
-            this.patch({ ready: true, ...(this.snapshot.status !== "failed" ? { status: "ready" as const } : {}) });
-          }
+          this.completeReadyIfPainted(guest);
         }
         const complete = runComplete.safeParse(event);
         if (complete.success && complete.data.wasFatalError) this.fail(guest, Error("Inline visualization failed while running"));
@@ -821,6 +891,11 @@ export class VisualizationFrameController {
   }
   private closeGuest(guest = this.guest) {
     if (guest === null) return;
+    if (guest.dashboardPaintTimer !== null) {
+      clearTimeout(guest.dashboardPaintTimer);
+      guest.dashboardPaintTimer = null;
+    }
+    guest.waitingForDashboardPaint = false;
     if (this.guest === guest) {
       this.guest = null;
       this.pendingDashboardEditGesture = null;

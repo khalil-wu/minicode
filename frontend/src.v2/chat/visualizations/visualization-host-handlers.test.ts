@@ -1,11 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   createVisualizationHostHandlers,
+  dashboardCopyImageSchema,
   dashboardEditGestureSchema,
   dashboardLayoutChangeSchema,
+  dashboardRefreshSchema,
   dashboardSourceInspectionSchema,
   dashboardSourceNamesSchema,
+  dashboardSourcesGuestActionSchema,
   dashboardSourceTabLabelsSchema,
+  dashboardTextEditsSchema,
   type DashboardSandboxDocumentState,
   type VisualizationHostContext,
 } from "./visualization-host-handlers";
@@ -530,6 +534,290 @@ describe("dashboard host handlers (upstream webview.asar parity)", () => {
           names: Array.from({ length: 257 }, (_, i) => `s${i}`),
         }).success,
       ).toBe(false);
+    });
+  });
+
+  describe("__codex_dashboard_painted__", () => {
+    it("invokes dashboardPainted and resolves empty object", async () => {
+      const dashboardPainted = vi.fn();
+      const { callTool } = makeContext({ dashboardPainted });
+      await expect(callTool("__codex_dashboard_painted__", {})).resolves.toEqual({});
+      expect(dashboardPainted).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("__codex_dashboard_copy_image__", () => {
+    const pngBlob = (size = 16) => new Blob([new Uint8Array(size).fill(1)], { type: "image/png" });
+
+    it("copies via copyDashboardChart when provided and enforces capability & mode gates", async () => {
+      let state: DashboardSandboxDocumentState = { dashboardVisible: true, dashboardAnnotateMode: false };
+      let ready = true;
+      const copyDashboardChart = vi.fn(async () => true);
+      const notifyImageCopied = vi.fn();
+      const { callTool } = makeContext({
+        downloadCapability: "cap-copy",
+        isDashboardReady: () => ready,
+        dashboardDocumentState: () => state,
+        copyDashboardChart,
+        notifyImageCopied,
+      });
+
+      await expect(
+        callTool("__codex_dashboard_copy_image__", { capability: "cap-copy", blob: pngBlob(8) }),
+      ).resolves.toEqual({ structuredContent: { copied: true }, content: [] });
+      expect(copyDashboardChart).toHaveBeenCalledTimes(1);
+      expect(notifyImageCopied).toHaveBeenCalledTimes(1);
+
+      // Reject wrong capability
+      await expect(
+        callTool("__codex_dashboard_copy_image__", { capability: "wrong", blob: pngBlob(8) }),
+      ).rejects.toThrow("Inline visualizations cannot call tools");
+
+      // Reject annotate mode
+      state = { dashboardVisible: true, dashboardAnnotateMode: true };
+      await expect(
+        callTool("__codex_dashboard_copy_image__", { capability: "cap-copy", blob: pngBlob(8) }),
+      ).rejects.toThrow("Inline visualizations cannot call tools");
+      state = { dashboardVisible: true, dashboardAnnotateMode: false };
+
+      // Reject not ready
+      ready = false;
+      await expect(
+        callTool("__codex_dashboard_copy_image__", { capability: "cap-copy", blob: pngBlob(8) }),
+      ).rejects.toThrow("Inline visualizations cannot call tools");
+      ready = true;
+
+      // Return copied: false if copyDashboardChart throws
+      copyDashboardChart.mockRejectedValueOnce(new Error("clipboard denied"));
+      await expect(
+        callTool("__codex_dashboard_copy_image__", { capability: "cap-copy", blob: pngBlob(8) }),
+      ).resolves.toEqual({ structuredContent: { copied: false }, content: [] });
+      expect(notifyImageCopied).toHaveBeenCalledTimes(1);
+    });
+
+    it("falls back to navigator.clipboard.write gated by consumeNativeGesture", async () => {
+      const write = vi.fn(async () => undefined);
+      const origClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+      const origClipboardItem = globalThis.ClipboardItem;
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { write } });
+      class MockClipboardItem {
+        constructor(readonly items: Record<string, Blob>) {}
+      }
+      globalThis.ClipboardItem = MockClipboardItem as unknown as typeof ClipboardItem;
+      try {
+        const consumeNativeGesture = vi.fn(async () => true);
+        const notifyImageCopied = vi.fn();
+        const { callTool } = makeContext({
+          downloadCapability: "cap-copy",
+          dashboardDocumentState: () => ({ dashboardVisible: true, dashboardAnnotateMode: false }),
+          consumeNativeGesture,
+          notifyImageCopied,
+        });
+        await expect(
+          callTool("__codex_dashboard_copy_image__", { capability: "cap-copy", blob: pngBlob(4) }),
+        ).resolves.toEqual({ structuredContent: { copied: true }, content: [] });
+        expect(consumeNativeGesture).toHaveBeenCalledTimes(1);
+        expect(write).toHaveBeenCalledTimes(1);
+        expect(notifyImageCopied).toHaveBeenCalledTimes(1);
+
+        consumeNativeGesture.mockResolvedValueOnce(false);
+        await expect(
+          callTool("__codex_dashboard_copy_image__", { capability: "cap-copy", blob: pngBlob(4) }),
+        ).rejects.toThrow("Inline visualizations cannot call tools");
+      } finally {
+        if (origClipboard) Object.defineProperty(navigator, "clipboard", origClipboard);
+        else delete (navigator as { clipboard?: unknown }).clipboard;
+        globalThis.ClipboardItem = origClipboardItem;
+      }
+    });
+
+    it("enforces strict upstream rG schema constraints", () => {
+      expect(dashboardCopyImageSchema.safeParse({ capability: "c", blob: pngBlob(1) }).success).toBe(true);
+      expect(dashboardCopyImageSchema.safeParse({ capability: "c", blob: pngBlob(0) }).success).toBe(false);
+      expect(
+        dashboardCopyImageSchema.safeParse({
+          capability: "c",
+          blob: new Blob(["x"], { type: "image/jpeg" }),
+        }).success,
+      ).toBe(false);
+      expect(
+        dashboardCopyImageSchema.safeParse({ capability: "c", blob: pngBlob(1), extra: true }).success,
+      ).toBe(false);
+    });
+  });
+
+  describe("__codex_dashboard_sources__", () => {
+    it("enforces upstream editBlock, key, asset load, ready, and refresh gesture gates", async () => {
+      const state: DashboardSandboxDocumentState = {
+        dashboardVisible: true,
+        dashboardAnnotateMode: false,
+        dashboardEditMode: true,
+        dashboardSourcePanel: true,
+        dashboardSourcesOpen: true,
+        dashboardSourcesKey: 7,
+        dashboardSourcesOpenKey: 9,
+      };
+      const onDashboardSourcesGuestAction = vi.fn(() => true);
+      const loadDashboardSourcesAsset = vi.fn(async (asset?: "highlighter") => ({
+        script: asset === "highlighter" ? "hl" : "guest",
+      }));
+      const consumeNativeGesture = vi.fn(async () => true);
+      const { callTool } = makeContext({
+        dashboardDocumentState: () => state,
+        onDashboardSourcesGuestAction,
+        loadDashboardSourcesAsset,
+        consumeNativeGesture,
+      });
+
+      // editBlock checks dashboardSourcesOpenKey
+      await expect(callTool("__codex_dashboard_sources__", { action: "editBlock", key: 9 })).resolves.toEqual({});
+      await expect(
+        callTool("__codex_dashboard_sources__", { action: "editBlock", key: 7 }),
+      ).rejects.toThrow("Inline visualizations cannot call tools");
+
+      // load returns structured asset payload
+      await expect(
+        callTool("__codex_dashboard_sources__", { action: "load", key: 7, asset: "highlighter" }),
+      ).resolves.toEqual({ structuredContent: { script: "hl" }, content: [] });
+      expect(loadDashboardSourcesAsset).toHaveBeenCalledWith("highlighter");
+
+      // ready resolves after rAF
+      await expect(callTool("__codex_dashboard_sources__", { action: "ready", key: 7 })).resolves.toEqual({});
+
+      // refresh requires native gesture
+      await expect(
+        callTool("__codex_dashboard_sources__", { action: "refresh", key: 7, name: "sales" }),
+      ).resolves.toEqual({});
+      expect(consumeNativeGesture).toHaveBeenCalledTimes(1);
+
+      consumeNativeGesture.mockResolvedValueOnce(false);
+      await expect(
+        callTool("__codex_dashboard_sources__", { action: "refresh", key: 7, name: "sales" }),
+      ).rejects.toThrow("Inline visualizations cannot call tools");
+
+      // wrong key rejected
+      await expect(
+        callTool("__codex_dashboard_sources__", { action: "selectBlock", key: 99, id: "b1" }),
+      ).rejects.toThrow("Inline visualizations cannot call tools");
+
+      // direct action allowed
+      await expect(
+        callTool("__codex_dashboard_sources__", { action: "selectBlock", key: 7, id: null }),
+      ).resolves.toEqual({});
+    });
+
+    it("enforces strict upstream N4jN h schema and drops malformed lineage safely", () => {
+      const ok = dashboardSourcesGuestActionSchema.safeParse({
+        action: "ready",
+        key: 1,
+        lineage: { nodes: "bad" },
+      });
+      expect(ok.success).toBe(true);
+      if (ok.success && ok.data.action === "ready") expect(ok.data.lineage).toBeUndefined();
+
+      expect(dashboardSourcesGuestActionSchema.safeParse({ action: "resize", key: 1, width: -5 }).success).toBe(false);
+      expect(dashboardSourcesGuestActionSchema.safeParse({ action: "failed", key: 0 }).success).toBe(false);
+      expect(dashboardSourcesGuestActionSchema.safeParse({ action: "unknown", key: 1 }).success).toBe(false);
+      expect(dashboardSourcesGuestActionSchema.safeParse({ action: "failed", key: 1, extra: true }).success).toBe(false);
+    });
+  });
+
+  describe("__codex_dashboard_source_demand__ and __codex_dashboard_refresh__", () => {
+    it("forwards declared bindings demand (including version queries) and refresh requests", async () => {
+      let allow = false;
+      const setDashboardDemand = vi.fn();
+      const requestDashboardRefresh = vi.fn(() => true);
+      const { callTool } = makeContext({
+        allowInteractions: () => allow,
+        dashboardVersionQueries: true,
+        dashboardDocumentState: () => ({ dashboardVisible: true }),
+        dashboardBindings: { sales: { type: "file", path: "./sales.csv" } },
+        dashboardSources: {
+          getDashboardViewProgress: () => null,
+          setDashboardDemand,
+          requestDashboardRefresh,
+        },
+      });
+
+      // Read-only historical version query allowed for source_demand only
+      await expect(callTool("__codex_dashboard_source_demand__", { names: ["sales"] })).resolves.toEqual({});
+      expect(setDashboardDemand).toHaveBeenCalledWith(["sales"]);
+
+      // Refresh still requires allowInteractions
+      await expect(
+        callTool("__codex_dashboard_refresh__", { name: "sales" }),
+      ).rejects.toThrow("Inline visualizations cannot call tools");
+
+      allow = true;
+      await expect(
+        callTool("__codex_dashboard_refresh__", { name: "sales" }),
+      ).resolves.toEqual({ structuredContent: { requested: true }, content: [] });
+      expect(requestDashboardRefresh).toHaveBeenCalledWith("sales");
+
+      // Undeclared binding rejected for source_demand
+      await expect(
+        callTool("__codex_dashboard_source_demand__", { names: ["missing"] }),
+      ).rejects.toThrow("Inline visualizations cannot call tools");
+    });
+
+    it("enforces strict upstream rX schema constraints", () => {
+      expect(dashboardRefreshSchema.safeParse({ name: "sales" }).success).toBe(true);
+      expect(dashboardRefreshSchema.safeParse({ name: "" }).success).toBe(false);
+      expect(dashboardRefreshSchema.safeParse({ name: "sales", extra: 1 }).success).toBe(false);
+    });
+  });
+
+  describe("__codex_dashboard_text_edits__", () => {
+    const session = "11111111-1111-4111-8111-111111111111";
+
+    it("validates capability, session, edit mode, and handles load vs edit payload", async () => {
+      let state: DashboardSandboxDocumentState = {
+        dashboardVisible: true,
+        dashboardAnnotateMode: false,
+        dashboardEditMode: true,
+        dashboardTextSession: session,
+      };
+      const onDashboardTextEdits = vi.fn(() => true);
+      const loadDashboardTextAssets = vi.fn(async () => ({ script: "text-assets" }));
+      const { callTool } = makeContext({
+        downloadCapability: "cap-text",
+        dashboardDocumentState: () => state,
+        onDashboardTextEdits,
+        loadDashboardTextAssets,
+      });
+
+      await expect(
+        callTool("__codex_dashboard_text_edits__", { capability: "cap-text", session, load: true }),
+      ).resolves.toEqual({ structuredContent: { script: "text-assets" }, content: [] });
+      expect(loadDashboardTextAssets).toHaveBeenCalledTimes(1);
+      expect(onDashboardTextEdits).not.toHaveBeenCalled();
+
+      await expect(
+        callTool("__codex_dashboard_text_edits__", { capability: "cap-text", session, edits: [{ id: "h1", text: "Hi" }] }),
+      ).resolves.toEqual({});
+      expect(onDashboardTextEdits).toHaveBeenCalledWith({ session, edits: [{ id: "h1", text: "Hi" }] });
+
+      // Wrong session or capability rejected
+      await expect(
+        callTool("__codex_dashboard_text_edits__", {
+          capability: "cap-text",
+          session: "22222222-2222-4222-8222-222222222222",
+        }),
+      ).rejects.toThrow("Inline visualizations cannot call tools");
+      await expect(
+        callTool("__codex_dashboard_text_edits__", { capability: "wrong", session }),
+      ).rejects.toThrow("Inline visualizations cannot call tools");
+
+      state = { ...state, dashboardEditMode: false };
+      await expect(
+        callTool("__codex_dashboard_text_edits__", { capability: "cap-text", session }),
+      ).rejects.toThrow("Inline visualizations cannot call tools");
+    });
+
+    it("enforces upstream rH looseObject + uuid schema constraints", () => {
+      expect(dashboardTextEditsSchema.safeParse({ capability: "c", session, extra: "ok" }).success).toBe(true);
+      expect(dashboardTextEditsSchema.safeParse({ capability: "c", session: "not-a-uuid" }).success).toBe(false);
+      expect(dashboardTextEditsSchema.safeParse({ capability: "c", session, load: false }).success).toBe(false);
     });
   });
 });
