@@ -95,7 +95,7 @@ export const TreeNode = memo(({
   onMultiSelect?: (path: string, mods: { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean }) => void;
   renamingPath?: string | null;
   onStartInlineRename?: (path: string) => void;
-  onCancelInlineRename?: () => void;
+  onCancelInlineRename?: (path?: string) => void;
   onCommitInlineRename?: (sourcePath: string, newName: string) => Promise<boolean>;
 }) => {
   const { t: tr, locale } = useI18n();
@@ -104,6 +104,8 @@ export const TreeNode = memo(({
   const [draftName, setDraftName] = useState("");
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   const submittingRenameRef = useRef(false);
+  const suppressBlurRef = useRef(false);
+  const blurredAttemptRef = useRef<number | null>(null);
   const renameAttemptRef = useRef(0);
   const hasQuery = query.trim().length > 0;
   const compacted = useMemo(
@@ -119,6 +121,8 @@ export const TreeNode = memo(({
     if (!isRenaming) return;
     setDraftName(targetNode.name);
     submittingRenameRef.current = false;
+    suppressBlurRef.current = false;
+    blurredAttemptRef.current = null;
     const raf = requestAnimationFrame(() => {
       const input = renameInputRef.current;
       if (!input || hasActiveFocusTrap()) return;
@@ -128,6 +132,8 @@ export const TreeNode = memo(({
     return () => {
       cancelAnimationFrame(raf);
       renameAttemptRef.current += 1;
+      suppressBlurRef.current = false;
+      blurredAttemptRef.current = null;
     };
   }, [isRenaming, targetNode.is_dir, targetNode.name, targetNode.path]);
   const expanded = compacted.chainPaths.some((p) => expandedPaths.has(p))
@@ -389,17 +395,17 @@ export const TreeNode = memo(({
               if (e.key === "Escape") {
                 e.preventDefault();
                 renameAttemptRef.current += 1;
+                blurredAttemptRef.current = null;
+                submittingRenameRef.current = false;
                 const treeRow = e.currentTarget.closest<HTMLElement>('[role="treeitem"]');
-                onCancelInlineRename?.();
+                onCancelInlineRename?.(targetNode.path);
                 if (!hasActiveFocusTrap()) {
-                  submittingRenameRef.current = true;
+                  suppressBlurRef.current = true;
                   try {
                     treeRow?.focus();
                   } finally {
-                    submittingRenameRef.current = false;
+                    suppressBlurRef.current = false;
                   }
-                } else {
-                  submittingRenameRef.current = false;
                 }
               } else if (e.key === "Enter") {
                 e.preventDefault();
@@ -411,15 +417,15 @@ export const TreeNode = memo(({
                     return;
                   }
                   renameAttemptRef.current += 1;
+                  blurredAttemptRef.current = null;
                   const treeRow = e.currentTarget.closest<HTMLElement>('[role="treeitem"]');
-                  onCancelInlineRename?.();
+                  onCancelInlineRename?.(targetNode.path);
                   if (!hasActiveFocusTrap()) {
-                    const prev = submittingRenameRef.current;
-                    submittingRenameRef.current = true;
+                    suppressBlurRef.current = true;
                     try {
                       treeRow?.focus();
                     } finally {
-                      submittingRenameRef.current = prev;
+                      suppressBlurRef.current = false;
                     }
                   }
                   return;
@@ -427,28 +433,44 @@ export const TreeNode = memo(({
                 const attemptId = ++renameAttemptRef.current;
                 const input = e.currentTarget;
                 submittingRenameRef.current = true;
+                blurredAttemptRef.current = null;
                 void (async () => {
                   try {
-                    const renamed = await onCommitInlineRename?.(targetNode.path, result.name);
-                    if (
-                      renamed === false
-                      && renameAttemptRef.current === attemptId
-                      && renameInputRef.current === input
-                      && input.isConnected
-                      && !hasActiveFocusTrap()
-                    ) {
-                      input.focus();
+                    let renamed: boolean | undefined;
+                    try {
+                      renamed = await onCommitInlineRename?.(targetNode.path, result.name);
+                    } catch {
+                      renamed = false;
+                    }
+                    if (renamed === false && renameAttemptRef.current === attemptId) {
+                      if (blurredAttemptRef.current === attemptId) {
+                        onCancelInlineRename?.(targetNode.path);
+                      } else if (
+                        renameInputRef.current === input
+                        && input.isConnected
+                        && !hasActiveFocusTrap()
+                      ) {
+                        input.focus();
+                      }
                     }
                   } finally {
                     if (renameAttemptRef.current === attemptId) {
                       submittingRenameRef.current = false;
+                      blurredAttemptRef.current = null;
                     }
                   }
                 })();
               }
             }}
-            onBlur={() => {
-              if (!submittingRenameRef.current) onCancelInlineRename?.();
+            onBlur={(e) => {
+              if (suppressBlurRef.current) return;
+              if (submittingRenameRef.current) {
+                if (e.relatedTarget !== null || document.activeElement !== e.currentTarget) {
+                  blurredAttemptRef.current = renameAttemptRef.current;
+                }
+                return;
+              }
+              onCancelInlineRename?.(targetNode.path);
             }}
             style={{
               flex: 1,

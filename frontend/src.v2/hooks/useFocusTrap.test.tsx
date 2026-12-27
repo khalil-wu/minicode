@@ -1,8 +1,9 @@
 /* @vitest-environment jsdom */
 
 import { cleanup, fireEvent, render, within } from "@testing-library/react";
+import { createPortal } from "react-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { hasActiveFocusTrap, hasOtherActiveFocusTrap, useEscapeKey, useFocusTrap } from "./useFocusTrap";
+import { FocusTrapParentContext, hasActiveFocusTrap, hasOtherActiveFocusTrap, useEscapeKey, useFocusTrap } from "./useFocusTrap";
 import { createRef, useRef, type ReactNode, type RefObject } from "react";
 
 const Harness = ({ active }: { active: boolean }) => {
@@ -445,5 +446,210 @@ describe("useFocusTrap", () => {
     } finally {
       trigger.remove();
     }
+  });
+
+  it("preserves nested order across createPortal traps linked via FocusTrapParentContext (including autoFocus and 3-level nesting)", () => {
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { callback(0); return 0; });
+    const trigger = document.createElement("button");
+    trigger.textContent = "Page trigger";
+    document.body.appendChild(trigger);
+    trigger.focus();
+
+    const onOuterEscape = vi.fn();
+    const onMiddleEscape = vi.fn();
+    const onInnerEscape = vi.fn();
+
+    const InnerPortalTrap = ({ autoFocusInput = false }: { autoFocusInput?: boolean }) => {
+      const innerRef = useFocusTrap(true);
+      useEscapeKey(onInnerEscape, true, innerRef);
+      return createPortal(
+        <div ref={innerRef} tabIndex={-1} data-testid="portal-inner">
+          {autoFocusInput
+            ? <input aria-label="Portal inner input" autoFocus />
+            : <button type="button">Inner first</button>}
+          <button type="button">Inner last</button>
+        </div>,
+        document.body,
+      );
+    };
+
+    const MiddlePortalTrap = ({ showInner, autoFocusInner }: { showInner: boolean; autoFocusInner?: boolean }) => {
+      const middleRef = useFocusTrap(true);
+      useEscapeKey(onMiddleEscape, true, middleRef);
+      return createPortal(
+        <FocusTrapParentContext.Provider value={middleRef}>
+          <div ref={middleRef} tabIndex={-1} data-testid="portal-middle">
+            <button type="button">Middle action</button>
+            {showInner && <InnerPortalTrap autoFocusInput={autoFocusInner} />}
+          </div>
+        </FocusTrapParentContext.Provider>,
+        document.body,
+      );
+    };
+
+    const OuterTrap = ({ showMiddle, showInner, autoFocusInner }: { showMiddle: boolean; showInner: boolean; autoFocusInner?: boolean }) => {
+      const outerRef = useFocusTrap(true);
+      useEscapeKey(onOuterEscape, true, outerRef);
+      return (
+        <FocusTrapParentContext.Provider value={outerRef}>
+          <div ref={outerRef} tabIndex={-1} data-testid="portal-outer">
+            <button type="button">Outer action</button>
+            {showMiddle && <MiddlePortalTrap showInner={showInner} autoFocusInner={autoFocusInner} />}
+          </div>
+        </FocusTrapParentContext.Provider>
+      );
+    };
+
+    const SiblingTrap = () => {
+      const ref = useFocusTrap(true);
+      return createPortal(
+        <div ref={ref} tabIndex={-1} data-testid="portal-sibling">
+          <button type="button">Sibling action</button>
+        </div>,
+        document.body,
+      );
+    };
+
+    try {
+      // Same-commit 3-level portal mount with autoFocus inside innermost portal.
+      const view = render(<OuterTrap showMiddle showInner autoFocusInner />);
+      const outerEl = view.getByTestId("portal-outer");
+      const middleEl = view.getByTestId("portal-middle");
+      const innerEl = view.getByTestId("portal-inner");
+
+      // Portals live directly under document.body, NOT inside outerEl in the DOM.
+      expect(outerEl.contains(middleEl)).toBe(false);
+      expect(outerEl.contains(innerEl)).toBe(false);
+      expect(middleEl.contains(innerEl)).toBe(false);
+
+      // Context linkage keeps logical stack ordered [outer, middle, inner].
+      expect(hasOtherActiveFocusTrap(innerEl)).toBe(false);
+      expect(hasOtherActiveFocusTrap(middleEl)).toBe(true);
+      expect(hasOtherActiveFocusTrap(outerEl)).toBe(true);
+
+      const innerInput = within(innerEl).getByRole("textbox", { name: "Portal inner input" });
+      const innerLast = within(innerEl).getByRole("button", { name: "Inner last" });
+      const middleBtn = within(middleEl).getByRole("button", { name: "Middle action" });
+      const outerBtn = within(outerEl).getByRole("button", { name: "Outer action" });
+
+      // Focus stays in the innermost portal (not stolen by outer/middle rAF).
+      expect(document.activeElement).toBe(innerInput);
+
+      // Tab wraps within inner portal.
+      innerLast.focus();
+      fireEvent.keyDown(innerLast, { key: "Tab" });
+      expect(document.activeElement).toBe(innerInput);
+      fireEvent.keyDown(innerInput, { key: "Tab", shiftKey: true });
+      expect(document.activeElement).toBe(innerLast);
+
+      // Escape hits inner portal only.
+      fireEvent.keyDown(innerLast, { key: "Escape" });
+      expect(onInnerEscape).toHaveBeenCalledTimes(1);
+      expect(onMiddleEscape).not.toHaveBeenCalled();
+      expect(onOuterEscape).not.toHaveBeenCalled();
+
+      // Sibling portal mounted on top blocks outer, middle, and inner.
+      const sibling = render(<SiblingTrap />);
+      const siblingEl = sibling.getByTestId("portal-sibling");
+      expect(hasOtherActiveFocusTrap(innerEl)).toBe(true);
+      expect(hasOtherActiveFocusTrap(middleEl)).toBe(true);
+      expect(hasOtherActiveFocusTrap(outerEl)).toBe(true);
+      expect(hasOtherActiveFocusTrap(siblingEl)).toBe(true);
+
+      sibling.unmount();
+      expect(hasOtherActiveFocusTrap(innerEl)).toBe(false);
+      expect(hasOtherActiveFocusTrap(middleEl)).toBe(true);
+      expect(hasOtherActiveFocusTrap(outerEl)).toBe(true);
+
+      // Closing inner restores focus into middle; closing middle restores into outer.
+      view.rerender(<OuterTrap showMiddle showInner={false} />);
+      expect(hasOtherActiveFocusTrap(middleEl)).toBe(false);
+      expect(hasOtherActiveFocusTrap(outerEl)).toBe(true);
+      expect(document.body.style.overflow).toBe("hidden");
+      expect(document.activeElement).toBe(middleBtn);
+
+      view.rerender(<OuterTrap showMiddle={false} showInner={false} />);
+      expect(hasOtherActiveFocusTrap(outerEl)).toBe(false);
+      expect(document.body.style.overflow).toBe("hidden");
+      expect(document.activeElement).toBe(outerBtn);
+
+      // Closing outer restores the ORIGINAL page trigger (not the unmounted autoFocus portal input!).
+      view.unmount();
+      expect(hasActiveFocusTrap()).toBe(false);
+      expect(document.body.style.overflow).toBe("");
+      expect(document.activeElement).toBe(trigger);
+    } finally {
+      trigger.remove();
+    }
+  });
+
+  it("handles dynamic DOM reparenting and detaching of active focus traps", () => {
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { callback(0); return 0; });
+    const onOuterEscape = vi.fn();
+    const onInnerEscape = vi.fn();
+
+    const Trap = ({ testId, onEscape }: { testId: string; onEscape: () => void }) => {
+      const ref = useFocusTrap(true);
+      useEscapeKey(onEscape, true, ref);
+      return (
+        <div ref={ref} tabIndex={-1} data-testid={testId}>
+          <button type="button">{testId} first</button>
+          <button type="button">{testId} last</button>
+        </div>
+      );
+    };
+
+    // Mount inner BEFORE outer as unrelated siblings -> stack is [inner, outer].
+    const inner = render(<Trap testId="reparent-inner" onEscape={onInnerEscape} />);
+    const outer = render(<Trap testId="reparent-outer" onEscape={onOuterEscape} />);
+    const innerEl = inner.getByTestId("reparent-inner");
+    const outerEl = outer.getByTestId("reparent-outer");
+
+    expect(hasOtherActiveFocusTrap(innerEl)).toBe(true);
+    expect(hasOtherActiveFocusTrap(outerEl)).toBe(true);
+
+    // Dynamically reparent inner's mount container inside outer without remounting either trap.
+    outerEl.appendChild(inner.container);
+    expect(outerEl.contains(innerEl)).toBe(true);
+    expect(hasOtherActiveFocusTrap(innerEl)).toBe(false);
+    expect(hasOtherActiveFocusTrap(outerEl)).toBe(true);
+
+    const innerFirst = within(innerEl).getByRole("button", { name: "reparent-inner first" });
+    const innerLast = within(innerEl).getByRole("button", { name: "reparent-inner last" });
+    innerLast.focus();
+    fireEvent.keyDown(innerLast, { key: "Tab" });
+    expect(document.activeElement).toBe(innerFirst);
+
+    fireEvent.keyDown(innerFirst, { key: "Escape" });
+    expect(onInnerEscape).toHaveBeenCalledTimes(1);
+    expect(onOuterEscape).not.toHaveBeenCalled();
+
+    // Unmounting inner's Trap while still physically inside outer promotes outer and restores focus into outer.
+    inner.rerender(<></>);
+    expect(outerEl.contains(document.activeElement)).toBe(true);
+    expect(hasOtherActiveFocusTrap(outerEl)).toBe(false);
+    document.body.appendChild(inner.container);
+    inner.unmount();
+
+    // Mount a second nested child inside outer, then dynamically detach it to another host.
+    const detachedParent = render(
+      <div data-testid="detached-host" />,
+    );
+    const secondInner = render(<Trap testId="reparent-second" onEscape={onInnerEscape} />);
+    const secondEl = secondInner.getByTestId("reparent-second");
+    outerEl.appendChild(secondInner.container);
+    expect(hasOtherActiveFocusTrap(secondEl)).toBe(false);
+
+    detachedParent.getByTestId("detached-host").appendChild(secondInner.container);
+    expect(outerEl.contains(secondEl)).toBe(false);
+    expect(hasOtherActiveFocusTrap(secondEl)).toBe(true);
+    expect(hasOtherActiveFocusTrap(outerEl)).toBe(true);
+
+    secondInner.rerender(<></>);
+    document.body.appendChild(secondInner.container);
+    secondInner.unmount();
+    detachedParent.unmount();
+    outer.unmount();
+    expect(hasActiveFocusTrap()).toBe(false);
   });
 });
