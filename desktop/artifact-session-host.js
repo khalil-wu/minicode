@@ -287,7 +287,14 @@ function splitTopLevelArgs(argStr) {
     const ch = argStr[i];
     if (inQuote) {
       current += ch;
-      if (ch === quoteChar) inQuote = false;
+      if (ch === quoteChar) {
+        if (quoteChar === '"' && argStr[i + 1] === '"') {
+          current += argStr[i + 1];
+          i += 1;
+          continue;
+        }
+        inQuote = false;
+      }
       continue;
     }
     if (ch === '"' || ch === "'") {
@@ -352,6 +359,22 @@ function evaluateWorkbookFormulas(workbook) {
     if (typeof raw === "string" && raw.trim() !== "") {
       const num = Number(raw.trim());
       if (Number.isFinite(num)) return num;
+    }
+    return null;
+  };
+
+  // Arithmetic coercion matching Excel: empty cells (null/undefined) coerce to 0,
+  // numeric strings coerce to their numeric value, booleans coerce to 1/0,
+  // and non-numeric strings (including "" and whitespace) yield null (#VALUE!).
+  const toArithmeticNumber = (raw) => {
+    if (raw === null || raw === undefined) return 0;
+    if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
+    if (typeof raw === "boolean") return raw ? 1 : 0;
+    if (typeof raw === "string") {
+      const trimmed = raw.trim();
+      if (trimmed === "") return null;
+      const num = Number(trimmed);
+      return Number.isFinite(num) ? num : null;
     }
     return null;
   };
@@ -565,7 +588,13 @@ function evaluateWorkbookFormulas(workbook) {
     while (i < expr.length) {
       const ch = expr[i];
       if (inQuote) {
-        if (ch === quoteChar) inQuote = false;
+        if (ch === quoteChar) {
+          if (quoteChar === '"' && expr[i + 1] === '"') {
+            i += 2;
+            continue;
+          }
+          inQuote = false;
+        }
         i += 1;
         continue;
       }
@@ -587,7 +616,13 @@ function evaluateWorkbookFormulas(workbook) {
           while (j < expr.length && pDepth > 0) {
             const c = expr[j];
             if (q) {
-              if (c === qc) q = false;
+              if (c === qc) {
+                if (qc === '"' && expr[j + 1] === '"') {
+                  j += 2;
+                  continue;
+                }
+                q = false;
+              }
             } else if (c === '"' || c === "'") {
               q = true;
               qc = c;
@@ -625,7 +660,13 @@ function evaluateWorkbookFormulas(workbook) {
     for (let i = 0; i < text.length; i += 1) {
       const ch = text[i];
       if (inQuote) {
-        if (ch === quoteChar) inQuote = false;
+        if (ch === quoteChar) {
+          if (quoteChar === '"' && text[i + 1] === '"') {
+            i += 1;
+            continue;
+          }
+          inQuote = false;
+        }
         continue;
       }
       if (ch === '"' || ch === "'") {
@@ -695,8 +736,8 @@ function evaluateWorkbookFormulas(workbook) {
         out += expr.slice(cursor, call.start);
         const val = invokeBuiltinFunction(call.name, call.rawArgs, sheet, depth + 1);
         if (isFormulaError(val)) return val;
-        const num = val === null || val === "" ? 0 : Number(val);
-        if (!Number.isFinite(num)) return "#VALUE!";
+        const num = toArithmeticNumber(val);
+        if (num === null) return "#VALUE!";
         out += String(num);
         cursor = call.end;
       }
@@ -720,29 +761,45 @@ function evaluateWorkbookFormulas(workbook) {
       return value === null ? (preserveEmpty ? null : 0) : value;
     }
 
-    // Substitute nested cell references and evaluate arithmetic expression safely
+    // Substitute string literals, booleans, and cell references and evaluate arithmetic safely
     let refError = null;
     const substituted = exprWithFunctionsResolved.replace(
-      /(?:'[^']+'!|[A-Za-z0-9_]+!)?\$?[A-Za-z]{1,3}\$?[1-9][0-9]*/g,
+      /"(?:""|[^"])*"|(?:'[^']+'!|[A-Za-z0-9_]+!)?\$?[A-Za-z]{1,3}\$?[1-9][0-9]*|\b(?:TRUE|FALSE)\b/gi,
       (token) => {
+        if (token.startsWith('"')) {
+          const unescaped = token.slice(1, -1).replace(/""/g, '"');
+          if (isFormulaError(unescaped)) {
+            if (!refError) refError = unescaped;
+            return "0";
+          }
+          const num = toArithmeticNumber(unescaped);
+          if (num === null) {
+            if (!refError) refError = "#VALUE!";
+            return "0";
+          }
+          return String(num);
+        }
+        if (/^(?:TRUE|FALSE)$/i.test(token)) {
+          return /^TRUE$/i.test(token) ? "1" : "0";
+        }
         const { sheet: refSheet, ref } = resolveSheetAndRef(token, sheet);
         if (!refSheet) {
-          refError = "#REF!";
+          if (!refError) refError = "#REF!";
           return "0";
         }
         const parsedRef = parseCellRef(ref);
         if (!parsedRef) {
-          refError = token.includes("!") ? "#REF!" : "#NAME?";
+          if (!refError) refError = token.includes("!") ? "#REF!" : "#NAME?";
           return "0";
         }
         const val = evaluateCell(refSheet, parsedRef.canonical, depth + 1);
         if (isFormulaError(val)) {
-          refError = val;
+          if (!refError) refError = val;
           return "0";
         }
-        const num = val === null || val === "" ? 0 : Number(val);
-        if (!Number.isFinite(num)) {
-          refError = "#VALUE!";
+        const num = toArithmeticNumber(val);
+        if (num === null) {
+          if (!refError) refError = "#VALUE!";
           return "0";
         }
         return String(num);
@@ -1722,6 +1779,9 @@ function buildXlsxExportBuffer(session) {
           return `<c r="${ref}"${sAttr} t="${cellType}">${formulaTag}<v>${escapeXml(strVal)}</v></c>`;
         }
         const strVal = String(val);
+        if (cell.isError === true && OOXML_ERROR_VALUES.has(strVal)) {
+          return `<c r="${ref}"${sAttr} t="e"><v>${escapeXml(strVal)}</v></c>`;
+        }
         return `<c r="${ref}"${sAttr} t="inlineStr"><is>${openTTag(strVal)}${escapeXml(strVal)}</t></is></c>`;
       }).filter(Boolean).join("");
       const customHt = Number(rowHeights[rowNum] ?? rowHeights[String(rowNum)]);
@@ -2825,6 +2885,7 @@ function parseXlsxBufferToState(buffer) {
 
           let value = null;
           let numericSourceText = null;
+          let isError = false;
           if (tAttr === "s" && rawV !== null) {
             const sstIdx = Number(rawV.trim());
             if (!/^\d+$/.test(rawV.trim()) || sstIdx >= sharedStrings.length) {
@@ -2842,6 +2903,7 @@ function parseXlsxBufferToState(buffer) {
             value = rawV === "1" || rawV.toLowerCase() === "true";
           } else if (tAttr === "str" || tAttr === "e") {
             value = rawV ?? "";
+            if (!formula && tAttr === "e" && OOXML_ERROR_VALUES.has(value)) isError = true;
           } else if (rawV !== null && rawV !== "") {
             const trimmedV = rawV.trim();
             const asNum = trimmedV !== "" ? Number(trimmedV) : Number.NaN;
@@ -2856,6 +2918,7 @@ function parseXlsxBufferToState(buffer) {
           if (formula || value !== null || style) {
             cells[ref] = {
               ...(numericSourceText !== null && !formula ? { numericSourceText } : {}),
+              ...(isError ? { isError: true } : {}),
               value: formula ? null : value,
               formula,
               computed: value,

@@ -191,12 +191,30 @@ function isFormulaErrorValue(raw: unknown): raw is string {
   return typeof raw === "string" && FORMULA_ERROR_SET.has(raw);
 }
 
+type SpreadsheetCellWithErrorFlag = SpreadsheetCellRecord & { isError?: true };
+
 function toNumericValue(raw: unknown): number | null {
   if (typeof raw === "number" && Number.isFinite(raw)) return raw;
   if (typeof raw === "boolean") return raw ? 1 : 0;
   if (typeof raw === "string" && raw.trim() !== "") {
     const n = Number(raw.trim());
     if (Number.isFinite(n)) return n;
+  }
+  return null;
+}
+
+// Arithmetic coercion matching Excel: empty cells (null) coerce to 0,
+// numeric strings coerce to their numeric value, booleans coerce to 1/0,
+// and non-numeric strings (including "" and whitespace) yield null (#VALUE!).
+function toArithmeticNumber(raw: FormulaValue): number | null {
+  if (raw === null) return 0;
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
+  if (typeof raw === "boolean") return raw ? 1 : 0;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed === "") return null;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : null;
   }
   return null;
 }
@@ -444,8 +462,9 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
           const right = parseMulDiv(d + 1, false);
           if (isFormulaErrorValue(left)) throw new Error(left);
           if (isFormulaErrorValue(right)) throw new Error(right);
-          const ln = toNumericValue(left) ?? 0;
-          const rn = toNumericValue(right) ?? 0;
+          const ln = toArithmeticNumber(left);
+          const rn = toArithmeticNumber(right);
+          if (ln === null || rn === null) throw new Error("#VALUE!");
           left = op === "+" ? ln + rn : ln - rn;
           lastExact = null;
           computedWithOp = true;
@@ -462,8 +481,9 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
           const right = parseUnary(d + 1, false);
           if (isFormulaErrorValue(left)) throw new Error(left);
           if (isFormulaErrorValue(right)) throw new Error(right);
-          const ln = toNumericValue(left) ?? 0;
-          const rn = toNumericValue(right) ?? 0;
+          const ln = toArithmeticNumber(left);
+          const rn = toArithmeticNumber(right);
+          if (ln === null || rn === null) throw new Error("#VALUE!");
           if (op === "/" && rn === 0) throw new Error("#DIV/0!");
           left = op === "*" ? ln * rn : ln / rn;
           lastExact = null;
@@ -480,7 +500,8 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
           const rawUnaryStart = pos;
           const operand = parseUnary(d + 1, false);
           if (isFormulaErrorValue(operand)) throw new Error(operand);
-          const val = toNumericValue(operand) ?? 0;
+          const val = toArithmeticNumber(operand);
+          if (val === null) throw new Error("#VALUE!");
           const nextVal = op === "-" ? -val : val;
           const tok = tokens[rawUnaryStart];
           if (tok?.type === "num" && pos === rawUnaryStart + 1 && typeof operand === "number") {
@@ -1367,6 +1388,7 @@ export async function parseXlsxBytesToState(bytes: Uint8Array): Promise<Spreadsh
         const rawV = vMatch ? decodeXmlText(vMatch[1]) : null;
         let value: string | number | boolean | null = null;
         let numericSourceText: string | null = null;
+        let isError = false;
         if (ca.t === "s" && rawV !== null) {
           value = sharedStrings[Number.parseInt(rawV, 10)] ?? "";
         } else if (ca.t === "inlineStr") {
@@ -1380,6 +1402,7 @@ export async function parseXlsxBytesToState(bytes: Uint8Array): Promise<Spreadsh
           value = rawV === "1" || rawV.toLowerCase() === "true";
         } else if (ca.t === "str" || ca.t === "e") {
           value = rawV ?? "";
+          if (!formula && ca.t === "e" && OOXML_ERROR_VALUES.has(value)) isError = true;
         } else if (rawV !== null && rawV !== "") {
           const trimmedV = rawV.trim();
           const asNum = trimmedV !== "" ? Number(trimmedV) : Number.NaN;
@@ -1391,13 +1414,15 @@ export async function parseXlsxBytesToState(bytes: Uint8Array): Promise<Spreadsh
           }
         }
         if (formula || value !== null || style) {
-          cells[ref] = {
+          const cellRecord: SpreadsheetCellWithErrorFlag = {
             ...(numericSourceText !== null && !formula ? { numericSourceText } : {}),
+            ...(isError ? { isError: true } : {}),
             value: formula ? null : value,
             formula,
             computed: value,
             style,
           };
+          cells[ref] = cellRecord;
         }
       }
 
@@ -1726,6 +1751,9 @@ export function buildXlsxBytesFromState(wb: SpreadsheetArtifactState): Uint8Arra
           return `<c r="${ref}" t="${cellType}">${fTag}<v>${escapeXmlText(strVal)}</v></c>`;
         }
         const strVal = String(val);
+        if ((cell as SpreadsheetCellWithErrorFlag).isError === true && OOXML_ERROR_VALUES.has(strVal)) {
+          return `<c r="${ref}" t="e"><v>${escapeXmlText(strVal)}</v></c>`;
+        }
         return `<c r="${ref}" t="inlineStr"><is>${openTTag(strVal)}${escapeXmlText(strVal)}</t></is></c>`;
       }).join("");
       return `<row r="${rowNum}">${rowCells}</row>`;

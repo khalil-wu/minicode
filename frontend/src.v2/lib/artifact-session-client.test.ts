@@ -1012,4 +1012,160 @@ describe("artifact-session-client rollback and whitespace parity", () => {
     expect(pCells.XFE1).toBeUndefined();
     expect(pCells.ZZZ1).toBeUndefined();
   });
+
+  it("matches host Batch 16 parity: escaped quotes in IF, non-numeric arithmetic #VALUE!, and static t=\"e\" round-trip", async () => {
+    const wb: SpreadsheetArtifactState = {
+      activeSheetId: "sheet-1",
+      sheets: [
+        {
+          id: "sheet-1",
+          name: "Batch16",
+          cells: {
+            A1: { value: 'a"b,c', formula: null, computed: 'a"b,c', style: null },
+            A2: { value: '"q"', formula: null, computed: '"q"', style: null },
+            A3: { value: "abc", formula: null, computed: "abc", style: null },
+            A4: { value: "", formula: null, computed: "", style: null },
+            A5: { value: "   ", formula: null, computed: "   ", style: null },
+            A6: { value: null, formula: null, computed: null, style: null },
+            A7: { value: "12", formula: null, computed: "12", style: null },
+            A8: { value: " 12.5 ", formula: null, computed: " 12.5 ", style: null },
+            A9: { value: "#N/A", formula: null, computed: "#N/A", style: null },
+            // Escaped double-quotes inside IF
+            B1: { value: null, formula: '=IF(A1="a""b,c", 1, 2)', computed: null, style: null },
+            B2: { value: null, formula: '=IF(A3="a""b,c", 1, 2)', computed: null, style: null },
+            B3: { value: null, formula: '=IF(1=1, "a""b,c", "x""y,z")', computed: null, style: null },
+            B4: { value: null, formula: '=IF(1=2, "a""b)c,d", "ok""1,2")', computed: null, style: null },
+            B5: { value: null, formula: '=IF(A2="""q""", 10, 20)', computed: null, style: null },
+            B6: { value: null, formula: '=IF(A3="a""b,c", 1/0, 5)', computed: null, style: null },
+            B7: { value: null, formula: '=IF(A1="a""b,c", 5, 1/0)', computed: null, style: null },
+            B8: { value: null, formula: '=IF(1=1, """", "x")', computed: null, style: null },
+            // Non-numeric text in arithmetic -> #VALUE!; empty cell -> 0; numeric string -> number
+            C1: { value: null, formula: '="abc"+1', computed: null, style: null },
+            C2: { value: null, formula: '=1+"abc"', computed: null, style: null },
+            C3: { value: null, formula: '="abc"*2', computed: null, style: null },
+            C4: { value: null, formula: '=2/"abc"', computed: null, style: null },
+            C5: { value: null, formula: '="abc"/0', computed: null, style: null },
+            C6: { value: null, formula: '=-"abc"', computed: null, style: null },
+            C7: { value: null, formula: '=+"abc"', computed: null, style: null },
+            C8: { value: null, formula: '=""+1', computed: null, style: null },
+            C9: { value: null, formula: '="   "+1', computed: null, style: null },
+            C10: { value: null, formula: '="A1"+1', computed: null, style: null },
+            C11: { value: null, formula: '="IF(1,2)"+1', computed: null, style: null },
+            C12: { value: null, formula: "=A3+1", computed: null, style: null },
+            C13: { value: null, formula: "=A3-1", computed: null, style: null },
+            C14: { value: null, formula: "=A3*2", computed: null, style: null },
+            C15: { value: null, formula: "=2/A3", computed: null, style: null },
+            C16: { value: null, formula: "=-A3", computed: null, style: null },
+            C17: { value: null, formula: "=A4+1", computed: null, style: null },
+            C18: { value: null, formula: "=A5+1", computed: null, style: null },
+            C19: { value: null, formula: '=IF(1=1,"abc",0)+1', computed: null, style: null },
+            C20: { value: null, formula: '=IF(1=1,"12",0)+1', computed: null, style: null },
+            C21: { value: null, formula: "=Z99+1", computed: null, style: null },
+            C22: { value: null, formula: "=A6+1", computed: null, style: null },
+            C23: { value: null, formula: "=1/Z99", computed: null, style: null },
+            C24: { value: null, formula: '="12"+1', computed: null, style: null },
+            C25: { value: null, formula: "=A7+1", computed: null, style: null },
+            C26: { value: null, formula: "=A8*2", computed: null, style: null },
+            C27: { value: null, formula: '=-"12"', computed: null, style: null },
+            C28: { value: null, formula: "=TRUE+1", computed: null, style: null },
+            C29: { value: null, formula: "=FALSE+1", computed: null, style: null },
+            C30: { value: null, formula: "=A9+1", computed: null, style: null },
+            C31: { value: null, formula: "=A9+A3", computed: null, style: null },
+          },
+          charts: [],
+          objects: [],
+        },
+      ],
+    };
+
+    evaluateWorkbookFormulas(wb);
+    const cells = wb.sheets[0].cells;
+    expect(cells.B1?.computed).toBe(1);
+    expect(cells.B2?.computed).toBe(2);
+    expect(cells.B3?.computed).toBe('a"b,c');
+    expect(cells.B4?.computed).toBe('ok"1,2');
+    expect(cells.B5?.computed).toBe(10);
+    expect(cells.B6?.computed).toBe(5);
+    expect(cells.B7?.computed).toBe(5);
+    expect(cells.B8?.computed).toBe('"');
+
+    for (const ref of ["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9", "C10", "C11", "C12", "C13", "C14", "C15", "C16", "C17", "C18", "C19"]) {
+      expect(cells[ref]?.computed, `${ref} should be #VALUE!`).toBe("#VALUE!");
+    }
+    expect(cells.C20?.computed).toBe(13);
+    expect(cells.C21?.computed).toBe(1);
+    expect(cells.C22?.computed).toBe(1);
+    expect(cells.C23?.computed).toBe("#DIV/0!");
+    expect(cells.C24?.computed).toBe(13);
+    expect(cells.C25?.computed).toBe(13);
+    expect(cells.C26?.computed).toBe(25);
+    expect(cells.C27?.computed).toBe(-12);
+    expect(cells.C28?.computed).toBe(2);
+    expect(cells.C29?.computed).toBe(1);
+    expect(cells.C30?.computed).toBe("#N/A");
+    expect(cells.C31?.computed).toBe("#N/A");
+
+    // Import static OOXML t="e" cells vs literal strings vs formula error cells, then round-trip
+    const encoder = new TextEncoder();
+    const rawZip = writeStoredZip(new Map([
+      ["xl/workbook.xml", encoder.encode('<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>')],
+      ["xl/_rels/workbook.xml.rels", encoder.encode('<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')],
+      ["xl/worksheets/sheet1.xml", encoder.encode('<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1">' +
+        '<c r="A1" t="e"><v>#N/A</v></c>' +
+        '<c r="A2" t="e"><v>#NUM!</v></c>' +
+        '<c r="A3" t="e"><v>#NULL!</v></c>' +
+        '<c r="A4" t="e"><v>#VALUE!</v></c>' +
+        '<c r="A5" t="e"><v>#CUSTOM!</v></c>' +
+        '<c r="A6" t="inlineStr"><is><t>#N/A</t></is></c>' +
+        '<c r="A7" t="str"><v>#N/A</v></c>' +
+        '<c r="B1" t="e"><f>1/0</f><v>#DIV/0!</v></c>' +
+      '</row></sheetData></worksheet>')],
+    ]));
+    const parsed = await parseXlsxBytesToState(rawZip);
+    const pCells = parsed.sheets[0].cells as Record<string, { value: unknown; isError?: true }>;
+    expect(pCells.A1?.value).toBe("#N/A");
+    expect(pCells.A1?.isError).toBe(true);
+    expect(pCells.A2?.isError).toBe(true);
+    expect(pCells.A3?.isError).toBe(true);
+    expect(pCells.A4?.isError).toBe(true);
+    expect(pCells.A5?.isError).toBeUndefined();
+    expect(pCells.A6?.isError).toBeUndefined();
+    expect(pCells.A7?.isError).toBeUndefined();
+    expect(pCells.B1?.isError).toBeUndefined();
+
+    const roundTripped = buildXlsxBytesFromState(parsed);
+    const rtXml = new TextDecoder("utf-8").decode(readStoredZip(roundTripped).get("xl/worksheets/sheet1.xml")!);
+    expect(rtXml).toContain('<c r="A1" t="e"><v>#N/A</v></c>');
+    expect(rtXml).toContain('<c r="A2" t="e"><v>#NUM!</v></c>');
+    expect(rtXml).toContain('<c r="A3" t="e"><v>#NULL!</v></c>');
+    expect(rtXml).toContain('<c r="A4" t="e"><v>#VALUE!</v></c>');
+    expect(rtXml).toContain('<c r="A5" t="inlineStr"><is><t>#CUSTOM!</t></is></c>');
+    expect(rtXml).toContain('<c r="A6" t="inlineStr"><is><t>#N/A</t></is></c>');
+    expect(rtXml).toContain('<c r="A7" t="inlineStr"><is><t>#N/A</t></is></c>');
+    expect(rtXml).toContain('<c r="B1" t="e"><f>1/0</f><v>#DIV/0!</v></c>');
+
+    // Overwriting A1 via client session with literal "#N/A" clears isError and exports as inlineStr
+    const created = await artifactSessionClient.create<SpreadsheetArtifactState>({
+      artifactType: "spreadsheet",
+      title: "Static Error Overwrite",
+      initialState: parsed,
+    });
+    const sessionId = created.snapshot.sessionId;
+    try {
+      const styled = await artifactSessionClient.applyOps(sessionId, [
+        { type: "cell.style", sheetId: parsed.sheets[0].id, cell: "A1", style: { bold: true } },
+      ]);
+      const styledA1 = (styled.snapshot.state as SpreadsheetArtifactState).sheets[0].cells.A1 as { isError?: true };
+      expect(styledA1?.isError).toBe(true);
+      const edited = await artifactSessionClient.applyOps(sessionId, [
+        { type: "cell.set", sheetId: parsed.sheets[0].id, cell: "A1", value: "#N/A" },
+      ]);
+      const editedState = edited.snapshot.state as SpreadsheetArtifactState;
+      expect((editedState.sheets[0].cells.A1 as { isError?: true })?.isError).toBeUndefined();
+      const reXml = new TextDecoder("utf-8").decode(readStoredZip(buildXlsxBytesFromState(editedState)).get("xl/worksheets/sheet1.xml")!);
+      expect(reXml).toContain('<c r="A1" t="inlineStr"><is><t>#N/A</t></is></c>');
+    } finally {
+      await artifactSessionClient.close(sessionId).catch(() => {});
+    }
+  });
 });

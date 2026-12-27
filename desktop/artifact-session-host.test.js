@@ -858,3 +858,155 @@ test("host XLSX Batch 15 parity: lazy IF, XFD column cap, empty-cell equality, a
   assert.ok(errXml.includes('<c r="B2" t="e"><f>A2</f><v>#NUM!</v></c>'));
   assert.ok(errXml.includes('<c r="B3" t="e"><f>A3</f><v>#NULL!</v></c>'));
 });
+
+test("host XLSX Batch 16 parity: escaped quotes in IF, non-numeric arithmetic #VALUE!, and static t=\"e\" round-trip", (t) => {
+  const host = createArtifactSessionHost();
+  t.after(() => host.dispose());
+
+  const created = host.createSession({
+    artifactType: "spreadsheet",
+    title: "Batch 16 Parity",
+  });
+  const applied = host.applyOps({
+    sessionId: created.sessionId,
+    ops: [
+      { type: "cell.set", sheetId: "sheet-1", cell: "A1", value: 'a"b,c' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A2", value: '"q"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A3", value: "abc" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A4", value: "" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A5", value: "   " },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A6", value: null },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A7", value: "12" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A8", value: " 12.5 " },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A9", value: "#N/A" },
+      // Escaped double-quotes inside IF / splitTopLevelArgs / quote-aware scanners
+      { type: "cell.set", sheetId: "sheet-1", cell: "B1", formula: '=IF(A1="a""b,c", 1, 2)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B2", formula: '=IF(A3="a""b,c", 1, 2)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B3", formula: '=IF(1=1, "a""b,c", "x""y,z")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B4", formula: '=IF(1=2, "a""b)c,d", "ok""1,2")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B5", formula: '=IF(A2="""q""", 10, 20)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B6", formula: '=IF(A3="a""b,c", 1/0, 5)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B7", formula: '=IF(A1="a""b,c", 5, 1/0)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B8", formula: '=IF(1=1, """", "x")' },
+      // Non-numeric text in arithmetic -> #VALUE!; empty cell -> 0; numeric string -> number
+      { type: "cell.set", sheetId: "sheet-1", cell: "C1", formula: '="abc"+1' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C2", formula: '=1+"abc"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C3", formula: '="abc"*2' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C4", formula: '=2/"abc"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C5", formula: '="abc"/0' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C6", formula: '=-"abc"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C7", formula: '=+"abc"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C8", formula: '=""+1' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C9", formula: '="   "+1' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C10", formula: '="A1"+1' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C11", formula: '="IF(1,2)"+1' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C12", formula: "=A3+1" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C13", formula: "=A3-1" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C14", formula: "=A3*2" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C15", formula: "=2/A3" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C16", formula: "=-A3" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C17", formula: "=A4+1" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C18", formula: "=A5+1" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C19", formula: '=IF(1=1,"abc",0)+1' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C20", formula: '=IF(1=1,"12",0)+1' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C21", formula: "=Z99+1" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C22", formula: "=A6+1" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C23", formula: "=1/Z99" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C24", formula: '="12"+1' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C25", formula: "=A7+1" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C26", formula: "=A8*2" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C27", formula: '=-"12"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C28", formula: "=TRUE+1" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C29", formula: "=FALSE+1" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C30", formula: "=A9+1" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C31", formula: "=A9+A3" },
+    ],
+  });
+  const cells = applied.snapshot.state.sheets[0].cells;
+  assert.equal(cells.B1?.computed, 1);
+  assert.equal(cells.B2?.computed, 2);
+  assert.equal(cells.B3?.computed, 'a"b,c');
+  assert.equal(cells.B4?.computed, 'ok"1,2');
+  assert.equal(cells.B5?.computed, 10);
+  assert.equal(cells.B6?.computed, 5);
+  assert.equal(cells.B7?.computed, 5);
+  assert.equal(cells.B8?.computed, '"');
+
+  for (const ref of ["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9", "C10", "C11", "C12", "C13", "C14", "C15", "C16", "C17", "C18", "C19"]) {
+    assert.equal(cells[ref]?.computed, "#VALUE!", `${ref} should be #VALUE!`);
+  }
+  assert.equal(cells.C20?.computed, 13);
+  assert.equal(cells.C21?.computed, 1);
+  assert.equal(cells.C22?.computed, 1);
+  assert.equal(cells.C23?.computed, "#DIV/0!");
+  assert.equal(cells.C24?.computed, 13);
+  assert.equal(cells.C25?.computed, 13);
+  assert.equal(cells.C26?.computed, 25);
+  assert.equal(cells.C27?.computed, -12);
+  assert.equal(cells.C28?.computed, 2);
+  assert.equal(cells.C29?.computed, 1);
+  assert.equal(cells.C30?.computed, "#N/A");
+  assert.equal(cells.C31?.computed, "#N/A");
+
+  // Import static OOXML t="e" cells vs literal strings vs formula error cells, then round-trip
+  const tmpDir = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), "b16-w6-host-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const xlsxPath = path.join(tmpDir, "static-err.xlsx");
+  const entries = new Map([
+    ["xl/workbook.xml", '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>'],
+    ["xl/_rels/workbook.xml.rels", '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>'],
+    ["xl/worksheets/sheet1.xml", '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1">' +
+      '<c r="A1" t="e"><v>#N/A</v></c>' +
+      '<c r="A2" t="e"><v>#NUM!</v></c>' +
+      '<c r="A3" t="e"><v>#NULL!</v></c>' +
+      '<c r="A4" t="e"><v>#VALUE!</v></c>' +
+      '<c r="A5" t="e"><v>#CUSTOM!</v></c>' +
+      '<c r="A6" t="inlineStr"><is><t>#N/A</t></is></c>' +
+      '<c r="A7" t="str"><v>#N/A</v></c>' +
+      '<c r="B1" t="e"><f>1/0</f><v>#DIV/0!</v></c>' +
+    '</row></sheetData></worksheet>'],
+  ]);
+  fs.writeFileSync(xlsxPath, writeStoredZip(entries));
+
+  const imported = host.createSession({ artifactType: "spreadsheet", filePath: xlsxPath });
+  const iCells = imported.state.sheets[0].cells;
+  assert.equal(iCells.A1?.value, "#N/A");
+  assert.equal(iCells.A1?.isError, true);
+  assert.equal(iCells.A2?.isError, true);
+  assert.equal(iCells.A3?.isError, true);
+  assert.equal(iCells.A4?.isError, true);
+  assert.equal(iCells.A5?.isError, undefined);
+  assert.equal(iCells.A6?.isError, undefined);
+  assert.equal(iCells.A7?.isError, undefined);
+  assert.equal(iCells.B1?.isError, undefined);
+
+  const styledExport = host.exportSession({
+    sessionId: (() => {
+      host.applyOps({
+        sessionId: imported.sessionId,
+        ops: [{ type: "cell.style", sheetId: imported.state.sheets[0].id, cell: "A1", style: { bold: true } }],
+      });
+      return imported.sessionId;
+    })(),
+    format: "xlsx",
+  });
+  const styledXml = readZipEntries(Buffer.from(styledExport.dataBase64, "base64")).get("xl/worksheets/sheet1.xml").toString("utf8");
+  assert.match(styledXml, /<c r="A1" s="\d+" t="e"><v>#N\/A<\/v><\/c>/);
+  assert.ok(styledXml.includes('<c r="A2" t="e"><v>#NUM!</v></c>'));
+  assert.ok(styledXml.includes('<c r="A3" t="e"><v>#NULL!</v></c>'));
+  assert.ok(styledXml.includes('<c r="A4" t="e"><v>#VALUE!</v></c>'));
+  assert.ok(styledXml.includes('<c r="A5" t="inlineStr"><is><t>#CUSTOM!</t></is></c>'));
+  assert.ok(styledXml.includes('<c r="A6" t="inlineStr"><is><t>#N/A</t></is></c>'));
+  assert.ok(styledXml.includes('<c r="A7" t="inlineStr"><is><t>#N/A</t></is></c>'));
+  assert.ok(styledXml.includes('<c r="B1" t="e"><f>1/0</f><v>#DIV/0!</v></c>'));
+
+  // Overwriting A1 with a user-typed literal "#N/A" clears isError and exports as inlineStr
+  const overwritten = host.applyOps({
+    sessionId: imported.sessionId,
+    ops: [{ type: "cell.set", sheetId: imported.state.sheets[0].id, cell: "A1", value: "#N/A" }],
+  });
+  assert.equal(overwritten.snapshot.state.sheets[0].cells.A1?.isError, undefined);
+  const reExport = host.exportSession({ sessionId: imported.sessionId, format: "xlsx" });
+  const reXml = readZipEntries(Buffer.from(reExport.dataBase64, "base64")).get("xl/worksheets/sheet1.xml").toString("utf8");
+  assert.match(reXml, /<c r="A1" s="\d+" t="inlineStr"><is><t>#N\/A<\/t><\/is><\/c>/);
+});
