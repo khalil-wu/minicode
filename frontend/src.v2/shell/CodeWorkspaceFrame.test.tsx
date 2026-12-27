@@ -42,7 +42,9 @@ import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
 import { WorkbenchShell } from "./WorkbenchShell";
 import { showConfirm } from "../overlays/DialogService";
 import { CommandPalette } from "../overlays/CommandPalette";
+import { QuickOpen } from "../overlays/QuickOpen";
 import { SpotlightPage } from "../overlays/SpotlightPage";
+import { clearAllOverlayReturnFocus, getOverlayReturnFocus } from "../overlays/CommandPaletteHandoff";
 import { useSpotlightStore } from "../overlays/spotlight-store";
 import { useCodeSourceThemeStyle } from "./codeSourceTheme";
 import { LS } from "../stores/shared-helpers";
@@ -939,6 +941,426 @@ describe("production Code entry", () => {
       expect(sourceProps).toHaveBeenLastCalledWith({ workspaceRoot: "/workspace/demo", visible: true });
       expect(useAppStore.getState().editorTabs[0].content).toBe("retained editor draft");
     } finally {
+      delete (document as { activeElement?: Element | null }).activeElement;
+      delete (aside as { inert?: boolean }).inert;
+    }
+  });
+
+  it("preserves focus handoff across CommandPalette -> QuickOpen without flickering the workbench", async () => {
+    clearAllOverlayReturnFocus();
+    const HandoffHarness = () => {
+      const commandPaletteOpen = useAppStore(s => s.commandPaletteOpen);
+      const quickOpenVisible = useAppStore(s => s.quickOpenVisible);
+      return <>
+        <WorkbenchShell />
+        {commandPaletteOpen && <CommandPalette />}
+        {quickOpenVisible && <QuickOpen />}
+      </>;
+    };
+
+    render(<HandoffHarness />);
+    const aside = document.querySelector<HTMLElement>("#workbench-main-chat")!;
+    const composer = screen.getByRole("textbox", { name: "Same MiniCode conversation" }) as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: "palette quickopen handoff draft" } });
+
+    let inertValue = aside.inert;
+    Object.defineProperty(aside, "inert", {
+      configurable: true,
+      get: () => inertValue,
+      set(next: boolean) {
+        inertValue = Boolean(next);
+        aside.toggleAttribute("inert", inertValue);
+        if (inertValue && document.activeElement instanceof HTMLElement && aside.contains(document.activeElement)) {
+          document.activeElement.blur();
+        }
+      },
+    });
+    const openQuickOpenFromPalette = async () => {
+      const paletteInput = await screen.findByRole("combobox", { name: "搜索命令或会话" });
+      await waitFor(() => expect(document.activeElement).toBe(paletteInput));
+      sourceProps.mockClear();
+      fireEvent.change(paletteInput, { target: { value: "快速打开文件" } });
+      const option = await screen.findByRole("option", { name: /快速打开文件/ });
+      fireEvent.click(option);
+      expect(useAppStore.getState().commandPaletteOpen).toBe(false);
+      expect(useAppStore.getState().quickOpenVisible).toBe(true);
+      expect(sourceProps.mock.calls.some(([arg]) => (arg as { visible: boolean }).visible)).toBe(false);
+      const qoInput = await screen.findByRole("combobox", { name: "搜索文件" });
+      await waitFor(() => expect(document.activeElement).toBe(qoInput));
+      return qoInput;
+    };
+
+    try {
+      // 1. Chat composer -> CommandPalette -> QuickOpen -> Escape
+      act(() => composer.focus());
+      expect(aside.dataset.inputSurface).toBe("chat");
+      act(() => useAppStore.getState().toggleCommandPalette());
+      const qoInputEsc = await openQuickOpenFromPalette();
+      expect(getOverlayReturnFocus("quickOpen")).toBe(composer);
+      fireEvent.keyDown(qoInputEsc, { key: "Escape" });
+      expect(useAppStore.getState().quickOpenVisible).toBe(false);
+      expect(getOverlayReturnFocus("quickOpen")).toBeNull();
+      expect(document.activeElement).toBe(composer);
+      expect(composer.value).toBe("palette quickopen handoff draft");
+      expect(aside.dataset.inputSurface).toBe("chat");
+      expect(sourceProps).toHaveBeenLastCalledWith({ workspaceRoot: "/workspace/demo", visible: true });
+
+      // 2. Chat composer -> CommandPalette -> QuickOpen -> backdrop click
+      act(() => useAppStore.getState().toggleCommandPalette());
+      const qoInputBackdrop = await openQuickOpenFromPalette();
+      expect(getOverlayReturnFocus("quickOpen")).toBe(composer);
+      const backdrop = document.querySelector<HTMLElement>(".overlay-backdrop")!;
+      act(() => qoInputBackdrop.blur());
+      fireEvent.click(backdrop);
+      expect(useAppStore.getState().quickOpenVisible).toBe(false);
+      expect(getOverlayReturnFocus("quickOpen")).toBeNull();
+      expect(document.activeElement).toBe(composer);
+      expect(composer.value).toBe("palette quickopen handoff draft");
+      expect(aside.dataset.inputSurface).toBe("chat");
+      expect(sourceProps).toHaveBeenLastCalledWith({ workspaceRoot: "/workspace/demo", visible: true });
+
+      // 3. Chat composer -> CommandPalette -> QuickOpen -> close button
+      act(() => useAppStore.getState().toggleCommandPalette());
+      await openQuickOpenFromPalette();
+      fireEvent.click(screen.getByRole("button", { name: "关闭快速打开" }));
+      expect(useAppStore.getState().quickOpenVisible).toBe(false);
+      expect(getOverlayReturnFocus("quickOpen")).toBeNull();
+      expect(document.activeElement).toBe(composer);
+      expect(aside.dataset.inputSurface).toBe("chat");
+
+      // 4. Chat composer -> CommandPalette -> QuickOpen -> mid-open flip to workbench -> Escape
+      act(() => useAppStore.getState().toggleCommandPalette());
+      const qoInputFlipped = await openQuickOpenFromPalette();
+      expect(getOverlayReturnFocus("quickOpen")).toBe(composer);
+      chatInputOwner.mockClear();
+      aside.dataset.inputSurface = "workbench";
+      fireEvent.keyDown(qoInputFlipped, { key: "Escape" });
+      expect(useAppStore.getState().quickOpenVisible).toBe(false);
+      expect(getOverlayReturnFocus("quickOpen")).toBeNull();
+      expect(document.activeElement).not.toBe(composer);
+      expect(aside.dataset.inputSurface).toBe("workbench");
+      expect(chatInputOwner).not.toHaveBeenCalled();
+      expect(aside.inert).toBe(false);
+      expect(sourceProps).toHaveBeenLastCalledWith({ workspaceRoot: "/workspace/demo", visible: true });
+
+      // 5. Workbench focused (stale chat activeElement) -> CommandPalette -> QuickOpen -> Escape
+      expect(aside.dataset.inputSurface).toBe("workbench");
+      Object.defineProperty(document, "activeElement", { configurable: true, get: () => composer });
+      act(() => useAppStore.getState().toggleCommandPalette());
+      delete (document as { activeElement?: Element | null }).activeElement;
+      const qoInputWb = await openQuickOpenFromPalette();
+      expect(getOverlayReturnFocus("quickOpen")).toBeNull();
+      chatInputOwner.mockClear();
+      fireEvent.keyDown(qoInputWb, { key: "Escape" });
+      expect(useAppStore.getState().quickOpenVisible).toBe(false);
+      expect(getOverlayReturnFocus("quickOpen")).toBeNull();
+      expect(document.activeElement).not.toBe(composer);
+      expect(aside.dataset.inputSurface).toBe("workbench");
+      expect(chatInputOwner).not.toHaveBeenCalled();
+      expect(aside.inert).toBe(false);
+      expect(sourceProps).toHaveBeenLastCalledWith({ workspaceRoot: "/workspace/demo", visible: true });
+
+      // 6. Direct QuickOpen from chat -> mid-open flip to workbench -> Escape
+      act(() => composer.focus());
+      expect(aside.dataset.inputSurface).toBe("chat");
+      act(() => useAppStore.getState().toggleQuickOpen());
+      const directQo = await screen.findByRole("combobox", { name: "搜索文件" });
+      await waitFor(() => expect(document.activeElement).toBe(directQo));
+      chatInputOwner.mockClear();
+      aside.dataset.inputSurface = "workbench";
+      fireEvent.keyDown(directQo, { key: "Escape" });
+      expect(useAppStore.getState().quickOpenVisible).toBe(false);
+      expect(document.activeElement).not.toBe(composer);
+      expect(chatInputOwner).not.toHaveBeenCalled();
+      expect(aside.inert).toBe(false);
+      expect(useAppStore.getState().editorTabs[0].content).toBe("retained editor draft");
+    } finally {
+      clearAllOverlayReturnFocus();
+      delete (document as { activeElement?: Element | null }).activeElement;
+      delete (aside as { inert?: boolean }).inert;
+    }
+  });
+
+  it("preserves focus handoff across Spotlight -> CommandPalette and multi-hop chains without flickering the workbench", async () => {
+    clearAllOverlayReturnFocus();
+    const HandoffHarness = () => {
+      const commandPaletteOpen = useAppStore(s => s.commandPaletteOpen);
+      const quickOpenVisible = useAppStore(s => s.quickOpenVisible);
+      const spotlightOpen = useSpotlightStore(s => s.open);
+      const closeSpotlight = useSpotlightStore(s => s.closeSpotlight);
+      return <>
+        <WorkbenchShell />
+        {commandPaletteOpen && <CommandPalette />}
+        {quickOpenVisible && <QuickOpen />}
+        {spotlightOpen && <SpotlightPage onClose={closeSpotlight} />}
+      </>;
+    };
+
+    render(<HandoffHarness />);
+    const aside = document.querySelector<HTMLElement>("#workbench-main-chat")!;
+    const composer = screen.getByRole("textbox", { name: "Same MiniCode conversation" }) as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: "spotlight palette reverse draft" } });
+
+    let inertValue = aside.inert;
+    Object.defineProperty(aside, "inert", {
+      configurable: true,
+      get: () => inertValue,
+      set(next: boolean) {
+        inertValue = Boolean(next);
+        aside.toggleAttribute("inert", inertValue);
+        if (inertValue && document.activeElement instanceof HTMLElement && aside.contains(document.activeElement)) {
+          document.activeElement.blur();
+        }
+      },
+    });
+    const openPaletteFromSpotlight = async () => {
+      const spotInput = await screen.findByRole("combobox", { name: "Spotlight 搜索内容" });
+      await waitFor(() => expect(document.activeElement).toBe(spotInput));
+      sourceProps.mockClear();
+      fireEvent.change(spotInput, { target: { value: "打开命令面板" } });
+      const option = await screen.findByRole("option", { name: /打开命令面板/ });
+      fireEvent.click(option);
+      expect(useSpotlightStore.getState().open).toBe(false);
+      expect(useSpotlightStore.getState().returnFocusTo).toBeNull();
+      expect(useAppStore.getState().commandPaletteOpen).toBe(true);
+      expect(sourceProps.mock.calls.some(([arg]) => (arg as { visible: boolean }).visible)).toBe(false);
+      const paletteInput = await screen.findByRole("combobox", { name: "搜索命令或会话" });
+      await waitFor(() => expect(document.activeElement).toBe(paletteInput));
+      return paletteInput;
+    };
+
+    try {
+      // 1. Chat composer -> Spotlight -> CommandPalette -> Escape
+      act(() => composer.focus());
+      expect(aside.dataset.inputSurface).toBe("chat");
+      act(() => useSpotlightStore.getState().openSpotlight());
+      const paletteEsc = await openPaletteFromSpotlight();
+      expect(getOverlayReturnFocus("commandPalette")).toBe(composer);
+      fireEvent.keyDown(paletteEsc, { key: "Escape" });
+      expect(useAppStore.getState().commandPaletteOpen).toBe(false);
+      expect(getOverlayReturnFocus("commandPalette")).toBeNull();
+      expect(document.activeElement).toBe(composer);
+      expect(composer.value).toBe("spotlight palette reverse draft");
+      expect(aside.dataset.inputSurface).toBe("chat");
+      expect(sourceProps).toHaveBeenLastCalledWith({ workspaceRoot: "/workspace/demo", visible: true });
+
+      // 2. Chat composer -> Spotlight -> CommandPalette -> backdrop click
+      act(() => useSpotlightStore.getState().openSpotlight());
+      const paletteBackdrop = await openPaletteFromSpotlight();
+      expect(getOverlayReturnFocus("commandPalette")).toBe(composer);
+      const backdrop = document.querySelector<HTMLElement>(".overlay-backdrop")!;
+      act(() => paletteBackdrop.blur());
+      fireEvent.click(backdrop);
+      expect(useAppStore.getState().commandPaletteOpen).toBe(false);
+      expect(getOverlayReturnFocus("commandPalette")).toBeNull();
+      expect(document.activeElement).toBe(composer);
+      expect(aside.dataset.inputSurface).toBe("chat");
+
+      // 3. 3-hop chain: composer -> CommandPalette -> Spotlight -> CommandPalette -> QuickOpen -> Escape
+      act(() => useAppStore.getState().toggleCommandPalette());
+      const p1 = await screen.findByRole("combobox", { name: "搜索命令或会话" });
+      sourceProps.mockClear();
+      fireEvent.change(p1, { target: { value: "打开全局 Spotlight 搜索" } });
+      fireEvent.click(await screen.findByRole("option", { name: /打开全局 Spotlight 搜索/ }));
+      expect(useSpotlightStore.getState().returnFocusTo).toBe(composer);
+      const p2 = await openPaletteFromSpotlight();
+      expect(getOverlayReturnFocus("commandPalette")).toBe(composer);
+      fireEvent.change(p2, { target: { value: "快速打开文件" } });
+      fireEvent.click(await screen.findByRole("option", { name: /快速打开文件/ }));
+      const qo = await screen.findByRole("combobox", { name: "搜索文件" });
+      await waitFor(() => expect(document.activeElement).toBe(qo));
+      expect(getOverlayReturnFocus("quickOpen")).toBe(composer);
+      expect(sourceProps.mock.calls.some(([arg]) => (arg as { visible: boolean }).visible)).toBe(false);
+      fireEvent.keyDown(qo, { key: "Escape" });
+      expect(useAppStore.getState().quickOpenVisible).toBe(false);
+      expect(getOverlayReturnFocus("quickOpen")).toBeNull();
+      expect(document.activeElement).toBe(composer);
+      expect(aside.dataset.inputSurface).toBe("chat");
+
+      // 4. Round-trip: composer -> Spotlight -> CommandPalette -> Spotlight -> Escape
+      act(() => useSpotlightStore.getState().openSpotlight());
+      const p3 = await openPaletteFromSpotlight();
+      fireEvent.change(p3, { target: { value: "打开全局 Spotlight 搜索" } });
+      fireEvent.click(await screen.findByRole("option", { name: /打开全局 Spotlight 搜索/ }));
+      expect(useSpotlightStore.getState().open).toBe(true);
+      expect(useSpotlightStore.getState().returnFocusTo).toBe(composer);
+      const spotBack = await screen.findByRole("combobox", { name: "Spotlight 搜索内容" });
+      expect(sourceProps.mock.calls.some(([arg]) => (arg as { visible: boolean }).visible)).toBe(false);
+      fireEvent.keyDown(spotBack, { key: "Escape" });
+      expect(useSpotlightStore.getState().open).toBe(false);
+      expect(useSpotlightStore.getState().returnFocusTo).toBeNull();
+      expect(document.activeElement).toBe(composer);
+
+      // 5. Chat composer -> Spotlight -> CommandPalette -> mid-open flip to workbench -> Escape
+      act(() => useSpotlightStore.getState().openSpotlight());
+      const paletteFlipped = await openPaletteFromSpotlight();
+      expect(getOverlayReturnFocus("commandPalette")).toBe(composer);
+      chatInputOwner.mockClear();
+      aside.dataset.inputSurface = "workbench";
+      fireEvent.keyDown(paletteFlipped, { key: "Escape" });
+      expect(useAppStore.getState().commandPaletteOpen).toBe(false);
+      expect(getOverlayReturnFocus("commandPalette")).toBeNull();
+      expect(document.activeElement).not.toBe(composer);
+      expect(aside.dataset.inputSurface).toBe("workbench");
+      expect(chatInputOwner).not.toHaveBeenCalled();
+      expect(aside.inert).toBe(false);
+      expect(sourceProps).toHaveBeenLastCalledWith({ workspaceRoot: "/workspace/demo", visible: true });
+
+      // 6. Workbench focused (stale chat activeElement) -> Spotlight -> CommandPalette -> Escape
+      expect(aside.dataset.inputSurface).toBe("workbench");
+      Object.defineProperty(document, "activeElement", { configurable: true, get: () => composer });
+      act(() => useSpotlightStore.getState().openSpotlight());
+      delete (document as { activeElement?: Element | null }).activeElement;
+      const paletteWb = await openPaletteFromSpotlight();
+      expect(getOverlayReturnFocus("commandPalette")).toBeNull();
+      chatInputOwner.mockClear();
+      fireEvent.keyDown(paletteWb, { key: "Escape" });
+      expect(useAppStore.getState().commandPaletteOpen).toBe(false);
+      expect(getOverlayReturnFocus("commandPalette")).toBeNull();
+      expect(document.activeElement).not.toBe(composer);
+      expect(aside.dataset.inputSurface).toBe("workbench");
+      expect(chatInputOwner).not.toHaveBeenCalled();
+      expect(aside.inert).toBe(false);
+      expect(sourceProps).toHaveBeenLastCalledWith({ workspaceRoot: "/workspace/demo", visible: true });
+      expect(useAppStore.getState().editorTabs[0].content).toBe("retained editor draft");
+    } finally {
+      clearAllOverlayReturnFocus();
+      delete (document as { activeElement?: Element | null }).activeElement;
+      delete (aside as { inert?: boolean }).inert;
+    }
+  });
+
+  it("preserves focus handoff across CommandPaletteActions -> FileContentCommandMenu branch switch without flickering the workbench", async () => {
+    clearAllOverlayReturnFocus();
+    const owner = {
+      scopeId: "conversation:conv-1",
+      conversationId: "conv-1",
+      executionCwd: "/workspace/demo",
+      browserRoot: "/workspace/demo",
+    };
+    const searchTarget = { owner, root: "/workspace/demo", initialQuery: "" };
+    useAppStore.setState({ conversationId: "conv-1", workspaceSearchTarget: null });
+
+    const HandoffHarness = () => {
+      const commandPaletteOpen = useAppStore(s => s.commandPaletteOpen);
+      return <>
+        <WorkbenchShell />
+        {commandPaletteOpen && <CommandPalette />}
+      </>;
+    };
+
+    render(<HandoffHarness />);
+    const aside = document.querySelector<HTMLElement>("#workbench-main-chat")!;
+    const composer = screen.getByRole("textbox", { name: "Same MiniCode conversation" }) as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: "file content search handoff draft" } });
+
+    let inertValue = aside.inert;
+    Object.defineProperty(aside, "inert", {
+      configurable: true,
+      get: () => inertValue,
+      set(next: boolean) {
+        inertValue = Boolean(next);
+        aside.toggleAttribute("inert", inertValue);
+        if (inertValue && document.activeElement instanceof HTMLElement && aside.contains(document.activeElement)) {
+          document.activeElement.blur();
+        }
+      },
+    });
+    const switchToFileSearch = async () => {
+      const paletteInput = await screen.findByRole("combobox", { name: "搜索命令或会话" });
+      await waitFor(() => expect(document.activeElement).toBe(paletteInput));
+      sourceProps.mockClear();
+      act(() => useAppStore.getState().openWorkspaceSearch(searchTarget));
+      expect(useAppStore.getState().commandPaletteOpen).toBe(true);
+      expect(useAppStore.getState().workspaceSearchTarget).toEqual(searchTarget);
+      expect(sourceProps.mock.calls.some(([arg]) => (arg as { visible: boolean }).visible)).toBe(false);
+      const searchInput = await screen.findByRole("combobox", { name: "在文件中查找" });
+      await waitFor(() => expect(document.activeElement).toBe(searchInput));
+      return searchInput;
+    };
+
+    try {
+      // 1. Chat composer -> CommandPaletteActions -> FileContentCommandMenu -> Escape
+      act(() => composer.focus());
+      expect(aside.dataset.inputSurface).toBe("chat");
+      act(() => useAppStore.getState().toggleCommandPalette());
+      const searchEsc = await switchToFileSearch();
+      expect(getOverlayReturnFocus("fileContentSearch")).toBe(composer);
+      expect(getOverlayReturnFocus("commandPalette")).toBeNull();
+      fireEvent.keyDown(searchEsc, { key: "Escape" });
+      expect(useAppStore.getState().workspaceSearchTarget).toBeNull();
+      expect(useAppStore.getState().commandPaletteOpen).toBe(false);
+      expect(getOverlayReturnFocus("fileContentSearch")).toBeNull();
+      expect(document.activeElement).toBe(composer);
+      expect(composer.value).toBe("file content search handoff draft");
+      expect(aside.dataset.inputSurface).toBe("chat");
+      expect(sourceProps).toHaveBeenLastCalledWith({ workspaceRoot: "/workspace/demo", visible: true });
+
+      // 2. Chat composer -> CommandPaletteActions -> FileContentCommandMenu -> backdrop click
+      act(() => useAppStore.getState().toggleCommandPalette());
+      const searchBackdrop = await switchToFileSearch();
+      expect(getOverlayReturnFocus("fileContentSearch")).toBe(composer);
+      const backdrop = document.querySelector<HTMLElement>(".overlay-backdrop")!;
+      act(() => searchBackdrop.blur());
+      fireEvent.click(backdrop);
+      expect(useAppStore.getState().workspaceSearchTarget).toBeNull();
+      expect(useAppStore.getState().commandPaletteOpen).toBe(false);
+      expect(getOverlayReturnFocus("fileContentSearch")).toBeNull();
+      expect(document.activeElement).toBe(composer);
+      expect(aside.dataset.inputSurface).toBe("chat");
+
+      // 3. Reverse branch switch: CommandPaletteActions -> FileContentCommandMenu -> CommandPaletteActions -> Escape
+      act(() => useAppStore.getState().toggleCommandPalette());
+      await switchToFileSearch();
+      expect(getOverlayReturnFocus("fileContentSearch")).toBe(composer);
+      sourceProps.mockClear();
+      act(() => useAppStore.getState().openCommandPalette(""));
+      expect(sourceProps.mock.calls.some(([arg]) => (arg as { visible: boolean }).visible)).toBe(false);
+      const paletteAgain = await screen.findByRole("combobox", { name: "搜索命令或会话" });
+      await waitFor(() => expect(document.activeElement).toBe(paletteAgain));
+      expect(getOverlayReturnFocus("commandPalette")).toBe(composer);
+      expect(getOverlayReturnFocus("fileContentSearch")).toBeNull();
+      fireEvent.keyDown(paletteAgain, { key: "Escape" });
+      expect(useAppStore.getState().commandPaletteOpen).toBe(false);
+      expect(getOverlayReturnFocus("commandPalette")).toBeNull();
+      expect(document.activeElement).toBe(composer);
+
+      // 4. Chat composer -> CommandPaletteActions -> FileContentCommandMenu -> mid-open flip to workbench -> Escape
+      act(() => useAppStore.getState().toggleCommandPalette());
+      const searchFlipped = await switchToFileSearch();
+      expect(getOverlayReturnFocus("fileContentSearch")).toBe(composer);
+      chatInputOwner.mockClear();
+      aside.dataset.inputSurface = "workbench";
+      fireEvent.keyDown(searchFlipped, { key: "Escape" });
+      expect(useAppStore.getState().workspaceSearchTarget).toBeNull();
+      expect(useAppStore.getState().commandPaletteOpen).toBe(false);
+      expect(getOverlayReturnFocus("fileContentSearch")).toBeNull();
+      expect(document.activeElement).not.toBe(composer);
+      expect(aside.dataset.inputSurface).toBe("workbench");
+      expect(chatInputOwner).not.toHaveBeenCalled();
+      expect(aside.inert).toBe(false);
+      expect(sourceProps).toHaveBeenLastCalledWith({ workspaceRoot: "/workspace/demo", visible: true });
+
+      // 5. Workbench focused (stale chat activeElement) -> CommandPaletteActions -> FileContentCommandMenu -> Escape
+      expect(aside.dataset.inputSurface).toBe("workbench");
+      Object.defineProperty(document, "activeElement", { configurable: true, get: () => composer });
+      act(() => useAppStore.getState().toggleCommandPalette());
+      delete (document as { activeElement?: Element | null }).activeElement;
+      const searchWb = await switchToFileSearch();
+      expect(getOverlayReturnFocus("fileContentSearch")).toBeNull();
+      chatInputOwner.mockClear();
+      fireEvent.keyDown(searchWb, { key: "Escape" });
+      expect(useAppStore.getState().workspaceSearchTarget).toBeNull();
+      expect(useAppStore.getState().commandPaletteOpen).toBe(false);
+      expect(getOverlayReturnFocus("fileContentSearch")).toBeNull();
+      expect(document.activeElement).not.toBe(composer);
+      expect(aside.dataset.inputSurface).toBe("workbench");
+      expect(chatInputOwner).not.toHaveBeenCalled();
+      expect(aside.inert).toBe(false);
+      expect(sourceProps).toHaveBeenLastCalledWith({ workspaceRoot: "/workspace/demo", visible: true });
+      expect(useAppStore.getState().editorTabs[0].content).toBe("retained editor draft");
+    } finally {
+      clearAllOverlayReturnFocus();
       delete (document as { activeElement?: Element | null }).activeElement;
       delete (aside as { inert?: boolean }).inert;
     }
