@@ -19,6 +19,7 @@ const DEFAULT_MAX_BYTES = 16 * 1024 * 1024;
 const DEFAULT_HISTORY_LIMIT = 2_000;
 const MAX_FORMULA_DEPTH = 64;
 const MAX_FORMULA_LENGTH = 8_192;
+const MAX_XLSX_ROW = 1_048_576;
 
 const SAFE_CSS_HEX_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
 const SAFE_CSS_NAMED_RE = /^[a-zA-Z]{3,24}$/;
@@ -158,7 +159,7 @@ function parseCellRef(ref) {
   if (!match) return null;
   const col = colLettersToIndex(match[1]);
   const row = Number.parseInt(match[2], 10);
-  if (col < 0 || !Number.isInteger(row) || row <= 0) return null;
+  if (col < 0 || !Number.isInteger(row) || row < 1 || row > MAX_XLSX_ROW) return null;
   return { col, row, canonical: `${colIndexToLetters(col)}${row}` };
 }
 
@@ -238,8 +239,11 @@ function parseArithmeticExpression(expr, maxDepth = MAX_FORMULA_DEPTH) {
     while (peek() && (peek().value === "*" || peek().value === "/")) {
       const op = consume().value;
       const right = parseFactor(depth + 1);
-      if (op === "/") left = right === 0 ? Number.NaN : left / right;
-      else left *= right;
+      if (op === "/") {
+        if (Number.isNaN(left) || Number.isNaN(right)) return Number.NaN;
+        if (right === 0) throw makeHostError("Division by zero.", "ERR_FORMULA_DIV_ZERO");
+        left /= right;
+      } else left *= right;
     }
     return left;
   };
@@ -335,8 +339,99 @@ function evaluateWorkbookFormulas(workbook) {
     return { sheet: currentSheet, ref: trimmed };
   };
 
-  const FORMULA_ERRORS = new Set(["#CYCLE!", "#REF!", "#LIMIT!", "#VALUE!", "#ERROR!"]);
+  const FORMULA_ERRORS = new Set(["#CYCLE!", "#REF!", "#LIMIT!", "#VALUE!", "#DIV/0!", "#NAME?", "#ERROR!"]);
   const isFormulaError = (val) => typeof val === "string" && FORMULA_ERRORS.has(val);
+
+  const toComparableNumber = (raw) => {
+    if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+    if (typeof raw === "boolean") return raw ? 1 : 0;
+    if (typeof raw === "string" && raw.trim() !== "") {
+      const num = Number(raw.trim());
+      if (Number.isFinite(num)) return num;
+    }
+    return null;
+  };
+
+  const compareFormulaValues = (left, op, right) => {
+    const ln = toComparableNumber(left);
+    const rn = toComparableNumber(right);
+    const cmp = ln !== null && rn !== null
+      ? ln - rn
+      : String(left ?? "").localeCompare(String(right ?? ""));
+    if (op === "=") return cmp === 0;
+    if (op === "<>" || op === "!=") return cmp !== 0;
+    if (op === "<") return cmp < 0;
+    if (op === "<=") return cmp <= 0;
+    if (op === ">") return cmp > 0;
+    if (op === ">=") return cmp >= 0;
+    return false;
+  };
+
+  const isSingleQuotedLiteral = (text) => {
+    if (text.length < 2) return false;
+    const quote = text[0];
+    if (quote !== '"' && quote !== "'") return false;
+    if (text[text.length - 1] !== quote) return false;
+    for (let i = 1; i < text.length - 1; i += 1) {
+      if (text[i] === quote) {
+        if (quote === '"' && text[i + 1] === '"') {
+          i += 1;
+          continue;
+        }
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const findTopLevelComparison = (expr) => {
+    let parenDepth = 0;
+    let inQuote = false;
+    let quoteChar = "";
+    let lastMatch = null;
+    for (let i = 0; i < expr.length; i += 1) {
+      const ch = expr[i];
+      if (inQuote) {
+        if (ch === quoteChar) {
+          if (quoteChar === '"' && expr[i + 1] === '"') {
+            i += 1;
+            continue;
+          }
+          inQuote = false;
+        }
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        inQuote = true;
+        quoteChar = ch;
+        continue;
+      }
+      if (ch === "(") {
+        parenDepth += 1;
+        continue;
+      }
+      if (ch === ")") {
+        parenDepth = Math.max(0, parenDepth - 1);
+        continue;
+      }
+      if (parenDepth === 0) {
+        const two = expr.slice(i, i + 2);
+        if (two === ">=" || two === "<=" || two === "<>" || two === "!=") {
+          lastMatch = { index: i, op: two, len: 2 };
+          i += 1;
+          continue;
+        }
+        if (ch === "=" || ch === ">" || ch === "<") {
+          lastMatch = { index: i, op: ch, len: 1 };
+        }
+      }
+    }
+    if (!lastMatch) return null;
+    const left = expr.slice(0, lastMatch.index).trim();
+    const right = expr.slice(lastMatch.index + lastMatch.len).trim();
+    if (!left || !right) return null;
+    return { left, op: lastMatch.op, right };
+  };
 
   const evaluateCell = (sheet, cellId, depth = 0) => {
     if (depth > MAX_FORMULA_DEPTH) return "#ERROR!";
@@ -361,7 +456,11 @@ function evaluateWorkbookFormulas(workbook) {
       exactCache.set(cacheKey, getExactNumericSourceText(lastExact, computed));
       return computed;
     } catch (error) {
-      const safeErr = error?.code === "ERR_FORMULA_RANGE_TOO_LARGE" ? "#LIMIT!" : "#ERROR!";
+      const safeErr = error?.code === "ERR_FORMULA_RANGE_TOO_LARGE"
+        ? "#LIMIT!"
+        : error?.code === "ERR_FORMULA_DIV_ZERO"
+          ? "#DIV/0!"
+          : "#ERROR!";
       cell.computed = safeErr;
       cache.set(cacheKey, safeErr);
       exactCache.set(cacheKey, null);
@@ -405,25 +504,17 @@ function evaluateWorkbookFormulas(workbook) {
 
   const evaluateCondition = (condExpr, sheet, depth) => {
     if (depth > MAX_FORMULA_DEPTH) return "#ERROR!";
-    const match = condExpr.match(/^(.+?)(>=|<=|<>|!=|=|>|<)(.+)$/);
-    if (!match) {
-      const val = evaluateFormulaString(condExpr, sheet, depth + 1);
+    const expr = String(condExpr || "").trim();
+    const comparison = findTopLevelComparison(expr);
+    if (!comparison) {
+      const val = evaluateFormulaString(expr, sheet, depth + 1);
       return isFormulaError(val) ? val : Boolean(val);
     }
-    const left = evaluateFormulaString(match[1].trim(), sheet, depth + 1);
-    const right = evaluateFormulaString(match[3].trim(), sheet, depth + 1);
+    const left = evaluateFormulaString(comparison.left, sheet, depth + 1);
+    const right = evaluateFormulaString(comparison.right, sheet, depth + 1);
     if (isFormulaError(left)) return left;
     if (isFormulaError(right)) return right;
-    const op = match[2];
-    if (op === "=") return left == right; // eslint-disable-line eqeqeq
-    if (op === "<>" || op === "!=") return left != right; // eslint-disable-line eqeqeq
-    const ln = Number(left);
-    const rn = Number(right);
-    if (op === ">") return ln > rn;
-    if (op === ">=") return ln >= rn;
-    if (op === "<") return ln < rn;
-    if (op === "<=") return ln <= rn;
-    return false;
+    return compareFormulaValues(left, comparison.op, right);
   };
 
   const invokeBuiltinFunction = (fnName, rawArgs, sheet, depth) => {
@@ -545,13 +636,32 @@ function evaluateWorkbookFormulas(workbook) {
       const inner = expr.slice(1, -1).trim();
       if (inner) return evaluateFormulaString(inner, sheet, depth + 1);
     }
-    if ((expr.startsWith('"') && expr.endsWith('"')) || (expr.startsWith("'") && expr.endsWith("'"))) {
-      return expr.slice(1, -1);
+    if (isSingleQuotedLiteral(expr)) {
+      const inner = expr.slice(1, -1);
+      return expr[0] === '"' ? inner.replace(/""/g, '"') : inner;
     }
     if (/^[+-]?\d+(?:\.\d+)?$/.test(expr)) {
       const num = Number(expr);
       if (Number.isFinite(num) && String(num) !== expr) lastExact = expr;
       return num;
+    }
+    if (/^TRUE$/i.test(expr)) return true;
+    if (/^FALSE$/i.test(expr)) return false;
+
+    const comparison = findTopLevelComparison(expr);
+    if (comparison) {
+      const left = evaluateFormulaString(comparison.left, sheet, depth + 1);
+      if (isFormulaError(left)) {
+        lastExact = null;
+        return left;
+      }
+      const right = evaluateFormulaString(comparison.right, sheet, depth + 1);
+      if (isFormulaError(right)) {
+        lastExact = null;
+        return right;
+      }
+      lastExact = null;
+      return compareFormulaValues(left, comparison.op, right);
     }
 
     // Balanced function call resolution (handles both single calls and compound expressions)
@@ -584,6 +694,10 @@ function evaluateWorkbookFormulas(workbook) {
       const { sheet: refSheet, ref } = resolveSheetAndRef(exprWithFunctionsResolved, sheet);
       if (!refSheet) return "#REF!";
       const value = evaluateCell(refSheet, ref, depth + 1);
+      if (isFormulaError(value)) {
+        lastExact = null;
+        return value;
+      }
       const refCanonical = parseCellRef(ref)?.canonical || ref.toUpperCase();
       lastExact = exactCache.get(`${refSheet.id}!${refCanonical}`) || null;
       return value === null ? 0 : value;
@@ -1552,7 +1666,7 @@ function buildXlsxExportBuffer(session) {
     // A row can size the drawing grid even when it contains no cells.
     for (const [key, height] of Object.entries(rowHeights)) {
       const row = Number(key);
-      if (Number.isInteger(row) && row >= 1 && row <= 1048576 && Number.isFinite(Number(height)) && Number(height) > 0 && !rowsByNum.has(row)) {
+      if (Number.isInteger(row) && row >= 1 && row <= MAX_XLSX_ROW && Number.isFinite(Number(height)) && Number(height) > 0 && !rowsByNum.has(row)) {
         rowsByNum.set(row, []);
       }
     }

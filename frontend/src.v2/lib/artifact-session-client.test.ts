@@ -7,7 +7,9 @@ import {
   buildXlsxBytesFromState,
   bytesToBase64,
   clearPersistedArtifactFilesForTests,
+  evaluateWorkbookFormulas,
   getDelimitedLayoutRowsForTests,
+  parseCellRef,
   parsePptxBytesToState,
   parseXlsxBytesToState,
 } from "./artifact-session-client";
@@ -610,7 +612,7 @@ describe("artifact-session-client rollback and whitespace parity", () => {
     expect(sheetXml).toContain('<c r="A5" t="b"><f>1=2</f><v>0</v></c>');
     expect(sheetXml).toContain('<c r="A6" t="inlineStr"><is><t></t></is></c>');
     expect(sheetXml).toContain('<c r="A7" t="str"><f>IF(1=2,&quot;x&quot;,&quot;&quot;)</f><v></v></c>');
-    expect(sheetXml).toContain('<c r="A8"><f>Z99</f></c>');
+    expect(sheetXml).toContain('<c r="A8"><f>Z99</f><v>0</v></c>');
     expect(sheetXml).not.toContain('r="A9"');
 
     const parsed = await parseXlsxBytesToState(xlsxBytes);
@@ -627,9 +629,212 @@ describe("artifact-session-client rollback and whitespace parity", () => {
     expect(cells.A7?.formula).toBe('=IF(1=2,"x","")');
     expect(cells.A7?.computed).toBe("");
     expect(cells.A8?.formula).toBe("=Z99");
-    expect(cells.A8?.computed).toBeNull();
+    expect(cells.A8?.computed).toBe(0);
     expect(cells.A9).toBeUndefined();
     expect(cells.A10?.computed).toBe("#CYCLE!");
     expect(cells.A11?.computed).toBe("#CYCLE!");
+  });
+
+  it("matches host formula parity (#DIV/0!, empty ref=0, standalone comparisons) and enforces Excel MAX_XLSX_ROW in parseCellRef", async () => {
+    expect(parseCellRef("A100000")).toEqual({ col: 0, row: 99999, canonical: "A100000" });
+    expect(parseCellRef("A1048576")).toEqual({ col: 0, row: 1048575, canonical: "A1048576" });
+    expect(parseCellRef("$B$1048576")).toEqual({ col: 1, row: 1048575, canonical: "B1048576" });
+    expect(parseCellRef("A1048577")).toBeNull();
+    expect(parseCellRef("A0")).toBeNull();
+    expect(parseCellRef("A999999999999999999")).toBeNull();
+
+    const wb: SpreadsheetArtifactState = {
+      activeSheetId: "sheet-1",
+      sheets: [
+        {
+          id: "sheet-1",
+          name: "Parity",
+          cells: {
+            A1: { value: 0, formula: null, computed: 0, style: null },
+            A2: { value: 5, formula: null, computed: 5, style: null },
+            A3: { value: 8, formula: null, computed: 8, style: null },
+            B1: { value: null, formula: "=1/0", computed: null, style: null },
+            B2: { value: null, formula: "=1/A1", computed: null, style: null },
+            B3: { value: null, formula: "=1/Z99", computed: null, style: null },
+            B4: { value: null, formula: "=1/(2-2)", computed: null, style: null },
+            B5: { value: null, formula: "=SUM(B1,1)", computed: null, style: null },
+            B6: { value: null, formula: "=B1+1", computed: null, style: null },
+            B7: { value: null, formula: "=B1>0", computed: null, style: null },
+            B8: { value: null, formula: "=IF(B1,1,2)", computed: null, style: null },
+            C1: { value: null, formula: "=Z99", computed: null, style: null },
+            C2: { value: null, formula: "=Z99+5", computed: null, style: null },
+            C3: { value: null, formula: "=AVERAGE(Z98:Z99,10)", computed: null, style: null },
+            C4: { value: null, formula: "=Sheet2!Z99", computed: null, style: null },
+            D1: { value: null, formula: "=1=1", computed: null, style: null },
+            D2: { value: null, formula: "=1=2", computed: null, style: null },
+            D3: { value: null, formula: "=A2>0", computed: null, style: null },
+            D4: { value: null, formula: "=A2<0", computed: null, style: null },
+            D5: { value: null, formula: "=A2>=5", computed: null, style: null },
+            D6: { value: null, formula: "=A2<=5", computed: null, style: null },
+            D7: { value: null, formula: "=A2<>A3", computed: null, style: null },
+            D8: { value: null, formula: "=A2!=A3", computed: null, style: null },
+            D9: { value: null, formula: '="a"="a"', computed: null, style: null },
+            D10: { value: null, formula: '="a"<"b"', computed: null, style: null },
+            D11: { value: null, formula: "=SUM(A2,A3)>5", computed: null, style: null },
+            D12: { value: null, formula: "=IF(1=1,10,20)=10", computed: null, style: null },
+            D13: { value: null, formula: "=1=1=TRUE", computed: null, style: null },
+            D14: { value: null, formula: '="a=b"', computed: null, style: null },
+            A100000: { value: 123, formula: null, computed: 123, style: null },
+            A1048576: { value: 456, formula: null, computed: 456, style: null },
+          },
+        },
+        {
+          id: "sheet-2",
+          name: "Sheet2",
+          cells: {},
+        },
+      ],
+    };
+
+    evaluateWorkbookFormulas(wb);
+    const cells = wb.sheets[0].cells;
+    expect(cells.B1.computed).toBe("#DIV/0!");
+    expect(cells.B2.computed).toBe("#DIV/0!");
+    expect(cells.B3.computed).toBe("#DIV/0!");
+    expect(cells.B4.computed).toBe("#DIV/0!");
+    expect(cells.B5.computed).toBe("#DIV/0!");
+    expect(cells.B6.computed).toBe("#DIV/0!");
+    expect(cells.B7.computed).toBe("#DIV/0!");
+    expect(cells.B8.computed).toBe("#DIV/0!");
+    expect(cells.C1.computed).toBe(0);
+    expect(cells.C2.computed).toBe(5);
+    expect(cells.C3.computed).toBe(10);
+    expect(cells.C4.computed).toBe(0);
+    expect(cells.D1.computed).toBe(true);
+    expect(cells.D2.computed).toBe(false);
+    expect(cells.D3.computed).toBe(true);
+    expect(cells.D4.computed).toBe(false);
+    expect(cells.D5.computed).toBe(true);
+    expect(cells.D6.computed).toBe(true);
+    expect(cells.D7.computed).toBe(true);
+    expect(cells.D8.computed).toBe(true);
+    expect(cells.D9.computed).toBe(true);
+    expect(cells.D10.computed).toBe(true);
+    expect(cells.D11.computed).toBe(true);
+    expect(cells.D12.computed).toBe(true);
+    expect(cells.D13.computed).toBe(true);
+    expect(cells.D14.computed).toBe("a=b");
+
+    const xlsxBytes = buildXlsxBytesFromState(wb);
+    const parsed = await parseXlsxBytesToState(xlsxBytes);
+    const pCells = parsed.sheets[0].cells;
+    expect(pCells.B1?.computed).toBe("#DIV/0!");
+    expect(pCells.C1?.computed).toBe(0);
+    expect(pCells.D1?.computed).toBe(true);
+    expect(pCells.A100000?.value).toBe(123);
+    expect(pCells.A1048576?.value).toBe(456);
+  });
+
+  it("parses PPTX shape/image borders and classifies unfilled bordered rect with text as shape", async () => {
+    const encoder = new TextEncoder();
+    const slideXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+  <p:cSld><p:spTree>
+    <p:sp>
+      <p:nvSpPr><p:cNvPr id="2" name="bordered-solid"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+      <p:spPr>
+        <a:xfrm><a:off x="0" y="0"/><a:ext cx="1905000" cy="952500"/></a:xfrm>
+        <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+        <a:noFill/>
+        <a:ln w="19050"><a:solidFill><a:srgbClr val="2563EB"/></a:solidFill></a:ln>
+      </p:spPr>
+      <p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Solid Box</a:t></a:r></a:p></p:txBody>
+    </p:sp>
+    <p:sp>
+      <p:nvSpPr><p:cNvPr id="3" name="bordered-dashed"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+      <p:spPr>
+        <a:xfrm><a:off x="0" y="1000000"/><a:ext cx="1905000" cy="952500"/></a:xfrm>
+        <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+        <a:noFill/>
+        <a:ln w="28575"><a:solidFill><a:srgbClr val="112233"/></a:solidFill><a:prstDash val="dash"/></a:ln>
+      </p:spPr>
+      <p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Dashed Box</a:t></a:r></a:p></p:txBody>
+    </p:sp>
+    <p:sp>
+      <p:nvSpPr><p:cNvPr id="4" name="bordered-dotted"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+      <p:spPr>
+        <a:xfrm><a:off x="0" y="2000000"/><a:ext cx="1905000" cy="952500"/></a:xfrm>
+        <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+        <a:noFill/>
+        <a:ln w="9525"><a:solidFill><a:srgbClr val="AA00BB"/></a:solidFill><a:prstDash val="dot"/></a:ln>
+      </p:spPr>
+      <p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Dotted Box</a:t></a:r></a:p></p:txBody>
+    </p:sp>
+    <p:sp>
+      <p:nvSpPr><p:cNvPr id="5" name="bordered-double"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+      <p:spPr>
+        <a:xfrm><a:off x="0" y="3000000"/><a:ext cx="1905000" cy="952500"/></a:xfrm>
+        <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+        <a:noFill/>
+        <a:ln w="19050" cmpd="dbl"><a:solidFill><a:srgbClr val="008800"/></a:solidFill></a:ln>
+      </p:spPr>
+      <p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Double Box</a:t></a:r></a:p></p:txBody>
+    </p:sp>
+    <p:sp>
+      <p:nvSpPr><p:cNvPr id="6" name="nofill-border"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+      <p:spPr>
+        <a:xfrm><a:off x="0" y="4000000"/><a:ext cx="1905000" cy="952500"/></a:xfrm>
+        <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+        <a:noFill/>
+        <a:ln w="19050"><a:noFill/></a:ln>
+      </p:spPr>
+      <p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Plain NoFill</a:t></a:r></a:p></p:txBody>
+    </p:sp>
+    <p:sp>
+      <p:nvSpPr><p:cNvPr id="7" name="borderless-text"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+      <p:spPr>
+        <a:xfrm><a:off x="0" y="5000000"/><a:ext cx="1905000" cy="952500"/></a:xfrm>
+        <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+        <a:noFill/>
+      </p:spPr>
+      <p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Plain Text</a:t></a:r></a:p></p:txBody>
+    </p:sp>
+    <p:pic>
+      <p:nvPicPr><p:cNvPr id="8" name="pic-bordered"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>
+      <p:blipFill><a:blip r:embed="rIdImg1"/></p:blipFill>
+      <p:spPr>
+        <a:xfrm><a:off x="0" y="6000000"/><a:ext cx="952500" cy="952500"/></a:xfrm>
+        <a:ln w="19050"><a:solidFill><a:srgbClr val="334455"/></a:solidFill></a:ln>
+      </p:spPr>
+    </p:pic>
+  </p:spTree></p:cSld>
+</p:sld>`;
+    const entries = new Map<string, Uint8Array>([
+      ["ppt/presentation.xml", encoder.encode('<?xml version="1.0"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldSz cx="9144000" cy="5143500"/><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>')],
+      ["ppt/_rels/presentation.xml.rels", encoder.encode('<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>')],
+      ["ppt/slides/slide1.xml", encoder.encode(slideXml)],
+      ["ppt/slides/_rels/slide1.xml.rels", encoder.encode('<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdImg1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/img1.png"/></Relationships>')],
+      ["ppt/media/img1.png", new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])],
+    ]);
+    const parsed = await parsePptxBytesToState(writeStoredZip(entries));
+    const els = parsed.slides[0].elements;
+    const solid = els.find((el) => el.id === "bordered-solid");
+    const dashed = els.find((el) => el.id === "bordered-dashed");
+    const dotted = els.find((el) => el.id === "bordered-dotted");
+    const dbl = els.find((el) => el.id === "bordered-double");
+    const noFill = els.find((el) => el.id === "nofill-border");
+    const plain = els.find((el) => el.id === "borderless-text");
+    const pic = els.find((el) => el.id === "pic-bordered");
+
+    expect(solid?.kind).toBe("shape");
+    expect(solid?.shape).toBe("rect");
+    expect(solid?.border).toEqual({ style: "solid", color: "#2563EB", width: 2 });
+    expect(dashed?.kind).toBe("shape");
+    expect(dashed?.border).toEqual({ style: "dashed", color: "#112233", width: 3 });
+    expect(dotted?.kind).toBe("shape");
+    expect(dotted?.border).toEqual({ style: "dotted", color: "#AA00BB", width: 1 });
+    expect(dbl?.kind).toBe("shape");
+    expect(dbl?.border).toEqual({ style: "double", color: "#008800", width: 2 });
+    expect(noFill?.kind).toBe("text");
+    expect(noFill?.border).toBeUndefined();
+    expect(plain?.kind).toBe("text");
+    expect(plain?.border).toBeUndefined();
+    expect(pic?.kind).toBe("image");
+    expect(pic?.border).toEqual({ style: "solid", color: "#334455", width: 2 });
   });
 });

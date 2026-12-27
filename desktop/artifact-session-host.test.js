@@ -541,3 +541,139 @@ test("host XLSX export preserves leading-space formulas, booleans, empty strings
   assert.equal(cells.A8?.computed, "#CYCLE!");
   assert.equal(cells.A9?.computed, "#CYCLE!");
 });
+
+test("host XLSX formula parity: #DIV/0!, empty ref=0, standalone comparisons, and MAX_XLSX_ROW cap", (t) => {
+  const host = createArtifactSessionHost();
+  t.after(() => host.dispose());
+
+  const created = host.createSession({
+    artifactType: "spreadsheet",
+    title: "Formula Parity Test",
+  });
+  const applied = host.applyOps({
+    sessionId: created.sessionId,
+    ops: [
+      { type: "cell.set", sheetId: "sheet-1", cell: "A1", value: 0 },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A2", value: 5 },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A3", value: 8 },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B1", formula: "=1/0" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B2", formula: "=1/A1" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B3", formula: "=1/Z99" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B4", formula: "=1/(2-2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B5", formula: "=SUM(B1,1)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B6", formula: "=B1+1" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B7", formula: "=B1>0" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B8", formula: "=IF(B1,1,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C1", formula: "=Z99" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C2", formula: "=Z99+5" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C3", formula: "=AVERAGE(Z98:Z99,10)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D1", formula: "=1=1" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D2", formula: "=1=2" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D3", formula: "=A2>0" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D4", formula: "=A2<0" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D5", formula: "=A2>=5" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D6", formula: "=A2<=5" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D7", formula: "=A2<>A3" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D8", formula: "=A2!=A3" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D9", formula: '="a"="a"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D10", formula: '="a"<"b"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D11", formula: "=SUM(A2,A3)>5" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D12", formula: "=IF(1=1,10,20)=10" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D13", formula: "=1=1=TRUE" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D14", formula: '="a=b"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D15", formula: "=IF(1=2,1/0,5)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A100000", value: 123 },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A1048576", value: 456 },
+    ],
+  });
+
+  const cells = applied.snapshot.state.sheets[0].cells;
+  assert.equal(cells.B1?.computed, "#DIV/0!");
+  assert.equal(cells.B2?.computed, "#DIV/0!");
+  assert.equal(cells.B3?.computed, "#DIV/0!");
+  assert.equal(cells.B4?.computed, "#DIV/0!");
+  assert.equal(cells.B5?.computed, "#DIV/0!");
+  assert.equal(cells.B6?.computed, "#DIV/0!");
+  assert.equal(cells.B7?.computed, "#DIV/0!");
+  assert.equal(cells.B8?.computed, "#DIV/0!");
+  assert.equal(cells.C1?.computed, 0);
+  assert.equal(cells.C2?.computed, 5);
+  assert.equal(cells.C3?.computed, 10);
+  assert.equal(cells.D1?.computed, true);
+  assert.equal(cells.D2?.computed, false);
+  assert.equal(cells.D3?.computed, true);
+  assert.equal(cells.D4?.computed, false);
+  assert.equal(cells.D5?.computed, true);
+  assert.equal(cells.D6?.computed, true);
+  assert.equal(cells.D7?.computed, true);
+  assert.equal(cells.D8?.computed, true);
+  assert.equal(cells.D9?.computed, true);
+  assert.equal(cells.D10?.computed, true);
+  assert.equal(cells.D11?.computed, true);
+  assert.equal(cells.D12?.computed, true);
+  assert.equal(cells.D13?.computed, true);
+  assert.equal(cells.D14?.computed, "a=b");
+  assert.equal(cells.D15?.computed, 5);
+  assert.equal(cells.A100000?.value, 123);
+  assert.equal(cells.A1048576?.value, 456);
+
+  assert.throws(
+    () => host.applyOps({
+      sessionId: created.sessionId,
+      ops: [{ type: "cell.set", sheetId: "sheet-1", cell: "A1048577", value: 1 }],
+    }),
+    (err) => err.code === "ERR_INVALID_OP",
+  );
+
+  const exported = host.exportSession({ sessionId: created.sessionId, format: "xlsx" });
+  const xlsxBuf = Buffer.from(exported.dataBase64, "base64");
+  const parsed = parseXlsxBufferToState(xlsxBuf);
+  const pCells = parsed.sheets[0].cells;
+  assert.equal(pCells.B1?.computed, "#DIV/0!");
+  assert.equal(pCells.C1?.computed, 0);
+  assert.equal(pCells.D1?.computed, true);
+  assert.equal(pCells.A100000?.value, 123);
+  assert.equal(pCells.A1048576?.value, 456);
+});
+
+test("host PPTX parser classifies unfilled bordered rect with text as shape and noFill border as text", () => {
+  const slideXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+  <p:cSld><p:spTree>
+    <p:sp>
+      <p:nvSpPr><p:cNvPr id="2" name="bordered-rect"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+      <p:spPr>
+        <a:xfrm><a:off x="0" y="0"/><a:ext cx="1905000" cy="952500"/></a:xfrm>
+        <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+        <a:noFill/>
+        <a:ln w="19050" cmpd="sng"><a:solidFill><a:srgbClr val="112233"/></a:solidFill><a:prstDash val="dash"/></a:ln>
+      </p:spPr>
+      <p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Bordered Box</a:t></a:r></a:p></p:txBody>
+    </p:sp>
+    <p:sp>
+      <p:nvSpPr><p:cNvPr id="3" name="nofill-border-rect"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+      <p:spPr>
+        <a:xfrm><a:off x="0" y="1000000"/><a:ext cx="1905000" cy="952500"/></a:xfrm>
+        <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+        <a:noFill/>
+        <a:ln w="19050"><a:noFill/></a:ln>
+      </p:spPr>
+      <p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Plain Text</a:t></a:r></a:p></p:txBody>
+    </p:sp>
+  </p:spTree></p:cSld>
+</p:sld>`;
+  const entries = new Map([
+    ["ppt/presentation.xml", '<?xml version="1.0"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldSz cx="9144000" cy="5143500"/><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>'],
+    ["ppt/_rels/presentation.xml.rels", '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>'],
+    ["ppt/slides/slide1.xml", slideXml],
+    ["ppt/slides/_rels/slide1.xml.rels", '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>'],
+  ]);
+  const parsed = parsePptxBufferToState(writeStoredZip(entries));
+  const bordered = parsed.slides[0].elements.find((el) => el.id === "bordered-rect");
+  const plain = parsed.slides[0].elements.find((el) => el.id === "nofill-border-rect");
+  assert.equal(bordered?.kind, "shape");
+  assert.equal(bordered?.shape, "rect");
+  assert.deepEqual(bordered?.border, { style: "dashed", color: "#112233", width: 2 });
+  assert.equal(plain?.kind, "text");
+  assert.equal(plain?.border, undefined);
+});

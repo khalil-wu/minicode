@@ -10,6 +10,7 @@ import {
   type ArtifactSlideshowState,
   type PresentationArtifactState,
   type PresentationSlideRecord,
+  type SlideElementBorder,
   type SlideElementCrop,
   type SlideElementRecord,
   type SpreadsheetArtifactState,
@@ -136,12 +137,14 @@ export function columnLettersToIndex(letters: string): number {
   return index - 1;
 }
 
+const MAX_XLSX_ROW = 1_048_576;
+
 export function parseCellRef(ref: string): { col: number; row: number; canonical: string } | null {
-  const match = /^\s*\$?([A-Za-z]{1,3})\$?([1-9]\d{0,4})\s*$/.exec(ref);
+  const match = /^\s*\$?([A-Za-z]{1,3})\$?([1-9][0-9]*)\s*$/.exec(ref);
   if (!match) return null;
   const colLetters = match[1].toUpperCase();
-  const row = Number(match[2]);
-  if (!Number.isInteger(row) || row < 1) return null;
+  const row = Number.parseInt(match[2], 10);
+  if (!Number.isInteger(row) || row < 1 || row > MAX_XLSX_ROW) return null;
   return {
     col: columnLettersToIndex(colLetters),
     row: row - 1,
@@ -176,6 +179,12 @@ export function expandCellRange(rangeExpr: string): string[] {
 }
 
 type FormulaValue = string | number | boolean | null;
+
+const FORMULA_ERROR_SET = new Set(["#CYCLE!", "#REF!", "#LIMIT!", "#VALUE!", "#DIV/0!", "#NAME?", "#ERROR!"]);
+
+function isFormulaErrorValue(raw: unknown): raw is string {
+  return typeof raw === "string" && FORMULA_ERROR_SET.has(raw);
+}
 
 function toNumericValue(raw: unknown): number | null {
   if (typeof raw === "number" && Number.isFinite(raw)) return raw;
@@ -269,7 +278,7 @@ function tokenizeFormula(body: string): FormulaToken[] {
       let end = i + 1;
       while (end < body.length && /[A-Za-z0-9_$]/.test(body[end])) end += 1;
       const word = body.slice(i, end);
-      if (body[end] === "!") {
+      if (body[end] === "!" && body[end + 1] !== "=") {
         tokens.push({ type: "sheet", value: word });
         i = end + 1;
       } else {
@@ -364,6 +373,8 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
           const op = cur.value;
           pos += 1;
           const right = parseAddSub(d + 1);
+          if (isFormulaErrorValue(left)) throw new Error(left);
+          if (isFormulaErrorValue(right)) throw new Error(right);
           const ln = toNumericValue(left);
           const rn = toNumericValue(right);
           const cmp = (ln !== null && rn !== null)
@@ -388,6 +399,8 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
           const op = tokens[pos].value;
           pos += 1;
           const right = parseMulDiv(d + 1);
+          if (isFormulaErrorValue(left)) throw new Error(left);
+          if (isFormulaErrorValue(right)) throw new Error(right);
           const ln = toNumericValue(left) ?? 0;
           const rn = toNumericValue(right) ?? 0;
           left = op === "+" ? ln + rn : ln - rn;
@@ -404,6 +417,8 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
           const op = tokens[pos].value;
           pos += 1;
           const right = parseUnary(d + 1);
+          if (isFormulaErrorValue(left)) throw new Error(left);
+          if (isFormulaErrorValue(right)) throw new Error(right);
           const ln = toNumericValue(left) ?? 0;
           const rn = toNumericValue(right) ?? 0;
           if (op === "/" && rn === 0) throw new Error("#DIV/0!");
@@ -421,6 +436,7 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
           pos += 1;
           const rawUnaryStart = pos;
           const operand = parseUnary(d + 1);
+          if (isFormulaErrorValue(operand)) throw new Error(operand);
           const val = toNumericValue(operand) ?? 0;
           const nextVal = op === "-" ? -val : val;
           const tok = tokens[rawUnaryStart];
@@ -443,6 +459,7 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
         if (d > MAX_FORMULA_DEPTH) throw new Error("#ERROR!");
         if (fnName === "IF") {
           const cond = parseComparison(d + 1);
+          if (isFormulaErrorValue(cond)) throw new Error(cond);
           if (tokens[pos]?.type !== "op" || tokens[pos].value !== ",") throw new Error("#ERROR!");
           pos += 1;
           lastExact = null;
@@ -518,6 +535,9 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
 
         lastExact = null;
         computedWithOp = true;
+        for (const v of values) {
+          if (isFormulaErrorValue(v)) throw new Error(v);
+        }
         const nums = values.map(toNumericValue).filter((v): v is number => v !== null);
         if (fnName === "SUM") return nums.reduce((a, b) => a + b, 0);
         if (fnName === "AVERAGE" || fnName === "AVG") return nums.length ? nums.reduce((a, b) => a + b, 0) / nums.length : 0;
@@ -569,7 +589,7 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
           const value = resolveCell(sheetRef, parsed.canonical, d + 1);
           lastExact = exactCache.get(`${sheetRef.id}!${parsed.canonical}`) ?? null;
           computedWithOp = false;
-          return value;
+          return value === null ? 0 : value;
         }
         if (tok.type === "ident") {
           const upper = tok.value.toUpperCase();
@@ -593,7 +613,7 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
             const value = resolveCell(targetSheet, parsed.canonical, d + 1);
             lastExact = exactCache.get(`${targetSheet.id}!${parsed.canonical}`) ?? null;
             computedWithOp = false;
-            return value;
+            return value === null ? 0 : value;
           }
           throw new Error("#NAME?");
         }
@@ -1372,6 +1392,24 @@ export async function parseXlsxBytesToState(bytes: Uint8Array): Promise<Spreadsh
   return state;
 }
 
+function parseDrawingBorderFromXml(spPrXml: string): SlideElementBorder | null {
+  const lnMatch = (spPrXml || "").match(/<a:ln\b([^>]*)>([\s\S]*?)<\/a:ln>/);
+  if (!lnMatch) return null;
+  const lnAttrs = parseXmlAttributes(lnMatch[1]);
+  const lnBody = lnMatch[2] || "";
+  if (/<a:noFill\s*\/>/i.test(lnBody)) return null;
+  const EMU_PER_PX = 9525;
+  const widthEmu = Number(lnAttrs.w || EMU_PER_PX);
+  const width = Math.max(1, Math.round((widthEmu / EMU_PER_PX) * 10) / 10);
+  const colorMatch = lnBody.match(/<a:srgbClr\b[^>]*val="([0-9A-Fa-f]{6})"/);
+  const color = colorMatch ? `#${colorMatch[1]}` : "#000000";
+  let style: SlideElementBorder["style"] = "solid";
+  if (lnAttrs.cmpd === "dbl") style = "double";
+  else if (/<a:prstDash\b[^>]*val="(?:dash|lgDash|sysDash)"/i.test(lnBody)) style = "dashed";
+  else if (/<a:prstDash\b[^>]*val="(?:dot|sysDot)"/i.test(lnBody)) style = "dotted";
+  return { style, color, width };
+}
+
 export async function parsePptxBytesToState(bytes: Uint8Array): Promise<PresentationArtifactState> {
   const entries = await readZipEntriesBrowser(bytes);
   const decoder = new TextDecoder("utf-8");
@@ -1499,7 +1537,20 @@ export async function parsePptxBytesToState(bytes: Uint8Array): Promise<Presenta
               };
             })()
           : undefined;
-        elements.push({ id: elId, kind: "image", x, y, width, height, src, alt: cNv.descr || "", ...(crop ? { crop } : {}) });
+        const spPr = (block.match(/<p:spPr\b[\s\S]*?<\/p:spPr>/) || [])[0] || "";
+        const border = parseDrawingBorderFromXml(spPr);
+        elements.push({
+          id: elId,
+          kind: "image",
+          x,
+          y,
+          width,
+          height,
+          src,
+          alt: cNv.descr || "",
+          ...(crop ? { crop } : {}),
+          ...(border ? { border } : {}),
+        });
         continue;
       }
 
@@ -1535,6 +1586,7 @@ export async function parsePptxBytesToState(bytes: Uint8Array): Promise<Presenta
       const spPrNoLn = spPr.replace(/<a:ln\b[\s\S]*?<\/a:ln>/g, "");
       const fillMatch = spPrNoLn.match(/<a:solidFill>[\s\S]*?<a:srgbClr\b[^>]*val="([0-9A-Fa-f]{6})"/);
       const fill = fillMatch ? `#${fillMatch[1].toLowerCase()}` : undefined;
+      const border = parseDrawingBorderFromXml(spPr);
       const txBody = (block.match(/<p:txBody\b[\s\S]*?<\/p:txBody>/) || [])[0] || "";
       const paragraphs: string[] = [];
       let fontSize: number | undefined;
@@ -1558,7 +1610,7 @@ export async function parsePptxBytesToState(bytes: Uint8Array): Promise<Presenta
         paragraphs.push(runs.join(""));
       }
       const text = paragraphs.join("\n");
-      const kind: SlideElementRecord["kind"] = isTxBox || (!fill && geom === "rect" && text.length > 0) ? "text" : "shape";
+      const kind: SlideElementRecord["kind"] = isTxBox || (!fill && !border && geom === "rect" && text.length > 0) ? "text" : "shape";
       elements.push({
         id: elId,
         kind,
@@ -1568,6 +1620,7 @@ export async function parsePptxBytesToState(bytes: Uint8Array): Promise<Presenta
         height,
         ...(kind === "shape" ? { shape: mapOoxmlGeomToShape(geom) } : {}),
         ...(fill ? { fill } : {}),
+        ...(border ? { border } : {}),
         ...(text || kind === "text" ? { text } : {}),
         ...(fontSize ? { fontSize } : {}),
         ...(color ? { color } : {}),
