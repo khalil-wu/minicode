@@ -789,4 +789,93 @@ describe("browser fallback parity for PPTX notes, HTML aspect ratios, and docume
       artifactSessionClient.applyOps(sessionId, [{ type: "block.unknown" }]),
     ).rejects.toThrow(/Unsupported document op: block\.unknown/);
   });
+
+  it("rolls back lamportClock when browser fallback applyOps throws mid-batch or with an explicit clock", async () => {
+    type DocState = { blocks: Array<{ id: string; text: string; kind: string; _clock?: number; _actor?: string }> };
+    const created = await artifactSessionClient.create<DocState>({
+      artifactType: "document",
+      title: "Clock Rollback Doc",
+    });
+    const sessionId = created.snapshot.sessionId;
+    openSessions.push(sessionId);
+
+    const first = await artifactSessionClient.applyOps<DocState>(
+      sessionId,
+      [{ type: "block.upsert", id: "b1", kind: "paragraph", text: "ok" }],
+      "actor-a",
+    );
+    const baselineClock = first.lamportClock;
+    expect(baselineClock).toBeGreaterThan(0);
+
+    // Single invalid op with a high explicit clock must not leak clock advance
+    await expect(
+      artifactSessionClient.applyOps(sessionId, [{ type: "block.unknown", clock: 99 }]),
+    ).rejects.toThrow(/Unsupported document op: block\.unknown/);
+    expect((await artifactSessionClient.get(sessionId))?.lamportClock).toBe(baselineClock);
+
+    // Mid-batch throw after an earlier op advances the clock must still restore baselineClock
+    await expect(
+      artifactSessionClient.applyOps(sessionId, [
+        { type: "block.upsert", id: "b2", kind: "paragraph", text: "partial", clock: 50 },
+        { type: "block.unknown", clock: 75 },
+      ]),
+    ).rejects.toThrow(/Unsupported document op: block\.unknown/);
+    expect((await artifactSessionClient.get(sessionId))?.lamportClock).toBe(baselineClock);
+
+    // Next auto-clocked op advances from baselineClock (+2 = max(baseline, baseline+1) + 1)
+    const after = await artifactSessionClient.applyOps<DocState>(
+      sessionId,
+      [{ type: "block.upsert", id: "b3", kind: "paragraph", text: "after" }],
+      "actor-a",
+    );
+    expect(after.lamportClock).toBe(baselineClock + 2);
+  });
+
+  it("browser fallback parsePptxBytesToState parses <a:t xml:space=\"preserve\"> leading/trailing whitespace and multi-run text", async () => {
+    const encoder = new TextEncoder();
+    const files: Record<string, string> = {
+      "ppt/presentation.xml":
+        '<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldSz cx="9144000" cy="5143500"/><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>',
+      "ppt/_rels/presentation.xml.rels":
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>',
+      "ppt/slides/slide1.xml":
+        '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+        '<p:cSld><p:spTree>' +
+        '<p:sp><p:nvSpPr><p:cNvPr id="2" name="tb-spaced"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>' +
+        '<p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="3810000" cy="952500"/></a:xfrm></p:spPr>' +
+        '<p:txBody><a:bodyPr/><a:lstStyle/>' +
+        '<a:p><a:r><a:t xml:space="preserve">  Lead &amp; </a:t></a:r><a:r><a:t>mid</a:t></a:r><a:r><a:t xml:space="preserve" lang="en-US"> trail  </a:t></a:r></a:p>' +
+        '<a:p><a:r><a:t xml:space="preserve"> second </a:t></a:r><a:r><a:t xml:space="preserve">line </a:t></a:r></a:p>' +
+        '</p:txBody></p:sp>' +
+        '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="3" name="chart-spaced"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>' +
+        '<p:xfrm><a:off x="0" y="1000000"/><a:ext cx="3810000" cy="1905000"/></p:xfrm>' +
+        '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart r:id="rIdChart"/></a:graphicData></a:graphic></p:graphicFrame>' +
+        '</p:spTree></p:cSld></p:sld>',
+      "ppt/slides/_rels/slide1.xml.rels":
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        '<Relationship Id="rIdNotes" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide1.xml"/>' +
+        '<Relationship Id="rIdChart" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart1.xml"/>' +
+        '</Relationships>',
+      "ppt/notesSlides/notesSlide1.xml":
+        '<p:notes xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">' +
+        '<p:cSld><p:spTree><p:sp><p:txBody>' +
+        '<a:p><a:r><a:t xml:space="preserve">Note </a:t></a:r><a:r><a:t xml:space="preserve">&amp; context</a:t></a:r></a:p>' +
+        '<a:p><a:r><a:t xml:space="preserve">Line 2</a:t></a:r></a:p>' +
+        '</p:txBody></p:sp></p:spTree></p:cSld></p:notes>',
+      "ppt/charts/chart1.xml":
+        '<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">' +
+        '<c:chart><c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t xml:space="preserve">Q4 </a:t></a:r><a:r><a:t xml:space="preserve">Revenue</a:t></a:r></a:p></c:rich></c:tx></c:title>' +
+        '<c:plotArea><c:barChart><c:ser><c:cat><c:strLit><c:pt idx="0"><c:v>A</c:v></c:pt></c:strLit></c:cat>' +
+        '<c:val><c:numLit><c:pt idx="0"><c:v>10</c:v></c:pt></c:numLit></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>',
+    };
+    const entries = new Map<string, Uint8Array>();
+    for (const [name, xml] of Object.entries(files)) entries.set(name, encoder.encode(xml));
+    const parsed = await parsePptxBytesToState(writeStoredZip(entries));
+    expect(parsed.slides).toHaveLength(1);
+    const tb = parsed.slides[0].elements.find((el) => el.id === "tb-spaced");
+    expect(tb?.text).toBe("  Lead & mid trail  \n second line ");
+    const chart = parsed.slides[0].elements.find((el) => el.id === "chart-spaced");
+    expect(chart?.title).toBe("Q4 Revenue");
+    expect(parsed.slides[0].speakerNotes).toBe("Note & context\nLine 2");
+  });
 });

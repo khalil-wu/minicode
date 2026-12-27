@@ -1068,7 +1068,7 @@ function parseBrowserChartXml(xml: string, fallbackId: string): {
   const titleBlock = (xml.match(/<c:title\b[\s\S]*?<\/c:title>/i) || [])[0] || "";
   if (titleBlock) {
     const parts: string[] = [];
-    const tRe = /<a:t>([\s\S]*?)<\/a:t>/g;
+    const tRe = /<a:t(?:\s[^>]*)?>([\s\S]*?)<\/a:t>/g;
     let tm: RegExpExecArray | null;
     while ((tm = tRe.exec(titleBlock)) !== null) parts.push(decodeXmlText(tm[1]));
     title = parts.join("").trim();
@@ -1341,7 +1341,7 @@ export async function parsePptxBytesToState(bytes: Uint8Array): Promise<Presenta
         let pm: RegExpExecArray | null;
         while ((pm = pRe.exec(nXml)) !== null) {
           const runs: string[] = [];
-          const tRe = /<a:t>([\s\S]*?)<\/a:t>/g;
+          const tRe = /<a:t(?:\s[^>]*)?>([\s\S]*?)<\/a:t>/g;
           let tm: RegExpExecArray | null;
           while ((tm = tRe.exec(pm[0])) !== null) runs.push(decodeXmlText(tm[1]));
           if (runs.length > 0) pTexts.push(runs.join(""));
@@ -1449,7 +1449,7 @@ export async function parsePptxBytesToState(bytes: Uint8Array): Promise<Presenta
           }
         }
         const runs: string[] = [];
-        const tRe = /<a:t>([\s\S]*?)<\/a:t>/g;
+        const tRe = /<a:t(?:\s[^>]*)?>([\s\S]*?)<\/a:t>/g;
         let tm: RegExpExecArray | null;
         while ((tm = tRe.exec(pm[0])) !== null) runs.push(decodeXmlText(tm[1]));
         paragraphs.push(runs.join(""));
@@ -2215,16 +2215,23 @@ export const artifactSessionClient = {
     }
     const session = localSessions.get(sessionId);
     if (!session) throw new Error(`Artifact session not found: ${sessionId}`);
-    const results = ops.map((op) => {
-      const incomingClock = Number.isInteger(op.clock) ? (op.clock as number) : session.lamportClock + 1;
-      session.lamportClock = Math.max(session.lamportClock, incomingClock) + 1;
-      const effectiveClock = Number.isInteger(op.clock) ? (op.clock as number) : session.lamportClock;
-      const effectiveActor = typeof op.actorId === "string" && op.actorId.trim()
-        ? op.actorId.trim()
-        : String(actorId || "anonymous");
-      const res = applyLocalOp(session, op, effectiveClock, effectiveActor);
-      return { opType: op.type, clock: effectiveClock, actorId: effectiveActor, ...res };
-    });
+    const prevClock = session.lamportClock;
+    let results: ArtifactSessionApplyOpsResult<TState>["results"];
+    try {
+      results = ops.map((op) => {
+        const incomingClock = Number.isInteger(op.clock) ? (op.clock as number) : session.lamportClock + 1;
+        session.lamportClock = Math.max(session.lamportClock, incomingClock) + 1;
+        const effectiveClock = Number.isInteger(op.clock) ? (op.clock as number) : session.lamportClock;
+        const effectiveActor = typeof op.actorId === "string" && op.actorId.trim()
+          ? op.actorId.trim()
+          : String(actorId || "anonymous");
+        const res = applyLocalOp(session, op, effectiveClock, effectiveActor);
+        return { opType: op.type, clock: effectiveClock, actorId: effectiveActor, ...res };
+      });
+    } catch (err) {
+      session.lamportClock = prevClock;
+      throw err;
+    }
     session.revision += 1;
     session.dirty = true;
     session.syncState = "dirty";
