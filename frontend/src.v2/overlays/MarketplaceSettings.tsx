@@ -19,18 +19,23 @@ export function MarketplaceSettings({ marketplaces, search, loading, error, busy
   return <section className="plugin-marketplace-settings" aria-label={t("插件市场")}>
     {loading && marketplaces.length === 0 && <div className="settings-mcp-empty">{t("正在加载插件市场…")}</div>}
     {error && <div className="plugin-load-error" role="alert"><div><strong>{t("无法加载插件市场")}</strong><code>{error}</code></div><button type="button" disabled={loading} onClick={onRetry}>{t("重试")}</button></div>}
-    {!error && sources.map(source => <article className="plugin-marketplace-row" key={source.name}>
+    {!error && sources.map(source => {
+      const canUpgrade = isGit(source);
+      const isUpgradingThis = upgrading === source.name && canUpgrade;
+      const actionsDisabled = busy || Boolean(upgrading);
+      return <article className="plugin-marketplace-row" key={source.name}>
       <MarketplaceIcon />
       <div className="plugin-marketplace-copy"><strong>{marketplaceName(source)}</strong><span>{t("{count} 个插件", { count: source.plugins.length })}</span>
         {source.materialized_path && <span className="plugin-marketplace-path" title={source.materialized_path}>{source.materialized_path}</span>}
         {source.error && <code>{source.error}</code>}
       </div>
-      {source.canManage !== false && <><button type="button" className="settings-action-button" disabled={busy || !isGit(source)}
-        title={isGit(source) ? t("升级插件市场") : t("只有 Git 插件市场可以升级")}
-        aria-busy={upgrading === source.name} aria-label={t("升级插件市场 {name}", { name: marketplaceName(source) })} onClick={() => onUpgrade(source)}>{upgrading === source.name && <LoaderCircle size={13} className="settings-spin" />}{t("升级")}</button>
-      <button type="button" className="settings-icon-button" disabled={busy} title={t("移除插件市场")}
+      {source.canManage !== false && <><button type="button" className="settings-action-button" disabled={actionsDisabled || !canUpgrade}
+        title={canUpgrade ? t("升级插件市场") : t("只有 Git 插件市场可以升级")}
+        aria-busy={isUpgradingThis || undefined} aria-label={t("升级插件市场 {name}", { name: marketplaceName(source) })} onClick={() => onUpgrade(source)}>{isUpgradingThis && <LoaderCircle size={13} className="settings-spin" />}{t("升级")}</button>
+      <button type="button" className="settings-icon-button" disabled={actionsDisabled} title={t("移除插件市场")}
         aria-label={t("移除插件市场 {name}", { name: marketplaceName(source) })} onClick={() => onRemove(source)}><Trash2 size={16} /></button></>}
-    </article>)}
+    </article>;
+    })}
     {!loading && !error && sources.length === 0 && <div className="settings-mcp-empty">{t("没有找到插件市场")}</div>}
   </section>;
 }

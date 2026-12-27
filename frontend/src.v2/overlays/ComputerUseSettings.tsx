@@ -96,7 +96,7 @@ function BrowserExtensionPage({ family, browser, onBack }: {
       <div style={{ marginLeft: "auto", display: "flex", gap: 8 }}>
         {status?.detectionError && <Button size="sm" onClick={browser.retry}>{isEn ? "Retry" : "重试"}</Button>}
         <Button size="sm" disabled={!storeUrl} onClick={() => report(desktop()?.chromiumBrowser?.openUrl({ browserFamily: family, url: storeUrl! }), isEn ? "Unable to open browser extension page" : "无法打开浏览器扩展页面")}>{isEn ? "Reinstall extension" : "重新安装扩展"}</Button>
-        <Button size="sm" disabled={browser.loading || !status?.installedExtensionId || !desktop()?.chromiumBrowser} onClick={() => report(desktop()?.chromiumBrowser?.openExtensionSettings({ browserFamily: family, extensionId: status!.installedExtensionId! }), isEn ? "Unable to open browser extension settings" : "无法打开浏览器扩展设置")}>{isEn ? "Remove extension" : "移除扩展"}</Button>
+        <Button variant="danger" size="sm" disabled={browser.loading || !status?.installedExtensionId || !desktop()?.chromiumBrowser} onClick={() => report(desktop()?.chromiumBrowser?.openExtensionSettings({ browserFamily: family, extensionId: status!.installedExtensionId! }), isEn ? "Unable to open browser extension settings" : "无法打开浏览器扩展设置")}>{isEn ? "Remove extension" : "移除扩展"}</Button>
       </div>
     </div>
     {browser.loading && <p role="status">{isEn ? "Loading browser settings…" : "正在加载浏览器设置…"}</p>}
