@@ -81,6 +81,12 @@ it("keeps voice language next to the microphone, and playback preferences under 
   for (const id of ["voice-always-live-transcribe-toggle", "voice-playback-ducking-toggle", "voice-dictation-chimes-toggle"]) {
     expect(dictation.contains(screen.getByTestId(id))).toBe(true);
   }
+  expect(screen.getByRole("switch", { name: "始终显示实时转写文本" })).toBeTruthy();
+  expect(screen.getByText("从头显示听写的转录文本")).toBeTruthy();
+  expect(screen.getByRole("switch", { name: "降低其他应用的音量" })).toBeTruthy();
+  expect(screen.getByText("语音输入时，自动调低其他应用的音量")).toBeTruthy();
+  expect(screen.getByText("开始和停止时播放提示音")).toBeTruthy();
+  expect(screen.getByRole("switch", { name: "开启或关闭听写提示音" })).toBeTruthy();
   const language = screen.getByRole("button", { name: "语音语言，当前：自动检测" });
   expect(main.contains(language)).toBe(true);
   fireEvent.click(language);

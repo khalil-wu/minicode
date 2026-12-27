@@ -688,8 +688,8 @@
   "取消选择": "conversationImport.claude.clear",
   "已查看": "settings.ads.viewed",
   "通过": "pullRequestSidePanel.checks.status.passed",
-  "基于 Git 的变更审查": "settings.git.reviewMode.gitBasedReviewLabel",
-  "关闭后不在变更列表后台轮询 Git，仅展示当前或最近一轮修改": "settings.git.reviewMode.gitBasedReviewDescription",
+  "基于 Git 的审查": "settings.git.reviewMode.gitBasedReviewLabel",
+  "关闭时，“更改”面板仅显示“最近一轮”，且不会在后台执行 Git 操作": "settings.git.reviewMode.gitBasedReviewDescription",
   "系统通知权限未开启": "notifications.systemSettings.disabled",
   "全宽页面": "codex.space.page.settings.fullWidth.label",
   "智能标点": "settings.appearance.pages.smartPunctuation.label",
@@ -1142,5 +1142,7 @@
   "连接": "settings.nav.connections",
   "插件": "settings.nav.plugins-settings",
   "settings.nav.group.app": "settings.nav.heading.app",
-  "清除筛选": "settings.nav.clearHostFilter"
+  "清除筛选": "settings.nav.clearHostFilter",
+  "未找到匹配的归档聊天": "settings.dataControls.archivedChats.noMatches",
+  "{count} 个插件": "skills.appsPage.marketplace.pluginCount"
 }

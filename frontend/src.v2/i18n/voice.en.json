@@ -42,6 +42,7 @@
   "编辑听写时应识别的词语或短语。": "Edit words or phrases dictation should recognize.",
   "配置服务商提供的音频转录模型。": "Configure the provider’s audio transcription model.",
   "{v0}（默认）": "{v0} (Default)",
+  "在其他应用中使用语音输入": "Dictate in other apps",
   "在任何应用中语音输入": "Dictate anywhere",
   "试用语音输入功能并设置相关权限，以便在其他应用中使用。": "Try dictation and set up permissions to use it in other apps.",
   "在任何应用中听写": "Dictate anywhere",

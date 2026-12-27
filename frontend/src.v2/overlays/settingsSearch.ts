@@ -246,7 +246,7 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
     ["麦克风", "选择用于听写的输入设备。", "语音 设备"],
     ["听写语言", "按录音语言识别，也可以指定常用语言。", "language speech recognition dictation 语言 听写 语音 中文 English"],
     ["最近录音", "下载、重试转录或删除最近 20 段本机录音。", "语音 转录 history recordings"],
-    ["听写词典", "编辑听写时应识别的词语或短语。", "语音 dictionary 词汇"],
+    ["听写词典", "听写应能识别的词语或短语", "语音 dictionary 词汇"],
     ["听写快捷键", "按住即可进行语音输入，或连按两次启用免提模式", "dictation hold double tap global 免提"],
     ["单击听写快捷键", "按一次开始，再按一次结束", "dictation single tap toggle shortcut 快捷键 高级"],
   ]),
@@ -358,7 +358,7 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
     ["快捷键", "同时按下两个 ⌘ 键", "appshot hotkey screenshot 快照 截图 Command Option Shift"],
     ["应用快照目标位置", "选择使用快捷键时将应用快照发送到哪里", "appshot destination automatic current new 快照 目标 当前 新聊天 自动"],
     ["可见时使用 Mini", "Mini 未显示时，应用快照会使用你选择的目标位置", "appshot mini visible 快照 Mini 可见"],
-    ["播放音效", "播放音效", "appshot sound audio 快照 音效 声音"],
+    ["播放音效", "截取窗口时播放提示音", "appshot sound audio 快照 音效 声音"],
   ]),
   ...options("scheduler", [["任务名称", "创建或编辑任务时间、提示词和工作区。", "定时 计划 cron 时区 自动"]]),
   // 905476.cfff78f9ec.js IgyW: "archived-chats" has no catalog entries.

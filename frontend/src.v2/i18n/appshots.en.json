@@ -15,7 +15,7 @@
   "当前聊天": "Current chat",
   "可见时使用 Mini": "Use Mini when visible",
   "Mini 未显示时，应用快照会使用你选择的目标位置": "When Mini is not shown, Appshots use your selected destination",
-  "播放应用快照音效": "Play Appshot sound",
+  "播放应用快照音效": "Play appshot sound effect",
   "应用快照演示视频": "Appshot demonstration video",
   "启用应用快照": "Enable Appshots",
   "应用快照让你将当前窗口附加到消息中，其中包含窗口中的所有文本，包括滚动到屏幕外的内容。": "Appshots let you attach the current window to a message, including all text in the window, even content scrolled offscreen.",
@@ -23,5 +23,6 @@
   "正在截取应用快照": "Capturing Appshot",
   "“{name}”需要系统权限，请完成授权后再发送。": "“{name}” needs system permissions. Grant access before sending.",
   "“{name}”仍在截取应用快照，请等待完成后发送。": "“{name}” is still being captured. Wait until it finishes before sending.",
-  "播放音效": "Play sound"
+  "播放音效": "Play sound effect",
+  "截取窗口时播放提示音": "Play a sound when a window is captured"
 }

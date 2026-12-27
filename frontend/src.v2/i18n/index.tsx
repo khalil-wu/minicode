@@ -180,6 +180,12 @@ export function translate(locale: Locale, key: TranslationKey, values?: Translat
   if (!values || typeof values !== "object") {
     return template.replace(/\{(\w+)\}/g, "");
   }
+  if (/\{\w+,\s*plural\s*,/.test(template)) {
+    return getFormatter(locale, sourceCatalog).formatMessage(
+      { id: sourceId ?? key, defaultMessage: template },
+      values,
+    );
+  }
   return template.replace(/\{(\w+)\}/g, (_, name: string) => {
     if (!Object.prototype.hasOwnProperty.call(values, name)) return "";
     const value = values[name];

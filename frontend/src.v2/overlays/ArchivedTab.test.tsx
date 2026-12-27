@@ -199,7 +199,7 @@ it("leaves the active owner and draft intact when unarchiving, navigating only t
   await waitFor(() => expect(toast).toHaveBeenCalledWith("已恢复任务：检查项目", "success", undefined, expect.objectContaining({ id: "unarchive-thread-archive-A", label: "查看" })));
   act(() => useAppStore.setState((state) => ({ conversations: state.conversations.map((conversation) => conversation.id === "archive-A" ? { ...conversation, archived: false } : conversation) })));
   expect(screen.getByLabelText("搜索已归档任务")).toHaveProperty("value", "alpha");
-  expect(await screen.findByText("没有匹配的任务")).toBeTruthy();
+  expect(await screen.findByText("未找到匹配的归档聊天")).toBeTruthy();
   expect(sent).not.toHaveBeenCalled();
   expect(useAppStore.getState()).toMatchObject({ conversationId: "active", draft: "unsent current owner text", settingsOpen: true });
   act(() => toast.mock.calls[0][3].onClick());

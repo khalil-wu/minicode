@@ -16,7 +16,7 @@
   "搜索插件市场": "Search marketplaces",
   "正在加载插件市场…": "Loading marketplaces…",
   "无法加载插件市场": "Unable to load marketplaces",
-  "{count} 个插件": "{count} plugins",
+  "{count} 个插件": "{count, plural, one {# plugin} other {# plugins}}",
   "升级插件市场": "Upgrade marketplace",
   "只有 Git 插件市场可以升级": "Only Git marketplaces can be upgraded",
   "升级插件市场 {name}": "Upgrade marketplace {name}",

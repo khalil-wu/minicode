@@ -491,7 +491,7 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
       </div>
     </section>
     <section className="settings-group"><h3 className="settings-group-title">{tr("听写")}</h3><div className="settings-card">
-      <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{tr(isMacDesktop() && native?.available ? "在任何应用中语音输入" : "听写")}</div>
+      <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{tr(isMacDesktop() && native?.available ? "在其他应用中使用语音输入" : "听写")}</div>
         <div className="settings-row-description">{isMacDesktop() && native?.available ? tr("试用语音输入功能并设置相关权限，以便在其他应用中使用。") : settings.speechEnabled && service?.can_attempt ? tr("录音转成草稿，发送前可以继续编辑。") : tr("在提供商设置中填写音频转录模型以使用听写。")}</div></div>
         {isMacDesktop() && native?.available && <button type="button" className="settings-action-button" onClick={() => void desktop()!.dictation!.openSetup().catch(reason => pushToast(reason instanceof Error ? reason.message : String(reason), "error"))}>{tr("设置")}</button>}
       </div>
@@ -550,15 +550,15 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
       )}
       <div className="settings-row">
         <div className="settings-row-copy">
-          <div className="settings-row-title">{locale === "en-US" ? "Always live transcribe" : "始终实时转写"}</div>
-          <div className="settings-row-description">{locale === "en-US" ? "Stream partial dictation transcripts into the composer while speaking." : "说话时持续流式输出部分听写文本到输入框。"}</div>
+          <div className="settings-row-title">{locale === "en-US" ? "Always show live transcription" : "始终显示实时转写文本"}</div>
+          <div className="settings-row-description">{locale === "en-US" ? "Show the transcript from the start of dictation" : "从头显示听写的转录文本"}</div>
         </div>
         <div className="settings-row-control">
           <button
             type="button"
             className="settings-toggle"
             role="switch"
-            aria-label={locale === "en-US" ? "Always live transcribe" : "始终实时转写"}
+            aria-label={locale === "en-US" ? "Always show live transcription" : "始终显示实时转写文本"}
             aria-checked={settings.voiceAlwaysLiveTranscribe}
             data-active={settings.voiceAlwaysLiveTranscribe}
             data-testid="voice-always-live-transcribe-toggle"
@@ -571,15 +571,15 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
       </div>
       <div className="settings-row">
         <div className="settings-row-copy">
-          <div className="settings-row-title">{locale === "en-US" ? "Lower playback volume" : "听写时降低媒体音量"}</div>
-          <div className="settings-row-description">{locale === "en-US" ? "Temporarily lower background media volume while recording dictation." : "开始语音听写时自动降低系统/媒体播放音量。"}</div>
+          <div className="settings-row-title">{locale === "en-US" ? "Lower other app audio" : "降低其他应用的音量"}</div>
+          <div className="settings-row-description">{locale === "en-US" ? "Lower the volume of other apps while dictating" : "语音输入时，自动调低其他应用的音量"}</div>
         </div>
         <div className="settings-row-control">
           <button
             type="button"
             className="settings-toggle"
             role="switch"
-            aria-label={locale === "en-US" ? "Lower playback volume" : "听写时降低媒体音量"}
+            aria-label={locale === "en-US" ? "Lower other app audio" : "降低其他应用的音量"}
             aria-checked={playbackDuckingEnabled}
             data-active={playbackDuckingEnabled}
             data-testid="voice-playback-ducking-toggle"
@@ -592,15 +592,14 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
       </div>
       <div className="settings-row">
         <div className="settings-row-copy">
-          <div className="settings-row-title">{locale === "en-US" ? "Dictation notification chimes" : "听写提示音"}</div>
-          <div className="settings-row-description">{locale === "en-US" ? "Play subtle audio chimes when dictation starts and completes." : "在听写开始与完成时播放提示音。"}</div>
+          <div className="settings-row-title">{locale === "en-US" ? "Play start and stop sounds" : "开始和停止时播放提示音"}</div>
         </div>
         <div className="settings-row-control">
           <button
             type="button"
             className="settings-toggle"
             role="switch"
-            aria-label={locale === "en-US" ? "Dictation notification chimes" : "听写提示音"}
+            aria-label={locale === "en-US" ? "Toggle dictation sounds" : "开启或关闭听写提示音"}
             aria-checked={dictationChimesEnabled}
             data-active={dictationChimesEnabled}
             data-testid="voice-dictation-chimes-toggle"

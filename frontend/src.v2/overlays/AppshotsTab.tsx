@@ -141,7 +141,8 @@ export function AppshotsTab({ active = true }: { active?: boolean }) {
             disabled={!active} aria-checked={preferences.appshotAlwaysSendToMini} data-active={preferences.appshotAlwaysSendToMini}
             onClick={() => void update({ appshotAlwaysSendToMini: !preferences.appshotAlwaysSendToMini })}><span /></button></div>
         </div>}
-        <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("播放音效")}</div></div>
+        <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("播放音效")}</div>
+          <div className="settings-row-description">{t("截取窗口时播放提示音")}</div></div>
           <div className="settings-row-control"><button type="button" className="settings-toggle" role="switch" aria-label={t("播放应用快照音效")}
             disabled={!active} aria-checked={preferences.appshotSoundEnabled} data-active={preferences.appshotSoundEnabled}
             onClick={() => void update({ appshotSoundEnabled: !preferences.appshotSoundEnabled })}><span /></button></div>
