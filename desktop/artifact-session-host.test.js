@@ -3191,3 +3191,198 @@ test("host Batch 32 parity: cell.style and cell.clear LWW stamp/guard, return fi
   assert.equal(getS1(cleared.snapshot).A1, undefined);
   assert.equal(getS1(cleared.snapshot).B1.computed, 0);
 });
+
+test("host Batch 33 parity: createInitialDocumentState, cell.set error, chart.*/object.*, sheet.* codes, and unsupported row/col/merge ops", (t) => {
+  const host = createArtifactSessionHost();
+  t.after(() => host.dispose());
+
+  // 1. createInitialDocumentState: empty sheets -> [Sheet1]
+  const emptyInit = host.createSession({
+    artifactType: "spreadsheet",
+    initialState: { sheets: [] },
+  });
+  assert.deepEqual(emptyInit.state, {
+    activeSheetId: "sheet-1",
+    sheets: [{ id: "sheet-1", name: "Sheet1", cells: {}, charts: [], objects: [] }],
+  });
+
+  // 2. createInitialDocumentState: defaults, trimming, optional fields, activeSheetId, formula eval
+  const partialInit = host.createSession({
+    artifactType: "spreadsheet",
+    initialState: {
+      activeSheetId: "sheet-2",
+      sheets: [
+        {
+          id: "  s1  ",
+          name: "   ",
+          cells: null,
+          charts: null,
+          objects: null,
+          columnWidths: { A: 120 },
+          rowHeights: { 1: 24 },
+          mergedCells: ["A1:B1"],
+          freeze: { rows: 1 },
+        },
+        {
+          cells: { A1: { value: null, formula: "=1+2" } },
+        },
+      ],
+    },
+  });
+  assert.equal(partialInit.state.activeSheetId, "s1");
+  assert.deepEqual(partialInit.state.sheets[0], {
+    id: "s1",
+    name: "Sheet1",
+    cells: {},
+    charts: [],
+    objects: [],
+    columnWidths: { A: 120 },
+    rowHeights: { 1: 24 },
+    mergedCells: ["A1:B1"],
+    freeze: { rows: 1 },
+  });
+  assert.equal(partialInit.state.sheets[1].id, "sheet-2");
+  assert.equal(partialInit.state.sheets[1].name, "Sheet2");
+  assert.deepEqual(partialInit.state.sheets[1].charts, []);
+  assert.deepEqual(partialInit.state.sheets[1].objects, []);
+  assert.equal(partialInit.state.sheets[1].cells.A1.computed, 3);
+
+  // 3. cell.set invalid ref throws ERR_INVALID_OP with canonical message and rolls back
+  for (const badRef of ["NOT_A_CELL", ""]) {
+    assert.throws(
+      () => host.applyOps({
+        sessionId: emptyInit.sessionId,
+        ops: [
+          { type: "cell.set", sheetId: "sheet-1", cell: "Z1", value: "rollback", clock: 5, actorId: "a" },
+          { type: "cell.set", sheetId: "sheet-1", cell: badRef, value: 1 },
+        ],
+      }),
+      (err) => err && err.code === "ERR_INVALID_OP" && err.message === `Invalid cell reference: ${badRef}`,
+    );
+    assert.equal(host.getSession(emptyInit.sessionId).state.sheets[0].cells.Z1, undefined);
+  }
+
+  // 4. chart.upsert / chart.delete validation, normalization, defaults, _clock/_actor, and sourceAnchor preservation
+  for (const badChartOp of [
+    { type: "chart.upsert", sheetId: "sheet-1" },
+    { type: "chart.upsert", sheetId: "sheet-1", chart: null },
+    { type: "chart.upsert", sheetId: "sheet-1", chart: "bad" },
+  ]) {
+    assert.throws(
+      () => host.applyOps({ sessionId: emptyInit.sessionId, ops: [badChartOp] }),
+      (err) => err && err.code === "ERR_INVALID_OP" && err.message === "chart.upsert requires a chart definition.",
+    );
+  }
+  assert.throws(
+    () => host.applyOps({
+      sessionId: emptyInit.sessionId,
+      ops: [{ type: "chart.upsert", sheetId: "sheet-1", chart: { type: "radar" } }],
+    }),
+    (err) => err && err.code === "ERR_INVALID_OP"
+      && err.message === "Unsupported chart type 'radar'. Supported: bar, line, pie, area, scatter, histogram, waterfall, funnel, treemap, combo",
+  );
+  const anchorChart = { kind: "twoCellAnchor", position: { x: 10, y: 20, width: 300, height: 200 } };
+  const anchored = host.createSession({
+    artifactType: "spreadsheet",
+    initialState: {
+      sheets: [{
+        id: "sheet-1",
+        name: "Sheet1",
+        cells: {},
+        charts: [{ id: "c-1", type: "bar", title: "Orig", dataRange: "A1:B2", series: [], position: { x: 10, y: 20, width: 300, height: 200 }, options: {}, sourceAnchor: anchorChart }],
+        objects: [{ id: "o-1", kind: "textbox", text: "Orig", position: { x: 1, y: 2, width: 100, height: 40 }, sourceAnchor: anchorChart }],
+      }],
+    },
+  });
+  const longTitle = "T".repeat(220);
+  const chartUpsert = host.applyOps({
+    sessionId: anchored.sessionId,
+    ops: [{ type: "chart.upsert", sheetId: "sheet-1", chart: { id: "c-1", type: "  LINE ", title: longTitle, dataRange: "  A1:B5  ", options: { legend: true } }, clock: 20, actorId: "a" }],
+  });
+  assert.deepEqual(chartUpsert.results[0], { opType: "chart.upsert", clock: 20, actorId: "a", applied: true, sheetId: "sheet-1", chartId: "c-1" });
+  assert.deepEqual(chartUpsert.snapshot.state.sheets[0].charts[0], {
+    id: "c-1",
+    type: "line",
+    title: "T".repeat(200),
+    dataRange: "A1:B5",
+    series: [],
+    position: { x: 0, y: 0, width: 480, height: 300 },
+    options: { legend: true },
+    _clock: 20,
+    _actor: "a",
+    sourceAnchor: anchorChart,
+  });
+  const chartDel = host.applyOps({
+    sessionId: anchored.sessionId,
+    ops: [
+      { type: "chart.delete", sheetId: "sheet-1", chartId: "missing", clock: 21, actorId: "a" },
+      { type: "chart.delete", sheetId: "sheet-1", chartId: "c-1", clock: 22, actorId: "a" },
+    ],
+  });
+  assert.equal(chartDel.results[0].applied, false);
+  assert.equal(chartDel.results[1].applied, true);
+
+  // 5. object.upsert / object.delete validation, kind-specific fields, defaults, _clock/_actor, and sourceAnchor preservation
+  assert.throws(
+    () => host.applyOps({ sessionId: anchored.sessionId, ops: [{ type: "object.upsert", sheetId: "sheet-1", object: null }] }),
+    (err) => err && err.code === "ERR_INVALID_OP" && err.message === "object.upsert requires an object payload.",
+  );
+  assert.throws(
+    () => host.applyOps({ sessionId: anchored.sessionId, ops: [{ type: "object.upsert", sheetId: "sheet-1", object: { kind: "shape" } }] }),
+    (err) => err && err.code === "ERR_INVALID_OP" && err.message === "Unsupported spreadsheet object kind: shape",
+  );
+  const objUpsert = host.applyOps({
+    sessionId: anchored.sessionId,
+    ops: [
+      { type: "object.upsert", sheetId: "sheet-1", object: { id: "o-1", kind: " TEXTBOX ", text: "Updated" }, clock: 23, actorId: "b" },
+      { type: "object.upsert", sheetId: "sheet-1", object: { id: "o-2", kind: "checkbox", label: "Done", checked: 1, linkedCell: 42 }, clock: 24, actorId: "b" },
+      { type: "object.upsert", sheetId: "sheet-1", object: { id: "o-3", kind: "image", src: "https://example.com/a.png" }, clock: 25, actorId: "b" },
+    ],
+  });
+  assert.deepEqual(objUpsert.results[0], { opType: "object.upsert", clock: 23, actorId: "b", applied: true, sheetId: "sheet-1", objectId: "o-1" });
+  assert.deepEqual(objUpsert.snapshot.state.sheets[0].objects[0], {
+    id: "o-1", kind: "textbox", text: "Updated", position: { x: 0, y: 0, width: 160, height: 48 }, _clock: 23, _actor: "b", sourceAnchor: anchorChart,
+  });
+  assert.deepEqual(objUpsert.snapshot.state.sheets[0].objects[1], {
+    id: "o-2", kind: "checkbox", label: "Done", checked: true, linkedCell: null, position: { x: 0, y: 0, width: 160, height: 48 }, _clock: 24, _actor: "b",
+  });
+  assert.deepEqual(objUpsert.snapshot.state.sheets[0].objects[2], {
+    id: "o-3", kind: "image", src: "https://example.com/a.png", alt: "", position: { x: 0, y: 0, width: 160, height: 48 }, _clock: 25, _actor: "b",
+  });
+  const objDel = host.applyOps({
+    sessionId: anchored.sessionId,
+    ops: [
+      { type: "object.delete", sheetId: "sheet-1", objectId: "missing", clock: 26, actorId: "b" },
+      { type: "object.delete", sheetId: "sheet-1", objectId: "o-1", clock: 27, actorId: "b" },
+    ],
+  });
+  assert.equal(objDel.results[0].applied, false);
+  assert.equal(objDel.results[1].applied, true);
+
+  // 6. row.*, col.*, merge.* unsupported on host with ERR_INVALID_OP and rollback
+  for (const opType of ["row.insert", "row.delete", "col.insert", "col.delete", "merge.cells"]) {
+    assert.throws(
+      () => host.applyOps({
+        sessionId: emptyInit.sessionId,
+        ops: [
+          { type: "cell.set", sheetId: "sheet-1", cell: "Z1", value: "rollback", clock: 30, actorId: "a" },
+          { type: opType, sheetId: "sheet-1" },
+        ],
+      }),
+      (err) => err && err.code === "ERR_INVALID_OP" && err.message === `Unsupported spreadsheet op: ${opType}`,
+    );
+    assert.equal(host.getSession(emptyInit.sessionId).state.sheets[0].cells.Z1, undefined);
+  }
+
+  // 7. sheet.* error codes
+  for (const [op, msg] of [
+    [{ type: "sheet.rename", sheetId: "sheet-1", name: "   " }, "Sheet name is required."],
+    [{ type: "sheet.delete", sheetId: "sheet-1" }, "Workbook must retain at least one sheet."],
+    [{ type: "sheet.reorder", order: "bad" }, "sheet.reorder requires an order array."],
+  ]) {
+    assert.throws(
+      () => host.applyOps({ sessionId: emptyInit.sessionId, ops: [op] }),
+      (err) => err && err.code === "ERR_INVALID_OP" && err.message === msg,
+    );
+  }
+});

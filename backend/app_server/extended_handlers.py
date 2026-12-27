@@ -770,6 +770,10 @@ class AppServerExtendedHandlersMixin:
 
         client_msg_id = required_string(params, "clientUserMessageId")
         tid = await self._require_existing_thread(params, persisted_for="queued submissions")
+        queue_record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+        if queue_record is not None:
+            # codex-rs thread_queue_processor.rs:82-83, 298-315.
+            self._ensure_queue_direct_input_allowed(tid, queue_record)
         await self._merge_shared_durable_queue_for_thread_async(tid)
         parts, text_val = self._normalize_queue_input(params)
         metadata = params.get("responsesapiClientMetadata")
@@ -801,6 +805,10 @@ class AppServerExtendedHandlersMixin:
     async def handle_thread_queue_update(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         """Update an existing queued submission in place, preserving metadata when omitted or empty."""
         tid = await self._require_existing_thread(params, persisted_for="queued submissions")
+        queue_record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+        if queue_record is not None:
+            # codex-rs thread_queue_processor.rs:140-141, 298-315.
+            self._ensure_queue_direct_input_allowed(tid, queue_record)
         await self._merge_shared_durable_queue_for_thread_async(tid)
         qid = _non_empty_str(params.get("queuedSubmissionId"), "queuedSubmissionId")
         parts, text_val = self._normalize_queue_input(params)
@@ -861,6 +869,10 @@ class AppServerExtendedHandlersMixin:
     async def handle_thread_queue_start(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         """Pop the specified (or head) queued submission and start a turn immediately."""
         tid = await self._require_existing_thread(params, persisted_for="queued submissions")
+        queue_record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+        if queue_record is not None:
+            # codex-rs thread_queue_processor.rs:193-194, 298-315.
+            self._ensure_queue_direct_input_allowed(tid, queue_record)
         await self._merge_shared_durable_queue_for_thread_async(tid)
         queue = self._queued_messages.get(tid, [])
         if not queue:
@@ -895,6 +907,10 @@ class AppServerExtendedHandlersMixin:
         from backend.agent.model_activation import ModelActivationRejected, ModelActivationTargetUnavailable
 
         tid = await self._require_existing_thread(params)
+        direct_record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+        if direct_record is not None:
+            # codex-rs turn_processor.rs:257-259.
+            self._ensure_direct_input_allowed(tid, direct_record)
         turn_id = _non_empty_str(params.get("turnId"), "turnId")
 
         try:
@@ -3276,6 +3292,10 @@ class AppServerExtendedHandlersMixin:
         )
 
         tid = await self._require_existing_thread(params)
+        direct_record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+        if direct_record is not None:
+            # codex-rs turn_processor.rs:1035-1037.
+            self._ensure_direct_input_allowed(tid, direct_record)
         raw_items = params.get("items")
         if not isinstance(raw_items, list) or not raw_items:
             raise JsonRpcError(INVALID_REQUEST, "items must not be empty")
@@ -3432,6 +3452,11 @@ class AppServerExtendedHandlersMixin:
         from backend.tools.apply_patch_parser import patch_target_paths
 
         tid = await self._require_existing_thread(params)
+        record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+        if record is None:
+            raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
+        # codex-rs turn_processor.rs:190-192.
+        self._ensure_direct_input_allowed(tid, record)
         store_id = self._store_id()
         has_active = (
             any(k_tid == tid for (k_tid, _) in list(self._active_turns.keys()))
@@ -3440,10 +3465,6 @@ class AppServerExtendedHandlersMixin:
         )
         if has_active:
             raise JsonRpcError(INVALID_REQUEST, "thread has an active turn")
-
-        record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
-        if record is None:
-            raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
 
         cwd = Path(record.execution_cwd or record.workspace_root or self.default_workspace)
         cfg = await to_thread_cancel_safe(load_config, cwd=cwd)
@@ -3799,6 +3820,11 @@ class AppServerExtendedHandlersMixin:
             _, event = parse_manual_approval_command({"threadId": tid, "event": normalized_event})
         except ValueError as exc:
             raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+        direct_record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+        if direct_record is None:
+            raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
+        # codex-rs thread_processor.rs:2739-2740.
+        self._ensure_direct_input_allowed(tid, direct_record)
 
         def _commit_manual_approval() -> ManualApprovalReceipt:
             current = self.repository.get_conversation(tid)

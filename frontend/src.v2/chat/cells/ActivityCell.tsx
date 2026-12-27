@@ -747,6 +747,7 @@ function ImageViewGallery({
 }) {
   const { t } = useI18n();
   const buttonRefs = useRef(new Map<string, HTMLButtonElement | null>());
+  const buttonRefCallbacks = useRef(new Map<string, (element: HTMLButtonElement | null) => void>());
   const focusReturnEntryId = useRef<string | null>(null);
   const focusReturnEntryIndex = useRef(-1);
   const returnFocusRef = useRef<HTMLElement | null>(null);
@@ -801,8 +802,30 @@ function ImageViewGallery({
     returnFocusRef.current = resolveReturnFocusTarget();
   }, [resolveReturnFocusTarget]);
 
+  const getButtonRef = useCallback((entryId: string) => {
+    let callback = buttonRefCallbacks.current.get(entryId);
+    if (!callback) {
+      callback = (element: HTMLButtonElement | null) => {
+        if (element) buttonRefs.current.set(entryId, element);
+        else buttonRefs.current.delete(entryId);
+        if (focusReturnEntryId.current !== null) {
+          syncReturnFocusTarget();
+        }
+      };
+      buttonRefCallbacks.current.set(entryId, callback);
+    }
+    return callback;
+  }, [syncReturnFocusTarget]);
+
   useLayoutEffect(() => {
-    previewEntryIdsRef.current = previewEntries.map((entry) => entry.id);
+    const previewIds = previewEntries.map((entry) => entry.id);
+    previewEntryIdsRef.current = previewIds;
+    const activeIds = new Set(previewIds);
+    for (const id of buttonRefCallbacks.current.keys()) {
+      if (!activeIds.has(id)) {
+        buttonRefCallbacks.current.delete(id);
+      }
+    }
     syncReturnFocusTarget();
   }, [previewEntries, syncReturnFocusTarget]);
 
@@ -874,13 +897,7 @@ function ImageViewGallery({
                     : openLocalFilePreview({ id: entry.id, name: entry.alt, kind: "image", mediaType: entry.mediaType,
                       conversationId, url: entry.src }),
               })}><button
-                ref={(element) => {
-                  if (element) buttonRefs.current.set(entry.id, element);
-                  else buttonRefs.current.delete(entry.id);
-                  if (focusReturnEntryId.current !== null) {
-                    syncReturnFocusTarget();
-                  }
-                }}
+                ref={getButtonRef(entry.id)}
                 type="button"
                 className="activity-cell-artifact-button activity-cell-image-view-button"
                 aria-label={t("打开{name}", { name: entry.alt })}

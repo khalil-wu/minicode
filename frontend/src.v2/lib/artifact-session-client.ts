@@ -2662,7 +2662,33 @@ function validateStrictHostCrop(crop: unknown): SlideElementCrop | null {
   return out;
 }
 
-function makeArtifactOpError(message: string, code: "ERR_INVALID_OP" = "ERR_INVALID_OP"): Error & { code: string } {
+const SUPPORTED_OBJECT_KINDS = new Set<SpreadsheetObjectRecord["kind"]>(["image", "textbox", "checkbox"]);
+
+function createInitialSpreadsheetState(initialState: unknown): SpreadsheetArtifactState {
+  const raw = initialState && typeof initialState === "object" ? (initialState as Record<string, unknown>) : null;
+  const rawSheets = raw && Array.isArray(raw.sheets) ? raw.sheets : [];
+  const sheets: SpreadsheetSheetRecord[] = rawSheets.length > 0
+    ? rawSheets.map((item, idx) => {
+      const s = item && typeof item === "object" ? (item as Record<string, unknown>) : {};
+      return {
+        id: typeof s.id === "string" && s.id.trim() ? s.id.trim() : `sheet-${idx + 1}`,
+        name: typeof s.name === "string" && s.name.trim() ? s.name.trim() : `Sheet${idx + 1}`,
+        cells: s.cells && typeof s.cells === "object" ? { ...(s.cells as Record<string, SpreadsheetCellRecord>) } : {},
+        charts: Array.isArray(s.charts) ? [...(s.charts as SpreadsheetChartRecord[])] : [],
+        objects: Array.isArray(s.objects) ? [...(s.objects as SpreadsheetObjectRecord[])] : [],
+        ...(s.columnWidths && typeof s.columnWidths === "object" ? { columnWidths: { ...(s.columnWidths as Record<string, unknown>) } } : {}),
+        ...(s.rowHeights && typeof s.rowHeights === "object" ? { rowHeights: { ...(s.rowHeights as Record<string, unknown>) } } : {}),
+        ...(Array.isArray(s.mergedCells) ? { mergedCells: [...s.mergedCells] } : {}),
+        ...(s.freeze && typeof s.freeze === "object" ? { freeze: { ...(s.freeze as Record<string, unknown>) } } : {}),
+      };
+    })
+    : [{ id: "sheet-1", name: "Sheet1", cells: {}, charts: [], objects: [] }];
+  const state: SpreadsheetArtifactState = { sheets, activeSheetId: sheets[0].id };
+  evaluateWorkbookFormulas(state);
+  return state;
+}
+
+function makeArtifactOpError(message: string, code: "ERR_INVALID_OP" | "ERR_SHEET_NOT_FOUND" = "ERR_INVALID_OP"): Error & { code: string } {
   const err = new Error(message) as Error & { code: string };
   err.code = code;
   return err;
@@ -2689,15 +2715,15 @@ function applyLocalOp(
       }
       case "sheet.rename": {
         const s = findSheet(op.sheetId);
-        if (!s) throw new Error("Target sheet not found.");
+        if (!s) throw makeArtifactOpError("Target sheet not found.", "ERR_SHEET_NOT_FOUND");
         const name = typeof op.name === "string" ? op.name.trim().slice(0, 64) : "";
-        if (!name) throw new Error("Sheet name is required.");
+        if (!name) throw makeArtifactOpError("Sheet name is required.", "ERR_INVALID_OP");
         s.name = name;
         evaluateWorkbookFormulas(wb);
         return { applied: true, sheetId: s.id };
       }
       case "sheet.delete": {
-        if (wb.sheets.length <= 1) throw new Error("Workbook must retain at least one sheet.");
+        if (wb.sheets.length <= 1) throw makeArtifactOpError("Workbook must retain at least one sheet.", "ERR_INVALID_OP");
         const idx = wb.sheets.findIndex((s) => s.id === op.sheetId);
         if (idx < 0) return { applied: false, reason: "not_found" };
         wb.sheets.splice(idx, 1);
@@ -2706,7 +2732,7 @@ function applyLocalOp(
         return { applied: true, sheetId: op.sheetId };
       }
       case "sheet.reorder": {
-        if (!Array.isArray(op.order)) throw new Error("sheet.reorder requires an order array.");
+        if (!Array.isArray(op.order)) throw makeArtifactOpError("sheet.reorder requires an order array.", "ERR_INVALID_OP");
         const byId = new Map(wb.sheets.map((s) => [s.id, s]));
         const reordered: SpreadsheetArtifactState["sheets"] = [];
         for (const id of op.order) {
@@ -2720,7 +2746,9 @@ function applyLocalOp(
       case "cell.set": {
         const s = findSheet(op.sheetId);
         const parsed = parseCellRef(String(op.cell || ""));
-        if (!s || !parsed) throw new Error(`Invalid cell ref: ${String(op.cell || "")}`);
+        if (!s || !parsed) {
+          throw makeArtifactOpError(`Invalid cell reference: ${String(op.cell || "")}`, "ERR_INVALID_OP");
+        }
         const existing = s.cells[parsed.canonical];
         if (existing && !compareClock(effectiveClock, effectiveActor, existing._clock || 0, existing._actor || "")) {
           return { applied: false, reason: "lww_stale" };
@@ -2778,58 +2806,99 @@ function applyLocalOp(
       }
       case "chart.upsert": {
         const s = findSheet(op.sheetId);
-        const chart = op.chart as Partial<SpreadsheetChartRecord> | undefined;
-        if (!s || !chart) return { applied: false };
-        const id = chart.id?.trim() || `chart-${Date.now().toString(36)}`;
+        if (!s || !op.chart || typeof op.chart !== "object") {
+          throw makeArtifactOpError("chart.upsert requires a chart definition.", "ERR_INVALID_OP");
+        }
+        const chart = op.chart as Record<string, unknown>;
+        const chartType = String(chart.type || "").trim().toLowerCase();
+        if (!SUPPORTED_ARTIFACT_CHART_TYPES.includes(chartType as ArtifactChartType)) {
+          throw makeArtifactOpError(
+            `Unsupported chart type '${chartType}'. Supported: ${SUPPORTED_ARTIFACT_CHART_TYPES.join(", ")}`,
+            "ERR_INVALID_OP",
+          );
+        }
+        const id = typeof chart.id === "string" && chart.id.trim()
+          ? chart.id.trim()
+          : `chart-${Date.now().toString(36)}`;
         const record: SpreadsheetChartRecord = {
           id,
-          type: (SUPPORTED_ARTIFACT_CHART_TYPES.includes(chart.type as ArtifactChartType) ? chart.type : "bar") as ArtifactChartType,
-          title: chart.title || "",
-          dataRange: chart.dataRange || "",
+          type: chartType as ArtifactChartType,
+          title: typeof chart.title === "string" ? chart.title.slice(0, 200) : "",
+          dataRange: typeof chart.dataRange === "string" ? chart.dataRange.trim() : "",
           series: Array.isArray(chart.series) ? chart.series : [],
-          position: chart.position ?? { x: 0, y: 0, width: 420, height: 240 },
-          options: chart.options ?? {},
+          position: chart.position && typeof chart.position === "object"
+            ? { ...(chart.position as { x: number; y: number; width: number; height: number }) }
+            : { x: 0, y: 0, width: 480, height: 300 },
+          options: chart.options && typeof chart.options === "object"
+            ? { ...(chart.options as Record<string, unknown>) }
+            : {},
+          _clock: effectiveClock,
+          _actor: effectiveActor,
         };
         const idx = s.charts.findIndex((c) => c.id === id);
+        if (idx >= 0 && s.charts[idx]?.sourceAnchor) record.sourceAnchor = s.charts[idx].sourceAnchor;
         if (idx >= 0) s.charts[idx] = record;
         else s.charts.push(record);
-        return { applied: true, chartId: id };
+        return { applied: true, sheetId: s.id, chartId: id };
       }
       case "chart.delete": {
         const s = findSheet(op.sheetId);
         if (!s) return { applied: false };
+        const before = s.charts.length;
         s.charts = s.charts.filter((c) => c.id !== op.chartId);
-        return { applied: true };
+        return { applied: s.charts.length !== before };
       }
       case "object.upsert": {
         const s = findSheet(op.sheetId);
-        const obj = op.object as Partial<SpreadsheetObjectRecord> | undefined;
-        if (!s || !obj || !obj.kind) return { applied: false };
-        const id = obj.id?.trim() || `obj-${Date.now().toString(36)}`;
+        if (!s || !op.object || typeof op.object !== "object") {
+          throw makeArtifactOpError("object.upsert requires an object payload.", "ERR_INVALID_OP");
+        }
+        const obj = op.object as Record<string, unknown>;
+        const kind = String(obj.kind || "").trim().toLowerCase() as SpreadsheetObjectRecord["kind"];
+        if (!SUPPORTED_OBJECT_KINDS.has(kind)) {
+          throw makeArtifactOpError(`Unsupported spreadsheet object kind: ${kind}`, "ERR_INVALID_OP");
+        }
+        const id = typeof obj.id === "string" && obj.id.trim()
+          ? obj.id.trim()
+          : `obj-${Date.now().toString(36)}`;
         const record: SpreadsheetObjectRecord = {
           id,
-          kind: obj.kind,
-          src: obj.src,
-          alt: obj.alt,
-          text: obj.text,
-          label: obj.label,
-          checked: obj.checked,
-          linkedCell: obj.linkedCell,
-          position: obj.position ?? { x: 0, y: 0, width: 160, height: 48 },
+          kind,
+          ...(kind === "image"
+            ? {
+              src: typeof obj.src === "string" ? obj.src : "",
+              alt: typeof obj.alt === "string" ? obj.alt : "",
+            }
+            : {}),
+          ...(kind === "textbox" ? { text: typeof obj.text === "string" ? obj.text : "" } : {}),
+          ...(kind === "checkbox"
+            ? {
+              label: typeof obj.label === "string" ? obj.label : "",
+              checked: Boolean(obj.checked),
+              linkedCell: typeof obj.linkedCell === "string" ? obj.linkedCell : null,
+            }
+            : {}),
+          position: obj.position && typeof obj.position === "object"
+            ? { ...(obj.position as { x: number; y: number; width: number; height: number }) }
+            : { x: 0, y: 0, width: 160, height: 48 },
+          _clock: effectiveClock,
+          _actor: effectiveActor,
         };
         const idx = s.objects.findIndex((o) => o.id === id);
+        if (idx >= 0 && s.objects[idx]?.sourceAnchor) record.sourceAnchor = s.objects[idx].sourceAnchor;
         if (idx >= 0) s.objects[idx] = record;
         else s.objects.push(record);
-        return { applied: true, objectId: id };
+        return { applied: true, sheetId: s.id, objectId: id };
       }
       case "object.delete": {
         const s = findSheet(op.sheetId);
         if (!s) return { applied: false };
+        const before = s.objects.length;
         s.objects = s.objects.filter((o) => o.id !== op.objectId);
-        return { applied: true };
+        return { applied: s.objects.length !== before };
       }
       default:
-        throw new Error(`Unsupported spreadsheet op: ${op.type}`);
+        throw makeArtifactOpError(`Unsupported spreadsheet op: ${String(op.type || "")}`, "ERR_INVALID_OP");
     }
   }
 
@@ -3018,9 +3087,9 @@ export const artifactSessionClient = {
     }
 
     const state = (resolvedState ?? createDefaultState(payload.artifactType)) as TState;
-    const clonedState = JSON.parse(JSON.stringify(state)) as TState;
-    if (payload.artifactType === "spreadsheet" && payload.initialState) {
-      evaluateWorkbookFormulas(clonedState as SpreadsheetArtifactState);
+    let clonedState = JSON.parse(JSON.stringify(state)) as TState;
+    if (payload.artifactType === "spreadsheet") {
+      clonedState = createInitialSpreadsheetState(clonedState) as TState;
     }
     const snapshot: ArtifactSessionSnapshot<TState> = {
       sessionId: id,

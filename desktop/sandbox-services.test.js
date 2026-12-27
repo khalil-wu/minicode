@@ -2968,7 +2968,9 @@ test("3-way IPv4/IPv6 parity matrix aligns sandbox-services, widget-runtime, and
     assert.equal(rawWidgetBlocked(`http://[${malformedMapped}]`, false), false, `raw widget-runtime must not misclassify ${malformedMapped} as mapped IPv4`);
   }
 
-  // Exact decoded octet parity across all 3 raw non-URL parseIpv6Hextets + extractIpv4FromMappedIpv6 implementations
+  // Batch 33: sandbox-services.js and embedded-browser-manager.js reuse managed-network-policy.js
+  // parseStrictIpv4Octets / parseIpv6Hextets directly; widget-runtime.js keeps its zero-require copy.
+  const sharedNetworkPolicy = require("./managed-network-policy");
   const extractNamedBlock = (src, marker, isArrow, relPath) => {
     const start = src.indexOf(marker);
     assert.notEqual(start, -1, `missing ${marker} in ${relPath}`);
@@ -2988,23 +2990,49 @@ test("3-way IPv4/IPv6 parity matrix aligns sandbox-services, widget-runtime, and
     assert.notEqual(end, -1, `unterminated ${marker} in ${relPath}`);
     return src.slice(start, end) + (isArrow ? ";" : "");
   };
-  const extractFnFromFile = (relPath, isArrow) => {
+  const extractFnFromFile = (relPath, isArrow, { useSharedParsers = false } = {}) => {
     const src = fs.readFileSync(path.join(__dirname, relPath), "utf8");
-    const parserBlock = extractNamedBlock(src, isArrow ? "const parseIpv6Hextets = " : "function parseIpv6Hextets(", isArrow, relPath);
+    const parserBlock = useSharedParsers
+      ? ""
+      : extractNamedBlock(src, isArrow ? "const parseIpv6Hextets = " : "function parseIpv6Hextets(", isArrow, relPath);
     const extractBlock = extractNamedBlock(src, isArrow ? "const extractIpv4FromMappedIpv6 = " : "function extractIpv4FromMappedIpv6(", isArrow, relPath);
     const ctx = {
-      parseIpv4Host: host => (/^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){3}$/.test(host) ? host.split(".").map(Number) : null),
-      parseStrictIpv4Octets: host => (/^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){3}$/.test(host) ? host.split(".").map(Number) : null),
+      parseStrictIpv4Octets: sharedNetworkPolicy.parseStrictIpv4Octets,
+      ...(useSharedParsers ? { parseIpv6Hextets: sharedNetworkPolicy.parseIpv6Hextets } : {}),
       result: null,
     };
     vm.runInNewContext(`${parserBlock}\n${extractBlock}\nresult = extractIpv4FromMappedIpv6;`, ctx);
     return ctx.result;
   };
+  for (const dedupFile of ["sandbox-services.js", "embedded-browser-manager.js"]) {
+    const dedupSrc = fs.readFileSync(path.join(__dirname, dedupFile), "utf8");
+    assert.equal(dedupSrc.includes("parseIpv4Host"), false, `${dedupFile} must not define/reference local parseIpv4Host`);
+    assert.equal(/^(?:const\s+parseIpv6Hextets\s*=|function\s+parseIpv6Hextets\s*\()/m.test(dedupSrc), false, `${dedupFile} must import parseIpv6Hextets from managed-network-policy`);
+    assert.equal(dedupSrc.includes("parseStrictIpv4Octets"), true, `${dedupFile} must use shared parseStrictIpv4Octets`);
+    assert.equal(dedupSrc.includes('require("./managed-network-policy")'), true, `${dedupFile} must import managed-network-policy`);
+  }
+  const widgetRuntimeSrc = fs.readFileSync(path.join(__dirname, "visualization-sandbox/widget-runtime.js"), "utf8");
+  assert.equal(/\brequire\s*\(/.test(widgetRuntimeSrc), false, "widget-runtime.js must remain strictly zero-require");
   const extractors = [
-    ["sandbox-services.js", extractFnFromFile("sandbox-services.js", true)],
+    ["sandbox-services.js", extractFnFromFile("sandbox-services.js", true, { useSharedParsers: true })],
     ["widget-runtime.js", extractFnFromFile("visualization-sandbox/widget-runtime.js", false)],
-    ["embedded-browser-manager.js", extractFnFromFile("embedded-browser-manager.js", false)],
+    ["embedded-browser-manager.js", extractFnFromFile("embedded-browser-manager.js", false, { useSharedParsers: true })],
   ];
+  // Strict IPv4/IPv6 parser parity between managed-network-policy.js and zero-require widget-runtime.js
+  const widgetParsersCtx = { result: null };
+  vm.runInNewContext(
+    `${extractNamedBlock(widgetRuntimeSrc, "function parseStrictIpv4Octets(", false, "visualization-sandbox/widget-runtime.js")}\n` +
+    `${extractNamedBlock(widgetRuntimeSrc, "function parseIpv6Hextets(", false, "visualization-sandbox/widget-runtime.js")}\n` +
+    `result = { parseStrictIpv4Octets, parseIpv6Hextets };`,
+    widgetParsersCtx,
+  );
+  const normArr = (v) => (v === null ? null : Array.from(v));
+  for (const sampleV4 of ["127.0.0.1", "127.0.0.2", "0.0.0.0", "127.0.0.01", "0177.0.0.1", "10.0.0.01", "127.0.0.256", "127.0.0.+1", "127.1", ""]) {
+    assert.deepEqual(normArr(widgetParsersCtx.result.parseStrictIpv4Octets(sampleV4)), sharedNetworkPolicy.parseStrictIpv4Octets(sampleV4), `parseStrictIpv4Octets parity mismatch for ${sampleV4}`);
+  }
+  for (const sampleV6 of ["::1", "[0:0::1]", "0:0::1", "::ffff:127.0.0.1", "::ffff:8.8.8.8", "::ffff:127.0.0.01", "64:ff9b:1::1", "::1%lo0", ":::1", "::ffff:foo.local", "::1.internal"]) {
+    assert.deepEqual(normArr(widgetParsersCtx.result.parseIpv6Hextets(sampleV6)), sharedNetworkPolicy.parseIpv6Hextets(sampleV6), `parseIpv6Hextets parity mismatch for ${sampleV6}`);
+  }
   for (const [input, expected] of [
     ["0:0:0:0:0:ffff::", [0, 0, 0, 0]],
     ["0:0:0:0:0:ffff::0", [0, 0, 0, 0]],

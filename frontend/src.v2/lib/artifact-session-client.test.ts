@@ -3442,4 +3442,197 @@ describe("artifact-session-client rollback and whitespace parity", () => {
       await artifactSessionClient.close(snapshot.sessionId);
     }
   });
+
+  it("matches host Batch 33 parity: createInitialDocumentState, cell.set error, chart.*/object.*, sheet.* codes, and unsupported row/col/merge ops", async () => {
+    const emptyInit = await artifactSessionClient.create<SpreadsheetArtifactState>({
+      artifactType: "spreadsheet",
+      initialState: { sheets: [] },
+    });
+    const partialInit = await artifactSessionClient.create<SpreadsheetArtifactState>({
+      artifactType: "spreadsheet",
+      initialState: {
+        activeSheetId: "sheet-2",
+        sheets: [
+          {
+            id: "  s1  ",
+            name: "   ",
+            cells: null,
+            charts: null,
+            objects: null,
+            columnWidths: { A: 120 },
+            rowHeights: { 1: 24 },
+            mergedCells: ["A1:B1"],
+            freeze: { rows: 1 },
+          },
+          {
+            cells: { A1: { value: null, formula: "=1+2" } },
+          },
+        ],
+      },
+    });
+    const anchorChart = { kind: "twoCellAnchor", position: { x: 10, y: 20, width: 300, height: 200 } };
+    const anchored = await artifactSessionClient.create<SpreadsheetArtifactState>({
+      artifactType: "spreadsheet",
+      initialState: {
+        sheets: [{
+          id: "sheet-1",
+          name: "Sheet1",
+          cells: {},
+          charts: [{ id: "c-1", type: "bar", title: "Orig", dataRange: "A1:B2", series: [], position: { x: 10, y: 20, width: 300, height: 200 }, options: {}, sourceAnchor: anchorChart }],
+          objects: [{ id: "o-1", kind: "textbox", text: "Orig", position: { x: 1, y: 2, width: 100, height: 40 }, sourceAnchor: anchorChart }],
+        }],
+      },
+    });
+    try {
+      // 1. createInitialDocumentState: empty sheets -> [Sheet1]
+      expect(emptyInit.snapshot.state).toEqual({
+        activeSheetId: "sheet-1",
+        sheets: [{ id: "sheet-1", name: "Sheet1", cells: {}, charts: [], objects: [] }],
+      });
+
+      // 2. createInitialDocumentState: defaults, trimming, optional fields, activeSheetId, formula eval
+      expect(partialInit.snapshot.state.activeSheetId).toBe("s1");
+      expect(partialInit.snapshot.state.sheets[0]).toEqual({
+        id: "s1",
+        name: "Sheet1",
+        cells: {},
+        charts: [],
+        objects: [],
+        columnWidths: { A: 120 },
+        rowHeights: { 1: 24 },
+        mergedCells: ["A1:B1"],
+        freeze: { rows: 1 },
+      });
+      expect(partialInit.snapshot.state.sheets[1].id).toBe("sheet-2");
+      expect(partialInit.snapshot.state.sheets[1].name).toBe("Sheet2");
+      expect(partialInit.snapshot.state.sheets[1].charts).toEqual([]);
+      expect(partialInit.snapshot.state.sheets[1].objects).toEqual([]);
+      expect(partialInit.snapshot.state.sheets[1].cells.A1.computed).toBe(3);
+
+      // 3. cell.set invalid ref throws ERR_INVALID_OP with canonical message and rolls back
+      for (const badRef of ["NOT_A_CELL", ""]) {
+        await expect(
+          artifactSessionClient.applyOps(emptyInit.snapshot.sessionId, [
+            { type: "cell.set", sheetId: "sheet-1", cell: "Z1", value: "rollback", clock: 5, actorId: "a" },
+            { type: "cell.set", sheetId: "sheet-1", cell: badRef, value: 1 },
+          ]),
+        ).rejects.toMatchObject({
+          code: "ERR_INVALID_OP",
+          message: `Invalid cell reference: ${badRef}`,
+        });
+        expect((await artifactSessionClient.get<SpreadsheetArtifactState>(emptyInit.snapshot.sessionId))!.state.sheets[0].cells.Z1).toBeUndefined();
+      }
+
+      // 4. chart.upsert / chart.delete validation, normalization, defaults, _clock/_actor, and sourceAnchor preservation
+      for (const badChartOp of [
+        { type: "chart.upsert", sheetId: "sheet-1" },
+        { type: "chart.upsert", sheetId: "sheet-1", chart: null },
+        { type: "chart.upsert", sheetId: "sheet-1", chart: "bad" },
+      ]) {
+        await expect(
+          artifactSessionClient.applyOps(emptyInit.snapshot.sessionId, [badChartOp]),
+        ).rejects.toMatchObject({
+          code: "ERR_INVALID_OP",
+          message: "chart.upsert requires a chart definition.",
+        });
+      }
+      await expect(
+        artifactSessionClient.applyOps(emptyInit.snapshot.sessionId, [
+          { type: "chart.upsert", sheetId: "sheet-1", chart: { type: "radar" } },
+        ]),
+      ).rejects.toMatchObject({
+        code: "ERR_INVALID_OP",
+        message: "Unsupported chart type 'radar'. Supported: bar, line, pie, area, scatter, histogram, waterfall, funnel, treemap, combo",
+      });
+      const chartUpsert = await artifactSessionClient.applyOps<SpreadsheetArtifactState>(anchored.snapshot.sessionId, [
+        { type: "chart.upsert", sheetId: "sheet-1", chart: { id: "c-1", type: "  LINE ", title: "T".repeat(220), dataRange: "  A1:B5  ", options: { legend: true } }, clock: 20, actorId: "a" },
+      ]);
+      expect(chartUpsert.results[0]).toEqual({ opType: "chart.upsert", clock: 20, actorId: "a", applied: true, sheetId: "sheet-1", chartId: "c-1" });
+      expect(chartUpsert.snapshot.state.sheets[0].charts[0]).toEqual({
+        id: "c-1",
+        type: "line",
+        title: "T".repeat(200),
+        dataRange: "A1:B5",
+        series: [],
+        position: { x: 0, y: 0, width: 480, height: 300 },
+        options: { legend: true },
+        _clock: 20,
+        _actor: "a",
+        sourceAnchor: anchorChart,
+      });
+      const chartDel = await artifactSessionClient.applyOps<SpreadsheetArtifactState>(anchored.snapshot.sessionId, [
+        { type: "chart.delete", sheetId: "sheet-1", chartId: "missing", clock: 21, actorId: "a" },
+        { type: "chart.delete", sheetId: "sheet-1", chartId: "c-1", clock: 22, actorId: "a" },
+      ]);
+      expect(chartDel.results[0].applied).toBe(false);
+      expect(chartDel.results[1].applied).toBe(true);
+
+      // 5. object.upsert / object.delete validation, kind-specific fields, defaults, _clock/_actor, and sourceAnchor preservation
+      await expect(
+        artifactSessionClient.applyOps(anchored.snapshot.sessionId, [{ type: "object.upsert", sheetId: "sheet-1", object: null }]),
+      ).rejects.toMatchObject({
+        code: "ERR_INVALID_OP",
+        message: "object.upsert requires an object payload.",
+      });
+      await expect(
+        artifactSessionClient.applyOps(anchored.snapshot.sessionId, [{ type: "object.upsert", sheetId: "sheet-1", object: { kind: "shape" } }]),
+      ).rejects.toMatchObject({
+        code: "ERR_INVALID_OP",
+        message: "Unsupported spreadsheet object kind: shape",
+      });
+      const objUpsert = await artifactSessionClient.applyOps<SpreadsheetArtifactState>(anchored.snapshot.sessionId, [
+        { type: "object.upsert", sheetId: "sheet-1", object: { id: "o-1", kind: " TEXTBOX ", text: "Updated" }, clock: 23, actorId: "b" },
+        { type: "object.upsert", sheetId: "sheet-1", object: { id: "o-2", kind: "checkbox", label: "Done", checked: 1, linkedCell: 42 }, clock: 24, actorId: "b" },
+        { type: "object.upsert", sheetId: "sheet-1", object: { id: "o-3", kind: "image", src: "https://example.com/a.png" }, clock: 25, actorId: "b" },
+      ]);
+      expect(objUpsert.results[0]).toEqual({ opType: "object.upsert", clock: 23, actorId: "b", applied: true, sheetId: "sheet-1", objectId: "o-1" });
+      expect(objUpsert.snapshot.state.sheets[0].objects[0]).toEqual({
+        id: "o-1", kind: "textbox", text: "Updated", position: { x: 0, y: 0, width: 160, height: 48 }, _clock: 23, _actor: "b", sourceAnchor: anchorChart,
+      });
+      expect(objUpsert.snapshot.state.sheets[0].objects[1]).toEqual({
+        id: "o-2", kind: "checkbox", label: "Done", checked: true, linkedCell: null, position: { x: 0, y: 0, width: 160, height: 48 }, _clock: 24, _actor: "b",
+      });
+      expect(objUpsert.snapshot.state.sheets[0].objects[2]).toEqual({
+        id: "o-3", kind: "image", src: "https://example.com/a.png", alt: "", position: { x: 0, y: 0, width: 160, height: 48 }, _clock: 25, _actor: "b",
+      });
+      const objDel = await artifactSessionClient.applyOps<SpreadsheetArtifactState>(anchored.snapshot.sessionId, [
+        { type: "object.delete", sheetId: "sheet-1", objectId: "missing", clock: 26, actorId: "b" },
+        { type: "object.delete", sheetId: "sheet-1", objectId: "o-1", clock: 27, actorId: "b" },
+      ]);
+      expect(objDel.results[0].applied).toBe(false);
+      expect(objDel.results[1].applied).toBe(true);
+
+      // 6. row.*, col.*, merge.* unsupported on client with ERR_INVALID_OP and rollback
+      for (const opType of ["row.insert", "row.delete", "col.insert", "col.delete", "merge.cells"]) {
+        await expect(
+          artifactSessionClient.applyOps(emptyInit.snapshot.sessionId, [
+            { type: "cell.set", sheetId: "sheet-1", cell: "Z1", value: "rollback", clock: 30, actorId: "a" },
+            { type: opType, sheetId: "sheet-1" },
+          ]),
+        ).rejects.toMatchObject({
+          code: "ERR_INVALID_OP",
+          message: `Unsupported spreadsheet op: ${opType}`,
+        });
+        expect((await artifactSessionClient.get<SpreadsheetArtifactState>(emptyInit.snapshot.sessionId))!.state.sheets[0].cells.Z1).toBeUndefined();
+      }
+
+      // 7. sheet.* error codes
+      for (const [op, message] of [
+        [{ type: "sheet.rename", sheetId: "sheet-1", name: "   " }, "Sheet name is required."],
+        [{ type: "sheet.delete", sheetId: "sheet-1" }, "Workbook must retain at least one sheet."],
+        [{ type: "sheet.reorder", order: "bad" }, "sheet.reorder requires an order array."],
+      ] as Array<[Record<string, unknown> & { type: string }, string]>) {
+        await expect(
+          artifactSessionClient.applyOps(emptyInit.snapshot.sessionId, [op]),
+        ).rejects.toMatchObject({
+          code: "ERR_INVALID_OP",
+          message,
+        });
+      }
+    } finally {
+      await artifactSessionClient.close(emptyInit.snapshot.sessionId);
+      await artifactSessionClient.close(partialInit.snapshot.sessionId);
+      await artifactSessionClient.close(anchored.snapshot.sessionId);
+    }
+  });
 });

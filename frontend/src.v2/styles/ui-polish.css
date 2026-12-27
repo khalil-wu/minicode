@@ -947,7 +947,12 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   background: var(--menu-background-color, color-mix(in oklab, var(--codex-surface-elevated-secondary) 90%, transparent));
   -webkit-backdrop-filter: var(--menu-backdrop-filter, blur(8px));
   backdrop-filter: var(--menu-backdrop-filter, blur(8px));
-  box-shadow: 0 0 0 .5px var(--codex-border-default), var(--codex-shadow-xl);
+  /* webview.asar v26.1218.51550: c1686baad7bb.css@92936,102528,256858,38154.
+     Default --menu-shadow to --codex-model-picker-overlay-shadow (single .5px ring,
+     inset in dark mode + --shadow-xl) so dropdown, queued, conversation, and prompt
+     history surfaces match upstream --menu-box-shadow and respect load order. */
+  --menu-shadow: var(--codex-model-picker-overlay-shadow);
+  box-shadow: var(--menu-shadow);
 }
 
 .mc-dropdown-menu:not(.composer-add-menu) :where(button, [role="option"]),

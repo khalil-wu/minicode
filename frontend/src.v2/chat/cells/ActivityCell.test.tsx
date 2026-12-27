@@ -1983,6 +1983,52 @@ describe("ActivityCell", () => {
       }
     });
 
+    it("caches thumbnail button ref callbacks per entry id across re-renders and prunes removed entries", async () => {
+      const readReactRef = (element: HTMLButtonElement) => {
+        const fiberKey = Object.keys(element).find((key) => key.startsWith("__reactFiber$"));
+        if (!fiberKey) throw new Error("Expected React fiber key on thumbnail button");
+        return (element as unknown as Record<string, { ref?: unknown }>)[fiberKey].ref;
+      };
+      const first = makeImageRecord("first", { sourceUrl: imageSourceA });
+      const second = makeImageRecord("second", { sourceUrl: imageSourceB });
+      const view = render(<ActivityCell conversationId="conv-image-view" cell={makeImageCell([first, second])} />);
+      await loadGallery(view.container);
+      const [firstBtnInitial, secondBtnInitial] = [...view.container.querySelectorAll<HTMLButtonElement>("button.activity-cell-image-view-button")];
+      const firstRefInitial = readReactRef(firstBtnInitial);
+      const secondRefInitial = readReactRef(secondBtnInitial);
+      expect(typeof firstRefInitial).toBe("function");
+      expect(typeof secondRefInitial).toBe("function");
+      expect(firstRefInitial).not.toBe(secondRefInitial);
+
+      // Re-rendering with fresh record/cell references must reuse the cached per-id callbacks
+      view.rerender(<ActivityCell conversationId="conv-image-view" cell={makeImageCell([{ ...first }, { ...second }])} />);
+      const [firstBtnRerendered, secondBtnRerendered] = [...view.container.querySelectorAll<HTMLButtonElement>("button.activity-cell-image-view-button")];
+      expect(firstBtnRerendered).toBe(firstBtnInitial);
+      expect(secondBtnRerendered).toBe(secondBtnInitial);
+      expect(readReactRef(firstBtnRerendered)).toBe(firstRefInitial);
+      expect(readReactRef(secondBtnRerendered)).toBe(secondRefInitial);
+
+      // Open preview, re-render while open, remove the opened entry -> focus still restores to surviving sibling
+      firstBtnRerendered.focus();
+      fireEvent.click(firstBtnRerendered);
+      await screen.findByRole("dialog", { name: "图片预览" });
+      view.rerender(<ActivityCell conversationId="conv-image-view" cell={makeImageCell([{ ...first }, { ...second }])} />);
+      expect(readReactRef(firstBtnRerendered)).toBe(firstRefInitial);
+      expect(readReactRef(secondBtnRerendered)).toBe(secondRefInitial);
+
+      view.rerender(<ActivityCell conversationId="conv-image-view" cell={makeImageCell([{ ...second }])} />);
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "图片预览" })).toBeNull());
+      const survivingSecondBtn = view.container.querySelector<HTMLButtonElement>("button.activity-cell-image-view-button")!;
+      await waitFor(() => expect(document.activeElement).toBe(survivingSecondBtn));
+      expect(readReactRef(survivingSecondBtn)).toBe(secondRefInitial);
+
+      // Re-adding the removed entry allocates a fresh callback (confirming the old entry was pruned)
+      view.rerender(<ActivityCell conversationId="conv-image-view" cell={makeImageCell([{ ...first }, { ...second }])} />);
+      const [firstBtnReadded, secondBtnReadded] = [...view.container.querySelectorAll<HTMLButtonElement>("button.activity-cell-image-view-button")];
+      expect(readReactRef(secondBtnReadded)).toBe(secondRefInitial);
+      expect(readReactRef(firstBtnReadded)).not.toBe(firstRefInitial);
+    });
+
     it("keeps a user's closed choice across source changes, a late running record, its completion, and a remount", async () => {
       const readingPreferences = new Map<string, unknown>();
       const first = makeImageRecord("first");

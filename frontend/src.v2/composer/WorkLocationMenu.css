@@ -85,10 +85,15 @@
   color: var(--work-location-text);
   font: 430 16px / 24px var(--work-location-font);
   letter-spacing: normal;
-  box-shadow: 0 0 0 .5px var(--work-location-border), 0 0 0 .5px var(--work-location-border), 0 8px 16px -4px #0000001f;
+  /* webview.asar v26.1218.51550: c1686baad7bb.css@92936,102528,256858,38154 paints a
+     single .5px ring (inset in dark mode) plus --shadow-xl. */
+  box-shadow: 0 0 0 .5px var(--work-location-border), 0 8px 16px -4px #0000001f;
   backdrop-filter: blur(8px);
   overflow: auto;
   outline: none;
+}
+:where([data-theme="dark"]) .work-location-menu {
+  box-shadow: inset 0 0 0 .5px var(--work-location-border), 0 8px 16px -4px #0000001f;
 }
 .work-location-menu * { box-sizing: border-box; }
 .work-location-search,

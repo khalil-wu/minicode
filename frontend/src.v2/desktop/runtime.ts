@@ -1381,6 +1381,9 @@ export interface SpreadsheetChartRecord {
   series: Array<{ name?: string; label?: string; value?: number; values?: number[]; x?: number; y?: number; color?: string }>;
   position: { x: number; y: number; width: number; height: number };
   options?: Record<string, unknown>;
+  sourceAnchor?: Record<string, unknown>;
+  _clock?: number;
+  _actor?: string;
 }
 
 export interface SpreadsheetObjectRecord {
@@ -1393,6 +1396,9 @@ export interface SpreadsheetObjectRecord {
   checked?: boolean;
   linkedCell?: string | null;
   position: { x: number; y: number; width: number; height: number };
+  sourceAnchor?: Record<string, unknown>;
+  _clock?: number;
+  _actor?: string;
 }
 
 export interface SpreadsheetSheetRecord {

@@ -194,7 +194,7 @@ describe("desktop remote connection controls", () => {
     const input = screen.getByLabelText("显示名称") as HTMLInputElement;
     fireEvent.change(input, { target: { value: "保留焦点" } });
     const trigger = screen.getByRole("button", { name: "更改连接颜色" });
-    trigger.focus();
+    act(() => trigger.focus());
     fireEvent.click(trigger);
     fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     expect(screen.queryByRole("dialog", { name: "连接颜色" })).toBeNull();
@@ -210,7 +210,7 @@ describe("desktop remote connection controls", () => {
     fireEvent.click(await screen.findByRole("button", { name: "手动添加" }));
     const trigger = screen.getByRole("button", { name: "更改连接颜色" });
     expect(trigger.getAttribute("aria-haspopup")).toBe("dialog");
-    trigger.focus();
+    act(() => trigger.focus());
     fireEvent.click(trigger);
     const picker = screen.getByRole("dialog", { name: "连接颜色" });
     expect(trigger.getAttribute("aria-controls")).toBe(picker.id);

@@ -4,11 +4,14 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 
 const {
+  normalizeLoopbackCdpEndpoint,
   isPrivateOrLocalBrowserHost,
   assessBrowserNavigationPolicy,
+  discoverChromeCdp,
   navigateChromeTarget,
   validateWebSocketDebuggerUrl,
 } = require("./cdp-bridge");
+const { parseStrictIpv4Octets, isLoopbackHost } = require("./managed-network-policy");
 
 test("browser navigation policy marks public targets as safe to navigate", () => {
   assert.deepEqual(assessBrowserNavigationPolicy("example.com/docs"), {
@@ -228,5 +231,88 @@ test("CDP discovery accepts only same-host loopback websocket targets", () => {
     ["ws://[::ffff:sub.localhost]:9222/devtools/page-1", "http://localhost:9222"],
   ]) {
     assert.equal(validateWebSocketDebuggerUrl(wsUrl, ep), "", `expected rejection for ${wsUrl}`);
+  }
+});
+
+test("normalizeLoopbackCdpEndpoint reuses isLoopbackHost and keeps ::ffff:0:0/96 fail-closed in navigation policy", async () => {
+  // Defaults and bare host:port inputs
+  assert.equal(normalizeLoopbackCdpEndpoint(""), "http://127.0.0.1:9222");
+  assert.equal(normalizeLoopbackCdpEndpoint(undefined), "http://127.0.0.1:9222");
+  assert.equal(normalizeLoopbackCdpEndpoint("127.0.0.1"), "http://127.0.0.1:9222");
+  assert.equal(normalizeLoopbackCdpEndpoint("127.0.0.2:9333"), "http://127.0.0.2:9333");
+
+  // Batch 33: valid loopback forms via managed-network-policy isLoopbackHost
+  assert.equal(normalizeLoopbackCdpEndpoint("http://127.0.0.2:9222"), "http://127.0.0.2:9222");
+  assert.equal(normalizeLoopbackCdpEndpoint("http://[::ffff:127.0.0.1]:9222"), "http://[::ffff:7f00:1]:9222");
+  assert.equal(normalizeLoopbackCdpEndpoint("http://[0:0::ffff:127.0.0.1]:9222"), "http://[::ffff:7f00:1]:9222");
+  assert.equal(normalizeLoopbackCdpEndpoint("http://foo.localhost:9222"), "http://foo.localhost:9222");
+  assert.equal(normalizeLoopbackCdpEndpoint("http://localhost.:9222"), "http://localhost.:9222");
+  assert.equal(normalizeLoopbackCdpEndpoint("http://[0:0::1]:9222"), "http://[::1]:9222");
+  assert.equal(normalizeLoopbackCdpEndpoint("http://[0:0:0:0:0:0:0:1]:9222"), "http://[::1]:9222");
+
+  // WHATWG URL canonicalizes leading-zero/octal IPv4 to strict dotted-quad before isLoopbackHost;
+  // raw non-URL helpers strictly reject leading-zero IPv4.
+  assert.equal(normalizeLoopbackCdpEndpoint("http://127.0.0.01:9222"), "http://127.0.0.1:9222");
+  assert.equal(normalizeLoopbackCdpEndpoint("http://0177.0.0.1:9222"), "http://127.0.0.1:9222");
+  for (const leadingZero of ["127.0.0.01", "0177.0.0.1"]) {
+    assert.equal(parseStrictIpv4Octets(leadingZero), null, `parseStrictIpv4Octets must reject ${leadingZero}`);
+    assert.equal(isLoopbackHost(leadingZero), false, `isLoopbackHost must reject ${leadingZero}`);
+    assert.equal(isPrivateOrLocalBrowserHost(leadingZero), false, `isPrivateOrLocalBrowserHost must reject ${leadingZero}`);
+  }
+
+  // Non-loopback, unspecified, deprecated ::/96 IPv4-compatible, non-loopback mapped IPv6, and spoofed suffixes rejected
+  for (const rejected of [
+    "http://[::ffff:8.8.8.8]:9222",
+    "http://[::ffff:169.254.169.254]:9222",
+    "http://[::ffff:0.0.0.0]:9222",
+    "http://[::127.0.0.1]:9222",
+    "http://[::7f00:1]:9222",
+    "http://0.0.0.0:9222",
+    "http://[::]:9222",
+    "http://192.168.1.1:9222",
+    "http://localhost.localdomain:9222",
+    "http://evil.localhost.com:9222",
+  ]) {
+    assert.throws(
+      () => normalizeLoopbackCdpEndpoint(rejected),
+      /must be local/,
+      `expected local-only rejection for ${rejected}`,
+    );
+  }
+  assert.throws(() => normalizeLoopbackCdpEndpoint("https://127.0.0.1:9222"), /must use http:\/\//);
+  assert.throws(() => normalizeLoopbackCdpEndpoint("ws://127.0.0.1:9222"), /must use http:\/\//);
+  assert.throws(() => normalizeLoopbackCdpEndpoint("http://[::1%25lo0]:9222"), /Invalid Chrome DevTools endpoint/);
+  assert.throws(() => normalizeLoopbackCdpEndpoint("http://[::ffff:sub.localhost]:9222"), /Invalid Chrome DevTools endpoint/);
+
+  // ::ffff:8.8.8.8 remains fail-closed in navigation policy while rejected as a CDP discovery endpoint
+  assert.equal(isPrivateOrLocalBrowserHost("::ffff:8.8.8.8"), true);
+  assert.equal(isPrivateOrLocalBrowserHost("[::ffff:808:808]"), true);
+  assert.equal(assessBrowserNavigationPolicy("http://[::ffff:8.8.8.8]").requiresPrivateNetworkApproval, true);
+  assert.equal(validateWebSocketDebuggerUrl("ws://[::ffff:8.8.8.8]:9222/devtools/page-1", "http://[::ffff:8.8.8.8]:9222"), "");
+
+  // End-to-end discoverChromeCdp uses upgraded normalizeLoopbackCdpEndpoint
+  const originalFetch = global.fetch;
+  const requestedUrls = [];
+  global.fetch = async (url) => {
+    requestedUrls.push(String(url));
+    return {
+      ok: true,
+      json: async () => String(url).endsWith("/json/version") ? { Browser: "fixture" } : [],
+    };
+  };
+  try {
+    const res = await discoverChromeCdp("http://[0:0::1]:9222");
+    assert.equal(res.status, "connected");
+    assert.equal(res.endpoint, "http://[::1]:9222");
+    const mappedRes = await discoverChromeCdp("http://[::ffff:127.0.0.1]:9222");
+    assert.equal(mappedRes.status, "connected");
+    assert.equal(mappedRes.endpoint, "http://[::ffff:7f00:1]:9222");
+    const subRes = await discoverChromeCdp("http://foo.localhost:9222");
+    assert.equal(subRes.status, "connected");
+    assert.equal(subRes.endpoint, "http://foo.localhost:9222");
+    await assert.rejects(() => discoverChromeCdp("http://[::ffff:8.8.8.8]:9222"), /must be local/);
+    assert.equal(requestedUrls.some((u) => u.includes("808:808") || u.includes("8.8.8.8")), false);
+  } finally {
+    global.fetch = originalFetch;
   }
 });
