@@ -43,7 +43,7 @@ export class OrdinaryVisualizationRegistry {
   private fullscreenRequest: { sandboxId: string; sequence: number } | null = null;
   private fullscreenSequence = 0;
 
-  constructor(private createId = () => `codex-inline-visualization-${visualizationScopeHash(crypto.randomUUID())}`) {}
+  constructor(private createId = () => `visualization-${visualizationScopeHash(crypto.randomUUID())}`) {}
 
   getSnapshot = () => this.ids;
   subscribe = (listener: () => void) => {

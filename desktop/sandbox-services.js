@@ -246,7 +246,9 @@ function visualizationScopeHash(value) {
   return hash.toString(16).padStart(16, "0").slice(0, 16);
 }
 
-// Upstream app.asar:.vite/build/early-bootstrap-601-123723b3f74b8be0.js @3307526
+// Upstream app.asar:.vite/build/early-bootstrap-601-123723b3f74b8be0.js @3295576 (ePe), @3307526 (copyDashboardChart)
+const VISUALIZATION_SANDBOX_ID_RE = /^(?:local-network-)?visualization-[0-9a-f]{16}$/;
+const VISUALIZATION_HOST_RE = /^codex-inline-visualization-[0-9a-f]{16}$/;
 const MAX_DASHBOARD_CHART_BYTES = 0x1000000;
 const MAX_DASHBOARD_CHART_DIMENSION = 8192;
 const MAX_DASHBOARD_CHART_PIXELS = 0x1000000;
@@ -767,32 +769,49 @@ function createSandboxServices({
       && activation.initId === initId && clock() - activation.at <= 5000;
   }
 
-  /** Upstream app.asar:.vite/build/early-bootstrap-601-123723b3f74b8be0.js @3307526 */
-  function copyDashboardChart(ownerId, identity, bytes) {
-    if (!identity || typeof identity !== "object") return false;
-    const { sandboxId, initId } = identity;
-    if (![sandboxId, initId].every(value => typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value))) {
+  const isVisualizationSubframeUrlAllowed = (surface, parsed) => {
+    if (!parsed) return false;
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return true;
+    if (surface.disableNetwork === true) return false;
+    if (isManagedBlockedUrl(parsed.href, resolveManagedBlockedHosts())) return false;
+    if (isLoopbackHost(parsed.hostname) || isPrivateNetworkHost(parsed.hostname)) return false;
+    if (surface.allowedOrigins !== null && Array.isArray(surface.allowedOrigins)
+      && !isOriginAllowedByList(parsed, surface.allowedOrigins)) {
       return false;
     }
+    return true;
+  };
+
+  /** Upstream app.asar:.vite/build/early-bootstrap-601-123723b3f74b8be0.js @3295576 (ePe), @3307526 (copyDashboardChart), @3308152 (ePo) */
+  function verifyTrustedVisualizationGuest(ownerId, identity) {
+    if (!identity || typeof identity !== "object") return null;
+    const { sandboxId, initId } = identity;
+    if (typeof sandboxId !== "string" || !VISUALIZATION_SANDBOX_ID_RE.test(sandboxId)) return null;
+    if (typeof initId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(initId)) return null;
     const bound = [...guests.values()].find(entry => entry.surface.kind === "visualization"
       && entry.owner.id === ownerId && entry.surface.sandboxId === sandboxId && entry.surface.initId === initId);
-    if (!bound || !surfaces.has(bound.surface.id)) return false;
-    if (bound.owner.isDestroyed?.() || bound.guest.isDestroyed?.()) return false;
-    let surfaceUrl;
-    try { surfaceUrl = new URL(bound.surface.src); } catch { return false; }
-    if (surfaceUrl.protocol !== `${VISUALIZATION_SCHEME}:`
-      || !/^codex-inline-visualization-[0-9a-f]{16}$/.test(surfaceUrl.hostname)) {
-      return false;
-    }
+    if (!bound || !surfaces.has(bound.surface.id)) return null;
+    if (bound.owner.isDestroyed?.() || bound.guest.isDestroyed?.()) return null;
     const currentUrl = typeof bound.guest.getURL === "function" ? bound.guest.getURL() : "";
-    if (currentUrl) {
-      try {
-        if (new URL(currentUrl).origin !== bound.surface.origin) return false;
-      } catch {
-        return false;
-      }
+    const parsed = safeParseUrl(currentUrl);
+    if (!parsed || parsed.protocol !== `${VISUALIZATION_SCHEME}:` || originOf(parsed) !== bound.surface.origin
+      || !VISUALIZATION_HOST_RE.test(parsed.hostname) || parsed.pathname !== "/"
+      || parsed.port !== "" || parsed.username !== "" || parsed.password !== ""
+      || parsed.searchParams.get("app") !== "skybridge") {
+      return null;
     }
-    if (!consumeUserGesture(ownerId, { sandboxId, initId })) return false;
+    const hashParams = new URLSearchParams(parsed.hash.replace(/^#/, ""));
+    if (hashParams.get("sandboxId") !== sandboxId || hashParams.get("initId") !== initId) {
+      return null;
+    }
+    return bound;
+  }
+
+  /** Upstream app.asar:.vite/build/early-bootstrap-601-123723b3f74b8be0.js @3307526 */
+  function copyDashboardChart(ownerId, identity, bytes) {
+    const bound = verifyTrustedVisualizationGuest(ownerId, identity);
+    if (!bound) return false;
+    if (!consumeUserGesture(ownerId, { sandboxId: identity.sandboxId, initId: identity.initId })) return false;
     const isUint8Array = bytes instanceof Uint8Array
       || (ArrayBuffer.isView(bytes) && Object.prototype.toString.call(bytes) === "[object Uint8Array]");
     if (!isUint8Array || bytes.byteLength < 24 || bytes.byteLength > MAX_DASHBOARD_CHART_BYTES) {
@@ -866,6 +885,7 @@ function createSandboxServices({
       preferences.sandbox = true;
       preferences.webviewTag = false;
       preferences.webSecurity = true;
+      preferences.plugins = false;
       preferences.allowRunningInsecureContent = false;
       preferences.disableDialogs = true;
     };
@@ -1054,8 +1074,8 @@ function createSandboxServices({
         const protocol = parsed?.protocol;
         let allowed = event.isMainFrame ? sameDocument(surface.src, event.url)
           : protocol !== undefined && ["about:", "blob:", "data:", "http:", "https:"].includes(protocol);
-        if (allowed && !event.isMainFrame && surface.kind === "visualization" && (protocol === "http:" || protocol === "https:")) {
-          if (isLoopbackHost(parsed.hostname) || isPrivateNetworkHost(parsed.hostname)) allowed = false;
+        if (allowed && !event.isMainFrame && surface.kind === "visualization") {
+          allowed = isVisualizationSubframeUrlAllowed(surface, parsed);
         }
         if (!allowed) event.preventDefault();
       });
@@ -1065,8 +1085,8 @@ function createSandboxServices({
         const protocol = parsed?.protocol;
         let allowed = event.isMainFrame ? sameDocument(surface.src, url)
           : protocol !== undefined && ["about:", "blob:", "data:", "http:", "https:"].includes(protocol);
-        if (allowed && !event.isMainFrame && surface.kind === "visualization" && (protocol === "http:" || protocol === "https:")) {
-          if (isLoopbackHost(parsed.hostname) || isPrivateNetworkHost(parsed.hostname)) allowed = false;
+        if (allowed && !event.isMainFrame && surface.kind === "visualization") {
+          allowed = isVisualizationSubframeUrlAllowed(surface, parsed);
         }
         if (!allowed) event.preventDefault();
       });
