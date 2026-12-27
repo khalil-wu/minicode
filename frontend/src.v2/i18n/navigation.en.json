@@ -47,7 +47,7 @@
   "无法删除工作树。": "Could not delete worktree.",
   "工作树设置": "Worktrees settings",
   "工作树根目录": "Worktree root",
-  "MiniCode 创建托管工作树的目录。留空则使用默认位置。": "Directory where MiniCode creates managed worktrees. Leave blank to use the default location.",
+  "留空以使用默认位置": "Leave blank to use the default location",
   "自动删除旧工作树": "Automatically delete old worktrees",
   "先保存一份恢复快照": "Saves a recovery snapshot first",
   "关于恢复快照": "About recovery snapshots",

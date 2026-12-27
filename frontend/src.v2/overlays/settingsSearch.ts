@@ -350,7 +350,7 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
   ...options("hooks", [["钩子", "管理来自配置和已启用插件的生命周期钩子。", "hooks lifecycle trusted command"]]),
   ...Object.values(STORAGE_SETTINGS),
   ...options("worktrees", [
-    ["工作树根目录", "MiniCode 创建托管工作树的目录。留空则使用默认位置。", "worktree root 文件夹"],
+    ["工作树根目录", "留空以使用默认位置", "worktree root 文件夹"],
     ["自动删除旧工作树", "先保存一份恢复快照", "worktree cleanup prune snapshot"],
     ["保留的工作树数量", "较旧的工作树会自动删除。已置顶或进行中的聊天所用的工作树会保留。", "worktree keep count retention cleanup"],
   ]),
