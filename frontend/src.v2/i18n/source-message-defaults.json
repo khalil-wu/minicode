@@ -542,6 +542,7 @@
   "localConversation.syncSetup.noBranches": "No branches found",
   "localConversation.userInputRequest.noAnswer": "No answer provided",
   "localConversation.userStopped": "You stopped",
+  "localConversation.working": "Working",
   "localConversation.workingFor": "Working for {time}",
   "localConversationPage.createPullRequestAuthGh": "Authenticate GitHub CLI: run `gh auth login`",
   "localConversationPage.createPullRequestInstallGh": "Install GitHub CLI (gh) to create PRs",

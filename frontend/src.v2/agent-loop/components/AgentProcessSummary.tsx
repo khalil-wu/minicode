@@ -30,9 +30,12 @@ export function AgentProcessSummary({
   const statusId = useId();
   const isEn = locale === "en-US";
   const running = status === "running";
-  const now = useSharedSecondTick(running && startedAt !== undefined);
+  const liveStart = running && typeof startedAt === "number" && Number.isFinite(startedAt) ? startedAt : null;
+  const now = useSharedSecondTick(liveStart !== null);
+  // XSEO waits for a live start time even if a checkpoint included an elapsed duration.
+  const elapsedMs = running ? (liveStart === null ? null : now - liveStart) : durationMs;
   const durationLabel = formatElapsedSeconds(
-    running && startedAt !== undefined ? Math.max(0, now - startedAt) : durationMs,
+    elapsedMs,
     locale,
     !running && status !== "partial" && status !== "interrupted" && status !== "paused" && status !== "unknown",
   );
@@ -40,7 +43,7 @@ export function AgentProcessSummary({
   const displayLabel = running
     ? durationLabel
       ? formatMessage({ id: "localConversation.workingFor" }, { time: durationLabel })
-      : t("agent.working")
+      : formatMessage({ id: "localConversation.working" })
     : status === "stopped"
       ? durationLabel
         ? t("你在 {duration} 后停止了", { duration: durationLabel })

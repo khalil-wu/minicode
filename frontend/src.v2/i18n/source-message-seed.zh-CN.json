@@ -542,6 +542,7 @@
   "localConversation.syncSetup.noBranches": "找不到分支",
   "localConversation.userInputRequest.noAnswer": "未提供答案",
   "localConversation.userStopped": "你已停止",
+  "localConversation.working": "处理中",
   "localConversation.workingFor": "处理中，已用时 {time}",
   "localConversationPage.createPullRequestAuthGh": "验证 GitHub CLI：运行“gh auth login”",
   "localConversationPage.createPullRequestInstallGh": "安装 GitHub CLI (gh) 以创建 PR",
