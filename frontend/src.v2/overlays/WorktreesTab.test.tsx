@@ -205,7 +205,7 @@ it("labels retain count cleanly, saves keep_count updates, and shows snapshot sc
     const infoButton = screen.getByRole("button", { name: "关于恢复快照" });
     fireEvent.click(infoButton);
     const tip = await screen.findByRole("tooltip");
-    expect(tip.textContent).toContain("在原仓库中保存本地提交和当前文件更改");
+    expect(tip.textContent).toContain("将本地提交和当前的文件更改保存在原始代码仓库中，以便你恢复工作树。被忽略的文件和仅存在于暂存区的更改可能会丢失。");
     expect(autoCleanupSwitch.getAttribute("aria-checked")).toBe("true");
     expect(mocks.fetch.mock.calls.filter(([, init]) => init?.method === "PUT" && "auto_cleanup_enabled" in JSON.parse(String(init.body)))).toHaveLength(0);
 
@@ -394,7 +394,7 @@ it("FE-WORKTREE-INVENTORY-ROW-STRUCTURE & FE-WORKTREE-KNOWN-CHAT-SWITCH-BYPASSES
 it("FE-WORKTREE-PINNED-PROTECTION-HINT: localizes pinned and every protection reason without exposing raw enum codes, keeps button focusable via aria-disabled, and blocks delete POST", async () => {
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   const protectedCases = [
-    { reason: "pinned", zh: "已置顶的聊天会阻止此工作树被删除", en: "A pinned chat keeps this worktree from being deleted" },
+    { reason: "pinned", zh: "要手动删除工作树，请先取消置顶此聊天。自动清理仍然适用。", en: "Unpin this chat to delete the worktree manually. Automatic cleanup still applies." },
     { reason: "repository_not_trusted", zh: "原仓库尚未受信任，无法删除此工作树", en: "The repository must be trusted before this worktree can be deleted" },
     { reason: "loaded_or_running_conversation", zh: "有正在打开或运行中的聊天正在使用此工作树", en: "An open or running chat is using this worktree" },
     { reason: "loaded_workspace", zh: "当前工作区正在使用此工作树", en: "The active workspace is using this worktree" },
@@ -420,7 +420,7 @@ it("FE-WORKTREE-PINNED-PROTECTION-HINT: localizes pinned and every protection re
     const pinnedChatBtn = within(pinnedRow).getByRole("button", { name: "Pinned chat" });
     const descId = pinnedChatBtn.getAttribute("aria-describedby");
     expect(descId).toBeTruthy();
-    expect(document.getElementById(descId!)?.textContent).toBe("已置顶的聊天会阻止此工作树被删除");
+    expect(document.getElementById(descId!)?.textContent).toBe("要手动删除工作树，请先取消置顶此聊天。自动清理仍然适用。");
 
     for (const entry of protectedCases) {
       const row = screen.getByRole("group", { name: `/wt/${entry.reason}` });

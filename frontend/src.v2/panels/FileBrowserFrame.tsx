@@ -96,10 +96,11 @@ export function OpenFileEmptyState() {
 }
 
 export function FileBrowserControls({ onSearch }: { onSearch: () => void }) {
-  const { t } = useI18n();
+  const { t, formatMessage } = useI18n();
   const [menuAnchor, setMenuAnchor] = useState<HTMLButtonElement | null>(null);
   const inlineSearch = useRef<HTMLButtonElement>(null);
   const searchLabel = t("files.search.title");
+  const fileActionsLabel = formatMessage({ id: "fileTabTopBar.fileActions" });
 
   useLayoutEffect(() => {
     if (!menuAnchor) return;
@@ -115,11 +116,11 @@ export function FileBrowserControls({ onSearch }: { onSearch: () => void }) {
 
   return <>
     <Tip content={searchLabel}><button ref={inlineSearch} type="button" className="mc-file-browser-control-inline" aria-label={searchLabel} onMouseDown={event => event.preventDefault()} onClick={onSearch}><Search size={16} /></button></Tip>
-    <Tip content={t("文件控件")}><button type="button" className="mc-file-browser-control-overflow" aria-label={t("文件控件")} aria-haspopup="menu" aria-expanded={Boolean(menuAnchor)} onMouseDown={event => event.preventDefault()} onClick={event => {
+    <Tip content={fileActionsLabel}><button type="button" className="mc-file-browser-control-overflow" aria-label={fileActionsLabel} aria-haspopup="menu" aria-expanded={Boolean(menuAnchor)} onMouseDown={event => event.preventDefault()} onClick={event => {
       if (menuAnchor) event.currentTarget.focus({ preventScroll: true });
       setMenuAnchor(menuAnchor ? null : event.currentTarget);
     }}><MoreHorizontal size={16} /></button></Tip>
-    {menuAnchor && <ContextMenu position={{ x: 0, y: 0 }} anchor={menuAnchor} returnFocusTo={menuAnchor} ariaLabel={t("文件控件")} onClose={() => setMenuAnchor(null)} items={[
+    {menuAnchor && <ContextMenu position={{ x: 0, y: 0 }} anchor={menuAnchor} returnFocusTo={menuAnchor} ariaLabel={fileActionsLabel} onClose={() => setMenuAnchor(null)} items={[
       { label: searchLabel, icon: <Search size={16} />, onClick: onSearch },
     ]} />}
   </>;

@@ -28,7 +28,6 @@
   "此操作被视为高风险，需要明确授权": "Requires explicit authorization because this action is considered high risk",
   "本轮操作已被自动审查终止": "Turn ended by Auto-review",
   "任务中断详情": "Task interruption details",
-  "因多次被驳回，自动审查已停止本轮操作。请添加更多上下文或选择其他权限模式以继续。": "Auto-review stopped this turn after repeated denials. Add more context or choose a different permission mode to continue.",
   "已记录批准": "Approval recorded",
   "无法记录自动审核批准": "Could not record auto-review approval",
   "批准后允许的操作": "What approval allows",
