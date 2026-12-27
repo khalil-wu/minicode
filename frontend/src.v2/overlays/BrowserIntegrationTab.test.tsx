@@ -106,8 +106,11 @@ it("renders the committed download directory and saves the native download promp
 
 it("uses browser control and the observed settings rows without the old download-policy panel", async () => {
   render(<BrowserIntegrationTab />);
-  const control = await screen.findByRole("switch", { name: "让 MiniCode 控制内置浏览器" });
+  const control = await screen.findByRole("switch", { name: "允许 MiniCode 控制内置浏览器" });
   expect(control.getAttribute("aria-checked")).toBe("true");
+  expect(screen.getByText("清除应用内浏览器中的浏览历史记录、网站数据、缓存和下载历史记录")).toBeTruthy();
+  expect(screen.getByText("浏览历史记录")).toBeTruthy();
+  expect(screen.getByText("查看和管理在内置浏览器中访问过的页面")).toBeTruthy();
   expect(screen.queryByText("高级")).toBeNull();
   expect(screen.queryByLabelText("浏览器下载策略")).toBeNull();
   fireEvent.click(control);
@@ -119,19 +122,19 @@ it("reflects a committed setting from another window without losing it to an old
   settings.mockReturnValueOnce(new Promise(resolve => { finishSettings = resolve; }));
   render(<BrowserIntegrationTab />);
   act(() => { for (const listener of settingsListeners) listener(embeddedBrowserSettingsSnapshot({ browserEnabled: false, deviceToolbarAlwaysOnNewTabs: true })); });
-  expect(screen.getByRole("switch", { name: "让 MiniCode 控制内置浏览器" }).getAttribute("aria-checked")).toBe("false");
+  expect(screen.getByRole("switch", { name: "允许 MiniCode 控制内置浏览器" }).getAttribute("aria-checked")).toBe("false");
   await act(async () => finishSettings(embeddedBrowserSettings()));
-  expect(screen.getByRole("switch", { name: "让 MiniCode 控制内置浏览器" }).getAttribute("aria-checked")).toBe("false");
+  expect(screen.getByRole("switch", { name: "允许 MiniCode 控制内置浏览器" }).getAttribute("aria-checked")).toBe("false");
 });
 
 it("keeps a newer committed window setting when its own delayed write settles", async () => {
   let settle!: (settings: unknown) => void;
   update.mockReturnValueOnce(new Promise(resolve => { settle = resolve; }));
   render(<BrowserIntegrationTab />);
-  fireEvent.click(await screen.findByRole("switch", { name: "让 MiniCode 控制内置浏览器" }));
+  fireEvent.click(await screen.findByRole("switch", { name: "允许 MiniCode 控制内置浏览器" }));
   act(() => { for (const listener of settingsListeners) listener(embeddedBrowserSettingsSnapshot()); });
   await act(async () => settle(embeddedBrowserSettings({ browserEnabled: false })));
-  expect(screen.getByRole("switch", { name: "让 MiniCode 控制内置浏览器" }).getAttribute("aria-checked")).toBe("true");
+  expect(screen.getByRole("switch", { name: "允许 MiniCode 控制内置浏览器" }).getAttribute("aria-checked")).toBe("true");
 });
 
 it("retains the committed browser control state when persistence fails and shows a localized error", async () => {
@@ -139,11 +142,11 @@ it("retains the committed browser control state when persistence fails and shows
   update.mockRejectedValueOnce(new Error("EISDIR: illegal operation on a directory, rename '/tmp/browser-settings.json'"));
   try {
     render(<BrowserIntegrationTab />);
-    fireEvent.click(await screen.findByRole("switch", { name: "让 MiniCode 控制内置浏览器" }));
+    fireEvent.click(await screen.findByRole("switch", { name: "允许 MiniCode 控制内置浏览器" }));
     await screen.findByRole("alert");
     expect(screen.getByRole("alert").textContent).toBe("无法保存浏览器设置。");
     expect(screen.getByRole("alert").textContent).not.toMatch(/EISDIR|browser-settings\.json/);
-    expect(screen.getByRole("switch", { name: "让 MiniCode 控制内置浏览器" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("switch", { name: "允许 MiniCode 控制内置浏览器" }).getAttribute("aria-checked")).toBe("true");
     expect(errorSpy).toHaveBeenCalled();
   } finally {
     errorSpy.mockRestore();
@@ -155,7 +158,7 @@ it("does not perform browser IPC while hidden and loads global settings on activ
   const view = render(<BrowserIntegrationTab active={false} />);
   expect(settings).not.toHaveBeenCalled();
   view.rerender(<BrowserIntegrationTab active />);
-  await screen.findByRole("switch", { name: "让 MiniCode 控制内置浏览器" });
+  await screen.findByRole("switch", { name: "允许 MiniCode 控制内置浏览器" });
   expect(settings).toHaveBeenCalledWith("");
   expect(list).not.toHaveBeenCalled();
 });
@@ -324,7 +327,7 @@ it("hides the extensions entry when extensions.enabled=false and redirects legac
   useAppStore.setState({ browserSettingsSection: "extensions" });
   render(<BrowserIntegrationTab />);
   await waitFor(() => expect(useAppStore.getState().browserSettingsSection).toBe("general"));
-  expect(await screen.findByRole("switch", { name: "让 MiniCode 控制内置浏览器" })).toBeTruthy();
+  expect(await screen.findByRole("switch", { name: "允许 MiniCode 控制内置浏览器" })).toBeTruthy();
   expect(screen.queryByText("扩展程序")).toBeNull();
   expect(screen.queryByRole("button", { name: "管理扩展程序" })).toBeNull();
 });
@@ -381,17 +384,20 @@ it("FE-BROWSER-SETTINGS-SAVE-ERROR-RAW supplement: localizes all 4 browser prefe
     expect(preferenceUpdate).toHaveBeenLastCalledWith({ urlOpenTarget: "in-app-browser" }, { silent: true, rethrow: true });
 
     // 2. localUrlOpenTarget (zh-CN)
+    expect(screen.getByText("本地开发站点默认打开位置")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /^本地 URL 打开位置/ }));
     fireEvent.click(screen.getByRole("option", { name: "默认浏览器" }));
     await waitFor(() => expect(toastSpy).toHaveBeenLastCalledWith("无法保存本地 URL 打开位置", "error"));
 
     // 3. showFullUrl (zh-CN)
-    fireEvent.click(screen.getByRole("switch", { name: "显示完整网址" }));
+    expect(screen.getByText("在地址栏中显示路径、查询参数和片段")).toBeTruthy();
+    fireEvent.click(screen.getByRole("switch", { name: "显示完整 URL" }));
     await waitFor(() => expect(toastSpy).toHaveBeenLastCalledWith("无法保存完整网址设置", "error"));
 
     // 4. annotationScreenshotsMode (zh-CN)
+    expect(screen.getByText("截图可帮助 MiniCode 更好地理解和处理批注，但会增加套餐用量")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /^批注截图/ }));
-    fireEvent.click(screen.getByRole("option", { name: "仅拖选区域时" }));
+    fireEvent.click(screen.getByRole("option", { name: "仅限拖拽选中区域" }));
     await waitFor(() => expect(toastSpy).toHaveBeenLastCalledWith("无法保存批注截图偏好", "error"));
 
     // 5. Change downloads folder cancel (null) -> no error, no save; failure -> localized Codex copy

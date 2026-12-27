@@ -1994,7 +1994,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     desktopModeMock.mockReturnValue(true);
     render(<SettingsCenter />);
     fireEvent.click(screen.getByRole("button", { name: "浏览器" }));
-    fireEvent.click(await screen.findByRole("switch", { name: "让 MiniCode 控制内置浏览器" }));
+    fireEvent.click(await screen.findByRole("switch", { name: "允许 MiniCode 控制内置浏览器" }));
     await waitFor(() => expect(embeddedBrowserSetSettingsMock).toHaveBeenCalledWith({ browserEnabled: false }));
   });
 
@@ -2038,9 +2038,9 @@ describe("SettingsCenter reasoning effort visibility", () => {
     embeddedBrowserSetSettingsMock.mockRejectedValueOnce(new Error("disk failed"));
     render(<SettingsCenter />);
     fireEvent.click(screen.getByRole("button", { name: "浏览器" }));
-    fireEvent.click(await screen.findByRole("switch", { name: "让 MiniCode 控制内置浏览器" }));
+    fireEvent.click(await screen.findByRole("switch", { name: "允许 MiniCode 控制内置浏览器" }));
     await screen.findByRole("alert");
-    expect(screen.getByRole("switch", { name: "让 MiniCode 控制内置浏览器" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("switch", { name: "允许 MiniCode 控制内置浏览器" }).getAttribute("aria-checked")).toBe("true");
   });
 
   it("keeps the browser-history subpage to the desktop app that owns the history bridge", () => {

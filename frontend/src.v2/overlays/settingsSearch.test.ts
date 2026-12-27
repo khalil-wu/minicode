@@ -158,4 +158,21 @@ describe("Native Settings search destinations", () => {
     expect(rankSettingsSearchResults(panels, catalog, " \t\n ")).toEqual([]);
     expect(rankSettingsSearchResults(panels, catalog, "no-setting-matches-987654")).toEqual([]);
   });
+
+  it("matches aligned BrowserUse, Voice, and sandbox_mode descriptions from webview.asar", () => {
+    const sandbox = catalog.find(entry => entry.tab === "config" && entry.title === "沙箱模式");
+    expect(sandbox?.description).toBe("选择 MiniCode 运行命令时的权限范围");
+
+    const browser = catalog.filter(entry => entry.tab === "browser");
+    expect(browser.find(entry => entry.title === "浏览器")?.description).toBe("允许 MiniCode 控制内置浏览器");
+    expect(browser.find(entry => entry.title === "本地 URL 打开位置")?.description).toBe("本地开发站点默认打开位置");
+    expect(browser.find(entry => entry.title === "显示完整 URL")?.description).toBe("在地址栏中显示路径、查询参数和片段");
+    expect(browser.find(entry => entry.title === "浏览数据")?.description).toBe("清除应用内浏览器中的浏览历史记录、网站数据、缓存和下载历史记录");
+    expect(browser.find(entry => entry.title === "浏览历史记录")?.description).toBe("查看和管理在内置浏览器中访问过的页面");
+    expect(browser.find(entry => entry.title === "批注截图")?.description).toBe("截图可帮助 MiniCode 更好地理解和处理批注，但会增加套餐用量");
+
+    const voice = catalog.filter(entry => entry.tab === "voice");
+    expect(voice.find(entry => entry.title === "听写快捷键")?.description).toBe("按住即可进行语音输入，或连按两次启用免提模式");
+    expect(voice.find(entry => entry.title === "单击听写快捷键")?.description).toBe("按一次开始，再按一次结束");
+  });
 });

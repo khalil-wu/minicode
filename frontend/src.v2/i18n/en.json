@@ -5,7 +5,7 @@
   "推荐": "Recommended",
   "系统下载文件夹": "System Downloads folder",
   "询问下载文件的保存位置": "Ask where to save downloads",
-  "下载内置浏览器中的文件时显示保存对话框。": "Show a save dialog for downloads you start in the built-in browser",
+  "对在内置浏览器中发起的下载显示保存对话框": "Show a save dialog for downloads you start in the built-in browser",
   "{count} 条评论": "{count} comments",
   "查看 {label}": "View {label}",
   "移除所有 Diff 评论": "Remove all diff comments",
