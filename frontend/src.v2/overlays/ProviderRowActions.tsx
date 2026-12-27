@@ -60,7 +60,7 @@ function rowStatusLabel(
   const zhFallback = status === "passed"
     ? "已连接"
     : status === "failed"
-      ? "连接失败"
+      ? "未成功"
       : status === "testing"
         ? "正在检查…"
         : "未测试";

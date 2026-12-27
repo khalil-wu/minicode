@@ -75,7 +75,6 @@
   "重置全部": "Reset all",
   "选择何时在关闭窗口前提醒；关闭按钮仅在始终确认时提醒。": "Choose when to warn before closing. The close button warns only with Always.",
   "暂无已归档的聊天": "No archived chats",
-  "已释放聊天存储空间：{size}": "Chat storage freed: {size}",
   "已删除：{deleted}。已变化并跳过：{skipped}。未完成：{failed}。已释放聊天存储空间：{size}。": "Chats deleted: {deleted}. Changed chats skipped: {skipped}. Incomplete deletions: {failed}. Chat storage freed: {size}.",
   "工作空间文件夹": "Workspace folder",
   "{label}，当前：{value}": "{label}, current: {value}",

@@ -413,10 +413,10 @@ const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean
         description={formatMessage({ id: "settings.ide.language.description" })}
       >
         <SelectMenu ariaLabel={formatMessage({ id: "settings.ide.language.label" })} className="settings-select settings-select-regular" align="end" menuWidth={240} search={languagePicker.search}
-          disabled={!active} selectedLabel={languagePicker.choices.find(choice => localesEqual(choice.id, preferences.localeOverride))?.label ?? formatMessage({ id: "settings.ide.language.auto" })}
+          disabled={!active} selectedLabel={languagePicker.choices.find(choice => localesEqual(choice.id, preferences.localeOverride))?.label ?? formatMessage({ id: "settings.ide.language.autoOption" })}
           value={languagePicker.choices.find(choice => localesEqual(choice.id, preferences.localeOverride))?.id ?? preferences.localeOverride ?? "auto"}
           onValueChange={(value) => void update({ localeOverride: value === "auto" ? null : isEnglishLocale(value) ? "en-US" : value }, { silent: true, optimistic: true })}>
-          <option value="auto">{formatMessage({ id: "settings.ide.language.auto" })}</option>
+          <option value="auto">{formatMessage({ id: "settings.ide.language.autoOption" })}</option>
           {languagePicker.choices.map(choice => <option key={choice.id} value={choice.id}>{choice.label}</option>)}
         </SelectMenu>
       </SettingsRow>

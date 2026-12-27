@@ -459,8 +459,6 @@
   "imagePreviewDialog.zoomIn": "放大图片",
   "imagePreviewDialog.zoomOut": "缩小图片",
   "imageTextEditing.revertIndividualChange": "撤销此项更改",
-  "imagegen.request.nextQuestion": "下一题",
-  "imagegen.request.previousQuestion": "上一题",
   "implementPlanRequest.prompt": "实施此计划？",
   "inbox.automations.customFrequency.label": "重复",
   "inbox.automations.customInterval.ariaLabel": "重复间隔",
@@ -964,7 +962,6 @@
   "settings.hotkeySetter.capturePrompt": "按下快捷键",
   "settings.hostDropdown.title": "主机",
   "settings.ide.defaultOpenTarget.label": "默认文件打开位置",
-  "settings.ide.language.auto": "自动检测",
   "settings.ide.language.autoOption": "自动检测",
   "settings.ide.language.description": "选择菜单和控件的显示语言",
   "settings.ide.language.label": "应用语言",
@@ -1597,5 +1594,7 @@
   "settings.keyboardShortcuts.send.customTitle": "发送消息（自定义）",
   "sidebarElectron.customSections.optionsAriaLabel": "{sectionName} 的选项",
   "wham.message.modal.repoAndDiffStats.linesAdded": "+{linesAdded}",
-  "wham.message.modal.repoAndDiffStats.linesRemoved": "-{linesRemoved}"
+  "wham.message.modal.repoAndDiffStats.linesRemoved": "-{linesRemoved}",
+  "requestInputPanel.nextQuestion": "下一题",
+  "requestInputPanel.previousQuestion": "上一题"
 }
