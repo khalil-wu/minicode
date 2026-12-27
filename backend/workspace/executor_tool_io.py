@@ -232,7 +232,7 @@ async def executor_edit_file(tool, args: dict, context) -> ToolResult:
 
 async def generate_executor_tool_diff(tool_name: str, args: dict, context) -> dict | None:
     """The caller supplies its detached args copy; review never records a read hash."""
-    if tool_name not in {"write_file", "edit_file", "apply_patch", "run_command", "notebook_edit"}:
+    if tool_name not in {"write_file", "edit_file", "apply_patch", "run_command"}:
         return None
     rebased_shell_patch: str | None = None
     if tool_name == "run_command":
@@ -271,26 +271,13 @@ async def generate_executor_tool_diff(tool_name: str, args: dict, context) -> di
                 plans, expected = await plan_executor_patch(service, patch_source)
                 args["_expected_hashes"] = expected
                 return executor_changes_diff(service, plans)
-            path = service.resolve(
-                args.get("notebook_path")
-                if tool_name == "notebook_edit"
-                else (args.get("file_path") or args.get("path") or "")
-            )
+            path = service.resolve(args.get("file_path") or args.get("path") or "")
             previous = await _current_text(service, path)
             # Preserve the actual read-time guard. Reading for approval does not
             # silently bless a file the model has not read or a stale earlier read.
             args["expected_hash"] = executor_read_hash(context, path.uri) or ""
             if tool_name == "write_file":
                 updated = args["content"]
-            elif tool_name == "notebook_edit":
-                from backend.tools.notebook_tool import NotebookEditTool
-
-                if previous is None or path.suffix.lower() != ".ipynb":
-                    return None
-                prepared = NotebookEditTool()._edit_content(args, previous)
-                if isinstance(prepared, ToolResult):
-                    return None
-                updated, _action, _count = prepared
             else:
                 from backend.tools.edit_file import prepare_edit_content
 
@@ -495,34 +482,4 @@ async def executor_grep_files(tool, args, context):
             result = "\n".join(page) or "(no matches)"
             return tool._success_result(_bounded_search_output(result + _pagination_suffix(offset=offset, head_limit=limit, truncated=truncated)))
     except (OSError, ValueError, ExecutorError, SearchResourceLimitError, TimeoutError) as error:
-        return tool._error_result(str(error))
-
-
-async def executor_notebook_edit(tool, args, context):
-    from backend.atomic_io import preserve_text_line_endings
-    from backend.tools.apply_patch_parser import ChangeKind
-
-    try:
-        async with ExecutorWorkspaceService(context) as service:
-            path = service.resolve(args["notebook_path"])
-            if path.suffix.lower() != ".ipynb":
-                return tool._error_result(f"Not a notebook (.ipynb): {path.uri}")
-            async with service.mutate([path]):
-                old = await service.read_text(path)
-                validate_text_hash(old, args.get("expected_hash") or executor_read_hash(context, path.uri))
-                prepared = tool._edit_content(args, old)
-                if isinstance(prepared, ToolResult):
-                    return prepared
-                new, action, count = prepared
-                new = preserve_text_line_endings(new, old.encode("utf-8"))
-                await service.write_bytes(path, new.encode("utf-8"))
-                record_executor_file_hash(context, path.uri, text_hash(new))
-            plan = ExecutorChange(ChangeKind.UPDATE, path, path, old, new)
-            await emit_executor_change(service, plan)
-            result = tool._success_result(f"{action} in {service.display(path)} ({count} cells). content_hash: {text_hash(new)}")
-            result.runtime_metadata["committed_diff"] = executor_changes_diff(service, [plan])
-            return result
-    except FileChangedOnDiskError as error:
-        return external_change_result(tool, error)
-    except (OSError, ValueError, ExecutorError) as error:
         return tool._error_result(str(error))

@@ -10,7 +10,6 @@ from backend.permissions.context import PermissionContext, ToolExecutionContext
 from backend.sandbox.policy import FileSystemAccessMode, sandbox_policy_for_permission_context
 from backend.tools.apply_patch import ApplyPatchTool
 from backend.tools.edit_file import EditFileTool
-from backend.tools.notebook_tool import NotebookEditTool
 from backend.tools.write_file import WriteFileTool
 
 
@@ -39,18 +38,16 @@ def owner(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("root_index", range(3))
-@pytest.mark.parametrize("kind", ["write", "edit", "patch", "notebook"])
+@pytest.mark.parametrize("kind", ["write", "edit", "patch"])
 @pytest.mark.asyncio
 async def test_generic_file_tools_refuse_host_storage(owner, root_index, kind):
     _, roots, context = owner
-    target = roots[root_index] / ("receipt.ipynb" if kind == "notebook" else "receipt.txt")
+    target = roots[root_index] / "receipt.txt"
     target.write_text("original", encoding="utf-8")
     if kind == "write":
         tool, args = WriteFileTool(), {"file_path": str(target), "content": "changed"}
     elif kind == "edit":
         tool, args = EditFileTool(), {"file_path": str(target), "old_string": "original", "new_string": "changed"}
-    elif kind == "notebook":
-        tool, args = NotebookEditTool(), {"notebook_path": str(target), "new_source": "changed"}
     else:
         tool, args = ApplyPatchTool(), {"patch": f"*** Begin Patch\n*** Delete File: {target.as_posix()}\n*** End Patch"}
     result = await tool.execute(args, context)

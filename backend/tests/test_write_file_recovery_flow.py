@@ -8,7 +8,7 @@ from backend.config import AgentSettings, PermissionSettings
 from backend.llm.base import LLMAdapter, StreamEvent, StreamEventType, ToolCallEvent
 from backend.permissions.checker import PermissionChecker
 from backend.permissions.context import PermissionContext
-from backend.tools.file_tools import WriteFileTool
+from backend.tools.write_file import WriteFileTool
 from backend.tools.registry import ToolRegistry
 from backend.tools.base import PermissionLevel
 

@@ -27,7 +27,7 @@ from backend.tests.test_codex_context_window import WindowModel, run_window, win
 from backend.tests.test_context_fork_activation_chain import _connected_fork_session
 from backend.tests.test_ws_cold_connection import _release_session
 from backend.tools.context_window_tools import GetContextRemainingTool, NewContextTool
-from backend.tools.file_tools import ReadFileTool
+from backend.tools.read_file import ReadFileTool
 from backend.tools.registry import ToolRegistry
 from backend.ws.agent_runner import _commit_automatic_compaction, _project_agent_message_event
 from backend.ws.compaction_coordinator import compact_conversation
