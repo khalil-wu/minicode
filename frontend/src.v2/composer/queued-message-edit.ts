@@ -150,7 +150,7 @@ const restorePosition = async (edit: QueuedMessageEdit, messageId: string) => {
 
 const removeQueuedMessage = async (ownerId: string, message: ChatMessage) => {
   const result = await sendClientCommandAwaitResult({ type: "user_message.queue.cancel", conversation_id: ownerId,
-    message_id: message.queueMessageId!, user_message_id: message.id }, "user_message.queue.cancel", { silent: true });
+    message_id: message.queueMessageId!, user_message_id: message.id, preserve_attachments: true }, "user_message.queue.cancel", { silent: true });
   if (!commandResultSucceeded(result) || result.data?.cancelled !== true) throw new Error(result.message || "Queued message is no longer available");
 };
 
@@ -181,12 +181,12 @@ export const deleteQueuedMessage = async (
       ownerId,
       expiresAfterMs: 60_000,
       undo: async () => {
-        restoredByUndo = true;
         await restoreQueuedMessage(edit);
+        restoredByUndo = true;
       },
       redo: async () => {
-        restoredByUndo = false;
         await removeQueuedMessage(ownerId, message);
+        restoredByUndo = false;
       },
       onFinalize: () => {
         if (restoredByUndo || options?.preserveAttachments) return;
@@ -366,15 +366,6 @@ export const submitQueuedMessageEdit = async (options: SendChatMessageOptions): 
         .map((item) => String((item as Record<string, unknown>)?.artifact_id ?? (item as Record<string, unknown>)?.artifactId ?? "").trim())
         .filter(Boolean),
     );
-    for (const ref of edit.original.attachmentRefs ?? []) {
-      if (ref.artifactId && !retainedArtifactIds.has(ref.artifactId)) {
-        deleteDraftUploadedAttachment({
-          artifactId: ref.artifactId,
-          conversationId: edit.ownerId,
-          workspaceRoot: edit.workspaceRoot,
-        });
-      }
-    }
     cancelModifiedOwners.delete(edit.original);
     editUndoActions.get(edit.original)?.invalidate();
     options.onAdmission?.(result);
@@ -384,10 +375,17 @@ export const submitQueuedMessageEdit = async (options: SendChatMessageOptions): 
     if (current.queuedEdit?.original === edit.original) {
       // A newer draft typed during acceptance stays visible. Its predecessor
       // remains durable and returns when that newer draft has been consumed.
-      const empty = !current.goalMode && !current.draft && !current.attachments.length && !current.quotedMessage
-        && !current.selectedMentions.length && !current.selectedSkills.length && !readComposerDiffCommentState(commentScope(edit)).comments.length;
-      if (empty) restoreBackup(current.queuedEdit);
+      if (isOwnerDraftEmpty(current, edit)) restoreBackup(current.queuedEdit);
       else writeOwnerDraft(edit.ownerId, { ...current, queuedEdit: { ...current.queuedEdit, completed: true } });
+    }
+    for (const ref of edit.original.attachmentRefs ?? []) {
+      if (ref.artifactId && !retainedArtifactIds.has(ref.artifactId)) {
+        deleteDraftUploadedAttachment({
+          artifactId: ref.artifactId,
+          conversationId: edit.ownerId,
+          workspaceRoot: edit.workspaceRoot,
+        });
+      }
     }
     try { await restorePosition(edit, messageId); }
     catch (error) { pushToast(error instanceof Error ? error.message : String(error), "error"); }

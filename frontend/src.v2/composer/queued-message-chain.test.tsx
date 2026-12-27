@@ -22,6 +22,8 @@ import { completeRetainedInputEdit, retainFailedComposerInput, restoreRetainedCo
 import { buildContextNativeAttachments, buildContextPayload } from "./contextPayload";
 import { saveLocalUserMessageFormat } from "../chat/localUserMessageFormats";
 import { richComposerSchema } from "./rich-composer-document";
+import { Composer } from "./Composer";
+import * as websocket from "../hooks/useWebSocket";
 
 const wire = vi.hoisted(() => ({ commands: [] as ClientCommand[], toast: vi.fn(),
   onQueueAdd: null as ((command: ClientCommand) => void) | null }));
@@ -40,6 +42,7 @@ const second: ChatMessage = { id: "queued-user-two", role: "user", content: "sec
   queueState: "queued", queueMessageId: "queued-assistant-two", queuePosition: 2 };
 let queue: ChatMessage[];
 let pending: (() => void)[];
+let uploadedArtifacts: Set<string>;
 let hold = false;
 
 async function storedMessageFormat(id: string): Promise<unknown> {
@@ -56,9 +59,10 @@ async function storedMessageFormat(id: string): Promise<unknown> {
     });
   } finally { database.close(); }
 }
-const acknowledge = (command: ClientCommand, data: Record<string, unknown>, level = "success") => resolveClientCommandResult({
+const acknowledge = (command: ClientCommand, data: Record<string, unknown>, level = "success",
+  message = level === "warning" ? "Queued message is no longer available" : "") => resolveClientCommandResult({
   type: "command.result", command: command.type, client_command_id: command.client_command_id,
-  level, message: level === "warning" ? "Queued message is no longer available" : "", data: { conversation_id: owner, ...data },
+  level, message, data: { conversation_id: owner, ...data },
 } as CommandResultEvent);
 
 const publish = () => queue.forEach((message, index) => applyUserMessageQueueUpdate({
@@ -70,19 +74,53 @@ const publish = () => queue.forEach((message, index) => applyUserMessageQueueUpd
     context_refs: message.contextRefs, quoted_message: message.quotedMessage },
 }));
 
+function stubUploadDeletion() {
+  vi.spyOn(websocket, "getWebSocket").mockReturnValue({ sessionId: "queue-attachment-session" } as NonNullable<ReturnType<typeof websocket.getWebSocket>>);
+  const deleteUpload = vi.fn((url: URL) => {
+    expect(url.searchParams.get("conversation_id")).toBe(owner);
+    expect(url.searchParams.get("workspace_root")).toBe(root);
+    const artifactId = decodeURIComponent(url.pathname.split("/").at(-1)!);
+    return Response.json({ deleted: uploadedArtifacts.delete(artifactId) });
+  });
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, options) => {
+    const url = new URL(String(input));
+    if (options?.method === "DELETE" && url.pathname.startsWith("/api/uploads/")) return deleteUpload(url);
+    return new Response(null, { status: 404 });
+  });
+  return deleteUpload;
+}
+
+function queueWithUploadedFile(artifactId: string) {
+  const message = { ...first, quotedMessage: undefined, contextRefs: [],
+    attachmentRefs: [{ ...first.attachmentRefs![0], artifactId }] };
+  uploadedArtifacts.add(artifactId);
+  queue[0] = message;
+  publish();
+  return message;
+}
+
+async function editFirstQueueRowAndRemoveFile() {
+  fireEvent.click(screen.getByRole("button", { name: "排队消息 1 的更多操作" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "编辑" }));
+  fireEvent.click(await screen.findByRole("button", { name: "移除 文件.txt" }));
+  expect(useAppStore.getState().attachments).toHaveLength(0);
+}
+
 beforeEach(async () => {
   await waitComposerDraftRecovery();
   vi.stubGlobal("File", NativeFile);
   wire.commands = []; wire.toast.mockClear(); wire.onQueueAdd = null; hold = false; pending = [];
   resetQueuedMessageHistoryForTests();
   queue = [{ ...first }, { ...second }];
+  uploadedArtifacts = new Set([first.attachmentRefs![0].artifactId!]);
   useAppStore.setState({ ...emptyComposerDraft(), conversationId: owner, workingDirectory: root,
     composerPlainTextMode: false,
     conversationWorkbenchStates: {}, workspaceComposerDrafts: {}, retainedComposerInputs: {}, composerDraftsReady: true,
     messages: [{ id: "actual-active-assistant", role: "assistant", content: "working", artifacts: [], timestamp: 0,
       isStreaming: true, turnId: "actual-active-turn" }, ...queue.map(message => ({ ...message }))],
     conversationMessages: {}, pendingConversationSwitchId: null,
-    isStreaming: true, isConnected: true, conversations: [{ id: owner, title: "Original", updatedAt: "now", workspaceRoot: root }] });
+    isStreaming: true, isConnected: true, currentModel: "queue-test-model",
+    conversations: [{ id: owner, title: "Original", updatedAt: "now", workspaceRoot: root }] });
   useAppStore.setState({ shortcutBindings: { ...DEFAULT_SHORTCUT_BINDINGS }, settingsOpen: false, shortcutsHelpOpen: false,
     commandPaletteOpen: false, quickOpenVisible: false, liveArtifactsOpen: false, agentEditorOpen: false });
   clearDiffCommentScope(getDiffCommentScope(owner, root));
@@ -92,12 +130,24 @@ beforeEach(async () => {
     if (!["user_message.queue.cancel", "user_message.queue.add", "user_message.queue.reorder"].includes(command.type)) return true;
     const execute = () => {
       if (command.type === "user_message.queue.cancel") {
-        if (!queue.some(message => message.queueMessageId === command.message_id)) { acknowledge(command, { cancelled: false }, "warning"); return; }
+        const removed = queue.find(message => message.queueMessageId === command.message_id);
+        if (!removed) { acknowledge(command, { cancelled: false }, "warning"); return; }
         queue = queue.filter(message => message.queueMessageId !== command.message_id);
+        if (!("preserve_attachments" in command && command.preserve_attachments === true)) {
+          for (const { artifactId } of removed.attachmentRefs ?? []) {
+            if (artifactId && !queue.some(message => message.attachmentRefs?.some(ref => ref.artifactId === artifactId))) {
+              uploadedArtifacts.delete(artifactId);
+            }
+          }
+        }
         applyUserMessageQueueUpdate({ type: "user_message.queue.updated", status: "cancelled", conversation_id: owner,
           message_id: command.message_id, user_message_id: command.user_message_id });
         acknowledge(command, { cancelled: true });
       } else if (command.type === "user_message.queue.add") {
+        if (command.attachments?.some(ref => !uploadedArtifacts.has(String(ref.artifact_id)))) {
+          acknowledge(command, { queued: false }, "error");
+          return;
+        }
         queue.push({ id: command.user_message_id, role: "user", content: command.display_content ?? command.content,
           backendContent: command.content, timestamp: 3, artifacts: [], queueState: "queued", queueMessageId: command.message_id,
           contextRefs: command.context_refs, quotedMessage: command.quoted_message,
@@ -122,6 +172,89 @@ afterEach(async () => {
   await flushComposerDrafts();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+it("restores an attachment-only queue item when the user removes its file and presses Escape", async () => {
+  const attachmentOnly = { ...first, content: "", backendContent: "", contextRefs: [], quotedMessage: undefined };
+  queue[0] = attachmentOnly;
+  publish();
+  useAppStore.setState({ draft: "prior draft" });
+  const deleteUpload = stubUploadDeletion();
+  render(<Composer />);
+  await editFirstQueueRowAndRemoveFile();
+  expect(deleteUpload).not.toHaveBeenCalled();
+  fireEvent.keyDown(screen.getByRole("textbox"), { key: "Escape" });
+  await waitFor(() => expect(useAppStore.getState().draft).toBe("prior draft"));
+  expect(queue[0]).toMatchObject({ id: first.id, content: "", attachmentRefs: first.attachmentRefs });
+  expect(uploadedArtifacts.has(first.attachmentRefs![0].artifactId!)).toBe(true);
+});
+
+it.each(["accepted", "rejected"] as const)("keeps a removed file until replacement is %s", async outcome => {
+  const artifactId = `queue-replacement-${outcome}`;
+  const original = queueWithUploadedFile(artifactId);
+  useAppStore.setState({ draft: "prior draft" });
+  const deleteUpload = stubUploadDeletion();
+  render(<Composer />);
+  await editFirstQueueRowAndRemoveFile();
+
+  hold = true;
+  fireEvent.click(screen.getByRole("button", { name: "将消息加入队列" }));
+  await waitFor(() => expect(pending).toHaveLength(1));
+  expect(queue.map(message => message.id)).toEqual([second.id]);
+  expect(uploadedArtifacts.has(artifactId)).toBe(true);
+  expect(deleteUpload).not.toHaveBeenCalled();
+  const replacement = wire.commands.find(command => command.type === "user_message.queue.add")!;
+  expect(replacement).toMatchObject({ conversation_id: owner, attachments: [], display_content: original.content });
+  hold = false;
+
+  if (outcome === "accepted") {
+    await act(async () => pending.shift()!());
+    await waitFor(() => expect(useAppStore.getState().draft).toBe("prior draft"));
+    expect(queue[0]).toMatchObject({
+      id: replacement.user_message_id, content: original.content, attachmentRefs: [],
+    });
+    expect(useAppStore.getState().queuedEdit).toBeUndefined();
+    expect(deleteUpload).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ pathname: `/api/uploads/${artifactId}` }));
+    expect(uploadedArtifacts.has(artifactId)).toBe(false);
+    expect(wire.commands.some(command => command.type === "user_message")).toBe(false);
+  } else {
+    pending.shift();
+    await act(async () => acknowledge(replacement, { queued: false }, "error", "Queue storage is unavailable"));
+    expect(wire.toast).toHaveBeenCalledWith("Queue storage is unavailable", "error");
+    expect(useAppStore.getState().queuedEdit?.completed).toBeUndefined();
+    expect(useAppStore.getState().queuedEdit?.original.id).toBe(original.id);
+    expect(deleteUpload).not.toHaveBeenCalled();
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Escape" });
+    await waitFor(() => expect(useAppStore.getState().draft).toBe("prior draft"));
+    expect(queue[0]).toMatchObject({ id: original.id, queueMessageId: original.queueMessageId, attachmentRefs: original.attachmentRefs });
+    expect(uploadedArtifacts.has(artifactId)).toBe(true);
+    expect(deleteUpload).not.toHaveBeenCalled();
+  }
+});
+
+it("keeps a shared upload available to an earlier queued edit nested in the replacement's backup", async () => {
+  const artifactId = "queue-nested-shared-upload";
+  const original = queueWithUploadedFile(artifactId);
+  queue[1] = { ...second, attachmentRefs: original.attachmentRefs };
+  publish();
+  useAppStore.setState({ draft: "draft before both edits" });
+  const deleteUpload = stubUploadDeletion();
+  render(<Composer />);
+  await editFirstQueueRowAndRemoveFile();
+  await editFirstQueueRowAndRemoveFile();
+  expect(useAppStore.getState().queuedEdit?.backup).toMatchObject({ attachments: [], queuedEdit: { original: { id: original.id } } });
+  expect(queue).toHaveLength(0);
+
+  fireEvent.click(screen.getByRole("button", { name: "将消息加入队列" }));
+  await waitFor(() => expect(useAppStore.getState().queuedEdit?.original.id).toBe(original.id));
+  expect(queue).toHaveLength(1);
+  expect(queue[0]).toMatchObject({ content: second.content, attachmentRefs: [] });
+  expect(deleteUpload).not.toHaveBeenCalled();
+  fireEvent.keyDown(screen.getByRole("textbox"), { key: "Escape" });
+  await waitFor(() => expect(useAppStore.getState().draft).toBe("draft before both edits"));
+  expect(queue[0]).toMatchObject({ id: original.id, attachmentRefs: original.attachmentRefs });
+  expect(uploadedArtifacts.has(artifactId)).toBe(true);
+  expect(deleteUpload).not.toHaveBeenCalled();
 });
 
 it.each([false, true])("restores the queued document in current plain=%s mode and restores its previous draft on cancel", async plainTextMode => {
@@ -332,6 +465,78 @@ it("undo and redo a deletion through its original identity without replacing the
   await waitForQueuedMessageHistory();
   expect(queue.map(message => message.id)).toEqual([second.id]);
   expect(useAppStore.getState().draft).toBe("still unsent");
+});
+
+it("keeps a deleted upload for undo and releases it when the 60-second timer expires", async () => {
+  const artifactId = "queue-delete-expiry";
+  const original = queueWithUploadedFile(artifactId);
+  const deleteUpload = stubUploadDeletion();
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  try {
+    render(<QueuedMessageList />);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "删除队列中第 1 条消息" })));
+    expect(queue.map(message => message.id)).toEqual([second.id]);
+    expect(wire.commands).toContainEqual(expect.objectContaining({ type: "user_message.queue.cancel",
+      message_id: original.queueMessageId, preserve_attachments: true }));
+    await act(async () => vi.advanceTimersByTimeAsync(59_999));
+    expect(uploadedArtifacts.has(artifactId)).toBe(true);
+    expect(deleteUpload).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(dispatchQueuedMessageHistory("undo")).toBe(false);
+    expect(deleteUpload).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ pathname: `/api/uploads/${artifactId}` }));
+    expect(uploadedArtifacts.has(artifactId)).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("releases the deleted file only after an undo is rejected", async () => {
+  const artifactId = "queue-delete-undo-rejected";
+  const original = queueWithUploadedFile(artifactId);
+  const deleteUpload = stubUploadDeletion();
+  expect(await deleteQueuedMessage(owner, original)).toBe(true);
+
+  hold = true;
+  expect(dispatchQueuedMessageHistory("undo")).toBe(true);
+  await waitFor(() => expect(pending).toHaveLength(1));
+  const restore = wire.commands.at(-1)!;
+  expect(restore).toMatchObject({ type: "user_message.queue.add", message_id: original.queueMessageId,
+    user_message_id: original.id, attachments: [expect.objectContaining({ artifact_id: artifactId })] });
+  expect(uploadedArtifacts.has(artifactId)).toBe(true);
+  expect(deleteUpload).not.toHaveBeenCalled();
+  pending.shift();
+  acknowledge(restore, { queued: false }, "error", "The queue could not restore this message");
+  await waitForQueuedMessageHistory();
+  expect(queue.map(message => message.id)).toEqual([second.id]);
+  expect(wire.toast).toHaveBeenCalledWith("The queue could not restore this message", "error");
+  expect(dispatchQueuedMessageHistory("redo")).toBe(false);
+  expect(deleteUpload).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ pathname: `/api/uploads/${artifactId}` }));
+  expect(uploadedArtifacts.has(artifactId)).toBe(false);
+});
+
+it("retains a restored upload when the server rejects redoing its deletion", async () => {
+  const artifactId = "queue-delete-redo-rejected";
+  const original = queueWithUploadedFile(artifactId);
+  const deleteUpload = stubUploadDeletion();
+  expect(await deleteQueuedMessage(owner, original)).toBe(true);
+  expect(dispatchQueuedMessageHistory("undo")).toBe(true);
+  await waitForQueuedMessageHistory();
+  expect(queue[0]).toMatchObject({ id: original.id, attachmentRefs: original.attachmentRefs });
+
+  hold = true;
+  expect(dispatchQueuedMessageHistory("redo")).toBe(true);
+  await waitFor(() => expect(pending).toHaveLength(1));
+  const removal = wire.commands.at(-1)!;
+  expect(removal).toMatchObject({ type: "user_message.queue.cancel", message_id: original.queueMessageId,
+    preserve_attachments: true });
+  pending.shift();
+  acknowledge(removal, { cancelled: false }, "error", "The queue could not remove this message");
+  await waitForQueuedMessageHistory();
+  expect(queue[0]).toMatchObject({ id: original.id, attachmentRefs: original.attachmentRefs });
+  expect(wire.toast).toHaveBeenCalledWith("The queue could not remove this message", "error");
+  expect(dispatchQueuedMessageHistory("undo")).toBe(false);
+  expect(deleteUpload).not.toHaveBeenCalled();
+  expect(uploadedArtifacts.has(artifactId)).toBe(true);
 });
 
 it("keeps queue undo on A while B is selected and requests the original conversation only after acceptance", async () => {
