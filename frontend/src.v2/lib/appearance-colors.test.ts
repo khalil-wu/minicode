@@ -298,9 +298,15 @@ describe("applied custom chrome colors", () => {
     expect(getComputedStyle(root).getPropertyValue("--codex-link-primary-text-hover").trim()).toBe("#013566");
   });
 
-  it("matches tokens.css default --codex-border-* to tmDd output before a saved theme is applied", () => {
+  it("matches tokens.css default --codex-border-* and --color-border* to tmDd output before a saved theme is applied", () => {
     const root = document.documentElement;
-    const keys = ["--codex-border-subtle", "--codex-border-default", "--codex-border-strong"] as const;
+    const keys = [
+      "--codex-border-subtle",
+      "--codex-border-default",
+      "--codex-border-strong",
+      "--color-border",
+      "--color-border-strong",
+    ] as const;
     for (const variant of ["dark", "light"] as const) {
       root.dataset.theme = variant;
       for (const key of keys) root.style.removeProperty(key);
@@ -310,6 +316,38 @@ describe("applied custom chrome colors", () => {
         expect(style.getPropertyValue(key).trim().replace(/\s*,\s*/g, ", ")).toBe(expected[key]);
       }
     }
+  });
+
+  it("syncs --color-border and --color-border-strong dynamically alongside --codex-border-* on custom themes and reset", () => {
+    const root = document.documentElement;
+    applyAppearanceColors("light", { light: { ...defaultAppearanceColors.light, ink: "#202122" }, dark: null }, {
+      light: { codeThemeId: "codex", ...defaultThemePreferences("light"), contrast: 80 },
+      dark: null,
+    });
+    const lightExpected = appearanceColorTokens(
+      { ...defaultAppearanceColors.light, ink: "#202122" },
+      "light",
+      { codeThemeId: "codex", ...defaultThemePreferences("light"), contrast: 80 },
+    );
+    expect(root.style.getPropertyValue("--color-border")).toBe(lightExpected["--codex-border-default"]);
+    expect(root.style.getPropertyValue("--color-border-strong")).toBe(lightExpected["--codex-border-strong"]);
+
+    applyAppearanceColors("dark", { light: null, dark: { ...defaultAppearanceColors.dark, ink: "#d0d0d0" } }, {
+      light: null,
+      dark: { codeThemeId: "codex", ...defaultThemePreferences("dark"), contrast: 20 },
+    });
+    const darkExpected = appearanceColorTokens(
+      { ...defaultAppearanceColors.dark, ink: "#d0d0d0" },
+      "dark",
+      { codeThemeId: "codex", ...defaultThemePreferences("dark"), contrast: 20 },
+    );
+    expect(root.style.getPropertyValue("--color-border")).toBe(darkExpected["--codex-border-default"]);
+    expect(root.style.getPropertyValue("--color-border-strong")).toBe(darkExpected["--codex-border-strong"]);
+
+    root.dataset.theme = "dark";
+    applyAppearanceColors("dark", emptyAppearanceColors());
+    expect(root.style.getPropertyValue("--color-border")).toBe("rgba(255, 255, 255, 0.084)");
+    expect(root.style.getPropertyValue("--color-border-strong")).toBe("rgba(255, 255, 255, 0.156)");
   });
 
   it("replaces custom link colors when switching variants and restores the default source on reset", () => {

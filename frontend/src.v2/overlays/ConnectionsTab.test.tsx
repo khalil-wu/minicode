@@ -1435,6 +1435,7 @@ describe("desktop remote connection controls", () => {
     document.head.appendChild(styleEl);
 
     const prevTheme = document.documentElement.getAttribute("data-theme");
+    const prevColorBorder = document.documentElement.style.getPropertyValue("--color-border");
     const colorMenu = document.createElement("div");
     colorMenu.className = "remote-connection-color-menu";
     const discovery = document.createElement("div");
@@ -1443,6 +1444,8 @@ describe("desktop remote connection controls", () => {
     editor.className = "remote-connection-editor";
     document.body.append(colorMenu, discovery, editor);
     try {
+      // Clear any inline --color-border applied by appearance boot so tokens.css theme blocks govern resolution.
+      document.documentElement.style.removeProperty("--color-border");
       document.documentElement.setAttribute("data-theme", "dark");
       for (const el of [colorMenu, discovery, editor]) {
         expect(getComputedStyle(el).getPropertyValue("--color-border").trim().replace(/\s*\/\s*/g, " / ")).toBe(
@@ -1457,6 +1460,8 @@ describe("desktop remote connection controls", () => {
         );
       }
     } finally {
+      if (prevColorBorder) document.documentElement.style.setProperty("--color-border", prevColorBorder);
+      else document.documentElement.style.removeProperty("--color-border");
       if (prevTheme === null) document.documentElement.removeAttribute("data-theme");
       else document.documentElement.setAttribute("data-theme", prevTheme);
       colorMenu.remove();
@@ -1490,6 +1495,7 @@ describe("desktop remote connection controls", () => {
 
     const prevTheme = document.documentElement.getAttribute("data-theme");
     const prevBorderStrong = document.documentElement.style.getPropertyValue("--codex-border-strong");
+    const prevColorBorder = document.documentElement.style.getPropertyValue("--color-border");
     const discovery = document.createElement("div");
     discovery.className = "remote-connection-discovery";
     const list = document.createElement("div");
@@ -1497,8 +1503,9 @@ describe("desktop remote connection controls", () => {
     discovery.appendChild(list);
     document.body.appendChild(discovery);
     try {
-      // Clear any inline --codex-border-strong applied by appearance boot so tokens.css theme blocks govern resolution.
+      // Clear any inline border tokens applied by appearance boot so tokens.css theme blocks govern resolution.
       document.documentElement.style.removeProperty("--codex-border-strong");
+      document.documentElement.style.removeProperty("--color-border");
       document.documentElement.setAttribute("data-theme", "dark");
       expect(getComputedStyle(list).getPropertyValue("scrollbar-color").trim()).toBe(
         "var(--color-border) transparent",
@@ -1518,6 +1525,8 @@ describe("desktop remote connection controls", () => {
         "rgba(26, 28, 31, 0.117)",
       );
     } finally {
+      if (prevColorBorder) document.documentElement.style.setProperty("--color-border", prevColorBorder);
+      else document.documentElement.style.removeProperty("--color-border");
       if (prevBorderStrong) document.documentElement.style.setProperty("--codex-border-strong", prevBorderStrong);
       else document.documentElement.style.removeProperty("--codex-border-strong");
       if (prevTheme === null) document.documentElement.removeAttribute("data-theme");

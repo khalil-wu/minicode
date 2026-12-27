@@ -32,9 +32,14 @@
   -webkit-backdrop-filter: blur(24px);
   backdrop-filter: blur(24px);
 }
-/* webview.asar v26.1218.51550: 900f986371e1.css@43535 .controlSurface-VUAmap:where([data-theme=dark]). */
+/* webview.asar v26.1218.51550: 900f986371e1.css@43535,@43713 .controlSurface-VUAmap. */
 :where([data-theme="dark"]) .mc-file-view-mode {
   box-shadow: 0 0 0 var(--hairline-width) var(--codex-border-default), var(--codex-shadow-xl-spread);
+}
+@container style(--theme-variant: dark) {
+  .mc-file-view-mode:where(:not([data-theme])) {
+    box-shadow: 0 0 0 var(--hairline-width) var(--codex-border-default), var(--codex-shadow-xl-spread);
+  }
 }
 [data-viewer-density="compact"] :is(.mc-file-view-mode, .mc-file-view-mode-group) {
   --viewer-control-height: 32px;
