@@ -577,10 +577,16 @@ export const ConversationsTab = memo(function ConversationsTab({
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [selectedRow, setSelectedRow] = useState<{ conversationId: string; rowId: string } | null>(null);
   const [workspaceMenu, setWorkspaceMenu] = useState<{ path: string; x: number; y: number; anchor?: HTMLElement } | null>(null);
-  const { sections, mutate: mutateSections } = useSidebarSections();
+  const { sections: rawSections, mutate: mutateSections } = useSidebarSections();
+  const sections = useMemo<SidebarSection[]>(
+    () => (Array.isArray(rawSections) ? rawSections : [])
+      .filter((section): section is SidebarSection => Boolean(section && typeof section === "object"))
+      .map(section => (Array.isArray(section.item_keys) ? section : { ...section, item_keys: [] })),
+    [rawSections],
+  );
   const dotUnreadConversationIds = useDotUnreadConversationIds();
-  const sectionByThread = useMemo(() => new Map(sections.flatMap(section => section.item_keys.filter(key => key.startsWith("thread:")).map(key => [key.slice(7), section.id] as const))), [sections]);
-  const sectionProjectKeys = useMemo(() => new Set(sections.flatMap(section => section.item_keys.filter(key => key.startsWith("project:")).map(key => workspaceGroupIdentity(key.slice(8))))), [sections]);
+  const sectionByThread = useMemo(() => new Map(sections.flatMap(section => (Array.isArray(section.item_keys) ? section.item_keys : []).filter(key => key.startsWith("thread:")).map(key => [key.slice(7), section.id] as const))), [sections]);
+  const sectionProjectKeys = useMemo(() => new Set(sections.flatMap(section => (Array.isArray(section.item_keys) ? section.item_keys : []).filter(key => key.startsWith("project:")).map(key => workspaceGroupIdentity(key.slice(8))))), [sections]);
   const sectionAction = useCallback(async (path: string, body?: unknown, method?: string) => {
     try { return await mutateSections(path, body, method); }
     catch (error) { pushToast(String(error), "error"); return undefined; }
@@ -1929,13 +1935,14 @@ export const ConversationsTab = memo(function ConversationsTab({
     </section>
   );
   const sectionThreads = async (section: SidebarSection) => {
-    const identifiers = new Set(section.item_keys.flatMap(key => key.startsWith("thread:")
+    const itemKeys = Array.isArray(section.item_keys) ? section.item_keys : [];
+    const identifiers = new Set(itemKeys.flatMap(key => key.startsWith("thread:")
       ? filtered.some(item => item.id === key.slice(7)) ? [key.slice(7)] : []
       : allProjectGroups.get(workspaceGroupIdentity(key.slice(8)))?.items.map(item => item.id) ?? []));
     const captured = new Map<string, ConversationMeta>(filtered.filter(item => identifiers.has(item.id)).map(item => [item.id, item]));
     if (directory) {
       const sessionId = getWebSocket()!.sessionId;
-      for (const key of section.item_keys.filter(item => item.startsWith("project:"))) {
+      for (const key of itemKeys.filter(item => item.startsWith("project:"))) {
         let cursor: string | null = null;
         do {
           const page = await fetchConversationDirectory({ sidebar_scope: "project", sidebar_project: workspaceGroupIdentity(key.slice(8)),
@@ -2224,7 +2231,7 @@ export const ConversationsTab = memo(function ConversationsTab({
           onNewChat={section => {
             startConversationDraft({ bindWorkspace: false, appMode: "cowork", sidebarSectionId: section.id });
           }}
-          visibleItemKeys={section => section.item_keys.filter(key => key.startsWith("thread:")
+          visibleItemKeys={section => (Array.isArray(section.item_keys) ? section.item_keys : []).filter(key => key.startsWith("thread:")
             ? filtered.some(item => item.id === key.slice(7))
             : organizeMode !== "list" && [...allProjectGroups.values()].some(group => workspaceGroupIdentity(group.path) === workspaceGroupIdentity(key.slice(8))))}
           renderItem={(section, key, binding) => {

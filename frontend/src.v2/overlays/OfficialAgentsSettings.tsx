@@ -98,6 +98,7 @@ export type OfficialAgentConnection = {
 type Draft = { name: string; binary_path: string; arguments: string };
 type VerifyFeedback = { tone: "ok" | "warn" | "error"; text: string };
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
+const asArray = <T,>(value: unknown): T[] => (Array.isArray(value) ? value : []);
 
 function summarizeVerifyResult(connection: OfficialAgentConnection, tr: Translate): VerifyFeedback {
   const ready = connection.enabled && connection.can_run
@@ -167,10 +168,10 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
     const controller = readOperation.current = new AbortController(), version = ++readVersion.current;
     setLoading(true);
     try {
-      const result = await request<{ connections: OfficialAgentConnection[]; providers: Provider[] }>("", { signal: controller.signal });
+      const result = await request<{ connections?: OfficialAgentConnection[]; providers?: Provider[] } | null>("", { signal: controller.signal });
       if (!controller.signal.aborted && version === readVersion.current) {
-        setConnections(result.connections);
-        setProviders(result.providers);
+        setConnections(asArray<OfficialAgentConnection>(result?.connections));
+        setProviders(asArray<Provider>(result?.providers));
         setError("");
         setLoadFailed(false);
         notifyOfficialAgentsChanged();
@@ -217,7 +218,9 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
     return () => window.removeEventListener(openAcpDirectoryEvent, onOpenDirectory);
   }, []);
 
-  const pending = connections.some(connection => connection.operation?.status === "pending");
+  const safeConnections = useMemo(() => asArray<OfficialAgentConnection>(connections), [connections]);
+  const safeProviders = useMemo(() => asArray<Provider>(providers), [providers]);
+  const pending = safeConnections.some(connection => connection.operation?.status === "pending");
   const loadingRef = useRef(loading);
   loadingRef.current = loading;
   useEffect(() => {
@@ -251,7 +254,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
   useEffect(() => {
     if (pendingVerifications.current.size > 0) {
       for (const [connId, tracker] of Array.from(pendingVerifications.current.entries())) {
-        const conn = connections.find(row => row.id === connId);
+        const conn = safeConnections.find(row => row.id === connId);
         if (!conn || !conn.enabled || conn.state === "disabled") {
           clearConnectionVerification(connId);
           continue;
@@ -284,7 +287,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
       let changed = false;
       const next = { ...prev };
       for (const connId of keys) {
-        const conn = connections.find(row => row.id === connId);
+        const conn = safeConnections.find(row => row.id === connId);
         if (!conn || !conn.enabled || conn.state === "disabled") {
           delete next[connId];
           changed = true;
@@ -292,7 +295,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
       }
       return changed ? next : prev;
     });
-  }, [clearConnectionVerification, connections, tr]);
+  }, [clearConnectionVerification, safeConnections, tr]);
 
   const openLoginUrl = useCallback(async (connectionId: string, operationId: string, url: string) => {
     const authKey = JSON.stringify([connectionId, operationId, url]);
@@ -403,20 +406,24 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
           return next;
         });
       }
-      const result = await request<{ connection: OfficialAgentConnection }>(path, {
+      const result = await request<{ connection?: OfficialAgentConnection } | null>(path, {
         method, signal, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
-      if (current()) {
-        setConnections(rows => rows.some(row => row.id === result.connection.id)
-          ? rows.map(row => row.id === result.connection.id ? result.connection : row) : [...rows, result.connection]);
-        if (id === "add") setExpanded(rows => ({ ...rows, [result.connection.id]: true }));
+      if (current() && result?.connection) {
+        const nextConnection = result.connection;
+        setConnections(rows => {
+          const list = asArray<OfficialAgentConnection>(rows);
+          return list.some(row => row.id === nextConnection.id)
+            ? list.map(row => row.id === nextConnection.id ? nextConnection : row) : [...list, nextConnection];
+        });
+        if (id === "add") setExpanded(rows => ({ ...rows, [nextConnection.id]: true }));
         if (clearDraft) { setEditor(value => value === id ? null : value); setDrafts(rows => { const next = { ...rows }; delete next[id]; return next; }); }
-        if (!result.connection.enabled || result.connection.state === "disabled") {
-          clearConnectionVerification(result.connection.id);
-          clearConnectionLoginTracking(result.connection.id);
+        if (!nextConnection.enabled || nextConnection.state === "disabled") {
+          clearConnectionVerification(nextConnection.id);
+          clearConnectionLoginTracking(nextConnection.id);
         }
         if (path.endsWith("/refresh")) {
-          settleVerificationIfTerminal(result.connection);
+          settleVerificationIfTerminal(nextConnection);
         }
         notifyOfficialAgentsChanged();
       }
@@ -502,12 +509,13 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
     });
     if (!current() || !confirmed) return;
     setFeedback(prev => { const next = { ...prev }; delete next[connection.id]; return next; });
-    const result = await request<{ connection: OfficialAgentConnection }>(
+    const result = await request<{ connection?: OfficialAgentConnection } | null>(
       `/${encodeURIComponent(connection.id)}/uninstall`,
       { method: "POST", signal },
     );
-    if (current()) {
-      setConnections(rows => rows.map(row => row.id === result.connection.id ? result.connection : row));
+    if (current() && result?.connection) {
+      const nextConnection = result.connection;
+      setConnections(rows => asArray<OfficialAgentConnection>(rows).map(row => row.id === nextConnection.id ? nextConnection : row));
       notifyOfficialAgentsChanged();
       pushToast(tr("已卸载 {name} 托管运行时", { name: displayName }), "success");
     }
@@ -563,12 +571,13 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
     const previousOpId = connection.operation?.id;
     await operate(connection.id, async (signal, current) => {
       setFeedback(prev => { const next = { ...prev }; delete next[connection.id]; return next; });
-      const saved = await request<{ connection: OfficialAgentConnection }>(
+      const saved = await request<{ connection?: OfficialAgentConnection } | null>(
         `/${encodeURIComponent(connection.id)}/env`,
         { method: "POST", signal, body: JSON.stringify({ env }) },
       );
-      if (!current()) return;
-      setConnections(rows => rows.map(row => row.id === saved.connection.id ? saved.connection : row));
+      if (!current() || !saved?.connection) return;
+      const nextConnection = saved.connection;
+      setConnections(rows => asArray<OfficialAgentConnection>(rows).map(row => row.id === nextConnection.id ? nextConnection : row));
       setEnvDrafts(prev => {
         const next = { ...prev };
         for (const envName of envNames) delete next[`${connection.id}:${envName}`];
@@ -577,12 +586,12 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
       setVerifyingIds(prev => ({ ...prev, [connection.id]: true }));
       pendingVerifications.current.set(connection.id, {
         baselineOpId: previousOpId,
-        seenPending: saved.connection.operation?.status === "pending",
+        seenPending: nextConnection.operation?.status === "pending",
       });
-      if (saved.connection.operation?.status === "pending") {
+      if (nextConnection.operation?.status === "pending") {
         pushToast(tr("环境变量凭据已保存，正在验证…"), "info");
       } else {
-        settleVerificationIfTerminal(saved.connection);
+        settleVerificationIfTerminal(nextConnection);
       }
       notifyOfficialAgentsChanged();
     });
@@ -649,21 +658,22 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
         if (opened) openedLoginOpsRef.current.add(opKey);
         if (!current()) return;
       }
-      const result = await request<{ connection: OfficialAgentConnection }>(
+      const result = await request<{ connection?: OfficialAgentConnection } | null>(
         `/${encodeURIComponent(connection.id)}/login/${encodeURIComponent(operation.id)}/respond`,
         { method: "POST", signal, body: JSON.stringify({ interaction_id: operation.interaction_id, action }) },
       );
-      if (current()) {
-        setConnections(rows => rows.map(row => row.id === connection.id ? result.connection : row));
+      if (current() && result?.connection) {
+        const nextConnection = result.connection;
+        setConnections(rows => asArray<OfficialAgentConnection>(rows).map(row => row.id === connection.id ? nextConnection : row));
         notifyOfficialAgentsChanged();
       }
     });
   };
 
-  const providerMap = useMemo(() => new Map(providers.map(provider => [provider.id, provider])), [providers]);
+  const providerMap = useMemo(() => new Map(safeProviders.map(provider => [provider.id, provider])), [safeProviders]);
   const optionDescriptions = useMemo(
-    () => Object.fromEntries(providers.filter(p => p.channel_label).map(p => [p.id, tr(p.channel_label! as TranslationKey)])),
-    [providers, tr],
+    () => Object.fromEntries(safeProviders.filter(p => p.channel_label).map(p => [p.id, tr(p.channel_label! as TranslationKey)])),
+    [safeProviders, tr],
   );
   const renderOptionIcon = useCallback((value: string) => {
     if (!value) return null;
@@ -691,18 +701,18 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
           menuWidth={300}
           renderOptionIcon={renderOptionIcon}
           optionDescriptions={optionDescriptions}
-          loading={busy === "add" || (loading && providers.length === 0)}
-          disabled={Boolean(busy) || providers.length === 0}
+          loading={busy === "add" || (loading && safeProviders.length === 0)}
+          disabled={Boolean(busy) || safeProviders.length === 0}
           onValueChange={value => { if (value) void saveConnection("add", "", { provider: value }); }}
         >
           <option value="" disabled>{tr("添加账号")}</option>
-          {providers.map(provider => <option key={provider.id} value={provider.id}>{provider.name}</option>)}
+          {safeProviders.map(provider => <option key={provider.id} value={provider.id}>{provider.name}</option>)}
         </SelectMenu>
       </div>
     </div>
     <OfficialAgentRegistry
       active={active && registryOpen}
-      installedConnections={connections}
+      installedConnections={safeConnections}
       onInstalled={handleRegistryInstalled}
     />
     {error && (
@@ -721,13 +731,13 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
         )}
       </div>
     )}
-    {loading && connections.length === 0 && !error && (
+    {loading && safeConnections.length === 0 && !error && (
       <div className="settings-card official-agents-empty"><p className="settings-page-note" role="status">{tr("正在读取官方智能体账号…")}</p></div>
     )}
-    {!loading && connections.length === 0 && !error && (
+    {!loading && safeConnections.length === 0 && !error && (
       <div className="settings-card official-agents-empty"><p className="settings-page-note">{tr("尚未添加官方智能体账号。")}</p></div>
     )}
-    {connections.length > 0 && <div className="official-agents-list">{connections.map(connection => {
+    {safeConnections.length > 0 && <div className="official-agents-list">{safeConnections.map(connection => {
       const endpoint = `/${encodeURIComponent(connection.id)}`, operation = connection.operation;
       const provider = providerMap.get(connection.provider), providerName = provider?.name ?? connection.provider;
       const installationUrl = connection.runtime.installation_url || provider?.installation_url;

@@ -1779,4 +1779,55 @@ describe("PluginsTab loading", () => {
     expect(await screen.findByText("team-tool")).toBeTruthy();
     expect(screen.queryByText("ws-only")).toBeNull();
   });
+
+  it("handles empty {} and malformed marketplace/plugin payloads without throwing", async () => {
+    const onMarketplacesChange = vi.fn();
+    vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+      const url = new URL(input);
+      if (url.pathname === "/api/plugins/marketplaces") {
+        return Response.json({});
+      }
+      return Response.json({});
+    }));
+
+    const view = render(<PluginsTab catalog onMarketplacesChange={onMarketplacesChange} />);
+    await waitFor(() => expect(onMarketplacesChange).toHaveBeenCalledWith(0));
+    expect(await screen.findByText("没有找到插件")).toBeTruthy();
+    view.unmount();
+
+    const onMarketplacesChangeMalformed = vi.fn();
+    vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+      const url = new URL(input);
+      if (url.pathname === "/api/plugins/marketplaces") {
+        return Response.json({
+          marketplaces: [
+            null,
+            { name: "broken-missing", status: "ready", directory: "public" },
+            { name: "broken-non-array", status: "ready", directory: "teams", plugins: {} },
+            {
+              name: "valid-public",
+              status: "ready",
+              directory: "public",
+              source: { source: "remote" },
+              plugins: [{ id: "ok@pub", name: "ok-plugin", description: "Healthy plugin" }],
+            },
+          ],
+        });
+      }
+      return Response.json({ plugins: "not-an-array", runtime_refresh: { ok: false, warnings: "bad", errors: {} } });
+    }));
+
+    render(<PluginsTab catalog onMarketplacesChange={onMarketplacesChangeMalformed} />);
+    expect(await screen.findByText("ok-plugin")).toBeTruthy();
+    expect(onMarketplacesChangeMalformed).toHaveBeenCalledWith(3);
+  });
+
+  it("handles non-array marketplaces payload without throwing", async () => {
+    const onMarketplacesChange = vi.fn();
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ marketplaces: "not-an-array" })));
+
+    render(<PluginsTab catalog onMarketplacesChange={onMarketplacesChange} />);
+    await waitFor(() => expect(onMarketplacesChange).toHaveBeenCalledWith(0));
+    expect(await screen.findByText("没有找到插件")).toBeTruthy();
+  });
 });

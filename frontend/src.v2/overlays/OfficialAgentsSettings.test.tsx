@@ -1155,3 +1155,30 @@ it("also disables logout on a disabled signed-in connection because backend laun
   expect(screen.getByRole("button", { name: "验证连接" })).toHaveProperty("disabled", true);
   expect(writes()).toHaveLength(0);
 });
+
+it("handles empty and malformed non-array payloads without throwing", async () => {
+  fixture.fetch.mockResolvedValueOnce(response({}));
+  const view = render(<OfficialAgentsSettings active />);
+  await screen.findByText("尚未添加官方智能体账号。");
+  expect(screen.getByRole("button", { name: /^添加官方智能体账号，/ })).toHaveProperty("disabled", true);
+
+  fixture.fetch.mockResolvedValueOnce(response({ connections: {}, providers: "bad" }));
+  view.rerender(<OfficialAgentsSettings active={false} />);
+  view.rerender(<OfficialAgentsSettings active />);
+  await waitFor(() => expect(fixture.fetch).toHaveBeenCalledTimes(2));
+  expect(await screen.findByText("尚未添加官方智能体账号。")).toBeTruthy();
+  expect(screen.getByRole("button", { name: /^添加官方智能体账号，/ })).toHaveProperty("disabled", true);
+});
+
+it("ignores malformed mutation responses lacking connection without crashing", async () => {
+  fixture.fetch.mockImplementation(async (_url, init) => {
+    if (init?.method === "POST") return response({});
+    return response({ providers, connections: [] });
+  });
+  render(<OfficialAgentsSettings active />);
+  await screen.findByText("尚未添加官方智能体账号。");
+  fireEvent.click(screen.getByRole("button", { name: /^添加官方智能体账号，/ }));
+  fireEvent.click(screen.getByRole("option", { name: "Fixture Official" }));
+  await waitFor(() => expect(writes()).toHaveLength(1));
+  expect(screen.getByText("尚未添加官方智能体账号。")).toBeTruthy();
+});
