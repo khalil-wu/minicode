@@ -103,26 +103,56 @@ const isRecord = (value: unknown): value is Record<string, unknown> => (
   Boolean(value && typeof value === "object" && !Array.isArray(value))
 );
 
+const optionalString = (value: unknown): string | undefined => (
+  typeof value === "string" ? value : undefined
+);
+
+const hasBadOptionalString = (value: unknown): boolean => (
+  value !== undefined && typeof value !== "string"
+);
+
+const hasBadOptionalBoolean = (value: unknown): boolean => (
+  value !== undefined && typeof value !== "boolean"
+);
+
+const isValidLoginMode = (value: unknown): value is Provider["login_mode"] => (
+  value === undefined || value === "browser" || value === "terminal" || value === "native"
+);
+
+const isValidRuntimeKind = (value: unknown): value is Provider["runtime_kind"] => (
+  value === undefined || value === "cli" || value === "sdk"
+);
+
+const isValidStringArray = (value: unknown): value is string[] | undefined => (
+  value === undefined || (Array.isArray(value) && value.every(item => typeof item === "string"))
+);
+
+const normalizeStringArray = (value: unknown): string[] | undefined => (
+  Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : undefined
+);
+
 function normalizeConnection(raw: unknown): OfficialAgentConnection | null {
   if (!isRecord(raw) || typeof raw.id !== "string" || !raw.id) return null;
   const rawRuntime = isRecord(raw.runtime) ? raw.runtime : null;
   const rawAuth = isRecord(raw.auth) ? raw.auth : null;
   const rawOperation = isRecord(raw.operation) ? raw.operation : null;
   const rawQuota = isRecord(raw.quota) ? raw.quota : null;
+  const validRuntime = rawRuntime !== null
+    && typeof rawRuntime.available === "boolean"
+    && !hasBadOptionalString(rawRuntime.installation_url);
+  const validAuth = rawAuth !== null
+    && typeof rawAuth.status === "string"
+    && !hasBadOptionalString(rawAuth.login_command);
   const validMethods = rawAuth?.methods === undefined
     || (Array.isArray(rawAuth.methods) && rawAuth.methods.every(isRecord));
-  const validEnvVars = rawAuth?.configured_env_vars === undefined
-    || (Array.isArray(rawAuth.configured_env_vars) && rawAuth.configured_env_vars.every(item => typeof item === "string"));
+  const validEnvVars = isValidStringArray(rawAuth?.configured_env_vars);
   const validModels = Array.isArray(raw.models) && raw.models.every(isRecord);
-  const validArgs = raw.arguments === undefined
-    || (Array.isArray(raw.arguments) && raw.arguments.every(item => typeof item === "string"));
+  const validArgs = isValidStringArray(raw.arguments);
   const validQuota = raw.quota == null || (rawQuota !== null && Array.isArray(rawQuota.windows));
   const validOp = raw.operation == null || rawOperation !== null;
   if (
-    rawRuntime !== null
-    && typeof rawRuntime.available === "boolean"
-    && rawAuth !== null
-    && typeof rawAuth.status === "string"
+    validRuntime
+    && validAuth
     && validMethods
     && validEnvVars
     && validModels
@@ -146,10 +176,16 @@ function normalizeConnection(raw: unknown): OfficialAgentConnection | null {
   const runtime: OfficialAgentConnection["runtime"] = {
     ...(rawRuntime ?? {}),
     available: typeof rawRuntime?.available === "boolean" ? rawRuntime.available : false,
+    ...(rawRuntime && hasBadOptionalString(rawRuntime.installation_url)
+      ? { installation_url: undefined }
+      : {}),
   };
   const auth: OfficialAgentConnection["auth"] = {
     ...(rawAuth ?? {}),
     status,
+    ...(rawAuth && hasBadOptionalString(rawAuth.login_command)
+      ? { login_command: undefined }
+      : {}),
     ...(rawAuth?.methods !== undefined
       ? { methods: asArray<unknown>(rawAuth.methods).filter(isRecord) as AuthMethod[] }
       : {}),
@@ -185,20 +221,17 @@ const isValidProvider = (value: unknown): value is Provider => (
   && typeof value.name === "string" && value.name.trim().length > 0
 );
 
-const optionalString = (value: unknown): string | undefined => (
-  typeof value === "string" ? value : undefined
-);
-
-const hasBadOptionalString = (value: unknown): boolean => (
-  value !== undefined && typeof value !== "string"
-);
-
 function normalizeProvider(item: Provider): Provider {
   if (
     !hasBadOptionalString(item.description)
     && !hasBadOptionalString(item.installation_url)
     && !hasBadOptionalString(item.login_command)
     && !hasBadOptionalString(item.channel_label)
+    && isValidLoginMode(item.login_mode)
+    && isValidRuntimeKind(item.runtime_kind)
+    && isValidStringArray(item.default_env_vars)
+    && !hasBadOptionalBoolean(item.supports_multi_account)
+    && !hasBadOptionalBoolean(item.can_install_managed)
   ) {
     return item;
   }
@@ -206,7 +239,12 @@ function normalizeProvider(item: Provider): Provider {
     ...item,
     description: optionalString(item.description),
     installation_url: optionalString(item.installation_url),
+    login_mode: isValidLoginMode(item.login_mode) ? item.login_mode : undefined,
     login_command: optionalString(item.login_command),
+    default_env_vars: normalizeStringArray(item.default_env_vars),
+    runtime_kind: isValidRuntimeKind(item.runtime_kind) ? item.runtime_kind : undefined,
+    supports_multi_account: typeof item.supports_multi_account === "boolean" ? item.supports_multi_account : undefined,
+    can_install_managed: typeof item.can_install_managed === "boolean" ? item.can_install_managed : undefined,
     channel_label: optionalString(item.channel_label),
   };
 }

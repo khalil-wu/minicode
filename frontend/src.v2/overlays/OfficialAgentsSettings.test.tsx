@@ -1344,3 +1344,105 @@ it("strips non-string optional string fields on valid providers without crashing
     expect(option.textContent).not.toContain("456");
   }
 });
+
+it("sanitizes non-string runtime.installation_url and auth.login_command on connections and malformed Provider optional fields", async () => {
+  fixture.fetch.mockResolvedValueOnce(response({
+    providers: [
+      {
+        id: "bad-meta-provider",
+        name: "Bad Meta Provider",
+        description: 999,
+        installation_url: { href: "https://provider-bad.example" },
+        login_mode: "unsupported-mode",
+        login_command: { cmd: "bad-provider-cmd" },
+        default_env_vars: ["GOOD_VAR", 123, null, { bad: true }],
+        runtime_kind: "wasm",
+        supports_multi_account: "yes",
+        can_install_managed: "true",
+        channel_label: 777,
+      },
+      {
+        id: "bad-env-scalar-provider",
+        name: "Bad Env Scalar Provider",
+        login_mode: "terminal",
+        default_env_vars: "NOT_AN_ARRAY",
+        can_install_managed: 1,
+        supports_multi_account: 0,
+      },
+    ],
+    connections: [
+      {
+        ...connection,
+        id: "bad-url-conn",
+        provider: "bad-meta-provider",
+        name: "Bad URL Conn",
+        state: "not_installed",
+        runtime: { available: false, installation_url: { url: "https://bad.example" } },
+        auth: { status: "signed_out", login_command: ["bad-login-cmd"] },
+      },
+      {
+        ...connection,
+        id: "bad-cmd-conn",
+        provider: "bad-env-scalar-provider",
+        name: "Bad Cmd Conn",
+        state: "signed_out",
+        runtime: { available: true, installation_url: 12345 },
+        auth: { status: "signed_out", login_command: { sh: "bad-cmd" } },
+      },
+      {
+        ...connection,
+        id: "bad-fallback-conn",
+        provider: "bad-env-scalar-provider",
+        name: "Bad Fallback Conn",
+        state: "not_installed",
+        enabled: true,
+        can_run: false,
+        models: "not-an-array",
+        runtime: { available: false, installation_url: ["https://bad-array.example"] },
+        auth: { status: "signed_out", login_command: 42 },
+      },
+    ],
+  }));
+
+  render(<OfficialAgentsSettings active />);
+
+  const badUrlRow = await screen.findByRole("button", { name: "Bad URL Conn", exact: true });
+  fireEvent.click(badUrlRow);
+  const badUrlCard = badUrlRow.closest("section")!;
+  expect(within(badUrlCard).getByText("Bad Meta Provider")).toBeTruthy();
+  expect(within(badUrlCard).queryByRole("button", { name: "安装指南" })).toBeNull();
+  expect(within(badUrlCard).queryByRole("button", { name: "一键安装运行时" })).toBeNull();
+  expect(badUrlCard.textContent).not.toContain("[object Object]");
+  expect(badUrlCard.textContent).not.toContain("777");
+  expect(badUrlCard.textContent).not.toContain("bad-login-cmd");
+
+  const badCmdRow = screen.getByRole("button", { name: "Bad Cmd Conn", exact: true });
+  fireEvent.click(badCmdRow);
+  const badCmdCard = badCmdRow.closest("section")!;
+  expect(within(badCmdCard).getByText("Bad Env Scalar Provider")).toBeTruthy();
+  expect(within(badCmdCard).queryByRole("button", { name: "在内置终端登录" })).toBeNull();
+  expect(badCmdCard.textContent).not.toContain("bad-cmd");
+  expect(badCmdCard.textContent).not.toContain("[object Object]");
+
+  const badFallbackRow = screen.getByRole("button", { name: "Bad Fallback Conn", exact: true });
+  fireEvent.click(badFallbackRow);
+  const badFallbackCard = badFallbackRow.closest("section")!;
+  expect(within(badFallbackCard).getByText("Bad Env Scalar Provider")).toBeTruthy();
+  expect(within(badFallbackCard).queryByRole("button", { name: "安装指南" })).toBeNull();
+  expect(within(badFallbackCard).queryByRole("button", { name: "一键安装运行时" })).toBeNull();
+  expect(badFallbackCard.textContent).not.toContain("bad-array.example");
+  expect(badFallbackCard.textContent).not.toContain("42");
+
+  // Also ensure the add-account selector stays intact and ignores malformed channel_label
+  const addSelect = screen.getByRole("button", { name: /^添加官方智能体账号，/ });
+  fireEvent.click(addSelect);
+  const options = screen.getAllByRole("option").filter((el) => el.getAttribute("aria-disabled") !== "true" && !el.hasAttribute("disabled"));
+  expect(options.map((el) => el.querySelector(".mc-select-option-label")?.textContent ?? el.textContent)).toEqual([
+    "Bad Meta Provider",
+    "Bad Env Scalar Provider",
+  ]);
+  for (const option of options) {
+    expect(option.textContent).not.toContain("777");
+    expect(option.textContent).not.toContain("[object Object]");
+  }
+});

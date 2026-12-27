@@ -524,15 +524,20 @@ function evaluateWorkbookFormulas(workbook) {
     return false;
   };
 
-  const isTruthyFormulaValue = (raw) => {
+  // Upstream VVgb (908223.3c5679e262.js): null/undefined -> false (via ?? 0),
+  // boolean -> itself, number -> n !== 0, string -> exact untrimmed case-insensitive
+  // "TRUE"/"FALSE" only, any other string -> #VALUE!.
+  const coerceIfCondition = (raw) => {
+    if (raw === null || raw === undefined) return false;
     if (typeof raw === "boolean") return raw;
     if (typeof raw === "number") return raw !== 0;
     if (typeof raw === "string") {
-      const upper = raw.trim().toUpperCase();
-      if (!upper || upper === "FALSE" || upper === "0") return false;
-      return true;
+      const upper = raw.toUpperCase();
+      if (upper === "TRUE") return true;
+      if (upper === "FALSE") return false;
+      return "#VALUE!";
     }
-    return false;
+    return "#VALUE!";
   };
 
   // Match Excel/client: only double-quoted string literals are valid; single quotes
@@ -852,7 +857,7 @@ function evaluateWorkbookFormulas(workbook) {
             pos += 1;
             return true;
           }
-          const isAggregateFn = ["SUM", "AVERAGE", "AVG", "MIN", "MAX", "COUNT"].includes(upper);
+          const isAggregateFn = ["SUM", "AVERAGE", "AVG", "MIN", "MAX", "COUNT", "COUNTA"].includes(upper);
           while (pos < tokens.length && !(tokens[pos].type === "op" && tokens[pos].value === ")")) {
             if (isAggregateFn && tokens[pos]?.type === "op" && tokens[pos].value === ",") {
               pos += 1;
@@ -974,13 +979,82 @@ function evaluateWorkbookFormulas(workbook) {
     return { nums };
   };
 
+  // Upstream IHdO.Y / IHdO.j (908223.3c5679e262.js): count every non-null value
+  // across ranges, single refs, literals, and MissingArg slots (undefined !== null).
+  // Empty strings, whitespace strings, booleans, 0, and errors are all counted without
+  // propagating runtime errors; #LIMIT! and syntax #ERROR! still propagate.
+  const collectCountAArgs = (argList, sheet, depth) => {
+    let count = 0;
+    let firstError = null;
+    for (const arg of argList) {
+      const trimmed = arg.trim();
+      if (!trimmed) {
+        // Explicit MissingArg slot (e.g. COUNTA(1,,2), COUNTA(1,), COUNTA(,)):
+        // upstream E9Ea.x returns undefined, and IHdO.j checks null !== value.
+        count += 1;
+        continue;
+      }
+      if (RANGE_ARG_RE.test(trimmed)) {
+        const { sheet: rangeSheet, ref: rangeExpr } = resolveSheetAndRef(trimmed, sheet);
+        if (!rangeSheet) {
+          count += 1;
+          continue;
+        }
+        const [startRef, endRef] = rangeExpr.split(":");
+        if (!parseCellRef(startRef) || !parseCellRef(endRef)) {
+          return { error: "#ERROR!" };
+        }
+        let expanded;
+        try {
+          expanded = expandCellRange(startRef, endRef);
+        } catch (err) {
+          if (err?.code === "ERR_FORMULA_RANGE_TOO_LARGE") {
+            if (firstError === null) firstError = "#LIMIT!";
+          } else {
+            count += 1;
+          }
+          continue;
+        }
+        for (const ref of expanded) {
+          const val = evaluateCell(rangeSheet, ref, depth + 1);
+          if (val !== null && val !== undefined) count += 1;
+        }
+      } else if (SINGLE_REF_ARG_RE.test(trimmed)) {
+        const { sheet: refSheet, ref: refPart } = resolveSheetAndRef(trimmed, sheet);
+        if (!refSheet) {
+          count += 1;
+          continue;
+        }
+        const parsedRef = parseCellRef(refPart);
+        if (!parsedRef) {
+          count += 1;
+          continue;
+        }
+        const val = evaluateCell(refSheet, parsedRef.canonical, depth + 1);
+        if (val !== null && val !== undefined) count += 1;
+      } else {
+        if (!validateFormulaSyntax(trimmed, depth + 1)) {
+          return { error: "#ERROR!" };
+        }
+        const val = evaluateFormulaString(trimmed, sheet, depth + 1, true);
+        if (val === "#LIMIT!") {
+          if (firstError === null) firstError = "#LIMIT!";
+          continue;
+        }
+        if (val !== null && val !== undefined) count += 1;
+      }
+    }
+    if (firstError !== null) return { error: firstError };
+    return { count };
+  };
+
   const evaluateCondition = (condExpr, sheet, depth) => {
     if (depth > MAX_FORMULA_DEPTH) return "#ERROR!";
     const expr = String(condExpr || "").trim();
     const comparison = findTopLevelComparison(expr);
     if (!comparison) {
-      const val = evaluateFormulaString(expr, sheet, depth + 1);
-      return isFormulaError(val) ? val : isTruthyFormulaValue(val);
+      const val = evaluateFormulaString(expr, sheet, depth + 1, true);
+      return isFormulaError(val) ? val : coerceIfCondition(val);
     }
     const left = evaluateFormulaString(comparison.left, sheet, depth + 1, true);
     const right = evaluateFormulaString(comparison.right, sheet, depth + 1, true);
@@ -1001,6 +1075,11 @@ function evaluateWorkbookFormulas(workbook) {
       if (cond) return args[1] === "" ? 0 : evaluateFormulaString(args[1], sheet, depth + 1);
       if (args[2] === undefined) return false;
       return args[2] === "" ? 0 : evaluateFormulaString(args[2], sheet, depth + 1);
+    }
+    if (fnName === "COUNTA") {
+      const { count, error } = collectCountAArgs(args, sheet, depth + 1);
+      if (error) return error;
+      return count;
     }
     if (["SUM", "AVERAGE", "AVG", "MIN", "MAX", "COUNT"].includes(fnName)) {
       const { nums, error } = collectNumericArgs(args, sheet, depth + 1, fnName === "COUNT");

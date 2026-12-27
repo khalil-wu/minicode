@@ -2660,7 +2660,7 @@ describe("artifact-session-client rollback and whitespace parity", () => {
       AA1: { value: null, formula: "=", computed: null, style: null },
       AA2: { value: null, formula: "=   ", computed: null, style: null },
       AA3: { value: null, formula: "1+2", computed: null, style: null },
-      // Unknown function names (including $ and COUNTA)
+      // Unknown function names (including $) and COUNTA (supported per upstream IHdO.j)
       AA4: { value: null, formula: "=FOO(1)", computed: null, style: null },
       AA5: { value: null, formula: "=FOO()", computed: null, style: null },
       AA6: { value: null, formula: "=COUNTA(A1:A2)", computed: null, style: null },
@@ -2741,15 +2741,15 @@ describe("artifact-session-client rollback and whitespace parity", () => {
     expect(c.AA3?.computed).toBeNull();
     expect(c.AA4?.computed).toBe("#NAME?");
     expect(c.AA5?.computed).toBe("#NAME?");
-    expect(c.AA6?.computed).toBe("#NAME?");
+    expect(c.AA6?.computed).toBe(2);
     expect(c.AA7?.computed).toBe("#NAME?");
     expect(c.AA8?.computed).toBe(2);
-    expect(c.AA9?.computed).toBe(2);
-    expect(c.AA10?.computed).toBe(2);
+    expect(c.AA9?.computed).toBe("#VALUE!");
+    expect(c.AA10?.computed).toBe("#VALUE!");
     expect(c.AA11?.computed).toBe(1);
     expect(c.AA12?.computed).toBe(2);
-    expect(c.AA13?.computed).toBe(2);
-    expect(c.AA14?.computed).toBe(2);
+    expect(c.AA13?.computed).toBe("#VALUE!");
+    expect(c.AA14?.computed).toBe("#VALUE!");
     expect(c.AA15?.computed).toBe("#ERROR!");
     expect(c.AA16?.computed).toBe(5);
     expect(c.AA17?.computed).toBe(2);
@@ -2994,5 +2994,175 @@ describe("artifact-session-client rollback and whitespace parity", () => {
       exp: "9007199254740993,0,42,9007199254740993\n",
       saved: "9007199254740993,0,42,=A1\n",
     });
+  });
+
+  it("Batch 29 parity: upstream VVgb IF coercion, IHdO COUNTA, and sheet.add activeSheetId", async () => {
+    const wb: SpreadsheetArtifactState = {
+      activeSheetId: "sheet-1",
+      sheets: [
+        {
+          id: "sheet-1",
+          name: "Sheet1",
+          cells: {
+            B1: { value: "", formula: null, computed: "", style: null },
+            B2: { value: " TRUE ", formula: null, computed: " TRUE ", style: null },
+            B3: { value: "true", formula: null, computed: "true", style: null },
+            B4: { value: "False", formula: null, computed: "False", style: null },
+            B5: { value: "abc", formula: null, computed: "abc", style: null },
+            B6: { value: null, formula: null, computed: null, style: null },
+            B7: { value: null, formula: "=#N/A", computed: null, style: null },
+            C1: { value: 10, formula: null, computed: 10, style: null },
+            C2: { value: "hi", formula: null, computed: "hi", style: null },
+            C3: { value: "", formula: null, computed: "", style: null },
+            C4: { value: "   ", formula: null, computed: "   ", style: null },
+            C5: { value: 0, formula: null, computed: 0, style: null },
+            C6: { value: false, formula: null, computed: false, style: null },
+            C7: { value: true, formula: null, computed: true, style: null },
+            C8: { value: null, formula: null, computed: null, style: null },
+            // C9 intentionally absent
+            C10: { value: null, formula: "=1/0", computed: null, style: null },
+            C11: { value: null, formula: "=#N/A", computed: null, style: null },
+            C12: { value: null, formula: '=""', computed: null, style: null },
+            C13: { value: null, formula: "=Z99", computed: null, style: null },
+            C14: { value: null, formula: "=1+", computed: null, style: null },
+            F1: { value: null, formula: "=IF(TRUE,1,2)", computed: null, style: null },
+            F2: { value: null, formula: "=IF(FALSE,1,2)", computed: null, style: null },
+            F3: { value: null, formula: "=IF(0,1,2)", computed: null, style: null },
+            F4: { value: null, formula: "=IF(-0,1,2)", computed: null, style: null },
+            F5: { value: null, formula: "=IF(1,1,2)", computed: null, style: null },
+            F6: { value: null, formula: "=IF(-5,1,2)", computed: null, style: null },
+            F7: { value: null, formula: "=IF(0.5,1,2)", computed: null, style: null },
+            F8: { value: null, formula: '=IF("TRUE",1,2)', computed: null, style: null },
+            F9: { value: null, formula: '=IF("true",1,2)', computed: null, style: null },
+            F10: { value: null, formula: '=IF("True",1,2)', computed: null, style: null },
+            F11: { value: null, formula: '=IF("FALSE",1,2)', computed: null, style: null },
+            F12: { value: null, formula: '=IF("false",1,2)', computed: null, style: null },
+            F13: { value: null, formula: '=IF("False",1,2)', computed: null, style: null },
+            F14: { value: null, formula: '=IF("",1,2)', computed: null, style: null },
+            F15: { value: null, formula: '=IF(" ",1,2)', computed: null, style: null },
+            F16: { value: null, formula: '=IF(" TRUE ",1,2)', computed: null, style: null },
+            F17: { value: null, formula: '=IF(" FALSE ",1,2)', computed: null, style: null },
+            F18: { value: null, formula: '=IF("true ",1,2)', computed: null, style: null },
+            F19: { value: null, formula: '=IF(" false",1,2)', computed: null, style: null },
+            F20: { value: null, formula: '=IF("0",1,2)', computed: null, style: null },
+            F21: { value: null, formula: '=IF("1",1,2)', computed: null, style: null },
+            F22: { value: null, formula: '=IF("yes",1,2)', computed: null, style: null },
+            F23: { value: null, formula: "=IF(B1,1,2)", computed: null, style: null },
+            F24: { value: null, formula: "=IF(B2,1,2)", computed: null, style: null },
+            F25: { value: null, formula: "=IF(B3,1,2)", computed: null, style: null },
+            F26: { value: null, formula: "=IF(B4,1,2)", computed: null, style: null },
+            F27: { value: null, formula: "=IF(B5,1,2)", computed: null, style: null },
+            F28: { value: null, formula: "=IF(B6,1,2)", computed: null, style: null },
+            F29: { value: null, formula: "=IF(Z99,1,2)", computed: null, style: null },
+            F30: { value: null, formula: "=IF(1/0,1,2)", computed: null, style: null },
+            F31: { value: null, formula: "=IF(B7,1,2)", computed: null, style: null },
+            F32: { value: null, formula: '=IF(IF("abc",1,2),3,4)', computed: null, style: null },
+            F33: { value: null, formula: '=IF("abc",1+,2)', computed: null, style: null },
+            F34: { value: null, formula: '=IF("abc",1,2+)', computed: null, style: null },
+            F35: { value: null, formula: '=IF("tr"&"ue",1,2)', computed: null, style: null },
+            F36: { value: null, formula: '=IF(" "&"true",1,2)', computed: null, style: null },
+            F37: { value: null, formula: '=IF("abc",1/0,1/0)', computed: null, style: null },
+            F38: { value: null, formula: '=IF("TRUE",10,20)+5', computed: null, style: null },
+            F39: { value: null, formula: '=IF("x",10,20)+5', computed: null, style: null },
+            F40: { value: null, formula: "=IF(TRUE,,2)", computed: null, style: null },
+            F41: { value: null, formula: "=IF(FALSE,1,)", computed: null, style: null },
+            F42: { value: null, formula: "=IF(FALSE,1)", computed: null, style: null },
+            G1: { value: null, formula: "=COUNTA(C1:C13)", computed: null, style: null },
+            G2: { value: null, formula: "=COUNTA(C1:C7)", computed: null, style: null },
+            G3: { value: null, formula: "=COUNTA(C8:C9)", computed: null, style: null },
+            G4: { value: null, formula: "=COUNTA(C10:C11)", computed: null, style: null },
+            G5: { value: null, formula: "=COUNTA(C12)", computed: null, style: null },
+            G6: { value: null, formula: "=COUNTA(C13)", computed: null, style: null },
+            G7: { value: null, formula: "=COUNTA(Z99)", computed: null, style: null },
+            G8: { value: null, formula: "=COUNTA((Z99))", computed: null, style: null },
+            G9: { value: null, formula: '=COUNTA(C1:C2,C8,C10,""," ",TRUE,FALSE,0)', computed: null, style: null },
+            G10: { value: null, formula: "=COUNTA()", computed: null, style: null },
+            G11: { value: null, formula: "=COUNTA( )", computed: null, style: null },
+            G12: { value: null, formula: "=COUNTA(,)", computed: null, style: null },
+            G13: { value: null, formula: "=COUNTA(,,)", computed: null, style: null },
+            G14: { value: null, formula: "=COUNTA(1,)", computed: null, style: null },
+            G15: { value: null, formula: "=COUNTA(,1)", computed: null, style: null },
+            G16: { value: null, formula: "=COUNTA(1,,2)", computed: null, style: null },
+            G17: { value: null, formula: "=COUNTA(1,,)", computed: null, style: null },
+            G18: { value: null, formula: '=COUNTA(1,"a",""," ",TRUE,FALSE,0)', computed: null, style: null },
+            G19: { value: null, formula: "=COUNTA(1/0)", computed: null, style: null },
+            G20: { value: null, formula: "=COUNTA(#N/A)", computed: null, style: null },
+            G21: { value: null, formula: "=COUNTA(1/0,#VALUE!,2)", computed: null, style: null },
+            G22: { value: null, formula: "=COUNTA(NoSuchSheet!A1)", computed: null, style: null },
+            G23: { value: null, formula: "=COUNTA(NoSuchSheet!A1:A2)", computed: null, style: null },
+            G24: { value: null, formula: "=COUNTA(C14)", computed: null, style: null },
+            G25: { value: null, formula: "=COUNTA(C1:C14)", computed: null, style: null },
+            G26: { value: null, formula: "=COUNTA(1+)", computed: null, style: null },
+            G27: { value: null, formula: "=COUNTA(1/0,1+)", computed: null, style: null },
+            G28: { value: null, formula: "=COUNTA(A1:XFE1)", computed: null, style: null },
+            G29: { value: null, formula: "=COUNTA(A1:Z99999)", computed: null, style: null },
+            G30: { value: null, formula: "=COUNTA(1/0,A1:Z99999)", computed: null, style: null },
+            G31: { value: null, formula: "=counta(Sheet2!A1:A2)", computed: null, style: null },
+            G32: { value: null, formula: "=COUNTA(C1:C2)+5", computed: null, style: null },
+            G33: { value: null, formula: '=IF(COUNTA(C8:C9),"has","empty")', computed: null, style: null },
+            G34: { value: null, formula: '=IF(COUNTA(C3),"has","empty")', computed: null, style: null },
+            G35: { value: null, formula: '=COUNTA(C1:C2,IF("abc",1,2))', computed: null, style: null },
+          },
+          charts: [],
+          objects: [],
+        },
+        {
+          id: "sheet-2",
+          name: "Sheet2",
+          cells: {
+            A1: { value: 7, formula: null, computed: 7, style: null },
+            A2: { value: "x", formula: null, computed: "x", style: null },
+          },
+          charts: [],
+          objects: [],
+        },
+      ],
+    };
+
+    evaluateWorkbookFormulas(wb);
+    const c = wb.sheets[0].cells;
+    const expected: Record<string, string | number | boolean> = {
+      F1: 1, F2: 2, F3: 2, F4: 2, F5: 1, F6: 1, F7: 1,
+      F8: 1, F9: 1, F10: 1, F11: 2, F12: 2, F13: 2,
+      F14: "#VALUE!", F15: "#VALUE!", F16: "#VALUE!", F17: "#VALUE!", F18: "#VALUE!", F19: "#VALUE!",
+      F20: "#VALUE!", F21: "#VALUE!", F22: "#VALUE!",
+      F23: "#VALUE!", F24: "#VALUE!", F25: 1, F26: 2, F27: "#VALUE!", F28: 2, F29: 2,
+      F30: "#DIV/0!", F31: "#N/A", F32: "#VALUE!", F33: "#ERROR!", F34: "#ERROR!",
+      F35: 1, F36: "#VALUE!", F37: "#VALUE!", F38: 15, F39: "#VALUE!",
+      F40: 0, F41: 0, F42: false,
+      G1: 11, G2: 7, G3: 0, G4: 2, G5: 1, G6: 1, G7: 0, G8: 0, G9: 8,
+      G10: 0, G11: 0, G12: 2, G13: 3, G14: 2, G15: 2, G16: 3, G17: 3, G18: 7,
+      G19: 1, G20: 1, G21: 3, G22: 1, G23: 1, G24: 1, G25: 12,
+      G26: "#ERROR!", G27: "#ERROR!", G28: "#ERROR!", G29: "#LIMIT!", G30: "#LIMIT!",
+      G31: 2, G32: 7, G33: "empty", G34: "has", G35: 3,
+    };
+    for (const [ref, exp] of Object.entries(expected)) {
+      expect(c[ref]?.computed, `client cell ${ref}`).toBe(exp);
+    }
+
+    // Verify sheet.add leaves activeSheetId unchanged and default CSV export uses sheet-1
+    const { snapshot } = await artifactSessionClient.create({
+      artifactType: "spreadsheet",
+      initialState: {
+        activeSheetId: "sheet-1",
+        sheets: [{
+          id: "sheet-1",
+          name: "Sheet1",
+          cells: { A1: { value: "origin", formula: null, computed: "origin", style: null } },
+          charts: [],
+          objects: [],
+        }],
+      },
+    });
+    try {
+      const added = await artifactSessionClient.applyOps(snapshot.sessionId, [
+        { type: "sheet.add", sheetId: "sheet-2", name: "Sheet2" },
+      ]);
+      expect((added.snapshot.state as SpreadsheetArtifactState).activeSheetId).toBe("sheet-1");
+      const exported = await artifactSessionClient.exportSession(snapshot.sessionId, "csv");
+      expect(atob(exported.dataBase64)).toBe("origin\n");
+    } finally {
+      await artifactSessionClient.close(snapshot.sessionId);
+    }
   });
 });

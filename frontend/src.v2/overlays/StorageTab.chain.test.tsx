@@ -756,3 +756,33 @@ it("W11SET-11: renders Incomplete scan badge and remote cleanup version gate whe
     (runtime as Record<string, unknown>).desktop = prevDesktop;
   }
 });
+
+it("paints a single outer ring on review select menus in light mode and an inset ring in dark mode", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { resolve } = await import("node:path");
+  const styleEl = document.createElement("style");
+  styleEl.textContent = readFileSync(resolve(__dirname, "StorageTab.css"), "utf8");
+  document.head.appendChild(styleEl);
+  const prevTheme = document.documentElement.getAttribute("data-theme");
+  try {
+    render(<StorageTab />);
+    const dialog = await readyReview();
+    fireEvent.click(within(dialog).getByRole("button", { name: /^上次更新时间/ }));
+    const menu = document.querySelector<HTMLElement>('.mc-select-popover.settings-storage-review-menu[data-settings-select="true"]');
+    expect(menu).toBeTruthy();
+
+    document.documentElement.setAttribute("data-theme", "light");
+    const lightBoxShadow = getComputedStyle(menu!).getPropertyValue("box-shadow").trim();
+    expect(lightBoxShadow.match(/var\(--review-menu-ring\)/g)).toHaveLength(1);
+    expect(lightBoxShadow).not.toContain("inset");
+
+    document.documentElement.setAttribute("data-theme", "dark");
+    const darkBoxShadow = getComputedStyle(menu!).getPropertyValue("box-shadow").trim();
+    expect(darkBoxShadow.match(/var\(--review-menu-ring\)/g)).toHaveLength(1);
+    expect(darkBoxShadow).toContain("inset var(--review-menu-ring)");
+  } finally {
+    if (prevTheme === null) document.documentElement.removeAttribute("data-theme");
+    else document.documentElement.setAttribute("data-theme", prevTheme);
+    styleEl.remove();
+  }
+});

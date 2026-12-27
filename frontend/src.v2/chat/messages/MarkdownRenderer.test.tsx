@@ -18,6 +18,7 @@ import * as protocolApi from "../../protocol/api";
 import type { WorkspaceFileOwner } from "../../stores/types";
 import * as clipboard from "../../lib/clipboard";
 import { MARKDOWN_CODE_BLOCK_WORD_WRAP_KEY } from "./code-block-presentation";
+import { hasOtherActiveFocusTrap } from "../../hooks/useFocusTrap";
 
 it.each([
   { kind: "plain paragraph", content: "Already rendered words stay selected.", selector: "p" },
@@ -2204,6 +2205,49 @@ describe("MarkdownRenderer", () => {
     expect(screen.queryByRole("dialog", { name: "表格预览" })).toBeNull();
     expect(document.activeElement).toBe(expand);
     view.unmount();
+  });
+
+  it("links nested MarkdownImageConsent portal inside MarkdownTablePreview via FocusTrapParentContext", async () => {
+    const prevPolicy = useAppStore.getState().remoteImagePolicy;
+    const prevDomains = useAppStore.getState().allowedRemoteImageDomains;
+    useAppStore.setState({ remoteImagePolicy: "ask", allowedRemoteImageDomains: [] });
+    const content = "| Preview |\n| --- |\n| ![Remote diagram](https://assets.example/table-pic.png) |";
+    const view = render(<MarkdownRenderer content={content} allowWideBlocks />);
+    try {
+      const expand = screen.getByRole("button", { name: "展开表格" });
+      expand.focus();
+      fireEvent.click(expand);
+
+      const tableDialog = screen.getByRole("dialog", { name: "表格预览" });
+      const loadTrigger = within(tableDialog).getByRole("button", { name: "加载图片" });
+      loadTrigger.focus();
+      fireEvent.click(loadTrigger);
+
+      const consentDialog = screen.getByRole("dialog", { name: "从 assets.example 加载图片？" });
+      // Both dialogs portal directly to document.body, so DOM containment is false.
+      expect(tableDialog.contains(consentDialog)).toBe(false);
+      // FocusTrapParentContext links consentDialog to tableDialog, so tableDialog is treated
+      // as a dormant logical ancestor rather than an unrelated blocking focus trap.
+      expect(hasOtherActiveFocusTrap(consentDialog)).toBe(false);
+      expect(hasOtherActiveFocusTrap(tableDialog)).toBe(true);
+
+      const cancelButton = within(consentDialog).getByRole("button", { name: "取消" });
+      await waitFor(() => expect(document.activeElement).toBe(cancelButton));
+
+      // First Escape closes only the consent dialog and restores focus to the trigger inside the table preview.
+      fireEvent.keyDown(cancelButton, { key: "Escape" });
+      expect(screen.queryByRole("dialog", { name: "从 assets.example 加载图片？" })).toBeNull();
+      expect(screen.getByRole("dialog", { name: "表格预览" })).toBe(tableDialog);
+      expect(document.activeElement).toBe(loadTrigger);
+
+      // Second Escape closes the table preview and restores focus to the expand button.
+      fireEvent.keyDown(loadTrigger, { key: "Escape" });
+      expect(screen.queryByRole("dialog", { name: "表格预览" })).toBeNull();
+      expect(document.activeElement).toBe(expand);
+    } finally {
+      view.unmount();
+      useAppStore.setState({ remoteImagePolicy: prevPolicy, allowedRemoteImageDomains: prevDomains });
+    }
   });
 
   it.each(["- > ", "1. > ", "> - "])("copies a table within alternating list/quote containers %j", async prefix => {

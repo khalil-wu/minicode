@@ -103,7 +103,6 @@
   "处理未完成": "Incomplete",
   "处理未完成（用时 {duration}）": "Incomplete after {duration}",
   "已处理": "Worked",
-  "已处理 {duration}": "Working for {duration}",
   "用时 {duration}": "Worked for {duration}",
   "本轮已完成": "Worked",
   "你在 {duration} 后停止了": "You stopped after {duration}",

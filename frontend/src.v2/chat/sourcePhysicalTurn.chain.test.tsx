@@ -81,11 +81,11 @@ describe("Source execution time provenance", () => {
     expect(rows()[1].runStartedAt).toBe(95_000.25);
     const view = render(<ChatTurn turn={projectMessagesToTurns(rows(), true)[0]} conversationId={owner} />);
     expect(screen.queryByRole("button", { name: /^(?:展开|收起)处理步骤$/ })).toBeNull();
-    expect(screen.queryByText("已处理 24秒")).toBeNull();
+    expect(screen.queryByText("处理中，已用时 24秒")).toBeNull();
     view.rerender(<ChatTurn turn={projectMessagesToTurns(rows(), true)[0]} conversationId={owner} allowCollapseBeforeFinal />);
-    expect(screen.getByText("已处理 24秒")).toBeTruthy();
+    expect(screen.getByText("处理中，已用时 24秒")).toBeTruthy();
     act(() => vi.advanceTimersByTime(1_000));
-    expect(screen.getByText("已处理 25秒")).toBeTruthy();
+    expect(screen.getByText("处理中，已用时 25秒")).toBeTruthy();
     view.unmount();
     chat({ ...base, snapshot_id: undefined, snapshot_part: undefined, snapshot_complete: undefined, content_blocks: [read("before-resume")] });
     expect(rows()[1].runStartedAt).toBe(95_000.25);

@@ -482,7 +482,7 @@ def apply_optional_credential_masking(
         CredentialBroker,
         _extract_policy_allowed_hosts,
         build_rules_from_config,
-        ensure_credential_masking_proxy_session,
+        ensure_credential_masking_proxy_session_with_ca_env,
         prepare_masked_process_env,
     )
 
@@ -494,9 +494,15 @@ def apply_optional_credential_masking(
         active_broker = CredentialBroker(rules)
     resolved_proxy_url = proxy_url
     ca_cert_path = ""
+    ca_startup_env_values: dict[str, str] | None = None
     if not resolved_proxy_url and start_proxy:
         policy_allowed = _extract_policy_allowed_hosts(config)
-        resolved_proxy_url, bound_broker, ca_cert_path = ensure_credential_masking_proxy_session(
+        (
+            resolved_proxy_url,
+            bound_broker,
+            ca_cert_path,
+            ca_startup_env_values,
+        ) = ensure_credential_masking_proxy_session_with_ca_env(
             active_broker,
             policy_allowed_hosts=policy_allowed,
         )
@@ -509,6 +515,7 @@ def apply_optional_credential_masking(
         broker=active_broker,
         proxy_url=resolved_proxy_url,
         ca_cert_path=ca_cert_path,
+        ca_startup_env_values=ca_startup_env_values,
         mask_inherited=True,
     )
 

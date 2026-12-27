@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import base64
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import datetime
@@ -347,34 +348,152 @@ _HOP_BY_HOP_HEADERS: frozenset[str] = frozenset(
 )
 
 
+_MAX_CA_FILE_BYTES = 16 * 1024 * 1024
+_PEM_CERT_BLOCK_RE = re.compile(
+    rb"-----BEGIN (TRUSTED )?CERTIFICATE-----\s*([A-Za-z0-9+/=\s]+?)\s*-----END (TRUSTED )?CERTIFICATE-----"
+)
+_SSL_CERT_DIR_ENV_KEY = "SSL_CERT_DIR"
+
+
+def _der_item_length(der: bytes) -> int | None:
+    """Return byte length of the first ASN.1 DER item (`certs.rs:514-534`)."""
+    if len(der) < 2:
+        return None
+    length_octet = der[1]
+    if (length_octet & 0x80) == 0:
+        length = 2 + length_octet
+        return length if length <= len(der) else None
+    length_octets = length_octet & 0x7F
+    if length_octets == 0:
+        return None
+    length_end = 2 + length_octets
+    if length_end > len(der):
+        return None
+    content_length = 0
+    for byte in der[2:length_end]:
+        content_length = (content_length << 8) + byte
+    total = length_end + content_length
+    return total if total <= len(der) else None
+
+
+def _extract_pem_cert_blocks(data: bytes) -> list[tuple[bytes, bytes]]:
+    """Extract `(der_key, normalized_pem)` pairs from PEM bytes (`certs.rs:467-496`)."""
+    blocks: list[tuple[bytes, bytes]] = []
+    for match in _PEM_CERT_BLOCK_RE.finditer(data):
+        is_trusted = match.group(1) is not None
+        raw_b64 = b"".join(match.group(2).split())
+        if not raw_b64:
+            continue
+        try:
+            decoded = base64.b64decode(raw_b64, validate=True)
+        except ValueError:
+            continue
+        if is_trusted:
+            item_len = _der_item_length(decoded)
+            if item_len is None:
+                continue
+            cert_der = decoded[:item_len]
+        else:
+            cert_der = decoded
+        if not cert_der:
+            continue
+        norm_b64 = base64.b64encode(cert_der)
+        wrapped = b"\n".join(norm_b64[i : i + 64] for i in range(0, len(norm_b64), 64))
+        normalized_pem = (
+            b"-----BEGIN CERTIFICATE-----\n"
+            + wrapped
+            + b"\n-----END CERTIFICATE-----\n"
+        )
+        blocks.append((cert_der, normalized_pem))
+    return blocks
+
+
+def _read_ca_file_bytes(path: str) -> bytes | None:
+    try:
+        if not path or not os.path.isfile(path):
+            return None
+        with open(path, "rb") as fh:
+            st = os.fstat(fh.fileno())
+            if st.st_size <= 0 or st.st_size > _MAX_CA_FILE_BYTES:
+                return None
+            return fh.read(_MAX_CA_FILE_BYTES + 1)
+    except OSError:
+        return None
+
+
 def _read_system_ca_bundle_bytes() -> bytes:
-    """Return PEM bytes of the host/certifi trust store so child clients still trust public CAs."""
-    candidates: list[str] = []
-    env_ca = str(os.environ.get("SSL_CERT_FILE") or "").strip()
-    if env_ca:
-        candidates.append(env_ca)
+    """Return deduplicated PEM bytes of platform roots plus startup CA env files and dirs.
+
+    Aligned with `codex-rs/network-proxy/src/certs.rs:274-294,415-496`:
+    reads platform trust roots (`certifi` and `ssl.get_default_verify_paths()`),
+    all `_CUSTOM_CA_ENV_KEYS`, and every directory listed in `SSL_CERT_DIR`,
+    deduplicating paths and certificate DER payloads with safe error handling.
+    """
+    file_candidates: list[str] = []
     try:
         import certifi  # type: ignore[import-not-found]
 
         certifi_path = str(certifi.where() or "").strip()
         if certifi_path:
-            candidates.append(certifi_path)
+            file_candidates.append(certifi_path)
     except Exception:
         pass
     verify_paths = ssl.get_default_verify_paths()
     for p in (verify_paths.cafile, verify_paths.openssl_cafile):
         if p:
-            candidates.append(str(p))
-    for path in candidates:
-        try:
-            if path and os.path.isfile(path):
-                with open(path, "rb") as fh:
-                    data = fh.read()
-                if b"-----BEGIN CERTIFICATE-----" in data:
-                    return data
-        except OSError:
+            file_candidates.append(str(p).strip())
+    for key in _CUSTOM_CA_ENV_KEYS:
+        env_ca = str(os.environ.get(key) or "").strip()
+        if env_ca:
+            file_candidates.append(env_ca)
+
+    raw_cert_dir = str(os.environ.get(_SSL_CERT_DIR_ENV_KEY) or "").strip()
+    if raw_cert_dir:
+        seen_dirs: set[str] = set()
+        for entry_dir in raw_cert_dir.split(os.pathsep):
+            clean_dir = entry_dir.strip()
+            if not clean_dir:
+                continue
+            try:
+                resolved_dir = os.path.realpath(clean_dir)
+            except OSError:
+                resolved_dir = clean_dir
+            if resolved_dir in seen_dirs:
+                continue
+            seen_dirs.add(resolved_dir)
+            try:
+                if not os.path.isdir(clean_dir):
+                    continue
+                entries = sorted(os.listdir(clean_dir))
+            except OSError:
+                continue
+            for name in entries:
+                candidate = os.path.join(clean_dir, name)
+                if candidate:
+                    file_candidates.append(candidate)
+
+    seen_paths: set[str] = set()
+    seen_certs: set[bytes] = set()
+    out_chunks: list[bytes] = []
+    for path in file_candidates:
+        if not path:
             continue
-    return b""
+        try:
+            resolved_path = os.path.realpath(path)
+        except OSError:
+            resolved_path = path
+        if resolved_path in seen_paths:
+            continue
+        seen_paths.add(resolved_path)
+        data = _read_ca_file_bytes(path)
+        if not data or len(data) > _MAX_CA_FILE_BYTES:
+            continue
+        for cert_der, normalized_pem in _extract_pem_cert_blocks(data):
+            if cert_der in seen_certs:
+                continue
+            seen_certs.add(cert_der)
+            out_chunks.append(normalized_pem)
+    return b"".join(out_chunks)
 
 
 class _EphemeralProxyCA:
@@ -1509,15 +1628,15 @@ class _CredentialProxyRuntime:
         self._thread = thread
         return loop
 
-    def ensure_proxy_session(
+    def ensure_proxy_session_with_ca_env(
         self,
         broker: CredentialBroker,
         *,
         policy_allowed_hosts: Sequence[str] | None = None,
-    ) -> tuple[str, CredentialBroker, str]:
+    ) -> tuple[str, CredentialBroker, str, dict[str, str]]:
         sig = broker.signature
         if not sig:
-            return "", broker, ""
+            return "", broker, "", {}
         norm_policy = tuple(
             dict.fromkeys(_normalize_host(h) for h in (policy_allowed_hosts or ()) if _normalize_host(h))
         )
@@ -1525,7 +1644,12 @@ class _CredentialProxyRuntime:
         with self._lock:
             existing = self._proxies.get(cache_key)
             if existing is not None and existing.url:
-                return existing.url, existing.broker, existing.ca_cert_path
+                return (
+                    existing.url,
+                    existing.broker,
+                    existing.ca_cert_path,
+                    existing.ca_startup_env_values,
+                )
             loop = self._ensure_loop_locked()
             # Cap cached proxies to prevent unbounded loopback socket accumulation.
             if len(self._proxies) >= 16:
@@ -1550,9 +1674,20 @@ class _CredentialProxyRuntime:
             try:
                 url = asyncio.run_coroutine_threadsafe(proxy.start(), loop).result(timeout=3.0)
             except Exception:
-                return "", broker, ""
+                return "", broker, "", {}
             self._proxies[cache_key] = proxy
-            return url, proxy.broker, proxy.ca_cert_path
+            return url, proxy.broker, proxy.ca_cert_path, proxy.ca_startup_env_values
+
+    def ensure_proxy_session(
+        self,
+        broker: CredentialBroker,
+        *,
+        policy_allowed_hosts: Sequence[str] | None = None,
+    ) -> tuple[str, CredentialBroker, str]:
+        url, bound_broker, ca_cert_path, _ca_startup_env = self.ensure_proxy_session_with_ca_env(
+            broker, policy_allowed_hosts=policy_allowed_hosts
+        )
+        return url, bound_broker, ca_cert_path
 
     def ensure_proxy(self, broker: CredentialBroker) -> str:
         url, _bound, _ca = self.ensure_proxy_session(broker)
@@ -1561,6 +1696,7 @@ class _CredentialProxyRuntime:
     def shutdown(self) -> None:
         with self._lock:
             loop = self._loop
+            thread = self._thread
             proxies = list(self._proxies.values())
             self._proxies.clear()
             self._loop = None
@@ -1575,6 +1711,13 @@ class _CredentialProxyRuntime:
                 loop.call_soon_threadsafe(loop.stop)
             except Exception:
                 pass
+            if thread is not None and thread is not threading.current_thread():
+                thread.join(timeout=2.0)
+            if not loop.is_running() and not loop.is_closed():
+                try:
+                    loop.close()
+                except Exception:
+                    pass
 
 
 _PROXY_RUNTIME = _CredentialProxyRuntime()
@@ -1588,6 +1731,17 @@ def ensure_credential_masking_proxy_session(
 ) -> tuple[str, CredentialBroker, str]:
     """Start (or reuse) a loopback proxy and return `(url, bound_broker, ca_cert_path)`."""
     return _PROXY_RUNTIME.ensure_proxy_session(broker, policy_allowed_hosts=policy_allowed_hosts)
+
+
+def ensure_credential_masking_proxy_session_with_ca_env(
+    broker: CredentialBroker,
+    *,
+    policy_allowed_hosts: Sequence[str] | None = None,
+) -> tuple[str, CredentialBroker, str, dict[str, str]]:
+    """Start (or reuse) a loopback proxy and return `(url, bound_broker, ca_cert_path, ca_startup_env_values)`."""
+    return _PROXY_RUNTIME.ensure_proxy_session_with_ca_env(
+        broker, policy_allowed_hosts=policy_allowed_hosts
+    )
 
 
 def ensure_credential_masking_proxy(broker: CredentialBroker) -> str:

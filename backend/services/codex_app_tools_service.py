@@ -10,7 +10,8 @@
     sending to calling thread or any native ancestor, wraps `<codex_delegation>` and records
     structured `turnToolOutput` metadata (`call_id=None`, `namespace="codex_app"|"codex_tui"`)
     for Guardian sender provenance verification (`W10APP-02`)
-  * `fork_thread`: rejects forking ephemeral threads; inherits `threadReferences`
+  * `fork_thread`: rejects forking ephemeral threads; inherits `multi_agent_version`
+    (`resource_references` are cloned by `ConversationRepository.clone_conversation()`)
   * `set_thread_archived`: rejects archiving calling thread
   * `destructiveHint: true` on `send_message_to_thread` & `delete_thread`
   * `codex_tui`: 9-tool adapter with `MAX_INPUT_BYTES = 1000` UTF-8 enforcement
@@ -2155,13 +2156,11 @@ async def _execute_handoff_operation(
             _fail_handoff_operation(operation_id, target_id, "Failed to bind destination thread workspace.")
             return
 
-        # Preserve threadReferences metadata when present
-        src_meta = getattr(record, "metadata", None)
-        if isinstance(src_meta, Mapping) and src_meta.get("threadReferences"):
-            dst_meta = getattr(updated_dest, "metadata", None)
-            if isinstance(dst_meta, dict):
-                dst_meta["threadReferences"] = list(src_meta["threadReferences"])
-                await to_thread_cancel_safe(repo.save_conversation, updated_dest)
+        # Note: ConversationRecord has no `.metadata` attribute. `threadReferences` is
+        # client-side composer state in upstream Codex (codex-rs/app-server and
+        # codex-desktop-reference) and MiniCode (frontend/src.v2/lib/thread-references.ts),
+        # not persisted on thread records. Persisted thread attachments
+        # (`resource_references`) are deep-copied by `repo.clone_conversation()`.
 
         _set_handoff_step(operation_id, target_id, "switching-thread", "done")
         _update_handoff_operation(
@@ -2951,13 +2950,11 @@ async def execute_codex_app_tool(
                     ws_cloned_rt = ws_rt_fn(repo_store_id_fn(), str(cloned.id))
                     if ws_cloned_rt is not None and getattr(ws_cloned_rt, "multi_agent_version", None) is None:
                         ws_cloned_rt.multi_agent_version = inherited_mav
-        # Copy threadReferences metadata when present
-        src_meta = getattr(source_record, "metadata", None)
-        if isinstance(src_meta, Mapping) and src_meta.get("threadReferences"):
-            dst_meta = getattr(cloned, "metadata", None)
-            if isinstance(dst_meta, dict):
-                dst_meta["threadReferences"] = list(src_meta["threadReferences"])
-                repo.save_conversation(cloned)
+        # Note: ConversationRecord has no `.metadata` attribute. `threadReferences` is
+        # client-side composer state in upstream Codex (codex-rs/app-server and
+        # codex-desktop-reference) and MiniCode (frontend/src.v2/lib/thread-references.ts),
+        # not persisted on thread records. Persisted thread attachments
+        # (`resource_references`) are deep-copied by `repo.clone_conversation()`.
         return {
             "threadId": str(cloned.id),
             "sourceThreadId": source_id,

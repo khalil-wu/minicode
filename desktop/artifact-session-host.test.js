@@ -2456,15 +2456,15 @@ test("host Batch 27 parity: formula evaluator & CSV/TSV import edge cases match 
   assert.equal(c.AA3?.computed, null);
   assert.equal(c.AA4?.computed, "#NAME?");
   assert.equal(c.AA5?.computed, "#NAME?");
-  assert.equal(c.AA6?.computed, "#NAME?");
+  assert.equal(c.AA6?.computed, 2);
   assert.equal(c.AA7?.computed, "#NAME?");
   assert.equal(c.AA8?.computed, 2);
-  assert.equal(c.AA9?.computed, 2);
-  assert.equal(c.AA10?.computed, 2);
+  assert.equal(c.AA9?.computed, "#VALUE!");
+  assert.equal(c.AA10?.computed, "#VALUE!");
   assert.equal(c.AA11?.computed, 1);
   assert.equal(c.AA12?.computed, 2);
-  assert.equal(c.AA13?.computed, 2);
-  assert.equal(c.AA14?.computed, 2);
+  assert.equal(c.AA13?.computed, "#VALUE!");
+  assert.equal(c.AA14?.computed, "#VALUE!");
   assert.equal(c.AA15?.computed, "#ERROR!");
   assert.equal(c.AA16?.computed, 5);
   assert.equal(c.AA17?.computed, 2);
@@ -2718,4 +2718,173 @@ test("host Batch 28 parity: CSV/TSV export matches client across layout, quoting
       saved: "9007199254740993,0,42,=A1\n",
     },
   );
+});
+
+test("host Batch 29 parity: upstream VVgb IF coercion, IHdO COUNTA, and sheet.add activeSheetId", (t) => {
+  const host = createArtifactSessionHost();
+  t.after(() => host.dispose());
+
+  const session = host.createSession({
+    artifactType: "spreadsheet",
+    title: "Batch 29 Parity",
+    initialState: {
+      activeSheetId: "sheet-1",
+      sheets: [
+        {
+          id: "sheet-1",
+          name: "Sheet1",
+          cells: {
+            B1: { value: "", formula: null, computed: "", style: null },
+            B2: { value: " TRUE ", formula: null, computed: " TRUE ", style: null },
+            B3: { value: "true", formula: null, computed: "true", style: null },
+            B4: { value: "False", formula: null, computed: "False", style: null },
+            B5: { value: "abc", formula: null, computed: "abc", style: null },
+            B6: { value: null, formula: null, computed: null, style: null },
+            B7: { value: null, formula: "=#N/A", computed: null, style: null },
+            C1: { value: 10, formula: null, computed: 10, style: null },
+            C2: { value: "hi", formula: null, computed: "hi", style: null },
+            C3: { value: "", formula: null, computed: "", style: null },
+            C4: { value: "   ", formula: null, computed: "   ", style: null },
+            C5: { value: 0, formula: null, computed: 0, style: null },
+            C6: { value: false, formula: null, computed: false, style: null },
+            C7: { value: true, formula: null, computed: true, style: null },
+            C8: { value: null, formula: null, computed: null, style: null },
+            // C9 intentionally absent
+            C10: { value: null, formula: "=1/0", computed: null, style: null },
+            C11: { value: null, formula: "=#N/A", computed: null, style: null },
+            C12: { value: null, formula: '=""', computed: null, style: null },
+            C13: { value: null, formula: "=Z99", computed: null, style: null },
+            C14: { value: null, formula: "=1+", computed: null, style: null },
+          },
+          charts: [],
+          objects: [],
+        },
+        {
+          id: "sheet-2",
+          name: "Sheet2",
+          cells: {
+            A1: { value: 7, formula: null, computed: 7, style: null },
+            A2: { value: "x", formula: null, computed: "x", style: null },
+          },
+          charts: [],
+          objects: [],
+        },
+      ],
+    },
+  });
+
+  // Verify sheet.add leaves activeSheetId unchanged and default CSV export uses sheet-1
+  const added = host.applyOps({
+    sessionId: session.sessionId,
+    ops: [{ type: "sheet.add", sheetId: "sheet-3", name: "Sheet3" }],
+  });
+  assert.equal(added.snapshot.state.activeSheetId, "sheet-1");
+  const defaultExport = Buffer.from(
+    host.exportSession({ sessionId: session.sessionId, format: "csv" }).dataBase64,
+    "base64",
+  ).toString("utf8");
+  assert.ok(defaultExport.includes("TRUE"), "default CSV export should come from active sheet-1");
+
+  const applied = host.applyOps({
+    sessionId: session.sessionId,
+    ops: [
+      { type: "cell.set", sheetId: "sheet-1", cell: "F1", formula: "=IF(TRUE,1,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F2", formula: "=IF(FALSE,1,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F3", formula: "=IF(0,1,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F4", formula: "=IF(-0,1,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F5", formula: "=IF(1,1,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F6", formula: "=IF(-5,1,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F7", formula: "=IF(0.5,1,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F8", formula: '=IF("TRUE",1,2)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F9", formula: '=IF("true",1,2)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F10", formula: '=IF("True",1,2)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F11", formula: '=IF("FALSE",1,2)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F12", formula: '=IF("false",1,2)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F13", formula: '=IF("False",1,2)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F14", formula: '=IF("",1,2)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F15", formula: '=IF(" ",1,2)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F16", formula: '=IF(" TRUE ",1,2)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F17", formula: '=IF(" FALSE ",1,2)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F18", formula: '=IF("true ",1,2)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F19", formula: '=IF(" false",1,2)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F20", formula: '=IF("0",1,2)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F21", formula: '=IF("1",1,2)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F22", formula: '=IF("yes",1,2)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F23", formula: "=IF(B1,1,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F24", formula: "=IF(B2,1,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F25", formula: "=IF(B3,1,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F26", formula: "=IF(B4,1,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F27", formula: "=IF(B5,1,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F28", formula: "=IF(B6,1,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F29", formula: "=IF(Z99,1,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F30", formula: "=IF(1/0,1,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F31", formula: "=IF(B7,1,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F32", formula: '=IF(IF("abc",1,2),3,4)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F33", formula: '=IF("abc",1+,2)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F34", formula: '=IF("abc",1,2+)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F35", formula: '=IF("tr"&"ue",1,2)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F36", formula: '=IF(" "&"true",1,2)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F37", formula: '=IF("abc",1/0,1/0)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F38", formula: '=IF("TRUE",10,20)+5' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F39", formula: '=IF("x",10,20)+5' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F40", formula: "=IF(TRUE,,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F41", formula: "=IF(FALSE,1,)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F42", formula: "=IF(FALSE,1)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "G1", formula: "=COUNTA(C1:C13)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "G2", formula: "=COUNTA(C1:C7)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "G3", formula: "=COUNTA(C8:C9)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "G4", formula: "=COUNTA(C10:C11)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "G5", formula: "=COUNTA(C12)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "G6", formula: "=COUNTA(C13)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "G7", formula: "=COUNTA(Z99)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "G8", formula: "=COUNTA((Z99))" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "G9", formula: '=COUNTA(C1:C2,C8,C10,""," ",TRUE,FALSE,0)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "G10", formula: "=COUNTA()" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "G11", formula: "=COUNTA( )" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "G12", formula: "=COUNTA(,)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "G13", formula: "=COUNTA(,,)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "G14", formula: "=COUNTA(1,)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "G15", formula: "=COUNTA(,1)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "G16", formula: "=COUNTA(1,,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "G17", formula: "=COUNTA(1,,)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "G18", formula: '=COUNTA(1,"a",""," ",TRUE,FALSE,0)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "G19", formula: "=COUNTA(1/0)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "G20", formula: "=COUNTA(#N/A)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "G21", formula: "=COUNTA(1/0,#VALUE!,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "G22", formula: "=COUNTA(NoSuchSheet!A1)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "G23", formula: "=COUNTA(NoSuchSheet!A1:A2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "G24", formula: "=COUNTA(C14)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "G25", formula: "=COUNTA(C1:C14)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "G26", formula: "=COUNTA(1+)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "G27", formula: "=COUNTA(1/0,1+)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "G28", formula: "=COUNTA(A1:XFE1)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "G29", formula: "=COUNTA(A1:Z99999)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "G30", formula: "=COUNTA(1/0,A1:Z99999)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "G31", formula: "=counta(Sheet2!A1:A2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "G32", formula: "=COUNTA(C1:C2)+5" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "G33", formula: '=IF(COUNTA(C8:C9),"has","empty")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "G34", formula: '=IF(COUNTA(C3),"has","empty")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "G35", formula: '=COUNTA(C1:C2,IF("abc",1,2))' },
+    ],
+  });
+
+  const c = applied.snapshot.state.sheets[0].cells;
+  const expected = {
+    F1: 1, F2: 2, F3: 2, F4: 2, F5: 1, F6: 1, F7: 1,
+    F8: 1, F9: 1, F10: 1, F11: 2, F12: 2, F13: 2,
+    F14: "#VALUE!", F15: "#VALUE!", F16: "#VALUE!", F17: "#VALUE!", F18: "#VALUE!", F19: "#VALUE!",
+    F20: "#VALUE!", F21: "#VALUE!", F22: "#VALUE!",
+    F23: "#VALUE!", F24: "#VALUE!", F25: 1, F26: 2, F27: "#VALUE!", F28: 2, F29: 2,
+    F30: "#DIV/0!", F31: "#N/A", F32: "#VALUE!", F33: "#ERROR!", F34: "#ERROR!",
+    F35: 1, F36: "#VALUE!", F37: "#VALUE!", F38: 15, F39: "#VALUE!",
+    F40: 0, F41: 0, F42: false,
+    G1: 11, G2: 7, G3: 0, G4: 2, G5: 1, G6: 1, G7: 0, G8: 0, G9: 8,
+    G10: 0, G11: 0, G12: 2, G13: 3, G14: 2, G15: 2, G16: 3, G17: 3, G18: 7,
+    G19: 1, G20: 1, G21: 3, G22: 1, G23: 1, G24: 1, G25: 12,
+    G26: "#ERROR!", G27: "#ERROR!", G28: "#ERROR!", G29: "#LIMIT!", G30: "#LIMIT!",
+    G31: 2, G32: 7, G33: "empty", G34: "has", G35: 3,
+  };
+  for (const [ref, exp] of Object.entries(expected)) {
+    assert.equal(c[ref]?.computed, exp, `host cell ${ref}`);
+  }
 });

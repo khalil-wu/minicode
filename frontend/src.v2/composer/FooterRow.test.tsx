@@ -1678,6 +1678,7 @@ describe("FooterRow permission picker", () => {
     await waitFor(() => expect(showChoice).toHaveBeenCalledWith(expect.objectContaining({
       title: "要在完整访问权限下使用 Ultra 吗？",
       message: "开启 Ultra 和完整访问权限后，Codex 可以在进行深度推理的同时运行命令、访问互联网，以及编辑你电脑上任意位置的文件，而无需征求你的同意。请切换到限制更严格的权限模式，或使用完整访问权限。",
+      confirmLabel: "使用完整访问权限",
       cancelLabel: "继续",
       cancelDisabled: false,
     })));

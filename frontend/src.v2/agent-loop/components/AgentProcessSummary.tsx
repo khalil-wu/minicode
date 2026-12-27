@@ -26,7 +26,7 @@ export function AgentProcessSummary({
   position = "top",
   onToggle,
 }: AgentProcessSummaryProps) {
-  const { t, locale } = useI18n();
+  const { t, formatMessage, locale } = useI18n();
   const statusId = useId();
   const isEn = locale === "en-US";
   const running = status === "running";
@@ -39,7 +39,7 @@ export function AgentProcessSummary({
   const failedFallback = failureMessage?.trim() || (isEn ? "Failed" : "处理失败");
   const displayLabel = running
     ? durationLabel
-      ? t("已处理 {duration}", { duration: durationLabel })
+      ? formatMessage({ id: "localConversation.workingFor" }, { time: durationLabel })
       : t("agent.working")
     : status === "stopped"
       ? durationLabel

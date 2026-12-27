@@ -2295,10 +2295,18 @@ test("actualPeerNavigationError, responseStarted, and assessNavigationTarget han
       "0:0:0:0:0:ffff::0",
       "0:0:0:0:0:ffff::1",
       "0:0:0:0:0:ffff::7f00",
+      "0:0:0:0:0:ffff:7f00::",
+      "0:0:0:0:0:ffff:0::",
       "0000:0000:0000:0000:0000:ffff::a9fe",
       "0000:0000:0000:0000:0000:FFFF::c612",
       "2001:0db8::1",
       "[2001:0db8:0000:0000:0000:0000:0000:0001]",
+      "64:ff9b:1::1",
+      "0064:ff9b:0001::1",
+      "::10.0.0.1",
+      "::127.0.0.1",
+      "::192.168.1.1",
+      "0:0:0:0:0:0:ffff::",
     ]) {
       const err = h.manager.actualPeerNavigationError(entry, targetUrl, peerIp, "DIRECT");
       assert.match(err, /local or private peer/, `expected DIRECT peer block for ${peerIp}`);
@@ -2311,6 +2319,8 @@ test("actualPeerNavigationError, responseStarted, and assessNavigationTarget han
       "0:0:0:0:0:ffff::0",
       "0:0:0:0:0:ffff::1",
       "0:0:0:0:0:ffff::7f00",
+      "0:0:0:0:0:ffff:7f00::",
+      "0:0:0:0:0:ffff:0::",
       "0000:0000:0000:0000:0000:ffff::a9fe",
       "0000:0000:0000:0000:0000:FFFF::c612",
     ]) {
@@ -2325,9 +2335,27 @@ test("actualPeerNavigationError, responseStarted, and assessNavigationTarget han
       assert.equal(nav.requiresPrivateNetworkApproval, true);
     }
 
-    // 2. Public mapped IPv6 and malformed IPv4 octets rejected by net.isIP(host) === 4 are allowed.
-    // Note: 0:0:0:0:0:ffff:7f00:: is rejected by raw non-URL extractIpv4FromMappedIpv6 per Batch 28 contract,
-    // though Node net.isIP returns 6 and WHATWG URL normalizes it to [::ffff:7f00:0] (127.0.0.0).
+    // 1c. RFC 8215 NAT64 64:ff9b:1::/48 and deprecated IPv4-compatible ::/96 (excl. :: and ::1)
+    for (const blockedV6 of [
+      "64:ff9b:1::1",
+      "0064:ff9b:0001::1",
+      "::10.0.0.1",
+      "::127.0.0.1",
+      "::192.168.1.1",
+      "0:0:0:0:0:0:ffff::",
+    ]) {
+      assert.equal(h.manager.isLoopbackHost(blockedV6), false, `expected isLoopbackHost false for ${blockedV6}`);
+      assert.equal(h.manager.isAlwaysBlockedNonLoopbackHost(blockedV6), true, `expected isAlwaysBlockedNonLoopbackHost true for ${blockedV6}`);
+      assert.equal(h.manager.isAlwaysBlockedHost(blockedV6), true);
+      assert.equal(h.manager.isPrivateNetworkHost(blockedV6), false);
+      assert.equal(h.manager.isPrivateOrLinkLocalHost(blockedV6), true);
+      const nav = h.manager.assessNavigationTarget(`http://[${blockedV6}]/`, "peer-audit", entry);
+      assert.equal(nav.allowed, false);
+      assert.equal(nav.risk, "private");
+      assert.equal(nav.requiresPrivateNetworkApproval, true);
+    }
+
+    // 2. Public IPv6, public mapped IPv6, and malformed IPv4/IPv6 rejected by RFC 4291 / net.isIP are allowed.
     for (const peerIp of [
       "0000:0000:0000:0000:0000:ffff:93.184.216.34",
       "0000:0000:0000:0000:0000:FFFF:5db8:d822",
@@ -2335,6 +2363,10 @@ test("actualPeerNavigationError, responseStarted, and assessNavigationTarget han
       "0::ffff:93.184.216.34",
       "::0:ffff:5db8:d822",
       "1::ffff:10.0.0.1",
+      "64:ff9b::1",
+      "64:ff9b:2::1",
+      "::1:0:0:0",
+      "0:0:0:0:0:1::",
       "0:0:0:0:0:0:ffff:10.0.0.1",
       "0:0:0:0:0::ffff:10.0.0.1",
       "::0:0:0:0:0:ffff:10.0.0.1",
@@ -2342,12 +2374,11 @@ test("actualPeerNavigationError, responseStarted, and assessNavigationTarget han
       ":::ffff:10.0.0.1",
       "::ffff::",
       "0::ffff::",
-      "0:0:0:0:0:ffff:7f00::",
-      "0:0:0:0:0:ffff:0::",
       "0:0:0:0:0:ffff::1:2",
       "0:0:0:0:ffff::1",
       "0:0:0:0:0:ffff::127.0.0.1",
-      "0:0:0:0:0:0:ffff::",
+      "0:0:0:0:0:ffff:127.0.0.1::",
+      "0:0:0:0:0:ffff:127.0.0.1:0",
       "0:0::0:ffff::",
       "127.0.0.01",
       "10.0.0.01",
@@ -2417,6 +2448,33 @@ test("actualPeerNavigationError, responseStarted, and assessNavigationTarget han
     await new Promise(setImmediate);
     assert.equal(publicContents.stopCalls, 6, "responseStarted must stop navigation for post-ffff compressed mapped loopback peer 0000:0000:0000:0000:0000:ffff::a9fe");
     assert.equal(h.events.filter(ev => ev?.type === "error").length, errCountAfterFirst + 5);
+    h.responseStarted({
+      webContentsId: publicContents.id,
+      resourceType: "mainFrame",
+      url: targetUrl,
+      ip: "0:0:0:0:0:ffff:7f00::",
+    });
+    await new Promise(setImmediate);
+    assert.equal(publicContents.stopCalls, 7, "responseStarted must stop navigation for RFC 4291 mapped loopback peer 0:0:0:0:0:ffff:7f00::");
+    assert.equal(h.events.filter(ev => ev?.type === "error").length, errCountAfterFirst + 6);
+    h.responseStarted({
+      webContentsId: publicContents.id,
+      resourceType: "mainFrame",
+      url: targetUrl,
+      ip: "64:ff9b:1::1",
+    });
+    await new Promise(setImmediate);
+    assert.equal(publicContents.stopCalls, 8, "responseStarted must stop navigation for RFC 8215 NAT64 peer 64:ff9b:1::1");
+    assert.equal(h.events.filter(ev => ev?.type === "error").length, errCountAfterFirst + 7);
+    h.responseStarted({
+      webContentsId: publicContents.id,
+      resourceType: "mainFrame",
+      url: targetUrl,
+      ip: "::10.0.0.1",
+    });
+    await new Promise(setImmediate);
+    assert.equal(publicContents.stopCalls, 9, "responseStarted must stop navigation for deprecated IPv4-compatible peer ::10.0.0.1");
+    assert.equal(h.events.filter(ev => ev?.type === "error").length, errCountAfterFirst + 8);
 
     // 4. Contract check: non-loopback always-blocked targets remain approvable private targets in embedded browser navigation
     for (const [idx, navUrl] of ["http://169.254.169.254/", "http://198.18.0.1/", "http://[ff00::1]/", "http://[2001:0db8::1]/"].entries()) {
