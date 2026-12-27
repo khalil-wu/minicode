@@ -42,7 +42,8 @@
   display: none;
 }
 
-/* Match ProviderTab toolbar pill styling when portaled outside .provider-settings. */
+/* Upstream CcBj color="primary" size="toolbar" (999019.448739ec49.js@23491 + 860372.ef7d37dcc3.js@42522)
+   when portaled outside .provider-settings. */
 .models-api-header-actions .settings-action-button.provider-add-button {
   height: 28px;
   min-height: 28px;
@@ -51,17 +52,19 @@
   justify-content: center;
   flex-shrink: 0;
   white-space: nowrap;
-  border: 1px solid transparent;
+  border: 1px solid var(--codex-border-default);
   border-radius: 10px;
-  color: var(--text-primary);
-  background: color-mix(in oklab, var(--text-primary) 5%, transparent);
+  color: var(--surface-page);
+  background: var(--text-primary);
   font-size: var(--text-chrome);
   font-weight: var(--fw-regular);
   line-height: 18px;
 }
 
-.models-api-header-actions .settings-action-button.provider-add-button:hover:not(:disabled) {
-  background: color-mix(in oklab, var(--text-primary) 10%, transparent);
+.models-api-header-actions button.settings-action-button.provider-add-button:hover:not(:disabled) {
+  border-color: var(--codex-border-default);
+  background: var(--codex-background-primary-solid-hover);
+  color: var(--surface-page);
 }
 
 .models-api-header-actions .settings-action-button.provider-add-button:focus-visible {

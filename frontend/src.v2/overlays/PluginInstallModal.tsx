@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, CheckCircle2, Copy, ExternalLink, LoaderCircle, Plus, ShieldAlert, Wrench, X } from "../lib/icons";
+import { AlertTriangle, CheckCircle2, Copy, ExternalLink, LoaderCircle, Plus, Puzzle, ShieldAlert, Wrench, X } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { useFocusTrap } from "../hooks/useFocusTrap";
 import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
@@ -196,7 +196,7 @@ export default function PluginInstallModal(props: PluginInstallModalProps) {
       <div className="plugin-marketplace-backdrop" onClick={onClose}>
         <div
           ref={dialogRef}
-          className="plugin-marketplace-dialog plugin-install-dialog"
+          className="plugin-marketplace-dialog plugin-install-dialog plugin-install-dialog-tools"
           role="dialog"
           aria-modal="true"
           aria-labelledby={titleId}
@@ -438,11 +438,13 @@ export default function PluginInstallModal(props: PluginInstallModalProps) {
     (app) => !installedResult || !app.plugin_ids?.length || app.plugin_ids.includes(installedResult.id || installedResult.name),
   );
 
+  const subtitleText = [developer, plugin.version ? `v${plugin.version}` : "", source.interface?.displayName || source.name].filter(Boolean).join(" · ");
+
   return createPortal(
     <div className="plugin-marketplace-backdrop" onClick={() => { if (!busy) onClose(); }}>
       <div
         ref={dialogRef}
-        className="plugin-marketplace-dialog plugin-install-dialog"
+        className={`plugin-marketplace-dialog plugin-install-dialog ${step === "connect" ? "plugin-install-dialog-connect" : "plugin-install-dialog-preview"}`}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
@@ -457,113 +459,84 @@ export default function PluginInstallModal(props: PluginInstallModalProps) {
           }
         }}
       >
-        <header style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-          <div>
-            <h2 id={titleId} style={{ margin: 0, fontSize: 16 }}>
-              {step === "connect"
-                ? (isEn ? `Connect your apps to ${displayName}` : `连接你的应用到 ${displayName}`)
-                : (isEn ? `Install ${displayName}` : `安装插件 · ${displayName}`)}
-            </h2>
-            <p style={{ margin: "2px 0 0", fontSize: 12, color: "var(--text-muted)" }}>
-              {[developer, plugin.version ? `v${plugin.version}` : "", source.interface?.displayName || source.name].filter(Boolean).join(" · ")}
-            </p>
-          </div>
-          {!busy && (
-            <button type="button" className="plugin-marketplace-close" aria-label={t("关闭")} onClick={onClose}>
-              <X size={16} />
-            </button>
-          )}
-        </header>
-
         {step === "preview" ? (
-          <div style={{ display: "grid", gap: 12, marginTop: 12 }}>
-            {description && <p style={{ margin: 0, fontSize: 13, lineHeight: 1.5 }}>{description}</p>}
-
-            {capabilities.length > 0 && (
-              <div>
-                <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>{isEn ? "Capabilities" : "声明能力"}</div>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                  {capabilities.map((cap) => (
-                    <span
-                      key={cap}
-                      style={{
-                        fontSize: 11,
-                        padding: "2px 8px",
-                        borderRadius: 999,
-                        border: "1px solid var(--border-subtle)",
-                        background: "var(--surface-hover)",
-                      }}
-                    >
-                      {cap}
-                    </span>
-                  ))}
-                </div>
-              </div>
+          <>
+            {!busy && (
+              <button type="button" className="plugin-marketplace-close" aria-label={t("关闭")} onClick={onClose}>
+                <X size={16} />
+              </button>
             )}
+            <div className="plugin-install-preview-scroll">
+              <header className="plugin-install-preview-header">
+                <span className="plugin-install-preview-icon" aria-hidden="true">
+                  <Puzzle size={32} />
+                </span>
+                <div className="plugin-install-preview-heading">
+                  <h2 id={titleId}>{isEn ? `Install ${displayName}` : `安装插件 · ${displayName}`}</h2>
+                  {subtitleText && <p>{subtitleText}</p>}
+                </div>
+              </header>
 
-            <div
-              data-testid="plugin-install-included-items"
-              style={{ border: "1px solid var(--border-subtle)", borderRadius: 8, padding: 10, display: "grid", gap: 6 }}
-            >
-              <div style={{ fontSize: 12, fontWeight: 600 }}>{isEn ? "Included components" : "包含的组件"}</div>
-              <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12.5, display: "grid", gap: 4 }}>
-                {skillCount > 0 && (
-                  <li>
-                    {isEn ? `Skills (${skillCount})` : `技能（${skillCount} 项）`}
-                    {plugin.skill_summaries?.length ? `：${plugin.skill_summaries.slice(0, 3).map((s) => s.displayName || s.name).join("、")}` : ""}
-                  </li>
-                )}
-                {mcpCount > 0 && (
-                  <li>
-                    {isEn ? `MCP Servers (${mcpCount})` : `MCP 服务器（${mcpCount} 项）`}
-                    {mcpNames.length ? `：${mcpNames.join("、")}` : ""}
-                  </li>
-                )}
-                {appCount > 0 && <li>{isEn ? `App Connectors (${appCount})` : `应用连接器（${appCount} 项）`}</li>}
-                {hookCount > 0 && <li>{isEn ? `Hooks (${hookCount})` : `自动化钩子（${hookCount} 项）`}</li>}
-                {skillCount === 0 && mcpCount === 0 && appCount === 0 && hookCount === 0 && (
-                  <li>{isEn ? "Plugin manifest & runtime configuration" : "插件清单与运行时配置"}</li>
-                )}
-              </ul>
+              {description && <p className="plugin-install-preview-description">{description}</p>}
+
+              {capabilities.length > 0 && (
+                <div>
+                  <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>{isEn ? "Capabilities" : "声明能力"}</div>
+                  <div className="plugin-install-preview-capabilities">
+                    {capabilities.map((cap) => (
+                      <span key={cap} className="plugin-install-preview-capability-chip">
+                        {cap}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <details open className="plugin-install-includes" data-testid="plugin-install-included-items">
+                <summary>{isEn ? "Includes" : "包含的组件"}</summary>
+                <ul className="plugin-install-includes-list">
+                  {skillCount > 0 && (
+                    <li>
+                      {isEn ? `Skills (${skillCount})` : `技能（${skillCount} 项）`}
+                      {plugin.skill_summaries?.length ? `：${plugin.skill_summaries.slice(0, 3).map((s) => s.displayName || s.name).join("、")}` : ""}
+                    </li>
+                  )}
+                  {mcpCount > 0 && (
+                    <li>
+                      {isEn ? `MCP Servers (${mcpCount})` : `MCP 服务器（${mcpCount} 项）`}
+                      {mcpNames.length ? `：${mcpNames.join("、")}` : ""}
+                    </li>
+                  )}
+                  {appCount > 0 && <li>{isEn ? `App Connectors (${appCount})` : `应用连接器（${appCount} 项）`}</li>}
+                  {hookCount > 0 && <li>{isEn ? `Hooks (${hookCount})` : `自动化钩子（${hookCount} 项）`}</li>}
+                  {skillCount === 0 && mcpCount === 0 && appCount === 0 && hookCount === 0 && (
+                    <li>{isEn ? "Plugin manifest & runtime configuration" : "插件清单与运行时配置"}</li>
+                  )}
+                </ul>
+              </details>
+
+              {needsComputerUseOptIn && (
+                <label className="plugin-install-computer-use-optin" data-testid="plugin-install-computer-use-optin">
+                  <input
+                    type="checkbox"
+                    checked={computerUseAccepted}
+                    onChange={(e) => setComputerUseAccepted(e.currentTarget.checked)}
+                  />
+                  <span>
+                    <strong style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                      <ShieldAlert size={14} aria-hidden="true" />
+                      {isEn ? "Allow Computer Use permissions" : "允许启用电脑操控（Computer Use）能力"}
+                    </strong>
+                    <br />
+                    {isEn
+                      ? "This plugin can capture your screen and control mouse/keyboard inputs when approved."
+                      : "此插件具备屏幕捕获与键鼠自动化能力，仅在您明确允许并授权后生效。"}
+                  </span>
+                </label>
+              )}
             </div>
 
-            {needsComputerUseOptIn && (
-              <label
-                data-testid="plugin-install-computer-use-optin"
-                style={{
-                  display: "flex",
-                  alignItems: "flex-start",
-                  gap: 8,
-                  padding: 10,
-                  borderRadius: 8,
-                  border: "1px solid var(--status-warn)",
-                  background: "var(--surface-hover)",
-                  fontSize: 12.5,
-                  cursor: "pointer",
-                }}
-              >
-                <input
-                  type="checkbox"
-                  checked={computerUseAccepted}
-                  onChange={(e) => setComputerUseAccepted(e.currentTarget.checked)}
-                />
-                <span>
-                  <strong style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                    <ShieldAlert size={14} aria-hidden="true" />
-                    {isEn ? "Allow Computer Use permissions" : "允许启用电脑操控（Computer Use）能力"}
-                  </strong>
-                  <br />
-                  {isEn
-                    ? "This plugin can capture your screen and control mouse/keyboard inputs when approved."
-                    : "此插件具备屏幕捕获与键鼠自动化能力，仅在您明确允许并授权后生效。"}
-                </span>
-              </label>
-            )}
-
-            <footer style={{ marginTop: 8 }}>
-              <button type="button" className="settings-action-button" disabled={busy} onClick={onClose}>
-                {t("取消")}
-              </button>
+            <footer className="plugin-install-preview-actions">
               <button
                 type="button"
                 className="plugin-primary-button"
@@ -574,45 +547,76 @@ export default function PluginInstallModal(props: PluginInstallModalProps) {
                 {busy ? <LoaderCircle size={15} className="settings-spin" /> : <Plus size={15} />}
                 {busy ? t("安装中…") : (isEn ? "Confirm install" : "确认安装")}
               </button>
+              {needsComputerUseOptIn && (
+                <button
+                  type="button"
+                  className="plugin-primary-button"
+                  data-testid="plugin-install-cancel"
+                  disabled={busy}
+                  onClick={onClose}
+                >
+                  {t("取消")}
+                </button>
+              )}
             </footer>
-          </div>
+          </>
         ) : (
-          <div style={{ display: "grid", gap: 12, marginTop: 12 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13 }}>
-              <CheckCircle2 size={16} aria-hidden="true" />
-              <span>
-                {isEn
-                  ? `${displayName} is installed. Connect the required apps or MCP servers below to finish setup.`
-                  : `${displayName} 已安装完成。请连接以下必需的应用或 MCP 服务器以启用全部能力。`}
-              </span>
-            </div>
+          <>
+            {!busy && (
+              <button type="button" className="plugin-marketplace-close" aria-label={t("关闭")} onClick={onClose}>
+                <X size={16} />
+              </button>
+            )}
+            <header className="plugin-install-connect-header">
+              <CheckCircle2 size={28} aria-hidden="true" />
+              <div className="plugin-install-connect-header-copy">
+                <h2 id={titleId}>{isEn ? `Connect your apps to ${displayName}` : `连接你的应用到 ${displayName}`}</h2>
+                <p>
+                  {isEn
+                    ? `${displayName} is installed. Connect the required apps or MCP servers below to finish setup.`
+                    : `${displayName} 已安装完成。请连接以下必需的应用或 MCP 服务器以启用全部能力。`}
+                </p>
+              </div>
+            </header>
 
-            {appsLoading && <p aria-live="polite">{isEn ? "Checking connection status…" : "正在检测连接状态…"}</p>}
-            {appsError && <div className="plugin-marketplace-submit-error" role="alert"><code>{appsError}</code></div>}
+            <div className="plugin-install-connect-body">
+              {appsLoading && <p aria-live="polite" style={{ margin: 0 }}>{isEn ? "Checking connection status…" : "正在检测连接状态…"}</p>}
+              {appsError && <div className="plugin-marketplace-submit-error" role="alert"><code>{appsError}</code></div>}
 
-            <div style={{ display: "grid", gap: 8 }}>
-              {requiredMcpNames.map((name) => {
-                const live = mcpServers.find(
-                  (server) => server.pluginServerName === name || server.name === `plugin:${plugin.id}:${name}`,
-                );
-                const connected = (live?.phase || live?.status) === "connected";
-                return (
-                  <div
-                    key={`mcp:${name}`}
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 8,
-                      padding: 10,
-                      borderRadius: 8,
-                      border: "1px solid var(--border-subtle)",
-                    }}
-                  >
+              <div style={{ display: "grid", gap: 8 }}>
+                {requiredMcpNames.map((name) => {
+                  const live = mcpServers.find(
+                    (server) => server.pluginServerName === name || server.name === `plugin:${plugin.id}:${name}`,
+                  );
+                  const connected = (live?.phase || live?.status) === "connected";
+                  return (
+                    <div key={`mcp:${name}`} className="plugin-install-connect-row">
+                      <div>
+                        <strong style={{ fontSize: 13 }}>{name}</strong>
+                        <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                          {connected ? (isEn ? "Connected" : "已连接") : (isEn ? "Connection or login required" : "需要连接或登录")}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="settings-action-button"
+                        onClick={() => {
+                          onClose();
+                          onOpenConnectors();
+                        }}
+                      >
+                        {connected ? (isEn ? "Manage" : "管理") : (isEn ? "Connect" : "前往连接")}
+                      </button>
+                    </div>
+                  );
+                })}
+
+                {requiredApps.map((app) => (
+                  <div key={`app:${app.id}`} className="plugin-install-connect-row">
                     <div>
-                      <strong style={{ fontSize: 13 }}>{name}</strong>
+                      <strong style={{ fontSize: 13 }}>{app.runtime_name || app.name}</strong>
                       <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                        {connected ? (isEn ? "Connected" : "已连接") : (isEn ? "Connection or login required" : "需要连接或登录")}
+                        {app.callable ? (isEn ? "Connected" : "已连接") : (isEn ? "Setup required" : "待连接授权")}
                       </div>
                     </div>
                     <button
@@ -623,46 +627,14 @@ export default function PluginInstallModal(props: PluginInstallModalProps) {
                         onOpenConnectors();
                       }}
                     >
-                      {connected ? (isEn ? "Manage" : "管理") : (isEn ? "Connect" : "前往连接")}
+                      {isEn ? "Connect" : "前往连接"}
                     </button>
                   </div>
-                );
-              })}
-
-              {requiredApps.map((app) => (
-                <div
-                  key={`app:${app.id}`}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 8,
-                    padding: 10,
-                    borderRadius: 8,
-                    border: "1px solid var(--border-subtle)",
-                  }}
-                >
-                  <div>
-                    <strong style={{ fontSize: 13 }}>{app.runtime_name || app.name}</strong>
-                    <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                      {app.callable ? (isEn ? "Connected" : "已连接") : (isEn ? "Setup required" : "待连接授权")}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    className="settings-action-button"
-                    onClick={() => {
-                      onClose();
-                      onOpenConnectors();
-                    }}
-                  >
-                    {isEn ? "Connect" : "前往连接"}
-                  </button>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
 
-            <footer style={{ marginTop: 8 }}>
+            <footer className="plugin-install-connect-footer">
               <button
                 type="button"
                 className="settings-action-button"
@@ -677,7 +649,7 @@ export default function PluginInstallModal(props: PluginInstallModalProps) {
                 {isEn ? "Done" : "完成"}
               </button>
             </footer>
-          </div>
+          </>
         )}
       </div>
     </div>,
