@@ -934,3 +934,488 @@ test("real Electron 43.8.6 widget lifecycle (DOM visibility:hidden->visible togg
     scopeId: "thread-widget-freeze-4",
   });
 });
+
+test("real Electron 43.8.6 widget-runtime inside bootstrap.html blocks 198.18.0.1, 2001:db8::1, and compressed mapped IPv6 via rendered CSP meta + live securitypolicyviolation events", async (t) => {
+  const { rtDir, tmpDir, ownTmpDir, createdParents } = makeRuntimeDir();
+  const reportFile = path.join(rtDir, "report-csp.json");
+  const probeFile = path.join(rtDir, "probe-csp.cjs");
+  const hostHtmlFile = path.join(rtDir, "host-csp.html");
+  const sbProfilePath = path.join(rtDir, "electron-csp.sb");
+  const userDataDir = path.join(rtDir, "u");
+  const diskCacheDir = path.join(rtDir, "d");
+  const homeDir = path.join(rtDir, "home");
+
+  assert.ok(Buffer.byteLength(tmpDir, "utf8") <= 64);
+  assert.ok(/^[\x20-\x7e]+$/.test(tmpDir));
+  assert.ok(rtDir.startsWith("/Volumes/D/"));
+
+  t.after(() => {
+    fs.rmSync(rtDir, { recursive: true, force: true });
+    if (ownTmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
+    for (const dir of createdParents) {
+      try { fs.rmdirSync(dir); } catch { break; }
+    }
+  });
+
+  const connectCandidates = [
+    "https://example.com",
+    "http://[1::ffff:10.0.0.1]",
+    "http://198.18.0.1",
+    "http://[2001:db8::1]",
+    "http://[2001:0db8::1]",
+    "http://[0::ffff:127.0.0.1]",
+    "http://[::0:ffff:127.0.0.1]",
+    "http://[0:0::ffff:198.18.0.1]",
+    "http://[0:0:0::ffff:7f00:1]",
+    "http://[0000::ffff:a9fe:a9fe]",
+    "http://[0::ffff:10.0.0.1]",
+    "http://[0:0::ffff:192.168.1.1]",
+  ];
+  const ordinaryFetchTargets = [
+    "http://198.18.0.1/",
+    "http://[2001:db8::1]/",
+    "http://[2001:0db8::1]/",
+    "http://[0::ffff:127.0.0.1]/",
+    "http://[::0:ffff:127.0.0.1]/",
+    "http://[0:0::ffff:198.18.0.1]/",
+    "http://[0:0:0::ffff:7f00:1]/",
+    "http://[0000::ffff:a9fe:a9fe]/",
+    "http://[0::ffff:10.0.0.1]/",
+    "http://[0:0::ffff:192.168.1.1]/",
+  ];
+  const optInFetchTargets = [
+    "http://198.18.0.1/",
+    "http://[2001:db8::1]/",
+    "http://[2001:0db8::1]/",
+    "http://[0::ffff:127.0.0.1]/",
+    "http://[::0:ffff:127.0.0.1]/",
+    "http://[0:0::ffff:198.18.0.1]/",
+    "http://[0:0:0::ffff:7f00:1]/",
+    "http://[0000::ffff:a9fe:a9fe]/",
+  ];
+
+  fs.writeFileSync(hostHtmlFile, `<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Viz CSP Probe Host</title></head>
+<body>
+<script>
+window.__sessions = {};
+function callPort(port, methodArgs) {
+  port.start();
+  return new Promise((resolve, reject) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = ev => {
+      const [kind, val] = ev.data;
+      port1.close();
+      if (kind === "RESOLVE") resolve(val);
+      else reject(val);
+    };
+    port.postMessage(["CALL", ...methodArgs], [port2]);
+  });
+}
+function makeGeneratorEndpoints() {
+  const names = ["next", "return", "throw", "asyncDispose"];
+  const local = {};
+  const remote = {};
+  for (const name of names) {
+    const ch = new MessageChannel();
+    local[name] = ch.port1;
+    remote[name] = ch.port2;
+  }
+  return { local, remote };
+}
+window.__startCspWidget = (initId, html, csp) => new Promise((resolve, reject) => {
+  const sess = window.__sessions[initId];
+  if (!sess || !sess.portMap?.runWidgetCode) { reject(new Error("Missing session " + initId)); return; }
+  const { local, remote } = makeGeneratorEndpoints();
+  sess.portMap.runWidgetCode.start();
+  sess.portMap.runWidgetCode.postMessage(["GENERATOR_GENERATE", remote, {
+    widgetId: "csp-probe-" + initId,
+    html,
+    csp,
+    displayMode: "inline",
+    maxWidth: 640,
+    maxHeight: 400,
+    theme: "dark",
+    disableNetwork: false,
+    disableNetworkRequests: false,
+    allowPrivateNetwork: true,
+    disableExternalNavigation: true,
+  }], Object.values(remote));
+  let finished = false;
+  (async () => {
+    try {
+      while (true) {
+        const res = await callPort(local.next, []);
+        if (res.done) break;
+        if (res.value && res.value.type === "run_complete" && !finished) {
+          finished = true;
+          resolve(res.value);
+        }
+      }
+      if (!finished) { finished = true; resolve({ type: "done" }); }
+    } catch (err) {
+      if (!finished) { finished = true; reject(err); }
+    }
+  })();
+});
+window.addEventListener("message", event => {
+  const data = event.data;
+  if (!data || data.type !== "init" || !Array.isArray(data.portNames)) return;
+  const ports = event.ports || [];
+  if (ports.length !== data.portNames.length + 1) return;
+  const portMap = {};
+  data.portNames.forEach((name, idx) => { portMap[name] = ports[idx]; });
+  const replyPort = ports[data.portNames.length];
+  const violations = [];
+  let done = false;
+  const updateCh = new MessageChannel();
+  updateCh.port1.onmessage = ev => {
+    const [kind, _widgetId, state] = ev.data || [];
+    const responsePort = ev.ports && ev.ports[0];
+    if (kind === "CALL" && state && typeof state === "object") {
+      if (state.kind === "spv") {
+        violations.push({
+          blockedURI: state.blockedURI,
+          violatedDirective: state.violatedDirective,
+          originalPolicy: state.originalPolicy,
+        });
+      }
+      if (state.kind === "done") done = true;
+    }
+    if (responsePort) {
+      responsePort.postMessage(["RESOLVE", undefined]);
+      responsePort.close();
+    }
+  };
+  updateCh.port1.start();
+  replyPort.postMessage({ updateWidgetState: updateCh.port2 }, [updateCh.port2]);
+  replyPort.close();
+  window.__sessions[data.initId] = { sandboxId: data.sandboxId, portMap, violations, isDone: () => done };
+});
+</script>
+</body>
+</html>`, "utf8");
+
+  const sandboxServicesPath = require.resolve("./sandbox-services");
+  const ipcHandlersPath = require.resolve("./ipc-handlers");
+  const preloadPath = require.resolve("./preload");
+
+  const makeProbeHtml = (targets) => `<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>CSP Probe</title></head>
+<body>
+<script>
+  document.addEventListener("securitypolicyviolation", ev => {
+    try {
+      window.openai.setWidgetState({
+        kind: "spv",
+        blockedURI: ev.blockedURI,
+        violatedDirective: ev.violatedDirective,
+        originalPolicy: ev.originalPolicy,
+      }).catch(() => {});
+    } catch {}
+  });
+  queueMicrotask(async () => {
+    const targets = ${JSON.stringify(targets)};
+    for (const url of targets) {
+      try {
+        await fetch(url, { mode: "no-cors" });
+      } catch {}
+    }
+    setTimeout(() => {
+      try { window.openai.setWidgetState({ kind: "done" }).catch(() => {}); } catch {}
+    }, 150);
+  });
+</script>
+</body>
+</html>`;
+
+  fs.writeFileSync(probeFile, `
+const fs = require("node:fs");
+const { app, BrowserWindow, session, protocol, ipcMain } = require("electron");
+const { createSandboxServices, registerSandboxSchemes } = require(${JSON.stringify(sandboxServicesPath)});
+const ipcHandlers = require(${JSON.stringify(ipcHandlersPath)});
+
+const reportFile = ${JSON.stringify(reportFile)};
+const connectCandidates = ${JSON.stringify(connectCandidates)};
+const ordinaryHtml = ${JSON.stringify(makeProbeHtml(ordinaryFetchTargets))};
+const optInHtml = ${JSON.stringify(makeProbeHtml(optInFetchTargets))};
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const report = { electronVersion: process.versions.electron, exceptions: [], results: {} };
+const writeReport = () => fs.writeFileSync(reportFile, JSON.stringify(report, null, 2));
+process.on("uncaughtException", err => { report.exceptions.push(String(err && err.stack || err)); writeReport(); });
+
+app.setPath("userData", ${JSON.stringify(userDataDir)});
+app.setPath("sessionData", ${JSON.stringify(userDataDir)});
+app.setPath("cache", ${JSON.stringify(diskCacheDir)});
+registerSandboxSchemes(protocol);
+
+app.whenReady().then(async () => {
+  const services = createSandboxServices({
+    session,
+    ipcMain,
+    userDataDir: app.getPath("userData"),
+    logger() {},
+  });
+  const win = new BrowserWindow({
+    show: false,
+    width: 800,
+    height: 600,
+    opacity: 0,
+    focusable: false,
+    skipTaskbar: true,
+    webPreferences: {
+      preload: ${JSON.stringify(preloadPath)},
+      webviewTag: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: false,
+    },
+  });
+  ipcHandlers.init({
+    getWindowForSender: sender => (sender === win.webContents ? win : null),
+    getWindowRecord: () => ({ windowInstanceId: "viz-csp-probe-test" }),
+    getRuntimeConfig: () => ({ apiBaseUrl: "http://127.0.0.1:8799", wsBaseUrl: "ws://127.0.0.1:8799" }),
+    getMcpAppSandbox: () => services.mcpAppSandbox,
+    getVisualizationSandbox: () => services.visualizations,
+  });
+  ipcHandlers.registerIpcHandlers();
+  services.attachOwner(win.webContents);
+
+  async function runOne({ key, sandboxId, initId, scopeId, html }) {
+    let guest = null;
+    const loaded = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("webview load timeout " + key)), 15000);
+      const onAttach = (_ev, g) => {
+        guest = g;
+        g.once("did-finish-load", () => { clearTimeout(timer); win.webContents.removeListener("did-attach-webview", onAttach); resolve(g); });
+        g.once("did-fail-load", (_ev2, code, desc, url, isMain) => {
+          if (isMain) { clearTimeout(timer); win.webContents.removeListener("did-attach-webview", onAttach); reject(new Error("did-fail-load " + code + " " + desc + " " + url)); }
+        });
+      };
+      win.webContents.on("did-attach-webview", onAttach);
+    });
+    const viz = await win.webContents.executeJavaScript(\`
+      window.__MINICODE_RUNTIME__.desktop.visualizationSandbox.prepare({
+        sandboxId: \${JSON.stringify(sandboxId)},
+        initId: \${JSON.stringify(initId)},
+        scopeId: \${JSON.stringify(scopeId)},
+        locale: "en-US",
+        disableNetwork: false,
+      })
+    \`);
+    await win.webContents.executeJavaScript(\`
+      (() => {
+        const wv = document.createElement("webview");
+        wv.id = \${JSON.stringify("wv-" + key)};
+        wv.style.width = "640px";
+        wv.style.height = "400px";
+        wv.setAttribute("partition", \${JSON.stringify(viz.partition)});
+        wv.setAttribute("src", \${JSON.stringify(viz.src)});
+        document.body.appendChild(wv);
+      })()
+    \`);
+    await loaded;
+    const initDeadline = Date.now() + 10000;
+    while (Date.now() < initDeadline) {
+      const ready = await win.webContents.executeJavaScript(\`Boolean(window.__sessions[\${JSON.stringify(initId)}])\`);
+      if (ready) break;
+      await sleep(25);
+    }
+    const runComplete = await win.webContents.executeJavaScript(\`
+      window.__startCspWidget(\${JSON.stringify(initId)}, \${JSON.stringify(html)}, \${JSON.stringify({ includeDefaultDomains: false, connectDomains: connectCandidates })})
+    \`);
+    const doneDeadline = Date.now() + 8000;
+    while (Date.now() < doneDeadline) {
+      const isDone = await win.webContents.executeJavaScript(\`window.__sessions[\${JSON.stringify(initId)}]?.isDone() === true\`);
+      if (isDone) break;
+      await sleep(25);
+    }
+    const metaCsp = await guest.executeJavaScript(\`
+      (() => {
+        const f = document.querySelector("iframe");
+        if (!f) return null;
+        const doc = new DOMParser().parseFromString(f.getAttribute("srcdoc") || "", "text/html");
+        return doc.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute("content") || null;
+      })()
+    \`);
+    const runtimeDirectCsp = await guest.executeJavaScript(\`
+      ({
+        defaultCsp: window.MiniCodeVisualizationRuntime.buildDocumentCsp(
+          { includeDefaultDomains: false, connectDomains: \${JSON.stringify(connectCandidates)} },
+          { allowPrivateNetwork: false },
+        ),
+        optInCsp: window.MiniCodeVisualizationRuntime.buildDocumentCsp(
+          { includeDefaultDomains: false, connectDomains: \${JSON.stringify(connectCandidates)} },
+          { allowPrivateNetwork: true },
+        ),
+      })
+    \`);
+    const violations = await win.webContents.executeJavaScript(\`window.__sessions[\${JSON.stringify(initId)}]?.violations || []\`);
+    await win.webContents.executeJavaScript(\`document.getElementById(\${JSON.stringify("wv-" + key)})?.remove()\`);
+    await win.webContents.executeJavaScript(\`window.__MINICODE_RUNTIME__.desktop.visualizationSandbox.release(\${JSON.stringify(viz.id)})\`);
+    report.results[key] = { sandboxId, runComplete, metaCsp, runtimeDirectCsp, violations };
+  }
+
+  try {
+    await win.loadFile(${JSON.stringify(hostHtmlFile)});
+    await runOne({
+      key: "ordinary",
+      sandboxId: "visualization-9999000000000002",
+      initId: "init-csp-ordinary",
+      scopeId: "thread-csp-ordinary",
+      html: ordinaryHtml,
+    });
+    await runOne({
+      key: "localNetwork",
+      sandboxId: "local-network-visualization-9999000000000001",
+      initId: "init-csp-localnet",
+      scopeId: "thread-csp-localnet",
+      html: optInHtml,
+    });
+    writeReport();
+    win.destroy();
+    app.exit(0);
+  } catch (err) {
+    report.exceptions.push(String(err && err.stack || err));
+    writeReport();
+    app.exit(1);
+  }
+}).catch(err => {
+  report.exceptions.push(String(err && err.stack || err));
+  writeReport();
+  app.exit(1);
+});
+`, "utf8");
+
+  const env = {
+    ...process.env,
+    HOME: homeDir,
+    CFFIXED_USER_HOME: homeDir,
+    TMPDIR: tmpDir,
+    TMP: tmpDir,
+    TEMP: tmpDir,
+    XDG_CONFIG_HOME: path.join(rtDir, "xdg-config"),
+    XDG_CACHE_HOME: path.join(rtDir, "xdg-cache"),
+    XDG_DATA_HOME: path.join(rtDir, "xdg-data"),
+    MINICODE_USER_DATA_DIR: userDataDir,
+    MINICODE_CREDENTIALS_STORE: "file",
+    CODEX_CREDENTIALS_STORE: "file",
+    PYTHON_KEYRING_BACKEND: "keyring.backends.null.Keyring",
+    ELECTRON_ENABLE_LOGGING: "1",
+  };
+  delete env.ELECTRON_RUN_AS_NODE;
+
+  const electronArgs = [
+    "--disable-gpu",
+    "--no-sandbox",
+    `--user-data-dir=${userDataDir}`,
+    `--disk-cache-dir=${diskCacheDir}`,
+    probeFile,
+  ];
+  let spawnCmd = electronPath;
+  let spawnArgs = electronArgs;
+  if (process.platform === "darwin" && fs.existsSync("/usr/bin/sandbox-exec")) {
+    fs.writeFileSync(sbProfilePath, buildSeatbeltProfile(rtDir, tmpDir), "utf8");
+    spawnCmd = "/usr/bin/sandbox-exec";
+    spawnArgs = ["-f", sbProfilePath, electronPath, ...electronArgs];
+  }
+
+  const child = spawn(spawnCmd, spawnArgs, { cwd: __dirname, env, stdio: ["ignore", "pipe", "pipe"] });
+  t.after(() => { if (child.exitCode === null) { try { child.kill("SIGKILL"); } catch {} } });
+  let stderr = "";
+  let stdout = "";
+  child.stdout.on("data", c => { stdout += c.toString(); });
+  child.stderr.on("data", c => { stderr += c.toString(); });
+  const [code] = await once(child, "close");
+
+  const leftoverSockets = [...findSocketFiles(rtDir), ...(ownTmpDir ? findSocketFiles(tmpDir) : [])];
+  assert.deepEqual(leftoverSockets, [], `Expected zero leftover *.sock files, found: ${JSON.stringify(leftoverSockets)}`);
+  assert.ok(fs.existsSync(reportFile), `Electron exited ${code} without reportFile; stdout=${stdout} stderr=${stderr}`);
+  const report = JSON.parse(fs.readFileSync(reportFile, "utf8"));
+  assert.equal(code, 0, `Electron exited ${code}: ${JSON.stringify(report, null, 2)}\nstderr=${stderr}`);
+  assert.deepEqual(report.exceptions, []);
+  assert.equal(/console-message[\s\S]*deprecat/i.test(stderr), false, `Unexpected deprecation warning:\n${stderr}`);
+
+  const connectSrcOf = (csp) => {
+    const m = /(?:^|;\s*)connect-src\s+([^;]+)/.exec(String(csp || ""));
+    return m ? m[1] : "";
+  };
+
+  // Ordinary sandbox: allowPrivateNetwork in payload MUST be ignored (only public + non-zero 1::ffff allowed)
+  const ord = report.results.ordinary;
+  assert.equal(ord.runComplete.type, "run_complete");
+  const ordConnect = connectSrcOf(ord.metaCsp);
+  const ordTokens = ordConnect.split(/\s+/).filter(Boolean);
+  assert.deepEqual(
+    ordTokens,
+    ["blob:", "data:", "https://example.com", "http://[1::ffff:10.0.0.1]"],
+    `unexpected ordinary connect-src tokens: ${ordConnect}`,
+  );
+  const ordMetaViolations = ord.violations.filter(v => String(v.originalPolicy || "").includes("https://example.com"));
+  assert.equal(ordMetaViolations.length, ordinaryFetchTargets.length, `expected ${ordinaryFetchTargets.length} widget-runtime meta CSP violations in ordinary iframe, got ${JSON.stringify(ordMetaViolations)}`);
+  assert.deepEqual(
+    ordMetaViolations.map(v => v.blockedURI),
+    [
+      "http://198.18.0.1/",
+      "http://[2001:db8::1]/",
+      "http://[2001:db8::1]/",
+      "http://[::ffff:7f00:1]/",
+      "http://[::ffff:7f00:1]/",
+      "http://[::ffff:c612:1]/",
+      "http://[::ffff:7f00:1]/",
+      "http://[::ffff:a9fe:a9fe]/",
+      "http://[::ffff:a00:1]/",
+      "http://[::ffff:c0a8:101]/",
+    ],
+  );
+  for (const v of ord.violations) {
+    assert.ok(String(v.violatedDirective || "").startsWith("connect-src"), `expected connect-src violation, got ${JSON.stringify(v)}`);
+  }
+
+  // Opt-in local-network-visualization-* sandbox: private LAN compressed mapped allowed, always-blocked/loopback STILL blocked
+  const lan = report.results.localNetwork;
+  assert.equal(lan.runComplete.type, "run_complete");
+  const lanConnect = connectSrcOf(lan.metaCsp);
+  const lanTokens = lanConnect.split(/\s+/).filter(Boolean);
+  assert.deepEqual(
+    lanTokens,
+    ["blob:", "data:", "https://example.com", "http://[1::ffff:10.0.0.1]", "http://[0::ffff:10.0.0.1]", "http://[0:0::ffff:192.168.1.1]"],
+    `unexpected opt-in connect-src tokens: ${lanConnect}`,
+  );
+  const lanMetaViolations = lan.violations.filter(v => String(v.originalPolicy || "").includes("https://example.com"));
+  assert.equal(lanMetaViolations.length, optInFetchTargets.length, `expected ${optInFetchTargets.length} widget-runtime meta CSP violations in opt-in iframe, got ${JSON.stringify(lanMetaViolations)}`);
+  assert.deepEqual(
+    lanMetaViolations.map(v => v.blockedURI),
+    [
+      "http://198.18.0.1/",
+      "http://[2001:db8::1]/",
+      "http://[2001:db8::1]/",
+      "http://[::ffff:7f00:1]/",
+      "http://[::ffff:7f00:1]/",
+      "http://[::ffff:c612:1]/",
+      "http://[::ffff:7f00:1]/",
+      "http://[::ffff:a9fe:a9fe]/",
+    ],
+  );
+  for (const v of lan.violations) {
+    assert.ok(String(v.violatedDirective || "").startsWith("connect-src"), `expected connect-src violation, got ${JSON.stringify(v)}`);
+  }
+
+  // Direct buildDocumentCsp inside bootstrap.html matches rendered srcdoc meta CSP
+  assert.equal(connectSrcOf(ord.runtimeDirectCsp.defaultCsp), ordConnect);
+  assert.equal(connectSrcOf(lan.runtimeDirectCsp.optInCsp), lanConnect);
+
+  t.diagnostic(JSON.stringify({
+    ordinaryConnectSrc: ordConnect,
+    ordinaryTotalViolations: ord.violations.length,
+    ordinaryMetaViolationCount: ordMetaViolations.length,
+    ordinaryMetaViolationUris: ordMetaViolations.map(v => v.blockedURI),
+    localNetworkConnectSrc: lanConnect,
+    localNetworkTotalViolations: lan.violations.length,
+    localNetworkMetaViolationCount: lanMetaViolations.length,
+    localNetworkMetaViolationUris: lanMetaViolations.map(v => v.blockedURI),
+  }));
+});

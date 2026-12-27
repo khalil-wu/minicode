@@ -2281,6 +2281,15 @@ test("actualPeerNavigationError, responseStarted, and assessNavigationTarget han
       "0000:0000:0000:0000:0000:ffff:169.254.169.254",
       "0000:0000:0000:0000:0000:ffff:198.18.0.1",
       "0000:0000:0000:0000:0000:FFFF:c612:0001",
+      "0::ffff:10.0.0.1",
+      "::0:ffff:127.0.0.1",
+      "[::0:ffff:127.0.0.1]",
+      "0:0::ffff:192.168.1.1",
+      "0:0:0::ffff:7f00:1",
+      "0000::ffff:a9fe:a9fe",
+      "0::0:0:ffff:198.18.0.1",
+      "0:0:0:0::ffff:100.64.0.1",
+      "0::ffff:ffff:ffff",
       "2001:0db8::1",
       "[2001:0db8:0000:0000:0000:0000:0000:0001]",
     ]) {
@@ -2294,6 +2303,14 @@ test("actualPeerNavigationError, responseStarted, and assessNavigationTarget han
       "0000:0000:0000:0000:0000:ffff:93.184.216.34",
       "0000:0000:0000:0000:0000:FFFF:5db8:d822",
       "0000:0000:0000:0000:0000:ffff:192.0.1.1",
+      "0::ffff:93.184.216.34",
+      "::0:ffff:5db8:d822",
+      "1::ffff:10.0.0.1",
+      "0:0:0:0:0:0:ffff:10.0.0.1",
+      "0:0:0:0:0::ffff:10.0.0.1",
+      "::0:0:0:0:0:ffff:10.0.0.1",
+      "0::0::ffff:10.0.0.1",
+      ":::ffff:10.0.0.1",
       "127.0.0.01",
       "10.0.0.01",
       "127.0.0.",
@@ -2304,7 +2321,7 @@ test("actualPeerNavigationError, responseStarted, and assessNavigationTarget han
       assert.equal(h.manager.actualPeerNavigationError(entry, targetUrl, peerIp, "DIRECT"), "", `expected allow for ${peerIp}`);
     }
 
-    // 3. Real responseStarted -> actualPeerNavigationError -> stop() + emit("error") on public tab with zero-padded mapped peer
+    // 3. Real responseStarted -> actualPeerNavigationError -> stop() + emit("error") on public tab with zero-padded & compressed mapped peers
     await h.manager.create({ id: "peer-tab", conversation_id: "peer-audit", window_instance_id: "fixture-window", url: targetUrl });
     const publicContents = h.views[0].webContents;
     h.responseStarted({
@@ -2316,6 +2333,34 @@ test("actualPeerNavigationError, responseStarted, and assessNavigationTarget han
     await new Promise(setImmediate);
     assert.equal(publicContents.stopCalls, 1, "responseStarted must stop navigation for zero-padded mapped loopback peer");
     assert.ok(h.events.some(ev => ev?.type === "error" && /local or private peer/.test(String(ev.error || ""))), "expected peer error event");
+    const errCountAfterFirst = h.events.filter(ev => ev?.type === "error").length;
+    h.responseStarted({
+      webContentsId: publicContents.id,
+      resourceType: "mainFrame",
+      url: targetUrl,
+      ip: "::0:ffff:127.0.0.1",
+    });
+    await new Promise(setImmediate);
+    assert.equal(publicContents.stopCalls, 2, "responseStarted must stop navigation for compressed mapped loopback peer ::0:ffff:127.0.0.1");
+    assert.equal(h.events.filter(ev => ev?.type === "error").length, errCountAfterFirst + 1);
+    h.responseStarted({
+      webContentsId: publicContents.id,
+      resourceType: "mainFrame",
+      url: targetUrl,
+      ip: "0::ffff:10.0.0.1",
+    });
+    await new Promise(setImmediate);
+    assert.equal(publicContents.stopCalls, 3, "responseStarted must stop navigation for compressed mapped private peer 0::ffff:10.0.0.1");
+    assert.equal(h.events.filter(ev => ev?.type === "error").length, errCountAfterFirst + 2);
+    h.responseStarted({
+      webContentsId: publicContents.id,
+      resourceType: "mainFrame",
+      url: targetUrl,
+      ip: "0000::ffff:a9fe:a9fe",
+    });
+    await new Promise(setImmediate);
+    assert.equal(publicContents.stopCalls, 4, "responseStarted must stop navigation for compressed mapped metadata peer 0000::ffff:a9fe:a9fe");
+    assert.equal(h.events.filter(ev => ev?.type === "error").length, errCountAfterFirst + 3);
 
     // 4. Contract check: non-loopback always-blocked targets remain approvable private targets in embedded browser navigation
     for (const [idx, navUrl] of ["http://169.254.169.254/", "http://198.18.0.1/", "http://[ff00::1]/", "http://[2001:0db8::1]/"].entries()) {

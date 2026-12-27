@@ -2711,6 +2711,9 @@ test("3-way IPv4/IPv6 parity matrix aligns sandbox-services, widget-runtime, and
     { url: "http://[::ffff:203.0.1.1]", rawHost: "::ffff:203.0.1.1", category: "public" },
     { url: "http://[0000:0000:0000:0000:0000:ffff:93.184.216.34]", rawHost: "0000:0000:0000:0000:0000:ffff:93.184.216.34", category: "public" },
     { url: "http://[0000:0000:0000:0000:0000:FFFF:5db8:d822]", rawHost: "0000:0000:0000:0000:0000:FFFF:5db8:d822", category: "public" },
+    { url: "http://[0::ffff:93.184.216.34]", rawHost: "0::ffff:93.184.216.34", category: "public" },
+    { url: "http://[::0:ffff:5db8:d822]", rawHost: "::0:ffff:5db8:d822", category: "public" },
+    { url: "http://[1::ffff:10.0.0.1]", rawHost: "1::ffff:10.0.0.1", category: "public" },
     // Malformed IPv4 octets (must not coerce via Number() into valid IPv4 addresses)
     { url: "http://127.0.0.+1", rawHost: "127.0.0.+1", category: "public" },
     { url: "http://192.168.1.+1", rawHost: "192.168.1.+1", category: "public" },
@@ -2735,6 +2738,11 @@ test("3-way IPv4/IPv6 parity matrix aligns sandbox-services, widget-runtime, and
     { url: "http://[::ffff:0.0.0.0]", rawHost: "::ffff:0.0.0.0", category: "loopback" },
     { url: "http://[0:0:0:0:0:ffff:0.0.0.0]", rawHost: "0:0:0:0:0:ffff:0.0.0.0", category: "loopback" },
     { url: "http://[0000:0000:0000:0000:0000:ffff:0.0.0.0]", rawHost: "0000:0000:0000:0000:0000:ffff:0.0.0.0", category: "loopback" },
+    { url: "http://[::0:ffff:127.0.0.1]", rawHost: "::0:ffff:127.0.0.1", category: "loopback" },
+    { url: "http://[0::ffff:127.0.0.1]", rawHost: "0::ffff:127.0.0.1", category: "loopback" },
+    { url: "http://[0:0:0::ffff:7f00:1]", rawHost: "0:0:0::ffff:7f00:1", category: "loopback" },
+    { url: "http://[0::0:ffff:0.0.0.0]", rawHost: "0::0:ffff:0.0.0.0", category: "loopback" },
+    { url: "http://[0:0:0:0::ffff:7f00:0001]", rawHost: "0:0:0:0::ffff:7f00:0001", category: "loopback" },
 
     // Always-blocked non-loopback (metadata, documentation, benchmark, multicast, reserved)
     { url: "http://169.254.169.254", rawHost: "169.254.169.254", category: "alwaysBlockedNonLoopback" },
@@ -2755,6 +2763,11 @@ test("3-way IPv4/IPv6 parity matrix aligns sandbox-services, widget-runtime, and
     { url: "http://[0000:0000:0000:0000:0000:ffff:198.18.0.1]", rawHost: "0000:0000:0000:0000:0000:ffff:198.18.0.1", category: "alwaysBlockedNonLoopback" },
     { url: "http://[0000:0000:0000:0000:0000:FFFF:c612:0001]", rawHost: "0000:0000:0000:0000:0000:FFFF:c612:0001", category: "alwaysBlockedNonLoopback" },
     { url: "http://[0000:0000:0000:0000:0000:ffff:169.254.169.254]", rawHost: "0000:0000:0000:0000:0000:ffff:169.254.169.254", category: "alwaysBlockedNonLoopback" },
+    { url: "http://[0000::ffff:a9fe:a9fe]", rawHost: "0000::ffff:a9fe:a9fe", category: "alwaysBlockedNonLoopback" },
+    { url: "http://[0::ffff:198.18.0.1]", rawHost: "0::ffff:198.18.0.1", category: "alwaysBlockedNonLoopback" },
+    { url: "http://[::0:0:0:0:ffff:169.254.169.254]", rawHost: "::0:0:0:0:ffff:169.254.169.254", category: "alwaysBlockedNonLoopback" },
+    { url: "http://[0:0::ffff:c612:1]", rawHost: "0:0::ffff:c612:1", category: "alwaysBlockedNonLoopback" },
+    { url: "http://[0::ffff:ffff:ffff]", rawHost: "0::ffff:ffff:ffff", category: "alwaysBlockedNonLoopback" },
     { url: "http://[::ffff:198.51.100.1]", rawHost: "::ffff:198.51.100.1", category: "alwaysBlockedNonLoopback" },
     { url: "http://[::ffff:203.0.113.1]", rawHost: "::ffff:203.0.113.1", category: "alwaysBlockedNonLoopback" },
     { url: "http://[::ffff:224.0.0.1]", rawHost: "::ffff:224.0.0.1", category: "alwaysBlockedNonLoopback" },
@@ -2779,6 +2792,11 @@ test("3-way IPv4/IPv6 parity matrix aligns sandbox-services, widget-runtime, and
     { url: "http://[0000:0000:0000:0000:0000:ffff:10.0.0.1]", rawHost: "0000:0000:0000:0000:0000:ffff:10.0.0.1", category: "private" },
     { url: "http://[0000:0000:0000:0000:0000:ffff:0a00:0001]", rawHost: "0000:0000:0000:0000:0000:ffff:0a00:0001", category: "private" },
     { url: "http://[00:0:000:0000:0:FFFF:192.168.1.1]", rawHost: "00:0:000:0000:0:FFFF:192.168.1.1", category: "private" },
+    { url: "http://[0::ffff:10.0.0.1]", rawHost: "0::ffff:10.0.0.1", category: "private" },
+    { url: "http://[0:0::ffff:192.168.1.1]", rawHost: "0:0::ffff:192.168.1.1", category: "private" },
+    { url: "http://[::0:ffff:172.16.0.1]", rawHost: "::0:ffff:172.16.0.1", category: "private" },
+    { url: "http://[0::0:0:ffff:0a00:0001]", rawHost: "0::0:0:ffff:0a00:0001", category: "private" },
+    { url: "http://[0:0:0:0::ffff:100.64.0.1]", rawHost: "0:0:0:0::ffff:100.64.0.1", category: "private" },
     { url: "http://[::ffff:100.64.0.1]", rawHost: "::ffff:100.64.0.1", category: "private" },
     { url: "http://[::ffff:172.16.0.1]", rawHost: "::ffff:172.16.0.1", category: "private" },
     { url: "http://[::ffff:192.168.1.1]", rawHost: "::ffff:192.168.1.1", category: "private" },
@@ -2859,4 +2877,62 @@ test("3-way IPv4/IPv6 parity matrix aligns sandbox-services, widget-runtime, and
     assert.equal(browser.isPrivateNetworkHost(malformed), false, `browser isPrivateNetworkHost must reject malformed IPv4 ${malformed}`);
     assert.equal(browser.actualPeerNavigationError(peerEntry, "https://example.com/", malformed), "", `actualPeerNavigationError must ignore malformed IPv4 ${malformed}`);
   }
+
+  // Raw non-URL widget-runtime harness (bypasses WHATWG URL normalization to exercise extractIpv4FromMappedIpv6 directly)
+  const rawWidgetMod = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "visualization-sandbox/widget-runtime.js"), "utf8"), {
+    module: rawWidgetMod,
+    exports: rawWidgetMod.exports,
+    URL: class RawHostUrl {
+      constructor(source) {
+        const m = /^(?:https?|wss?):\/\/(\[[^\]]+\]|[^/:?#]+)/i.exec(source);
+        if (!m) throw new Error(`bad url: ${source}`);
+        this.hostname = m[1];
+      }
+    },
+  });
+  const rawWidgetBlocked = (url, allowPrivateNetwork) => {
+    const csp = rawWidgetMod.exports.buildDocumentCsp(
+      { connectDomains: [url], includeDefaultDomains: false },
+      { allowPrivateNetwork },
+    );
+    return !csp.includes(url);
+  };
+  for (const row of matrix) {
+    const expectDefaultBlocked = row.category !== "public";
+    const expectOptInBlocked = row.category === "loopback" || row.category === "alwaysBlockedNonLoopback";
+    assert.equal(rawWidgetBlocked(row.url, false), expectDefaultBlocked, `raw widget-runtime default mismatch for ${row.url} (${row.category})`);
+    assert.equal(rawWidgetBlocked(row.url, true), expectOptInBlocked, `raw widget-runtime opt-in mismatch for ${row.url} (${row.category})`);
+  }
+  // Raw valid mapped prefix + malformed IPv4 tail fails closed in widget-runtime
+  assert.equal(rawWidgetBlocked("http://[0::ffff:127.0.0.+1]", false), true);
+  assert.equal(rawWidgetBlocked("http://[0::ffff:127.0.0.+1]", true), true);
+
+  // Malformed / over-segment / non-zero IPv4-mapped IPv6 prefixes must NOT be misclassified as mapped IPv4
+  for (const malformedMapped of [
+    "0:0:0:0:0:0:ffff:10.0.0.1",
+    "0:0:0:0:0::ffff:10.0.0.1",
+    "::0:0:0:0:0:ffff:10.0.0.1",
+    "0::0:0:0:0:ffff:10.0.0.1",
+    "0:0:0:0:ffff:10.0.0.1",
+    "0::0::ffff:10.0.0.1",
+    ":::ffff:10.0.0.1",
+    "::0::ffff:10.0.0.1",
+    "1::ffff:10.0.0.1",
+  ]) {
+    assert.equal(sandboxIsLoopbackHost(malformedMapped), false, `sandbox isLoopbackHost must reject ${malformedMapped}`);
+    assert.equal(sandboxIsAlwaysBlockedNonLoopbackHost(malformedMapped), false, `sandbox isAlwaysBlockedNonLoopbackHost must reject ${malformedMapped}`);
+    assert.equal(sandboxIsPrivateNetworkHost(malformedMapped), false, `sandbox isPrivateNetworkHost must reject ${malformedMapped}`);
+    assert.equal(browser.isLoopbackHost(malformedMapped), false, `browser isLoopbackHost must reject ${malformedMapped}`);
+    assert.equal(browser.isAlwaysBlockedNonLoopbackHost(malformedMapped), false, `browser isAlwaysBlockedNonLoopbackHost must reject ${malformedMapped}`);
+    assert.equal(browser.isPrivateNetworkHost(malformedMapped), false, `browser isPrivateNetworkHost must reject ${malformedMapped}`);
+    assert.equal(browser.actualPeerNavigationError(peerEntry, "https://example.com/", malformedMapped), "", `actualPeerNavigationError must ignore ${malformedMapped}`);
+    assert.equal(rawWidgetBlocked(`http://[${malformedMapped}]`, false), false, `raw widget-runtime must not misclassify ${malformedMapped} as mapped IPv4`);
+  }
+  // ffff:10.0.0.1 is rejected as non-mapped IPv4 by Node modules (net.isIP === 0) and fails closed via ^ff[0-9a-f]{2}: multicast rule in raw widget-runtime.
+  assert.equal(sandboxIsPrivateNetworkHost("ffff:10.0.0.1"), false);
+  assert.equal(browser.isPrivateNetworkHost("ffff:10.0.0.1"), false);
+  assert.equal(browser.actualPeerNavigationError(peerEntry, "https://example.com/", "ffff:10.0.0.1"), "");
+  assert.equal(rawWidgetBlocked("http://[ffff:10.0.0.1]", false), true);
+  assert.equal(rawWidgetBlocked("http://[ffff:10.0.0.1]", true), true);
 });
