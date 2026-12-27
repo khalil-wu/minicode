@@ -4022,7 +4022,7 @@ describe("SidebarRight diagnostics", () => {
     const darkTokens = readBlockDecls(":root");
     const lightTokens = readBlockDecls('[data-theme="light"]');
 
-    expect(darkTokens.get("--codex-text-foreground-tertiary")).toBe("rgb(from var(--codex-base-ink) r g b / .51)");
+    expect(darkTokens.get("--codex-text-foreground-tertiary")).toBe("rgb(from var(--codex-base-ink) r g b / .498)");
     expect(darkTokens.get("--codex-background-secondary-soft-hover")).toBe("rgb(from var(--codex-base-ink) r g b / .078)");
     expect(lightTokens.get("--codex-text-foreground-tertiary")).toBe("rgb(from var(--codex-base-ink) r g b / .495)");
     expect(lightTokens.get("--codex-background-secondary-soft-hover")).toBe("rgb(from var(--codex-base-ink) r g b / .0535)");
