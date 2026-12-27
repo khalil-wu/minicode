@@ -571,7 +571,7 @@ describe("ContextMenu keyboard navigation", () => {
     ];
     const expandedItems = [
       { id: "rename", label: "重命名", onClick: onRename },
-      { id: "scheduled-task", label: "添加定时任务…", onClick: onScheduled },
+      { id: "scheduled-task", label: "添加计划任务…", onClick: onScheduled },
       { id: "archive", label: "归档", onClick: onArchive },
       { id: "delete", label: "删除", danger: true, onClick: onDelete },
     ];

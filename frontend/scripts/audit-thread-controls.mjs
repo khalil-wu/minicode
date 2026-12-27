@@ -48,7 +48,7 @@ export async function auditThreadControls({ page, app, wire, capture, checks }) 
 
   const actions = page.getByRole("button", { name: "聊天操作", exact: true });
   await actions.click();
-  await page.getByRole("menuitem", { name: "添加定时任务…", exact: true }).click();
+  await page.getByRole("menuitem", { name: "添加计划任务…", exact: true }).click();
   let panel = page.locator(`[id="right-panel-automation:draft:${owner.id}"]`);
   await panel.waitFor();
   const geometry = async () => {
@@ -301,7 +301,7 @@ export async function auditThreadControls({ page, app, wire, capture, checks }) 
   await deletion.waitFor({ state: "hidden" });
   await panel.waitFor({ state: "hidden" });
   await actions.click();
-  await page.getByRole("menuitem", { name: "添加定时任务…", exact: true }).waitFor();
+  await page.getByRole("menuitem", { name: "添加计划任务…", exact: true }).waitFor();
   await page.keyboard.press("Escape");
   assert.equal(await composer.innerText(), owner.draft);
   assert.deepEqual(await page.evaluate(() => { const state = window.__zustandStore.getState(); return [state.conversationId, state.workingDirectory, state.draft]; }), [owner.id, owner.viewWorkspace, owner.draft]);
