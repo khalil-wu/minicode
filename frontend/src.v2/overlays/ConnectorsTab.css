@@ -230,16 +230,3 @@
 }
 
 .mcp-detail-save:disabled { opacity: .4; cursor: default; }
-
-@supports (corner-shape: superellipse(1.5)) {
-  .settings-card.settings-mcp-list .settings-mcp-server-actions .settings-icon-button,
-  .mcp-detail-back,
-  .mcp-detail-field,
-  .mcp-detail-transport button,
-  .mcp-detail-save { border-radius: 12.5px; corner-shape: superellipse(1.5); }
-
-  .mcp-detail-field input,
-  .mcp-detail-remove,
-  .mcp-detail-add-entry,
-  .mcp-detail-error { border-radius: 10px; corner-shape: superellipse(1.5); }
-}
