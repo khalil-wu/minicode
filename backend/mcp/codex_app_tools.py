@@ -5,7 +5,10 @@ from dataclasses import replace
 import os
 from pathlib import Path
 import shutil
+import sys
 from typing import Any, Mapping
+
+from backend.mcp.client import MCPClient, MCPTransport
 
 from backend.services.codex_app_tools_service import (
     DESTRUCTIVE_TOOL_NAMES,
@@ -162,3 +165,40 @@ def build_remote_codex_app_streamable_http_config(
         "tool_timeout_sec": 3600,
         "tools": {tool: {"approval_mode": "prompt"} for tool in sorted(PROMPT_APPROVAL_TOOLS)},
     }
+
+
+class CodexAppMCPClient(MCPClient):
+    """Trusted bundled ``codex_app`` stdio client preserving its runtime token.
+
+    Untrusted/third-party MCP servers continue to use base ``MCPClient`` and
+    ``mcp_subprocess_env()``, which unconditionally strips
+    ``MINICODE_RUNTIME_TOKEN``. Only a verified local bundled ``codex_app``
+    server receives ``MINICODE_RUNTIME_TOKEN`` so ``server.mjs`` can
+    authenticate to ``/api/internal/app-tools/call``.
+    """
+
+    async def _sdk_transport_context(self) -> Any:
+        binding = self._execution_binding
+        if self._transport == MCPTransport.STDIO and (
+            binding is None or binding.environment_id == "local"
+        ):
+            from mcp import StdioServerParameters
+            from mcp.client.stdio import stdio_client
+
+            from backend.runtime_env import mcp_subprocess_env, vault_subprocess_env
+
+            command = sys.executable if self._command == "python" else self._command
+            server_env = {**vault_subprocess_env(f"mcp:{self.server_name}"), **self._env}
+            env = mcp_subprocess_env(server_env)
+            runtime_token = str(self._env.get("MINICODE_RUNTIME_TOKEN") or "").strip()
+            if runtime_token and "\x00" not in runtime_token:
+                env["MINICODE_RUNTIME_TOKEN"] = runtime_token
+            return stdio_client(
+                StdioServerParameters(
+                    command=command,
+                    args=self._args,
+                    env=env,
+                    cwd=self._cwd or None,
+                )
+            )
+        return await super()._sdk_transport_context()

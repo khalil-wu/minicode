@@ -321,7 +321,7 @@ class AgentControlPlane:
     def tree_agents(self) -> list[dict[str, Any]]:
         """Return every subagent in the caller's concrete root tree."""
 
-        if self.source_v2 and self.conversation_id:
+        if self.source_v2 and self.conversation_id and self.has_actor_identity:
             return self.conversation_agents()
 
         root_run_id = self.root_run_id()
@@ -351,7 +351,7 @@ class AgentControlPlane:
         return found
 
     def root_tree_record(self) -> dict[str, Any] | None:
-        if self.source_v2 and self.conversation_id:
+        if self.source_v2 and self.conversation_id and self.has_actor_identity:
             roots = [item for item in self._snapshot().get("runs", []) if item.get("role") == "main" and not item.get("parent_run_id")]
             return max(roots, key=lambda item: (item.get("status") == "running", item.get("started_at", 0))) if roots else None
         root_run_id = self.root_run_id()

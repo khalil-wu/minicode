@@ -114,6 +114,40 @@ async def test_actorless_sdk_context_cannot_observe_or_interrupt_by_conversation
 
 
 @pytest.mark.asyncio
+async def test_actorless_source_v2_context_cannot_list_or_interrupt_conversation_agents(runtime):
+    runtime.start_run(run_id="turn-one", conversation_id="owned-conversation")
+    child = start_child(runtime, "owned-v2-child")
+    worker = asyncio.create_task(asyncio.Event().wait())
+    runtime.register_subagent_task(child.subagent_id, worker, parent_run_id="turn-one", background=True)
+    await asyncio.sleep(0)
+    caller = ToolExecutionContext(
+        permission=PermissionContext(),
+        conversation_id="owned-conversation",
+        run_context=RunContext(agent_runtime=runtime, multi_agent_version="v2"),
+    )
+    try:
+        control = AgentControlPlane(caller, runtime=runtime, source_v2=True)
+        assert not control.has_actor_identity
+        assert control.tree_agents() == []
+        assert control.root_tree_record() is None
+        assert control.agents_for_scope("tree") == []
+        assert control.resolve_target(child.subagent_id, scope="tree") is None
+
+        listed = await ListAgentsTool().execute({}, caller)
+        assert json.loads(listed.content) == {"agents": []}
+
+        stopped = await InterruptAgentTool().execute({"target": child.subagent_id}, caller)
+        assert stopped.is_error
+        assert not worker.cancelling()
+        assert not worker.done()
+        assert runtime.get_subagent(child.subagent_id).status == "running"
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+        runtime.release_subagent_task(child.subagent_id, expected_task=worker)
+
+
+@pytest.mark.asyncio
 async def test_mail_sent_to_pending_worker_survives_promotion_in_same_incarnation(runtime):
     runtime.start_run(run_id='turn-one', conversation_id='owned-conversation')
     queued = start_child(runtime, 'pending-child', pending=True)
