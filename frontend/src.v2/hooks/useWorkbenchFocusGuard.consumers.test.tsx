@@ -908,6 +908,9 @@ describe("useWorkbenchFocusGuard consumer overlays", () => {
       fireEvent.change(input, { target: { value: "Check alignment" } });
       fireEvent.keyDown(input, { key: "Enter" });
     });
+    // Committing a comment restores focus to .mc-image-comment-surface (outside chat);
+    // re-focus chat textarea so this test verifies the chat -> workbench inert guard.
+    textarea.focus();
     const cancelBtn = screen.getByRole("button", { name: "Cancel" });
     await act(async () => {
       fireEvent.click(cancelBtn);

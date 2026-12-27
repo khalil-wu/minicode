@@ -8,7 +8,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { useImagePreviewI18n } from "./image-preview-i18n";
-import { isImeComposingEvent } from "../../hooks/useFocusTrap";
+import { hasActiveFocusTrap, isImeComposingEvent } from "../../hooks/useFocusTrap";
 import { CloseIcon, TrashIcon } from "./image-preview-icons";
 import type { ImageCommentEntry } from "./image-preview-composer-bridge";
 
@@ -141,6 +141,7 @@ export function ImageCommentLayer({
     const candidates = [preferred, returnFocusRef.current, surfaceButtonRef.current];
     returnFocusRef.current = null;
     queueMicrotask(() => {
+      if (hasActiveFocusTrap()) return;
       for (const target of candidates) {
         if (!target?.isConnected) continue;
         if (target instanceof HTMLButtonElement && target.disabled) continue;
