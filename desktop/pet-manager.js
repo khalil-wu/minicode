@@ -1,6 +1,7 @@
 "use strict";
 
 const fs = require("node:fs");
+const crypto = require("node:crypto");
 const os = require("node:os");
 const path = require("node:path");
 const { BrowserWindow, Menu, app, ipcMain, screen, shell } = require("electron");
@@ -53,14 +54,18 @@ function imageDimensions(bytes) {
 
 function readCustomPet(directory, folder) {
   const manifestPath = path.join(directory, folder, "pet.json");
-  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  const manifestBytes = fs.readFileSync(manifestPath);
+  const manifestStat = fs.statSync(manifestPath);
+  const manifest = JSON.parse(manifestBytes.toString("utf8"));
   const version = manifest.spriteVersionNumber ?? 1;
   if (version !== 1 && version !== 2) throw new Error("spriteVersionNumber must be 1 or 2.");
   const petRoot = path.join(directory, folder);
   const spritePath = path.resolve(petRoot, manifest.spritesheetPath ?? "spritesheet.webp");
   const relative = path.relative(petRoot, spritePath);
   if (!relative || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) throw new Error("Pet spritesheet must be inside its pet folder.");
-  const dimensions = imageDimensions(fs.readFileSync(spritePath));
+  const spriteBytes = fs.readFileSync(spritePath);
+  const spriteStat = fs.statSync(spritePath);
+  const dimensions = imageDimensions(spriteBytes);
   if (dimensions.width !== 1536 || dimensions.height !== (version === 2 ? 2288 : 1872)) {
     throw new Error(`Pet v${version} requires a 1536×${version === 2 ? 2288 : 1872} spritesheet.`);
   }
@@ -72,10 +77,22 @@ function readCustomPet(directory, folder) {
     displayName,
     description: manifest.description ?? "",
     spriteVersionNumber: version,
-    updatedAt: Math.max(fs.statSync(manifestPath).mtimeMs, fs.statSync(spritePath).mtimeMs),
+    updatedAt: Math.max(manifestStat.mtimeMs, spriteStat.mtimeMs),
     ...(version === 1 ? { upgradeDirectoryPath: petRoot, needsUpgrade: true, targetSpriteVersionNumber: 2 } : {}),
   };
-  return { pet, spritePath, petRoot, manifestPath };
+  const signature = {
+    folder,
+    manifestPath,
+    spritePath,
+    manifestMtimeMs: manifestStat.mtimeMs,
+    manifestSize: manifestStat.size,
+    manifestHash: crypto.createHash("sha256").update(manifestBytes).digest("hex"),
+    spriteMtimeMs: spriteStat.mtimeMs,
+    spriteSize: spriteStat.size,
+    spriteHash: crypto.createHash("sha256").update(spriteBytes).digest("hex"),
+    pet,
+  };
+  return { pet, spritePath, petRoot, manifestPath, signature };
 }
 
 const PET_VISIBILITY_MODES = new Set(["always-visible", "on-demand"]);
@@ -102,6 +119,7 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
   let customPetDirs = new Map();
   let issues = [];
   let recoveryIssues = [];
+  let lastRefreshSignature = null;
   let registeredAvatarShortcut = null;
   let avatarShortcutError = "";
   const activityFlags = ["running", "waiting", "failed", "review"];
@@ -230,6 +248,24 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
       try { active.close(); } catch { /* ignore */ }
     }
   };
+  const applyRefreshResult = ({ nextCustom = [], nextPaths = new Map(), nextDirs = new Map(), nextParseIssues = [], nextSignatures = [] }) => {
+    const sortedCustom = [...nextCustom].sort((left, right) => right.updatedAt - left.updatedAt || left.id.localeCompare(right.id));
+    const sortedSignatures = [...nextSignatures].sort((left, right) => left.pet.id.localeCompare(right.pet.id));
+    const nextIssues = [...recoveryIssues, ...nextParseIssues];
+    const nextSignature = JSON.stringify({
+      custom: sortedSignatures,
+      issues: nextIssues,
+    });
+    pets = [...sortedCustom, ...BUILTIN_PETS];
+    customSpritePaths = nextPaths;
+    customPetDirs = nextDirs;
+    issues = nextIssues;
+    if (lastRefreshSignature === nextSignature) {
+      return getState();
+    }
+    lastRefreshSignature = nextSignature;
+    return notify();
+  };
   const runRefreshPass = async ({ createDirectory = true } = {}) => {
     if (disposed) return getState();
     let entries;
@@ -239,23 +275,15 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
       entries = await fs.promises.readdir(petDirectory, { withFileTypes: true });
     } else if (!isDirectorySync(petDirectory)) {
       if (disposed) return getState();
-      pets = [...BUILTIN_PETS];
-      customSpritePaths = new Map();
-      customPetDirs = new Map();
-      issues = [...recoveryIssues];
-      return notify();
+      return applyRefreshResult({});
     } else {
       try {
         entries = await fs.promises.readdir(petDirectory, { withFileTypes: true });
       } catch (error) {
         if (disposed) return getState();
         if (error && error.code === "ENOENT") {
-          pets = [...BUILTIN_PETS];
-          customSpritePaths = new Map();
-          customPetDirs = new Map();
-          issues = [...recoveryIssues];
           if (watchActive) attachWatcher();
-          return notify();
+          return applyRefreshResult({});
         }
         throw error;
       }
@@ -265,21 +293,25 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
     const paths = new Map();
     const dirs = new Map();
     const nextIssues = [];
+    const signatures = [];
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
       try {
-        const { pet, spritePath, petRoot, manifestPath } = readCustomPet(petDirectory, entry.name);
+        const { pet, spritePath, petRoot, manifestPath, signature } = readCustomPet(petDirectory, entry.name);
         custom.push(pet);
         paths.set(pet.id, spritePath);
         dirs.set(pet.id, { folder: entry.name, petRoot, manifestPath, spritePath });
+        signatures.push(signature);
       } catch (error) { nextIssues.push(`${path.join(petDirectory, entry.name, "pet.json")}: ${error.message}`); }
     }
     if (disposed) return getState();
-    pets = [...custom.sort((left, right) => right.updatedAt - left.updatedAt), ...BUILTIN_PETS];
-    customSpritePaths = paths;
-    customPetDirs = dirs;
-    issues = [...recoveryIssues, ...nextIssues];
-    return notify();
+    return applyRefreshResult({
+      nextCustom: custom,
+      nextPaths: paths,
+      nextDirs: dirs,
+      nextParseIssues: nextIssues,
+      nextSignatures: signatures,
+    });
   };
   const refreshInternal = ({ createDirectory = true } = {}) => {
     if (disposed) return Promise.resolve(getState());
