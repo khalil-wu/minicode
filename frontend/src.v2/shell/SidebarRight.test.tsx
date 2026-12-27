@@ -4130,9 +4130,22 @@ describe("SidebarRight diagnostics", () => {
       expect(darkTokens.get(key)).toBe(value);
       expect(lightTokens.has(key)).toBe(true);
     }
+    expect(rootTokens.get("--color-border")).toBe("rgba(255, 255, 255, 0.084)");
+    expect(lightTokens.get("--color-border")).toBe("rgba(26, 28, 31, 0.078)");
+    expect(rootTokens.get("--menu-backdrop-filter")).toBe("blur(8px)");
+    expect(lightTokens.get("--menu-backdrop-filter")).toBe("blur(8px)");
+
+    // Model menu uses a single .5px ring via --codex-model-picker-overlay-shadow (v26.1218.51550 p2IL.M("menu")).
+    const composerRoot = postcss.parse(composerCss);
+    let modelMenuShadow: string | undefined;
+    composerRoot.walkRules((rule) => {
+      if (rule.selector.trim() === ".composer-model-controls .mc-dropdown-menu.composer-picker-menu.composer-model-menu") {
+        rule.walkDecls("box-shadow", (d) => { modelMenuShadow = d.value; });
+      }
+    });
+    expect(modelMenuShadow).toBe("var(--codex-model-picker-overlay-shadow)");
 
     // Default :root dark composer must use --codex-background-composer-surface even without data-theme="dark".
-    const composerRoot = postcss.parse(composerCss);
     let defaultDarkComposerBg: string | undefined;
     let defaultDarkComposerShadow: string | undefined;
     composerRoot.walkRules((rule) => {
@@ -4271,6 +4284,8 @@ describe("SidebarRight diagnostics", () => {
       expect(getComputedStyle(container.querySelector(".user-cell-bubble")!).background).toContain("var(--message-user-bg)");
       expect(getComputedStyle(container.querySelector(".context-menu-surface")!).background).toContain("var(--menu-background-color)");
       expect(getComputedStyle(container.querySelector(".composer-menu-list")!).background).toContain("var(--menu-background-color)");
+      expect(getComputedStyle(container.querySelector(".context-menu-surface")!).backdropFilter).toContain("var(--menu-backdrop-filter");
+      expect(getComputedStyle(container.querySelector(".composer-menu-list")!).backdropFilter).toContain("var(--menu-backdrop-filter");
     } finally {
       style.remove();
     }

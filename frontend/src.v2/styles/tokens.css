@@ -64,7 +64,8 @@
   --codex-background-secondary-ghost-hover: var(--codex-background-secondary-soft-alpha);
   --codex-background-text-selection: #00284d;
   --desktop-shell-background: #161719;
-  --color-border: rgba(255, 255, 255, 0.08);
+  /* webview.asar v26.1218.51550: 953835.37b8cf3858.js tmDd dark default contrast=60 -> --app-color-border */
+  --color-border: rgba(255, 255, 255, 0.084);
   --app-color-background-editor-opaque: rgb(40, 40, 40);
   --desktop-frame-border: #ffffff0d;
   --desktop-edge-glow: none;

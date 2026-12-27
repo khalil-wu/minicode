@@ -994,8 +994,8 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   border: 0;
   border-radius: 16px;
   background: var(--menu-background-color);
-  -webkit-backdrop-filter: blur(16px);
-  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: var(--menu-backdrop-filter, blur(8px));
+  backdrop-filter: var(--menu-backdrop-filter, blur(8px));
   box-shadow: var(--codex-model-picker-overlay-shadow);
 }
 
@@ -1026,8 +1026,8 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   border-radius: 16px;
   background: var(--menu-background-color);
   color: var(--text-primary);
-  -webkit-backdrop-filter: blur(16px);
-  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: var(--menu-backdrop-filter, blur(8px));
+  backdrop-filter: var(--menu-backdrop-filter, blur(8px));
   box-shadow: var(--codex-model-picker-overlay-shadow);
   font-family: var(--font-ui);
   font-size: var(--text-sm);

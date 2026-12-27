@@ -1447,10 +1447,11 @@
   padding: 0 !important;
   border: 0 !important;
   border-radius: 16px !important;
-  /* erx1 → ZgGf.yl/Content → Lhpx.MX: the ring and spread shadow
-   * are separate layers in the original menu. See NOTICE.source-model-header. */
+  /* webview.asar v26.1218.51550: 970205 rVS4.Y → a5CX.v → 182679 G6yb.y/eE.Content → p2IL.M("menu")
+   * applies a single .5px ring (--menu-stroke) + --shadow-xl via --menu-box-shadow.
+   * Supersedes the historical double-ring note in NOTICE.source-model-header. */
   background: var(--codex-model-picker-background) !important;
-  box-shadow: 0 0 0 0.5px var(--codex-border-default), var(--codex-model-picker-overlay-shadow) !important;
+  box-shadow: var(--codex-model-picker-overlay-shadow) !important;
   -webkit-backdrop-filter: var(--menu-backdrop-filter) !important;
   backdrop-filter: var(--menu-backdrop-filter) !important;
   overflow: hidden;
@@ -1644,8 +1645,8 @@ html[data-reduced-motion="true"] :is(.composer-model-menu, .composer-model-menu 
   border-radius: 16px !important;
   background: var(--codex-background-control) !important;
   box-shadow: var(--codex-model-picker-overlay-shadow) !important;
-  -webkit-backdrop-filter: blur(16px) !important;
-  backdrop-filter: blur(16px) !important;
+  -webkit-backdrop-filter: var(--menu-backdrop-filter) !important;
+  backdrop-filter: var(--menu-backdrop-filter) !important;
 }
 
 /* Official Codex 26.1201 unified glass popover surface (overrides ui-polish none rules) */
@@ -1659,8 +1660,8 @@ html[data-reduced-motion="true"] :is(.composer-model-menu, .composer-model-menu 
   border-radius: 16px !important;
   corner-shape: round !important;
   background: var(--codex-background-control) !important;
-  -webkit-backdrop-filter: blur(16px) !important;
-  backdrop-filter: blur(16px) !important;
+  -webkit-backdrop-filter: var(--menu-backdrop-filter) !important;
+  backdrop-filter: var(--menu-backdrop-filter) !important;
   box-shadow: var(--codex-model-picker-overlay-shadow) !important;
 }
 

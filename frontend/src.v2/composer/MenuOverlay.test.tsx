@@ -829,7 +829,7 @@ describe("composer native surfaces after the production stylesheet chain", () =>
       expect(getComputedStyle(menu).right).toBe("auto");
       expect(getComputedStyle(menu).minWidth).toBe("260px");
       expect(getComputedStyle(menu).maxWidth).toBe(`${window.innerWidth - 16}px`);
-      expect(getComputedStyle(menu).backdropFilter).toBe("blur(16px)");
+      expect(composerComputedValue(menu, "backdrop-filter")).toBe("blur(8px)");
       expect(getComputedStyle(menu).borderTopWidth).toBe("0px");
       expect(composerLength(menu, "border-radius")).toBe(16);
       expect(composerLength(row, "border-radius")).toBe(10);
@@ -939,8 +939,8 @@ describe("composer native surfaces after the production stylesheet chain", () =>
       expect(document.querySelectorAll(".composer-add-menu")).toHaveLength(1);
       expect(getComputedStyle(menu).position).toBe("relative");
       expect(getComputedStyle(menu.parentElement!).position).toBe("absolute");
-      expect(getComputedStyle(menu).backdropFilter).toBe("blur(16px)");
-      expect(getComputedStyle(menu).boxShadow).toMatch(/0(?:px)? 8px 16px -4px/);
+      expect(composerComputedValue(menu, "backdrop-filter")).toBe("blur(8px)");
+      expect(composerComputedValue(menu, "box-shadow")).toMatch(/0(?:px)? 8px 16px -4px/);
       expect(["0px", "medium"]).toContain(getComputedStyle(menu).borderTopWidth);
       expect(getComputedStyle(menu).borderTopStyle).toBe("none");
       expect(getComputedStyle(menu).minWidth).toBe("220px");
