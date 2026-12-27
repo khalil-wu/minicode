@@ -1660,4 +1660,123 @@ describe("PluginsTab loading", () => {
       marketplace: "local",
     }));
   });
+
+  it("B6-W8: renders upstream 2-column animated skeleton grid while catalog marketplaces load and replaces it when loaded", async () => {
+    let resolveMarketplaces!: (response: Response) => void;
+    const marketplacesPromise = new Promise<Response>((resolve) => { resolveMarketplaces = resolve; });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/marketplaces")) return marketplacesPromise;
+      return Response.json({ plugins: [] });
+    }));
+
+    const { container } = render(<PluginsTab catalog />);
+    const skeleton = await screen.findByTestId("plugin-catalog-skeleton");
+    expect(skeleton.getAttribute("role")).toBe("status");
+    expect(skeleton.querySelector(".plugin-sr-only")?.textContent).toBe("正在加载插件…");
+    expect(skeleton.querySelector(".plugin-catalog-skeleton-heading")).toBeTruthy();
+    const rows = skeleton.querySelectorAll(".plugin-catalog-skeleton-row");
+    expect(rows).toHaveLength(6);
+    rows.forEach((row) => {
+      expect(row.querySelector(".plugin-catalog-skeleton-icon")).toBeTruthy();
+      expect(row.querySelectorAll(".plugin-catalog-skeleton-bar")).toHaveLength(2);
+      expect(row.querySelector(".plugin-catalog-skeleton-action")).toBeTruthy();
+    });
+    expect(skeleton.querySelector(".plugin-discover-grid")).toBeTruthy();
+
+    resolveMarketplaces(Response.json({
+      marketplaces: [{
+        name: "public",
+        directory: "public",
+        status: "ready",
+        source: { source: "builtin" },
+        plugins: [{ id: "alpha@public", name: "alpha", description: "Alpha plugin" }],
+      }],
+    }));
+    await waitFor(() => expect(screen.queryByTestId("plugin-catalog-skeleton")).toBeNull());
+    expect(await screen.findByText("alpha")).toBeTruthy();
+    expect(container.querySelector(".plugin-discover-row")).toBeTruthy();
+  });
+
+  it("B6-W8: keeps Workspace and Teams directory tabs hidden in local mode and shows them conditionally when present", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/marketplaces")) {
+        return Response.json({
+          marketplaces: [
+            {
+              name: "public",
+              directory: "public",
+              status: "ready",
+              source: { source: "builtin" },
+              plugins: [{ id: "pub@public", name: "pub", description: "Public plugin" }],
+            },
+            {
+              name: "local-personal",
+              directory: "personal",
+              status: "ready",
+              source: { source: "directory", path: "/local" },
+              plugins: [{ id: "mine@local", name: "mine", description: "Personal plugin" }],
+            },
+          ],
+        });
+      }
+      return Response.json({ plugins: [] });
+    }));
+
+    const localView = render(<PluginsTab catalog />);
+    await screen.findByRole("tab", { name: "公开", exact: true });
+    expect(screen.queryByRole("tab", { name: "工作区" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "团队" })).toBeNull();
+    expect(screen.getAllByRole("tab").map((tab) => tab.getAttribute("data-directory"))).toEqual(["public", "personal"]);
+    localView.unmount();
+
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/marketplaces")) {
+        return Response.json({
+          marketplaces: [
+            {
+              name: "public",
+              directory: "public",
+              status: "ready",
+              source: { source: "builtin" },
+              plugins: [{ id: "pub@public", name: "pub", description: "Public plugin" }],
+            },
+            {
+              name: "acme-ws",
+              directory: "workspace",
+              organization: { structure: "workspace", name: "Acme Workspace" },
+              status: "ready",
+              source: { source: "remote" },
+              plugins: [
+                { id: "ws-only@acme", name: "ws-only", description: "Workspace plugin" },
+                { id: "team-tool@acme", name: "team-tool", description: "Shared team plugin", teams: [{ id: "eng" }] },
+              ],
+            },
+            {
+              name: "local-personal",
+              directory: "personal",
+              status: "ready",
+              source: { source: "directory", path: "/local" },
+              plugins: [{ id: "mine@local", name: "mine", description: "Personal plugin" }],
+            },
+          ],
+        });
+      }
+      return Response.json({ plugins: [] });
+    }));
+
+    render(<PluginsTab catalog />);
+    await waitFor(() => expect(screen.getAllByRole("tab").map((tab) => tab.getAttribute("data-directory"))).toEqual(["public", "workspace", "teams", "personal"]));
+
+    fireEvent.click(screen.getByRole("tab", { name: "Acme Workspace", exact: true }));
+    expect(await screen.findByText("ws-only")).toBeTruthy();
+    expect(screen.getByText("team-tool")).toBeTruthy();
+    expect(screen.queryByText("pub")).toBeNull();
+
+    fireEvent.click(screen.getByRole("tab", { name: "团队", exact: true }));
+    expect(await screen.findByText("team-tool")).toBeTruthy();
+    expect(screen.queryByText("ws-only")).toBeNull();
+  });
 });
