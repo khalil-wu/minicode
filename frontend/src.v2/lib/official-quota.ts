@@ -74,8 +74,8 @@ export function shortQuotaPeriodLabel(window: OfficialAgentQuotaWindow, t: Trans
 }
 
 export function quotaWindowLabel(window: OfficialAgentQuotaWindow, t: Translate): string {
-  if (window.id === "five_hour") return t("5 小时限额");
-  if (window.id === "seven_day") return t("7 天限额");
+  if (window.id === "five_hour" || window.id === "five_hour_secondary") return t("5 小时限额");
+  if (window.id === "seven_day" || window.id === "seven_day_secondary") return t("7 天限额");
   if (window.id === "auto_monthly") return t("Auto · 月度");
   if (window.id === "api_monthly") return t("API · 月度");
   return window.label;
