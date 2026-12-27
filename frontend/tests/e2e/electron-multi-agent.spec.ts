@@ -675,7 +675,7 @@ test("real Electron composer deletes reference spacing without a caret jump and 
         expect(description!.width).toBeGreaterThan(0);
         const icon = option.locator(".composer-menu-icon");
         await expect(icon).toBeVisible();
-        await expect(icon.locator("svg, .mc-usage-ring-meter")).toHaveCount(1);
+        await expect(icon.locator("svg")).toHaveCount(1);
         menuRows.push({ command: command.command, title, description, row: await option.boundingBox(),
           style: await option.evaluate(element => {
             const style = getComputedStyle(element);

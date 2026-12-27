@@ -22,7 +22,7 @@ describe("frontend security contract", () => {
   });
 
   it("preserves WASM permission while relaxing only Vite's development preamble", async () => {
-    const { default: factory } = await import("../../../vite.config");
+    const { default: factory } = await import("../../vite.config");
     const config = await (factory as (environment: import("vite").ConfigEnv) => Promise<import("vite").UserConfig>)({ command: "serve", mode: "test" });
     const plugin = config.plugins!.find(candidate => candidate && "name" in candidate && candidate.name === "minicode-dev-csp-relax") as {
       apply: string; transformIndexHtml: (html: string) => string;
