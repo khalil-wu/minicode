@@ -95,6 +95,13 @@ MACOS_SEATBELT_SYSCTL_WRITE_ALLOWLIST = r"""; Allow Java to read some CPU info. 
   (sysctl-name "kern.grade_cputype"))
 """
 
+# codex-rs/sandboxing/src/seatbelt_base_policy.sbpl:84-87
+MACOS_SEATBELT_IOKIT_ROOT_DOMAIN_POLICY = r"""; IOKit
+(allow iokit-open
+  (iokit-registry-entry-class "RootDomainUserClient")
+)
+"""
+
 # codex-rs/sandboxing/src/seatbelt_base_policy.sbpl:97-101
 MACOS_SEATBELT_LIBOMP_SHM_POLICY = r"""; Needed for PyTorch/libomp on macOS to register OpenMP runtimes.
 (allow ipc-posix-shm-read-data
@@ -220,10 +227,6 @@ MACOS_READ_ONLY_PLATFORM_DEFAULTS = r"""; macOS platform defaults included when 
 ; Some processes read /var metadata during startup.
 (allow file-read-metadata (subpath "/var"))
 (allow file-read-metadata (subpath "/private/var"))
-
-; IOKit access for root domain services.
-(allow iokit-open
-  (iokit-registry-entry-class "RootDomainUserClient"))
 
 ; Allow IPC to the syslog socket for logging.
 (allow network-outbound (literal "/private/var/run/syslog"))

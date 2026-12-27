@@ -39,6 +39,7 @@ from backend.sandbox.policy import (
 from backend.sandbox.seatbelt_defaults import (
     MACOS_MACH_LOOKUP_DEFAULTS,
     MACOS_READ_ONLY_PLATFORM_DEFAULTS,
+    MACOS_SEATBELT_IOKIT_ROOT_DOMAIN_POLICY,
     MACOS_SEATBELT_LIBOMP_SHM_POLICY,
     MACOS_SEATBELT_NETWORK_POLICY,
     MACOS_SEATBELT_PREFERENCES_POLICY,
@@ -2542,6 +2543,11 @@ def _bubblewrap_command(
 
 
 _MACOS_TOP_LEVEL_SYSTEM_ALIASES = frozenset({"tmp", "var", "etc"})
+# codex-rs/sandboxing/src/seatbelt_scratch.rs:36-40
+_MACOS_SEATBELT_SCRATCH_PATHS: tuple[Path, ...] = (
+    Path("/private/tmp"),
+    Path("/private/var/tmp"),
+)
 
 
 class MacosSeatbeltProfile(str, Enum):
@@ -2659,6 +2665,7 @@ def _seatbelt_profile(
     rules.append('(allow file-write-data (require-all (path "/dev/null") (vnode-type CHARACTER-DEVICE)))')
     rules.append(MACOS_SEATBELT_SYSCTL_READ_ALLOWLIST)
     rules.append(MACOS_SEATBELT_SYSCTL_WRITE_ALLOWLIST)
+    rules.append(MACOS_SEATBELT_IOKIT_ROOT_DOMAIN_POLICY)
     rules.append(MACOS_MACH_LOOKUP_DEFAULTS)
     if resolved.root_read_baseline:
         rules.append("(allow file-read*)")
@@ -2682,8 +2689,76 @@ def _seatbelt_profile(
     for root in resolved.writable_roots:
         rules.append(f"(allow file-read* file-write* {filters_for(root.root)})")
 
-    # Phase 2: Emit ALL read-only carveouts, protected metadata denies, and unreadable roots.
     protected_ancestors: set[Path] = set()
+    if include_process_defaults:
+        # codex-rs/sandboxing/src/seatbelt_scratch.rs:15-80 & seatbelt.rs:841-858:
+        # lower implicit process scratch access (/private/tmp, /private/var/tmp)
+        # for Process / ProcessWithInheritedTerminal only (omitted for
+        # FileSystemHelper), constraining writes with explicit read-only /
+        # unreadable paths, project metadata, and protected metadata names.
+        def _overlaps_root(candidate: Path, root_path: Path) -> bool:
+            return (
+                candidate == root_path
+                or candidate.is_relative_to(root_path)
+                or root_path.is_relative_to(candidate)
+            )
+
+        scratch_read_only: list[Path] = [
+            path
+            for path in resolved.readable_roots
+            if resolved.resolve_access(path) is not FileSystemAccessMode.WRITE
+        ]
+        scratch_read_only.extend(resolved.unreadable_roots)
+        for root in resolved.writable_roots:
+            scratch_read_only.extend(root.read_only_subpaths)
+            for name in root.protected_metadata_names:
+                scratch_read_only.append(root.root / name)
+
+        for scratch_root in _MACOS_SEATBELT_SCRATCH_PATHS:
+            scratch_escaped = literal(scratch_root)
+            if not resolved.root_read_baseline:
+                read_parts = [f'(subpath "{scratch_escaped}")']
+                seen_read_excluded: set[Path] = set()
+                for unreadable in resolved.unreadable_roots:
+                    for variant in _path_variants(unreadable):
+                        if variant in seen_read_excluded or not _overlaps_root(variant, scratch_root):
+                            continue
+                        seen_read_excluded.add(variant)
+                        escaped_excl = literal(variant)
+                        read_parts.append(f'(require-not (literal "{escaped_excl}"))')
+                        read_parts.append(f'(require-not (subpath "{escaped_excl}"))')
+                if len(read_parts) == 1:
+                    rules.append(f"(allow file-read* {read_parts[0]})")
+                else:
+                    rules.append(f"(allow file-read* (require-all {' '.join(read_parts)}))")
+
+            if not resolved.root_write_baseline:
+                protected_ancestors.add(scratch_root)
+                write_parts = [f'(subpath "{scratch_escaped}")']
+                seen_write_excluded: set[Path] = set()
+                for excluded in scratch_read_only:
+                    for variant in _path_variants(excluded):
+                        if variant in seen_write_excluded or not _overlaps_root(variant, scratch_root):
+                            continue
+                        seen_write_excluded.add(variant)
+                        escaped_excl = literal(variant)
+                        write_parts.append(f'(require-not (literal "{escaped_excl}"))')
+                        write_parts.append(f'(require-not (subpath "{escaped_excl}"))')
+                        _collect_protected_ancestors(scratch_root, variant, protected_ancestors)
+                for name in DEFAULT_PROTECTED_METADATA_NAMES:
+                    if resolved.resolve_access(scratch_root / name) is FileSystemAccessMode.WRITE:
+                        continue
+                    escaped_root_re = re.escape(str(scratch_root)).replace('"', '\\"')
+                    escaped_name_re = re.escape(name).replace('"', '\\"')
+                    write_parts.append(
+                        f'(require-not (regex #"^{escaped_root_re}/{escaped_name_re}(/.*)?$"))'
+                    )
+                if len(write_parts) == 1:
+                    rules.append(f"(allow file-write* {write_parts[0]})")
+                else:
+                    rules.append(f"(allow file-write* (require-all {' '.join(write_parts)}))")
+
+    # Phase 2: Emit ALL read-only carveouts, protected metadata denies, and unreadable roots.
     for root in resolved.writable_roots:
         for rv in _path_variants(root.root):
             protected_ancestors.add(rv)
