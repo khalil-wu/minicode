@@ -501,13 +501,18 @@ describe("ThreadAutomationPanel", () => {
     render(<ThreadAutomationPanel editor={{ id: "draft-1", owner: projectlessOwner, open: true }} inSettings variant="create-dialog" />);
 
     change("说明…", "Run immediately");
-    fireEvent.click(screen.getByRole("button", { name: "高级" }));
+    const primaryRows = document.querySelectorAll(".automation-create-form > .automation-section > .automation-detail-row");
+    expect(primaryRows).toHaveLength(2);
+    const advancedBtn = screen.getByRole("button", { name: "高级" });
+    expect(advancedBtn.lastElementChild?.tagName.toLowerCase()).toBe("svg");
+    fireEvent.click(advancedBtn);
     expect(screen.getByTestId("automation-browse-project-folder")).toBeTruthy();
     const autoArchiveToggle = screen.getByTestId("automation-auto-archive-toggle");
     fireEvent.click(autoArchiveToggle);
     expect(autoArchiveToggle.getAttribute("aria-checked")).toBe("true");
 
-    // Set recurrence end-repeat date -> generates RRULE UNTIL
+    // Set recurrence end-repeat date (inside Advanced in create mode) -> generates RRULE UNTIL
+    expect(screen.getByTestId("automation-end-repeat-row").closest(".automation-create-advanced")).toBeTruthy();
     const endRepeatSelect = screen.getByRole("button", { name: /结束重复/ });
     fireEvent.click(endRepeatSelect);
     fireEvent.click(await screen.findByRole("option", { name: "按日期结束" }));

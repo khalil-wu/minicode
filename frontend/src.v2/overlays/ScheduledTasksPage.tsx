@@ -1,7 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, MoreHorizontal, Plus, Search, Sparkles, X } from "../lib/icons";
-import { SidebarSortSourceIcon } from "../lib/sidebar-sort-icons";
 import { useI18n, type Translate } from "../i18n";
 import { useAppStore } from "../stores";
 import type { ScheduledTaskEntry, ScheduledTaskRunEntry } from "../stores/types";
@@ -85,6 +84,24 @@ const getRunDateBucket = (timestamp: string, locale: string): { key: string; lab
     : `${parsed.getFullYear()}年${parsed.getMonth() + 1}月`;
   return { key: ymKey, label };
 };
+
+function ScheduledFilterSourceIcon() {
+  // Upstream filter-light-16 from ChatGPT.app webview.asar 953835.37b8cf3858.js (module x6VS)
+  return (
+    <svg
+      width={16}
+      height={16}
+      viewBox="0 0 16 16"
+      fill="currentColor"
+      aria-hidden="true"
+      data-sidebar-source-icon="filter"
+    >
+      <path d="M10 11.475c0.2875 0 0.525 0.2375 0.525 0.525 0 0.2875-0.2375 0.525-0.525 0.525h-4c-0.2875 0-0.525-0.2375-0.525-0.525 0-0.2875 0.2375-0.525 0.525-0.525h4z" />
+      <path d="M12 7.475c0.2875 0 0.525 0.2375 0.525 0.525 0 0.2875-0.2375 0.525-0.525 0.525h-8c-0.2875 0-0.525-0.2375-0.525-0.525 0-0.2875 0.2375-0.525 0.525-0.525h8z" />
+      <path d="M14 3.475c0.2875 0 0.525 0.2375 0.525 0.525 0 0.2875-0.2375 0.525-0.525 0.525h-12c-0.2875 0-0.525-0.2375-0.525-0.525 0-0.2875 0.2375-0.525 0.525-0.525h12z" />
+    </svg>
+  );
+}
 
 function ScheduledLandingCalendarIcon() {
   const maskId = `scheduled-landing-calendar-cutout-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
@@ -466,7 +483,7 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
     <nav className="scheduled-tasks-sidebar" data-sidebar-navigation-root="automations" aria-label={tr("已安排任务文件夹")} hidden={!sidebarOpen} style={{ width: sidebarWidth }}>
       <div className="scheduled-sidebar-heading"><h1>{tr("定时任务")}</h1>
         <div className="scheduled-heading-actions">
-          <button type="button" className="mc-icon-button" aria-label={tr("筛选任务")} title={tr("筛选任务")} aria-haspopup="menu" aria-expanded={Boolean(filterAnchor)} data-active={filter !== "all"} onClick={event => setFilterAnchor(event.currentTarget)}><SidebarSortSourceIcon kind="sort" /></button>
+          <button type="button" className="mc-icon-button" aria-label={tr("筛选任务")} title={tr("筛选任务")} aria-haspopup="menu" aria-expanded={Boolean(filterAnchor)} data-active={filter !== "all"} onClick={event => setFilterAnchor(event.currentTarget)}><ScheduledFilterSourceIcon /></button>
           <button ref={searchTriggerRef} type="button" className="mc-icon-button" aria-label={tr("搜索定时任务")} title={tr("搜索定时任务")} aria-expanded={searchOpen} onClick={() => setSearchOpen(open => !open)}><Search size={16} /></button>
         </div>
       </div>
@@ -513,69 +530,71 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
     </nav>
     <main className="scheduled-tasks-main" aria-label={tr("定时任务")}>
       {!selectedId && <div className="scheduled-tasks-welcome">
-        <div className="scheduled-tasks-welcome-content">
-          <ScheduledLandingCalendarIcon />
-          <h2>{tr("安排任务")}</h2>
-          <p>{tr("MiniCode 可以帮你处理持续性任务，让你不必亲自动手。")}</p>
-          {!showHomepageSuggestions && (
-            <div className="scheduled-welcome-actions" data-testid="scheduled-welcome-actions">
-              <button type="button" className="scheduled-create-button" disabled={!canCreate} title={canCreate ? undefined : tr("请先打开项目任务。")} onClick={() => createTask()}>{tr("新建任务")}</button>
-              <button
-                type="button"
-                className="settings-action-button scheduled-welcome-ai-button"
-                data-testid="scheduled-welcome-create-with-ai"
-                disabled={!isConnected}
-                onClick={createWithMiniCode}
-              >
-                <Sparkles size={14} aria-hidden="true" />
-                {isEn ? "Create with MiniCode" : "与 MiniCode 对话创建"}
-              </button>
-            </div>
-          )}
-          {showHomepageSuggestions && <ul className="scheduled-welcome-suggestions" data-testid="scheduled-empty-suggestions">
-            {emptySuggestions.map((suggestion) => (
-              <li key={suggestion.id}>
+        <div className="scheduled-tasks-welcome-hero">
+          <div className="scheduled-tasks-welcome-content">
+            <ScheduledLandingCalendarIcon />
+            <h2>{tr("安排任务")}</h2>
+            <p>{tr("MiniCode 可以帮你处理持续性任务，让你不必亲自动手。")}</p>
+            {!showHomepageSuggestions && (
+              <div className="scheduled-welcome-actions" data-testid="scheduled-welcome-actions">
+                <button type="button" className="scheduled-create-button" disabled={!canCreate} title={canCreate ? undefined : tr("请先打开项目任务。")} onClick={() => createTask()}>{tr("新建任务")}</button>
                 <button
                   type="button"
-                  className="scheduled-welcome-card"
-                  disabled={!canCreate}
-                  data-testid={`scheduled-suggestion-${suggestion.id}`}
-                  onClick={() => createTask(suggestion)}
+                  className="settings-action-button scheduled-welcome-ai-button"
+                  data-testid="scheduled-welcome-create-with-ai"
+                  disabled={!isConnected}
+                  onClick={createWithMiniCode}
                 >
-                  <span className="scheduled-welcome-card-icon" aria-hidden="true">{suggestion.emoji}</span>
-                  <span className="scheduled-welcome-card-body">
-                    <span className="scheduled-welcome-card-title">{suggestion.name}</span>
-                    <span className="scheduled-welcome-card-desc">{suggestion.summary}</span>
-                  </span>
+                  <Sparkles size={14} aria-hidden="true" />
+                  {isEn ? "Create with MiniCode" : "与 MiniCode 对话创建"}
                 </button>
-              </li>
-            ))}
-          </ul>}
-          {showHomepageSuggestions && pluginTemplates.length > 0 && (
-            <div className="scheduled-plugin-templates" data-testid="scheduled-plugin-templates">
-              <div className="scheduled-plugin-templates-title">
-                {isEn ? "Templates from installed plugins" : "来自已安装插件的自动化模板"}
               </div>
-              <div className="scheduled-welcome-suggestions">
-                {pluginTemplates.map((tpl) => (
+            )}
+            {showHomepageSuggestions && <ul className="scheduled-welcome-suggestions" data-testid="scheduled-empty-suggestions">
+              {emptySuggestions.map((suggestion) => (
+                <li key={suggestion.id}>
                   <button
-                    key={tpl.id}
                     type="button"
                     className="scheduled-welcome-card"
                     disabled={!canCreate}
-                    data-testid={`scheduled-plugin-template-${tpl.id}`}
-                    onClick={() => createTask(tpl)}
+                    data-testid={`scheduled-suggestion-${suggestion.id}`}
+                    onClick={() => createTask(suggestion)}
                   >
+                    <span className="scheduled-welcome-card-icon" aria-hidden="true">{suggestion.emoji}</span>
                     <span className="scheduled-welcome-card-body">
-                      <span className="scheduled-welcome-card-title">{tpl.name}</span>
-                      <span className="scheduled-welcome-card-desc">{tpl.pluginName}</span>
+                      <span className="scheduled-welcome-card-title">{suggestion.name}</span>
+                      <span className="scheduled-welcome-card-desc">{suggestion.summary}</span>
                     </span>
                   </button>
-                ))}
-              </div>
-            </div>
-          )}
+                </li>
+              ))}
+            </ul>}
+          </div>
         </div>
+        {showHomepageSuggestions && pluginTemplates.length > 0 && (
+          <div className="scheduled-plugin-templates" data-testid="scheduled-plugin-templates">
+            <div className="scheduled-plugin-templates-title">
+              {isEn ? "Templates from installed plugins" : "来自已安装插件的自动化模板"}
+            </div>
+            <div className="scheduled-welcome-suggestions">
+              {pluginTemplates.map((tpl) => (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  className="scheduled-welcome-card"
+                  disabled={!canCreate}
+                  data-testid={`scheduled-plugin-template-${tpl.id}`}
+                  onClick={() => createTask(tpl)}
+                >
+                  <span className="scheduled-welcome-card-body">
+                    <span className="scheduled-welcome-card-title">{tpl.name}</span>
+                    <span className="scheduled-welcome-card-desc">{tpl.pluginName}</span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </div>}
       {editors.filter(entry => !entry.creating).map(({ editor }) => {
         const currentTask = rows.find(row => row.task.id === editor.task?.id)?.task
@@ -664,7 +683,7 @@ function ScheduledTaskCreateDialog({ editor, template, open, onClose, onDiscard,
   const { t: tr } = useI18n();
   const id = useId();
   const ref = useFocusTrap(open);
-  return createPortal(<div className="mc-dialog-backdrop automation-dialog-backdrop" hidden={!open} style={{ display: open ? undefined : "none" }} onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
+  return createPortal(<div className="mc-dialog-backdrop automation-dialog-backdrop scheduled-task-create-backdrop" hidden={!open} style={{ display: open ? undefined : "none" }} onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
     <div ref={ref} className="mc-dialog-panel automation-dialog scheduled-task-create-dialog" role="dialog" aria-modal="true" aria-labelledby={id} tabIndex={-1} onKeyDown={event => {
       if (isImeComposing(event)) {
         if (event.key === "Escape") event.stopPropagation();

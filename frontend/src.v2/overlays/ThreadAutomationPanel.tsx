@@ -22,7 +22,7 @@ import {
   buildAutomationSchedule, buildCustomSchedule, formatTimezoneDisplayLabel, parseAutomationRRule, readAutomationSchedule, readCustomSchedule,
   type AutomationScheduleDraft, type CustomScheduleDraft,
 } from "../lib/automation-schedule";
-import { AutomationFrequencySection } from "./AutomationFrequencySection";
+import { AutomationFrequencySection, EndRepeatRow } from "./AutomationFrequencySection";
 import { showConfirm, showPrompt } from "./DialogService";
 const EMPTY_CONVERSATIONS: never[] = [];
 import { pushToast } from "./ToastContainer";
@@ -544,13 +544,19 @@ export function ThreadAutomationPanel({ editor, onClose, onDiscard, initialTempl
         draft={schedule}
         custom={custom}
         endRepeatDate={endRepeatDate}
-        onEndRepeatDateChange={(date) => { setEndRepeatDate(date); setEndRepeatDirty(true); }}
+        onEndRepeatDateChange={isCreatingNew ? undefined : (date) => { setEndRepeatDate(date); setEndRepeatDirty(true); }}
         onChange={changeSchedule}
         onCustomChange={changeCustom}
         onRuleSave={saveRule}
       />
-      <button type="button" className="automation-advanced-trigger" aria-expanded={advancedOpen} aria-controls={advancedId} onClick={() => setAdvancedOpen(open => !open)}><ChevronDown size={14} />{tr("高级")}</button>
+      <button type="button" className="automation-advanced-trigger" aria-expanded={advancedOpen} aria-controls={advancedId} onClick={() => setAdvancedOpen(open => !open)}>{tr("高级")}<ChevronDown size={14} /></button>
       <section id={advancedId} className="automation-create-advanced" aria-label={tr("高级")} hidden={!advancedOpen}>
+        {isCreatingNew && (
+          <EndRepeatRow
+            endRepeatDate={endRepeatDate}
+            onEndRepeatDateChange={(date) => { setEndRepeatDate(date); setEndRepeatDirty(true); }}
+          />
+        )}
         {notificationRow}
         <DetailRow label={tr("每次运行时都开启新聊天")}><button type="button" className="automation-new-chat-toggle" role="switch" aria-label={tr("每次运行时都开启新聊天")} aria-checked={kind === "cron"} onClick={() => setKind(kind === "cron" ? "heartbeat" : "cron")}><span /></button></DetailRow>
         {kind === "cron" && projectModelRows}
