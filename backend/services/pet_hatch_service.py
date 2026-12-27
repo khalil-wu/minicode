@@ -14,9 +14,23 @@ from pathlib import Path
 
 from backend.agent.markdown_scopes import get_minicode_config_home_dir
 from backend.atomic_io import atomic_write_text
-from backend.config import PROJECT_ROOT, SETTINGS_FILE, _update_settings_json, get_image_generation_settings, load_config_layer_stack
+from backend import config as _backend_config
+from backend.config import PROJECT_ROOT, _update_settings_json, get_image_generation_settings, load_config_layer_stack
 from backend.hooks.runtime import raise_if_config_change_blocked, run_config_change_hook
 from backend.runtime_env import sanitized_subprocess_env
+
+
+# Compatibility seam for tests that monkeypatch pet_hatch_service.SETTINGS_FILE.
+# Leave unset (None) so production and config-isolated callers always resolve the
+# current backend.config.SETTINGS_FILE dynamically instead of freezing at import time.
+SETTINGS_FILE: Path | None = None
+
+
+def _settings_file() -> Path:
+    """Resolve the active user settings file dynamically."""
+    if SETTINGS_FILE is not None:
+        return Path(SETTINGS_FILE)
+    return Path(_backend_config.SETTINGS_FILE)
 
 
 def _resolve_bundled_hatch_dir() -> Path:
@@ -159,8 +173,9 @@ async def prepare_hatch_pet(
         force_reinstall=force_reinstall,
     )
     skill_path = (target / "SKILL.md").resolve()
-    hook = await run_config_change_hook(source="user_settings", file_path=str(SETTINGS_FILE))
-    raise_if_config_change_blocked(hook, source="user_settings", file_path=str(SETTINGS_FILE))
+    settings_file = _settings_file()
+    hook = await run_config_change_hook(source="user_settings", file_path=str(settings_file))
+    raise_if_config_change_blocked(hook, source="user_settings", file_path=str(settings_file))
 
     def enable(settings):
         skills = settings.setdefault("skills", {})

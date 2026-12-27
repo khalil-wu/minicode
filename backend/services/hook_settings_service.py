@@ -6,10 +6,24 @@ from pathlib import Path
 from typing import Any
 
 from backend.atomic_io import canonical_file_path_key
-from backend.config import SETTINGS_FILE, _update_settings_json
+from backend import config as _backend_config
+from backend.config import _update_settings_json
 from backend.hooks.discovery import _project_root_for_path
 from backend.hooks.manager import load_hook_manager_for_workspace
 from backend.hooks.runtime import raise_if_config_change_blocked, run_config_change_hook
+
+
+# Compatibility seam for tests that monkeypatch hook_settings_service.SETTINGS_FILE.
+# Leave unset (None) so production and config-isolated callers always resolve the
+# current backend.config.SETTINGS_FILE dynamically instead of freezing at import time.
+SETTINGS_FILE: Path | None = None
+
+
+def _settings_file() -> Path:
+    """Resolve the active user settings file dynamically."""
+    if SETTINGS_FILE is not None:
+        return Path(SETTINGS_FILE)
+    return Path(_backend_config.SETTINGS_FILE)
 
 
 def _source_bucket_spec(
@@ -237,8 +251,9 @@ async def update_hook_settings(
                 patch["trusted_content_hash"] = requested_content_hash
         patches[key] = patch
 
-    result = await run_config_change_hook(source="user_settings", file_path=str(SETTINGS_FILE))
-    raise_if_config_change_blocked(result, source="user_settings", file_path=str(SETTINGS_FILE))
+    settings_file = _settings_file()
+    result = await run_config_change_hook(source="user_settings", file_path=str(settings_file))
+    raise_if_config_change_blocked(result, source="user_settings", file_path=str(settings_file))
 
     def apply(settings: dict[str, Any]) -> None:
         hooks = settings.setdefault("hooks", {})

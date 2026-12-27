@@ -99,6 +99,7 @@ class InMemoryMessageBoardMcpServer:
         self._port: int = 0
         self._bound_agents: dict[str, BoardToolHandler] = {}
         self._in_flight: set[asyncio.Task[Any]] = set()
+        self._idle_tasks: dict[asyncio.Task[Any], asyncio.StreamWriter] = {}
         self._closing: bool = False
         self._lock = asyncio.Lock()
 
@@ -142,19 +143,36 @@ class InMemoryMessageBoardMcpServer:
             self._closing = True
             srv = self._server
             self._server = None
-            in_flight = list(self._in_flight)
         if srv is not None:
             srv.close()
+        # Abort idle keep-alive/half-open connections that have not yet dispatched
+        # a tool call so Python 3.12's `srv.wait_closed()` never stalls waiting on
+        # read timeouts, while already-dispatched calls drain to completion
+        # (`codex-rs/message-board-mcp/src/http.rs:95-100`).
+        current_task = asyncio.current_task()
+        while True:
+            for idle_task, writer in list(self._idle_tasks.items()):
+                if idle_task is not current_task and not idle_task.done():
+                    idle_task.cancel()
+                transport = writer.transport
+                if transport is not None:
+                    try:
+                        transport.abort()
+                    except Exception:
+                        pass
+            in_flight = [t for t in self._in_flight if t is not current_task and not t.done()]
+            if not in_flight:
+                break
+            await asyncio.gather(*in_flight, return_exceptions=True)
+        if srv is not None:
             try:
                 await srv.wait_closed()
             except Exception:
                 pass
-        # Match `codex-rs/message-board-mcp/src/http.rs:95-100`: wait for
-        # already-dispatched calls to finish before clearing bound handlers.
-        if in_flight:
-            await asyncio.gather(*in_flight, return_exceptions=True)
         async with self._lock:
             self._bound_agents.clear()
+            self._idle_tasks.clear()
+            self._in_flight.clear()
 
     def _resolve_caller(
         self,
@@ -293,7 +311,16 @@ class InMemoryMessageBoardMcpServer:
         task = asyncio.current_task()
         if task is not None:
             self._in_flight.add(task)
+            self._idle_tasks[task] = writer
         try:
+            if self._closing:
+                await self._write_http(
+                    writer,
+                    503,
+                    "Service Unavailable",
+                    {"error": "server shutting down"},
+                )
+                return
             raw_head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=10.0)
             lines = raw_head.decode("latin-1", errors="replace").split("\r\n")
             req_line = lines[0] if lines else ""
@@ -371,11 +398,15 @@ class InMemoryMessageBoardMcpServer:
                 )
                 return
             caller_id = headers.get("x-codex-caller-id", "")
+            if task is not None:
+                self._idle_tasks.pop(task, None)
             response = await self._dispatch_jsonrpc(payload, caller_id)
             if response is None:
                 await self._write_http(writer, 202, "Accepted", None)
             else:
                 await self._write_http(writer, 200, "OK", response)
+        except asyncio.CancelledError:
+            raise
         except Exception:
             try:
                 await self._write_http(writer, 500, "Internal Server Error", {"error": "internal error"})
@@ -383,6 +414,7 @@ class InMemoryMessageBoardMcpServer:
                 pass
         finally:
             if task is not None:
+                self._idle_tasks.pop(task, None)
                 self._in_flight.discard(task)
             try:
                 writer.close()
@@ -524,11 +556,26 @@ class McpBoards:
         if server_to_close is not None:
             await server_to_close.aclose()
 
+    @property
+    def active_server_count(self) -> int:
+        return len(self._servers)
+
+    @property
+    def bound_caller_ids(self) -> tuple[str, ...]:
+        return tuple(self._bindings.keys())
+
+    def is_bound(self, caller_id: str) -> bool:
+        return str(caller_id).strip() in self._bindings
+
     async def aclose(self) -> None:
         async with self._lock:
             servers = list(self._servers.values())
             self._servers.clear()
             self._bindings.clear()
             self._pending_refresh.clear()
-        for server in servers:
-            await server.aclose()
+        if not servers:
+            return
+        results = await asyncio.gather(*(server.aclose() for server in servers), return_exceptions=True)
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result

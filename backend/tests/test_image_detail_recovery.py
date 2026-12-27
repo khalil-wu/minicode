@@ -369,4 +369,5 @@ async def test_read_file_validates_images_on_local_executor_and_cold_restore(tmp
     tool_msg = next(msg for msg in rendered if msg.tool_call_id == "call-bad-hist")
     assert len(tool_msg.images) == 1
     assert base64.b64decode(tool_msg.images[0]["data"]) == png_bytes
-    assert "omitted invalid image" in tool_msg.content
+    from backend.tools.view_image import VIEW_IMAGE_INVALID_MESSAGE
+    assert f"[{VIEW_IMAGE_INVALID_MESSAGE}]" in tool_msg.content
