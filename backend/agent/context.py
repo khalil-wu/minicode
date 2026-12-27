@@ -3257,7 +3257,9 @@ class ContextBuilder:
                     projected_images.append(img_copy)
                 notes: list[str] = []
                 if dropped_invalid:
-                    notes.append("[omitted invalid image: image could not be decoded as a supported image]")
+                    from backend.tools.view_image import VIEW_IMAGE_INVALID_MESSAGE
+
+                    notes.append(f"[{VIEW_IMAGE_INVALID_MESSAGE}]")
                 notes.extend(detail_notices)
                 if notes or projected_images != message.images:
                     extra = "\n\n".join(notes)

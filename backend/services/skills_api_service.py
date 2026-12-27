@@ -7,7 +7,8 @@ from pathlib import Path
 
 from backend.atomic_io import canonical_file_path_key
 from backend.async_cleanup import to_thread_cancel_safe
-from backend.config import SETTINGS_FILE, _update_settings_json
+from backend import config as _backend_config
+from backend.config import _update_settings_json
 from backend.hooks.runtime import raise_if_config_change_blocked, run_config_change_hook
 from backend.skills.loader import SkillDiscoveryCache
 
@@ -20,6 +21,18 @@ from backend.skills.marketplace import (
 )
 
 MarketplaceLoader = Callable[..., Awaitable[dict[str, Any]]]
+
+# Compatibility seam for tests that monkeypatch skills_api_service.SETTINGS_FILE.
+# Leave unset (None) so production and config-isolated callers always resolve the
+# current backend.config.SETTINGS_FILE dynamically instead of freezing at import time.
+SETTINGS_FILE: Path | None = None
+
+
+def _settings_file() -> Path:
+    """Resolve the active user settings file dynamically."""
+    if SETTINGS_FILE is not None:
+        return Path(SETTINGS_FILE)
+    return Path(_backend_config.SETTINGS_FILE)
 
 
 def skills_settings_payload(*, skill_manager: Any, workspace_root: str = "", include_projects: bool = False) -> dict[str, Any]:
@@ -96,13 +109,14 @@ async def update_skill_enabled(path: str, enabled: bool, *, skill_manager: Any, 
         if Path(skill["path"]).resolve() == requested), None)
     if target is None:
         raise ValueError("Only a registered skill can be enabled or disabled here.")
-    hook = await run_config_change_hook(source="user_settings", file_path=str(SETTINGS_FILE))
-    raise_if_config_change_blocked(hook, source="user_settings", file_path=str(SETTINGS_FILE))
+    settings_file = _settings_file()
+    hook = await run_config_change_hook(source="user_settings", file_path=str(settings_file))
+    raise_if_config_change_blocked(hook, source="user_settings", file_path=str(settings_file))
 
     def apply(settings: dict[str, Any]) -> None:
         skills = settings.setdefault("skills", {})
         rules = [entry for entry in skills.get("config", [])
-            if entry.get("path") is None or (SETTINGS_FILE.parent / Path(entry["path"]).expanduser()).resolve() != requested]
+            if entry.get("path") is None or (settings_file.parent / Path(entry["path"]).expanduser()).resolve() != requested]
         rules.append({"path": str(requested), "enabled": enabled})
         skills["config"] = rules
 

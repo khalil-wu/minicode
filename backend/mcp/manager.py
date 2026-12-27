@@ -654,7 +654,8 @@ class MCPServerManager:
         self._optional_startup_grace_ms = optional_startup_grace_ms
         self._feature_flags = feature_flags if feature_flags is not None else FeatureFlags(flags={
             name: feature_enabled(name) for name in ("mcp_roots", "mcp_elicitation",
-                "mcp_streamable_http_transport", "mcp_websocket_transport", "mcp_tool_list_changed")})
+                "mcp_streamable_http_transport", "mcp_websocket_transport", "mcp_tool_list_changed",
+                "agent_message_board_mcp")})
         self._requires_read_only_tools = requires_read_only_tools
         self._catalog_keys: dict[str, Any] = {}
         self._catalog_contexts: dict[str, Any] = {}
@@ -705,6 +706,10 @@ class MCPServerManager:
         self._disabled_plugin_ids: frozenset[str] = frozenset()
         self._plugins_available = False
         self._server_contributors: dict[str, Callable[[], Iterable[Mapping[str, Any]]]] = {}
+        self._message_board_mcp: Any | None = None
+        self._message_board_mcp_owned = False
+        self._message_board_callers: list[str] = []
+        self._message_board_contributor_registered = False
         # OAuth tokens for HTTP MCP servers, persisted alongside the MCP config.
         from backend.mcp.oauth import TokenStore
 
@@ -1111,7 +1116,127 @@ class MCPServerManager:
         self._server_contributors[clean_id] = contributor
 
     def unregister_server_contributor(self, contributor_id: str) -> None:
-        self._server_contributors.pop(str(contributor_id or "").strip(), None)
+        clean_id = str(contributor_id or "").strip()
+        self._server_contributors.pop(clean_id, None)
+        if clean_id == "agent_message_board_mcp":
+            self._message_board_contributor_registered = False
+
+    def message_board_mcp_enabled(self) -> bool:
+        """Whether `ext/agent-message-board` MCP transport is enabled (default OFF)."""
+        return bool(self._feature_flags.enabled("agent_message_board_mcp", default=False))
+
+    @property
+    def message_board_mcp(self) -> Any | None:
+        """Active `McpBoards` registry attached to this manager, if any."""
+        return self._message_board_mcp
+
+    def _sync_message_board_contributor(self) -> None:
+        from backend.agent.message_board_mcp import MCP_CONTRIBUTOR_ID
+
+        registry = self._message_board_mcp
+        if registry is None or not self._message_board_callers or not self.message_board_mcp_enabled():
+            if self._message_board_contributor_registered:
+                self._server_contributors.pop(MCP_CONTRIBUTOR_ID, None)
+                self._message_board_contributor_registered = False
+            return
+        active_caller = self._message_board_callers[-1]
+        self._server_contributors[MCP_CONTRIBUTOR_ID] = registry.as_server_contributor(active_caller)
+        self._message_board_contributor_registered = True
+
+    async def bind_message_board_thread(
+        self,
+        *,
+        tree_id: str,
+        caller_id: str,
+        handler: Any,
+        boards: Any | None = None,
+    ) -> Any | None:
+        """Bind one thread to the shared `McpBoards` loopback MCP server.
+
+        Mirrors `codex-rs/ext/agent-message-board/src/mcp.rs`:
+        - No-op returning `None` when `agent_message_board_mcp` is OFF (default).
+        - Shares one loopback server per `tree_id` across callers.
+        - Registers `codex_message_board` via `register_server_contributor`.
+        """
+        if not self.message_board_mcp_enabled():
+            return None
+        if self._shutting_down:
+            raise RuntimeError("MCP manager is shutting down")
+        from backend.agent.message_board_mcp import McpBoards
+
+        clean_caller = str(caller_id or "").strip()
+        if not clean_caller:
+            raise ValueError("caller_id must not be empty")
+        if boards is not None:
+            if self._message_board_mcp is not None and self._message_board_mcp is not boards:
+                raise ValueError("MCPServerManager is already bound to a different McpBoards instance")
+            if self._message_board_mcp is None:
+                self._message_board_mcp = boards
+                self._message_board_mcp_owned = False
+        elif self._message_board_mcp is None:
+            self._message_board_mcp = McpBoards()
+            self._message_board_mcp_owned = True
+        registry = self._message_board_mcp
+        try:
+            server = await registry.open(
+                tree_id=tree_id,
+                caller_id=clean_caller,
+                handler=handler,
+            )
+        except Exception:
+            if self._message_board_mcp_owned and not self._message_board_callers:
+                try:
+                    await registry.aclose()
+                finally:
+                    self._message_board_mcp = None
+                    self._message_board_mcp_owned = False
+            elif not self._message_board_callers and boards is not None:
+                self._message_board_mcp = None
+            raise
+        if clean_caller in self._message_board_callers:
+            self._message_board_callers.remove(clean_caller)
+        self._message_board_callers.append(clean_caller)
+        self._sync_message_board_contributor()
+        return server
+
+    def consume_message_board_mcp_refresh(self, caller_id: str) -> bool:
+        """Consume pending step-level catalog refresh signal for `caller_id`."""
+        if self._message_board_mcp is None or not self.message_board_mcp_enabled():
+            return False
+        return bool(self._message_board_mcp.consume_pending_mcp_refresh(caller_id))
+
+    async def stop_message_board_thread(self, caller_id: str) -> bool:
+        """Unbind one thread from `McpBoards` and tear down idle server/contributor."""
+        from backend.agent.message_board_mcp import MCP_CONTRIBUTOR_ID, MCP_SERVER_NAME
+
+        clean_caller = str(caller_id or "").strip()
+        if not clean_caller:
+            return False
+        was_tracked = clean_caller in self._message_board_callers
+        if was_tracked:
+            self._message_board_callers.remove(clean_caller)
+        self._sync_message_board_contributor()
+        stop_error: BaseException | None = None
+        if not self._message_board_callers:
+            state = self._servers.get(MCP_SERVER_NAME)
+            if state is not None and state.config.source == MCP_CONTRIBUTOR_ID:
+                try:
+                    await self.stop_server(MCP_SERVER_NAME)
+                except BaseException as exc:
+                    stop_error = exc
+        registry = self._message_board_mcp
+        if registry is not None:
+            await registry.on_thread_stop(clean_caller)
+            if not self._message_board_callers:
+                try:
+                    if self._message_board_mcp_owned:
+                        await registry.aclose()
+                finally:
+                    self._message_board_mcp = None
+                    self._message_board_mcp_owned = False
+        if stop_error is not None:
+            raise stop_error
+        return was_tracked
 
     def _load_contributor_configs(self) -> list[MCPServerConfig]:
         if not self._server_contributors:
@@ -2529,6 +2654,27 @@ class MCPServerManager:
         completions = tuple(self._oauth_completion_tasks)
         if completions:
             results.extend(await asyncio.gather(*completions, return_exceptions=True))
+        # Tear down per-thread McpBoards bindings after stopping MCP clients so
+        # loopback clients disconnect cleanly before the board listener closes.
+        if self._message_board_mcp is not None or self._message_board_callers:
+            registry = self._message_board_mcp
+            callers = list(self._message_board_callers)
+            owned = self._message_board_mcp_owned
+            self._message_board_callers.clear()
+            self._sync_message_board_contributor()
+            if registry is not None:
+                for caller_id in callers:
+                    try:
+                        await registry.on_thread_stop(caller_id)
+                    except Exception as exc:
+                        results.append(exc)
+                if owned:
+                    try:
+                        await registry.aclose()
+                    except Exception as exc:
+                        results.append(exc)
+                self._message_board_mcp = None
+                self._message_board_mcp_owned = False
         failures = [result for result in results if isinstance(result, BaseException)]
         incomplete = sum(result is False for result in results)
         if failures:
