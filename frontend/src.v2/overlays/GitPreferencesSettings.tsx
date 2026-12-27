@@ -78,9 +78,9 @@ export function GitPreferencesSettings({ active = true }: { active?: boolean }) 
   return <div className="settings-git-groups"><section className="settings-group settings-git-preferences" aria-label={t("Git 偏好")}>
     <div className="settings-card">
       {typeof preferences?.git_based_review === "boolean" && (
-        <div className="settings-row settings-row-compact"><div className="settings-row-copy"><div className="settings-row-title">{t("基于 Git 的变更审查")}</div>
-          <div className="settings-row-description">{t("关闭后不在变更列表后台轮询 Git，仅展示当前或最近一轮修改")}</div></div>
-          <div className="settings-row-control"><button type="button" className="settings-toggle" role="switch" aria-label={t("基于 Git 的变更审查")} aria-checked={preferences.git_based_review} data-active={preferences.git_based_review} disabled={saving.has("git_based_review")}
+        <div className="settings-row settings-row-compact"><div className="settings-row-copy"><div className="settings-row-title">{t("基于 Git 的审查")}</div>
+          <div className="settings-row-description">{t("关闭时，“更改”面板仅显示“最近一轮”，且不会在后台执行 Git 操作")}</div></div>
+          <div className="settings-row-control"><button type="button" className="settings-toggle" role="switch" aria-label={t("基于 Git 的审查")} aria-checked={preferences.git_based_review} data-active={preferences.git_based_review} disabled={saving.has("git_based_review")}
             onClick={() => void save({ git_based_review: !preferences.git_based_review })}><span /></button></div></div>
       )}
       <div className="settings-row settings-row-compact"><div className="settings-row-copy"><div className="settings-row-title">{t("分支前缀")}</div>

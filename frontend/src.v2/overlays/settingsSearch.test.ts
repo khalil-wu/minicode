@@ -174,5 +174,9 @@ describe("Native Settings search destinations", () => {
     const voice = catalog.filter(entry => entry.tab === "voice");
     expect(voice.find(entry => entry.title === "听写快捷键")?.description).toBe("按住即可进行语音输入，或连按两次启用免提模式");
     expect(voice.find(entry => entry.title === "单击听写快捷键")?.description).toBe("按一次开始，再按一次结束");
+    expect(voice.find(entry => entry.title === "听写词典")?.description).toBe("听写应能识别的词语或短语");
+
+    const appshots = catalog.filter(entry => entry.tab === "appshots");
+    expect(appshots.find(entry => entry.title === "播放音效")?.description).toBe("截取窗口时播放提示音");
   });
 });

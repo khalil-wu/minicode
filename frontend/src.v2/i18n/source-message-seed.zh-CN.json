@@ -1473,5 +1473,7 @@
   "composer.persistentSleeping.remaining": "休眠中（剩余 {time}）",
   "composer.persistentWorking": "处理中",
   "composer.persistentWorking.elapsed": "处理中 {time}",
-  "composer.placeholder.persistentSleeping": "发送消息以唤醒 {productName}"
+  "composer.placeholder.persistentSleeping": "发送消息以唤醒 {productName}",
+  "settings.dataControls.archivedChats.noMatches": "未找到匹配的归档聊天",
+  "skills.appsPage.marketplace.pluginCount": "{count, plural, one {# 个插件} other {# 个插件}}"
 }

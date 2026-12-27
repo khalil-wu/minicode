@@ -209,6 +209,7 @@ it("W10CHK-07: disabling git_based_review stops background requestGitChanges pol
   try {
     render(<GitPreferencesSettings />);
     const toggle = await screen.findByRole("switch", { name: "基于 Git 的审查" });
+    expect(screen.getByText("关闭时，“更改”面板仅显示“最近一轮”，且不会在后台执行 Git 操作")).toBeTruthy();
     await waitFor(() => expect(toggle).toHaveProperty("disabled", false));
     expect(isGitBasedReviewEnabled()).toBe(true);
 

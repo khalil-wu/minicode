@@ -83,7 +83,7 @@ export const BrowserIntegrationTab = ({ active = true, bookmarksDeepLinkSeq = 0 
       setBookmarksBarVisibility(saved);
     } catch {
       pushToast(
-        locale === "en-US" ? "Could not save bookmarks bar visibility" : "无法保存书签栏显示设置",
+        locale === "en-US" ? "Could not save bookmarks bar setting" : "未能保存书签栏显示设置",
         "error",
       );
     }
@@ -196,11 +196,11 @@ export const BrowserIntegrationTab = ({ active = true, bookmarksDeepLinkSeq = 0 
         </>}
         <div className="settings-row">
           <div className="settings-row-copy">
-            <div className="settings-row-title">{locale === "en-US" ? "Bookmarks bar" : "书签栏显示"}</div>
+            <div className="settings-row-title">{locale === "en-US" ? "Bookmarks bar" : "书签栏"}</div>
             <div className="settings-row-description">{locale === "en-US" ? "Choose when to show the bookmarks bar in the built-in browser." : "选择在内置浏览器中何时显示书签栏。"}</div>
           </div>
           <SelectMenu
-            ariaLabel={locale === "en-US" ? "Bookmarks bar" : "书签栏显示"}
+            ariaLabel={locale === "en-US" ? "Bookmarks bar" : "书签栏"}
             className="settings-select settings-select-regular"
             align="end"
             value={bookmarksBarVisibility}

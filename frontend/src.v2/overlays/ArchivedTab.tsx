@@ -299,7 +299,7 @@ export const ArchivedTab = ({ toolbarHost, active = true }: { toolbarHost?: HTML
     {(bodySearch.hasMore || directory.hasMore) && <div ref={searchEnd} className="settings-archive-sentinel" aria-hidden="true" />}
     {matching.length === 0 && !bodySearch.loading && !bodySearch.error && !directory.loading && !directory.error
       && !directory.hasMore && !bodySearch.hasMore && <div className="settings-card">
-        <div className="settings-archive-empty">{archived.length || query.trim() ? t("没有匹配的任务") : t("没有已归档聊天")}</div>
+        <div className="settings-archive-empty">{archived.length || query.trim() ? t("未找到匹配的归档聊天") : t("没有已归档聊天")}</div>
       </div>}
     {active && menu && <ContextMenu position={{ x: menu.anchor.getBoundingClientRect().right - 220, y: menu.anchor.getBoundingClientRect().bottom + 6 }} anchor={menu.anchor} onClose={() => setMenu(null)} items={menuItems} />}
     {active && projectMenu && <ContextMenu position={{ x: projectMenu.getBoundingClientRect().right - 240, y: projectMenu.getBoundingClientRect().bottom + 6 }} anchor={projectMenu} onClose={() => setProjectMenu(null)} items={[
