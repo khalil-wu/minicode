@@ -73,12 +73,18 @@ def _parse_offset_cursor(raw_cursor: Any) -> int:
     return int(raw_cursor.strip())
 
 
-def _parse_page_limit(raw_limit: Any, *, default: int = 25, maximum: int = 200) -> int:
+def _parse_page_limit(
+    raw_limit: Any,
+    *,
+    default: int = 25,
+    maximum: int = 200,
+    clamp_zero: bool = False,
+) -> int:
     if raw_limit is None:
         return default
-    if isinstance(raw_limit, bool) or not isinstance(raw_limit, int) or raw_limit < 1:
+    if isinstance(raw_limit, bool) or not isinstance(raw_limit, int) or raw_limit < (0 if clamp_zero else 1):
         raise JsonRpcError(INVALID_PARAMS, f"Invalid limit: {raw_limit!r}")
-    return min(raw_limit, maximum)
+    return max(1, min(raw_limit, maximum))
 
 
 def _paginate_slice(items: list[Any], *, start: int, limit: int) -> tuple[list[Any], str | None]:
@@ -2453,11 +2459,22 @@ class AppServerExtendedHandlersMixin:
     async def handle_project_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         """List workspace projects backed by RecentProjectStore."""
         start = _parse_offset_cursor(params.get("cursor"))
-        limit = _parse_page_limit(params.get("limit"), default=50, maximum=200)
-        sort_dir = str(params.get("sortDirection") or "asc").strip().lower()
-        if sort_dir not in {"asc", "desc"}:
+        # codex-rs projects.rs:94-98 uses THREAD_LIST_DEFAULT_LIMIT (25),
+        # THREAD_LIST_MAX_LIMIT (100), and `.clamp(1, THREAD_LIST_MAX_LIMIT)`.
+        limit = _parse_page_limit(params.get("limit"), default=25, maximum=100, clamp_zero=True)
+        raw_sort_key = params.get("sortKey")
+        if raw_sort_key is not None and not isinstance(raw_sort_key, str):
+            raise JsonRpcError(INVALID_PARAMS, "sortKey must be a string")
+        sort_key = raw_sort_key.strip() if isinstance(raw_sort_key, str) else ""
+        raw_sort_dir = params.get("sortDirection")
+        if not sort_key and raw_sort_dir is not None:
+            raise JsonRpcError(INVALID_PARAMS, "sortDirection requires sortKey")
+        if raw_sort_dir is None:
+            sort_dir = "desc" if sort_key in {"recencyAt", "lastOpened", "updatedAt"} else "asc"
+        elif isinstance(raw_sort_dir, str) and raw_sort_dir.strip().lower() in {"asc", "desc"}:
+            sort_dir = raw_sort_dir.strip().lower()
+        else:
             raise JsonRpcError(INVALID_PARAMS, "sortDirection must be asc or desc")
-        sort_key = str(params.get("sortKey") or "").strip()
 
         def _list() -> list[dict[str, Any]]:
             store = self._project_store()
@@ -2474,7 +2491,7 @@ class AppServerExtendedHandlersMixin:
             order_index = {pid: idx for idx, pid in enumerate(meta["order"])}
             if sort_key == "name":
                 items.sort(key=lambda item: item["name"].lower(), reverse=(sort_dir == "desc"))
-            elif sort_key in {"lastOpened", "updatedAt"}:
+            elif sort_key in {"recencyAt", "lastOpened", "updatedAt"}:
                 items.sort(key=lambda item: item["lastOpenedMs"], reverse=(sort_dir == "desc"))
             else:
                 items.sort(key=lambda item: order_index.get(item["id"], 10**9), reverse=(sort_dir == "desc"))
@@ -2715,7 +2732,9 @@ class AppServerExtendedHandlersMixin:
         )
 
         start = _parse_offset_cursor(params.get("cursor"))
-        limit = _parse_page_limit(params.get("limit"), default=50, maximum=200)
+        # codex-rs thread_sections.rs:36-40 uses THREAD_LIST_DEFAULT_LIMIT (25),
+        # THREAD_LIST_MAX_LIMIT (100), and `.clamp(1, THREAD_LIST_MAX_LIMIT)`.
+        limit = _parse_page_limit(params.get("limit"), default=25, maximum=100, clamp_zero=True)
 
         def _load() -> list[dict[str, Any]]:
             custom = [

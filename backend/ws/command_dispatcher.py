@@ -793,7 +793,14 @@ class SessionCommandDispatcher:
             executor = (manager.execution_session_for_conversation(owner) if manager is not None else None) or self._session
             stream = executor._conversation_streams.get(owner) or {}
             current = (stream.get("turn_id"), stream.get("message_id"), executor.run_manager.run_task_ids.get(owner))
-            if stream.get("terminal_fenced") or any(want and want != have for want, have in zip(target, current)):
+            context_for = getattr(executor.run_manager, "context_for", None)
+            run_context = context_for(owner) if callable(context_for) else None
+            terminal_receipt = getattr(run_context, "turn_terminal_receipt", None)
+            if (
+                stream.get("terminal_fenced")
+                or (terminal_receipt is not None and terminal_receipt.done())
+                or any(want and want != have for want, have in zip(target, current))
+            ):
                 return False
             group.append((command, command_id, generation))
         return True
@@ -1415,7 +1422,7 @@ class SessionCommandDispatcher:
                 ).get("conversation_id")
                 or ""
             ).strip()
-            if expected_conversation and expected_conversation != conversation_id:
+            if expected_conversation != conversation_id:
                 await emit_command_error(
                     self._session, command.type,
                     "Approval response does not belong to the pending conversation",
