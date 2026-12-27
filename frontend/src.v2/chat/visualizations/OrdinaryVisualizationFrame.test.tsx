@@ -53,8 +53,8 @@ function makeApi() {
 function makeRecord(overrides: Partial<OrdinaryVisualizationFrameRecord> = {}): OrdinaryVisualizationFrameRecord {
   const fragment = "<section>Dashboard fixture</section>";
   return {
-    sandboxId: "dash-frame-1",
-    heightCacheKey: "dash-frame-1",
+    sandboxId: "visualization-1111222233334444",
+    heightCacheKey: "visualization-1111222233334444",
     anchor: null,
     surfaceId: "main",
     fragment,
@@ -215,9 +215,10 @@ describe("OrdinaryVisualizationSurface & OrdinaryVisualizationFrame dashboard wi
     expect(overridePainted).toHaveBeenCalledTimes(1);
   });
 
-  it("wires mcpAppSandbox.copyDashboardChart onto runtime.sandbox when provided and omits it in browser mode", async () => {
+  it("wires mcpAppSandbox.copyDashboardChart and visualizationSandbox.setLifecycle onto runtime.sandbox when provided and omits them in browser mode", async () => {
     const prevRuntime = window.__MINICODE_RUNTIME__;
     const copyCalls: Array<{ receiver: unknown; identity: { sandboxId: string; initId: string }; bytes: Uint8Array }> = [];
+    const lifecycleCalls: Array<{ receiver: unknown; id: string; state: "frozen" | "active" }> = [];
     const mcpAppSandbox = {
       prepare: vi.fn(),
       release: vi.fn(),
@@ -227,7 +228,23 @@ describe("OrdinaryVisualizationSurface & OrdinaryVisualizationFrame dashboard wi
         return true;
       }),
     };
-    const setRuntime = (withCopy: boolean) => {
+    const visualizationSandbox = {
+      registration: vi.fn(async () => ({ messagePorts: true, ordinaryVisualization: true })),
+      prepare: vi.fn(() => new Promise(() => {})),
+      release: vi.fn(async () => {}),
+      consumeUserGesture: vi.fn(async () => false),
+      setLifecycle: vi.fn(async function (this: unknown, id: string, state: "frozen" | "active") {
+        lifecycleCalls.push({ receiver: this, id, state });
+        return { ok: true, state };
+      }),
+    };
+    const browserVisualizationSandbox = {
+      registration: vi.fn(async () => ({ messagePorts: true, ordinaryVisualization: true })),
+      prepare: vi.fn(() => new Promise(() => {})),
+      release: vi.fn(async () => {}),
+      consumeUserGesture: vi.fn(async () => false),
+    };
+    const setRuntime = (nativeExtras: boolean) => {
       window.__MINICODE_RUNTIME__ = {
         desktop: {
           platformInfo: { platform: "darwin" },
@@ -237,13 +254,8 @@ describe("OrdinaryVisualizationSurface & OrdinaryVisualizationFrame dashboard wi
             getState: vi.fn(async () => ({ isMaximized: false, isFullScreen: false, zoomFactor: 1 })),
             onStateChanged: vi.fn(() => () => {}),
           },
-          visualizationSandbox: {
-            registration: vi.fn(async () => ({ messagePorts: true, ordinaryVisualization: true })),
-            prepare: vi.fn(() => new Promise(() => {})),
-            release: vi.fn(async () => {}),
-            consumeUserGesture: vi.fn(async () => false),
-          },
-          ...(withCopy ? { mcpAppSandbox } : {}),
+          visualizationSandbox: nativeExtras ? visualizationSandbox : browserVisualizationSandbox,
+          ...(nativeExtras ? { mcpAppSandbox } : {}),
         } as never,
       };
     };
@@ -264,9 +276,12 @@ describe("OrdinaryVisualizationSurface & OrdinaryVisualizationFrame dashboard wi
       );
       await act(async () => { await flush(); });
       expect(typeof captured?.sandbox?.copyDashboardChart).toBe("function");
+      expect(typeof captured?.sandbox?.setLifecycle).toBe("function");
       const sample = new Uint8Array([1, 2, 3]);
-      await expect(captured!.sandbox!.copyDashboardChart!({ sandboxId: "sb-1", initId: "init-1" }, sample)).resolves.toBe(true);
-      expect(copyCalls).toEqual([{ receiver: mcpAppSandbox, identity: { sandboxId: "sb-1", initId: "init-1" }, bytes: sample }]);
+      await expect(captured!.sandbox!.copyDashboardChart!({ sandboxId: "visualization-0123456789abcdef", initId: "init-1" }, sample)).resolves.toBe(true);
+      expect(copyCalls).toEqual([{ receiver: mcpAppSandbox, identity: { sandboxId: "visualization-0123456789abcdef", initId: "init-1" }, bytes: sample }]);
+      await expect(captured!.sandbox!.setLifecycle!("surface-uuid-1", "frozen")).resolves.toEqual({ ok: true, state: "frozen" });
+      expect(lifecycleCalls).toEqual([{ receiver: visualizationSandbox, id: "surface-uuid-1", state: "frozen" }]);
       view.unmount();
 
       setRuntime(false);
@@ -281,6 +296,7 @@ describe("OrdinaryVisualizationSurface & OrdinaryVisualizationFrame dashboard wi
       await act(async () => { await flush(); });
       expect(captured?.sandbox).not.toBeNull();
       expect(captured?.sandbox?.copyDashboardChart).toBeUndefined();
+      expect(captured?.sandbox?.setLifecycle).toBeUndefined();
       browserView.unmount();
     } finally {
       window.__MINICODE_RUNTIME__ = prevRuntime;

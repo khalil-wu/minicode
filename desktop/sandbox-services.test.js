@@ -222,7 +222,7 @@ test("sandbox-services binds visualization and mcp guests via viewInstanceId wit
   services.attachOwner(owner);
 
   const viz = services.visualizations.prepare(owner.id, {
-    sandboxId: "sb-1", initId: "init-1", scopeId: "thread-1", locale: "zh-CN",
+    sandboxId: "visualization-0000000000000001", initId: "init-1", scopeId: "thread-1", locale: "zh-CN",
   });
   const vizPrefs = {};
   let vizPrevented = false;
@@ -282,14 +282,14 @@ test("sandbox-services binds visualization and mcp guests via viewInstanceId wit
     },
   );
   assert.equal(posted.length, 1);
-  assert.equal(posted[0].payload.sandboxId, "sb-1");
+  assert.equal(posted[0].payload.sandboxId, "visualization-0000000000000001");
   assert.equal(posted[0].ports.length, 13);
   port1.close(); port2.close();
   for (const c of channels) { c.port1.close(); c.port2.close(); }
 
   vizGuest.emit("before-mouse-event", {}, { type: "mouseDown" });
-  assert.equal(services.visualizations.consumeUserGesture(owner.id, { sandboxId: "sb-1", initId: "init-1" }), true);
-  assert.equal(services.visualizations.consumeUserGesture(owner.id, { sandboxId: "sb-1", initId: "init-1" }), false);
+  assert.equal(services.visualizations.consumeUserGesture(owner.id, { sandboxId: "visualization-0000000000000001", initId: "init-1" }), true);
+  assert.equal(services.visualizations.consumeUserGesture(owner.id, { sandboxId: "visualization-0000000000000001", initId: "init-1" }), false);
 
   // Reject missing instanceId, wrong viewInstanceId, and released surface
   let invalidPrevented = false;
@@ -373,7 +373,7 @@ app.whenReady().then(async () => {
   });
   await win.loadURL('data:text/html,<html><body>Sandbox Attach Integration Test</body></html>');
   const viz = services.visualizations.prepare(win.webContents.id, {
-    sandboxId: 'electron-viz', initId: 'electron-init', scopeId: 'electron-thread', locale: 'zh-CN',
+    sandboxId: 'visualization-0000000000000002', initId: 'electron-init', scopeId: 'electron-thread', locale: 'zh-CN',
   });
   const mcp = services.mcpAppSandbox.prepare(win.webContents.id,
     'http://mcp-app-' + 'a'.repeat(48) + '.localhost:56999/mcp-app/frame/audit',
@@ -691,7 +691,7 @@ test("visualization sandbox removes allow-same-origin, enforces dynamic CSP & un
   services.attachOwner(owner);
 
   const viz = services.visualizations.prepare(owner.id, {
-    sandboxId: "sb-dispose", initId: "init-dispose", scopeId: "t-dispose", locale: "en-US",
+    sandboxId: "visualization-0000000000000003", initId: "init-dispose", scopeId: "t-dispose", locale: "en-US",
   });
   assert.equal(services.visualizations.getActiveSessionCount(), 1);
   const prefs = {};
@@ -786,7 +786,7 @@ test("DTX-02: visualization sandbox enforces disableNetwork at CSP + network lay
   services.attachOwner(owner);
 
   const viz = services.visualizations.prepare(owner.id, {
-    sandboxId: "sb-offline", initId: "init-offline", scopeId: "t-offline", locale: "en-US", disableNetwork: true,
+    sandboxId: "visualization-0000000000000004", initId: "init-offline", scopeId: "t-offline", locale: "en-US", disableNetwork: true,
   });
   assert.equal(viz.disableNetwork, true);
   const prefs = {};
@@ -794,12 +794,14 @@ test("DTX-02: visualization sandbox enforces disableNetwork at CSP + network lay
     src: viz.src, partition: viz.partition, instanceId: 55,
   });
   let dbgAttached = false;
+  let guestUrl = viz.src;
+  let guestDestroyed = false;
   const guest = Object.assign(new EventEmitter(), {
     id: 855,
     viewInstanceId: 55,
     session: prefs.session,
-    getURL: () => "",
-    isDestroyed: () => false,
+    getURL: () => guestUrl,
+    isDestroyed: () => guestDestroyed,
     setWindowOpenHandler() {},
     debugger: {
       isAttached: () => dbgAttached,
@@ -819,6 +821,22 @@ test("DTX-02: visualization sandbox enforces disableNetwork at CSP + network lay
   );
   assert.deepEqual(extDecision, { cancel: true }, "disableNetwork must block external HTTPS requests at network layer too");
 
+  // Upstream ePo checks must reject empty/mismatched/hijacked guest URLs before sending CDP lifecycle commands
+  for (const badUrl of [
+    "",
+    "https://evil.example/hijacked",
+    viz.src.replace("app=skybridge", "app=other"),
+    viz.src.replace("sandboxId=visualization-0000000000000004", "sandboxId=visualization-ffffffffffffffff"),
+    viz.src.replace("initId=init-offline", "initId=wrong-init"),
+  ]) {
+    guestUrl = badUrl;
+    const rejected = await services.visualizations.setGuestLifecycle(owner.id, viz.id, "frozen");
+    assert.deepEqual(rejected, { ok: false, reason: "untrusted_guest", state: "frozen" });
+  }
+  assert.equal(cdpCalls.length, 0, "untrusted guest URL must never trigger CDP attach or Page.setWebLifecycleState");
+  await assert.rejects(() => services.visualizations.setGuestLifecycle(owner.id, viz.id, "invalid"), TypeError);
+
+  guestUrl = viz.src;
   const frozen = await services.visualizations.setGuestLifecycle(owner.id, viz.id, "frozen");
   assert.deepEqual(frozen, { ok: true, state: "frozen" });
   const active = await services.visualizations.setGuestLifecycle(owner.id, viz.id, "active");
@@ -831,6 +849,10 @@ test("DTX-02: visualization sandbox enforces disableNetwork at CSP + network lay
   assert.equal(services.visualizations.stopFindInPage(owner.id, viz.id, "clearSelection"), true);
   assert.equal(findCalls.length, 2);
 
+  guestDestroyed = true;
+  const destroyedLifecycle = await services.visualizations.setGuestLifecycle(owner.id, viz.id, "frozen");
+  assert.deepEqual(destroyedLifecycle, { ok: false, reason: "guest_unavailable", state: "frozen" });
+  guestDestroyed = false;
   guest.emit("destroyed");
   assert.equal(dbgAttached, false, "lazy CDP lifecycle debugger must detach on guest destroy");
   services.visualizations.release(owner.id, viz.id);
@@ -1038,7 +1060,7 @@ test("W10DW5-03: MCP App and in-memory Visualization sandbox partitions enforce 
 
   // 2) In-memory Visualization partition blocks managed-denied hosts (with trailing dot) inside its own onBeforeRequest
   const viz = services.visualizations.prepare(owner.id, {
-    sandboxId: "sb-w10dw5",
+    sandboxId: "visualization-0000000000000005",
     initId: "init-w10dw5",
     scopeId: "scope-w10dw5",
     locale: "en-US",
@@ -1329,24 +1351,32 @@ test("copyDashboardChart validates sender, gesture, PNG header/bounds, image emp
   assert.equal(await exposedOwner.desktop.mcpAppSandbox.copyDashboardChart(identity, validPng), false);
   assert.equal(writtenImages.length, 1);
 
-  // 10. ePe rejects codex-inline-visualization-* as sandboxId and accepts local-network-visualization-<16hex>
-  const legacyViz = services.visualizations.prepare(owner.id, {
-    sandboxId: "codex-inline-visualization-0123456789abcdef",
-    initId: "init-chart-legacy",
+  // 10. ePe rejects codex-inline-visualization-* and legacy/malformed sandboxIds in prepare & copyDashboardChart,
+  //     and accepts local-network-visualization-<16hex>
+  for (const invalidSandboxId of [
+    "codex-inline-visualization-0123456789abcdef",
+    "sb-1",
+    "",
+    "visualization-0123456789ABCDEF",
+    "visualization-0123456789abcdeg",
+    "visualization-0123456789abcde",
+    "visualization-0123456789abcdef0",
+  ]) {
+    assert.throws(() => services.visualizations.prepare(owner.id, {
+      sandboxId: invalidSandboxId,
+      initId: "init-chart-legacy",
+      scopeId: "thread-chart-legacy",
+      locale: "en-US",
+    }), TypeError, `prepare must reject invalid sandboxId ${JSON.stringify(invalidSandboxId)}`);
+  }
+  assert.throws(() => services.visualizations.prepare(owner.id, {
+    sandboxId: "visualization-0123456789abcdef",
+    initId: "bad init",
     scopeId: "thread-chart-legacy",
     locale: "en-US",
-  });
-  const legacyPrefs = {};
-  owner.emit("will-attach-webview", { preventDefault() { assert.fail("unexpected preventDefault"); } }, legacyPrefs, {
-    src: legacyViz.src, partition: legacyViz.partition, instanceId: 43,
-  });
-  const legacyGuest = Object.assign(new EventEmitter(), {
-    id: 802, viewInstanceId: 43, session: legacyPrefs.session, getURL: () => legacyViz.src, isDestroyed: () => false, setWindowOpenHandler() {},
-  });
-  owner.emit("did-attach-webview", {}, legacyGuest);
-  legacyGuest.emit("before-mouse-event", {}, { type: "mouseDown" });
+  }), TypeError);
   assert.equal(await exposedOwner.desktop.mcpAppSandbox.copyDashboardChart(
-    { sandboxId: legacyViz.sandboxId, initId: legacyViz.initId },
+    { sandboxId: "codex-inline-visualization-0123456789abcdef", initId: "init-chart-legacy" },
     validPng,
   ), false);
   assert.equal(writtenImages.length, 1);
@@ -1572,7 +1602,12 @@ app.whenReady().then(() => {
 
   const primary = attachViz('visualization-0123456789abcdef', 'init-png-1', 11, 211);
   const localNet = attachViz('local-network-visualization-fedcba9876543210', 'init-png-2', 12, 212);
-  const legacy = attachViz('codex-inline-visualization-0123456789abcdef', 'init-png-3', 13, 213);
+  let legacyPrepareRejected = false;
+  try {
+    attachViz('codex-inline-visualization-0123456789abcdef', 'init-png-3', 13, 213);
+  } catch (err) {
+    legacyPrepareRejected = err instanceof TypeError;
+  }
   const emptyUrl = attachViz('visualization-aaaabbbbccccdddd', 'init-png-4', 14, 214);
   emptyUrl.guest.getURL = () => '';
 
@@ -1581,6 +1616,7 @@ app.whenReady().then(() => {
   const truncatedPng = validPng.slice(0, 42); // valid 2x3 IHDR header, truncated IDAT/no IEND
 
   const results = {};
+  results.legacyPrepareRejected = legacyPrepareRejected;
   primary.guest.emit('before-mouse-event', {}, { type: 'mouseDown' });
   results.validPrimary = services.mcpAppSandbox.copyDashboardChart(owner.id, { sandboxId: primary.viz.sandboxId, initId: primary.viz.initId }, validPng);
 
@@ -1590,8 +1626,7 @@ app.whenReady().then(() => {
   primary.guest.emit('before-mouse-event', {}, { type: 'mouseDown' });
   results.truncated = services.mcpAppSandbox.copyDashboardChart(owner.id, { sandboxId: primary.viz.sandboxId, initId: primary.viz.initId }, truncatedPng);
 
-  legacy.guest.emit('before-mouse-event', {}, { type: 'mouseDown' });
-  results.legacySandboxId = services.mcpAppSandbox.copyDashboardChart(owner.id, { sandboxId: legacy.viz.sandboxId, initId: legacy.viz.initId }, validPng);
+  results.legacySandboxId = services.mcpAppSandbox.copyDashboardChart(owner.id, { sandboxId: 'codex-inline-visualization-0123456789abcdef', initId: 'init-png-3' }, validPng);
 
   emptyUrl.guest.emit('before-mouse-event', {}, { type: 'mouseDown' });
   results.emptyGuestUrl = services.mcpAppSandbox.copyDashboardChart(owner.id, { sandboxId: emptyUrl.viz.sandboxId, initId: emptyUrl.viz.initId }, validPng);
@@ -1631,6 +1666,7 @@ app.whenReady().then(() => {
   assert.equal(report.error, undefined);
   assert.equal(report.electronVersion, "43.8.6");
   assert.deepEqual(report.results, {
+    legacyPrepareRejected: true,
     validPrimary: true,
     corruptIdat: false,
     truncated: false,

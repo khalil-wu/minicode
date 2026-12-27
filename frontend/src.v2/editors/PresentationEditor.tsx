@@ -38,6 +38,8 @@ import {
 } from "../lib/artifact-session-client";
 import { saveBlobFile } from "../lib/save-blob";
 import { showConfirm } from "../overlays/DialogService";
+import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { pushToast } from "../overlays/ToastContainer";
 import {
   PresentationEditorCanvas,
@@ -99,6 +101,10 @@ export function PresentationEditor({
 
   snapshotRef.current = snapshot;
   const slideshowOpen = isSlideshowOpen(slideshowState);
+  const dialogRef = useFocusTrap(true);
+  useWorkbenchFocusGuard(true);
+  const handleCloseRef = useRef<() => Promise<void>>(async () => {});
+  useEscapeKey(() => { void handleCloseRef.current(); }, !slideshowOpen, dialogRef);
 
   useEffect(() => {
     currentRevisionRef.current = snapshot?.revision ?? -1;
@@ -559,9 +565,12 @@ export function PresentationEditor({
     }
     onClose();
   };
+  handleCloseRef.current = handleClose;
 
   const renderDialog = (body: React.ReactNode) => (
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       className="mc-art-editor-backdrop"
       role="dialog"
       aria-modal="true"

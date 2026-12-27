@@ -14,11 +14,19 @@ import type { VisualizationStyleVariables, VisualizationTheme } from "./visualiz
 import { VisualizationConfirmationController } from "./visualization-confirmation";
 import type { PreparedVisualizationSandbox, VisualizationSandboxPrewarm } from "./visualization-prewarm";
 
+export interface VisualizationLifecycleResult {
+  ok: boolean;
+  reason?: string;
+  state?: "frozen" | "active";
+  error?: string;
+}
+
 export interface VisualizationDesktopService {
   prepare(request: { sandboxId: string; initId: string; scopeId: string; locale: string }): Promise<VisualizationSandboxIdentity & { id: string }>;
   release(id: string): Promise<void>;
   consumeUserGesture(identity: { sandboxId: string; initId: string }): Promise<boolean>;
   copyDashboardChart?(identity: { sandboxId: string; initId: string }, bytes: Uint8Array): Promise<boolean>;
+  setLifecycle?(id: string, state: "frozen" | "active"): Promise<VisualizationLifecycleResult>;
 }
 
 export interface VisualizationFrameOptions {
@@ -152,6 +160,9 @@ interface VisualizationGuestRun {
   dashboardPaintTimer: ReturnType<typeof setTimeout> | null;
   runtimeErrorReported: boolean;
   failed: boolean;
+  lifecycleState: "active" | "frozen";
+  desiredLifecycle: "active" | "frozen";
+  lifecycleChain: Promise<void>;
 }
 
 /** mr0q.K: focused guests report the real input method to the surrounding shell. */
@@ -461,6 +472,37 @@ export class VisualizationFrameController {
     this.clearDesignTweaks();
     return true;
   };
+  private syncGuestLifecycle(guest = this.guest) {
+    if (guest === null || this.guest !== guest || guest.lifetime.signal.aborted || this.isDisposed) return;
+    const setLifecycle = guest.desktop.setLifecycle;
+    if (typeof setLifecycle !== "function") return;
+    const identity = guest.identity;
+    const element = guest.element;
+    if (!guest.environmentReady || identity === null || element == null || !element.isConnected) return;
+    if (typeof HTMLIFrameElement !== "undefined" && element instanceof HTMLIFrameElement) return;
+    const desired: "active" | "frozen" = this.active() ? "active" : "frozen";
+    if (guest.desiredLifecycle === desired) return;
+    guest.desiredLifecycle = desired;
+    const surfaceId = identity.id;
+    // Matches upstream webview.asar 881902 @271847: serialize frozen/active transitions so active never overtakes frozen.
+    guest.lifecycleChain = guest.lifecycleChain.then(async () => {
+      if (this.guest !== guest || guest.lifetime.signal.aborted || this.isDisposed) return;
+      if (guest.identity?.id !== surfaceId || guest.element !== element || !element.isConnected) return;
+      if (guest.desiredLifecycle !== desired || guest.lifecycleState === desired) return;
+      try {
+        const result = await setLifecycle.call(guest.desktop, surfaceId, desired);
+        if (result?.ok) {
+          guest.lifecycleState = desired;
+        } else {
+          this.options.diagnostic("visualization_sandbox.lifecycle_rejected", { id: surfaceId, state: desired, result });
+          if (guest.desiredLifecycle === desired) guest.desiredLifecycle = guest.lifecycleState;
+        }
+      } catch (error) {
+        this.options.diagnostic("visualization_sandbox.lifecycle_failed", { id: surfaceId, state: desired, error });
+        if (guest.desiredLifecycle === desired) guest.desiredLifecycle = guest.lifecycleState;
+      }
+    });
+  }
   private completeReadyIfPainted(guest: VisualizationGuestRun) {
     if (this.guest !== guest || guest.lifetime.signal.aborted || this.isDisposed || guest.failed) return;
     if (!guest.environmentReady || !guest.contentMeasured) return;
@@ -610,6 +652,7 @@ export class VisualizationFrameController {
     }
     this.measure();
     this.paint();
+    this.syncGuestLifecycle();
     const guest = this.guest;
     if (guest?.api != null && this.active()) void this.sync(guest).catch(error => this.fail(guest, error));
   }
@@ -665,7 +708,8 @@ export class VisualizationFrameController {
       prepared,
       api: null, element: null, identity: null, attachedOnce: prepared !== null, environmentReady: false, contentMeasured: false,
       waitingForDashboardPaint: Boolean(options.waitForDashboardPaint), dashboardPaintTimer: null,
-      runtimeErrorReported: false, failed: false };
+      runtimeErrorReported: false, failed: false,
+      lifecycleState: "active", desiredLifecycle: "active", lifecycleChain: Promise.resolve() };
     const signal = guest.lifetime.signal;
     this.guest = guest;
     try {
@@ -869,6 +913,7 @@ export class VisualizationFrameController {
         if (environmentReady.safeParse(event).success) {
           guest.environmentReady = true;
           this.completeReadyIfPainted(guest);
+          this.syncGuestLifecycle(guest);
         }
         const complete = runComplete.safeParse(event);
         if (complete.success && complete.data.wasFatalError) this.fail(guest, Error("Inline visualization failed while running"));

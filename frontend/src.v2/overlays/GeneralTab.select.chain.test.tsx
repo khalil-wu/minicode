@@ -189,7 +189,7 @@ it("keeps every General preference on the shared menu without embedding notifica
 it("changes the actual composer choices and keeps unrelated stored media preferences", () => {
   useAppStore.setState({ remoteImagePolicy: "block", allowedRemoteImageDomains: ["images.example.com"] });
   render(<GeneralTab />);
-  fireEvent.click(screen.getByRole("button", { name: "发送消息，当前：按 Enter 键" }));
+  fireEvent.click(screen.getByRole("button", { name: "发送消息，当前：按 Enter" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "始终按 Ctrl + Enter" }));
   expect(native.update).toHaveBeenLastCalledWith({ sendShortcut: "mod-enter" }, { silent: true, rethrow: true });
   fireEvent.click(screen.getByRole("button", { name: "引导" }));
@@ -270,7 +270,7 @@ it("uses the real Startup Apps and license detail consumers without changing unr
   const onOpenLicenses = vi.fn();
   render(<GeneralTab onOpenLicenses={onOpenLicenses} />);
   await vi.waitFor(() => expect(native.getStartupStatus).toHaveBeenCalledOnce());
-  fireEvent.click(screen.getByRole("button", { name: "打开启动应用" }));
+  fireEvent.click(screen.getByRole("button", { name: "打开“启动应用”" }));
   await vi.waitFor(() => expect(native.openStartupSettings).toHaveBeenCalledOnce());
   fireEvent.click(screen.getByRole("button", { name: "查看" }));
   expect(onOpenLicenses).toHaveBeenCalledOnce();
@@ -294,9 +294,9 @@ it("the global plugins switch uses the true feature mutation and preserves per-c
 
 it("selects Source's multiline Enter mode and displays the committed preference without changing the current draft", () => {
   const view = render(<GeneralTab />);
-  fireEvent.click(screen.getByRole("button", { name: "发送消息，当前：按 Enter 键" }));
+  fireEvent.click(screen.getByRole("button", { name: "发送消息，当前：按 Enter" }));
   expect(screen.getAllByRole("menuitem").map(option => option.textContent)).toEqual([
-    "按 Enter 键", "按 Ctrl + Enter 换行", "始终按 Ctrl + Enter",
+    "按 Enter", "按 Ctrl + Enter 换行", "始终按 Ctrl + Enter",
   ]);
   fireEvent.click(screen.getByRole("menuitem", { name: "按 Ctrl + Enter 换行" }));
   expect(native.update).toHaveBeenLastCalledWith({ sendShortcut: "cmdIfMultiline" }, { silent: true, rethrow: true });

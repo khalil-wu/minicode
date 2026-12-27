@@ -16,8 +16,6 @@ MACOS_MACH_LOOKUP_DEFAULTS = r"""; Allow IPC to core directory, DNS, TLS, prefer
   (global-name "com.apple.audio.audiohald")
   (global-name "com.apple.audio.systemsoundserver")
   (global-name "com.apple.bsd.dirhelper")
-  (global-name "com.apple.cfprefsd.agent")
-  (global-name "com.apple.cfprefsd.daemon")
   (global-name "com.apple.coreservices.launchservicesd")
   (global-name "com.apple.diagnosticd")
   (global-name "com.apple.distributed_notifications@Uv3")
@@ -198,4 +196,51 @@ MACOS_READ_ONLY_PLATFORM_DEFAULTS = r"""; macOS platform defaults included when 
 ; App sandbox extensions
 (allow file-read* (extension "com.apple.app-sandbox.read"))
 (allow file-read* file-write* (extension "com.apple.app-sandbox.read-write"))
+"""
+
+# codex-rs/sandboxing/src/seatbelt_preferences_policy.sbpl:1-8
+MACOS_SEATBELT_PREFERENCES_POLICY = r"""; Preferences IPC can expose data outside the filesystem read roots.
+; Include this policy only when filesystem reads are unrestricted.
+(allow ipc-posix-shm-read* (ipc-posix-name-prefix "apple.cfprefs."))
+(allow mach-lookup
+  (global-name "com.apple.cfprefsd.daemon")
+  (global-name "com.apple.cfprefsd.agent")
+  (local-name "com.apple.cfprefsd.agent"))
+(allow user-preference-read)
+"""
+
+# codex-rs/sandboxing/src/seatbelt.rs:21-22
+# System libcurl needs this service for TLS; keep it out of Unix-only profiles.
+MACOS_SEATBELT_TLS_TRUST_POLICY = (
+    '(allow mach-lookup (global-name "com.apple.TrustEvaluationAgent"))\n'
+)
+
+# codex-rs/sandboxing/src/seatbelt_network_policy.sbpl:1-31
+MACOS_SEATBELT_NETWORK_POLICY = r"""; allow only safe AF_SYSTEM sockets used for local platform services.
+(allow system-socket
+  (require-all
+    (socket-domain AF_SYSTEM)
+    (socket-protocol 2)
+  )
+)
+
+(allow mach-lookup
+    ; Used by platform helpers that resolve user directory locations.
+    (global-name "com.apple.bsd.dirhelper")
+    (global-name "com.apple.system.opendirectoryd.membership")
+
+    ; Communicate with the security server for TLS certificate information.
+    (global-name "com.apple.SecurityServer")
+    (global-name "com.apple.networkd")
+    (global-name "com.apple.ocspd")
+    (global-name "com.apple.trustd.agent")
+
+    ; Read network configuration.
+    (global-name "com.apple.SystemConfiguration.DNSConfiguration")
+    (global-name "com.apple.SystemConfiguration.configd")
+)
+
+(allow sysctl-read
+  (sysctl-name-regex #"^net.routetable")
+)
 """

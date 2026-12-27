@@ -519,7 +519,7 @@ export const ChatPane = memo(function ChatPane({ active = true }: { active?: boo
                   <Archive size={16} aria-hidden="true" />
                   <div className="chat-archived-readonly-text">
                     <strong className="chat-archived-readonly-title">
-                      {archivedPreview.title || tr("未命名任务")}
+                      {archivedPreview.title || formatMessage({ id: "settings.dataControls.archivedChats.untitled", defaultMessage: "Untitled chat" })}
                     </strong>
                     <span className="chat-archived-readonly-desc">
                       {isEn

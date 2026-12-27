@@ -35,7 +35,13 @@ from backend.sandbox.policy import (
     SandboxEnforcement,
     SandboxPolicy,
 )
-from backend.sandbox.seatbelt_defaults import MACOS_MACH_LOOKUP_DEFAULTS, MACOS_READ_ONLY_PLATFORM_DEFAULTS
+from backend.sandbox.seatbelt_defaults import (
+    MACOS_MACH_LOOKUP_DEFAULTS,
+    MACOS_READ_ONLY_PLATFORM_DEFAULTS,
+    MACOS_SEATBELT_NETWORK_POLICY,
+    MACOS_SEATBELT_PREFERENCES_POLICY,
+    MACOS_SEATBELT_TLS_TRUST_POLICY,
+)
 from backend.sandbox.result import SandboxResult
 from backend.subprocesses import (
     SubprocessOutputLimitError,
@@ -2613,6 +2619,10 @@ def _seatbelt_profile(
     rules.append(MACOS_MACH_LOOKUP_DEFAULTS)
     if resolved.root_read_baseline:
         rules.append("(allow file-read*)")
+        # codex-rs/sandboxing/src/seatbelt.rs:1011-1013 gates cfprefsd and
+        # user-preference-read behind full-disk read access because
+        # preferences IPC can expose data outside restricted read roots.
+        rules.append(MACOS_SEATBELT_PREFERENCES_POLICY)
     elif resolved.include_platform_defaults:
         rules.append(MACOS_READ_ONLY_PLATFORM_DEFAULTS)
     if resolved.root_write_baseline:
@@ -2690,10 +2700,19 @@ def _seatbelt_profile(
             if 1 <= port <= 65535 and port not in seen_ports:
                 seen_ports.add(port)
                 rules.append(f'(allow network-outbound (remote ip "localhost:{port}"))')
-        if bool(network.get("allowLocalBinding") or network.get("allow_local_binding")):
-            rules.append('(allow network-bind (local ip "localhost:*"))')
+        allow_local_binding = bool(
+            network.get("allowLocalBinding") or network.get("allow_local_binding")
+        )
+        if allow_local_binding:
+            # codex-rs/sandboxing/src/seatbelt.rs:314-319 allows local binding
+            # on any interface while keeping inbound/outbound IP on localhost.
+            rules.append('(allow network-bind (local ip "*:*"))')
             rules.append('(allow network-inbound (local ip "localhost:*"))')
             rules.append('(allow network-outbound (remote ip "localhost:*"))')
+        if allow_local_binding or seen_ports:
+            # codex-rs/sandboxing/src/seatbelt.rs:321-323 keeps
+            # TrustEvaluationAgent out of Unix-socket-only profiles.
+            rules.append(MACOS_SEATBELT_TLS_TRUST_POLICY)
         if bool(network.get("dangerouslyAllowAllUnixSockets") or network.get("dangerously_allow_all_unix_sockets")):
             # codex-rs/sandboxing/src/seatbelt.rs:278-290 requires AF_UNIX system-socket.
             rules.append("(allow system-socket (socket-domain AF_UNIX))")
@@ -2732,8 +2751,13 @@ def _seatbelt_profile(
                     rules.append(f'(allow network-outbound (remote unix-socket (subpath "{escaped_socket}")))')
                     rules.append(f'(allow network-inbound (local unix-socket (subpath "{escaped_socket}")))')
                     rules.append(f'(allow network-bind (local unix-socket (subpath "{escaped_socket}")))')
+        # codex-rs/sandboxing/src/seatbelt.rs:329 appends safe AF_SYSTEM
+        # sockets and network helper mach-lookup rules for managed network.
+        rules.append(MACOS_SEATBELT_NETWORK_POLICY)
     elif resolved.allow_network:
         rules.append("(allow network*)")
+        rules.append(MACOS_SEATBELT_NETWORK_POLICY)
+        rules.append(MACOS_SEATBELT_TLS_TRUST_POLICY)
 
     # Phase 3 (LAST): Keep daemon socket denies (higher priority than global
     # unix-socket allowlists), ancestor directory file-write-unlink denies, and
@@ -2751,6 +2775,8 @@ def _seatbelt_profile(
         )
         for daemon_dir in protected_daemon_dirs:
             rules.append(seatbelt_daemon_protection_policy(daemon_dir))
+    # codex-rs/sandboxing/src/seatbelt.rs:1020 explicitly denies XPC service lookups.
+    rules.append('(deny mach-lookup (xpc-service-name-prefix ""))')
     for ancestor in sorted(protected_ancestors, key=str):
         escaped_ancestor = literal(ancestor)
         rules.append(

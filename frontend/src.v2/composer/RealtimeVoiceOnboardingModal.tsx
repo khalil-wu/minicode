@@ -4,6 +4,8 @@ import { useI18n } from "../i18n";
 import { desktop } from "../desktop/runtime";
 import { apiBase, authHeaders, fetchWithTimeout, runtimeToken } from "../protocol/api";
 import { useAppStore } from "../stores";
+import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 
 export const REALTIME_ONBOARDING_DONE_KEY = "minicode.realtime.onboardingCompleted";
 export const REALTIME_VOICE_STORAGE_KEY = "minicode.realtime.voice";
@@ -290,6 +292,14 @@ export default function RealtimeVoiceOnboardingModal({
     setPreviewState(null);
     playbackCallbackRef.current?.(false);
   }, []);
+
+  const handleClose = useCallback(() => {
+    stopPreview();
+    onClose();
+  }, [stopPreview, onClose]);
+  const dialogRef = useFocusTrap(open);
+  useWorkbenchFocusGuard(open);
+  useEscapeKey(handleClose, open, dialogRef);
 
   // Unified serialized output sync matching Codex 169865.c68bad071c.js (await setSinkId
   // before playback, fallback to default) and 420814.4a566ba72b.js (single queued loop
@@ -623,11 +633,6 @@ export default function RealtimeVoiceOnboardingModal({
 
   if (!open) return null;
 
-  const handleClose = () => {
-    stopPreview();
-    onClose();
-  };
-
   const handleConfirm = () => {
     stopPreview();
     try {
@@ -649,6 +654,8 @@ export default function RealtimeVoiceOnboardingModal({
 
   return (
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
       aria-label={pick("实时语音引导设置", "Realtime voice setup")}

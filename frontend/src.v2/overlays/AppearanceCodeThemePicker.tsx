@@ -45,12 +45,16 @@ export function CodeThemePreview({ id, label, variant, colors }: {
 
 /** Mode-compatible directory themes, previews and selection. */
 export function AppearanceCodeThemePicker({ variant, colors, value, onSelect, active = true }: AppearanceCodeThemePickerProps) {
-  const { t } = useI18n();
+  const { t, formatMessage } = useI18n();
   const themes = codeThemesForVariant(variant);
   const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (!active) setPosition(null); }, [active]);
   const variantLabel = t(variant === "light" ? "浅色" : "深色");
+  const codeThemeLabel = formatMessage(
+    { id: "settings.general.appearance.codeTheme", defaultMessage: "{variant} code theme" },
+    { variant: variantLabel },
+  );
   const select = async (id: CodeThemeId) => {
     try {
       await onSelect(id);
@@ -65,7 +69,7 @@ export function AppearanceCodeThemePicker({ variant, colors, value, onSelect, ac
     iconWidth: 24,
     checked: value === theme.id, checkType: "radio" as const, onClick: () => { void select(theme.id); } });
   return <div className="mc-select-menu settings-select appearance-code-theme-picker" data-open={Boolean(position)}>
-    <button ref={trigger} type="button" className="mc-select-trigger" aria-label={t("{variant}代码主题", { variant: variantLabel })}
+    <button ref={trigger} type="button" className="mc-select-trigger" aria-label={codeThemeLabel}
       aria-haspopup="menu" aria-expanded={Boolean(position)} onClick={() => {
         const bounds = trigger.current!.getBoundingClientRect();
         setPosition(position ? null : { x: bounds.right - 220, y: bounds.bottom + 4 });
@@ -82,7 +86,7 @@ export function AppearanceCodeThemePicker({ variant, colors, value, onSelect, ac
       <SettingsSourceIcon icon="chevronDown" size={14} />
     </button>
     {active && position && <ContextMenu position={position} anchor={trigger.current!} className="appearance-code-theme-menu" onClose={() => setPosition(null)} returnFocusTo={trigger.current!}
-      ariaLabel={t("{variant}代码主题", { variant: variantLabel })} items={[
+      ariaLabel={codeThemeLabel} items={[
         themeItem(themes.find(theme => theme.id === "codex")!),
         { label: t("Codex 主题"), iconWidth: 24, icon: <span className="appearance-code-theme-preview" aria-hidden="true" style={{
           "--code-theme-preview-accent": "var(--text-muted)", "--code-theme-preview-surface": colors.surface,

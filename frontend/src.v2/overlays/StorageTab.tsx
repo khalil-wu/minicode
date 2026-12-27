@@ -238,13 +238,25 @@ export function StorageTab({ active = true }: { active?: boolean }) {
         }
       }
       const resultMessage = reduction !== null
-        ? t("已删除：{deleted}。已变化并跳过：{skipped}。未完成：{failed}。已释放聊天存储空间：{size}。", {
-            deleted,
-            skipped,
-            failed,
-            size: bytes(reduction, locale),
-          })
-        : t("已删除：{deleted}。已变化并跳过：{skipped}。未完成：{failed}。", { deleted, skipped, failed });
+        ? formatMessage(
+            {
+              id: "settings.storage.cleanup.measuredResult",
+              defaultMessage: "Chats deleted: {deleted}. Changed chats skipped: {skipped}. Incomplete deletions: {failed}. Chat storage freed: {size}.",
+            },
+            {
+              deleted,
+              skipped,
+              failed,
+              size: bytes(reduction, locale),
+            },
+          )
+        : formatMessage(
+            {
+              id: "settings.storage.cleanup.result",
+              defaultMessage: "Chats deleted: {deleted}. Changed chats skipped: {skipped}. Incomplete deletions: {failed}.",
+            },
+            { deleted, skipped, failed },
+          );
       const resultType = failed ? "error" : "success";
       if (pendingToast) {
         pushToast(resultMessage, resultType, undefined, undefined, { id: pendingToast });
@@ -377,14 +389,14 @@ export function StorageTab({ active = true }: { active?: boolean }) {
             {usage && categories && chatCategories && <>
               <div className="settings-storage-chart" role="img" aria-labelledby={totalLabelId}>{categories.map(category => <div key={category.name} className="settings-storage-segment" data-category={category.name} style={{ width: `${usage.total_bytes > 0 ? category.bytes / usage.total_bytes * 100 : 0}%` }} />)}</div>
               <ul className="settings-storage-legend">{categories.map(category => <li key={category.name}><span className="settings-storage-category"><span className="settings-storage-dot" data-category={category.name} aria-hidden="true" />{category.name === "chats" ? t("聊天存储空间") : categoryLabels[category.name]}{(category.incomplete || ("partial" in category && category.partial)) ? <small style={{ marginLeft: 5, color: "var(--state-warning)" }}>({locale === "en-US" ? "Incomplete" : "不完整"})</small> : null}</span><span className="settings-storage-category-bytes">{bytes(category.bytes, locale)}</span></li>)}</ul>
-              <details className="settings-storage-details"><summary>{t("聊天存储占用明细")}</summary><dl>{chatCategories.filter(category => category.name !== "unclassified" || category.bytes > 0).map(category => <div key={category.name}><dt>{categoryLabels[category.name]}</dt><dd>{bytes(category.bytes, locale)}</dd></div>)}</dl></details>
+              <details className="settings-storage-details"><summary>{formatMessage({ id: "settings.storage.chatStorageDetails", defaultMessage: "Chat storage breakdown" })}</summary><dl>{chatCategories.filter(category => category.name !== "unclassified" || category.bytes > 0).map(category => <div key={category.name}><dt>{categoryLabels[category.name]}</dt><dd>{bytes(category.bytes, locale)}</dd></div>)}</dl></details>
               <section className="settings-storage-folders"><h3 className="settings-storage-folder-heading">{t("各文件夹的存储用量")}</h3><div className="settings-card">
                 {usage.workspace_root && (
                   <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("工作空间文件夹")}</div><div className="settings-row-description settings-storage-path">{usage.workspace_root}</div></div>
-                    <div className="settings-storage-folder-control"><span className="settings-storage-folder-size">{bytes(typeof usage.workspace_bytes === "number" ? usage.workspace_bytes : Math.max(0, usage.total_bytes - usage.root_bytes), locale)}</span><button type="button" className="settings-action-button" disabled={hostMismatch} title={hostMismatch ? hostWindowOnlyHint : undefined} aria-label={t("浏览存储文件夹 {path}", { path: usage.workspace_root })} onClick={() => { if (hostMismatch) return; void openManagedSettingsTarget({ kind: "workspace", workspaceRoot: usage.workspace_root! })?.catch(reason => pushToast(reason instanceof Error ? reason.message : String(reason), "error")); }}>{t("浏览存储文件夹")}</button></div></div>
+                    <div className="settings-storage-folder-control"><span className="settings-storage-folder-size">{bytes(typeof usage.workspace_bytes === "number" ? usage.workspace_bytes : Math.max(0, usage.total_bytes - usage.root_bytes), locale)}</span><button type="button" className="settings-action-button" disabled={hostMismatch} title={hostMismatch ? hostWindowOnlyHint : undefined} aria-label={formatMessage({ id: "settings.storage.browseFolderLabel", defaultMessage: "Browse {path}" }, { path: usage.workspace_root })} onClick={() => { if (hostMismatch) return; void openManagedSettingsTarget({ kind: "workspace", workspaceRoot: usage.workspace_root! })?.catch(reason => pushToast(reason instanceof Error ? reason.message : String(reason), "error")); }}>{t("浏览存储文件夹")}</button></div></div>
                 )}
                 <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("应用数据文件夹")}</div><div className="settings-row-description settings-storage-path">{usage.path}</div></div>
-                  <div className="settings-storage-folder-control"><span className="settings-storage-folder-size">{bytes(usage.root_bytes, locale)}</span><button type="button" className="settings-action-button" disabled={hostMismatch} title={hostMismatch ? hostWindowOnlyHint : undefined} aria-label={t("浏览存储文件夹 {path}", { path: usage.path })} onClick={() => { if (hostMismatch) return; void openManagedSettingsTarget({ kind: "data" })?.catch(reason => pushToast(reason instanceof Error ? reason.message : String(reason), "error")); }}>{t("浏览存储文件夹")}</button></div></div>
+                  <div className="settings-storage-folder-control"><span className="settings-storage-folder-size">{bytes(usage.root_bytes, locale)}</span><button type="button" className="settings-action-button" disabled={hostMismatch} title={hostMismatch ? hostWindowOnlyHint : undefined} aria-label={formatMessage({ id: "settings.storage.browseFolderLabel", defaultMessage: "Browse {path}" }, { path: usage.path })} onClick={() => { if (hostMismatch) return; void openManagedSettingsTarget({ kind: "data" })?.catch(reason => pushToast(reason instanceof Error ? reason.message : String(reason), "error")); }}>{t("浏览存储文件夹")}</button></div></div>
               </div></section>
             </>}
           </div>
@@ -469,7 +481,7 @@ function StorageReviewDialog({ review, trigger, onClose, onConfirm }: {
         onConfirm(targets);
       }}>
         {confirming ? <>
-          <header><h2 id={titleId}>{t("删除选中的聊天？")}</h2></header>
+          <header><h2 id={titleId}>{formatMessage({ id: "settings.storage.cleanup.confirmTitle", defaultMessage: "Delete selected chats?" })}</h2></header>
           <div className="settings-storage-review-section"><p id={warningId} className="settings-storage-review-warning">
             {formatMessage({ id: "settings.storage.cleanup.confirmBody", defaultMessage: locale === "zh-CN"
               ? "这将永久删除 {count} 个聊天及其子智能体。此操作无法撤消。"

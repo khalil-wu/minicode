@@ -1130,4 +1130,76 @@ describe("dashboard callback wiring (upstream 881902 parity)", () => {
       (globalThis as { ClipboardItem?: unknown }).ClipboardItem = prevClipboardItem;
     }
   });
+
+  it("serializes desktop.setLifecycle frozen/active transitions after environmentReady", async () => {
+    const f = fixture();
+    const events: string[] = [];
+    let releaseFreeze!: () => void;
+    const freezeGate = new Promise<void>(resolve => { releaseFreeze = resolve; });
+    let failNext = false;
+    const setLifecycle = vi.fn(async function (this: unknown, id: string, state: "frozen" | "active") {
+      expect(this).toBe(f.options.desktop);
+      events.push(`start:${state}:${id}`);
+      if (state === "frozen" && events.length === 1) await freezeGate;
+      if (failNext) {
+        failNext = false;
+        events.push(`reject:${state}`);
+        return { ok: false, reason: "untrusted_guest", state };
+      }
+      events.push(`end:${state}`);
+      return { ok: true, state };
+    });
+    f.options.desktop.setLifecycle = setLifecycle;
+
+    const running = f.controller.start();
+    await flush();
+    const preparedId = (await vi.mocked(f.options.desktop.prepare).mock.results[0]!.value).id;
+
+    // Inactive before environmentReady must NOT call setLifecycle yet.
+    f.controller.update({ ...f.options, isActive: false });
+    await flush();
+    expect(setLifecycle).not.toHaveBeenCalled();
+
+    // Once environmentReady fires while inactive, guest freezes with identity.id.
+    f.ready.resolve();
+    await flush();
+    expect(events).toEqual([`start:frozen:${preparedId}`]);
+
+    // Becoming active while freeze is still in flight queues active AFTER freeze resolves.
+    f.controller.update({ ...f.options, isActive: true });
+    await flush();
+    expect(events).toEqual([`start:frozen:${preparedId}`]);
+
+    releaseFreeze();
+    await flush();
+    await flush();
+    expect(events).toEqual([
+      `start:frozen:${preparedId}`,
+      "end:frozen",
+      `start:active:${preparedId}`,
+      "end:active",
+    ]);
+
+    // Rejected transition resets desiredLifecycle so a subsequent retry is issued.
+    failNext = true;
+    f.controller.update({ ...f.options, isActive: false });
+    await flush();
+    await flush();
+    expect(events).toContain("reject:frozen");
+    expect(f.options.diagnostic).toHaveBeenCalledWith(
+      "visualization_sandbox.lifecycle_rejected",
+      expect.objectContaining({ id: preparedId, state: "frozen" }),
+    );
+
+    f.controller.update({ ...f.options, isActive: true });
+    await flush();
+    f.controller.update({ ...f.options, isActive: false });
+    await flush();
+    await flush();
+    expect(setLifecycle).toHaveBeenCalledTimes(4);
+    expect(events.at(-1)).toBe("end:frozen");
+
+    f.finished.resolve();
+    await running;
+  });
 });

@@ -222,25 +222,6 @@
   font-weight: var(--font-ui-weight);
   line-height: 18px;
 }
-.composer-scope-more {
-  margin-inline-start: auto;
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-full);
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-}
-.composer-scope-more:is(:hover, [aria-expanded="true"]) {
-  background: var(--composer-ghost-hover);
-  color: var(--text-primary);
-}
 .composer-project-scope > button,
 .composer-project-trigger,
 .composer-project-menu button { display: flex; align-items: center; gap: 6px; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; min-width: 0; text-align: left; }
@@ -331,8 +312,7 @@
   max-width: min(280px, calc(100vw - 32px));
 }
 .composer-add-menu > button,
-.composer-add-menu .composer-menu-item,
-.composer-add-file-choices > button {
+.composer-add-menu .composer-menu-item {
   display: flex;
   align-items: center;
   gap: 9px;
@@ -353,15 +333,10 @@
 .composer-add-menu > button:hover,
 .composer-add-menu > button:focus-visible,
 .composer-add-menu .composer-menu-item:hover,
-.composer-add-menu .composer-menu-item:focus-visible,
-.composer-add-file-choices > button:hover,
-.composer-add-file-choices > button:focus-visible { background: var(--workbench-active); }
-.composer-add-file-choices { padding-left: 27px; }
+.composer-add-menu .composer-menu-item:focus-visible { background: var(--workbench-active); }
 .composer-add-menu > button:disabled,
 .composer-add-menu .composer-menu-item:is(:disabled, [aria-disabled="true"]) { opacity: .5; cursor: default; }
 .composer-add-menu small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font: inherit; }
-.composer-add-section { display: flex; justify-content: space-between; align-items: center; padding: 4px 8px; color: var(--text-tertiary); font-size: var(--text-sm); font-weight: var(--font-ui-weight); line-height: calc(1.25 / .875); }
-.composer-add-section > button { border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .composer-add-status { display: flex; gap: 8px; padding: 7px 10px; color: var(--text-muted); }
 .composer-add-status > button { border: 0; background: transparent; color: inherit; cursor: pointer; }
 
@@ -785,10 +760,6 @@
   flex: 1 1 8px;
 }
 
-.composer-context-usage {
-  flex: 0 0 auto;
-}
-
 .composer-model-controls {
   position: relative;
   display: flex;
@@ -1010,8 +981,7 @@
   .composer-effort-thumb-input,
   .composer-model-view-toggle,
   .composer-effort-reset,
-  .composer-model-option,
-  .composer-model-back-btn
+  .composer-model-option
 ):is(:focus, :focus-visible) {
   outline: none !important;
   box-shadow: none !important;
@@ -1239,7 +1209,6 @@
   to { opacity: 0; transform: translate(var(--particle-end)) scale(.55); }
 }
 
-.composer-burst-particle-unused { display: none; }
 .composer-effort-burst > span:nth-child(2),
 .composer-effort-burst > span:nth-child(10) { animation-delay: 0s; }
 .composer-effort-burst > span:nth-child(4),
@@ -1469,32 +1438,6 @@ html[data-reduced-motion="true"] :is(.composer-model-menu, .composer-model-menu 
 .composer-model-view-track:last-child { position: absolute; inset-block-start: 0; inset-inline: 0; }
 .composer-model-view-panel { display: flex; flex-direction: column; width: 100%; padding: 6px; box-sizing: border-box; }
 .composer-model-view-panel[data-panel="simple"] { padding: 12px 14px; gap: 8px; }
-.composer-model-back-header {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 4px 4px;
-}
-.composer-model-back-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 6px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--text-secondary);
-  font-family: var(--font-ui);
-  font-size: var(--text-xs);
-  font-weight: 500;
-  line-height: 16px;
-  cursor: pointer;
-}
-.composer-model-back-btn:is(:hover, :focus-visible) {
-  background: var(--workbench-hover);
-  color: var(--text-primary);
-  outline: none;
-}
 .composer-model-title-motion, .composer-effort-motion, .composer-model-list-motion { opacity: 1; translate: 0; }
 .composer-model-title-motion[data-active="false"], .composer-effort-motion[data-active="false"], .composer-model-list-motion[data-active="false"] { opacity: 0; }
 .composer-model-title-motion[data-active="false"], .composer-effort-motion[data-active="false"] { translate: 0 10px; }
@@ -1737,14 +1680,6 @@ html[data-reduced-motion="true"] :is(.composer-model-menu, .composer-model-menu 
   padding: 8px 9px;
   color: var(--text-muted);
   font-size: var(--text-xs);
-}
-
-.composer-menu-heading {
-  padding: 4px 8px;
-  color: var(--text-tertiary);
-  font-size: var(--text-sm);
-  font-weight: var(--font-ui-weight);
-  line-height: calc(1.25 / .875);
 }
 
 .composer-menu-choice-icon {
@@ -2159,12 +2094,6 @@ html[data-reduced-motion="true"] :is(.composer-model-menu, .composer-model-menu 
   }
 }
 
-@container composer (max-width: 360px) {
-  .composer-context-usage .mc-usage-ring-label {
-    display: none;
-  }
-}
-
 @container composer (max-width: 320px) {
   .composer-model-trigger-label { max-width: 76px; }
 }
@@ -2200,60 +2129,6 @@ html[data-reduced-motion="true"] .composer-dictation-meter i { transition: none;
   color: var(--text-primary);
   font-size: var(--text-xs);
   line-height: 1.4;
-}
-
-.composer-full-access-warning-copy {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-}
-
-.composer-full-access-warning-copy > svg {
-  flex: none;
-  color: var(--state-danger);
-}
-
-.composer-full-access-warning-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-.composer-full-access-warning-snooze {
-  border: 0;
-  padding: 2px 6px;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: var(--text-xs);
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.composer-full-access-warning-snooze:hover {
-  background: var(--surface-hover);
-  color: var(--text-primary);
-}
-
-.composer-full-access-warning-dismiss {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-}
-
-.composer-full-access-warning-dismiss:hover {
-  background: var(--surface-hover);
-  color: var(--text-primary);
 }
 
 /* W10UX-06: Queue pause banner, delivery status, steer tip, and preview modal */

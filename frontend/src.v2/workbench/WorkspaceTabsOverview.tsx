@@ -11,6 +11,8 @@ import {
 } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
+import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { guessLanguageFromPath } from "../lib/monaco-colorize";
 import {
   buildWorkspaceTabDescriptors,
@@ -159,6 +161,9 @@ export function WorkspaceTabsOverview({ onClose, extraThumbnails }: WorkspaceTab
   const { locale } = useI18n();
   const isEn = locale === "en-US";
   const close = onClose ?? closeWorkspaceTabsOverview;
+  const dialogRef = useFocusTrap(true);
+  useWorkbenchFocusGuard(true);
+  useEscapeKey(close, true, dialogRef);
 
   const workspaceFileTabs = useAppStore((s) => s.workspaceFileTabs);
   const openTabs = useAppStore((s) => s.editorTabs);
@@ -390,11 +395,6 @@ export function WorkspaceTabsOverview({ onClose, extraThumbnails }: WorkspaceTab
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        close();
-        return;
-      }
       if ((event.metaKey || event.ctrlKey || event.altKey) && /^[1-9]$/.test(event.key)) {
         const idx = Number(event.key) - 1;
         const target = filtered[idx];
@@ -406,7 +406,7 @@ export function WorkspaceTabsOverview({ onClose, extraThumbnails }: WorkspaceTab
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [close, filtered]);
+  }, [filtered]);
 
   const filterTabs: Array<{ id: WorkspaceTabKind | "all"; label: string }> = [
     { id: "all", label: isEn ? "All" : "全部" },
@@ -461,6 +461,8 @@ export function WorkspaceTabsOverview({ onClose, extraThumbnails }: WorkspaceTab
       }}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         className="mc-wtabs-dialog"
         role="dialog"
         aria-modal="true"

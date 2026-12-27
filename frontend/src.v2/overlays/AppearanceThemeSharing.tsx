@@ -45,7 +45,7 @@ function ThemeImportDialog({ variant, exampleValue, onClose, onSubmit, trigger, 
   onValueChange: (value: string) => void;
   pending: boolean;
 }) {
-  const { t } = useI18n();
+  const { t, formatMessage } = useI18n();
   const dialog = useFocusTrap(true, trigger);
   useWorkbenchFocusGuard(true);
   const variantLabel = t(variant === "light" ? "浅色" : "深色");
@@ -71,7 +71,7 @@ function ThemeImportDialog({ variant, exampleValue, onClose, onSubmit, trigger, 
           <h2>{t("导入主题")}</h2>
           {!pending && <button type="button" className="appearance-theme-share-button" aria-label={t("关闭")} onClick={onClose}><X size={18} /></button>}
         </div>
-        <input type="text" className="appearance-theme-import-input" aria-label={t("{variant}主题分享字符串", { variant: variantLabel })}
+        <input type="text" className="appearance-theme-import-input" aria-label={formatMessage({ id: "settings.general.appearance.chromeTheme.import.dialog.ariaLabel", defaultMessage: "{variant} theme share string" }, { variant: variantLabel })}
           autoFocus spellCheck={false} disabled={pending} placeholder={exampleValue} value={value} onChange={event => onValueChange(event.target.value)}
           onKeyDown={event => { if (event.key === "Enter" && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault(); }} />
         <div className="appearance-theme-import-actions">
@@ -88,7 +88,7 @@ function ThemeImportDialog({ variant, exampleValue, onClose, onSubmit, trigger, 
 
 /** Import dialog and copy action per variant. */
 export function AppearanceThemeSharing({ variant, snapshot, onImport, active = true }: AppearanceThemeSharingProps) {
-  const { t } = useI18n();
+  const { t, formatMessage } = useI18n();
   const [open, setOpen] = useState(false);
   const [value, setValue] = useState("");
   const [pending, setPending] = useState(false);
@@ -108,7 +108,7 @@ export function AppearanceThemeSharing({ variant, snapshot, onImport, active = t
       committed = await onImport(variant, parseThemeString(value, variant));
     } catch (error) {
       console.error("Theme import failed", error);
-      pushToast(t("无法导入{variant}主题", { variant: variantLabel }), "error");
+      pushToast(formatMessage({ id: "settings.general.appearance.chromeTheme.import.error", defaultMessage: "Couldn’t import {variant} theme" }, { variant: variantLabel }), "error");
       return;
     } finally { setPending(false); }
     if (!committed) {
@@ -116,7 +116,7 @@ export function AppearanceThemeSharing({ variant, snapshot, onImport, active = t
       return;
     }
     close();
-    pushToast(t("已导入{variant}主题", { variant: variantLabel }), "success");
+    pushToast(formatMessage({ id: "settings.general.appearance.chromeTheme.import.success", defaultMessage: "{variant} theme imported" }, { variant: variantLabel }), "success");
   };
   return <div className="appearance-theme-sharing">
     <button ref={trigger} type="button" className="appearance-theme-share-button" aria-label={importLabel} title={importLabel}

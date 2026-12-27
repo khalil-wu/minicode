@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { AppBridge } from "@modelcontextprotocol/ext-apps/app-bridge";
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Code2, Copy, Maximize2, Minimize2, RotateCw, ShieldAlert } from "../../lib/icons";
@@ -9,6 +9,8 @@ import { copyText } from "../../lib/clipboard";
 import type { McpAppDeepLinkIntent } from "../../lib/settings-navigation";
 import type { McpAppReceipt } from "../../protocol/mcp-app-types";
 import { attachMcpAppOverlayAnchor, ensureMcpAppGlobalHost, hideOverlayHost } from "./app-container";
+import { useEscapeKey, useFocusTrap } from "../../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../../hooks/useWorkbenchFocusGuard";
 import { AppFrameTransport, AppWebviewTransport, appHostContext, appHostRequest, createAppBridge, type McpAppView, type McpAppWebview } from "./app-host";
 import "./mcp-apps.css";
 
@@ -77,6 +79,14 @@ export function McpAppRenderer(props: McpAppRendererProps) {
   const [followUpWidgetState, setFollowUpWidgetState] = useState("{}");
   const [followUpStateOpen, setFollowUpStateOpen] = useState(false);
   const followUpTitleId = useId();
+  const settleFollowUpRef = useRef<(accepted: boolean) => void>(() => {});
+  const closeFollowUp = useCallback(() => {
+    settleFollowUpRef.current(false);
+  }, []);
+  const followUpOpen = Boolean(pendingFollowUp);
+  const followUpTrapRef = useFocusTrap(followUpOpen);
+  useWorkbenchFocusGuard(followUpOpen);
+  useEscapeKey(closeFollowUp, followUpOpen, followUpTrapRef);
   const [localReloadNonce, setLocalReloadNonce] = useState(0);
   const effectiveReloadNonce = reloadNonce + localReloadNonce;
   const handleReload = () => {
@@ -488,6 +498,7 @@ export function McpAppRenderer(props: McpAppRendererProps) {
       widgetState: parsedWidgetState,
     });
   };
+  settleFollowUpRef.current = settleFollowUp;
   const formattedRawOutput = JSON.stringify(rawSnapshot ?? { server: app.server, tool: app.tool, resourceUri: app.resourceUri }, null, 2);
 
   const showHeader = !closed && !error && (!loading || Boolean(props.onDisplayModeChange));
@@ -710,6 +721,8 @@ export function McpAppRenderer(props: McpAppRendererProps) {
     <div ref={inline} className="mc-mcp-app-inline" style={{ height: `${inlineHeight}px` }} hidden={Boolean(error) || closed || Boolean(fullscreenContainer) || showRawOutput} />
     {pendingFollowUp && createPortal(
       <div
+        ref={followUpTrapRef}
+        tabIndex={-1}
         role="presentation"
         className="mc-dialog-backdrop mc-service-dialog-backdrop"
         onClick={() => settleFollowUp(false)}
@@ -722,13 +735,6 @@ export function McpAppRenderer(props: McpAppRendererProps) {
           style={{ maxWidth: "520px" }}
           data-mcp-followup-modal="true"
           onClick={(event) => event.stopPropagation()}
-          onKeyDown={(event) => {
-            if (event.key === "Escape") {
-              event.preventDefault();
-              event.stopPropagation();
-              settleFollowUp(false);
-            }
-          }}
           onSubmit={(event) => {
             event.preventDefault();
             if (canConfirmFollowUp) settleFollowUp(true);

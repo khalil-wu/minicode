@@ -21,7 +21,7 @@ function makeContext(overrides: Partial<VisualizationHostContext> = {}) {
   };
   const context: VisualizationHostContext = {
     identity: {
-      sandboxId: "dash-sandbox",
+      sandboxId: "visualization-2222333344445555",
       initId: "dash-init",
       origin: "https://dash-fixture.test",
       src: "https://dash-fixture.test/",

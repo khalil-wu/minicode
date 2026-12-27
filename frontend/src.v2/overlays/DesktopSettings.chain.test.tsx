@@ -156,9 +156,9 @@ it("rechecks Storage snapshots through the authoritative delete command and repo
   fireEvent.click(screen.getByRole("button", { name: "清理旧聊天" }));
   const dialog = await screen.findByRole("dialog", { name: "查看旧聊天" });
   await within(dialog).findByText("已选聊天：3 · 子智能体：3");
-  fireEvent.click(within(dialog).getByRole("button", { name: "删除所选" }));
-  fireEvent.click(within(screen.getByRole("dialog", { name: "删除选中的聊天？" })).getByRole("button", { name: "删除" }));
-  await screen.findByText("已删除：1。已变化并跳过：1。未完成：1。");
+  fireEvent.click(within(dialog).getByRole("button", { name: "删除所选项" }));
+  fireEvent.click(within(screen.getByRole("dialog", { name: "要删除所选聊天吗？" })).getByRole("button", { name: "删除" }));
+  await screen.findByText("已删除的聊天：1。因发生更改而跳过的聊天：1。未完成删除的聊天：1。");
   expect(mocks.command.mock.calls.map(([command]) => command.storage_review)).toEqual(chats.map(chat => chat.snapshot));
   expect(mocks.command.mock.calls.every(([command]) => command.client_resource_cleanup === false)).toBe(true);
 });
