@@ -6,14 +6,15 @@ from backend.agent.context import ContextBuilder
 from backend.artifact.store import ArtifactStore
 from backend.llm.base import ToolCallEvent
 from backend.permissions.context import PermissionContext, ToolExecutionContext
+from backend.agent.public_projection import project_public_subagent_result
 from backend.tools.base import (
     MAX_TOOL_RESULT_BYTES,
     MAX_TOOL_RESULT_CHARS,
     MAX_TOOL_RESULT_LINES,
     truncate_text_head,
+    truncate_text_tail,
     truncate_tool_result,
 )
-from backend.tools.subagent_result import PER_TASK_OUTPUT_CAP, full_subagent_result
 
 
 def test_pi_head_truncation_keeps_complete_utf8_lines() -> None:
@@ -53,15 +54,41 @@ def test_minicode_generic_result_limit_counts_characters_not_utf8_bytes() -> Non
     assert len(rendered.split("\n\n", 1)[0]) <= MAX_TOOL_RESULT_CHARS
 
 
-def test_parallel_subagent_output_reuses_the_shared_50_kib_cap() -> None:
+def test_tail_truncation_reuses_the_shared_50_kib_cap() -> None:
     content = "x" * (MAX_TOOL_RESULT_BYTES + 137)
 
-    rendered, truncated = full_subagent_result(content)
+    result = truncate_text_tail(content)
 
-    assert PER_TASK_OUTPUT_CAP == MAX_TOOL_RESULT_BYTES
-    assert truncated is True
-    assert rendered.startswith("x" * MAX_TOOL_RESULT_BYTES)
-    assert "137 bytes omitted" in rendered
+    assert result.truncated is True
+    assert result.truncated_by == "bytes"
+    assert result.last_line_partial is True
+    assert result.output_bytes == MAX_TOOL_RESULT_BYTES
+    assert result.content == "x" * MAX_TOOL_RESULT_BYTES
+
+    # Multibyte UTF-8 boundary stays valid and strictly within max_bytes.
+    utf8_line = "汉" * 400
+    utf8_result = truncate_text_tail(utf8_line, max_bytes=1_000)
+    assert utf8_result.truncated is True
+    assert utf8_result.truncated_by == "bytes"
+    assert utf8_result.last_line_partial is True
+    assert utf8_result.output_bytes <= 1_000
+    assert utf8_result.content.encode("utf-8").decode("utf-8") == utf8_result.content
+
+
+def test_public_subagent_result_caps_content_and_error() -> None:
+    projected = project_public_subagent_result(
+        {
+            "subagent_id": "sub-1",
+            "status": "completed",
+            "content": "a" * (MAX_TOOL_RESULT_CHARS + 250),
+            "error": "e" * 12_250,
+        }
+    )
+
+    assert len(projected["content"]) == MAX_TOOL_RESULT_CHARS
+    assert projected["content"].endswith("...")
+    assert len(projected["error"]) == 12_000
+    assert projected["error"].endswith("...")
 
 
 @pytest.mark.asyncio
