@@ -392,6 +392,14 @@ html:not([data-full-width-pages="true"]) .mc-main-surface[data-home="true"] .cha
 .mc-header-right-tabs:empty { display: none; }
 .mc-header-chat-actions .mc-icon-button,
 .mc-header-end > .mc-header-right-toggle { --mc-icon-button-size: 28px; --mc-icon-size: 16px; }
+/* webview.asar v26.1218.51550 a22ebfba2edf.css@1753519 (.conversation-header-control) and @1753950
+   (@scope titlebar/header-toolbar): Electron titlebar buttons use full pill radius instead of ui-polish --radius-sm. */
+#root .mc-desktop-shell[data-native-titlebar="true"]:not([data-app-mode="code"]) .mc-header-thread-title:not([data-static="true"]),
+#root .mc-desktop-shell[data-native-titlebar="true"]:not([data-app-mode="code"]) .mc-header-chat-actions .mc-icon-button,
+#root .mc-desktop-shell[data-native-titlebar="true"]:not([data-app-mode="code"]) .mc-header-end > .mc-header-right-toggle {
+  border-radius: var(--radius-full);
+  corner-shape: round;
+}
 .mc-header-project-accessible, .mc-connected-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .mc-sidebar-heading { display: flex; align-items: center; gap: 4px; height: var(--sidebar-navigation-header-height); min-height: var(--sidebar-navigation-header-height); padding-inline: 8px 4px; }
 .mc-sidebar-heading-actions { display: flex; align-items: center; gap: 6px; margin-inline-start: auto; }
