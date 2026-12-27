@@ -4335,36 +4335,63 @@ function publishNewArtifactFile(stagedPath, resolvedPath) {
   }
 }
 
-function writeBufferAtomically(targetPath, buffer, { expectedHash, payloadHash, originalPath, force }) {
-  const resolved = path.resolve(targetPath);
-  const dir = path.dirname(resolved);
-  const base = path.basename(resolved);
-  if (!fs.existsSync(dir)) {
-    throw makeHostError(`Target directory does not exist: ${dir}`, "ERR_SAVE_FAILED");
+function realpathIfPresent(filePath) {
+  try {
+    return fs.realpathSync.native(filePath);
+  } catch (err) {
+    if (err?.code === "ENOENT") return null;
+    throw err;
   }
-  const tmpPath = path.join(dir, `.${base}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`);
+}
+
+function resolveArtifactSavePath(filePath) {
+  const existing = realpathIfPresent(filePath);
+  if (existing !== null) return existing;
+  // A dangling link still occupies the requested path.
+  if (fs.lstatSync(filePath, { throwIfNoEntry: false })) return null;
+  return path.join(fs.realpathSync.native(path.dirname(filePath)), path.basename(filePath));
+}
+
+function writeBufferAtomically(targetPath, buffer, { expectedHash, payloadHash, originalPath, sourceRealPath, force }) {
+  const savingOriginal = !!originalPath && path.resolve(targetPath) === path.resolve(originalPath);
   const externalConflict = () => makeHostError(
     `File '${targetPath}' was modified externally since it was opened. Resolve conflict or export a copy.`,
     "ERR_EXTERNAL_CONFLICT",
     { filePath: targetPath },
   );
-  const verifyTarget = () => {
-    let diskHash;
-    try {
-      diskHash = sha256Hex(fs.readFileSync(resolved));
-    } catch (err) {
-      if (err?.code !== "ENOENT") throw err;
-      // Only a new copy may be absent when saving an imported file.
-      if (!originalPath || resolved !== path.resolve(originalPath)) return false;
-      throw externalConflict();
-    }
-    if (diskHash !== expectedHash) throw externalConflict();
-    return true;
-  };
+  let tmpPath;
   let removeTemp = false;
   try {
+    const resolved = resolveArtifactSavePath(targetPath);
+    if (resolved === null || (savingOriginal && sourceRealPath && sourceRealPath !== resolved)) {
+      throw externalConflict();
+    }
+    const verifyBinding = () => {
+      if (resolveArtifactSavePath(targetPath) !== resolved) throw externalConflict();
+    };
+    const statTarget = () => {
+      const stat = fs.statSync(resolved, { throwIfNoEntry: false });
+      if (stat && !stat.isFile()) throw new Error("Artifact path must identify a regular file.");
+      return stat;
+    };
+    const verifyTarget = () => {
+      verifyBinding();
+      let diskHash;
+      try {
+        statTarget();
+        diskHash = sha256Hex(fs.readFileSync(resolved));
+      } catch (err) {
+        if (err?.code !== "ENOENT") throw err;
+        // Only a new copy may be absent when saving an imported file.
+        if (!savingOriginal) return false;
+        throw externalConflict();
+      }
+      if (diskHash !== expectedHash) throw externalConflict();
+      return true;
+    };
     // A writable directory alone allows rename to replace a read-only file.
-    if ((force || expectedHash !== null) && fs.statSync(resolved, { throwIfNoEntry: false })) {
+    const targetStat = force || expectedHash !== null ? statTarget() : null;
+    if (targetStat) {
       fs.accessSync(resolved, fs.constants.W_OK);
     }
     const unchanged = !force && expectedHash !== null && payloadHash === expectedHash;
@@ -4372,19 +4399,28 @@ function writeBufferAtomically(targetPath, buffer, { expectedHash, payloadHash, 
     // Like artifactDocuments.beginMaterialization, acknowledge matching bytes
     // without replacing the public file once its baseline has been verified.
     if (unchanged) {
-      if (verifyTarget()) return;
+      if (verifyTarget()) {
+        verifyBinding();
+        return resolved;
+      }
       createOnly = true;
     }
+    // Stage beside the public file so renaming it preserves any symbolic link.
+    const base = path.basename(resolved);
+    tmpPath = path.join(path.dirname(resolved), `.${base}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`);
+    const mode = targetStat ? targetStat.mode & 0o7777 : undefined;
     try {
-      fs.writeFileSync(tmpPath, buffer, { flag: "wx" });
+      fs.writeFileSync(tmpPath, buffer, { flag: "wx", mode });
       removeTemp = true;
     } catch (err) {
       // A failed write can leave a partial file, except when open found an existing entry.
       removeTemp = err?.code !== "EEXIST";
       throw err;
     }
+    if (mode !== undefined && process.platform !== "win32") fs.chmodSync(tmpPath, mode);
     // Verify after staging, as in artifactDocuments.materialize.
     if (!force && expectedHash !== null && !unchanged) createOnly = !verifyTarget();
+    verifyBinding();
     if (createOnly) {
       try {
         publishNewArtifactFile(tmpPath, resolved);
@@ -4396,6 +4432,7 @@ function writeBufferAtomically(targetPath, buffer, { expectedHash, payloadHash, 
       fs.renameSync(tmpPath, resolved);
       removeTemp = false;
     }
+    return resolved;
   } catch (err) {
     if (err?.code === "ERR_EXTERNAL_CONFLICT") throw err;
     throw makeHostError(
@@ -4512,18 +4549,23 @@ function createArtifactSessionHost({
     const normalizedFilePath = typeof filePath === "string" && filePath.trim() ? filePath.trim() : null;
     let resolvedInitialState = initialState;
     let sourceFileHash = null;
+    let sourceRealPath = null;
     let delimitedLayout = null;
+    const resolveSourcePath = () => {
+      const resolved = realpathIfPresent(normalizedFilePath);
+      return resolved && fs.statSync(resolved, { throwIfNoEntry: false })?.isFile() ? resolved : null;
+    };
 
     if (!resolvedInitialState) {
       const fmt = inferSourceFormat(artifactType, sourceFormat, normalizedFilePath, delimiter);
       let sourceBuf = null;
       if (typeof sourceBytesBase64 === "string") {
         sourceBuf = Buffer.from(sourceBytesBase64.trim(), "base64");
-      } else if (normalizedFilePath) {
+      }
+      if (normalizedFilePath) {
         try {
-          if (fs.statSync(normalizedFilePath, { throwIfNoEntry: false })?.isFile()) {
-            sourceBuf = fs.readFileSync(normalizedFilePath);
-          }
+          sourceRealPath = resolveSourcePath();
+          if (sourceBuf === null && sourceRealPath) sourceBuf = fs.readFileSync(sourceRealPath);
         } catch (readErr) {
           throw makeHostError(
             `Unable to read existing file '${normalizedFilePath}': ${readErr instanceof Error ? readErr.message : String(readErr)}`,
@@ -4559,9 +4601,8 @@ function createArtifactSessionHost({
       }
     } else if (normalizedFilePath) {
       try {
-        if (fs.existsSync(normalizedFilePath) && fs.statSync(normalizedFilePath).isFile()) {
-          sourceFileHash = sha256Hex(fs.readFileSync(normalizedFilePath));
-        }
+        sourceRealPath = resolveSourcePath();
+        if (sourceRealPath) sourceFileHash = sha256Hex(fs.readFileSync(sourceRealPath));
       } catch {
         // Ignore hash capture errors when caller supplies explicit initialState
       }
@@ -4576,6 +4617,7 @@ function createArtifactSessionHost({
       title: typeof title === "string" && title.trim() ? title.trim().slice(0, 200) : `Untitled ${artifactType}`,
       filePath: normalizedFilePath,
       sourceFileHash,
+      sourceRealPath,
       delimitedLayout,
       state,
       revision: 1,
@@ -4844,8 +4886,9 @@ function createArtifactSessionHost({
         payloadBuffer = Buffer.from(`${JSON.stringify(serializeSession(session), null, 2)}\n`, "utf8");
       }
       const payloadHash = sha256Hex(payloadBuffer);
-      writeBufferAtomically(targetPath, payloadBuffer, {
-        expectedHash: session.sourceFileHash, payloadHash, originalPath: session.filePath, force,
+      session.sourceRealPath = writeBufferAtomically(targetPath, payloadBuffer, {
+        expectedHash: session.sourceFileHash, payloadHash, originalPath: session.filePath,
+        sourceRealPath: session.sourceRealPath, force,
       });
       session.filePath = targetPath;
       session.sourceFileHash = payloadHash;

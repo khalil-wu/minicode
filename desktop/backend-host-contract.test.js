@@ -1497,6 +1497,159 @@ test("FE-004 unchanged CSV saves preserve a write after reading the baseline", (
   assert.equal(Buffer.from(draft.dataBase64, "base64").toString(), "draft\n");
 });
 
+const fileSymlinkOptions = { skip: process.platform === "win32" };
+
+test("FE-004 writes a CSV through its symbolic link and keeps both sessions on the same file", fileSymlinkOptions, (t) => {
+  const { dir, host, saved, open, edit } = createCsvSaveFixture(t);
+  const dataDir = path.join(dir, "data");
+  fs.mkdirSync(dataDir);
+  const target = path.join(dataDir, "original.csv");
+  const alias = path.join(dir, "alias.csv");
+  const link = path.relative(dir, target);
+  fs.writeFileSync(target, "original\n", { mode: 0o600 });
+  fs.symlinkSync(link, alias, "file");
+  const linkIno = fs.lstatSync(alias).ino;
+  const viaAlias = open(alias);
+  const direct = open(target);
+  assert.equal(viaAlias.state.sheets[0].cells.A1.value, "original");
+
+  edit(viaAlias.sessionId, "winner");
+  const receipt = host.markSaved({ sessionId: viaAlias.sessionId });
+  assert.equal(receipt.filePath, alias);
+  assert.equal(receipt.lastSavedRevision, 2);
+  assert.equal(receipt.dirty, false);
+  assert.equal(fs.readlinkSync(alias), link);
+  assert.equal(fs.lstatSync(alias).ino, linkIno);
+  assert.equal(fs.readFileSync(target, "utf8"), "winner\n");
+  assert.equal(fs.statSync(target).mode & 0o777, 0o600);
+  assert.equal(open(target).state.sheets[0].cells.A1.value, "winner");
+
+  edit(direct.sessionId, "draft");
+  const draft = host.getSession(direct.sessionId);
+  assert.throws(() => host.markSaved({ sessionId: direct.sessionId }), { code: "ERR_EXTERNAL_CONFLICT" });
+  assert.deepEqual(host.getSession(direct.sessionId), draft);
+  assert.equal(fs.readFileSync(target, "utf8"), "winner\n");
+  assert.deepEqual(saved, [viaAlias.sessionId]);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ["alias.csv", "data"]);
+  assert.deepEqual(fs.readdirSync(dataDir), ["original.csv"]);
+});
+
+for (const change of ["before save", "during staging", "after reading the baseline"]) {
+  test(`FE-004 keeps a CSV draft when a link points at a different file ${change}`, fileSymlinkOptions, (t) => {
+    const { dir, host, saved, open, edit } = createCsvSaveFixture(t);
+    const original = path.join(dir, "original.csv");
+    const other = path.join(dir, "other.csv");
+    const alias = path.join(dir, "alias.csv");
+    const baseline = "original\n";
+    fs.writeFileSync(original, baseline);
+    fs.writeFileSync(other, baseline);
+    fs.symlinkSync(original, alias, "file");
+    // The preview entry supplies its own import bytes.
+    const { sessionId } = change === "before save" ? open(alias) : host.createSession({
+      artifactType: "spreadsheet", filePath: alias, sourceBytesBase64: Buffer.from(baseline).toString("base64"),
+    });
+    edit(sessionId, "draft");
+    if (change === "after reading the baseline") edit(sessionId, "original");
+    const draft = host.getSession(sessionId);
+    const retarget = () => { fs.unlinkSync(alias); fs.symlinkSync(other, alias, "file"); };
+    const write = fs.writeFileSync;
+    let hook;
+    if (change === "before save") retarget();
+    else if (change === "during staging") {
+      hook = t.mock.method(fs, "writeFileSync", (file, ...args) => {
+        write(file, ...args);
+        if (String(file).endsWith(".tmp")) retarget();
+      });
+    } else {
+      const read = fs.readFileSync;
+      hook = t.mock.method(fs, "readFileSync", (file, ...args) => {
+        const bytes = read(file, ...args);
+        if (file === original || file === alias) retarget();
+        return bytes;
+      });
+    }
+    try {
+      assert.throws(() => host.markSaved({ sessionId }), { code: "ERR_EXTERNAL_CONFLICT" });
+    } finally {
+      hook?.mock.restore();
+    }
+    assert.equal(fs.readlinkSync(alias), other);
+    assert.equal(fs.readFileSync(original, "utf8"), baseline);
+    assert.equal(fs.readFileSync(other, "utf8"), baseline);
+    assert.deepEqual(host.getSession(sessionId), draft);
+    assert.deepEqual(saved, []);
+    assert.deepEqual(fs.readdirSync(dir).sort(), ["alias.csv", "original.csv", "other.csv"]);
+  });
+}
+
+test("FE-004 saves a CSV draft as a copy after the symbolic link target is deleted", fileSymlinkOptions, (t) => {
+  const { dir, host, saved, open, edit } = createCsvSaveFixture(t);
+  const target = path.join(dir, "original.data");
+  const alias = path.join(dir, "alias.csv");
+  const copy = path.join(dir, "copy.csv");
+  fs.writeFileSync(target, "original\n");
+  fs.symlinkSync(target, alias, "file");
+  const { sessionId } = open(alias);
+  assert.equal(host.getSession(sessionId).state.sheets[0].cells.A1.value, "original");
+  edit(sessionId, "draft");
+  const draft = host.getSession(sessionId);
+
+  fs.unlinkSync(target);
+  assert.throws(() => host.markSaved({ sessionId }), { code: "ERR_EXTERNAL_CONFLICT" });
+  assert.deepEqual(host.getSession(sessionId), draft);
+  assert.deepEqual(saved, []);
+  assert.deepEqual(fs.readdirSync(dir), ["alias.csv"]);
+
+  const receipt = host.markSaved({ sessionId, filePath: copy });
+  assert.equal(receipt.filePath, copy);
+  assert.equal(receipt.dirty, false);
+  assert.equal(fs.readlinkSync(alias), target);
+  assert.equal(fs.readFileSync(copy, "utf8"), "draft\n");
+  edit(sessionId, "next");
+  assert.equal(host.markSaved({ sessionId }).dirty, false);
+  assert.equal(fs.readFileSync(copy, "utf8"), "next\n");
+  assert.deepEqual(fs.readdirSync(dir).sort(), ["alias.csv", "copy.csv"]);
+  assert.deepEqual(saved, [sessionId, sessionId]);
+});
+
+test("FE-004 does not publish a new CSV when its directory link changes during staging", fileSymlinkOptions, (t) => {
+  const { dir, host, saved, open, edit } = createCsvSaveFixture(t);
+  const firstDir = path.join(dir, "first");
+  const secondDir = path.join(dir, "second");
+  const alias = path.join(dir, "alias");
+  const filePath = path.join(alias, "new.csv");
+  fs.mkdirSync(firstDir);
+  fs.mkdirSync(secondDir);
+  fs.symlinkSync(firstDir, alias, "dir");
+  const { sessionId } = open(filePath);
+  edit(sessionId, "draft");
+  const draft = host.getSession(sessionId);
+
+  const write = fs.writeFileSync;
+  const hook = t.mock.method(fs, "writeFileSync", (file, ...args) => {
+    write(file, ...args);
+    if (String(file).endsWith(".tmp")) {
+      assert.equal(path.dirname(file), firstDir);
+      fs.unlinkSync(alias);
+      fs.symlinkSync(secondDir, alias, "dir");
+    }
+  });
+  try {
+    assert.throws(() => host.markSaved({ sessionId }), { code: "ERR_EXTERNAL_CONFLICT" });
+  } finally {
+    hook.mock.restore();
+  }
+  assert.equal(fs.readlinkSync(alias), secondDir);
+  assert.deepEqual(host.getSession(sessionId), draft);
+  assert.deepEqual(saved, []);
+  assert.deepEqual(fs.readdirSync(firstDir), []);
+  assert.deepEqual(fs.readdirSync(secondDir), []);
+
+  assert.equal(host.markSaved({ sessionId }).filePath, filePath);
+  assert.equal(fs.readFileSync(path.join(secondDir, "new.csv"), "utf8"), "draft\n");
+  assert.deepEqual(saved, [sessionId]);
+});
+
 test("FE-004 first CSV save protects files created after open and still allows explicit force", (t) => {
   const { dir, host, saved, open } = createCsvSaveFixture(t);
   const filePath = path.join(dir, "new.csv");
