@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import datetime
 import hashlib
 import ipaddress
+import json
 import logging
 import os
 import re
@@ -1721,6 +1722,117 @@ _NO_PROXY_ENV_KEYS: tuple[str, ...] = (
     "YARN_NO_PROXY",
     "BUNDLE_NO_PROXY",
 )
+# Aligned with codex-rs/network-proxy/src/{proxy.rs:627-680,attribution.rs:14,credential_broker.rs:43-44,aws_sigv4.rs:236}.
+PROXY_ACTIVE_ENV_KEY = "CODEX_NETWORK_PROXY_ACTIVE"
+CREDENTIAL_BROKER_ACTIVE_ENV_KEY = "CODEX_NETWORK_PROXY_CREDENTIAL_BROKER_ACTIVE"
+BROKERED_CREDENTIALS_ENV_KEY = "CODEX_NETWORK_PROXY_BROKERED_CREDENTIALS"
+ALLOW_LOCAL_BINDING_ENV_KEY = "CODEX_NETWORK_ALLOW_LOCAL_BINDING"
+WINDOWS_SANDBOX_PROXY_PORTS_ENV_KEY = "CODEX_WINDOWS_SANDBOX_PROXY_PORTS"
+PROXY_ATTRIBUTION_TOKEN_ENV_KEY = "CODEX_NETWORK_PROXY_ATTRIBUTION"
+ELECTRON_GET_USE_PROXY_ENV_KEY = "ELECTRON_GET_USE_PROXY"
+NODE_USE_ENV_PROXY_ENV_KEY = "NODE_USE_ENV_PROXY"
+AWS_CA_BUNDLE_ENV_KEY = "AWS_CA_BUNDLE"
+PROXY_ENV_KEYS: tuple[str, ...] = (
+    PROXY_ACTIVE_ENV_KEY,
+    CREDENTIAL_BROKER_ACTIVE_ENV_KEY,
+    BROKERED_CREDENTIALS_ENV_KEY,
+    ALLOW_LOCAL_BINDING_ENV_KEY,
+    *((WINDOWS_SANDBOX_PROXY_PORTS_ENV_KEY,) if sys.platform == "win32" else ()),
+    PROXY_ATTRIBUTION_TOKEN_ENV_KEY,
+    ELECTRON_GET_USE_PROXY_ENV_KEY,
+    NODE_USE_ENV_PROXY_ENV_KEY,
+    *_HTTP_PROXY_ENV_KEYS,
+    *_WEBSOCKET_PROXY_ENV_KEYS,
+    *_NO_PROXY_ENV_KEYS,
+    *_ALL_PROXY_ENV_KEYS,
+    *_FTP_PROXY_ENV_KEYS,
+)
+_PROXY_ENV_KEY_SET: frozenset[str] = frozenset(PROXY_ENV_KEYS)
+
+
+def _env_key_matches(candidate: str, expected: str) -> bool:
+    """Match `codex-rs/network-proxy/src/credential_broker.rs:243-249`."""
+    if sys.platform == "win32":
+        return candidate.lower() == expected.lower()
+    return candidate == expected
+
+
+def _env_entry(env: Mapping[str, str], key: str) -> tuple[str, str] | None:
+    """Match `codex-rs/network-proxy/src/credential_broker.rs:251-255`."""
+    for candidate, value in env.items():
+        if _env_key_matches(candidate, key):
+            return candidate, value
+    return None
+
+
+def _env_value(env: Mapping[str, str], key: str) -> str | None:
+    """Match `codex-rs/network-proxy/src/credential_broker.rs:257-259`."""
+    entry = _env_entry(env, key)
+    return entry[1] if entry is not None else None
+
+
+def marked_credential_dummy_env_keys(env: Mapping[str, str]) -> list[str]:
+    """Return env keys whose current values still match brokered dummy markers.
+
+    Aligned with `codex-rs/network-proxy/src/credential_broker/environment.rs:275-284`.
+    Treats `BROKERED_CREDENTIALS_ENV_KEY` as untrusted JSON `Vec<(String, String)>`:
+    malformed payloads and keys whose values were changed are ignored.
+    """
+    raw_marker = _env_value(env, BROKERED_CREDENTIALS_ENV_KEY)
+    if not raw_marker:
+        return []
+    try:
+        parsed = json.loads(raw_marker)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(parsed, list):
+        return []
+    pairs: list[tuple[str, str]] = []
+    for item in parsed:
+        if (
+            not isinstance(item, list)
+            or len(item) != 2
+            or not isinstance(item[0], str)
+            or not isinstance(item[1], str)
+        ):
+            # Match serde_json::from_str::<Vec<(String, String)>> failing on any bad element.
+            return []
+        pairs.append((item[0], item[1]))
+    matched: list[str] = []
+    for key, dummy_value in pairs:
+        entry = _env_entry(env, key)
+        if entry is not None and entry[1] == dummy_value:
+            matched.append(entry[0])
+    return matched
+
+
+def is_managed_proxy_env_var(key: str, value: str) -> bool:
+    """Return whether `(key, value)` is managed by the network proxy.
+
+    Aligned with `codex-rs/network-proxy/src/proxy.rs:682-697`
+    (checking `AWS_CA_BUNDLE` + `CUSTOM_CA_ENV_KEYS` via
+    `certs.rs:605-611` `is_managed_mitm_ca_trust_bundle_path`).
+    """
+    if key in _PROXY_ENV_KEY_SET:
+        return True
+    if key == AWS_CA_BUNDLE_ENV_KEY or key in _CUSTOM_CA_ENV_KEYS:
+        return is_managed_mitm_ca_trust_bundle_path(value)
+    if sys.platform == "darwin":
+        return key == GIT_SSH_COMMAND_ENV_KEY and value.startswith(
+            CODEX_PROXY_GIT_SSH_COMMAND_MARKER
+        )
+    return False
+
+
+def strip_managed_proxy_env(env: dict[str, str]) -> None:
+    """Remove managed proxy vars and unchanged brokered dummy vars in place.
+
+    Aligned with `codex-rs/network-proxy/src/proxy.rs:699-705`.
+    """
+    brokered_dummy_keys = set(marked_credential_dummy_env_keys(env))
+    for key in list(env):
+        if key in brokered_dummy_keys or is_managed_proxy_env_var(key, env[key]):
+            del env[key]
 
 
 def _validate_proxy_endpoint(url: str, *, allowed_schemes: frozenset[str], label: str) -> str:
