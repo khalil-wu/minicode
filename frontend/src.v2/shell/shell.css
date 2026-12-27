@@ -783,16 +783,15 @@ html[data-theme="dark"] .workbench-empty-state {
   position: absolute;
   z-index: var(--z-content);
   inset: 0 0 0 auto;
-  width: 16px;
-  transform: translateX(8px);
+  width: 8px;
   touch-action: none;
   user-select: none;
   pointer-events: none;
 }
 .mc-sidebar-left-resize-target { position: absolute; inset: 0; display: flex; cursor: col-resize; pointer-events: none; }
-.mc-sidebar-left-resize-target::after { content: ""; position: absolute; inset: 0 0 0 50%; pointer-events: auto; }
+.mc-sidebar-left-resize-target::after { content: ""; position: absolute; inset: 0; pointer-events: auto; }
 .mc-sidebar-left-resize-handle[data-resizing] .mc-sidebar-left-resize-target { pointer-events: auto; }
-.mc-sidebar-left-resize-line { width: 1px; height: 100%; margin: auto; pointer-events: none; opacity: 0; background: linear-gradient(to bottom, transparent, color-mix(in oklab, var(--text-primary) 25%, transparent), transparent); }
+.mc-sidebar-left-resize-line { width: 1px; height: 100%; margin: 0 0 0 auto; pointer-events: none; opacity: 0; background: linear-gradient(to bottom, transparent, color-mix(in oklab, var(--text-primary) 25%, transparent), transparent); }
 .mc-sidebar-left-resize-handle[data-indicator="inset-solid"] .mc-sidebar-left-resize-line { height: auto; align-self: stretch; margin-block: 1rem; background: var(--border-strong); }
 .mc-sidebar-left-resize-handle:hover .mc-sidebar-left-resize-line,
 .mc-sidebar-left-resize-handle[data-resizing] .mc-sidebar-left-resize-line { opacity: 1; }
