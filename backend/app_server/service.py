@@ -15326,7 +15326,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if not isinstance(enabled, bool):
             raise JsonRpcError(INVALID_PARAMS, "enabled must be a boolean")
 
-        settings_file = skills_api_service.SETTINGS_FILE
+        settings_file = skills_api_service._settings_file()
         settings_root = settings_file.parent
 
         if has_path:
