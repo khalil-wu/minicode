@@ -99,21 +99,27 @@ def truncate_output_to_token_budget(
     text: str,
     max_output_tokens: int,
 ) -> tuple[str, int, bool]:
-    """Truncate output to an approximate token budget preserving head and tail."""
+    """Truncate output to an approximate token budget preserving head and tail.
+
+    Matches codex-rs/utils/string/src/truncate.rs (plan_token_truncation and
+    assemble_truncated_output): split the byte budget evenly across UTF-8
+    boundaries, compute omitted tokens from (len - max_bytes), and assemble
+    prefix + marker + suffix with no surrounding newlines.
+    """
     original_tokens = approx_token_count(text)
     budget_tokens = max(1, int(max_output_tokens))
     if original_tokens <= budget_tokens:
         return text, original_tokens, False
-    # Codex ~4 bytes/token budget split evenly between head and tail.
     budget_bytes = budget_tokens * 4
     encoded = text.encode("utf-8")
     if len(encoded) <= budget_bytes:
         return text, original_tokens, False
-    half = max(1, budget_bytes // 2)
-    head = encoded[:half].decode("utf-8", errors="ignore")
-    tail = encoded[-half:].decode("utf-8", errors="ignore")
-    omitted_tokens = max(1, original_tokens - approx_token_count(head) - approx_token_count(tail))
-    truncated = f"{head}\n…{omitted_tokens} tokens truncated…\n{tail}"
+    left_budget = budget_bytes // 2
+    right_budget = budget_bytes - left_budget
+    head = encoded[:left_budget].decode("utf-8", errors="ignore")
+    tail = encoded[-right_budget:].decode("utf-8", errors="ignore") if right_budget else ""
+    omitted_tokens = max(1, (len(encoded) - budget_bytes + 3) // 4)
+    truncated = f"{head}…{omitted_tokens} tokens truncated…{tail}"
     return truncated, original_tokens, True
 
 
