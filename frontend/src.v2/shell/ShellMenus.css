@@ -1,5 +1,7 @@
-/* 946952.edf0b1fbea, rail dropdown and profile popover. The native
-   sidebar and profile both occupy 57 spacing units in the 09/10 captures.
+/* 946952.edf0b1fbea, rail dropdown and profile popover.
+   Profile (embeddedMenu@1523269) uses railMenu (w-57 = 228px).
+   Rail More/Explore menu (eB@1469882) uses contentWidth="sidebar"
+   (182679.127b0c668f.js@1142794: min-w-[172px] max-w-[240px], no fixed width).
    G6yb (182679.127b0c668f) gives rows rounded-xl and single-line spacing.
    Leave the thread overflow and contextual menus on their own surfaces. */
 .context-menu-surface.mc-chat-actions-menu { min-width: min(220px, calc(100vw - 16px)); }
@@ -27,7 +29,6 @@
   corner-shape: var(--codex-corner-shape);
 }
 .context-menu-surface.mc-rail-explore-menu {
-  width: min(228px, calc(100vw - 16px));
   min-width: min(172px, calc(100vw - 16px));
   max-width: 240px;
   --menu-background-color: var(--codex-surface-elevated-secondary);

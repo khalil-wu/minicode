@@ -180,8 +180,13 @@ it("applies outer .5px ring in light mode and inset .5px ring in dark mode to .m
   document.body.appendChild(exploreMenu);
   try {
     document.documentElement.removeAttribute("data-theme");
-    expect(getComputedStyle(exploreMenu).boxShadow).toBe("0 0 0 .5px var(--codex-border-default), 0 8px 16px -4px #0000001f");
-    expect(getComputedStyle(exploreMenu).getPropertyValue("--menu-shadow").trim()).toBe("0 0 0 .5px var(--codex-border-default),0 8px 16px -4px #0000001f");
+    const lightStyle = getComputedStyle(exploreMenu);
+    expect(lightStyle.boxShadow).toBe("0 0 0 .5px var(--codex-border-default), 0 8px 16px -4px #0000001f");
+    expect(lightStyle.getPropertyValue("--menu-shadow").trim()).toBe("0 0 0 .5px var(--codex-border-default),0 8px 16px -4px #0000001f");
+    // 946952.edf0b1fbea.js@1469882 uses contentWidth="sidebar" (182679@1142794: min-w-[172px] max-w-[240px]), no fixed 228px width.
+    expect(lightStyle.width).toBe("auto");
+    expect(lightStyle.minWidth).toBe("min(172px, calc(100vw - 16px))");
+    expect(lightStyle.maxWidth).toBe("240px");
 
     document.documentElement.setAttribute("data-theme", "dark");
     expect(getComputedStyle(exploreMenu).boxShadow).toBe("inset 0 0 0 .5px var(--codex-border-default), 0 8px 16px -4px #0000001f");
