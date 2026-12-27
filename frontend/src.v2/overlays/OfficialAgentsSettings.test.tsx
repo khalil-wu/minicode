@@ -1237,3 +1237,39 @@ it("sanitizes malformed non-empty connection objects missing nested runtime/auth
   await waitFor(() => expect(writes()).toHaveLength(2));
   expect(await screen.findByRole("button", { name: "Bad Nested Updated", exact: true })).toBeTruthy();
 });
+
+it("sanitizes malformed providers entries missing non-empty string id or name while keeping valid providers", async () => {
+  const onProvidersOnlyValid = [
+    null,
+    "not-an-object",
+    42,
+    [],
+    { id: "missing-name" },
+    { name: "Missing Id" },
+    { id: "   ", name: "Blank Id" },
+    { id: "blank-name", name: "   " },
+    { id: 123, name: "Numeric Id" },
+    { id: "numeric-name", name: 456 },
+    { id: "valid-official", name: "Valid Official", login_mode: "browser" },
+  ];
+  fixture.fetch.mockResolvedValueOnce(response({ providers: onProvidersOnlyValid, connections: [] }));
+  const view = render(<OfficialAgentsSettings active />);
+  await screen.findByText("尚未添加官方智能体账号。");
+  const addSelect = screen.getByRole("button", { name: /^添加官方智能体账号，/ });
+  expect(addSelect).toHaveProperty("disabled", false);
+  fireEvent.click(addSelect);
+  const options = screen.getAllByRole("option").filter((el) => el.getAttribute("aria-disabled") !== "true" && !el.hasAttribute("disabled"));
+  expect(options.map((el) => el.querySelector(".mc-select-option-label")?.textContent ?? el.textContent)).toEqual(["Valid Official"]);
+  expect(screen.queryByRole("option", { name: /Missing Id|Blank Id|Numeric Id/ })).toBeNull();
+  fireEvent.keyDown(document.activeElement || addSelect, { key: "Escape" });
+
+  // When every entry is malformed, the add-account selector stays disabled
+  fixture.fetch.mockResolvedValueOnce(response({
+    providers: [null, [], { id: "no-name" }, { id: " ", name: "blank" }],
+    connections: [],
+  }));
+  view.rerender(<OfficialAgentsSettings active={false} />);
+  view.rerender(<OfficialAgentsSettings active />);
+  await waitFor(() => expect(fixture.fetch).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(screen.getByRole("button", { name: /^添加官方智能体账号，/ })).toHaveProperty("disabled", true));
+});
