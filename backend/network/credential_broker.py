@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import datetime
 import hashlib
 import ipaddress
+import logging
 import os
 import re
 import secrets
@@ -41,6 +42,7 @@ _BUILTIN_CREDENTIAL_HOSTS: dict[str, tuple[str, ...]] = {
 }
 
 _ALLOWED_CONNECT_PORTS: frozenset[int] = frozenset({443})
+_logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -354,10 +356,30 @@ _PEM_CERT_BLOCK_RE = re.compile(
     rb"-----BEGIN (TRUSTED )?CERTIFICATE-----\s*([A-Za-z0-9+/=\s]+?)\s*-----END (TRUSTED )?CERTIFICATE-----"
 )
 _SSL_CERT_DIR_ENV_KEY = "SSL_CERT_DIR"
+_MANAGED_MITM_CA_DIR = "proxy"
+_MANAGED_MITM_EXTERNAL_CA_DIR = "external"
 _MANAGED_MITM_CA_TRUST_BUNDLE_PREFIX = "ca-bundle"
 _EPHEMERAL_PROXY_CA_BUNDLE_PREFIX = "minicode-proxy-ca-"
 _ACTIVE_GENERATED_TRUST_BUNDLE_PATHS: set[str] = set()
 _GENERATED_TRUST_BUNDLE_LOCK = threading.Lock()
+
+
+def _managed_ca_dir() -> str:
+    """Match `codex-rs/network-proxy/src/certs.rs:303-307` (`find_codex_home().join("proxy")`)."""
+    codex_home_env = str(os.environ.get("CODEX_HOME") or "").strip()
+    if codex_home_env:
+        if not os.path.isdir(codex_home_env):
+            return ""
+        try:
+            codex_home = os.path.realpath(codex_home_env)
+        except OSError:
+            return ""
+    else:
+        home_dir = os.path.expanduser("~")
+        if not home_dir or home_dir == "~":
+            return ""
+        codex_home = os.path.join(home_dir, ".codex")
+    return os.path.join(codex_home, _MANAGED_MITM_CA_DIR)
 
 
 def _is_generated_managed_ca_artifact_path(path: str, proxy_dir: str, prefix: str) -> bool:
@@ -392,6 +414,29 @@ def _is_generated_trust_bundle_path(path: str, proxy_dir: str) -> bool:
     )
 
 
+def is_managed_mitm_ca_trust_bundle_path(path: str) -> bool:
+    """Return whether `path` points at a current managed MITM CA trust bundle.
+
+    Aligned with `codex-rs/network-proxy/src/certs.rs:605-611`, plus active
+    in-process ephemeral proxy CA bundle tracking.
+    """
+    if not path:
+        return False
+    try:
+        resolved_path = os.path.realpath(path)
+    except OSError:
+        resolved_path = path
+    with _GENERATED_TRUST_BUNDLE_LOCK:
+        if resolved_path in _ACTIVE_GENERATED_TRUST_BUNDLE_PATHS:
+            return True
+    proxy_dir = _managed_ca_dir()
+    if not proxy_dir:
+        return False
+    return _is_generated_trust_bundle_path(path, proxy_dir) or _is_generated_trust_bundle_path(
+        path, os.path.join(proxy_dir, _MANAGED_MITM_EXTERNAL_CA_DIR)
+    )
+
+
 def _is_current_generated_trust_bundle_path(
     path: str,
     *,
@@ -402,13 +447,8 @@ def _is_current_generated_trust_bundle_path(
     """Match `codex-rs/network-proxy/src/certs.rs:542-573` plus active ephemeral CA tracking."""
     if not path:
         return False
-    try:
-        resolved_path = os.path.realpath(path)
-    except OSError:
-        resolved_path = path
-    with _GENERATED_TRUST_BUNDLE_LOCK:
-        if resolved_path in _ACTIVE_GENERATED_TRUST_BUNDLE_PATHS:
-            return True
+    if is_managed_mitm_ca_trust_bundle_path(path):
+        return True
     if trust_bundle_dir and _is_generated_trust_bundle_path(path, trust_bundle_dir):
         return True
     proxy_dir = os.path.dirname(managed_ca_cert_path) if managed_ca_cert_path else ""
@@ -619,6 +659,13 @@ def _read_system_ca_bundle_bytes(
             continue
         if managed_ca_real and resolved_path == managed_ca_real:
             continue
+        if _is_current_generated_trust_bundle_path(
+            path,
+            managed_ca_cert_path=managed_ca_cert_path,
+            trust_bundle_dir=trust_bundle_dir,
+            managed_ca_pem=managed_ca_pem,
+        ):
+            continue
         if resolved_path in seen_paths:
             continue
         seen_paths.add(resolved_path)
@@ -633,6 +680,48 @@ def _read_system_ca_bundle_bytes(
             seen_certs.add(cert_der)
             out_chunks.append(normalized_pem)
     return b"".join(out_chunks)
+
+
+def _build_upstream_tls_ssl_context(
+    *,
+    managed_ca_pem: bytes = b"",
+    managed_ca_cert_path: str = "",
+    trust_bundle_dir: str = "",
+) -> ssl.SSLContext:
+    """Build a MITM upstream TLS client context from platform + startup CAs.
+
+    Aligned with `codex-rs/network-proxy/src/certs.rs:354-391`
+    (`upstream_tls_root_store_for_cert_path`): excludes the managed/ephemeral
+    MITM CA certificate and any current generated trust bundle path, and starts
+    from an empty trust store so empty root sets fail closed instead of falling
+    back to `SSL_CERT_FILE`.
+    """
+    system_pem = _read_system_ca_bundle_bytes(
+        managed_ca_pem=managed_ca_pem,
+        managed_ca_cert_path=managed_ca_cert_path,
+        trust_bundle_dir=trust_bundle_dir,
+    )
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = True
+    ctx.verify_mode = ssl.CERT_REQUIRED
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    if not system_pem:
+        return ctx
+    try:
+        ctx.load_verify_locations(cadata=system_pem.decode("ascii"))
+    except ssl.SSLError:
+        ignored = 0
+        for _cert_der, normalized_pem in _extract_pem_cert_blocks(system_pem):
+            try:
+                ctx.load_verify_locations(cadata=normalized_pem.decode("ascii"))
+            except ssl.SSLError:
+                ignored += 1
+        if ignored > 0:
+            _logger.warning(
+                "ignored %d invalid platform or startup root(s) for MITM upstream TLS",
+                ignored,
+            )
+    return ctx
 
 
 class _EphemeralProxyCA:
@@ -948,6 +1037,7 @@ class CredentialMaskingHttpProxy:
         self._open_non_credential_hosts = bool(open_non_credential_hosts)
         self._enable_https_mitm = bool(enable_https_mitm)
         self._upstream_ssl_context = upstream_ssl_context
+        self._default_upstream_ssl_context: ssl.SSLContext | None = None
         self._mitm_ca: _EphemeralProxyCA | None = None
         self._server: asyncio.AbstractServer | None = None
         self._audit: list[dict[str, Any]] = []
@@ -1063,11 +1153,18 @@ class CredentialMaskingHttpProxy:
         if not pinned_ip:
             raise OSError("Missing validated pinned IP for upstream connection")
 
-        upstream_ssl = (
-            (self._upstream_ssl_context or ssl.create_default_context())
-            if use_tls
-            else None
-        )
+        if use_tls:
+            upstream_ssl = self._upstream_ssl_context
+            if upstream_ssl is None:
+                if self._default_upstream_ssl_context is None:
+                    self._default_upstream_ssl_context = _build_upstream_tls_ssl_context(
+                        managed_ca_pem=(
+                            self._mitm_ca._ca_pem if self._mitm_ca is not None else b""
+                        ),
+                    )
+                upstream_ssl = self._default_upstream_ssl_context
+        else:
+            upstream_ssl = None
         upstream_reader, upstream_writer = await asyncio.wait_for(
             asyncio.open_connection(
                 host=pinned_ip,
@@ -1339,6 +1436,10 @@ class CredentialMaskingHttpProxy:
         if self._enable_https_mitm and self._mitm_ca is None and self._broker.all_allowed_hosts:
             self._mitm_ca = _EphemeralProxyCA()
         try:
+            if self._upstream_ssl_context is None and self._default_upstream_ssl_context is None:
+                self._default_upstream_ssl_context = _build_upstream_tls_ssl_context(
+                    managed_ca_pem=self._mitm_ca._ca_pem if self._mitm_ca is not None else b"",
+                )
             self._server = await asyncio.start_server(
                 self._handle_client, self._host, self._requested_port
             )
@@ -1349,6 +1450,7 @@ class CredentialMaskingHttpProxy:
             server = self._server
             self._server = None
             self._bound_port = 0
+            self._default_upstream_ssl_context = None
             ca = self._mitm_ca
             self._mitm_ca = None
             if ca is not None:
@@ -1364,6 +1466,7 @@ class CredentialMaskingHttpProxy:
             await self._server.wait_closed()
             self._server = None
         self._bound_port = 0
+        self._default_upstream_ssl_context = None
         if self._mitm_ca is not None:
             self._mitm_ca.close()
             self._mitm_ca = None
