@@ -758,8 +758,18 @@ def test_w10app07_latex_scripts_and_codex_app_tools_latex_end_to_end(tmp_path):
         assert "escapes workspaceRoot" in symlink_escape["result"]["content"][0]["text"]
         assert not (outside_dir / "pwn").exists()
     finally:
-        proc.stdin.close()
-        proc.wait(timeout=10)
+        if proc.stdin and not proc.stdin.closed:
+            proc.stdin.close()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+        finally:
+            if proc.stdout and not proc.stdout.closed:
+                proc.stdout.close()
+            if proc.stderr and not proc.stderr.closed:
+                proc.stderr.close()
 
     # Omitting BOTH workspaceRoot and MINICODE_WORKSPACE_ROOT fails closed
     no_root_env = {k: v for k, v in env.items() if k != "MINICODE_WORKSPACE_ROOT"}
