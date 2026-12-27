@@ -1,6 +1,7 @@
 import { createRoot } from "react-dom/client";
 import { ShieldAlert, ShieldCheck, X } from "../lib/icons";
 import { useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { AppLanguageBridge, useI18n } from "../i18n";
 import "./FolderTrustDialog.css";
 
@@ -18,6 +19,7 @@ export function FolderTrustDialog({
 }: FolderTrustDialogOptions & { onDecision: (decision: FolderTrustDecision) => void }) {
   const { locale } = useI18n();
   const focusRef = useFocusTrap(true);
+  useWorkbenchFocusGuard(true);
   const isEn = locale === "en-US";
 
   return (

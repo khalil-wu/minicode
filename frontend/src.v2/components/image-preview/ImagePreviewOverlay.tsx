@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useEscapeKey, useFocusTrap } from "../../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../../hooks/useWorkbenchFocusGuard";
 import { imagePreviewAllowsKeyboardNavigation } from "../../lib/image-preview-zoom";
 import { useImagePreviewI18n } from "./image-preview-i18n";
 import { openPreviewItemInSidePanel } from "./image-preview-composer-bridge";
@@ -35,6 +36,7 @@ export function ImagePreviewOverlay() {
   const isEditing = editingMode !== "view";
 
   const dialogRef = useFocusTrap(isVisible);
+  useWorkbenchFocusGuard(isVisible);
 
   useEscapeKey(
     () => {

@@ -11,6 +11,7 @@ import { createPortal } from "react-dom";
 import { useAppStore } from "../../stores";
 import { useImagePreviewI18n } from "./image-preview-i18n";
 import { isImeComposingEvent, useEscapeKey, useFocusTrap } from "../../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../../hooks/useWorkbenchFocusGuard";
 import { pushToast } from "../../overlays/ToastContainer";
 import {
   ArrowShapeIcon,
@@ -861,6 +862,7 @@ export function ImageMarkupEditor({
   }, [onCancel]);
 
   const discardDialogRef = useFocusTrap(confirmingDiscard);
+  useWorkbenchFocusGuard(confirmingDiscard);
   useEscapeKey(handleKeepEditing, confirmingDiscard, discardDialogRef);
 
   const handleSave = async () => {
