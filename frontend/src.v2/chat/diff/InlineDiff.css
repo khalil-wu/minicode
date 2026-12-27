@@ -130,5 +130,3 @@ html[data-diff-marker-style="color"] :is(.inline-diff-line-added, .inline-diff-l
 .inline-diff-file-title:hover { color: var(--text-primary); background: var(--surface-soft); }
 .inline-diff-file-title > svg { flex: 0 0 auto; }
 .inline-diff-file-title > span { min-width: 0; overflow-wrap: anywhere; }
-
-.inline-diff-line-header { color: var(--accent-primary); }

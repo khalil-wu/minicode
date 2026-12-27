@@ -3,6 +3,25 @@ import { ArrowDown, ArrowUp, Search, X } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { parseDelimitedTable } from "./file-viewer-extras";
 
+const DECIMAL_NUMBER_STRING_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+
+// Match host/client parseDecimalNumberString and delimited import semantics:
+// only exact (unpadded), finite decimal/scientific strings sort numerically;
+// JS radixes ("0x10", "0b10", "0o10"), Infinity/NaN, formulas, and whitespace-padded
+// or whitespace-only cells remain text.
+function parseDecimalNumberString(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!DECIMAL_NUMBER_STRING_RE.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function parseCsvNumericCell(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (trimmed === "" || trimmed.startsWith("=") || trimmed !== raw) return null;
+  return parseDecimalNumberString(trimmed);
+}
+
 export function FileViewerCsvPreview({
   content,
   delimiter,
@@ -30,9 +49,9 @@ export function FileViewerCsvPreview({
     return [...filtered].sort((left, right) => {
       const a = left[sortColumn] ?? "";
       const b = right[sortColumn] ?? "";
-      const numA = Number(a);
-      const numB = Number(b);
-      if (a !== "" && b !== "" && !Number.isNaN(numA) && !Number.isNaN(numB)) {
+      const numA = parseCsvNumericCell(a);
+      const numB = parseCsvNumericCell(b);
+      if (numA !== null && numB !== null) {
         return (numA - numB) * dir;
       }
       return a.localeCompare(b) * dir;

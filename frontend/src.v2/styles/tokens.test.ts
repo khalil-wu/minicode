@@ -184,7 +184,7 @@ it("defines --theme-variant matching upstream a22ebfba2edf.css across root, dark
   }
 });
 
-it("aligns --alpha-30, --scrollbar-color, and --color-border-strong across root, dark, light, and nested theme boundaries", () => {
+it("aligns --alpha-30, --scrollbar-color, --color-border-subtle, and --color-border-strong across root, dark, light, and nested theme boundaries", () => {
   const tokensCss = readFileSync(resolve(__dirname, "./tokens.css"), "utf8");
   const styleEl = document.createElement("style");
   styleEl.textContent = tokensCss;
@@ -203,23 +203,27 @@ it("aligns --alpha-30, --scrollbar-color, and --color-border-strong across root,
     const rootStyle = getComputedStyle(document.documentElement);
     expect(rootStyle.getPropertyValue("--alpha-30").trim()).toBe("#ffffff4d");
     expect(rootStyle.getPropertyValue("--scrollbar-color").trim()).toBe("var(--alpha-30)");
+    expect(rootStyle.getPropertyValue("--color-border-subtle").trim().replace(/\s*,\s*/g, ", ")).toBe("rgba(255, 255, 255, 0.042)");
     expect(rootStyle.getPropertyValue("--color-border-strong").trim().replace(/\s*,\s*/g, ", ")).toBe("rgba(255, 255, 255, 0.156)");
 
     document.documentElement.setAttribute("data-theme", "dark");
     const darkStyle = getComputedStyle(document.documentElement);
     expect(darkStyle.getPropertyValue("--alpha-30").trim()).toBe("#ffffff4d");
     expect(darkStyle.getPropertyValue("--scrollbar-color").trim()).toBe("var(--alpha-30)");
+    expect(darkStyle.getPropertyValue("--color-border-subtle").trim().replace(/\s*,\s*/g, ", ")).toBe("rgba(255, 255, 255, 0.042)");
     expect(darkStyle.getPropertyValue("--color-border-strong").trim().replace(/\s*,\s*/g, ", ")).toBe("rgba(255, 255, 255, 0.156)");
 
     document.documentElement.setAttribute("data-theme", "light");
     const lightStyle = getComputedStyle(lightHost);
     expect(lightStyle.getPropertyValue("--alpha-30").trim()).toBe("#0d0d0d4d");
     expect(lightStyle.getPropertyValue("--scrollbar-color").trim()).toBe("var(--alpha-30)");
+    expect(lightStyle.getPropertyValue("--color-border-subtle").trim().replace(/\s*,\s*/g, ", ")).toBe("rgba(26, 28, 31, 0.049)");
     expect(lightStyle.getPropertyValue("--color-border-strong").trim().replace(/\s*,\s*/g, ", ")).toBe("rgba(26, 28, 31, 0.117)");
 
     const nestedDarkStyle = getComputedStyle(nestedDark);
     expect(nestedDarkStyle.getPropertyValue("--alpha-30").trim()).toBe("#ffffff4d");
     expect(nestedDarkStyle.getPropertyValue("--scrollbar-color").trim()).toBe("var(--alpha-30)");
+    expect(nestedDarkStyle.getPropertyValue("--color-border-subtle").trim().replace(/\s*,\s*/g, ", ")).toBe("rgba(255, 255, 255, 0.042)");
     expect(nestedDarkStyle.getPropertyValue("--color-border-strong").trim().replace(/\s*,\s*/g, ", ")).toBe("rgba(255, 255, 255, 0.156)");
   } finally {
     if (prevRootTheme === null) document.documentElement.removeAttribute("data-theme");
@@ -280,4 +284,33 @@ it("aligns ModelPickerMenu .composer-model-view-panel padding to upstream 4px an
   });
   expect(panelDecls.some((d) => d.selector.includes('data-panel="simple"'))).toBe(false);
   expect(panelDecls).toContainEqual({ selector: ".composer-model-view-panel", prop: "padding", value: "4px" });
+});
+
+it("aligns ModelPickerMenu .composer-effort-control (.SimpleView-ZBgvlc) and .composer-model-list-motion (.ModelListMotion-iyH7rX)", async () => {
+  const postcss = (await import("postcss")).default;
+  const composerCss = readFileSync(resolve(__dirname, "../composer/composer.css"), "utf8");
+  const root = postcss.parse(composerCss);
+  const declsFor = (selector: string) => {
+    const out: Record<string, string> = {};
+    root.walkRules((rule) => {
+      if (rule.selector.trim() !== selector) return;
+      rule.walkDecls((decl) => { out[decl.prop] = decl.value.trim(); });
+    });
+    return out;
+  };
+  expect(declsFor(".composer-effort-control")).toMatchObject({
+    "box-sizing": "border-box",
+    display: "grid",
+    "align-items": "center",
+    "min-height": "36px",
+    "padding-block": "4px",
+  });
+  expect(declsFor(".composer-effort-control:not(:empty)")).toMatchObject({
+    "min-height": "calc(var(--spacing-1, 4px) * 10)",
+  });
+  expect(declsFor(".composer-model-list-motion")).toMatchObject({
+    "margin-block-end": "-4px",
+    "margin-inline": "-4px",
+  });
+  expect(declsFor(".composer-model-options")["margin-block-end"]).toBeUndefined();
 });

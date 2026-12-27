@@ -1821,7 +1821,7 @@ test("frozenGuests WeakMap retains debugger while frozen, detaches on active, re
   assert.equal(g2.isAttached(), true);
 });
 
-test("sandbox-services handles setGuestLifecycle release/destroy/concurrency races, Electron 43 console-message objects, legacy will-redirect isMainFrame, and blocked diagnostics", async () => {
+test("sandbox-services handles setGuestLifecycle release/destroy/concurrency races, Electron 43 console-message objects, Electron 43 will-redirect event.isMainFrame, and blocked diagnostics", async () => {
   const { createSandboxServices } = require("./sandbox-services");
   const byPartition = new Map();
   const session = {
@@ -1921,7 +1921,7 @@ test("sandbox-services handles setGuestLifecycle release/destroy/concurrency rac
   assert.deepEqual(await pOldFreeze, { ok: true, state: "active" });
   assert.equal(g3.isAttached(), false, "stale freeze finishing after active must not retain debugger");
 
-  // 4) Diagnostics: Electron 43 single-arg console-message object, legacy positional args ignored, popup-blocked, download-blocked, navigation-blocked, legacy will-redirect isMainFrame.
+  // 4) Diagnostics: Electron 43 single-arg console-message object, legacy positional args ignored, popup-blocked, download-blocked, navigation-blocked, Electron 43 will-redirect event.isMainFrame.
   g3.guest.emit("console-message", { level: "warning", message: "modern-msg", lineNumber: 42, sourceId: "widget.js" });
   g3.guest.emit("console-message", { level: "error", message: "modern-err", lineNumber: 43, sourceId: "widget.js" });
   g3.guest.emit("console-message", { level: "info", message: "ignored-info", lineNumber: 44, sourceId: "widget.js" });
@@ -1940,8 +1940,14 @@ test("sandbox-services handles setGuestLifecycle release/destroy/concurrency rac
   g3.guest.emit("will-navigate", { preventDefault() { navPrevented = true; } }, "https://evil.example/nav");
   assert.equal(navPrevented, true);
   let redirPrevented = false;
-  g3.guest.emit("will-redirect", { preventDefault() { redirPrevented = true; } }, "https://evil.example/redir", false, true);
+  g3.guest.emit("will-redirect", { url: "https://evil.example/redir", isMainFrame: true, preventDefault() { redirPrevented = true; } }, "https://evil.example/redir");
   assert.equal(redirPrevented, true);
+  let subRedirPrevented = false;
+  g3.guest.emit("will-redirect", { url: "file:///etc/passwd", isMainFrame: false, preventDefault() { subRedirPrevented = true; } }, "file:///etc/passwd", false, true);
+  assert.equal(subRedirPrevented, true);
+  let legacyMainIgnored = false;
+  g3.guest.emit("will-redirect", { url: "https://sub.example/ok", preventDefault() { legacyMainIgnored = true; } }, "https://sub.example/ok", false, true);
+  assert.equal(legacyMainIgnored, false, "legacy 4th-arg isMainFrame must not override Electron 43 event.isMainFrame");
 
   const diags = services.visualizations.getDiagnostics(owner.id, g3.viz.id);
   assert.ok(diags.some(d => d.type === "console" && d.level === "warning" && d.message === "modern-msg" && d.line === 42 && d.sourceId === "widget.js"));
@@ -1952,6 +1958,7 @@ test("sandbox-services handles setGuestLifecycle release/destroy/concurrency rac
   assert.ok(diags.some(d => d.type === "download-blocked" && d.url === "https://evil.example/file.zip"));
   assert.ok(diags.some(d => d.type === "navigation-blocked" && d.isMainFrame === true && d.url === "https://evil.example/nav"));
   assert.ok(diags.some(d => d.type === "redirect-blocked" && d.isMainFrame === true && d.url === "https://evil.example/redir"));
+  assert.ok(diags.some(d => d.type === "redirect-blocked" && d.isMainFrame === false && d.url === "file:///etc/passwd"));
 });
 
 test("sandbox-services separates 50-message console warning/error cap from recordDiagnostic cap and logs console_limit_reached once per webview", () => {
@@ -2185,4 +2192,127 @@ test("visualization local-network permission is strictly opt-in for local-networ
   // Offline (disableNetwork: true) local-network-visualization-* denies local-network permission.
   assert.equal(localNetOffline.chk(localNetOffline.guest, "local-network", localNetOffline.viz.origin), false);
   assert.equal(localNetOffline.req(localNetOffline.guest, "local-network", localNetOffline.viz.src), false);
+});
+
+test("visualization onBeforeRequest and subframe navigation allow private LAN only for opt-in local-network-visualization-* while keeping loopback and standard sandboxes default-deny", () => {
+  const { createSandboxServices } = require("./sandbox-services");
+  const sessions = new Map();
+  const session = {
+    fromPartition(partition) {
+      if (sessions.has(partition)) return sessions.get(partition);
+      const s = {
+        partition,
+        beforeRequest: null,
+        on() {},
+        removeListener() {},
+        protocol: { handle() {}, unhandle() {} },
+        webRequest: { onBeforeRequest(fn) { s.beforeRequest = fn; } },
+        setPermissionCheckHandler() {},
+        setPermissionRequestHandler() {},
+        clearStorageData: async () => {},
+        clearCache: async () => {},
+      };
+      sessions.set(partition, s);
+      return s;
+    },
+  };
+  const services = createSandboxServices({
+    session,
+    ipcMain: { on() {} },
+    logger() {},
+    getManagedBlockedHosts: () => new Set(["blocked.local", "192.168.1.99"]),
+  });
+  const owner = new EventEmitter();
+  owner.id = 941;
+  owner.isDestroyed = () => false;
+  services.attachOwner(owner);
+
+  const attachViz = (sandboxId, initId, instanceId, guestId, extra = {}) => {
+    const viz = services.visualizations.prepare(owner.id, {
+      sandboxId,
+      initId,
+      scopeId: `scope-${initId}`,
+      locale: "en-US",
+      ...extra,
+    });
+    const prefs = {};
+    owner.emit("will-attach-webview", { preventDefault() { assert.fail("unexpected preventDefault"); } }, prefs, {
+      src: viz.src, partition: viz.partition, instanceId,
+    });
+    const guest = Object.assign(new EventEmitter(), {
+      id: guestId,
+      viewInstanceId: instanceId,
+      session: prefs.session,
+      getURL: () => viz.src,
+      isDestroyed: () => false,
+      setWindowOpenHandler() {},
+    });
+    owner.emit("did-attach-webview", {}, guest);
+    const checkReq = (url, resourceType = "xhr", webContentsId = guest.id) => {
+      let result = null;
+      prefs.session.beforeRequest({ url, resourceType, webContentsId }, res => { result = res; });
+      return result;
+    };
+    const isSubframeBlocked = (eventName, url) => {
+      let prevented = false;
+      guest.emit(eventName, { isMainFrame: false, url, preventDefault() { prevented = true; } }, url);
+      return prevented;
+    };
+    return { viz, guest, session: prefs.session, checkReq, isSubframeBlocked };
+  };
+
+  const ordinary = attachViz("visualization-eeee000000000001", "init-lan-ord", 501, 5001);
+  const localNet = attachViz("local-network-visualization-eeee000000000002", "init-lan-ok", 502, 5002);
+  const localNetOffline = attachViz("local-network-visualization-eeee000000000003", "init-lan-off", 503, 5003, { disableNetwork: true });
+  const localNetRestricted = attachViz("local-network-visualization-eeee000000000004", "init-lan-allowlist", 504, 5004, {
+    allowedDomains: ["https://allowed.example", "http://192.168.1.50"],
+  });
+
+  // Standard visualization-* remains strictly default-deny for both private LAN and loopback.
+  for (const url of [
+    "http://192.168.1.50/api",
+    "ws://192.168.1.50/ws",
+    "http://printer.local/status",
+    "http://127.0.0.1:8000/api",
+    "http://[::1]:8000/api",
+    "http://[::ffff:127.0.0.1]:8000/api",
+  ]) {
+    assert.deepEqual(ordinary.checkReq(url), { cancel: true }, `ordinary must block ${url}`);
+  }
+  assert.equal(ordinary.isSubframeBlocked("will-frame-navigate", "http://192.168.1.50/embed"), true);
+  assert.equal(ordinary.isSubframeBlocked("will-redirect", "http://192.168.1.50/redir"), true);
+
+  // Opt-in local-network-visualization-* allows private LAN hosts only (still blocking loopback and managed-blocked hosts).
+  assert.deepEqual(localNet.checkReq("http://192.168.1.50/api"), { cancel: false });
+  assert.deepEqual(localNet.checkReq("ws://192.168.1.50/ws", "webSocket"), { cancel: false });
+  assert.deepEqual(localNet.checkReq("http://printer.local/status"), { cancel: false });
+  assert.equal(localNet.isSubframeBlocked("will-frame-navigate", "http://192.168.1.50/embed"), false);
+  assert.equal(localNet.isSubframeBlocked("will-redirect", "http://192.168.1.50/redir"), false);
+
+  for (const blockedUrl of [
+    "http://127.0.0.1:8000/api",
+    "http://[::1]:8000/api",
+    "http://[::ffff:127.0.0.1]:8000/api",
+    "http://localhost:3000/api",
+    "http://blocked.local/api",
+    "http://192.168.1.99/admin",
+  ]) {
+    assert.deepEqual(localNet.checkReq(blockedUrl), { cancel: true }, `localNet must still block ${blockedUrl}`);
+  }
+  assert.equal(localNet.isSubframeBlocked("will-frame-navigate", "http://127.0.0.1:8000/embed"), true);
+  assert.equal(localNet.isSubframeBlocked("will-redirect", "http://127.0.0.1:8000/redir"), true);
+  assert.equal(localNet.isSubframeBlocked("will-frame-navigate", "http://blocked.local/embed"), true);
+
+  // Unbound guest webContentsId on a local-network-visualization-* partition is denied.
+  assert.deepEqual(localNet.checkReq("http://192.168.1.50/api", "xhr", 99999), { cancel: true });
+
+  // Offline mode (disableNetwork: true) denies private LAN even for local-network-visualization-*.
+  assert.deepEqual(localNetOffline.checkReq("http://192.168.1.50/api"), { cancel: true });
+  assert.equal(localNetOffline.isSubframeBlocked("will-frame-navigate", "http://192.168.1.50/embed"), true);
+
+  // Explicit allowedOrigins still filters private LAN hosts on local-network-visualization-*.
+  assert.deepEqual(localNetRestricted.checkReq("http://192.168.1.50/api"), { cancel: false });
+  assert.deepEqual(localNetRestricted.checkReq("http://192.168.1.51/api"), { cancel: true });
+  assert.equal(localNetRestricted.isSubframeBlocked("will-frame-navigate", "http://192.168.1.50/embed"), false);
+  assert.equal(localNetRestricted.isSubframeBlocked("will-frame-navigate", "http://192.168.1.51/embed"), true);
 });

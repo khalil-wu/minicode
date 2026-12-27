@@ -299,7 +299,7 @@ async def test_turn_start_steer_interrupt_error_parity(tmp_path: Path) -> None:
     # turn/start empty toolOutput.name -> INVALID_REQUEST with exact message (turn_processor.rs:568-570).
     with pytest.raises(JsonRpcError) as tool_exc:
         await svc.handle_turn_start(
-            {"threadId": tid, "input": [], "toolOutput": {"name": "   ", "output": "ok"}},
+            {"threadId": tid, "input": [], "toolOutput": {"name": "", "output": "ok"}},
             session,  # type: ignore[arg-type]
         )
     assert tool_exc.value.code == INVALID_REQUEST

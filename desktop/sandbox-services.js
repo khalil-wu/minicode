@@ -529,14 +529,14 @@ function createSandboxServices({
     const permissionHandling = partition.startsWith(`${VISUALIZATION_PARTITION_PREFIX}${LOCAL_NETWORK_VISUALIZATION_PREFIX}`)
       ? "electron"
       : "browser";
+    const isLocalNetworkVizSurface = (surface) => (
+      permissionHandling === "electron"
+      && isLocalNetworkVisualizationAllowed(surface)
+    );
     const isVisualizationPermissionAllowed = (contents, permission, requestingUrl) => {
       const surface = contents ? guestSurface(contents) : null;
-      return permissionHandling === "electron"
-        && permission === "local-network"
-        && Boolean(surface)
-        && surface.kind === "visualization"
-        && surface.sandboxId.startsWith(LOCAL_NETWORK_VISUALIZATION_PREFIX)
-        && surface.disableNetwork !== true
+      return permission === "local-network"
+        && isLocalNetworkVizSurface(surface)
         && visualizationOrigin(requestingUrl) === surface.origin;
     };
     isolated.setPermissionCheckHandler((contents, permission, requestingOrigin) => (
@@ -580,7 +580,21 @@ function createSandboxServices({
           callback({ cancel: true });
           return;
         }
-        if (isLoopbackHost(url.hostname) || isPrivateNetworkHost(url.hostname)) {
+        if (isLoopbackHost(url.hostname)) {
+          if (surface?.id) {
+            recordDiagnostic(surface.id, {
+              type: "network-blocked",
+              reason: "visualization-local-network-denied",
+              url: request.url.slice(0, 300),
+            });
+          }
+          callback({ cancel: true });
+          return;
+        }
+        // Upstream app.asar:.vite/build/early-bootstrap-601-123723b3f74b8be0.js @4451812 (n), @4452216 (addSessionRestriction):
+        // Opt-in local-network-visualization-* grants ONLY "local-network" (private LAN, not loopback).
+        // Standard visualization-* sandboxes remain strictly default-deny for private network hosts.
+        if (isPrivateNetworkHost(url.hostname) && !isLocalNetworkVizSurface(surface)) {
           if (surface?.id) {
             recordDiagnostic(surface.id, {
               type: "network-blocked",
@@ -957,12 +971,21 @@ function createSandboxServices({
       && activation.initId === initId && clock() - activation.at <= 5000;
   }
 
+  const isLocalNetworkVisualizationAllowed = (surface) => Boolean(
+    surface
+    && surface.kind === "visualization"
+    && typeof surface.sandboxId === "string"
+    && surface.sandboxId.startsWith(LOCAL_NETWORK_VISUALIZATION_PREFIX)
+    && surface.disableNetwork !== true,
+  );
+
   const isVisualizationSubframeUrlAllowed = (surface, parsed) => {
     if (!parsed) return false;
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return true;
     if (surface.disableNetwork === true) return false;
     if (isManagedBlockedUrl(parsed.href, resolveManagedBlockedHosts())) return false;
-    if (isLoopbackHost(parsed.hostname) || isPrivateNetworkHost(parsed.hostname)) return false;
+    if (isLoopbackHost(parsed.hostname)) return false;
+    if (isPrivateNetworkHost(parsed.hostname) && !isLocalNetworkVisualizationAllowed(surface)) return false;
     if (surface.allowedOrigins !== null && Array.isArray(surface.allowedOrigins)
       && !isOriginAllowedByList(parsed, surface.allowedOrigins)) {
       return false;
@@ -1318,9 +1341,11 @@ function createSandboxServices({
           event.preventDefault();
         }
       });
-      guest.on("will-redirect", (event, target, _isInPlace, legacyIsMainFrame) => {
+      // Upstream app.asar:.vite/build/early-bootstrap-601-123723b3f74b8be0.js @4454975 (b):
+      // Electron 43.8.6 guarantees Event<WebContentsWillRedirectEventParams> with event.url and event.isMainFrame.
+      guest.on("will-redirect", (event, target) => {
         const url = event?.url ?? target;
-        const isMainFrame = typeof event?.isMainFrame === "boolean" ? event.isMainFrame : legacyIsMainFrame === true;
+        const isMainFrame = Boolean(event?.isMainFrame);
         const parsed = safeParseUrl(url);
         const protocol = parsed?.protocol;
         let allowed = isMainFrame ? sameDocument(surface.src, url)

@@ -2073,4 +2073,144 @@ describe("artifact-session-client rollback and whitespace parity", () => {
     expect(cells.G3?.computed).toBe(16);
     expect(cells.G4?.computed).toBe(12);
   });
+
+  it("Batch 21 parity: reject single-quoted literals, case-insensitive text compare, and exact decimal ROUND", () => {
+    const workbook = {
+      activeSheetId: "sheet-1",
+      sheets: [
+        {
+          id: "sheet-1",
+          name: "Sheet1",
+          cells: {
+            A1: { value: "Hello", formula: null, computed: "Hello", style: null },
+            A2: { value: "1.005", formula: null, computed: "1.005", style: null },
+
+            // 1. Single-quoted string literals rejected outside sheet names
+            B1: { value: null, formula: "='abc'", computed: null, style: null },
+            B2: { value: null, formula: "=''", computed: null, style: null },
+            B3: { value: null, formula: "=('abc')", computed: null, style: null },
+            B4: { value: null, formula: "='abc'=\"abc\"", computed: null, style: null },
+            B5: { value: null, formula: "=IF('abc'=\"abc\",1,2)", computed: null, style: null },
+            B6: { value: null, formula: "=IF(1=1,'abc',\"no\")", computed: null, style: null },
+            B7: { value: null, formula: "=SUM('abc',1)", computed: null, style: null },
+            B8: { value: null, formula: "='Sheet''s'!A1", computed: null, style: null },
+            B9: { value: null, formula: "='A=B'!A1=\"x\"", computed: null, style: null },
+            B10: { value: null, formula: '="a""b"', computed: null, style: null },
+            B11: { value: null, formula: '=""', computed: null, style: null },
+
+            // 2. Case-insensitive, accent-sensitive Excel text comparisons
+            C1: { value: null, formula: '="a"="A"', computed: null, style: null },
+            C2: { value: null, formula: '="Apple"="apple"', computed: null, style: null },
+            C3: { value: null, formula: '="abc"<>"ABC"', computed: null, style: null },
+            C4: { value: null, formula: '="a"<"A"', computed: null, style: null },
+            C5: { value: null, formula: '="a"<="A"', computed: null, style: null },
+            C6: { value: null, formula: '="a">"A"', computed: null, style: null },
+            C7: { value: null, formula: '="a">="A"', computed: null, style: null },
+            C8: { value: null, formula: '="a"<"B"', computed: null, style: null },
+            C9: { value: null, formula: '="b">"A"', computed: null, style: null },
+            C10: { value: null, formula: '="café"="CAFÉ"', computed: null, style: null },
+            C11: { value: null, formula: '="café"="cafe"', computed: null, style: null },
+            C12: { value: null, formula: '=IF("apple"="APPLE",1,0)', computed: null, style: null },
+            C13: { value: null, formula: '=A1="hello"', computed: null, style: null },
+            C14: { value: null, formula: '="ß"="ss"', computed: null, style: null },
+
+            // 3. Exact decimal ROUND (half away from zero, clamped [-10, 10], -0 -> 0)
+            D1: { value: null, formula: "=ROUND(1.005,2)", computed: null, style: null },
+            D2: { value: null, formula: "=ROUND(2.675,2)", computed: null, style: null },
+            D3: { value: null, formula: "=ROUND(-1.005,2)", computed: null, style: null },
+            D4: { value: null, formula: "=ROUND(-2.675,2)", computed: null, style: null },
+            D5: { value: null, formula: "=ROUND(1.255,2)", computed: null, style: null },
+            D6: { value: null, formula: "=ROUND(35.855,2)", computed: null, style: null },
+            D7: { value: null, formula: "=ROUND(0.005,2)", computed: null, style: null },
+            D8: { value: null, formula: "=ROUND(-0.005,2)", computed: null, style: null },
+            D9: { value: null, formula: "=ROUND(9.999,2)", computed: null, style: null },
+            D10: { value: null, formula: "=ROUND(99.995,2)", computed: null, style: null },
+            D11: { value: null, formula: "=ROUND(0.004999999999999999,2)", computed: null, style: null },
+            D12: { value: null, formula: "=ROUND(5000000000,-10)", computed: null, style: null },
+            D13: { value: null, formula: "=ROUND(-5000000000,-10)", computed: null, style: null },
+            D14: { value: null, formula: "=ROUND(1.255e12,-10)", computed: null, style: null },
+            D15: { value: null, formula: "=ROUND(1.5e-7,7)", computed: null, style: null },
+            D16: { value: null, formula: "=ROUND(0.0000005,6)", computed: null, style: null },
+            D17: { value: null, formula: "=ROUND(1.00000000005,15)", computed: null, style: null },
+            D18: { value: null, formula: "=ROUND(5000000000,-15)", computed: null, style: null },
+            D19: { value: null, formula: "=ROUND(-0.004,2)", computed: null, style: null },
+            D20: { value: null, formula: "=ROUND(-0,0)", computed: null, style: null },
+            D21: { value: null, formula: "=ROUND(1.005,2)+1", computed: null, style: null },
+            D22: { value: null, formula: "=ROUND(A2,2)", computed: null, style: null },
+            D23: { value: null, formula: "=ROUND(1e-20,10)", computed: null, style: null },
+          },
+          charts: [],
+          objects: [],
+        },
+        {
+          id: "sheet-quote",
+          name: "Sheet's",
+          cells: { A1: { value: 11, formula: null, computed: 11, style: null } },
+          charts: [],
+          objects: [],
+        },
+        {
+          id: "sheet-eq",
+          name: "A=B",
+          cells: { A1: { value: "X", formula: null, computed: "X", style: null } },
+          charts: [],
+          objects: [],
+        },
+      ],
+    };
+
+    evaluateWorkbookFormulas(workbook);
+    const cells = workbook.sheets[0].cells;
+
+    expect(cells.B1?.computed).toBe("#ERROR!");
+    expect(cells.B2?.computed).toBe("#ERROR!");
+    expect(cells.B3?.computed).toBe("#ERROR!");
+    expect(cells.B4?.computed).toBe("#ERROR!");
+    expect(cells.B5?.computed).toBe("#ERROR!");
+    expect(cells.B6?.computed).toBe("#ERROR!");
+    expect(cells.B7?.computed).toBe("#ERROR!");
+    expect(cells.B8?.computed).toBe(11);
+    expect(cells.B9?.computed).toBe(true);
+    expect(cells.B10?.computed).toBe('a"b');
+    expect(cells.B11?.computed).toBe("");
+
+    expect(cells.C1?.computed).toBe(true);
+    expect(cells.C2?.computed).toBe(true);
+    expect(cells.C3?.computed).toBe(false);
+    expect(cells.C4?.computed).toBe(false);
+    expect(cells.C5?.computed).toBe(true);
+    expect(cells.C6?.computed).toBe(false);
+    expect(cells.C7?.computed).toBe(true);
+    expect(cells.C8?.computed).toBe(true);
+    expect(cells.C9?.computed).toBe(true);
+    expect(cells.C10?.computed).toBe(true);
+    expect(cells.C11?.computed).toBe(false);
+    expect(cells.C12?.computed).toBe(1);
+    expect(cells.C13?.computed).toBe(true);
+    expect(cells.C14?.computed).toBe(false);
+
+    expect(cells.D1?.computed).toBe(1.01);
+    expect(cells.D2?.computed).toBe(2.68);
+    expect(cells.D3?.computed).toBe(-1.01);
+    expect(cells.D4?.computed).toBe(-2.68);
+    expect(cells.D5?.computed).toBe(1.26);
+    expect(cells.D6?.computed).toBe(35.86);
+    expect(cells.D7?.computed).toBe(0.01);
+    expect(cells.D8?.computed).toBe(-0.01);
+    expect(cells.D9?.computed).toBe(10);
+    expect(cells.D10?.computed).toBe(100);
+    expect(cells.D11?.computed).toBe(0);
+    expect(cells.D12?.computed).toBe(10000000000);
+    expect(cells.D13?.computed).toBe(-10000000000);
+    expect(cells.D14?.computed).toBe(1.26e12);
+    expect(cells.D15?.computed).toBe(2e-7);
+    expect(cells.D16?.computed).toBe(0.000001);
+    expect(cells.D17?.computed).toBe(1.0000000001);
+    expect(cells.D18?.computed).toBe(10000000000);
+    expect(Object.is(cells.D19?.computed, 0)).toBe(true);
+    expect(Object.is(cells.D20?.computed, 0)).toBe(true);
+    expect(cells.D21?.computed).toBe(2.01);
+    expect(cells.D22?.computed).toBe(1.01);
+    expect(cells.D23?.computed).toBe(0);
+  });
 });

@@ -238,13 +238,13 @@ async def test_turn_start_tool_output_with_nonempty_input_exact_wording(
     assert exc.value.code == INVALID_REQUEST
     assert exc.value.message == "`toolOutput` cannot be combined with nonempty `input`"
 
-    # Empty input + empty toolOutput.name keeps exact upstream message.
+    # Empty input + empty toolOutput.name keeps exact upstream message (turn_processor.rs:568).
     with pytest.raises(JsonRpcError) as name_exc:
         await svc.handle_turn_start(
             {
                 "threadId": tid,
                 "input": [],
-                "toolOutput": {"name": "  ", "output": "ok"},
+                "toolOutput": {"name": "", "output": "ok"},
             },
             sess,
         )

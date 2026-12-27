@@ -320,8 +320,9 @@ export function appearanceColorTokens(colors: AppearanceColorValues, variant: Ap
     "--codex-border-subtle": borderLight,
     "--codex-border-default": border,
     "--codex-border-strong": borderHeavy,
-    // webview.asar v26.1218.51550: 953835.37b8cf3858.js@30293 emits --app-color-border / --app-color-border-heavy;
-    // a22ebfba2edf.css@233923,@234154 & c1686baad7bb.css@265873,@266104 alias --color-border / --color-border-strong to them.
+    // webview.asar v26.1218.51550: 953835.37b8cf3858.js@30293,@30513 emits --app-color-border / --app-color-border-heavy / --app-color-border-light;
+    // a22ebfba2edf.css@228195,@228506,@233923,@234032,@234154 & c1686baad7bb.css@260145,@260456,@265873,@265982,@266104 alias --color-border* to them.
+    "--color-border-subtle": borderLight,
     "--color-border": border,
     "--color-border-strong": borderHeavy,
     "--codex-background-secondary-ghost-hover": secondaryHover,

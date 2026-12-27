@@ -2077,9 +2077,16 @@ def validate_and_normalize_tool_output(
         raise ValueError("toolOutput must be an object")
     if has_non_empty_input:
         raise ValueError("`toolOutput` cannot be combined with nonempty `input`")
-    name = str(raw_tool_output.get("name") or "").strip()
-    if not name:
+    # codex-rs turn_processor.rs:568-570, 630: raw .is_empty() check (no .trim()),
+    # and preserve tool_output.name verbatim in FunctionCallOutput.
+    raw_name = raw_tool_output.get("name")
+    if raw_name is None:
         raise ValueError("toolOutput.name must be a non-empty string")
+    if not isinstance(raw_name, str):
+        raise ValueError("toolOutput.name must be a string")
+    if raw_name == "":
+        raise ValueError("toolOutput.name must be a non-empty string")
+    name = raw_name
     raw_ns = raw_tool_output.get("namespace")
     if raw_ns is not None and not isinstance(raw_ns, str):
         raise ValueError("toolOutput.namespace must be a string")
@@ -2118,7 +2125,8 @@ def build_turn_tool_output_message(tool_output_spec: Mapping[str, Any]) -> Any:
     """
     from backend.llm.base import LLMMessage
 
-    name = str(tool_output_spec["name"]).strip()
+    # codex-rs turn_processor.rs:630: preserve tool_output.name verbatim.
+    name = str(tool_output_spec["name"])
     namespace = tool_output_spec.get("namespace")
     call_id = tool_output_spec.get("call_id")
     retain = bool(tool_output_spec.get("retain", False))

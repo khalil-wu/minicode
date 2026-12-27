@@ -117,7 +117,7 @@ function findSocketFiles(rootDir) {
   return found;
 }
 
-async function runWidgetLifecycleProbe(t, { initialVisible, sandboxId, initId, scopeId }) {
+async function runWidgetLifecycleProbe(t, { initialVisible, domToggle = null, sandboxId, initId, scopeId }) {
   const { rtDir, tmpDir, ownTmpDir, createdParents } = makeRuntimeDir();
   const reportFile = path.join(rtDir, "report.json");
   const probeFile = path.join(rtDir, "probe.cjs");
@@ -359,6 +359,7 @@ const ipcHandlers = require(${JSON.stringify(ipcHandlersPath)});
 const reportFile = ${JSON.stringify(reportFile)};
 const widgetHtml = ${JSON.stringify(widgetHtml)};
 const initialVisible = ${JSON.stringify(initialVisible)};
+const domToggle = ${JSON.stringify(domToggle)};
 const sandboxId = ${JSON.stringify(sandboxId)};
 const initId = ${JSON.stringify(initId)};
 const scopeId = ${JSON.stringify(scopeId)};
@@ -554,15 +555,94 @@ app.whenReady().then(async () => {
     const postActiveLast = postTicks[postTicks.length - 1] || {};
     const visibilityAfterActive = postActiveLast.visibilityState || null;
 
+    // Optional DOM visibility toggle probe on <webview> right after Page.setWebLifecycleState("active"):
+    // measures whether display:none->block or visibility:hidden->visible restores visibilityState="visible",
+    // resumeEvents, and full-rate timer/rAF delivery WITHOUT calling win.hide()/win.showInactive().
+    let domToggleResult = null;
+    if (domToggle === "display" || domToggle === "visibility") {
+      const baselineTickCount = postTicks.length;
+      const baselineInterval = throttledIntervalCount;
+      const baselineRaf = throttledRafCount;
+      const baselineFreezeEvents = postActiveLast.freezeEvents || 0;
+      const baselineResumeEvents = postActiveLast.resumeEvents || 0;
+      const baselineVisibility = visibilityAfterActive;
+      if (domToggle === "display") {
+        await win.webContents.executeJavaScript(\`
+          (() => {
+            const wv = document.getElementById("viz-wv");
+            wv.style.display = "none";
+            wv.getBoundingClientRect();
+          })()
+        \`);
+        await sleep(80);
+        await win.webContents.executeJavaScript(\`
+          (() => {
+            const wv = document.getElementById("viz-wv");
+            wv.style.display = "block";
+            wv.getBoundingClientRect();
+          })()
+        \`);
+      } else {
+        await win.webContents.executeJavaScript(\`
+          (() => {
+            const wv = document.getElementById("viz-wv");
+            wv.style.visibility = "hidden";
+            wv.getBoundingClientRect();
+          })()
+        \`);
+        await sleep(80);
+        await win.webContents.executeJavaScript(\`
+          (() => {
+            const wv = document.getElementById("viz-wv");
+            wv.style.visibility = "visible";
+            wv.getBoundingClientRect();
+          })()
+        \`);
+      }
+      const domToggleDeadline = Date.now() + 1200;
+      while (Date.now() < domToggleDeadline) {
+        postTicks = await win.webContents.executeJavaScript("window.__widgetTicks.slice()");
+        const maxInterval = postTicks.reduce((m, t) => Math.max(m, t.intervalCount || 0), 0);
+        const maxRaf = postTicks.reduce((m, t) => Math.max(m, t.rafCount || 0), 0);
+        if (maxRaf >= baselineRaf + 3 && maxInterval >= baselineInterval + 3) break;
+        await sleep(25);
+      }
+      const domLast = postTicks[postTicks.length - 1] || {};
+      const domTicks = postTicks.slice(baselineTickCount);
+      const domMaxInterval = postTicks.reduce((m, t) => Math.max(m, t.intervalCount || 0), 0);
+      const domMaxRaf = postTicks.reduce((m, t) => Math.max(m, t.rafCount || 0), 0);
+      const domEvents = await win.webContents.executeJavaScript("window.__widgetEvents.slice()");
+      domToggleResult = {
+        mode: domToggle,
+        visibilityBefore: baselineVisibility,
+        visibilityAfter: domLast.visibilityState || null,
+        observedVisibilityStates: [...new Set(domTicks.map(t => t.visibilityState).filter(Boolean))],
+        intervalBefore: baselineInterval,
+        intervalAfter: domMaxInterval,
+        rafBefore: baselineRaf,
+        rafAfter: domMaxRaf,
+        freezeEventsBefore: baselineFreezeEvents,
+        freezeEventsAfter: domLast.freezeEvents || 0,
+        resumeEventsBefore: baselineResumeEvents,
+        resumeEventsAfter: domLast.resumeEvents || 0,
+        restoredVisibility: domLast.visibilityState === "visible",
+        restoredRaf: domMaxRaf >= baselineRaf + 3,
+        restoredInterval: domMaxInterval >= baselineInterval + 3,
+        eventNames: domEvents.map(e => e && e.event),
+      };
+    }
+
     // Electron 43.8.6 leaves a <webview>'s sandboxed srcdoc iframe in visibilityState="hidden"
     // (pausing rAF and throttling timers to ~1Hz, resumeEvents=0) after Page.setWebLifecycleState("active")
     // BOTH when show:false AND when the host window is already visible (opacity:0, focusable:false).
     // A real host visibility transition (showInactive() from hidden, or hide()->showInactive() from visible)
     // restores visibilityState="visible" and full-rate timer & rAF delivery.
+    const currentRafCount = postTicks.reduce((m, t) => Math.max(m, t.rafCount || 0), 0);
+    const currentLast = postTicks[postTicks.length - 1] || {};
     let unthrottledAfterActive = false;
     let recoveryMethod = "none";
-    let visibilityAfterShowInactive = visibilityAfterActive;
-    if (throttledRafCount < (lastBeforeFreeze.rafCount || 0) + 3) {
+    let visibilityAfterShowInactive = currentLast.visibilityState || visibilityAfterActive;
+    if (currentRafCount < (lastBeforeFreeze.rafCount || 0) + 3) {
       unthrottledAfterActive = true;
       if (initialVisible) {
         recoveryMethod = "hide-then-showInactive";
@@ -590,6 +670,8 @@ app.whenReady().then(async () => {
       }
       const recoveredLast = postTicks[postTicks.length - 1] || {};
       visibilityAfterShowInactive = recoveredLast.visibilityState || null;
+    } else if (domToggleResult) {
+      recoveryMethod = domToggle === "display" ? "dom-display-toggle" : "dom-visibility-toggle";
     }
 
     // Trigger an interactive click after resume to confirm DOM event handlers still respond.
@@ -634,6 +716,7 @@ app.whenReady().then(async () => {
       throttledRafCount,
       visibilityAfterActive,
       visibilityAfterShowInactive,
+      domToggleResult,
       unthrottledAfterActive,
       recoveryMethod,
       freezeEventsAfterActive: postActiveLast.freezeEvents || 0,
@@ -784,13 +867,18 @@ app.whenReady().then(async () => {
   assert.equal(report.steps.activeSessionsAfterRelease, 0);
 
   t.diagnostic(JSON.stringify({
-    mode: initialVisible ? "already-visible-showInactive" : "hidden-show-false",
+    mode: domToggle
+      ? `already-visible-dom-${domToggle}-toggle`
+      : initialVisible
+        ? "already-visible-showInactive"
+        : "hidden-show-false",
     windowVisibleBeforeFreeze: report.steps.prepared.windowVisible,
     beforeFreeze: report.steps.beforeFreeze,
     frozen: report.steps.frozen,
     resumed: {
       visibilityAfterActive: report.steps.resumed.visibilityAfterActive,
       visibilityAfterShowInactive: report.steps.resumed.visibilityAfterShowInactive,
+      domToggleResult: report.steps.resumed.domToggleResult,
       unthrottledAfterActive: report.steps.resumed.unthrottledAfterActive,
       recoveryMethod: report.steps.resumed.recoveryMethod,
       throttledIntervalCount: report.steps.resumed.throttledIntervalCount,
@@ -824,5 +912,25 @@ test("real Electron 43.8.6 widget lifecycle (already-visible opacity:0 showInact
     sandboxId: "visualization-2222333344446666",
     initId: "init-widget-freeze-2",
     scopeId: "thread-widget-freeze-2",
+  });
+});
+
+test("real Electron 43.8.6 widget lifecycle (DOM display:none->block toggle on <webview> after active): measure visibilityState, freeze/resume events, and timer/RAF recovery", async (t) => {
+  await runWidgetLifecycleProbe(t, {
+    initialVisible: true,
+    domToggle: "display",
+    sandboxId: "visualization-2222333344447777",
+    initId: "init-widget-freeze-3",
+    scopeId: "thread-widget-freeze-3",
+  });
+});
+
+test("real Electron 43.8.6 widget lifecycle (DOM visibility:hidden->visible toggle on <webview> after active): measure visibilityState, freeze/resume events, and timer/RAF recovery", async (t) => {
+  await runWidgetLifecycleProbe(t, {
+    initialVisible: true,
+    domToggle: "visibility",
+    sandboxId: "visualization-2222333344448888",
+    initId: "init-widget-freeze-4",
+    scopeId: "thread-widget-freeze-4",
   });
 });

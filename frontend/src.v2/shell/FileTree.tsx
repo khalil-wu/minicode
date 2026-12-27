@@ -1022,6 +1022,7 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
       event.stopPropagation();
       setFindOpen(true);
       window.requestAnimationFrame(() => {
+        if (hasActiveFocusTrap()) return;
         findInputRef.current?.focus();
         findInputRef.current?.select();
       });
@@ -1029,6 +1030,7 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
     }
     if (event.key === "Escape" && selectedPaths.size > 0) {
       event.preventDefault();
+      event.stopPropagation();
       setSelectedPaths(new Set());
       return;
     }
@@ -1598,6 +1600,7 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
   const openTreeFind = () => {
     setFindOpen(true);
     window.requestAnimationFrame(() => {
+      if (hasActiveFocusTrap()) return;
       findInputRef.current?.focus();
       findInputRef.current?.select();
     });

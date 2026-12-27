@@ -288,10 +288,10 @@
   line-height: var(--leading-normal);
   font-weight: var(--fw-regular);
 }
-/* webview.asar v26.1218.51550: 953835.37b8cf3858.js tmDd dark default contrast=60 (0.06 + 0.04 * 0.6 = 0.084). */
-[data-theme="dark"] .remote-connection-color-menu,
-[data-theme="dark"] .remote-connection-discovery,
-[data-theme="dark"] .remote-connection-editor { --color-border: rgb(from var(--codex-base-ink) r g b / .084); }
+/* webview.asar v26.1218.51550: 953835.37b8cf3858.js@30293 emits --app-color-border globally and
+ * a22ebfba2edf.css@228195,@233923 alias --color-border; no remote-connection-local dark override exists upstream.
+ * Inheriting from tokens.css (:root / [data-theme="dark"]) lets custom contrast themes propagate
+ * while nested light -> dark containers still receive dark border alpha. */
 [data-theme="light"] .remote-connection-color-menu,
 [data-theme="light"] .remote-connection-discovery,
 [data-theme="light"] .remote-connection-editor {

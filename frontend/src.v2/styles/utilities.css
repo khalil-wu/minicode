@@ -56,16 +56,6 @@
   min-width: 0;
 }
 
-
-
-/* ════════════════════════════════════════════════════════
-   8. .text-muted  (246 occurrences across 55 files)
-   Replaces:  color: "var(--text-muted)"
-   ════════════════════════════════════════════════════════ */
-.text-muted {
-  color: var(--text-muted);
-}
-
 /* ════════════════════════════════════════════════════════
    11. Typography utility classes (Phase 2 optimization)
    Replaces: inline fontSize with consistent token usage
@@ -555,25 +545,6 @@ pre[data-code-highlight="markdown"] .hljs-link { text-decoration: underline; }
     text-decoration-thickness: .5px;
     text-underline-offset: 2px;
   }
-}
-
-.md-prose .md-inline-option-list {
-  display: inline-flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 0;
-  vertical-align: baseline;
-  font-family: var(--font-prose);
-  font-size: 0.96em;
-  letter-spacing: 0;
-}
-
-.md-prose .md-inline-code-prose {
-  font: inherit;
-  color: inherit;
-  letter-spacing: inherit;
-  white-space: normal;
-  overflow-wrap: anywhere;
 }
 
 .md-body .md-file-reference-wrap { vertical-align: baseline; line-height: inherit; }

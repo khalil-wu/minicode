@@ -349,6 +349,56 @@ function getExactNumericSourceText(rawText, val) {
   return rawText;
 }
 
+// Exact decimal scaling for Excel ROUND (half away from zero) so binary float
+// representations like 1.005, 2.675, and -1.005 round without scaling drift.
+function roundExcelDecimal(val, rawDigits = 0) {
+  if (!Number.isFinite(val) || val === 0) return 0;
+  const digits = Math.max(-10, Math.min(10, Math.trunc(rawDigits))) || 0;
+  const negative = val < 0;
+  const absStr = Math.abs(val).toString();
+  const match = /^(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(absStr);
+  if (!match) return 0;
+  const intPart = match[1];
+  const fracPart = match[2] || "";
+  const exp = match[3] ? Number(match[3]) : 0;
+  const combined = intPart + fracPart;
+  const allDigits = combined.replace(/^0+/, "");
+  if (!allDigits) return 0;
+  const leadingZeros = combined.length - allDigits.length;
+  const cut = intPart.length + exp - leadingZeros + digits;
+
+  let roundedDigits;
+  if (cut <= 0) {
+    if (cut === 0 && allDigits.charCodeAt(0) >= 53) {
+      roundedDigits = "1";
+    } else {
+      return 0;
+    }
+  } else if (cut >= allDigits.length) {
+    return val;
+  } else {
+    const kept = allDigits.slice(0, cut).split("");
+    if (allDigits.charCodeAt(cut) >= 53) {
+      let carry = 1;
+      for (let i = kept.length - 1; i >= 0 && carry; i -= 1) {
+        const d = kept[i].charCodeAt(0) - 48 + carry;
+        if (d === 10) {
+          kept[i] = "0";
+          carry = 1;
+        } else {
+          kept[i] = String(d);
+          carry = 0;
+        }
+      }
+      if (carry) kept.unshift("1");
+    }
+    roundedDigits = kept.join("");
+  }
+
+  const out = Number(`${negative ? "-" : ""}${roundedDigits}e${-digits}`);
+  return out === 0 ? 0 : out;
+}
+
 function evaluateWorkbookFormulas(workbook) {
   const sheetByName = new Map();
   for (const sheet of workbook.sheets) {
@@ -450,7 +500,8 @@ function evaluateWorkbookFormulas(workbook) {
     } else if (leftRank === 2) {
       cmp = Number(lhs) - Number(rhs);
     } else {
-      cmp = String(lhs ?? "").localeCompare(String(rhs ?? ""));
+      // Excel text comparisons are case-insensitive while remaining accent-sensitive.
+      cmp = String(lhs ?? "").localeCompare(String(rhs ?? ""), undefined, { sensitivity: "accent" });
     }
     if (op === "=") return cmp === 0;
     if (op === "<>" || op === "!=") return cmp !== 0;
@@ -461,14 +512,14 @@ function evaluateWorkbookFormulas(workbook) {
     return false;
   };
 
+  // Match Excel/client: only double-quoted string literals are valid; single quotes
+  // are reserved for sheet names (e.g., 'Sheet 1'!A1) and rejected as literals.
   const isSingleQuotedLiteral = (text) => {
     if (text.length < 2) return false;
-    const quote = text[0];
-    if (quote !== '"' && quote !== "'") return false;
-    if (text[text.length - 1] !== quote) return false;
+    if (text[0] !== '"' || text[text.length - 1] !== '"') return false;
     for (let i = 1; i < text.length - 1; i += 1) {
-      if (text[i] === quote) {
-        if (quote === '"' && text[i + 1] === '"') {
+      if (text[i] === '"') {
+        if (text[i + 1] === '"') {
           i += 1;
           continue;
         }
@@ -947,16 +998,7 @@ function evaluateWorkbookFormulas(workbook) {
       if (firstError !== null) return firstError;
       const nums = values.map(toComparableNumber).filter((v) => v !== null);
       if (fnName === "ABS") return nums.length ? Math.abs(nums[0]) : 0;
-      const val = nums[0] ?? 0;
-      const digits = Math.max(-10, Math.min(10, Math.trunc(nums[1] ?? 0)));
-      if (digits >= 0) {
-        const factor = 10 ** digits;
-        const out = (Math.sign(val) * Math.round(Math.abs(val) * factor)) / factor;
-        return out === 0 ? 0 : out;
-      }
-      const factor = 10 ** (-digits);
-      const out = (Math.sign(val) * Math.round(Math.abs(val) / factor)) * factor;
-      return out === 0 ? 0 : out;
+      return roundExcelDecimal(nums[0] ?? 0, nums[1] ?? 0);
     }
     return "#ERROR!";
   };
@@ -1078,8 +1120,7 @@ function evaluateWorkbookFormulas(workbook) {
       if (inner) return evaluateFormulaString(inner, sheet, depth + 1, preserveEmpty);
     }
     if (isSingleQuotedLiteral(expr)) {
-      const inner = expr.slice(1, -1);
-      return expr[0] === '"' ? inner.replace(/""/g, '"') : inner;
+      return expr.slice(1, -1).replace(/""/g, '"');
     }
     if (/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(expr)) {
       const num = Number(expr);

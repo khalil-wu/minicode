@@ -16,7 +16,7 @@
  * --mc-control-radius, font-size → --text-*, line-height → --leading-*,
  * colors use the --surface-*, --text-*, --border-*, and --state-* token
  * families. This file owns zero
- * !important rules. Keyframes message-in / thinking-pulse / spin live in
+ * !important rules. Keyframes thinking-pulse / spin live in
  * reset.css (global) and are referenced, not redefined.
  */
 
@@ -1153,12 +1153,6 @@ html[data-reduced-motion="true"] .assistant-cell-action-buttons {
   font-family: var(--font-ui);
   white-space: nowrap;
   text-overflow: ellipsis;
-}
-
-.activity-cell-inline-records {
-  display: grid;
-  gap: 4px;
-  margin: 2px 0 4px 24px;
 }
 
 .activity-cell-inline-output {
@@ -3039,14 +3033,6 @@ button.diff-cell-file-path:hover {
   border-radius: var(--radius-sm);
 }
 
-.collaboration-cell-details {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 5px;
-  min-width: 0;
-  padding: 2px 0 4px 22px;
-}
-
 .collaboration-cell-detail {
   /* Inline text flow keeps a long task from shrinking the name into a column. */
   display: block;
@@ -3060,13 +3046,6 @@ button.diff-cell-file-path:hover {
   font-weight: 600;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-
-@media (max-width: 640px) {
-  .collaboration-cell-details {
-    padding-left: 0;
-  }
-
 }
 
 

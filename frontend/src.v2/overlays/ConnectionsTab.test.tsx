@@ -1425,7 +1425,7 @@ describe("desktop remote connection controls", () => {
     expect(view.container.querySelector(".remote-connection-row")).toBeTruthy();
   });
 
-  it("aligns dark remote-connection --color-border alpha to upstream tmDd contrast=60 (.084)", async () => {
+  it("inherits --color-border from tokens.css and :root custom contrast while keeping nested light -> dark scoped", async () => {
     const { readFileSync } = await import("node:fs");
     const { resolve } = await import("node:path");
     const tokensCss = readFileSync(resolve(process.cwd(), "src.v2/styles/tokens.css"), "utf8");
@@ -1443,22 +1443,43 @@ describe("desktop remote connection controls", () => {
     const editor = document.createElement("div");
     editor.className = "remote-connection-editor";
     document.body.append(colorMenu, discovery, editor);
+    const lightHost = document.createElement("div");
+    lightHost.setAttribute("data-theme", "light");
+    const nestedDark = document.createElement("div");
+    nestedDark.setAttribute("data-theme", "dark");
+    const nestedEditor = document.createElement("div");
+    nestedEditor.className = "remote-connection-editor";
+    nestedDark.appendChild(nestedEditor);
+    lightHost.appendChild(nestedDark);
+    document.body.appendChild(lightHost);
     try {
-      // Clear any inline --color-border applied by appearance boot so tokens.css theme blocks govern resolution.
       document.documentElement.style.removeProperty("--color-border");
       document.documentElement.setAttribute("data-theme", "dark");
       for (const el of [colorMenu, discovery, editor]) {
-        expect(getComputedStyle(el).getPropertyValue("--color-border").trim().replace(/\s*\/\s*/g, " / ")).toBe(
-          "rgb(from var(--codex-base-ink) r g b / .084)",
+        expect(getComputedStyle(el).getPropertyValue("--color-border").trim().replace(/\s*,\s*/g, ", ")).toBe(
+          "rgba(255, 255, 255, 0.084)",
         );
       }
 
+      document.documentElement.style.setProperty("--color-border", "rgba(208, 208, 208, 0.068)");
+      for (const el of [colorMenu, discovery, editor]) {
+        expect(getComputedStyle(el).getPropertyValue("--color-border").trim().replace(/\s*,\s*/g, ", ")).toBe(
+          "rgba(208, 208, 208, 0.068)",
+        );
+      }
+
+      document.documentElement.style.removeProperty("--color-border");
       document.documentElement.setAttribute("data-theme", "light");
       for (const el of [colorMenu, discovery, editor]) {
         expect(getComputedStyle(el).getPropertyValue("--color-border").trim().replace(/\s*,\s*/g, ", ")).toBe(
           "rgba(26, 28, 31, 0.078)",
         );
       }
+
+      document.documentElement.style.setProperty("--color-border", "rgba(32, 33, 34, 0.099)");
+      expect(getComputedStyle(nestedEditor).getPropertyValue("--color-border").trim().replace(/\s*,\s*/g, ", ")).toBe(
+        "rgba(255, 255, 255, 0.084)",
+      );
     } finally {
       if (prevColorBorder) document.documentElement.style.setProperty("--color-border", prevColorBorder);
       else document.documentElement.style.removeProperty("--color-border");
@@ -1467,6 +1488,7 @@ describe("desktop remote connection controls", () => {
       colorMenu.remove();
       discovery.remove();
       editor.remove();
+      lightHost.remove();
       styleEl.remove();
     }
   });
@@ -1510,8 +1532,8 @@ describe("desktop remote connection controls", () => {
       expect(getComputedStyle(list).getPropertyValue("scrollbar-color").trim()).toBe(
         "var(--color-border) transparent",
       );
-      expect(getComputedStyle(list).getPropertyValue("--color-border").trim().replace(/\s*\/\s*/g, " / ")).toBe(
-        "rgb(from var(--codex-base-ink) r g b / .084)",
+      expect(getComputedStyle(list).getPropertyValue("--color-border").trim().replace(/\s*,\s*/g, ", ")).toBe(
+        "rgba(255, 255, 255, 0.084)",
       );
       expect(getComputedStyle(list).getPropertyValue("--codex-border-strong").trim().replace(/\s*,\s*/g, ", ")).toBe(
         "rgba(255, 255, 255, 0.156)",

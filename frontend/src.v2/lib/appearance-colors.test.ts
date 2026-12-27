@@ -304,6 +304,7 @@ describe("applied custom chrome colors", () => {
       "--codex-border-subtle",
       "--codex-border-default",
       "--codex-border-strong",
+      "--color-border-subtle",
       "--color-border",
       "--color-border-strong",
     ] as const;
@@ -318,7 +319,7 @@ describe("applied custom chrome colors", () => {
     }
   });
 
-  it("syncs --color-border and --color-border-strong dynamically alongside --codex-border-* on custom themes and reset", () => {
+  it("syncs --color-border-subtle, --color-border, and --color-border-strong dynamically alongside --codex-border-* on custom themes and reset", () => {
     const root = document.documentElement;
     applyAppearanceColors("light", { light: { ...defaultAppearanceColors.light, ink: "#202122" }, dark: null }, {
       light: { codeThemeId: "codex", ...defaultThemePreferences("light"), contrast: 80 },
@@ -329,6 +330,7 @@ describe("applied custom chrome colors", () => {
       "light",
       { codeThemeId: "codex", ...defaultThemePreferences("light"), contrast: 80 },
     );
+    expect(root.style.getPropertyValue("--color-border-subtle")).toBe(lightExpected["--codex-border-subtle"]);
     expect(root.style.getPropertyValue("--color-border")).toBe(lightExpected["--codex-border-default"]);
     expect(root.style.getPropertyValue("--color-border-strong")).toBe(lightExpected["--codex-border-strong"]);
 
@@ -341,11 +343,13 @@ describe("applied custom chrome colors", () => {
       "dark",
       { codeThemeId: "codex", ...defaultThemePreferences("dark"), contrast: 20 },
     );
+    expect(root.style.getPropertyValue("--color-border-subtle")).toBe(darkExpected["--codex-border-subtle"]);
     expect(root.style.getPropertyValue("--color-border")).toBe(darkExpected["--codex-border-default"]);
     expect(root.style.getPropertyValue("--color-border-strong")).toBe(darkExpected["--codex-border-strong"]);
 
     root.dataset.theme = "dark";
     applyAppearanceColors("dark", emptyAppearanceColors());
+    expect(root.style.getPropertyValue("--color-border-subtle")).toBe("rgba(255, 255, 255, 0.042)");
     expect(root.style.getPropertyValue("--color-border")).toBe("rgba(255, 255, 255, 0.084)");
     expect(root.style.getPropertyValue("--color-border-strong")).toBe("rgba(255, 255, 255, 0.156)");
   });

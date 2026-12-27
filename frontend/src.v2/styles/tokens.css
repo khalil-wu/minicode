@@ -69,7 +69,8 @@
   /* webview.asar v26.1218.51550: a22ebfba2edf.css@18577,@52281 / c1686baad7bb.css@50527,@84231 (base alpha-30 literal; no root --alpha-base yet). */
   --alpha-30: #ffffff4d;
   --scrollbar-color: var(--alpha-30);
-  /* webview.asar v26.1218.51550: 953835.37b8cf3858.js tmDd dark default contrast=60 -> --app-color-border / --app-color-border-heavy */
+  /* webview.asar v26.1218.51550: 953835.37b8cf3858.js tmDd dark default contrast=60 -> --app-color-border-light / --app-color-border / --app-color-border-heavy */
+  --color-border-subtle: rgba(255, 255, 255, 0.042);
   --color-border: rgba(255, 255, 255, 0.084);
   --color-border-strong: rgba(255, 255, 255, 0.156);
   --app-color-background-editor-opaque: rgb(40, 40, 40);
@@ -589,6 +590,7 @@ html[data-desktop="true"] body {
   --desktop-shell-background: #f7f7f8;
   --alpha-30: #0d0d0d4d;
   --scrollbar-color: var(--alpha-30);
+  --color-border-subtle: rgba(26, 28, 31, 0.049);
   --color-border: rgba(26, 28, 31, 0.078);
   --color-border-strong: rgba(26, 28, 31, 0.117);
   --app-color-background-editor-opaque: rgb(255, 255, 255);
@@ -864,6 +866,7 @@ html[data-desktop="true"] body {
   --codex-border-strong: rgba(255, 255, 255, 0.156);
   --alpha-30: #ffffff4d;
   --scrollbar-color: var(--alpha-30);
+  --color-border-subtle: rgba(255, 255, 255, 0.042);
   --color-border: rgba(255, 255, 255, 0.084);
   --color-border-strong: rgba(255, 255, 255, 0.156);
   --shadow-refined: 0 1px 2px oklch(0 0 0 / 0.24), 0 4px 14px oklch(0 0 0 / 0.28);

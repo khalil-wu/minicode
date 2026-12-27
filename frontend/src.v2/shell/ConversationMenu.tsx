@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ComponentType } from "react";
 import type { ConversationMeta } from "../stores/types";
 import type { MiniCodeDesktop } from "../desktop/runtime";
 import { pushToast } from "../overlays/ToastContainer";
+import { isImeComposingEvent } from "../hooks/useFocusTrap";
 
 export interface SelectedChatMenu {
   ids: string[];
@@ -85,7 +86,11 @@ export function watchMenuPreparation(signal: AbortSignal, close: (restoreFocus?:
   window.addEventListener("mousedown", outside, { signal });
   window.addEventListener("focusin", outside, { signal });
   document.addEventListener("keydown", event => {
-    if (event.isComposing || event.keyCode === 229) return;
+    if (isImeComposingEvent(event)) {
+      if (event.key === "Escape") event.stopPropagation();
+      return;
+    }
+    if (event.defaultPrevented) return;
     if (event.key === "Tab") { close(); return; }
     const typeahead = event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey;
     if (!typeahead && !["Escape", "Enter", " ", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;

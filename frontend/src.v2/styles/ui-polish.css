@@ -1452,19 +1452,6 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"][data-app-shell-page-surf
   letter-spacing: 0;
 }
 
-.command-palette-hint {
-  flex: 0 0 auto;
-  max-width: 48%;
-  overflow: hidden;
-  padding: 0;
-  border-radius: 0;
-  background: transparent;
-  font-family: var(--font-ui);
-  font-variant-numeric: tabular-nums;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .command-palette-option {
   transition: background-color var(--transition-fast), color var(--transition-fast);
 }
