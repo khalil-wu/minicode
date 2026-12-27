@@ -529,39 +529,56 @@ test.describe("MiniCode New Cell UI & Interactive Flow E2E Tests", () => {
       ] });
     }, filePath);
     await expandWorkGroups(page);
+    const turn = page.locator('.agent-loop-turn[data-message-id="readme-answer"]');
+    const summary = turn.locator(".agent-loop-process-summary-status-label");
     await expect(page.locator('.activity-cell[data-status="running"]')).toHaveCount(1);
     await expect(page.getByRole("status", { name: "处理中", exact: true })).toHaveCount(0);
-    await expect(page.locator(".agent-loop-process-summary-status-label")).toHaveText(/^处理中，已用时 \d+秒$/);
+    await expect(turn).toHaveAttribute("data-status", "running");
+    await expect(summary).toHaveCount(0);
     await expect(page.locator(".thinking-cell").filter({ hasText: /^\.\.\.$/ })).toHaveCount(0);
     const plan = page.getByRole("button", { name: "已完成 2 / 3 项 · 更新 README" });
     await expect(plan).toBeVisible();
     await plan.click();
     await expect(page.locator('.turn-plan-step[data-status="completed"]')).toHaveCount(2);
-    await page.screenshot({ path: "../output/playwright/readme-replay-running.png", fullPage: true });
+    await page.screenshot({ path: test.info().outputPath("readme-replay-running.png"), fullPage: true });
     await page.evaluate(() => (window as any).__mockWs._receive({
       type: "tool_result", id: "search-readme", status: "success",
       summary: "(no matches)", activity_kind: "workspaceSearch", conversation_id: "conv-cells", message_id: "readme-answer",
     }));
     await expect(page.locator('.activity-cell[data-status="running"]')).toHaveCount(0);
-    await expect(page.locator(".agent-loop-process-summary-status-label")).toHaveText(/^处理中，已用时 \d+秒$/);
-    await page.evaluate(() => {
-      const store = (window as any).__zustandStore;
-      const content = "已核实备份使用 JSON，依据 `src/backup/backupService.native.ts`。";
-      const messages = store.getState().messages.map((message: any) => ({ ...message, content, isStreaming: false, completedAt: Date.now(), blocks: [
-        ...message.blocks, { type: "text", itemId: "readme-final", source: "model_final", status: "completed", content },
-      ] }));
-      store.setState({ messages, isStreaming: false });
-    });
+    await expect(turn).toHaveAttribute("data-status", "running");
+    await expect(summary).toHaveCount(0);
+    const finalItemId = "readme-final";
+    const owner = { conversation_id: "conv-cells", message_id: "readme-answer", turn_id: "readme-turn" };
+    const finalText = "已核实备份使用 JSON，依据 `src/backup/backupService.native.ts`。";
+    await page.evaluate(({ owner, finalItemId, finalText }) => {
+      const socket = (window as any).__mockWs;
+      socket._receive({ type: "item.started", ...owner,
+        item: { id: finalItemId, type: "agent_message", text: "", status: "in_progress", source: "model_final" } });
+      socket._receive({ type: "agent_message.delta", ...owner, item_id: finalItemId, delta: finalText });
+    }, { owner, finalItemId, finalText });
+    await expect(turn).toHaveAttribute("data-status", "running");
+    await expect(summary).toHaveText(/^处理中，已用时 \d+秒$/);
+    await expect(turn.getByText("已核实备份使用 JSON，依据", { exact: false })).toBeVisible();
+    await page.screenshot({ path: test.info().outputPath("readme-replay-timed.png"), fullPage: true });
+    await page.evaluate(({ owner, finalItemId, finalText }) => {
+      const socket = (window as any).__mockWs;
+      socket._receive({ type: "item.completed", ...owner,
+        item: { id: finalItemId, type: "agent_message", text: finalText, status: "completed", source: "model_final" } });
+      socket._receive({ type: "done", ...owner, status: "completed", duration_ms: 4_000, usage: {} });
+    }, { owner, finalItemId, finalText });
+    await expect(turn).toHaveAttribute("data-status", "completed");
+    await expect(summary).toHaveText(/^用时 \d+秒$/);
     await expect(page.locator('.turn-plan-progress')).toHaveCount(0);
     const link = page.getByRole("button", { name: "src/backup/backupService.native.ts" });
-    await expect(link).toHaveAttribute("title", `预览 ${filePath}`);
+    await expect(link).toHaveAttribute("title", filePath);
     await link.click();
     await expect.poll(() => fileRequests.length).toBe(1);
     expect(fileRequests[0].replace(/\\/g, "/")).toMatch(/remember-diary\/src\/backup\/backupService.native.ts$/);
     await expect(page.getByRole("tabpanel").filter({ hasText: "backupFormat" })).toBeVisible();
     await expect(page.getByText("无法加载文件", { exact: true })).toHaveCount(0);
     await expect(page.getByRole("tabpanel").filter({ hasText: "backupFormat" })).toContainText("export const backupFormat");
-    await page.screenshot({ path: "../output/playwright/readme-replay-file.png", fullPage: true });
+    await page.screenshot({ path: test.info().outputPath("readme-replay-file.png"), fullPage: true });
   });
 
   test("verifies inline plan progress and context routing", async ({ page }) => {
@@ -669,7 +686,7 @@ test.describe("MiniCode New Cell UI & Interactive Flow E2E Tests", () => {
     const generatedSvg = generatedFiles.getByRole("button", { name: "diagram.svg", exact: true });
     await expect(generatedSvg).toBeVisible();
     await expect(generatedSvg.locator(".assistant-cell-output-file-size")).toHaveText("200 B");
-    await page.screenshot({ path: "../output/playwright/codex-layout-collapsed.png", fullPage: true });
+    await page.screenshot({ path: test.info().outputPath("codex-layout-collapsed.png"), fullPage: true });
     await page.getByRole("button", { name: "展开处理步骤" }).click();
     await expect(page.getByText("先核对生成文件与预览入口。")).toBeVisible();
     await expect(page.getByRole("button", { name: "收起处理步骤", exact: true })).toHaveAttribute("aria-expanded", "true");
@@ -690,13 +707,13 @@ test.describe("MiniCode New Cell UI & Interactive Flow E2E Tests", () => {
       .not.toBe(await patchHeader.locator(".activity-cell-removed").evaluate((node) => getComputedStyle(node).color));
     await expect(page.locator('[data-zone="diff"] .diff-cell')).toHaveCount(1);
     await expect(page.locator('[data-zone="diff"] .diff-cell-header-stats')).toHaveText("+2-0");
-    await page.screenshot({ path: "../output/playwright/codex-layout-expanded.png", fullPage: true });
+    await page.screenshot({ path: test.info().outputPath("codex-layout-expanded.png"), fullPage: true });
     await generatedSvg.click();
     await expect(page.getByRole("img", { name: "diagram.svg" })).toBeVisible();
     await expect.poll(() => previewRequests).toBe(1);
     expect(artifactRequests).toBe(0);
     await expect.poll(() => page.getByRole("img", { name: "diagram.svg" }).evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
-    await page.screenshot({ path: "../output/playwright/codex-layout-svg.png", fullPage: true });
+    await page.screenshot({ path: test.info().outputPath("codex-layout-svg.png"), fullPage: true });
   });
 
   test("keeps file links aligned, tool panels compact and repeated diff updates stable", async ({ page }) => {
@@ -772,9 +789,9 @@ test.describe("MiniCode New Cell UI & Interactive Flow E2E Tests", () => {
     });
     expect(panelMetrics).toEqual({ border: "1px", radius: "16px", padding: "0px", rail: "8px" });
     await expect(page.locator('.activity-cell-inline-output')).not.toContainText("→");
-    await page.locator('[data-activity-kind="fileRead"] .activity-cell-expanded').screenshot({ path: "../output/playwright/chat-read-panel.png" });
+    await page.locator('[data-activity-kind="fileRead"] .activity-cell-expanded').screenshot({ path: test.info().outputPath("chat-read-panel.png") });
     await page.locator('[data-activity-kind="fileRead"]').getByRole("button", { name: "收起活动详情" }).click();
-    await page.locator('.exec-cell-expanded').screenshot({ path: "../output/playwright/chat-command-panel.png" });
+    await page.locator('.exec-cell-expanded').screenshot({ path: test.info().outputPath("chat-command-panel.png") });
     const row = await page.locator('[data-zone="diff"] .diff-file-section').elementHandle();
     const count = page.locator('[data-zone="diff"] .diff-file-section .diff-cell-added');
     await expect(count).toHaveText("+3");
@@ -790,10 +807,10 @@ test.describe("MiniCode New Cell UI & Interactive Flow E2E Tests", () => {
     expect(await countElement!.evaluate(element => element === document.querySelector('[data-zone="diff"] .diff-file-section .diff-cell-added'))).toBe(true);
     expect(await count.evaluate(element => element.getAnimations({ subtree: true }).some(animation => animation.playState === "running"))).toBe(false);
     await page.getByText("已核对 README 和技术栈，正在检查文件修改。").click();
-    await page.screenshot({ path: "../output/playwright/chat-detail-light.png", fullPage: true });
+    await page.screenshot({ path: test.info().outputPath("chat-detail-light.png"), fullPage: true });
     await page.evaluate(() => (window as any).__zustandStore.getState().setThemeMode("dark"));
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-    await page.screenshot({ path: "../output/playwright/chat-detail-dark.png", fullPage: true });
+    await page.screenshot({ path: test.info().outputPath("chat-detail-dark.png"), fullPage: true });
   });
 
   test("verifies ActivityCell flat tool projection and inline read records", async ({ page }) => {
