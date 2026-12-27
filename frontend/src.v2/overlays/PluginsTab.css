@@ -295,7 +295,7 @@
 .plugin-marketplace-dialog footer .settings-action-button { min-width: 64px; border: 0; background: var(--surface-hover); color: var(--text-primary); }
 .plugin-marketplace-submit-error { color: var(--state-danger); font-size: var(--mc-font-secondary); overflow-wrap: anywhere; }
 .plugin-marketplace-settings { display: grid; gap: 8px; }
-.plugin-marketplace-settings .settings-action-button { display: inline-flex; align-items: center; gap: 4px; height: 28px; min-height: 28px; padding: 0 8px; border: 1px solid transparent; border-radius: 10px; font: inherit; font-size: var(--text-chrome); line-height: 18px; }
+.plugin-marketplace-settings .settings-action-button { display: inline-flex; align-items: center; gap: 4px; height: 28px; min-height: 28px; padding: 0 8px; border: 1px solid transparent; font: inherit; font-size: var(--text-chrome); line-height: 18px; }
 .plugin-marketplace-settings .settings-action-button > svg { width: 13px; height: 13px; }
 .plugin-marketplace-settings .settings-icon-button { width: 32px; height: 32px; padding: 0; border-radius: var(--mc-control-radius); font: inherit; font-size: var(--text-chrome); line-height: 18px; }
 .plugin-marketplace-settings .settings-icon-button > svg { width: 16px; height: 16px; }

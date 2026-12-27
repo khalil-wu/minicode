@@ -1182,3 +1182,58 @@ it("ignores malformed mutation responses lacking connection without crashing", a
   await waitFor(() => expect(writes()).toHaveLength(1));
   expect(screen.getByText("尚未添加官方智能体账号。")).toBeTruthy();
 });
+
+it("sanitizes malformed non-empty connection objects missing nested runtime/auth/models fields", async () => {
+  fixture.fetch.mockImplementation(async (url, init) => {
+    if (init?.method === "POST" && String(url).endsWith("/partial-2/refresh")) {
+      return response({ connection: { id: "partial-2", name: "Bad Nested Updated", enabled: true } });
+    }
+    if (init?.method === "PUT" && String(url).endsWith("/partial-1")) {
+      return response({ connection: {} });
+    }
+    return response({
+      providers,
+      connections: [
+        {},
+        { id: "partial-1", name: "Partial Account" },
+        {
+          id: "partial-2",
+          name: "Bad Nested",
+          enabled: true,
+          runtime: null,
+          auth: "bad",
+          models: {},
+          quota: {},
+          arguments: "bad",
+        },
+      ],
+    });
+  });
+
+  render(<OfficialAgentsSettings active />);
+  const partialRow = await screen.findByRole("button", { name: "Partial Account", exact: true });
+  expect(screen.getByRole("button", { name: "Bad Nested", exact: true })).toBeTruthy();
+
+  fireEvent.click(partialRow);
+  const partialCard = partialRow.closest("section")!;
+  expect(within(partialCard).getByRole("button", { name: "验证连接" })).toBeTruthy();
+
+  // PUT reply with empty connection {} (missing id) is ignored without crashing
+  const enableSwitch = within(partialCard).getByRole("switch", { name: "启用 Partial Account" });
+  expect(enableSwitch.getAttribute("aria-checked")).toBe("false");
+  fireEvent.click(enableSwitch);
+  await waitFor(() => expect(writes()).toHaveLength(1));
+  expect(screen.getByRole("button", { name: "Partial Account", exact: true })).toBeTruthy();
+
+  // Expanding, editing/cancelling, and verifying via malformed partial refresh reply should not throw TypeError
+  const badRow = screen.getByRole("button", { name: "Bad Nested", exact: true });
+  fireEvent.click(badRow);
+  const badCard = badRow.closest("section")!;
+  fireEvent.click(within(badCard).getByRole("button", { name: "编辑", exact: true }));
+  expect(within(badCard).getByLabelText("账号名称")).toBeTruthy();
+  fireEvent.click(within(badCard).getByRole("button", { name: "取消", exact: true }));
+
+  fireEvent.click(within(badCard).getByRole("button", { name: "验证连接" }));
+  await waitFor(() => expect(writes()).toHaveLength(2));
+  expect(await screen.findByRole("button", { name: "Bad Nested Updated", exact: true })).toBeTruthy();
+});

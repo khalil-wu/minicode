@@ -99,6 +99,91 @@ type Draft = { name: string; binary_path: string; arguments: string };
 type VerifyFeedback = { tone: "ok" | "warn" | "error"; text: string };
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
 const asArray = <T,>(value: unknown): T[] => (Array.isArray(value) ? value : []);
+const isRecord = (value: unknown): value is Record<string, unknown> => (
+  Boolean(value && typeof value === "object" && !Array.isArray(value))
+);
+
+function normalizeConnection(raw: unknown): OfficialAgentConnection | null {
+  if (!isRecord(raw) || typeof raw.id !== "string" || !raw.id) return null;
+  const rawRuntime = isRecord(raw.runtime) ? raw.runtime : null;
+  const rawAuth = isRecord(raw.auth) ? raw.auth : null;
+  const rawOperation = isRecord(raw.operation) ? raw.operation : null;
+  const rawQuota = isRecord(raw.quota) ? raw.quota : null;
+  const validMethods = rawAuth?.methods === undefined
+    || (Array.isArray(rawAuth.methods) && rawAuth.methods.every(isRecord));
+  const validEnvVars = rawAuth?.configured_env_vars === undefined
+    || (Array.isArray(rawAuth.configured_env_vars) && rawAuth.configured_env_vars.every(item => typeof item === "string"));
+  const validModels = Array.isArray(raw.models) && raw.models.every(isRecord);
+  const validArgs = raw.arguments === undefined
+    || (Array.isArray(raw.arguments) && raw.arguments.every(item => typeof item === "string"));
+  const validQuota = raw.quota == null || (rawQuota !== null && Array.isArray(rawQuota.windows));
+  const validOp = raw.operation == null || rawOperation !== null;
+  if (
+    rawRuntime !== null
+    && typeof rawRuntime.available === "boolean"
+    && rawAuth !== null
+    && typeof rawAuth.status === "string"
+    && validMethods
+    && validEnvVars
+    && validModels
+    && validArgs
+    && validQuota
+    && validOp
+    && typeof raw.provider === "string"
+    && typeof raw.name === "string"
+    && typeof raw.binary_path === "string"
+    && typeof raw.enabled === "boolean"
+    && typeof raw.can_run === "boolean"
+  ) {
+    return raw as OfficialAgentConnection;
+  }
+  const authStatus = rawAuth?.status;
+  const status: OfficialAgentConnection["auth"]["status"] = (
+    authStatus === "signed_in" || authStatus === "signed_out" || authStatus === "error" || authStatus === "unknown"
+      ? authStatus
+      : "unknown"
+  );
+  const runtime: OfficialAgentConnection["runtime"] = {
+    ...(rawRuntime ?? {}),
+    available: typeof rawRuntime?.available === "boolean" ? rawRuntime.available : false,
+  };
+  const auth: OfficialAgentConnection["auth"] = {
+    ...(rawAuth ?? {}),
+    status,
+    ...(rawAuth?.methods !== undefined
+      ? { methods: asArray<unknown>(rawAuth.methods).filter(isRecord) as AuthMethod[] }
+      : {}),
+    ...(rawAuth?.configured_env_vars !== undefined
+      ? { configured_env_vars: asArray<unknown>(rawAuth.configured_env_vars).filter((item): item is string => typeof item === "string") }
+      : {}),
+  };
+  const quota: OfficialAgentConnection["quota"] = rawQuota
+    ? { ...(rawQuota as OfficialAgentQuota), windows: asArray<OfficialAgentQuota["windows"][number]>(rawQuota.windows) }
+    : (raw.quota === null ? null : undefined);
+  return {
+    ...(raw as Partial<OfficialAgentConnection>),
+    id: raw.id,
+    provider: typeof raw.provider === "string" ? raw.provider : "",
+    name: typeof raw.name === "string" ? raw.name : raw.id,
+    binary_path: typeof raw.binary_path === "string" ? raw.binary_path : "",
+    arguments: raw.arguments === undefined
+      ? undefined
+      : asArray<unknown>(raw.arguments).filter((item): item is string => typeof item === "string"),
+    enabled: Boolean(raw.enabled),
+    can_run: Boolean(raw.can_run),
+    runtime,
+    auth,
+    models: asArray<unknown>(raw.models).filter(isRecord) as OfficialAgentConnection["models"],
+    quota,
+    operation: rawOperation ? (rawOperation as OfficialAgentConnection["operation"]) : null,
+  };
+}
+
+const normalizeConnections = (value: unknown): OfficialAgentConnection[] => (
+  asArray<unknown>(value)
+    .map(normalizeConnection)
+    .filter((row): row is OfficialAgentConnection => row !== null)
+);
 
 function summarizeVerifyResult(connection: OfficialAgentConnection, tr: Translate): VerifyFeedback {
   const ready = connection.enabled && connection.can_run
@@ -170,7 +255,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
     try {
       const result = await request<{ connections?: OfficialAgentConnection[]; providers?: Provider[] } | null>("", { signal: controller.signal });
       if (!controller.signal.aborted && version === readVersion.current) {
-        setConnections(asArray<OfficialAgentConnection>(result?.connections));
+        setConnections(normalizeConnections(result?.connections));
         setProviders(asArray<Provider>(result?.providers));
         setError("");
         setLoadFailed(false);
@@ -218,7 +303,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
     return () => window.removeEventListener(openAcpDirectoryEvent, onOpenDirectory);
   }, []);
 
-  const safeConnections = useMemo(() => asArray<OfficialAgentConnection>(connections), [connections]);
+  const safeConnections = useMemo(() => normalizeConnections(connections), [connections]);
   const safeProviders = useMemo(() => asArray<Provider>(providers), [providers]);
   const pending = safeConnections.some(connection => connection.operation?.status === "pending");
   const loadingRef = useRef(loading);
@@ -309,7 +394,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
 
   useEffect(() => {
     if (!active) return;
-    for (const conn of connections) {
+    for (const conn of safeConnections) {
       if (!conn.enabled || conn.state === "disabled") {
         clearConnectionLoginTracking(conn.id);
         continue;
@@ -345,7 +430,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
         }
       }
     }
-  }, [active, clearConnectionLoginTracking, connections, openLoginUrl, tr]);
+  }, [active, clearConnectionLoginTracking, safeConnections, openLoginUrl, tr]);
 
   const settleVerificationIfTerminal = useCallback((conn: OfficialAgentConnection) => {
     if (!pendingVerifications.current.has(conn.id)) return;
@@ -409,10 +494,10 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
       const result = await request<{ connection?: OfficialAgentConnection } | null>(path, {
         method, signal, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
-      if (current() && result?.connection) {
-        const nextConnection = result.connection;
+      const nextConnection = normalizeConnection(result?.connection);
+      if (current() && nextConnection) {
         setConnections(rows => {
-          const list = asArray<OfficialAgentConnection>(rows);
+          const list = normalizeConnections(rows);
           return list.some(row => row.id === nextConnection.id)
             ? list.map(row => row.id === nextConnection.id ? nextConnection : row) : [...list, nextConnection];
         });
@@ -448,14 +533,17 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
   };
 
   const handleRegistryInstalled = (installed: OfficialAgentConnection) => {
-    setConnections(rows => (
-      rows.some(row => row.id === installed.id)
-        ? rows.map(row => (row.id === installed.id ? installed : row))
-        : [...rows, installed]
-    ));
-    setExpanded(rows => ({ ...rows, [installed.id]: true }));
+    const nextInstalled = normalizeConnection(installed);
+    if (!nextInstalled) return;
+    setConnections(rows => {
+      const list = normalizeConnections(rows);
+      return list.some(row => row.id === nextInstalled.id)
+        ? list.map(row => (row.id === nextInstalled.id ? nextInstalled : row))
+        : [...list, nextInstalled];
+    });
+    setExpanded(rows => ({ ...rows, [nextInstalled.id]: true }));
     notifyOfficialAgentsChanged();
-    verifyConnection(installed);
+    verifyConnection(nextInstalled);
   };
 
   const remove = (connection: OfficialAgentConnection) => operate(connection.id, async (signal, current) => {
@@ -513,9 +601,9 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
       `/${encodeURIComponent(connection.id)}/uninstall`,
       { method: "POST", signal },
     );
-    if (current() && result?.connection) {
-      const nextConnection = result.connection;
-      setConnections(rows => asArray<OfficialAgentConnection>(rows).map(row => row.id === nextConnection.id ? nextConnection : row));
+    const nextConnection = normalizeConnection(result?.connection);
+    if (current() && nextConnection) {
+      setConnections(rows => normalizeConnections(rows).map(row => row.id === nextConnection.id ? nextConnection : row));
       notifyOfficialAgentsChanged();
       pushToast(tr("已卸载 {name} 托管运行时", { name: displayName }), "success");
     }
@@ -530,7 +618,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
     const nextArgs = connection.provider === "acp"
       ? draft.arguments.split(/\r?\n/).filter(value => value.length > 0)
       : undefined;
-    const prevArgs = connection.arguments ?? [];
+    const prevArgs = asArray<string>(connection.arguments);
     const binaryChanged = nextBinaryPath.trim() !== prevBinaryPath.trim();
     const argsChanged = nextArgs !== undefined && (
       nextArgs.length !== prevArgs.length || nextArgs.some((val, idx) => val !== prevArgs[idx])
@@ -563,7 +651,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
       if (value) env[envName] = value;
     }
     if (Object.keys(env).length === 0) {
-      if ((connection.auth.configured_env_vars?.length ?? 0) > 0) {
+      if (asArray<string>(connection.auth.configured_env_vars).length > 0) {
         verifyConnection(connection);
       }
       return;
@@ -575,9 +663,9 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
         `/${encodeURIComponent(connection.id)}/env`,
         { method: "POST", signal, body: JSON.stringify({ env }) },
       );
-      if (!current() || !saved?.connection) return;
-      const nextConnection = saved.connection;
-      setConnections(rows => asArray<OfficialAgentConnection>(rows).map(row => row.id === nextConnection.id ? nextConnection : row));
+      const nextConnection = normalizeConnection(saved?.connection);
+      if (!current() || !nextConnection) return;
+      setConnections(rows => normalizeConnections(rows).map(row => row.id === nextConnection.id ? nextConnection : row));
       setEnvDrafts(prev => {
         const next = { ...prev };
         for (const envName of envNames) delete next[`${connection.id}:${envName}`];
@@ -662,9 +750,9 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
         `/${encodeURIComponent(connection.id)}/login/${encodeURIComponent(operation.id)}/respond`,
         { method: "POST", signal, body: JSON.stringify({ interaction_id: operation.interaction_id, action }) },
       );
-      if (current() && result?.connection) {
-        const nextConnection = result.connection;
-        setConnections(rows => asArray<OfficialAgentConnection>(rows).map(row => row.id === connection.id ? nextConnection : row));
+      const nextConnection = normalizeConnection(result?.connection);
+      if (current() && nextConnection) {
+        setConnections(rows => normalizeConnections(rows).map(row => row.id === connection.id ? nextConnection : row));
         notifyOfficialAgentsChanged();
       }
     });
@@ -875,8 +963,8 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
             </div>
           )}
           {connection.runtime.available && !authenticated && connection.auth.methods?.map(method => {
-            const envNames = method.env_var_names ?? [];
-            const configuredSet = new Set(connection.auth.configured_env_vars ?? []);
+            const envNames = asArray<string>(method.env_var_names);
+            const configuredSet = new Set(asArray<string>(connection.auth.configured_env_vars));
             return (
               <div key={method.id} className="official-agent-operation">
                 <div className="settings-row-title">{method.name}</div>{method.description && <p>{method.description}</p>}
