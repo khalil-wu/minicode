@@ -183,6 +183,7 @@ it("opens the actual detected extension settings for removal and the declared st
   mocks.desktop = true;
   render(<Harness deepLinkSubpath="browser/chrome" />);
   const remove = await screen.findByRole("button", { name: "移除扩展", exact: true });
+  expect(remove.className).toContain("btn-danger");
   await waitFor(() => expect(remove).toHaveProperty("disabled", false));
   fireEvent.click(remove);
   fireEvent.click(screen.getByRole("button", { name: "重新安装扩展" }));

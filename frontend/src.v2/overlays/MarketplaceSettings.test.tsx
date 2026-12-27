@@ -31,6 +31,27 @@ it("searches user marketplace metadata and permits upgrades only for Git sources
   expect(screen.getByText("Team tools")).toBeTruthy();
 });
 
+it("disables upgrade and remove actions across all marketplaces while an upgrade is pending", () => {
+  const local = { ...market, name: "local", interface: undefined, materialized_path: "C:/catalogs/local", source: { source: "directory", path: "C:/market" } };
+  const view = render(<MarketplaceSettings marketplaces={[market, local]} search="" loading={false} error="" busy={false}
+    upgrading="team" onRetry={vi.fn()} onUpgrade={vi.fn()} onRemove={vi.fn()} />);
+  const teamUpgrade = screen.getByRole("button", { name: "升级插件市场 Team tools" });
+  const localUpgrade = screen.getByRole("button", { name: "升级插件市场 local" });
+  const teamRemove = screen.getByRole("button", { name: "移除插件市场 Team tools" });
+  const localRemove = screen.getByRole("button", { name: "移除插件市场 local" });
+  expect(teamUpgrade).toHaveProperty("disabled", true);
+  expect(teamUpgrade.getAttribute("aria-busy")).toBe("true");
+  expect(localUpgrade).toHaveProperty("disabled", true);
+  expect(localUpgrade.getAttribute("aria-busy")).toBeNull();
+  expect(teamRemove).toHaveProperty("disabled", true);
+  expect(localRemove).toHaveProperty("disabled", true);
+
+  view.rerender(<MarketplaceSettings marketplaces={[market, local]} search="" loading={false} error="" busy={false}
+    upgrading="local" onRetry={vi.fn()} onUpgrade={vi.fn()} onRemove={vi.fn()} />);
+  expect(screen.getByRole("button", { name: "升级插件市场 local" }).getAttribute("aria-busy")).toBeNull();
+  expect(screen.getByRole("button", { name: "移除插件市场 Team tools" })).toHaveProperty("disabled", true);
+});
+
 it("loads the real installed list and resumes from the failed uninstall before removing the source", async () => {
   const onLoadInstalled = vi.fn(async () => installed);
   const onUninstall = vi.fn().mockResolvedValueOnce([]).mockRejectedValueOnce(new Error("second is locked")).mockResolvedValueOnce([]);
