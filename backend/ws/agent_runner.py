@@ -66,7 +66,7 @@ from backend.config import (
 )
 from backend.config_helpers import _has_meaningful_provider_config
 from backend.conversations.models import CONVERSATION_ID_PATTERN
-from backend.conversations.public_projection import project_public_transcript_message
+from backend.conversations.public_projection import project_guardian_abort_error, project_public_transcript_message
 from backend.agent.conversation_query_guard import (
     ConversationQueryClaim,
     conversation_query_guards,
@@ -6716,7 +6716,7 @@ class SessionAgentRunnerMixin:
             reason = str(payload.get("terminal_reason") or "").strip()
             return status, reason
 
-        async def _send_done_once() -> bool:
+        async def _send_done_once(turn_error: dict[str, Any] | None) -> bool:
             nonlocal done_event_sent
             if not _owns_query_claim():
                 return False
@@ -6737,6 +6737,8 @@ class SessionAgentRunnerMixin:
             done_event.data["conversation_id"] = conversation.id
             done_event.data["message_id"] = assistant_message_id
             done_event.data["completion_notification"] = turn_completion_notification
+            if turn_error is not None:
+                done_event.data["turn_error"] = turn_error
             if isinstance(run_failure_recoverable, bool) and "failure_recoverable" not in done_event.data:
                 done_event.data["failure_recoverable"] = run_failure_recoverable
             await self.send_event(done_event)
@@ -7266,6 +7268,9 @@ class SessionAgentRunnerMixin:
                 if run_failed_message
                 else "completed"
             )
+            guardian_abort_error = (
+                project_guardian_abort_error(query_done_payload) if terminal_status == "cancelled" else None
+            )
 
             terminal_duration_ms = query_run_completed_payload.get("duration_ms")
             turn_state.reconcile_committed_tool_results(agent_state.tool_calls)
@@ -7330,7 +7335,9 @@ class SessionAgentRunnerMixin:
                     "usage": usage_payload or {},
                     "metadata": {"completion_notification": turn_completion_notification},
                 }
-                if run_failed_message:
+                if guardian_abort_error is not None:
+                    assistant_message["turn_error"] = guardian_abort_error
+                elif run_failed_message:
                     from backend.conversations.public_projection import build_structured_turn_error
 
                     assistant_message["failure_message"] = run_failed_message
@@ -7617,7 +7624,7 @@ class SessionAgentRunnerMixin:
                 await self.send_event(
                     AgentEvent(type="agent.run.completed", data=run_completed_payload)
                 )
-            terminal_delivered = await _send_done_once()
+            terminal_delivered = await _send_done_once(guardian_abort_error)
             if (
                 terminal_projection_owned
                 and terminal_status == "completed"
