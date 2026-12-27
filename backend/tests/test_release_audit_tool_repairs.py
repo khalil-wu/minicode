@@ -7,11 +7,13 @@ import subprocess
 from contextlib import contextmanager
 from pathlib import Path
 
+import pytest
+
 from backend.config import PermissionSettings
 from backend.permissions.checker import PermissionChecker
 from backend.permissions.context import PermissionContext, ToolExecutionContext
 from backend.sandbox import SandboxPolicy
-from backend.tools.git_tools import GitStatusTool
+from backend.tests.test_executor_editor_api import editor_server, executor_host
 from backend.tools.list_files import ListFilesTool
 
 
@@ -23,24 +25,32 @@ def context_for(root: Path) -> ToolExecutionContext:
     )
 
 
-def test_git_status_hides_denied_names_on_both_sides_of_a_real_rename(tmp_path):
+@pytest.mark.asyncio
+async def test_git_status_hides_denied_names_on_both_sides_of_a_real_rename(editor_server):
+    server = editor_server
+    root = server.host.workspace
+
     def git(*args):
-        return subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+        return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+
     git("init")
     git("config", "user.name", "Audit fixture")
     git("config", "user.email", "fixture@example.invalid")
-    (tmp_path / ".env").write_text("SECRET=fixture")
-    (tmp_path / "old name 中文.txt").write_text("normal")
+    (root / ".env").write_text("SECRET=fixture")
+    (root / "old name 中文.txt").write_text("normal")
     git("add", ".")
     git("commit", "-m", "isolated baseline")
     git("mv", ".env", "renamed-secret.txt")
     git("mv", "old name 中文.txt", "new name 中文.txt")
-    (tmp_path / ".env.production").write_text("SECRET=fixture")
-    result = asyncio.run(GitStatusTool(tmp_path).execute({}, context_for(tmp_path)))
-    assert not result.is_error, result.content
-    assert ".env" not in result.content
-    assert "renamed-secret.txt" not in result.content
-    assert "old name 中文.txt -> new name 中文.txt" in result.content
+    (root / ".env.production").write_text("SECRET=fixture")
+    response = await server.client.get("/api/workspace/git/status", params=server.params)
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    visible = [*payload["modified"], *payload["staged"], *payload["untracked"]]
+    assert ".env" not in visible
+    assert "renamed-secret.txt" not in visible
+    assert ".env.production" not in visible
+    assert "new name 中文.txt" in payload["staged"]
 
 
 def test_recursive_listing_stops_before_opening_the_unrequested_subtree(tmp_path, monkeypatch):

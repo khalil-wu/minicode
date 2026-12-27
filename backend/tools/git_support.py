@@ -1,7 +1,7 @@
 """Git tool helpers.
 
-Extracted from ``backend/tools/git_tools.py`` so subprocess communication and
-path/deny checks are independent of the tool classes.
+Extracted historically from the retired ``backend/tools/git_tools.py`` so
+subprocess communication and path/deny checks stay independent of tool classes.
 """
 
 from __future__ import annotations
