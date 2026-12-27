@@ -2686,12 +2686,12 @@ def _parse_mcp_status_list_params(params: dict[str, Any]) -> tuple[str, str | No
 
     raw_cursor = params.get("cursor")
     if raw_cursor is not None:
+        # codex-rs mcp_processor.rs:552-558 parses cursor as Rust usize (strict ASCII digits).
         if not isinstance(raw_cursor, str):
             raise JsonRpcError(INVALID_PARAMS, f"Invalid cursor: {raw_cursor!r}")
-        token = raw_cursor.strip()
-        if not token or not token.isascii() or not token.isdigit():
-            raise JsonRpcError(INVALID_PARAMS, f"Invalid cursor: {raw_cursor!r}")
-        start = int(token)
+        if not raw_cursor or not raw_cursor.isascii() or not raw_cursor.isdigit():
+            raise JsonRpcError(INVALID_REQUEST, f"invalid cursor: {raw_cursor}")
+        start = int(raw_cursor)
     else:
         start = 0
 
@@ -3235,7 +3235,11 @@ def _load_local_marketplace_at_path(
     raise ValueError(f"marketplacePath does not exist: {candidate}")
 
 
-def _resolve_model_list_params(params: Any) -> tuple[str | None, str | None, bool, int, int | None]:
+def _resolve_model_list_params(
+    params: Any,
+    *,
+    validate_cursor: bool = True,
+) -> tuple[str | None, str | None, bool, int, int | None]:
     """Validate and normalize standalone model/list request parameters."""
     if not isinstance(params, Mapping):
         raise JsonRpcError(INVALID_PARAMS, "params must be an object")
@@ -3283,20 +3287,24 @@ def _resolve_model_list_params(params: Any) -> tuple[str | None, str | None, boo
     if raw_cursor is None:
         start = 0
     else:
+        # codex-rs catalog_processor.rs:337-342 parses cursor as Rust usize (strict ASCII digits).
         if not isinstance(raw_cursor, str):
             raise JsonRpcError(INVALID_PARAMS, f"Invalid cursor: {raw_cursor!r}")
-        token = raw_cursor.strip()
-        if not token or not token.isascii() or not token.isdigit():
-            raise JsonRpcError(INVALID_PARAMS, f"Invalid cursor: {raw_cursor!r}")
-        start = int(token)
+        if validate_cursor:
+            if not raw_cursor or not raw_cursor.isascii() or not raw_cursor.isdigit():
+                raise JsonRpcError(INVALID_REQUEST, f"invalid cursor: {raw_cursor}")
+            start = int(raw_cursor)
+        else:
+            start = 0
 
     raw_limit = params.get("limit")
     if raw_limit is None:
         limit: int | None = None
-    elif isinstance(raw_limit, bool) or not isinstance(raw_limit, int) or raw_limit < 1:
+    elif isinstance(raw_limit, bool) or not isinstance(raw_limit, int) or raw_limit < 0:
         raise JsonRpcError(INVALID_PARAMS, f"Invalid limit: {raw_limit!r}")
     else:
-        limit = raw_limit
+        # codex-rs catalog_processor.rs:335 clamps `limit` with `.max(1)`.
+        limit = max(1, raw_limit)
 
     return cwd_override, requested_provider, include_hidden, start, limit
 
@@ -5649,7 +5657,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
         from copy import deepcopy
         from backend.services.llm_provider_service import RefreshStrategy
 
-        cwd_override, requested_provider, include_hidden, start, limit = _resolve_model_list_params(params)
+        cwd_override, requested_provider, include_hidden, _start, limit = _resolve_model_list_params(
+            params, validate_cursor=False
+        )
         raw_strategy_camel = params.get("refreshStrategy")
         raw_strategy_snake = params.get("refresh_strategy")
         if (
@@ -5775,8 +5785,18 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 )
 
             total = len(projected)
+            # codex-rs catalog_processor.rs:328-348 returns empty before cursor parsing when total == 0.
+            if total == 0:
+                return {"data": [], "nextCursor": None}
+            raw_cursor = params.get("cursor")
+            if raw_cursor is None:
+                start = 0
+            elif not raw_cursor or not raw_cursor.isascii() or not raw_cursor.isdigit():
+                raise JsonRpcError(INVALID_REQUEST, f"invalid cursor: {raw_cursor}")
+            else:
+                start = int(raw_cursor)
             if start > total:
-                raise JsonRpcError(INVALID_PARAMS, f"cursor {start} exceeds total models {total}")
+                raise JsonRpcError(INVALID_REQUEST, f"cursor {start} exceeds total models {total}")
             if start == total:
                 return {"data": [], "nextCursor": None}
             if limit is None:
@@ -12092,7 +12112,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         detail, server_filter, start, limit = _parse_mcp_status_list_params(params)
         if self.mcp_manager is None:
             if start > 0:
-                raise JsonRpcError(INVALID_PARAMS, f"cursor {start} exceeds total MCP servers 0")
+                raise JsonRpcError(INVALID_REQUEST, f"cursor {start} exceeds total MCP servers 0")
             return {"data": [], "nextCursor": None}
 
         statuses = await to_thread_cancel_safe(self.mcp_manager.get_all_status) if hasattr(self.mcp_manager, "get_all_status") else []
@@ -12107,7 +12127,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             server_names = [name for name in server_names if name == server_filter]
         total = len(server_names)
         if start > total:
-            raise JsonRpcError(INVALID_PARAMS, f"cursor {start} exceeds total MCP servers {total}")
+            raise JsonRpcError(INVALID_REQUEST, f"cursor {start} exceeds total MCP servers {total}")
         effective_limit = min(limit, total) if limit is not None else total
         end = min(start + effective_limit, total)
         next_cursor = str(end) if end < total else None
@@ -15026,18 +15046,24 @@ class AppServerService(AppServerExtendedHandlersMixin):
         from backend.agent.review_task import review_request_from_target, resolve_review_request
 
         self._ensure_not_draining()
+        # codex-rs turn_processor.rs:426-435 returns INVALID_REQUEST for invalid/missing thread ids.
         raw_thread_id = params.get("threadId")
-        if not isinstance(raw_thread_id, str) or not raw_thread_id.strip():
+        if not isinstance(raw_thread_id, str):
             raise JsonRpcError(INVALID_PARAMS, "threadId is required")
+        if not raw_thread_id.strip():
+            raise JsonRpcError(INVALID_REQUEST, "invalid thread id: threadId must not be empty")
         tid = raw_thread_id.strip()
         if params.get("delivery") not in (None, "inline"):
             raise JsonRpcError(INVALID_PARAMS, "review delivery must be inline")
         closing = _THREAD_COORDINATOR.closing_operation(self._store_id(), tid)
         if closing is not None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread is closing ({closing}): {tid}")
-        record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+        try:
+            record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+        except ValueError as exc:
+            raise JsonRpcError(INVALID_REQUEST, f"invalid thread id: {exc}") from exc
         if record is None or getattr(record, "archived", False):
-            raise JsonRpcError(INVALID_REQUEST, f"Thread not found: {tid}")
+            raise JsonRpcError(INVALID_REQUEST, f"thread not found: {tid}")
         try:
             request = review_request_from_target(params.get("target"))
         except ValueError as exc:
@@ -15055,9 +15081,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
         guards = conversation_query_guards()
         if guards.active_claim(tid) is not None or guards.has_transition(tid):
             raise JsonRpcError(INVALID_PARAMS, f"Thread already has an active turn: {tid}")
-        record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+        try:
+            record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+        except ValueError as exc:
+            raise JsonRpcError(INVALID_REQUEST, f"invalid thread id: {exc}") from exc
         if record is None or getattr(record, "archived", False):
-            raise JsonRpcError(INVALID_REQUEST, f"Thread not found: {tid}")
+            raise JsonRpcError(INVALID_REQUEST, f"thread not found: {tid}")
         result = await self._start_registered_thread_turn(
             {"threadId": tid, "input": [{"type": "text", "text": request.prompt}]},
             session, record=record, review_request=request,
