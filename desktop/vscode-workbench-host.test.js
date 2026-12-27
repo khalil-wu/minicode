@@ -3965,7 +3965,7 @@ test("clearStaleChatFocus skips delayed blur during a fast workbench-click -> ch
   f.owner.webContents.executeJavaScript = script => {
     let release;
     const promise = new Promise(resolve => { release = resolve; });
-    queued.push({ script, run: () => release(dom.window.eval(script)) });
+    queued.push({ script, promise, run: () => release(dom.window.eval(script)) });
     return promise;
   };
 
@@ -4052,6 +4052,77 @@ test("clearStaleChatFocus skips delayed blur during a fast workbench-click -> ch
   queued.shift().run();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(dom.window.document.activeElement, overlayInput);
+  assert.equal(chat.dataset.inputSurface, "workbench");
+
+  // 6. Delayed chat-bump script never clobbers a newer workbench generation back to "chat".
+  queued.length = 0;
+  view.webContents.emit("focus");
+  assert.equal(queued.length, 1);
+  const oldClear = queued.shift();
+  f.host.setInputSurface(f.owner, "chat");
+  assert.equal(queued.length, 1);
+  const delayedChatBump = queued.shift();
+  view.webContents.emit("focus");
+  assert.equal(queued.length, 1);
+  const newerWorkbenchClear = queued.shift();
+  oldClear.run();
+  await new Promise(resolve => setImmediate(resolve));
+  newerWorkbenchClear.run();
+  await new Promise(resolve => setImmediate(resolve));
+  const genAfterNewerWorkbench = Number(chat.dataset.inputSurfaceGen);
+  assert.equal(chat.dataset.inputSurface, "workbench");
+  delayedChatBump.run();
+  const bumpResult = await delayedChatBump.promise;
+  assert.equal(bumpResult, false);
+  assert.equal(chat.dataset.inputSurface, "workbench");
+  assert.equal(Number(chat.dataset.inputSurfaceGen), genAfterNewerWorkbench);
+});
+
+test("deferred focus restore on window focus clears stale parent chat focus even without child focus event", async t => {
+  const { JSDOM } = require("jsdom");
+  const dom = new JSDOM(`<!doctype html><html><body>
+    <aside id="workbench-main-chat" data-input-surface="workbench"><textarea id="composer"></textarea></aside>
+  </body></html>`, { runScripts: "outside-only" });
+  t.after(() => dom.window.close());
+  const chat = dom.window.document.getElementById("workbench-main-chat");
+  const composer = dom.window.document.getElementById("composer");
+
+  const f = await setup(t);
+  let foreground = true;
+  let parentFocused = false;
+  const parentScripts = [];
+  f.owner.isFocused = () => foreground;
+  f.owner.webContents = {
+    isDestroyed: () => false,
+    isFocused: () => parentFocused,
+    focus: () => { parentFocused = true; },
+    executeJavaScript(script) {
+      parentScripts.push(script);
+      return Promise.resolve(dom.window.eval(script));
+    },
+  };
+  await f.show(f.workspaceA);
+  const view = f.views[0];
+  view.webContents.isFocused = () => true;
+  // Simulate Chromium leaving the child WebContentsView focused across window
+  // blur/focus so contents.focus() does not re-emit a child "focus" event.
+  view.webContents.focus = () => { view.focused = true; view.focusCalls = (view.focusCalls || 0) + 1; };
+
+  // Blur window, open file with workbench input surface (queues pendingFocusRestore),
+  // and leave stale DOM focus inside #workbench-main-chat.
+  foreground = false;
+  composer.focus();
+  await f.host.openFile(f.owner, { workspaceRoot: f.workspaceA, path: path.join(f.workspaceA, "a.ts"), preserveFocus: false });
+  const focusCallsBefore = view.focusCalls;
+  parentScripts.length = 0;
+
+  // Window regains focus without view.webContents re-emitting its own "focus" event.
+  foreground = true;
+  f.owner.emit("focus");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(view.focusCalls, focusCallsBefore + 1);
+  assert.equal(parentScripts.length, 1);
+  assert.equal(dom.window.document.activeElement, dom.window.document.body);
   assert.equal(chat.dataset.inputSurface, "workbench");
 });
 

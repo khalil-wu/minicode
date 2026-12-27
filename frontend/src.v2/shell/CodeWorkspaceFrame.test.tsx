@@ -59,7 +59,7 @@ import { SpotlightPage } from "../overlays/SpotlightPage";
 import { TaskRunnerModal } from "../overlays/TaskRunnerModal";
 import { TestExplorerModal } from "../overlays/TestExplorerModal";
 import { PullRequestsModal } from "../overlays/PullRequestsModal";
-import { clearAllOverlayReturnFocus, getOverlayReturnFocus, type OverlayFocusHandoffKey } from "../overlays/CommandPaletteHandoff";
+import { clearAllOverlayReturnFocus, getOverlayReturnFocus, handoffOverlayReturnFocus, type OverlayFocusHandoffKey } from "../overlays/CommandPaletteHandoff";
 import { useSpotlightStore } from "../overlays/spotlight-store";
 import { useCodeSourceThemeStyle } from "./codeSourceTheme";
 import { LS } from "../stores/shared-helpers";
@@ -1552,5 +1552,102 @@ describe("production Code entry", () => {
       delete (document as { activeElement?: Element | null }).activeElement;
       delete (aside as { inert?: boolean }).inert;
     }
+  });
+
+  it("transfers openWorkspaceSearch(target) handoff synchronously at the editor-slice boundary without waiting for render", () => {
+    clearAllOverlayReturnFocus();
+    const owner = {
+      scopeId: "conversation:conv-sync",
+      conversationId: "conv-sync",
+      executionCwd: "/workspace/demo",
+      browserRoot: "/workspace/demo",
+    };
+    const targetA = { owner, root: "/workspace/demo/a", initialQuery: "foo" };
+    const targetB = { owner, root: "/workspace/demo/b", initialQuery: "bar" };
+    const aside = document.createElement("aside");
+    aside.id = "workbench-main-chat";
+    aside.dataset.inputSurface = "chat";
+    const composer = document.createElement("textarea");
+    composer.setAttribute("data-composer-input", "");
+    aside.appendChild(composer);
+    document.body.appendChild(aside);
+    try {
+      // 1. Pre-render double store transition: openCommandPalette -> openWorkspaceSearch(targetA)
+      useAppStore.setState({ commandPaletteOpen: false, workspaceSearchTarget: null });
+      handoffOverlayReturnFocus("commandPalette", composer);
+      useAppStore.getState().openCommandPalette("");
+      expect(getOverlayReturnFocus("commandPalette")).toBe(composer);
+      useAppStore.getState().openWorkspaceSearch(targetA);
+      expect(getOverlayReturnFocus("fileContentSearch")).toBe(composer);
+      expect(getOverlayReturnFocus("commandPalette")).toBeNull();
+
+      // 2. Re-targeting already-open FileContentCommandMenu keeps its validated return focus.
+      useAppStore.getState().openWorkspaceSearch(targetB);
+      expect(getOverlayReturnFocus("fileContentSearch")).toBe(composer);
+
+      // 3. Reverse store transition: openCommandPalette while targetB is open.
+      useAppStore.getState().openCommandPalette("");
+      expect(getOverlayReturnFocus("commandPalette")).toBe(composer);
+      expect(getOverlayReturnFocus("fileContentSearch")).toBeNull();
+
+      // 4. Stale #workbench-main-chat target rejected synchronously when workbench owns input.
+      aside.dataset.inputSurface = "workbench";
+      useAppStore.getState().openWorkspaceSearch(targetA);
+      expect(getOverlayReturnFocus("fileContentSearch")).toBeNull();
+      expect(getOverlayReturnFocus("commandPalette")).toBeNull();
+
+      // 5. closeWorkspaceSearch clears fileContentSearch immediately.
+      aside.dataset.inputSurface = "chat";
+      useAppStore.setState({ commandPaletteOpen: false, workspaceSearchTarget: null });
+      handoffOverlayReturnFocus("fileContentSearch", composer);
+      useAppStore.getState().openWorkspaceSearch(targetA);
+      expect(getOverlayReturnFocus("fileContentSearch")).toBe(composer);
+      useAppStore.getState().closeWorkspaceSearch();
+      expect(getOverlayReturnFocus("fileContentSearch")).toBeNull();
+      expect(useAppStore.getState().commandPaletteOpen).toBe(false);
+      expect(useAppStore.getState().workspaceSearchTarget).toBeNull();
+    } finally {
+      clearAllOverlayReturnFocus();
+      aside.remove();
+    }
+  });
+
+  it("keeps appOverlayOpen stable when switching editor tabs while an overlay is open", async () => {
+    clearAllOverlayReturnFocus();
+    useAppStore.setState({
+      editorTabs: [
+        { id: "tab-1", path: "a.ts", content: "const a = 1;", original: "const a = 1;", loading: false },
+        { id: "tab-2", path: "b.ts", content: "const b = 2;", original: "const b = 2;", loading: false },
+      ],
+      activeTabPath: "a.ts",
+      activeEditorPath: "a.ts",
+    });
+    const OverlayHarness = () => {
+      const commandPaletteOpen = useAppStore(s => s.commandPaletteOpen);
+      return <>
+        <WorkbenchShell />
+        {commandPaletteOpen && <CommandPalette />}
+      </>;
+    };
+    render(<OverlayHarness />);
+    const composer = screen.getByRole("textbox", { name: "Same MiniCode conversation" }) as HTMLTextAreaElement;
+    act(() => composer.focus());
+    act(() => useAppStore.getState().toggleCommandPalette());
+    const paletteInput = await screen.findByRole("combobox", { name: "搜索命令或会话" });
+    await waitFor(() => expect(document.activeElement).toBe(paletteInput));
+
+    sourceProps.mockClear();
+    act(() => {
+      useAppStore.getState().setActiveTab("b.ts");
+      useAppStore.getState().openEditorTab("c.ts", { activate: true });
+    });
+    expect(sourceProps.mock.calls.some(([arg]) => (arg as { visible: boolean }).visible)).toBe(false);
+    expect(document.activeElement).toBe(paletteInput);
+    expect(useAppStore.getState().activeTabPath).toBe("c.ts");
+
+    fireEvent.keyDown(paletteInput, { key: "Escape" });
+    expect(useAppStore.getState().commandPaletteOpen).toBe(false);
+    expect(document.activeElement).toBe(composer);
+    expect(sourceProps).toHaveBeenLastCalledWith({ workspaceRoot: "/workspace/demo", visible: true });
   });
 });

@@ -212,11 +212,6 @@ function CommandMenuSurface({ label, close, onKeyDown, onAfterClose, children, u
   }, [dialogRef, focusContainerOnMount, handoffKey]);
   const afterCloseRef = useRef(onAfterClose);
   afterCloseRef.current = onAfterClose;
-  useEffect(() => {
-    if (handoffKey && !returnFocusRef.current) {
-      returnFocusRef.current = isValidSpotlightReturnFocus(getOverlayReturnFocus(handoffKey));
-    }
-  }, [handoffKey]);
   useEffect(() => () => {
     returnFocusRef.current = null;
     const state = useAppStore.getState();
@@ -288,29 +283,6 @@ export const CommandPalette = () => {
   const switchingToFileSearch = prevPaletteOpenRef.current && commandPaletteOpen && !prevTargetRef.current && Boolean(target);
 
   useLayoutEffect(() => {
-    const prevTarget = prevTargetRef.current;
-    const prevOpen = prevPaletteOpenRef.current;
-    if (prevOpen && commandPaletteOpen && !prevTarget && target) {
-      if (!getOverlayReturnFocus("fileContentSearch")) {
-        const handedOff = isValidSpotlightReturnFocus(getOverlayReturnFocus("commandPalette"))
-          ?? isValidSpotlightReturnFocus(getPreviouslyFocusedElement());
-        if (handedOff) {
-          handoffOverlayReturnFocus("fileContentSearch", handedOff);
-          acknowledgeOverlayReturnFocus("fileContentSearch");
-        }
-      }
-      clearOverlayReturnFocus("commandPalette", true);
-    } else if (prevOpen && commandPaletteOpen && prevTarget && !target) {
-      if (!getOverlayReturnFocus("commandPalette")) {
-        const handedOff = isValidSpotlightReturnFocus(getOverlayReturnFocus("fileContentSearch"))
-          ?? isValidSpotlightReturnFocus(getPreviouslyFocusedElement());
-        if (handedOff) {
-          handoffOverlayReturnFocus("commandPalette", handedOff);
-          acknowledgeOverlayReturnFocus("commandPalette");
-        }
-      }
-      clearOverlayReturnFocus("fileContentSearch", true);
-    }
     prevTargetRef.current = target;
     prevPaletteOpenRef.current = commandPaletteOpen;
   }, [target, commandPaletteOpen]);
