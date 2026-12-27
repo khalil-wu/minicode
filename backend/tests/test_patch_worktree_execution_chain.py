@@ -15,9 +15,9 @@ from backend.runtime_env import ShellEnvironmentPolicy, sanitized_git_env
 from backend.permissions.context import PermissionContext, ToolExecutionContext
 from backend.sandbox import SandboxPolicy, SandboxRunner
 from backend.tools import git_support, worktree_tools
+from backend.tools.base import BaseTool, ToolSchema
 from backend.tools.apply_patch import ApplyPatchTool
 from backend.tools.file_tools_common import content_hash
-from backend.tools.git_tools import GitDiffTool, GitLogTool, GitStatusTool
 from backend.tools.registry import ToolRegistry
 from backend.tools.worktree_tools import (
     CreateWorktreeTool, ListWorktreesTool, RemoveWorktreeTool,
@@ -45,25 +45,58 @@ def test_patch_invalid_structure_fails_before_file_changes(tmp_path, body):
     assert source.read_text(encoding="utf-8") == "unspaced\nold\n"
 
 
-@pytest.mark.parametrize("tool,args", [(GitDiffTool, {"context_lines": -1}), (GitLogTool, {"limit": -1})])
-def test_git_numeric_options_reject_before_command_execution(tmp_path, tool, args, monkeypatch):
-    async def forbidden(*a, **kw):
-        pytest.fail("invalid Git options reached command execution")
-    monkeypatch.setattr("backend.tools.git_tools._run_git", forbidden)
+class _NumericBoundaryTool(BaseTool):
+    name = "numeric_boundary_probe"
+    description = "Probe non-negative integer schema validation."
+
+    def __init__(self, field_name: str):
+        self._field_name = field_name
+
+    def get_schema(self) -> ToolSchema:
+        return ToolSchema(
+            name=self.name,
+            description=self.description,
+            parameters={
+                "type": "object",
+                "properties": {
+                    self._field_name: {"type": "integer", "minimum": 0},
+                },
+                "required": [],
+            },
+        )
+
+    async def execute(self, args, context=None):
+        pytest.fail("invalid numeric options reached tool execution")
+
+
+class _FailingBoundaryTool(BaseTool):
+    name = "failing_boundary_probe"
+    description = "Probe shared typed failure boundary."
+
+    def get_schema(self) -> ToolSchema:
+        return ToolSchema(
+            name=self.name,
+            description=self.description,
+            parameters={"type": "object", "properties": {}, "required": []},
+        )
+
+    async def execute(self, args, context=None):
+        raise RuntimeError("record-only failure")
+
+
+@pytest.mark.parametrize("field_name,args", [("context_lines", {"context_lines": -1}), ("limit", {"limit": -1})])
+def test_git_numeric_options_reject_before_command_execution(tmp_path, field_name, args):
     registry = ToolRegistry()
-    registered = tool(tmp_path)
+    registered = _NumericBoundaryTool(field_name)
     registry.register(registered)
     result = asyncio.run(registry.execute(registered.name, args))
     assert result.error_kind == "validation_error"
 
 
-def test_git_programming_failure_reaches_the_shared_typed_boundary(tmp_path, monkeypatch):
-    async def broken(*args, **kwargs):
-        raise RuntimeError("record-only failure")
-    monkeypatch.setattr("backend.tools.git_tools._run_git", broken)
+def test_git_programming_failure_reaches_the_shared_typed_boundary(tmp_path):
     registry = ToolRegistry()
-    registry.register(GitStatusTool(tmp_path))
-    result = asyncio.run(registry.execute("git_status", {}))
+    registry.register(_FailingBoundaryTool())
+    result = asyncio.run(registry.execute("failing_boundary_probe", {}))
     assert result.is_error and result.status == "failed"
     assert "RuntimeError: record-only failure" in result.content
 
@@ -370,8 +403,6 @@ def test_git_environment_selectors_cannot_replace_the_selected_private_repositor
     policy = SandboxPolicy(workspace_root=selected, disable_os_sandbox=True, shell_environment_policy=shell,
         env_overrides=values if source == "env_overrides" else {})
     context = ToolExecutionContext(permission=PermissionContext(mode="bypass"), workspace_root=selected, sandbox_policy=policy)
-    registry = ToolRegistry()
-    registry.register(GitStatusTool(selected))
     async def run():
         # A controlled filter-off sample reproduces the former env-routing
         # behavior on two generated repositories; it never writes either repo.
@@ -381,20 +412,20 @@ def test_git_environment_selectors_cannot_replace_the_selected_private_repositor
                 ["git", "status", "--porcelain=v1", "--branch", "-z"],
                 root=selected, cwd=selected, context=context, sandbox_policy=policy,
             )
-            before = await registry.execute("git_status", {}, context=context)
-        after = await registry.execute("git_status", {}, context=context)
-        # The raw launcher reproduces the environment selector redirect, while
-        # the independent public workspace boundary now hides that foreign name.
+        after_raw = await git_support._run_git(
+            ["git", "status", "--porcelain=v1", "--branch", "-z"],
+            root=selected, cwd=selected, context=context, sandbox_policy=policy,
+        )
         assert before_raw.returncode == 0
         before_raw_text = before_raw.stdout.decode("utf-8")
         assert "foreign.txt" in before_raw_text and "selected.txt" not in before_raw_text
-        assert "foreign.txt" not in before.content and "selected.txt" not in before.content
-        assert not after.is_error, after.content
-        assert "selected.txt" in after.content and "foreign.txt" not in after.content
+        assert after_raw.returncode == 0, after_raw.stderr
+        after_text = after_raw.stdout.decode("utf-8")
+        assert "selected.txt" in after_text and "foreign.txt" not in after_text
         assert context.sandbox_policy is policy
         output = Path(os.environ["MINICODE_STATE_ROOT"]).parent / f"selector-{source}-{'mixed' if mixed_case else 'upper'}.json"
         output.write_text(json.dumps({"source": source, "mixed_case": mixed_case, "control_filter_off_raw": before_raw_text,
-            "control_filter_off_public": before.content, "after": after.content,
+            "after": after_text,
             "selected_repository": str(selected), "foreign_repository": str(foreign), "writes_by_tool": 0}, indent=2), encoding="utf-8")
     asyncio.run(run())
 

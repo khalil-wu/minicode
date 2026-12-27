@@ -19,7 +19,7 @@ from backend.services.workspace_api_service import (
     workspace_git_status_payload,
     workspace_git_worktree_payload,
 )
-from backend.tools.git_tools import GitStatusTool
+from backend.tools.git_support import _run_git
 
 
 def test_trusted_ui_git_metadata_works_without_model_sandbox_or_vault_while_tools_still_require_it(tmp_path, monkeypatch):
@@ -66,7 +66,7 @@ def test_trusted_ui_git_metadata_works_without_model_sandbox_or_vault_while_tool
         sandbox_policy=SandboxPolicy(workspace_root=root, fail_if_unavailable=True),
     )
     with pytest.raises(SandboxUnavailableError, match="model sandbox unavailable"):
-        asyncio.run(GitStatusTool(root).execute({}, context=context))
+        asyncio.run(_run_git(["git", "status", "--porcelain=v1", "--branch", "-z"], root=root, context=context))
     assert len(sandbox_calls) == 1
 
 

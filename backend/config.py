@@ -249,8 +249,6 @@ class PermissionSettings:
             "tool_search",
             "go_to_definition",
             "find_references",
-            "git_status",
-            "git_diff",
             "web_search",
         ]
     )
@@ -258,7 +256,6 @@ class PermissionSettings:
         default_factory=lambda: [
             "run_command",
             "terminal_*",
-            "git_commit",
             "git_push",
             "git_stage_*",
             "git_unstage_*",

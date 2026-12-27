@@ -18,13 +18,14 @@ from backend.services.checkpoint_service import list_checkpoints, rewind_checkpo
 from backend.tests.test_executor_tool_admission import batch, executor_host
 from backend.tools.apply_patch import ApplyPatchTool
 from backend.tools.edit_file import EditFileTool
-from backend.tools.git_tools import GitCommitTool, GitDiffTool, GitLogTool, GitStatusTool
+from backend.tools import git_support
 from backend.tools.list_files import ListFilesTool
 from backend.tools.notebook_tool import NotebookEditTool
 from backend.tools.read_file import ReadFileTool
 from backend.tools.search_tools import GlobFilesTool, GrepFilesTool
 from backend.tools.write_file import WriteFileTool
 from backend.workspace.executor_editor import ExecutorEditorService
+from backend.workspace.executor_git import run_executor_git
 from backend.workspace.executor_service import ExecutorWorkspaceService, executor_read_hash, text_hash
 from backend.workspace.executor_tool_io import generate_executor_tool_diff
 from backend.workspace.executor_context_restore import restored_executor_file_blocks
@@ -170,15 +171,19 @@ async def test_git_capabilities_run_in_executor_repository(accepted):
             assert result.returncode == 0, result.stderr
     target = host.workspace / "git-file.txt"
     target.write_text("before\n", encoding="utf-8")
-    created = await GitCommitTool().execute({"message": "owned checkpoint", "add_all": True}, context)
-    assert not created.is_error, created.content
-    target.write_text("after\n", encoding="utf-8")
-    status = await GitStatusTool().execute({}, context)
-    assert not status.is_error and "git-file.txt" in status.content, status.content
-    diff = await GitDiffTool().execute({"file_path": target.as_uri()}, context)
-    assert not diff.is_error and "-before" in diff.content and "+after" in diff.content, diff.content
-    history = await GitLogTool().execute({"file_path": target.as_uri()}, context)
-    assert not history.is_error and "owned checkpoint" in history.content, history.content
+    async with ExecutorWorkspaceService(context) as service:
+        added = await run_executor_git(service, ["git", "add", "-A"], write_metadata=True)
+        assert added.returncode == 0, added.stderr
+        created = await run_executor_git(service, ["git", "commit", "-m", "owned checkpoint"], write_metadata=True)
+        assert created.returncode == 0, created.stderr
+        target.write_text("after\n", encoding="utf-8")
+        rel_target = service.resolve(target.as_uri()).relative_to(service.cwd).as_posix()
+        status = await run_executor_git(service, ["git", "status", "--porcelain=v1", "--branch", "-z"])
+        assert status.returncode == 0 and b"git-file.txt" in status.stdout, status.stderr
+        diff = await run_executor_git(service, ["git", "diff", "--relative", "--no-ext-diff", "--no-textconv", "--", f":(literal){rel_target}"])
+        assert diff.returncode == 0 and b"-before" in diff.stdout and b"+after" in diff.stdout, diff.stderr
+        history = await run_executor_git(service, ["git", "log", "-10", "--pretty=format:%h - %an, %ar : %s", "--", f":(literal){rel_target}"])
+        assert history.returncode == 0 and b"owned checkpoint" in history.stdout, history.stderr
 
 
 @pytest.mark.asyncio
@@ -188,12 +193,18 @@ async def test_configured_empty_snapshot_rejects_file_consumers_before_host_io(e
     target.write_text("keep\n", encoding="utf-8")
     host.context.run_context.turn_environments = TurnEnvironmentSnapshot()
     host.registry.register(ListFilesTool())
-    host.registry.register(GitStatusTool())
     for name, args in (("read_file", {"file_path": target.name}),
                        ("write_file", {"file_path": target.name, "content": "wrong"}),
-                       ("list_files", {"path": "."}), ("git_status", {})):
+                       ("list_files", {"path": "."})):
         _, result, _ = await batch(host, name, args)
         assert result["is_error"] and "No usable execution environment" in result["summary"], result
+    from backend.environments.errors import ExecutorProtocolError
+    with pytest.raises(ExecutorProtocolError, match="No usable execution environment"):
+        await git_support._run_git(
+            ["git", "status", "--porcelain=v1", "--branch", "-z"],
+            root=host.workspace,
+            context=host.context,
+        )
     assert target.read_text() == "keep\n"
 
 

@@ -18,7 +18,7 @@ from backend.sandbox.policy import (FileSystemAccessMode, FileSystemPath, FileSy
     FileSystemSandboxPolicy, FileSystemSpecialPath, PermissionProfile, SandboxEnforcement)
 from backend.sandbox.runner import SandboxUnavailableError
 from backend.tests.test_executor_tool_admission import executor_host
-from backend.tools.git_tools import GitStatusTool
+from backend.tools import git_support
 from backend.workspace.executor_editor import ExecutorEditorService
 from backend.workspace.executor_git import run_executor_git, run_executor_git_metadata
 from backend.workspace.executor_service import ExecutorWorkspaceService
@@ -170,7 +170,11 @@ async def test_model_git_and_metadata_writes_keep_the_managed_command_boundary(g
         raise SandboxUnavailableError("original command sandbox unavailable")
     monkeypatch.setattr(ExecutorWorkspaceService, "run", unavailable)
     with pytest.raises(SandboxUnavailableError, match="original command sandbox unavailable"):
-        await GitStatusTool().execute({}, context)
+        await git_support._run_git(
+            ["git", "status", "--porcelain=v1", "--branch", "-z"],
+            root=host.workspace,
+            context=context,
+        )
     async with ExecutorWorkspaceService(context) as service:
         with pytest.raises(SandboxUnavailableError, match="original command sandbox unavailable"):
             await run_executor_git(service, ["git", "commit", "-m", "must remain sandboxed"], write_metadata=True)

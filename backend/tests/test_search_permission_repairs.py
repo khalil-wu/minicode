@@ -13,8 +13,8 @@ import pytest
 from backend.config import PermissionSettings
 from backend.permissions.checker import PermissionChecker
 from backend.permissions.context import PermissionContext, ToolExecutionContext
-from backend.tools import search_support, search_tools
-from backend.tools.git_tools import GitDiffTool
+from backend.tests.test_executor_tool_admission import executor_host  # noqa: F401
+from backend.tools import git_support, search_support, search_tools
 from backend.sandbox import SandboxPolicy
 from backend.workspace.fuzzy_search import get_global_fuzzy_search
 
@@ -148,12 +148,12 @@ def test_authorized_ripgrep_keeps_native_types_and_ignore_rules(tmp_path: Path, 
 @pytest.mark.parametrize("tool,args", [
     (search_tools.GrepFilesTool, {"pattern": "NEEDLE"}),
     (search_tools.GlobFilesTool, {"pattern": "*.py"}),
-    (GitDiffTool, {}),
 ])
 def test_projectless_search_does_not_borrow_constructor_workspace(tmp_path: Path, tool, args):
     owner = ToolExecutionContext(permission=PermissionContext(workspace_root=None), workspace_root=None)
     result = asyncio.run(tool(tmp_path).execute(args, owner))
     assert result.is_error and "open workspace" in result.content
+    assert git_support._workspace_root(owner, tmp_path) is None
 
 
 @pytest.mark.asyncio
@@ -232,39 +232,83 @@ def test_fuzzy_search_filters_before_top_k_and_does_not_cache_permission_decisio
         assert [match.path for match in matches] == [expected]
 
 
+def _executor_deny_context(host, deny_paths: list[Path]):
+    from dataclasses import replace
+    from backend.agent.environment_selection import bind_tool_execution_environment
+    from backend.sandbox.policy import (
+        FileSystemAccessMode, FileSystemPath, FileSystemSandboxEntry,
+        FileSystemSandboxPolicy, FileSystemSpecialPath, PermissionProfile,
+    )
+
+    context = bind_tool_execution_environment(host.context, host.environments.primary())
+    entries = [
+        FileSystemSandboxEntry(FileSystemPath.special(FileSystemSpecialPath.ROOT), FileSystemAccessMode.READ),
+        FileSystemSandboxEntry(FileSystemPath.special(FileSystemSpecialPath.PROJECT_ROOTS), FileSystemAccessMode.WRITE),
+        *(FileSystemSandboxEntry(FileSystemPath("path", target.as_uri()), FileSystemAccessMode.DENY) for target in deny_paths),
+    ]
+    profile = PermissionProfile.managed(FileSystemSandboxPolicy.restricted(tuple(entries)))
+    scope = replace(context.permission.environment_scope, permission_profile=profile)
+    return replace(context, permission=replace(context.permission, environment_scope=scope))
+
+
+@pytest.mark.parametrize("executor_host", ["local"], indirect=True)
 @pytest.mark.parametrize("focused", [None, "private", "private/隐秘.txt"])
-def test_git_diff_uses_real_nul_delimited_names_for_permission_checks(tmp_path: Path, focused):
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, capture_output=True)
+@pytest.mark.asyncio
+async def test_git_diff_uses_real_nul_delimited_names_for_permission_checks(executor_host, focused):
+    from fastapi import HTTPException
+    from backend.agent.environment_selection import close_tool_execution_environment
+    from backend.workspace.executor_editor import ExecutorEditorService
+
+    root = executor_host.workspace
+    subprocess.run(["git", "init", "-q", str(root)], check=True, capture_output=True)
     for name in ("private/隐秘.txt", "public.txt"):
-        file = tmp_path / name
+        file = root / name
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text("baseline\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(tmp_path), "add", "."], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "add", "."], check=True, capture_output=True)
     for name in ("private/隐秘.txt", "public.txt"):
-        (tmp_path / name).write_text("SECRET_MARKER\n" if name.startswith("private") else "PUBLIC_MARKER\n", encoding="utf-8")
-    args = {"file_path": focused} if focused else {}
-    result = asyncio.run(GitDiffTool().execute(args, context(tmp_path, deny=["private/**"])))
-    assert "SECRET_MARKER" not in result.content
-    if focused is None:
-        assert not result.is_error and "PUBLIC_MARKER" in result.content
+        (root / name).write_text("SECRET_MARKER\n" if name.startswith("private") else "PUBLIC_MARKER\n", encoding="utf-8")
+    owner = _executor_deny_context(executor_host, [root / "private", root / "private/隐秘.txt"])
+    try:
+        async with ExecutorEditorService(owner) as editor:
+            if focused is not None:
+                with pytest.raises(HTTPException) as excinfo:
+                    await editor.git("diff", file=focused)
+                assert excinfo.value.status_code == 403
+            else:
+                result = await editor.git("diff")
+                assert "SECRET_MARKER" not in result["diff"]
+                assert "PUBLIC_MARKER" in result["diff"]
+    finally:
+        await close_tool_execution_environment(owner)
 
 
-def test_git_diff_checks_the_denied_source_of_a_rename(tmp_path: Path):
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, capture_output=True)
-    source = tmp_path / "private/old.txt"
+@pytest.mark.parametrize("executor_host", ["local"], indirect=True)
+@pytest.mark.asyncio
+async def test_git_diff_checks_the_denied_source_of_a_rename(executor_host):
+    from backend.agent.environment_selection import close_tool_execution_environment
+    from backend.workspace.executor_editor import ExecutorEditorService
+
+    root = executor_host.workspace
+    subprocess.run(["git", "init", "-q", str(root)], check=True, capture_output=True)
+    source = root / "private/old.txt"
     source.parent.mkdir()
     shared = "".join(f"shared source line {index}\n" for index in range(40))
     source.write_text(shared + "SECRET_SOURCE\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(tmp_path), "add", "."], check=True, capture_output=True)
-    destination = tmp_path / "public.txt"
+    subprocess.run(["git", "-C", str(root), "add", "."], check=True, capture_output=True)
+    destination = root / "public.txt"
     destination.write_text(shared + "PUBLIC_MARKER\n", encoding="utf-8")
     source.unlink()
-    subprocess.run(["git", "-C", str(tmp_path), "add", "--intent-to-add", "public.txt"], check=True, capture_output=True)
-    raw = subprocess.run(["git", "-C", str(tmp_path), "diff"], check=True, capture_output=True).stdout
+    subprocess.run(["git", "-C", str(root), "add", "--intent-to-add", "public.txt"], check=True, capture_output=True)
+    raw = subprocess.run(["git", "-C", str(root), "diff"], check=True, capture_output=True).stdout
     assert b"rename from private/old.txt" in raw and b"SECRET_SOURCE" in raw
-    result = asyncio.run(GitDiffTool().execute({}, context(tmp_path, deny=["private/**"])))
-    assert not result.is_error
-    assert "SECRET_SOURCE" not in result.content and "PUBLIC_MARKER" in result.content
+    owner = _executor_deny_context(executor_host, [root / "private", source])
+    try:
+        async with ExecutorEditorService(owner) as editor:
+            result = await editor.git("diff")
+            assert "SECRET_SOURCE" not in result["diff"] and "PUBLIC_MARKER" in result["diff"]
+    finally:
+        await close_tool_execution_environment(owner)
 
 
 def test_ripgrep_enumeration_and_batches_share_transport_and_time_budgets(tmp_path: Path, monkeypatch):
