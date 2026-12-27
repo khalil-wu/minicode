@@ -6446,26 +6446,30 @@ const DelimitedTablePreview = ({
               >
                 #
               </th>
-              {Array.from({ length: columnCount }, (_, colIndex) => (
-                <th
-                  key={`head-${colIndex}`}
-                  style={{
-                    position: "sticky",
-                    top: 0,
-                    zIndex: 1,
-                    padding: "6px 10px",
-                    textAlign: "left",
-                    whiteSpace: "nowrap",
-                    borderBottom: "1px solid var(--mc-code-border-strong, var(--border-subtle))",
-                    borderRight: "1px solid var(--mc-code-border, var(--border-subtle))",
-                    background: "var(--mc-code-sidebar-bg, var(--surface-soft))",
-                    color: "var(--text-primary)",
-                    fontWeight: 600,
-                  }}
-                >
-                  {header[colIndex] ?? ""}
-                </th>
-              ))}
+              {Array.from({ length: columnCount }, (_, colIndex) => {
+                const rawHeader = header[colIndex] ?? "";
+                const displayHeader = rawHeader.length > 0 ? rawHeader : `Column ${colIndex + 1}`;
+                return (
+                  <th
+                    key={`head-${colIndex}`}
+                    style={{
+                      position: "sticky",
+                      top: 0,
+                      zIndex: 1,
+                      padding: "6px 10px",
+                      textAlign: "left",
+                      whiteSpace: "nowrap",
+                      borderBottom: "1px solid var(--mc-code-border-strong, var(--border-subtle))",
+                      borderRight: "1px solid var(--mc-code-border, var(--border-subtle))",
+                      background: "var(--mc-code-sidebar-bg, var(--surface-soft))",
+                      color: "var(--text-primary)",
+                      fontWeight: 600,
+                    }}
+                  >
+                    {displayHeader}
+                  </th>
+                );
+              })}
             </tr>
           </thead>
           <tbody>
