@@ -7909,14 +7909,26 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     INVALID_REQUEST,
                     "`experimentalPredictionMode` requires `ephemeral: true`",
                 )
-            if params.get("path") is not None or params.get("lastTurnId") is not None or params.get("beforeTurnId") is not None:
-                raise JsonRpcError(
-                    INVALID_REQUEST,
-                    "`experimentalPredictionMode` requires a thread id without a path or turn cutoff",
-                )
         defer_goal = _parse_optional_bool(params, "deferGoalContinuation", default=False)
         if attach_to_source and (ephemeral or defer_goal):
             raise JsonRpcError(INVALID_REQUEST, "attachToSource cannot be combined with ephemeral or deferGoalContinuation")
+        has_sandbox_param = (
+            ("sandboxPolicy" in params and params["sandboxPolicy"] is not None)
+            or ("sandbox" in params and params["sandbox"] is not None and params["sandbox"] != "")
+        )
+        if has_sandbox_param and params.get("permissions") is not None:
+            # codex-rs thread_processor.rs:5383-5387.
+            raise JsonRpcError(INVALID_REQUEST, "permissions and sandboxPolicy cannot both be set")
+        if raw_pred_mode and (
+            params.get("path") is not None
+            or params.get("lastTurnId") is not None
+            or params.get("beforeTurnId") is not None
+        ):
+            # codex-rs thread_processor.rs:5388-5393.
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                "`experimentalPredictionMode` requires a thread id without a path or turn cutoff",
+            )
         raw_shallow = params.get("shallow")
         raw_cow_camel = params.get("copyOnWrite")
         raw_cow_snake = params.get("copy_on_write")
@@ -8007,10 +8019,6 @@ class AppServerService(AppServerExtendedHandlersMixin):
             await self._notify_full_history(session)
 
         # session/mod.rs inherits the catalog in the forked history.
-        has_sandbox_param = (
-            ("sandboxPolicy" in params and params["sandboxPolicy"] is not None)
-            or ("sandbox" in params and params["sandbox"] is not None and params["sandbox"] != "")
-        )
         try:
             permissions_override = validate_and_normalize_permissions_profile(
                 params.get("permissions"),
@@ -8373,7 +8381,14 @@ class AppServerService(AppServerExtendedHandlersMixin):
             )
         claim = None
         try:
-            record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+            try:
+                record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+            except ValueError as exc:
+                raise JsonRpcError(
+                    INVALID_REQUEST,
+                    f"invalid thread id: {exc}",
+                    data={"codexErrorInfo": "threadRollbackFailed"},
+                ) from exc
             if record is None:
                 raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
             if bool(getattr(record, "archived", False)):
@@ -8382,6 +8397,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     f"Thread is archived: {tid}",
                     data={"codexErrorInfo": "threadRollbackFailed"},
                 )
+            # Align with handle_thread_revert / codex-rs thread_processor.rs:2274.
+            self._ensure_direct_input_allowed(tid, record)
             if bool(getattr(record, "ephemeral", False)):
                 raise JsonRpcError(
                     INVALID_REQUEST,
@@ -8399,7 +8416,14 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
             deadline = time.monotonic() + self._drain_timeout
             claim = await self._acquire_query_guard_with_deadline(tid, operation="rollback", deadline=deadline)
-            record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+            try:
+                record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+            except ValueError as exc:
+                raise JsonRpcError(
+                    INVALID_REQUEST,
+                    f"invalid thread id: {exc}",
+                    data={"codexErrorInfo": "threadRollbackFailed"},
+                ) from exc
             if record is None:
                 raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
             if bool(getattr(record, "archived", False)):
@@ -8459,7 +8483,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
             raise JsonRpcError(INVALID_REQUEST, f"Thread is closing ({existing}): {tid}")
         claim = None
         try:
-            record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+            try:
+                record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+            except ValueError as exc:
+                raise JsonRpcError(INVALID_REQUEST, f"invalid thread id: {exc}") from exc
             if record is None:
                 raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
             if bool(getattr(record, "archived", False)):
@@ -8482,7 +8509,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
             claim = await self._acquire_query_guard_with_deadline(tid, operation="revert", deadline=deadline)
 
             # Re-read after shutdown/drain so any interrupted turn flushed to disk is visible.
-            record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+            try:
+                record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+            except ValueError as exc:
+                raise JsonRpcError(INVALID_REQUEST, f"invalid thread id: {exc}") from exc
             if record is None:
                 raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
             if bool(getattr(record, "archived", False)):
@@ -11586,6 +11616,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
             raise JsonRpcError(INVALID_REQUEST, f"thread not found: {tid}")
         if getattr(record, "archived", False):
             raise JsonRpcError(INVALID_PARAMS, f"Thread is archived: {tid}")
+        # codex-rs turn_processor.rs:556-561.
+        self._ensure_direct_input_allowed(tid, record)
         environments, _ = self._resolve_environment_overrides(params)
         if environments is not None:
             # turn_processor.rs:783–803. Explicit selections own their roots.
@@ -11812,6 +11844,19 @@ class AppServerService(AppServerExtendedHandlersMixin):
             else None
         )
         if steer_record is not None:
+            # codex-rs turn_processor.rs:1083-1088.
+            direct_input_record: Any = steer_record
+            if (
+                session_source_kind(steer_record) == "subAgentThreadSpawn"
+                and self._resolve_thread_multi_agent_version(
+                    tid, self._thread_runtimes.get((self._store_id(), tid))
+                )
+                is None
+            ):
+                full_record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+                if full_record is not None:
+                    direct_input_record = full_record
+            self._ensure_direct_input_allowed(tid, direct_input_record)
             active_cwd = next((item.cwd for item in turns if item.cwd), None)
             steer_cwd = Path(
                 active_cwd or steer_record.execution_cwd or steer_record.workspace_root or self.default_workspace
