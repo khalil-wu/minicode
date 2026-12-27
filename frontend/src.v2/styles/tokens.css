@@ -26,8 +26,8 @@
   --codex-base-ink: #ffffff;
   --codex-icon-primary: rgb(from var(--codex-base-ink) r g b / .904);
   --codex-text-foreground-secondary: rgb(from var(--codex-base-ink) r g b / .71);
-  /* webview.asar v26.1218.51550: a22ebfba2edf.css@228676 -> @78580; tmDd(contrast=60): .45 + .1*.6 = .51 */
-  --codex-text-foreground-tertiary: rgb(from var(--codex-base-ink) r g b / .51);
+  /* webview.asar v26.1218.51550: 953835.37b8cf3858.js@27332 (dark) with jCYz@5688 contrast=60: .42 + .13*.6 = .498 */
+  --codex-text-foreground-tertiary: rgb(from var(--codex-base-ink) r g b / .498);
   --codex-background-secondary-soft: rgb(from var(--codex-base-ink) r g b / .052);
   /* webview.asar v26.1218.51550: a22ebfba2edf.css@235321 overrides @35168 (gray-350 #393939) -> @76866; tmDd(contrast=60): .06 + .03*.6 = .078 */
   --codex-background-secondary-soft-hover: rgb(from var(--codex-base-ink) r g b / .078);

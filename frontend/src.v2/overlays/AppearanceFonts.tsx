@@ -100,7 +100,7 @@ function CustomFontFamily({ label, value, defaultLabel, onChange, active }: { la
 export function AppearanceFonts({ variant, fonts, onChange, advanced = false, active = true }: {
   variant: AppearanceVariant; fonts?: ThemeFonts; onChange: (fonts: ThemeFonts) => Promise<void>; advanced?: boolean; active?: boolean;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const { families, loading } = useContext(FontCatalog);
   const variantLabel = t(variant === "light" ? "浅色" : "深色");
   const update = (key: "ui" | "content" | "code", family: string | null, face?: { family: string; fullName: string; postscriptName: string }) => {
@@ -117,7 +117,14 @@ export function AppearanceFonts({ variant, fonts, onChange, advanced = false, ac
     const familyAria = t("{variant}{font}", { variant: variantLabel, font: key === "ui" ? t("界面字体") : label });
     const styleAria = t("{variant}{font}样式", { variant: variantLabel, font: key === "ui" ? t("界面字体") : label });
     const defaultLabel = t(key === "content" ? "与界面字体相同" : "系统");
-    return <div className="settings-row settings-row-compact" key={key} data-font-variant={variant}><div className="settings-row-copy"><div className="settings-row-title">{label}</div>{!advanced && <div className="settings-row-description">{t("设置菜单和控件的字体")}</div>}</div>
+    const description = !advanced
+      ? t("设置菜单和控件的字体")
+      : key === "ui"
+        ? (locale === "en-US" ? "Adjust the weight and style of interface text" : "调整界面文字的粗细和样式")
+        : key === "content"
+          ? (locale === "en-US" ? "Set the font for chat messages and pages" : "设置聊天消息和页面的字体")
+          : (locale === "en-US" ? "Set the font for code" : "设置代码字体");
+    return <div className="settings-row settings-row-compact" key={key} data-font-variant={variant}><div className="settings-row-copy"><div className="settings-row-title">{label}</div><div className="settings-row-description">{description}</div></div>
       <div className="settings-row-control appearance-font-controls">
         {loading ? <span role="status" aria-label={t("正在读取字体…")}><LoaderCircle className="settings-spin" size={13} aria-hidden="true" /></span> : <>
           {!(advanced && key === "ui") && (families?.length ? <SelectMenu className="settings-select appearance-font-picker" value={firstFamily ? cssFontFamily(firstFamily) : value || ""}

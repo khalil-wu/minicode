@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { LanguageProvider } from "../i18n";
 import { installAppThemeTokens } from "../../test/app-theme-tokens";
 import { AppearanceTab } from "./AppearanceTab";
 import { useAppStore } from "../stores";
@@ -524,4 +525,65 @@ it("preserves the web pointer preference and cursor token when its local save fa
   expect(document.body.style.getPropertyValue("--cursor-interaction")).toBe("pointer");
   expect(pushToast).toHaveBeenCalledWith("未能保存指针光标偏好设置", "error");
 });
+
+it("B7-W5: renders upstream advanced appearance descriptions in zh-CN and en-US and keeps exact control geometry", async () => {
+  native.api = {
+    platformInfo: { platform: "linux" },
+    windowControls: {
+      listFontFamilies: vi.fn().mockResolvedValue([]),
+      getAppearance: vi.fn().mockResolvedValue({ supportsTranslucency: true, opaque: true, theme: "light" }),
+      onAppearanceChanged: vi.fn().mockReturnValue(() => {}),
+    },
+  } as unknown as MiniCodeDesktop;
+
+  const { unmount } = render(<LanguageProvider locale="zh-CN"><AppearanceTab /></LanguageProvider>);
+  fireEvent.click(screen.getByRole("button", { name: "高级", exact: true }));
+  expect(screen.getByText("调整界面文字的粗细和样式")).toBeTruthy();
+  expect(screen.getByText("设置聊天消息和页面的字体")).toBeTruthy();
+  expect(screen.getByText("设置代码字体")).toBeTruthy();
+  expect(await screen.findByText("让背景透过侧边栏显示")).toBeTruthy();
+  expect(screen.getByText("调整文字和控件与背景的对比度")).toBeTruthy();
+  unmount();
+
+  render(<LanguageProvider locale="en-US"><AppearanceTab /></LanguageProvider>);
+  fireEvent.click(screen.getByRole("button", { name: "Advanced", exact: true }));
+  expect(screen.getByText("Adjust the weight and style of interface text")).toBeTruthy();
+  expect(screen.getByText("Set the font for chat messages and pages")).toBeTruthy();
+  expect(screen.getByText("Set the font for code")).toBeTruthy();
+  expect(await screen.findByText("Let the background show through the sidebar")).toBeTruthy();
+  expect(screen.getByText("Adjust contrast for text and controls against the background")).toBeTruthy();
+
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const postcss = (await import("postcss")).default;
+  const readDecls = (file: string, selector: string) => {
+    const css = fs.readFileSync(path.join(process.cwd(), file), "utf8");
+    const root = postcss.parse(css);
+    const decls = new Map<string, string>();
+    root.walkRules((rule) => {
+      if (rule.selector === selector) rule.walkDecls((decl) => decls.set(decl.prop, decl.value));
+    });
+    return decls;
+  };
+  const seg = readDecls("src.v2/overlays/AppearanceColors.css", ".appearance-segmented button");
+  expect(seg.get("border-radius")).toBe("var(--radius-lg)");
+  expect(seg.get("padding")).toBe("0 8px");
+  expect(seg.get("height")).toBe("28px");
+  const segActive = readDecls("src.v2/overlays/AppearanceColors.css", '.appearance-segmented button[aria-checked="true"]');
+  expect(segActive.has("font-weight")).toBe(false);
+  const pickers = readDecls("src.v2/overlays/AppearanceColors.css", ":is(.appearance-accent-picker, .appearance-font-picker, .appearance-font-style-picker) .mc-select-trigger");
+  expect(pickers.get("padding")).toBe("0 12px");
+  expect(pickers.get("background")).toBe("var(--codex-surface-elevated-secondary)");
+  const fontInput = readDecls("src.v2/overlays/AppearancePlatform.css", ".settings-row input.appearance-font-size-input");
+  expect(fontInput.get("border-radius")).toBe("var(--radius-md-base)");
+  const wtRoot = readDecls("src.v2/overlays/WorktreesTab.css", ".settings-worktrees-content .settings-git-prefix");
+  expect(wtRoot.get("width")).toBe("min(288px, 48vw)");
+  expect(wtRoot.get("height")).toBe("36px");
+  expect(wtRoot.get("border-radius")).toBe("var(--radius-md-base)");
+  const wtKeep = readDecls("src.v2/overlays/WorktreesTab.css", '.settings-worktrees-content .settings-row input[type="number"]');
+  expect(wtKeep.get("width")).toBe("96px");
+  expect(wtKeep.get("height")).toBe("28px");
+  expect(wtKeep.get("border-radius")).toBe("var(--radius-md-base)");
+});
+
 

@@ -217,13 +217,13 @@
 
 .settings-worktrees-content .settings-git-prefix {
   box-sizing: border-box;
-  width: min(260px, 48vw);
+  width: min(288px, 48vw);
   max-width: 100%;
-  height: 32px;
-  min-height: 32px;
+  height: 36px;
+  min-height: 36px;
   padding: 0 10px;
   border: 1px solid var(--border-subtle);
-  border-radius: var(--mc-control-radius);
+  border-radius: var(--radius-md-base);
   background: var(--surface-base);
   color: var(--text-primary);
   font-family: var(--font-ui);
@@ -233,9 +233,10 @@
 .settings-worktrees-content .settings-row input[type="number"] {
   box-sizing: border-box;
   width: 96px;
-  height: 32px;
-  min-height: 32px;
+  height: 28px;
+  min-height: 28px;
   padding: 0 8px;
+  border-radius: var(--radius-md-base);
 }
 
 .settings-worktrees-detail-actions {
