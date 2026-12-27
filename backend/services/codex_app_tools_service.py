@@ -782,16 +782,16 @@ def _verify_not_native_ancestor(repo, calling_thread_id: str, target_thread_id: 
 
 
 def _is_thread_ephemeral(repo, thread_id: str) -> bool:
+    if not thread_id:
+        return False
+    is_live_ephemeral = getattr(repo, "is_live_ephemeral", None)
+    if callable(is_live_ephemeral) and bool(is_live_ephemeral(thread_id)):
+        return True
     summary = _safe_get_summary(repo, thread_id)
     if summary is not None and bool(getattr(summary, "ephemeral", False)):
         return True
     record = _safe_get_conversation(repo, thread_id)
-    if record is None:
-        return False
-    if bool(getattr(record, "ephemeral", False)):
-        return True
-    meta = getattr(record, "metadata", None)
-    return isinstance(meta, Mapping) and bool(meta.get("ephemeral"))
+    return record is not None and bool(getattr(record, "ephemeral", False))
 
 
 def _inspect_live_thread_runtime(

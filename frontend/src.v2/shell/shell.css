@@ -455,7 +455,8 @@ html:not([data-full-width-pages="true"]) .mc-main-surface[data-home="true"] .cha
   box-shadow: 0 0 0 .5px var(--border-subtle), 0 8px 16px -4px #0000001f;
   backdrop-filter: blur(8px);
 }
-:root[data-theme="dark"] .mc-sidebar-mode-menu { box-shadow: inset 0 0 0 .5px var(--border-subtle), 0 8px 16px -4px #0000001f; }
+/* webview.asar v26.1218.51550: c1686baad7bb.css@102504 switches menu ring to inset under :where([data-theme=dark]). */
+:where([data-theme="dark"]) .mc-sidebar-mode-menu { box-shadow: inset 0 0 0 .5px var(--border-subtle), 0 8px 16px -4px #0000001f; }
 .mc-sidebar-mode-menu > button {
   display: flex;
   align-items: center;
@@ -1881,7 +1882,8 @@ html[data-reduced-motion="true"] .session-status-spinner {
   font-size: var(--text-chrome);
   line-height: 1.4285714286;
 }
-:root[data-theme="dark"] .context-menu-surface.mc-activity-options-menu:not(.mc-editor-menu-surface) {
+/* webview.asar v26.1218.51550: c1686baad7bb.css@102504 switches menu ring to inset under :where([data-theme=dark]). */
+:where([data-theme="dark"]) .context-menu-surface.mc-activity-options-menu:not(.mc-editor-menu-surface) {
   --menu-shadow: inset var(--section-menu-ring), 0 8px 16px -4px #0000001f;
 }
 .mc-activity-options-section {

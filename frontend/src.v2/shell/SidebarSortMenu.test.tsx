@@ -44,4 +44,52 @@ describe("SidebarSortMenu IME and Escape propagation", () => {
     fireEvent.keyDown(trigger, { key: "ArrowDown" });
     expect(screen.getByRole("menu", { name: "聊天侧边栏选项" })).toBeTruthy();
   });
+
+  it("matches :where([data-theme=dark]) for single inset .5px ring at root and nested dark containers", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const style = document.createElement("style");
+    style.textContent = readFileSync(resolve(__dirname, "./SidebarSortMenu.css"), "utf8");
+    document.head.append(style);
+    const prevTheme = document.documentElement.getAttribute("data-theme");
+    const wrapper = document.createElement("div");
+    wrapper.setAttribute("data-theme", "dark");
+    document.body.append(wrapper);
+    try {
+      render(<SidebarSortMenu section="chats" mode="manual" onSelect={vi.fn()} />);
+      fireEvent.keyDown(screen.getByRole("button", { name: "聊天侧边栏选项" }), { key: "ArrowDown" });
+      const menu = screen.getByRole("menu", { name: "聊天侧边栏选项" });
+
+      document.documentElement.setAttribute("data-theme", "light");
+      const lightShadow = getComputedStyle(menu).getPropertyValue("--menu-shadow").trim();
+      expect(lightShadow.match(/var\(--sort-menu-ring\)/g)).toHaveLength(1);
+      expect(lightShadow).not.toContain("inset");
+      expect(lightShadow).toContain("0 8px 16px -4px #0000001f");
+
+      document.documentElement.setAttribute("data-theme", "dark");
+      const rootDarkShadow = getComputedStyle(menu).getPropertyValue("--menu-shadow").trim();
+      expect(rootDarkShadow.match(/var\(--sort-menu-ring\)/g)).toHaveLength(1);
+      expect(rootDarkShadow).toContain("inset var(--sort-menu-ring)");
+      expect(rootDarkShadow).toContain("0 8px 16px -4px #0000001f");
+
+      // Nested [data-theme="dark"] inside light :root must still paint the inset ring.
+      document.documentElement.setAttribute("data-theme", "light");
+      const origParent = menu.parentNode;
+      const origNext = menu.nextSibling;
+      try {
+        wrapper.append(menu);
+        const nestedDarkShadow = getComputedStyle(menu).getPropertyValue("--menu-shadow").trim();
+        expect(nestedDarkShadow.match(/var\(--sort-menu-ring\)/g)).toHaveLength(1);
+        expect(nestedDarkShadow).toContain("inset var(--sort-menu-ring)");
+        expect(nestedDarkShadow).toContain("0 8px 16px -4px #0000001f");
+      } finally {
+        if (origParent) origParent.insertBefore(menu, origNext);
+      }
+    } finally {
+      if (prevTheme === null) document.documentElement.removeAttribute("data-theme");
+      else document.documentElement.setAttribute("data-theme", prevTheme);
+      wrapper.remove();
+      style.remove();
+    }
+  });
 });

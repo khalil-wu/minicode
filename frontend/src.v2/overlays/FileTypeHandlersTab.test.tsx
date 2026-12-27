@@ -1161,4 +1161,52 @@ describe("SettingsCenter conditional navigation for Viewers", () => {
     expect(seenUrls[1]).toContain("environment_id=env-1");
     vi.unstubAllGlobals();
   });
+
+  it("matches :where([data-theme=dark]) on .file-type-handlers-menu for single inset .5px ring at root and nested dark containers", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    createDesktopStub({
+      catalogs: { local: { hostId: "local", fileViewers: [ALPHA_VIEWER, BETA_VIEWER], urlViewers: [] } },
+    });
+    const style = document.createElement("style");
+    style.textContent = readFileSync(resolve(__dirname, "./FileTypeHandlersTab.css"), "utf8");
+    document.head.append(style);
+    const prevTheme = document.documentElement.getAttribute("data-theme");
+    const nestedDark = document.createElement("div");
+    nestedDark.setAttribute("data-theme", "dark");
+    document.body.append(nestedDark);
+    try {
+      render(<LanguageProvider locale="zh-CN"><FileTypeHandlersTab /></LanguageProvider>);
+      const trigger = await screen.findByRole("button", { name: /^选择 \.csv 文件的查看器/ });
+      fireEvent.click(trigger);
+      const menu = document.querySelector<HTMLElement>('.mc-select-popover.file-type-handlers-menu[data-settings-select="true"]');
+      expect(menu).toBeTruthy();
+
+      document.documentElement.setAttribute("data-theme", "light");
+      expect(getComputedStyle(menu!).getPropertyValue("--settings-menu-shadow").trim()).toBe("");
+
+      document.documentElement.setAttribute("data-theme", "dark");
+      const rootDarkShadow = getComputedStyle(menu!).getPropertyValue("--settings-menu-shadow").trim();
+      expect(rootDarkShadow).toMatch(/^inset 0 0 0 \.5px var\(--border-subtle\),\s*0 8px 16px -4px rgb\(0 0 0\s*\/\s*12%\)$/);
+      expect(rootDarkShadow.match(/0 0 0 \.5px/g)).toHaveLength(1);
+
+      // Nested [data-theme="dark"] inside light :root must still set the single inset ring.
+      document.documentElement.setAttribute("data-theme", "light");
+      const origParent = menu!.parentNode;
+      const origNext = menu!.nextSibling;
+      try {
+        nestedDark.append(menu!);
+        const nestedDarkShadow = getComputedStyle(menu!).getPropertyValue("--settings-menu-shadow").trim();
+        expect(nestedDarkShadow).toMatch(/^inset 0 0 0 \.5px var\(--border-subtle\),\s*0 8px 16px -4px rgb\(0 0 0\s*\/\s*12%\)$/);
+        expect(nestedDarkShadow.match(/0 0 0 \.5px/g)).toHaveLength(1);
+      } finally {
+        if (origParent) origParent.insertBefore(menu!, origNext);
+      }
+    } finally {
+      if (prevTheme === null) document.documentElement.removeAttribute("data-theme");
+      else document.documentElement.setAttribute("data-theme", prevTheme);
+      nestedDark.remove();
+      style.remove();
+    }
+  });
 });

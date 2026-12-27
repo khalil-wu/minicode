@@ -61,7 +61,6 @@
   "插件服务条款": "Terms of Service",
   "插件信息不可用": "Unavailable",
   "技能设置已保存，但当前配置尚未生效。": "Skill settings were saved, but the requested state is not effective.",
-  "搜索已安装插件": "Search installed plugins",
   "没有匹配的插件": "No matching plugins",
   "查看 {pluginNames} 等更多插件": "See {pluginNames}, and more",
   "插件设置加载失败。": "Could not load plugin settings.",

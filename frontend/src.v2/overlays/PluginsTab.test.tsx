@@ -87,7 +87,9 @@ const confirmInstallModal = async () => {
 
 const confirmUninstallDialog = async () => {
   const dialog = await screen.findByRole("dialog");
-  fireEvent.click(within(dialog).getByRole("button", { name: "卸载插件" }));
+  await act(async () => {
+    fireEvent.click(within(dialog).getByRole("button", { name: "卸载插件" }));
+  });
 };
 
 describe("PluginsTab loading", () => {
@@ -445,7 +447,7 @@ describe("PluginsTab loading", () => {
     vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => Promise.resolve(new Response(JSON.stringify(new URL(String(input)).pathname.endsWith("/marketplaces") ? { marketplaces: [] } : { plugins: [plugin] }), { status: 200 }))));
     render(<PluginsTab />);
     const open = await screen.findByRole("button", { name: "查看插件详情 review@team" });
-    fireEvent.click(open);
+    await act(async () => { fireEvent.click(open); });
     expect(screen.getByRole("region", { name: "插件详情" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "启用插件", exact: true })).toBeTruthy();
     expect(screen.getByText("插件依赖尚未满足：parser@team")).toBeTruthy();
@@ -508,26 +510,37 @@ describe("PluginsTab loading", () => {
     const titlebar = document.createElement("div");
     document.body.appendChild(titlebar);
     try {
-      const view = render(<PluginsTab catalog toolbarHost={titlebar} />);
+      let view!: ReturnType<typeof render>;
+      await act(async () => {
+        view = render(<PluginsTab catalog toolbarHost={titlebar} />);
+      });
       await screen.findByRole("region", { name: "插件详情" });
       const nav = within(titlebar).getByRole("navigation");
       expect(nav.querySelector('[aria-current="page"]')?.textContent).toBe("Computer Use");
       expect(nav.querySelectorAll('[data-source-icon="chevron-right-lg-light-16"]')).toHaveLength(2);
-      fireEvent.click(within(nav).getByRole("link", { name: "设置" }));
+      await act(async () => {
+        fireEvent.click(within(nav).getByRole("link", { name: "设置" }));
+      });
       expect(useAppStore.getState()).toMatchObject({ settingsOpen: true, settingsTab: "plugins",
         skillsMarketplaceOpen: false, settingsReturnPlugins: { pluginId: plugin.id, returnSettingsTab: "computerUse" } });
-      view.rerender(<PluginsTab catalog toolbarHost={titlebar} active={false} />);
+      await act(async () => {
+        view.rerender(<PluginsTab catalog toolbarHost={titlebar} active={false} />);
+      });
       expect(titlebar.childElementCount).toBe(0);
-      act(() => useAppStore.getState().toggleSettings());
-      view.rerender(<PluginsTab catalog toolbarHost={titlebar} />);
+      await act(async () => {
+        useAppStore.getState().toggleSettings();
+        view.rerender(<PluginsTab catalog toolbarHost={titlebar} />);
+      });
       expect(useAppStore.getState().skillsMarketplaceSelectedPluginId).toBe(plugin.id);
-      fireEvent.click(within(titlebar).getByRole("button", { name: "返回插件列表" }));
+      await act(async () => {
+        fireEvent.click(within(titlebar).getByRole("button", { name: "返回插件列表" }));
+      });
       expect(useAppStore.getState().skillsMarketplaceSelectedPluginId).toBeNull();
       expect(titlebar.childElementCount).toBe(0);
       expect(vi.mocked(fetch).mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
     } finally {
       titlebar.remove();
-      useAppStore.setState({ skillsMarketplaceReturnSettingsTab: null, settingsReturnPlugins: null });
+      act(() => useAppStore.setState({ skillsMarketplaceReturnSettingsTab: null, settingsReturnPlugins: null }));
     }
   });
 
@@ -656,7 +669,8 @@ describe("PluginsTab loading", () => {
     const plugin = { id: "tools@local", name: "tools", displayName: "工具包", path: "C:/plugins/tools", enabled: true, mcp_server_count: 1, mcp_server_names: ["tool_server"] };
     vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(new Response(JSON.stringify({ plugins: [plugin], marketplaces: [] }), { status: 200 }))));
     render(<PluginsTab />);
-    fireEvent.click(await screen.findByRole("button", { name: "查看插件详情 tools@local" }));
+    const open = await screen.findByRole("button", { name: "查看插件详情 tools@local" });
+    await act(async () => { fireEvent.click(open); });
     expect(screen.getByText("需要连接或登录")).toBeTruthy();
     expect(screen.getByText(/tool_server · 需要登录/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "配置 MCP 服务" }));
@@ -672,7 +686,8 @@ describe("PluginsTab loading", () => {
     const plugin = { id: "pending@local", name: "pending", path: "C:/plugins/pending", enabled: true, mcp_server_count: 1, mcp_server_names: [serverName] };
     vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(new Response(JSON.stringify({ plugins: [plugin], marketplaces: [] }), { status: 200 }))));
     render(<PluginsTab />);
-    fireEvent.click(await screen.findByRole("button", { name: "查看插件详情 pending@local" }));
+    const open = await screen.findByRole("button", { name: "查看插件详情 pending@local" });
+    await act(async () => { fireEvent.click(open); });
     expect(screen.getByText("组件状态待同步")).toBeTruthy();
     expect(screen.getByText(`${serverName} · 状态未知（待同步）`)).toBeTruthy();
     expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === "POST" || init?.method === "PUT")).toBe(false);
@@ -847,7 +862,8 @@ describe("PluginsTab loading", () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => Response.json(new URL(String(input)).pathname.endsWith("/marketplaces")
       ? { marketplaces: [] } : { plugins: [plugin] })));
     render(<PluginsTab />);
-    fireEvent.click(await screen.findByRole("button", { name: `查看插件详情 ${plugin.id}` }));
+    const open = await screen.findByRole("button", { name: `查看插件详情 ${plugin.id}` });
+    await act(async () => { fireEvent.click(open); });
     expect(screen.getByText("cua_repl · 已连接")).toBeTruthy();
     expect(screen.queryByText(/状态未知/)).toBeNull();
     act(() => useAppStore.setState({ mcpServers: [{ name: "cua_repl", status: "error", phase: "failed", lastError: "real startup error", pluginId: plugin.id, pluginServerName: "cua_repl" }] }));

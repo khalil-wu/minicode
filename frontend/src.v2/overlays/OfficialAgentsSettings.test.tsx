@@ -1446,3 +1446,149 @@ it("sanitizes non-string runtime.installation_url and auth.login_command on conn
     expect(option.textContent).not.toContain("[object Object]");
   }
 });
+
+it("sanitizes nested runtime, auth, methods[], and models[] fields while preserving valid payloads", async () => {
+  fixture.fetch.mockResolvedValueOnce(response({
+    providers: [
+      { id: "nested-native", name: "Nested Native", login_mode: "native", can_install_managed: false },
+    ],
+    connections: [
+      {
+        ...connection,
+        id: "nested-bad",
+        provider: "nested-native",
+        name: "Nested Bad",
+        state: "signed_out",
+        runtime: {
+          available: true,
+          version: { major: 2 },
+          path: 98765,
+          managed_installed: "yes",
+          managed_size_bytes: -10,
+        },
+        auth: {
+          status: "signed_in",
+          label: 404,
+          plan: { tier: "pro" },
+          message: ["bad-auth-msg"],
+          supports_logout: "true",
+        },
+        models: [
+          null,
+          { id: "", name: "Empty ID" },
+          { id: "good-model", name: 123, description: { text: "bad" }, reasoning_efforts: ["high", 42, null] },
+        ],
+      },
+      {
+        ...connection,
+        id: "nested-methods-bad",
+        provider: "nested-native",
+        name: "Nested Methods Bad",
+        state: "signed_out",
+        runtime: {
+          available: true,
+          version: "1.2.3",
+          path: "/usr/local/bin/native",
+          managed_installed: true,
+          managed_size_bytes: Number.NaN,
+        },
+        auth: {
+          status: "signed_out",
+          label: "user@example.com",
+          plan: "Pro",
+          message: "Sign in needed",
+          supports_logout: true,
+          methods: [
+            "bad-entry",
+            { id: "", name: "Missing ID", type: "terminal" },
+            { id: "bad-type", name: "Bad Type", type: "magic" },
+            {
+              id: "term-ok",
+              name: 555,
+              type: "terminal",
+              description: { d: 1 },
+              command: ["not-a-string"],
+              link: 888,
+            },
+            {
+              id: "env-ok",
+              name: "Env Auth",
+              type: "env_var",
+              description: "Set key",
+              env_var_names: ["GOOD_API_KEY", 99, null],
+              link: { href: "https://bad.example" },
+            },
+          ],
+        },
+        models: [
+          { id: "m1", name: "Model One", description: "Valid desc", reasoning_efforts: ["low", "high"] },
+        ],
+      },
+      {
+        ...connection,
+        id: "nested-valid-nulls",
+        provider: "nested-native",
+        name: "Nested Valid Nulls",
+        state: "ready",
+        runtime: {
+          available: true,
+          version: null,
+          path: null,
+          managed_installed: true,
+          managed_size_bytes: 2048,
+        },
+        auth: {
+          status: "signed_in",
+          label: "valid@example.com",
+          plan: "Team",
+          message: "OK",
+          supports_logout: true,
+        },
+        models: [
+          { id: "m2", name: "Model Two", description: "OK", reasoning_efforts: ["medium"] },
+        ],
+      },
+    ],
+  }));
+
+  render(<OfficialAgentsSettings active />);
+
+  // nested-bad: non-string runtime/auth fields dropped, non-boolean managed_installed/supports_logout dropped, malformed models filtered
+  const badRow = await screen.findByRole("button", { name: "Nested Bad", exact: true });
+  fireEvent.click(badRow);
+  const badCard = badRow.closest("section")!;
+  expect(within(badCard).getByText("1 个模型")).toBeTruthy();
+  expect(within(badCard).queryByRole("button", { name: /卸载运行时/ })).toBeNull();
+  expect(within(badCard).queryByRole("button", { name: "退出登录" })).toBeNull();
+  expect(badCard.textContent).not.toContain("[object Object]");
+  expect(badCard.textContent).not.toContain("404");
+  expect(badCard.textContent).not.toContain("bad-auth-msg");
+  expect(badCard.textContent).not.toContain("98765");
+
+  // nested-methods-bad: invalid method entries dropped; valid entries sanitized; managed_size_bytes NaN hides size text
+  const methodsRow = screen.getByRole("button", { name: "Nested Methods Bad", exact: true });
+  fireEvent.click(methodsRow);
+  const methodsCard = methodsRow.closest("section")!;
+  expect(within(methodsCard).getByText("Nested Native · 1.2.3")).toBeTruthy();
+  expect(within(methodsCard).getByText("Pro")).toBeTruthy();
+  expect(within(methodsCard).getByText("卸载运行时")).toBeTruthy();
+  expect(within(methodsCard).queryByText("Missing ID")).toBeNull();
+  expect(within(methodsCard).queryByText("Bad Type")).toBeNull();
+  expect(within(methodsCard).getByText("term-ok")).toBeTruthy();
+  expect(within(methodsCard).getByText("Env Auth")).toBeTruthy();
+  expect(within(methodsCard).getByText("GOOD_API_KEY")).toBeTruthy();
+  expect(within(methodsCard).queryByRole("button", { name: "配置说明" })).toBeNull();
+  expect(methodsCard.textContent).not.toContain("not-a-string");
+  expect(methodsCard.textContent).not.toContain("555");
+  expect(methodsCard.textContent).not.toContain("888");
+  expect(methodsCard.textContent).not.toContain("[object Object]");
+
+  // nested-valid-nulls: valid null runtime.version/path & finite managed_size_bytes render normally
+  const validRow = screen.getByRole("button", { name: "Nested Valid Nulls", exact: true });
+  fireEvent.click(validRow);
+  const validCard = validRow.closest("section")!;
+  expect(within(validCard).getByText("Team")).toBeTruthy();
+  expect(within(validCard).getByText("卸载运行时（2 KB）")).toBeTruthy();
+  expect(within(validCard).getByRole("button", { name: "退出登录" })).toBeTruthy();
+  expect(within(validCard).getByText("1 个模型")).toBeTruthy();
+});

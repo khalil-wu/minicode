@@ -944,7 +944,8 @@ describe("artifact-session-client rollback and whitespace parity", () => {
     expect(cells.B9.computed).toBe("#DIV/0!");
     expect(cells.B10.computed).toBe(9007199254740992);
     expect(cells.B10.computedNumericText).toBe("9007199254740993");
-    expect(cells.B11.computed).toBe("#ERROR!");
+    // B11 (=IF(1=1,5,1/0,99)): ehvA.h (908223 @1152471) returns #VALUE! for IF arg count > 3.
+    expect(cells.B11.computed).toBe("#VALUE!");
     expect(cells.B12.computed).toBe("#ERROR!");
 
     expect(cells.C1.computed).toBe(true);
@@ -1549,7 +1550,10 @@ describe("artifact-session-client rollback and whitespace parity", () => {
     expect(cells.D16?.computed).toBe("#DIV/0!");
 
     for (let n = 1; n <= 22; n += 1) {
-      expect(cells[`E${n}`]?.computed, `E${n} should be #ERROR!`).toBe("#ERROR!");
+      // E18 (=IF(1=1,5,1/0,99)) and E19 (=IF(1=1)) are arity mismatches:
+      // upstream 908223.3c5679e262.js @1152471 (ehvA.h) returns #VALUE! for IF arg count < 2 or > 3.
+      const expectedErr = (n === 18 || n === 19) ? "#VALUE!" : "#ERROR!";
+      expect(cells[`E${n}`]?.computed, `E${n} should be ${expectedErr}`).toBe(expectedErr);
     }
   });
 
@@ -1749,7 +1753,9 @@ describe("artifact-session-client rollback and whitespace parity", () => {
     expect(cells.E4?.computed).toBe(false);
     expect(cells.E5?.computed).toBe(1);
     expect(cells.E6?.computed).toBe(true);
-    expect(cells.E7?.computed).toBe("#ERROR!");
+    // E7 (=IF(1=1,5,1/0,)): 4th trailing empty arg is MissingArg in 243078 @25900;
+    // ehvA.h (908223 @1152471) returns #VALUE! for IF arg count > 3.
+    expect(cells.E7?.computed).toBe("#VALUE!");
     expect(cells.E8?.computed).toBe("#DIV/0!");
     expect(cells.E9?.computed).toBe("#ERROR!");
     expect(cells.E10?.computed).toBe(0);
@@ -1984,7 +1990,9 @@ describe("artifact-session-client rollback and whitespace parity", () => {
     expect(cells.B12?.computed).toBe(true);
     expect(cells.B13?.computed).toBe(5);
     expect(cells.B14?.computed).toBe(0);
-    expect(cells.B15?.computed).toBe("#ERROR!");
+    // B15 (=IF(1=1,,1/0,)): 4th trailing empty arg is MissingArg in 243078 @25900;
+    // ehvA.h (908223 @1152471) returns #VALUE! for IF arg count > 3.
+    expect(cells.B15?.computed).toBe("#VALUE!");
 
     expect(cells.C1?.computed).toBe(0);
     expect(cells.C2?.computed).toBe(0);
@@ -2750,7 +2758,9 @@ describe("artifact-session-client rollback and whitespace parity", () => {
     expect(c.AA12?.computed).toBe(2);
     expect(c.AA13?.computed).toBe("#VALUE!");
     expect(c.AA14?.computed).toBe("#VALUE!");
-    expect(c.AA15?.computed).toBe("#ERROR!");
+    // AA15 (=IF(,1,2)): upstream 243078.578606fbf8.js @25900 emits MissingArg for leading comma,
+    // E9Ea.z returns undefined, VVgb.IF(undefined,1,2) coerces via ?? 0 to false -> selects arg 2 (2).
+    expect(c.AA15?.computed).toBe(2);
     expect(c.AA16?.computed).toBe(5);
     expect(c.AA17?.computed).toBe(2);
     expect(c.AA18?.computed).toBe(-1);
@@ -3161,6 +3171,97 @@ describe("artifact-session-client rollback and whitespace parity", () => {
       expect((added.snapshot.state as SpreadsheetArtifactState).activeSheetId).toBe("sheet-1");
       const exported = await artifactSessionClient.exportSession(snapshot.sessionId, "csv");
       expect(atob(exported.dataBase64)).toBe("origin\n");
+    } finally {
+      await artifactSessionClient.close(snapshot.sessionId);
+    }
+  });
+
+  it("matches host Batch 30 parity: upstream 908223 IF arity/MissingArg semantics and sheet.* op guards", async () => {
+    const cells: SpreadsheetArtifactState["sheets"][number]["cells"] = {
+      H1: { value: null, formula: "=IF()", computed: null, style: null },
+      H2: { value: null, formula: "=IF( )", computed: null, style: null },
+      H3: { value: null, formula: "=IF(TRUE)", computed: null, style: null },
+      H4: { value: null, formula: "=IF(1/0)", computed: null, style: null },
+      H5: { value: null, formula: "=IF(1/0,1,2,3)", computed: null, style: null },
+      H6: { value: null, formula: "=IF(TRUE,1,2,3)", computed: null, style: null },
+      H7: { value: null, formula: "=IF(TRUE,1,2,)", computed: null, style: null },
+      H8: { value: null, formula: "=IF(TRUE,1,,)", computed: null, style: null },
+      H9: { value: null, formula: "=IF(TRUE,1,,2)", computed: null, style: null },
+      H10: { value: null, formula: "=IF(TRUE,1/0,2,3)", computed: null, style: null },
+      H11: { value: null, formula: "=IF(,1,2)", computed: null, style: null },
+      H12: { value: null, formula: "=IF(,1)", computed: null, style: null },
+      H13: { value: null, formula: "=IF(,1,)", computed: null, style: null },
+      H14: { value: null, formula: "=IF(,)", computed: null, style: null },
+      H15: { value: null, formula: "=IF(,,)", computed: null, style: null },
+      H16: { value: null, formula: "=IF(TRUE,)", computed: null, style: null },
+      H17: { value: null, formula: "=IF(FALSE,)", computed: null, style: null },
+      H18: { value: null, formula: "=IF(TRUE,,2)", computed: null, style: null },
+      H19: { value: null, formula: "=IF(FALSE,,2)", computed: null, style: null },
+      H20: { value: null, formula: "=IF(1=1,5,IF(1=1))", computed: null, style: null },
+      H21: { value: null, formula: "=IF(1=2,5,IF(1=1))", computed: null, style: null },
+      H22: { value: null, formula: "=IF(1=1,5,IF())", computed: null, style: null },
+      H23: { value: null, formula: "=IF(1=2,5,IF())", computed: null, style: null },
+      H24: { value: null, formula: "=IF(1=1,5,IF(1=1,1,2,3))", computed: null, style: null },
+      H25: { value: null, formula: "=IF(1=2,5,IF(1=1,1,2,3))", computed: null, style: null },
+      H26: { value: null, formula: "=IF(1+)", computed: null, style: null },
+      H27: { value: null, formula: "=IF(1+,2,3)", computed: null, style: null },
+      H28: { value: null, formula: "=IF(TRUE,1,2,1+)", computed: null, style: null },
+      H29: { value: null, formula: "=IF(1=1,5,IF(1=1,1+,2))", computed: null, style: null },
+      H30: { value: null, formula: "=COUNTA(IF())", computed: null, style: null },
+      H31: { value: null, formula: "=SUM(IF())", computed: null, style: null },
+    };
+    const wb: SpreadsheetArtifactState = {
+      activeSheetId: "sheet-1",
+      sheets: [{ id: "sheet-1", name: "Sheet1", cells, charts: [], objects: [] }],
+    };
+    evaluateWorkbookFormulas(wb);
+    const expected: Record<string, string | number | boolean> = {
+      H1: "#VALUE!", H2: "#VALUE!", H3: "#VALUE!", H4: "#VALUE!", H5: "#VALUE!",
+      H6: "#VALUE!", H7: "#VALUE!", H8: "#VALUE!", H9: "#VALUE!", H10: "#VALUE!",
+      H11: 2, H12: false, H13: 0, H14: false, H15: 0, H16: 0, H17: false, H18: 0, H19: 2,
+      H20: 5, H21: "#VALUE!", H22: 5, H23: "#VALUE!", H24: 5, H25: "#VALUE!",
+      H26: "#ERROR!", H27: "#ERROR!", H28: "#ERROR!", H29: "#ERROR!",
+      H30: 1, H31: "#VALUE!",
+    };
+    for (const [ref, exp] of Object.entries(expected)) {
+      expect(wb.sheets[0].cells[ref]?.computed, `client cell ${ref}`).toBe(exp);
+    }
+
+    const { snapshot } = await artifactSessionClient.create({
+      artifactType: "spreadsheet",
+      initialState: {
+        activeSheetId: "sheet-1",
+        sheets: [{ id: "sheet-1", name: "Sheet1", cells: {}, charts: [], objects: [] }],
+      },
+    });
+    try {
+      const applied = await artifactSessionClient.applyOps(snapshot.sessionId, [
+        { type: "sheet.add", sheetId: "sheet-1", name: "Duplicate" },
+        { type: "sheet.add", sheetId: "sheet-long", name: "S".repeat(80) },
+        { type: "sheet.add", sheetId: "sheet-extra", name: "Extra" },
+        { type: "sheet.rename", sheetId: "Extra", name: "R".repeat(80) },
+        { type: "sheet.delete", sheetId: "missing-sheet" },
+        { type: "sheet.reorder", order: ["sheet-extra", "sheet-1"] },
+      ]);
+      const state = applied.snapshot.state as SpreadsheetArtifactState;
+      expect(applied.results[0]).toMatchObject({ opType: "sheet.add", applied: false, reason: "duplicate_sheet" });
+      expect(applied.results[4]).toMatchObject({ opType: "sheet.delete", applied: false, reason: "not_found" });
+      expect(state.sheets.map((s) => s.id)).toEqual(["sheet-extra", "sheet-1", "sheet-long"]);
+      expect(state.sheets.find((s) => s.id === "sheet-long")?.name.length).toBe(64);
+      expect(state.sheets.find((s) => s.id === "sheet-extra")?.name.length).toBe(64);
+      expect(state.activeSheetId).toBe("sheet-1");
+
+      const deleted = await artifactSessionClient.applyOps(snapshot.sessionId, [
+        { type: "sheet.delete", sheetId: "sheet-long" },
+      ]);
+      expect(deleted.results[0]).toMatchObject({ opType: "sheet.delete", applied: true, sheetId: "sheet-long" });
+
+      await expect(artifactSessionClient.applyOps(snapshot.sessionId, [
+        { type: "sheet.rename", sheetId: "sheet-1", name: "   " },
+      ])).rejects.toThrow("Sheet name is required.");
+      await expect(artifactSessionClient.applyOps(snapshot.sessionId, [
+        { type: "sheet.reorder", order: "bad" },
+      ])).rejects.toThrow("sheet.reorder requires an order array.");
     } finally {
       await artifactSessionClient.close(snapshot.sessionId);
     }

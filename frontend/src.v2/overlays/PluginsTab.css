@@ -286,10 +286,10 @@
 .plugin-marketplace-fields input { height: 36px; }
 .plugin-marketplace-fields textarea { min-height: 96px; resize: vertical; }
 .plugin-marketplace-fields input:focus, .plugin-marketplace-fields textarea:focus { border-color: var(--border-focus); box-shadow: 0 0 0 2px color-mix(in oklab, var(--border-focus) 30%, transparent); }
-.plugin-marketplace-dialog footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.plugin-marketplace-dialog footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px; }
 .plugin-marketplace-dialog footer button { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-height: 32px; padding: 6px 16px; border-radius: var(--radius-lg); font-family: inherit; font-size: var(--text-base); line-height: 18px; cursor: pointer; }
 .plugin-marketplace-dialog footer button > svg { width: 16px; height: 16px; }
-.plugin-marketplace-dialog footer .settings-action-button { min-width: 64px; border: 1px solid var(--border-subtle); background: light-dark(color-mix(in oklab, var(--text-primary) 2%, transparent), rgb(255 255 255 / 3%)); }
+.plugin-marketplace-dialog footer .settings-action-button { border: 1px solid var(--border-subtle); background: light-dark(color-mix(in oklab, var(--text-primary) 2%, transparent), rgb(255 255 255 / 3%)); }
 .plugin-marketplace-submit-error { color: var(--state-danger); font-size: var(--mc-font-secondary); overflow-wrap: anywhere; }
 .plugin-marketplace-settings { display: grid; gap: 8px; }
 .plugin-marketplace-settings .settings-action-button { display: inline-flex; align-items: center; gap: 4px; height: 28px; min-height: 28px; padding: 0 8px; border: 1px solid transparent; font: inherit; font-size: var(--text-chrome); line-height: 18px; }

@@ -21,6 +21,7 @@ import {
   submitImageCommentsToConversation,
 } from "./image-preview-composer-bridge";
 import { emptyConversationWorkbenchState } from "../../stores/ui-slice";
+import { hasOtherActiveFocusTrap } from "../../hooks/useFocusTrap";
 
 const {
   saveMock,
@@ -2662,6 +2663,155 @@ describe("image preview batch 83 reliability fixes", () => {
       if (prevTheme === null) document.documentElement.removeAttribute("data-theme");
       else document.documentElement.setAttribute("data-theme", prevTheme);
       styleEl.remove();
+    }
+  });
+
+  it("links nested comment, erase, and markup discard portal dialogs to ImagePreviewOverlay via FocusTrapParentContext", async () => {
+    const trigger = document.createElement("button");
+    trigger.textContent = "Open preview";
+    document.body.appendChild(trigger);
+
+    try {
+      const item = { id: "nested-trap-item", alt: "trap.png", src: "data:image/png;base64,iVBORw0KGgo=" };
+      render(<ImagePreviewOverlay />);
+
+      // 1. Comment discard dialog
+      trigger.focus();
+      act(() => {
+        openImagePreviewOverlay({ ownerId: "nested-trap-comment", items: [item] });
+      });
+      markOverlayImageLoaded("trap.png");
+
+      const overlayDialog1 = await screen.findByRole("dialog", { name: "Image preview" });
+      fireEvent.click(await screen.findByRole("button", { name: "Add comment" }));
+      const commentLayer = await waitFor(() => {
+        const node = document.querySelector(".mc-image-comment-layer") as HTMLDivElement | null;
+        expect(node).toBeTruthy();
+        return node as HTMLDivElement;
+      });
+      fireEvent.click(commentLayer, { clientX: 200, clientY: 160 });
+      const commentInput = (await screen.findByPlaceholderText("Add a comment...")) as HTMLInputElement;
+      fireEvent.change(commentInput, { target: { value: "keep me" } });
+      dispatchKey(commentInput, "Enter");
+      expect(await screen.findByRole("button", { name: "Comment 1: keep me" })).toBeTruthy();
+
+      const commentCancel = screen.getByRole("button", { name: "Cancel" });
+      commentCancel.focus();
+      fireEvent.click(commentCancel);
+
+      const commentDiscard = await screen.findByRole("dialog", { name: "Discard comments?" });
+      expect(overlayDialog1.contains(commentDiscard)).toBe(false);
+      expect(hasOtherActiveFocusTrap(commentDiscard)).toBe(false);
+      expect(hasOtherActiveFocusTrap(overlayDialog1)).toBe(true);
+      await waitFor(() => expect(document.activeElement).toBe(within(commentDiscard).getByRole("button", { name: "Keep commenting" })));
+
+      // First Escape closes only the discard dialog and returns focus to Cancel inside the overlay.
+      dispatchKey(commentDiscard, "Escape");
+      expect(screen.queryByRole("dialog", { name: "Discard comments?" })).toBeNull();
+      expect(screen.getByRole("dialog", { name: "Image preview" })).toBe(overlayDialog1);
+      expect(hasOtherActiveFocusTrap(overlayDialog1)).toBe(false);
+      expect(document.activeElement).toBe(commentCancel);
+
+      // Re-open via Escape from overlay in dirty comment mode, then confirm discard.
+      dispatchKey(commentCancel, "Escape");
+      const commentDiscard2 = await screen.findByRole("dialog", { name: "Discard comments?" });
+      expect(hasOtherActiveFocusTrap(commentDiscard2)).toBe(false);
+      fireEvent.click(within(commentDiscard2).getByRole("button", { name: "Discard comments" }));
+      expect(screen.queryByRole("dialog", { name: "Discard comments?" })).toBeNull();
+      expect(screen.getByRole("dialog", { name: "Image preview" })).toBe(overlayDialog1);
+      expect(hasOtherActiveFocusTrap(overlayDialog1)).toBe(false);
+
+      // Final Escape in view mode closes overlay and restores focus to the original trigger.
+      dispatchKey(overlayDialog1, "Escape");
+      expect(screen.queryByRole("dialog", { name: "Image preview" })).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+
+      // 2. Erase discard dialog
+      trigger.focus();
+      act(() => {
+        openImagePreviewOverlay({ ownerId: "nested-trap-erase", items: [item] });
+      });
+      markOverlayImageLoaded("trap.png");
+
+      const overlayDialog2 = await screen.findByRole("dialog", { name: "Image preview" });
+      fireEvent.click(await screen.findByRole("button", { name: "Erase" }));
+      const eraseCanvas = await screen.findByLabelText("Erase mask canvas");
+      dispatchPointer(eraseCanvas, "pointerdown", 1, 40, 40);
+      dispatchPointer(eraseCanvas, "pointermove", 1, 120, 100);
+      dispatchPointer(eraseCanvas, "pointerup", 1, 120, 100);
+
+      const eraseCancel = screen.getByRole("button", { name: "Cancel" });
+      eraseCancel.focus();
+      fireEvent.click(eraseCancel);
+
+      const eraseDiscard = await screen.findByRole("dialog", { name: "Discard changes?" });
+      expect(overlayDialog2.contains(eraseDiscard)).toBe(false);
+      expect(hasOtherActiveFocusTrap(eraseDiscard)).toBe(false);
+      expect(hasOtherActiveFocusTrap(overlayDialog2)).toBe(true);
+      await waitFor(() => expect(document.activeElement).toBe(within(eraseDiscard).getByRole("button", { name: "Keep editing" })));
+
+      dispatchKey(eraseDiscard, "Escape");
+      expect(screen.queryByRole("dialog", { name: "Discard changes?" })).toBeNull();
+      expect(screen.getByRole("dialog", { name: "Image preview" })).toBe(overlayDialog2);
+      expect(hasOtherActiveFocusTrap(overlayDialog2)).toBe(false);
+      expect(document.activeElement).toBe(eraseCancel);
+
+      dispatchKey(eraseCancel, "Escape");
+      const eraseDiscard2 = await screen.findByRole("dialog", { name: "Discard changes?" });
+      expect(hasOtherActiveFocusTrap(eraseDiscard2)).toBe(false);
+      fireEvent.click(within(eraseDiscard2).getByRole("button", { name: "Discard changes" }));
+      expect(screen.queryByRole("dialog", { name: "Discard changes?" })).toBeNull();
+      expect(screen.getByRole("dialog", { name: "Image preview" })).toBe(overlayDialog2);
+      expect(hasOtherActiveFocusTrap(overlayDialog2)).toBe(false);
+
+      dispatchKey(overlayDialog2, "Escape");
+      expect(screen.queryByRole("dialog", { name: "Image preview" })).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+
+      // 3. Markup discard dialog
+      trigger.focus();
+      act(() => {
+        openImagePreviewOverlay({ ownerId: "nested-trap-markup", items: [item] });
+      });
+      markOverlayImageLoaded("trap.png");
+
+      const overlayDialog3 = await screen.findByRole("dialog", { name: "Image preview" });
+      fireEvent.click(await screen.findByRole("button", { name: "Annotate" }));
+      const markupSvg = (await screen.findByRole("application", { name: "Markup canvas" })) as unknown as SVGSVGElement;
+      dispatchPointer(markupSvg, "pointerdown", 1, 80, 80);
+      dispatchPointer(markupSvg, "pointermove", 1, 200, 180);
+      dispatchPointer(markupSvg, "pointerup", 1, 200, 180);
+      expect(markupSvg.querySelectorAll(":scope > path")).toHaveLength(1);
+
+      const markupCancel = screen.getByRole("button", { name: "Cancel" });
+      markupCancel.focus();
+      fireEvent.click(markupCancel);
+
+      const markupDiscard = await screen.findByRole("dialog", { name: "Discard changes?" });
+      expect(overlayDialog3.contains(markupDiscard)).toBe(false);
+      expect(hasOtherActiveFocusTrap(markupDiscard)).toBe(false);
+      expect(hasOtherActiveFocusTrap(overlayDialog3)).toBe(true);
+      await waitFor(() => expect(document.activeElement).toBe(within(markupDiscard).getByRole("button", { name: "Keep editing" })));
+
+      dispatchKey(markupDiscard, "Escape");
+      expect(screen.queryByRole("dialog", { name: "Discard changes?" })).toBeNull();
+      expect(screen.getByRole("dialog", { name: "Image preview" })).toBe(overlayDialog3);
+      expect(hasOtherActiveFocusTrap(overlayDialog3)).toBe(false);
+      expect(document.activeElement).toBe(markupCancel);
+
+      dispatchKey(markupCancel, "Escape");
+      const markupDiscard2 = await screen.findByRole("dialog", { name: "Discard changes?" });
+      expect(hasOtherActiveFocusTrap(markupDiscard2)).toBe(false);
+      fireEvent.click(within(markupDiscard2).getByRole("button", { name: "Discard changes" }));
+      expect(screen.queryByRole("dialog", { name: "Discard changes?" })).toBeNull();
+      expect(screen.getByRole("dialog", { name: "Image preview" })).toBe(overlayDialog3);
+      expect(hasOtherActiveFocusTrap(overlayDialog3)).toBe(false);
+
+      dispatchKey(overlayDialog3, "Escape");
+      expect(screen.queryByRole("dialog", { name: "Image preview" })).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+    } finally {
+      trigger.remove();
     }
   });
 

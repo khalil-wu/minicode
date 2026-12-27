@@ -767,3 +767,75 @@ it("W10UX-11: resolves cross-section DnD targets (including empty sections) and 
     resetQueuedMessageHistoryForTests();
   }
 });
+
+it("keeps opaque context menu --shadow-lg parity and matches :where([data-theme=dark]) on shell menus at root and nested dark scopes", () => {
+  const sectionStyle = document.createElement("style");
+  sectionStyle.textContent = readFileSync(resolve(__dirname, "./SidebarSectionMenu.css"), "utf8");
+  const shellStyle = document.createElement("style");
+  shellStyle.textContent = readFileSync(resolve(__dirname, "./shell.css"), "utf8");
+  document.head.append(sectionStyle, shellStyle);
+  const prevTheme = document.documentElement.getAttribute("data-theme");
+  const nestedDark = document.createElement("div");
+  nestedDark.setAttribute("data-theme", "dark");
+  document.body.append(nestedDark);
+  try {
+    const convMenu = document.createElement("div");
+    convMenu.className = "context-menu-surface mc-conversation-menu";
+    convMenu.setAttribute("data-point-menu", "root");
+    const sideRightMenu = document.createElement("div");
+    sideRightMenu.className = "context-menu-surface mc-sidebar-section-menu";
+    sideRightMenu.setAttribute("data-side", "right");
+    const activityMenu = document.createElement("div");
+    activityMenu.className = "context-menu-surface mc-activity-options-menu";
+    const modeMenu = document.createElement("div");
+    modeMenu.className = "mc-sidebar-mode-menu";
+    document.body.append(convMenu, sideRightMenu, activityMenu, modeMenu);
+
+    const assertScopes = (
+      el: HTMLElement,
+      prop: "--menu-shadow" | "box-shadow",
+      check: (val: string, dark: boolean) => void,
+    ) => {
+      document.documentElement.setAttribute("data-theme", "light");
+      document.body.append(el);
+      check(getComputedStyle(el).getPropertyValue(prop).trim(), false);
+
+      document.documentElement.setAttribute("data-theme", "dark");
+      check(getComputedStyle(el).getPropertyValue(prop).trim(), true);
+
+      document.documentElement.setAttribute("data-theme", "light");
+      nestedDark.append(el);
+      check(getComputedStyle(el).getPropertyValue(prop).trim(), true);
+      el.remove();
+    };
+
+    for (const opaque of [convMenu, sideRightMenu]) {
+      assertScopes(opaque, "--menu-shadow", (val, dark) => {
+        expect(val.match(/var\(--section-menu-ring\)/g)).toHaveLength(1);
+        expect(val).toContain("0 4px 8px -2px #0000001a");
+        if (dark) expect(val).toContain("inset var(--section-menu-ring)");
+        else expect(val).not.toContain("inset");
+      });
+    }
+
+    assertScopes(activityMenu, "--menu-shadow", (val, dark) => {
+      expect(val.match(/var\(--section-menu-ring\)/g)).toHaveLength(1);
+      expect(val).toContain("0 8px 16px -4px #0000001f");
+      if (dark) expect(val).toContain("inset var(--section-menu-ring)");
+      else expect(val).not.toContain("inset");
+    });
+
+    assertScopes(modeMenu, "box-shadow", (val, dark) => {
+      expect(val.match(/0 0 0 \.5px/g)).toHaveLength(1);
+      expect(val).toContain("0 8px 16px -4px #0000001f");
+      if (dark) expect(val).toMatch(/^inset 0 0 0 \.5px /);
+      else expect(val).not.toContain("inset");
+    });
+  } finally {
+    if (prevTheme === null) document.documentElement.removeAttribute("data-theme");
+    else document.documentElement.setAttribute("data-theme", prevTheme);
+    nestedDark.remove();
+    sectionStyle.remove();
+    shellStyle.remove();
+  }
+});

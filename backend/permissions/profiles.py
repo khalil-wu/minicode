@@ -437,15 +437,19 @@ def compile_network_mitm_hooks(raw_mitm: Mapping[str, Any]) -> list[dict[str, An
 
 
 def apply_network_toml_mitm(network_cfg: Mapping[str, Any]) -> dict[str, Any]:
-    """Normalize `network.mitm` into `mitm_hooks` and `mitm` flag matching `permissions_toml.rs:588-591`."""
+    """Normalize `network.mitm` into `mitm_hooks` and `mitm` flag matching `permissions_toml.rs:588-591` and `standalone.rs:95-96`."""
     out = copy.deepcopy(dict(network_cfg))
+    is_limited = str(out.get("mode") or "").strip().lower() == "limited"
     raw_mitm = out.get("mitm")
     if isinstance(raw_mitm, Mapping):
         hooks = compile_network_mitm_hooks(raw_mitm)
         out["mitm_hooks"] = hooks
-        out["mitm"] = (str(out.get("mode") or "").strip().lower() == "limited") or bool(hooks)
+        out["mitm"] = is_limited or bool(hooks)
     elif "mitm_hooks" in out and isinstance(out["mitm_hooks"], list):
-        out["mitm"] = (str(out.get("mode") or "").strip().lower() == "limited") or bool(out["mitm_hooks"])
+        existing_mitm = out.get("mitm") if isinstance(out.get("mitm"), bool) else False
+        out["mitm"] = existing_mitm or is_limited or bool(out["mitm_hooks"])
+    elif is_limited:
+        out["mitm"] = True
     return out
 
 _native_sandbox_cache: dict[str, bool] = {}
