@@ -770,6 +770,28 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
 
   function getInputSurface(win) { return inputSurfaces.get(win)?.surface ?? "workbench"; }
 
+  function clearStaleChatFocus(win) {
+    const parent = win?.webContents;
+    if (!parent || parent.isDestroyed?.() || typeof parent.executeJavaScript !== "function"
+      || parent.isFocused?.() === true || getInputSurface(win) !== "workbench"
+      || getActiveWebContents(win)?.isFocused?.() === false) return;
+    // Moving native focus to a child WebContentsView does not clear the parent
+    // document's activeElement in Chromium. Blur stale focus inside the Code
+    // sidechat pane so a later overlay Escape cannot steal focus back from the
+    // workbench to the chat composer. Main-process focus ownership is checked
+    // above because renderer document.hasFocus() can lag PageBlur (and stays
+    // true in offscreen Electron), while containment guards overlays.
+    void Promise.resolve(parent.executeJavaScript(`(() => {
+      const chat = document.getElementById('workbench-main-chat');
+      const active = document.activeElement;
+      if (chat && active instanceof HTMLElement && chat.contains(active)) {
+        active.blur();
+        return true;
+      }
+      return false;
+    })()`, false)).catch(() => {});
+  }
+
   const readyRecords = owner => [...owner.records.values()].filter(record =>
     record.status === "ready" && record.contents && !record.contents.isDestroyed());
 
@@ -1527,6 +1549,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       } else if (canRestoreFocus(owner.win)) {
         owner.pendingFocusRestore = null;
         record.contents.focus();
+        clearStaleChatFocus(owner.win);
       } else {
         owner.pendingFocusRestore = record;
       }
@@ -1727,6 +1750,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
           || record.contents.isFocused?.() === false) return;
         if (owner.pendingFocusRestore === record) owner.pendingFocusRestore = null;
         setInputSurface(owner.win, "workbench");
+        clearStaleChatFocus(owner.win);
       });
       record.contents.on("render-process-gone", (_event, details) => {
         if (details.reason === "clean-exit" || owner.disposed) return;
@@ -1830,6 +1854,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       return publicState(record, reused);
     };
     owner.intent = intent;
+    owner.pendingFocusRestore = null;
     for (const record of owner.records.values()) {
       record.cancelFileWait?.();
       cancelOcclusionCapture(record);
@@ -2076,6 +2101,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       if (canRestoreFocus(win)) {
         setInputSurface(win, "workbench");
         contents.focus();
+        clearStaleChatFocus(win);
       } else if (getInputSurface(win) === "workbench") {
         // Defer workbench focus restoration until this blurred window regains
         // OS focus, matching show()'s NativeHostService.onDidChangeFocus path.
