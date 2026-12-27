@@ -1842,3 +1842,127 @@ test("host XLSX/CSV Batch 20 parity: parseDecimalNumberString on import, empty I
   assert.equal(cells.G3?.computed, 16);
   assert.equal(cells.G4?.computed, 12);
 });
+
+test("host XLSX Batch 21 parity: reject single-quoted literals, case-insensitive text compare, and exact decimal ROUND", (t) => {
+  const host = createArtifactSessionHost();
+  t.after(() => host.dispose());
+
+  const created = host.createSession({ artifactType: "spreadsheet", title: "Batch 21 Parity" });
+  const applied = host.applyOps({
+    sessionId: created.sessionId,
+    ops: [
+      { type: "sheet.add", sheetId: "sheet-quote", name: "Sheet's" },
+      { type: "cell.set", sheetId: "sheet-quote", cell: "A1", value: 11 },
+      { type: "sheet.add", sheetId: "sheet-eq", name: "A=B" },
+      { type: "cell.set", sheetId: "sheet-eq", cell: "A1", value: "X" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A1", value: "Hello" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A2", value: "1.005" },
+
+      // 1. Single-quoted string literals rejected outside sheet names
+      { type: "cell.set", sheetId: "sheet-1", cell: "B1", formula: "='abc'" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B2", formula: "=''" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B3", formula: "=('abc')" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B4", formula: "='abc'=\"abc\"" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B5", formula: "=IF('abc'=\"abc\",1,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B6", formula: "=IF(1=1,'abc',\"no\")" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B7", formula: "=SUM('abc',1)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B8", formula: "='Sheet''s'!A1" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B9", formula: "='A=B'!A1=\"x\"" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B10", formula: '="a""b"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B11", formula: '=""' },
+
+      // 2. Case-insensitive, accent-sensitive Excel text comparisons
+      { type: "cell.set", sheetId: "sheet-1", cell: "C1", formula: '="a"="A"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C2", formula: '="Apple"="apple"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C3", formula: '="abc"<>"ABC"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C4", formula: '="a"<"A"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C5", formula: '="a"<="A"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C6", formula: '="a">"A"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C7", formula: '="a">="A"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C8", formula: '="a"<"B"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C9", formula: '="b">"A"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C10", formula: '="café"="CAFÉ"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C11", formula: '="café"="cafe"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C12", formula: '=IF("apple"="APPLE",1,0)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C13", formula: '=A1="hello"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C14", formula: '="ß"="ss"' },
+
+      // 3. Exact decimal ROUND (half away from zero, clamped [-10, 10], -0 -> 0)
+      { type: "cell.set", sheetId: "sheet-1", cell: "D1", formula: "=ROUND(1.005,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D2", formula: "=ROUND(2.675,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D3", formula: "=ROUND(-1.005,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D4", formula: "=ROUND(-2.675,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D5", formula: "=ROUND(1.255,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D6", formula: "=ROUND(35.855,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D7", formula: "=ROUND(0.005,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D8", formula: "=ROUND(-0.005,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D9", formula: "=ROUND(9.999,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D10", formula: "=ROUND(99.995,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D11", formula: "=ROUND(0.004999999999999999,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D12", formula: "=ROUND(5000000000,-10)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D13", formula: "=ROUND(-5000000000,-10)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D14", formula: "=ROUND(1.255e12,-10)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D15", formula: "=ROUND(1.5e-7,7)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D16", formula: "=ROUND(0.0000005,6)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D17", formula: "=ROUND(1.00000000005,15)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D18", formula: "=ROUND(5000000000,-15)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D19", formula: "=ROUND(-0.004,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D20", formula: "=ROUND(-0,0)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D21", formula: "=ROUND(1.005,2)+1" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D22", formula: "=ROUND(A2,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D23", formula: "=ROUND(1e-20,10)" },
+    ],
+  });
+  const cells = applied.snapshot.state.sheets[0].cells;
+
+  assert.equal(cells.B1?.computed, "#ERROR!");
+  assert.equal(cells.B2?.computed, "#ERROR!");
+  assert.equal(cells.B3?.computed, "#ERROR!");
+  assert.equal(cells.B4?.computed, "#ERROR!");
+  assert.equal(cells.B5?.computed, "#ERROR!");
+  assert.equal(cells.B6?.computed, "#ERROR!");
+  assert.equal(cells.B7?.computed, "#ERROR!");
+  assert.equal(cells.B8?.computed, 11);
+  assert.equal(cells.B9?.computed, true);
+  assert.equal(cells.B10?.computed, 'a"b');
+  assert.equal(cells.B11?.computed, "");
+
+  assert.equal(cells.C1?.computed, true);
+  assert.equal(cells.C2?.computed, true);
+  assert.equal(cells.C3?.computed, false);
+  assert.equal(cells.C4?.computed, false);
+  assert.equal(cells.C5?.computed, true);
+  assert.equal(cells.C6?.computed, false);
+  assert.equal(cells.C7?.computed, true);
+  assert.equal(cells.C8?.computed, true);
+  assert.equal(cells.C9?.computed, true);
+  assert.equal(cells.C10?.computed, true);
+  assert.equal(cells.C11?.computed, false);
+  assert.equal(cells.C12?.computed, 1);
+  assert.equal(cells.C13?.computed, true);
+  assert.equal(cells.C14?.computed, false);
+
+  assert.equal(cells.D1?.computed, 1.01);
+  assert.equal(cells.D2?.computed, 2.68);
+  assert.equal(cells.D3?.computed, -1.01);
+  assert.equal(cells.D4?.computed, -2.68);
+  assert.equal(cells.D5?.computed, 1.26);
+  assert.equal(cells.D6?.computed, 35.86);
+  assert.equal(cells.D7?.computed, 0.01);
+  assert.equal(cells.D8?.computed, -0.01);
+  assert.equal(cells.D9?.computed, 10);
+  assert.equal(cells.D10?.computed, 100);
+  assert.equal(cells.D11?.computed, 0);
+  assert.equal(cells.D12?.computed, 10000000000);
+  assert.equal(cells.D13?.computed, -10000000000);
+  assert.equal(cells.D14?.computed, 1.26e12);
+  assert.equal(cells.D15?.computed, 2e-7);
+  assert.equal(cells.D16?.computed, 0.000001);
+  assert.equal(cells.D17?.computed, 1.0000000001);
+  assert.equal(cells.D18?.computed, 10000000000);
+  assert.equal(Object.is(cells.D19?.computed, 0), true);
+  assert.equal(Object.is(cells.D20?.computed, 0), true);
+  assert.equal(cells.D21?.computed, 2.01);
+  assert.equal(cells.D22?.computed, 1.01);
+  assert.equal(cells.D23?.computed, 0);
+});

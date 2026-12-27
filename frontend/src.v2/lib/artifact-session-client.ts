@@ -255,7 +255,8 @@ function compareFormulaValues(left: FormulaValue, op: string, right: FormulaValu
   } else if (leftRank === 2) {
     cmp = Number(lhs) - Number(rhs);
   } else {
-    cmp = String(lhs ?? "").localeCompare(String(rhs ?? ""));
+    // Excel text comparisons are case-insensitive while remaining accent-sensitive.
+    cmp = String(lhs ?? "").localeCompare(String(rhs ?? ""), undefined, { sensitivity: "accent" });
   }
   if (op === "=") return cmp === 0;
   if (op === "<>" || op === "!=") return cmp !== 0;
@@ -282,6 +283,56 @@ function getExactNumericSourceText(rawText: unknown, val: unknown): string | nul
   const parsed = parseDecimalNumberString(rawText);
   if (parsed === null || parsed !== val) return null;
   return rawText;
+}
+
+// Exact decimal scaling for Excel ROUND (half away from zero) so binary float
+// representations like 1.005, 2.675, and -1.005 round without scaling drift.
+function roundExcelDecimal(val: number, rawDigits = 0): number {
+  if (!Number.isFinite(val) || val === 0) return 0;
+  const digits = Math.max(-10, Math.min(10, Math.trunc(rawDigits))) || 0;
+  const negative = val < 0;
+  const absStr = Math.abs(val).toString();
+  const match = /^(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(absStr);
+  if (!match) return 0;
+  const intPart = match[1];
+  const fracPart = match[2] || "";
+  const exp = match[3] ? Number(match[3]) : 0;
+  const combined = intPart + fracPart;
+  const allDigits = combined.replace(/^0+/, "");
+  if (!allDigits) return 0;
+  const leadingZeros = combined.length - allDigits.length;
+  const cut = intPart.length + exp - leadingZeros + digits;
+
+  let roundedDigits: string;
+  if (cut <= 0) {
+    if (cut === 0 && allDigits.charCodeAt(0) >= 53) {
+      roundedDigits = "1";
+    } else {
+      return 0;
+    }
+  } else if (cut >= allDigits.length) {
+    return val;
+  } else {
+    const kept = allDigits.slice(0, cut).split("");
+    if (allDigits.charCodeAt(cut) >= 53) {
+      let carry = 1;
+      for (let i = kept.length - 1; i >= 0 && carry; i -= 1) {
+        const d = kept[i].charCodeAt(0) - 48 + carry;
+        if (d === 10) {
+          kept[i] = "0";
+          carry = 1;
+        } else {
+          kept[i] = String(d);
+          carry = 0;
+        }
+      }
+      if (carry) kept.unshift("1");
+    }
+    roundedDigits = kept.join("");
+  }
+
+  const out = Number(`${negative ? "-" : ""}${roundedDigits}e${-digits}`);
+  return out === 0 ? 0 : out;
 }
 
 type FormulaToken =
@@ -901,16 +952,7 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
         const nums = values.map(toNumericValue).filter((v): v is number => v !== null);
         if (fnName === "ABS") return nums.length ? Math.abs(nums[0]) : 0;
         if (fnName === "ROUND") {
-          const val = nums[0] ?? 0;
-          const digits = Math.max(-10, Math.min(10, Math.trunc(nums[1] ?? 0)));
-          if (digits >= 0) {
-            const factor = 10 ** digits;
-            const out = (Math.sign(val) * Math.round(Math.abs(val) * factor)) / factor;
-            return out === 0 ? 0 : out;
-          }
-          const factor = 10 ** (-digits);
-          const out = (Math.sign(val) * Math.round(Math.abs(val) / factor)) * factor;
-          return out === 0 ? 0 : out;
+          return roundExcelDecimal(nums[0] ?? 0, nums[1] ?? 0);
         }
         throw new Error("#NAME?");
       };
