@@ -156,6 +156,8 @@ async def bootstrap_agent_loop(
         "policy_task": None,
         "permission_grants": None,
         "permission_turn_id": "",
+        "message_board_mcp_manager": None,
+        "message_board_mcp_caller_id": "",
         "completed": False,
     }
     try:
@@ -175,6 +177,15 @@ async def bootstrap_agent_loop(
             if grants is not None:
                 try:
                     grants.end_turn(str(tracker.get("permission_turn_id") or ""))
+                except Exception:
+                    pass
+            board_manager = tracker.get("message_board_mcp_manager")
+            board_caller = str(tracker.get("message_board_mcp_caller_id") or "")
+            if board_manager is not None and board_caller:
+                from backend.agent.environment_runtime import stop_message_board_mcp_for_turn
+
+                try:
+                    await stop_message_board_mcp_for_turn(board_manager, board_caller)
                 except Exception:
                     pass
             owned_kernel = tracker.get("turn_kernel")
@@ -997,9 +1008,14 @@ async def _bootstrap_agent_loop_impl(
         run_context.multi_agent_version = source_spawn_version(snapshot.config, model=snapshot.model, definition=snapshot.model_info)
     if turn_kernel.runtime is not None:
         tool_context.metadata["_agent_wait_cursor"] = turn_kernel.runtime.agent_activity_cursor()
+    from backend.agent.environment_runtime import bind_message_board_mcp_for_turn
     from backend.agent.message_board_remote import start_remote_board_notifications
 
     await start_remote_board_notifications(tool_context)
+    bound_board_caller = await bind_message_board_mcp_for_turn(tool_context)
+    if bound_board_caller:
+        _tracker["message_board_mcp_manager"] = run_context.mcp_manager
+        _tracker["message_board_mcp_caller_id"] = bound_board_caller
     yield bootstrap_result
 
 
@@ -1022,6 +1038,18 @@ async def cleanup_failed_bootstrap(
         except Exception:
             pass
     if run_context is not None:
+        caps = getattr(run_context, "environment_capabilities", None)
+        board_caller = str(getattr(caps, "message_board_caller_id", "") or "")
+        board_manager = getattr(caps, "mcp_manager", None) if caps is not None else None
+        if board_manager is not None and board_caller:
+            from backend.agent.environment_runtime import stop_message_board_mcp_for_turn
+
+            try:
+                await stop_message_board_mcp_for_turn(board_manager, board_caller)
+            except Exception:
+                pass
+            else:
+                caps.message_board_caller_id = ""
         # A cancelling stream retains its producer until this very cleanup
         # returns. The producer cannot cancel or gather itself.
         current = asyncio.current_task()

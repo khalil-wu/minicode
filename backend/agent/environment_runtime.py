@@ -2,8 +2,12 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from dataclasses import replace
+import logging
 from pathlib import Path
+from typing import Any
+from uuid import uuid4
 
 from backend.agent.environment_selection import (
     EnvironmentConfig, EnvironmentManagerLease, ThreadEnvironmentConfigDraft,
@@ -16,6 +20,8 @@ from backend.sandbox.policy import (FileSystemAccessMode, FileSystemPath,
     FileSystemSandboxEntry, FileSystemSandboxKind, SandboxEnforcement)
 from backend.workspace.executor_paths import ExecutorPath
 from backend.async_cleanup import to_thread_cancel_safe
+
+logger = logging.getLogger(__name__)
 
 
 def thread_environment_defaults(permission, config_stack) -> ThreadEnvironmentDefaults:
@@ -220,7 +226,9 @@ def start_workspace_metadata_enrichment(run_context, permission_context, snapsho
 
 async def refresh_run_environment_capabilities(run_context, *, permission_context, config_stack,
         feature_flags, registry, artifact_store, workspace_root, conversation_id: str,
-        turn_id: str, agent_session=None, mcp_optional_startup_grace_ms: int = 1000):
+        turn_id: str, agent_session=None, mcp_optional_startup_grace_ms: int = 1000,
+        message_board_tree_id: str = "", message_board_caller_id: str = "",
+        message_board_handler: Any | None = None, message_board_boards: Any | None = None):
     if run_context.environment_manager is None:
         return None
     snapshot = await prepare_run_environments(run_context, agent_session=agent_session,
@@ -279,7 +287,11 @@ async def refresh_run_environment_capabilities(run_context, *, permission_contex
         optional_startup_grace_ms=mcp_optional_startup_grace_ms,
         mcp_disabled=run_context.mcp_servers_disabled,
         client_interaction_handler=(run_context.response_capture.reject_interaction
-            if run_context.response_capture is not None else None))
+            if run_context.response_capture is not None else None),
+        message_board_tree_id=message_board_tree_id,
+        message_board_caller_id=message_board_caller_id,
+        message_board_handler=message_board_handler,
+        message_board_boards=message_board_boards)
     try:
         prepared.validate_required_skills()
         prepared.bind_registry(registry, artifact_store)
@@ -310,3 +322,161 @@ async def prepare_environment_companions(run_context, registry, agent_session, *
     await register_node_companion(run_context, registry, agent_session, execution=execution)
     await register_artifact_template_picker(run_context, registry, execution=execution)
     await register_cua_companion(run_context, agent_session, execution=execution)
+
+
+def _build_message_board_mcp_handler(tool_context: Any, actor: Any, *, backend: str):
+    from backend.agent.message_board import AgentMessageBoard
+    from backend.tools.agent_message_board_tools import READ_TOOLS
+
+    async def _handle(caller_id: str, tool_name: str, arguments: Any) -> Any:
+        del caller_id
+        args = dict(arguments) if isinstance(arguments, Mapping) else {}
+        board = AgentMessageBoard(actor.runtime.message_boards.open(actor.tree, backend), actor)
+        request_id = f"{getattr(tool_context, 'turn_id', '')}:mcp:{tool_name}:{uuid4().hex}"
+        limit = min(int(args.get("limit") or 20), 50)
+        chars = (
+            min(int(args.get("limit_chars") or 20_000), 20_000)
+            if tool_name == "read_post"
+            else min(int(args.get("max_chars_per_post") or 1000), 20_000)
+        )
+        result, recipients, notice = await board.run(
+            tool_name,
+            args,
+            request_id=request_id,
+            limit=max(1, limit),
+            chars=max(1, chars),
+        )
+        if tool_name not in READ_TOOLS and notice is not None:
+            for path in recipients:
+                try:
+                    target_path, target_id = actor.resolve(path)
+                    actor.runtime.message_boards.deliver_or_queue(actor, target_path, target_id, notice)
+                except ValueError:
+                    logger.warning("Failed to deliver MCP message-board notification to %s", path, exc_info=True)
+        return result
+
+    return _handle
+
+
+async def stop_message_board_mcp_for_turn(manager: Any, caller_id: str) -> bool:
+    """Unbind `caller_id` from `manager`'s `McpBoards` registry, even under cancellation."""
+    clean_caller = str(caller_id or "").strip()
+    if manager is None or not clean_caller:
+        return False
+    stop = getattr(manager, "stop_message_board_thread", None)
+    if not callable(stop):
+        return False
+    from backend.atomic_io import await_task_despite_cancellation
+
+    return bool(await await_task_despite_cancellation(asyncio.ensure_future(stop(clean_caller))))
+
+
+async def bind_message_board_mcp_for_turn(tool_context: Any, *, boards: Any | None = None) -> str:
+    """Bind the active turn to `McpBoards` when `agent_message_board_mcp` is ON (default OFF).
+
+    Returns the bound `caller_id`, or `""` when disabled or unavailable.
+    """
+    run_context = getattr(tool_context, "run_context", None)
+    if run_context is None or getattr(run_context, "mcp_servers_disabled", False):
+        return ""
+    manager = getattr(run_context, "mcp_manager", None)
+    if manager is None or not callable(getattr(manager, "bind_message_board_thread", None)):
+        return ""
+    snapshot = getattr(tool_context, "model_execution", None) or getattr(run_context, "model_execution", None)
+    config = getattr(snapshot, "config", None) if snapshot is not None else None
+    flags = getattr(config, "feature_flags", None) if config is not None else None
+    if flags is not None:
+        if not flags.enabled("agent_message_board_mcp", default=False):
+            return ""
+    elif callable(getattr(manager, "message_board_mcp_enabled", None)):
+        if not manager.message_board_mcp_enabled():
+            return ""
+    else:
+        return ""
+    if callable(getattr(manager, "message_board_mcp_enabled", None)) and not manager.message_board_mcp_enabled():
+        return ""
+
+    backend = "local"
+    if snapshot is not None and config is not None:
+        from backend.agents.source_roles import source_agent_options
+
+        options = source_agent_options(config, model=snapshot.model, definition=snapshot.model_info)
+        if not options.get("message_board_enabled"):
+            return ""
+        configured_backend = str(options.get("message_board_backend") or "local")
+        if configured_backend == "remote":
+            return ""
+        backend = configured_backend
+
+    from backend.agent.message_board import BoardActor, MessageBoardError
+
+    try:
+        actor = BoardActor(tool_context)
+    except MessageBoardError:
+        return ""
+
+    prepared = getattr(run_context, "environment_capabilities", None)
+    if (
+        prepared is not None
+        and getattr(prepared, "mcp_manager", None) is manager
+        and getattr(prepared, "message_board_caller_id", "") == actor.actor_id
+    ):
+        return actor.actor_id
+
+    server = await manager.bind_message_board_thread(
+        tree_id=actor.tree,
+        caller_id=actor.actor_id,
+        handler=_build_message_board_mcp_handler(tool_context, actor, backend=backend),
+        boards=boards,
+    )
+    if server is None:
+        return ""
+
+    try:
+        refreshed = False
+        if callable(getattr(manager, "consume_message_board_mcp_refresh", None)):
+            refreshed = bool(manager.consume_message_board_mcp_refresh(actor.actor_id))
+        if refreshed and getattr(manager, "_runtime_configs", None) is not None:
+            load_contributors = getattr(manager, "_load_contributor_configs", None)
+            if callable(load_contributors):
+                from backend.agent.message_board_mcp import MCP_CONTRIBUTOR_ID
+
+                board_configs = [
+                    cfg
+                    for cfg in load_contributors()
+                    if getattr(cfg, "source", None) == MCP_CONTRIBUTOR_ID
+                ]
+                if board_configs:
+                    stack = getattr(config, "config_layer_stack", None) if config is not None else None
+                    if stack is not None and callable(getattr(manager, "_apply_mcp_policies", None)):
+                        from backend.mcp.policy import load_mcp_policy
+
+                        policy = load_mcp_policy(
+                            managed_settings_dir=getattr(manager, "_managed_settings_dir", None),
+                            config_stack=stack,
+                        )
+                        board_configs = manager._apply_mcp_policies(board_configs, policy=policy)
+                    merged = {cfg.name: cfg for cfg in manager._runtime_configs}
+                    for cfg in board_configs:
+                        merged[cfg.name] = cfg
+                    manager._runtime_configs = tuple(merged.values())
+        if prepared is not None and getattr(prepared, "mcp_manager", None) is manager:
+            prepared.message_board_caller_id = actor.actor_id
+        elif prepared is None:
+            from backend.mcp.environment_runtime import PreparedEnvironmentCapabilities
+
+            run_context.environment_capabilities = PreparedEnvironmentCapabilities(
+                manager,
+                getattr(run_context, "skill_manager", None),
+                (),
+                (),
+                None,
+                False,
+                str(getattr(tool_context, "conversation_id", "") or ""),
+                str(getattr(tool_context, "turn_id", "") or ""),
+                message_board_caller_id=actor.actor_id,
+            )
+    except BaseException:
+        await stop_message_board_mcp_for_turn(manager, actor.actor_id)
+        raise
+    return actor.actor_id

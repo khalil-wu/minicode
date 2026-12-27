@@ -23,9 +23,27 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from backend.async_cleanup import to_thread_cancel_safe
-from backend.config import DATA_ROOT, STATE_ROOT
+from backend import config as _backend_config
 from backend.secret_redaction import redact_json_secrets, redact_secrets
 from backend.sqlite_recovery import quick_check_sqlite_readonly, recent_sqlite_recoveries
+
+# Compatibility seams for tests that monkeypatch doctor_service.DATA_ROOT / STATE_ROOT.
+# Leave unset (None) so production and config-isolated callers always resolve
+# backend.config.DATA_ROOT / STATE_ROOT dynamically instead of freezing at import time.
+DATA_ROOT: Path | None = None
+STATE_ROOT: Path | None = None
+
+
+def _data_root() -> Path:
+    if DATA_ROOT is not None:
+        return Path(DATA_ROOT)
+    return Path(_backend_config.DATA_ROOT)
+
+
+def _state_root() -> Path:
+    if STATE_ROOT is not None:
+        return Path(STATE_ROOT)
+    return Path(_backend_config.STATE_ROOT)
 
 logger = logging.getLogger(__name__)
 
@@ -327,8 +345,8 @@ def build_doctor_report(
 ) -> dict[str, Any]:
     """Run all bounded local health checks and return a secret-redacted Doctor JSON report."""
     resolved_ws = Path(workspace_root).expanduser() if workspace_root else None
-    effective_data_root = Path(data_root) if data_root is not None else DATA_ROOT
-    effective_state_root = Path(state_root) if state_root is not None else STATE_ROOT
+    effective_data_root = Path(data_root) if data_root is not None else _data_root()
+    effective_state_root = Path(state_root) if state_root is not None else _state_root()
 
     checks = [
         _check_config_layers(resolved_ws),

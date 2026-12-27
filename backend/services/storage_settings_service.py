@@ -16,8 +16,26 @@ from backend.agent.runtime import SWARM_DIR, default_runtime_if_initialized
 from backend.agent.swarm_store import FileSwarmStore
 from backend.agent.checkpoint import validate_storage_id
 from backend.checkpoint.store import checkpoint_owner_key
-from backend.config import DATA_ROOT
+from backend import config as _backend_config
 from backend.atomic_io import file_mutation_locks
+
+# Compatibility seams for tests that monkeypatch module-level DATA_ROOT / STATE_ROOT.
+# Leave unset (None) so production and config-isolated callers always resolve
+# backend.config.DATA_ROOT / STATE_ROOT dynamically instead of freezing at import time.
+DATA_ROOT: Path | None = None
+STATE_ROOT: Path | None = None
+
+
+def _data_root() -> Path:
+    if DATA_ROOT is not None:
+        return Path(DATA_ROOT)
+    return Path(_backend_config.DATA_ROOT)
+
+
+def _state_root() -> Path:
+    if STATE_ROOT is not None:
+        return Path(STATE_ROOT)
+    return Path(_backend_config.STATE_ROOT)
 from backend.conversations.compression import (
     compressed_history_path, is_history_path, is_history_temporary, plain_history_path,
 )
@@ -48,8 +66,9 @@ def storage_records() -> FileSwarmStore:
     return FileSwarmStore(runtime.swarm_store_path.parent if runtime is not None else SWARM_DIR)
 
 
-def disk_usage(root: Path = DATA_ROOT, *, repository=None, worktree_paths=(), visualization_paths=(),
+def disk_usage(root: Path | None = None, *, repository=None, worktree_paths=(), visualization_paths=(),
         records: FileSwarmStore | None = None, workspace_root: str | Path | None = None) -> dict[str, Any]:
+    effective_root = Path(root) if root is not None else _data_root()
     sizes = dict.fromkeys(("chats", "archived", "subagents", "unclassified", "worktrees", "visualizations", "other"), 0)
     incomplete_flags: list[bool] = []
     conversations = repository.list_conversations(include_attached=True) if repository is not None else []
@@ -60,7 +79,7 @@ def disk_usage(root: Path = DATA_ROOT, *, repository=None, worktree_paths=(), vi
             scope = records.conversation_agent_ids(conversation.id)
             journal_categories.update((identity, "archived" if conversation.archived else "chats") for identity in scope["run_ids"])
             journal_categories.update((identity, "subagents") for identity in scope["subagent_ids"])
-    for entry in sorted(root.iterdir()):
+    for entry in sorted(effective_root.iterdir()):
         if _is_link(entry):
             continue
         if entry.name == "conversations" and entry.is_dir():
@@ -107,11 +126,11 @@ def disk_usage(root: Path = DATA_ROOT, *, repository=None, worktree_paths=(), vi
     root_bytes = sum(sizes.values())
     for path in worktree_paths:
         worktree = Path(path)
-        if not worktree.is_relative_to(root) and not _is_link(worktree):
+        if not worktree.is_relative_to(effective_root) and not _is_link(worktree):
             sizes["worktrees"] += _disk_bytes(worktree, incomplete_out=incomplete_flags)
     seen = []
     for visualization in sorted(set(map(Path, visualization_paths)), key=lambda path: len(path.parts)):
-        if visualization.is_relative_to(root) or any(visualization.is_relative_to(parent) for parent in seen):
+        if visualization.is_relative_to(effective_root) or any(visualization.is_relative_to(parent) for parent in seen):
             continue
         if not _is_link(visualization):
             sizes["visualizations"] += _disk_bytes(visualization, incomplete_out=incomplete_flags)
@@ -133,13 +152,13 @@ def disk_usage(root: Path = DATA_ROOT, *, repository=None, worktree_paths=(), vi
                 )
     categories = [{"name": name, "bytes": size} for name, size in sizes.items()]
     payload: dict[str, Any] = {
-        "path": str(root),
+        "path": str(effective_root),
         "root_bytes": root_bytes,
         "total_bytes": sum(item["bytes"] for item in categories),
         "workspace_root": resolved_workspace,
         "categories": categories,
         "incomplete": bool(incomplete_flags),
-        "cleanup_supported": bool(root.exists() and os.access(root, os.W_OK)),
+        "cleanup_supported": bool(effective_root.exists() and os.access(effective_root, os.W_OK)),
     }
     if workspace_bytes is not None:
         payload["workspace_bytes"] = workspace_bytes
@@ -151,7 +170,6 @@ def app_disk_usage(workspace_root: str | Path | None = None) -> dict[str, Any]:
     from backend.services.worktree_settings_service import list_managed_worktrees
     from backend.workspace.state import get_explicit_active_workspace_root
     repository = ConversationRepository()
-    from backend.config_helpers import STATE_ROOT
     from backend.workspace.executor_paths import ExecutorPath
 
     target_workspace: Path | None = None
@@ -166,7 +184,7 @@ def app_disk_usage(workspace_root: str | Path | None = None) -> dict[str, Any]:
         if active is not None and active.is_dir():
             target_workspace = active
 
-    visualization_paths = [STATE_ROOT / "visualizations"]
+    visualization_paths = [_state_root() / "visualizations"]
     for conversation in repository.list_conversations(include_attached=True):
         if not conversation.visualization_directory_uri:
             continue
@@ -176,7 +194,7 @@ def app_disk_usage(workspace_root: str | Path | None = None) -> dict[str, Any]:
             continue
         visualization_paths.append(local_path)
     with storage_records() as records:
-        return disk_usage(root=DATA_ROOT, repository=repository, records=records,
+        return disk_usage(root=_data_root(), repository=repository, records=records,
             worktree_paths=[record["path"] for record in list_managed_worktrees(repository=repository)],
             visualization_paths=visualization_paths,
             workspace_root=target_workspace)
