@@ -415,10 +415,6 @@ test.describe("real provider desktop multi-agent path", () => {
         // not depend on an unrelated drawer being open or closed.
         await collapsedProcessToggles.nth(index).evaluate((button: HTMLButtonElement) => button.click());
       }
-      const collapsedCollaborationToggles = window.locator('.collaboration-cell-summary[aria-expanded="false"]');
-      for (let index = 0, count = await collapsedCollaborationToggles.count(); index < count; index += 1) {
-        await collapsedCollaborationToggles.nth(index).evaluate((button: HTMLButtonElement) => button.click());
-      }
       const messageDetailPanel = window.locator(".subagents-detail");
       const childWorkGroup = messageDetailPanel.locator('button.agent-loop-timeline-group-title[data-group-kind="work"]');
       if (await childWorkGroup.count() > 0 && await childWorkGroup.first().getAttribute("aria-expanded") === "false") {
@@ -426,8 +422,8 @@ test.describe("real provider desktop multi-agent path", () => {
       }
       const completedCollaboration = messageDetailPanel.locator('.collaboration-cell[data-action="sent_message"][data-status="success"]').first();
       await expect(completedCollaboration).toBeVisible();
-      await expect(completedCollaboration.locator(".collaboration-cell-summary"))
-        .toContainText("已发送消息 1 个智能体");
+      await expect(completedCollaboration.locator(".collaboration-parent-message"))
+        .toHaveText("已向父代理发送消息");
 
       const evidence = await window.evaluate(() => {
         const state = (window as any).__zustandStore.getState();
@@ -483,8 +479,10 @@ test.describe("real provider desktop multi-agent path", () => {
             .map((element) => ({
               action: element.dataset.action ?? "",
               status: element.dataset.status ?? "",
-              summary: element.querySelector(".collaboration-cell-summary")?.textContent?.trim() ?? "",
-              details: Array.from(element.querySelectorAll(".collaboration-cell-detail"))
+              summary: element.querySelector(".collaboration-parent-message")?.textContent?.trim()
+                ?? element.textContent?.trim()
+                ?? "",
+              details: Array.from(element.querySelectorAll(".collaboration-delegated-row, .collaboration-parent-message"))
                 .map((detail) => detail.textContent?.trim() ?? "")
                 .filter(Boolean),
               fitsViewport: element.scrollWidth <= element.clientWidth + 1,
@@ -558,11 +556,22 @@ test.describe("real provider desktop multi-agent path", () => {
       const sentMessageCells = evidence.collaborationCells.filter((cell: any) =>
         cell.action === "sent_message" && cell.status === "success");
       expect(sentMessageCells).toHaveLength(1);
-      expect(sentMessageCells[0].summary).toContain("已发送消息 1 个智能体");
+      expect(sentMessageCells[0].summary).toBe("已向父代理发送消息");
       expect(sentMessageCells[0].details).toHaveLength(1);
       expect(sentMessageCells[0].fitsViewport).toBe(true);
+      const delegatedCells = evidence.collaborationCells.filter((cell: any) => cell.action === "delegated");
+      expect(delegatedCells.length).toBeGreaterThan(0);
+      expect(delegatedCells.every((cell: any) => cell.fitsViewport)).toBe(true);
+      // CollaborationCell intentionally hides raw prompt instructions from the parent DOM;
+      // verify delegated fact targets through the recorded task tool args and subagent objectives.
+      const delegatedInputs = [
+        ...evidence.toolCalls
+          .filter((record: any) => record?.name === "task")
+          .map((record: any) => JSON.stringify(record.args ?? {})),
+        ...evidence.subagents.map((child: any) => String(child?.objective ?? "")),
+      ].join("\n");
       for (let index = 1; index <= requestedSubagents; index += 1) {
-        expect(evidence.collaborationCells.filter((cell: any) => cell.action === "delegated").flatMap((cell: any) => cell.details).join("\n")).toContain(`fact-${index}.txt`);
+        expect(delegatedInputs).toContain(`fact-${index}.txt`);
       }
       expect(evidence.errorToasts).toEqual([]);
       expect(childReplayEvidence.chatTurnCount).toBeGreaterThan(0);

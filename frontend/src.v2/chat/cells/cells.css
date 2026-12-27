@@ -3008,47 +3008,6 @@ button.diff-cell-file-path:hover {
   font-size: var(--text-sm);
 }
 
-.collaboration-cell-summary {
-  display: inline-flex;
-  align-items: center;
-  max-width: 100%;
-  min-height: 28px;
-  gap: 7px;
-  padding: 2px 0;
-  border: 0;
-  background: transparent;
-  color: var(--text-secondary);
-  font: inherit;
-  cursor: pointer;
-  text-align: left;
-}
-
-.collaboration-cell-summary:disabled {
-  cursor: default;
-}
-
-.collaboration-cell-summary:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 3px;
-  border-radius: var(--radius-sm);
-}
-
-.collaboration-cell-detail {
-  /* Inline text flow keeps a long task from shrinking the name into a column. */
-  display: block;
-  min-width: 0;
-  color: var(--text-muted);
-  line-height: 1.55;
-}
-
-.collaboration-cell-detail strong {
-  color: var(--text-secondary);
-  font-weight: 600;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-
 .chat-reveal-status {
   flex: 0 0 auto;
   padding: 8px 16px;
