@@ -600,8 +600,20 @@ class SandboxRunner:
             if selection == "restricted-token" and not resolved.full_disk_read:
                 return SandboxCapability(False, "windows-restricted-token", False, False,
                     reason="windows unelevated restricted-token sandbox cannot enforce filesystem read restrictions directly")
-            from backend.sandbox.windows_native import discover_restricted_runtime, discover_runtime
+            from backend.sandbox.windows_native import (
+                discover_restricted_runtime,
+                discover_runtime,
+                has_reopened_writable_descendant,
+                permission_profile_supports_windows_restricted_token_sandbox,
+            )
 
+            if selection == "restricted-token":
+                if not permission_profile_supports_windows_restricted_token_sandbox(resolved):
+                    return SandboxCapability(False, "windows-restricted-token", False, False,
+                        reason="windows sandbox backend cannot enforce full_disk_write or non-managed permission profile; refusing to run unsandboxed")
+                if has_reopened_writable_descendant(resolved.writable_roots):
+                    return SandboxCapability(False, "windows-restricted-token", False, False,
+                        reason="windows unelevated restricted-token sandbox cannot reopen writable descendants under read-only carveouts directly; refusing to run unsandboxed")
             runtime, reason = (discover_restricted_runtime() if selection == "restricted-token" else discover_runtime())
             if runtime is None:
                 return SandboxCapability(False, f"windows-{selection}", False, False, reason=reason)
@@ -609,7 +621,11 @@ class SandboxRunner:
                 return SandboxCapability(True, "windows-restricted-token", True,
                     not resolved.allow_network, deny_read_isolated=False,
                     protected_paths_isolated=_protected_paths_fully_isolated(resolved), windows_runtime=runtime)
-            if _sandbox_policy_preflight_error(resolved) or _has_filesystem_root_write(resolved) or not resolved.root_read_baseline:
+            if (
+                _sandbox_policy_preflight_error(resolved)
+                or _has_filesystem_root_write(resolved)
+                or has_reopened_writable_descendant(resolved.writable_roots)
+            ):
                 return SandboxCapability(False, "windows-elevated-wfp", False, False,
                     reason=_sandbox_policy_preflight_error(resolved) or "elevated Windows sandbox cannot enforce this filesystem profile")
             return SandboxCapability(True, "windows-elevated-wfp", True,
@@ -662,23 +678,28 @@ class SandboxRunner:
             sys.platform == "win32"
             and not policy_preflight_error
             and not _has_filesystem_root_write(resolved)
-            and resolved.root_read_baseline
         ):
-            from backend.sandbox.windows_native import discover_runtime
+            from backend.sandbox.windows_native import (
+                discover_runtime,
+                has_reopened_writable_descendant,
+            )
 
-            native_runtime, windows_native_reason = discover_runtime()
-            if native_runtime is not None:
-                return SandboxCapability(
-                    available=True,
-                    backend="windows-elevated-wfp",
-                    filesystem_isolated=True,
-                    network_isolated=not resolved.allow_network,
-                    deny_read_isolated=True,
-                    protected_paths_isolated=_protected_paths_fully_isolated(resolved),
-                    windows_runtime=native_runtime,
+            if has_reopened_writable_descendant(resolved.writable_roots):
+                windows_native_reason = (
+                    "windows elevated sandbox cannot reopen writable descendants under read-only carveouts directly; refusing to run unsandboxed"
                 )
-        elif sys.platform == "win32" and not resolved.root_read_baseline:
-            windows_native_reason = "elevated Windows sandbox requires effective :root read access"
+            else:
+                native_runtime, windows_native_reason = discover_runtime()
+                if native_runtime is not None:
+                    return SandboxCapability(
+                        available=True,
+                        backend="windows-elevated-wfp",
+                        filesystem_isolated=True,
+                        network_isolated=not resolved.allow_network,
+                        deny_read_isolated=True,
+                        protected_paths_isolated=_protected_paths_fully_isolated(resolved),
+                        windows_runtime=native_runtime,
+                    )
         container_engine, container_image, container_reason = _container_runtime()
         container_can_represent = not _has_filesystem_root_write(resolved) and (
             not resolved.root_read_baseline or sys.platform == "win32"
@@ -1515,7 +1536,10 @@ class SandboxRunner:
                 _json,
                 _permission_profile,
                 encode_launch_environment,
+                has_reopened_writable_descendant,
                 needs_launch_environment,
+                permission_profile_supports_windows_restricted_token_sandbox,
+                remove_skip_missing_path_entries,
                 scrub_launch_transport_env,
                 scrub_offline_proxy_env,
             )
@@ -1523,6 +1547,15 @@ class SandboxRunner:
             self._windows_launcher_env = {}
             runtime = capability.windows_runtime
             effective_cwd = Path(cwd or self._policy.policy_cwd or Path.cwd()).resolve()
+            if not permission_profile_supports_windows_restricted_token_sandbox(resolved):
+                raise SandboxUnavailableError(
+                    "windows sandbox backend cannot enforce full_disk_write or non-managed permission profile; refusing to run unsandboxed"
+                )
+            resolved = remove_skip_missing_path_entries(resolved, cwd=effective_cwd)
+            if has_reopened_writable_descendant(resolved.writable_roots):
+                raise SandboxUnavailableError(
+                    "windows unelevated restricted-token sandbox cannot reopen writable descendants under read-only carveouts directly; refusing to run unsandboxed"
+                )
             events = _resolved_path_events(resolved)
             deny_read = list(
                 dict.fromkeys(
@@ -1567,7 +1600,6 @@ class SandboxRunner:
                 "tty": tty,
                 "argv": list(argv) if argv is not None else ["cmd.exe", "/c", host_command or command],
                 "proxyEnforced": bool(resolved.enforce_managed_network),
-                "readRootsIncludePlatformDefaults": bool(resolved.include_platform_defaults),
                 "denyReadPathsOverride": deny_read,
                 "denyWritePathsOverride": deny_write,
                 "allowNetwork": bool(resolved.allow_network),
@@ -1597,7 +1629,10 @@ class SandboxRunner:
             if sys.platform.startswith("linux") and self._bubblewrap_mount_targets is not None:
                 from backend.sandbox.seccomp_bpf import build_linux_seccomp_bpf, seccomp_mode_for_policy
 
-                seccomp_mode, allow_all_unix = seccomp_mode_for_policy(resolved)
+                seccomp_mode, allow_all_unix = seccomp_mode_for_policy(
+                    resolved,
+                    proxy_routing_active=False,
+                )
                 if seccomp_mode is not None:
                     bpf_bytes = build_linux_seccomp_bpf(
                         seccomp_mode,
@@ -1605,6 +1640,11 @@ class SandboxRunner:
                     )
                     if bpf_bytes:
                         seccomp_fd = self._bubblewrap_mount_targets.seccomp_descriptor(bpf_bytes)
+            logical_command_cwd = (
+                Path(cwd)
+                if cwd is not None and str(cwd).strip()
+                else self._policy.policy_cwd
+            )
             return _bubblewrap_command(
                 shell_command,
                 resolved,
@@ -1612,6 +1652,7 @@ class SandboxRunner:
                 mount_path_overrides=self._synthetic_mount_overrides,
                 private_mount_targets=self._bubblewrap_mount_targets,
                 seccomp_fd=seccomp_fd,
+                command_cwd=logical_command_cwd,
             )
 
         if capability.backend == "seatbelt":
@@ -2404,6 +2445,10 @@ def _bubblewrap_command(
     mask_wslg_distro: bool | None = None,
     seccomp_fd: int | None = None,
     daemon_socket_dirs: tuple[Path, ...] | list[Path] | None = None,
+    mount_proc: bool = True,
+    inherit_pid_namespace: bool = False,
+    command_cwd: Path | None = None,
+    home_dir: str | Path | None = None,
 ) -> str:
     """Build Codex-style layered mounts for a canonical filesystem policy."""
     from backend.sandbox.daemon_mounts import (
@@ -2413,6 +2458,43 @@ def _bubblewrap_command(
     )
 
     resolved = _resolved_policy(policy)
+    isolated_net = not resolved.allow_network or resolved.enforce_managed_network
+
+    # codex-rs/linux-sandbox/src/bwrap.rs:235-250, 262-300:
+    # Full disk write without unreadable globs under isolated networking uses
+    # the minimal full-filesystem bwrap wrapper flags.
+    if resolved.full_disk_write and not resolved.unreadable_globs and isolated_net:
+        args = [
+            "bwrap",
+            "--new-session",
+            "--die-with-parent",
+            "--bind",
+            "/",
+            "/",
+            "--dev",
+            "/dev",
+            "--bind-try",
+            "/dev/shm",
+            "/dev/shm",
+            "--unshare-user",
+            "--unshare-ipc",
+        ]
+        if not inherit_pid_namespace:
+            args.append("--unshare-pid")
+        args.append("--unshare-net")
+        if mount_proc:
+            args.extend(("--proc", "/proc"))
+        if seccomp_fd is not None:
+            args.extend(("--seccomp", str(seccomp_fd)))
+        if ready_path is not None:
+            args.extend(("--bind", str(ready_path), "/dev/minicode-control-ready"))
+            command = "printf ready > /dev/minicode-control-ready; " + command
+        args.extend(("--cap-drop", "ALL"))
+        if home_dir is not None and str(home_dir):
+            args.extend(("--setenv", "HOME", str(home_dir)))
+        args.extend(("--", "sh", "-c", command))
+        return " ".join(_shell_quote(part) for part in args)
+
     should_mask_wslg = Path("/mnt/wslg/distro").exists() if mask_wslg_distro is None else bool(mask_wslg_distro)
     masked_wslg_root = Path("/mnt/wslg/distro") if should_mask_wslg else None
 
@@ -2441,19 +2523,9 @@ def _bubblewrap_command(
 
     args = [
         "bwrap",
-        "--die-with-parent",
         "--new-session",
-        "--unshare-pid",
-        "--unshare-user",
-        "--unshare-uts",
-        "--unshare-ipc",
-        "--cap-drop",
-        "ALL",
+        "--die-with-parent",
     ]
-    if seccomp_fd is not None:
-        args.extend(("--seccomp", str(seccomp_fd)))
-    if not resolved.allow_network or resolved.enforce_managed_network:
-        args.append("--unshare-net")
 
     if resolved.root_read_baseline:
         args.extend(("--ro-bind", "/", "/"))
@@ -2480,10 +2552,13 @@ def _bubblewrap_command(
                         append_daemon_socket_masks(args, Path(raw_path), resolved_daemon_dirs)
                     except PermissionError as exc:
                         raise SandboxUnavailableError(str(exc)) from exc
+            if inherit_pid_namespace and Path("/proc").exists():
+                # codex-rs/linux-sandbox/src/bwrap.rs:479-484
+                args.extend(("--ro-bind", "/proc", "/proc"))
 
     # Recreate a minimal runtime after the root baseline. Later, increasingly
     # specific path mounts implement Codex's "most specific entry wins" rule.
-    args.extend(("--proc", "/proc", "--dev", "/dev", "--bind-try", "/dev/shm", "/dev/shm"))
+    args.extend(("--dev", "/dev", "--bind-try", "/dev/shm", "/dev/shm"))
     denied_roots = [
         path.expanduser().absolute()
         for path, access in _resolved_path_events(resolved)
@@ -2533,12 +2608,40 @@ def _bubblewrap_command(
         args.extend(("--tmpfs", "/run/WSL"))
     if should_mask_wslg:
         args.extend(("--perms", "000", "--tmpfs", "/mnt/wslg/distro", "--remount-ro", "/mnt/wslg/distro"))
+    if (should_mask_wsl or should_mask_wslg) and not mount_proc:
+        # codex-rs/linux-sandbox/src/bwrap.rs:344-349: without a fresh procfs,
+        # hide host procfs so process root links cannot bypass masked WSL views.
+        args.extend(("--tmpfs", "/proc"))
+
+    # codex-rs/linux-sandbox/src/bwrap.rs:354-366: no --unshare-uts.
+    args.append("--unshare-user")
+    if not inherit_pid_namespace:
+        args.append("--unshare-pid")
+    args.append("--unshare-ipc")
+    if isolated_net:
+        args.append("--unshare-net")
+    if mount_proc:
+        args.extend(("--proc", "/proc"))
+    if command_cwd is not None:
+        # codex-rs/linux-sandbox/src/bwrap.rs:367-374, 1071-1075
+        logical_cwd = Path(command_cwd)
+        try:
+            canonical_cwd = logical_cwd.resolve(strict=True)
+        except OSError:
+            canonical_cwd = logical_cwd
+        if canonical_cwd != logical_cwd:
+            args.extend(("--chdir", str(canonical_cwd)))
 
     if ready_path is not None:
         args.extend(("--bind", str(ready_path), "/dev/minicode-control-ready"))
         command = "printf ready > /dev/minicode-control-ready; " + command
 
-    args.extend(("--setenv", "HOME", "/tmp", "--", "sh", "-c", command))
+    if seccomp_fd is not None:
+        args.extend(("--seccomp", str(seccomp_fd)))
+    args.extend(("--cap-drop", "ALL"))
+    if home_dir is not None and str(home_dir):
+        args.extend(("--setenv", "HOME", str(home_dir)))
+    args.extend(("--", "sh", "-c", command))
     return " ".join(_shell_quote(part) for part in args)
 
 
