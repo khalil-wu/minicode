@@ -139,6 +139,7 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
   let watchingPetDir = false;
   let watchActive = false;
   let watchDebounceTimer = null;
+  let watchReconcileTimer = null;
   let refreshInFlight = null;
   let refreshQueued = false;
   let refreshQueuedCreateDir = false;
@@ -233,13 +234,24 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
     if (!relative || relative.startsWith("..")) return null;
     return relative.split(path.sep)[0] || null;
   };
-  const clearWatchTimer = () => {
+  const clearWatchDebounceTimer = () => {
     if (watchDebounceTimer !== null) {
       clearTimeout(watchDebounceTimer);
       watchDebounceTimer = null;
     }
   };
+  const clearWatchReconcileTimer = () => {
+    if (watchReconcileTimer !== null) {
+      clearTimeout(watchReconcileTimer);
+      watchReconcileTimer = null;
+    }
+  };
+  const clearWatchTimer = () => {
+    clearWatchDebounceTimer();
+    clearWatchReconcileTimer();
+  };
   const closeWatcher = () => {
+    clearWatchReconcileTimer();
     if (petWatcher) {
       const active = petWatcher;
       petWatcher = null;
@@ -344,7 +356,7 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
   const refresh = () => refreshInternal({ createDirectory: true });
   const scheduleWatchRefresh = () => {
     if (disposed || !watchActive) return;
-    clearWatchTimer();
+    clearWatchDebounceTimer();
     watchDebounceTimer = setTimeout(() => {
       watchDebounceTimer = null;
       if (disposed || !watchActive) return;
@@ -353,6 +365,38 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
       void refreshInternal({ createDirectory: false }).catch(() => { /* ignore background refresh errors */ });
     }, resolvedWatchDebounceMs);
     watchDebounceTimer?.unref?.();
+  };
+  // On macOS, libuv starts FSEvents streams asynchronously with
+  // kFSEventStreamEventIdSinceNow, so writes made right after fs.watch()
+  // returns (including during ancestor->pets watcher promotion) can be dropped
+  // silently. Run one bounded, unref'd reconcile check after attach to close
+  // both that async arming gap and the stat-to-watch TOCTOU window.
+  const scheduleWatchReconcile = expectedWatcher => {
+    clearWatchReconcileTimer();
+    if (disposed || !watchActive || petWatcher !== expectedWatcher) return;
+    const delayMs = Math.max(resolvedWatchDebounceMs * 2, 150);
+    watchReconcileTimer = setTimeout(() => {
+      watchReconcileTimer = null;
+      if (disposed || !watchActive || petWatcher !== expectedWatcher) return;
+      const exists = isDirectorySync(petDirectory);
+      if (exists !== watchingPetDir) {
+        attachWatcher();
+        if (watchDebounceTimer === null) scheduleWatchRefresh();
+        return;
+      }
+      if (!watchingPetDir) {
+        const nextAncestor = findNearestExistingAncestor(petDirectory);
+        if (nextAncestor && nextAncestor !== watchedPath) {
+          attachWatcher();
+          if (watchingPetDir && watchDebounceTimer === null) scheduleWatchRefresh();
+        }
+        return;
+      }
+      if (watchDebounceTimer === null) {
+        void refreshInternal({ createDirectory: false }).catch(() => { /* ignore background refresh errors */ });
+      }
+    }, delayMs);
+    watchReconcileTimer?.unref?.();
   };
   const attachWatcher = () => {
     closeWatcher();
@@ -385,7 +429,10 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
             return;
           }
           const nextAncestor = findNearestExistingAncestor(petDirectory);
-          if (nextAncestor && nextAncestor !== target) attachWatcher();
+          if (nextAncestor && nextAncestor !== target) {
+            attachWatcher();
+            if (watchingPetDir) scheduleWatchRefresh();
+          }
           return;
         }
         handlePetDirEvent(_eventType, filename);
@@ -416,6 +463,7 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
         }
       });
     }
+    scheduleWatchReconcile(watcher);
     return true;
   };
   const startWatching = () => {

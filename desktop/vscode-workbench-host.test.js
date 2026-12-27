@@ -2997,8 +2997,10 @@ const host = createVSCodeWorkbenchHost({ WebContentsView: View,
   spawn(...args) { child = spawn(...args); return child; },
 });
 host.show(owner, { workspaceRoot: '', windowKey: 'parent-death-fixture', bounds: { x:0,y:0,width:500,height:400 } }).then(state => {
-  fs.writeFileSync(${JSON.stringify(readyFile)}, JSON.stringify({ parent: process.pid, child: state.serverPid,
+  const tmp = ${JSON.stringify(readyFile)} + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify({ parent: process.pid, child: state.serverPid,
     bootstrap: child.spawnargs[1], port: Number(child.spawnargs[child.spawnargs.indexOf('--port') + 1]) }));
+  fs.renameSync(tmp, ${JSON.stringify(readyFile)});
 }).catch(error => { console.error(error); process.exit(1); });
 `);
   const parent = spawn(process.execPath, [parentFile], { stdio: ["ignore", "pipe", "pipe"] });
@@ -4697,4 +4699,48 @@ test("Close Workspace claim suppresses web confirmBeforeClose on Cmd+K F while p
   assert.deepEqual(harness.state.flushes, []);
   assert.deepEqual(harness.state.handleExpectedShutdownCalls, []);
   assert.equal(harness.state.shutdownReason, 2);
+});
+
+test("rapid exit after partial-line stderr EADDRINUSE surfaces occupied-port diagnostic and leaves no startup stdio files", async t => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "minicode-stdio-eaddrinuse-")));
+  const runtimeDir = path.join(root, "runtime");
+  const outDir = path.join(runtimeDir, "out");
+  await fs.mkdir(outDir, { recursive: true });
+  await fs.writeFile(path.join(outDir, "server-main.js"), "");
+  // Write >16KB UTF-8 payload (with multi-byte char crossing the 16384-byte read boundary)
+  // followed by EADDRINUSE with no trailing newline and immediate exit(1).
+  await fs.writeFile(path.join(outDir, "bootstrap-fork.js"), `
+const pad = 'a'.repeat(16383) + '中' + 'Error: listen EADDRINUSE: address already in use 127.0.0.1:12345';
+process.stderr.write(pad);
+process.exit(1);
+`);
+  const owner = new EventEmitter();
+  owner.isDestroyed = () => false;
+  owner.webContents = new EventEmitter();
+  owner.webContents.isDestroyed = () => false;
+  owner.contentView = { addChildView() {}, removeChildView() {} };
+  const stateRoot = path.join(root, "state");
+  const host = createVSCodeWorkbenchHost({
+    WebContentsView: class { constructor() { this.webContents = new EventEmitter(); } setVisible() {} setBounds() {} },
+    getRuntime: () => ({ sourceRoot: runtimeDir, nodeExecutable: process.execPath, isBuilt: true }),
+    getStateRoot: () => stateRoot,
+    startupTimeoutMs: 5000,
+  });
+  t.after(async () => {
+    await host.dispose(owner).catch(() => {});
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  await assert.rejects(
+    host.show(owner, { workspaceRoot: "", windowKey: "stdio-eaddrinuse-fixture", bounds }),
+    /saved port is occupied/,
+  );
+  const serverDataDir = path.join(
+    stateRoot,
+    "vscode-workbench",
+    crypto.createHash("sha256").update("stdio-eaddrinuse-fixture").digest("hex").slice(0, 24),
+    "workspaces",
+    crypto.createHash("sha256").update("").digest("hex").slice(0, 24),
+  );
+  const entries = await fs.readdir(serverDataDir);
+  assert.equal(entries.some(name => name.startsWith("startup-std")), false, "Startup stdio files must be cleaned up on rapid exit");
 });

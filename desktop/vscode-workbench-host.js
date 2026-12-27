@@ -7,6 +7,7 @@ const fsSync = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const net = require("node:net");
+const { StringDecoder } = require("node:string_decoder");
 const { fileURLToPath, pathToFileURL } = require("node:url");
 const { spawn: spawnProcess } = require("node:child_process");
 const { registerVSCodeWebviewProtocol } = require("./vscode-webview-protocol");
@@ -36,34 +37,50 @@ function openStartupStdio(dir) {
     }
     outFd = errFd = undefined;
   };
+  const openFlags = fsSync.constants.O_RDWR | fsSync.constants.O_CREAT | fsSync.constants.O_EXCL | fsSync.constants.O_APPEND;
   try {
-    outFd = fsSync.openSync(outPath, "w+", 0o600);
-    errFd = fsSync.openSync(errPath, "w+", 0o600);
+    outFd = fsSync.openSync(outPath, openFlags, 0o600);
+    errFd = fsSync.openSync(errPath, openFlags, 0o600);
   } catch (error) {
     closeFds();
     unlinkPaths();
     throw error;
   }
   let outPos = 0, errPos = 0;
+  const outDecoder = new StringDecoder("utf8");
+  const errDecoder = new StringDecoder("utf8");
   const buf = Buffer.allocUnsafe(16384);
-  const readFrom = (fd, pos, onChunk) => {
-    if (fd === undefined) return pos;
+  const readFrom = (getFd, pos, decoder, onChunk, flush) => {
+    const fd = getFd();
+    if (fd === undefined) {
+      if (flush) {
+        const tail = decoder.end();
+        if (tail) onChunk(tail);
+      }
+      return pos;
+    }
     for (;;) {
+      if (getFd() !== fd) return pos;
       let bytesRead;
       try { bytesRead = fsSync.readSync(fd, buf, 0, buf.length, pos); }
       catch { return pos; }
-      if (bytesRead <= 0) return pos;
+      if (bytesRead <= 0) break;
       pos += bytesRead;
-      onChunk(buf.toString("utf8", 0, bytesRead));
+      onChunk(decoder.write(buf.subarray(0, bytesRead)));
     }
+    if (flush && getFd() === fd) {
+      const tail = decoder.end();
+      if (tail) onChunk(tail);
+    }
+    return pos;
   };
   return {
     outFd,
     errFd,
     afterSpawn() { if (process.platform !== "win32") unlinkPaths(); },
-    read(onStdout, onStderr) {
-      outPos = readFrom(outFd, outPos, onStdout);
-      errPos = readFrom(errFd, errPos, onStderr);
+    read(onStdout, onStderr, flush = false) {
+      outPos = readFrom(() => outFd, outPos, outDecoder, onStdout, flush);
+      errPos = readFrom(() => errFd, errPos, errDecoder, onStderr, flush);
     },
     close: closeFds,
     cleanup() { closeFds(); unlinkPaths(); },
@@ -1803,7 +1820,10 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
           }
         };
         const poll = setInterval(() => stdio.read(onStdout, onStderr), 25);
-        const timeout = setTimeout(() => finish(new Error("Code OSS server startup timed out.")), startupTimeoutMs);
+        const timeout = setTimeout(() => {
+          if (!settled) stdio.read(onStdout, onStderr, true);
+          finish(new Error("Code OSS server startup timed out."));
+        }, startupTimeoutMs);
         const finish = (error, port) => {
           if (settled) return;
           settled = true;
@@ -1820,7 +1840,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
           finish(new Error("Unable to start the prepared Code OSS server."));
         });
         child.once("exit", (code, reason) => {
-          if (!settled) stdio.read(onStdout, onStderr);
+          if (!settled) stdio.read(onStdout, onStderr, true);
           stdio.cleanup();
           record.serverExited = true;
           record.status = owner.disposed ? "closed" : record.closedNormally ? "starting" : "failed";
