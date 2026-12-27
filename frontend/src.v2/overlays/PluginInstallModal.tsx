@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { AlertTriangle, CheckCircle2, Copy, ExternalLink, LoaderCircle, Plus, ShieldAlert, Wrench, X } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { useAppStore } from "../stores";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
 import { copyText } from "../lib/clipboard";
@@ -97,6 +98,7 @@ export default function PluginInstallModal(props: PluginInstallModalProps) {
   const isEn = locale === "en-US";
   const titleId = useId();
   const dialogRef = useFocusTrap(true);
+  useWorkbenchFocusGuard(true);
   const mcpServers = useAppStore((s) => s.mcpServers);
 
   const [step, setStep] = useState<"preview" | "connect">("preview");

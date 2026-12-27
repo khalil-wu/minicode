@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { Clock3, GitCompare, RotateCcw, X } from "../lib/icons";
 import { formatBytes } from "../lib/format-bytes";
 import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
 import { appendWorkspaceOwner, workspaceRequestPath, type WorkspaceRequestOwner } from "../protocol/workspace-owner";
 import { useI18n } from "../i18n";
@@ -42,6 +43,7 @@ export function FileTimelineModal({
   const contentControllerRef = useRef<AbortController | null>(null);
   const contentReqSeqRef = useRef(0);
   const dialogRef = useFocusTrap(true);
+  useWorkbenchFocusGuard(true);
   useEscapeKey(onClose, true, dialogRef);
 
   const relPath = workspaceRequestPath(filePath, workingDirectory);

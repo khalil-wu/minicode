@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { X } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 
 export type MarketplaceAddParams = { source: string; ref_name: string | null; sparse_paths: string[] | null };
 
@@ -18,6 +19,7 @@ export function PluginMarketplaceDialog({ active = true, onAdd, onClose }: { act
   const fingerprint = JSON.stringify(params);
   const error = failure?.params === fingerprint ? failure.message : "";
   const dialog = useFocusTrap(active);
+  useWorkbenchFocusGuard(active);
   useEscapeKey(() => { if (!saving) onClose(); }, active, dialog);
   const submit = async () => {
     if (!active || saving) return;

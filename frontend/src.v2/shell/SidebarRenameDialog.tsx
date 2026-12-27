@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { MessageDescriptor } from "react-intl";
 import { useI18n } from "../i18n";
 import { useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { mountDialog } from "../overlays/DialogService";
 import { synchronizeVisibleSpin } from "../components/loading-animation";
 import { SidebarCompactDialog } from "./SidebarCompactDialog";
@@ -35,6 +36,7 @@ function SavingIndicator() {
 export function SidebarRenameDialog({ initialValue, requireNonEmpty, trimOnSave, messages, onSave, onClose }: SidebarRenameDialogOptions & { onClose: () => void }) {
   const { formatMessage } = useI18n();
   const dialogRef = useFocusTrap(true);
+  useWorkbenchFocusGuard(true);
   const inputRef = useRef<HTMLInputElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const pendingRef = useRef(false);

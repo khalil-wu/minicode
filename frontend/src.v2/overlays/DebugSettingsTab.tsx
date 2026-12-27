@@ -1,4 +1,6 @@
 import { Bug, RefreshCw, Terminal, X } from "../lib/icons";
+import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { useI18n } from "../i18n";
 import { openSettings, publishSettingsDeepLink } from "../lib/settings-navigation";
 import { defaultDebugGpuTearing, type DebugGpuTearingPreferences } from "../lib/workbench-preferences";
@@ -172,6 +174,9 @@ export function DebugSettingsTab({ active = true }: { active?: boolean }) {
 export function DebugModal({ onClose }: { onClose: () => void }) {
   const { locale } = useI18n();
   const isEn = locale === "en-US";
+  const dialogRef = useFocusTrap(true);
+  useWorkbenchFocusGuard(true);
+  useEscapeKey(onClose, true, dialogRef);
   const conversationId = useAppStore((s) => s.conversationId);
   const workingDirectory = useAppStore((s) => s.workingDirectory);
   const appMode = useAppStore((s) => s.appMode);
@@ -179,6 +184,8 @@ export function DebugModal({ onClose }: { onClose: () => void }) {
 
   return (
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       data-testid="debug-modal"
       role="dialog"
       aria-modal="true"

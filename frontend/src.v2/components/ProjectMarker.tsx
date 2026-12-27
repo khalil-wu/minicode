@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
 import { useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { DEFAULT_PROJECT_APPEARANCE, PROJECT_COLORS, PROJECT_ICONS, type ProjectAppearance } from "../lib/project-appearance";
 import "./ProjectMarker.css";
 
@@ -31,6 +32,7 @@ export function ProjectMarker({ name, appearance, onChange }: { name: string; ap
   const [emojis, setEmojis] = useState<Array<{ emoji: string; keywords: string; category: string }>>([]);
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useFocusTrap(open);
+  useWorkbenchFocusGuard(open);
   const current = appearance || DEFAULT_PROJECT_APPEARANCE;
   useEffect(() => { if (open && tab === "emoji") void import("../lib/project-emojis.json").then(data => setEmojis(data.default)); }, [open, tab]);
   useEffect(() => {

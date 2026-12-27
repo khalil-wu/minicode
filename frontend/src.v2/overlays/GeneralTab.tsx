@@ -11,6 +11,7 @@ import { FileOpenTargetIcon } from "../components/FileOpenTargetIcon";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { useDesktopPreferenceTargets } from "../hooks/useDesktopPreferenceTargets";
 import { useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { ShieldAlert, X } from "../lib/icons";
 import { SettingsHotkeySourceIcon } from "./SettingsHotkeySourceIcon";
 import { formatShortcutForDisplay, SHORTCUT_DEFINITIONS, shortcutFromEvent, shortcutsEqual, toElectronAccelerator, translateShortcutLabel } from "../lib/keyboard-shortcuts";
@@ -1364,6 +1365,7 @@ const PERMISSIONS_LEARN_MORE_URL = resolvePermissionsLearnMoreUrl();
 const FullAccessAvailabilityDialog = ({ onClose, onConfirm }: { onClose: () => void; onConfirm: () => void }) => {
   const { formatMessage, formatRichMessage } = useI18n();
   const dialogRef = useFocusTrap(true);
+  useWorkbenchFocusGuard(true);
   const title = formatMessage({ id: "settings.agent.permissionsMode.fullAccess.confirm.title" });
   return createPortal(<div className="settings-full-access-backdrop" onClick={onClose}>
     <div ref={dialogRef} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}

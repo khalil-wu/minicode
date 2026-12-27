@@ -4,6 +4,7 @@ import { AlertTriangle, Check, GitBranch, GitCommitHorizontal, Plus, Search, X }
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
 import { useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { pushToast } from "./ToastContainer";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
 import { appendWorkspaceOwner } from "../protocol/workspace-owner";
@@ -86,6 +87,7 @@ export function GitBranchSwitcherModal({
   const { locale } = useI18n();
   const isEn = locale === "en-US";
   const dialogRef = useFocusTrap(true);
+  useWorkbenchFocusGuard(true);
   const refreshOwner = useMemo(() => captureWorkspaceGitRefreshOwner(workspaceRoot), [workspaceRoot]);
   const dismissed = useRef(false);
   // A workspace change can retire this instance while its Git refresh is pending.

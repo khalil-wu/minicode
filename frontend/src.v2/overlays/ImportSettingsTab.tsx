@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { ArrowDown, AtSign, BookOpen, Bot, Braces, ChevronDown, FolderClosed, Info, Layers, LoaderCircle, MessageCircle, Settings, Terminal, Workflow, X } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { Tip } from "../components/Tooltip";
 import { useAppStore } from "../stores";
 import { programmaticScrollBehavior } from "../stores/shared-helpers";
@@ -741,6 +742,7 @@ function ImportSelectionDialog({ text, providers, preselectedProvider, detection
   const [selected, setSelected] = useState(() => new Set(detection?.items.filter(item => item.supported).map(item => item.id)));
   const [toolsExpanded, setToolsExpanded] = useState(false);
   const dialog = useFocusTrap(true);
+  useWorkbenchFocusGuard(true);
   const toolsId = useId();
   const items = detection?.items.filter(item => chosenProviders.has(item.provider_id)) || [];
   const tools = items.filter(item => !item.workspace_root && TOOL_CATEGORIES.includes(item.item_type));
@@ -806,6 +808,7 @@ const IMPORTED_HISTORY_FILE_TYPES: ItemType[] = ["instructions", "settings", "ag
 
 function ImportedFilesDialog({ text, progress, onClose, onConsumeResult }: { text: typeof EN; progress: ImportProgress; onClose: () => void; onConsumeResult: (target: ImportProgress) => void }) {
   const dialog = useFocusTrap(true);
+  useWorkbenchFocusGuard(true);
   const content = useRef<HTMLDivElement>(null);
   const [showScroll, setShowScroll] = useState(false);
   const [openError, setOpenError] = useState("");
@@ -893,6 +896,7 @@ function SyncSelectionDialog({ text, itemTypes, selected, initialAllCategories, 
   const [allCategories, setAllCategories] = useState(initialAllCategories);
   const [showAll, setShowAll] = useState(false);
   const dialog = useFocusTrap(true);
+  useWorkbenchFocusGuard(true);
   const visibleTypes = showAll ? allTypes : (itemTypes.length > 0 ? itemTypes : allTypes);
   const hasSelection = allCategories || types.size > 0;
   return createPortal(<div ref={dialog} className="mc-project-dialog-backdrop"><form role="dialog" aria-modal="true" aria-label={text.content} className="mc-project-dialog settings-import-dialog settings-import-sync-dialog" tabIndex={-1} onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (!busy) onClose(); } }} onSubmit={event => { event.preventDefault(); if (hasSelection && !busy) onSave(allCategories ? allTypes : Array.from(types), allCategories); }}>

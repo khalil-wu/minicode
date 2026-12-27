@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { Check, LoaderCircle, Trash2, X } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import type { PluginEntry, PluginMarketplace } from "./PluginsTab";
 import { MarketplaceIcon } from "./MarketplaceIcon";
 
@@ -48,6 +49,7 @@ export function MarketplaceRemoveDialog({ active = true, marketplace, onLoadInst
 }) {
   const { t } = useI18n();
   const dialog = useFocusTrap(active);
+  useWorkbenchFocusGuard(active);
   const loadInstalled = useRef(onLoadInstalled).current;
   const [plugins, setPlugins] = useState<PluginEntry[]>();
   const [loadError, setLoadError] = useState("");

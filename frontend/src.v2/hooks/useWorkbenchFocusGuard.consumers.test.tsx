@@ -37,6 +37,13 @@ import { DefaultProviderDeleteDialog } from "../overlays/DefaultProviderDeleteDi
 import { SkillDetailsDialog } from "../overlays/SkillDetailsDialog";
 import { SourcePetsTab } from "../overlays/SourcePetsTab";
 import { StorageTab } from "../overlays/StorageTab";
+import { DebugModal } from "../overlays/DebugSettingsTab";
+import { GitBranchSwitcherModal } from "../overlays/GitBranchSwitcherModal";
+import PluginInstallModal from "../overlays/PluginInstallModal";
+import { EditorEncodingPicker } from "../panels/EditorEncodingPicker";
+import { FileTimelineModal } from "../panels/FileTimelineModal";
+import { SidebarRenameDialog } from "../shell/SidebarRenameDialog";
+import { showTabCloseConfirmation } from "../shell/TabCloseConfirmationDialog";
 import { browserUseSettings, embeddedBrowserSettings } from "../../test/browser-settings";
 import { sidebarWidthHost } from "../../test/sidebar-width-host";
 
@@ -1367,5 +1374,198 @@ describe("useWorkbenchFocusGuard Batch 14 overlay consumers", () => {
     expect(chat.inert).toBe(false);
     expect(document.activeElement).toBe(reviewBtn);
     expect(chat.contains(document.activeElement)).toBe(false);
+  });
+
+  it("guards DebugModal and wires Escape + focus restoration on chat -> workbench flip", async () => {
+    const { root, chat, textarea } = mountChatFixture();
+    const writes = spyInertWrites(chat);
+    textarea.focus();
+    const onClose = vi.fn();
+
+    const view = render(
+      <LanguageProvider locale="en-US">
+        <DebugModal onClose={onClose} />
+      </LanguageProvider>,
+    );
+    const dialog = screen.getByRole("dialog", { name: "Debug panel" });
+    expect(dialog).toBeTruthy();
+
+    chat.dataset.inputSurface = "workbench";
+    await act(async () => {
+      fireEvent.keyDown(document, { key: "Escape" });
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    view.unmount();
+
+    expect(writes).toEqual([true, false]);
+    expect(chat.inert).toBe(false);
+    expect(document.activeElement).toBe(root);
+    expect(chat.contains(document.activeElement)).toBe(false);
+  });
+
+  it("guards GitBranchSwitcherModal on unmount after chat -> workbench flip", async () => {
+    const { root, chat, textarea } = mountChatFixture();
+    const writes = spyInertWrites(chat);
+    textarea.focus();
+    useAppStore.setState({ workingDirectory: "/work/repo" });
+    consumerMocks.fetchWithTimeout.mockResolvedValue(new Response(JSON.stringify({
+      branches: ["main"],
+      current: "main",
+      detached: false,
+      is_git_repo: true,
+    }), { status: 200, headers: { "Content-Type": "application/json" } }));
+
+    const view = render(
+      <LanguageProvider locale="en-US">
+        <GitBranchSwitcherModal workspaceRoot="/work/repo" onClose={() => {}} />
+      </LanguageProvider>,
+    );
+    expect(screen.getByRole("dialog")).toBeTruthy();
+
+    chat.dataset.inputSurface = "workbench";
+    view.unmount();
+
+    expect(writes).toEqual([true, false]);
+    expect(chat.inert).toBe(false);
+    expect(document.activeElement).toBe(root);
+  });
+
+  it("guards PluginInstallModal on unmount after chat -> workbench flip", () => {
+    const { root, chat, textarea } = mountChatFixture();
+    const writes = spyInertWrites(chat);
+    textarea.focus();
+
+    const view = render(
+      <LanguageProvider locale="en-US">
+        <PluginInstallModal
+          mode="install"
+          plugin={{ id: "demo-plugin", name: "Demo Plugin", description: "Test plugin" }}
+          source={{ name: "local", status: "ready", source: { type: "local" }, plugins: [] }}
+          workspaceRoot="/work/repo"
+          installing={false}
+          onConfirmInstall={async () => null}
+          onOpenConnectors={() => {}}
+          onClose={() => {}}
+        />
+      </LanguageProvider>,
+    );
+    expect(screen.getByRole("dialog")).toBeTruthy();
+
+    chat.dataset.inputSurface = "workbench";
+    view.unmount();
+
+    expect(writes).toEqual([true, false]);
+    expect(chat.inert).toBe(false);
+    expect(document.activeElement).toBe(root);
+  });
+
+  it("guards SidebarRenameDialog on unmount after chat -> workbench flip", () => {
+    const { root, chat, textarea } = mountChatFixture();
+    const writes = spyInertWrites(chat);
+    textarea.focus();
+
+    const view = render(
+      <LanguageProvider locale="en-US">
+        <SidebarRenameDialog
+          initialValue="Old Name"
+          requireNonEmpty
+          trimOnSave
+          messages={{
+            title: { id: "rename.title", defaultMessage: "Rename" },
+            subtitle: { id: "rename.subtitle", defaultMessage: "Enter a new name." },
+            placeholder: { id: "rename.placeholder", defaultMessage: "Name" },
+            ariaLabel: { id: "rename.aria", defaultMessage: "Name" },
+            submit: { id: "rename.submit", defaultMessage: "Save" },
+          }}
+          onSave={() => true}
+          onClose={() => {}}
+        />
+      </LanguageProvider>,
+    );
+    expect(screen.getByRole("dialog")).toBeTruthy();
+
+    chat.dataset.inputSurface = "workbench";
+    view.unmount();
+
+    expect(writes).toEqual([true, false]);
+    expect(chat.inert).toBe(false);
+    expect(document.activeElement).toBe(root);
+  });
+
+  it("guards TabCloseConfirmationDialog on Escape after chat -> workbench flip", async () => {
+    const { root, chat, textarea } = mountChatFixture();
+    const writes = spyInertWrites(chat);
+    textarea.focus();
+
+    let resultPromise!: Promise<boolean>;
+    await act(async () => {
+      resultPromise = showTabCloseConfirmation("Pinned Tab");
+    });
+    chat.dataset.inputSurface = "workbench";
+    const dialog = screen.getByRole("dialog");
+    await act(async () => {
+      fireEvent.keyDown(dialog, { key: "Escape" });
+    });
+
+    expect(await resultPromise).toBe(false);
+    expect(writes).toEqual([true, false]);
+    expect(chat.inert).toBe(false);
+    expect(document.activeElement).toBe(root);
+  });
+
+  it("guards EditorEncodingPicker on unmount after chat -> workbench flip", () => {
+    const { root, chat, textarea } = mountChatFixture();
+    const writes = spyInertWrites(chat);
+    textarea.focus();
+
+    const view = render(
+      <LanguageProvider locale="en-US">
+        <EditorEncodingPicker currentEncoding="utf8" readOnly={false} onPick={() => {}} onClose={() => {}} />
+      </LanguageProvider>,
+    );
+    expect(screen.getByRole("dialog")).toBeTruthy();
+
+    chat.dataset.inputSurface = "workbench";
+    view.unmount();
+
+    expect(writes).toEqual([true, false]);
+    expect(chat.inert).toBe(false);
+    expect(document.activeElement).toBe(root);
+  });
+
+  it("guards FileTimelineModal on Escape after chat -> workbench flip", async () => {
+    const { root, chat, textarea } = mountChatFixture();
+    const writes = spyInertWrites(chat);
+    textarea.focus();
+    consumerMocks.fetchWithTimeout.mockResolvedValueOnce(new Response(JSON.stringify({
+      available: true,
+      snapshots: [],
+    }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    const onClose = vi.fn();
+
+    const view = render(
+      <LanguageProvider locale="en-US">
+        <FileTimelineModal
+          filePath="README.md"
+          workingDirectory="/work/repo"
+          readOnly={false}
+          onCompareWithCurrent={() => {}}
+          onRestoreSnapshot={() => {}}
+          onClose={onClose}
+        />
+      </LanguageProvider>,
+    );
+    expect(screen.getByRole("dialog")).toBeTruthy();
+
+    chat.dataset.inputSurface = "workbench";
+    await act(async () => {
+      fireEvent.keyDown(document, { key: "Escape" });
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    view.unmount();
+
+    expect(writes).toEqual([true, false]);
+    expect(chat.inert).toBe(false);
+    expect(document.activeElement).toBe(root);
   });
 });

@@ -1,4 +1,5 @@
 import { useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { useI18n } from "../i18n";
 import { mountDialog } from "../overlays/DialogService";
 import { SidebarCompactDialog } from "./SidebarCompactDialog";
@@ -11,6 +12,7 @@ function TabCloseConfirmationDialog({ pinnedTitle, onResult }: {
 }) {
   const { formatMessage } = useI18n();
   const dialogRef = useFocusTrap(true);
+  useWorkbenchFocusGuard(true);
   const all = pinnedTitle == null;
   const cancel = () => onResult(false);
   return <SidebarCompactDialog dialogRef={dialogRef} onClose={cancel}
