@@ -6998,10 +6998,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 model_selection = await to_thread_cancel_safe(_resolve_resume_model_overrides,
                     params, saved="", config=cfg, cwd=Path(cwd), rejoining=False)
                 overrides = validate_turn_settings_fields(params)
-                permissions = validate_and_normalize_permissions_profile(
-                    params.get("permissions"), has_sandbox_policy=sandbox_policy is not None
-                    or params.get("sandbox") not in (None, ""),
-                )
+            # codex-rs thread_processor.rs:1309-1312, 1752-1770; protocol/v2/thread.rs:98, 216.
+            permissions = validate_and_normalize_permissions_profile(
+                params.get("permissions"), has_sandbox_policy=sandbox_policy is not None
+                or params.get("sandbox") not in (None, ""),
+            )
         except (SettingsError, ValueError) as exc:
             if "cannot both be set" in str(exc):
                 raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
@@ -7050,14 +7051,14 @@ class AppServerService(AppServerExtendedHandlersMixin):
             initial_snapshot.setdefault("app_server_settings", {})["disabled_plugin_ids"] = [
                 str(item) for item in raw_disabled_plugins
             ]
+        if permissions is not None:
+            initial_snapshot.setdefault("app_server_settings", {})["active_permission_profile"] = permissions
         if supplied_history is not None:
             initial_snapshot["history"] = supplied_history
             initial_snapshot["app_server_meta"] = {"history_mode": "paginated"}
             for key in ("summary", "personality"):
                 if key in overrides:
                     initial_snapshot.setdefault("app_server_settings", {})[key] = overrides[key]
-            if permissions is not None:
-                initial_snapshot.setdefault("app_server_settings", {})["active_permission_profile"] = permissions
         normalized_environments, roots = self._resolve_environment_overrides(
             params, allow_file_uris=supplied_history is not None,
         )
@@ -9737,12 +9738,71 @@ class AppServerService(AppServerExtendedHandlersMixin):
             ):
                 logger.warning("active turn did not stop for spawned descendant %s during archive", desc_id)
                 return False
+            # Best-effort WS run, subagent, and background cleanup matching root archive.
+            if ws_manager is not None:
+                from backend.ws.handlers.conversation import _stop_conversation_run
+
+                iter_sessions = getattr(ws_manager, "iter_sessions", None)
+                sessions = (
+                    list(iter_sessions())
+                    if callable(iter_sessions)
+                    else list(getattr(ws_manager, "_sessions", {}).values())
+                )
+                for owner in sessions:
+                    owner_repo = getattr(owner, "conversation_repo", None)
+                    if owner_repo is None or owner_repo.store_instance_id() != store_id:
+                        continue
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        logger.warning("deadline exceeded stopping WS run for spawned descendant %s during archive", desc_id)
+                        return False
+                    try:
+                        stopped = bool(
+                            await asyncio.wait_for(
+                                _stop_conversation_run(owner, desc_id, reason="conversation_archived"),
+                                timeout=remaining,
+                            )
+                        )
+                    except Exception as exc:
+                        logger.warning("failed stopping WS run for spawned descendant %s during archive: %s", desc_id, exc)
+                        return False
+                    if not stopped:
+                        logger.warning("WS run did not stop for spawned descendant %s during archive", desc_id)
+                        return False
+            try:
+                from backend.agent.runtime import default_runtime_if_initialized
+
+                subagent_runtime = default_runtime_if_initialized()
+                if subagent_runtime is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        logger.warning("deadline exceeded stopping subagents for spawned descendant %s during archive", desc_id)
+                        return False
+                    subagents_stopped = bool(
+                        await asyncio.wait_for(
+                            subagent_runtime.stop_subagent_tasks_for_conversation(
+                                desc_id,
+                                reason="conversation_archived",
+                            ),
+                            timeout=remaining,
+                        )
+                    )
+                    if not subagents_stopped:
+                        logger.warning("subagents did not stop for spawned descendant %s during archive", desc_id)
+                        return False
+            except Exception as exc:
+                logger.warning("failed stopping subagents for spawned descendant %s during archive: %s", desc_id, exc)
+                return False
             desc_scheduler = scheduler_for_archive(self.repository)
             if desc_scheduler is not None and callable(getattr(desc_scheduler, "suspend_for_conversation", None)):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    logger.warning("deadline exceeded suspending scheduled work for spawned descendant %s during archive", desc_id)
+                    return False
                 desc_scheduler_fenced = True
                 if not await await_with_deadline(
                     desc_scheduler.suspend_for_conversation(desc_id),
-                    timeout=max(0.05, deadline - time.monotonic()),
+                    timeout=remaining,
                     label=f"scheduled work for archived descendant {desc_id}",
                 ):
                     logger.warning("scheduled work did not stop for spawned descendant %s during archive", desc_id)
@@ -9753,6 +9813,30 @@ class AppServerService(AppServerExtendedHandlersMixin):
             if desc_claim is None:
                 logger.warning("query guard busy for spawned descendant %s during archive", desc_id)
                 return False
+            if self._background_manager is not None and callable(
+                getattr(self._background_manager, "destroy_for_conversation", None)
+            ):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    logger.warning("deadline exceeded stopping background commands for spawned descendant %s during archive", desc_id)
+                    return False
+                if not await await_with_deadline(
+                    self._background_manager.destroy_for_conversation(desc_id),
+                    timeout=remaining,
+                    label=f"background shell cleanup for archived descendant {desc_id}",
+                ):
+                    logger.warning(
+                        "background commands did not stop for spawned descendant %s during archive",
+                        desc_id,
+                    )
+                    return False
+                for cid in [
+                    key
+                    for key, entry in list(self._command_executions.items())
+                    if entry.get("thread_id") == desc_id
+                ]:
+                    self._command_executions.pop(cid, None)
+                    self._command_finalize_locks.pop(cid, None)
             updated = await commit_conversation_archive(self.repository, desc_id, desc_scheduler)
             if updated is None:
                 return False

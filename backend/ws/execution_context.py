@@ -134,6 +134,9 @@ class ConversationThreadRuntime:
     # Provenance lasts for this runtime, including reconnects and compaction.
     history_initialization: str | None = None
     initial_context_window_id: str | None = None
+    # codex-rs core/src/compact.rs:68 (AutoCompactionDisabled) and core/src/mcp.rs:48 (McpServersDisabled).
+    auto_compaction_disabled: bool = False
+    mcp_servers_disabled: bool = False
     _turn_borrowers: dict[asyncio.Task[Any], set[asyncio.Task[Any]]] = field(default_factory=dict, repr=False)
     _active_turn_tasks: set[asyncio.Task[Any]] = field(default_factory=set, repr=False)
 
