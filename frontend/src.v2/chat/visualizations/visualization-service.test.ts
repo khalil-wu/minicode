@@ -130,7 +130,7 @@ function widgetSdk() {
   const messages = new EventTarget(), guestEvents = new EventTarget(), lifetime = new AbortController();
   const unexpected = () => { throw Error("Unexpected host operation in widget state verification"); };
   const context: VisualizationHostContext = {
-    identity: { sandboxId: "sdk-sandbox", initId: "sdk-init", origin: "https://sdk-fixture.test",
+    identity: { sandboxId: "visualization-3333444455556666", initId: "sdk-init", origin: "https://sdk-fixture.test",
       src: "https://sdk-fixture.test/", partition: "sdk-fixture" },
     owner, statePath: path, widgetId: "actual-widget-id", downloadCapability: "sdk-download",
     signal: lifetime.signal, allowInteractions: () => true, active: () => true, hasFollowUpTarget: () => false,

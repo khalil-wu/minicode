@@ -140,11 +140,17 @@ export function OrdinaryVisualizationProvider({ active = true, children }: { act
       if (attached && registration.messagePorts && registration.ordinaryVisualization) {
         const mcpAppSandbox = nativeDesktop?.mcpAppSandbox;
         const copyChart = mcpAppSandbox?.copyDashboardChart;
-        setSandbox(typeof copyChart === "function" ? {
+        const setLifecycle = (service as { setLifecycle?: VisualizationDesktopService["setLifecycle"] }).setLifecycle;
+        setSandbox(typeof copyChart === "function" || typeof setLifecycle === "function" ? {
           prepare: request => service.prepare(request),
           release: id => service.release(id),
           consumeUserGesture: identity => service.consumeUserGesture(identity),
-          copyDashboardChart: (identity, bytes) => copyChart.call(mcpAppSandbox, identity, bytes),
+          ...(typeof copyChart === "function"
+            ? { copyDashboardChart: (identity, bytes) => copyChart.call(mcpAppSandbox, identity, bytes) }
+            : {}),
+          ...(typeof setLifecycle === "function"
+            ? { setLifecycle: (id, state) => setLifecycle.call(service, id, state) }
+            : {}),
         } : service);
       }
     }, error => diagnostic("visualization_sandbox.registration_failed", error));

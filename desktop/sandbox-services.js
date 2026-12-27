@@ -647,7 +647,10 @@ function createSandboxServices({
     allowedDomains = null,
     csp = null,
   }) {
-    if (![sandboxId, initId].every(value => typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value))) {
+    if (
+      typeof sandboxId !== "string" || !VISUALIZATION_SANDBOX_ID_RE.test(sandboxId)
+      || typeof initId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(initId)
+    ) {
       throw new TypeError("Invalid visualization sandbox identity");
     }
     const id = randomUUID();
@@ -684,9 +687,13 @@ function createSandboxServices({
     if (!normalized) throw new TypeError("Visualization lifecycle state must be 'frozen' or 'active'.");
     const surface = surfaces.get(id);
     if (!surface || surface.kind !== "visualization" || surface.ownerId !== ownerId) return { ok: false, reason: "not_found" };
-    surface.lifecycleState = normalized;
-    const bound = [...guests.values()].find(entry => entry.surface === surface);
-    if (!bound || bound.guest.isDestroyed?.()) return { ok: false, reason: "guest_unavailable", state: normalized };
+    // Enforce upstream ePe + ePo trust check before invoking CDP Page.setWebLifecycleState.
+    const bound = verifyTrustedVisualizationGuest(ownerId, { sandboxId: surface.sandboxId, initId: surface.initId });
+    if (!bound || bound.surface !== surface) {
+      const rawBound = [...guests.values()].find(entry => entry.surface === surface);
+      if (!rawBound || rawBound.guest.isDestroyed?.()) return { ok: false, reason: "guest_unavailable", state: normalized };
+      return { ok: false, reason: "untrusted_guest", state: normalized };
+    }
     const dbg = bound.guest.debugger;
     if (!dbg || typeof dbg.sendCommand !== "function") return { ok: false, reason: "debugger_unavailable", state: normalized };
     try {
@@ -695,6 +702,7 @@ function createSandboxServices({
         bound.lifecycleDebuggerAttached = true;
       }
       await dbg.sendCommand("Page.setWebLifecycleState", { state: normalized });
+      surface.lifecycleState = normalized;
       return { ok: true, state: normalized };
     } catch (error) {
       recordDiagnostic(surface.id, { type: "lifecycle-error", state: normalized, message: error?.message || String(error) });
