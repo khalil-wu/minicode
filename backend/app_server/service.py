@@ -8065,6 +8065,13 @@ class AppServerService(AppServerExtendedHandlersMixin):
             if self._use_default_environments_on_load(inherited):
                 fork_settings_updates["environments"] = None
 
+        # thread_processor.rs:5632-5645,5704-5717 recovers the version from
+        # the untrimmed source or live parent before constructing the fork.
+        store_id = self._store_id()
+        source_rt = self._thread_runtimes.get((store_id, source.id))
+        inherited_mav = self._extract_explicit_multi_agent_version(
+            source, params=params,
+        ) or self._resolve_thread_multi_agent_version(source.id, source_rt)
         active_turn_ids = self._active_turn_ids_for(tid)
         transcript_override: list[dict[str, Any]] | None = None
         snapshot_override: dict[str, Any] | None = None
@@ -8094,6 +8101,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 kept_turns=slices[:cut_idx],
                 cwd=effective_cwd,
             )
+            if inherited_mav is not None:
+                snapshot_override["multi_agent_version"] = inherited_mav
 
         # An ordinary fork of an attached thread retains the last hidden boundary even
         # when the repository materializes its history and replaces parent_message_index.
@@ -8128,7 +8137,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             fork_policy["history_mode"] = "legacy"
         from backend.conversations.rollout_lineage import RolloutLineageError
 
-        warm = tid in self._loaded_threads and not _THREAD_COORDINATOR.closing_operation(self._store_id(), tid)
+        warm = tid in self._loaded_threads and not _THREAD_COORDINATOR.closing_operation(store_id, tid)
         try:
             cloned = await to_thread_cancel_safe(
                 self.repository.clone_conversation,
@@ -8152,16 +8161,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if cloned is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
         if not cloned.ephemeral:
-            await to_thread_cancel_safe(record_session_metadata, self._store_id(), cloned)
+            await to_thread_cancel_safe(record_session_metadata, store_id, cloned)
         instruction_sources = await self._start_thread_instructions(cloned, cfg, effective_cwd)
-        cloned_rt = self.thread_runtime(self._store_id(), cloned.id)
+        cloned_rt = self.thread_runtime(store_id, cloned.id)
         cloned_rt.history_initialization = "warm_fork" if warm else "cold_fork"
-        # codex-rs thread_processor.rs:5634-5715: inherit multi_agent_version on fork.
-        source_rt = self._thread_runtimes.get((self._store_id(), source.id))
-        inherited_mav = self._extract_explicit_multi_agent_version(
-            cloned,
-            params=params,
-        ) or self._resolve_thread_multi_agent_version(source.id, source_rt)
         if inherited_mav is not None:
             self._set_thread_multi_agent_version(
                 cloned.id, inherited_mav, owner=cloned_rt, only_if_unset=True
