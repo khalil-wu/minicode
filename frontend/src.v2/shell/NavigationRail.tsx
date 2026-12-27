@@ -99,6 +99,7 @@ export function NavigationRail({ onExpandSidebar }: { onExpandSidebar?: () => vo
       </button>
       {automationsMenu && (
         <ContextMenu
+          ariaLabel={tr("定时任务")}
           position={automationsMenu}
           onClose={() => setAutomationsMenu(null)}
           items={[
@@ -140,6 +141,7 @@ export function NavigationRail({ onExpandSidebar }: { onExpandSidebar?: () => vo
       })}
       {pinnedAppMenu && (
         <ContextMenu
+          ariaLabel={pinnedMcpApps.find((entry) => entry.server === pinnedAppMenu.server && entry.toolName === pinnedAppMenu.toolName)?.label || pinnedAppMenu.toolName}
           position={{ x: pinnedAppMenu.x, y: pinnedAppMenu.y }}
           onClose={() => setPinnedAppMenu(null)}
           items={[
@@ -214,7 +216,10 @@ export function NavigationRail({ onExpandSidebar }: { onExpandSidebar?: () => vo
       aria-haspopup="menu"
       aria-expanded={Boolean(settingsMenu)}
       onClick={event => {
-        const bounds = event.currentTarget.getBoundingClientRect(); setMoreMenu(null);
+        const bounds = event.currentTarget.getBoundingClientRect();
+        setMoreMenu(null);
+        setAutomationsMenu(null);
+        setPinnedAppMenu(null);
         setSettingsMenu(settingsMenu ? null : { x: bounds.right + 4, y: bounds.bottom });
       }}
     ><MenuSourceIcon kind="settings" /></button>

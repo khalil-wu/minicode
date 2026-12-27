@@ -37,12 +37,13 @@ export function ActivityViewOptions({ options, onChange, onRefresh, hasReadPrior
   onArchive: () => void;
 }) {
   const { t, formatMessage } = useI18n();
+  // ChatGPT 26.1218.51550, 946952.edf0b1fbea.js (ly @666657, lx @670322).
   // RSO8.ly and RSO8.lM use the same pVJk.W.Trigger pointer and key events.
   const { menu, triggerProps, close } = useSidebarMenuTrigger();
-  const label = t("活动视图选项");
+  const label = formatMessage({ id: "sidebarElectron.priorityThreads.options" });
   const show = formatMessage({ id: "sidebarElectron.priorityThreads.showSection" });
-  const reset = t("恢复默认设置");
-  const clear = t("清除已读聊天");
+  const reset = formatMessage({ id: "sidebarElectron.priorityThreads.restoreDefaults" });
+  const clear = formatMessage({ id: "sidebarElectron.priorityThreads.refresh" });
   const customized = !options.priority || options.pinned || options.scheduled;
   // RSO8.ly/lx retain the menu for display changes. Only the scheduled
   // filter and the restore action also refresh the held activity snapshot.
@@ -63,7 +64,7 @@ export function ActivityViewOptions({ options, onChange, onRefresh, hasReadPrior
         { label: show, content: <span className="mc-activity-options-section"><span>{show}</span>
           {customized && <Tip content={reset}><button type="button" role="menuitem" tabIndex={-1} className="btn-ghost mc-icon-button" aria-label={reset}
             onClick={() => { onChange(DEFAULT_ACTIVITY_VIEW_OPTIONS); onRefresh(); }}><RotateCounterclockwise size={14} aria-hidden="true" /></button></Tip>}</span> },
-        { label: t("优先事项部分"), checkType: "checkbox", closeOnSelect: false, checked: options.priority, onClick: () => toggle("priority") },
+        { label: formatMessage({ id: "sidebarElectron.priorityThreads.showPriority" }), checkType: "checkbox", closeOnSelect: false, checked: options.priority, onClick: () => toggle("priority") },
         { label: formatMessage({ id: "sidebarElectron.priorityThreads.showPinned" }), checkType: "checkbox", closeOnSelect: false, checked: options.pinned, onClick: () => toggle("pinned") },
         { label: formatMessage({ id: "sidebarElectron.priorityThreads.showScheduled" }), checkType: "checkbox", closeOnSelect: false, checked: options.scheduled, onClick: () => toggle("scheduled") },
         { label: "", separator: true },
