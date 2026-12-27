@@ -14,6 +14,7 @@ import threading
 import time
 from typing import Any, Literal
 from urllib.parse import unquote
+import weakref
 
 import httpx
 
@@ -22,14 +23,14 @@ logger = logging.getLogger("backend.agent.otlp_exporter")
 _BACKGROUND_TASKS: set[Any] = set()
 _MAX_BACKGROUND_TASKS = 64
 _LOOP_LOCK = threading.Lock()
-_MAIN_LOOP: asyncio.AbstractEventLoop | None = None
+_MAIN_LOOP_REF: weakref.ReferenceType[asyncio.AbstractEventLoop] | None = None
 _BG_LOOP: asyncio.AbstractEventLoop | None = None
 _BG_THREAD: threading.Thread | None = None
 
 
 def register_otlp_event_loop(loop: asyncio.AbstractEventLoop | None = None) -> None:
     """Capture an active asyncio event loop so worker threads can schedule OTLP exports."""
-    global _MAIN_LOOP
+    global _MAIN_LOOP_REF
     target = loop
     if target is None:
         try:
@@ -37,7 +38,7 @@ def register_otlp_event_loop(loop: asyncio.AbstractEventLoop | None = None) -> N
         except RuntimeError:
             return
     with _LOOP_LOCK:
-        _MAIN_LOOP = target
+        _MAIN_LOOP_REF = weakref.ref(target)
 
 
 def _ensure_otlp_background_loop() -> asyncio.AbstractEventLoop | None:
@@ -47,15 +48,35 @@ def _ensure_otlp_background_loop() -> asyncio.AbstractEventLoop | None:
             return _BG_LOOP
         loop = asyncio.new_event_loop()
         ready = threading.Event()
+        aborted = threading.Event()
 
         def _runner() -> None:
             asyncio.set_event_loop(loop)
             ready.set()
-            loop.run_forever()
+            try:
+                if not aborted.is_set():
+                    loop.run_forever()
+            finally:
+                try:
+                    pending = asyncio.all_tasks(loop)
+                    for task in pending:
+                        task.cancel()
+                    if pending:
+                        loop.run_until_complete(
+                            asyncio.gather(*pending, return_exceptions=True)
+                        )
+                    loop.run_until_complete(loop.shutdown_asyncgens())
+                except Exception:
+                    pass
+                finally:
+                    asyncio.set_event_loop(None)
+                    if not loop.is_closed():
+                        loop.close()
 
         thread = threading.Thread(target=_runner, name="minicode-otlp-exporter", daemon=True)
         thread.start()
         if not ready.wait(timeout=2.0):
+            aborted.set()
             return None
         _BG_LOOP = loop
         _BG_THREAD = thread
@@ -66,6 +87,7 @@ def _shutdown_otlp_background_loop() -> None:
     global _BG_LOOP, _BG_THREAD
     with _LOOP_LOCK:
         loop = _BG_LOOP
+        thread = _BG_THREAD
         _BG_LOOP = None
         _BG_THREAD = None
     if loop is not None and not loop.is_closed():
@@ -73,6 +95,10 @@ def _shutdown_otlp_background_loop() -> None:
             loop.call_soon_threadsafe(loop.stop)
         except Exception:
             pass
+    if thread is not None and thread is not threading.current_thread():
+        thread.join(timeout=2.0)
+    if loop is not None and not loop.is_closed() and (thread is None or not thread.is_alive()):
+        loop.close()
 
 
 atexit.register(_shutdown_otlp_background_loop)
@@ -117,7 +143,7 @@ def _schedule_otlp_coroutine(
     # 2. Worker-thread path (e.g. `to_thread_cancel_safe`): dispatch onto the
     #    registered main event loop when live, else a dedicated daemon loop.
     with _LOOP_LOCK:
-        main_loop = _MAIN_LOOP
+        main_loop = _MAIN_LOOP_REF() if _MAIN_LOOP_REF is not None else None
     if main_loop is not None and main_loop.is_running() and not main_loop.is_closed():
         try:
             fut = asyncio.run_coroutine_threadsafe(coro_factory(), main_loop)
