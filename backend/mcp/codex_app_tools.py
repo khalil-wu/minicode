@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 import os
+from pathlib import Path
+import shutil
 from typing import Any, Mapping
 
 from backend.services.codex_app_tools_service import (
@@ -88,7 +90,11 @@ def apply_codex_app_runtime_policy(
     env: Mapping[str, str] | None = None,
 ) -> Any:
     """Apply Codex ephemeral/remote tool isolation & inject authenticated local bridge env vars."""
-    if getattr(config, "name", "") != CODEX_APP_SERVER_NAME:
+    is_codex_app = (
+        getattr(config, "name", "") == CODEX_APP_SERVER_NAME
+        or getattr(config, "plugin_server_name", None) == CODEX_APP_SERVER_NAME
+    )
+    if not is_codex_app:
         return config
     source_env = env if env is not None else os.environ
     merged_env = dict(getattr(config, "env", None) or {})
@@ -109,10 +115,20 @@ def apply_codex_app_runtime_policy(
     if is_remote:
         merged_env["MINICODE_APP_TOOLS_REMOTE"] = "1"
 
+    next_command = getattr(config, "command", "")
+    if next_command == "node":
+        effective_path = merged_env.get("PATH") or source_env.get("PATH") or ""
+        if shutil.which("node", path=effective_path) is None:
+            editor_node = str(source_env.get("MINICODE_EDITOR_NODE") or "").strip()
+            if editor_node and Path(editor_node).is_file() and os.access(editor_node, os.X_OK):
+                next_command = editor_node
+                merged_env["ELECTRON_RUN_AS_NODE"] = "1"
+
     isolated_tools = resolve_codex_app_enabled_tools(ephemeral=ephemeral, is_remote=is_remote)
     next_enabled_tools = list(isolated_tools) if isolated_tools is not None else getattr(config, "enabled_tools", None)
     return replace(
         config,
+        command=next_command,
         env=merged_env,
         enabled_tools=next_enabled_tools,
         omit_tools_from=list(getattr(config, "omit_tools_from", None) or ["deferred"]),

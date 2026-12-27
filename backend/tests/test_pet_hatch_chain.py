@@ -233,3 +233,150 @@ def test_skl05_bundled_hatch_pet_fingerprints_refreshes_atomically_and_uses_buil
         requirements=ConfigRequirements(raw={"strict_plugin_only_customization": ["skills"]}),
     )
     assert any(m.name == "hatch-pet" and m.source_level == "builtin" for m in plugin_only_loader.discover())
+
+
+def _create_valid_v2_run_dir(run: Path, *, pet_id: str = "cli-pet", display_name: str = "CLI Pet") -> str:
+    import hashlib
+
+    (run / "final").mkdir(parents=True, exist_ok=True)
+    (run / "qa").mkdir(parents=True, exist_ok=True)
+    atlas = Image.new("RGBA", (1536, 2288))
+    draw = ImageDraw.Draw(atlas)
+    for row, frames in enumerate([7, 8, 8, 4, 5, 8, 6, 6, 6, 8, 8]):
+        for column in range(frames):
+            x, y = column * 192, row * 208
+            draw.ellipse((x + 60, y + 75, x + 130, y + 145), fill=(30, 70, 200, 255))
+    atlas_path = run / "final" / "spritesheet-extended.webp"
+    atlas.save(atlas_path, lossless=True)
+    atlas_sha = hashlib.sha256(atlas_path.read_bytes()).hexdigest()
+    (run / "pet_request.json").write_text(
+        json.dumps({"pet_id": pet_id, "display_name": display_name, "description": "CLI fixture"}),
+        encoding="utf-8",
+    )
+    labels = [
+        "000", "022.5", "045", "067.5", "090", "112.5", "135", "157.5",
+        "180", "202.5", "225", "247.5", "270", "292.5", "315", "337.5",
+    ]
+    for name, data in {
+        "review": {"errors": []},
+        "direction-blind-answer-key": {"atlas_sha256": atlas_sha},
+        "direction-blind-validation": {"ok": True, "atlas_sha256": atlas_sha},
+        "direction-semantics": {
+            "directions": [{"label": label, "verdict": "pass", "reason": "Fixture only"} for label in labels]
+        },
+    }.items():
+        (run / "qa" / f"{name}.json").write_text(json.dumps(data), encoding="utf-8")
+    return atlas_sha
+
+
+def test_publish_pet_cli_validates_and_publishes_standalone(tmp_path):
+    import os
+    import shutil
+    import subprocess
+    import sys
+
+    repo_root = Path(__file__).resolve().parents[2]
+    bundled_scripts = repo_root / "bundled-skills" / "hatch-pet" / "scripts"
+    installed_scripts = tmp_path / "installed-skill" / "scripts"
+    installed_scripts.mkdir(parents=True)
+    for name in ("publish_pet.py", "validate_atlas.py"):
+        shutil.copy2(bundled_scripts / name, installed_scripts / name)
+
+    run = tmp_path / "run"
+    _create_valid_v2_run_dir(run, pet_id="cli-pet", display_name="CLI Pet")
+
+    config_dir = tmp_path / "config"
+    env = {**os.environ, "MINICODE_CONFIG_DIR": str(config_dir)}
+    env.pop("PYTHONPATH", None)
+
+    proc = subprocess.run(
+        [sys.executable, str(installed_scripts / "publish_pet.py"), "--run-dir", str(run)],
+        env=env,
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    receipt = json.loads(proc.stdout)
+    assert receipt["ok"] is True
+    assert receipt["pet_id"] == "custom:cli-pet"
+    published = config_dir / "pets" / "cli-pet"
+    assert json.loads((published / "pet.json").read_text(encoding="utf-8"))["spriteVersionNumber"] == 2
+    assert (published / "spritesheet.webp").read_bytes() == (run / "final" / "spritesheet-extended.webp").read_bytes()
+
+    # Mismatched atlas SHA must fail without publishing to explicit --pet-dir.
+    bad_run = tmp_path / "bad-run"
+    _create_valid_v2_run_dir(bad_run, pet_id="bad-pet", display_name="Bad Pet")
+    (bad_run / "qa" / "direction-blind-answer-key.json").write_text(
+        json.dumps({"atlas_sha256": "0" * 64}),
+        encoding="utf-8",
+    )
+    explicit_pets = tmp_path / "explicit-pets"
+    bad_proc = subprocess.run(
+        [
+            sys.executable,
+            str(installed_scripts / "publish_pet.py"),
+            "--run-dir",
+            str(bad_run),
+            "--pet-dir",
+            str(explicit_pets),
+        ],
+        env=env,
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert bad_proc.returncode != 0
+    assert "SHA-256" in bad_proc.stderr
+    assert not (explicit_pets / "bad-pet").exists()
+
+    # Hard blind cardinal failure must fail even if blind-review-resolution attempts an override.
+    hard_fail_run = tmp_path / "hard-fail-run"
+    atlas_sha = _create_valid_v2_run_dir(hard_fail_run, pet_id="hard-fail-pet", display_name="Hard Fail")
+    (hard_fail_run / "qa" / "direction-blind-validation.json").write_text(
+        json.dumps({
+            "ok": False,
+            "atlas_sha256": atlas_sha,
+            "pairs": [{"pair": "horizontal-1", "gate": "hard", "A": {"pass": False}, "B": {"pass": True}}],
+        }),
+        encoding="utf-8",
+    )
+    (hard_fail_run / "qa" / "blind-review-resolution.json").write_text(
+        json.dumps({"severity": "minor", "decision": "accept"}),
+        encoding="utf-8",
+    )
+    hard_proc = subprocess.run(
+        [
+            sys.executable,
+            str(installed_scripts / "publish_pet.py"),
+            "--run-dir",
+            str(hard_fail_run),
+            "--pet-dir",
+            str(explicit_pets),
+        ],
+        env=env,
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert hard_proc.returncode != 0
+    assert "hard cardinal" in hard_proc.stderr
+    assert not (explicit_pets / "hard-fail-pet").exists()
+
+
+def test_hatch_pet_skill_docs_have_no_stale_hatch_pet_tool_instructions():
+    repo_root = Path(__file__).resolve().parents[2]
+    skill_root = repo_root / "bundled-skills" / "hatch-pet"
+    for rel in ("SKILL.md", "references/hatch-workflow.md"):
+        content = (skill_root / rel).read_text(encoding="utf-8")
+        assert "`hatch_pet`" not in content, f"Stale hatch_pet tool reference remains in {rel}"
+        assert 'action: "runtime"' not in content, f"Stale runtime action remains in {rel}"
+        assert 'action: "publish"' not in content, f"Stale publish action remains in {rel}"
+        assert "publish_pet.py" in content, f"Missing publish_pet.py reference in {rel}"
+
