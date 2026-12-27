@@ -535,7 +535,8 @@ export function ThreadAutomationPanel({ editor, onClose, onDiscard, initialTempl
 
   if (createDialog) {
     const timezoneLabel = formatTimezoneDisplayLabel(locale, fields.timezone);
-    return <form className="automation-create-form" onSubmit={event => { event.preventDefault(); void save(); }}>
+    const isCreatingNew = !savedTask;
+    return <form className="automation-create-form" data-creation={isCreatingNew ? "" : undefined} onSubmit={event => { event.preventDefault(); void save(); }}>
       <textarea className="automation-create-description" aria-label={tr("说明…")} placeholder={tr("说明…")} value={prompt} rows={3} onChange={event => setPrompt(event.target.value)} />
       <AutomationFrequencySection
         variant="dialog"
@@ -555,7 +556,7 @@ export function ThreadAutomationPanel({ editor, onClose, onDiscard, initialTempl
         {kind === "cron" && projectModelRows}
       </section>
       <div className="automation-dialog-actions">
-        {isDirty && !pending && (
+        {!isCreatingNew && isDirty && !pending && (
           <button
             type="button"
             className="automation-ghost-button"
@@ -566,15 +567,17 @@ export function ThreadAutomationPanel({ editor, onClose, onDiscard, initialTempl
           </button>
         )}
         <button type="button" className="automation-ghost-button" onClick={onClose}>{tr("取消")}</button>
-        <button
-          type="button"
-          className="automation-ghost-button"
-          data-testid="automation-save-and-run-btn"
-          disabled={!canSave || Boolean(pending)}
-          onClick={() => void save({ runAfterSave: true })}
-        >
-          {pick("保存并立即运行", "Save & run now")}
-        </button>
+        {!isCreatingNew && (
+          <button
+            type="button"
+            className="automation-ghost-button"
+            data-testid="automation-save-and-run-btn"
+            disabled={!canSave || Boolean(pending)}
+            onClick={() => void save({ runAfterSave: true })}
+          >
+            {pick("保存并立即运行", "Save & run now")}
+          </button>
+        )}
         <button type="submit" className="automation-primary-button" disabled={!canSave || Boolean(pending)}>{pending === "save" ? tr("正在保存…") : savedTask ? tr("保存") : tr("创建")}</button>
       </div>
     </form>;

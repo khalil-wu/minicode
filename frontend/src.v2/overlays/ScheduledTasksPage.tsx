@@ -86,38 +86,82 @@ const getRunDateBucket = (timestamp: string, locale: string): { key: string; lab
   return { key: ymKey, label };
 };
 
-const buildEmptySuggestions = (locale: string): Array<AutomationTemplateSeed & { id: string; summary: string }> => {
-  const isEn = locale === "en-US";
-  return [
-    {
-      id: "daily-brief",
-      name: isEn ? "Daily brief" : "每日简报",
-      summary: isEn ? "Summarize yesterday's commits, open TODOs, and today's priorities every weekday morning." : "每个工作日早上汇总昨日提交、未完成待办与今日优先事项。",
-      prompt: isEn
-        ? "Summarize yesterday's commits, open TODOs, and today's top priorities into a concise daily brief."
-        : "汇总昨日代码提交、未解决的待办事项与今日优先任务，生成简洁的每日简报。",
-      schedule: "0 9 * * 1-5",
-    },
-    {
-      id: "follow-up-monitor",
-      name: isEn ? "Follow-up monitor" : "跟进监控",
-      summary: isEn ? "Track open branches, review feedback, and failing checks needing action." : "定期检查未合并分支、审查意见与失败测试并提示需要跟进的项。",
-      prompt: isEn
-        ? "Check open branches, pending review comments, and recent test failures, then list follow-up actions."
-        : "检查打开的分支、待处理的审查意见与近期测试状态，列出今天需要跟进的关键事项。",
-      schedule: "0 10 * * 1-5",
-    },
-    {
-      id: "weekly-review",
-      name: isEn ? "Weekly review" : "周报复盘",
-      summary: isEn ? "Compile a structured weekly recap of shipped changes, risks, and next steps." : "每周五下午整理本周已完成改动、风险项与下周计划。",
-      prompt: isEn
-        ? "Review this week's completed changes, highlight risks or regressions, and draft a weekly review."
-        : "回顾本周完成的改动、梳理风险项与下周计划，生成结构化的周报复盘。",
-      schedule: "0 17 * * 5",
-    },
-  ];
-};
+function ScheduledLandingCalendarIcon() {
+  const maskId = `scheduled-landing-calendar-cutout-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      width={48}
+      height={48}
+      viewBox="0 0 48 48"
+      fill="currentColor"
+      focusable="false"
+      aria-hidden="true"
+      className="scheduled-tasks-calendar-icon"
+    >
+      <mask id={maskId} maskUnits="userSpaceOnUse" x={0} y={0} width={48} height={48}>
+        <rect width={48} height={48} fill="white" />
+        <rect x={8.61035} y={16.5} width={30.81} height={9} fill="black" />
+      </mask>
+      <path
+        d="M32.002 4.42383C32.8711 4.42462 33.5781 5.13064 33.5781 6V7.4209H34.9814C39.1646 7.4214 42.5547 10.8138 42.5547 14.9971V34.998C42.5534 39.1802 39.1638 42.5708 34.9814 42.5713H13.0205C8.83776 42.5713 5.44565 39.1805 5.44434 34.998V14.9971C5.44434 10.8135 8.83695 7.4209 13.0205 7.4209H14.4238V6C14.4238 5.13015 15.1302 4.42383 16 4.42383C16.8698 4.42383 17.5762 5.13015 17.5762 6V7.4209H30.4258V6C30.4258 5.13015 31.1321 4.42383 32.002 4.42383ZM8.59668 22.5645V34.998C8.598 37.4408 10.5775 39.4219 13.0205 39.4219H34.9814C37.4241 39.4214 39.404 37.4405 39.4053 34.998V22.5645H8.59668ZM13.0205 10.5732C10.5767 10.5732 8.59668 12.5532 8.59668 14.9971V19.4121H39.4053V14.9971C39.4053 12.5535 37.4249 10.5737 34.9814 10.5732H33.5781V12.9932C33.5781 13.8625 32.8711 14.5685 32.002 14.5693C31.1321 14.5693 30.4258 13.863 30.4258 12.9932V10.5732H17.5762V12.9932C17.5762 13.863 16.8698 14.5693 16 14.5693C15.1302 14.5693 14.4238 13.863 14.4238 12.9932V10.5732H13.0205Z"
+        fillRule="evenodd"
+        clipRule="evenodd"
+        mask={`url(#${maskId})`}
+      />
+      <path
+        d="M30.8115 19.1958C31.5439 19.7112 31.7198 20.7228 31.2044 21.4552L23.5018 32.401C23.2185 32.8035 22.7678 33.0556 22.2766 33.0863C21.7854 33.1169 21.3068 32.9228 20.9757 32.5586L16.9217 28.0992C16.3193 27.4365 16.3681 26.4109 17.0308 25.8085C17.6935 25.2061 18.7191 25.2549 19.3215 25.9176L22.0142 28.8795L28.5521 19.5887C29.0675 18.8563 30.0791 18.6804 30.8115 19.1958Z"
+        fillRule="evenodd"
+        clipRule="evenodd"
+      />
+    </svg>
+  );
+}
+
+const buildEmptySuggestions = (tr: Translate): Array<AutomationTemplateSeed & { id: string; emoji: string; summary: string }> => [
+  {
+    id: "sleep",
+    emoji: "😴",
+    name: tr("scheduled.landing.example.sleep.title"),
+    summary: tr("scheduled.landing.example.sleep.description"),
+    prompt: tr("scheduled.landing.example.sleep.prompt"),
+    schedule: "0 9 * * *",
+  },
+  {
+    id: "meal",
+    emoji: "🥗",
+    name: tr("scheduled.landing.example.meal.title"),
+    summary: tr("scheduled.landing.example.meal.description"),
+    prompt: tr("scheduled.landing.example.meal.prompt"),
+    schedule: "0 9 * * 1",
+  },
+  {
+    id: "finance",
+    emoji: "💰",
+    name: tr("scheduled.landing.example.finance.title"),
+    summary: tr("scheduled.landing.example.finance.description"),
+    prompt: tr("scheduled.landing.example.finance.prompt"),
+    schedule: "0 9 * * 1",
+  },
+  {
+    id: "email",
+    emoji: "✉️",
+    name: tr("scheduled.landing.example.email.title"),
+    summary: tr("scheduled.landing.example.email.description"),
+    prompt: tr("scheduled.landing.example.email.prompt"),
+    schedule: "0 9 * * *",
+  },
+  {
+    id: "flights",
+    emoji: "🛩",
+    name: tr("scheduled.landing.example.flights.title"),
+    summary: tr("scheduled.landing.example.flights.description"),
+    prompt: tr("scheduled.landing.example.flights.prompt"),
+    schedule: "0 9 * * *",
+  },
+];
+
+const SKELETON_ROW_WIDTHS = ["56%", "42%", "64%", "36%"] as const;
 
 const findDisabledSourcePlugin = (
   task: ScheduledTaskEntry,
@@ -373,7 +417,7 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
       setEnablingPluginId("");
     }
   };
-  const emptySuggestions = useMemo(() => buildEmptySuggestions(locale), [locale]);
+  const emptySuggestions = useMemo(() => buildEmptySuggestions(tr), [tr]);
   const showHomepageSuggestions = useAppStore((state) => state.workbenchPreferences.showHomepageSuggestions);
   const pluginTemplates = useMemo<Array<AutomationTemplateSeed & { id: string; pluginName: string }>>(() => (
     installedPlugins
@@ -421,7 +465,10 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
   return <div className="scheduled-tasks-page">
     <nav className="scheduled-tasks-sidebar" data-sidebar-navigation-root="automations" aria-label={tr("已安排任务文件夹")} hidden={!sidebarOpen} style={{ width: sidebarWidth }}>
       <div className="scheduled-sidebar-heading"><h1>{tr("定时任务")}</h1>
-        <button ref={searchTriggerRef} type="button" className="mc-icon-button" aria-label={tr("搜索定时任务")} title={tr("搜索定时任务")} aria-expanded={searchOpen} onClick={() => setSearchOpen(open => !open)}><Search size={16} /></button>
+        <div className="scheduled-heading-actions">
+          <button type="button" className="mc-icon-button" aria-label={tr("筛选任务")} title={tr("筛选任务")} aria-haspopup="menu" aria-expanded={Boolean(filterAnchor)} data-active={filter !== "all"} onClick={event => setFilterAnchor(event.currentTarget)}><SidebarSortSourceIcon kind="sort" /></button>
+          <button ref={searchTriggerRef} type="button" className="mc-icon-button" aria-label={tr("搜索定时任务")} title={tr("搜索定时任务")} aria-expanded={searchOpen} onClick={() => setSearchOpen(open => !open)}><Search size={16} /></button>
+        </div>
       </div>
       {searchOpen && <label className="scheduled-task-search"><Search size={15} /><input ref={searchRef} value={query} aria-label={tr("搜索定时任务")} placeholder={tr("搜索定时任务")} onChange={event => setQuery(event.target.value)} onKeyDown={event => {
         if (isImeComposing(event)) {
@@ -436,20 +483,7 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
         }
       }} /></label>}
       <button type="button" className="scheduled-sidebar-create" title={canCreate ? tr("新建任务") : tr("请先打开项目任务。")} disabled={!canCreate} onClick={() => createTask()}><Plus size={17} />{tr("新建任务")}</button>
-      <button
-        type="button"
-        className="scheduled-sidebar-create"
-        data-testid="scheduled-create-with-ai"
-        disabled={!isConnected}
-        onClick={createWithMiniCode}
-        style={{ marginTop: 4, opacity: 0.9 }}
-      >
-        <Sparkles size={15} aria-hidden="true" />
-        {isEn ? "Create with MiniCode" : "与 MiniCode 对话创建"}
-      </button>
-      <div className="scheduled-task-group-heading"><span>{filter === "paused" || filter === "completed" ? labels(tr)[filter] : tr("即将执行")}</span>
-        <button type="button" className="mc-icon-button" aria-label={tr("筛选任务")} title={tr("筛选任务")} aria-haspopup="menu" aria-expanded={Boolean(filterAnchor)} data-active={filter !== "all"} onClick={event => setFilterAnchor(event.currentTarget)}><SidebarSortSourceIcon kind="sort" /></button>
-      </div>
+      <div className="scheduled-task-group-heading"><span>{filter === "paused" || filter === "completed" ? labels(tr)[filter] : tr("已开启")}</span></div>
       <div className="scheduled-task-list" role="list">
         {visibleRows.map(row => {
           const status = scheduledTaskStatus(row.task);
@@ -463,84 +497,85 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
         {!loading && !listError && isConnected && loaded && visibleRows.length === 0 && (
           <p className="scheduled-task-note" role="status">{query.trim() || filter !== "all" ? tr("没有匹配的定时任务") : tr("暂无定时任务")}</p>
         )}
-        {loading && <p className="scheduled-task-note" role="status">{tr("正在读取定时任务…")}</p>}
+        {loading && (
+          <div className="scheduled-task-skeleton-list" role="status" aria-busy="true" aria-label={tr("正在读取定时任务…")} data-testid="scheduled-task-loading-skeleton">
+            {SKELETON_ROW_WIDTHS.map((width, index) => (
+              <div className="scheduled-task-skeleton-row" key={index} aria-hidden="true">
+                <span className="scheduled-task-skeleton-dot" />
+                <span className="scheduled-task-skeleton-bar" style={{ width }} />
+              </div>
+            ))}
+          </div>
+        )}
         {listError && <div className="scheduled-task-note" role="alert">{listError}<button type="button" onClick={() => setReload(version => version + 1)}>{tr("重试")}</button></div>}
         {!isConnected && <p className="scheduled-task-note" role="status">{tr("后端连接尚未就绪，恢复连接后将重新加载。")}</p>}
       </div>
     </nav>
     <main className="scheduled-tasks-main" aria-label={tr("定时任务")}>
-      {!selectedId && <div className="scheduled-tasks-welcome"><span className="scheduled-tasks-clock" aria-hidden="true">🕗</span><h2>{tr("安排任务")}</h2><p>{tr("MiniCode 可以帮你处理持续性任务，让你不必亲自动手。")}</p>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8, flexWrap: "wrap" }}>
-          <button type="button" className="scheduled-create-button" disabled={!canCreate} title={canCreate ? undefined : tr("请先打开项目任务。")} onClick={() => createTask()}>{tr("新建任务")}</button>
-          <button
-            type="button"
-            className="settings-action-button"
-            data-testid="scheduled-welcome-create-with-ai"
-            disabled={!isConnected}
-            onClick={createWithMiniCode}
-            style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
-          >
-            <Sparkles size={14} aria-hidden="true" />
-            {isEn ? "Create with MiniCode" : "与 MiniCode 对话创建"}
-          </button>
-        </div>
-        {showHomepageSuggestions && <div data-testid="scheduled-empty-suggestions" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 10, width: "100%", maxWidth: 680, marginTop: 18, textAlign: "left" }}>
-          {emptySuggestions.map((suggestion) => (
-            <button
-              key={suggestion.id}
-              type="button"
-              disabled={!canCreate}
-              data-testid={`scheduled-suggestion-${suggestion.id}`}
-              onClick={() => createTask(suggestion)}
-              style={{
-                border: "1px solid var(--border-subtle)",
-                borderRadius: 10,
-                padding: 12,
-                background: "var(--surface-card, var(--surface-panel))",
-                color: "inherit",
-                textAlign: "left",
-                cursor: canCreate ? "pointer" : "default",
-                display: "grid",
-                gap: 4,
-              }}
-            >
-              <strong style={{ fontSize: 13 }}>{suggestion.name}</strong>
-              <span style={{ fontSize: 12, color: "var(--text-muted)", lineHeight: 1.4 }}>{suggestion.summary}</span>
-            </button>
-          ))}
-        </div>}
-        {showHomepageSuggestions && pluginTemplates.length > 0 && (
-          <div data-testid="scheduled-plugin-templates" style={{ width: "100%", maxWidth: 680, marginTop: 14, textAlign: "left" }}>
-            <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text-muted)", marginBottom: 8 }}>
-              {isEn ? "Templates from installed plugins" : "来自已安装插件的自动化模板"}
+      {!selectedId && <div className="scheduled-tasks-welcome">
+        <div className="scheduled-tasks-welcome-content">
+          <ScheduledLandingCalendarIcon />
+          <h2>{tr("安排任务")}</h2>
+          <p>{tr("MiniCode 可以帮你处理持续性任务，让你不必亲自动手。")}</p>
+          {!showHomepageSuggestions && (
+            <div className="scheduled-welcome-actions" data-testid="scheduled-welcome-actions">
+              <button type="button" className="scheduled-create-button" disabled={!canCreate} title={canCreate ? undefined : tr("请先打开项目任务。")} onClick={() => createTask()}>{tr("新建任务")}</button>
+              <button
+                type="button"
+                className="settings-action-button scheduled-welcome-ai-button"
+                data-testid="scheduled-welcome-create-with-ai"
+                disabled={!isConnected}
+                onClick={createWithMiniCode}
+              >
+                <Sparkles size={14} aria-hidden="true" />
+                {isEn ? "Create with MiniCode" : "与 MiniCode 对话创建"}
+              </button>
             </div>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 10 }}>
-              {pluginTemplates.map((tpl) => (
+          )}
+          {showHomepageSuggestions && <ul className="scheduled-welcome-suggestions" data-testid="scheduled-empty-suggestions">
+            {emptySuggestions.map((suggestion) => (
+              <li key={suggestion.id}>
                 <button
-                  key={tpl.id}
                   type="button"
+                  className="scheduled-welcome-card"
                   disabled={!canCreate}
-                  data-testid={`scheduled-plugin-template-${tpl.id}`}
-                  onClick={() => createTask(tpl)}
-                  style={{
-                    border: "1px solid var(--border-subtle)",
-                    borderRadius: 10,
-                    padding: 10,
-                    background: "var(--surface-card, var(--surface-panel))",
-                    color: "inherit",
-                    textAlign: "left",
-                    cursor: canCreate ? "pointer" : "default",
-                    display: "grid",
-                    gap: 4,
-                  }}
+                  data-testid={`scheduled-suggestion-${suggestion.id}`}
+                  onClick={() => createTask(suggestion)}
                 >
-                  <strong style={{ fontSize: 13 }}>{tpl.name}</strong>
-                  <span style={{ fontSize: 12, color: "var(--text-muted)", lineHeight: 1.4 }}>{tpl.pluginName}</span>
+                  <span className="scheduled-welcome-card-icon" aria-hidden="true">{suggestion.emoji}</span>
+                  <span className="scheduled-welcome-card-body">
+                    <span className="scheduled-welcome-card-title">{suggestion.name}</span>
+                    <span className="scheduled-welcome-card-desc">{suggestion.summary}</span>
+                  </span>
                 </button>
-              ))}
+              </li>
+            ))}
+          </ul>}
+          {showHomepageSuggestions && pluginTemplates.length > 0 && (
+            <div className="scheduled-plugin-templates" data-testid="scheduled-plugin-templates">
+              <div className="scheduled-plugin-templates-title">
+                {isEn ? "Templates from installed plugins" : "来自已安装插件的自动化模板"}
+              </div>
+              <div className="scheduled-welcome-suggestions">
+                {pluginTemplates.map((tpl) => (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    className="scheduled-welcome-card"
+                    disabled={!canCreate}
+                    data-testid={`scheduled-plugin-template-${tpl.id}`}
+                    onClick={() => createTask(tpl)}
+                  >
+                    <span className="scheduled-welcome-card-body">
+                      <span className="scheduled-welcome-card-title">{tpl.name}</span>
+                      <span className="scheduled-welcome-card-desc">{tpl.pluginName}</span>
+                    </span>
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
-        )}
+          )}
+        </div>
       </div>}
       {editors.filter(entry => !entry.creating).map(({ editor }) => {
         const currentTask = rows.find(row => row.task.id === editor.task?.id)?.task

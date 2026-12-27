@@ -26,7 +26,7 @@ const runA: ScheduledTaskRunEntry = { id: "run-A", task_id: "A", status: "comple
 const change = (element: HTMLElement, value: string) => fireEvent.change(element, { target: { value } });
 const createDialog = () => screen.getByRole("dialog", { name: "设置定时任务" });
 const openCreate = () => {
-  fireEvent.click(within(screen.getByRole("main", { name: "定时任务" })).getByRole("button", { name: "新建任务" }));
+  fireEvent.click(within(screen.getByRole("navigation", { name: "已安排任务文件夹" })).getByRole("button", { name: "新建任务" }));
   return createDialog();
 };
 async function renderPage() { let view!: ReturnType<typeof render>; await act(async () => { view = render(<ScheduledTasksPage />); }); return view; }
@@ -71,10 +71,16 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     expect(getAutomationsPageState().open).toBe(true);
     expect(useAppStore.getState()).toMatchObject({ settingsOpen: false, conversationId: "chat-A", workingDirectory: "C:/A", draft: "A main draft" });
     expect(screen.getByRole("navigation", { name: "已安排任务文件夹" })).toBeTruthy();
-    expect(screen.getAllByRole("button", { name: "新建任务" })).toHaveLength(2);
+    const sidebar = screen.getByRole("navigation", { name: "已安排任务文件夹" });
+    expect(within(sidebar).getAllByRole("button", { name: "新建任务" })).toHaveLength(1);
+    expect(screen.queryByTestId("scheduled-welcome-actions")).toBeNull();
+    expect(screen.getAllByTestId(/^scheduled-suggestion-/)).toHaveLength(5);
+    expect(document.querySelector(".scheduled-tasks-calendar-icon")).toBeTruthy();
     expect(mocks.send).toHaveBeenCalledExactlyOnceWith({ type: "scheduler.list", scheduler_scope: "global" }, "scheduler.list");
-    expect(within(screen.getByRole("navigation", { name: "已安排任务文件夹" })).getByRole("button", { name: "新建任务", exact: true }).closest(".scheduled-sidebar-heading")).toBeNull();
-    expect(document.querySelector('.scheduled-task-group-heading [data-sidebar-source-icon="sort"]')).toBeTruthy();
+    expect(within(sidebar).getByRole("button", { name: "新建任务", exact: true }).closest(".scheduled-sidebar-heading")).toBeNull();
+    expect(document.querySelector('.scheduled-sidebar-heading [data-sidebar-source-icon="sort"]')).toBeTruthy();
+    expect(document.querySelector('.scheduled-task-group-heading [data-sidebar-source-icon="sort"]')).toBeNull();
+    expect(within(sidebar).getByText("已开启")).toBeTruthy();
     expect(screen.getByRole("button", { name: /A task/ })).toBeTruthy(); expect(screen.getByRole("button", { name: /B task/ })).toBeTruthy();
     expect(screen.queryByText("自定义 Cron")).toBeNull(); expect(screen.queryByLabelText("任务权限模式")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "搜索定时任务" })); change(screen.getByRole("textbox", { name: "搜索定时任务" }), "B task");
@@ -554,10 +560,12 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
       return ack(String(command.type), {});
     });
     const view = await renderPage();
-    expect(screen.getByText("正在读取定时任务…")).toBeTruthy();
+    const skeleton = screen.getByTestId("scheduled-task-loading-skeleton");
+    expect(skeleton.getAttribute("aria-busy")).toBe("true");
+    expect(skeleton.querySelectorAll(".scheduled-task-skeleton-row").length).toBeGreaterThanOrEqual(3);
     expect(screen.queryByText("暂无定时任务")).toBeNull();
     await act(async () => { resolvePending(ack("scheduler.list", { tasks: [], runs: [] })); });
-    expect(screen.queryByText("正在读取定时任务…")).toBeNull();
+    expect(screen.queryByTestId("scheduled-task-loading-skeleton")).toBeNull();
     expect(screen.getByText("暂无定时任务").getAttribute("role")).toBe("status");
 
     mode = "populated";
@@ -741,13 +749,13 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     });
 
     it.each([
-      ["zh-CN", "定时任务", "新建任务", "设置定时任务", "说明…", "重复计划", "取消", { isComposing: true }],
-      ["zh-CN", "定时任务", "新建任务", "设置定时任务", "说明…", "重复计划", "取消", { keyCode: 229, isComposing: false }],
-      ["en-US", "Scheduled tasks", "New task", "Set up scheduled task", "Instructions…", "Repeat schedule", "Cancel", { isComposing: true }],
-      ["en-US", "Scheduled tasks", "New task", "Set up scheduled task", "Instructions…", "Repeat schedule", "Cancel", { keyCode: 229, isComposing: false }],
+      ["zh-CN", "已安排任务文件夹", "新建任务", "设置定时任务", "说明…", "重复计划", "取消", { isComposing: true }],
+      ["zh-CN", "已安排任务文件夹", "新建任务", "设置定时任务", "说明…", "重复计划", "取消", { keyCode: 229, isComposing: false }],
+      ["en-US", "Scheduled task folders", "New task", "Set up scheduled task", "Instructions…", "Repeat schedule", "Cancel", { isComposing: true }],
+      ["en-US", "Scheduled task folders", "New task", "Set up scheduled task", "Instructions…", "Repeat schedule", "Cancel", { keyCode: 229, isComposing: false }],
     ] as const)("keeps create dialog open with draft instructions and custom interval on composing Escape in %s", async (
       locale,
-      mainLabel,
+      navLabel,
       createBtnLabel,
       dialogTitle,
       descLabel,
@@ -756,7 +764,7 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
       flags,
     ) => {
       await act(async () => { render(<LanguageProvider locale={locale}><ScheduledTasksPage /></LanguageProvider>); });
-      const newTaskBtn = within(screen.getByRole("main", { name: mainLabel })).getByRole("button", { name: createBtnLabel });
+      const newTaskBtn = within(screen.getByRole("navigation", { name: navLabel })).getByRole("button", { name: createBtnLabel });
       newTaskBtn.focus();
       fireEvent.click(newTaskBtn);
 
@@ -831,14 +839,20 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     );
 
     await renderPage();
-    expect(screen.getByTestId("scheduled-create-with-ai")).toBeTruthy();
     expect(screen.getByTestId("scheduled-empty-suggestions")).toBeTruthy();
+    expect(screen.getAllByTestId(/^scheduled-suggestion-/)).toHaveLength(5);
+    expect(screen.queryByTestId("scheduled-create-with-ai")).toBeNull();
+    expect(screen.queryByTestId("scheduled-welcome-actions")).toBeNull();
     expect(await screen.findByTestId("scheduled-plugin-templates")).toBeTruthy();
 
-    // Clicking empty suggestion opens create dialog prefilled with template
-    fireEvent.click(screen.getByTestId("scheduled-suggestion-daily-brief"));
+    // Clicking upstream suggestion opens create dialog prefilled with prompt & strictly 2-pill footer
+    fireEvent.click(screen.getByTestId("scheduled-suggestion-sleep"));
     const dialog = createDialog();
-    expect((within(dialog).getByRole("textbox", { name: "说明…" }) as HTMLTextAreaElement).value).toContain("每日简报");
+    expect((within(dialog).getByRole("textbox", { name: "说明…" }) as HTMLTextAreaElement).value).toContain("定期睡眠打卡");
+    const footerButtons = within(dialog).getAllByRole("button").filter(btn => btn.closest(".automation-dialog-actions"));
+    expect(footerButtons.map(btn => btn.textContent?.trim())).toEqual(["取消", "创建"]);
+    expect(within(dialog).queryByTestId("automation-discard-changes-btn")).toBeNull();
+    expect(within(dialog).queryByTestId("automation-save-and-run-btn")).toBeNull();
     fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
 
     // Open task referencing disabled plugin -> recovery banner & date-grouped history toolbar
@@ -879,5 +893,19 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     mocks.confirm.mockResolvedValueOnce(true);
     fireEvent.click(screen.getByTestId("scheduled-history-archive-all"));
     await waitFor(() => expect(screen.getByTestId("scheduled-history-toggle-archived").textContent).toContain("1"));
+  });
+
+  it("renders centered welcome CTA buttons only when homepage suggestions are disabled", async () => {
+    const prevPrefs = useAppStore.getState().workbenchPreferences;
+    useAppStore.setState({ workbenchPreferences: { ...prevPrefs, showHomepageSuggestions: false } });
+    try {
+      await renderPage();
+      expect(screen.queryByTestId("scheduled-empty-suggestions")).toBeNull();
+      const ctaRow = screen.getByTestId("scheduled-welcome-actions");
+      expect(within(ctaRow).getByRole("button", { name: "新建任务" })).toBeTruthy();
+      expect(within(ctaRow).getByTestId("scheduled-welcome-create-with-ai")).toBeTruthy();
+    } finally {
+      useAppStore.setState({ workbenchPreferences: prevPrefs });
+    }
   });
 });
