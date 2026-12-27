@@ -4,6 +4,7 @@ import { Profiler } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WorkbookEditor } from "./WorkbookEditor";
+import { useFocusTrap } from "../hooks/useFocusTrap";
 import {
   artifactSessionClient,
   buildInitialSpreadsheetFromCsv,
@@ -850,5 +851,109 @@ describe("WorkbookEditor parity (FE-004, FE-005, FE-006)", () => {
     preventedArrow.preventDefault();
     grid.dispatchEvent(preventedArrow);
     expect(screen.getByTestId("workbook-selected-cell")).toHaveProperty("value", "A1");
+  });
+
+  it("focuses inline editor normally but yields rAF focus when an external focus trap is active", async () => {
+    const rafQueue: FrameRequestCallback[] = [];
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+
+    function TrapOverlay({ withDialogRole = true }: { withDialogRole?: boolean }) {
+      const ref = useFocusTrap(true);
+      return (
+        <div
+          ref={ref}
+          {...(withDialogRole ? { role: "dialog", "aria-modal": "true", "aria-label": "External Trap" } : {})}
+        >
+          <button type="button">Trap action</button>
+        </div>
+      );
+    }
+
+    const flushRaf = () => {
+      act(() => {
+        for (const cb of rafQueue.splice(0)) cb(0);
+      });
+    };
+
+    try {
+      const view = render(
+        <>
+          <WorkbookEditor
+            title="trap.csv"
+            sourceFormat="csv"
+            sourceBytesBase64={btoa("10,20\n30,40")}
+            onClose={vi.fn()}
+          />
+        </>,
+      );
+      await waitFor(() => expect(view.container.querySelector('[data-cell-ref="A1"]')?.textContent).toBe("10"));
+      const grid = view.container.querySelector<HTMLElement>('[role="grid"]')!;
+
+      // 1. No external trap: F2 focuses inline editor (self-owned trap must not block it)
+      rafQueue.length = 0;
+      fireEvent.keyDown(grid, { key: "F2" });
+      let inlineInput = await screen.findByLabelText<HTMLInputElement>(/编辑单元格 A1|Edit cell A1/);
+      flushRaf();
+      expect(document.activeElement).toBe(inlineInput);
+      fireEvent.keyDown(inlineInput, { key: "Escape" });
+
+      // 2. External modal trap activated before F2 rAF runs: must NOT steal focus
+      rafQueue.length = 0;
+      fireEvent.keyDown(grid, { key: "F2" });
+      inlineInput = await screen.findByLabelText<HTMLInputElement>(/编辑单元格 A1|Edit cell A1/);
+      view.rerender(
+        <>
+          <WorkbookEditor
+            title="trap.csv"
+            sourceFormat="csv"
+            sourceBytesBase64={btoa("10,20\n30,40")}
+            onClose={vi.fn()}
+          />
+          <TrapOverlay />
+        </>,
+      );
+      const trapBtn = screen.getByRole("button", { name: "Trap action" });
+      trapBtn.focus();
+      flushRaf();
+      expect(document.activeElement).toBe(trapBtn);
+      expect(document.activeElement).not.toBe(inlineInput);
+
+      // Even if focus is still on document.body while the external modal is mounted, printable key rAF must not reclaim focus
+      fireEvent.keyDown(inlineInput, { key: "Escape" });
+      trapBtn.blur();
+      rafQueue.length = 0;
+      fireEvent.keyDown(grid, { key: "x" });
+      inlineInput = await screen.findByLabelText<HTMLInputElement>(/编辑单元格 A1|Edit cell A1/);
+      expect(inlineInput.value).toBe("x");
+      flushRaf();
+      expect(document.activeElement).not.toBe(inlineInput);
+
+      // 3. External trap without role="dialog" while focused inside it: doubleClick rAF must NOT steal focus
+      fireEvent.keyDown(inlineInput, { key: "Escape" });
+      view.rerender(
+        <>
+          <WorkbookEditor
+            title="trap.csv"
+            sourceFormat="csv"
+            sourceBytesBase64={btoa("10,20\n30,40")}
+            onClose={vi.fn()}
+          />
+          <TrapOverlay withDialogRole={false} />
+        </>,
+      );
+      const plainTrapBtn = screen.getByRole("button", { name: "Trap action" });
+      plainTrapBtn.focus();
+      rafQueue.length = 0;
+      fireEvent.doubleClick(view.container.querySelector('[data-cell-ref="A1"]')!);
+      inlineInput = await screen.findByLabelText<HTMLInputElement>(/编辑单元格 A1|Edit cell A1/);
+      flushRaf();
+      expect(document.activeElement).toBe(plainTrapBtn);
+      expect(document.activeElement).not.toBe(inlineInput);
+    } finally {
+      rafSpy.mockRestore();
+    }
   });
 });

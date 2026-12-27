@@ -336,4 +336,92 @@ describe("TreeNode", () => {
     expect(onCancelInlineRename).toHaveBeenCalledTimes(1);
     expect(document.activeElement).toBe(trapBtn);
   });
+
+  it("guards treeitem handleKeyDown against IME composition and defaultPrevented and stops composing Escape propagation", () => {
+    const openEditorFile = vi.fn();
+    const onStartInlineRename = vi.fn();
+    const onToggleExpanded = vi.fn();
+    const parentKeyDown = vi.fn();
+    useAppStore.setState({ openEditorFile });
+
+    const { rerender } = render(
+      <div onKeyDown={parentKeyDown}>
+        <TreeNode
+          node={{ name: "app.ts", path: "src/app.ts", is_dir: false }}
+          depth={0}
+          gitMap={new Map()}
+          loadingPaths={new Set()}
+          expandedPaths={new Set()}
+          query=""
+          workingDirectory="/workspace"
+          activeEditorPath={null}
+          density="compact"
+          onToggleExpanded={onToggleExpanded}
+          onContextMenu={vi.fn()}
+          onStartInlineRename={onStartInlineRename}
+        />
+      </div>,
+    );
+
+    const fileRow = screen.getByRole("treeitem", { name: "app.ts" });
+
+    // Composing Escape stops propagation
+    fireEvent.keyDown(fileRow, { key: "Escape", isComposing: true });
+    fireEvent.keyDown(fileRow, { key: "Escape", keyCode: 229 });
+    expect(parentKeyDown).not.toHaveBeenCalled();
+
+    // Composing F2 / Enter / Space / Process do not trigger rename or open
+    fireEvent.keyDown(fileRow, { key: "F2", isComposing: true });
+    fireEvent.keyDown(fileRow, { key: "F2", keyCode: 229 });
+    fireEvent.keyDown(fileRow, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(fileRow, { key: " ", keyCode: 229 });
+    fireEvent.keyDown(fileRow, { key: "Process" });
+    expect(onStartInlineRename).not.toHaveBeenCalled();
+    expect(openEditorFile).not.toHaveBeenCalled();
+
+    // defaultPrevented F2 / Enter / Space do not trigger rename or open
+    for (const key of ["F2", "Enter", " "]) {
+      const ev = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      ev.preventDefault();
+      fileRow.dispatchEvent(ev);
+    }
+    expect(onStartInlineRename).not.toHaveBeenCalled();
+    expect(openEditorFile).not.toHaveBeenCalled();
+
+    // Normal F2 and Enter still work
+    fireEvent.keyDown(fileRow, { key: "F2" });
+    expect(onStartInlineRename).toHaveBeenCalledWith("src/app.ts");
+    fireEvent.keyDown(fileRow, { key: "Enter" });
+    expect(openEditorFile).toHaveBeenCalledTimes(1);
+
+    // Directory ArrowRight / ArrowLeft respect IME composition and defaultPrevented
+    rerender(
+      <div onKeyDown={parentKeyDown}>
+        <TreeNode
+          node={{ name: "dir", path: "src/dir", is_dir: true, children: [] }}
+          depth={0}
+          gitMap={new Map()}
+          loadingPaths={new Set()}
+          expandedPaths={new Set()}
+          query=""
+          workingDirectory="/workspace"
+          activeEditorPath={null}
+          density="compact"
+          onToggleExpanded={onToggleExpanded}
+          onContextMenu={vi.fn()}
+          onStartInlineRename={onStartInlineRename}
+        />
+      </div>,
+    );
+    const dirRow = screen.getByRole("treeitem", { name: "dir" });
+    fireEvent.keyDown(dirRow, { key: "ArrowRight", isComposing: true });
+    fireEvent.keyDown(dirRow, { key: "ArrowRight", keyCode: 229 });
+    const preventedArrowRight = new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true });
+    preventedArrowRight.preventDefault();
+    dirRow.dispatchEvent(preventedArrowRight);
+    expect(onToggleExpanded).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(dirRow, { key: "ArrowRight" });
+    expect(onToggleExpanded).toHaveBeenCalledWith("src/dir", true);
+  });
 });

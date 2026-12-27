@@ -60,4 +60,68 @@ describe("PresentationEditorSlideshow IME and Escape handling", () => {
     expect(stopNormal).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it("suppresses sibling window bubble Escape listeners registered before or after mount when composing", () => {
+    const siblingBefore = vi.fn();
+    const siblingAfter = vi.fn();
+    const onClose = vi.fn();
+
+    window.addEventListener("keydown", siblingBefore);
+    const { getByTestId, unmount } = render(
+      <PresentationEditorSlideshow
+        title="Demo"
+        slides={sampleSlides}
+        currentSlideIndex={0}
+        withNotes={false}
+        fullscreen={false}
+        isEn={true}
+        onStep={vi.fn()}
+        onToggleNotes={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+    window.addEventListener("keydown", siblingAfter);
+
+    try {
+      const stage = getByTestId("presentation-slideshow-stage");
+
+      for (const target of [window, stage]) {
+        for (const init of [
+          { key: "Escape", isComposing: true },
+          { key: "Escape", keyCode: 229 },
+        ]) {
+          const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+          const stopSpy = vi.spyOn(event, "stopPropagation");
+          const stopImmediateSpy = vi.spyOn(event, "stopImmediatePropagation");
+          target.dispatchEvent(event);
+          expect(stopSpy).toHaveBeenCalledTimes(1);
+          expect(stopImmediateSpy).toHaveBeenCalledTimes(1);
+        }
+      }
+
+      expect(siblingBefore).not.toHaveBeenCalled();
+      expect(siblingAfter).not.toHaveBeenCalled();
+      expect(onClose).not.toHaveBeenCalled();
+
+      // Normal Escape still respects bubble-phase preventDefault on a descendant/document listener
+      const preventEscape = (event: KeyboardEvent) => {
+        if (event.key === "Escape") event.preventDefault();
+      };
+      document.addEventListener("keydown", preventEscape);
+      try {
+        fireEvent.keyDown(stage, { key: "Escape" });
+        expect(onClose).not.toHaveBeenCalled();
+      } finally {
+        document.removeEventListener("keydown", preventEscape);
+      }
+
+      // Without preventDefault, normal Escape closes the slideshow
+      fireEvent.keyDown(stage, { key: "Escape" });
+      expect(onClose).toHaveBeenCalledTimes(1);
+    } finally {
+      unmount();
+      window.removeEventListener("keydown", siblingBefore);
+      window.removeEventListener("keydown", siblingAfter);
+    }
+  });
 });

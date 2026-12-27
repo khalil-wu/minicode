@@ -184,6 +184,11 @@ export const TreeNode = memo(({
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (isRenaming) return;
+    if (isImeComposingEvent(e)) {
+      if (e.key === "Escape") e.stopPropagation();
+      return;
+    }
+    if (e.defaultPrevented) return;
     if (
       e.key === "F2"
       && onStartInlineRename
