@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { ArrowUp, Folder, LoaderCircle, X } from "../lib/icons";
 import type { RemoteDirectoryEntries } from "../desktop/runtime";
 import { useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { AppLanguageBridge, useI18n } from "../i18n";
 import "./RemoteDirectoryPicker.css";
 
@@ -59,6 +60,7 @@ export function RemoteDirectoryPicker({ title, initialDirectoryPath, platform, l
   const { t: tr } = useI18n();
   const label = title ?? tr("选择源文件夹");
   const focus = useFocusTrap(true);
+  useWorkbenchFocusGuard(true);
   const listId = useId();
   const [directory, setDirectory] = useState(initialDirectoryPath);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);

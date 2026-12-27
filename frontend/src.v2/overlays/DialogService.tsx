@@ -2,6 +2,7 @@ import { AppLanguageBridge, useI18n } from "../i18n";
 import { createRoot } from "react-dom/client";
 import { type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { synchronizeVisibleSpin } from "../components/loading-animation";
 import { GoalLoadingIcon } from "../composer/goal-source-icons";
 import { SettingsHotkeySourceIcon } from "./SettingsHotkeySourceIcon";
@@ -108,6 +109,7 @@ const Backdrop = ({ children, label, wide, variant, onDismiss }: {
   children: ReactNode; label: string; wide?: boolean; variant?: ConfirmOptions["variant"]; onDismiss: () => void;
 }) => {
   const dialogRef = useFocusTrap(true);
+  useWorkbenchFocusGuard(true);
   return (
     <div
       role="presentation"

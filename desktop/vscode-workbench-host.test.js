@@ -4744,3 +4744,86 @@ process.exit(1);
   const entries = await fs.readdir(serverDataDir);
   assert.equal(entries.some(name => name.startsWith("startup-std")), false, "Startup stdio files must be cleaned up on rapid exit");
 });
+
+test("server exit during post-startup show() window-provider install never presents or focuses a dead view and recovers on retry", async t => {
+  let killed = false;
+  let remembered = 0;
+  const f = await setup(t, {
+    async executeJavaScript(_view, script) {
+      if (!killed && script.includes("installSourceWindows")) {
+        killed = true;
+        const child = f.processes[0];
+        const exited = new Promise(resolve => child.once("exit", resolve));
+        child.kill("SIGTERM");
+        await exited;
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      return undefined;
+    },
+  });
+  const folderNavigation = {
+    ownerId: "stable-window",
+    requestOwner: { session_id: "s1", conversation_id: "c1" },
+    isOrdinary: () => true,
+    isCurrent: () => true,
+    openWindow: async () => false,
+    rememberWorkspace: () => { remembered += 1; },
+  };
+  const state = await f.host.show(f.owner, {
+    workspaceRoot: f.workspaceA, windowKey: "stable-window", bounds, folderNavigation,
+  });
+  assert.equal(killed, true, "test hook must kill server during installSourceWindows");
+  assert.equal(state.status, "failed");
+  assert.equal(state.visible, false);
+  assert.equal(f.views.length, 1);
+  assert.equal(f.views[0].visible, false);
+  assert.equal(f.views[0].focusCalls ?? 0, 0);
+  assert.equal(remembered, 0);
+
+  const originalOrigin = new URL(f.views[0].url).origin;
+  const originalPartition = f.views[0].config.webPreferences.partition;
+  const recovered = await f.host.show(f.owner, {
+    workspaceRoot: f.workspaceA, windowKey: "stable-window", bounds, folderNavigation,
+  });
+  assert.equal(recovered.status, "ready");
+  assert.equal(recovered.visible, true);
+  assert.equal(f.processes.length, 2);
+  assert.notEqual(recovered.serverPid, f.processes[0].pid);
+  assert.equal(new URL(f.views[1].url).origin, originalOrigin);
+  assert.equal(f.views[1].config.webPreferences.partition, originalPartition);
+  assert.equal(remembered, 1);
+});
+
+test("unexpected post-startup server exit clears pending focus restore, hides view, and recovers on reopen", async t => {
+  const f = await setup(t);
+  f.owner.focused = false;
+  f.owner.isFocused = () => f.owner.focused;
+  const initial = await f.show();
+  assert.equal(initial.status, "ready");
+  assert.equal(initial.visible, true);
+  const originalOrigin = new URL(f.views[0].url).origin;
+  const originalPartition = f.views[0].config.webPreferences.partition;
+  const firstPid = f.processes[0].pid;
+
+  const exited = new Promise(resolve => f.processes[0].once("exit", resolve));
+  f.processes[0].kill("SIGTERM");
+  await exited;
+  await new Promise(resolve => setTimeout(resolve, 25));
+
+  assert.equal(f.host.getState(f.owner).status, "failed");
+  assert.equal(f.host.getState(f.owner).visible, false);
+  assert.equal(f.owner.children.size, 0);
+  assert.equal(f.views[0].webContents.isDestroyed(), true);
+
+  // Regaining window focus after server exit must not throw or resurrect focus.
+  f.owner.focused = true;
+  f.owner.emit("focus");
+  assert.equal(f.host.getActiveWebContents(f.owner), null);
+
+  const recovered = await f.show();
+  assert.equal(recovered.status, "ready");
+  assert.equal(recovered.visible, true);
+  assert.notEqual(recovered.serverPid, firstPid);
+  assert.equal(new URL(f.views[1].url).origin, originalOrigin);
+  assert.equal(f.views[1].config.webPreferences.partition, originalPartition);
+});

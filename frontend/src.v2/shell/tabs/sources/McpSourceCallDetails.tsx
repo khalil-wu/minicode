@@ -8,6 +8,7 @@ import { openLocalFilePreview } from "../../../chat/openAttachmentPreview";
 import { mcpSourceAudioBlob } from "../../../chat/mcpSourceAudio";
 import { ImageViewContextMenu, getGeneratedImageContextMenuItems } from "../../../components/image-preview/image-view-context-menu";
 import { useEscapeKey, useFocusTrap } from "../../../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../../../hooks/useWorkbenchFocusGuard";
 import { useI18n } from "../../../i18n";
 import { copyText } from "../../../lib/clipboard";
 import { highlightCodeInWorker } from "../../../lib/code-highlighting-worker-client";
@@ -172,6 +173,7 @@ function RawOutputDialog({ record, triggerRef, onClose }: {
   const { t } = useI18n();
   const titleId = useId();
   const ref = useFocusTrap(true, triggerRef);
+  useWorkbenchFocusGuard(true);
   useEscapeKey(onClose, true, ref);
   const title = t("原始 {v0}.{v1} 工具调用输出", { v0: record.mcpSource!.server, v1: record.mcpSource!.tool });
   return createPortal(<div className="mc-conversation-source-raw-backdrop" onPointerDown={event => {

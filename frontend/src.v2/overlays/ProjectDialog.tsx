@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { ChevronDown, Folder, FolderGit2, FolderPlus, Laptop, Server, ShieldAlert, Terminal, Trash2, X } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import {
   desktop,
   isDesktop,
@@ -64,6 +65,7 @@ export function ProjectDialog({ project, onClose, onSaved }: { project?: RecentW
   const [selectedHostId, setSelectedHostId] = useState<string>(activeRemoteHost?.id ?? "local");
   const [connectingHostId, setConnectingHostId] = useState<string | null>(null);
   const dialog = useFocusTrap(true);
+  useWorkbenchFocusGuard(true);
 
   useEffect(() => {
     const api = desktop()?.connections;

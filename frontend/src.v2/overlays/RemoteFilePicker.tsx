@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { ArrowUp, Check, File, Folder, X } from "../lib/icons";
 import type { RemoteDirectoryEntries } from "../desktop/runtime";
 import { useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { AppLanguageBridge, useI18n } from "../i18n";
 import { parentDirectory } from "./RemoteDirectoryPicker";
 import "./RemoteDirectoryPicker.css";
@@ -36,6 +37,7 @@ export function showRemoteFilePicker({ signal, ...options }: PickerOptions): Pro
 export function RemoteFilePicker({ initialDirectoryPath, platform, listDirectory, onResult }: Omit<PickerOptions, "signal"> & { onResult(paths: string[] | null): void }) {
   const { t: tr } = useI18n();
   const focus = useFocusTrap(true);
+  useWorkbenchFocusGuard(true);
   const [directory, setDirectory] = useState(() => initialDirectoryPath.trim());
   const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
   const [data, setData] = useState<RemoteDirectoryEntries>();
