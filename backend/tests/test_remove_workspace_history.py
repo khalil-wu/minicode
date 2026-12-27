@@ -5,7 +5,7 @@ import pytest
 
 from backend.atomic_io import canonical_file_path_key
 from backend.conversations.repository import ConversationRepository
-from backend.services.workspace_history import workspace_conversation_ids
+from backend.services.workspace_history import workspace_project_roots
 from backend.workspace import recent_projects
 from backend.ws.handlers import conversation as conversation_handlers
 from backend.ws.handlers.workspace import handle_workspace_recent_remove
@@ -17,7 +17,7 @@ def session_for(repository, conversation_id):
         emit_command_result=AsyncMock(), send_event=AsyncMock())
 
 
-def test_workspace_conversation_ids_match_real_project_and_legacy_source_membership(tmp_path, monkeypatch):
+def test_project_conversation_ids_match_real_project_and_legacy_source_membership(tmp_path, monkeypatch):
     monkeypatch.setattr(recent_projects, "DEFAULT_STORE_PATH", tmp_path / "recent.json")
     workspace = tmp_path / "project"
     workspace.mkdir()
@@ -34,7 +34,8 @@ def test_workspace_conversation_ids_match_real_project_and_legacy_source_members
     removed = repo.create_conversation(workspace_root=str(workspace))
     repo.set_conversation_project(removed.id, "")
     # A trailing "/." must resolve to the same workspace identity.
-    assert set(workspace_conversation_ids(repo, str(workspace / "."))) == {record.id, legacy.id, owned.id}
+    target = str(workspace / ".")
+    assert set(repo.project_conversation_ids(target, workspace_project_roots(target))) == {record.id, legacy.id, owned.id}
     assert owned.project_id == project.path
 
 
@@ -65,7 +66,7 @@ def test_remove_active_workspace_keeps_owner_pin_cwd_and_live_history(tmp_path, 
     assert cold.execution_cwd == record.execution_cwd
     assert session.emit_command_result.call_args.kwargs["data"] == {"path": str(workspace), "removed": True}
     store.add(str(workspace), "project")
-    assert workspace_conversation_ids(repo, str(workspace)) == []
+    assert repo.project_conversation_ids(str(workspace), workspace_project_roots(str(workspace))) == []
 
 
 def test_remove_running_workspace_keeps_the_run_and_navigation(tmp_path, monkeypatch):
