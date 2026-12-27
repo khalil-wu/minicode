@@ -5815,10 +5815,18 @@ class AppServerService(AppServerExtendedHandlersMixin):
             raise JsonRpcError(INVALID_PARAMS, "params must be an object")
         raw_thread_id = params.get("threadId")
         if raw_thread_id is not None:
-            if not isinstance(raw_thread_id, str) or not raw_thread_id.strip():
-                raise JsonRpcError(INVALID_REQUEST, "invalid thread id")
+            # codex-rs catalog_processor.rs:386-393 validates thread_id format and returns INVALID_REQUEST.
+            if not isinstance(raw_thread_id, str):
+                raise JsonRpcError(INVALID_PARAMS, "threadId must be a string")
+            if not raw_thread_id.strip():
+                raise JsonRpcError(INVALID_REQUEST, "invalid thread id: threadId must not be empty")
             thread_id = raw_thread_id.strip()
-            record = await to_thread_cancel_safe(self.repository.get_conversation, thread_id)
+            try:
+                record = await to_thread_cancel_safe(self.repository.get_conversation, thread_id)
+            except ValueError as exc:
+                if _UUID_THREAD_ID_RE.fullmatch(thread_id):
+                    raise JsonRpcError(INVALID_REQUEST, f"thread not found: {thread_id}") from exc
+                raise JsonRpcError(INVALID_REQUEST, f"invalid thread id: {exc}") from exc
             if record is None:
                 raise JsonRpcError(INVALID_REQUEST, f"thread not found: {thread_id}")
             raw_cwd = str(getattr(record, "execution_cwd", "") or getattr(record, "workspace_root", "") or "").strip()
@@ -5867,26 +5875,41 @@ class AppServerService(AppServerExtendedHandlersMixin):
         params: dict[str, Any],
         _session: JsonRpcSession,
     ) -> dict[str, Any]:
+        if not isinstance(params, Mapping):
+            raise JsonRpcError(INVALID_PARAMS, "params must be an object")
         raw_enablement = params.get("enablement")
         if not isinstance(raw_enablement, dict):
             raise JsonRpcError(INVALID_PARAMS, "enablement must be an object mapping feature names to booleans")
         if not raw_enablement:
             return {"enablement": {}}
-        updates: dict[str, bool] = {}
-        for key, value in raw_enablement.items():
-            if not isinstance(key, str) or not key.strip():
-                raise JsonRpcError(INVALID_PARAMS, "Feature names must be non-empty strings")
-            if not isinstance(value, bool):
-                raise JsonRpcError(INVALID_PARAMS, f"Feature enablement for '{key}' must be a boolean")
-            updates[key.strip()] = value
 
         from backend import config as backend_config
-        from backend.feature_flags import normalize_feature_name
+        from backend.feature_flags import DEFAULT_FEATURE_FLAGS, normalize_feature_name
         from backend.hooks.runtime import run_config_change_hook
         from backend.services.feature_flag_settings_service import (
             FeatureFlagSettingsError,
             update_feature_flag_settings,
         )
+
+        # codex-rs config_processor.rs:321-338 warns and drops unknown/invalid keys rather than erroring.
+        updates: dict[str, bool] = {}
+        invalid_keys: list[str] = []
+        for key, value in raw_enablement.items():
+            if not isinstance(key, str):
+                raise JsonRpcError(INVALID_PARAMS, "Feature names must be strings")
+            if not isinstance(value, bool):
+                raise JsonRpcError(INVALID_PARAMS, f"Feature enablement for '{key}' must be a boolean")
+            if not key or normalize_feature_name(key) not in DEFAULT_FEATURE_FLAGS:
+                invalid_keys.append(key)
+                continue
+            updates[key] = value
+        if invalid_keys:
+            logger.warning(
+                "ignoring invalid experimental feature enablement keys: %s",
+                ", ".join(invalid_keys),
+            )
+        if not updates:
+            return {"enablement": {}}
 
         try:
             result = await update_feature_flag_settings(
@@ -7941,10 +7964,19 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     INVALID_PARAMS,
                     f"excludedThreadIds accepts at most {_THREAD_LIST_MAX_EXCLUDED_IDS} entries",
                 )
+            # codex-rs thread_processor.rs:2784-2790 validates each excluded thread id with INVALID_PARAMS.
+            from backend.conversations.models import CONVERSATION_ID_PATTERN
+
             for item in raw_excluded:
                 if not isinstance(item, str) or not item.strip():
                     raise JsonRpcError(INVALID_PARAMS, "invalid excluded thread id")
-                excluded_ids.add(item.strip())
+                cleaned = item.strip()
+                if not (
+                    _UUID_THREAD_ID_RE.fullmatch(cleaned)
+                    or CONVERSATION_ID_PATTERN.fullmatch(cleaned)
+                ):
+                    raise JsonRpcError(INVALID_PARAMS, f"invalid excluded thread id: {cleaned}")
+                excluded_ids.add(cleaned)
 
         raw_providers = params.get("modelProviders")
         provider_filter: set[str] | None = None
@@ -8281,11 +8313,31 @@ class AppServerService(AppServerExtendedHandlersMixin):
             logger.debug("Execution journal recovery skipped for thread %s", tid, exc_info=True)
 
     async def handle_thread_read(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        tid = str(params.get("threadId") or "").strip()
-        include_turns = bool(params.get("includeTurns", False))
+        # codex-rs thread_processor.rs:3115-3138 validates thread_id before loading view.
+        raw_thread_id = params.get("threadId")
+        if not isinstance(raw_thread_id, str):
+            raise JsonRpcError(INVALID_PARAMS, "threadId is required")
+        if not raw_thread_id.strip():
+            raise JsonRpcError(INVALID_REQUEST, "invalid thread id: threadId must not be empty")
+        tid = raw_thread_id.strip()
+        raw_include_turns = params.get("includeTurns")
+        if raw_include_turns is None:
+            include_turns = False
+        elif isinstance(raw_include_turns, bool):
+            include_turns = raw_include_turns
+        else:
+            raise JsonRpcError(INVALID_PARAMS, "includeTurns must be a boolean")
+        _ensure_valid_relation_thread_id_format(tid, label="thread id")
+        from backend.conversations.models import CONVERSATION_ID_PATTERN
+
+        if not CONVERSATION_ID_PATTERN.fullmatch(tid):
+            raise JsonRpcError(INVALID_REQUEST, f"thread not loaded: {tid}")
         if include_turns:
             await self._recover_thread_journal(tid)
-        record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+        try:
+            record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+        except ValueError as exc:
+            raise JsonRpcError(INVALID_REQUEST, f"invalid thread id: {exc}") from exc
         if record is None or (record.ephemeral and tid not in self._loaded_threads):
             raise JsonRpcError(INVALID_REQUEST, f"thread not loaded: {tid}")
         if record.ephemeral and include_turns:
