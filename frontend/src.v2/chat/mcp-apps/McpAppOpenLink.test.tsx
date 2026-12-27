@@ -14,7 +14,10 @@ const mocks = vi.hoisted(() => ({ confirm: vi.fn(), external: vi.fn(), request: 
     [key: string]: unknown;
   } }));
 vi.mock("../../desktop/runtime", () => ({ isDesktop: () => true, openExternal: mocks.external,
-  desktop: () => ({ mcpAppSandbox: { prepare: mocks.prepare, release: mocks.release } }) }));
+  desktop: () => ({
+    mcpAppSandbox: { prepare: mocks.prepare, release: mocks.release },
+    preferences: { initializeSidebarWidth: (legacy?: number) => ({ width: legacy ?? 340 }) },
+  }) }));
 vi.mock("../../overlays/DialogService", () => ({ showConfirm: mocks.confirm }));
 vi.mock("./app-host", () => ({
   appHostRequest: mocks.request,

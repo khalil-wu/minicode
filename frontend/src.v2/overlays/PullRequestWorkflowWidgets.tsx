@@ -25,6 +25,8 @@ import type {
   WorkspacePullRequestDetail,
 } from "../protocol/workspace-prs";
 import { showConfirm } from "./DialogService";
+import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 
 export function PullRequestSidePanel({
   detail,
@@ -370,6 +372,9 @@ export function PullRequestMergeModal({
 }) {
   const { t: tr, locale } = useI18n();
   const isEn = locale === "en-US";
+  const dialogRef = useFocusTrap(open);
+  useWorkbenchFocusGuard(open);
+  useEscapeKey(onClose, open, dialogRef);
   const isGitLab = detail.provider === "gitlab";
   const numberPrefix = isGitLab ? "!" : "#";
   const allowMergeCommit = detail.allowMergeCommit !== false;
@@ -445,6 +450,8 @@ export function PullRequestMergeModal({
   return (
     <div className="mc-cr-modal-backdrop" onClick={onClose}>
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         className="mc-cr-modal"
         role="dialog"
         aria-modal="true"
@@ -599,6 +606,9 @@ export function PullRequestSubmitReviewModal({
 }) {
   const { t: tr, locale } = useI18n();
   const isEn = locale === "en-US";
+  const dialogRef = useFocusTrap(open);
+  useWorkbenchFocusGuard(open);
+  useEscapeKey(onClose, open, dialogRef);
   const [decision, setDecision] = useState<"COMMENT" | "APPROVE" | "REQUEST_CHANGES">("COMMENT");
   const [localSummary, setLocalSummary] = useState("");
   const [busy, setBusy] = useState(false);
@@ -701,7 +711,7 @@ export function PullRequestSubmitReviewModal({
   };
 
   return (
-    <div className="mc-cr-modal-backdrop" onClick={onClose}>
+    <div ref={dialogRef} tabIndex={-1} className="mc-cr-modal-backdrop" onClick={onClose}>
       <form
         className="mc-cr-modal"
         role="dialog"

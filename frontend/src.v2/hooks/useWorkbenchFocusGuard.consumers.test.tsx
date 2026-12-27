@@ -44,13 +44,71 @@ import { EditorEncodingPicker } from "../panels/EditorEncodingPicker";
 import { FileTimelineModal } from "../panels/FileTimelineModal";
 import { SidebarRenameDialog } from "../shell/SidebarRenameDialog";
 import { showTabCloseConfirmation } from "../shell/TabCloseConfirmationDialog";
+import { SidebarRemoteHostEditorModal } from "../shell/SidebarSecondaryOverlays";
+import { PullRequestMergeModal, PullRequestSubmitReviewModal } from "../overlays/PullRequestWorkflowWidgets";
+import { ComposerSketchModal, ManagedWorktreeGuideModal, RemoteHostErrorModal } from "../composer/ComposerExtendedModals";
+import RealtimeVoiceOnboardingModal from "../composer/RealtimeVoiceOnboardingModal";
+import { PresentationEditor } from "../editors/PresentationEditor";
+import { WorkbookEditor } from "../editors/WorkbookEditor";
+import { WorkspaceTabsOverview } from "../workbench/WorkspaceTabsOverview";
+import { McpAppRenderer } from "../chat/mcp-apps/McpAppRenderer";
 import { browserUseSettings, embeddedBrowserSettings } from "../../test/browser-settings";
 import { sidebarWidthHost } from "../../test/sidebar-width-host";
 
 const consumerMocks = vi.hoisted(() => ({
   fetchWithTimeout: vi.fn(),
   sessionId: undefined as string | undefined,
+  mcpBridge: null as null | { onmessage?: (payload: { content: Array<{ type: string; text: string }> }) => Promise<{ isError?: boolean }>; oninitialized?: () => void },
 }));
+
+vi.mock("../chat/mcp-apps/app-host", async (load) => {
+  const actual = await load<typeof import("../chat/mcp-apps/app-host")>();
+  return {
+    ...actual,
+    appHostRequest: vi.fn(async (_appId: string, action: string) => {
+      if (action === "open") {
+        return {
+          viewId: "view-1",
+          frameUrl: "https://example.invalid/mcp-app",
+          frameOrigin: "https://example.invalid",
+          readOnly: false,
+          prefersBorder: false,
+          toolInput: {},
+          toolResult: { content: [] },
+          widgetState: { count: 1 },
+        };
+      }
+      return {};
+    }),
+    createAppBridge: vi.fn(() => {
+      const bridge = {
+        oninitialized: undefined as undefined | (() => void),
+        onsizechange: undefined as undefined | ((size: { height?: number }) => void),
+        onrequestdisplaymode: undefined as undefined | ((arg: { mode: string }) => Promise<{ mode: string }>),
+        onopenlink: undefined as undefined | ((arg: { url: string }) => Promise<{ isError: boolean }>),
+        onmessage: undefined as undefined | ((payload: { content: Array<{ type: string; text: string }> }) => Promise<{ isError?: boolean }>),
+        connect: vi.fn(async () => {}),
+        close: vi.fn(async () => {}),
+        sendToolInput: vi.fn(async () => {}),
+        sendToolResult: vi.fn(async () => {}),
+        sendHostContextChanged: vi.fn(async () => {}),
+        setHostContext: vi.fn(),
+      };
+      consumerMocks.mcpBridge = bridge;
+      return bridge;
+    }),
+    AppFrameTransport: class {
+      async start() {}
+      async send() {}
+      async close() {}
+    },
+    AppWebviewTransport: class {
+      async start() {}
+      async send() {}
+      async close() {}
+    },
+  };
+});
 
 vi.mock("../hooks/useWebSocket", () => ({
   getWebSocket: () => (consumerMocks.sessionId ? { sessionId: consumerMocks.sessionId } : undefined),
@@ -1556,6 +1614,316 @@ describe("useWorkbenchFocusGuard Batch 14 overlay consumers", () => {
       </LanguageProvider>,
     );
     expect(screen.getByRole("dialog")).toBeTruthy();
+
+    chat.dataset.inputSurface = "workbench";
+    await act(async () => {
+      fireEvent.keyDown(document, { key: "Escape" });
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    view.unmount();
+
+    expect(writes).toEqual([true, false]);
+    expect(chat.inert).toBe(false);
+    expect(document.activeElement).toBe(root);
+  });
+
+  it("guards McpAppRenderer follow-up modal on Escape after chat -> workbench flip", async () => {
+    const { root, chat, textarea } = mountChatFixture();
+    const writes = spyInertWrites(chat);
+    textarea.focus();
+    consumerMocks.mcpBridge = null;
+    window.__MINICODE_RUNTIME__ = {
+      desktop: {
+        platformInfo: { isDesktop: true },
+        mcpAppSandbox: {
+          prepare: async () => ({ id: "sb-1", src: "minicode-mcp-host://view/demo", partition: "persist:minicode-mcp-apps" }),
+          release: async () => {},
+        },
+      } as unknown as NonNullable<typeof window.__MINICODE_RUNTIME__>["desktop"],
+    };
+
+    const view = render(
+      <LanguageProvider locale="en-US">
+        <McpAppRenderer
+          app={{
+            id: "mcp-app-1",
+            server: "demo",
+            tool: "inspect",
+            title: "Demo App",
+            resourceUri: "ui://demo/app",
+            displayMode: "inline",
+            readOnly: false,
+          }}
+          conversationId="conv-1"
+          onFollowUpMessage={async () => true}
+        />
+      </LanguageProvider>,
+    );
+
+    await waitFor(() => expect(consumerMocks.mcpBridge?.onmessage).toBeTruthy());
+    let followUpPromise!: Promise<{ isError?: boolean }>;
+    await act(async () => {
+      followUpPromise = consumerMocks.mcpBridge!.onmessage!({ content: [{ type: "text", text: "Follow up text" }] });
+    });
+    expect(screen.getByRole("dialog")).toBeTruthy();
+
+    chat.dataset.inputSurface = "workbench";
+    await act(async () => {
+      fireEvent.keyDown(document, { key: "Escape" });
+    });
+
+    expect(await followUpPromise).toEqual({ isError: true });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(writes).toEqual([true, false]);
+    expect(chat.inert).toBe(false);
+    expect(document.activeElement).toBe(root);
+    view.unmount();
+  });
+
+  it("guards SidebarRemoteHostEditorModal on Escape after chat -> workbench flip", async () => {
+    const { root, chat, textarea } = mountChatFixture();
+    const writes = spyInertWrites(chat);
+    textarea.focus();
+    const onClose = vi.fn();
+
+    const view = render(
+      <LanguageProvider locale="en-US">
+        <SidebarRemoteHostEditorModal
+          hostKey="ssh:dev"
+          label="Dev Box"
+          color="#2563eb"
+          swatches={["#2563eb", "#16a34a"]}
+          onLabelChange={() => {}}
+          onColorChange={() => {}}
+          onClose={onClose}
+          onSave={() => {}}
+        />
+      </LanguageProvider>,
+    );
+    expect(screen.getByRole("dialog")).toBeTruthy();
+
+    chat.dataset.inputSurface = "workbench";
+    await act(async () => {
+      fireEvent.keyDown(document, { key: "Escape" });
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    view.unmount();
+
+    expect(writes).toEqual([true, false]);
+    expect(chat.inert).toBe(false);
+    expect(document.activeElement).toBe(root);
+  });
+
+  it("guards PullRequestMergeModal and PullRequestSubmitReviewModal on Escape after chat -> workbench flip", async () => {
+    const prDetail = {
+      provider: "github" as const,
+      number: 42,
+      title: "Fix focus guard",
+      state: "OPEN",
+      url: "https://github.com/org/repo/pull/42",
+      headRefName: "feat/guard",
+      baseRefName: "main",
+      headRefOid: "abc1234",
+      mergeable: "MERGEABLE",
+    };
+
+    // Merge modal
+    {
+      const { root, chat, textarea } = mountChatFixture();
+      const writes = spyInertWrites(chat);
+      textarea.focus();
+      const onClose = vi.fn();
+      const view = render(
+        <LanguageProvider locale="en-US">
+          <PullRequestMergeModal
+            open
+            detail={prDetail}
+            onClose={onClose}
+            onMerge={async () => ({ ok: true })}
+            onToggleAutoMerge={async () => ({ ok: true })}
+            onSendCliToChat={() => {}}
+          />
+        </LanguageProvider>,
+      );
+      expect(screen.getByTestId("pr-merge-modal")).toBeTruthy();
+      chat.dataset.inputSurface = "workbench";
+      await act(async () => {
+        fireEvent.keyDown(document, { key: "Escape" });
+      });
+      expect(onClose).toHaveBeenCalledTimes(1);
+      view.unmount();
+      expect(writes).toEqual([true, false]);
+      expect(chat.inert).toBe(false);
+      expect(document.activeElement).toBe(root);
+      chat.remove();
+      root.remove();
+    }
+
+    // Submit review modal
+    {
+      const { root, chat, textarea } = mountChatFixture();
+      const writes = spyInertWrites(chat);
+      textarea.focus();
+      const onClose = vi.fn();
+      const view = render(
+        <LanguageProvider locale="en-US">
+          <PullRequestSubmitReviewModal
+            open
+            detail={prDetail}
+            pendingCommentsCount={0}
+            onClose={onClose}
+            onSubmit={async () => ({ ok: true })}
+            onDiscardPending={() => true}
+            onSendCliToChat={() => {}}
+          />
+        </LanguageProvider>,
+      );
+      expect(screen.getByTestId("pr-submit-review-modal")).toBeTruthy();
+      chat.dataset.inputSurface = "workbench";
+      await act(async () => {
+        fireEvent.keyDown(document, { key: "Escape" });
+      });
+      expect(onClose).toHaveBeenCalledTimes(1);
+      view.unmount();
+      expect(writes).toEqual([true, false]);
+      expect(chat.inert).toBe(false);
+      expect(document.activeElement).toBe(root);
+    }
+  });
+
+  it("guards ComposerSketchModal, ManagedWorktreeGuideModal, and RemoteHostErrorModal on Escape after chat -> workbench flip", async () => {
+    const cases: Array<{ name: string; testId: string; renderNode: (onClose: () => void) => JSX.Element }> = [
+      {
+        name: "ComposerSketchModal",
+        testId: "composer-sketch-modal",
+        renderNode: (onClose) => <ComposerSketchModal onClose={onClose} onAttach={() => {}} />,
+      },
+      {
+        name: "ManagedWorktreeGuideModal",
+        testId: "managed-worktree-guide-modal",
+        renderNode: (onClose) => <ManagedWorktreeGuideModal onClose={onClose} onCreateWorktree={() => {}} />,
+      },
+      {
+        name: "RemoteHostErrorModal",
+        testId: "remote-host-error-modal",
+        renderNode: (onClose) => <RemoteHostErrorModal hostLabel="dev-box" detail="Connection timed out" onClose={onClose} onReconnect={() => {}} />,
+      },
+    ];
+
+    for (const item of cases) {
+      const { root, chat, textarea } = mountChatFixture();
+      const writes = spyInertWrites(chat);
+      textarea.focus();
+      const onClose = vi.fn();
+      const view = render(<LanguageProvider locale="en-US">{item.renderNode(onClose)}</LanguageProvider>);
+      expect(screen.getByTestId(item.testId), item.name).toBeTruthy();
+      chat.dataset.inputSurface = "workbench";
+      await act(async () => {
+        fireEvent.keyDown(document, { key: "Escape" });
+      });
+      expect(onClose, item.name).toHaveBeenCalledTimes(1);
+      view.unmount();
+      expect(writes, item.name).toEqual([true, false]);
+      expect(chat.inert, item.name).toBe(false);
+      expect(document.activeElement, item.name).toBe(root);
+      chat.remove();
+      root.remove();
+    }
+  });
+
+  it("guards RealtimeVoiceOnboardingModal on Escape after chat -> workbench flip", async () => {
+    const { root, chat, textarea } = mountChatFixture();
+    const writes = spyInertWrites(chat);
+    textarea.focus();
+    const onClose = vi.fn();
+
+    const view = render(
+      <LanguageProvider locale="en-US">
+        <RealtimeVoiceOnboardingModal
+          open
+          previewEnabled={false}
+          voices={[{ id: "alloy", slug: "alloy", label: "Alloy", name: "Alloy" }]}
+          onClose={onClose}
+          onComplete={() => {}}
+        />
+      </LanguageProvider>,
+    );
+    expect(screen.getByTestId("realtime-voice-onboarding-modal")).toBeTruthy();
+
+    chat.dataset.inputSurface = "workbench";
+    await act(async () => {
+      fireEvent.keyDown(document, { key: "Escape" });
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    view.unmount();
+
+    expect(writes).toEqual([true, false]);
+    expect(chat.inert).toBe(false);
+    expect(document.activeElement).toBe(root);
+  });
+
+  it("guards PresentationEditor and WorkbookEditor on Escape after chat -> workbench flip", async () => {
+    // PresentationEditor
+    {
+      const { root, chat, textarea } = mountChatFixture();
+      const writes = spyInertWrites(chat);
+      textarea.focus();
+      const onClose = vi.fn();
+      const view = render(
+        <LanguageProvider locale="en-US">
+          <PresentationEditor title="Deck" onClose={onClose} />
+        </LanguageProvider>,
+      );
+      expect(screen.getByTestId("presentation-editor")).toBeTruthy();
+      chat.dataset.inputSurface = "workbench";
+      await act(async () => {
+        fireEvent.keyDown(document, { key: "Escape" });
+      });
+      await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+      view.unmount();
+      expect(writes).toEqual([true, false]);
+      expect(chat.inert).toBe(false);
+      expect(document.activeElement).toBe(root);
+      chat.remove();
+      root.remove();
+    }
+
+    // WorkbookEditor
+    {
+      const { root, chat, textarea } = mountChatFixture();
+      const writes = spyInertWrites(chat);
+      textarea.focus();
+      const onClose = vi.fn();
+      const view = render(
+        <LanguageProvider locale="en-US">
+          <WorkbookEditor title="Sheet" initialCsvContent="a,b\n1,2" onClose={onClose} />
+        </LanguageProvider>,
+      );
+      expect(screen.getByTestId("workbook-editor")).toBeTruthy();
+      chat.dataset.inputSurface = "workbench";
+      await act(async () => {
+        fireEvent.keyDown(document, { key: "Escape" });
+      });
+      await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+      view.unmount();
+      expect(writes).toEqual([true, false]);
+      expect(chat.inert).toBe(false);
+      expect(document.activeElement).toBe(root);
+    }
+  });
+
+  it("guards WorkspaceTabsOverview on Escape after chat -> workbench flip", async () => {
+    const { root, chat, textarea } = mountChatFixture();
+    const writes = spyInertWrites(chat);
+    textarea.focus();
+    const onClose = vi.fn();
+
+    const view = render(
+      <LanguageProvider locale="en-US">
+        <WorkspaceTabsOverview onClose={onClose} extraThumbnails={[]} />
+      </LanguageProvider>,
+    );
+    expect(screen.getByTestId("workspace-tabs-overview")).toBeTruthy();
 
     chat.dataset.inputSurface = "workbench";
     await act(async () => {

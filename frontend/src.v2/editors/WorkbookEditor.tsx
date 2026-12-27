@@ -36,7 +36,8 @@ import {
   SUPPORTED_ARTIFACT_CHART_TYPES,
   type ArtifactSourceFormat,
 } from "../lib/artifact-session-client";
-import { isImeComposingEvent } from "../hooks/useFocusTrap";
+import { isImeComposingEvent, useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { saveBlobFile } from "../lib/save-blob";
 import { showConfirm } from "../overlays/DialogService";
 import { pushToast } from "../overlays/ToastContainer";
@@ -161,6 +162,10 @@ export function WorkbookEditor({
   const isEn = locale === "en-US";
   // The default title belongs to the document. Translating the UI must not reopen it.
   const [untitledName] = useState(isEn ? "Untitled Workbook" : "未命名工作簿");
+  const dialogRef = useFocusTrap(true);
+  useWorkbenchFocusGuard(true);
+  const handleCloseRef = useRef<() => Promise<void>>(async () => {});
+  useEscapeKey(() => { void handleCloseRef.current(); }, true, dialogRef);
   const [snapshot, setSnapshot] = useState<ArtifactSessionSnapshot<SpreadsheetArtifactState> | null>(null);
   const [sessionMode, setSessionMode] = useState<"desktop-host" | "local-browser">("local-browser");
   const [activeSheetId, setActiveSheetId] = useState<string>("sheet-1");
@@ -837,9 +842,12 @@ export function WorkbookEditor({
     }
     onClose();
   };
+  handleCloseRef.current = handleClose;
 
   const renderDialog = (body: React.ReactNode) => (
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       className="mc-art-editor-backdrop"
       role="dialog"
       aria-modal="true"

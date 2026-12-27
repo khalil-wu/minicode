@@ -36,7 +36,8 @@ import { commandResultSucceeded, LONG_COMMAND_RESULT_TIMEOUT_MS, sendClientComma
 import { toBackendPermissionMode } from "../protocol/permissions";
 import { apiBase, authHeaders, fetchWithTimeout } from "../protocol/api";
 import { listWorkspaceTree } from "../protocol/workspace";
-import { useEscapeKey } from "../hooks/useFocusTrap";
+import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import {
   getDraftExtendedOptions,
   readSelectedLocalEnvironment,
@@ -548,7 +549,9 @@ export function ComposerSketchModal({
     activeRef.current = false;
     onClose();
   };
-  useEscapeKey(close, true);
+  const dialogRef = useFocusTrap(true);
+  useWorkbenchFocusGuard(true);
+  useEscapeKey(close, true, dialogRef);
   useEffect(() => {
     activeRef.current = true;
     return () => { activeRef.current = false; };
@@ -636,7 +639,7 @@ export function ComposerSketchModal({
   };
 
   return (
-    <div style={modalBackdropStyle} role="dialog" aria-modal="true" aria-label={isEn ? "Draw sketch" : "绘制草图"} data-testid="composer-sketch-modal">
+    <div ref={dialogRef} tabIndex={-1} style={modalBackdropStyle} role="dialog" aria-modal="true" aria-label={isEn ? "Draw sketch" : "绘制草图"} data-testid="composer-sketch-modal">
       <div style={{ ...modalCardStyle, width: "min(640px, calc(100vw - 32px))" }}>
         <div style={modalHeaderStyle}>
           <strong>{isEn ? "Draw Sketch" : "绘制草图"}</strong>
@@ -741,7 +744,9 @@ export function ManagedWorktreeGuideModal({
 }) {
   const { locale } = useI18n();
   const isEn = locale === "en-US";
-  useEscapeKey(onClose, true);
+  const dialogRef = useFocusTrap(true);
+  useWorkbenchFocusGuard(true);
+  useEscapeKey(onClose, true, dialogRef);
 
   const steps = isEn
     ? [
@@ -756,7 +761,7 @@ export function ManagedWorktreeGuideModal({
       ];
 
   return (
-    <div style={modalBackdropStyle} role="dialog" aria-modal="true" aria-label={isEn ? "Managed Worktrees" : "了解托管 Worktree"} data-testid="managed-worktree-guide-modal">
+    <div ref={dialogRef} tabIndex={-1} style={modalBackdropStyle} role="dialog" aria-modal="true" aria-label={isEn ? "Managed Worktrees" : "了解托管 Worktree"} data-testid="managed-worktree-guide-modal">
       <div style={{ ...modalCardStyle, width: "min(480px, calc(100vw - 32px))" }}>
         <div style={modalHeaderStyle}>
           <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
@@ -829,10 +834,12 @@ export function RemoteHostErrorModal({
 }) {
   const { locale } = useI18n();
   const isEn = locale === "en-US";
-  useEscapeKey(onClose, true);
+  const dialogRef = useFocusTrap(true);
+  useWorkbenchFocusGuard(true);
+  useEscapeKey(onClose, true, dialogRef);
 
   return (
-    <div style={modalBackdropStyle} role="dialog" aria-modal="true" aria-label={isEn ? "Remote connection error details" : "远程连接错误详情"} data-testid="remote-host-error-modal">
+    <div ref={dialogRef} tabIndex={-1} style={modalBackdropStyle} role="dialog" aria-modal="true" aria-label={isEn ? "Remote connection error details" : "远程连接错误详情"} data-testid="remote-host-error-modal">
       <div style={{ ...modalCardStyle, width: "min(500px, calc(100vw - 32px))" }}>
         <div style={modalHeaderStyle}>
           <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 600 }}>

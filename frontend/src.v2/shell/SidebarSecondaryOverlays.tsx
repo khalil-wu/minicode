@@ -5,6 +5,8 @@ import { saveProject } from "../lib/project-registry";
 import { openSettings } from "../lib/settings-navigation";
 import { desktop, isDesktop } from "../desktop/runtime";
 import { useAppStore } from "../stores";
+import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { pushToast } from "../overlays/ToastContainer";
 
 export function SidebarProjectHoverCard({
@@ -158,10 +160,15 @@ export function SidebarRemoteHostEditorModal({
 }) {
   const { t: tr, locale } = useI18n();
   const isEn = locale === "en-US";
+  const dialogRef = useFocusTrap(true);
+  useWorkbenchFocusGuard(true);
+  useEscapeKey(onClose, true, dialogRef);
   if (typeof document === "undefined") return null;
 
   return createPortal(
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       className="mc-dialog-backdrop"
       role="presentation"
       onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}
