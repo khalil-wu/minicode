@@ -2697,9 +2697,10 @@ def _parse_mcp_status_list_params(params: dict[str, Any]) -> tuple[str, str | No
 
     raw_limit = params.get("limit")
     if raw_limit is not None:
-        if isinstance(raw_limit, bool) or not isinstance(raw_limit, int) or raw_limit < 1:
+        if isinstance(raw_limit, bool) or not isinstance(raw_limit, int) or raw_limit < 0:
             raise JsonRpcError(INVALID_PARAMS, f"Invalid limit: {raw_limit!r}")
-        limit: int | None = raw_limit
+        # codex-rs mcp_processor.rs:550 clamps `limit` with `.max(1)`.
+        limit: int | None = max(1, raw_limit)
     else:
         limit = None
     return detail, server_name, start, limit
@@ -14389,7 +14390,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if not isinstance(disable_cap, bool):
             raise JsonRpcError(INVALID_PARAMS, "disableOutputCap must be a boolean")
         if raw_cap is not None and disable_cap:
-            raise JsonRpcError(INVALID_PARAMS, "outputBytesCap cannot be combined with disableOutputCap")
+            raise JsonRpcError(INVALID_PARAMS, "command/exec cannot set both outputBytesCap and disableOutputCap")
         if raw_cap is not None:
             if isinstance(raw_cap, bool) or not isinstance(raw_cap, int) or raw_cap <= 0:
                 raise JsonRpcError(INVALID_PARAMS, "outputBytesCap must be a positive integer")
@@ -14404,7 +14405,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if not isinstance(disable_timeout, bool):
             raise JsonRpcError(INVALID_PARAMS, "disableTimeout must be a boolean")
         if raw_timeout is not None and disable_timeout:
-            raise JsonRpcError(INVALID_PARAMS, "timeoutMs cannot be combined with disableTimeout")
+            raise JsonRpcError(INVALID_PARAMS, "command/exec cannot set both timeoutMs and disableTimeout")
         if raw_timeout is not None:
             if isinstance(raw_timeout, bool) or not isinstance(raw_timeout, int) or raw_timeout < 0:
                 raise JsonRpcError(INVALID_PARAMS, f"command/exec timeoutMs must be non-negative, got {raw_timeout}")
@@ -14418,7 +14419,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         tty_size: tuple[int, int] | None = None
         if raw_size is not None:
             if not tty:
-                raise JsonRpcError(INVALID_PARAMS, "size is only valid when tty is true")
+                raise JsonRpcError(INVALID_PARAMS, "command/exec size requires tty: true")
             tty_size = self._parse_tty_size(raw_size)
 
         if tty and (pty is None or fcntl is None or termios is None or os.name != "posix"):
@@ -14658,8 +14659,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
             raw_timeout = params.get("timeoutMs")
             if raw_timeout is None:
                 timeout_seconds = None
-            elif isinstance(raw_timeout, bool) or not isinstance(raw_timeout, int) or raw_timeout <= 0:
-                raise JsonRpcError(INVALID_PARAMS, "timeoutMs must be a positive integer or null")
+            elif isinstance(raw_timeout, bool) or not isinstance(raw_timeout, int) or raw_timeout < 0:
+                raise JsonRpcError(INVALID_PARAMS, f"process/spawn timeoutMs must be non-negative, got {raw_timeout}")
             else:
                 timeout_seconds = raw_timeout / 1000.0
 
@@ -14667,7 +14668,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         tty_size: tuple[int, int] | None = None
         if raw_size is not None:
             if not tty:
-                raise JsonRpcError(INVALID_PARAMS, "size is only valid when tty is true")
+                raise JsonRpcError(INVALID_PARAMS, "process/spawn size requires tty: true")
             tty_size = self._parse_tty_size(raw_size)
 
         if tty and (pty is None or fcntl is None or termios is None or os.name != "posix"):
