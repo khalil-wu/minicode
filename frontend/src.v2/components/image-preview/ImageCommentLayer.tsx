@@ -52,6 +52,8 @@ export function ImageCommentLayer({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const surfaceButtonRef = useRef<HTMLButtonElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const pinRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const returnFocusRef = useRef<HTMLElement | null>(null);
   const isComposingRef = useRef(false);
   const pointerDownRef = useRef<{ pointerId: number; clientX: number; clientY: number } | null>(null);
   const suppressNextClickRef = useRef(false);
@@ -135,6 +137,19 @@ export function ImageCommentLayer({
 
   if (!active && comments.length === 0) return null;
 
+  const restoreCommentFocus = (preferred?: HTMLElement | null) => {
+    const candidates = [preferred, returnFocusRef.current, surfaceButtonRef.current];
+    returnFocusRef.current = null;
+    queueMicrotask(() => {
+      for (const target of candidates) {
+        if (!target?.isConnected) continue;
+        if (target instanceof HTMLButtonElement && target.disabled) continue;
+        target.focus({ preventScroll: true });
+        return;
+      }
+    });
+  };
+
   const commitDraftOrEdit = () => {
     isComposingRef.current = false;
     const trimmed = inputValue.trim();
@@ -149,9 +164,12 @@ export function ImageCommentLayer({
       }
       setDraftPin(null);
       setInputValue("");
+      restoreCommentFocus(surfaceButtonRef.current);
       return;
     }
     if (editingId) {
+      const deleted = !trimmed;
+      const pin = !deleted ? pinRefs.current.get(editingId) ?? null : null;
       if (trimmed) {
         onUpdateComment(editingId, trimmed);
       } else {
@@ -159,20 +177,29 @@ export function ImageCommentLayer({
       }
       setEditingId(null);
       setInputValue("");
+      restoreCommentFocus(deleted ? surfaceButtonRef.current : pin);
     }
   };
 
-  const cancelDraftOrEdit = () => {
+  const cancelDraftOrEdit = (options?: { restoreFocus?: boolean; deleted?: boolean }) => {
+    const restore = options?.restoreFocus ?? true;
+    const pin = !options?.deleted && editingId ? pinRefs.current.get(editingId) ?? null : null;
     isComposingRef.current = false;
     setDraftPin(null);
     setEditingId(null);
     setInputValue("");
+    if (restore) {
+      restoreCommentFocus(options?.deleted ? surfaceButtonRef.current : pin);
+    } else {
+      returnFocusRef.current = null;
+    }
   };
 
   const isSurfaceTarget = (target: EventTarget | null) =>
     target === rootRef.current || target === surfaceButtonRef.current;
 
   const openDraftAt = (x: number, y: number) => {
+    returnFocusRef.current = surfaceButtonRef.current;
     setEditingId(null);
     setDraftPin({ x, y });
     setInputValue("");
@@ -245,7 +272,7 @@ export function ImageCommentLayer({
     }
     suppressNextClickRef.current = true;
     if (draftPin || editingId) {
-      cancelDraftOrEdit();
+      cancelDraftOrEdit({ restoreFocus: false });
       return;
     }
     openDraftAtClient(event.clientX, event.clientY);
@@ -275,7 +302,7 @@ export function ImageCommentLayer({
     }
     if (!active || disabled || event.detail !== 0) return;
     if (draftPin || editingId) {
-      cancelDraftOrEdit();
+      cancelDraftOrEdit({ restoreFocus: false });
       return;
     }
     if (event.clientX === 0 && event.clientY === 0) {
@@ -294,7 +321,7 @@ export function ImageCommentLayer({
     }
     if (event.target !== rootRef.current || event.detail !== 0) return;
     if (draftPin || editingId) {
-      cancelDraftOrEdit();
+      cancelDraftOrEdit({ restoreFocus: false });
       return;
     }
     openDraftAtClient(event.clientX, event.clientY);
@@ -302,6 +329,19 @@ export function ImageCommentLayer({
 
   const handleMouseMove = (event: ReactMouseEvent<HTMLDivElement>) => {
     updateHoverAtClient(event.clientX, event.clientY);
+  };
+
+  const handlePopoverKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const composing = isComposingRef.current || isImeComposingEvent(event);
+    if (event.key === "Escape") {
+      event.stopPropagation();
+      event.nativeEvent.stopPropagation();
+      if (composing || event.defaultPrevented) {
+        return;
+      }
+      event.preventDefault();
+      cancelDraftOrEdit();
+    }
   };
 
   const handleInputKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
@@ -317,7 +357,7 @@ export function ImageCommentLayer({
     } else if (event.key === "Escape") {
       event.stopPropagation();
       event.nativeEvent.stopPropagation();
-      if (composing) {
+      if (composing || event.defaultPrevented) {
         return;
       }
       event.preventDefault();
@@ -377,6 +417,10 @@ export function ImageCommentLayer({
             onPointerUp={(event) => event.stopPropagation()}
           >
             <button
+              ref={(el) => {
+                if (el) pinRefs.current.set(entry.id, el);
+                else pinRefs.current.delete(entry.id);
+              }}
               type="button"
               className={`mc-image-comment-pin${isEditing ? " is-selected" : ""}`}
               aria-label={tr("评论 {v0}: {v1}", { v0: String(index + 1), v1: entry.text })}
@@ -388,6 +432,7 @@ export function ImageCommentLayer({
                 if (isEditing) {
                   cancelDraftOrEdit();
                 } else {
+                  returnFocusRef.current = event.currentTarget;
                   setEditingId(entry.id);
                   setInputValue(entry.text);
                 }
@@ -405,6 +450,7 @@ export function ImageCommentLayer({
                 onClick={(event) => event.stopPropagation()}
                 onPointerDown={(event) => event.stopPropagation()}
                 onPointerUp={(event) => event.stopPropagation()}
+                onKeyDown={handlePopoverKeyDown}
               >
                 <input
                   ref={inputRef}
@@ -429,7 +475,7 @@ export function ImageCommentLayer({
                     title={tr("删除评论")}
                     onClick={() => {
                       onDeleteComment(entry.id);
-                      cancelDraftOrEdit();
+                      cancelDraftOrEdit({ deleted: true });
                     }}
                   >
                     <TrashIcon size={14} aria-hidden="true" />
@@ -438,7 +484,7 @@ export function ImageCommentLayer({
                   <button
                     type="button"
                     className="mc-image-comment-action-btn"
-                    onClick={cancelDraftOrEdit}
+                    onClick={() => cancelDraftOrEdit()}
                   >
                     {tr("取消")}
                   </button>
@@ -475,6 +521,7 @@ export function ImageCommentLayer({
             onClick={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
             onPointerUp={(event) => event.stopPropagation()}
+            onKeyDown={handlePopoverKeyDown}
           >
             <input
               ref={inputRef}
@@ -496,7 +543,7 @@ export function ImageCommentLayer({
                 type="button"
                 className="mc-image-comment-icon-btn"
                 aria-label={tr("取消")}
-                onClick={cancelDraftOrEdit}
+                onClick={() => cancelDraftOrEdit()}
               >
                 <CloseIcon size={14} aria-hidden="true" />
               </button>

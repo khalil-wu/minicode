@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
 import { sidebarWidthHost } from "../../test/sidebar-width-host";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { useFocusTrap } from "../hooks/useFocusTrap";
+import { useAppStore } from "../stores";
+import { useSelectionQuoteStore, selectionQuoteOwnerKey, addSelectionQuote } from "../chat/selectionQuoteStore";
 
 const runtimeMocks = vi.hoisted(() => ({
+  cachedDesktopApi: null as Record<string, unknown> | null,
+  getTargets: vi.fn(async () => ({ fileOpenTargets: [], terminalShellTargets: [] })),
   embeddedBrowser: {
     pageCommand: vi.fn(async () => ({
       requestId: 1,
@@ -37,15 +41,43 @@ const runtimeMocks = vi.hoisted(() => ({
     setHiddenGlobally: vi.fn(async () => ({ visible: false, position: "bottom-right" as const, hiddenConversations: [], hiddenGlobally: true })),
   },
   settingsListeners: new Set<() => void>(),
+  wsSendAwait: vi.fn(),
+  showConfirm: vi.fn(async () => true),
+  listWorkspaceTree: vi.fn(async () => ({ name: "repo", path: ".", is_dir: true, children: [{ name: "app.ts", path: "src/app.ts", is_dir: false }, { name: "utils.ts", path: "src/utils.ts", is_dir: false }] })),
+  filePreview: vi.fn(async (_owner: unknown, path: string) => ({
+    path,
+    file_name: path.split("/").pop() || path,
+    content: "line 1\nline 2\nline 3\nline 4\n",
+    media_type: "text/plain",
+    kind: "text",
+    truncated: false,
+  })),
+  pdfDoc: {
+    pagesinit: null as null | (() => void),
+    eventBus: null as null | { dispatch: (name: string, payload?: unknown) => void },
+    viewerContainer: null as null | HTMLElement,
+  },
 }));
 
 vi.mock("../desktop/runtime", () => ({
-  desktop: () => ({
-    preferences: sidebarWidthHost,
-    embeddedBrowser: runtimeMocks.embeddedBrowser,
-    cuaPip: runtimeMocks.cuaPip,
-  }),
-  isDesktop: () => true,
+  desktop: () => {
+    runtimeMocks.cachedDesktopApi ??= {
+      preferences: { ...sidebarWidthHost, getTargets: runtimeMocks.getTargets },
+      embeddedBrowser: runtimeMocks.embeddedBrowser,
+      cuaPip: runtimeMocks.cuaPip,
+      openPreferredPath: vi.fn(),
+    };
+    return runtimeMocks.cachedDesktopApi;
+  },
+  runtime: () => ({}),
+  isDesktop: () => false,
+  fsCompareWriteFile: vi.fn(),
+  fsReadFileInfo: vi.fn(),
+  fsSearchFiles: vi.fn(),
+  fsListTree: vi.fn(async () => []),
+  registeredSettingsEditorOwner: vi.fn(),
+  trustWorkspace: vi.fn(),
+  revealPath: vi.fn(),
   onEmbeddedBrowserEvent: () => () => {},
   onEmbeddedBrowserSettingsChanged: (listener: () => void) => {
     runtimeMocks.settingsListeners.add(listener);
@@ -56,11 +88,240 @@ vi.mock("../desktop/runtime", () => ({
   embeddedBrowserSetSettings: vi.fn(async () => ({})),
 }));
 
+vi.mock("../protocol/ws-outbox", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../protocol/ws-outbox")>(),
+  sendClientCommand: vi.fn(),
+  sendClientCommandAwaitResult: (...args: unknown[]) => runtimeMocks.wsSendAwait(...args),
+  sendPromptResponseCommand: vi.fn(),
+  commandResultSucceeded: (event: { level?: string; data?: { ok?: boolean } }) => event?.level !== "error" && event?.level !== "failed" && event?.data?.ok !== false,
+}));
+
+vi.mock("../overlays/DialogService", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../overlays/DialogService")>(),
+  showConfirm: (...args: unknown[]) => runtimeMocks.showConfirm(...args),
+}));
+
+vi.mock("../protocol/workspace", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../protocol/workspace")>(),
+  listWorkspaceTree: (...args: unknown[]) => runtimeMocks.listWorkspaceTree(...args),
+  compareWriteWorkspaceFile: vi.fn(),
+  fetchWorkspaceGitStatus: vi.fn(async () => ({ is_git_repo: false, files: [] })),
+  readWorkspaceFile: vi.fn(async () => ({ content: "" })),
+  searchWorkspaceFiles: vi.fn(async () => []),
+}));
+
+vi.mock("../protocol/file-workspace", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../protocol/file-workspace")>(),
+  readFileWorkspacePreview: (...args: unknown[]) => runtimeMocks.filePreview(...args),
+  readFileWorkspaceBranches: vi.fn(async () => ({ is_git_repo: false, current_branch: null, default_base_branch: null, branches: [], commits: [] })),
+  readFileWorkspaceDiff: vi.fn(async () => ({ diff: "" })),
+  readFileWorkspaceOriginal: vi.fn(async () => new Blob(["orig"])),
+  readFileWorkspaceChanges: vi.fn(async () => ({ files: [] })),
+}));
+
+vi.mock("../hooks/useWebSocket", () => ({
+  getWebSocket: () => ({ sessionId: "non-modal-test-session" }),
+}));
+
+vi.mock("../components/MonacoDiffView", () => ({
+  MonacoDiffView: ({ original, modified }: { original: string; modified: string }) => (
+    <div data-testid="mock-monaco-diff">{original}|{modified}</div>
+  ),
+}));
+
+vi.mock("../lib/monaco-colorize", () => ({
+  guessLanguageFromPath: () => "plaintext",
+  useColorizedLines: () => null,
+}));
+
+vi.mock("monaco-editor", () => ({ editor: {}, languages: {} }));
+vi.mock("./monacoRuntime", async () => {
+  const { URI } = await import("monaco-editor/base/common/uri.js");
+  return { editor: { getModel: () => null }, languages: {}, Uri: URI, KeyMod: { Alt: 512 }, KeyCode: { Backslash: 88 } };
+});
+vi.mock("./monacoTheme", () => ({ defineMiniCodeMonacoTheme: vi.fn(), miniCodeMonacoThemeName: (theme: string) => `minicode-${theme}` }));
+vi.mock("./useWorkspaceModelIndex", () => ({
+  useWorkspaceModelIndex: () => ({
+    initialize: vi.fn(),
+    retainsModel: () => false,
+    ownsModel: () => false,
+    refresh: vi.fn(),
+    sourceFiles: () => [],
+    status: { phase: "idle", sourceCount: 0, issues: [] },
+  }),
+}));
+vi.mock("./monacoLanguageServices", async (importOriginal) => ({
+  ...await importOriginal<typeof import("./monacoLanguageServices")>(),
+  configureMiniCodeMonacoWorkers: vi.fn(),
+  loadMiniCodeLanguageServices: vi.fn(async () => {}),
+  registerMiniCodeEditorOpener: vi.fn(() => ({ dispose: vi.fn() })),
+}));
+vi.mock("./LiveMarkdownEditor", () => ({
+  LiveMarkdownEditor: () => <div data-testid="mock-live-md" />,
+}));
+vi.mock("monaco-editor/editor/standalone/browser/standaloneServices.js", () => ({
+  StandaloneServices: {
+    get: () => ({
+      registerEditorContainer: () => ({ dispose: vi.fn() }),
+      read: () => [],
+      onMarkerChanged: () => ({ dispose: vi.fn() }),
+    }),
+    withServices: () => ({ dispose: vi.fn() }),
+  },
+}));
+vi.mock("monaco-editor/editor/standalone/common/standaloneTheme.js", () => ({
+  IStandaloneThemeService: Object.assign(() => () => {}, { toString: () => "IStandaloneThemeService" }),
+}));
+vi.mock("monaco-editor/features/colorPicker/register.js", () => ({}));
+vi.mock("monaco-editor/languages/definitions/typescript/register.js", () => ({}));
+vi.mock("monaco-editor/languages/definitions/javascript/register.js", () => ({}));
+vi.mock("monaco-editor/languages/definitions/css/register.js", () => ({}));
+vi.mock("monaco-editor/languages/definitions/scss/register.js", () => ({}));
+vi.mock("monaco-editor/languages/definitions/less/register.js", () => ({}));
+vi.mock("monaco-editor/languages/definitions/html/register.js", () => ({}));
+vi.mock("monaco-editor/languages/definitions/markdown/register.js", () => ({}));
+vi.mock("monaco-editor/languages/definitions/python/register.js", () => ({}));
+vi.mock("monaco-editor/languages/definitions/yaml/register.js", () => ({}));
+vi.mock("@monaco-editor/react", async () => {
+  const ReactModule = await import("react");
+  const monacoApi = await import("monaco-editor/editor/editor.api.js");
+  return {
+    loader: { config: vi.fn() },
+    default: function MockMonacoEditor({ value, onChange, onMount, beforeMount }: {
+      value: string;
+      onChange?: (value: string) => void;
+      onMount: (editor: unknown) => void;
+      beforeMount?: (monaco: unknown) => void;
+    }) {
+      const ref = ReactModule.useRef<HTMLTextAreaElement>(null);
+      ReactModule.useEffect(() => {
+        beforeMount?.(monacoApi);
+        const testEditor = {
+          getContribution: () => null,
+          trigger: () => {},
+          addContentWidget: () => {},
+          layoutContentWidget: () => {},
+          removeContentWidget: () => {},
+          focus: () => ref.current?.focus(),
+          getValue: () => value,
+          getModel: () => ({
+            getLanguageId: () => "typescript",
+            uri: { path: "/repo/src/compact.ts", toString: () => "file:///repo/src/compact.ts" },
+            getLineCount: () => 2,
+            getLineMaxColumn: () => 20,
+            getValueInRange: () => "",
+            getEOL: () => "\n",
+          }),
+          getPosition: () => ({ lineNumber: 1, column: 1 }),
+          getSelection: () => null,
+          getSelections: () => [],
+          onDidChangeCursorSelection: () => ({ dispose: () => {} }),
+          onDidChangeCursorPosition: () => ({ dispose: () => {} }),
+          onDidChangeModel: () => ({ dispose: () => {} }),
+          onDidChangeModelContent: () => ({ dispose: () => {} }),
+          onDidScrollChange: () => ({ dispose: () => {} }),
+          onDidFocusEditorText: () => ({ dispose: () => {} }),
+          onDidBlurEditorText: () => ({ dispose: () => {} }),
+          onDidFocusEditorWidget: () => ({ dispose: () => {} }),
+          onDidBlurEditorWidget: () => ({ dispose: () => {} }),
+          onDidDispose: () => ({ dispose: () => {} }),
+          onKeyDown: () => ({ dispose: () => {} }),
+          addAction: () => ({ dispose: () => {} }),
+          addCommand: () => "",
+          getAction: () => ({ isSupported: () => true, run: async () => {} }),
+          saveViewState: () => null,
+          restoreViewState: () => {},
+          layout: () => {},
+          dispose: () => {},
+          updateOptions: () => {},
+          createContextKey: () => ({ set: () => {}, reset: () => {}, get: () => false }),
+          getDomNode: () => ref.current,
+        };
+        onMount(testEditor);
+      }, []);
+      return <textarea ref={ref} data-testid="monaco-editor" value={value} onChange={(e) => onChange?.(e.target.value)} />;
+    },
+  };
+});
+
+vi.mock("pdfjs-dist", () => ({
+  GlobalWorkerOptions: {},
+  getDocument: () => ({
+    promise: Promise.resolve({
+      numPages: 1,
+      getPage: async () => ({
+        getViewport: ({ scale }: { scale: number }) => ({ width: 612 * scale, height: 792 * scale }),
+        getTextContent: async () => ({ items: [] }),
+      }),
+    }),
+    destroy: vi.fn(),
+  }),
+}));
+
+vi.mock("pdfjs-dist/web/pdf_viewer.mjs", () => {
+  class EventBus {
+    handlers = new Map<string, Array<(event: unknown) => void>>();
+    on(name: string, handler: (event: unknown) => void) {
+      const list = this.handlers.get(name) ?? [];
+      list.push(handler);
+      this.handlers.set(name, list);
+    }
+    off(name: string, handler: (event: unknown) => void) {
+      const list = this.handlers.get(name) ?? [];
+      this.handlers.set(name, list.filter((h) => h !== handler));
+    }
+    dispatch(name: string, event = {}) {
+      for (const h of this.handlers.get(name) ?? []) h(event);
+    }
+  }
+  class PDFViewer {
+    currentPageNumber = 1;
+    currentScaleValue = "page-width";
+    pagesRotation = 0;
+    eventBus: EventBus;
+    viewer: HTMLElement;
+    constructor({ eventBus, viewer }: { eventBus: EventBus; viewer: HTMLElement }) {
+      this.eventBus = eventBus;
+      this.viewer = viewer;
+      runtimeMocks.pdfDoc.eventBus = eventBus;
+      runtimeMocks.pdfDoc.viewerContainer = viewer;
+    }
+    setDocument(document: unknown) {
+      if (!document) return;
+      const pageEl = document.createElement?.("div") ?? globalThis.document.createElement("div");
+      pageEl.className = "page";
+      pageEl.dataset.pageNumber = "1";
+      Object.defineProperty(pageEl, "getBoundingClientRect", {
+        configurable: true,
+        value: () => ({ left: 0, top: 0, width: 612, height: 792, right: 612, bottom: 792, x: 0, y: 0, toJSON: () => ({}) }),
+      });
+      this.viewer.replaceChildren(pageEl);
+      this.eventBus.dispatch("pagesinit");
+      this.eventBus.dispatch("pagerendered", { pageNumber: 1, source: { div: pageEl } });
+    }
+    increaseScale() {}
+    decreaseScale() {}
+    cleanup() {}
+    update() {}
+  }
+  return {
+    EventBus,
+    PDFViewer,
+    LinkTarget: { BLANK: 2 },
+    PDFLinkService: class { setViewer() {} setDocument() {} },
+  };
+});
+
 import { BrowserSiteInfo } from "./BrowserPageActions";
 import { BrowserCuaPipControl } from "./BrowserAgentControlOverlay";
 import { BrowserDownloadsControl } from "./BrowserDownloadsPopover";
 import { TerminalShellProfilePicker } from "./TerminalShellProfilePicker";
 import { PresentationEditorSlideshow } from "../editors/PresentationEditorSlideshow";
+import { EditorBreadcrumbs } from "./EditorBreadcrumbs";
+import { FileViewerPanel } from "./FileViewerPanel";
+import { DiffPanel } from "./DiffPanel";
+import { EditorPanel } from "./EditorPanel";
+import { PdfAttachmentPreview } from "./PdfAttachmentPreview";
 
 function ActiveTrapHarness() {
   const ref = useFocusTrap(true);
@@ -384,5 +645,377 @@ describe("Non-modal dialog/popover Escape layering and focus restoration", () =>
 
     fireEvent.keyDown(stage, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("EditorBreadcrumbs path and symbol pickers guard Escape against IME/defaultPrevented and restore trigger focus", async () => {
+    useAppStore.setState({ workingDirectory: "/repo", conversationId: null });
+    const parentSpy = vi.fn();
+    render(
+      <div onKeyDown={parentSpy}>
+        <EditorBreadcrumbs
+          path="src/app.ts"
+          displayPath="src/app.ts"
+          workspaceRoot="/repo"
+          interactive
+          symbols={[{ name: "alpha", line: 10, column: 1, kind: 11 }]}
+          allSymbols={[
+            { name: "alpha", line: 10, column: 1, kind: 11, depth: 0 },
+            { name: "beta", line: 24, column: 3, kind: 5, depth: 1 },
+          ]}
+          onSelectSymbol={vi.fn()}
+          onOpenFile={vi.fn()}
+        />
+      </div>,
+    );
+
+    // Symbol picker Escape + IME + defaultPrevented + focus restore
+    const symTrigger = screen.getByRole("button", { name: "alpha" });
+    symTrigger.focus();
+    fireEvent.click(symTrigger);
+    const symList = await screen.findByRole("listbox", { name: "文档符号列表" });
+
+    fireEvent.keyDown(symList, { key: "Escape", isComposing: true });
+    fireEvent.keyDown(symList, { key: "Escape", keyCode: 229 });
+    expect(screen.getByRole("listbox", { name: "文档符号列表" })).toBeTruthy();
+
+    const preventedSym = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    preventedSym.preventDefault();
+    act(() => { symList.dispatchEvent(preventedSym); });
+    expect(screen.getByRole("listbox", { name: "文档符号列表" })).toBeTruthy();
+
+    parentSpy.mockClear();
+    const escSym = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    act(() => { symList.dispatchEvent(escSym); });
+    expect(escSym.defaultPrevented).toBe(true);
+    expect(parentSpy).not.toHaveBeenCalled();
+    expect(screen.queryByRole("listbox", { name: "文档符号列表" })).toBeNull();
+    expect(document.activeElement).toBe(symTrigger);
+
+    // Path segment picker Escape + IME + defaultPrevented + focus restore
+    const dirTrigger = screen.getByRole("button", { name: "src" });
+    dirTrigger.focus();
+    fireEvent.click(dirTrigger);
+    const tree = await screen.findByRole("tree");
+
+    fireEvent.keyDown(tree, { key: "Escape", isComposing: true });
+    fireEvent.keyDown(tree, { key: "Escape", keyCode: 229 });
+    expect(screen.getByRole("tree")).toBeTruthy();
+
+    const preventedDir = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    preventedDir.preventDefault();
+    act(() => { tree.dispatchEvent(preventedDir); });
+    expect(screen.getByRole("tree")).toBeTruthy();
+
+    parentSpy.mockClear();
+    const escDir = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    act(() => { tree.dispatchEvent(escDir); });
+    expect(escDir.defaultPrevented).toBe(true);
+    expect(parentSpy).not.toHaveBeenCalled();
+    expect(screen.queryByRole("tree")).toBeNull();
+    expect(document.activeElement).toBe(dirTrigger);
+  });
+
+  it("FileViewerPanel go-to-line dialog guards IME/defaultPrevented Escape, stops propagation, and restores focus", async () => {
+    const owner = { scopeId: "fv-esc", conversationId: null, executionCwd: "/repo", browserRoot: "/repo" };
+    useAppStore.setState({ workingDirectory: "/repo", conversationId: null, workspaceFileTabs: [] });
+    const tabId = useAppStore.getState().openWorkspaceFileTab(owner, "src/calc.py");
+    const parentSpy = vi.fn();
+    render(
+      <div onKeyDown={parentSpy}>
+        <FileViewerPanel tabId={tabId} />
+      </div>,
+    );
+    const panel = await screen.findByRole("region", { name: "文件查看器：calc.py" });
+    panel.focus();
+    fireEvent.keyDown(panel, { key: "g", ctrlKey: true });
+    const dialog = screen.getByRole("dialog", { name: "转到行" });
+    const input = within(dialog).getByRole("textbox", { name: "行号" });
+    await waitFor(() => expect(document.activeElement).toBe(input));
+
+    // IME composing Escape must not close or bubble
+    const imeEsc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    Object.defineProperty(imeEsc, "isComposing", { value: true });
+    act(() => { input.dispatchEvent(imeEsc); });
+    expect(screen.getByRole("dialog", { name: "转到行" })).toBeTruthy();
+    expect(parentSpy).not.toHaveBeenCalled();
+
+    // defaultPrevented Escape must not close
+    const prevented = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    prevented.preventDefault();
+    act(() => { input.dispatchEvent(prevented); });
+    expect(screen.getByRole("dialog", { name: "转到行" })).toBeTruthy();
+
+    // Normal Escape closes, prevents default, stops propagation, restores focus
+    parentSpy.mockClear();
+    const esc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    act(() => { input.dispatchEvent(esc); });
+    expect(esc.defaultPrevented).toBe(true);
+    expect(parentSpy).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog", { name: "转到行" })).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(panel));
+  });
+
+  it("DiffPanel PatchFailureDetailsDialog guards IME/defaultPrevented Escape, stops propagation, and restores focus", async () => {
+    runtimeMocks.showConfirm.mockResolvedValueOnce(true);
+    runtimeMocks.wsSendAwait.mockImplementation(async (cmd: { type?: string }) => {
+      if (cmd?.type === "diff.git_revert_file") {
+        return {
+          type: "command_result",
+          command: "diff.git_revert_file",
+          level: "error",
+          message: "Patch conflict",
+          data: {
+            status: "conflict",
+            ok: false,
+            applied: ["src/clean.ts"],
+            applicable: [],
+            skipped: ["src/skip.ts"],
+            conflicts: [{ path: "src/app.ts", reason: "hunk rejected" }],
+          },
+        };
+      }
+      return { type: "command_result", level: "info", data: { ok: true } };
+    });
+    const prevReq = useAppStore.getState().requestGitComparison;
+    useAppStore.setState({
+      workingDirectory: "/repo",
+      conversationId: "conv-diff-esc",
+      pendingConversationSwitchId: null,
+      pendingConversationCreateId: null,
+      isConnected: true,
+      diffReview: null,
+      requestGitComparison: vi.fn(),
+      gitChanges: {
+        isGitRepo: true,
+        workingTree: [],
+        staged: [],
+        untracked: [],
+        loading: false,
+        comparison: {
+          source: "unstaged",
+          files: [{ path: "src/app.ts", patch: "diff --git a/src/app.ts b/src/app.ts\n@@ -1 +1 @@\n-old\n+new", additions: 1, deletions: 1 }],
+          loading: false,
+          status: "success",
+          snapshot: {
+            conversationId: "conv-diff-esc",
+            workspaceRoot: "/repo",
+            source: "unstaged",
+            generation: "snap-unstaged-1",
+            hideWhitespace: false,
+          },
+        },
+      } as never,
+    });
+    const parentSpy = vi.fn();
+    render(
+      <div onKeyDown={parentSpy}>
+        <DiffPanel />
+      </div>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Diff 来源/ }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "未暂存", exact: true }));
+    const discardBtn = await screen.findByRole("button", { name: "放弃 src/app.ts 的更改" });
+    discardBtn.focus();
+    fireEvent.click(discardBtn);
+    await waitFor(() => expect(runtimeMocks.wsSendAwait).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "diff.git_revert_file", path: "src/app.ts" }),
+      "diff.git_revert_file",
+      { silent: true },
+    ));
+
+    const dialog = await screen.findByTestId("diff-patch-failure-dialog");
+    expect(dialog.getAttribute("aria-modal")).toBe("false");
+    const closeBtn = within(dialog).getByRole("button", { name: "关闭" });
+    closeBtn.focus();
+
+    // IME composing Escape does not close or bubble
+    const imeEsc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    Object.defineProperty(imeEsc, "isComposing", { value: true });
+    act(() => { closeBtn.dispatchEvent(imeEsc); });
+    expect(screen.getByTestId("diff-patch-failure-dialog")).toBeTruthy();
+
+    // defaultPrevented Escape does not close
+    const prevented = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    prevented.preventDefault();
+    act(() => { closeBtn.dispatchEvent(prevented); });
+    expect(screen.getByTestId("diff-patch-failure-dialog")).toBeTruthy();
+
+    // Normal Escape closes, prevents default, stops propagation, and restores focus to trigger
+    parentSpy.mockClear();
+    const esc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    act(() => { closeBtn.dispatchEvent(esc); });
+    expect(esc.defaultPrevented).toBe(true);
+    expect(parentSpy).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("diff-patch-failure-dialog")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(discardBtn));
+    useAppStore.setState({ requestGitComparison: prevReq });
+  });
+
+  it("EditorPanel status overflow popover layers Escape against IME/defaultPrevented/external/modal trap and restores focus", async () => {
+    const previousPreferences = useAppStore.getState().workbenchPreferences;
+    const originalResizeObserver = globalThis.ResizeObserver;
+    const observedStatusBars: Array<{ element: HTMLElement; callback: ResizeObserverCallback }> = [];
+    class StatusResizeObserver {
+      private callback: ResizeObserverCallback;
+      constructor(callback: ResizeObserverCallback) { this.callback = callback; }
+      observe(target: Element) {
+        if (target instanceof HTMLElement && target.classList.contains("mc-editor-status")) {
+          Object.defineProperty(target, "clientWidth", { configurable: true, get: () => 320 });
+          observedStatusBars.push({ element: target, callback: this.callback });
+        }
+      }
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal("ResizeObserver", StatusResizeObserver);
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      cb(0);
+      return 1;
+    });
+
+    try {
+      useAppStore.setState({
+        appMode: "chat",
+        workingDirectory: "/repo",
+        conversationId: null,
+        activeEditorPath: null,
+        workbenchPreferences: { ...previousPreferences, aiEnabled: true },
+        editorTabs: [{
+          id: "b18-compact-tab",
+          path: "src/compact.ts",
+          content: "let answer = 1;\n",
+          original: "let answer = 1;\n",
+          loading: false,
+        }],
+        activeTabPath: "src/compact.ts",
+      });
+      const view = render(
+        <div>
+          <input aria-label="External input" />
+          <EditorPanel />
+        </div>,
+      );
+      await screen.findByTestId("monaco-editor", {}, { timeout: 5000 });
+      act(() => {
+        for (const entry of observedStatusBars) {
+          if (entry.element.isConnected) entry.callback([{ target: entry.element } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+        }
+      });
+      const moreButton = await screen.findByRole("button", { name: "更多编辑器状态选项" });
+      const ext = screen.getByLabelText("External input");
+      fireEvent.click(moreButton);
+      const popover = screen.getByRole("dialog", { name: "编辑器状态选项" });
+      const predictBtn = within(popover).getByRole("button", { name: "触发代码预测" });
+
+      // External editable Escape ignored
+      ext.focus();
+      fireEvent.keyDown(ext, { key: "Escape" });
+      expect(screen.getByRole("dialog", { name: "编辑器状态选项" })).toBeTruthy();
+
+      // IME composing Escape ignored
+      predictBtn.focus();
+      fireEvent.keyDown(predictBtn, { key: "Escape", isComposing: true });
+      fireEvent.keyDown(predictBtn, { key: "Escape", keyCode: 229 });
+      expect(screen.getByRole("dialog", { name: "编辑器状态选项" })).toBeTruthy();
+
+      // defaultPrevented Escape ignored
+      const prevented = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+      prevented.preventDefault();
+      act(() => { predictBtn.dispatchEvent(prevented); });
+      expect(screen.getByRole("dialog", { name: "编辑器状态选项" })).toBeTruthy();
+
+      // Active modal trap suppresses Escape
+      view.rerender(
+        <div>
+          <input aria-label="External input" />
+          <EditorPanel />
+          <ActiveTrapHarness />
+        </div>,
+      );
+      fireEvent.keyDown(predictBtn, { key: "Escape" });
+      expect(screen.getByRole("dialog", { name: "编辑器状态选项" })).toBeTruthy();
+
+      // Without modal trap, Escape closes popover, prevents default, and restores focus to moreButton
+      view.rerender(
+        <div>
+          <input aria-label="External input" />
+          <EditorPanel />
+        </div>,
+      );
+      predictBtn.focus();
+      const esc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+      act(() => { predictBtn.dispatchEvent(esc); });
+      expect(esc.defaultPrevented).toBe(true);
+      expect(screen.queryByRole("dialog", { name: "编辑器状态选项" })).toBeNull();
+      await waitFor(() => expect(document.activeElement).toBe(moreButton));
+    } finally {
+      rafSpy.mockRestore();
+      globalThis.ResizeObserver = originalResizeObserver;
+      useAppStore.setState({ workbenchPreferences: previousPreferences });
+    }
+  });
+
+  it("PdfAttachmentPreview restores focus to pin/toggle when closing draft and edit annotation popovers", async () => {
+    const ownerKey = selectionQuoteOwnerKey("pdf-focus-conv", null);
+    useSelectionQuoteStore.getState().clearOwner(ownerKey);
+    useAppStore.setState({ conversationId: "pdf-focus-conv", activeConversationDraftId: null });
+    addSelectionQuote(ownerKey, {
+      kind: "pdf_comment",
+      text: "PDF point on page 1",
+      comment: "Check axis label",
+      sourceLabel: "report.pdf",
+      pageNumber: 1,
+      annotationNumber: 1,
+      pdfGeometry: { kind: "point", pagePoint: { x: 120, y: 160 }, pageSize: { width: 612, height: 792 } },
+    });
+    const [item] = useSelectionQuoteStore.getState().byOwner[ownerKey];
+    const originalResizeObserver = globalThis.ResizeObserver;
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+
+    try {
+      render(<PdfAttachmentPreview url="http://localhost/report.pdf" name="report.pdf" conversationId="pdf-focus-conv" />);
+      const toggleBtn = await screen.findByTestId("pdf-annotation-mode-toggle");
+      await waitFor(() => expect((toggleBtn as HTMLButtonElement).disabled).toBe(false));
+
+      // Edit popover: Escape restores focus to the owning pin button
+      const marker = await screen.findByTestId(`pdf-annotation-marker-${item.id}`);
+      marker.focus();
+      fireEvent.click(marker);
+      const editInput = await screen.findByLabelText(/编辑批注内容|Edit annotation comment/);
+      await waitFor(() => expect(document.activeElement).toBe(editInput));
+      fireEvent.keyDown(editInput, { key: "Escape", isComposing: true });
+      expect(screen.getByTestId("pdf-annotation-edit-popover")).toBeTruthy();
+      fireEvent.keyDown(editInput, { key: "Escape" });
+      expect(screen.queryByTestId("pdf-annotation-edit-popover")).toBeNull();
+      await waitFor(() => expect(document.activeElement).toBe(marker));
+
+      // Edit popover: Close button restores focus to the owning pin button
+      fireEvent.click(marker);
+      const closeBtn = within(await screen.findByTestId("pdf-annotation-edit-popover")).getByRole("button", { name: /关闭|Close/ });
+      closeBtn.focus();
+      fireEvent.click(closeBtn);
+      await waitFor(() => expect(document.activeElement).toBe(marker));
+
+      // Draft popover: enable annotation mode, click layer to open draft, Escape restores focus to toggleBtn
+      fireEvent.click(toggleBtn);
+      const layer = await screen.findByTestId("artifact-pdf-comment-layer");
+      fireEvent.pointerDown(layer, { button: 0, pointerId: 1, clientX: 200, clientY: 200 });
+      fireEvent.pointerUp(layer, { button: 0, pointerId: 1, clientX: 200, clientY: 200 });
+      const draftInput = await screen.findByLabelText(/PDF 批注内容|PDF annotation comment/);
+      draftInput.focus();
+      fireEvent.keyDown(draftInput, { key: "Escape", isComposing: true });
+      expect(screen.getByTestId("pdf-annotation-editor")).toBeTruthy();
+      fireEvent.keyDown(draftInput, { key: "Escape" });
+      expect(screen.queryByTestId("pdf-annotation-editor")).toBeNull();
+      await waitFor(() => expect(document.activeElement).toBe(toggleBtn));
+
+      // Delete annotation: focus falls back cleanly to toggleBtn (not document.body)
+      fireEvent.click(marker);
+      fireEvent.click(within(await screen.findByTestId("pdf-annotation-edit-popover")).getByRole("button", { name: /删除批注|Delete annotation/ }));
+      await waitFor(() => expect(document.activeElement).toBe(toggleBtn));
+    } finally {
+      globalThis.ResizeObserver = originalResizeObserver;
+      useSelectionQuoteStore.getState().clearOwner(ownerKey);
+    }
   });
 });

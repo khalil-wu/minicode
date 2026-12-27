@@ -33,6 +33,7 @@ import { composerReferenceKey, composerReferenceLabel, type ComposerReferenceIns
 import { ComposerReferenceIcon } from "./ComposerReferenceIcon";
 import { openContextReference } from "../chat/contextReferenceActions";
 import { useAppStore } from "../stores";
+import { hasActiveFocusTrap, isImeComposingEvent } from "../hooks/useFocusTrap";
 import { useI18n } from "../i18n";
 import "prosemirror-view/style/prosemirror.css";
 import "./RichComposerEditor.css";
@@ -913,17 +914,40 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.defaultPrevented || isImeComposingEvent(event) || hasActiveFocusTrap()) return;
+      const target = event.target instanceof Element ? event.target : null;
+      const active = document.activeElement instanceof Element ? document.activeElement : null;
+      if (target && !target.closest(".composer-link-popover, .composer-code-lang-popover, .composer-format-toolbar")
+        && target.closest(".mc-select-menu, [role='listbox'], [role='menu'], [role='dialog'], [role='alertdialog']")) {
+        return;
+      }
       if (linkPopover) {
+        const inPopover = Boolean(target?.closest(".composer-link-popover") || active?.closest(".composer-link-popover"));
+        const inEditor = Boolean(target && viewRef.current?.dom.contains(target));
+        if (!inPopover && !inEditor && target && target !== document.body && target !== document.documentElement) return;
         event.preventDefault();
+        event.stopPropagation();
         setLinkPopover(null);
+        if (inPopover) queueMicrotask(() => viewRef.current?.focus());
       } else if (openCodeLangId !== null) {
+        const inPicker = Boolean(target?.closest(".composer-code-lang-picker") || active?.closest(".composer-code-lang-picker"));
+        const inEditor = Boolean(target && viewRef.current?.dom.contains(target));
+        if (!inPicker && !inEditor && target && target !== document.body && target !== document.documentElement) return;
+        const trigger = (target?.closest(".composer-code-lang-picker") ?? active?.closest(".composer-code-lang-picker"))
+          ?.querySelector<HTMLButtonElement>(".composer-code-lang-trigger");
         event.preventDefault();
+        event.stopPropagation();
         setOpenCodeLangId(null);
         setCodeLangQuery("");
+        if (inPicker && trigger?.isConnected) queueMicrotask(() => trigger.focus({ preventScroll: true }));
       } else if (toolbarLinkDraft) {
+        const inToolbar = Boolean(target?.closest(".composer-format-toolbar") || active?.closest(".composer-format-toolbar"));
+        const inEditor = Boolean(target && viewRef.current?.dom.contains(target));
+        if (!inToolbar && !inEditor && target && target !== document.body && target !== document.documentElement) return;
         event.preventDefault();
+        event.stopPropagation();
         setToolbarLinkDraft(null);
+        if (inToolbar) queueMicrotask(() => viewRef.current?.focus());
       }
     };
     document.addEventListener("mousedown", onPointerDown);
@@ -1048,11 +1072,19 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
                 autoFocus
                 onChange={event => setCodeLangQuery(event.target.value)}
                 onKeyDown={event => {
-                  if (event.key === "Escape") {
+                  if (isImeComposingEvent(event)) {
+                    if (event.key === "Escape") event.stopPropagation();
+                    return;
+                  }
+                  if (event.key === "Escape" && !event.defaultPrevented && !hasActiveFocusTrap()) {
                     event.preventDefault();
                     event.stopPropagation();
+                    const trigger = event.currentTarget
+                      .closest(".composer-code-lang-picker")
+                      ?.querySelector<HTMLButtonElement>(".composer-code-lang-trigger");
                     setOpenCodeLangId(null);
                     setCodeLangQuery("");
+                    if (trigger?.isConnected) queueMicrotask(() => trigger.focus({ preventScroll: true }));
                   } else if (event.key === "Enter" && filteredLanguages.length > 0) {
                     event.preventDefault();
                     setCodeBlockLanguage(entry.getPos, filteredLanguages[0].id);
@@ -1238,6 +1270,18 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
       role="dialog"
       aria-label={t("编辑链接")}
       style={{ top: `${linkPopover.top}px`, left: `${linkPopover.left}px` }}
+      onKeyDown={event => {
+        if (isImeComposingEvent(event)) {
+          if (event.key === "Escape") event.stopPropagation();
+          return;
+        }
+        if (event.key === "Escape" && !event.defaultPrevented && !hasActiveFocusTrap()) {
+          event.preventDefault();
+          event.stopPropagation();
+          setLinkPopover(null);
+          queueMicrotask(() => viewRef.current?.focus());
+        }
+      }}
     >
       <div className="composer-link-popover-header">
         <span className="composer-link-popover-title">{t("链接详情")}</span>

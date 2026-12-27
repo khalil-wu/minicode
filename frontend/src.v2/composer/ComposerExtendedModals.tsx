@@ -920,8 +920,27 @@ export function WorktreeEnvPopover({
   const [envQuery, setEnvQuery] = useState("");
   const [environments, setEnvironments] = useState<string[]>([]);
   const [selectedEnv, setSelectedEnv] = useState(() => readSelectedLocalEnvironment(workspaceRoot));
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
 
-  useEscapeKey(onClose, true);
+  useEffect(() => {
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (active && active !== document.body && !popoverRef.current?.contains(active)) {
+      previousFocusRef.current = active;
+    }
+  }, []);
+
+  const handleClose = () => {
+    const active = document.activeElement;
+    const hadFocus = Boolean(active && popoverRef.current?.contains(active));
+    const restoreTarget = previousFocusRef.current;
+    onClose();
+    if (hadFocus && restoreTarget?.isConnected) {
+      queueMicrotask(() => restoreTarget.focus({ preventScroll: true }));
+    }
+  };
+
+  useEscapeKey(handleClose, true, popoverRef);
 
   useEffect(() => {
     let active = true;
@@ -1017,6 +1036,8 @@ export function WorktreeEnvPopover({
 
   return (
     <div
+      ref={popoverRef}
+      tabIndex={-1}
       role="dialog"
       aria-label={isEn ? "Worktree and local environment" : "Worktree 与本地环境"}
       data-testid="composer-worktree-env-popover"
@@ -1039,7 +1060,7 @@ export function WorktreeEnvPopover({
           <GitBranch size={13} aria-hidden="true" />
           <span>{isEn ? "Worktree & Environment" : "Worktree 起始分支与环境"}</span>
         </span>
-        <button type="button" className="mc-icon-btn" onClick={onClose} aria-label={isEn ? "Close" : "关闭"} style={{ width: 22, height: 22 }}>
+        <button type="button" className="mc-icon-btn" onClick={handleClose} aria-label={isEn ? "Close" : "关闭"} style={{ width: 22, height: 22 }}>
           <X size={13} />
         </button>
       </div>

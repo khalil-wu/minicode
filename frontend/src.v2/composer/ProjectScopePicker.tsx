@@ -1,4 +1,5 @@
 import { useI18n } from "../i18n";
+import { hasActiveFocusTrap, isImeComposingEvent } from "../hooks/useFocusTrap";
 import { WorkLocationMenu } from "./WorkLocationMenu";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { createPortal } from "react-dom";
@@ -122,11 +123,20 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
       }
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        setTargetOpen(false);
-        targetTriggerRef.current?.focus({ preventScroll: true });
-      }
+      if (event.key !== "Escape" || event.defaultPrevented || isImeComposingEvent(event) || hasActiveFocusTrap()) return;
+      const target = event.target instanceof Element ? event.target : null;
+      const active = document.activeElement instanceof Element ? document.activeElement : null;
+      const inTargetUi = (el: Element | null) => Boolean(el && (targetMenuRef.current?.contains(el) || targetTriggerRef.current?.contains(el)));
+      if (target && !inTargetUi(target) && target.closest(".mc-select-menu, [role='listbox'], [role='menu'], [role='dialog'], [role='alertdialog']")) return;
+      const inExternalEditable = (el: Element | null) => Boolean(
+        el && !inTargetUi(el)
+        && el.closest(".monaco-editor, .ProseMirror, .xterm, [data-composer-input], input, textarea, select, [contenteditable='true']"),
+      );
+      if (!inTargetUi(target) && (inExternalEditable(target) || inExternalEditable(active))) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setTargetOpen(false);
+      targetTriggerRef.current?.focus({ preventScroll: true });
     };
     document.addEventListener("mousedown", outside);
     document.addEventListener("keydown", onKey);
@@ -278,8 +288,14 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
     data-side={menuPosition?.side ?? "bottom"} style={{ ...sourceThemeStyle, position: "fixed", left: menuPosition?.left ?? 0, top: menuPosition?.top ?? 0,
       bottom: "auto", right: "auto", minWidth: menuPosition?.minWidth, maxWidth: menuPosition?.maxWidth, maxHeight: menuPosition?.maxHeight,
       visibility: menuPosition ? undefined : "hidden", "--mc-menu-origin": menuOrigin } as CSSProperties} onKeyDown={event => {
-    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
-    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); return; }
+    if (isImeComposingEvent(event)) {
+      if (event.key === "Escape") event.stopPropagation();
+      return;
+    }
+    if (event.key === "Escape") {
+      if (!event.defaultPrevented) { event.preventDefault(); event.stopPropagation(); close(); }
+      return;
+    }
     if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
     if (event.target instanceof HTMLInputElement && event.key !== "ArrowDown") return;
     event.preventDefault(); event.stopPropagation();

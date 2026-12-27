@@ -158,4 +158,55 @@ describe("TurnPlanProgress", () => {
     const visPromptCss = readFileSync(resolve(process.cwd(), "src.v2/chat/visualizations/visualization-prompt.css"), "utf8");
     expect(visPromptCss).toMatch(/\.mc-visualization-link-popup\s*\{[^}]*z-index:\s*var\(--z-context-menu/);
   });
+
+  it("layers Escape cleanly against IME, defaultPrevented, external inputs, and modal focus traps, and restores trigger focus", async () => {
+    const { useFocusTrap } = await import("../../hooks/useFocusTrap");
+    function ModalTrap() {
+      const ref = useFocusTrap(true);
+      return <div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Mock modal"><button type="button">Modal btn</button></div>;
+    }
+    useAppStore.setState({
+      conversationId: "conv-esc",
+      isStreaming: true,
+      messages: [{ id: "m-esc", turnId: "turn-esc", role: "assistant", content: "", timestamp: 1, isStreaming: true }],
+      plan: { threadId: "conv-esc", turnId: "turn-esc", plan: [{ step: "Guard Escape", status: "in_progress" }] },
+    });
+    const view = render(<div><input aria-label="External input" /><TurnPlanProgress /></div>);
+    const pill = screen.getByRole("button", { name: "已完成 0 / 1 项 · Guard Escape" });
+    const ext = screen.getByLabelText("External input");
+    fireEvent.click(pill);
+    const popover = screen.getByRole("dialog", { name: "当前计划" });
+
+    // External editable input Escape does not close popover
+    ext.focus();
+    fireEvent.keyDown(ext, { key: "Escape" });
+    expect(screen.getByRole("dialog", { name: "当前计划" })).toBeTruthy();
+
+    // IME composing Escape does not close popover
+    pill.focus();
+    fireEvent.keyDown(popover, { key: "Escape", isComposing: true });
+    fireEvent.keyDown(popover, { key: "Escape", keyCode: 229 });
+    expect(screen.getByRole("dialog", { name: "当前计划" })).toBeTruthy();
+
+    // defaultPrevented Escape does not close popover
+    const prevented = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    prevented.preventDefault();
+    act(() => { popover.dispatchEvent(prevented); });
+    expect(screen.getByRole("dialog", { name: "当前计划" })).toBeTruthy();
+
+    // Active modal trap suppresses Escape
+    view.rerender(<div><input aria-label="External input" /><TurnPlanProgress /><ModalTrap /></div>);
+    fireEvent.keyDown(popover, { key: "Escape" });
+    expect(screen.getByRole("dialog", { name: "当前计划" })).toBeTruthy();
+
+    // Without modal trap, Escape closes popover, prevents default, and restores focus to pill
+    view.rerender(<div><input aria-label="External input" /><TurnPlanProgress /></div>);
+    pill.focus();
+    const esc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    act(() => { popover.dispatchEvent(esc); });
+    expect(esc.defaultPrevented).toBe(true);
+    expect(screen.queryByRole("dialog", { name: "当前计划" })).toBeNull();
+    await new Promise((r) => queueMicrotask(() => r(undefined)));
+    expect(document.activeElement).toBe(pill);
+  });
 });

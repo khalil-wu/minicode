@@ -935,3 +935,82 @@ it("W10FW3-07: reports error when switchWorkspaceGitWorktree returns null, keeps
     handoffSpy.mockRestore();
   }
 });
+
+it("guards Escape layering on ProjectScopePicker project menu and execution-target menu", async () => {
+  const { useFocusTrap } = await import("../hooks/useFocusTrap");
+  function ModalTrap() {
+    const ref = useFocusTrap(true);
+    return <div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Mock modal"><button type="button">Modal btn</button></div>;
+  }
+  useAppStore.setState({
+    appMode: "code",
+    conversationId: "conv-esc-wt",
+    workingDirectory: "C:/first",
+    workspaceGit: { currentPath: "C:/first", branch: "main", isWorktree: false } as never,
+    recentWorkspaces: [{ path: "C:/first", name: "First" }],
+  });
+  const parentSpy = vi.fn();
+  const view = render(
+    <div onKeyDown={parentSpy}>
+      <input aria-label="External input" />
+      <ProjectScopePicker />
+    </div>,
+  );
+  const trigger = screen.getByRole("button", { name: "选择项目" });
+  fireEvent.click(trigger);
+  const projectDialog = screen.getByRole("dialog", { name: "选择项目" });
+  const searchInput = within(projectDialog).getByRole("textbox", { name: "搜索项目" });
+  searchInput.focus();
+
+  // IME composing Escape must not close project menu or bubble
+  const imeEsc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+  Object.defineProperty(imeEsc, "isComposing", { value: true });
+  act(() => { searchInput.dispatchEvent(imeEsc); });
+  expect(screen.getByRole("dialog", { name: "选择项目" })).toBeTruthy();
+
+  // Normal Escape closes project menu and restores focus to trigger
+  fireEvent.keyDown(searchInput, { key: "Escape" });
+  expect(screen.queryByRole("dialog", { name: "选择项目" })).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+
+  // Now check execution-target-menu global Escape layering
+  const locTrigger = view.container.querySelector("button.composer-scope-location") as HTMLButtonElement;
+  const ext = screen.getByLabelText("External input");
+  fireEvent.click(locTrigger);
+  const targetMenu = await screen.findByTestId("execution-target-menu");
+
+  // External editable Escape must not close execution target menu
+  ext.focus();
+  fireEvent.keyDown(ext, { key: "Escape" });
+  expect(screen.getByTestId("execution-target-menu")).toBeTruthy();
+
+  // IME composing Escape ignored
+  locTrigger.focus();
+  fireEvent.keyDown(targetMenu, { key: "Escape", isComposing: true });
+  expect(screen.getByTestId("execution-target-menu")).toBeTruthy();
+
+  // Modal trap active -> Escape ignored
+  view.rerender(
+    <div onKeyDown={parentSpy}>
+      <input aria-label="External input" />
+      <ProjectScopePicker />
+      <ModalTrap />
+    </div>,
+  );
+  fireEvent.keyDown(targetMenu, { key: "Escape" });
+  expect(screen.getByTestId("execution-target-menu")).toBeTruthy();
+
+  // Without modal trap -> Escape closes and restores focus to location trigger
+  view.rerender(
+    <div onKeyDown={parentSpy}>
+      <input aria-label="External input" />
+      <ProjectScopePicker />
+    </div>,
+  );
+  locTrigger.focus();
+  const esc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+  act(() => { targetMenu.dispatchEvent(esc); });
+  expect(esc.defaultPrevented).toBe(true);
+  expect(screen.queryByTestId("execution-target-menu")).toBeNull();
+  expect(document.activeElement).toBe(locTrigger);
+});

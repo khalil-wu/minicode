@@ -33,7 +33,7 @@ import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import "pdfjs-dist/web/pdf_viewer.css";
 import "./PdfAttachmentPreview.css";
 import { withPreviewCacheBust } from "../lib/artifact-resource";
-import { isImeComposingEvent } from "../hooks/useFocusTrap";
+import { hasActiveFocusTrap, isImeComposingEvent } from "../hooks/useFocusTrap";
 import { SelectedTextOverlay } from "../chat/SelectedTextOverlay";
 import {
   addSelectionQuote,
@@ -563,6 +563,7 @@ function PdfPageAnnotationLayer({
   onEditClose,
   onEditSave,
   onDeleteItem,
+  onRegisterMarker,
 }: {
   pageNumber: number;
   pageElement: HTMLElement;
@@ -576,16 +577,18 @@ function PdfPageAnnotationLayer({
   onDraftCreate: (draft: PdfAnnotationDraft) => void;
   onDraftCancel: () => void;
   onDraftSubmit: (draft: PdfAnnotationDraft, comment: string) => Promise<void>;
-  onEditOpen: (id: string) => void;
-  onEditClose: () => void;
+  onEditOpen: (id: string, trigger?: HTMLElement | null) => void;
+  onEditClose: (options?: { deleted?: boolean }) => void;
   onEditSave: (id: string, comment: string) => void;
   onDeleteItem: (id: string) => void;
+  onRegisterMarker?: (id: string, element: HTMLElement | null) => void;
 }) {
   const [drag, setDrag] = useState<PdfDragState | null>(null);
   const [draftComment, setDraftComment] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [editBody, setEditBody] = useState("");
+  const editInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setDraftComment("");
@@ -600,6 +603,13 @@ function PdfPageAnnotationLayer({
     const target = items.find((item) => item.id === editingId);
     setEditBody(target?.comment ?? "");
   }, [editingId, items]);
+
+  useEffect(() => {
+    if (!editingId) return;
+    queueMicrotask(() => {
+      editInputRef.current?.focus({ preventScroll: true });
+    });
+  }, [editingId]);
 
   const clientToPagePoint = (clientX: number, clientY: number): { x: number; y: number } => {
     const rect = pageElement.getBoundingClientRect();
@@ -751,6 +761,7 @@ function PdfPageAnnotationLayer({
           return (
             <div
               key={item.id}
+              ref={(el) => onRegisterMarker?.(item.id, el)}
               data-pdf-annotation-ui="true"
               data-testid={`pdf-annotation-region-${item.id}`}
               data-highlighted={isHighlighted ? "true" : undefined}
@@ -768,13 +779,13 @@ function PdfPageAnnotationLayer({
               onMouseLeave={() => setHoveredId((prev) => (prev === item.id ? null : prev))}
               onClick={(event) => {
                 event.stopPropagation();
-                onEditOpen(item.id);
+                onEditOpen(item.id, event.currentTarget);
               }}
               onKeyDown={(event) => {
                 if (event.key === "Enter" || event.key === " ") {
                   event.preventDefault();
                   event.stopPropagation();
-                  onEditOpen(item.id);
+                  onEditOpen(item.id, event.currentTarget);
                 }
               }}
             >
@@ -786,6 +797,7 @@ function PdfPageAnnotationLayer({
           return (
             <button
               key={item.id}
+              ref={(el) => onRegisterMarker?.(item.id, el)}
               type="button"
               data-pdf-annotation-ui="true"
               data-testid={`pdf-annotation-marker-${item.id}`}
@@ -800,7 +812,7 @@ function PdfPageAnnotationLayer({
               onMouseLeave={() => setHoveredId((prev) => (prev === item.id ? null : prev))}
               onClick={(event) => {
                 event.stopPropagation();
-                onEditOpen(item.id);
+                onEditOpen(item.id, event.currentTarget);
               }}
             >
               {badgeLabel}
@@ -938,7 +950,7 @@ function PdfPageAnnotationLayer({
               aria-label={isEn ? "Delete annotation" : "删除批注"}
               onClick={() => {
                 onDeleteItem(editingItem.id);
-                onEditClose();
+                onEditClose({ deleted: true });
               }}
             >
               <Trash2 size={12} />
@@ -952,6 +964,7 @@ function PdfPageAnnotationLayer({
             />
           )}
           <input
+            ref={editInputRef}
             type="text"
             aria-label={isEn ? "Edit annotation comment" : "编辑批注内容"}
             value={editBody}
@@ -966,7 +979,7 @@ function PdfPageAnnotationLayer({
             }}
           />
           <div className="mc-pdf-annotation-popover-actions">
-            <button type="button" className="mc-pdf-scale" onClick={onEditClose}>
+            <button type="button" className="mc-pdf-scale" onClick={() => onEditClose()}>
               {isEn ? "Close" : "关闭"}
             </button>
             <button
@@ -1038,6 +1051,63 @@ export const PdfAttachmentPreview = ({
   const [annotationDraft, setAnnotationDraft] = useState<PdfAnnotationDraft | null>(null);
   const [editingAnnotationId, setEditingAnnotationId] = useState<string | null>(null);
   const [highlightedAnnotationId, setHighlightedAnnotationId] = useState<string | null>(null);
+  const annotationToggleRef = useRef<HTMLButtonElement | null>(null);
+  const annotationMarkerRefs = useRef<Map<string, HTMLElement>>(new Map());
+  const annotationReturnFocusRef = useRef<HTMLElement | null>(null);
+
+  const registerAnnotationMarker = useCallback((id: string, element: HTMLElement | null) => {
+    if (element) annotationMarkerRefs.current.set(id, element);
+    else annotationMarkerRefs.current.delete(id);
+  }, []);
+
+  const captureAnnotationReturnFocus = useCallback((trigger?: HTMLElement | null) => {
+    if (trigger?.isConnected && trigger !== document.body) {
+      annotationReturnFocusRef.current = trigger;
+      return;
+    }
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (active && active !== document.body && !active.closest(".mc-pdf-annotation-popover")) {
+      annotationReturnFocusRef.current = active;
+    } else if (annotationToggleRef.current?.isConnected) {
+      annotationReturnFocusRef.current = annotationToggleRef.current;
+    } else {
+      annotationReturnFocusRef.current = null;
+    }
+  }, []);
+
+  const restoreAnnotationFocus = useCallback((preferred?: HTMLElement | null) => {
+    const candidates = [preferred, annotationReturnFocusRef.current, annotationToggleRef.current, rootRef.current];
+    annotationReturnFocusRef.current = null;
+    queueMicrotask(() => {
+      for (const target of candidates) {
+        if (!target?.isConnected) continue;
+        if (target instanceof HTMLButtonElement && target.disabled) continue;
+        target.focus({ preventScroll: true });
+        return;
+      }
+    });
+  }, []);
+
+  const closeAnnotationDraft = useCallback(() => {
+    const preferred = annotationToggleRef.current?.isConnected && !annotationToggleRef.current.disabled
+      ? annotationToggleRef.current
+      : annotationReturnFocusRef.current;
+    setAnnotationDraft(null);
+    restoreAnnotationFocus(
+      annotationReturnFocusRef.current?.isConnected
+        && annotationReturnFocusRef.current !== rootRef.current
+        && !annotationReturnFocusRef.current.closest(".mc-pdf-annotation-popover")
+        ? annotationReturnFocusRef.current
+        : preferred,
+    );
+  }, [restoreAnnotationFocus]);
+
+  const closeAnnotationEdit = useCallback((options?: { deleted?: boolean }) => {
+    const currentId = editingAnnotationId;
+    const marker = !options?.deleted && currentId ? annotationMarkerRefs.current.get(currentId) ?? null : null;
+    setEditingAnnotationId(null);
+    restoreAnnotationFocus(options?.deleted ? annotationToggleRef.current : marker);
+  }, [editingAnnotationId, restoreAnnotationFocus]);
 
   // FE-003: PDF Full-text Find state
   const [findOpen, setFindOpen] = useState(false);
@@ -1761,9 +1831,9 @@ export const PdfAttachmentPreview = ({
         screenshotWidth: screenshot?.width,
         screenshotHeight: screenshot?.height,
       });
-      setAnnotationDraft(null);
+      closeAnnotationDraft();
     },
-    [nextAnnotationNumber, mountedPages, isEn, ownerKey, name, filePath],
+    [nextAnnotationNumber, mountedPages, isEn, ownerKey, name, filePath, closeAnnotationDraft],
   );
 
   const openLocalFind = () => {
@@ -1787,13 +1857,15 @@ export const PdfAttachmentPreview = ({
           openLocalFind();
           return;
         }
-        if (event.key === "Escape" && !event.defaultPrevented && !isImeComposingEvent(event)) {
+        if (event.key === "Escape" && !event.defaultPrevented && !isImeComposingEvent(event) && !hasActiveFocusTrap()) {
           if (annotationDraft) {
+            event.preventDefault();
             event.stopPropagation();
-            setAnnotationDraft(null);
+            closeAnnotationDraft();
           } else if (editingAnnotationId) {
+            event.preventDefault();
             event.stopPropagation();
-            setEditingAnnotationId(null);
+            closeAnnotationEdit();
           } else if (!externalFindControlled && findOpen) {
             event.stopPropagation();
             closePdfFind();
@@ -1855,6 +1927,7 @@ export const PdfAttachmentPreview = ({
 
         {annotationsEnabled && (
           <button
+            ref={annotationToggleRef}
             type="button"
             className="mc-pdf-icon-button"
             data-testid="pdf-annotation-mode-toggle"
@@ -2030,22 +2103,25 @@ export const PdfAttachmentPreview = ({
               highlightedId={highlightedAnnotationId}
               isEn={isEn}
               onDraftCreate={(nextDraft) => {
+                captureAnnotationReturnFocus(annotationToggleRef.current);
                 setEditingAnnotationId(null);
                 setAnnotationDraft(nextDraft);
               }}
-              onDraftCancel={() => setAnnotationDraft(null)}
+              onDraftCancel={closeAnnotationDraft}
               onDraftSubmit={handleSubmitPdfAnnotation}
-              onEditOpen={(id) => {
+              onEditOpen={(id, trigger) => {
+                captureAnnotationReturnFocus(trigger);
                 setAnnotationDraft(null);
                 setEditingAnnotationId(id);
               }}
-              onEditClose={() => setEditingAnnotationId(null)}
+              onEditClose={closeAnnotationEdit}
               onEditSave={(id, nextComment) => {
                 useSelectionQuoteStore.getState().updateComment(ownerKey, id, nextComment);
               }}
               onDeleteItem={(id) => {
                 removeSelectionQuote(ownerKey, id);
               }}
+              onRegisterMarker={registerAnnotationMarker}
             />,
             pageEl,
           );
