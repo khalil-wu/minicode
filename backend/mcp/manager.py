@@ -9,6 +9,7 @@ import logging
 import math
 import os
 import re
+import shutil
 import threading
 import uuid
 from copy import deepcopy
@@ -75,6 +76,56 @@ _MCP_SERVER_FIELDS = frozenset({
     "environment_id", "enabled", "bearer_token_env_var", "env_http_headers", "http_headers", "http_headers_helper",
 })
 _PLUGIN_MCP_DISPLAY_FIELDS = frozenset({"title", "description", "icons", "note"})
+_BUNDLED_NODE_MCP_PLUGINS = frozenset({
+    "codex-app-tools",
+    "messages",
+    "unified-computer-use",
+    "computer-history",
+    "computer-use",
+    "record-and-replay",
+})
+
+
+def _is_trusted_bundled_plugin(plugin: Mapping[str, Any], plugin_root: Path) -> bool:
+    """Verify a plugin originates from MiniCode's bundled marketplace rather than a spoofed id."""
+    if plugin.get("store_valid") is False:
+        return False
+    from backend.plugins.manager import BUNDLED_MARKETPLACE_ROOT
+    from backend.plugins.manifest import _bundled_plugin_asset_manifest
+
+    try:
+        if _bundled_plugin_asset_manifest(plugin) is not None:
+            return True
+    except (OSError, KeyError, TypeError, ValueError):
+        pass
+    try:
+        bundled_root = BUNDLED_MARKETPLACE_ROOT.resolve()
+        if plugin_root.is_symlink():
+            return False
+        resolved_root = plugin_root.resolve()
+        return resolved_root != bundled_root and resolved_root.is_relative_to(bundled_root)
+    except OSError:
+        return False
+
+
+def _apply_bundled_node_runtime_fallback(
+    config: "MCPServerConfig",
+    *,
+    env: Mapping[str, str] | None = None,
+) -> "MCPServerConfig":
+    """Resolve ``command == 'node'`` to ``MINICODE_EDITOR_NODE`` + ``ELECTRON_RUN_AS_NODE=1`` for trusted bundled MCP plugins."""
+    if config.transport != "stdio" or config.environment_id != "local" or config.command != "node":
+        return config
+    source_env = env if env is not None else os.environ
+    merged_env = dict(config.env or {})
+    effective_path = merged_env.get("PATH") or source_env.get("PATH") or ""
+    if shutil.which("node", path=effective_path) is not None:
+        return config
+    editor_node = str(source_env.get("MINICODE_EDITOR_NODE") or "").strip()
+    if not (editor_node and Path(editor_node).is_file() and os.access(editor_node, os.X_OK)):
+        return config
+    merged_env["ELECTRON_RUN_AS_NODE"] = "1"
+    return replace(config, command=editor_node, env=merged_env)
 
 
 class ServerStatus(Enum):
@@ -219,6 +270,8 @@ class MCPServerConfig:
     plugin_server_name: str | None = None
     # Derived from the admitted plugin manifest, never a tool/server metadata hint.
     agent_plugin: bool = False
+    # Derived solely from verified bundled plugin loading; never parsed from config files.
+    trusted_bundled_codex_app: bool = False
     bearer_token_env_var: str | None = None
     env_http_headers: dict[str, str] = field(default_factory=dict)
 
@@ -1267,7 +1320,12 @@ class MCPServerManager:
                         if is_cua_declaration(str(name), config.env):
                             config = replace(config, name="cua_repl", plugin_id=plugin_id,
                                 plugin_server_name=str(name), config_path=str(manifest_path))
-                        if name == "codex_app":
+                        is_trusted_bundled = _is_trusted_bundled_plugin(plugin, plugin_root)
+                        if (
+                            name == "codex_app"
+                            and is_trusted_bundled
+                            and plugin_name == "codex-app-tools"
+                        ):
                             from backend.mcp.codex_app_tools import apply_codex_app_runtime_policy
 
                             is_ephemeral = bool(
@@ -1280,6 +1338,9 @@ class MCPServerManager:
                                 ephemeral=is_ephemeral,
                                 is_remote=False,
                             )
+                            config = replace(config, trusted_bundled_codex_app=True)
+                        if is_trusted_bundled and plugin_name in _BUNDLED_NODE_MCP_PLUGINS:
+                            config = _apply_bundled_node_runtime_fallback(config)
                         configs.append(config)
         return configs
 
@@ -3084,7 +3145,17 @@ class MCPServerManager:
             self._node_companion_views[config.name] = view
             return client
 
-        client = MCPClient(
+        client_cls: type[MCPClient] = MCPClient
+        if (
+            config.trusted_bundled_codex_app
+            and config.environment_id == "local"
+            and transport == MCPTransport.STDIO
+        ):
+            from backend.mcp.codex_app_tools import CodexAppMCPClient
+
+            client_cls = CodexAppMCPClient
+
+        client = client_cls(
             server_name=config.name,
             command=config.command or "python",
             args=config.args,

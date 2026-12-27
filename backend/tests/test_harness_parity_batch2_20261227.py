@@ -280,16 +280,15 @@ async def test_realtime_callbacks_track_admissions_and_guard_idle_unload(tmp_pat
     runtime.active = False
     assert await service._unload_idle_thread(tid) is False
 
-    # Stop realtime: owner.realtime_runtime is cleared while admission remains tracked until settled.
+    # Stop realtime: Batch 3 RealtimeRuntime.aclose() cancels and drains adm_task,
+    # clears owner.realtime_runtime, removes adm_task from service._spawned_tasks,
+    # and schedules idle unload once drained.
     runtime.active = True
     await service.handle_thread_realtime_stop({"threadId": tid}, session)  # type: ignore[arg-type]
-    assert owner.realtime_runtime is None
-    assert adm_task in service._spawned_tasks
-
-    # Complete admission task: callback removes it from _spawned_tasks and schedules idle unload.
-    admission_gate.set()
-    await asyncio.gather(adm_task, return_exceptions=True)
     await asyncio.sleep(0)
+    assert owner.realtime_runtime is None
+    assert adm_task.done()
+    assert adm_task.cancelled()
     assert adm_task not in service._spawned_tasks
     assert tid in service._idle_unloads
 
