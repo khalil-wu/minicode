@@ -2019,14 +2019,36 @@ describe("ActivityCell", () => {
       view.rerender(<ActivityCell conversationId="conv-image-view" cell={makeImageCell([{ ...second }])} />);
       await waitFor(() => expect(screen.queryByRole("dialog", { name: "图片预览" })).toBeNull());
       const survivingSecondBtn = view.container.querySelector<HTMLButtonElement>("button.activity-cell-image-view-button")!;
+      expect(survivingSecondBtn).toBe(secondBtnRerendered);
       await waitFor(() => expect(document.activeElement).toBe(survivingSecondBtn));
       expect(readReactRef(survivingSecondBtn)).toBe(secondRefInitial);
 
       // Re-adding the removed entry allocates a fresh callback (confirming the old entry was pruned)
       view.rerender(<ActivityCell conversationId="conv-image-view" cell={makeImageCell([{ ...first }, { ...second }])} />);
       const [firstBtnReadded, secondBtnReadded] = [...view.container.querySelectorAll<HTMLButtonElement>("button.activity-cell-image-view-button")];
+      expect(secondBtnReadded).toBe(survivingSecondBtn);
       expect(readReactRef(secondBtnReadded)).toBe(secondRefInitial);
       expect(readReactRef(firstBtnReadded)).not.toBe(firstRefInitial);
+    });
+
+    it("keeps surviving sibling thumbnail DOM nodes mounted when an earlier entry is removed", async () => {
+      const first = makeImageRecord("first", { sourceUrl: imageSourceA });
+      const second = makeImageRecord("second", { sourceUrl: imageSourceA });
+      const third = makeImageRecord("third", { sourceUrl: imageSourceB });
+      const view = render(<ActivityCell conversationId="conv-image-view" cell={makeImageCell([first, second, third])} />);
+      await loadGallery(view.container);
+      const [, prevSecondBtn, prevThirdBtn] = [...view.container.querySelectorAll<HTMLButtonElement>("button.activity-cell-image-view-button")];
+      const prevSecondCard = prevSecondBtn.closest(".activity-cell-image-view-card");
+      const prevSecondImg = prevSecondBtn.querySelector("img")!;
+      expect(prevSecondImg.getAttribute("data-loaded")).toBe("true");
+
+      view.rerender(<ActivityCell conversationId="conv-image-view" cell={makeImageCell([second, third])} />);
+      const [nextSecondBtn, nextThirdBtn] = [...view.container.querySelectorAll<HTMLButtonElement>("button.activity-cell-image-view-button")];
+      expect(nextSecondBtn).toBe(prevSecondBtn);
+      expect(nextThirdBtn).toBe(prevThirdBtn);
+      expect(nextSecondBtn.closest(".activity-cell-image-view-card")).toBe(prevSecondCard);
+      expect(nextSecondBtn.querySelector("img")).toBe(prevSecondImg);
+      expect(prevSecondImg.getAttribute("data-loaded")).toBe("true");
     });
 
     it("keeps a user's closed choice across source changes, a late running record, its completion, and a remount", async () => {
