@@ -2316,3 +2316,126 @@ test("visualization onBeforeRequest and subframe navigation allow private LAN on
   assert.equal(localNetRestricted.isSubframeBlocked("will-frame-navigate", "http://192.168.1.50/embed"), false);
   assert.equal(localNetRestricted.isSubframeBlocked("will-frame-navigate", "http://192.168.1.51/embed"), true);
 });
+
+test("widget-runtime buildDocumentCsp allows private LAN connectDomains strictly opt-in while keeping loopback, metadata, non-connect directives, and standard sandboxes blocked", async t => {
+  const { JSDOM } = require("jsdom");
+  const widgetRuntime = require("./visualization-sandbox/widget-runtime");
+
+  const privateLanDomains = [
+    "http://10.0.0.8:8080",
+    "http://100.64.0.5:8080",
+    "http://172.16.0.12:3000",
+    "http://192.168.1.50:8080",
+    "ws://192.168.1.50:8081",
+    "http://printer.local:631",
+    "http://api.internal:9000",
+    "http://nas.lan:5000",
+    "http://router.home.arpa",
+    "http://[fd00::1]:8080",
+    "http://[::ffff:192.168.1.5]:3000",
+  ];
+  const alwaysBlockedDomains = [
+    "http://127.0.0.1:8080",
+    "http://0.0.0.0:8080",
+    "http://localhost:3000",
+    "http://localhost.:3000",
+    "http://foo.localhost:3000",
+    "http://localhost.localdomain:3000",
+    "http://[::1]:8080",
+    "http://[::]:8080",
+    "http://[::ffff:127.0.0.1]:8080",
+    "http://[::ffff:7f00:1]:8080",
+    "http://[::ffff:169.254.169.254]",
+    "http://169.254.169.254/latest/meta-data",
+    "http://192.0.2.1",
+    "http://224.0.0.1",
+  ];
+
+  // 1) Default-deny when allowPrivateNetwork is omitted or false.
+  for (const opts of [undefined, {}, { allowPrivateNetwork: false }]) {
+    const csp = widgetRuntime.buildDocumentCsp({
+      connectDomains: [...privateLanDomains, ...alwaysBlockedDomains, "https://api.example.com"],
+      includeDefaultDomains: false,
+    }, opts);
+    assert.match(csp, /connect-src blob: data: https:\/\/api\.example\.com/);
+    for (const host of privateLanDomains) {
+      assert.equal(csp.includes(host), false, `default CSP must strip private LAN ${host}`);
+    }
+    for (const host of alwaysBlockedDomains) {
+      assert.equal(csp.includes(host), false, `default CSP must strip blocked ${host}`);
+    }
+  }
+
+  // 2) Opt-in allowPrivateNetwork: true allows private LAN in connectDomains ONLY.
+  const optInCsp = widgetRuntime.buildDocumentCsp({
+    resourceDomains: ["http://192.168.1.50:8080", "https://cdn.example.com"],
+    frameDomains: ["http://192.168.1.50:8080", "https://embed.example.com"],
+    baseUriDomains: ["http://192.168.1.50:8080"],
+    connectDomains: [...privateLanDomains, ...alwaysBlockedDomains, "https://api.example.com"],
+    includeDefaultDomains: false,
+  }, { allowPrivateNetwork: true });
+
+  const directives = Object.fromEntries(optInCsp.split("; ").map(part => {
+    const idx = part.indexOf(" ");
+    return [part.slice(0, idx), part.slice(idx + 1)];
+  }));
+  for (const host of privateLanDomains) {
+    assert.equal(directives["connect-src"].includes(host), true, `opt-in connect-src must allow ${host}`);
+    assert.equal(directives["script-src"].includes(host), false, `opt-in script-src must still block ${host}`);
+    assert.equal(directives["frame-src"].includes(host), false, `opt-in frame-src must still block ${host}`);
+    assert.equal(directives["base-uri"].includes(host), false, `opt-in base-uri must still block ${host}`);
+  }
+  for (const host of alwaysBlockedDomains) {
+    assert.equal(directives["connect-src"].includes(host), false, `opt-in connect-src must still block ${host}`);
+  }
+  assert.equal(directives["connect-src"].includes("https://api.example.com"), true);
+  assert.equal(directives["script-src"].includes("https://cdn.example.com"), true);
+  assert.equal(directives["frame-src"].includes("https://embed.example.com"), true);
+
+  // 3) Offline mode overrides allowPrivateNetwork: true.
+  const offlineOptIn = widgetRuntime.buildDocumentCsp({
+    connectDomains: ["http://192.168.1.50:8080", "https://api.example.com"],
+    includeDefaultDomains: false,
+  }, { disableNetwork: true, allowPrivateNetwork: true });
+  assert.equal(offlineOptIn.includes("192.168.1.50"), false);
+  assert.equal(offlineOptIn.includes("api.example.com"), false);
+
+  // 4) runtime.run() fails closed unless BOTH payload.allowPrivateNetwork === true AND location.hash matches local-network-visualization-<16hex>.
+  const runAndReadConnectSrc = (hash, payloadExtras = {}) => {
+    const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+      url: `https://viz-lan-check.test/${hash}`,
+    });
+    const hostMessages = new EventTarget();
+    const rt = widgetRuntime.create({
+      document: dom.window.document,
+      DOMParser: dom.window.DOMParser,
+      location: dom.window.location,
+      crypto: { randomUUID: () => "run-lan-1" },
+      addEventListener: hostMessages.addEventListener.bind(hostMessages),
+      removeEventListener: hostMessages.removeEventListener.bind(hostMessages),
+    }, async () => undefined);
+    t.after(() => { rt.dispose(); dom.window.close(); });
+    rt.run({
+      html: "<section>LAN</section>",
+      widgetId: "w-lan",
+      csp: { connectDomains: ["http://192.168.1.50:8080", "http://127.0.0.1:8080"], includeDefaultDomains: false },
+      ...payloadExtras,
+    });
+    const frame = dom.window.document.querySelector("iframe");
+    const authored = new dom.window.DOMParser().parseFromString(frame.srcdoc, "text/html");
+    return authored.querySelector('meta[http-equiv="Content-Security-Policy"]').content;
+  };
+
+  const standardCsp = runAndReadConnectSrc("#initId=i1&sandboxId=visualization-0123456789abcdef", { allowPrivateNetwork: true });
+  assert.equal(standardCsp.includes("192.168.1.50"), false, "standard visualization-* must deny private LAN even if payload requests it");
+
+  const missingHashCsp = runAndReadConnectSrc("", { allowPrivateNetwork: true });
+  assert.equal(missingHashCsp.includes("192.168.1.50"), false, "missing sandboxId hash must deny private LAN");
+
+  const localNoOptInCsp = runAndReadConnectSrc("#initId=i2&sandboxId=local-network-visualization-0123456789abcdef");
+  assert.equal(localNoOptInCsp.includes("192.168.1.50"), false, "local-network-visualization-* must deny private LAN without explicit payload.allowPrivateNetwork");
+
+  const localOptInCsp = runAndReadConnectSrc("#initId=i3&sandboxId=local-network-visualization-0123456789abcdef", { allowPrivateNetwork: true });
+  assert.equal(localOptInCsp.includes("http://192.168.1.50:8080"), true, "local-network-visualization-* with explicit opt-in allows private LAN");
+  assert.equal(localOptInCsp.includes("127.0.0.1"), false, "local-network-visualization-* with explicit opt-in still blocks loopback");
+});

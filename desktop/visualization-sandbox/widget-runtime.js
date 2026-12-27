@@ -6,15 +6,19 @@
     "https://esm.sh", "https://fonts.bunny.net", "https://fonts.googleapis.com",
     "https://fonts.gstatic.com", "https://unpkg.com"];
 
-  function isBlockedIpv4Octets(a, b) {
+  function isAlwaysBlockedIpv4Octets(a, b) {
     return a === 127
       || a === 0
-      || a === 10
-      || (a === 100 && b >= 64 && b <= 127)
       || (a === 169 && b === 254)
-      || (a === 172 && b >= 16 && b <= 31)
-      || (a === 192 && (b === 0 || b === 168))
+      || (a === 192 && b === 0)
       || a >= 224;
+  }
+
+  function isPrivateLanIpv4Octets(a, b) {
+    return a === 10
+      || (a === 100 && b >= 64 && b <= 127)
+      || (a === 172 && b >= 16 && b <= 31)
+      || (a === 192 && b === 168);
   }
 
   function extractIpv4FromMappedIpv6(host) {
@@ -37,22 +41,30 @@
     return "invalid";
   }
 
-  function isBlockedLocalCspHost(source) {
+  function isBlockedLocalCspHost(source, { allowPrivateNetwork = false } = {}) {
     try {
       const parsed = new URL(source);
       const host = String(parsed.hostname || "").replace(/^\[|\]$/g, "").replace(/\.+$/, "").toLowerCase();
       if (!host) return true;
+      // Loopback is always blocked even for opt-in local-network-visualization-* sandboxes.
       if (host === "localhost" || host === "localhost.localdomain" || host.endsWith(".localhost") || host === "0.0.0.0") return true;
-      if (host === "::1" || host === "::" || host.startsWith("fc") || host.startsWith("fd") || /^fe[89ab]/.test(host)) return true;
+      if (host === "::1" || host === "::") return true;
       const mappedV4 = extractIpv4FromMappedIpv6(host);
       if (mappedV4 === "invalid") return true;
       if (Array.isArray(mappedV4)) {
-        return isBlockedIpv4Octets(mappedV4[0], mappedV4[1]);
+        if (isAlwaysBlockedIpv4Octets(mappedV4[0], mappedV4[1])) return true;
+        return !allowPrivateNetwork && isPrivateLanIpv4Octets(mappedV4[0], mappedV4[1]);
       }
-      if (host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".lan") || host.endsWith(".home.arpa")) return true;
+      if (host.startsWith("fc") || host.startsWith("fd") || /^fe[89ab]/.test(host)) {
+        return !allowPrivateNetwork;
+      }
+      if (host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".lan") || host.endsWith(".home.arpa")) {
+        return !allowPrivateNetwork;
+      }
       const parts = host.split(".").map(Number);
       if (parts.length === 4 && parts.every(n => Number.isInteger(n) && n >= 0 && n <= 255)) {
-        return isBlockedIpv4Octets(parts[0], parts[1]);
+        if (isAlwaysBlockedIpv4Octets(parts[0], parts[1])) return true;
+        return !allowPrivateNetwork && isPrivateLanIpv4Octets(parts[0], parts[1]);
       }
       return false;
     } catch {
@@ -60,7 +72,7 @@
     }
   }
 
-  function sanitizeCspSources(sources, { allowNetwork = true } = {}) {
+  function sanitizeCspSources(sources, { allowNetwork = true, allowPrivateNetwork = false } = {}) {
     const out = [];
     const seen = new Set();
     for (const raw of Array.isArray(sources) ? sources : []) {
@@ -72,19 +84,20 @@
         continue;
       }
       if (!allowNetwork) continue;
-      if (/^(?:https?|wss?):\/\/[^\s;,'"]+$/i.test(trimmed) && !isBlockedLocalCspHost(trimmed)) {
+      if (/^(?:https?|wss?):\/\/[^\s;,'"]+$/i.test(trimmed) && !isBlockedLocalCspHost(trimmed, { allowPrivateNetwork })) {
         if (!seen.has(trimmed)) { seen.add(trimmed); out.push(trimmed); }
       }
     }
     return out;
   }
 
-  function buildDocumentCsp(csp, { disableNetworkRequests = false, disableNetwork = false } = {}) {
+  function buildDocumentCsp(csp, { disableNetworkRequests = false, disableNetwork = false, allowPrivateNetwork = false } = {}) {
     const blockNetwork = disableNetworkRequests === true
       || disableNetwork === true
       || csp?.disableNetworkRequests === true
       || csp?.disableNetwork === true;
     const allowNetwork = !blockNetwork;
+    const allowPrivateConnect = allowNetwork && allowPrivateNetwork === true;
     const hasCustomCsp = csp && typeof csp === "object";
     const includeDefaults = !hasCustomCsp || csp.includeDefaultDomains !== false;
     const baseResourceSources = hasCustomCsp && Array.isArray(csp.resourceDomains)
@@ -93,7 +106,7 @@
     const resourceSources = sanitizeCspSources(["blob:", "data:", ...baseResourceSources], { allowNetwork });
     const connectSources = sanitizeCspSources(
       hasCustomCsp && Array.isArray(csp.connectDomains) ? ["blob:", "data:", ...csp.connectDomains] : ["blob:", "data:"],
-      { allowNetwork },
+      { allowNetwork, allowPrivateNetwork: allowPrivateConnect },
     );
     const frameSources = sanitizeCspSources(
       hasCustomCsp && Array.isArray(csp.frameDomains) ? csp.frameDomains : [],
@@ -363,9 +376,16 @@
       const document = new target.DOMParser().parseFromString(payload.html, "text/html");
       const meta = document.createElement("meta");
       meta.httpEquiv = "Content-Security-Policy";
+      let isLocalNetworkSandbox = false;
+      try {
+        const hash = typeof target.location?.hash === "string" ? target.location.hash.replace(/^#/, "") : "";
+        const sandboxId = new URLSearchParams(hash).get("sandboxId") || "";
+        isLocalNetworkSandbox = /^local-network-visualization-[0-9a-f]{16}$/.test(sandboxId);
+      } catch {}
       meta.content = buildDocumentCsp(payload.csp, {
         disableNetworkRequests: payload.disableNetworkRequests === true,
         disableNetwork: payload.disableNetwork === true,
+        allowPrivateNetwork: payload.allowPrivateNetwork === true && isLocalNetworkSandbox,
       });
       const script = document.createElement("script");
       script.textContent = `(${installWidgetSdk.toString()})(${JSON.stringify({
