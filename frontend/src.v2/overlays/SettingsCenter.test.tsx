@@ -3562,6 +3562,40 @@ describe("SettingsCenter reasoning effort visibility", () => {
     const popover = document.querySelector<HTMLElement>('.mc-select-popover[data-settings-select="true"]')!;
     expect(popover).toBeTruthy();
   });
+
+  it("uses outer ring fallback in light mode and inset ring fallback in dark mode for generic settings select menus", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const styleEl = document.createElement("style");
+    styleEl.textContent = readFileSync(resolve(process.cwd(), "src.v2/overlays/SettingsCenter.css"), "utf8");
+    document.head.appendChild(styleEl);
+    const prevTheme = document.documentElement.getAttribute("data-theme");
+    try {
+      render(<SettingsCenter />);
+      const trigger = await screen.findByRole("button", { name: /^发送消息，当前：/ });
+      fireEvent.click(trigger);
+      const popover = document.querySelector<HTMLElement>('.mc-select-popover[data-settings-select="true"]')!;
+      expect(popover).toBeTruthy();
+
+      document.documentElement.setAttribute("data-theme", "light");
+      const lightBoxShadow = getComputedStyle(popover).getPropertyValue("box-shadow").trim();
+      expect(lightBoxShadow).toMatch(/^var\(--settings-menu-shadow,\s*0 0 0 \.5px .+,\s*0 8px 16px -4px rgb\(0 0 0 \/ 12%\)\)$/);
+      expect(lightBoxShadow).not.toContain("inset");
+
+      document.documentElement.setAttribute("data-theme", "dark");
+      const darkBoxShadow = getComputedStyle(popover).getPropertyValue("box-shadow").trim();
+      expect(darkBoxShadow).toMatch(/^var\(--settings-menu-shadow,\s*inset 0 0 0 \.5px .+,\s*0 8px 16px -4px rgb\(0 0 0 \/ 12%\)\)$/);
+
+      // Ensure explicit --settings-menu-shadow takes precedence over the fallback in dark mode.
+      popover.style.setProperty("--settings-menu-shadow", "0 2px 4px rgb(0 0 0 / 20%)");
+      expect(getComputedStyle(popover).getPropertyValue("--settings-menu-shadow").trim()).toBe("0 2px 4px rgb(0 0 0 / 20%)");
+      expect(getComputedStyle(popover).getPropertyValue("box-shadow").trim()).toMatch(/^var\(--settings-menu-shadow,\s*inset /);
+    } finally {
+      if (prevTheme === null) document.documentElement.removeAttribute("data-theme");
+      else document.documentElement.setAttribute("data-theme", prevTheme);
+      styleEl.remove();
+    }
+  });
 });
 
 

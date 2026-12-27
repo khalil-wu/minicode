@@ -400,13 +400,18 @@ html[data-reduced-motion="false"] .settings-storage-review {
 }
 .settings-storage-review-close:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 0; }
 
-/* MrQ5 radio menus reserve the trailing check slot for every option. */
+/* MrQ5 radio menus reserve the trailing check slot for every option.
+   webview.asar v26.1218.51550: c1686baad7bb.css@92936,102504,256880,38154 paints a
+   single .5px ring (inset in dark mode) plus --shadow-xl. */
 .mc-select-popover.settings-storage-review-menu[data-settings-select="true"] {
   --review-menu-ring: 0 0 0 .5px color-mix(in oklab, var(--codex-base-ink) 8%, transparent);
   margin: 1px;
   padding: 6px;
   background: color-mix(in oklab, var(--codex-base-surface) 90%, transparent);
-  box-shadow: var(--review-menu-ring), var(--review-menu-ring), 0 8px 16px -4px #0000001f;
+  box-shadow: var(--review-menu-ring), 0 8px 16px -4px #0000001f;
+}
+:where([data-theme="dark"]) .mc-select-popover.settings-storage-review-menu[data-settings-select="true"] {
+  box-shadow: inset var(--review-menu-ring), 0 8px 16px -4px #0000001f;
 }
 .settings-storage-review-menu .mc-select-option-label { font-weight: var(--fw-medium); }
 .settings-storage-review-menu.mc-select-popover[data-settings-select="true"] .mc-select-check {
