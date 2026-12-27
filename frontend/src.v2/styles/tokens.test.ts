@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, it } from "vitest";
 
-it("aligns --codex-shadow-md, --codex-shadow-card, --codex-shadow-xl, and --codex-shadow-viewer-surface to upstream a22ebfba2edf.css / c1686baad7bb.css across root, dark, and light themes", () => {
+it("aligns --codex-shadow-md, --codex-shadow-lg, --codex-shadow-card, --codex-shadow-xl, and --codex-shadow-viewer-surface to upstream a22ebfba2edf.css / c1686baad7bb.css across root, dark, and light themes", () => {
   const tokensCss = readFileSync(resolve(__dirname, "./tokens.css"), "utf8");
   const styleEl = document.createElement("style");
   styleEl.textContent = tokensCss;
@@ -12,11 +12,13 @@ it("aligns --codex-shadow-md, --codex-shadow-card, --codex-shadow-xl, and --code
     const assertShadows = () => {
       const style = getComputedStyle(document.documentElement);
       expect(style.getPropertyValue("--codex-shadow-md").trim()).toBe("0px 2px 4px -1px #00000014");
+      expect(style.getPropertyValue("--codex-shadow-lg").trim()).toBe("0px 4px 8px -2px #0000001a");
       expect(style.getPropertyValue("--codex-shadow-card").trim()).toBe("0px 4px 16px 0px #0000000d");
       expect(style.getPropertyValue("--codex-shadow-xl").trim()).toBe("0px 8px 16px -4px #0000001f");
       expect(style.getPropertyValue("--codex-shadow-viewer-surface").trim().replace(/\s*,\s*/g, ", ")).toBe(
-        "0 0 0 var(--hairline-width) var(--codex-border-default), var(--codex-shadow-card)",
+        "0 0 0 1px var(--codex-border-subtle), var(--codex-shadow-card)",
       );
+      expect(style.getPropertyValue("--hairline-width").trim()).toBe("1px");
     };
 
     document.documentElement.removeAttribute("data-theme");
@@ -29,6 +31,43 @@ it("aligns --codex-shadow-md, --codex-shadow-card, --codex-shadow-xl, and --code
     assertShadows();
   } finally {
     document.documentElement.removeAttribute("data-theme");
+    styleEl.remove();
+  }
+});
+
+it("keeps --hairline-width DPR-adaptive (1px base, 0.5px at 2dppx) while --codex-shadow-viewer-surface stays fixed at 1px", async () => {
+  const postcss = (await import("postcss")).default;
+  const tokensCss = readFileSync(resolve(__dirname, "./tokens.css"), "utf8");
+  const root = postcss.parse(tokensCss);
+  const hairlineDecls: Array<{ context: string; value: string }> = [];
+  root.walkDecls("--hairline-width", (decl) => {
+    const parentRule = decl.parent;
+    const grandparent = parentRule?.parent;
+    const context =
+      grandparent?.type === "atrule"
+        ? `@${grandparent.name} ${grandparent.params}`
+        : parentRule?.type === "rule"
+          ? parentRule.selector
+          : "unknown";
+    hairlineDecls.push({ context: context.replace(/\s+/g, " ").trim(), value: decl.value.trim() });
+  });
+  expect(hairlineDecls).toEqual([
+    { context: ":root", value: "1px" },
+    { context: "@media (-webkit-min-device-pixel-ratio: 2), (min-resolution: 2dppx)", value: "0.5px" },
+  ]);
+
+  const styleEl = document.createElement("style");
+  styleEl.textContent = tokensCss;
+  document.head.appendChild(styleEl);
+  try {
+    document.documentElement.style.setProperty("--hairline-width", "0.5px");
+    const viewerShadow = getComputedStyle(document.documentElement)
+      .getPropertyValue("--codex-shadow-viewer-surface")
+      .trim()
+      .replace(/\s*,\s*/g, ", ");
+    expect(viewerShadow).toBe("0 0 0 1px var(--codex-border-subtle), var(--codex-shadow-card)");
+  } finally {
+    document.documentElement.style.removeProperty("--hairline-width");
     styleEl.remove();
   }
 });

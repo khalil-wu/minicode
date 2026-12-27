@@ -2730,4 +2730,53 @@ describe("Source ordinary Diff annotations", () => {
     }
   });
 
+  it("aligns .mc-diff-git-actions shadow and hairline ring to upstream 414607.fecd302754.js (shadow-lg ring-[0.5px] ring-border)", () => {
+    const { readFileSync } = require("node:fs") as typeof import("node:fs");
+    const { resolve } = require("node:path") as typeof import("node:path");
+    const tokensCss = readFileSync(resolve(__dirname, "../styles/tokens.css"), "utf8");
+    const diffCss = readFileSync(resolve(__dirname, "./DiffPanel.css"), "utf8");
+    const styleEl = document.createElement("style");
+    styleEl.textContent = `${tokensCss}\n${diffCss}`;
+    document.head.appendChild(styleEl);
+    const actions = document.createElement("div");
+    actions.className = "mc-diff-git-actions";
+    document.body.appendChild(actions);
+    const rootStyle = document.documentElement.style;
+    const prevTheme = document.documentElement.getAttribute("data-theme");
+    const prevBorder = rootStyle.getPropertyValue("--codex-border-default");
+    const prevShadow = rootStyle.getPropertyValue("--codex-shadow-lg");
+    rootStyle.removeProperty("--codex-border-default");
+    rootStyle.removeProperty("--codex-shadow-lg");
+    try {
+      const check = (expectedBorder: string) => {
+        const computed = getComputedStyle(actions);
+        expect(computed.boxShadow.replace(/\s*,\s*/g, ", ")).toBe(
+          "0 0 0 0.5px var(--codex-border-default), var(--codex-shadow-lg)",
+        );
+        expect(computed.getPropertyValue("--codex-shadow-lg").trim()).toBe("0px 4px 8px -2px #0000001a");
+        expect(computed.getPropertyValue("--codex-border-default").trim().replace(/\s*,\s*/g, ", ")).toBe(
+          expectedBorder,
+        );
+      };
+
+      document.documentElement.removeAttribute("data-theme");
+      check("rgba(255, 255, 255, 0.084)");
+
+      document.documentElement.setAttribute("data-theme", "dark");
+      check("rgba(255, 255, 255, 0.084)");
+
+      document.documentElement.setAttribute("data-theme", "light");
+      check("rgba(26, 28, 31, 0.078)");
+    } finally {
+      if (prevBorder) rootStyle.setProperty("--codex-border-default", prevBorder);
+      else rootStyle.removeProperty("--codex-border-default");
+      if (prevShadow) rootStyle.setProperty("--codex-shadow-lg", prevShadow);
+      else rootStyle.removeProperty("--codex-shadow-lg");
+      if (prevTheme === null) document.documentElement.removeAttribute("data-theme");
+      else document.documentElement.setAttribute("data-theme", prevTheme);
+      actions.remove();
+      styleEl.remove();
+    }
+  });
+
 });
