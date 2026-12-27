@@ -291,7 +291,7 @@ describe("MarkdownRenderer", () => {
     } finally {
       fetch.mockRestore();
       copy.mockRestore();
-      useAppStore.setState({ workingDirectory, conversations });
+      act(() => useAppStore.setState({ workingDirectory, conversations }));
     }
   });
 
@@ -437,7 +437,7 @@ describe("MarkdownRenderer", () => {
     style.setProperty("--text-secondary", "oklch(43% .006 250)");
     vi.mocked(mermaid.render).mockResolvedValueOnce({ svg });
     const previousRenders = vi.mocked(mermaid.render).mock.calls.length;
-    useAppStore.setState({ resolvedTheme: "light" });
+    act(() => useAppStore.setState({ resolvedTheme: "light" }));
     await waitFor(() => expect(vi.mocked(mermaid.render).mock.calls.length).toBeGreaterThan(previousRenders));
     for (const key of ['textColor', 'primaryTextColor', 'lineColor']) {
       expect(vi.mocked(mermaid.initialize).mock.calls.at(-1)![0]!.themeVariables![key]).toMatch(/^#[0-9a-f]{6}$/i);
@@ -924,6 +924,7 @@ describe("MarkdownRenderer", () => {
       expect(view.container.querySelector(".md-mermaid-controls")).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "复制代码" }));
       expect(copy).toHaveBeenCalled();
+      expect(await screen.findByRole("button", { name: "已复制" })).toBeTruthy();
     } finally { copy.mockRestore(); }
   });
 
@@ -1350,10 +1351,10 @@ describe("MarkdownRenderer", () => {
         { line: undefined, column: undefined },
       );
     } finally {
-      useAppStore.setState({
+      act(() => useAppStore.setState({
         openEditorFile: originalOpenEditorFile,
         workingDirectory: originalWorkingDirectory,
-      });
+      }));
     }
   });
 
@@ -1383,10 +1384,10 @@ describe("MarkdownRenderer", () => {
         { line: undefined, column: undefined },
       );
     } finally {
-      useAppStore.setState({
+      act(() => useAppStore.setState({
         openEditorFile: originalOpenEditorFile,
         workingDirectory: originalWorkingDirectory,
-      });
+      }));
     }
   });
 
@@ -1413,10 +1414,10 @@ describe("MarkdownRenderer", () => {
       expect(requestFileTreeReveal).toHaveBeenCalledWith("C:/Desktop/MiniCode/backend", "folder");
       expect(document.querySelector('a[href*="backend"]')).toBeNull();
     } finally {
-      useAppStore.setState({
+      act(() => useAppStore.setState({
         requestFileTreeReveal: originalRequestFileTreeReveal,
         workingDirectory: originalWorkingDirectory,
-      });
+      }));
     }
   });
 
@@ -1470,11 +1471,11 @@ describe("MarkdownRenderer", () => {
       );
       expect(requestFileTreeReveal).not.toHaveBeenCalled();
     } finally {
-      useAppStore.setState({
+      act(() => useAppStore.setState({
         workingDirectory: original.workingDirectory,
         openEditorFile: original.openEditorFile,
         requestFileTreeReveal: original.requestFileTreeReveal,
-      });
+      }));
     }
   });
 
@@ -1504,7 +1505,7 @@ describe("MarkdownRenderer", () => {
       fireEvent.click(screen.getByText("在资源管理器中显示"));
       expect(revealPathMock).toHaveBeenCalledWith("C:/Desktop/MiniCode/outputs/report.pdf");
     } finally {
-      useAppStore.setState({ workingDirectory: originalWorkingDirectory });
+      act(() => useAppStore.setState({ workingDirectory: originalWorkingDirectory }));
     }
   });
 
@@ -1559,7 +1560,7 @@ describe("MarkdownRenderer", () => {
       fireEvent.click(chip);
       expect(openPathMock).toHaveBeenCalledWith(path);
     } finally {
-      useAppStore.setState({ workingDirectory: originalWorkingDirectory });
+      act(() => useAppStore.setState({ workingDirectory: originalWorkingDirectory }));
     }
   });
 
@@ -1885,7 +1886,7 @@ describe("MarkdownRenderer", () => {
     const { rerender } = render(<MarkdownRenderer content={"![chart](https://assets.example/a.png)"} />);
     expect(screen.getByRole("img", { name: "chart" })).toBeTruthy();
 
-    useAppStore.setState({ remoteImagePolicy: "block" });
+    act(() => useAppStore.setState({ remoteImagePolicy: "block" }));
     rerender(<MarkdownRenderer content={"![chart](https://assets.example/a.png)"} />);
     expect(screen.queryByRole("img", { name: "chart" })).toBeNull();
     expect(screen.getByText("设置中已禁止加载远程图片。")).toBeTruthy();
@@ -1986,7 +1987,7 @@ describe("MarkdownRenderer", () => {
       expect(src).toContain("/api/workspace/raw");
       expect(src).toContain("path=tmp%2Fshot.png");
     } finally {
-      useAppStore.setState({ workingDirectory: originalWorkingDirectory });
+      act(() => useAppStore.setState({ workingDirectory: originalWorkingDirectory }));
     }
   });
 
@@ -2002,7 +2003,7 @@ describe("MarkdownRenderer", () => {
       expect(src).toContain("/api/workspace/raw");
       expect(src).toContain("path=assets%2Fshot.png");
     } finally {
-      useAppStore.setState({ workingDirectory: originalWorkingDirectory });
+      act(() => useAppStore.setState({ workingDirectory: originalWorkingDirectory }));
     }
   });
 
@@ -2018,7 +2019,7 @@ describe("MarkdownRenderer", () => {
       expect(placeholder.getAttribute("src")).toBeNull();
       expect(document.querySelector("img")).toBeNull();
     } finally {
-      useAppStore.setState({ workingDirectory: originalWorkingDirectory });
+      act(() => useAppStore.setState({ workingDirectory: originalWorkingDirectory }));
     }
   });
 
@@ -2034,7 +2035,7 @@ describe("MarkdownRenderer", () => {
       expect(placeholder.getAttribute("src")).toBeNull();
       expect(document.querySelector("img")).toBeNull();
     } finally {
-      useAppStore.setState({ workingDirectory: originalWorkingDirectory });
+      act(() => useAppStore.setState({ workingDirectory: originalWorkingDirectory }));
     }
   });
 
@@ -2697,7 +2698,7 @@ describe("MarkdownRenderer", () => {
       expect(src).toContain("path=docs%2Fimages%2Fdiagram.png");
       expect(screen.queryByRole("button", { name: "加载图片" })).toBeNull();
     } finally {
-      useAppStore.setState({ workingDirectory: originalWorkingDirectory });
+      act(() => useAppStore.setState({ workingDirectory: originalWorkingDirectory }));
     }
   });
 
