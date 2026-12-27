@@ -17,6 +17,7 @@ from backend.hooks.manager import HookManager
 from backend.services import hook_settings_service as hooks
 from backend.services import local_environment_settings as environments
 from backend.services import worktree_settings_service as worktrees
+from backend.workspace import trust as workspace_trust
 
 
 def test_project_environment_listing_discovers_files_once_and_observes_the_next_edit(tmp_path, monkeypatch):
@@ -25,7 +26,7 @@ def test_project_environment_listing_discovers_files_once_and_observes_the_next_
     document.parent.mkdir(parents=True)
     document.write_text('version = 1\nname = "First"\n[setup]\nscript = "echo setup"\n')
     monkeypatch.setattr(environments, "SELECTIONS_FILE", tmp_path / "selections.json")
-    monkeypatch.setattr(environments_api, "is_workspace_trusted", lambda _root: True)
+    monkeypatch.setattr(workspace_trust, "is_workspace_trusted", lambda _root: True)
     original = environments.discover_environments
     calls = []
     def discover(*args, **kwargs):
