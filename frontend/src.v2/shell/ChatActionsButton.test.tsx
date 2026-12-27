@@ -65,7 +65,7 @@ it.each([false, true])("sends the real header pin operation for pinned=%s and wa
 it("updates an open menu from the same owner's pin inventory without repeating its automation lookup", async () => {
   useAppStore.setState({ isStreaming: false, draft: "Keep the pin projection draft", conversationInventoryInstanceId: null, conversationInventoryRevision: 0 });
   render(<ChatActionsButton />); open();
-  await screen.findByRole("menuitem", { name: "添加定时任务…" });
+  await screen.findByRole("menuitem", { name: "添加计划任务…" });
   expect(mocks.inventory).toHaveBeenCalledTimes(1);
   act(() => handleSessionEvent({ type: "conversation.list", conversation_id: "A", active_conversation_id: "A",
     inventory_instance_id: "b".repeat(32), inventory_revision: 1, conversations: [
@@ -226,7 +226,7 @@ it("shows the real scheduled-task lookup state and retains the original lookup e
 it("opens a new heartbeat editor in the right panel for the captured chat", async () => {
   useAppStore.setState({ isStreaming: false, draft: "Keep the original main draft", settingsOpen: false });
   render(<ChatActionsButton />); open();
-  fireEvent.click(await screen.findByRole("menuitem", { name: "添加定时任务…" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "添加计划任务…" }));
   expect(useAppStore.getState()).toMatchObject({ conversationId: "A", workingDirectory: "C:/A", settingsOpen: false,
     rightPanelOpen: true, rightStackTab: "automation:draft:A", draft: "Keep the original main draft" });
 });
@@ -235,7 +235,7 @@ it("disables a new scheduled task for an actual in-progress turn and can still e
   useAppStore.setState({ messages: [{ id: "active-turn", role: "assistant", content: "Working", timestamp: 1,
     turnId: "turn-A", isStreaming: true }] });
   const view = render(<ChatActionsButton />); open();
-  expect(await screen.findByRole("menuitem", { name: "添加定时任务…" })).toHaveProperty("disabled", true);
+  expect(await screen.findByRole("menuitem", { name: "添加计划任务…" })).toHaveProperty("disabled", true);
   view.unmount();
   const task: ScheduledTaskEntry = { id: "paused-A", name: "Check A", prompt: "Inspect A", schedule: "0 * * * *",
     enabled: false, permission_mode: "confirm", conversation_id: "A", kind: "heartbeat", workspace_root: "C:/A" };
@@ -297,7 +297,7 @@ it("keeps scheduled-task slot reserved on resuming conversation so delete never 
       ],
     });
   });
-  const readyItem = await screen.findByRole("menuitem", { name: "添加定时任务…" });
+  const readyItem = await screen.findByRole("menuitem", { name: "添加计划任务…" });
   expect(readyItem).toHaveProperty("disabled", false);
   const updatedOrder = Array.from(screen.getAllByRole("menuitem"), item => item.textContent);
   expect(updatedOrder).toHaveLength(initialOrder.length);
@@ -348,7 +348,7 @@ it("blocks stationary click on shifted archive item when dynamic item inserts ab
       ],
     });
   });
-  await screen.findByRole("menuitem", { name: "添加定时任务…" });
+  await screen.findByRole("menuitem", { name: "添加计划任务…" });
   const archiveItem = screen.getByRole("menuitem", { name: "归档" });
   fireEvent.pointerDown(archiveItem, { clientX: 50, clientY: 160 });
   fireEvent.mouseDown(archiveItem, { clientX: 50, clientY: 160 });
