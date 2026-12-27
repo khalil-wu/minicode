@@ -46,7 +46,10 @@
   flex: 0 1 auto;
 }
 
-/* rmk3 renders the title's right-click popup with the opaque context surface. */
+/* Earlier builds' rmk3/Hisn correspond in webview.asar v26.1218.51550 to zuK9.q / HklR
+   (182679.127b0c668f.js@1088488,1104983,1108556; c1686baad7bb.css@38115,741971):
+   opaque right-click context menus intentionally use shadow-lg (0 4px 8px -2px #0000001a)
+   + ring-[0.5px], distinct from dropdown --menu-box-shadow (--shadow-xl). */
 .context-menu-surface.mc-conversation-menu[data-point-menu],
 .context-menu-surface.mc-sidebar-section-menu[data-side="right"] {
   overscroll-behavior: contain;

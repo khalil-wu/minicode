@@ -48,6 +48,6 @@
   }
 }
 
-:root[data-theme="dark"] .context-menu-surface.mc-sidebar-sort-menu:not(.mc-editor-menu-surface) {
+:where([data-theme="dark"]) .context-menu-surface.mc-sidebar-sort-menu:not(.mc-editor-menu-surface) {
   --menu-shadow: inset var(--sort-menu-ring), 0 8px 16px -4px #0000001f;
 }
