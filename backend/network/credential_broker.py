@@ -9,9 +9,11 @@ from dataclasses import dataclass
 import datetime
 import ipaddress
 import os
+import re
 import secrets
 import socket
 import ssl
+import sys
 import tempfile
 import threading
 from typing import Any
@@ -1335,6 +1337,43 @@ def _validate_proxy_endpoint(url: str, *, allowed_schemes: frozenset[str], label
     return trimmed
 
 
+# Aligned with codex-rs/network-proxy/src/proxy.rs:729-769,846-860.
+GIT_SSH_COMMAND_ENV_KEY = "GIT_SSH_COMMAND"
+CODEX_PROXY_GIT_SSH_COMMAND_MARKER = "CODEX_PROXY_GIT_SSH_COMMAND=1 "
+_CODEX_PROXY_GIT_SSH_COMMAND_PREFIX = (
+    "CODEX_PROXY_GIT_SSH_COMMAND=1 ssh -o ProxyCommand='nc -X 5 -x "
+)
+_CODEX_PROXY_GIT_SSH_COMMAND_SUFFIX = " %h %p'"
+
+
+def _is_codex_proxy_git_ssh_command(command: str) -> bool:
+    return command.startswith(_CODEX_PROXY_GIT_SSH_COMMAND_PREFIX) and command.endswith(
+        _CODEX_PROXY_GIT_SSH_COMMAND_SUFFIX
+    )
+
+
+def _format_socks_addr_for_nc(socks_url: str) -> str | None:
+    """Return `host:port` (or `[ipv6]:port`) for SOCKS5 URLs, rejecting unsafe chars."""
+    parsed = urlsplit(socks_url)
+    if parsed.scheme.lower() not in {"socks5", "socks5h"}:
+        return None
+    raw_host = parsed.hostname or ""
+    port = parsed.port if parsed.port is not None else 1080
+    try:
+        ip_obj = ipaddress.ip_address(raw_host)
+    except ValueError:
+        if not raw_host or not re.fullmatch(r"[A-Za-z0-9.-]+", raw_host):
+            raise ValueError(f"Invalid SOCKS proxy endpoint hostname: {socks_url!r}")
+        return f"{raw_host}:{port}"
+    if isinstance(ip_obj, ipaddress.IPv6Address):
+        return f"[{ip_obj}]:{port}"
+    return f"{ip_obj}:{port}"
+
+
+def _codex_proxy_git_ssh_command(socks_addr: str) -> str:
+    return f"{_CODEX_PROXY_GIT_SSH_COMMAND_PREFIX}{socks_addr}{_CODEX_PROXY_GIT_SSH_COMMAND_SUFFIX}"
+
+
 def _merge_no_proxy(existing: str) -> str:
     entries: list[str] = []
     seen: set[str] = set()
@@ -1569,25 +1608,27 @@ def prepare_masked_process_env(
                 masked[env_var] = dummy
     if require_proxy and not str(proxy_url or "").strip():
         raise ValueError("Managed credential proxy URL is required but missing")
-    if proxy_url:
-        validated_http = _validate_proxy_endpoint(
+    validated_socks = (
+        _validate_proxy_endpoint(
+            socks_proxy_url,
+            allowed_schemes=frozenset({"socks5", "socks5h", "socks4", "socks4a", "http", "https"}),
+            label="SOCKS proxy",
+        )
+        if socks_proxy_url
+        else ""
+    )
+    validated_http = (
+        _validate_proxy_endpoint(
             proxy_url,
             allowed_schemes=frozenset({"http", "https"}),
             label="HTTP proxy",
         )
-        validated_all = (
-            _validate_proxy_endpoint(
-                socks_proxy_url,
-                allowed_schemes=frozenset({"socks5", "socks5h", "socks4", "socks4a", "http", "https"}),
-                label="SOCKS proxy",
-            )
-            if socks_proxy_url
-            else validated_http
-        )
+        if proxy_url
+        else ""
+    )
+    if validated_http:
         for key in (*_HTTP_PROXY_ENV_KEYS, *_WEBSOCKET_PROXY_ENV_KEYS):
             masked[key] = validated_http
-        for key in (*_ALL_PROXY_ENV_KEYS, *_FTP_PROXY_ENV_KEYS):
-            masked[key] = validated_all
         if allow_local_binding is False:
             resolved_no_proxy = ""
         else:
@@ -1608,4 +1649,16 @@ def prepare_masked_process_env(
         if ca_cert_path:
             for ca_key in _CUSTOM_CA_ENV_KEYS:
                 masked[ca_key] = ca_cert_path
+    if validated_http or validated_socks:
+        validated_all = validated_socks or validated_http
+        for key in (*_ALL_PROXY_ENV_KEYS, *_FTP_PROXY_ENV_KEYS):
+            masked[key] = validated_all
+    if validated_socks and sys.platform == "darwin":
+        socks_addr = _format_socks_addr_for_nc(validated_socks)
+        if socks_addr is not None:
+            existing_ssh = masked.get(GIT_SSH_COMMAND_ENV_KEY)
+            # Preserve existing non-Codex SSH wrappers (e.g. Secretive/Teleport)
+            # while refreshing stale Codex fallback wrappers (proxy.rs:846-860).
+            if existing_ssh is None or _is_codex_proxy_git_ssh_command(existing_ssh):
+                masked[GIT_SSH_COMMAND_ENV_KEY] = _codex_proxy_git_ssh_command(socks_addr)
     return masked

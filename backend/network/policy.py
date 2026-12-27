@@ -1,6 +1,7 @@
 """Captured thread config translated once to Source network-policy inputs."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any
@@ -24,15 +25,16 @@ _SOCKET_PRECEDENCE = {"allow": 1, "deny": 2}
 
 def _merge_domain_permission(target: dict[str, str], pattern: str, permission: str) -> None:
     """Apply `None < Allow < Deny` precedence (codex-rs/network-proxy/src/config.rs:25-33)."""
+    norm_pattern = str(pattern or "").strip().lower().rstrip(".") or pattern
     norm_perm = str(permission or "").strip().lower()
     if norm_perm not in _DOMAIN_PRECEDENCE:
-        target[pattern] = permission
+        target[norm_pattern] = permission
         return
-    existing = target.get(pattern)
+    existing = target.get(norm_pattern)
     if existing is None or str(existing).strip().lower() not in _DOMAIN_PRECEDENCE:
-        target[pattern] = norm_perm
+        target[norm_pattern] = norm_perm
     elif _DOMAIN_PRECEDENCE[norm_perm] > _DOMAIN_PRECEDENCE[str(existing).strip().lower()]:
-        target[pattern] = norm_perm
+        target[norm_pattern] = norm_perm
 
 
 def _merge_socket_permission(target: dict[str, str], path: str, permission: str) -> None:
@@ -54,8 +56,170 @@ def _validated_proxy_port(value: Any, field_name: str) -> int:
     return value
 
 
+_LEGACY_NETWORK_ALIASES: dict[str, str] = {
+    "allowUnixSockets": "unix_sockets",
+    "allow_unix_sockets": "unix_sockets",
+    "unixSockets": "unix_sockets",
+    "allowAllUnixSockets": "dangerously_allow_all_unix_sockets",
+    "allow_all_unix_sockets": "dangerously_allow_all_unix_sockets",
+    "dangerouslyAllowAllUnixSockets": "dangerously_allow_all_unix_sockets",
+    "dangerouslyAllowNonLoopbackProxy": "dangerously_allow_non_loopback_proxy",
+    "allowLocalBinding": "allow_local_binding",
+    "allowUpstreamProxy": "allow_upstream_proxy",
+    "enableSocks5": "enable_socks5",
+    "enableSocks5Udp": "enable_socks5_udp",
+    "proxyUrl": "proxy_url",
+    "socksUrl": "socks_url",
+}
+_CONSUMED_NETWORK_KEYS: frozenset[str] = frozenset(
+    {
+        "allowedDomains",
+        "allowed_domains",
+        "deniedDomains",
+        "denied_domains",
+        "allowUnixSockets",
+        "allow_unix_sockets",
+        "unixSockets",
+        "unix_sockets",
+        "domains",
+        "strictAllowlist",
+        "strict_allowlist",
+        "allowManagedDomainsOnly",
+        "managed_allowed_domains_only",
+        "managedAllowedDomainsOnly",
+        "httpProxyPort",
+        "http_proxy_port",
+        "socksProxyPort",
+        "socks_proxy_port",
+    }
+)
+_BOOL_FAIL_CLOSED_FALSE_ALIASES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("allow_local_binding", ("allowLocalBinding", "allow_local_binding")),
+    (
+        "dangerously_allow_all_unix_sockets",
+        (
+            "allowAllUnixSockets",
+            "allow_all_unix_sockets",
+            "dangerouslyAllowAllUnixSockets",
+            "dangerously_allow_all_unix_sockets",
+        ),
+    ),
+    (
+        "dangerously_allow_non_loopback_proxy",
+        ("dangerouslyAllowNonLoopbackProxy", "dangerously_allow_non_loopback_proxy"),
+    ),
+    ("allow_upstream_proxy", ("allowUpstreamProxy", "allow_upstream_proxy")),
+    ("enable_socks5", ("enableSocks5", "enable_socks5")),
+    ("enable_socks5_udp", ("enableSocks5Udp", "enable_socks5_udp")),
+)
+_MANAGED_ONLY_ALIAS_KEYS: tuple[str, ...] = (
+    "allowManagedDomainsOnly",
+    "managed_allowed_domains_only",
+    "managedAllowedDomainsOnly",
+    "strictAllowlist",
+    "strict_allowlist",
+)
+
+
+def _normalize_network_controller_config(
+    raw: Mapping[str, Any],
+    requirements: dict[str, Any] | None,
+    *,
+    default_enabled: bool | None,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Translate legacy/camel aliases into Source's typed schema (`config.rs:25-182`).
+
+    Guarantees alias keys cannot leak past `#[serde(deny_unknown_fields)]`,
+    enforces `None < Allow < Deny` domain precedence (with host normalization)
+    and `deny` > `allow` Unix-socket precedence, and fails closed on conflicting
+    boolean aliases.
+    """
+    controller: dict[str, Any] = {}
+    for key, value in raw.items():
+        if key in _CONSUMED_NETWORK_KEYS:
+            continue
+        target_key = _LEGACY_NETWORK_ALIASES.get(key, key)
+        if target_key in controller and key != target_key:
+            # Prefer canonical snake_case key when both alias and canonical exist.
+            continue
+        controller[target_key] = deepcopy(value)
+
+    # Fail closed if conflicting alias keys disagree on boolean grants.
+    for target_key, source_keys in _BOOL_FAIL_CLOSED_FALSE_ALIASES:
+        bool_values = [
+            raw[k]
+            for k in source_keys
+            if k in raw and isinstance(raw[k], bool)
+        ]
+        if bool_values:
+            controller[target_key] = all(bool_values)
+
+    # Merge domains preserving `None < Allow < Deny` precedence.
+    has_domains = any(
+        k in raw for k in ("domains", "allowedDomains", "allowed_domains", "deniedDomains", "denied_domains")
+    )
+    if has_domains:
+        domains: dict[str, str] = {}
+        existing_domains = raw.get("domains")
+        if isinstance(existing_domains, Mapping):
+            for name, perm in existing_domains.items():
+                _merge_domain_permission(domains, name, perm)
+        for key in ("allowedDomains", "allowed_domains"):
+            for name in raw.get(key) or ():
+                _merge_domain_permission(domains, name, "allow")
+        for key in ("deniedDomains", "denied_domains"):
+            for name in raw.get(key) or ():
+                _merge_domain_permission(domains, name, "deny")
+        controller["domains"] = domains
+
+    # Merge unix_sockets preserving explicit `deny` over `allow`.
+    has_unix_sockets = any(
+        k in raw for k in ("unix_sockets", "unixSockets", "allowUnixSockets", "allow_unix_sockets")
+    )
+    if has_unix_sockets:
+        unix_sockets: dict[str, str] = {}
+        for map_key in ("unix_sockets", "unixSockets"):
+            existing_sockets = raw.get(map_key)
+            if isinstance(existing_sockets, Mapping):
+                for name, perm in existing_sockets.items():
+                    _merge_socket_permission(unix_sockets, name, perm)
+        for key in ("allowUnixSockets", "allow_unix_sockets"):
+            for name in raw.get(key) or ():
+                _merge_socket_permission(unix_sockets, name, "allow")
+        controller["unix_sockets"] = unix_sockets
+
+    for field_names, prefix, target in (
+        (("httpProxyPort", "http_proxy_port"), "http", "proxy_url"),
+        (("socksProxyPort", "socks_proxy_port"), "socks5", "socks_url"),
+    ):
+        for field_name in field_names:
+            if field_name in raw and raw[field_name] is not None:
+                port = _validated_proxy_port(raw[field_name], field_name)
+                controller[target] = f"{prefix}://127.0.0.1:{port}"
+                break
+
+    managed_bools = [
+        raw[k]
+        for k in _MANAGED_ONLY_ALIAS_KEYS
+        if k in raw and isinstance(raw[k], bool)
+    ]
+    if managed_bools:
+        # True (`managed_allowed_domains_only`) is more restrictive -> fail closed via any().
+        requirements = dict(requirements or {})
+        requirements["managed_allowed_domains_only"] = any(managed_bools)
+    else:
+        for key in _MANAGED_ONLY_ALIAS_KEYS:
+            if key in raw and raw[key] is not None:
+                requirements = dict(requirements or {})
+                requirements["managed_allowed_domains_only"] = raw[key]
+                break
+
+    if default_enabled is not None:
+        controller.setdefault("enabled", default_enabled)
+    return controller, requirements
+
+
 def capture_thread_network_policy(stack) -> ThreadNetworkPolicyDraft:
-    from collections.abc import Mapping
     from backend.permissions.profiles import apply_network_toml_mitm
 
     effective = stack.effective_config()
@@ -63,118 +227,28 @@ def capture_thread_network_policy(stack) -> ThreadNetworkPolicyDraft:
     requirements = deepcopy(dict(stack.requirements.network_constraints)) or None
     active_profile = effective.get("active_permission_profile")
     if isinstance(active_profile, dict) and isinstance(active_profile.get("network"), dict):
-        return ThreadNetworkPolicyDraft(apply_network_toml_mitm(active_profile["network"]), requirements)
+        controller, requirements = _normalize_network_controller_config(
+            apply_network_toml_mitm(active_profile["network"]),
+            requirements,
+            default_enabled=None,
+        )
+        return ThreadNetworkPolicyDraft(controller, requirements)
     if isinstance(permissions, dict) and isinstance(permissions.get("network"), dict):
-        return ThreadNetworkPolicyDraft(apply_network_toml_mitm(permissions["network"]), requirements)
+        controller, requirements = _normalize_network_controller_config(
+            apply_network_toml_mitm(permissions["network"]),
+            requirements,
+            default_enabled=None,
+        )
+        return ThreadNetworkPolicyDraft(controller, requirements)
     sandbox = effective.get("sandbox", {})
     legacy = sandbox.get("network")
     if not sandbox.get("enabled", False) or not legacy:
         return ThreadNetworkPolicyDraft(None, requirements)
-    # MiniCode's existing settings names are translated into Source's typed
-    # schema (`codex-rs/network-proxy/src/config.rs:132-182`, deny_unknown_fields).
-    # Host normalization, policy ceilings and matching stay native.
-    aliases = {
-        "allowUnixSockets": "unix_sockets",
-        "allow_unix_sockets": "unix_sockets",
-        "allowAllUnixSockets": "dangerously_allow_all_unix_sockets",
-        "allow_all_unix_sockets": "dangerously_allow_all_unix_sockets",
-        "dangerouslyAllowAllUnixSockets": "dangerously_allow_all_unix_sockets",
-        "dangerouslyAllowNonLoopbackProxy": "dangerously_allow_non_loopback_proxy",
-        "allowLocalBinding": "allow_local_binding",
-        "allowUpstreamProxy": "allow_upstream_proxy",
-        "enableSocks5": "enable_socks5",
-        "enableSocks5Udp": "enable_socks5_udp",
-    }
-    consumed_keys = {
-        "allowedDomains",
-        "allowed_domains",
-        "deniedDomains",
-        "denied_domains",
-        "allowUnixSockets",
-        "allow_unix_sockets",
-        "unix_sockets",
-        "domains",
-        "strictAllowlist",
-        "strict_allowlist",
-        "allowManagedDomainsOnly",
-        "managed_allowed_domains_only",
-        "httpProxyPort",
-        "http_proxy_port",
-        "socksProxyPort",
-        "socks_proxy_port",
-    }
-    controller = {
-        aliases.get(key, key): deepcopy(value)
-        for key, value in legacy.items()
-        if key not in consumed_keys
-    }
-    # Fail closed if conflicting alias keys disagree on boolean grants.
-    for target_key, source_keys in (
-        ("allow_local_binding", ("allowLocalBinding", "allow_local_binding")),
-        (
-            "dangerously_allow_all_unix_sockets",
-            (
-                "allowAllUnixSockets",
-                "allow_all_unix_sockets",
-                "dangerouslyAllowAllUnixSockets",
-                "dangerously_allow_all_unix_sockets",
-            ),
-        ),
-    ):
-        bool_values = [
-            legacy[k]
-            for k in source_keys
-            if k in legacy and isinstance(legacy[k], bool)
-        ]
-        if bool_values:
-            controller[target_key] = all(bool_values)
-    # Merge domains preserving `None < Allow < Deny` precedence.
-    has_domains = any(
-        k in legacy for k in ("domains", "allowedDomains", "allowed_domains", "deniedDomains", "denied_domains")
+    controller, requirements = _normalize_network_controller_config(
+        legacy,
+        requirements,
+        default_enabled=True,
     )
-    if has_domains:
-        domains: dict[str, str] = {}
-        existing_domains = legacy.get("domains")
-        if isinstance(existing_domains, Mapping):
-            for name, perm in existing_domains.items():
-                _merge_domain_permission(domains, name, perm)
-        for key in ("allowedDomains", "allowed_domains"):
-            for name in legacy.get(key) or ():
-                _merge_domain_permission(domains, name, "allow")
-        for key in ("deniedDomains", "denied_domains"):
-            for name in legacy.get(key) or ():
-                _merge_domain_permission(domains, name, "deny")
-        controller["domains"] = domains
-    # Merge unix_sockets preserving explicit `deny` over `allow`.
-    has_unix_sockets = any(k in legacy for k in ("unix_sockets", "allowUnixSockets", "allow_unix_sockets"))
-    if has_unix_sockets:
-        unix_sockets: dict[str, str] = {}
-        existing_sockets = legacy.get("unix_sockets")
-        if isinstance(existing_sockets, Mapping):
-            for name, perm in existing_sockets.items():
-                _merge_socket_permission(unix_sockets, name, perm)
-        for key in ("allowUnixSockets", "allow_unix_sockets"):
-            for name in legacy.get(key) or ():
-                _merge_socket_permission(unix_sockets, name, "allow")
-        controller["unix_sockets"] = unix_sockets
-    for field_names, prefix, target in (
-        (("httpProxyPort", "http_proxy_port"), "http", "proxy_url"),
-        (("socksProxyPort", "socks_proxy_port"), "socks5", "socks_url"),
-    ):
-        for field_name in field_names:
-            if field_name in legacy and legacy[field_name] is not None:
-                port = _validated_proxy_port(legacy[field_name], field_name)
-                controller[target] = f"{prefix}://127.0.0.1:{port}"
-                break
-    managed_only = None
-    for key in ("allowManagedDomainsOnly", "managed_allowed_domains_only", "strictAllowlist", "strict_allowlist"):
-        if key in legacy and legacy[key] is not None:
-            managed_only = legacy[key]
-            break
-    if managed_only is not None:
-        requirements = dict(requirements or {})
-        requirements["managed_allowed_domains_only"] = managed_only
-    controller.setdefault("enabled", True)
     return ThreadNetworkPolicyDraft(controller, requirements)
 
 

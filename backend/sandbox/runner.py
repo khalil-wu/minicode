@@ -3236,19 +3236,22 @@ def _seatbelt_profile(
         return ports
 
     def _append_unix_socket_policy(network_cfg: Mapping[str, Any]) -> bool:
-        """Emit upstream-aligned AF_UNIX rules (codex-rs/sandboxing/src/seatbelt.rs:265-302)."""
-        if _parse_bool_flag(
-            network_cfg,
-            "dangerouslyAllowAllUnixSockets",
-            "dangerously_allow_all_unix_sockets",
-            "allowAllUnixSockets",
-            "allow_all_unix_sockets",
-        ):
-            rules.append("(allow system-socket (socket-domain AF_UNIX))")
-            rules.append("(allow network-bind (local unix-socket))")
-            rules.append("(allow network-outbound (remote unix-socket))")
-            return True
+        """Emit upstream-aligned AF_UNIX rules (codex-rs/sandboxing/src/seatbelt.rs:265-302).
+
+        Upstream Codex (`codex-rs/network-proxy/src/config.rs:113-116,302-316`,
+        `runtime.rs:1022-1028`, `seatbelt.rs:172-186,280-289`) does NOT emit
+        per-path denies under `UnixDomainSocketPolicy::AllowAll` (only daemon
+        socket dirs via `seatbelt_daemon.rs:7-24`). When MiniCode's
+        `unix_sockets` map carries explicit `deny` paths alongside
+        `dangerouslyAllowAllUnixSockets=True`, emit explicit per-path
+        `(deny network-bind ...)` / `(deny network-outbound ...)` after
+        allow-all so Seatbelt's last-match-wins semantics enforce them.
+        When no explicit `deny` entries exist, output matches upstream
+        `seatbelt.rs:280-289` verbatim.
+        """
         denied_sockets: set[str] = set()
+        denied_literal_paths: list[Path] = []
+        seen_denied_literals: set[str] = set()
         raw_allowed: list[Any] = list(
             network_cfg.get("allowUnixSockets")
             or network_cfg.get("allow_unix_sockets")
@@ -3261,14 +3264,46 @@ def _seatbelt_profile(
                     perm_norm = str(perm or "").strip().lower()
                     if perm_norm == "deny":
                         raw_str = str(sock_path or "").strip()
-                        if raw_str:
-                            denied_sockets.add(raw_str)
-                            try:
-                                denied_sockets.add(str(Path(raw_str).resolve(strict=False)))
-                            except OSError:
-                                pass
+                        if not raw_str:
+                            continue
+                        denied_sockets.add(raw_str)
+                        if "\x00" in raw_str or not Path(raw_str).is_absolute():
+                            logger.warning(
+                                "ignoring unix_sockets deny entry in Seatbelt because it is not a NUL-free absolute path: %s",
+                                raw_str,
+                            )
+                            continue
+                        raw_path = Path(raw_str)
+                        variants: list[Path] = [raw_path]
+                        try:
+                            resolved_path = raw_path.resolve(strict=False)
+                        except OSError:
+                            resolved_path = raw_path
+                        if str(resolved_path) != str(raw_path):
+                            denied_sockets.add(str(resolved_path))
+                            variants.append(resolved_path)
+                        for variant in variants:
+                            variant_key = str(variant)
+                            if variant_key not in seen_denied_literals:
+                                seen_denied_literals.add(variant_key)
+                                denied_literal_paths.append(variant)
                     elif perm_norm == "allow":
                         raw_allowed.append(sock_path)
+        if _parse_bool_flag(
+            network_cfg,
+            "dangerouslyAllowAllUnixSockets",
+            "dangerously_allow_all_unix_sockets",
+            "allowAllUnixSockets",
+            "allow_all_unix_sockets",
+        ):
+            rules.append("(allow system-socket (socket-domain AF_UNIX))")
+            rules.append("(allow network-bind (local unix-socket))")
+            rules.append("(allow network-outbound (remote unix-socket))")
+            for denied_path in denied_literal_paths:
+                escaped_denied = literal(denied_path)
+                rules.append(f'(deny network-bind (local unix-socket (literal "{escaped_denied}")))')
+                rules.append(f'(deny network-outbound (remote unix-socket (literal "{escaped_denied}")))')
+            return True
         normalized_sockets: list[Path] = []
         seen_sockets: set[str] = set()
         for raw_socket in raw_allowed:
