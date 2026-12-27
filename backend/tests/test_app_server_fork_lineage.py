@@ -5,7 +5,9 @@ from pathlib import Path
 
 import pytest
 
+from backend.app_server.protocol import INVALID_REQUEST
 from backend.app_server.service import AppServerService
+from backend.app_server.turn_bridge import ThreadModelResources
 from backend.conversations.repository import ConversationRepository
 from backend.tests.test_app_server_prompt_and_shell_lifecycle import _PromptCapturingLLM, _RpcHarness, _isolate_settings_env
 
@@ -159,3 +161,94 @@ async def test_attached_history_is_context_only_across_pages_forks_and_restarts(
         assert str(calls[-1]).count("Parent question about orchards") == 1
         assert "Child question about peaches" not in str(calls[-1])
         assert "After restart" not in str(calls[-1])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("warm", [False, True], ids=["cold-source", "loaded-source"])
+@pytest.mark.parametrize("version", ["v2", "v1", None], ids=["v2", "v1", "unset"])
+@pytest.mark.parametrize("cutoff", [None, "lastTurnId", "beforeTurnId"], ids=["full", "after", "before"])
+async def test_spawned_fork_keeps_compaction_admission_after_reopen(tmp_path, monkeypatch, warm, version, cutoff):
+    """37103d7f thread_processor.rs:5632–5645,5704–5717,2596–2612."""
+    _isolate_settings_env(monkeypatch, tmp_path)
+    captures = 0
+    stop_message = "Fixture stopped before accessing a model"
+
+    async def stop_at_capture(*_args):
+        nonlocal captures
+        captures += 1
+        raise RuntimeError(stop_message)
+
+    monkeypatch.setattr(ThreadModelResources, "capture", stop_at_capture)
+    repo = ConversationRepository(tmp_path / "store")
+    parent = repo.create_conversation(workspace_root=str(tmp_path))
+    turn_ids = ["first-turn", "last-turn"]
+    transcript = [
+        {"id": f"{role}-{tid}", "role": role, "content": f"{role} {tid}", "turn_id": tid,
+         **({"terminal_status": "completed"} if role == "assistant" else {})}
+        for tid in turn_ids for role in ("user", "assistant")
+    ]
+    snapshot = {"history": [{"role": row["role"], "content": row["content"],
+                             "is_user_input": row["role"] == "user"} for row in transcript]}
+    version_key = "multiAgentVersion" if cutoff == "beforeTurnId" else "multi_agent_version"
+    if version is not None:
+        snapshot[version_key] = version
+    source = repo.create_conversation(
+        workspace_root=str(tmp_path), execution_cwd=str(tmp_path),
+        parent_conversation_id=parent.id, thread_source="subAgentThreadSpawn",
+        transcript=transcript, context_snapshot=snapshot,
+    )
+    source_before = repo.get_conversation(source.id).to_dict()
+    can_accept = None if version is None else version == "v1"
+    expected_turns = turn_ids if cutoff is None else turn_ids[:1]
+
+    async def check_compaction(rpc, req_id, child_id):
+        count = captures
+        mark = len(rpc.transport.all_messages)
+        reply = await rpc.rpc_raw(req_id, "thread/compact/start", {"threadId": child_id})
+        if version == "v2":
+            assert reply.get("error") == {
+                "code": INVALID_REQUEST,
+                "message": "direct app-server input is not allowed for multi-agent v2 sub-agents",
+            }
+            assert captures == count
+            return []
+        assert reply.get("result") == {}
+        terminal = await rpc.wait_for_notification(
+            "turn/completed", after_index=mark, predicate=lambda msg: msg["params"]["threadId"] == child_id,
+        )
+        turn = terminal["params"]["turn"]
+        assert turn["status"] == "failed"
+        assert stop_message in turn["error"]["message"]
+        assert captures == count + 1
+        return [turn["id"]]
+
+    async with _server(tmp_path) as rpc:
+        if warm:
+            loaded = (await rpc.rpc(2, "thread/resume", {"threadId": source.id}))["thread"]
+            assert loaded["canAcceptDirectInput"] is can_accept
+        assert (source.id in (await rpc.rpc(3, "thread/loaded/list", {}))["data"]) is warm
+        params = {"threadId": source.id}
+        if cutoff is not None:
+            params[cutoff] = turn_ids[0 if cutoff == "lastTurnId" else 1]
+        child = (await rpc.rpc(4, "thread/fork", params))["thread"]
+        assert child["forkedFromId"] == source.id
+        assert [turn["id"] for turn in child["turns"]] == expected_turns
+        compact_turns = await check_compaction(rpc, 5, child["id"])
+        assert child["canAcceptDirectInput"] is can_accept
+
+    async with _server(tmp_path) as rpc:
+        params = {"threadId": child["id"]}
+        unloaded = (await rpc.rpc(6, "thread/read", params))["thread"]
+        assert unloaded["status"] == {"type": "notLoaded"}
+        resumed = (await rpc.rpc(7, "thread/resume", params))["thread"]
+        assert [turn["id"] for turn in resumed["turns"]] == expected_turns + compact_turns
+        await check_compaction(rpc, 8, child["id"])
+        assert resumed["canAcceptDirectInput"] is can_accept
+
+    reopened_repo = ConversationRepository(tmp_path / "store")
+    stored = reopened_repo.get_conversation(child["id"]).context_snapshot
+    if version is None:
+        assert "multi_agent_version" not in stored and "multiAgentVersion" not in stored
+    else:
+        assert stored[version_key if cutoff is None else "multi_agent_version"] == version
+    assert reopened_repo.get_conversation(source.id).to_dict() == source_before
