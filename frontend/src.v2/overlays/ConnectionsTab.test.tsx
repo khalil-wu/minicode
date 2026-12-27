@@ -1465,4 +1465,65 @@ describe("desktop remote connection controls", () => {
       styleEl.remove();
     }
   });
+
+  it("aligns discovery list scrollbar-color to upstream overflow-y-auto (--color-border / hover --codex-border-strong)", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const postcss = (await import("postcss")).default;
+    const tokensCss = readFileSync(resolve(process.cwd(), "src.v2/styles/tokens.css"), "utf8");
+    const connectionsCss = readFileSync(resolve(process.cwd(), "src.v2/overlays/ConnectionsTab.css"), "utf8");
+    const root = postcss.parse(connectionsCss);
+    const scrollbarColors = new Map<string, string>();
+    root.walkRules((rule) => {
+      rule.walkDecls("scrollbar-color", (decl) => {
+        scrollbarColors.set(rule.selector.replace(/\s+/g, " ").trim(), decl.value.trim());
+      });
+    });
+    expect(scrollbarColors.get(".remote-connection-discovery-list")).toBe("var(--color-border) transparent");
+    expect(scrollbarColors.get(".remote-connection-discovery-list:is(:hover, :active)")).toBe(
+      "var(--codex-border-strong) transparent",
+    );
+
+    const styleEl = document.createElement("style");
+    styleEl.textContent = `${tokensCss}\n${connectionsCss}`;
+    document.head.appendChild(styleEl);
+
+    const prevTheme = document.documentElement.getAttribute("data-theme");
+    const prevBorderStrong = document.documentElement.style.getPropertyValue("--codex-border-strong");
+    const discovery = document.createElement("div");
+    discovery.className = "remote-connection-discovery";
+    const list = document.createElement("div");
+    list.className = "remote-connection-discovery-list";
+    discovery.appendChild(list);
+    document.body.appendChild(discovery);
+    try {
+      // Clear any inline --codex-border-strong applied by appearance boot so tokens.css theme blocks govern resolution.
+      document.documentElement.style.removeProperty("--codex-border-strong");
+      document.documentElement.setAttribute("data-theme", "dark");
+      expect(getComputedStyle(list).getPropertyValue("scrollbar-color").trim()).toBe(
+        "var(--color-border) transparent",
+      );
+      expect(getComputedStyle(list).getPropertyValue("--color-border").trim().replace(/\s*\/\s*/g, " / ")).toBe(
+        "rgb(from var(--codex-base-ink) r g b / .084)",
+      );
+      expect(getComputedStyle(list).getPropertyValue("--codex-border-strong").trim().replace(/\s*,\s*/g, ", ")).toBe(
+        "rgba(255, 255, 255, 0.156)",
+      );
+
+      document.documentElement.setAttribute("data-theme", "light");
+      expect(getComputedStyle(list).getPropertyValue("--color-border").trim().replace(/\s*,\s*/g, ", ")).toBe(
+        "rgba(26, 28, 31, 0.078)",
+      );
+      expect(getComputedStyle(list).getPropertyValue("--codex-border-strong").trim().replace(/\s*,\s*/g, ", ")).toBe(
+        "rgba(26, 28, 31, 0.117)",
+      );
+    } finally {
+      if (prevBorderStrong) document.documentElement.style.setProperty("--codex-border-strong", prevBorderStrong);
+      else document.documentElement.style.removeProperty("--codex-border-strong");
+      if (prevTheme === null) document.documentElement.removeAttribute("data-theme");
+      else document.documentElement.setAttribute("data-theme", prevTheme);
+      discovery.remove();
+      styleEl.remove();
+    }
+  });
 });
