@@ -1661,6 +1661,10 @@ export interface ConnectionStateDetails {
 
 export interface SideChatThread {
   id: string;
+  tabClosed?: boolean;
+  ephemeral?: boolean;
+  archived?: boolean;
+  revision?: number;
   messages: ChatMessage[];
   isStreaming: boolean;
   draft: string;

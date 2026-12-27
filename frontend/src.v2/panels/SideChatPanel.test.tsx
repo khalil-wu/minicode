@@ -324,7 +324,7 @@ describe("SideChatPanel server lifecycle", () => {
     expect(mocks.deleteConversation).not.toHaveBeenCalled();
   });
 
-  it("deletes exactly once when a successful create resolves after unmount", async () => {
+  it("deletes exactly once when an explicitly temporary create resolves after unmount", async () => {
     let resolveCreate: (value: typeof successfulCreate) => void = () => {};
     mocks.awaitResult.mockImplementationOnce(() => new Promise((resolve) => {
       resolveCreate = resolve;
@@ -334,8 +334,21 @@ describe("SideChatPanel server lifecycle", () => {
     await waitFor(() => expect(mocks.awaitResult).toHaveBeenCalledTimes(1));
 
     view.unmount();
-    await act(async () => resolveCreate({ ...successfulCreate, data: { conversation_id: mocks.awaitResult.mock.calls[0][0].conversation_id } }));
+    await act(async () => resolveCreate({ ...successfulCreate, data: { conversation_id: mocks.awaitResult.mock.calls[0][0].conversation_id, ephemeral: true } }));
     await waitFor(() => expect(mocks.deleteConversation).toHaveBeenCalledTimes(1));
+  });
+
+  it("never deletes a delayed durable create after unmount", async () => {
+    let resolveCreate!: (value: typeof successfulCreate) => void;
+    mocks.awaitResult.mockImplementationOnce(() => new Promise(resolve => { resolveCreate = resolve; }));
+    useAppStore.setState({ isConnected: true });
+    const view = render(<SideChatPanel />);
+    await waitFor(() => expect(mocks.awaitResult).toHaveBeenCalledOnce());
+    const id = useAppStore.getState().activeSideChatId!;
+    view.unmount();
+    await act(async () => resolveCreate({ ...successfulCreate, data: { conversation_id: id, ephemeral: false, archived: false, revision: 3 } }));
+    expect(mocks.deleteConversation).not.toHaveBeenCalled();
+    expect(useAppStore.getState().sideChats[id]).toMatchObject({ ephemeral: false, archived: false, revision: 3 });
   });
 
   it("keeps each temporary thread bound to the workspace and permission mode in which it was opened", async () => {
@@ -661,6 +674,7 @@ describe("SideChatPanel server lifecycle", () => {
         ...state.sideChats,
         [firstId]: {
           ...state.sideChats[firstId],
+          ephemeral: true,
           isStreaming: true,
           draft: "blocked while closing",
           messages: [{ id: "m1", role: "user", content: "hi", timestamp: 1, artifacts: [] }],

@@ -1,3 +1,4 @@
+import { archiveScope } from "../lib/archive-confirmation";
 import { ThreadSummarySourceIcon } from "../lib/thread-summary-source-icons";
 import { useI18n } from "../i18n";
 import {
@@ -59,13 +60,14 @@ import {
   discardSideChatThread,
   findOwnedSideChatId,
   isSideChatUnsentDraftOnly,
-  listOwnedSideChatThreads,
+  listOpenSideChatThreads,
   requestSideChatComposerFocus,
   setSkipSideChatCloseConfirm,
   shouldConfirmSideChatClose,
   SIDE_CHAT_TAB_PREFIX,
   sideChatHasActiveTurn,
   sideChatHasRetainableState,
+  sideChatIsEphemeral,
   sideChatNeedsCloseConfirmation,
   sideChatTabKey,
 } from "../chat/openSideChat";
@@ -500,7 +502,7 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
     ...(debugAllowed ? [{ id: "diagnostics" as const, label: tr("运行状态"), badge: mcpErrors ? String(mcpErrors) : undefined, icon: <HeartPulse {...sidebarIconProps} /> }] : []),
   ];
   const ownedSideChats = useMemo(
-    () => listOwnedSideChatThreads({ sideChats }, workingDirectory, conversationId ?? undefined),
+    () => listOpenSideChatThreads({ sideChats }, workingDirectory, conversationId ?? undefined),
     [sideChats, workingDirectory, conversationId],
   );
   const resolvedActiveSideChatId = useMemo(() => {
@@ -779,42 +781,39 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
       if (!options?.fromBatch) closeOpenTabRef.current("sidechat", false);
       return true;
     }
-    const owned = listOwnedSideChatThreads(state, state.workingDirectory, state.conversationId ?? undefined);
-    if (isSideChatUnsentDraftOnly(id, state)) {
+    const scope = tabScopeKeyRef.current;
+    const hostScope = archiveScope();
+    const owner = state.conversationId;
+    const workspace = state.workingDirectory;
+    const owned = listOpenSideChatThreads(state, workspace, owner);
+    if (!owned.some(thread => thread.id === id)) return false;
+    const stillCurrent = () => tabScopeKeyRef.current === scope && archiveScope() === hostScope
+      && useAppStore.getState().conversationId === owner && useAppStore.getState().workingDirectory === workspace;
+    const temporary = sideChatIsEphemeral(id, state);
+    if (temporary && isSideChatUnsentDraftOnly(id, state)) {
       if (owned.length <= 1) {
         if (!options?.fromBatch) closeOpenTabRef.current("sidechat", false);
         return true;
       }
       const confirmed = await confirmCloseSideChat(id, { unsentDraft: true });
-      if (!confirmed) return false;
-      useAppStore.setState((current) => {
-        const thread = current.sideChats[id];
-        if (!thread) return current;
-        return {
-          sideChats: {
-            ...current.sideChats,
-            [id]: { ...thread, draft: "", richDraft: undefined, selectedContext: undefined, contextRefs: [], attachments: [] },
-          },
-        };
-      });
-    } else {
+      if (!confirmed || !stillCurrent()) return false;
+    } else if (temporary) {
       const confirmed = await confirmCloseSideChat(id);
-      if (!confirmed) return false;
+      if (!confirmed || !stillCurrent()) return false;
     }
-    const scope = tabScopeKeyRef.current;
     const key = sideChatTabKey(id);
     const siblingIdsBefore = new Set(
-      listOwnedSideChatThreads(useAppStore.getState(), useAppStore.getState().workingDirectory, useAppStore.getState().conversationId ?? undefined)
+      listOpenSideChatThreads(useAppStore.getState(), workspace, owner)
         .filter((thread) => thread.id !== id)
         .map((thread) => thread.id),
     );
-    const closed = await discardSideChatThread(id);
+    const closed = await discardSideChatThread(id, { keepDraft: !temporary, closingTab: true });
     if (!closed) return false;
     setTabOrderByScope((previous) => removeScopedTabOrderKeys(previous, scope, [key]));
     const latest = useAppStore.getState();
-    const remainingOwned = listOwnedSideChatThreads(latest, latest.workingDirectory, latest.conversationId ?? undefined)
+    const remainingOwned = listOpenSideChatThreads(latest, workspace, owner)
       .filter((thread) => siblingIdsBefore.has(thread.id) || sideChatHasRetainableState(thread));
-    if (tabScopeKeyRef.current !== scope) {
+    if (!stillCurrent()) {
       if (remainingOwned.length === 0) {
         setTabsByScope((previous) => {
           const current = previous[scope];
@@ -923,7 +922,7 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
         if (tabScopeKeyRef.current !== scope) return;
         if (!closed) continue;
         const latest = useAppStore.getState();
-        const remainingOwned = listOwnedSideChatThreads(latest, latest.workingDirectory, latest.conversationId ?? undefined);
+        const remainingOwned = listOpenSideChatThreads(latest, latest.workingDirectory, latest.conversationId ?? undefined);
         if (remainingOwned.length === 0 || (remainingOwned.length === 1 && isSideChatUnsentDraftOnly(remainingOwned[0].id, latest) && closing.some((item) => item.nativeId === remainingOwned[0].id))) {
           closedAllSideChats = true;
         }
@@ -1868,7 +1867,7 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
           )}
           {panelTab.startsWith("file:") && <Suspense fallback={<PanelSkeleton kind="preview" />}><LazyFileViewerPanel tabId={panelTab.slice(5)} active={ownerVisible && activeTab === panelTab} /></Suspense>}
           {panelTab === "sidechat" && <Suspense fallback={<PanelSkeleton kind="preview" />}>
-            <LazySideChatPanel active={ownerVisible && activeTab === "sidechat"} />
+            <LazySideChatPanel active={ownerVisible && activeTab === "sidechat" && (sideChatOpen || ownedSideChats.length > 0 || initialTab === "sidechat")} />
           </Suspense>}
           {panelTab === "preview" && (
             <ChunkErrorBoundary>

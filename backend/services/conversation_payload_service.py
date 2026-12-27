@@ -606,6 +606,8 @@ def build_side_chat_created_data(conversation: Any, source_conversation_id: str)
         "source_conversation_id": source_conversation_id,
         "parent_conversation_id": conversation.parent_conversation_id,
         "parent_message_index": conversation.parent_message_index,
+        "ephemeral": conversation.ephemeral,
+        "archived": conversation.archived,
         "side_chat_transcript": project_public_transcript(conversation.transcript[start:]),
     }
 

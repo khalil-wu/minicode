@@ -25,7 +25,7 @@ import { composerSkillReference, type ComposerReferenceInsertion, type InlineCom
 import { MenuOverlay } from "../composer/MenuOverlay";
 import { QueuedMessageList } from "../composer/QueuedMessageList";
 import { cancelQueuedMessageEdit } from "../composer/queued-message-edit";
-import { cancelComposerUpload, uploadComposerFiles } from "../composer/uploads";
+import { uploadComposerFiles } from "../composer/uploads";
 import { buildContextNativeAttachments, buildContextPayload } from "../composer/contextPayload";
 import { getWebSocket } from "../hooks/useWebSocket";
 import { pushToast } from "../overlays/ToastContainer";
@@ -54,15 +54,14 @@ import {
   commandResultSucceeded,
   sendClientCommand,
   sendClientCommandAwaitResult,
-  sendConversationDeleteCommand,
 } from "../protocol/ws-outbox";
+import { archiveScope } from "../lib/archive-confirmation";
+import { normalizedConversationRevision } from "../chat/activeConversation";
 import { buildInterruptCommand } from "../lib/interrupt-command";
-import { releasePreviewScope } from "../chat/previewRequestScope";
 import { hasLocalPendingPromptForConversation } from "../lib/pending-prompts";
 import { workspaceFilePathsEqual, workspaceRootsEqual } from "../lib/workspace-path";
 import { useReplyViewport } from "../chat/useReplyViewport";
 import {
-  clearSideChatCreatedOnServer,
   clearSideChatCreatePromise,
   clearSideChatExpired,
   clearSideChatQuotedMessage,
@@ -71,6 +70,8 @@ import {
   discardSideChatThread,
   getSideChatQuotedMessage,
   hasPendingSideChatAutoSubmit,
+  findOwnedSideChatId,
+  hideSideChatTab,
   isAnySideChatClosing,
   isSideChatClosing,
   isSideChatCreatedOnServer,
@@ -81,7 +82,7 @@ import {
   newSideChatId,
   openNewSideChat,
   registerSideChatCreatePromise,
-  sideChatHasRetainableState,
+  sideChatMatchesOwner,
   useSideChatMetaStore,
 } from "../chat/openSideChat";
 import { hydrateMessages } from "../chat/transcriptHydration";
@@ -101,21 +102,16 @@ export const SideChatPanel = ({ active = true }: { active?: boolean }) => {
   useEffect(() => useAppStore.subscribe((state, previous) => {
     if (state.sideChats === previous.sideChats) return;
     setOwners((current) => {
-      const next = current.filter((owner) => Boolean(state.sideChats[owner.id]));
+      const next = current.filter(({ id }) => state.sideChats[id] && !state.sideChats[id].tabClosed && !state.sideChats[id].archived);
       return next.length === current.length ? current : next;
     });
   }), []);
   useLayoutEffect(() => {
     if (!draftsReady || !active) return;
     const state = useAppStore.getState();
-    const selected = activeSideChatId && !isSideChatClosing(activeSideChatId) ? state.sideChats[activeSideChatId] : undefined;
-    const owned = selected && workspaceRootsEqual(selected.workspaceRoot, workspaceRoot)
-      && (selected.parentConversationId === parentConversationId || selected.parentConversationId == null) ? selected : undefined;
-    if (!owned && isAnySideChatClosing()) return;
-    const saved = owned ?? Object.values(state.sideChats).find(thread => !isSideChatClosing(thread.id)
-      && workspaceRootsEqual(thread.workspaceRoot, workspaceRoot)
-      && (thread.parentConversationId === parentConversationId || thread.parentConversationId == null)
-      && sideChatHasRetainableState(thread));
+    const openId = findOwnedSideChatId(state, workspaceRoot, parentConversationId);
+    const saved = openId && !isSideChatClosing(openId) ? state.sideChats[openId] : undefined;
+    if (!saved && isAnySideChatClosing()) return;
     const id = saved?.id ?? newSideChatId();
     if (!saved) state.ensureSideChat(id, { workspaceRoot, permissionMode, parentConversationId: parentConversationId ?? undefined });
     if (!owners.some(owner => owner.id === id)) setOwners(current => [...current, { id, workspaceRoot,
@@ -157,7 +153,6 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
   const { t: tr, locale } = useI18n();
   const isEn = locale === "en-US";
   const ensureSideChat = useAppStore((s) => s.ensureSideChat);
-  const removeSideChat = useAppStore((s) => s.removeSideChat);
   const setDraft = useAppStore((s) => s.setSideChatDraft);
   const [referenceInsertion, setReferenceInsertion] = useState<{ owner: string; request: ComposerReferenceInsertion }>();
   const isConnected = useAppStore((s) => s.isConnected);
@@ -249,8 +244,6 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
   const turns = useMemo(() => thread
     ? applyAuthoritativeTurnDiff(projectMessagesToTurns(thread.messages, thread.isStreaming, workingDirectory), turnDiff)
     : [], [thread?.messages, thread?.isStreaming, turnDiff, workingDirectory]);
-  const createdOnServerRef = useRef(isSideChatCreatedOnServer(id));
-  const deleteRequestedRef = useRef(false);
   const createInFlightRef = useRef<Promise<void> | null>(null);
   const mountedRef = useRef(true);
   const [serverReady, setServerReady] = useState(() => isSideChatCreatedOnServer(id));
@@ -263,55 +256,29 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
     setSearchOpen(false);
   }, [id]);
 
-  const cleanupServerConversation = () => {
-    if (isSideChatClosing(id)) return;
-    const state = useAppStore.getState();
-    const saved = state.sideChats[id];
-    const hasPending = hasLocalPendingPromptForConversation([
-      state.pendingApproval, ...state.approvalQueue, state.pendingAskUser, ...state.askUserQueue,
-      state.pendingDiffReview, ...state.diffReviewQueue,
-    ], id);
-    if (sideChatHasRetainableState(saved, hasPending)) return;
-    if (!createdOnServerRef.current || !isSideChatCreatedOnServer(id) || deleteRequestedRef.current) return;
-    deleteRequestedRef.current = true;
-    clearSideChatCreatedOnServer(id);
-    createdOnServerRef.current = false;
-    void sendConversationDeleteCommand({
-      type: "conversation.delete",
-      conversation_id: id,
-    });
+  const cleanupUnmountedShell = (scope: string) => {
+    if (mountedRef.current || createInFlightRef.current || isSideChatClosing(id) || scope !== archiveScope()) return;
+    const saved = useAppStore.getState().sideChats[id];
+    if (!saved || saved.tabClosed || saved.archived || saved.ephemeral === false) return;
+    if (isSideChatCreatedOnServer(id) && saved.ephemeral !== true) return;
+    void discardSideChatThread(id, { blankOnly: true });
   };
 
   useEffect(() => {
     mountedRef.current = true;
+    const scope = archiveScope();
     ensureSideChat(id, { workspaceRoot: workingDirectory, permissionMode, parentConversationId: owner.parentConversationId });
     return () => {
       mountedRef.current = false;
-      if (isSideChatClosing(id)) return;
-      const state = useAppStore.getState();
-      const saved = state.sideChats[id];
-      const hasPending = hasLocalPendingPromptForConversation([
-        state.pendingApproval, ...state.approvalQueue, state.pendingAskUser, ...state.askUserQueue,
-        state.pendingDiffReview, ...state.diffReviewQueue,
-      ], id);
-      if (sideChatHasRetainableState(saved, hasPending)) return;
-      for (const attachment of useAppStore.getState().sideChats[id]?.attachments ?? []) {
-        cancelComposerUpload(attachment.id);
-        if (attachment.dataUrl?.startsWith("blob:")) URL.revokeObjectURL?.(attachment.dataUrl);
-      }
-      cleanupServerConversation();
-      releasePreviewScope(id);
-      if (state.previewOwnerConversationId === id) {
-        state.restorePreviewState(state.conversationId || undefined);
-      }
-      markSideChatRead(id);
-      removeSideChat(id);
+      cleanupUnmountedShell(scope);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
   useEffect(() => {
-    if (!isConnected || createdOnServerRef.current || createInFlightRef.current || isSideChatClosing(id)) return;
+    if (!isConnected || isSideChatCreatedOnServer(id) || createInFlightRef.current || isSideChatClosing(id)) return;
+    const scope = archiveScope();
+    setServerReady(false);
     setCreationError("");
     let create!: Promise<void>;
     create = (async () => {
@@ -328,34 +295,44 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
         }, "conversation.create");
         if (!commandResultSucceeded(result)) throw new Error(result.message || tr("无法创建侧边对话。"));
         if (result.data?.conversation_id !== id) throw new Error(tr("服务器没有确认当前侧边对话的标识。"));
-        if (result.data.side_chat_transcript !== undefined) {
-          const restored = hydrateMessages(result.data.side_chat_transcript as ConversationTranscriptMessage[]);
-          useAppStore.setState(state => {
-            const saved = state.sideChats[id];
-            if (!saved) return state;
-            const live = new Map(saved.messages.map(message => [message.id, message]));
-            const restoredIds = new Set(restored.map(message => message.id));
-            const messages = [
-              ...restored.map(message => live.get(message.id)?.isStreaming ? live.get(message.id)! : message),
-              ...saved.messages.filter(message => !restoredIds.has(message.id)),
-            ];
-            return { sideChats: { ...state.sideChats, [id]: { ...saved, messages,
-              hasHistory: Boolean(saved.hasHistory || messages.length > 0) || undefined } } };
-          });
+        if (archiveScope() !== scope) return;
+        const data = result.data;
+        if (typeof data.parent_conversation_id === "string" && data.parent_conversation_id !== owner.parentConversationId) {
+          throw new Error(tr("服务器没有确认当前侧边对话的标识。"));
         }
-        createdOnServerRef.current = true;
+        const restored = data.side_chat_transcript === undefined
+          ? null : hydrateMessages(data.side_chat_transcript as ConversationTranscriptMessage[]);
+        const revision = normalizedConversationRevision(data.revision);
+        let applied = false;
+        useAppStore.setState(state => {
+          const saved = state.sideChats[id];
+          if (!saved || !sideChatMatchesOwner(saved, workingDirectory, owner.parentConversationId)) return state;
+          applied = true;
+          const live = new Map(saved.messages.map(message => [message.id, message]));
+          const restoredIds = new Set(restored?.map(message => message.id));
+          const messages = restored ? [
+            ...restored.map(message => live.get(message.id)?.isStreaming ? live.get(message.id)! : message),
+            ...saved.messages.filter(message => !restoredIds.has(message.id)),
+          ] : saved.messages;
+          const newer = saved.revision !== undefined && (revision === undefined || saved.revision > revision);
+          return { sideChats: { ...state.sideChats, [id]: { ...saved, messages,
+            hasHistory: Boolean(saved.hasHistory || messages.length > 0) || undefined,
+            ...(typeof data.ephemeral === "boolean" ? { ephemeral: data.ephemeral } : {}),
+            ...(!newer && revision !== undefined ? { revision } : {}),
+            ...(!newer && typeof data.archived === "boolean" ? { archived: data.archived } : {}),
+          } } };
+        });
+        if (!applied) return;
+        if (useAppStore.getState().sideChats[id]?.archived) hideSideChatTab(id);
         markSideChatCreatedOnServer(id);
-        if (mountedRef.current && !isSideChatClosing(id)) {
-          setServerReady(true);
-        } else if (!isSideChatClosing(id)) {
-          cleanupServerConversation();
-        }
+        if (mountedRef.current && !isSideChatClosing(id)) setServerReady(true);
       } catch (error) {
-        if (mountedRef.current) setCreationError(error instanceof Error ? error.message : String(error));
+        if (mountedRef.current && archiveScope() === scope) setCreationError(error instanceof Error ? error.message : String(error));
       }
     })().finally(() => {
       clearSideChatCreatePromise(id, create);
       createInFlightRef.current = null;
+      cleanupUnmountedShell(scope);
     });
     registerSideChatCreatePromise(id, create);
     createInFlightRef.current = create;
@@ -892,7 +869,7 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
     const state = useAppStore.getState();
     const carriedDraft = thread?.draft || "";
     clearSideChatExpired(id);
-    void discardSideChatThread(id);
+    void discardSideChatThread(id, { keepDraft: true });
     const nextId = openNewSideChat({
       conversationId: state.conversationId || "",
       workspaceRoot: state.workingDirectory,

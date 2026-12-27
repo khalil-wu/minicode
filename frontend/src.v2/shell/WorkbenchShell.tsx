@@ -26,7 +26,7 @@ import { getConnectionPresentation } from "./connectionPresentation";
 import { toggleAutomationsSidebar, useAutomationsPageState, useThreadAutomationEditors } from "../lib/automations-navigation";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { mcpAppTabId, useMcpAppPanels } from "../chat/mcp-apps/app-surfaces";
-import { listOwnedSideChatThreads } from "../chat/openSideChat";
+import { listOpenSideChatThreads } from "../chat/openSideChat";
 import { hasFocusedInspectorRecord } from "../stores/inspector-slice";
 import { allowDebugMenu } from "../lib/desktop-debug";
 import { usePlanSidePanels } from "../lib/plan-side-panel";
@@ -287,7 +287,7 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
   const storeRightTabRenderable = useAppStore((s) => {
     const tab = s.rightStackTab;
     if (tab === "sidechat") {
-      return s.sideChatOpen || listOwnedSideChatThreads(s, s.workingDirectory, s.conversationId ?? undefined).length > 0;
+      return s.sideChatOpen || listOpenSideChatThreads(s, s.workingDirectory, s.conversationId ?? undefined).length > 0;
     }
     if (tab === "goal") {
       return capabilityFeatureEnabled(s.runtimeCapabilities, "goals");
