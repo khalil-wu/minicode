@@ -300,7 +300,7 @@ function splitTopLevelArgs(argStr) {
     if (inQuote) {
       current += ch;
       if (ch === quoteChar) {
-        if (quoteChar === '"' && argStr[i + 1] === '"') {
+        if (argStr[i + 1] === quoteChar) {
           current += argStr[i + 1];
           i += 1;
           continue;
@@ -326,16 +326,26 @@ function splitTopLevelArgs(argStr) {
       current += ch;
     }
   }
-  if (current.trim() !== "") args.push(current.trim());
+  if (current.trim() !== "" || args.length > 0) args.push(current.trim());
   return args;
+}
+
+const DECIMAL_NUMBER_STRING_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+
+// Match Excel numeric string coercion: accept decimal/scientific strings only and
+// reject JavaScript-only radixes ("0x10", "0b10", "0o10", "0XFF", etc.).
+function parseDecimalNumberString(raw) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!DECIMAL_NUMBER_STRING_RE.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) ? parsed : null;
 }
 
 function getExactNumericSourceText(rawText, val) {
   if (typeof rawText !== "string" || typeof val !== "number" || !Number.isFinite(val)) return null;
-  const trimmed = rawText.trim();
-  if (trimmed === "") return null;
-  const parsed = Number(trimmed);
-  if (!Number.isFinite(parsed) || parsed !== val) return null;
+  const parsed = parseDecimalNumberString(rawText);
+  if (parsed === null || parsed !== val) return null;
   return rawText;
 }
 
@@ -353,9 +363,31 @@ function evaluateWorkbookFormulas(workbook) {
 
   const resolveSheetAndRef = (rawToken, currentSheet) => {
     const trimmed = rawToken.trim();
-    const bangIndex = trimmed.indexOf("!");
+    let bangIndex = -1;
+    if (trimmed.startsWith("'")) {
+      let i = 1;
+      while (i < trimmed.length) {
+        if (trimmed[i] === "'") {
+          if (trimmed[i + 1] === "'") {
+            i += 2;
+            continue;
+          }
+          if (trimmed[i + 1] === "!") {
+            bangIndex = i + 1;
+          }
+          break;
+        }
+        i += 1;
+      }
+    } else {
+      bangIndex = trimmed.indexOf("!");
+    }
     if (bangIndex > 0) {
-      const sheetName = trimmed.slice(0, bangIndex).replace(/^'|'$/g, "").trim();
+      const rawSheet = trimmed.slice(0, bangIndex);
+      const sheetName = (rawSheet.startsWith("'") && rawSheet.endsWith("'")
+        ? rawSheet.slice(1, -1).replace(/''/g, "'")
+        : rawSheet
+      ).trim();
       const refPart = trimmed.slice(bangIndex + 1).trim();
       const targetSheet = sheetByName.get(sheetName.toLowerCase()) || null;
       return { sheet: targetSheet, ref: refPart };
@@ -369,26 +401,21 @@ function evaluateWorkbookFormulas(workbook) {
   const toComparableNumber = (raw) => {
     if (typeof raw === "number" && Number.isFinite(raw)) return raw;
     if (typeof raw === "boolean") return raw ? 1 : 0;
-    if (typeof raw === "string" && raw.trim() !== "") {
-      const num = Number(raw.trim());
-      if (Number.isFinite(num)) return num;
+    if (typeof raw === "string") {
+      const num = parseDecimalNumberString(raw);
+      if (num !== null) return num;
     }
     return null;
   };
 
   // Arithmetic coercion matching Excel: empty cells (null/undefined) coerce to 0,
-  // numeric strings coerce to their numeric value, booleans coerce to 1/0,
-  // and non-numeric strings (including "" and whitespace) yield null (#VALUE!).
+  // decimal numeric strings coerce to their numeric value, booleans coerce to 1/0,
+  // and non-numeric strings (including "", whitespace, and JS hex/bin/oct strings) yield null (#VALUE!).
   const toArithmeticNumber = (raw) => {
     if (raw === null || raw === undefined) return 0;
     if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
     if (typeof raw === "boolean") return raw ? 1 : 0;
-    if (typeof raw === "string") {
-      const trimmed = raw.trim();
-      if (trimmed === "") return null;
-      const num = Number(trimmed);
-      return Number.isFinite(num) ? num : null;
-    }
+    if (typeof raw === "string") return parseDecimalNumberString(raw);
     return null;
   };
 
@@ -445,7 +472,7 @@ function evaluateWorkbookFormulas(workbook) {
       const ch = expr[i];
       if (inQuote) {
         if (ch === quoteChar) {
-          if (quoteChar === '"' && expr[i + 1] === '"') {
+          if (expr[i + 1] === quoteChar) {
             i += 1;
             continue;
           }
@@ -809,9 +836,8 @@ function evaluateWorkbookFormulas(workbook) {
         if (typeof val === "number" && Number.isFinite(val)) nums.push(val);
         else if (typeof val === "boolean") nums.push(val ? 1 : 0);
         else if (typeof val === "string") {
-          const numText = val.trim();
-          const parsed = numText !== "" ? Number(numText) : Number.NaN;
-          if (Number.isFinite(parsed)) nums.push(parsed);
+          const parsed = parseDecimalNumberString(val);
+          if (parsed !== null) nums.push(parsed);
           else if (!ignoreDirectText) recordError("#VALUE!");
         }
       }
@@ -840,18 +866,18 @@ function evaluateWorkbookFormulas(workbook) {
     if (fnName === "IF") {
       if (args.length < 2 || args.length > 3) return "#ERROR!";
       if (!validateFormulaSyntax(args[1], depth + 1)) return "#ERROR!";
-      if (args[2] !== undefined && !validateFormulaSyntax(args[2], depth + 1)) return "#ERROR!";
+      if (args[2] !== undefined && args[2] !== "" && !validateFormulaSyntax(args[2], depth + 1)) return "#ERROR!";
       const cond = evaluateCondition(args[0], sheet, depth + 1);
       if (isFormulaError(cond)) return cond;
-      return cond
-        ? evaluateFormulaString(args[1], sheet, depth + 1)
-        : (args[2] !== undefined ? evaluateFormulaString(args[2], sheet, depth + 1) : false);
+      if (cond) return evaluateFormulaString(args[1], sheet, depth + 1);
+      if (args[2] === undefined) return false;
+      return args[2] === "" ? 0 : evaluateFormulaString(args[2], sheet, depth + 1);
     }
     if (["SUM", "AVERAGE", "AVG", "MIN", "MAX", "COUNT"].includes(fnName)) {
       const { nums, error } = collectNumericArgs(args, sheet, depth + 1, fnName === "COUNT");
       if (error) return error;
       if (fnName === "COUNT") return nums.length;
-      if (nums.length === 0) return 0;
+      if (nums.length === 0) return (fnName === "AVERAGE" || fnName === "AVG") ? "#DIV/0!" : 0;
       if (fnName === "SUM") return nums.reduce((a, b) => a + b, 0);
       if (fnName === "AVERAGE" || fnName === "AVG") return nums.reduce((a, b) => a + b, 0) / nums.length;
       if (fnName === "MIN") return Math.min(...nums);
@@ -871,7 +897,7 @@ function evaluateWorkbookFormulas(workbook) {
       const ch = expr[i];
       if (inQuote) {
         if (ch === quoteChar) {
-          if (quoteChar === '"' && expr[i + 1] === '"') {
+          if (expr[i + 1] === quoteChar) {
             i += 2;
             continue;
           }
@@ -899,7 +925,7 @@ function evaluateWorkbookFormulas(workbook) {
             const c = expr[j];
             if (q) {
               if (c === qc) {
-                if (qc === '"' && expr[j + 1] === '"') {
+                if (expr[j + 1] === qc) {
                   j += 2;
                   continue;
                 }
@@ -943,7 +969,7 @@ function evaluateWorkbookFormulas(workbook) {
       const ch = text[i];
       if (inQuote) {
         if (ch === quoteChar) {
-          if (quoteChar === '"' && text[i + 1] === '"') {
+          if (text[i + 1] === quoteChar) {
             i += 1;
             continue;
           }
@@ -1017,8 +1043,8 @@ function evaluateWorkbookFormulas(workbook) {
       return fnResult;
     }
 
-    // Single cell ref (optionally cross-sheet)
-    const singleRefMatch = expr.match(/^(?:(?:'[^']+'|[A-Za-z0-9_]+)!)?\$?[A-Za-z]{1,3}\$?[1-9][0-9]*$/);
+    // Single cell ref (optionally cross-sheet, supporting doubled single quotes & '!' inside quotes)
+    const singleRefMatch = SINGLE_REF_ARG_RE.test(expr);
     if (singleRefMatch) {
       const { sheet: refSheet, ref } = resolveSheetAndRef(expr, sheet);
       if (!refSheet) return "#REF!";
@@ -1138,7 +1164,7 @@ function evaluateWorkbookFormulas(workbook) {
             const c = expr[j];
             if (q) {
               if (c === qc) {
-                if (qc === '"' && expr[j + 1] === '"') {
+                if (expr[j + 1] === qc) {
                   j += 2;
                   continue;
                 }

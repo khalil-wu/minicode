@@ -152,10 +152,14 @@
   max-height: 100%;
   overflow: hidden auto;
   scrollbar-width: thin;
-  scrollbar-color: light-dark(rgba(26, 28, 31, .08), rgba(255, 255, 255, .082)) transparent;
+  /* webview.asar v26.1218.51550: 261525.b29dd1fd23.js@75422 uses overflow-y-auto; a22ebfba2edf.css@1709528 overrides global --scrollbar-color: var(--alpha-30) (@52283) with --color-border / hover --color-border-strong (MiniCode token: --codex-border-strong). */
+  scrollbar-color: var(--color-border) transparent;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-2xl);
   background: light-dark(white, #232323);
+}
+.remote-connection-discovery-list:is(:hover, :active) {
+  scrollbar-color: var(--codex-border-strong) transparent;
 }
 .remote-connection-discovery-list:has(.remote-connection-discovery-empty) { height: 100%; }
 .remote-connection-discovery-empty {

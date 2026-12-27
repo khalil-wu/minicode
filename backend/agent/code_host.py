@@ -16,7 +16,11 @@ from backend.runtime_env import sanitized_subprocess_env
 from backend.sandbox.seatbelt_defaults import (
     MACOS_MACH_LOOKUP_DEFAULTS,
     MACOS_READ_ONLY_PLATFORM_DEFAULTS,
+    MACOS_SEATBELT_IOKIT_ROOT_DOMAIN_POLICY,
+    MACOS_SEATBELT_LIBOMP_SHM_POLICY,
+    MACOS_SEATBELT_PTY_POLICY,
     MACOS_SEATBELT_SYSCTL_READ_ALLOWLIST,
+    MACOS_SEATBELT_SYSCTL_WRITE_ALLOWLIST,
 )
 from backend.subprocesses import spawn_exec, terminate_process_tree
 
@@ -69,18 +73,19 @@ def _build_macos_worker_seatbelt_profile(worker_path: Path) -> str:
         "(allow signal (target same-sandbox))",
         "(allow process-info* (target same-sandbox))",
         "(allow ipc-posix-sem)",
-        "(allow pseudo-tty)",
-        "(allow dynamic-code-generation)",
+        MACOS_SEATBELT_LIBOMP_SHM_POLICY,
+        MACOS_SEATBELT_PTY_POLICY,
         MACOS_SEATBELT_SYSCTL_READ_ALLOWLIST,
-        "(allow file-map-executable)",
+        MACOS_SEATBELT_SYSCTL_WRITE_ALLOWLIST,
+        MACOS_SEATBELT_IOKIT_ROOT_DOMAIN_POLICY,
         MACOS_MACH_LOOKUP_DEFAULTS,
         MACOS_READ_ONLY_PLATFORM_DEFAULTS,
-        "(allow file-read-metadata)",
         f'(allow file-read* (literal "{_escape_seatbelt_path(repo_root)}"))',
     ]
     for root in sorted(read_roots, key=str):
         escaped = _escape_seatbelt_path(root)
         rules.append(f'(allow file-read* (literal "{escaped}") (subpath "{escaped}"))')
+        rules.append(f'(allow file-map-executable (subpath "{escaped}"))')
     # Last-match-wins: enforce no network and no filesystem writes beyond /dev/null.
     rules.append("(deny network*)")
     rules.append("(deny file-write*)")

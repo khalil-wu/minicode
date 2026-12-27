@@ -2872,6 +2872,7 @@ function configureGuestSession(session) {
     const savePath = resolveDownloadSavePath(entry, item, grant);
     if (!savePath) {
       event.preventDefault();
+      item?.cancel?.();
       return;
     }
     item.setSavePath(savePath);
@@ -4221,9 +4222,17 @@ function openContextLinkInNewWindow(entry, linkURL) {
       webPreferences: GUEST_WEB_PREFERENCES,
     });
     const registered = registerStandaloneBrowserWindow(popup, entry, linkURL);
-    popup.webContents?.setWindowOpenHandler?.(({ url }) => {
-      if (isAllowedNavigationUrl(url)) return { action: "allow" };
-      return { action: "deny" };
+    popup.webContents?.setWindowOpenHandler?.((details) => {
+      const targetUrl = details?.url || "";
+      const targetDecision = assessNavigationTarget(targetUrl, entry.conversationId, { ...entry, manualNavigation: false });
+      if (!targetDecision.allowed && !targetDecision.requiresPrivateNetworkApproval) {
+        return { action: "deny" };
+      }
+      const sourceOrigin = normalizeOrigin(popup.webContents.getURL?.() || linkURL);
+      if (effectiveSiteSetting(sourceOrigin, "popups") !== "allow" && details?.userGesture !== true) {
+        return { action: "deny" };
+      }
+      return { action: "allow", overrideBrowserWindowOptions: { webPreferences: GUEST_WEB_PREFERENCES } };
     });
     void popup.loadURL(linkURL).catch(error => {
       appendDesktopLog(`[desktop] new browser window navigation failed: ${error?.message || error}`);
@@ -4362,9 +4371,10 @@ function attachViewEvents(entry) {
     } };
   });
 
-  webContents.on("will-navigate", (event, url) => {
+  webContents.on("will-navigate", (event, url, _isInPlace, isMainFrame) => {
+    const mainFrame = typeof isMainFrame === "boolean" ? isMainFrame : event?.isMainFrame !== false;
     const targetUrl = typeof url === "string" ? url : event?.url || "";
-    if (event?.isMainFrame !== false && isConnectorOAuthCallbackUrl(targetUrl)) {
+    if (mainFrame && isConnectorOAuthCallbackUrl(targetUrl)) {
       event.preventDefault();
       if (typeof onDeepLink === "function") {
         onDeepLink(targetUrl, entry.window);
@@ -4377,6 +4387,7 @@ function attachViewEvents(entry) {
       emit(entry, "error", { error: decision.reason || "已阻止不安全的页面跳转。" });
       return;
     }
+    if (!mainFrame) return;
     const sourceOrigin = normalizeOrigin(webContents.getURL() || entry.url);
     const targetOrigin = normalizeOrigin(targetUrl);
     if (

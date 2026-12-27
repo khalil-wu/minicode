@@ -52,7 +52,7 @@ it("reopens the actual heartbeat when its execution directory differs from the u
   expect(requests[0]).toMatchObject({ type: "scheduler.list", owner_conversation_id: "A", workspace_root: executionRoot });
   await act(async () => deliver(requests[0]));
   fireEvent.click(await screen.findByRole("menuitem", { name: "编辑定时任务", exact: true }));
-  expect(screen.queryByRole("menuitem", { name: "添加定时任务…", exact: true })).toBeNull();
+  expect(screen.queryByRole("menuitem", { name: "添加计划任务…", exact: true })).toBeNull();
   expect(useAppStore.getState()).toMatchObject({ conversationId: "A", workingDirectory: "C:/visible",
     rightStackTab: `automation:${task.id}`, draft: "Retain the visible draft", scheduledTasks: [otherTask] });
 });

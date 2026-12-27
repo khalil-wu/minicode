@@ -990,6 +990,13 @@ def _serialize_thread(
         if isinstance(section_entered_at, (int, float)) and not isinstance(section_entered_at, bool)
         else None
     )
+    # codex-rs protocol/v2/thread_data.rs:238-242: projectId is required & nullable on Thread.
+    raw_project_id = getattr(summary_or_record, "project_id", None)
+    payload["projectId"] = (
+        str(raw_project_id).strip() or None
+        if isinstance(raw_project_id, str)
+        else None
+    )
     if include_turns and hasattr(summary_or_record, "transcript"):
         turns, _ = _thread_history_page(summary_or_record, active_turn_ids=active_turn_ids)
         payload["turns"] = turns
@@ -7081,10 +7088,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
             if not isinstance(raw_project_id, str):
                 raise JsonRpcError(INVALID_PARAMS, "projectId must be a non-empty string or null")
             if not raw_project_id.strip():
-                raise JsonRpcError(INVALID_PARAMS, "projectId must not be empty")
+                # codex-rs thread_processor.rs:1315-1316: invalid_request (-32600).
+                raise JsonRpcError(INVALID_REQUEST, "projectId must not be empty")
             clean_project_id = raw_project_id.strip()
-            # codex-rs thread_processor.rs:1314-1331 (INVALID_PARAMS matches thread/list).
-            await self._validate_project_id_exists(clean_project_id)
+            # codex-rs thread_processor.rs:1318-1330: invalid_request (-32600) when missing.
+            await self._validate_project_id_exists(clean_project_id, not_found_code=INVALID_REQUEST)
         # Persist the resolved route even when both options came from config.
         # With no model selected yet, a host can supply its adapter at turn/start.
         if cfg.llm.model:
@@ -8179,11 +8187,18 @@ class AppServerService(AppServerExtendedHandlersMixin):
             return bool(supports)
         return True
 
-    async def _validate_project_id_exists(self, project_id: str) -> tuple[str, Any]:
+    async def _validate_project_id_exists(
+        self,
+        project_id: str,
+        *,
+        not_found_code: int = INVALID_PARAMS,
+    ) -> tuple[str, Any]:
         """Validate projectId existence against the configured project store.
 
-        Raises METHOD_NOT_FOUND when projects are unsupported, INVALID_PARAMS
-        ("project not found: <id>") when missing, and INTERNAL_ERROR on read errors.
+        Raises METHOD_NOT_FOUND when projects are unsupported, `not_found_code`
+        (INVALID_REQUEST for thread/start and thread/metadata/update, INVALID_PARAMS
+        for thread/list) with "project not found: <id>" when missing, and
+        INTERNAL_ERROR on read errors.
         """
         if not self._supports_projects():
             raise JsonRpcError(METHOD_NOT_FOUND, "projects is not supported yet")
@@ -8195,7 +8210,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         except JsonRpcError as exc:
             if exc.code == INVALID_PARAMS:
                 raise JsonRpcError(
-                    INVALID_PARAMS,
+                    not_found_code,
                     f"project not found: {project_id}",
                 ) from exc
             raise
@@ -8217,9 +8232,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
         has_section_filter = "sectionId" in params
         raw_section_id = params.get("sectionId")
         if has_section_filter and raw_section_id is not None:
-            if not isinstance(raw_section_id, str) or not raw_section_id.strip():
-                raise JsonRpcError(INVALID_PARAMS, "sectionId must be a non-empty string or null")
-            section_filter = raw_section_id.strip()
+            if not isinstance(raw_section_id, str):
+                raise JsonRpcError(INVALID_PARAMS, "sectionId must be a string or null")
+            # codex-rs state/src/runtime/threads.rs:1572-1580,
+            # thread-store/src/in_memory.rs:1040-1042: exact equality match with
+            # no empty/whitespace rejection, so unmatched IDs return empty data.
+            section_filter = raw_section_id
         else:
             section_filter = None
 
@@ -13726,12 +13744,16 @@ class AppServerService(AppServerExtendedHandlersMixin):
         new_project_id: str | None = None
         if "projectId" in params:
             raw_pid = params.get("projectId")
-            if raw_pid is not None and (not isinstance(raw_pid, str) or not raw_pid.strip()):
+            if raw_pid is not None and not isinstance(raw_pid, str):
                 raise JsonRpcError(INVALID_PARAMS, "projectId must be a non-empty string or null")
+            if isinstance(raw_pid, str) and raw_pid != "" and not raw_pid.strip():
+                raise JsonRpcError(INVALID_PARAMS, "projectId must be a non-empty string or null")
+            # codex-rs protocol/v2/thread.rs:1055-1059; thread_processor.rs:2124-2130:
+            # "" explicitly clears the project assignment (Some(None)).
             clean_pid = raw_pid.strip() if isinstance(raw_pid, str) else ""
             if clean_pid:
-                # codex-rs thread_processor.rs:2065-2081 (INVALID_PARAMS matches thread/list).
-                await self._validate_project_id_exists(clean_pid)
+                # codex-rs thread_processor.rs:2065-2081: invalid_request (-32600) when missing.
+                await self._validate_project_id_exists(clean_pid, not_found_code=INVALID_REQUEST)
             if clean_pid != str(getattr(updated, "project_id", "") or ""):
                 updated.project_id = clean_pid
                 project_updated = True

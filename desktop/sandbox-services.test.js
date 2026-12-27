@@ -1820,3 +1820,131 @@ test("frozenGuests WeakMap retains debugger while frozen, detaches on active, re
   g2.guest.emit("destroyed");
   assert.equal(g2.isAttached(), true);
 });
+
+test("sandbox-services handles setGuestLifecycle release/destroy/concurrency races, Electron 43 console-message objects, legacy will-redirect isMainFrame, and blocked diagnostics", async () => {
+  const { createSandboxServices } = require("./sandbox-services");
+  const byPartition = new Map();
+  const session = {
+    fromPartition(partition) {
+      if (byPartition.has(partition)) return byPartition.get(partition);
+      const listeners = new Map();
+      const s = {
+        partition,
+        listeners,
+        on(ev, fn) { listeners.set(ev, fn); },
+        removeListener(ev, fn) { if (listeners.get(ev) === fn) listeners.delete(ev); },
+        protocol: { handle() {}, unhandle() {} },
+        webRequest: { onBeforeRequest() {} },
+        setPermissionRequestHandler() {},
+        setPermissionCheckHandler() {},
+        clearStorageData: async () => {},
+        clearCache: async () => {},
+      };
+      byPartition.set(partition, s);
+      return s;
+    },
+  };
+  const services = createSandboxServices({ session, ipcMain: { on() {} }, logger() {} });
+  const owner = new EventEmitter();
+  owner.id = 920;
+  owner.isDestroyed = () => false;
+  services.attachOwner(owner);
+
+  const attachGuest = (sandboxId, initId, instanceId, guestId) => {
+    const viz = services.visualizations.prepare(owner.id, {
+      sandboxId, initId, scopeId: `scope-${initId}`, locale: "en-US",
+    });
+    const prefs = {};
+    owner.emit("will-attach-webview", { preventDefault() { assert.fail("unexpected preventDefault"); } }, prefs, {
+      src: viz.src, partition: viz.partition, instanceId,
+    });
+    let attached = false;
+    let destroyed = false;
+    const ops = [];
+    const pendingCommands = [];
+    const dbg = Object.assign(new EventEmitter(), {
+      isAttached: () => attached,
+      attach() { attached = true; ops.push("attach"); },
+      detach() { attached = false; ops.push("detach"); this.emit("detach", {}, "target closed"); },
+      sendCommand(method, params) {
+        ops.push(`send:${method}:${params?.state}`);
+        return new Promise((resolve, reject) => {
+          pendingCommands.push({ method, params, resolve, reject });
+        });
+      },
+    });
+    let popupHandler = null;
+    const guest = Object.assign(new EventEmitter(), {
+      id: guestId,
+      viewInstanceId: instanceId,
+      session: prefs.session,
+      getURL: () => viz.src,
+      isDestroyed: () => destroyed,
+      setWindowOpenHandler(fn) { popupHandler = fn; },
+      debugger: dbg,
+    });
+    owner.emit("did-attach-webview", {}, guest);
+    return {
+      viz, guest, dbg, ops, pendingCommands, session: prefs.session,
+      getPopupHandler: () => popupHandler,
+      isAttached: () => attached,
+      markDestroyed: () => { destroyed = true; guest.emit("destroyed"); },
+    };
+  };
+
+  // 1) Release while frozen immediately detaches debugger.
+  const g1 = attachGuest("visualization-bbbb000000000001", "init-r1", 201, 2001);
+  const pFreeze1 = services.visualizations.setGuestLifecycle(owner.id, g1.viz.id, "frozen");
+  g1.pendingCommands.shift().resolve({});
+  assert.deepEqual(await pFreeze1, { ok: true, state: "frozen" });
+  assert.equal(g1.isAttached(), true);
+  services.visualizations.release(owner.id, g1.viz.id);
+  assert.equal(g1.isAttached(), false, "release() on frozen surface must detach debugger immediately");
+
+  // 2) Release mid-flight during setGuestLifecycle("frozen") returns guest_unavailable and does not leak attachment.
+  const g2 = attachGuest("visualization-bbbb000000000002", "init-r2", 202, 2002);
+  const pFreeze2 = services.visualizations.setGuestLifecycle(owner.id, g2.viz.id, "frozen");
+  assert.equal(g2.isAttached(), true);
+  services.visualizations.release(owner.id, g2.viz.id);
+  g2.pendingCommands.shift().resolve({});
+  assert.deepEqual(await pFreeze2, { ok: false, reason: "guest_unavailable", state: "frozen" });
+  assert.equal(g2.isAttached(), false, "mid-flight release must not leave debugger attached");
+
+  // 3) Out-of-order concurrent frozen -> active (active resolves first) must not re-freeze or leak debugger.
+  const g3 = attachGuest("visualization-bbbb000000000003", "init-r3", 203, 2003);
+  const pOldFreeze = services.visualizations.setGuestLifecycle(owner.id, g3.viz.id, "frozen");
+  const pNewActive = services.visualizations.setGuestLifecycle(owner.id, g3.viz.id, "active");
+  assert.equal(g3.pendingCommands.length, 2);
+  g3.pendingCommands[1].resolve({});
+  assert.deepEqual(await pNewActive, { ok: true, state: "active" });
+  g3.pendingCommands[0].resolve({});
+  assert.deepEqual(await pOldFreeze, { ok: true, state: "active" });
+  assert.equal(g3.isAttached(), false, "stale freeze finishing after active must not retain debugger");
+
+  // 4) Diagnostics: Electron 43 console-message object, legacy positional console-message, popup-blocked, download-blocked, navigation-blocked, legacy will-redirect isMainFrame.
+  g3.guest.emit("console-message", { level: "warning", message: "modern-msg", lineNumber: 42, sourceId: "widget.js" });
+  g3.guest.emit("console-message", {}, 2, "legacy-msg", 7, "legacy.js");
+  assert.deepEqual(g3.getPopupHandler()({ url: "https://popup.example/" }), { action: "deny" });
+  let dlPrevented = false, dlCancelled = false;
+  g3.session.listeners.get("will-download")(
+    { preventDefault() { dlPrevented = true; } },
+    { getURL: () => "https://evil.example/file.zip", cancel() { dlCancelled = true; } },
+    g3.guest,
+  );
+  assert.equal(dlPrevented, true);
+  assert.equal(dlCancelled, true);
+  let navPrevented = false;
+  g3.guest.emit("will-navigate", { preventDefault() { navPrevented = true; } }, "https://evil.example/nav");
+  assert.equal(navPrevented, true);
+  let redirPrevented = false;
+  g3.guest.emit("will-redirect", { preventDefault() { redirPrevented = true; } }, "https://evil.example/redir", false, true);
+  assert.equal(redirPrevented, true);
+
+  const diags = services.visualizations.getDiagnostics(owner.id, g3.viz.id);
+  assert.ok(diags.some(d => d.type === "console" && d.message === "modern-msg" && d.line === 42 && d.sourceId === "widget.js"));
+  assert.ok(diags.some(d => d.type === "console" && d.message === "legacy-msg" && d.line === 7 && d.sourceId === "legacy.js"));
+  assert.ok(diags.some(d => d.type === "popup-blocked" && d.url === "https://popup.example/"));
+  assert.ok(diags.some(d => d.type === "download-blocked" && d.url === "https://evil.example/file.zip"));
+  assert.ok(diags.some(d => d.type === "navigation-blocked" && d.isMainFrame === true && d.url === "https://evil.example/nav"));
+  assert.ok(diags.some(d => d.type === "redirect-blocked" && d.isMainFrame === true && d.url === "https://evil.example/redir"));
+});

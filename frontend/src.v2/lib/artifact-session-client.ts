@@ -192,29 +192,35 @@ function isFormulaErrorValue(raw: unknown): raw is FormulaErrorCode {
   return typeof raw === "string" && FORMULA_ERROR_SET.has(raw);
 }
 
+const DECIMAL_NUMBER_STRING_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+
+// Match Excel numeric string coercion: accept decimal/scientific strings only and
+// reject JavaScript-only radixes ("0x10", "0b10", "0o10", "0XFF", etc.).
+function parseDecimalNumberString(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!DECIMAL_NUMBER_STRING_RE.test(trimmed)) return null;
+  const n = Number(trimmed);
+  return Number.isFinite(n) ? n : null;
+}
+
 function toNumericValue(raw: unknown): number | null {
   if (typeof raw === "number" && Number.isFinite(raw)) return raw;
   if (typeof raw === "boolean") return raw ? 1 : 0;
-  if (typeof raw === "string" && raw.trim() !== "") {
-    const n = Number(raw.trim());
-    if (Number.isFinite(n)) return n;
+  if (typeof raw === "string") {
+    const n = parseDecimalNumberString(raw);
+    if (n !== null) return n;
   }
   return null;
 }
 
 // Arithmetic coercion matching Excel: empty cells (null) coerce to 0,
-// numeric strings coerce to their numeric value, booleans coerce to 1/0,
-// and non-numeric strings (including "" and whitespace) yield null (#VALUE!).
+// decimal numeric strings coerce to their numeric value, booleans coerce to 1/0,
+// and non-numeric strings (including "", whitespace, and JS hex/bin/oct strings) yield null (#VALUE!).
 function toArithmeticNumber(raw: FormulaValue): number | null {
   if (raw === null) return 0;
   if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
   if (typeof raw === "boolean") return raw ? 1 : 0;
-  if (typeof raw === "string") {
-    const trimmed = raw.trim();
-    if (trimmed === "") return null;
-    const n = Number(trimmed);
-    return Number.isFinite(n) ? n : null;
-  }
+  if (typeof raw === "string") return parseDecimalNumberString(raw);
   return null;
 }
 
@@ -258,10 +264,8 @@ function isTruthyFormulaValue(raw: FormulaValue): boolean {
 
 function getExactNumericSourceText(rawText: unknown, val: unknown): string | null {
   if (typeof rawText !== "string" || typeof val !== "number" || !Number.isFinite(val)) return null;
-  const trimmed = rawText.trim();
-  if (trimmed === "") return null;
-  const parsed = Number(trimmed);
-  if (!Number.isFinite(parsed) || parsed !== val) return null;
+  const parsed = parseDecimalNumberString(rawText);
+  if (parsed === null || parsed !== val) return null;
   return rawText;
 }
 
@@ -304,7 +308,15 @@ function tokenizeFormula(body: string): FormulaToken[] {
     if (ch === "'") {
       let end = i + 1;
       let name = "";
-      while (end < body.length && body[end] !== "'") {
+      while (end < body.length) {
+        if (body[end] === "'") {
+          if (body[end + 1] === "'") {
+            name += "'";
+            end += 2;
+            continue;
+          }
+          break;
+        }
         name += body[end];
         end += 1;
       }
@@ -672,16 +684,16 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
           let falseWithOp = false;
           if (tokens[pos]?.type === "op" && tokens[pos].value === ",") {
             pos += 1;
-            if (!(tokens[pos]?.type === "op" && tokens[pos].value === ")")) {
-              if (condResult.err !== null) {
-                validateComparisonSyntax(d + 1);
-              } else {
-                lastExact = null;
-                computedWithOp = false;
-                falseResult = evalRuntimeRight(() => parseComparison(d + 1));
-                falseExact = lastExact;
-                falseWithOp = computedWithOp;
-              }
+            if (tokens[pos]?.type === "op" && tokens[pos].value === ")") {
+              falseResult = { value: 0, err: null };
+            } else if (condResult.err !== null) {
+              validateComparisonSyntax(d + 1);
+            } else {
+              lastExact = null;
+              computedWithOp = false;
+              falseResult = evalRuntimeRight(() => parseComparison(d + 1));
+              falseExact = lastExact;
+              falseWithOp = computedWithOp;
             }
           }
           if (tokens[pos]?.type !== "op" || tokens[pos].value !== ")") throw new Error("#ERROR!");
@@ -722,13 +734,10 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
             return;
           }
           if (typeof v === "string") {
-            const trimmed = v.trim();
-            if (trimmed !== "") {
-              const parsed = Number(trimmed);
-              if (Number.isFinite(parsed)) {
-                aggregateNums.push(parsed);
-                return;
-              }
+            const parsed = parseDecimalNumberString(v);
+            if (parsed !== null) {
+              aggregateNums.push(parsed);
+              return;
             }
             if (fnName !== "COUNT" && firstErr === null) firstErr = "#VALUE!";
           }
@@ -840,7 +849,10 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
         if (firstErr !== null) throw new Error(firstErr);
         if (isAggregate) {
           if (fnName === "SUM") return aggregateNums.reduce((a, b) => a + b, 0);
-          if (fnName === "AVERAGE" || fnName === "AVG") return aggregateNums.length ? aggregateNums.reduce((a, b) => a + b, 0) / aggregateNums.length : 0;
+          if (fnName === "AVERAGE" || fnName === "AVG") {
+            if (!aggregateNums.length) throw new Error("#DIV/0!");
+            return aggregateNums.reduce((a, b) => a + b, 0) / aggregateNums.length;
+          }
           if (fnName === "MIN") return aggregateNums.length ? Math.min(...aggregateNums) : 0;
           if (fnName === "MAX") return aggregateNums.length ? Math.max(...aggregateNums) : 0;
           if (fnName === "COUNT") return aggregateNums.length;

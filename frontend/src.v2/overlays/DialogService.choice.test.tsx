@@ -120,4 +120,36 @@ describe("permission choice dialogs", () => {
     expect(await result).toBe(true);
     expect(listeners.size).toBe(0);
   });
+
+  it("aligns dark confirm dialog --color-border alpha to upstream tmDd contrast=60 (.084)", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const tokensCss = readFileSync(resolve(process.cwd(), "src.v2/styles/tokens.css"), "utf8");
+    const dialogCss = readFileSync(resolve(process.cwd(), "src.v2/overlays/DialogService.css"), "utf8");
+    const styleEl = document.createElement("style");
+    styleEl.textContent = `${tokensCss}\n${dialogCss}`;
+    document.head.appendChild(styleEl);
+
+    const prevTheme = document.documentElement.getAttribute("data-theme");
+    const panel = document.createElement("div");
+    panel.className = "mc-dialog-panel mc-service-dialog-panel";
+    panel.setAttribute("data-confirm-variant", "priority-archive");
+    document.body.appendChild(panel);
+    try {
+      document.documentElement.setAttribute("data-theme", "dark");
+      expect(getComputedStyle(panel).getPropertyValue("--color-border").trim().replace(/\s*\/\s*/g, " / ")).toBe(
+        "rgb(from var(--codex-base-ink) r g b / .084)",
+      );
+
+      document.documentElement.setAttribute("data-theme", "light");
+      expect(getComputedStyle(panel).getPropertyValue("--color-border").trim().replace(/\s*,\s*/g, ", ")).toBe(
+        "rgba(26, 28, 31, 0.078)",
+      );
+    } finally {
+      if (prevTheme === null) document.documentElement.removeAttribute("data-theme");
+      else document.documentElement.setAttribute("data-theme", prevTheme);
+      panel.remove();
+      styleEl.remove();
+    }
+  });
 });

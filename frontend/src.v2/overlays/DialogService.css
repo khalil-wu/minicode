@@ -190,8 +190,9 @@
   background: color-mix(in oklab, var(--codex-surface-elevated-secondary) 90%, transparent);
   box-shadow: 0 0 0 .5px var(--color-border), 0 4px 8px -2px rgb(0 0 0 / .1);
 }
+/* webview.asar v26.1218.51550: 953835.37b8cf3858.js tmDd dark default contrast=60 (0.06 + 0.04 * 0.6 = 0.084). */
 [data-theme="dark"] [data-confirm-variant] {
-  --color-border: rgb(from var(--codex-base-ink) r g b / .082);
+  --color-border: rgb(from var(--codex-base-ink) r g b / .084);
 }
 [data-confirm-variant] .mc-service-dialog-title {
   margin-bottom: 4px;

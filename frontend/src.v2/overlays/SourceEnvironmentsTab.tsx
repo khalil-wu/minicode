@@ -3,6 +3,7 @@ import { ChevronRight, Pencil, Plus, Bug, FlaskConical, Play, Settings2, Trash2 
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
 import { ContextMenu } from "../components/ContextMenu";
+import { hasActiveFocusTrap, isImeComposingEvent } from "../hooks/useFocusTrap";
 import { showConfirm } from "./DialogService";
 import { environmentRequest, isEnvironmentConflictError, type EnvironmentDocument, type EnvironmentScript, type LocalEnvironment, type LocalEnvironmentAction, type ProjectEnvironments } from "../protocol/local-environments";
 import { openPreferredWebLink } from "../lib/open-preferred-target";
@@ -355,16 +356,34 @@ function ScriptEditor({ kind, value, disabled, onChange }: { kind: "setup" | "cl
   const [platform, setPlatform] = useState<typeof platforms[number]>("default");
   const [variables, setVariables] = useState(false);
   const editor = useRef<HTMLDivElement>(null);
+  const variablesButtonRef = useRef<HTMLButtonElement>(null);
+  const variablesPopoverRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!variables) return;
-    const dismiss = (event: PointerEvent) => { if (!editor.current!.contains(event.target as Node)) setVariables(false); };
-    const key = (event: KeyboardEvent) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setVariables(false); } };
+    const dismiss = (event: PointerEvent) => { if (!editor.current?.contains(event.target as Node)) setVariables(false); };
+    const key = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      const inside = Boolean(editor.current?.contains(event.target as Node));
+      if (hasActiveFocusTrap() && !inside) return;
+      if (isImeComposingEvent(event)) {
+        if (inside) event.stopPropagation();
+        return;
+      }
+      event.preventDefault(); event.stopPropagation(); setVariables(false);
+      const activeEl = document.activeElement;
+      if (
+        variablesButtonRef.current?.isConnected
+        && (activeEl === document.body || activeEl === document.documentElement || variablesPopoverRef.current?.contains(activeEl))
+      ) {
+        variablesButtonRef.current.focus({ preventScroll: true });
+      }
+    };
     document.addEventListener("pointerdown", dismiss); document.addEventListener("keydown", key, true);
     return () => { document.removeEventListener("pointerdown", dismiss); document.removeEventListener("keydown", key, true); };
   }, [variables]);
   const label = kind === "setup" ? t("设置脚本") : t("清理脚本");
   const script = platform === "default" ? value.script : value[platform]?.script || "";
-  return <div className="source-environment-script" ref={editor}><div className="source-environment-section-heading"><h3>{label}</h3>{kind === "setup" && <button type="button" className="settings-action-button" aria-expanded={variables} onClick={() => setVariables(!variables)}>{t("变量")}</button>}</div><p className="settings-section-description">{kind === "setup" ? t("创建工作树时在项目根目录运行") : t("清理工作树前在项目根目录运行")}</p><div className="source-environment-platforms" role="tablist" aria-label={label}>{platforms.map(item => <button type="button" role="tab" aria-selected={platform === item} key={item} onClick={() => setPlatform(item)}>{item === "default" ? t("默认") : item === "darwin" ? "macOS" : item === "linux" ? "Linux" : "Windows"}</button>)}</div><textarea aria-label={`${label} · ${platform}`} rows={6} disabled={disabled} value={script} placeholder={platform === "default" ? kind === "setup" ? 'cd "$CODEX_WORKTREE_PATH"\npip install -r requirements.txt\nnpm install\n./run/setup.sh' : "docker compose down --remove-orphans\nrm -rf .cache/tmp" : value.script || (kind === "setup" ? "python -m pip install -r requirements.txt\npnpm install" : "docker compose down --remove-orphans")} onChange={event => onChange(platform === "default" ? { ...value, script: event.target.value } : { ...value, [platform]: { ...value[platform], script: event.target.value } })} />{variables && <div className="source-environment-variables" role="dialog" aria-label={t("设置脚本环境变量")}><strong>{t("设置脚本环境变量")}</strong><span>{t("来源工作区路径")}</span><code>CODEX_SOURCE_TREE_PATH</code><span>{t("新工作树路径")}</span><code>CODEX_WORKTREE_PATH</code></div>}</div>;
+  return <div className="source-environment-script" ref={editor}><div className="source-environment-section-heading"><h3>{label}</h3>{kind === "setup" && <button ref={variablesButtonRef} type="button" className="settings-action-button" aria-expanded={variables} onClick={() => setVariables(!variables)}>{t("变量")}</button>}</div><p className="settings-section-description">{kind === "setup" ? t("创建工作树时在项目根目录运行") : t("清理工作树前在项目根目录运行")}</p><div className="source-environment-platforms" role="tablist" aria-label={label}>{platforms.map(item => <button type="button" role="tab" aria-selected={platform === item} key={item} onClick={() => setPlatform(item)}>{item === "default" ? t("默认") : item === "darwin" ? "macOS" : item === "linux" ? "Linux" : "Windows"}</button>)}</div><textarea aria-label={`${label} · ${platform}`} rows={6} disabled={disabled} value={script} placeholder={platform === "default" ? kind === "setup" ? 'cd "$CODEX_WORKTREE_PATH"\npip install -r requirements.txt\nnpm install\n./run/setup.sh' : "docker compose down --remove-orphans\nrm -rf .cache/tmp" : value.script || (kind === "setup" ? "python -m pip install -r requirements.txt\npnpm install" : "docker compose down --remove-orphans")} onChange={event => onChange(platform === "default" ? { ...value, script: event.target.value } : { ...value, [platform]: { ...value[platform], script: event.target.value } })} />{variables && <div ref={variablesPopoverRef} className="source-environment-variables" role="dialog" aria-label={t("设置脚本环境变量")}><strong>{t("设置脚本环境变量")}</strong><span>{t("来源工作区路径")}</span><code>CODEX_SOURCE_TREE_PATH</code><span>{t("新工作树路径")}</span><code>CODEX_WORKTREE_PATH</code></div>}</div>;
 }
 
 function ActionEditor({ action, index, disabled, onChange, onRemove }: { action: LocalEnvironmentAction; index: number; disabled: boolean; onChange: (action: LocalEnvironmentAction) => void; onRemove: () => void }) {

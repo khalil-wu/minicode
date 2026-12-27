@@ -433,6 +433,28 @@ describe("ThreadAutomationPanel", () => {
       expect(screen.queryByRole("dialog", { name: searchLabel })).toBeNull();
       expect(destTrigger.title).toBe("中文候选目标聊天");
     });
+
+    it("guards defaultPrevented Escape in target menu and handles Escape on trigger while open", async () => {
+      mocks.send.mockResolvedValue(ack("scheduler.list", { tasks: [] }));
+      render(<LanguageProvider locale="zh-CN"><ThreadAutomationPanel editor={editor(makeTask())} inSettings /></LanguageProvider>);
+      const destTrigger = screen.getByRole("button", { name: "定时任务目标" });
+      await act(async () => { fireEvent.click(destTrigger); });
+      const menu = screen.getByRole("dialog", { name: "搜索聊天" });
+      const searchInput = within(menu).getByLabelText("搜索聊天");
+
+      const prevented = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+      prevented.preventDefault();
+      act(() => { searchInput.dispatchEvent(prevented); });
+      expect(screen.getByRole("dialog", { name: "搜索聊天" })).toBe(menu);
+
+      // Move focus to trigger while open: IME composing Escape keeps open, plain Escape closes
+      destTrigger.focus();
+      fireEvent.keyDown(destTrigger, { key: "Escape", isComposing: true });
+      expect(screen.getByRole("dialog", { name: "搜索聊天" })).toBe(menu);
+      fireEvent.keyDown(destTrigger, { key: "Escape" });
+      expect(screen.queryByRole("dialog", { name: "搜索聊天" })).toBeNull();
+      expect(document.activeElement).toBe(destTrigger);
+    });
   });
 
   it("blocks invalid numeric and out-of-bounds RRULE values in the editor before saving or scheduling", async () => {

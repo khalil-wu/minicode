@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AppearanceColors } from "./AppearanceColors";
 import { useAppStore } from "../stores";
 import { emptyAppearanceColors } from "../lib/appearance-colors";
@@ -43,4 +43,34 @@ it("keeps source hex sanitization drafts separate from committed appearance colo
   fireEvent.change(input, { target: { value: "#f" } });
   fireEvent.blur(input);
   expect(input).toHaveProperty("value", "#12ABEF");
+});
+
+it("guards color popover Escape against IME composition and defaultPrevented while stopping propagation", () => {
+  const parentSpy = vi.fn();
+  render(
+    <div onKeyDown={parentSpy}>
+      <AppearanceColors />
+    </div>,
+  );
+  const trigger = screen.getByRole("button", { name: "选择浅色前景颜色" });
+  fireEvent.click(trigger);
+  const color = screen.getByRole("slider", { name: "Color" });
+
+  fireEvent.keyDown(color, { key: "Escape", isComposing: true });
+  fireEvent.keyDown(color, { key: "Escape", keyCode: 229 });
+  expect(screen.getByRole("dialog", { name: "浅色前景颜色" })).toBeTruthy();
+  expect(parentSpy).not.toHaveBeenCalled();
+
+  const prevented = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+  prevented.preventDefault();
+  act(() => { color.dispatchEvent(prevented); });
+  expect(screen.getByRole("dialog", { name: "浅色前景颜色" })).toBeTruthy();
+
+  parentSpy.mockClear();
+  const esc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+  act(() => { color.dispatchEvent(esc); });
+  expect(esc.defaultPrevented).toBe(true);
+  expect(parentSpy).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).toBe(trigger);
 });

@@ -8,7 +8,7 @@ import { commandResultSucceeded, sendClientCommandAwaitResult } from "../protoco
 import { SelectMenu } from "../components/SelectMenu";
 import { ContextMenu } from "../components/ContextMenu";
 import { Tip } from "../components/Tooltip";
-import { useFocusTrap } from "../hooks/useFocusTrap";
+import { isImeComposingEvent, useFocusTrap } from "../hooks/useFocusTrap";
 import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { ChevronDown, FolderOpen } from "../lib/icons";
 import { getDesktopPreferences, isDesktop, pickWorkspaceDirectory } from "../desktop/runtime";
@@ -104,12 +104,7 @@ function applyEndRepeatDate(baseSchedule: string | null, draft: AutomationSchedu
 }
 
 const localTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-const isImeComposing = (event: KeyboardEvent<HTMLElement>): boolean =>
-  Boolean(event.nativeEvent?.isComposing)
-  || Boolean((event as unknown as { isComposing?: boolean }).isComposing)
-  || event.keyCode === 229
-  || event.nativeEvent?.keyCode === 229
-  || event.key === "Process";
+const isImeComposing = (event: KeyboardEvent<HTMLElement>): boolean => isImeComposingEvent(event);
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 const taskKind = (task?: ScheduledTaskEntry) => task?.kind ?? (task && !task.conversation_id ? "cron" : "heartbeat");
 const sourceIcon = (name: string) => <span className="automation-source-icon" aria-hidden="true" style={{ maskImage: `url(${import.meta.env.BASE_URL}apps/automation-${name}.svg)` }} />;
@@ -659,7 +654,10 @@ function AutomationTargetPicker({ editor, taskId, value, label, onChange }: {
   const search = useRef<HTMLInputElement>(null);
   const localChats = allConversations.filter(conversation => !conversation.archived && !conversation.parentConversationId && conversation.conversationType !== "side_chat"
     && conversation.environment !== "remote" && conversation.environment !== "ssh" && !["subagent", "pull_request_fix_automation", "aeon"].includes(conversation.threadSource ?? ""));
-  const close = () => { setOpen(false); trigger.current!.focus(); };
+  const close = () => {
+    setOpen(false);
+    if (trigger.current?.isConnected) trigger.current.focus({ preventScroll: true });
+  };
   useEffect(() => {
     if (!open) return;
     search.current!.focus();
@@ -684,13 +682,25 @@ function AutomationTargetPicker({ editor, taskId, value, label, onChange }: {
   const groupOrder = [tr("已固定"), ...projects.map(project => project.name || workspaceDisplayName(project.path)), tr("其他聊天")];
   return <div className="automation-target-picker" ref={root}>
     <button ref={trigger} type="button" className="automation-target-trigger" aria-label={tr("定时任务目标")} title={label} aria-haspopup="dialog" aria-expanded={open}
-      onClick={() => { setOpen(current => !current); setQuery(""); }}><span>{label}</span><AutomationPanelSourceGlyph icon="chevronDown" /></button>
+      onClick={() => { setOpen(current => !current); setQuery(""); }}
+      onKeyDown={event => {
+        if (!open) return;
+        if (isImeComposing(event)) {
+          if (event.key === "Escape") event.stopPropagation();
+          return;
+        }
+        if (event.key === "Escape" && !event.defaultPrevented) {
+          event.preventDefault();
+          event.stopPropagation();
+          close();
+        }
+      }}><span>{label}</span><AutomationPanelSourceGlyph icon="chevronDown" /></button>
     {open && <div className="mc-dropdown-menu automation-target-menu" role="dialog" aria-label={tr("搜索聊天")} onKeyDown={event => {
       if (isImeComposing(event)) {
         if (event.key === "Escape") event.stopPropagation();
         return;
       }
-      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); return; }
+      if (event.key === "Escape" && !event.defaultPrevented) { event.preventDefault(); event.stopPropagation(); close(); return; }
       if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key) || event.target instanceof HTMLInputElement && event.key !== "ArrowDown") return;
       event.preventDefault();
       const buttons = Array.from(root.current!.querySelectorAll<HTMLButtonElement>('.automation-target-menu button:not([disabled])'));
@@ -724,7 +734,7 @@ function AutomationDeleteDialog({ name, pending, onClose, onConfirm }: { name: s
           if (event.key === "Escape") event.stopPropagation();
           return;
         }
-        if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose(); }
+        if (event.key === "Escape" && !event.defaultPrevented) { event.preventDefault(); event.stopPropagation(); onClose(); }
       }}>
       <div className="automation-dialog-heading"><h2 id={id}>{tr("删除 {name}？", { name })}</h2><p id={`${id}-description`}>{tr("这将永久删除定时任务并停止后续运行。")}</p></div>
       <div className="automation-dialog-actions"><button type="button" disabled={pending} onClick={onClose}>{tr("取消")}</button><button type="button" className="automation-danger-button" disabled={pending} onClick={onConfirm}>{pending ? tr("正在删除…") : tr("删除定时任务")}</button></div>
