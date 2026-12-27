@@ -3945,6 +3945,116 @@ test("workbench focus clears stale parent chat DOM focus without disturbing acti
   assert.equal(f.host.getInputSurface(f.owner), "workbench");
 });
 
+test("clearStaleChatFocus skips delayed blur during a fast workbench-click -> chat-click race", async t => {
+  const { JSDOM } = require("jsdom");
+  const dom = new JSDOM(`<!doctype html><html><body>
+    <aside id="workbench-main-chat" data-input-surface="chat"><textarea id="composer"></textarea></aside>
+    <div id="overlay"><input id="overlay-input" /></div>
+  </body></html>`, { runScripts: "outside-only" });
+  t.after(() => dom.window.close());
+  const chat = dom.window.document.getElementById("workbench-main-chat");
+  const composer = dom.window.document.getElementById("composer");
+  const overlayInput = dom.window.document.getElementById("overlay-input");
+
+  const f = await setup(t);
+  let foreground = true;
+  let parentFocused = false;
+  const queued = [];
+  f.owner.isFocused = () => foreground;
+  f.owner.webContents.isFocused = () => parentFocused;
+  f.owner.webContents.executeJavaScript = script => {
+    let release;
+    const promise = new Promise(resolve => { release = resolve; });
+    queued.push({ script, run: () => release(dom.window.eval(script)) });
+    return promise;
+  };
+
+  await f.show();
+  const view = f.views[0];
+
+  // 1. Renderer sets data-input-surface-pending="1" synchronously before IPC arrives:
+  //    a delayed clearStaleChatFocus script from the prior workbench click must NOT blur.
+  f.host.setInputSurface(f.owner, "chat");
+  composer.focus();
+  parentFocused = false;
+  queued.length = 0;
+  view.webContents.emit("focus");
+  assert.equal(queued.length, 1);
+  // Fast click into chat happens while clearStaleChatFocus is still in flight.
+  chat.dataset.inputSurface = "chat";
+  chat.dataset.inputSurfacePending = "1";
+  composer.focus();
+  const resultPending = queued.shift().run();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(dom.window.document.activeElement, composer);
+  assert.equal(chat.dataset.inputSurface, "chat");
+  void resultPending;
+  delete chat.dataset.inputSurfacePending;
+
+  // 2. Main-process setInputSurface("chat") arriving while clearStaleChatFocus is in flight
+  //    emits a newer generation marker so the delayed older blur script is skipped even
+  //    after data-input-surface-pending has already been cleared.
+  queued.length = 0;
+  view.webContents.emit("focus");
+  assert.equal(queued.length, 1);
+  const staleClear = queued.shift();
+  f.host.setInputSurface(f.owner, "chat");
+  assert.equal(f.host.getInputSurface(f.owner), "chat");
+  assert.equal(queued.length, 1);
+  const chatBump = queued.shift();
+  composer.focus();
+  chatBump.run();
+  await new Promise(resolve => setImmediate(resolve));
+  const genAfterChat = Number(chat.dataset.inputSurfaceGen);
+  assert.ok(genAfterChat > 0);
+  staleClear.run();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(dom.window.document.activeElement, composer);
+  assert.equal(chat.dataset.inputSurface, "chat");
+  assert.equal(Number(chat.dataset.inputSurfaceGen), genAfterChat);
+
+  // 3. Overlapping workbench clears: older clear settling does not erase newer clear's
+  //    in-flight tracking, so a subsequent chat click still supersedes the newer clear.
+  queued.length = 0;
+  view.webContents.emit("focus");
+  const firstClear = queued.shift();
+  view.webContents.emit("focus");
+  const secondClear = queued.shift();
+  firstClear.run();
+  await new Promise(resolve => setImmediate(resolve));
+  f.host.setInputSurface(f.owner, "chat");
+  assert.equal(queued.length, 1);
+  const secondBump = queued.shift();
+  composer.focus();
+  secondBump.run();
+  await new Promise(resolve => setImmediate(resolve));
+  secondClear.run();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(dom.window.document.activeElement, composer);
+  assert.equal(chat.dataset.inputSurface, "chat");
+
+  // 4. Subsequent normal workbench click (newer generation) still clears stale chat focus.
+  queued.length = 0;
+  view.webContents.emit("focus");
+  assert.equal(queued.length, 1);
+  queued.shift().run();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.host.getInputSurface(f.owner), "workbench");
+  assert.equal(dom.window.document.activeElement, dom.window.document.body);
+  assert.equal(chat.dataset.inputSurface, "workbench");
+
+  // 5. Focus in an overlay outside #workbench-main-chat marks workbench surface without blurring overlay.
+  f.host.setInputSurface(f.owner, "chat");
+  overlayInput.focus();
+  queued.length = 0;
+  view.webContents.emit("focus");
+  assert.equal(queued.length, 1);
+  queued.shift().run();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(dom.window.document.activeElement, overlayInput);
+  assert.equal(chat.dataset.inputSurface, "workbench");
+});
+
 test("a rapid workspace switch clears a prior workspace pendingFocusRestore before the new workspace starts", async t => {
   const f = await setup(t);
   let foreground = true;

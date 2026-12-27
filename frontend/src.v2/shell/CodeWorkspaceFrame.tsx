@@ -169,14 +169,50 @@ export function CodeWorkspaceFrame() {
   }, [chatWidth, chatOpen, integrated, sourceMinimumWidth, sourceChrome?.height, card?.top, card?.bottom, cardScale, cardMinimumWidth]);
   useLayoutEffect(() => { layoutBounds(parentWindow.zoomFactor); }, [layoutBounds, parentWindow.zoomFactor]);
   const occluded = useSourceWorkbenchOcclusion(split);
-  const shellVisible = !headerMenuOpen && !overlayOpen && !spotlightOpen;
+  const appOverlayOpen = overlayOpen || spotlightOpen;
+  const shellVisible = !headerMenuOpen && !appOverlayOpen;
   // An overlapping chat menu must keep its own consumer active while the
   // native view yields; making chat inactive would dismiss that same menu.
   const chatVisible = chatOpen && shellVisible;
   const chatInputEpoch = useRef(0);
+  const chatSurfaceReqSeq = useRef(0);
+  const pendingChatSurfaceSeq = useRef(0);
   const markChatInput = useCallback(() => {
     chatInputEpoch.current++;
-    void desktop()?.vscodeWorkbench?.setInputSurface("chat").catch(() => {});
+    const reqSeq = ++chatSurfaceReqSeq.current;
+    const region = chatRegion.current;
+    const api = desktop()?.vscodeWorkbench;
+    if (region) {
+      // Update synchronously before async IPC so an in-flight
+      // clearStaleChatFocus script cannot blur a newly-clicked chat composer.
+      region.dataset.inputSurface = "chat";
+      if (api?.setInputSurface) {
+        pendingChatSurfaceSeq.current = reqSeq;
+        region.dataset.inputSurfacePending = "1";
+      }
+    }
+    const request = api?.setInputSurface("chat");
+    if (request) {
+      void Promise.resolve(request).catch(() => {}).finally(() => {
+        if (pendingChatSurfaceSeq.current === reqSeq) {
+          pendingChatSurfaceSeq.current = 0;
+          if (chatRegion.current) delete chatRegion.current.dataset.inputSurfacePending;
+        }
+      });
+    }
+  }, []);
+  const releaseChatInput = useCallback(() => {
+    pendingChatSurfaceSeq.current = 0;
+    const region = chatRegion.current;
+    if (region) {
+      region.dataset.inputSurface = "workbench";
+      delete region.dataset.inputSurfacePending;
+    }
+    void desktop()?.vscodeWorkbench?.setInputSurface("workbench").catch(() => {});
+  }, []);
+  useLayoutEffect(() => {
+    const region = chatRegion.current;
+    if (region && !region.dataset.inputSurface) region.dataset.inputSurface = "workbench";
   }, []);
   useLayoutEffect(() => {
     const region = chatRegion.current;
@@ -194,9 +230,9 @@ export function CodeWorkspaceFrame() {
     // Leaving Code unmounts this chat pane. Release a prior "chat" input owner
     // so the host can restore native editor focus when Code mounts again.
     if (chatInputEpoch.current > 0) {
-      void desktop()?.vscodeWorkbench?.setInputSurface("workbench").catch(() => {});
+      releaseChatInput();
     }
-  }, []);
+  }, [releaseChatInput]);
   const wasChatOpen = useRef(chatOpen);
   useLayoutEffect(() => {
     const region = chatRegion.current;
@@ -204,15 +240,23 @@ export function CodeWorkspaceFrame() {
     const closed = !chatOpen && wasChatOpen.current;
     wasChatOpen.current = chatOpen;
     if (!region) return;
-    // Only a collapsed chat pane is inert. Marking an open chat pane inert in
-    // useLayoutEffect blurs the focused composer before an opening overlay's
-    // useFocusTrap effect captures previouslyFocusedRef, stranding Esc return.
-    region.inert = !chatOpen;
+    // Keep an open chat pane non-inert when chat owns input so an opening
+    // overlay's useFocusTrap captures previouslyFocusedRef for Esc/outside
+    // click return. Mark it inert while an app overlay (including Spotlight)
+    // is open and workbench owns input so stale chat DOM focus cannot be
+    // stolen back on dismiss.
+    if (!chatOpen) {
+      region.inert = true;
+    } else if (appOverlayOpen && region.dataset.inputSurface !== "chat") {
+      region.inert = true;
+    } else if (opened && chatVisible) {
+      region.inert = false;
+    }
     if (closed) {
       // Collapsing chat hides its input. Release a prior "chat" owner so menu
       // shortcuts and later overlay dismissals return focus to the workbench.
       if (chatInputEpoch.current > 0) {
-        void desktop()?.vscodeWorkbench?.setInputSurface("workbench").catch(() => {});
+        releaseChatInput();
       }
       return;
     }
@@ -226,7 +270,16 @@ export function CodeWorkspaceFrame() {
     // The titlebar lives in a child WebContentsView. While it has native
     // focus, the parent can change activeElement without firing focusin.
     if (input.ownerDocument.activeElement === input && chatInputEpoch.current === epoch) markChatInput();
-  }, [chatOpen, chatVisible, markChatInput]);
+  }, [chatOpen, chatVisible, appOverlayOpen, markChatInput, releaseChatInput]);
+  useEffect(() => {
+    const region = chatRegion.current;
+    if (!region) return;
+    // Release overlay inertness in a passive effect so unmounting overlays'
+    // useFocusTrap cleanups (which run before passive updates) still observe
+    // inert=true when workbench owns input.
+    if (!appOverlayOpen) region.inert = !chatOpen;
+    else if (chatOpen && region.dataset.inputSurface !== "chat") region.inert = true;
+  }, [chatOpen, appOverlayOpen]);
   const resizeChat = (width: number) => {
     // Until the source chrome is available, keep the existing drag limits
     // from DEFAULT_EDITOR_MIN_DIMENSIONS and ActivitybarPart.ACTIVITYBAR_WIDTH.
@@ -272,7 +325,7 @@ export function CodeWorkspaceFrame() {
         onReset={() => resizeChat(Math.min(300, (split.current?.clientWidth ?? window.innerWidth) / 4))} />}
       <aside ref={chatRegion} id="workbench-main-chat" className="mc-native-vscode-chat" data-source-code-chat="true" aria-label="MiniCode"
         aria-hidden={!chatVisible || undefined} hidden={!chatOpen} style={{ width: chatWidth }}
-        onPointerDown={markChatInput} onFocusCapture={event => {
+        onPointerDownCapture={markChatInput} onFocusCapture={event => {
           // The shared composer autofocuses before this aside's ref attaches.
           // Keep the host's previous input owner until the user enters chat.
           if (!chatRegion.current && event.target instanceof HTMLElement && event.target.closest("[data-composer-input]")) {

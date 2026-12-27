@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import {
   Command,
   FileCode2,
@@ -97,6 +97,35 @@ export function SpotlightPage({
   const maskInputRef = useRef<HTMLInputElement | null>(null);
   const scopeTabListRef = useRef<HTMLDivElement | null>(null);
   const dialogRef = useFocusTrap(!standalone);
+  const inertedWorkbenchChatRef = useRef<HTMLElement | null>(null);
+  // Runs synchronously in commit before useFocusTrap's passive cleanup so a
+  // stale #workbench-main-chat focus captured before clearStaleChatFocus
+  // landed cannot be restored when Spotlight closes while workbench owns input.
+  useLayoutEffect(() => {
+    if (standalone) return;
+    return () => {
+      const chat = document.getElementById("workbench-main-chat");
+      if (chat && chat.dataset.inputSurface === "workbench" && !chat.inert) {
+        chat.inert = true;
+        inertedWorkbenchChatRef.current = chat;
+      }
+    };
+  }, [standalone]);
+  // Declared after useFocusTrap so its cleanup runs immediately after
+  // useFocusTrap finishes restoring focus.
+  useEffect(() => {
+    if (standalone) return;
+    return () => {
+      const chat = inertedWorkbenchChatRef.current;
+      inertedWorkbenchChatRef.current = null;
+      if (!chat || !chat.isConnected || chat.hidden) return;
+      const state = useAppStore.getState();
+      const overlayStillOpen = state.commandPaletteOpen || state.quickOpenVisible
+        || state.shortcutsHelpOpen || state.liveArtifactsOpen || state.taskRunnerOpen
+        || state.testExplorerOpen || state.pullRequestsOpen || useSpotlightStore.getState().open;
+      if (!overlayStillOpen) chat.inert = false;
+    };
+  }, [standalone]);
 
   useEffect(() => {
     setSearchFolder((current) => current || workingDirectory);
