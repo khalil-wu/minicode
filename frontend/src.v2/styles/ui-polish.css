@@ -163,6 +163,20 @@ html[data-pointer-cursors] :is(body, #root) :where(button, a[href], [role="butto
   border-radius: var(--radius-sm);
 }
 
+/* webview.asar v26.1218.51550 a22ebfba2edf.css@1753519 (.conversation-header-control) and @1753950
+   (@scope titlebar/header-toolbar excluding [role="tab"]/menu/popover/dialog): non-code native
+   titlebar controls use full pill radius instead of the shared --radius-sm icon-button default. */
+#root .mc-desktop-shell[data-native-titlebar="true"]:not([data-app-mode="code"]) :is(
+  .mc-header-start .mc-header-icon-button,
+  .mc-header-start .mc-titlebar-navigation,
+  .mc-header-chat-actions .mc-icon-button,
+  .mc-header-end > .mc-header-icon-button,
+  .mc-header-right-tabs .mc-sidebar-right-action
+) {
+  border-radius: var(--radius-full);
+  corner-shape: round;
+}
+
 #root :where(
   .mc-icon-button,
   .settings-icon-button:not(.plugin-marketplace-settings .settings-icon-button)

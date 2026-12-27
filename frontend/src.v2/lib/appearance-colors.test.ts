@@ -75,6 +75,7 @@ describe("Codex chrome color contracts", () => {
       { codeThemeId: "codex", ...defaultThemePreferences(variant), contrast });
     expect(tokens["--codex-text-foreground-tertiary"]).toBe(foreground);
     expect(tokens["--codex-background-secondary-ghost-hover"]).toBe(hover);
+    expect(tokens["--codex-background-secondary-soft-hover"]).toBe(hover);
   });
 
   it.each([
@@ -409,5 +410,21 @@ describe("applied custom chrome colors", () => {
       { codeThemeId: "github", ...defaultThemePreferences("light") },
     );
     expect(presetTheme["--codex-background-text-selection"]).toBe(presetTheme["--editor-selection"]);
+  });
+
+  it("emits and updates --codex-background-secondary-soft-hover dynamically with tmDd ink and contrast", () => {
+    const style = document.documentElement.style;
+    applyAppearanceColors("light", { light: { ...defaultAppearanceColors.light, ink: "#202122" }, dark: null }, {
+      light: { codeThemeId: "codex", ...defaultThemePreferences("light"), contrast: 80 },
+      dark: null,
+    });
+    expect(style.getPropertyValue("--codex-background-secondary-soft-hover")).toBe("rgba(32, 33, 34, 0.099)");
+    applyAppearanceColors("dark", { light: null, dark: { ...defaultAppearanceColors.dark, ink: "#d0d0d0" } }, {
+      light: null,
+      dark: { codeThemeId: "codex", ...defaultThemePreferences("dark"), contrast: 20 },
+    });
+    expect(style.getPropertyValue("--codex-background-secondary-soft-hover")).toBe("rgba(208, 208, 208, 0.052)");
+    applyAppearanceColors("dark", emptyAppearanceColors());
+    expect(style.getPropertyValue("--codex-background-secondary-soft-hover")).toBe("rgba(255, 255, 255, 0.078)");
   });
 });
