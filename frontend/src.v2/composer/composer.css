@@ -337,11 +337,15 @@
   max-width: min(280px, calc(100vw - 32px));
 }
 .composer-add-menu > button,
+.composer-add-menu .composer-menu-item,
 .composer-add-file-choices > button {
   display: flex;
   align-items: center;
   gap: 9px;
   width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
   min-height: 34px;
   padding: 7px 10px;
   border: 0;
@@ -354,10 +358,13 @@
 }
 .composer-add-menu > button:hover,
 .composer-add-menu > button:focus-visible,
+.composer-add-menu .composer-menu-item:hover,
+.composer-add-menu .composer-menu-item:focus-visible,
 .composer-add-file-choices > button:hover,
 .composer-add-file-choices > button:focus-visible { background: var(--workbench-active); }
 .composer-add-file-choices { padding-left: 27px; }
-.composer-add-menu > button:disabled { opacity: .5; cursor: default; }
+.composer-add-menu > button:disabled,
+.composer-add-menu .composer-menu-item:is(:disabled, [aria-disabled="true"]) { opacity: .5; cursor: default; }
 .composer-add-menu small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font: inherit; }
 .composer-add-section { display: flex; justify-content: space-between; align-items: center; padding: 4px 8px; color: var(--text-tertiary); font-size: var(--text-sm); font-weight: var(--font-ui-weight); line-height: calc(1.25 / .875); }
 .composer-add-section > button { border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
@@ -1863,6 +1870,10 @@ html[data-reduced-motion="true"] :is(.composer-model-menu, .composer-model-menu 
 }
 
 .composer-menu-list .composer-menu-item {
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
   gap: 6px;
   min-height: 0;
   padding: 5px 8px;
@@ -1874,6 +1885,7 @@ html[data-reduced-motion="true"] :is(.composer-model-menu, .composer-model-menu 
   font-size: var(--text-sm);
   font-weight: var(--font-ui-weight);
   line-height: calc(1.25 / .875);
+  text-align: left;
   opacity: .75;
 }
 

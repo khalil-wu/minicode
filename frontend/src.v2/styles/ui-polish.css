@@ -1040,7 +1040,12 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   padding: 4px;
 }
 
-.composer-add-menu > button {
+.composer-add-menu > button,
+.composer-add-menu .composer-menu-item {
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
   min-height: 0;
   gap: 6px;
   padding: 5px 8px;
@@ -1050,22 +1055,26 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   font-size: var(--text-chrome);
   font-weight: var(--font-ui-weight);
   line-height: calc(1.25 / .875);
+  text-align: left;
   opacity: .75;
   transition: background-color var(--duration-micro) var(--easing-standard);
 }
-.composer-add-menu > button:is([data-highlighted="true"], :hover, :focus) { background: var(--composer-ghost-hover); opacity: 1; }
-.composer-add-menu > button:disabled { color: var(--text-tertiary); opacity: .5; }
-#root .composer-add-menu > button:focus-visible { outline: none; }
+.composer-add-menu > button:is([data-highlighted="true"], :hover, :focus),
+.composer-add-menu .composer-menu-item:is([data-highlighted="true"], :hover, :focus) { background: var(--composer-ghost-hover); opacity: 1; }
+.composer-add-menu > button:disabled,
+.composer-add-menu .composer-menu-item:is(:disabled, [aria-disabled="true"]) { color: var(--text-tertiary); opacity: .5; }
+#root .composer-add-menu > button:focus-visible,
+#root .composer-add-menu .composer-menu-item:focus-visible { outline: none; }
 @supports (corner-shape: superellipse(1.5)) {
   .context-menu-surface:not(.mc-editor-menu-surface), .mc-dropdown-menu.composer-add-menu { border-radius: 20px; corner-shape: superellipse(1.5); }
-  .context-menu-surface:not(.mc-editor-menu-surface) .mc-menu-item, .composer-add-menu > button { border-radius: 15px; corner-shape: superellipse(1.5); }
+  .context-menu-surface:not(.mc-editor-menu-surface) .mc-menu-item, .composer-add-menu > button, .composer-add-menu .composer-menu-item { border-radius: 15px; corner-shape: superellipse(1.5); }
   .mc-dropdown-menu.composer-menu-list,
   .mc-dropdown-menu.composer-project-menu { border-radius: var(--radius-2xl); corner-shape: var(--codex-corner-shape); }
   .composer-menu-list .composer-menu-item,
   .composer-project-menu button { border-radius: var(--radius-xl); corner-shape: var(--codex-corner-shape); }
 }
 @media (forced-colors: active) {
-  .context-menu-surface .mc-menu-item, .composer-add-menu > button { outline-offset: 2px; outline: 2px solid transparent; }
+  .context-menu-surface .mc-menu-item, .composer-add-menu > button, .composer-add-menu .composer-menu-item { outline-offset: 2px; outline: 2px solid transparent; }
 }
 
 /* Composer popups sit above their trigger (or below it on the home page), so

@@ -969,6 +969,80 @@ describe("composer native surfaces after the production stylesheet chain", () =>
     } finally { owner.remove(); style.remove(); }
   });
 
+  it.each(["light", "dark"] as const)("bounds wrapped ComposerAddMenu row buttons so long descriptions ellipsize cleanly in %s", async theme => {
+    const style = await mountComposerApplicationStyles({ superellipse: true });
+    paintComposerTheme(theme);
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ plugins: [
+      {
+        id: "deep-research@minicode-bundled",
+        name: "deep-research",
+        displayName: "Deep Research",
+        shortDescription: "深度研究并生成 DOCX 文档",
+        marketplace: "minicode-bundled",
+        enabled: true,
+      },
+    ] })));
+    try {
+      render(
+        <div id="root">
+          <div className="composer-container">
+            <ComposerAddMenu
+              workspaceRoot="C:/UI-project"
+              planMode={false}
+              planAvailable
+              showGoal
+              goalAvailable
+              onFiles={vi.fn()}
+              onGoal={vi.fn()}
+              onPlan={vi.fn()}
+              onPlugin={vi.fn()}
+              onClose={vi.fn()}
+            />
+          </div>
+        </div>,
+      );
+      const menu = screen.getByRole("menu", { name: "添加内容" });
+      const item = await screen.findByRole("menuitem", { name: /Deep Research/ });
+      const description = item.querySelector<HTMLElement>(".composer-menu-description")!;
+      const titleRow = item.querySelector<HTMLElement>(".composer-menu-name")!.parentElement!;
+
+      expect(getComputedStyle(menu).maxWidth).toBe("min(280px, calc(100vw - 32px))");
+      expect(getComputedStyle(menu).overflowX).toBe("hidden");
+      expect(item.parentElement?.parentElement).toBe(menu);
+
+      // Even though each <button className="composer-menu-item"> is wrapped in a <div>,
+      // add-menu rules must constrain it to the menu width so text ellipsizes instead of clipping.
+      const itemStyle = getComputedStyle(item);
+      expect(itemStyle.width).toBe("100%");
+      expect(itemStyle.maxWidth).toBe("100%");
+      expect(itemStyle.boxSizing).toBe("border-box");
+      expect(itemStyle.overflow).toBe("hidden");
+      expect(itemStyle.textAlign).toBe("left");
+
+      // Title row shrinks safely when needed and never pushes the description off-row.
+      expect(titleRow.style.maxWidth).toBe("65%");
+      expect(titleRow.style.flex).toBe("0 1 auto");
+
+      const descStyle = getComputedStyle(description);
+      expect(description.textContent).toBe("深度研究并生成 DOCX 文档");
+      expect(descStyle.minWidth).toBe("0px");
+      expect(descStyle.overflow).toBe("hidden");
+      expect(descStyle.textOverflow).toBe("ellipsis");
+      expect(descStyle.whiteSpace).toBe("nowrap");
+      expect(descStyle.flexGrow).toBe("1");
+      expect(descStyle.flexShrink).toBe("1");
+      expect(["0", "0%", "0px"]).toContain(descStyle.flexBasis);
+
+      // Hover/highlight state rules also apply to the wrapped add-menu button.
+      fireEvent.mouseEnter(item);
+      expect(item.getAttribute("data-highlighted")).toBe("true");
+      expect(getComputedStyle(item).opacity).toBe("1");
+      expect(composerComputedValue(item, "background")).toMatch(theme === "light" ? /\/\s*\.055\)/ : /\/\s*\.08\)/);
+    } finally {
+      style.remove();
+    }
+  });
+
   it.each([760, 480, 320])("keeps the actual permission menu anchored to the footer at $0 px after the late relative utility", async width => {
     const style = await mountComposerApplicationStyles({ width });
     try {

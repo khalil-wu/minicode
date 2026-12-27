@@ -948,7 +948,11 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, onCompleteQuery, pla
                   {icon && <span className="composer-menu-icon" style={mentionFile ? mentionMenuIconStyle : menuIconStyle} aria-hidden="true">{icon}</span>}
                   <span style={menuBodyStyle}>
                     <span className="composer-menu-row-main" style={menuMainRowStyle}>
-                      <span style={{ ...menuTitleRowStyle, maxWidth: variant === "add" ? undefined : (it.description ? "60%" : undefined), flex: variant === "add" ? "0 0 auto" : (it.description ? "none" : "1 1 auto") }}>
+                      <span style={{
+                        ...menuTitleRowStyle,
+                        maxWidth: it.description ? (variant === "add" ? "65%" : "60%") : "100%",
+                        flex: it.description ? (variant === "add" ? "0 1 auto" : "none") : "1 1 auto",
+                      }}>
                         <span className="composer-menu-name" style={menuNameStyle}>{displayName}</span>
                         {it.active && <span style={activeBadgeStyle}>{tr("已启用")}</span>}
                       </span>
@@ -1002,6 +1006,10 @@ const emptyMenuStyle: React.CSSProperties = {
 const menuItemStyle: React.CSSProperties = {
   display: "flex",
   alignItems: "center",
+  width: "100%",
+  maxWidth: "100%",
+  boxSizing: "border-box",
+  overflow: "hidden",
   minHeight: 0,
   border: 0,
   cursor: "pointer",
@@ -1057,7 +1065,7 @@ const menuDescriptionStyle: React.CSSProperties = {
   color: "var(--mention-description, var(--text-muted))",
   fontSize: "inherit",
   lineHeight: "inherit",
-  flex: "1 1 0",
+  flex: "1 1 0%",
 };
 
 const menuTriggerStyle: React.CSSProperties = {

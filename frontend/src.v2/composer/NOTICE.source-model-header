@@ -57,10 +57,16 @@ Model picker popup material (same original archive)
 
 erx1.Y passes ModelPickerDropdownContent-BBm8p1 and its inline background
 to rB0a.v → ZgGf.yl → ZgGf.Ab → ms.Content → Lhpx.MX("menu").
-The original content uses 90% elevated-secondary fill, blur(8px), 16px
-radius, a separate .5px overlay ring and --shadow-xl-spread. The spread
-contains another .5px border and 0px 8px 16px -4px #0000001f in both
-themes. Keep both ring layers; they are separate original utility shadows.
+The current model picker (webview.asar v26.1218.51550, build 48034;
+970205 rVS4.Y → a5CX.v → 182679 G6yb.y/eE.Content → p2IL.M("menu")) uses
+90% elevated-secondary fill, --menu-backdrop-filter: blur(8px) (from
+blur(var(--blur-sm,8px))), 16px radius, and a single .5px ring
+(--menu-stroke) + --shadow-xl (0px 8px 16px -4px #0000001f) via
+--codex-model-picker-overlay-shadow in both themes. This supersedes the
+earlier double-ring note for the model picker surface (note that viewer
+controlSurface-VUAmap in 900f986371e1.css separately stacks
+0 0 0 var(--border-width-hairline) var(--color-border), var(--shadow-xl-spread)
+in dark mode).
 
 The original NxwC.m(JcUM.WN[variant], variant) theme computation was
 executed in the isolated source host before comparison. Its default control
