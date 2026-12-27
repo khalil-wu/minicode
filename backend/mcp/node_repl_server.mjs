@@ -497,22 +497,28 @@ const rawArtifactSession = Object.freeze({
     const queuedOps = [];
     let appliedCount = 0;
     let lastPatch = null;
+    let pendingFlush = null;
     const queueOp = (op) => {
       queuedOps.push(op);
       return op;
     };
     const flush = async () => {
+      while (pendingFlush) await pendingFlush;
       if (queuedOps.length === 0) return null;
       const batch = queuedOps.splice(0, queuedOps.length);
-      const patch = await callArtifactHost('session.applyOps', {
+      pendingFlush = callArtifactHost('session.applyOps', {
         sessionId: currentSession.sessionId,
         ops: batch,
         actorId: typeof opts.actorId === 'string' && opts.actorId.trim() ? opts.actorId.trim() : 'mcp:node_repl',
+      }).then(patch => {
+        if (patch?.snapshot) currentSession = patch.snapshot;
+        appliedCount += batch.length;
+        lastPatch = patch;
+        return patch;
+      }).finally(() => {
+        pendingFlush = null;
       });
-      if (patch?.snapshot) currentSession = patch.snapshot;
-      appliedCount += batch.length;
-      lastPatch = patch;
-      return patch;
+      return pendingFlush;
     };
     const getSession = () => currentSession;
     const ctx = {
@@ -522,7 +528,16 @@ const rawArtifactSession = Object.freeze({
       queueOp,
       flush,
       exportSession: (format) => callArtifactHost('session.export', { sessionId: currentSession.sessionId, ...(format ? { format } : {}) }),
-      markSaved: () => callArtifactHost('session.markSaved', { sessionId: currentSession.sessionId }),
+      markSaved: async () => {
+        await flush();
+        const saved = await callArtifactHost('session.markSaved', {
+          sessionId: currentSession.sessionId,
+          expectedRevision: currentSession.revision,
+        });
+        // The receipt omits state and describes the revision that was written.
+        if (currentSession.revision === saved.revision) currentSession = { ...currentSession, ...saved };
+        return saved;
+      },
       retrySync: async () => {
         currentSession = await callArtifactHost('session.retrySync', { sessionId: currentSession.sessionId });
         return currentSession;
@@ -543,7 +558,7 @@ const rawArtifactSession = Object.freeze({
       ctx.document = createDocumentHelper(getSession, queueOp);
     }
     const callbackResult = await callback(ctx);
-    if (opts.autoFlush !== false && queuedOps.length > 0) {
+    if (opts.autoFlush !== false) {
       await flush();
     }
     return {

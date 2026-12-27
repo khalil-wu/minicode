@@ -110,12 +110,12 @@ test("host cell edits distinguish IDs from names and use the active sheet at exe
   assert.equal(replacement.cells.B1.computed, 77);
 });
 
-test("Node REPL workbook helpers apply the right sheet targets and reject stale IDs over MCP", async (t) => {
-  const host = createArtifactSessionHost({ logger: (line) => t.diagnostic(line) });
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "workbook-targets-"));
-  const filePath = path.join(dir, "targets.xlsx");
+async function startWorkbookRepl(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "workbook-repl-"));
+  const host = createArtifactSessionHost({ socketDir: dir, logger: (line) => t.diagnostic(line) });
   let child;
   let closed;
+  let socketPath;
   t.after(async () => {
     try {
       if (child) {
@@ -128,15 +128,18 @@ test("Node REPL workbook helpers apply the right sheet targets and reject stale 
         }
       }
     } finally {
-      try { await host.dispose(); }
-      finally { fs.rmSync(dir, { recursive: true, force: true }); }
+      try {
+        await host.dispose();
+        if (socketPath && process.platform !== "win32") assert.equal(fs.existsSync(socketPath), false);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
     }
   });
-  const { sessionId } = createSheetTargetWorkbook(host, filePath);
-  const { socketPath } = await host.start();
-  t.after(() => {
-    if (process.platform !== "win32") assert.equal(fs.existsSync(socketPath), false);
-  });
+  ({ socketPath } = await host.start());
+  if (process.platform !== "win32") {
+    assert.equal(fs.realpathSync(path.dirname(socketPath)), fs.realpathSync(dir));
+  }
   child = spawn(process.execPath, ["--expose-internals", path.join(__dirname, "../backend/mcp/node_repl_server.mjs")], {
     env: { ...process.env, ...host.getBackendEnv() },
     stdio: ["pipe", "pipe", "pipe"],
@@ -178,6 +181,13 @@ test("Node REPL workbook helpers apply the right sheet targets and reject stale 
     return JSON.parse(result.content[0].text);
   };
   assert.equal((await rpc("initialize", { protocolVersion: "2024-11-05" })).serverInfo.name, "MiniCode local Node companion");
+  return { host, dir, js };
+}
+
+test("Node REPL workbook helpers apply the right sheet targets and reject stale IDs over MCP", async (t) => {
+  const { host, dir, js } = await startWorkbookRepl(t);
+  const filePath = path.join(dir, "targets.xlsx");
+  const { sessionId } = createSheetTargetWorkbook(host, filePath);
   const run = (body) => "await artifactSession.run(async ({ workbook }) => {" + body + "}, { sessionId: " + JSON.stringify(sessionId) + " })";
   const apply = (...ops) => host.applyOps({ sessionId, ops });
   const patches = [];
@@ -238,6 +248,136 @@ test("Node REPL workbook helpers apply the right sheet targets and reject stale 
   assert.equal(inventory.cells.A2.computed, 2);
   assert.equal(replacement.name, "Replacement");
   assert.equal(replacement.cells.A1.value, 77);
+});
+
+test("Node REPL context saves commit queued workbook edits and return a clean snapshot over MCP", async (t) => {
+  const { host, dir, js } = await startWorkbookRepl(t);
+  function openWorkbook(t, name) {
+    const filePath = path.join(dir, name + ".csv");
+    fs.writeFileSync(filePath, "original\n");
+    const initial = host.createSession({ artifactType: "spreadsheet", filePath });
+    const { sessionId, revision } = initial;
+    const events = [];
+    t.after(host.onEvent((event) => {
+      if (event.sessionId === sessionId) events.push([event.event, event.revision]);
+    }));
+    const run = (body, options = {}) => js(
+      "nodeRepl.write(JSON.stringify(await artifactSession.run(async (ctx) => {" +
+      body + "}, " + JSON.stringify({ sessionId, ...options }) + ")));",
+    );
+    const reopen = () => host.createSession({ artifactType: "spreadsheet", filePath }).state.sheets[0].cells.A1.value;
+    const disk = () => fs.readFileSync(filePath, "utf8");
+    return { run, reopen, disk, events, initial, sessionId, revision };
+  }
+
+  for (const [name, beforeSave, afterSave, options] of [
+    ["queued", "", "", {}],
+    ["autoFlush disabled", "", "", { autoFlush: false }],
+    ["flushed", "await ctx.flush();", "", {}],
+    ["in-flight", "const pending = ctx.flush();", "await pending;", {}],
+  ]) {
+    await t.test(name, async (t) => {
+      const { run, reopen, disk, events, sessionId, revision } = openWorkbook(t, name);
+      const saved = await run(
+        "ctx.workbook.setCell('A1', 'edited'); " + beforeSave +
+        "const receipt = await ctx.markSaved(); " + afterSave +
+        "return { receipt, value: ctx.workbook.getSheet().cells.A1.value, dirty: ctx.session.dirty };",
+        options,
+      );
+      assert.deepEqual(events, [["session.patched", revision + 1], ["session.saved", revision + 1]]);
+      assert.equal(disk(), "edited\n");
+      assert.equal(reopen(), "edited");
+      assert.equal(saved.appliedCount, 1);
+      assert.equal(saved.revision, revision + 1);
+      assert.equal(saved.dirty, false);
+      assert.equal(saved.result.dirty, false);
+      assert.equal(saved.result.value, "edited");
+      assert.equal(saved.result.receipt.state, undefined);
+      assert.equal(saved.session.lastSavedRevision, revision + 1);
+      assert.equal(saved.session.syncState, "synced");
+      assert.deepEqual(saved.session, host.getSession(sessionId));
+    });
+  }
+
+  await t.test("saves both batches when more edits queue during a flush", async (t) => {
+    const { run, reopen, disk, events, sessionId, revision } = openWorkbook(t, "two-batches");
+    const saved = await run(
+      "ctx.workbook.setCell('A1', 'first'); const pending = ctx.flush(); " +
+      "ctx.workbook.setCell('A1', 'second'); const receipt = await ctx.markSaved(); " +
+      "await pending; return receipt;",
+    );
+    assert.deepEqual(events, [["session.patched", revision + 1], ["session.patched", revision + 2], ["session.saved", revision + 2]]);
+    assert.equal(saved.appliedCount, 2);
+    assert.equal(saved.dirty, false);
+    assert.deepEqual(saved.session, host.getSession(sessionId));
+    assert.equal(disk(), "second\n");
+    assert.equal(reopen(), "second");
+  });
+
+  await t.test("edits after the save stay dirty in the returned snapshot", async (t) => {
+    const { run, reopen, disk, events, sessionId, revision } = openWorkbook(t, "after-save");
+    const result = await run(
+      "ctx.workbook.setCell('A1', 'saved'); const receipt = await ctx.markSaved(); " +
+      "ctx.workbook.setCell('A1', 'unsaved'); return receipt;",
+    );
+    assert.deepEqual(events, [["session.patched", revision + 1], ["session.saved", revision + 1], ["session.patched", revision + 2]]);
+    assert.equal(result.result.dirty, false);
+    assert.equal(result.appliedCount, 2);
+    assert.equal(result.dirty, true);
+    assert.equal(result.session.lastSavedRevision, revision + 1);
+    assert.equal(result.session.state.sheets[0].cells.A1.value, "unsaved");
+    assert.deepEqual(result.session, host.getSession(sessionId));
+    assert.equal(disk(), "saved\n");
+    assert.equal(reopen(), "saved");
+  });
+
+  for (const [name, beforeSave] of [
+    ["failed-batch", ""],
+    ["failed-in-flight-batch", "ctx.flush().catch(() => {});"],
+  ]) {
+    await t.test(name, async (t) => {
+      const { run, reopen, disk, events, initial, sessionId } = openWorkbook(t, name);
+      const failed = await run(
+        "ctx.workbook.setCell('A1', 'edited'); ctx.workbook.setCell('A2', 12, 'missing-sheet'); " +
+        beforeSave + "try { await ctx.markSaved(); } catch (error) { return error.code; }",
+        { autoFlush: false },
+      );
+      assert.equal(failed.result, "ERR_SHEET_NOT_FOUND");
+      assert.equal(failed.appliedCount, 0);
+      assert.deepEqual(failed.session, initial);
+      assert.deepEqual(host.getSession(sessionId), initial);
+      assert.deepEqual(events, []);
+      assert.equal(disk(), "original\n");
+      assert.equal(reopen(), "original");
+    });
+  }
+
+  await t.test("a newer revision prevents this save and stays dirty until retry", async (t) => {
+    const { run, reopen, disk, events, sessionId, revision } = openWorkbook(t, "conflict");
+    const conflict = await run(
+      "ctx.workbook.setCell('A1', 'edited'); await ctx.flush(); " +
+      "await artifactSession.applyOps(ctx.session.sessionId, [{ type: 'cell.set', cell: 'A1', value: 'concurrent' }], { actorId: 'other-writer' }); " +
+      "try { await ctx.markSaved(); } catch (error) { return error.code; }",
+    );
+    assert.equal(conflict.result, "ERR_REVISION_CONFLICT");
+    assert.equal(conflict.revision, revision + 1);
+    assert.equal(conflict.dirty, true);
+    const hostSnapshot = host.getSession(sessionId);
+    assert.equal(hostSnapshot.revision, revision + 2);
+    assert.equal(hostSnapshot.lastSavedRevision, revision);
+    assert.equal(hostSnapshot.dirty, true);
+    assert.deepEqual(events, [["session.patched", revision + 1], ["session.patched", revision + 2]]);
+    assert.equal(disk(), "original\n");
+    assert.equal(reopen(), "original");
+
+    const retry = await run("return ctx.markSaved();");
+    assert.equal(retry.appliedCount, 0);
+    assert.equal(retry.dirty, false);
+    assert.deepEqual(retry.session, host.getSession(sessionId));
+    assert.deepEqual(events[2], ["session.saved", revision + 2]);
+    assert.equal(disk(), "concurrent\n");
+    assert.equal(reopen(), "concurrent");
+  });
 });
 
 const CRC32_TABLE = (() => {
