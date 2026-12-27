@@ -21,9 +21,9 @@ type CloseLock = {
   pendingClose: { key: string; wasLast: boolean; width: number } | null;
 };
 
-function PanelTabSlot({ tab, width, animateLayout, animateWidth, animatePosition, transition }: {
+function PanelTabSlot({ tab, width, animateLayout, animateWidth, animatePosition, transition, showSeparator }: {
   tab: PanelTabItem; width: number; animateLayout: boolean; animateWidth: boolean; animatePosition: boolean;
-  transition: typeof enter;
+  transition: typeof enter; showSeparator: boolean;
 }) {
   const present = useIsPresent();
   const opening = usePresenceData() === "opening";
@@ -48,6 +48,7 @@ function PanelTabSlot({ tab, width, animateLayout, animateWidth, animatePosition
       if (animateLayout && tab.active && first) slot.current!.scrollIntoView({ behavior: programmaticScrollBehavior(useAppStore.getState()), block: "nearest", inline: "nearest" });
     }}>
     <div className="mc-sidebar-right-tab-face">{tab.render(!present)}</div>
+    {showSeparator && present && <span className="mc-sidebar-right-tab-separator" aria-hidden="true" />}
   </motion.div>;
 }
 
@@ -194,6 +195,7 @@ export const PanelTabStrip = forwardRef<HTMLDivElement, {
     }}>
     <motion.div ref={node => { track.current = node; if (typeof ref === "function") ref(node); else if (ref) ref.current = node; }}
       className="mc-sidebar-right-tabs" role="tablist" aria-label={label} layoutScroll initial={false}
+      data-overflow={measurement.overflow || undefined}
       data-pointer-close-lock={locked || undefined} data-animate-width={animateWidth}
       animate={{ width: scrollerWidth }} transition={animateWidth ? transition : instant}
       style={{ overflowAnchor: locked ? "none" : undefined, "--sidebar-tab-width": `${width}px`, "--sidebar-tabs-width": `${scrollerWidth}px` } as React.CSSProperties}>
@@ -206,7 +208,8 @@ export const PanelTabStrip = forwardRef<HTMLDivElement, {
         {tabs.length > 0 && <AnimatePresence key={scope} initial={false} custom={history.opening ? "opening" : undefined}
           onExitComplete={() => setCompletedCount(tabs.length)}>
           {tabs.map((tab, index) => <PanelTabSlot key={tab.key} tab={tab} width={widths[index]} animateLayout={animateLayout}
-            animateWidth={animateWidth} animatePosition={!reducedMotion && dragging} transition={transition} />)}
+            animateWidth={animateWidth} animatePosition={!reducedMotion && dragging} transition={transition}
+            showSeparator={index < tabs.length - 1 && !tab.active && !tabs[index + 1].active} />)}
         </AnimatePresence>}
         </MotionEnvironment.Provider>
       </div>

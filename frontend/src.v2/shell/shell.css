@@ -395,7 +395,10 @@ html:not([data-full-width-pages="true"]) .mc-main-surface[data-home="true"] .cha
 /* webview.asar v26.1218.51550 a22ebfba2edf.css@1753519 (.conversation-header-control) and @1753950
    (@scope titlebar/header-toolbar): Electron titlebar buttons use full pill radius instead of ui-polish --radius-sm. */
 #root .mc-desktop-shell[data-native-titlebar="true"]:not([data-app-mode="code"]) .mc-header-thread-title:not([data-static="true"]),
+#root .mc-desktop-shell[data-native-titlebar="true"]:not([data-app-mode="code"]) .mc-header-start .mc-header-icon-button,
+#root .mc-desktop-shell[data-native-titlebar="true"]:not([data-app-mode="code"]) .mc-header-start .mc-titlebar-navigation,
 #root .mc-desktop-shell[data-native-titlebar="true"]:not([data-app-mode="code"]) .mc-header-chat-actions .mc-icon-button,
+#root .mc-desktop-shell[data-native-titlebar="true"]:not([data-app-mode="code"]) .mc-header-end > .mc-header-icon-button,
 #root .mc-desktop-shell[data-native-titlebar="true"]:not([data-app-mode="code"]) .mc-header-end > .mc-header-right-toggle {
   border-radius: var(--radius-full);
   corner-shape: round;
@@ -1584,15 +1587,49 @@ html[data-theme="dark"] .mc-sidebar-right {
   flex: 0 1 auto;
   overflow-y: hidden;
   scrollbar-width: none;
+  scroll-padding-inline: 4px;
+}
+
+@supports (animation-timeline: --scroll-fade) {
+  .mc-sidebar-right-tab-content > .mc-sidebar-right-tabs[data-overflow="true"] {
+    --edge-fade-distance: 2.5rem;
+    -webkit-mask: linear-gradient(to right in oklch, oklch(60% 0 0 / 0), oklch(85% 0 0) var(--left-fade) calc(100% - var(--right-fade)), oklch(60% 0 0 / 0));
+    mask: linear-gradient(to right in oklch, oklch(60% 0 0 / 0), oklch(85% 0 0) var(--left-fade) calc(100% - var(--right-fade)), oklch(60% 0 0 / 0));
+    animation-name: edge-fade-horizontal;
+    animation-timing-function: linear;
+    animation-fill-mode: both;
+    animation-timeline: scroll(self x);
+  }
+  .mc-sidebar-right-tab-content > .mc-sidebar-right-tabs[data-overflow="true"]:dir(rtl) {
+    animation-direction: reverse;
+  }
 }
 
 .mc-sidebar-right-tab-slot {
+  position: relative;
   display: flex;
   align-items: center;
   flex: 0 0 auto;
   min-width: 0;
   box-sizing: border-box;
   contain: layout style;
+}
+
+/* webview.asar v26.1218.51550 509236.9d5822ab29.js@4294481 (el): 12px x 1px divider between
+   adjacent inactive tabs, hidden while either adjacent tab is hovered or focused. */
+.mc-sidebar-right-tab-separator {
+  position: absolute;
+  inset-inline-end: 0;
+  top: 50%;
+  translate: 0 -50%;
+  width: 1px;
+  height: 12px;
+  background: var(--color-border, var(--border-subtle));
+  pointer-events: none;
+}
+.mc-sidebar-right-tab-slot:is(:hover, :focus-within) > .mc-sidebar-right-tab-separator,
+.mc-sidebar-right-tab-slot:has(+ .mc-sidebar-right-tab-slot:is(:hover, :focus-within)) > .mc-sidebar-right-tab-separator {
+  visibility: hidden;
 }
 
 .mc-sidebar-right-tab-row { display: flex; align-items: center; flex-shrink: 0; width: max-content; }

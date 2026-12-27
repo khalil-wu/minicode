@@ -283,4 +283,22 @@ describe("shared panel tab presentation", () => {
     expect(shellCss).toContain('.mc-sidebar-right-tab-frame:has(.mc-sidebar-right-tab-close):is([data-active="true"], :hover, :focus-within)');
     expect(shellCss).toContain('html[data-reduced-motion="true"] .mc-sidebar-right-tab-close');
   });
+
+  it("B6-W5: marks overflow on the tablist and renders separators only between adjacent inactive tabs", async () => {
+    const view = render(strip(["A", "B", "C", "D"], { active: "C" }));
+    await waitFor(() => expect(track().hasAttribute("data-overflow")).toBe(false));
+    expect(slot("A").querySelector(".mc-sidebar-right-tab-separator")).not.toBeNull();
+    expect(slot("B").querySelector(".mc-sidebar-right-tab-separator")).toBeNull();
+    expect(slot("C").querySelector(".mc-sidebar-right-tab-separator")).toBeNull();
+    expect(slot("D").querySelector(".mc-sidebar-right-tab-separator")).toBeNull();
+
+    view.rerender(strip(["A", "B", "C", "D"], { active: "A" }));
+    expect(slot("A").querySelector(".mc-sidebar-right-tab-separator")).toBeNull();
+    expect(slot("B").querySelector(".mc-sidebar-right-tab-separator")).not.toBeNull();
+    expect(slot("C").querySelector(".mc-sidebar-right-tab-separator")).not.toBeNull();
+    expect(slot("D").querySelector(".mc-sidebar-right-tab-separator")).toBeNull();
+
+    view.rerender(strip(["A", "B", "C", "D", "E"], { active: "A" }));
+    await waitFor(() => expect(track().getAttribute("data-overflow")).toBe("true"));
+  });
 });

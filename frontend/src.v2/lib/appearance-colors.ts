@@ -322,6 +322,7 @@ export function appearanceColorTokens(colors: AppearanceColorValues, variant: Ap
     "--codex-border-strong": borderHeavy,
     "--codex-background-secondary-ghost-hover": secondaryHover,
     "--codex-background-secondary-soft": alpha(ink, .04 + contrast * .02),
+    "--codex-background-secondary-soft-hover": secondaryHover,
     "--codex-background-text-selection": textSelection,
     // 953835.37b8cf3858.js maps the settings search animation to the active accent.
     "--app-color-background-accent-active": accentSelected,

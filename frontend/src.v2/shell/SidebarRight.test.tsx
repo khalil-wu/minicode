@@ -4053,6 +4053,10 @@ describe("SidebarRight diagnostics", () => {
         <div id="root">
           <div className="mc-desktop-shell" data-native-titlebar="true">
             <header className="mc-header header-bar">
+              <div className="mc-header-start">
+                <button type="button" className="mc-icon-button mc-header-icon-button">Sidebar</button>
+                <button type="button" className="mc-icon-button mc-titlebar-navigation">Back</button>
+              </div>
               <div className="mc-header-center">
                 <button type="button" className="mc-header-thread-title">Thread</button>
               </div>
@@ -4060,6 +4064,7 @@ describe("SidebarRight diagnostics", () => {
                 <div className="mc-header-chat-actions">
                   <button type="button" className="mc-icon-button">More</button>
                 </div>
+                <button type="button" className="mc-icon-button mc-header-icon-button mc-popout-pin">Pin</button>
                 <button type="button" className="mc-icon-button mc-header-right-toggle">Toggle</button>
               </div>
             </header>
@@ -4071,15 +4076,20 @@ describe("SidebarRight diagnostics", () => {
               </div>
             </header>
           </div>
+          <button type="button" className="mc-icon-button mc-outside-control">Outside</button>
         </div>,
       );
       // jsdom does not substitute CSS custom properties inside shorthand properties, so verify both
       // the winning cascaded value AND the resolved --radius-full token definition in tokens.css.
       expect(darkTokens.get("--radius-full")).toBe("9999px");
       expect(getComputedStyle(container.querySelector(".mc-header-thread-title")!).borderRadius).toBe("var(--radius-full)");
+      expect(getComputedStyle(container.querySelector(".mc-header-start .mc-header-icon-button")!).borderRadius).toBe("var(--radius-full)");
+      expect(getComputedStyle(container.querySelector(".mc-header-start .mc-titlebar-navigation")!).borderRadius).toBe("var(--radius-full)");
       expect(getComputedStyle(container.querySelector(".mc-header-chat-actions .mc-icon-button")!).borderRadius).toBe("var(--radius-full)");
+      expect(getComputedStyle(container.querySelector(".mc-popout-pin")!).borderRadius).toBe("var(--radius-full)");
       expect(getComputedStyle(container.querySelector('[data-native-titlebar="true"]:not([data-app-mode="code"]) .mc-header-right-toggle')!).borderRadius).toBe("var(--radius-full)");
       expect(getComputedStyle(container.querySelector('[data-app-mode="code"] .mc-header-right-toggle')!).borderRadius).toBe("var(--radius-sm)");
+      expect(getComputedStyle(container.querySelector(".mc-outside-control")!).borderRadius).toBe("var(--radius-sm)");
     } finally {
       style.remove();
     }
