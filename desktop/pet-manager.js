@@ -80,10 +80,11 @@ function readCustomPet(directory, folder) {
 
 const PET_VISIBILITY_MODES = new Set(["always-visible", "on-demand"]);
 
-function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenSettings, onOpenMain, onOpenTask, onTaskAction, onTaskFollowup, onStateChanged, onNotificationMutedChanged = null, globalShortcut = null, initialPetVisibility = null, initialOpenAvatarOverlayShortcut = null, onShortcutPersisted = null, getLocale = () => app.getLocale(), platform = (typeof process === "object" && process ? process.platform : os.platform()) }) {
+function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenSettings, onOpenMain, onOpenTask, onTaskAction, onTaskFollowup, onStateChanged, onNotificationMutedChanged = null, globalShortcut = null, initialPetVisibility = null, initialOpenAvatarOverlayShortcut = null, onShortcutPersisted = null, watchDebounceMs = 150, getLocale = () => app.getLocale(), platform = (typeof process === "object" && process ? process.platform : os.platform()) }) {
   const petDirectory = path.join(configRoot, "pets");
   const preferencesFile = path.join(configRoot, "pets-settings.json");
   const animations = JSON.parse(fs.readFileSync(path.join(builtinAssetRoot, "animations.json"), "utf8"));
+  const resolvedWatchDebounceMs = Number.isFinite(watchDebounceMs) && watchDebounceMs >= 0 ? Math.floor(watchDebounceMs) : 150;
   let preferences = {
     selectedPetId: "codex",
     size: 112,
@@ -115,6 +116,14 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
   let disposed = false;
   let expiryTimer = null;
   let displayListenersAttached = false;
+  let petWatcher = null;
+  let watchedPath = null;
+  let watchingPetDir = false;
+  let watchActive = false;
+  let watchDebounceTimer = null;
+  let refreshInFlight = null;
+  let refreshQueued = false;
+  let refreshQueuedCreateDir = false;
   const dismissedTurns = new Map();
   const handleDisplayChange = () => {
     if (disposed || drag || !miniWindow || miniWindow.isDestroyed()) return;
@@ -171,6 +180,7 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
     mutedConversationIds: [...preferences.mutedConversationIds],
   });
   const notify = () => {
+    if (disposed) return getState();
     const state = getState();
     if (miniWindow && !miniWindow.isDestroyed()) { if (!drag) positionMini(); miniWindow.webContents.send(MINI_STATE, { ...state, locale: getLocale(), animations, layout: miniLayout() }); }
     onStateChanged(state);
@@ -184,13 +194,78 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
     const { mime } = imageDimensions(bytes);
     return `data:${mime};base64,${bytes.toString("base64")}`;
   };
-  const refresh = async () => {
-    await fs.promises.mkdir(petDirectory, { recursive: true });
+  const isDirectorySync = targetPath => {
+    try {
+      return fs.statSync(targetPath).isDirectory();
+    } catch {
+      return false;
+    }
+  };
+  const findNearestExistingAncestor = targetPath => {
+    let current = path.resolve(targetPath);
+    while (true) {
+      if (isDirectorySync(current)) return current;
+      const parent = path.dirname(current);
+      if (parent === current) return null;
+      current = parent;
+    }
+  };
+  const getNextSegment = (ancestor, target) => {
+    const relative = path.relative(ancestor, target);
+    if (!relative || relative.startsWith("..")) return null;
+    return relative.split(path.sep)[0] || null;
+  };
+  const clearWatchTimer = () => {
+    if (watchDebounceTimer !== null) {
+      clearTimeout(watchDebounceTimer);
+      watchDebounceTimer = null;
+    }
+  };
+  const closeWatcher = () => {
+    if (petWatcher) {
+      const active = petWatcher;
+      petWatcher = null;
+      watchedPath = null;
+      watchingPetDir = false;
+      try { active.close(); } catch { /* ignore */ }
+    }
+  };
+  const runRefreshPass = async ({ createDirectory = true } = {}) => {
+    if (disposed) return getState();
+    let entries;
+    if (createDirectory) {
+      await fs.promises.mkdir(petDirectory, { recursive: true });
+      if (disposed) return getState();
+      entries = await fs.promises.readdir(petDirectory, { withFileTypes: true });
+    } else if (!isDirectorySync(petDirectory)) {
+      if (disposed) return getState();
+      pets = [...BUILTIN_PETS];
+      customSpritePaths = new Map();
+      customPetDirs = new Map();
+      issues = [...recoveryIssues];
+      return notify();
+    } else {
+      try {
+        entries = await fs.promises.readdir(petDirectory, { withFileTypes: true });
+      } catch (error) {
+        if (disposed) return getState();
+        if (error && error.code === "ENOENT") {
+          pets = [...BUILTIN_PETS];
+          customSpritePaths = new Map();
+          customPetDirs = new Map();
+          issues = [...recoveryIssues];
+          if (watchActive) attachWatcher();
+          return notify();
+        }
+        throw error;
+      }
+    }
+    if (disposed) return getState();
     const custom = [];
     const paths = new Map();
     const dirs = new Map();
     const nextIssues = [];
-    for (const entry of await fs.promises.readdir(petDirectory, { withFileTypes: true })) {
+    for (const entry of entries) {
       if (!entry.isDirectory()) continue;
       try {
         const { pet, spritePath, petRoot, manifestPath } = readCustomPet(petDirectory, entry.name);
@@ -199,11 +274,127 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
         dirs.set(pet.id, { folder: entry.name, petRoot, manifestPath, spritePath });
       } catch (error) { nextIssues.push(`${path.join(petDirectory, entry.name, "pet.json")}: ${error.message}`); }
     }
+    if (disposed) return getState();
     pets = [...custom.sort((left, right) => right.updatedAt - left.updatedAt), ...BUILTIN_PETS];
     customSpritePaths = paths;
     customPetDirs = dirs;
     issues = [...recoveryIssues, ...nextIssues];
     return notify();
+  };
+  const refreshInternal = ({ createDirectory = true } = {}) => {
+    if (disposed) return Promise.resolve(getState());
+    if (refreshInFlight) {
+      refreshQueued = true;
+      if (createDirectory) refreshQueuedCreateDir = true;
+      return refreshInFlight;
+    }
+    refreshInFlight = (async () => {
+      try {
+        let result = await runRefreshPass({ createDirectory });
+        while (refreshQueued && !disposed) {
+          const nextCreateDirectory = refreshQueuedCreateDir;
+          refreshQueued = false;
+          refreshQueuedCreateDir = false;
+          result = await runRefreshPass({ createDirectory: nextCreateDirectory });
+        }
+        return result;
+      } catch (error) {
+        if (disposed) return getState();
+        throw error;
+      } finally {
+        refreshInFlight = null;
+        refreshQueued = false;
+        refreshQueuedCreateDir = false;
+      }
+    })();
+    return refreshInFlight;
+  };
+  const refresh = () => refreshInternal({ createDirectory: true });
+  const scheduleWatchRefresh = () => {
+    if (disposed || !watchActive) return;
+    clearWatchTimer();
+    watchDebounceTimer = setTimeout(() => {
+      watchDebounceTimer = null;
+      if (disposed || !watchActive) return;
+      const exists = isDirectorySync(petDirectory);
+      if (exists !== watchingPetDir) attachWatcher();
+      void refreshInternal({ createDirectory: false }).catch(() => { /* ignore background refresh errors */ });
+    }, resolvedWatchDebounceMs);
+    watchDebounceTimer?.unref?.();
+  };
+  const attachWatcher = () => {
+    closeWatcher();
+    if (disposed || !watchActive) return false;
+    const targetIsPetDir = isDirectorySync(petDirectory);
+    const target = targetIsPetDir ? petDirectory : findNearestExistingAncestor(petDirectory);
+    if (!target) return false;
+    const nextSegment = targetIsPetDir ? null : getNextSegment(target, petDirectory);
+    let watcher;
+    const handlePetDirEvent = (_eventType, filename) => {
+      if (disposed || !watchActive || petWatcher !== watcher) return;
+      if (filename != null) {
+        const changedName = path.basename(String(filename));
+        if (changedName && changedName.endsWith(".tmp")) return;
+      }
+      if (!isDirectorySync(petDirectory)) attachWatcher();
+      scheduleWatchRefresh();
+    };
+    try {
+      watcher = fs.watch(target, { recursive: targetIsPetDir }, (_eventType, filename) => {
+        if (disposed || !watchActive || petWatcher !== watcher) return;
+        if (!targetIsPetDir) {
+          if (filename != null) {
+            const topSegment = String(filename).split(path.sep)[0];
+            if (nextSegment && topSegment && topSegment !== nextSegment) return;
+          }
+          if (isDirectorySync(petDirectory)) {
+            attachWatcher();
+            scheduleWatchRefresh();
+            return;
+          }
+          const nextAncestor = findNearestExistingAncestor(petDirectory);
+          if (nextAncestor && nextAncestor !== target) attachWatcher();
+          return;
+        }
+        handlePetDirEvent(_eventType, filename);
+      });
+    } catch (error) {
+      if (targetIsPetDir && error && (error.code === "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM" || error.code === "EINVAL")) {
+        try {
+          watcher = fs.watch(target, handlePetDirEvent);
+        } catch {
+          return false;
+        }
+      } else {
+        return false;
+      }
+    }
+    petWatcher = watcher;
+    watchedPath = target;
+    watchingPetDir = targetIsPetDir;
+    watcher.unref?.();
+    if (typeof watcher.on === "function") {
+      watcher.on("error", () => {
+        if (disposed || !watchActive || petWatcher !== watcher) return;
+        const failedPath = watchedPath;
+        closeWatcher();
+        if (failedPath && !isDirectorySync(failedPath)) {
+          attachWatcher();
+          scheduleWatchRefresh();
+        }
+      });
+    }
+    return true;
+  };
+  const startWatching = () => {
+    if (disposed) return false;
+    watchActive = true;
+    return attachWatcher();
+  };
+  const stopWatching = () => {
+    watchActive = false;
+    clearWatchTimer();
+    closeWatcher();
   };
   const positionMini = () => {
     const { width, height, petLeft, petTop } = miniLayout();
@@ -577,6 +768,8 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
     getState,
     getSprite,
     refresh,
+    startWatching,
+    stopWatching,
     update,
     updateCustomPet,
     setNotificationMuted,
@@ -623,7 +816,9 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
           avatarShortcutError = error instanceof Error ? error.message : String(error);
         }
       }
-      return refresh();
+      const state = await refresh();
+      if (!disposed) startWatching();
+      return state;
     },
     openMini: async (context = null) => {
       const state = await showMini(preferences);
@@ -655,7 +850,7 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
       activityOwners.set(ownerId, next); return publishOwners();
     },
     releaseActivity(ownerId) { activityOwners.delete(ownerId); return publishOwners(); },
-    dispose() { disposed = true; unregisterAvatarShortcut(); detachDisplayListeners(); if (expiryTimer !== null) clearTimeout(expiryTimer); ipcMain.removeHandler(MINI_GET); ipcMain.removeHandler(MINI_SPRITE); ipcMain.removeHandler(MINI_ACTION); if (miniWindow && !miniWindow.isDestroyed()) miniWindow.destroy(); },
+    dispose() { disposed = true; stopWatching(); unregisterAvatarShortcut(); detachDisplayListeners(); if (expiryTimer !== null) clearTimeout(expiryTimer); expiryTimer = null; ipcMain.removeHandler(MINI_GET); ipcMain.removeHandler(MINI_SPRITE); ipcMain.removeHandler(MINI_ACTION); if (miniWindow && !miniWindow.isDestroyed()) miniWindow.destroy(); },
   };
 }
 
