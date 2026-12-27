@@ -276,6 +276,8 @@ function createSandboxServices({
   const pendingGuests = new Map();
   const guests = new Map();
   const userActivations = new WeakMap();
+  const debuggerAttachments = new WeakMap();
+  const frozenGuests = new WeakMap();
   const visualizationSessions = new Map();
   const mcpSessions = new Map();
   const surfaceDiagnostics = new Map();
@@ -682,6 +684,64 @@ function createSandboxServices({
     return true;
   }
 
+  // Upstream app.asar:.vite/build/early-bootstrap-601-123723b3f74b8be0.js @943584 (mp/mc), @3296609 (frozenGuests)
+  const acquireGuestDebuggerLease = (guest) => {
+    const dbg = guest?.debugger;
+    if (!dbg || typeof dbg.sendCommand !== "function") return null;
+    let attachment = debuggerAttachments.get(guest);
+    if (!attachment) {
+      const ownsAttachment = typeof dbg.isAttached === "function" ? !dbg.isAttached() : true;
+      if (ownsAttachment && typeof dbg.attach === "function") {
+        dbg.attach("1.3");
+      }
+      attachment = { users: new Set(), ownsAttachment, onDestroyed: null, onDetached: null };
+      const detachIfOwned = () => {
+        if (!attachment.ownsAttachment || guest.isDestroyed?.() || !dbg.isAttached?.() || typeof dbg.detach !== "function") {
+          return;
+        }
+        try {
+          dbg.detach();
+        } catch (error) {
+          logger(`visualization_sandbox.debugger_detach_failed ${JSON.stringify({ guestId: guest.id, error: error?.message || String(error) })}`);
+        }
+      };
+      const clearAttachment = (shouldDetach) => {
+        if (debuggerAttachments.get(guest) !== attachment) return;
+        debuggerAttachments.delete(guest);
+        frozenGuests.delete(guest);
+        guest.removeListener?.("destroyed", attachment.onDestroyed);
+        dbg.removeListener?.("detach", attachment.onDetached);
+        if (shouldDetach) detachIfOwned();
+      };
+      attachment.onDestroyed = () => clearAttachment(true);
+      attachment.onDetached = () => clearAttachment(false);
+      debuggerAttachments.set(guest, attachment);
+      guest.once?.("destroyed", attachment.onDestroyed);
+      dbg.once?.("detach", attachment.onDetached);
+    }
+    const token = Symbol();
+    let disposed = false;
+    attachment.users.add(token);
+    return {
+      [Symbol.dispose]() {
+        if (disposed) return;
+        disposed = true;
+        attachment.users.delete(token);
+        if (debuggerAttachments.get(guest) !== attachment || attachment.users.size > 0) return;
+        debuggerAttachments.delete(guest);
+        guest.removeListener?.("destroyed", attachment.onDestroyed);
+        dbg.removeListener?.("detach", attachment.onDetached);
+        if (attachment.ownsAttachment && !guest.isDestroyed?.() && dbg.isAttached?.() && typeof dbg.detach === "function") {
+          try {
+            dbg.detach();
+          } catch (error) {
+            logger(`visualization_sandbox.debugger_detach_failed ${JSON.stringify({ guestId: guest.id, error: error?.message || String(error) })}`);
+          }
+        }
+      },
+    };
+  };
+
   async function setVisualizationGuestLifecycle(ownerId, id, state) {
     const normalized = state === "frozen" ? "frozen" : state === "active" ? "active" : null;
     if (!normalized) throw new TypeError("Visualization lifecycle state must be 'frozen' or 'active'.");
@@ -694,19 +754,32 @@ function createSandboxServices({
       if (!rawBound || rawBound.guest.isDestroyed?.()) return { ok: false, reason: "guest_unavailable", state: normalized };
       return { ok: false, reason: "untrusted_guest", state: normalized };
     }
-    const dbg = bound.guest.debugger;
+    const guest = bound.guest;
+    const dbg = guest.debugger;
     if (!dbg || typeof dbg.sendCommand !== "function") return { ok: false, reason: "debugger_unavailable", state: normalized };
+    let lease = null;
     try {
-      if (!dbg.isAttached?.() && typeof dbg.attach === "function") {
-        dbg.attach("1.3");
-        bound.lifecycleDebuggerAttached = true;
-      }
+      lease = acquireGuestDebuggerLease(guest);
       await dbg.sendCommand("Page.setWebLifecycleState", { state: normalized });
+      if (normalized === "frozen") {
+        if (!frozenGuests.has(guest)) {
+          const heldLease = acquireGuestDebuggerLease(guest);
+          if (heldLease) frozenGuests.set(guest, heldLease);
+        }
+      } else {
+        const heldLease = frozenGuests.get(guest);
+        if (heldLease) {
+          frozenGuests.delete(guest);
+          heldLease[Symbol.dispose]();
+        }
+      }
       surface.lifecycleState = normalized;
       return { ok: true, state: normalized };
     } catch (error) {
       recordDiagnostic(surface.id, { type: "lifecycle-error", state: normalized, message: error?.message || String(error) });
       return { ok: false, reason: "cdp_error", state: normalized, error: error?.message || String(error) };
+    } finally {
+      lease?.[Symbol.dispose]();
     }
   }
 
@@ -1253,7 +1326,12 @@ function createSandboxServices({
       guest.once("destroyed", () => {
         isolatedContextIds.clear();
         isolatedContextByFrame.clear();
-        if (debuggerAttached || bound.lifecycleDebuggerAttached) {
+        const frozenLease = frozenGuests.get(guest);
+        if (frozenLease) {
+          frozenGuests.delete(guest);
+          frozenLease[Symbol.dispose]();
+        }
+        if (debuggerAttached) {
           try {
             if (!guest.isDestroyed?.() && guest.debugger?.isAttached?.()) {
               guest.debugger.detach();
