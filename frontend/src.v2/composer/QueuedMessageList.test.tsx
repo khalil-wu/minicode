@@ -146,7 +146,7 @@ describe("QueuedMessageList", () => {
       expected_turn_id: "turn-active",
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "删除排队消息 1" }));
+    fireEvent.click(screen.getByRole("button", { name: "删除队列中第 1 条消息" }));
     expect(sendClientCommand).toHaveBeenCalledWith({
       type: "user_message.queue.cancel",
       conversation_id: "conv-queue",
@@ -221,8 +221,8 @@ describe("QueuedMessageList", () => {
     render(<QueuedMessageList />);
     expect(screen.getByRole("button", { name: "队列第 1 项" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "队列第 2 项" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "删除排队消息 1" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "删除排队消息 2" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "删除队列中第 1 条消息" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "删除队列中第 2 条消息" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "排队消息 1 的更多操作" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "排队消息 2 的更多操作" })).toBeTruthy();
 
@@ -238,7 +238,7 @@ describe("QueuedMessageList", () => {
     });
     expect(screen.getByRole("button", { name: "队列第 1 项" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "队列第 2 项" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "删除排队消息 1" }));
+    fireEvent.click(screen.getByRole("button", { name: "删除队列中第 1 条消息" }));
     expect(sendClientCommand).toHaveBeenCalledWith({
       type: "user_message.queue.cancel",
       conversation_id: "conv-queue",

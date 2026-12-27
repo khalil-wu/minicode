@@ -24,17 +24,13 @@ function approximatePeriodCount(minutes: number, periodMinutes: number): number 
 export function formatSourceRateLimitWindow(
   minutes: number | null | undefined,
   formatMessage: MessageFormatter,
-  variant: "summary" | "sentence" = "summary",
 ): string {
   const value = minutes ?? 0;
   const years = approximatePeriodCount(value, 525_600);
-  if (years !== null) return formatMessage({ id: variant === "summary"
-    ? "composer.mode.rateLimit.annualDynamicTitle" : "composer.mode.rateLimit.annualDynamicSentence" }, { years });
+  if (years !== null) return formatMessage({ id: "composer.mode.rateLimit.annualDynamicTitle" }, { years });
   const months = approximatePeriodCount(value, 43_200);
-  if (months !== null) return formatMessage({ id: variant === "summary"
-    ? "composer.mode.rateLimit.monthlyDynamicTitle" : "composer.mode.rateLimit.monthlyDynamicSentence" }, { months });
-  if (value >= 10_079) return formatMessage({ id: variant === "summary"
-    ? "composer.mode.rateLimit.weeklyDynamicTitle" : "composer.mode.rateLimit.weeklyDynamicSentence" }, { weeks: Math.ceil(value / 10_080) });
+  if (months !== null) return formatMessage({ id: "composer.mode.rateLimit.monthlyDynamicTitle" }, { months });
+  if (value >= 10_079) return formatMessage({ id: "composer.mode.rateLimit.weeklyDynamicTitle" }, { weeks: Math.ceil(value / 10_080) });
   if (value >= 1_439) return formatMessage({ id: "composer.mode.rateLimit.day" }, { days: Math.ceil(value / 1_440) });
   if (value >= 60) return formatMessage({ id: "composer.mode.rateLimit.hour" }, { hours: Math.ceil(value / 60) });
   if (value > 0) return formatMessage({ id: "composer.mode.rateLimit.minute" }, { minutes: Math.ceil(value) });

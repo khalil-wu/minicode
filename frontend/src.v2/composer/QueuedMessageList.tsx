@@ -52,7 +52,7 @@ type QueuedDeliveryState = {
 };
 
 export const QueuedMessageList = ({ wide = false, minimal = false, ownerId }: { wide?: boolean; minimal?: boolean; ownerId?: string }) => {
-  const { t: tr, locale } = useI18n();
+  const { t: tr, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   const queuedMessages = useAppStore(useShallow((state) => (ownerId ? state.sideChats[ownerId]?.messages ?? NO_MESSAGES : state.messages)
     .filter((message) => message.role === "user" && message.queueState === "queued")));
@@ -355,6 +355,7 @@ export const QueuedMessageList = ({ wide = false, minimal = false, ownerId }: { 
         const commentLabel = commentCount === 1 ? tr("1 条评论") : tr("{count} 条评论", { count: commentCount });
         const label = message.content.trim() || attachmentNames.join(", ") || (commentCount ? commentLabel : "Attachment");
         const displayNumber = message.queuePosition ?? index + 1;
+        const deleteLabel = formatMessage({ id: "composer.queuedMessage.deleteAtPosition" }, { position: displayNumber });
         const delivery = deliveryStateById[message.id]
           ?? (message.deliveryStatus === "failed" || Boolean(message.failureMessage)
             ? { kind: "error" as const, reason: message.failureMessage || (isEn ? "Failed to send" : "发送失败") }
@@ -417,8 +418,8 @@ export const QueuedMessageList = ({ wide = false, minimal = false, ownerId }: { 
               type="button"
               className="queued-message-icon"
               onClick={() => sendQueueAction("cancel", message)}
-              title={tr("删除排队消息")}
-              aria-label={tr("删除排队消息 {count}", { count: displayNumber })}
+              title={deleteLabel}
+              aria-label={deleteLabel}
             >
               <Trash2 size={14} />
             </button>
