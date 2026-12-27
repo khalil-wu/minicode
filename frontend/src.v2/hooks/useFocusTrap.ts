@@ -18,8 +18,22 @@ export function hasActiveFocusTrap(): boolean {
   return activeFocusTraps.length > 0;
 }
 
+/**
+ * Returns true when another active focus trap should block `container` from
+ * reclaiming focus. Enclosing ancestor traps positioned below `container` in
+ * the active trap stack are dormant while `container` owns focus inside them
+ * and are excluded; sibling traps, nested child traps, and traps positioned
+ * above `container` still return true. When `container` is null or not itself
+ * active in the stack, any active trap returns true.
+ */
 export function hasOtherActiveFocusTrap(container: HTMLElement | null): boolean {
-  return activeFocusTraps.some((trap) => trap !== container);
+  if (!container) return activeFocusTraps.length > 0;
+  const containerIndex = activeFocusTraps.indexOf(container);
+  return activeFocusTraps.some((trap, index) => {
+    if (trap === container) return false;
+    if (containerIndex !== -1 && index < containerIndex && trap.contains(container)) return false;
+    return true;
+  });
 }
 
 export function getPreviouslyFocusedElement(container?: HTMLElement | null): HTMLElement | null {

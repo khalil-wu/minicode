@@ -124,4 +124,97 @@ describe("PresentationEditorSlideshow IME and Escape handling", () => {
       window.removeEventListener("keydown", siblingAfter);
     }
   });
+
+  it("yields composing Escape, non-composing Escape, and navigation keys to an external modal/overlay", () => {
+    const onClose = vi.fn();
+    const onStep = vi.fn();
+    const { unmount } = render(
+      <PresentationEditorSlideshow
+        title="Demo"
+        slides={sampleSlides}
+        currentSlideIndex={0}
+        withNotes={false}
+        fullscreen={false}
+        isEn={true}
+        onStep={onStep}
+        onToggleNotes={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+
+    const overlayCases: Array<{ role: string; ariaModal?: boolean }> = [
+      { role: "dialog", ariaModal: true },
+      { role: "alertdialog" },
+      { role: "menu" },
+      { role: "listbox" },
+    ];
+
+    try {
+      for (const { role, ariaModal } of overlayCases) {
+        const overlay = document.createElement("div");
+        overlay.setAttribute("role", role);
+        if (ariaModal) overlay.setAttribute("aria-modal", "true");
+        const input = document.createElement("input");
+        overlay.appendChild(input);
+        document.body.appendChild(overlay);
+        const modalComposingEscape = vi.fn();
+        input.addEventListener("keydown", modalComposingEscape);
+
+        try {
+          input.focus();
+
+          // Composing Escape must reach the modal input without stopImmediatePropagation interference
+          const composingEv = new KeyboardEvent("keydown", {
+            key: "Escape",
+            isComposing: true,
+            bubbles: true,
+            cancelable: true,
+          });
+          input.dispatchEvent(composingEv);
+          expect(modalComposingEscape).toHaveBeenCalledTimes(1);
+          expect(onClose).not.toHaveBeenCalled();
+
+          // Non-composing Escape inside the modal must not close the slideshow (even if activeElement fell back to body)
+          const normalEscape = new KeyboardEvent("keydown", {
+            key: "Escape",
+            bubbles: true,
+            cancelable: true,
+          });
+          input.dispatchEvent(normalEscape);
+          expect(normalEscape.defaultPrevented).toBe(false);
+          expect(onClose).not.toHaveBeenCalled();
+
+          input.blur();
+          const bodyFocusEscape = new KeyboardEvent("keydown", {
+            key: "Escape",
+            bubbles: true,
+            cancelable: true,
+          });
+          input.dispatchEvent(bodyFocusEscape);
+          expect(bodyFocusEscape.defaultPrevented).toBe(false);
+          expect(onClose).not.toHaveBeenCalled();
+
+          // Navigation keys inside the modal must not be swallowed or step the slideshow
+          input.focus();
+          for (const key of ["ArrowRight", "ArrowDown", "PageDown", " ", "ArrowLeft", "ArrowUp", "PageUp", "Home", "End"]) {
+            const navEv = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+            input.dispatchEvent(navEv);
+            expect(navEv.defaultPrevented).toBe(false);
+          }
+          expect(onStep).not.toHaveBeenCalled();
+        } finally {
+          input.removeEventListener("keydown", modalComposingEscape);
+          overlay.remove();
+        }
+      }
+
+      // Without an external overlay, navigation keys still step the slideshow
+      const arrowRight = new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true });
+      window.dispatchEvent(arrowRight);
+      expect(arrowRight.defaultPrevented).toBe(true);
+      expect(onStep).toHaveBeenCalledWith(1);
+    } finally {
+      unmount();
+    }
+  });
 });

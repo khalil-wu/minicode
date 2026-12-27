@@ -274,4 +274,75 @@ describe("useFocusTrap", () => {
     expect(hasOtherActiveFocusTrap(firstEl)).toBe(false);
     expect(hasOtherActiveFocusTrap(null)).toBe(false);
   });
+
+  it("excludes dormant enclosing ancestor traps below container in hasOtherActiveFocusTrap while keeping child, sibling, and untrapped checks true", () => {
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { callback(0); return 0; });
+
+    const NestedTrap = ({ showInner }: { showInner: boolean }) => {
+      const outerRef = useFocusTrap(true);
+      return (
+        <div ref={outerRef} tabIndex={-1} data-testid="outer-trap">
+          <button type="button">Outer button</button>
+          <div data-testid="untrapped-child">Untrapped</div>
+          {showInner && <InnerTrap />}
+        </div>
+      );
+    };
+    const InnerTrap = () => {
+      const innerRef = useFocusTrap(true);
+      return (
+        <div ref={innerRef} tabIndex={-1} data-testid="inner-trap">
+          <button type="button">Inner button</button>
+        </div>
+      );
+    };
+    const SiblingTrap = () => {
+      const ref = useFocusTrap(true);
+      return (
+        <div ref={ref} tabIndex={-1} data-testid="sibling-trap">
+          <button type="button">Sibling button</button>
+        </div>
+      );
+    };
+
+    // 1. Mount outer first, then inner inside outer -> stack is [outer, inner].
+    const view = render(<NestedTrap showInner={false} />);
+    const outerEl = view.getByTestId("outer-trap");
+    const untrappedChild = view.getByTestId("untrapped-child");
+    expect(hasOtherActiveFocusTrap(outerEl)).toBe(false);
+    expect(hasOtherActiveFocusTrap(untrappedChild)).toBe(true);
+
+    view.rerender(<NestedTrap showInner />);
+    const innerEl = view.getByTestId("inner-trap");
+    expect(outerEl.contains(innerEl)).toBe(true);
+    expect(hasOtherActiveFocusTrap(innerEl)).toBe(false);
+    expect(hasOtherActiveFocusTrap(outerEl)).toBe(true);
+    expect(hasOtherActiveFocusTrap(untrappedChild)).toBe(true);
+
+    // 2. Sibling trap opened on top -> blocks both outer and inner.
+    const sibling = render(<SiblingTrap />);
+    const siblingEl = sibling.getByTestId("sibling-trap");
+    expect(hasOtherActiveFocusTrap(innerEl)).toBe(true);
+    expect(hasOtherActiveFocusTrap(outerEl)).toBe(true);
+    expect(hasOtherActiveFocusTrap(siblingEl)).toBe(true);
+
+    // 3. Closing sibling restores inner as unblocked; closing inner restores outer.
+    sibling.unmount();
+    expect(hasOtherActiveFocusTrap(innerEl)).toBe(false);
+    expect(hasOtherActiveFocusTrap(outerEl)).toBe(true);
+
+    view.rerender(<NestedTrap showInner={false} />);
+    expect(hasOtherActiveFocusTrap(outerEl)).toBe(false);
+    view.unmount();
+
+    // 4. Same-commit nested mount: React runs child effect before parent effect,
+    // so stack is [inner, outer] and outer actually sits on top of inner.
+    const sameCommit = render(<NestedTrap showInner />);
+    const scOuter = sameCommit.getByTestId("outer-trap");
+    const scInner = sameCommit.getByTestId("inner-trap");
+    expect(hasOtherActiveFocusTrap(scInner)).toBe(true);
+    expect(hasOtherActiveFocusTrap(scOuter)).toBe(true);
+    sameCommit.unmount();
+    expect(hasActiveFocusTrap()).toBe(false);
+  });
 });

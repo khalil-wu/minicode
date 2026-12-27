@@ -986,4 +986,54 @@ describe("WorkbookEditor parity (FE-004, FE-005, FE-006)", () => {
       rafSpy.mockRestore();
     }
   });
+
+  it("cancels pending revealCell rAF on re-schedule and on unmount", async () => {
+    let nextRafId = 1;
+    const rafCallbacks = new Map<number, FrameRequestCallback>();
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      const id = nextRafId++;
+      rafCallbacks.set(id, cb);
+      return id;
+    });
+    const cancelSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+      rafCallbacks.delete(id);
+    });
+
+    try {
+      const view = render(
+        <WorkbookEditor
+          title="reveal.csv"
+          sourceFormat="csv"
+          sourceBytesBase64={btoa("10,20\n30,40")}
+          onClose={vi.fn()}
+        />,
+      );
+      await waitFor(() => expect(view.container.querySelector('[data-cell-ref="A1"]')?.textContent).toBe("10"));
+      const grid = view.container.querySelector<HTMLElement>('[role="grid"]')!;
+
+      // Clear any mount/focus-trap rAFs
+      rafCallbacks.clear();
+      cancelSpy.mockClear();
+
+      // First navigation queues a revealCell rAF
+      fireEvent.keyDown(grid, { key: "ArrowRight" });
+      expect(rafCallbacks.size).toBe(1);
+      const firstRevealId = rafCallbacks.keys().next().value!;
+
+      // Second navigation cancels the first revealCell rAF and queues a replacement
+      fireEvent.keyDown(grid, { key: "ArrowDown" });
+      expect(cancelSpy).toHaveBeenCalledWith(firstRevealId);
+      expect(rafCallbacks.size).toBe(1);
+      const secondRevealId = rafCallbacks.keys().next().value!;
+      expect(secondRevealId).not.toBe(firstRevealId);
+
+      // Unmount cancels the pending revealCell rAF
+      view.unmount();
+      expect(cancelSpy).toHaveBeenCalledWith(secondRevealId);
+      expect(rafCallbacks.size).toBe(0);
+    } finally {
+      rafSpy.mockRestore();
+      cancelSpy.mockRestore();
+    }
+  });
 });
