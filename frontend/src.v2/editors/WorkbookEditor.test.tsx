@@ -683,4 +683,105 @@ describe("WorkbookEditor parity (FE-004, FE-005, FE-006)", () => {
     expect("numericSourceText" in lastOps[0]).toBe(false);
     applySpy.mockRestore();
   });
+
+  it("displays computedNumericText for formula cells in the grid while keeping formula-bar and inline edits on cell.formula", async () => {
+    const view = render(
+      <WorkbookEditor
+        sourceFormat="csv"
+        sourceBytesBase64={btoa('9007199254740993,=A1,"=IF(1=1,A1,0)",=(A1)')}
+        onClose={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(view.container.querySelector('[data-cell-ref="B1"]')?.textContent).toBe("9007199254740993"));
+    expect(view.container.querySelector('[data-cell-ref="A1"]')?.textContent).toBe("9007199254740993");
+    expect(view.container.querySelector('[data-cell-ref="C1"]')?.textContent).toBe("9007199254740993");
+    expect(view.container.querySelector('[data-cell-ref="D1"]')?.textContent).toBe("9007199254740993");
+
+    // Selecting B1 keeps formula bar editing cell.formula untouched
+    fireEvent.click(view.container.querySelector('[data-cell-ref="B1"]')!);
+    const formulaInput = await screen.findByLabelText<HTMLInputElement>(/公式或单元格内容|Formula or cell value/);
+    expect(formulaInput.value).toBe("=A1");
+
+    // Double-click inline edit also keeps cell.formula untouched
+    fireEvent.doubleClick(view.container.querySelector('[data-cell-ref="B1"]')!);
+    const inlineInput = await screen.findByLabelText<HTMLInputElement>(/编辑单元格 B1|Edit cell B1/);
+    expect(inlineInput.value).toBe("=A1");
+    fireEvent.keyDown(inlineInput, { key: "Escape" });
+
+    // Editing formula to arithmetic drops exact numeric text in the grid
+    fireEvent.change(formulaInput, { target: { value: "=A1+0" } });
+    await act(async () => { fireEvent.submit(formulaInput.form!); });
+    await waitFor(() => expect(view.container.querySelector('[data-cell-ref="B1"]')?.textContent).toBe("9007199254740992"));
+    expect(formulaInput.value).toBe("=A1+0");
+    // Unchanged formula cells remain exact
+    expect(view.container.querySelector('[data-cell-ref="C1"]')?.textContent).toBe("9007199254740993");
+  });
+
+  it("renders desktop IPC computedNumericText on formula cells and ignores mismatched stale computedNumericText", async () => {
+    const prevRuntime = window.__MINICODE_RUNTIME__;
+    const hostSnapshot = {
+      sessionId: "art-wb-exact",
+      artifactType: "spreadsheet" as const,
+      title: "exact.xlsx",
+      filePath: "/repo/exact.xlsx",
+      revision: 1,
+      lamportClock: 1,
+      dirty: false,
+      paused: false,
+      pauseReason: null,
+      syncState: "synced",
+      lastSavedRevision: 1,
+      limits: { maxOps: 2000, maxBytes: 4_000_000, opCount: 0, estimatedBytes: 128 },
+      annotations: [],
+      createdAt: 1,
+      updatedAt: 1,
+      state: {
+        activeSheetId: "sheet-1",
+        sheets: [{
+          id: "sheet-1",
+          name: "Sheet1",
+          cells: {
+            A1: { value: Number("9007199254740993"), formula: null, computed: Number("9007199254740993"), numericSourceText: "9007199254740993" },
+            B1: { value: null, formula: "=A1", computed: Number("9007199254740993"), computedNumericText: "9007199254740993" },
+            C1: { value: null, formula: "=1+2", computed: 3, computedNumericText: "9007199254740993" },
+          },
+          charts: [],
+          objects: [],
+        }],
+      },
+    };
+    window.__MINICODE_RUNTIME__ = {
+      ...(prevRuntime ?? {}),
+      desktop: {
+        ...(prevRuntime?.desktop ?? {}),
+        artifactSession: {
+          ensureHost: vi.fn(async () => ({ running: true, generation: "g1", socketPath: "/tmp/s", viewerToken: "v" })),
+          create: vi.fn(async () => structuredClone(hostSnapshot)),
+          get: vi.fn(async () => structuredClone(hostSnapshot)),
+          list: vi.fn(async () => [structuredClone(hostSnapshot)]),
+          applyOps: vi.fn(async () => ({ sessionId: hostSnapshot.sessionId, revision: 2, lamportClock: 2, dirty: true, results: [], snapshot: structuredClone(hostSnapshot) })),
+          export: vi.fn(),
+          markSaved: vi.fn(async () => structuredClone(hostSnapshot)),
+          retrySync: vi.fn(async () => structuredClone(hostSnapshot)),
+          close: vi.fn(async () => ({ destroyed: true, sessionId: hostSnapshot.sessionId })),
+          openSlideshow: vi.fn(),
+          syncSlideshow: vi.fn(),
+          closeSlideshow: vi.fn(),
+          onEvent: () => () => {},
+          onSlideshowState: () => () => {},
+        },
+      } as never,
+    };
+
+    try {
+      const view = render(<WorkbookEditor title="exact.xlsx" filePath="/repo/exact.xlsx" onClose={vi.fn()} />);
+      await waitFor(() => expect(view.container.querySelector('[data-cell-ref="B1"]')?.textContent).toBe("9007199254740993"));
+      expect(view.container.querySelector('[data-cell-ref="C1"]')?.textContent).toBe("3");
+      fireEvent.click(view.container.querySelector('[data-cell-ref="B1"]')!);
+      const formulaInput = await screen.findByLabelText<HTMLInputElement>(/公式或单元格内容|Formula or cell value/);
+      expect(formulaInput.value).toBe("=A1");
+    } finally {
+      window.__MINICODE_RUNTIME__ = prevRuntime;
+    }
+  });
 });
