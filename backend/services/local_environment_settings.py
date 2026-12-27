@@ -14,11 +14,35 @@ from typing import Any, Callable, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from backend.atomic_io import atomic_write_text, canonical_file_path_key, file_mutation_locks
-from backend.config import DATA_ROOT
+from backend import config as _backend_config
 from backend.services.workspace_api_service import run_ui_git_metadata
 
-SELECTIONS_FILE = DATA_ROOT / "local-environment-selections.json"
-SHELL_ENVIRONMENTS_FILE = DATA_ROOT / "local-environment-shell.json"
+# Compatibility seams for tests that monkeypatch module-level paths.
+# Leave unset (None) so production and config-isolated callers always resolve
+# backend.config.DATA_ROOT dynamically instead of freezing at import time.
+DATA_ROOT: Path | None = None
+SELECTIONS_FILE: Path | None = None
+SHELL_ENVIRONMENTS_FILE: Path | None = None
+
+
+def _data_root() -> Path:
+    if DATA_ROOT is not None:
+        return Path(DATA_ROOT)
+    return Path(_backend_config.DATA_ROOT)
+
+
+def _selections_file() -> Path:
+    if SELECTIONS_FILE is not None:
+        return Path(SELECTIONS_FILE)
+    return _data_root() / "local-environment-selections.json"
+
+
+def _shell_environments_file() -> Path:
+    if SHELL_ENVIRONMENTS_FILE is not None:
+        return Path(SHELL_ENVIRONMENTS_FILE)
+    return _data_root() / "local-environment-shell.json"
+
+
 Platform = Literal["darwin", "linux", "win32"]
 
 
@@ -116,15 +140,16 @@ def config_path_for(root: Path, value: str = "") -> Path:
 
 
 def _selections() -> dict:
-    if not SELECTIONS_FILE.exists():
+    selections_file = _selections_file()
+    if not selections_file.exists():
         return {"workspaces": {}, "worktrees": {}}
-    return json.loads(SELECTIONS_FILE.read_text(encoding="utf-8"))
+    return json.loads(selections_file.read_text(encoding="utf-8"))
 
 
 def selected_config(root: Path, worktree: Path | None = None, *,
                     git_metadata: Callable[..., Any] | None = None,
                     discovered: list[dict[str, Any]] | None = None) -> Path | None:
-    with file_mutation_locks([SELECTIONS_FILE]):
+    with file_mutation_locks([_selections_file()]):
         selections = _selections()
     if worktree is not None:
         selected = selections["worktrees"].get(canonical_file_path_key(worktree))
@@ -146,15 +171,16 @@ def select_environment(root: Path, config_path: str, worktree: Path | None = Non
     selected = str(config_path_for(root, config_path)) if config_path else ""
     if selected:
         read_environment(root, selected)
-    with file_mutation_locks([SELECTIONS_FILE]):
+    selections_file = _selections_file()
+    with file_mutation_locks([selections_file]):
         selections = _selections()
         if worktree is None:
             selections["workspaces"][canonical_file_path_key(root)] = selected
         else:
             selections["worktrees"][canonical_file_path_key(worktree)] = {"source_root": str(root), "config_path": selected,
                 "source_workspace_root": str(source_workspace_root or root)}
-        SELECTIONS_FILE.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(SELECTIONS_FILE, json.dumps(selections, ensure_ascii=False, indent=2))
+        selections_file.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(selections_file, json.dumps(selections, ensure_ascii=False, indent=2))
 
 
 def resolve_environment_config_by_name(
@@ -227,16 +253,17 @@ def bind_worktree_environment(
 
 
 def worktree_source_workspace(root: Path, worktree: Path) -> Path:
-    with file_mutation_locks([SELECTIONS_FILE]):
+    with file_mutation_locks([_selections_file()]):
         entry = _selections()["worktrees"].get(canonical_file_path_key(worktree))
     return Path(entry["source_workspace_root"]) if entry is not None else root
 
 
 def release_worktree_environment(worktree: Path) -> None:
-    with file_mutation_locks([SELECTIONS_FILE]):
+    selections_file = _selections_file()
+    with file_mutation_locks([selections_file]):
         selections = _selections()
         if selections["worktrees"].pop(canonical_file_path_key(worktree), None) is not None:
-            atomic_write_text(SELECTIONS_FILE, json.dumps(selections, ensure_ascii=False, indent=2))
+            atomic_write_text(selections_file, json.dumps(selections, ensure_ascii=False, indent=2))
 
 
 def read_environment(root: Path, config_path: str = "", *, allow_invalid: bool = False) -> dict:
@@ -533,21 +560,23 @@ def _normalize_shell_environment_delta(values: Any) -> dict[str, Any] | None:
 
 def store_worktree_shell_environment(worktree: Path, values: dict) -> None:
     normalized = _normalize_shell_environment_delta(values) or {"set": {}, "exclude": []}
-    with file_mutation_locks([SHELL_ENVIRONMENTS_FILE]):
-        saved = json.loads(SHELL_ENVIRONMENTS_FILE.read_text(encoding="utf-8")) if SHELL_ENVIRONMENTS_FILE.exists() else {}
+    shell_file = _shell_environments_file()
+    with file_mutation_locks([shell_file]):
+        saved = json.loads(shell_file.read_text(encoding="utf-8")) if shell_file.exists() else {}
         if not isinstance(saved, dict):
             saved = {}
         saved[canonical_file_path_key(worktree)] = normalized
-        SHELL_ENVIRONMENTS_FILE.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(SHELL_ENVIRONMENTS_FILE, json.dumps(saved, ensure_ascii=False, indent=2))
+        shell_file.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(shell_file, json.dumps(saved, ensure_ascii=False, indent=2))
 
 
 def read_worktree_shell_environment(cwd: Path) -> dict[str, Any] | None:
-    if not SHELL_ENVIRONMENTS_FILE.exists():
+    shell_file = _shell_environments_file()
+    if not shell_file.exists():
         return None
-    with file_mutation_locks([SHELL_ENVIRONMENTS_FILE]):
+    with file_mutation_locks([shell_file]):
         try:
-            saved = json.loads(SHELL_ENVIRONMENTS_FILE.read_text(encoding="utf-8"))
+            saved = json.loads(shell_file.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
     if not isinstance(saved, dict):

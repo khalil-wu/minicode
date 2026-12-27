@@ -269,6 +269,7 @@ class PreparedEnvironmentCapabilities:
     discovered_plugin_apps: dict[str, tuple[dict[str, str | None], ...]] = field(default_factory=dict)
     executor_hook_sources: tuple[Any, ...] = ()
     plugins_available: bool = False
+    message_board_caller_id: str = ""
 
     def validate_required_skills(self) -> None:
         if self.runtime is not None and self.runtime.snapshot is not None:
@@ -303,8 +304,13 @@ class PreparedEnvironmentCapabilities:
         cells = tuple(cell.task for cell in code.cells.values()
             if cell.task is not None and cell.registry.mcp_tool_registry is not None
             and cell.registry.mcp_tool_registry._mcp_manager is self.mcp_manager) if code is not None else ()
+        pending_requests = (
+            self.mcp_manager.pending_requests()
+            if self.mcp_manager is not None and callable(getattr(self.mcp_manager, "pending_requests", None))
+            else ()
+        )
         consumers = tuple(task for task in (*cells, *run_context.lifecycle_cleanup_tasks,
-            *self.mcp_manager.pending_requests()) if not task.done())
+            *pending_requests) if not task.done())
 
         async def close_after_consumers():
             # Cells retain their original registry even while waiting on a
@@ -331,9 +337,57 @@ class PreparedEnvironmentCapabilities:
         try:
             if self.owns_mcp_manager:
                 await self.mcp_manager.stop_all()
+            elif self.message_board_caller_id and self.mcp_manager is not None:
+                stop_board = getattr(self.mcp_manager, "stop_message_board_thread", None)
+                if callable(stop_board):
+                    await stop_board(self.message_board_caller_id)
         finally:
+            self.message_board_caller_id = ""
             if self.runtime is not None:
                 await self.runtime.aclose()
+
+
+async def _bind_prepared_message_board_mcp(
+    manager: Any,
+    prepared: PreparedEnvironmentCapabilities,
+    *,
+    feature_flags: Any,
+    mcp_disabled: bool,
+    tree_id: str,
+    caller_id: str,
+    handler: Any | None,
+    boards: Any | None,
+) -> list[Any]:
+    """Bind per-thread `McpBoards` when `agent_message_board_mcp` is ON (default OFF)."""
+    if (
+        manager is None
+        or mcp_disabled
+        or not tree_id
+        or not caller_id
+        or handler is None
+        or feature_flags is None
+        or not feature_flags.enabled("agent_message_board_mcp", False)
+        or not callable(getattr(manager, "bind_message_board_thread", None))
+    ):
+        return []
+    server = await manager.bind_message_board_thread(
+        tree_id=tree_id,
+        caller_id=caller_id,
+        handler=handler,
+        boards=boards,
+    )
+    if server is None:
+        return []
+    clean_caller = str(caller_id).strip()
+    prepared.message_board_caller_id = clean_caller
+    if callable(getattr(manager, "consume_message_board_mcp_refresh", None)):
+        manager.consume_message_board_mcp_refresh(clean_caller)
+    load_contributors = getattr(manager, "_load_contributor_configs", None)
+    if not callable(load_contributors):
+        return []
+    from backend.agent.message_board_mcp import MCP_CONTRIBUTOR_ID
+
+    return [cfg for cfg in load_contributors() if getattr(cfg, "source", None) == MCP_CONTRIBUTOR_ID]
 
 
 async def prepare_environment_capabilities(*, turn_environments, host_skill_manager, host_mcp_manager,
@@ -343,7 +397,10 @@ async def prepare_environment_capabilities(*, turn_environments, host_skill_mana
     disabled_skill_paths=None, restriction_product: str | None = "codex",
     selected_capability_roots: tuple[dict, ...] = (), connection_pool=None,
     optional_startup_grace_ms: int = 1000, mcp_disabled: bool = False,
-    client_interaction_handler=None, config_stack=None) -> PreparedEnvironmentCapabilities:
+    client_interaction_handler=None, config_stack=None,
+    message_board_tree_id: str = "", message_board_caller_id: str = "",
+    message_board_handler: Any | None = None,
+    message_board_boards: Any | None = None) -> PreparedEnvironmentCapabilities:
     from backend.mcp.environment_discovery import discover_environment_http, selected_plugin_configs
     from backend.mcp.manager import MCPServerManager
     from backend.mcp.node_repl import SOURCE_PREFIX as NODE_COMPANION_SOURCE
@@ -362,10 +419,24 @@ async def prepare_environment_capabilities(*, turn_environments, host_skill_mana
     skills = host_skill_manager.clone_host_catalog() if host_skill_manager is not None else SkillManager()
     if turn_environments is None:
         prepared = PreparedEnvironmentCapabilities(host_mcp_manager, skills, (), (), None, False, thread_id, turn_id)
-        if host_mcp_manager is not None:
-            host_mcp_manager.capture_plugin_runtime(host_mcp_manager, skills,
-                disabled_plugin_ids=disabled_plugin_ids, mcp_disabled=mcp_disabled)
-            prepared.plugins_available = host_mcp_manager.plugins_available()
+        try:
+            if host_mcp_manager is not None:
+                host_mcp_manager.capture_plugin_runtime(host_mcp_manager, skills,
+                    disabled_plugin_ids=disabled_plugin_ids, mcp_disabled=mcp_disabled)
+                prepared.plugins_available = host_mcp_manager.plugins_available()
+                await _bind_prepared_message_board_mcp(
+                    host_mcp_manager,
+                    prepared,
+                    feature_flags=feature_flags,
+                    mcp_disabled=mcp_disabled,
+                    tree_id=message_board_tree_id,
+                    caller_id=message_board_caller_id,
+                    handler=message_board_handler,
+                    boards=message_board_boards,
+                )
+        except BaseException:
+            await prepared.aclose()
+            raise
         return prepared
     runtime = MCPEnvironmentRuntime(environment_manager, turn_environments, local_cwd=local_cwd,
         connection_pool=connection_pool)
@@ -597,6 +668,19 @@ async def prepare_environment_capabilities(*, turn_environments, host_skill_mana
             selected_plugin_apps=prepared.discovered_plugin_apps,
             disabled_plugin_ids=disabled_plugin_ids, mcp_disabled=mcp_disabled)
         prepared.plugins_available = manager.plugins_available()
+        board_configs = await _bind_prepared_message_board_mcp(
+            manager,
+            prepared,
+            feature_flags=feature_flags,
+            mcp_disabled=mcp_disabled,
+            tree_id=message_board_tree_id,
+            caller_id=message_board_caller_id,
+            handler=message_board_handler,
+            boards=message_board_boards,
+        )
+        if board_configs:
+            for cfg in manager._apply_mcp_policies(board_configs, policy=policy):
+                configs[cfg.name] = cfg
         manager._runtime_configs = tuple(configs.values())
         if connection_pool is not None:
             connection_pool.reconcile({config.name for config in configs.values() if config.enabled})
