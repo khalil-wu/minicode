@@ -272,7 +272,7 @@ class AppServerExtendedHandlersMixin:
                     section_map=section_map,
                 )
             selection = dict(getattr(summary, "model_selection", {}) or {})
-            provider = str(selection.get("provider") or "").strip() or "openai"
+            provider = str(selection.get("provider") or "").strip()
             cwd_val = str(
                 getattr(summary, "execution_cwd", "") or getattr(summary, "workspace_root", "") or ""
             )
@@ -375,6 +375,24 @@ class AppServerExtendedHandlersMixin:
 
         all_matches = await to_thread_cancel_safe(_scan)
         page, next_cursor = _paginate_slice(all_matches, start=start, limit=limit)
+        # codex-rs app-server/src/request_processors/thread_processor.rs:3036-3046 &
+        # thread_from_stored_thread (6791-6795): replace empty stored modelProvider
+        # with the configured fallback provider on paginated search results.
+        if any(not str(item["thread"].get("modelProvider") or "").strip() for item in page):
+            def _resolve_fallback_provider() -> str:
+                cfg = load_config(cwd=getattr(self, "default_workspace", None), resolve_credentials=False)
+                stack = getattr(cfg, "config_layer_stack", None)
+                settings = stack.effective_config() if stack is not None else None
+                return (
+                    get_active_provider_id(settings)
+                    or str(getattr(getattr(cfg, "llm", None), "provider", "") or "openai").strip()
+                    or "openai"
+                )
+
+            fallback_provider = await to_thread_cancel_safe(_resolve_fallback_provider)
+            for item in page:
+                if not str(item["thread"].get("modelProvider") or "").strip():
+                    item["thread"]["modelProvider"] = fallback_provider
         # codex-rs app-server/src/request_processors/thread_processor.rs:3049-3054 &
         # thread_enrichment.rs:14-90: overlay live status, settings, and sub-agent state
         # on paginated thread/search results (matching thread/list:2921-2926).

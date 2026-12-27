@@ -335,14 +335,115 @@ describe("useFocusTrap", () => {
     expect(hasOtherActiveFocusTrap(outerEl)).toBe(false);
     view.unmount();
 
-    // 4. Same-commit nested mount: React runs child effect before parent effect,
-    // so stack is [inner, outer] and outer actually sits on top of inner.
+    // 4. Same-commit nested mount: even though React runs child effects before
+    // parent effects, DOM ancestors stay below active descendants in the stack.
     const sameCommit = render(<NestedTrap showInner />);
     const scOuter = sameCommit.getByTestId("outer-trap");
     const scInner = sameCommit.getByTestId("inner-trap");
-    expect(hasOtherActiveFocusTrap(scInner)).toBe(true);
+    expect(hasOtherActiveFocusTrap(scInner)).toBe(false);
     expect(hasOtherActiveFocusTrap(scOuter)).toBe(true);
     sameCommit.unmount();
     expect(hasActiveFocusTrap()).toBe(false);
+  });
+
+  it("keeps DOM-descendant traps topmost on same-commit nested mounts for focus, Tab, Escape, and unmount restoration", () => {
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { callback(0); return 0; });
+    const trigger = document.createElement("button");
+    trigger.textContent = "Original trigger";
+    document.body.appendChild(trigger);
+    trigger.focus();
+
+    const onOuterEscape = vi.fn();
+    const onInnerEscape = vi.fn();
+
+    const InnerTrap = () => {
+      const innerRef = useFocusTrap(true);
+      useEscapeKey(onInnerEscape, true, innerRef);
+      return (
+        <div ref={innerRef} tabIndex={-1} data-testid="inner-trap">
+          <button type="button">Inner first</button>
+          <button type="button">Inner last</button>
+        </div>
+      );
+    };
+    const MiddleTrap = ({ showInner }: { showInner: boolean }) => {
+      const middleRef = useFocusTrap(true);
+      return (
+        <div ref={middleRef} tabIndex={-1} data-testid="middle-trap">
+          <button type="button">Middle button</button>
+          {showInner && <InnerTrap />}
+        </div>
+      );
+    };
+    const OuterTrap = ({ showMiddle, showInner }: { showMiddle: boolean; showInner: boolean }) => {
+      const outerRef = useFocusTrap(true);
+      useEscapeKey(onOuterEscape, true, outerRef);
+      return (
+        <div ref={outerRef} tabIndex={-1} data-testid="outer-trap">
+          <button type="button">Outer button</button>
+          {showMiddle && <MiddleTrap showInner={showInner} />}
+        </div>
+      );
+    };
+
+    try {
+      const view = render(<OuterTrap showMiddle showInner />);
+      const outerEl = view.getByTestId("outer-trap");
+      const middleEl = view.getByTestId("middle-trap");
+      const innerEl = view.getByTestId("inner-trap");
+      const innerFirst = within(innerEl).getByRole("button", { name: "Inner first" });
+      const innerLast = within(innerEl).getByRole("button", { name: "Inner last" });
+      const middleBtn = within(middleEl).getByRole("button", { name: "Middle button" });
+      const outerBtn = within(outerEl).getByRole("button", { name: "Outer button" });
+
+      // Active stack order must be [outer, middle, inner].
+      expect(hasOtherActiveFocusTrap(innerEl)).toBe(false);
+      expect(hasOtherActiveFocusTrap(middleEl)).toBe(true);
+      expect(hasOtherActiveFocusTrap(outerEl)).toBe(true);
+
+      // Initial rAF focus lands inside the innermost descendant trap.
+      expect(document.activeElement).toBe(innerFirst);
+
+      // Tab wrapping belongs to inner, not outer.
+      innerLast.focus();
+      fireEvent.keyDown(innerLast, { key: "Tab" });
+      expect(document.activeElement).toBe(innerFirst);
+      fireEvent.keyDown(innerFirst, { key: "Tab", shiftKey: true });
+      expect(document.activeElement).toBe(innerLast);
+
+      // Escape belongs to inner only.
+      fireEvent.keyDown(innerLast, { key: "Escape" });
+      expect(onInnerEscape).toHaveBeenCalledTimes(1);
+      expect(onOuterEscape).not.toHaveBeenCalled();
+
+      // Closing inner promotes middle (still keeping outer below it) and restores focus into middle.
+      view.rerender(<OuterTrap showMiddle showInner={false} />);
+      expect(hasOtherActiveFocusTrap(middleEl)).toBe(false);
+      expect(hasOtherActiveFocusTrap(outerEl)).toBe(true);
+      expect(document.body.style.overflow).toBe("hidden");
+      expect(document.activeElement).toBe(middleBtn);
+
+      // Closing middle promotes outer and restores focus into outer.
+      view.rerender(<OuterTrap showMiddle={false} showInner={false} />);
+      expect(hasOtherActiveFocusTrap(outerEl)).toBe(false);
+      expect(document.body.style.overflow).toBe("hidden");
+      expect(document.activeElement).toBe(outerBtn);
+
+      // Unmounting outer restores original trigger and unlocks scroll.
+      view.unmount();
+      expect(hasActiveFocusTrap()).toBe(false);
+      expect(document.body.style.overflow).toBe("");
+      expect(document.activeElement).toBe(trigger);
+
+      // Same-commit unmount restores original trigger and unlocks scroll.
+      const second = render(<OuterTrap showMiddle showInner />);
+      expect(document.activeElement).toBe(within(second.getByTestId("inner-trap")).getByRole("button", { name: "Inner first" }));
+      second.unmount();
+      expect(hasActiveFocusTrap()).toBe(false);
+      expect(document.body.style.overflow).toBe("");
+      expect(document.activeElement).toBe(trigger);
+    } finally {
+      trigger.remove();
+    }
   });
 });

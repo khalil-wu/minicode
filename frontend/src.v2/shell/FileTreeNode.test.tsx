@@ -668,4 +668,204 @@ describe("TreeNode", () => {
       focusSpy.mockRestore();
     }
   });
+
+  it("does not refocus rename input when async Enter rename fails after unmount, Escape cancel, or renamingPath change", async () => {
+    const deferred = <T,>() => {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((r) => { resolve = r; });
+      return { promise, resolve };
+    };
+
+    // 1. Unmounted while async rename is in flight
+    const unmountFail = deferred<boolean>();
+    const onCommitUnmount = vi.fn(() => unmountFail.promise);
+    const view1 = render(
+      <TreeNode
+        node={{ name: "app.ts", path: "src/app.ts", is_dir: false }}
+        depth={0}
+        gitMap={new Map()}
+        loadingPaths={new Set()}
+        expandedPaths={new Set()}
+        query=""
+        workingDirectory="/workspace"
+        activeEditorPath={null}
+        density="compact"
+        renamingPath="src/app.ts"
+        onToggleExpanded={vi.fn()}
+        onContextMenu={vi.fn()}
+        onCommitInlineRename={onCommitUnmount}
+      />,
+    );
+    const input1 = screen.getByRole("textbox", { name: "重命名" }) as HTMLInputElement;
+    const focusSpy1 = vi.spyOn(input1, "focus");
+    fireEvent.change(input1, { target: { value: "renamed.ts" } });
+    fireEvent.keyDown(input1, { key: "Enter" });
+    expect(onCommitUnmount).toHaveBeenCalledWith("src/app.ts", "renamed.ts");
+    view1.unmount();
+    focusSpy1.mockClear();
+    await act(async () => {
+      unmountFail.resolve(false);
+      await unmountFail.promise;
+    });
+    expect(focusSpy1).not.toHaveBeenCalled();
+
+    // 2. Cancelled via Escape while async rename is in flight (even if parent keeps input mounted)
+    const cancelFail = deferred<boolean>();
+    const secondCommit = deferred<boolean>();
+    const onCancelInlineRename = vi.fn();
+    const onCommitCancel = vi.fn()
+      .mockReturnValueOnce(cancelFail.promise)
+      .mockReturnValueOnce(secondCommit.promise);
+    const view2 = render(
+      <TreeNode
+        node={{ name: "app.ts", path: "src/app.ts", is_dir: false }}
+        depth={0}
+        gitMap={new Map()}
+        loadingPaths={new Set()}
+        expandedPaths={new Set()}
+        query=""
+        workingDirectory="/workspace"
+        activeEditorPath={null}
+        density="compact"
+        renamingPath="src/app.ts"
+        onToggleExpanded={vi.fn()}
+        onContextMenu={vi.fn()}
+        onCancelInlineRename={onCancelInlineRename}
+        onCommitInlineRename={onCommitCancel}
+      />,
+    );
+    const row2 = screen.getByRole("treeitem");
+    const input2 = screen.getByRole("textbox", { name: "重命名" }) as HTMLInputElement;
+    input2.focus();
+    fireEvent.change(input2, { target: { value: "first.ts" } });
+    fireEvent.keyDown(input2, { key: "Enter" });
+    expect(onCommitCancel).toHaveBeenNthCalledWith(1, "src/app.ts", "first.ts");
+
+    fireEvent.keyDown(input2, { key: "Escape" });
+    expect(onCancelInlineRename).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(row2);
+
+    // Start a second Enter commit before the cancelled first commit settles.
+    input2.focus();
+    fireEvent.change(input2, { target: { value: "second.ts" } });
+    fireEvent.keyDown(input2, { key: "Enter" });
+    expect(onCommitCancel).toHaveBeenNthCalledWith(2, "src/app.ts", "second.ts");
+    row2.focus();
+
+    await act(async () => {
+      cancelFail.resolve(false);
+      await cancelFail.promise;
+    });
+    expect(document.activeElement).toBe(row2);
+    expect(document.activeElement).not.toBe(input2);
+
+    // Stale first commit's finally block must not have unlocked submittingRenameRef.
+    fireEvent.keyDown(input2, { key: "Enter" });
+    expect(onCommitCancel).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      secondCommit.resolve(true);
+      await secondCommit.promise;
+    });
+
+    // 3. Stale attempt from a previous rename session must not refocus or unlock a new session
+    const staleFail = deferred<boolean>();
+    const onCommitStale = vi.fn(() => staleFail.promise);
+    view2.rerender(
+      <TreeNode
+        node={{ name: "app.ts", path: "src/app.ts", is_dir: false }}
+        depth={0}
+        gitMap={new Map()}
+        loadingPaths={new Set()}
+        expandedPaths={new Set()}
+        query=""
+        workingDirectory="/workspace"
+        activeEditorPath={null}
+        density="compact"
+        renamingPath="src/app.ts"
+        onToggleExpanded={vi.fn()}
+        onContextMenu={vi.fn()}
+        onCancelInlineRename={onCancelInlineRename}
+        onCommitInlineRename={onCommitStale}
+      />,
+    );
+    const input3 = screen.getByRole("textbox", { name: "重命名" }) as HTMLInputElement;
+    input3.focus();
+    fireEvent.change(input3, { target: { value: "stale.ts" } });
+    fireEvent.keyDown(input3, { key: "Enter" });
+    expect(onCommitStale).toHaveBeenCalledWith("src/app.ts", "stale.ts");
+
+    // Parent closes and re-opens rename before staleFail resolves
+    view2.rerender(
+      <TreeNode
+        node={{ name: "app.ts", path: "src/app.ts", is_dir: false }}
+        depth={0}
+        gitMap={new Map()}
+        loadingPaths={new Set()}
+        expandedPaths={new Set()}
+        query=""
+        workingDirectory="/workspace"
+        activeEditorPath={null}
+        density="compact"
+        renamingPath={null}
+        onToggleExpanded={vi.fn()}
+        onContextMenu={vi.fn()}
+        onCancelInlineRename={onCancelInlineRename}
+        onCommitInlineRename={onCommitStale}
+      />,
+    );
+    const freshCommit = deferred<boolean>();
+    const onCommitFresh = vi.fn(() => freshCommit.promise);
+    view2.rerender(
+      <TreeNode
+        node={{ name: "app.ts", path: "src/app.ts", is_dir: false }}
+        depth={0}
+        gitMap={new Map()}
+        loadingPaths={new Set()}
+        expandedPaths={new Set()}
+        query=""
+        workingDirectory="/workspace"
+        activeEditorPath={null}
+        density="compact"
+        renamingPath="src/app.ts"
+        onToggleExpanded={vi.fn()}
+        onContextMenu={vi.fn()}
+        onCancelInlineRename={onCancelInlineRename}
+        onCommitInlineRename={onCommitFresh}
+      />,
+    );
+    const rowNew = screen.getByRole("treeitem");
+    const inputNew = screen.getByRole("textbox", { name: "重命名" }) as HTMLInputElement;
+    rowNew.focus();
+    await act(async () => {
+      staleFail.resolve(false);
+      await staleFail.promise;
+    });
+    expect(document.activeElement).toBe(rowNew);
+    expect(document.activeElement).not.toBe(inputNew);
+
+    // 4. Active focus trap opened while async rename is pending still blocks refocus on failure
+    function TrapOverlay() {
+      const ref = useFocusTrap(true);
+      return (
+        <div ref={ref} tabIndex={-1}>
+          <button type="button">Trap button</button>
+        </div>
+      );
+    }
+    inputNew.focus();
+    fireEvent.change(inputNew, { target: { value: "fresh.ts" } });
+    fireEvent.keyDown(inputNew, { key: "Enter" });
+    expect(onCommitFresh).toHaveBeenCalledWith("src/app.ts", "fresh.ts");
+
+    const trap = render(<TrapOverlay />);
+    const trapBtn = screen.getByRole("button", { name: "Trap button" });
+    trapBtn.focus();
+    await act(async () => {
+      freshCommit.resolve(false);
+      await freshCommit.promise;
+    });
+    expect(document.activeElement).toBe(trapBtn);
+    trap.unmount();
+    view2.unmount();
+  });
 });

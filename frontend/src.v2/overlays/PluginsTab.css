@@ -54,8 +54,7 @@
 .plugin-primary-button > svg { width: 16px; height: 16px; }
 .plugin-primary-button:disabled { opacity: .4; cursor: default; }
 .plugin-settings-toolbar { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-bottom: 16px; }
-.plugin-settings-toolbar > button { height: 28px; min-height: 28px; padding: 0 10px; border-radius: 10px; font: inherit; font-size: var(--text-chrome); line-height: 18px; }
-.plugin-settings-toolbar > .settings-action-button { border: 1px solid var(--border-subtle); background: light-dark(color-mix(in oklab, var(--text-primary) 2%, transparent), rgb(255 255 255 / 3%)); color: var(--text-primary); }
+.plugin-settings-toolbar > .settings-action-button { border: 1px solid var(--border-subtle); background: light-dark(color-mix(in oklab, var(--text-primary) 2%, transparent), rgb(255 255 255 / 3%)); }
 .plugin-settings-toolbar > .plugin-primary-button { gap: 4px; }
 .plugin-settings-toolbar > button svg { width: 16px; height: 16px; }
 .settings-page-heading-actions .plugin-settings-toolbar { margin-bottom: 0; }
@@ -292,7 +291,7 @@
 .plugin-marketplace-dialog footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 .plugin-marketplace-dialog footer button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 6px 14px; border-radius: var(--mc-control-radius); font-family: inherit; font-size: var(--text-chrome); line-height: 18px; cursor: pointer; }
 .plugin-marketplace-dialog footer button > svg { width: 16px; height: 16px; }
-.plugin-marketplace-dialog footer .settings-action-button { min-width: 64px; border: 0; background: var(--surface-hover); color: var(--text-primary); }
+.plugin-marketplace-dialog footer .settings-action-button { min-width: 64px; border: 0; background: var(--surface-hover); }
 .plugin-marketplace-submit-error { color: var(--state-danger); font-size: var(--mc-font-secondary); overflow-wrap: anywhere; }
 .plugin-marketplace-settings { display: grid; gap: 8px; }
 .plugin-marketplace-settings .settings-action-button { display: inline-flex; align-items: center; gap: 4px; height: 28px; min-height: 28px; padding: 0 8px; border: 1px solid transparent; font: inherit; font-size: var(--text-chrome); line-height: 18px; }

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Pause, Play, RotateCw, Square } from "../lib/icons";
 import type { PresentationSlideRecord } from "../desktop/runtime";
 import { PresentationEditorCanvas } from "./PresentationEditorCanvas";
-import { isImeComposingEvent } from "../hooks/useFocusTrap";
+import { hasOtherActiveFocusTrap, isImeComposingEvent, useFocusTrap } from "../hooks/useFocusTrap";
 
 export interface PresentationEditorSlideshowProps {
   title: string;
@@ -36,7 +36,7 @@ export function PresentationEditorSlideshow({
   onToggleNotes,
   onClose,
 }: PresentationEditorSlideshowProps) {
-  const stageRootRef = useRef<HTMLDivElement>(null);
+  const stageRootRef = useFocusTrap(true);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [timerRunning, setTimerRunning] = useState(true);
 
@@ -54,7 +54,9 @@ export function PresentationEditorSlideshow({
   }, [timerRunning]);
 
   useEffect(() => {
-    stageRootRef.current?.focus({ preventScroll: true });
+    if (!hasOtherActiveFocusTrap(stageRootRef.current)) {
+      stageRootRef.current?.focus({ preventScroll: true });
+    }
     if (fullscreen && typeof stageRootRef.current?.requestFullscreen === "function") {
       void stageRootRef.current.requestFullscreen().catch(() => {
         // Fullscreen may be disallowed in headless/jsdom environments
@@ -65,7 +67,7 @@ export function PresentationEditorSlideshow({
         void document.exitFullscreen?.().catch(() => {});
       }
     };
-  }, [fullscreen]);
+  }, [fullscreen, stageRootRef]);
 
   useEffect(() => {
     const isExternalOverlayNode = (node: EventTarget | null): boolean => {
@@ -78,7 +80,9 @@ export function PresentationEditorSlideshow({
       );
     };
     const isExternalOverlayActive = (event: KeyboardEvent): boolean => (
-      isExternalOverlayNode(event.target) || isExternalOverlayNode(document.activeElement)
+      hasOtherActiveFocusTrap(stageRootRef.current)
+      || isExternalOverlayNode(event.target)
+      || isExternalOverlayNode(document.activeElement)
     );
     const handleComposingEscapeCapture = (event: KeyboardEvent) => {
       if (event.key === "Escape" && isImeComposingEvent(event)) {
@@ -97,12 +101,12 @@ export function PresentationEditorSlideshow({
         return;
       }
       if (event.defaultPrevented) return;
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
+        event.stopImmediatePropagation();
         onClose();
-      } else if (event.ctrlKey || event.metaKey || event.altKey) {
-        return;
       } else if (
         event.key === "ArrowRight"
         || event.key === "ArrowDown"
@@ -132,7 +136,7 @@ export function PresentationEditorSlideshow({
       window.removeEventListener("keydown", handleComposingEscapeCapture, true);
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [boundedIndex, totalSlides, onStep, onClose]);
+  }, [boundedIndex, totalSlides, onStep, onClose, stageRootRef]);
 
   return (
     <div

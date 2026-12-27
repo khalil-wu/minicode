@@ -2353,3 +2353,163 @@ test("host Batch 26 parity: enforce ABS/ROUND missing required args and import e
     (err) => err && err.code === "ERR_IMPORT_LIMIT_EXCEEDED",
   );
 });
+
+test("host Batch 27 parity: formula evaluator & CSV/TSV import edge cases match client", (t) => {
+  const host = createArtifactSessionHost({});
+  t.after(() => host.dispose?.());
+  const session = host.createSession({
+    artifactType: "spreadsheet",
+    initialState: {
+      activeSheetId: "sheet-1",
+      sheets: [
+        {
+          id: "sheet-1",
+          name: "Sheet1",
+          cells: {
+            A1: { value: 10, formula: null, computed: 10, style: null },
+            A2: { value: 20, formula: null, computed: 20, style: null },
+            A3: { value: "FALSE", formula: null, computed: "FALSE", style: null },
+            A4: { value: "0", formula: null, computed: "0", style: null },
+            A5: { value: "   ", formula: null, computed: "   ", style: null },
+            A6: { value: false, formula: null, computed: false, style: null },
+            A7: { value: null, formula: null, computed: null, style: null },
+            A5001: { value: 100, formula: null, computed: 100, style: null },
+          },
+          charts: [],
+          objects: [],
+        },
+        {
+          id: "sheet-2",
+          name: "Sheet$1",
+          cells: {
+            A1: { value: 9, formula: null, computed: 9, style: null },
+            A2: { value: 11, formula: null, computed: 11, style: null },
+          },
+          charts: [],
+          objects: [],
+        },
+        {
+          id: "sheet-3",
+          name: "Sheet2",
+          cells: {
+            A1: { value: 7, formula: null, computed: 7, style: null },
+            A2: { value: 8, formula: null, computed: 8, style: null },
+          },
+          charts: [],
+          objects: [],
+        },
+      ],
+    },
+  });
+
+  const applied = host.applyOps({
+    sessionId: session.sessionId,
+    ops: [
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA1", formula: "=" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA2", formula: "=   " },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA3", formula: "1+2" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA4", formula: "=FOO(1)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA5", formula: "=FOO()" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA6", formula: "=COUNTA(A1:A2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA7", formula: "=foo$bar(1)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA8", formula: '=IF("FALSE",1,2)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA9", formula: '=IF("0",1,2)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA10", formula: '=IF("   ",1,2)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA11", formula: '=IF("TRUE",1,2)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA12", formula: "=IF(A3,1,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA13", formula: "=IF(A4,1,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA14", formula: "=IF(A5,1,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA15", formula: "=IF(,1,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA16", formula: "=(2>1)*5" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA17", formula: "=1+(2>1)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA18", formula: "=-(1=1)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA19", formula: "=+(1=1)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA20", formula: '=(1=1)&"!"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA21", formula: "=1+(1<>2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA22", formula: "=1+(1!=2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA23", formula: "=1+(2<=3)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA24", formula: "=1+(3>=2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA25", formula: "=(A1!=A2)+0" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA26", formula: "=1+(A1!=A2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA27", formula: "=SUM(Sheet$1!A1:A2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA28", formula: "=ABS(Sheet$1!A1:A1)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA29", formula: "=ROUND(Sheet$1!A1:A1,1)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA30", formula: "=Sheet2! A1" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA31", formula: "=SUM(Sheet2! A1:A2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA32", formula: "=SUM(A1:Z99999)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA33", formula: "=SUM(A1:A10001)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA34", formula: "=SUM(A1:A5001)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA35", formula: '=SUM("abc",A1:Z99999)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA36", formula: "=SUM(A1:XFE1)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA37", formula: "=ABS(A1:XFE1)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA38", formula: "=ROUND(A1:XFE1,1)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA39", formula: "=-0" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA40", formula: "=-A6" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA41", formula: "=-A7" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "AA42", formula: `=${" ".repeat(8191)}1` },
+    ],
+  });
+
+  const c = applied.snapshot.state.sheets[0].cells;
+  assert.equal(c.AA1?.computed, "#ERROR!");
+  assert.equal(c.AA2?.computed, "#ERROR!");
+  assert.equal(c.AA3?.computed, null);
+  assert.equal(c.AA4?.computed, "#NAME?");
+  assert.equal(c.AA5?.computed, "#NAME?");
+  assert.equal(c.AA6?.computed, "#NAME?");
+  assert.equal(c.AA7?.computed, "#NAME?");
+  assert.equal(c.AA8?.computed, 2);
+  assert.equal(c.AA9?.computed, 2);
+  assert.equal(c.AA10?.computed, 2);
+  assert.equal(c.AA11?.computed, 1);
+  assert.equal(c.AA12?.computed, 2);
+  assert.equal(c.AA13?.computed, 2);
+  assert.equal(c.AA14?.computed, 2);
+  assert.equal(c.AA15?.computed, "#ERROR!");
+  assert.equal(c.AA16?.computed, 5);
+  assert.equal(c.AA17?.computed, 2);
+  assert.equal(c.AA18?.computed, -1);
+  assert.equal(c.AA19?.computed, 1);
+  assert.equal(c.AA20?.computed, "TRUE!");
+  assert.equal(c.AA21?.computed, 2);
+  assert.equal(c.AA22?.computed, 2);
+  assert.equal(c.AA23?.computed, 2);
+  assert.equal(c.AA24?.computed, 2);
+  assert.equal(c.AA25?.computed, 1);
+  assert.equal(c.AA26?.computed, 2);
+  assert.equal(c.AA27?.computed, 20);
+  assert.equal(c.AA28?.computed, 9);
+  assert.equal(c.AA29?.computed, 9);
+  assert.equal(c.AA30?.computed, 7);
+  assert.equal(c.AA31?.computed, 15);
+  assert.equal(c.AA32?.computed, "#LIMIT!");
+  assert.equal(c.AA33?.computed, "#LIMIT!");
+  assert.equal(c.AA34?.computed, 130);
+  assert.equal(c.AA35?.computed, "#VALUE!");
+  assert.equal(c.AA36?.computed, "#ERROR!");
+  assert.equal(c.AA37?.computed, "#ERROR!");
+  assert.equal(c.AA38?.computed, "#ERROR!");
+  assert.equal(Object.is(c.AA39?.computed, 0), true);
+  assert.equal(Object.is(c.AA40?.computed, 0), true);
+  assert.equal(Object.is(c.AA41?.computed, 0), true);
+  assert.equal(c.AA42?.computed, "#ERROR!");
+
+  // CSV/TSV edge cases
+  assert.deepEqual(buildSpreadsheetStateFromDelimited("", ",", "Sheet1").sheets[0].cells, {});
+  assert.deepEqual(buildSpreadsheetStateFromDelimited("\uFEFF", ",", "Sheet1").sheets[0].cells, {});
+  const bomCrlf = buildSpreadsheetStateFromDelimited("\uFEFFa,b\r\n1,2\r\n\r\n,\r\n", ",", "Sheet1").sheets[0].cells;
+  assert.equal(bomCrlf.A1?.value, "a");
+  assert.equal(bomCrlf.B2?.value, 2);
+  assert.equal(bomCrlf.A3, undefined);
+  const tsvBom = buildSpreadsheetStateFromDelimited("\uFEFFx\ty\r\n3\t4\r\n\t\r\n", "\t", "Sheet1").sheets[0].cells;
+  assert.equal(tsvBom.A1?.value, "x");
+  assert.equal(tsvBom.B2?.value, 4);
+  assert.equal(tsvBom.A3, undefined);
+
+  for (const bad of [null, undefined, 123, { a: 1 }]) {
+    assert.throws(
+      () => buildSpreadsheetStateFromDelimited(bad, ",", "Sheet1"),
+      (err) => err && err.code === "ERR_IMPORT_FAILED" && err.message === "Delimited content must be a string.",
+    );
+  }
+});

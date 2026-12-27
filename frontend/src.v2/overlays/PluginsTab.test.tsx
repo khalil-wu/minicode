@@ -1874,4 +1874,36 @@ describe("PluginsTab loading", () => {
     expect(screen.queryByText("Should be stripped")).toBeNull();
     expect(screen.queryByRole("tab", { name: "团队" })).toBeNull();
   });
+
+  it("strips non-object items and entries missing non-empty name or path from installed plugins[]", async () => {
+    const onPluginsChange = vi.fn();
+    vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+      const url = new URL(input);
+      if (url.pathname === "/api/plugins/marketplaces") {
+        return Response.json({ marketplaces: [] });
+      }
+      return Response.json({
+        plugins: [
+          null,
+          "not-an-object",
+          99,
+          [],
+          { name: "missing-path", enabled: true },
+          { path: "/plugins/missing-name", enabled: true },
+          { name: "   ", path: "/plugins/blank-name", enabled: true },
+          { name: "blank-path", path: "   ", enabled: true },
+          { name: 123, path: "/plugins/num-name", enabled: true },
+          { name: "num-path", path: 456, enabled: true },
+          { id: "ok@local", name: "valid-installed", path: "/plugins/valid", enabled: "false" },
+        ],
+      });
+    }));
+
+    render(<PluginsTab onPluginsChange={onPluginsChange} />);
+    await waitFor(() => expect(onPluginsChange).toHaveBeenCalledWith(1));
+    expect(await screen.findByText("valid-installed")).toBeTruthy();
+    expect(screen.queryByText("missing-path")).toBeNull();
+    expect(screen.queryByText("blank-path")).toBeNull();
+    expect(screen.getByRole("switch", { name: "启用插件 ok@local" }).getAttribute("aria-checked")).toBe("false");
+  });
 });

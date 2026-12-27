@@ -31,9 +31,26 @@
   }
 
   function extractIpv4FromMappedIpv6(host) {
-    const match = /^(?:::ffff:|(?:0{1,4}:){5}ffff:)(.+)$/i.exec(host);
+    const match = /^(.*?)((?:::)|:)ffff:(.+)$/i.exec(host);
     if (!match) return null;
-    const tail = match[1];
+    const [, head, sep, tail] = match;
+    if (sep === "::") {
+      const left = head ? head.split(":") : [];
+      if (left.length > 4 || left.some(seg => !/^0{1,4}$/.test(seg))) return null;
+    } else {
+      if (!head) return null;
+      if (head.includes("::")) {
+        const halves = head.split("::");
+        if (halves.length !== 2) return null;
+        const left = halves[0] ? halves[0].split(":") : [];
+        const right = halves[1] ? halves[1].split(":") : [];
+        if (left.length + right.length >= 5) return null;
+        if ([...left, ...right].some(seg => !/^0{1,4}$/.test(seg))) return null;
+      } else {
+        const groups = head.split(":");
+        if (groups.length !== 5 || groups.some(seg => !/^0{1,4}$/.test(seg))) return null;
+      }
+    }
     if (tail.includes(".")) {
       const parts = parseStrictIpv4Octets(tail);
       return parts || "invalid";

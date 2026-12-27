@@ -489,7 +489,6 @@
   "运行命令、安装软件和更改系统设置": "composer.mode.agentMode.fullAccessConfirm.terminal.description",
   "互联网和已连接的应用": "composer.mode.agentMode.fullAccessConfirm.internet.title",
   "访问网站、发送数据并使用已启用的插件": "composer.mode.agentMode.fullAccessConfirm.internet.description",
-  "要将 Ultra 与完全访问搭配使用吗？": "composer.mode.agentMode.ultraFullAccessConfirm.title",
   "使用完全访问": "composer.mode.agentMode.ultraFullAccessConfirm.continueWithFullAccess",
   "重置为默认": "composer.modelPicker.resetToDefault",
   "审阅未提交的更改": "composer.reviewMode.option.unstaged.simple",

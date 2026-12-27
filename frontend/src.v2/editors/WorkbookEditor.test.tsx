@@ -633,7 +633,15 @@ describe("WorkbookEditor parity (FE-004, FE-005, FE-006)", () => {
 
     // 4) Exceeding explicit safety limit throws instead of silently truncating
     const tooWideHeader = Array.from({ length: 505 }, (_, i) => `C${i + 1}`).join(",");
-    expect(() => buildInitialSpreadsheetFromCsv(tooWideHeader, "TooWide")).toThrow(/maximum supported column limit/i);
+    let limitErr: (Error & { code?: string }) | null = null;
+    try {
+      buildInitialSpreadsheetFromCsv(tooWideHeader, "TooWide");
+    } catch (err) {
+      limitErr = err as Error & { code?: string };
+    }
+    expect(limitErr).toBeInstanceOf(Error);
+    expect(limitErr?.message).toMatch(/maximum supported column limit/i);
+    expect(limitErr?.code).toBe("ERR_IMPORT_LIMIT_EXCEEDED");
 
     // 5) WorkbookEditor respects delimiter prop for TSV files end-to-end
     const view = render(

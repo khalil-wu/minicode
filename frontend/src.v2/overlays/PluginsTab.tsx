@@ -218,15 +218,24 @@ const normalizeMarketplaces = (marketplaces: unknown): PluginMarketplace[] => (
     }))
 );
 
-const normalizePlugins = (plugins: PluginEntry[] | undefined, pluginsEnabled = true): PluginEntry[] => (
-  (Array.isArray(plugins) ? plugins : []).map((plugin) => ({
-    ...plugin,
-    enabled: plugin.enabled && pluginsEnabled,
-    feature_disabled: !pluginsEnabled,
-    iconUrl: plugin.iconUrl || (plugin.iconVariant
-      ? pluginAssetResourceUrlWithToken(plugin.path, plugin.iconVariant)
-      : undefined),
-  }))
+const isValidPluginEntry = (plugin: unknown): plugin is PluginEntry => {
+  if (!plugin || typeof plugin !== "object" || Array.isArray(plugin)) return false;
+  const entry = plugin as Record<string, unknown>;
+  return typeof entry.name === "string" && entry.name.trim().length > 0
+    && typeof entry.path === "string" && entry.path.trim().length > 0;
+};
+
+const normalizePlugins = (plugins: unknown, pluginsEnabled = true): PluginEntry[] => (
+  (Array.isArray(plugins) ? plugins : [])
+    .filter(isValidPluginEntry)
+    .map((plugin) => ({
+      ...plugin,
+      enabled: plugin.enabled === true && pluginsEnabled,
+      feature_disabled: !pluginsEnabled,
+      iconUrl: plugin.iconUrl || (plugin.iconVariant
+        ? pluginAssetResourceUrlWithToken(plugin.path, plugin.iconVariant)
+        : undefined),
+    }))
 );
 
 const reportRuntimeRefresh = (payload: PluginSettingsPayload): boolean => {

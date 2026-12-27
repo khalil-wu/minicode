@@ -9,11 +9,12 @@
   color: var(--text-primary);
 }
 
-/* JJIm, df8e124ca650.css and d40717bad0d9.css. Both the overlay ring and
-   the first shadow layer draw a half-pixel line around the elevated surface. */
+/* webview.asar v26.1218.51550: c1686baad7bb.css@92936/102504/256880/38154,
+   a22ebfba2edf.css@61010/70554/224930, and async/946952.edf0b1fbea.js@1102546.
+   --menu-box-shadow paints a single .5px ring (inset in dark mode) plus --shadow-xl. */
 .context-menu-surface.mc-sidebar-sort-menu:not(.mc-editor-menu-surface) {
   --sort-menu-ring: 0 0 0 .5px color-mix(in oklab, var(--codex-base-ink) 8%, transparent);
-  --menu-shadow: var(--sort-menu-ring), var(--sort-menu-ring), 0 8px 16px -4px #0000001f;
+  --menu-shadow: var(--sort-menu-ring), 0 8px 16px -4px #0000001f;
   --menu-background-color: color-mix(in oklab, var(--codex-base-surface) 90%, transparent);
   --surface-hover: light-dark(color-mix(in oklab, var(--codex-base-ink) 5%, transparent), color-mix(in oklab, var(--codex-base-ink) 8%, transparent));
   --border-subtle: color-mix(in oklab, var(--codex-base-ink) 8%, transparent);
@@ -45,4 +46,8 @@
     height: 16px;
     margin-inline-start: 6px;
   }
+}
+
+:root[data-theme="dark"] .context-menu-surface.mc-sidebar-sort-menu:not(.mc-editor-menu-surface) {
+  --menu-shadow: inset var(--sort-menu-ring), 0 8px 16px -4px #0000001f;
 }

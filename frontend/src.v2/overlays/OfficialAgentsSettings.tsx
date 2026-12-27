@@ -179,6 +179,26 @@ function normalizeConnection(raw: unknown): OfficialAgentConnection | null {
   };
 }
 
+const isValidProvider = (value: unknown): value is Provider => (
+  isRecord(value)
+  && typeof value.id === "string" && value.id.trim().length > 0
+  && typeof value.name === "string" && value.name.trim().length > 0
+);
+
+function normalizeProviders(value: unknown): Provider[] {
+  if (!Array.isArray(value)) return [];
+  let changed = false;
+  const out: Provider[] = [];
+  for (const item of value) {
+    if (isValidProvider(item)) {
+      out.push(item);
+    } else {
+      changed = true;
+    }
+  }
+  return changed ? out : (value as Provider[]);
+}
+
 const normalizeConnections = (value: unknown): OfficialAgentConnection[] => (
   asArray<unknown>(value)
     .map(normalizeConnection)
@@ -256,7 +276,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
       const result = await request<{ connections?: OfficialAgentConnection[]; providers?: Provider[] } | null>("", { signal: controller.signal });
       if (!controller.signal.aborted && version === readVersion.current) {
         setConnections(normalizeConnections(result?.connections));
-        setProviders(asArray<Provider>(result?.providers));
+        setProviders(normalizeProviders(result?.providers));
         setError("");
         setLoadFailed(false);
         notifyOfficialAgentsChanged();
@@ -304,7 +324,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
   }, []);
 
   const safeConnections = useMemo(() => normalizeConnections(connections), [connections]);
-  const safeProviders = useMemo(() => asArray<Provider>(providers), [providers]);
+  const safeProviders = useMemo(() => normalizeProviders(providers), [providers]);
   const pending = safeConnections.some(connection => connection.operation?.status === "pending");
   const loadingRef = useRef(loading);
   loadingRef.current = loading;
@@ -461,7 +481,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
     const operation = writeOperation.current = { id: Symbol(), controller: new AbortController() };
     const current = () => activeRef.current && writeOperation.current === operation && !operation.controller.signal.aborted;
     setBusy(key); setError("");
-    if (providers.length > 0) setLoadFailed(false);
+    if (safeProviders.length > 0) setLoadFailed(false);
     try { await run(operation.controller.signal, current); }
     catch (reason) {
       if (current()) {

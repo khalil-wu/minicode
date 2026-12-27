@@ -2351,12 +2351,29 @@ function parseIpv4Host(host) {
 }
 
 function extractIpv4FromMappedIpv6(normalized) {
-  const match = /^(?:::ffff:|(?:0{1,4}:){5}ffff:)(.+)$/i.exec(normalized);
+  const match = /^(.*?)((?:::)|:)ffff:(.+)$/i.exec(normalized);
   if (!match) return null;
-  const tail = match[1];
+  const [, head, sep, tail] = match;
+  if (sep === "::") {
+    const left = head ? head.split(":") : [];
+    if (left.length > 4 || left.some((seg) => !/^0{1,4}$/.test(seg))) return null;
+  } else {
+    if (!head) return null;
+    if (head.includes("::")) {
+      const halves = head.split("::");
+      if (halves.length !== 2) return null;
+      const left = halves[0] ? halves[0].split(":") : [];
+      const right = halves[1] ? halves[1].split(":") : [];
+      if (left.length + right.length >= 5) return null;
+      if ([...left, ...right].some((seg) => !/^0{1,4}$/.test(seg))) return null;
+    } else {
+      const groups = head.split(":");
+      if (groups.length !== 5 || groups.some((seg) => !/^0{1,4}$/.test(seg))) return null;
+    }
+  }
   const dotted = parseIpv4Host(tail);
   if (dotted) return dotted;
-  const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail);
+  const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(tail);
   if (!hexMatch) return null;
   const hi = Number.parseInt(hexMatch[1], 16);
   const lo = Number.parseInt(hexMatch[2], 16);

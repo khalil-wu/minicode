@@ -317,8 +317,10 @@ async def test_runtime_native_multi_agent_version_and_agent_status_precedence(
 
     read_res = (await svc.handle_thread_read({"threadId": child.id}, sess))["thread"]
     assert read_res["canAcceptDirectInput"] is True
-    # Note (Batch 26 gap): handle_thread_read (service.py:9155-9180) does not yet call
-    # _enrich_loaded_threads(), so agent_status is currently overlaid on thread/list only.
+    # _enrich_loaded_threads() (service.py:9155-9196) runs on thread/list and thread/search
+    # (extended_handlers.py:399-401, matching thread_processor.rs:2921,3049).
+    # handle_thread_read (service.py:9215+) intentionally does not call _enrich_loaded_threads(),
+    # so agent_status is overlaid on thread/list and thread/search only.
     assert read_res["status"] == {"type": "idle"}
 
     # v2 disables direct input; errored forces systemError on thread/list.

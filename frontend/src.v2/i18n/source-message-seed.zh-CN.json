@@ -327,7 +327,7 @@
   "composer.mode.agentMode.fullAccessConfirm.terminal.title": "终端命令",
   "composer.mode.agentMode.fullAccessConfirm.warningTitle": "要开启完整访问权限吗？",
   "composer.mode.agentMode.ultraFullAccessConfirm.continueWithFullAccess": "使用完整访问权限",
-  "composer.mode.agentMode.ultraFullAccessConfirm.title": "是否启用 Ultra 搭配完整访问权限？",
+  "composer.mode.agentMode.ultraFullAccessConfirm.title.withNames": "要在完整访问权限下使用 {ultraName} 吗？",
   "composer.mode.local.reasoning.low.label.v2": "轻度",
   "composer.mode.local.reasoning.max.label": "Max",
   "composer.mode.local.reasoning.minimal.label": "极低",
