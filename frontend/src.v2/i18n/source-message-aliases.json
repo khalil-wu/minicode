@@ -1100,7 +1100,6 @@
   "打开模型列表": "codex.command.composer.openRecentModels",
   "打开项目选择器": "codex.command.composer.openProjectPicker",
   "最近的录音": "settings.general.globalDictationHistory.emptyTitle",
-  "录音已中断": "meetings.dotBackup.interrupted",
   "录音操作": "settings.general.globalDictationHistory.actions",
   "听写词典": "settings.general.dictationDictionary.label",
   "添加条目": "settings.general.dictationDictionary.addEntry",

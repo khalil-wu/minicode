@@ -38,7 +38,7 @@
   "压缩本地保存的聊天历史记录": "Compress locally saved chat history",
   "打开源许可证": "Open source licenses",
   "轮次完成通知": "Turn completion notifications",
-  "设置 MiniCode 完成后何时提醒你": "Set when you are notified after MiniCode finishes",
+  "设置 MiniCode 完成后何时提醒你": "Set when MiniCode alerts you that it's finished",
   "启用权限通知": "Enable permission notifications",
   "当对话中需要你批准时显示提醒": "Show a notification when a chat needs your approval",
   "启用问题通知": "Enable question notifications",

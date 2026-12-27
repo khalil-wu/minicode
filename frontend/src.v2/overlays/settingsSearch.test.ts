@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { AVAILABLE_REASONING_SETTING_ID, PERSONALIZATION_SETTING_IDS, SETTINGS_OPTIONS, isPersonalizationMemorySetting, isPersonalizationMemorySearchSettingAvailable, rankSettingsSearchResults, type SearchableSettingsOption, type SettingsSearchPanel } from "./settingsSearch";
+import { AVAILABLE_REASONING_SETTING_ID, NOTIFICATION_SETTINGS, PERSONALIZATION_SETTING_IDS, SETTINGS_OPTIONS, isPersonalizationMemorySetting, isPersonalizationMemorySearchSettingAvailable, rankSettingsSearchResults, translateSettingsOptionDescription, type SearchableSettingsOption, type SettingsSearchPanel } from "./settingsSearch";
+import { formatSourceMessage, formatSourceRichMessage, translate } from "../i18n";
 
 const catalog = SETTINGS_OPTIONS.map(option => ({ ...option, sourceTitle: option.title }));
 const panels: SettingsSearchPanel[] = [
@@ -216,10 +217,22 @@ describe("Native Settings search destinations", () => {
     expect(plainText).toMatchObject({
       titleId: "settings.general.composer.plainTextMode.label",
       descriptionId: "settings.general.composer.plainTextMode.messageFormattingDescription",
-      description: "撰写消息和查看 Codex 提示词时，将代码、Markdown 和链接保留为纯文本",
+      description: "撰写消息和查看 MiniCode 提示词时，将代码、Markdown 和链接保留为纯文本",
       enTitle: "Plain text composer",
-      enDescription: "Keep code, Markdown, and links as literal text when writing messages and viewing your Codex prompts",
+      enDescription: "Keep code, Markdown, and links as literal text when writing messages and viewing your MiniCode prompts",
     });
+    const makeLanguage = (locale: "zh-CN" | "en-US") => ({
+      locale,
+      t: ((key: string, values?: Record<string, string | number>) => translate(locale, key as Parameters<typeof translate>[1], values)) as never,
+      formatMessage: (descriptor: Parameters<typeof formatSourceMessage>[1], values?: Parameters<typeof formatSourceMessage>[2]) => formatSourceMessage(locale, descriptor, values),
+      formatRichMessage: (descriptor: Parameters<typeof formatSourceRichMessage>[1], values?: Parameters<typeof formatSourceRichMessage>[2]) => formatSourceRichMessage(locale, descriptor, values),
+    });
+    expect(translateSettingsOptionDescription(plainText!, makeLanguage("zh-CN"))).toBe("撰写消息和查看 MiniCode 提示词时，将代码、Markdown 和链接保留为纯文本");
+    expect(translateSettingsOptionDescription(plainText!, makeLanguage("en-US"))).toBe("Keep code, Markdown, and links as literal text when writing messages and viewing your MiniCode prompts");
+    expect(translateSettingsOptionDescription(NOTIFICATION_SETTINGS.turnMode, makeLanguage("zh-CN"))).toBe("设置 MiniCode 完成后何时提醒你");
+    expect(translateSettingsOptionDescription(NOTIFICATION_SETTINGS.turnMode, makeLanguage("en-US"))).toBe("Set when MiniCode alerts you that it's finished");
+    expect(translate("zh-CN", "录音已中断")).toBe("录音已中断");
+    expect(translate("en-US", "录音已中断")).toBe("Recording interrupted");
 
     const enableMemory = catalog.find(entry => entry.settingId === PERSONALIZATION_SETTING_IDS.enable);
     expect(enableMemory?.description).toBe("根据 {v0} 上的聊天创建记忆，并使用这些记忆为今后在 {v0} 上的聊天提供个性化体验");

@@ -228,7 +228,9 @@ const PlainTextComposerPreference = () => {
   const localPlain = useAppStore(state => state.composerPlainTextMode);
   const plain = preferences?.composerPlainTextMode ?? localPlain;
   const setPlain = useAppStore(state => state.setComposerPlainTextMode);
-  return <SettingsRow title={formatMessage({ id: "settings.general.composer.plainTextMode.label" })} description={formatMessage({ id: "settings.general.composer.plainTextMode.messageFormattingDescription" })}>
+  // Keep the source message catalog verbatim (zh[39581]) and adapt only the product name at the consumer boundary.
+  const plainTextDescription = formatMessage({ id: "settings.general.composer.plainTextMode.messageFormattingDescription" }).replaceAll("Codex", "MiniCode");
+  return <SettingsRow title={formatMessage({ id: "settings.general.composer.plainTextMode.label" })} description={plainTextDescription}>
     <button type="button" className="settings-toggle" role="switch" aria-label={formatMessage({ id: "settings.general.composer.plainTextMode.label" })}
       aria-checked={plain} data-active={plain} onClick={async () => {
         try {
