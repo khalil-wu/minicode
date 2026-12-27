@@ -595,17 +595,18 @@ describe("PluginInstallModal", () => {
     expect(errorSpy).not.toHaveBeenCalled();
   });
 
-  it("uses --codex-background-secondary-ghost-hover for settings-action-button hover across aligned settings stylesheets", () => {
+  it("uses upstream CcBj secondary 10% oklab hover for settings-action-button while preserving ghost-hover tokens", () => {
     const sharedCss = readFileSync(resolve(__dirname, "../styles/shared-controls.css"), "utf8");
     const officialCss = readFileSync(resolve(__dirname, "./OfficialAgentsSettings.css"), "utf8");
     const connectorsCss = readFileSync(resolve(__dirname, "./ConnectorsTab.css"), "utf8");
     const skillDetailsCss = readFileSync(resolve(__dirname, "./SkillDetailsDialog.css"), "utf8");
     const tokensCss = readFileSync(resolve(__dirname, "../styles/tokens.css"), "utf8");
 
-    expect(sharedCss).toMatch(/\.settings-action-button:not\(\[data-primary="true"\]\):not\(\[data-danger="true"\]\):hover:not\(:disabled\)\s*\{[^}]*background:\s*var\(--codex-background-secondary-ghost-hover\);/s);
-    expect(officialCss).toContain(".official-agents-settings .settings-action-button:hover:not(:disabled) { background: var(--codex-background-secondary-ghost-hover); }");
-    expect(connectorsCss).toContain(".settings-mcp-apps .settings-action-button:hover:not(:disabled) { background: var(--codex-background-secondary-ghost-hover); }");
-    expect(skillDetailsCss).toContain(".skill-details-dialog > footer > .settings-action-button:hover:not(:disabled) { background: var(--codex-background-secondary-ghost-hover); }");
+    expect(sharedCss).toMatch(/\.settings-action-button:not\(\[data-primary="true"\]\):not\(\[data-danger="true"\]\):hover:not\(:disabled\)\s*\{[^}]*background:\s*color-mix\(in oklab,\s*var\(--text-primary\)\s*10%,\s*transparent\);/s);
+    expect(officialCss).toContain(".official-agents-settings .settings-action-button:hover:not(:disabled) { background: color-mix(in oklab, var(--text-primary) 10%, transparent); }");
+    expect(connectorsCss).toContain(".settings-mcp-apps .settings-action-button { border-color: transparent; background: color-mix(in oklab, var(--text-primary) 5%, transparent);");
+    expect(connectorsCss).toContain(".settings-mcp-apps .settings-action-button:hover:not(:disabled) { background: color-mix(in oklab, var(--text-primary) 10%, transparent); }");
+    expect(skillDetailsCss).toContain(".skill-details-dialog > footer > .settings-action-button:hover:not(:disabled) { background: color-mix(in oklab, var(--text-primary) 10%, transparent); }");
     expect(tokensCss).toMatch(/:root\s*\{[^}]*--codex-background-secondary-ghost-hover:\s*var\(--codex-background-secondary-soft-alpha\);/s);
     expect(tokensCss).toMatch(/\[data-theme="light"\]\s*\{[^}]*--codex-background-secondary-ghost-hover:\s*var\(--codex-background-secondary-soft-alpha\);/s);
   });

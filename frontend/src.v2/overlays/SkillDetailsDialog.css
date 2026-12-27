@@ -82,7 +82,7 @@
 .skill-details-dialog > footer > .plugin-primary-button { background: var(--text-primary); color: var(--surface-page); }
 .skill-details-dialog > footer > .plugin-primary-button:disabled { opacity: .4; cursor: default; }
 .skill-details-dialog > footer > .settings-action-button { background: color-mix(in oklab, var(--text-primary) 5%, transparent); color: var(--text-primary); }
-.skill-details-dialog > footer > .settings-action-button:hover:not(:disabled) { background: var(--codex-background-secondary-ghost-hover); }
+.skill-details-dialog > footer > .settings-action-button:hover:not(:disabled) { background: color-mix(in oklab, var(--text-primary) 10%, transparent); }
 .skill-details-dialog > footer > .settings-action-button:disabled { opacity: .4; cursor: default; }
 .skill-details-dialog > footer > .skill-details-uninstall { margin-inline-end: auto; color: var(--state-danger); }
 .settings-skill-open { padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; font: inherit; font-size: var(--mc-font-body); line-height: 1.4; text-align: left; cursor: pointer; }
