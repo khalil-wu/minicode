@@ -88,12 +88,13 @@ const visualizationOrigin = value => {
 };
 const normalizeHostname = value => String(value || "").replace(/^\[|\]$/g, "").replace(/\.+$/, "").toLowerCase();
 const parseIpv4Host = host => {
+  if (isIP(host) !== 4) return null;
   const parts = host.split(".").map(part => Number(part));
   if (parts.length !== 4 || parts.some(part => !Number.isInteger(part) || part < 0 || part > 255)) return null;
   return parts;
 };
 const extractIpv4FromMappedIpv6 = normalized => {
-  const match = /^(?:::ffff:|0:0:0:0:0:ffff:)(.+)$/i.exec(normalized);
+  const match = /^(?:::ffff:|(?:0{1,4}:){5}ffff:)(.+)$/i.exec(normalized);
   if (!match) return null;
   const tail = match[1];
   const dotted = parseIpv4Host(tail);
@@ -140,7 +141,7 @@ const isAlwaysBlockedNonLoopbackHost = hostname => {
   if (isIP(normalized) === 6) {
     const mapped = extractIpv4FromMappedIpv6(normalized);
     if (mapped) return isAlwaysBlockedIpv4(mapped);
-    return /^ff[0-9a-f]{2}:/.test(normalized) || normalized.startsWith("2001:db8:");
+    return /^ff[0-9a-f]{2}:/.test(normalized) || /^2001:0?db8:/.test(normalized);
   }
   const ipv4 = parseIpv4Host(normalized);
   return ipv4 ? isAlwaysBlockedIpv4(ipv4) : false;
@@ -1696,4 +1697,5 @@ function createSandboxServices({
 
 module.exports = { createSandboxServices, registerSandboxSchemes, isPersistentMcpAppPartition, SANDBOX_PRIVILEGED_SCHEMES, MCP_APP_SCHEME, MCP_APP_PARTITION,
   MCP_APP_CONNECTOR_PARTITION_PREFIX, MCP_APP_ISOLATED_PARTITION_PREFIX, VISUALIZATION_SCHEME, VISUALIZATION_GUEST_CHANNEL,
-  VISUALIZATION_HOST_CHANNEL, REQUIRED_PORTS, visualizationScopeHash };
+  VISUALIZATION_HOST_CHANNEL, REQUIRED_PORTS, visualizationScopeHash,
+  isLoopbackHost, isAlwaysBlockedNonLoopbackHost, isAlwaysBlockedHost, isPrivateNetworkHost };

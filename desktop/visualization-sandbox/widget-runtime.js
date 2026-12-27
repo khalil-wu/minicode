@@ -23,16 +23,20 @@
       || (a === 192 && b === 168);
   }
 
+  function parseStrictIpv4Octets(host) {
+    if (!/^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){3}$/.test(host)) return null;
+    const parts = host.split(".").map(Number);
+    if (parts.length !== 4 || parts.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+    return parts;
+  }
+
   function extractIpv4FromMappedIpv6(host) {
-    const match = /^(?:::ffff:|0:0:0:0:0:ffff:)(.+)$/i.exec(host);
+    const match = /^(?:::ffff:|(?:0{1,4}:){5}ffff:)(.+)$/i.exec(host);
     if (!match) return null;
     const tail = match[1];
     if (tail.includes(".")) {
-      const parts = tail.split(".").map(Number);
-      if (parts.length === 4 && parts.every(n => Number.isInteger(n) && n >= 0 && n <= 255)) {
-        return parts;
-      }
-      return "invalid";
+      const parts = parseStrictIpv4Octets(tail);
+      return parts || "invalid";
     }
     const hexParts = tail.split(":");
     if (hexParts.length === 2 && hexParts.every(seg => /^[0-9a-f]{1,4}$/i.test(seg))) {
@@ -58,7 +62,7 @@
           if (isAlwaysBlockedIpv4Octets(mappedV4[0], mappedV4[1], mappedV4[2])) return true;
           return !allowPrivateNetwork && isPrivateLanIpv4Octets(mappedV4[0], mappedV4[1]);
         }
-        if (/^ff[0-9a-f]{2}:/.test(host) || host.startsWith("2001:db8:")) {
+        if (/^ff[0-9a-f]{2}:/.test(host) || /^2001:0?db8:/.test(host)) {
           return true;
         }
         if (/^(?:(?:fc|fd)[0-9a-f]{2}|fe[89ab][0-9a-f]):/.test(host)) {
@@ -68,8 +72,8 @@
       if (host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".lan") || host.endsWith(".home.arpa")) {
         return !allowPrivateNetwork;
       }
-      const parts = host.split(".").map(Number);
-      if (parts.length === 4 && parts.every(n => Number.isInteger(n) && n >= 0 && n <= 255)) {
+      const parts = parseStrictIpv4Octets(host);
+      if (parts) {
         if (isAlwaysBlockedIpv4Octets(parts[0], parts[1], parts[2])) return true;
         return !allowPrivateNetwork && isPrivateLanIpv4Octets(parts[0], parts[1]);
       }
