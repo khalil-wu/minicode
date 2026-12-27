@@ -14,10 +14,17 @@
 .settings-appshots .settings-select .mc-select-trigger:hover:not(:disabled),
 .settings-appshots .settings-select[data-open="true"] .mc-select-trigger { background: var(--codex-background-secondary-soft-alpha); }
 
+/* webview.asar v26.1218.51550: c1686baad7bb.css@92936,102504,256880,38154 paints a
+   single .5px ring (inset in dark mode) plus --shadow-xl. Match both root dark
+   (:root[data-theme="dark"]) and nested [data-theme="dark"] containers. */
 :root:has(.settings-appshots .settings-select[data-open="true"]) .mc-select-popover[data-settings-select="true"] {
   background: color-mix(in oklab, var(--menu-surface) 90%, transparent);
-  box-shadow: 0 0 0 .5px var(--border-subtle), 0 0 0 .5px var(--border-subtle), 0 8px 16px -4px #0000001f;
+  box-shadow: 0 0 0 .5px var(--border-subtle), 0 8px 16px -4px #0000001f;
   backdrop-filter: blur(8px);
+}
+:root:where([data-theme="dark"]):has(.settings-appshots .settings-select[data-open="true"]) .mc-select-popover[data-settings-select="true"],
+:root:has(.settings-appshots .settings-select[data-open="true"]) :where([data-theme="dark"]) .mc-select-popover[data-settings-select="true"] {
+  box-shadow: inset 0 0 0 .5px var(--border-subtle), 0 8px 16px -4px #0000001f;
 }
 :root:has(.settings-appshots .settings-select[data-open="true"]) .mc-select-popover[data-settings-select="true"] .mc-select-option:hover:not(:disabled),
 :root:has(.settings-appshots .settings-select[data-open="true"]) .mc-select-popover[data-settings-select="true"] .mc-select-option:focus {

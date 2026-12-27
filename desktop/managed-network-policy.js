@@ -185,6 +185,8 @@ function readManagedBlockedHosts({ userDataDir = "", env = process.env } = {}) {
 
 module.exports = {
   normalizeHostnameForPolicy,
+  parseStrictIpv4Octets,
+  parseIpv6Hextets,
   isLoopbackHost,
   hostMatchesManagedDenyRule,
   isManagedBlockedUrl,

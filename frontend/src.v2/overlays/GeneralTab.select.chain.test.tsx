@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 import { sidebarWidthHost } from "../../test/sidebar-width-host";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { GeneralTab, resolvePermissionsLearnMoreUrl } from "./GeneralTab";
 import { NotificationsTab } from "./NotificationsTab";
@@ -131,8 +131,9 @@ it("reads Startup Apps only for the active page and ignores a read retired durin
   expect(native.update).not.toHaveBeenCalled();
 });
 
-it("renders the real discovered app icon and full label and changes only the global preference", () => {
+it("renders the real discovered app icon and full label and changes only the global preference", async () => {
   const view = render(<GeneralTab />);
+  await act(async () => {});
   const trigger = screen.getByRole("button", { name: "默认文件打开位置，当前：VS Code" });
   expect(trigger.closest(".mc-select-menu")?.classList.contains("settings-select")).toBe(true);
   const selectedIcon = trigger.querySelector("img")!.getAttribute("src");
@@ -149,8 +150,9 @@ it("renders the real discovered app icon and full label and changes only the glo
   expect(useAppStore.getState().draft).toBe("ORIGINAL UNSENT DRAFT");
 });
 
-it("publishes the actual available shell id and retains complete preference labels", () => {
+it("publishes the actual available shell id and retains complete preference labels", async () => {
   render(<GeneralTab />);
+  await act(async () => {});
   fireEvent.click(screen.getByRole("button", { name: "集成终端 Shell，当前：PowerShell" }));
   fireEvent.click(screen.getByRole("option", { name: "Command Prompt" }));
   expect(native.update).toHaveBeenCalledExactlyOnceWith({ terminalShell: "cmd" });
@@ -171,8 +173,9 @@ it("persists turn completion, permission and question notifications inside Notif
   expect(useAppStore.getState().draft).toBe("ORIGINAL UNSENT DRAFT");
 });
 
-it("keeps every General preference on the shared menu without embedding notification controls", () => {
+it("keeps every General preference on the shared menu without embedding notification controls", async () => {
   const view = render(<GeneralTab />);
+  await act(async () => {});
   const menus = [...view.container.querySelectorAll(".settings-row-control > .mc-select-menu.settings-select")];
   expect(menus.map(menu => menu.querySelector("button")!.getAttribute("aria-label")!.split("，当前：")[0])).toEqual([
     "默认文件打开位置", "集成终端 Shell", "应用语言", "关闭窗口前确认", "自动归档不活跃的聊天", "发送消息",
@@ -186,9 +189,10 @@ it("keeps every General preference on the shared menu without embedding notifica
   expect(screen.queryByRole("button", { name: /智能体环境/ })).toBeNull();
 });
 
-it("changes the actual composer choices and keeps unrelated stored media preferences", () => {
+it("changes the actual composer choices and keeps unrelated stored media preferences", async () => {
   useAppStore.setState({ remoteImagePolicy: "block", allowedRemoteImageDomains: ["images.example.com"] });
   render(<GeneralTab />);
+  await act(async () => {});
   fireEvent.click(screen.getByRole("button", { name: "发送消息，当前：按 Enter" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "始终按 Ctrl + Enter" }));
   expect(native.update).toHaveBeenLastCalledWith({ sendShortcut: "mod-enter" }, { silent: true, rethrow: true });
@@ -199,10 +203,12 @@ it("changes the actual composer choices and keeps unrelated stored media prefere
   expect(screen.queryByRole("button", { name: "清除列表" })).toBeNull();
   expect(useAppStore.getState()).toMatchObject({ remoteImagePolicy: "block", allowedRemoteImageDomains: ["images.example.com"] });
   expect(useAppStore.getState().draft).toBe("ORIGINAL UNSENT DRAFT");
+  await act(async () => {});
 });
 
-it("keeps Queue and Steer as one keyboard-accessible segmented preference", () => {
+it("keeps Queue and Steer as one keyboard-accessible segmented preference", async () => {
   const view = render(<GeneralTab />);
+  await act(async () => {});
   const queue = screen.getByRole("button", { name: "排队", pressed: true });
   const steer = screen.getByRole("button", { name: "引导", pressed: false });
   expect(within(queue.closest<HTMLElement>('[role="group"]')!).getAllByRole("button")).toEqual([queue, steer]);
@@ -238,6 +244,7 @@ it("keeps Queue and Steer as one keyboard-accessible segmented preference", () =
 it("persists real maintenance choices in GeneralTab and a native sound selection in NotificationsTab while retaining the original draft", async () => {
   native.previewNotificationSound.mockResolvedValue(undefined);
   const generalView = render(<GeneralTab />);
+  await act(async () => {});
   fireEvent.click(screen.getByRole("button", { name: "自动归档不活跃的聊天，当前：永不" }));
   expect(screen.getAllByRole("option").map(option => option.textContent)).toEqual(["永不", "1 天", "7 天", "14 天", "30 天", "90 天"]);
   fireEvent.click(screen.getByRole("option", { name: "14 天" }));
@@ -250,7 +257,7 @@ it("persists real maintenance choices in GeneralTab and a native sound selection
   fireEvent.click(screen.getByRole("button", { name: "通知提示音，当前：默认" }));
   expect(screen.getAllByRole("menuitem").map(option => option.textContent)).toEqual(["默认", "经典", "无", "选择自定义提示音…"]);
   fireEvent.click(screen.getByRole("menuitem", { name: "经典" }));
-  await vi.waitFor(() => expect(native.previewNotificationSound).toHaveBeenCalledExactlyOnceWith("classic"));
+  await waitFor(() => expect(native.previewNotificationSound).toHaveBeenCalledExactlyOnceWith("classic"));
   expect(native.update).toHaveBeenLastCalledWith({ notificationSound: "classic" }, { silent: true });
   expect(useAppStore.getState().draft).toBe("ORIGINAL UNSENT DRAFT");
 });
@@ -260,7 +267,7 @@ it("canceling the native custom sound picker retains the saved sound", async () 
   render(<NotificationsTab active />);
   fireEvent.click(screen.getByRole("button", { name: "通知提示音，当前：默认" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "选择自定义提示音…" }));
-  await vi.waitFor(() => expect(native.pickNotificationSound).toHaveBeenCalledExactlyOnceWith("选择通知提示音"));
+  await waitFor(() => expect(native.pickNotificationSound).toHaveBeenCalledExactlyOnceWith("选择通知提示音"));
   expect(native.importNotificationSound).not.toHaveBeenCalled();
   expect(native.update).not.toHaveBeenCalled();
   expect(native.previewNotificationSound).toHaveBeenCalledExactlyOnceWith("none");
@@ -269,9 +276,9 @@ it("canceling the native custom sound picker retains the saved sound", async () 
 it("uses the real Startup Apps and license detail consumers without changing unrelated preferences", async () => {
   const onOpenLicenses = vi.fn();
   render(<GeneralTab onOpenLicenses={onOpenLicenses} />);
-  await vi.waitFor(() => expect(native.getStartupStatus).toHaveBeenCalledOnce());
+  await waitFor(() => expect(native.getStartupStatus).toHaveBeenCalledOnce());
   fireEvent.click(screen.getByRole("button", { name: "打开“启动应用”" }));
-  await vi.waitFor(() => expect(native.openStartupSettings).toHaveBeenCalledOnce());
+  await waitFor(() => expect(native.openStartupSettings).toHaveBeenCalledOnce());
   fireEvent.click(screen.getByRole("button", { name: "查看" }));
   expect(onOpenLicenses).toHaveBeenCalledOnce();
   expect(native.update).not.toHaveBeenCalled();
@@ -283,6 +290,7 @@ it("the global plugins switch uses the true feature mutation and preserves per-c
   let complete: () => void;
   pluginsFeature.set.mockReturnValueOnce(new Promise<void>(resolve => { complete = resolve; }));
   render(<GeneralTab />);
+  await act(async () => {});
   fireEvent.click(screen.getByRole("switch", { name: "启用插件" }));
   await vi.waitFor(() => expect(pluginsFeature.set).toHaveBeenCalledExactlyOnceWith(false));
   expect(screen.queryByText("重启 MiniCode 以完整应用此更改。")).toBeNull();
@@ -292,8 +300,9 @@ it("the global plugins switch uses the true feature mutation and preserves per-c
   expect(useAppStore.getState().draft).toBe("ORIGINAL UNSENT DRAFT");
 });
 
-it("selects Source's multiline Enter mode and displays the committed preference without changing the current draft", () => {
+it("selects Source's multiline Enter mode and displays the committed preference without changing the current draft", async () => {
   const view = render(<GeneralTab />);
+  await act(async () => {});
   fireEvent.click(screen.getByRole("button", { name: "发送消息，当前：按 Enter" }));
   expect(screen.getAllByRole("menuitem").map(option => option.textContent)).toEqual([
     "按 Enter", "按 Ctrl + Enter 换行", "始终按 Ctrl + Enter",
@@ -304,11 +313,13 @@ it("selects Source's multiline Enter mode and displays the committed preference 
   view.rerender(<GeneralTab />);
   expect(screen.getByRole("button", { name: "发送消息，当前：按 Ctrl + Enter 换行" })).toBeTruthy();
   expect(useAppStore.getState()).toMatchObject({ draft: "ORIGINAL UNSENT DRAFT", followUpBehavior: "queue", permissionMode: "confirm" });
+  await act(async () => {});
 });
 
-it("confirms only Full access visibility and leaves cancellation, the active permission mode, and drafts intact", () => {
+it("confirms only Full access visibility and leaves cancellation, the active permission mode, and drafts intact", async () => {
   native.preferences = { ...native.preferences!, showFullAccess: false, urlOpenTarget: "in-app-browser" };
   render(<GeneralTab />);
+  await act(async () => {});
   const toggle = screen.getByRole("switch", { name: "在编写器中显示完整访问权限" });
   fireEvent.click(toggle);
   let dialog = screen.getByRole("dialog", { name: "要启用完整访问权限吗？" });
@@ -334,8 +345,9 @@ it("confirms only Full access visibility and leaves cancellation, the active per
   expect(useAppStore.getState().draft).toBe("ORIGINAL UNSENT DRAFT");
 });
 
-it("hides Full access immediately without a confirmation or changing the mandatory default option", () => {
+it("hides Full access immediately without a confirmation or changing the mandatory default option", async () => {
   render(<GeneralTab />);
+  await act(async () => {});
   const mandatory = screen.getByRole("switch", { name: "默认权限始终显示" }) as HTMLButtonElement;
   expect(mandatory.disabled).toBe(true);
   expect(mandatory.getAttribute("aria-checked")).toBe("true");
@@ -344,7 +356,7 @@ it("hides Full access immediately without a confirmation or changing the mandato
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-it("uses the source HTTPS config validation and config-basic fallback for permission documentation", () => {
+it("uses the source HTTPS config validation and config-basic fallback for permission documentation", async () => {
   const fallback = "https://developers.openai.com/codex/config-basic";
   expect(resolvePermissionsLearnMoreUrl()).toBe(fallback);
   for (const url of [undefined, null, false, 42, {}, "", "http://example.test/config", "HTTPS://example.test/config", " https://example.test/config", "javascript:alert(1)"]) {
@@ -354,6 +366,7 @@ it("uses the source HTTPS config validation and config-basic fallback for permis
     expect(resolvePermissionsLearnMoreUrl({ url })).toBe(url);
   }
   render(<GeneralTab />);
+  await act(async () => {});
   expect(screen.getByRole("link", { name: "了解更多" }).getAttribute("href")).toBe(fallback);
   expect(native.update).not.toHaveBeenCalled();
   expect(useAppStore.getState()).toMatchObject({ permissionMode: "confirm", draft: "ORIGINAL UNSENT DRAFT" });

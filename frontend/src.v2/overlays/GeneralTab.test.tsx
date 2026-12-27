@@ -80,14 +80,16 @@ it("keeps the conditional directory Reset without changing stored terminal prefe
   expect(useAppStore.getState().draft).toBe("Original unsent draft");
 });
 
-it("renders native task power on supported platforms and menu bar availability only on macOS", () => {
+it("renders native task power on supported platforms and menu bar availability only on macOS", async () => {
   fixture.platform = "darwin";
   const view = render(<GeneralTab />);
+  await act(async () => {});
   fireEvent.click(screen.getByRole("switch", { name: "在菜单栏中显示 MiniCode" }));
   fireEvent.click(screen.getByRole("switch", { name: "运行时防止系统休眠" }));
   expect(fixture.update.mock.calls).toEqual([[{ macMenuBarEnabled: false }, { silent: true }], [{ preventSleepWhileRunning: true }]]);
   fixture.platform = "win32";
   view.rerender(<GeneralTab />);
+  await act(async () => {});
   expect(screen.queryByRole("switch", { name: "在菜单栏中显示 MiniCode" })).toBeNull();
   expect(screen.queryByRole("switch", { name: "运行时防止系统休眠" })).toBeNull();
   expect(useAppStore.getState().draft).toBe("Original unsent draft");
@@ -111,14 +113,16 @@ it("writes full-view and Toys preferences without changing Popout preferences or
   expect(document.querySelector("canvas")).toBeNull();
 });
 
-it("writes composer behaviors through the desktop owner without changing the local draft before confirmation", () => {
+it("writes composer behaviors through the desktop owner without changing the local draft before confirmation", async () => {
   render(<GeneralTab />);
+  await act(async () => {});
   fireEvent.click(screen.getByRole("button", { name: /^发送消息，当前：/ }));
   fireEvent.click(screen.getByRole("menuitem", { name: "始终按 Ctrl + Enter" }));
   expect(fixture.update).toHaveBeenLastCalledWith({ sendShortcut: "mod-enter" }, { silent: true, rethrow: true });
   fireEvent.click(screen.getByRole("button", { name: "引导" }));
   expect(fixture.update).toHaveBeenLastCalledWith({ followUpBehavior: "steer" }, { optimistic: true, silent: true });
   expect(useAppStore.getState()).toMatchObject({ sendShortcut: "enter", followUpBehavior: "queue", draft: "Original unsent draft" });
+  await act(async () => {});
 });
 
 it("persists native idle updates without changing the unsent draft", () => {

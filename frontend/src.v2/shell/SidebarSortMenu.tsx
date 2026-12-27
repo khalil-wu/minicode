@@ -1,6 +1,5 @@
 import { useRef, useState } from "react";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
-import { Tip } from "../components/Tooltip";
 import { isImeComposingEvent } from "../hooks/useFocusTrap";
 import { useI18n } from "../i18n";
 import { SidebarSortSourceIcon } from "../lib/sidebar-sort-icons";
@@ -79,7 +78,7 @@ export const SidebarSortMenu = ({
     }}><SidebarSortSourceIcon kind="options" /></button>;
 
   return <>
-    {section === "projects" ? <Tip content={label}>{button}</Tip> : button}
+    {button}
     {opening && <ContextMenu position={{ x: 0, y: 0 }} anchor={trigger.current!} align="start" onClose={() => setOpening(null)}
       ariaLabel={label} initialFocus={opening === "last" ? "last" : "first"} escapeBehavior="back"
       compactDropdown={opening === "pointer" ? "pointer" : "keyboard"} className="mc-sidebar-sort-menu"

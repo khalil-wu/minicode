@@ -748,7 +748,9 @@ function ImageViewGallery({
   const { t } = useI18n();
   const buttonRefs = useRef(new Map<string, HTMLButtonElement | null>());
   const focusReturnEntryId = useRef<string | null>(null);
+  const focusReturnEntryIndex = useRef(-1);
   const returnFocusRef = useRef<HTMLElement | null>(null);
+  const previewEntryIdsRef = useRef<string[]>([]);
   const parentTrapRef = useContext(FocusTrapParentContext);
   const [activeEntryId, setActiveEntryId] = useState<string | null>(null);
   const [unavailableSources, setUnavailableSources] = useState<Map<string, string>>(() => new Map());
@@ -767,15 +769,53 @@ function ImageViewGallery({
   const activeIndex = previewEntries.findIndex((entry) => entry.id === activeEntryId);
   const activeEntry = previewEntries[activeIndex];
 
+  const resolveReturnFocusTarget = useCallback((): HTMLButtonElement | null => {
+    const originalId = focusReturnEntryId.current;
+    const originalButton = originalId !== null ? buttonRefs.current.get(originalId) ?? null : null;
+    if (originalButton?.isConnected) return originalButton;
+    const orderedIds = previewEntryIdsRef.current;
+    const currentIndex = originalId !== null ? orderedIds.indexOf(originalId) : -1;
+    const startIndex = currentIndex >= 0 ? currentIndex : focusReturnEntryIndex.current;
+    if (startIndex >= 0) {
+      for (let i = startIndex; i < orderedIds.length; i += 1) {
+        const candidate = buttonRefs.current.get(orderedIds[i]) ?? null;
+        if (candidate?.isConnected) return candidate;
+      }
+      for (let i = Math.min(startIndex - 1, orderedIds.length - 1); i >= 0; i -= 1) {
+        const candidate = buttonRefs.current.get(orderedIds[i]) ?? null;
+        if (candidate?.isConnected) return candidate;
+      }
+    }
+    for (const id of orderedIds) {
+      const candidate = buttonRefs.current.get(id) ?? null;
+      if (candidate?.isConnected) return candidate;
+    }
+    for (const candidate of buttonRefs.current.values()) {
+      if (candidate?.isConnected) return candidate;
+    }
+    return null;
+  }, []);
+
+  const syncReturnFocusTarget = useCallback(() => {
+    if (focusReturnEntryId.current === null) return;
+    returnFocusRef.current = resolveReturnFocusTarget();
+  }, [resolveReturnFocusTarget]);
+
+  useLayoutEffect(() => {
+    previewEntryIdsRef.current = previewEntries.map((entry) => entry.id);
+    syncReturnFocusTarget();
+  }, [previewEntries, syncReturnFocusTarget]);
+
   const closePreview = useCallback(() => {
     setActiveEntryId(null);
     queueMicrotask(() => {
       if (hasOtherActiveFocusTrap(parentTrapRef?.current ?? null)) return;
       const target = returnFocusRef.current?.isConnected
         ? returnFocusRef.current
-        : focusReturnEntryId.current !== null
-          ? buttonRefs.current.get(focusReturnEntryId.current) ?? null
-          : null;
+        : resolveReturnFocusTarget();
+      if (target?.isConnected) {
+        returnFocusRef.current = target;
+      }
       if (
         target?.isConnected
         && (!document.activeElement || document.activeElement === document.body || document.activeElement === document.documentElement)
@@ -783,7 +823,7 @@ function ImageViewGallery({
         target.focus({ preventScroll: true });
       }
     });
-  }, [parentTrapRef]);
+  }, [parentTrapRef, resolveReturnFocusTarget]);
 
   useEffect(() => {
     if (activeEntryId !== null && activeEntry === undefined) closePreview();
@@ -799,6 +839,7 @@ function ImageViewGallery({
     const index = previewEntries.findIndex((candidate) => candidate.id === entry.id);
     if (index >= 0) {
       focusReturnEntryId.current = entry.id;
+      focusReturnEntryIndex.current = index;
       returnFocusRef.current = buttonRefs.current.get(entry.id) ?? null;
       activateEntry(index);
     }
@@ -836,6 +877,9 @@ function ImageViewGallery({
                 ref={(element) => {
                   if (element) buttonRefs.current.set(entry.id, element);
                   else buttonRefs.current.delete(entry.id);
+                  if (focusReturnEntryId.current !== null) {
+                    syncReturnFocusTarget();
+                  }
                 }}
                 type="button"
                 className="activity-cell-artifact-button activity-cell-image-view-button"

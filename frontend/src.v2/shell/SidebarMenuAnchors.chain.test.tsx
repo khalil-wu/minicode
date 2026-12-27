@@ -205,14 +205,18 @@ it.each([
   }
 });
 
-it("native projects Options uses the shared tooltip and Escape dismisses it", async () => {
+it("native projects Options keeps aria-label without non-upstream tooltip (Eq0M/cuHO)", async () => {
   render(<SidebarSortMenu section="projects" mode="updated_at" onSelect={vi.fn()} />);
   const trigger = screen.getByRole("button", { name: "项目侧边栏选项" });
   act(() => trigger.focus());
-  fireEvent.pointerEnter(trigger.parentElement!);
-  await waitFor(() => expect(screen.getByRole("tooltip").textContent).toBe("选项"));
+  fireEvent.pointerEnter(trigger);
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  });
+  expect(screen.queryByRole("tooltip")).toBeNull();
+  expect(trigger.getAttribute("aria-describedby")).toBeNull();
+  expect(trigger.getAttribute("title")).toBeNull();
   fireEvent.keyDown(trigger, { key: "Escape" });
-  await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
   expect(document.activeElement).toBe(trigger);
   expect(screen.queryByRole("menu")).toBeNull();
 });

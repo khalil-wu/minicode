@@ -2512,6 +2512,13 @@ test("actualPeerNavigationError, responseStarted, and assessNavigationTarget han
       assert.equal(h.manager.isLoopbackHost(badHost), false, `expected isLoopbackHost false for ${badHost}`);
       assert.equal(h.manager.actualPeerNavigationError(entry, targetUrl, badHost, "DIRECT"), "");
     }
+    // 6. Batch 32: colon check before .local / .internal / .lan / .home.arpa in isPrivateNetworkHost
+    for (const colonLocalSpoof of ["::ffff:foo.local", "::1.internal", "foo:bar.lan", "foo:bar.home.arpa"]) {
+      assert.equal(h.manager.isPrivateNetworkHost(colonLocalSpoof), false, `expected isPrivateNetworkHost false for ${colonLocalSpoof}`);
+    }
+    for (const validLocalHost of ["printer.local", "api.internal", "nas.lan", "router.home.arpa"]) {
+      assert.equal(h.manager.isPrivateNetworkHost(validLocalHost), true, `expected isPrivateNetworkHost true for ${validLocalHost}`);
+    }
   } finally {
     h.manager.disposeAll();
   }

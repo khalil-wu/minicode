@@ -545,3 +545,191 @@ it("matches SettingsCenter generic select dark inset ring fallback for both root
     styleEl.remove();
   }
 });
+
+it("deduplicates AppshotsTab select ring and applies dark inset ring for root and nested [data-theme=dark]", () => {
+  const settingsCss = readFileSync(resolve(__dirname, "../overlays/SettingsCenter.css"), "utf8");
+  const appshotsCss = readFileSync(resolve(__dirname, "../overlays/AppshotsTab.css"), "utf8");
+  const orders: [string, string][] = [
+    ["settings-then-appshots", `${settingsCss}\n${appshotsCss}`],
+    ["appshots-then-settings", `${appshotsCss}\n${settingsCss}`],
+  ];
+
+  const prevRootTheme = document.documentElement.getAttribute("data-theme");
+  for (const [, css] of orders) {
+    const styleEl = document.createElement("style");
+    styleEl.textContent = css;
+    document.head.appendChild(styleEl);
+
+    const workspace = document.createElement("div");
+    workspace.className = "settings-workspace";
+    const appshots = document.createElement("div");
+    appshots.className = "settings-appshots";
+    const select = document.createElement("div");
+    select.className = "settings-select";
+    select.setAttribute("data-open", "true");
+    appshots.appendChild(select);
+    workspace.appendChild(appshots);
+
+    const popover = document.createElement("div");
+    popover.className = "mc-select-popover";
+    popover.setAttribute("data-settings-select", "true");
+
+    const darkWrap = document.createElement("div");
+    darkWrap.setAttribute("data-theme", "dark");
+    const nestedPopover = document.createElement("div");
+    nestedPopover.className = "mc-select-popover";
+    nestedPopover.setAttribute("data-settings-select", "true");
+    darkWrap.appendChild(nestedPopover);
+
+    document.body.append(workspace, popover, darkWrap);
+    try {
+      document.documentElement.setAttribute("data-theme", "light");
+      const lightVal = getComputedStyle(popover).getPropertyValue("box-shadow").trim();
+      expect(lightVal.match(/0 0 0 \.5px/g)).toHaveLength(1);
+      expect(lightVal).not.toContain("inset");
+
+      const nestedVal = getComputedStyle(nestedPopover).getPropertyValue("box-shadow").trim();
+      expect(nestedVal.match(/inset 0 0 0 \.5px/g)).toHaveLength(1);
+
+      document.documentElement.setAttribute("data-theme", "dark");
+      const rootDarkVal = getComputedStyle(popover).getPropertyValue("box-shadow").trim();
+      expect(rootDarkVal.match(/inset 0 0 0 \.5px/g)).toHaveLength(1);
+    } finally {
+      if (prevRootTheme === null) document.documentElement.removeAttribute("data-theme");
+      else document.documentElement.setAttribute("data-theme", prevRootTheme);
+      workspace.remove();
+      popover.remove();
+      darkWrap.remove();
+      styleEl.remove();
+    }
+  }
+});
+
+it("aligns SkillsMarketplace add menu --menu-shadow with single .5px ring and dark inset ring at root and nested dark scopes", () => {
+  const uiPolishCss = readFileSync(resolve(__dirname, "./ui-polish.css"), "utf8");
+  const auraCss = readFileSync(resolve(__dirname, "./aura.css"), "utf8");
+  const skillsCss = readFileSync(resolve(__dirname, "../overlays/SkillsMarketplace.css"), "utf8");
+
+  const orders: [string, string][] = [
+    ["ui-polish-aura-skills", `${uiPolishCss}\n${auraCss}\n${skillsCss}`],
+    ["skills-ui-polish-aura", `${skillsCss}\n${uiPolishCss}\n${auraCss}`],
+  ];
+
+  const prevRootTheme = document.documentElement.getAttribute("data-theme");
+  for (const [, css] of orders) {
+    const styleEl = document.createElement("style");
+    styleEl.textContent = css;
+    document.head.appendChild(styleEl);
+
+    const lightHost = document.createElement("div");
+    lightHost.setAttribute("data-theme", "light");
+    const menu = document.createElement("div");
+    menu.className = "context-menu-surface skills-add-menu";
+    const darkWrap = document.createElement("div");
+    darkWrap.setAttribute("data-theme", "dark");
+    const nestedMenu = document.createElement("div");
+    nestedMenu.className = "context-menu-surface skills-add-menu";
+    darkWrap.appendChild(nestedMenu);
+    lightHost.append(menu, darkWrap);
+    document.body.appendChild(lightHost);
+
+    try {
+      const norm = (v: string) => v.trim().replace(/\s*,\s*/g, ", ");
+      document.documentElement.setAttribute("data-theme", "light");
+      expect(getComputedStyle(menu).boxShadow.trim()).toBe("var(--menu-shadow)");
+      const lightMenuShadow = norm(getComputedStyle(menu).getPropertyValue("--menu-shadow"));
+      expect(lightMenuShadow.match(/var\(--skills-add-menu-ring\)/g)).toHaveLength(1);
+      expect(lightMenuShadow).not.toContain("inset");
+      expect(lightMenuShadow).toContain("0 8px 16px -4px rgba(0, 0, 0, 0.12)");
+
+      const nestedDarkShadow = norm(getComputedStyle(nestedMenu).getPropertyValue("--menu-shadow"));
+      expect(nestedDarkShadow.match(/inset var\(--skills-add-menu-ring\)/g)).toHaveLength(1);
+      expect(nestedDarkShadow).toContain("0 8px 16px -4px rgba(0, 0, 0, 0.12)");
+
+      document.documentElement.setAttribute("data-theme", "dark");
+      const rootMenu = document.createElement("div");
+      rootMenu.className = "context-menu-surface skills-add-menu";
+      document.body.appendChild(rootMenu);
+      try {
+        const rootDarkShadow = norm(getComputedStyle(rootMenu).getPropertyValue("--menu-shadow"));
+        expect(rootDarkShadow.match(/inset var\(--skills-add-menu-ring\)/g)).toHaveLength(1);
+        expect(rootDarkShadow).toContain("0 8px 16px -4px rgba(0, 0, 0, 0.12)");
+      } finally {
+        rootMenu.remove();
+      }
+    } finally {
+      if (prevRootTheme === null) document.documentElement.removeAttribute("data-theme");
+      else document.documentElement.setAttribute("data-theme", prevRootTheme);
+      lightHost.remove();
+      styleEl.remove();
+    }
+  }
+});
+
+it("harmonizes composer dropdown --menu-shadow in ui-polish.css with --codex-model-picker-overlay-shadow", () => {
+  const tokensCss = readFileSync(resolve(__dirname, "./tokens.css"), "utf8");
+  const uiPolishCss = readFileSync(resolve(__dirname, "./ui-polish.css"), "utf8");
+  const styleEl = document.createElement("style");
+  styleEl.textContent = `${tokensCss}\n${uiPolishCss}`;
+  document.head.appendChild(styleEl);
+
+  const prevRootTheme = document.documentElement.getAttribute("data-theme");
+  const expectedLight = "0 0 0 .5px var(--codex-border-default), 0 8px 16px -4px #0000001f";
+  const expectedDark = "inset 0 0 0 .5px var(--codex-border-default), 0 8px 16px -4px #0000001f";
+  const norm = (v: string) => v.trim().replace(/\s*,\s*/g, ", ");
+
+  const classes = ["composer-project-menu", "composer-add-menu", "composer-menu-list"];
+  const lightHost = document.createElement("div");
+  lightHost.setAttribute("data-theme", "light");
+  const darkWrap = document.createElement("div");
+  darkWrap.setAttribute("data-theme", "dark");
+  const lightMenus = classes.map((cls) => {
+    const el = document.createElement("div");
+    el.className = `mc-dropdown-menu ${cls}`;
+    lightHost.appendChild(el);
+    return el;
+  });
+  const nestedMenus = classes.map((cls) => {
+    const el = document.createElement("div");
+    el.className = `mc-dropdown-menu ${cls}`;
+    darkWrap.appendChild(el);
+    return el;
+  });
+  lightHost.appendChild(darkWrap);
+  document.body.appendChild(lightHost);
+
+  try {
+    document.documentElement.setAttribute("data-theme", "light");
+    for (const el of lightMenus) {
+      expect(getComputedStyle(el).boxShadow.trim()).toBe("var(--menu-shadow)");
+      expect(getComputedStyle(el).getPropertyValue("--menu-shadow").trim()).toBe("var(--codex-model-picker-overlay-shadow)");
+      expect(norm(getComputedStyle(el).getPropertyValue("--codex-model-picker-overlay-shadow"))).toBe(expectedLight);
+    }
+    for (const el of nestedMenus) {
+      expect(getComputedStyle(el).boxShadow.trim()).toBe("var(--menu-shadow)");
+      expect(getComputedStyle(el).getPropertyValue("--menu-shadow").trim()).toBe("var(--codex-model-picker-overlay-shadow)");
+      expect(norm(getComputedStyle(el).getPropertyValue("--codex-model-picker-overlay-shadow"))).toBe(expectedDark);
+    }
+    document.documentElement.setAttribute("data-theme", "dark");
+    const rootMenus = classes.map((cls) => {
+      const el = document.createElement("div");
+      el.className = `mc-dropdown-menu ${cls}`;
+      document.body.appendChild(el);
+      return el;
+    });
+    try {
+      for (const el of rootMenus) {
+        expect(getComputedStyle(el).boxShadow.trim()).toBe("var(--menu-shadow)");
+        expect(getComputedStyle(el).getPropertyValue("--menu-shadow").trim()).toBe("var(--codex-model-picker-overlay-shadow)");
+        expect(norm(getComputedStyle(el).getPropertyValue("--codex-model-picker-overlay-shadow"))).toBe(expectedDark);
+      }
+    } finally {
+      for (const el of rootMenus) el.remove();
+    }
+  } finally {
+    if (prevRootTheme === null) document.documentElement.removeAttribute("data-theme");
+    else document.documentElement.setAttribute("data-theme", prevRootTheme);
+    lightHost.remove();
+    styleEl.remove();
+  }
+});

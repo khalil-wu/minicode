@@ -242,6 +242,57 @@ describe("native classic image-view dialog", () => {
       else delete (navigator as Navigator & { windowControlsOverlay?: unknown }).windowControlsOverlay;
     }
   });
+
+  it("resets viewport scroll offsets on Previous/Next/arrow navigation and on occurrenceKey or src changes", () => {
+    const next = vi.fn();
+    const previous = vi.fn();
+    const secondSrc = "data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='200'/%3E";
+    const view = render(<ImageViewDialog {...props({ onPreviousImage: previous, onNextImage: next })} />);
+    loadImage();
+    const area = viewport();
+
+    area.scrollLeft = 140;
+    area.scrollTop = 210;
+    fireEvent.click(screen.getByRole("button", { name: "Next image" }));
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(area.scrollLeft).toBe(0);
+    expect(area.scrollTop).toBe(0);
+
+    area.scrollLeft = 95;
+    area.scrollTop = 165;
+    fireEvent.click(screen.getByRole("button", { name: "Previous image" }));
+    expect(previous).toHaveBeenCalledTimes(1);
+    expect(area.scrollLeft).toBe(0);
+    expect(area.scrollTop).toBe(0);
+
+    area.scrollLeft = 110;
+    area.scrollTop = 190;
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "ArrowRight" });
+    expect(next).toHaveBeenCalledTimes(2);
+    expect(area.scrollLeft).toBe(0);
+    expect(area.scrollTop).toBe(0);
+
+    area.scrollLeft = 75;
+    area.scrollTop = 125;
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "ArrowLeft" });
+    expect(previous).toHaveBeenCalledTimes(2);
+    expect(area.scrollLeft).toBe(0);
+    expect(area.scrollTop).toBe(0);
+
+    // External occurrenceKey change with the same src resets scroll.
+    area.scrollLeft = 180;
+    area.scrollTop = 240;
+    view.rerender(<ImageViewDialog {...props({ occurrenceKey: "second", onPreviousImage: previous, onNextImage: next })} />);
+    expect(area.scrollLeft).toBe(0);
+    expect(area.scrollTop).toBe(0);
+
+    // External src change with the same occurrenceKey resets scroll.
+    area.scrollLeft = 220;
+    area.scrollTop = 130;
+    view.rerender(<ImageViewDialog {...props({ occurrenceKey: "second", src: secondSrc, onPreviousImage: previous, onNextImage: next })} />);
+    expect(area.scrollLeft).toBe(0);
+    expect(area.scrollTop).toBe(0);
+  });
 });
 
 describe("image-view download result", () => {
@@ -599,7 +650,9 @@ describe("image preview batch 83 reliability fixes", () => {
   const originalResizeObserver = globalThis.ResizeObserver;
 
   beforeEach(() => {
-    closeImagePreviewOverlay({ restoreFocus: false });
+    act(() => {
+      closeImagePreviewOverlay({ restoreFocus: false });
+    });
     pushToastMock.mockReset();
     getWebSocketMock.mockReset().mockReturnValue({ sessionId: "sess-1" });
     fetchAttachmentOriginalMock.mockReset();
@@ -641,7 +694,9 @@ describe("image preview batch 83 reliability fixes", () => {
   });
 
   afterEach(() => {
-    closeImagePreviewOverlay({ restoreFocus: false });
+    act(() => {
+      closeImagePreviewOverlay({ restoreFocus: false });
+    });
     globalThis.ResizeObserver = originalResizeObserver;
   });
 
