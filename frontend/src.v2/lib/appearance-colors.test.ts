@@ -298,6 +298,20 @@ describe("applied custom chrome colors", () => {
     expect(getComputedStyle(root).getPropertyValue("--codex-link-primary-text-hover").trim()).toBe("#013566");
   });
 
+  it("matches tokens.css default --codex-border-* to tmDd output before a saved theme is applied", () => {
+    const root = document.documentElement;
+    const keys = ["--codex-border-subtle", "--codex-border-default", "--codex-border-strong"] as const;
+    for (const variant of ["dark", "light"] as const) {
+      root.dataset.theme = variant;
+      for (const key of keys) root.style.removeProperty(key);
+      const expected = appearanceColorTokens(defaultAppearanceColors[variant], variant);
+      const style = getComputedStyle(root);
+      for (const key of keys) {
+        expect(style.getPropertyValue(key).trim().replace(/\s*,\s*/g, ", ")).toBe(expected[key]);
+      }
+    }
+  });
+
   it("replaces custom link colors when switching variants and restores the default source on reset", () => {
     const root = document.documentElement;
     const custom = { ...defaultAppearanceColors.dark, accent: "#2468ac" };
