@@ -3571,5 +3571,21 @@
   "运行失败": "Run failed",
   "系统通知": "System notice",
   "连接已断开": "Disconnected",
-  "打开项目": "Open project"
+  "打开项目": "Open project",
+  "已开启": "Active",
+  "scheduled.landing.example.sleep.title": "Sleep coaching",
+  "scheduled.landing.example.sleep.description": "Track my sleep quality and help me improve my habits.",
+  "scheduled.landing.example.sleep.prompt": "Help me set up a regular sleep check-in. Ask about my sleep goals, the information I’m comfortable sharing, and when I’d like to check in before scheduling.",
+  "scheduled.landing.example.meal.title": "Weekly meal plan",
+  "scheduled.landing.example.meal.description": "Plan meals for the week and make a grocery list.",
+  "scheduled.landing.example.meal.prompt": "Help me set up a weekly meal plan with a grocery list. Ask about my dietary preferences, household size, and when I’d like to receive it before scheduling.",
+  "scheduled.landing.example.finance.title": "Weekly finances update",
+  "scheduled.landing.example.finance.description": "Review my recent spending, and anything that needs attention.",
+  "scheduled.landing.example.finance.prompt": "Help me set up a weekly review of my recent spending, recurring charges, and anything that needs attention. Ask which financial information I want to use and what day and time works for me before scheduling.",
+  "scheduled.landing.example.email.title": "Email monitor",
+  "scheduled.landing.example.email.description": "Scan my emails and let me know anything that needs my attention.",
+  "scheduled.landing.example.email.prompt": "Help me set up an email monitor that flags messages needing my attention. Ask which inbox or senders to watch, what counts as important, and how often to check before scheduling. Help me connect email if needed.",
+  "scheduled.landing.example.flights.title": "Find flights for a trip",
+  "scheduled.landing.example.flights.description": "Find the best deal on flights for an upcoming trip.",
+  "scheduled.landing.example.flights.prompt": "Help me set up a flight price watch for an upcoming trip. Ask where I’m flying from and to, my dates, budget, and how often to check. Notify me when there’s a good match."
 }

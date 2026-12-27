@@ -3571,5 +3571,21 @@
   "运行失败": "运行失败",
   "系统通知": "系统通知",
   "连接已断开": "连接已断开",
-  "打开项目": "打开项目"
+  "打开项目": "打开项目",
+  "已开启": "已开启",
+  "scheduled.landing.example.sleep.title": "睡眠指导",
+  "scheduled.landing.example.sleep.description": "跟踪我的睡眠质量，并帮助我改善生活习惯。",
+  "scheduled.landing.example.sleep.prompt": "帮我设置定期睡眠打卡。安排日程前，请先询问我的睡眠目标、我愿意分享的信息内容，以及我期望的打卡时间。",
+  "scheduled.landing.example.meal.title": "每周饮食计划",
+  "scheduled.landing.example.meal.description": "规划一周的餐食，并列出食材采购清单。",
+  "scheduled.landing.example.meal.prompt": "帮我制定每周餐食计划，并附上购物清单。在安排定时任务之前，先询问我的饮食偏好、家庭人数，以及希望何时收到计划。",
+  "scheduled.landing.example.finance.title": "每周财务状况更新",
+  "scheduled.landing.example.finance.description": "回顾我最近的支出，看看有什么需要注意。",
+  "scheduled.landing.example.finance.prompt": "帮我设置每周财务回顾，梳理我最近的支出、定期扣费，以及任何需要关注的事项。安排日程前，先问我想使用哪些财务信息，以及哪一天、几点方便。",
+  "scheduled.landing.example.email.title": "电子邮箱监控",
+  "scheduled.landing.example.email.description": "扫描我的电子邮件，并告诉我哪些内容需要关注",
+  "scheduled.landing.example.email.prompt": "帮我设置邮件监控，标记需要我关注的邮件。在安排定时任务之前，先问我要监控哪个收件箱或哪些发件人的邮件、哪些邮件算重要，以及多久检查一次。如有需要，帮我连接电子邮箱。",
+  "scheduled.landing.example.flights.title": "为旅行搜索航班",
+  "scheduled.landing.example.flights.description": "为即将启程的旅行寻找最划算的机票。",
+  "scheduled.landing.example.flights.prompt": "帮我为即将到来的旅行设置机票价格监测。请询问我的出发地、目的地、出行日期、预算，以及查询频率。找到符合条件的航班时通知我。"
 }
