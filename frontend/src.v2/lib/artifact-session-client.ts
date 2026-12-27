@@ -808,6 +808,83 @@ function openTTag(text: unknown): string {
   return needsXmlSpacePreserve(text) ? `<t xml:space="preserve">` : "<t>";
 }
 
+function normalizeHexRgb(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.toLowerCase() === "transparent" || trimmed.toLowerCase() === "none") return null;
+  const hexMatch = trimmed.match(/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/);
+  if (hexMatch) {
+    const body = hexMatch[1];
+    if (body.length === 3 || body.length === 4) {
+      return `${body[0]}${body[0]}${body[1]}${body[1]}${body[2]}${body[2]}`.toUpperCase();
+    }
+    return body.slice(0, 6).toUpperCase();
+  }
+  const rgbMatch = trimmed.match(/^rgba?\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)/i);
+  if (rgbMatch) {
+    const parts = [rgbMatch[1], rgbMatch[2], rgbMatch[3]].map((v) => {
+      const n = Math.max(0, Math.min(255, Math.round(Number(v))));
+      return n.toString(16).padStart(2, "0").toUpperCase();
+    });
+    return parts.join("");
+  }
+  return null;
+}
+
+function mapPresentationPresetGeom(shapeName: unknown): string {
+  const s = String(shapeName || "rect").trim().toLowerCase();
+  if (s === "ellipse" || s === "oval" || s === "circle") return "ellipse";
+  if (s === "rounded" || s === "roundrect" || s === "roundedrect") return "roundRect";
+  if (s === "callout") return "wedgeRoundRectCallout";
+  if (s === "triangle") return "triangle";
+  if (s === "diamond") return "diamond";
+  if (s === "arrow" || s === "rightarrow") return "rightArrow";
+  return "rect";
+}
+
+function mapOoxmlGeomToShape(prst: string): SlideElementRecord["shape"] {
+  const p = String(prst || "rect").trim().toLowerCase();
+  if (p === "ellipse" || p === "oval") return "ellipse";
+  if (p === "roundrect") return "rounded";
+  if (p.includes("callout")) return "callout";
+  return "rect";
+}
+
+function buildPptxTextBodyXml(
+  el: SlideElementRecord,
+  rawText: string,
+  { defaultColor = "1F2328", defaultFontSizePt = 18 }: { defaultColor?: string; defaultFontSizePt?: number } = {},
+): string {
+  const lines = rawText.split(/\r?\n/);
+  const fontSizePt = Number.isFinite(Number(el.fontSize)) && Number(el.fontSize) > 0
+    ? Math.min(200, Math.max(6, Number(el.fontSize)))
+    : defaultFontSizePt;
+  const sz = Math.round(fontSizePt * 100);
+  const rgb = normalizeHexRgb(el.color) || defaultColor;
+  const rPrAttrs = [`lang="en-US"`, `sz="${sz}"`, `dirty="0"`];
+  const ext = el as SlideElementRecord & {
+    bold?: boolean;
+    italic?: boolean;
+    underline?: boolean;
+    align?: string;
+    textAlign?: string;
+    fontFamily?: string;
+  };
+  if (ext.bold) rPrAttrs.push(`b="1"`);
+  if (ext.italic) rPrAttrs.push(`i="1"`);
+  if (ext.underline) rPrAttrs.push(`u="sng"`);
+  const alignMap: Record<string, string> = { left: "l", center: "ctr", right: "r", justify: "just" };
+  const algn = alignMap[String(ext.align || ext.textAlign || "").trim().toLowerCase()] || "";
+  const pPrXml = algn ? `<a:pPr algn="${algn}"/>` : "";
+  const fontFamilyXml = typeof ext.fontFamily === "string" && ext.fontFamily.trim()
+    ? `<a:latin typeface="${escapeXmlText(ext.fontFamily.trim().slice(0, 64))}"/>`
+    : "";
+  const paragraphs = lines.map((line) => (
+    `<a:p>${pPrXml}<a:r><a:rPr ${rPrAttrs.join(" ")}><a:solidFill><a:srgbClr val="${rgb}"/></a:solidFill>${fontFamilyXml}</a:rPr>${openATag(line)}${escapeXmlText(line)}</a:t></a:r></a:p>`
+  )).join("");
+  return `<p:txBody><a:bodyPr wrap="square"/><a:lstStyle/>${paragraphs}</p:txBody>`;
+}
+
 function escapeHtmlText(text: unknown): string {
   return String(text ?? "")
     .replace(/&/g, "&amp;")
@@ -1489,7 +1566,7 @@ export async function parsePptxBytesToState(bytes: Uint8Array): Promise<Presenta
         y,
         width,
         height,
-        ...(kind === "shape" ? { shape: geom.toLowerCase() === "ellipse" ? "ellipse" : geom.toLowerCase() === "roundrect" ? "rounded" : "rect" } : {}),
+        ...(kind === "shape" ? { shape: mapOoxmlGeomToShape(geom) } : {}),
         ...(fill ? { fill } : {}),
         ...(text || kind === "text" ? { text } : {}),
         ...(fontSize ? { fontSize } : {}),
@@ -1529,7 +1606,8 @@ export function buildXlsxBytesFromState(wb: SpreadsheetArtifactState): Uint8Arra
     const rowXml = [...byRow.keys()].sort((a, b) => a - b).map((rowNum) => {
       const rowCells = byRow.get(rowNum)!.sort((a, b) => a.col - b.col).map(({ ref, cell }) => {
         const val = cell.computed !== undefined && cell.computed !== null ? cell.computed : cell.value;
-        const fTag = typeof cell.formula === "string" && cell.formula.startsWith("=") ? `<f>${escapeXmlText(cell.formula.slice(1))}</f>` : "";
+        const trimmedFormula = typeof cell.formula === "string" ? cell.formula.trim() : "";
+        const fTag = trimmedFormula.startsWith("=") ? `<f>${escapeXmlText(trimmedFormula.slice(1))}</f>` : "";
         if (typeof val === "number" && Number.isFinite(val)) {
           const exactNumeric = cell.formula
             ? getExactNumericSourceText(cell.computedNumericText, val)
@@ -1591,25 +1669,25 @@ export function buildPptxBytesFromState(deck: PresentationArtifactState): Uint8A
     presRels.push(`<Relationship Id="rId${n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide${n}.xml"/>`);
     overrides.push(`<Override PartName="/ppt/slides/slide${n}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>`);
     const slideRels: string[] = [];
-    const bgHex = /^#([0-9a-f]{6})$/i.exec((slide.background || "").trim())?.[1]?.toUpperCase();
+    const bgHex = normalizeHexRgb(slide.background);
     const bgXml = bgHex ? `<p:bg><p:bgPr><a:solidFill><a:srgbClr val="${bgHex}"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>` : "";
 
     const elsXml = (slide.elements || []).map((el, ei) => {
       const idNum = ei + 2;
       const xfrm = `<a:xfrm><a:off x="${Math.max(0, Math.round((el.x || 0) * EMU))}" y="${Math.max(0, Math.round((el.y || 0) * EMU))}"/><a:ext cx="${Math.max(EMU, Math.round((el.width || 280) * EMU))}" cy="${Math.max(EMU, Math.round((el.height || 100) * EMU))}"/></a:xfrm>`;
       if (el.kind === "shape") {
-        const prst = el.shape === "ellipse" ? "ellipse" : el.shape === "rounded" ? "roundRect" : "rect";
-        const fillHex = /^#([0-9a-f]{6})$/i.exec((el.fill || "").trim())?.[1]?.toUpperCase();
+        const prst = mapPresentationPresetGeom(el.shape);
+        const fillHex = normalizeHexRgb(el.fill);
         const fillXml = fillHex ? `<a:solidFill><a:srgbClr val="${fillHex}"/></a:solidFill>` : `<a:noFill/>`;
-        const tx = el.text ? `<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r>${openATag(el.text)}${escapeXmlText(el.text)}</a:t></a:r></a:p></p:txBody>` : "";
+        const tx = typeof el.text === "string" && el.text.length > 0
+          ? buildPptxTextBodyXml(el, el.text, { defaultColor: "1F2328", defaultFontSizePt: 16 })
+          : "";
         return `<p:sp><p:nvSpPr><p:cNvPr id="${idNum}" name="${escapeXmlText(el.id)}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>${xfrm}<a:prstGeom prst="${prst}"><a:avLst/></a:prstGeom>${fillXml}</p:spPr>${tx}</p:sp>`;
       }
-      const colorHex = /^#([0-9a-f]{6})$/i.exec((el.color || "").trim())?.[1]?.toUpperCase() || "111827";
-      const sz = Math.round((el.fontSize || 18) * 100);
-      const paras = String(el.text || el.title || el.alt || "").split(/\r?\n/).map((line) => (
-        `<a:p><a:r><a:rPr lang="en-US" sz="${sz}"><a:solidFill><a:srgbClr val="${colorHex}"/></a:solidFill></a:rPr>${openATag(line)}${escapeXmlText(line)}</a:t></a:r></a:p>`
-      )).join("");
-      return `<p:sp><p:nvSpPr><p:cNvPr id="${idNum}" name="${escapeXmlText(el.id)}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr>${xfrm}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/>${paras}</p:txBody></p:sp>`;
+      const fillHex = normalizeHexRgb(el.fill);
+      const fillXml = fillHex ? `<a:solidFill><a:srgbClr val="${fillHex}"/></a:solidFill>` : `<a:noFill/>`;
+      const txBodyXml = buildPptxTextBodyXml(el, String(el.text || el.title || el.alt || ""), { defaultColor: "1F2328", defaultFontSizePt: 18 });
+      return `<p:sp><p:nvSpPr><p:cNvPr id="${idNum}" name="${escapeXmlText(el.id)}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr>${xfrm}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${fillXml}</p:spPr>${txBodyXml}</p:sp>`;
     }).join("");
 
     extra.push({
@@ -1626,7 +1704,7 @@ export function buildPptxBytesFromState(deck: PresentationArtifactState): Uint8A
         .join("");
       extra.push({
         name: `ppt/notesSlides/notesSlide${n}.xml`,
-        data: encoder.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:notes xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="Notes"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/>${notesParagraphs}</p:txBody></p:sp></p:spTree></p:cSld></p:notes>`),
+        data: encoder.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:notes xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="Notes"/><p:cNvSpPr/><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/>${notesParagraphs}</p:txBody></p:sp></p:spTree></p:cSld></p:notes>`),
       });
     }
     extra.push({
