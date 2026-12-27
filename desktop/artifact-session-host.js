@@ -111,9 +111,16 @@ function escapeXml(text) {
     .replace(/'/g, "&apos;");
 }
 
+function needsXmlSpacePreserve(text) {
+  return /^\s|\s$|[\r\n\t]| {2}/.test(String(text ?? ""));
+}
+
 function openATag(text) {
-  const s = String(text ?? "");
-  return /^\s|\s$|[\r\n\t]| {2}/.test(s) ? `<a:t xml:space="preserve">` : "<a:t>";
+  return needsXmlSpacePreserve(text) ? `<a:t xml:space="preserve">` : "<a:t>";
+}
+
+function openTTag(text) {
+  return needsXmlSpacePreserve(text) ? `<t xml:space="preserve">` : "<t>";
 }
 
 function escapeHtml(text) {
@@ -1575,7 +1582,8 @@ function buildXlsxExportBuffer(session) {
         if (formulaTag) {
           return `<c r="${ref}"${sAttr} t="str">${formulaTag}<v>${escapeXml(String(val))}</v></c>`;
         }
-        return `<c r="${ref}"${sAttr} t="inlineStr"><is><t>${escapeXml(String(val))}</t></is></c>`;
+        const strVal = String(val);
+        return `<c r="${ref}"${sAttr} t="inlineStr"><is>${openTTag(strVal)}${escapeXml(strVal)}</t></is></c>`;
       }).filter(Boolean).join("");
       const customHt = Number(rowHeights[rowNum] ?? rowHeights[String(rowNum)]);
       const htAttr = Number.isFinite(customHt) && customHt > 0 ? ` ht="${customHt}" customHeight="1"` : "";
@@ -2400,7 +2408,7 @@ function parseChartPartXml(xmlText, fallbackId = "chart-1") {
   const titleMatch = xmlText.match(/<c:title\b[\s\S]*?<\/c:title>/i);
   if (titleMatch) {
     const parts = [];
-    const tRe = /<a:t(?:\s[^>]*)?>([\s\S]*?)<\/a:t>/g;
+    const tRe = /<a:t(?:\s[^>]*)?(?<!\/)>([\s\S]*?)<\/a:t>/g;
     let tm;
     while ((tm = tRe.exec(titleMatch[0])) !== null) {
       parts.push(decodeXmlEntities(tm[1]));
@@ -2685,10 +2693,11 @@ function parseXlsxBufferToState(buffer) {
             }
             value = sharedStrings[sstIdx];
           } else if (tAttr === "inlineStr") {
+            const isBody = body.replace(/<rPh(?:\s[^>]*)?\/>|<rPh(?:\s[^>]*)?(?<!\/)>[\s\S]*?<\/rPh>/g, "");
             const isParts = [];
-            const tRe = /<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g;
+            const tRe = /<t(?:\s[^>]*)?(?<!\/)>([\s\S]*?)<\/t>/g;
             let tm;
-            while ((tm = tRe.exec(body)) !== null) isParts.push(decodeXmlEntities(tm[1]));
+            while ((tm = tRe.exec(isBody)) !== null) isParts.push(decodeXmlEntities(tm[1]));
             value = isParts.join("");
           } else if (tAttr === "b" && rawV !== null) {
             value = rawV === "1" || rawV.toLowerCase() === "true";
@@ -2768,7 +2777,7 @@ function parseXlsxBufferToState(buffer) {
           if (spMatch) {
             const cNvPrAttrs = parseXmlAttrs((spMatch[0].match(/<xdr:cNvPr\b([^>]*)\/?>/) || [])[1] || "");
             const tParts = [];
-            const tRe = /<a:t(?:\s[^>]*)?>([\s\S]*?)<\/a:t>/g;
+            const tRe = /<a:t(?:\s[^>]*)?(?<!\/)>([\s\S]*?)<\/a:t>/g;
             let tm;
             while ((tm = tRe.exec(spMatch[0])) !== null) tParts.push(decodeXmlEntities(tm[1]));
             const text = tParts.join("");
@@ -2906,15 +2915,27 @@ function parsePptxBufferToState(buffer) {
       if (!sRel.type.includes("/notesSlide")) continue;
       const notesPath = resolveZipRelativePath(slidePath, sRel.target);
       const notesXml = readOfficeXml(entries, notesPath, "p:notes");
+      let notesSourceXml = notesXml;
+      const bodySpRe = /<p:sp(?:\s[^>]*)?(?<!\/)>[\s\S]*?<\/p:sp>/g;
+      let bsm;
+      while ((bsm = bodySpRe.exec(notesXml)) !== null) {
+        if (/<p:ph\b[^>]*\btype="body"/.test(bsm[0])) {
+          const txMatch = bsm[0].match(/<p:txBody\b[\s\S]*?<\/p:txBody>/);
+          if (txMatch) {
+            notesSourceXml = txMatch[0];
+            break;
+          }
+        }
+      }
       const pTexts = [];
-      const pRe = /<a:p\b[\s\S]*?<\/a:p>/g;
+      const pRe = /<a:p(?:\s[^>]*)?\/>|<a:p(?:\s[^>]*)?(?<!\/)>[\s\S]*?<\/a:p>/g;
       let pm;
-      while ((pm = pRe.exec(notesXml)) !== null) {
+      while ((pm = pRe.exec(notesSourceXml)) !== null) {
         const runs = [];
-        const tRe = /<a:t(?:\s[^>]*)?>([\s\S]*?)<\/a:t>/g;
+        const tRe = /<a:t(?:\s[^>]*)?(?<!\/)>([\s\S]*?)<\/a:t>/g;
         let tm;
         while ((tm = tRe.exec(pm[0])) !== null) runs.push(decodeXmlEntities(tm[1]));
-        if (runs.length > 0) pTexts.push(runs.join(""));
+        pTexts.push(runs.join(""));
       }
       speakerNotes = pTexts.join("\n");
       break;
@@ -3019,7 +3040,7 @@ function parsePptxBufferToState(buffer) {
       let align;
       let fontFamily;
 
-      const pRe = /<a:p\b[\s\S]*?<\/a:p>/g;
+      const pRe = /<a:p(?:\s[^>]*)?\/>|<a:p(?:\s[^>]*)?(?<!\/)>[\s\S]*?<\/a:p>/g;
       let pm;
       while ((pm = pRe.exec(txBody)) !== null) {
         const pBlock = pm[0];
@@ -3051,7 +3072,7 @@ function parsePptxBufferToState(buffer) {
           }
         }
         const runs = [];
-        const tRe = /<a:t(?:\s[^>]*)?>([\s\S]*?)<\/a:t>/g;
+        const tRe = /<a:t(?:\s[^>]*)?(?<!\/)>([\s\S]*?)<\/a:t>/g;
         let tm;
         while ((tm = tRe.exec(pBlock)) !== null) runs.push(decodeXmlEntities(tm[1]));
         paragraphs.push(runs.join(""));

@@ -796,9 +796,16 @@ function escapeXmlText(text: unknown): string {
     .replace(/'/g, "&apos;");
 }
 
+function needsXmlSpacePreserve(text: unknown): boolean {
+  return /^\s|\s$|[\r\n\t]| {2}/.test(String(text ?? ""));
+}
+
 function openATag(text: unknown): string {
-  const s = String(text ?? "");
-  return /^\s|\s$|[\r\n\t]| {2}/.test(s) ? `<a:t xml:space="preserve">` : "<a:t>";
+  return needsXmlSpacePreserve(text) ? `<a:t xml:space="preserve">` : "<a:t>";
+}
+
+function openTTag(text: unknown): string {
+  return needsXmlSpacePreserve(text) ? `<t xml:space="preserve">` : "<t>";
 }
 
 function escapeHtmlText(text: unknown): string {
@@ -1073,7 +1080,7 @@ function parseBrowserChartXml(xml: string, fallbackId: string): {
   const titleBlock = (xml.match(/<c:title\b[\s\S]*?<\/c:title>/i) || [])[0] || "";
   if (titleBlock) {
     const parts: string[] = [];
-    const tRe = /<a:t(?:\s[^>]*)?>([\s\S]*?)<\/a:t>/g;
+    const tRe = /<a:t(?:\s[^>]*)?(?<!\/)>([\s\S]*?)<\/a:t>/g;
     let tm: RegExpExecArray | null;
     while ((tm = tRe.exec(titleBlock)) !== null) parts.push(decodeXmlText(tm[1]));
     title = parts.join("");
@@ -1113,13 +1120,14 @@ export async function parseXlsxBytesToState(bytes: Uint8Array): Promise<Spreadsh
   const sstBytes = entries.get("xl/sharedStrings.xml");
   if (sstBytes) {
     const sstXml = decoder.decode(sstBytes);
-    const siRe = /<si\b[^>]*>([\s\S]*?)<\/si>/g;
+    const siRe = /<si(?:\s[^>]*)?\/>|<si(?:\s[^>]*)?(?<!\/)>([\s\S]*?)<\/si>/g;
     let sm: RegExpExecArray | null;
     while ((sm = siRe.exec(sstXml)) !== null) {
+      const siBody = (sm[1] || "").replace(/<rPh(?:\s[^>]*)?\/>|<rPh(?:\s[^>]*)?(?<!\/)>[\s\S]*?<\/rPh>/g, "");
       const parts: string[] = [];
-      const tRe = /<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g;
+      const tRe = /<t(?:\s[^>]*)?(?<!\/)>([\s\S]*?)<\/t>/g;
       let tm: RegExpExecArray | null;
-      while ((tm = tRe.exec(sm[1])) !== null) parts.push(decodeXmlText(tm[1]));
+      while ((tm = tRe.exec(siBody)) !== null) parts.push(decodeXmlText(tm[1]));
       sharedStrings.push(parts.join(""));
     }
   }
@@ -1214,10 +1222,11 @@ export async function parseXlsxBytesToState(bytes: Uint8Array): Promise<Spreadsh
         if (ca.t === "s" && rawV !== null) {
           value = sharedStrings[Number.parseInt(rawV, 10)] ?? "";
         } else if (ca.t === "inlineStr") {
+          const isBody = body.replace(/<rPh(?:\s[^>]*)?\/>|<rPh(?:\s[^>]*)?(?<!\/)>[\s\S]*?<\/rPh>/g, "");
           const parts: string[] = [];
-          const tRe = /<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g;
+          const tRe = /<t(?:\s[^>]*)?(?<!\/)>([\s\S]*?)<\/t>/g;
           let tm: RegExpExecArray | null;
-          while ((tm = tRe.exec(body)) !== null) parts.push(decodeXmlText(tm[1]));
+          while ((tm = tRe.exec(isBody)) !== null) parts.push(decodeXmlText(tm[1]));
           value = parts.join("");
         } else if (ca.t === "b" && rawV !== null) {
           value = rawV === "1" || rawV.toLowerCase() === "true";
@@ -1341,15 +1350,27 @@ export async function parsePptxBytesToState(bytes: Uint8Array): Promise<Presenta
       const nBytes = entries.get(nPath);
       if (nBytes) {
         const nXml = decoder.decode(nBytes);
+        let notesSourceXml = nXml;
+        const bodySpRe = /<p:sp(?:\s[^>]*)?(?<!\/)>[\s\S]*?<\/p:sp>/g;
+        let bsm: RegExpExecArray | null;
+        while ((bsm = bodySpRe.exec(nXml)) !== null) {
+          if (/<p:ph\b[^>]*\btype="body"/.test(bsm[0])) {
+            const txMatch = bsm[0].match(/<p:txBody\b[\s\S]*?<\/p:txBody>/);
+            if (txMatch) {
+              notesSourceXml = txMatch[0];
+              break;
+            }
+          }
+        }
         const pTexts: string[] = [];
-        const pRe = /<a:p\b[\s\S]*?<\/a:p>/g;
+        const pRe = /<a:p(?:\s[^>]*)?\/>|<a:p(?:\s[^>]*)?(?<!\/)>[\s\S]*?<\/a:p>/g;
         let pm: RegExpExecArray | null;
-        while ((pm = pRe.exec(nXml)) !== null) {
+        while ((pm = pRe.exec(notesSourceXml)) !== null) {
           const runs: string[] = [];
-          const tRe = /<a:t(?:\s[^>]*)?>([\s\S]*?)<\/a:t>/g;
+          const tRe = /<a:t(?:\s[^>]*)?(?<!\/)>([\s\S]*?)<\/a:t>/g;
           let tm: RegExpExecArray | null;
           while ((tm = tRe.exec(pm[0])) !== null) runs.push(decodeXmlText(tm[1]));
-          if (runs.length > 0) pTexts.push(runs.join(""));
+          pTexts.push(runs.join(""));
         }
         speakerNotes = pTexts.join("\n");
       }
@@ -1441,7 +1462,7 @@ export async function parsePptxBytesToState(bytes: Uint8Array): Promise<Presenta
       const paragraphs: string[] = [];
       let fontSize: number | undefined;
       let color: string | undefined;
-      const pRe = /<a:p\b[\s\S]*?<\/a:p>/g;
+      const pRe = /<a:p(?:\s[^>]*)?\/>|<a:p(?:\s[^>]*)?(?<!\/)>[\s\S]*?<\/a:p>/g;
       let pm: RegExpExecArray | null;
       while ((pm = pRe.exec(txBody)) !== null) {
         const rPr = pm[0].match(/<a:rPr\b([^>]*)(?:\/>|>([\s\S]*?)<\/a:rPr>)/);
@@ -1454,7 +1475,7 @@ export async function parsePptxBytesToState(bytes: Uint8Array): Promise<Presenta
           }
         }
         const runs: string[] = [];
-        const tRe = /<a:t(?:\s[^>]*)?>([\s\S]*?)<\/a:t>/g;
+        const tRe = /<a:t(?:\s[^>]*)?(?<!\/)>([\s\S]*?)<\/a:t>/g;
         let tm: RegExpExecArray | null;
         while ((tm = tRe.exec(pm[0])) !== null) runs.push(decodeXmlText(tm[1]));
         paragraphs.push(runs.join(""));
@@ -1518,7 +1539,8 @@ export function buildXlsxBytesFromState(wb: SpreadsheetArtifactState): Uint8Arra
         if (typeof val === "boolean") return `<c r="${ref}" t="b">${fTag}<v>${val ? 1 : 0}</v></c>`;
         if (val === null || val === undefined) return fTag ? `<c r="${ref}">${fTag}</c>` : "";
         if (fTag) return `<c r="${ref}" t="str">${fTag}<v>${escapeXmlText(String(val))}</v></c>`;
-        return `<c r="${ref}" t="inlineStr"><is><t>${escapeXmlText(String(val))}</t></is></c>`;
+        const strVal = String(val);
+        return `<c r="${ref}" t="inlineStr"><is>${openTTag(strVal)}${escapeXmlText(strVal)}</t></is></c>`;
       }).join("");
       return `<row r="${rowNum}">${rowCells}</row>`;
     }).join("");

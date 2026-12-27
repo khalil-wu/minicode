@@ -4,10 +4,12 @@ import {
   artifactSessionClient,
   base64ToBytes,
   buildPptxBytesFromState,
+  buildXlsxBytesFromState,
   bytesToBase64,
   clearPersistedArtifactFilesForTests,
   getDelimitedLayoutRowsForTests,
   parsePptxBytesToState,
+  parseXlsxBytesToState,
 } from "./artifact-session-client";
 import type { PresentationArtifactState, SpreadsheetArtifactState } from "../desktop/runtime";
 
@@ -288,5 +290,187 @@ describe("artifact-session-client rollback and whitespace parity", () => {
     const parsed = await parsePptxBytesToState(writeStoredZip(entries));
     const chartEl = parsed.slides[0].elements.find((el) => el.kind === "chart");
     expect(chartEl?.title).toBe("  Q4 Revenue  ");
+  });
+
+  it("emits <t xml:space=\"preserve\"> on XLSX inlineStr export and round-trips whitespace verbatim", async () => {
+    const cellValues: Record<string, string> = {
+      A1: "plain text",
+      A2: "  leading",
+      A3: "trailing  ",
+      A4: "mid  double",
+      A5: "tab\there",
+      A6: "line1\nline2",
+      A7: "   \t  ",
+    };
+    const wb: SpreadsheetArtifactState = {
+      activeSheetId: "sheet-1",
+      sheets: [
+        {
+          id: "sheet-1",
+          name: "Data",
+          cells: Object.fromEntries(
+            Object.entries(cellValues).map(([ref, value]) => [
+              ref,
+              { value, formula: null, computed: value, style: null },
+            ]),
+          ),
+        },
+      ],
+    };
+
+    const xlsxBytes = buildXlsxBytesFromState(wb);
+    const entries = readStoredZip(xlsxBytes);
+    const sheetXml = new TextDecoder("utf-8").decode(entries.get("xl/worksheets/sheet1.xml")!);
+
+    expect(sheetXml).toContain('<c r="A1" t="inlineStr"><is><t>plain text</t></is></c>');
+    expect(sheetXml).toContain('<c r="A2" t="inlineStr"><is><t xml:space="preserve">  leading</t></is></c>');
+    expect(sheetXml).toContain('<c r="A3" t="inlineStr"><is><t xml:space="preserve">trailing  </t></is></c>');
+    expect(sheetXml).toContain('<c r="A4" t="inlineStr"><is><t xml:space="preserve">mid  double</t></is></c>');
+    expect(sheetXml).toContain('<c r="A5" t="inlineStr"><is><t xml:space="preserve">tab\there</t></is></c>');
+    expect(sheetXml).toContain('<c r="A6" t="inlineStr"><is><t xml:space="preserve">line1\nline2</t></is></c>');
+    expect(sheetXml).toContain('<c r="A7" t="inlineStr"><is><t xml:space="preserve">   \t  </t></is></c>');
+
+    const parsed = await parseXlsxBytesToState(xlsxBytes);
+    for (const [ref, expected] of Object.entries(cellValues)) {
+      expect(parsed.sheets[0].cells[ref]?.value).toBe(expected);
+    }
+  });
+
+  it("parses XLSX sharedStrings <t xml:space=\"preserve\">, <si/>, <rPh>, and self-closing inlineStr <t/>", async () => {
+    const encoder = new TextEncoder();
+    const xlsxBytes = writeStoredZip(new Map([
+      ["[Content_Types].xml", encoder.encode(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+        '<Default Extension="xml" ContentType="application/xml"/>' +
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+        '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' +
+        '<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>' +
+        "</Types>",
+      )],
+      ["_rels/.rels", encoder.encode(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' +
+        "</Relationships>",
+      )],
+      ["xl/workbook.xml", encoder.encode(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+        '<sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>',
+      )],
+      ["xl/_rels/workbook.xml.rels", encoder.encode(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>' +
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/>' +
+        "</Relationships>",
+      )],
+      ["xl/sharedStrings.xml", encoder.encode(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="4" uniqueCount="4">' +
+        '<si><t xml:space="preserve">  spaced  </t></si>' +
+        "<si/>" +
+        '<si><t>漢</t><rPh sb="0" eb="1"><t>カン</t></rPh></si>' +
+        '<si><r><t xml:space="preserve">A </t></r><r><t xml:space="preserve"> B</t></r></si>' +
+        "</sst>",
+      )],
+      ["xl/worksheets/sheet1.xml", encoder.encode(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' +
+        '<row r="1">' +
+        '<c r="A1" t="s"><v>0</v></c>' +
+        '<c r="B1" t="s"><v>1</v></c>' +
+        '<c r="C1" t="s"><v>2</v></c>' +
+        '<c r="D1" t="s"><v>3</v></c>' +
+        '<c r="E1" t="inlineStr"><is><r><t xml:space="preserve"/></r><r><t xml:space="preserve"> ok </t></r></is></c>' +
+        '<c r="F1" t="inlineStr"><is><t>語</t><rPh sb="0" eb="1"><t>ゴ</t></rPh></is></c>' +
+        "</row></sheetData></worksheet>",
+      )],
+    ]));
+
+    const parsed = await parseXlsxBytesToState(xlsxBytes);
+    const cells = parsed.sheets[0].cells;
+    expect(cells.A1?.value).toBe("  spaced  ");
+    expect(cells.B1?.value).toBe("");
+    expect(cells.C1?.value).toBe("漢");
+    expect(cells.D1?.value).toBe("A  B");
+    expect(cells.E1?.value).toBe(" ok ");
+    expect(cells.F1?.value).toBe("語");
+  });
+
+  it("preserves empty <a:p/> and <a:endParaRPr/> blank lines in PPTX slides and notes", async () => {
+    const encoder = new TextEncoder();
+    const pptxBytes = writeStoredZip(new Map([
+      ["[Content_Types].xml", encoder.encode(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+        '<Default Extension="xml" ContentType="application/xml"/>' +
+        '<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>' +
+        '<Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>' +
+        '<Override PartName="/ppt/notesSlides/notesSlide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml"/>' +
+        "</Types>",
+      )],
+      ["_rels/.rels", encoder.encode(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>' +
+        "</Relationships>",
+      )],
+      ["ppt/presentation.xml", encoder.encode(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">' +
+        '<p:sldSz cx="9144000" cy="5143500" type="screen16x9"/>' +
+        '<p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>',
+      )],
+      ["ppt/_rels/presentation.xml.rels", encoder.encode(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>' +
+        "</Relationships>",
+      )],
+      ["ppt/slides/slide1.xml", encoder.encode(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">' +
+        '<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>' +
+        '<p:sp><p:nvSpPr><p:cNvPr id="2" name="tb-empty-p"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>' +
+        '<p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="3048000" cy="1905000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>' +
+        '<p:txBody><a:bodyPr/><a:lstStyle/>' +
+        '<a:p><a:r><a:t xml:space="preserve"/><a:t>Top</a:t></a:r></a:p>' +
+        "<a:p/>" +
+        '<a:p><a:endParaRPr lang="en-US"/></a:p>' +
+        '<a:p><a:r><a:t xml:space="preserve">  Bottom </a:t></a:r></a:p>' +
+        "</p:txBody></p:sp>" +
+        "</p:spTree></p:cSld></p:sld>",
+      )],
+      ["ppt/slides/_rels/slide1.xml.rels", encoder.encode(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        '<Relationship Id="rIdNotes" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide1.xml"/>' +
+        "</Relationships>",
+      )],
+      ["ppt/notesSlides/notesSlide1.xml", encoder.encode(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<p:notes xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">' +
+        '<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>' +
+        '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Notes"/><p:cNvSpPr/><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr>' +
+        '<p:txBody><a:bodyPr/><a:lstStyle/>' +
+        '<a:p><a:r><a:t>First</a:t></a:r></a:p>' +
+        "<a:p/>" +
+        '<a:p><a:endParaRPr lang="en-US"/></a:p>' +
+        '<a:p><a:r><a:t xml:space="preserve">  Fourth  </a:t></a:r></a:p>' +
+        "</p:txBody></p:sp>" +
+        '<p:sp><p:nvSpPr><p:cNvPr id="3" name="Slide Number"/><p:cNvSpPr/><p:nvPr><p:ph type="sldNum" idx="10"/></p:nvPr></p:nvSpPr>' +
+        '<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>1</a:t></a:r></a:p></p:txBody></p:sp>' +
+        "</p:spTree></p:cSld></p:notes>",
+      )],
+    ]));
+
+    const parsed = await parsePptxBytesToState(pptxBytes);
+    const tb = parsed.slides[0].elements.find((el) => el.id === "tb-empty-p");
+    expect(tb?.text).toBe("Top\n\n\n  Bottom ");
+    expect(parsed.slides[0].speakerNotes).toBe("First\n\n\n  Fourth  ");
   });
 });
