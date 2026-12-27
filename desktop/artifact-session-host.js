@@ -4314,7 +4314,18 @@ function inferSourceFormat(artifactType, sourceFormat, filePath, delimiter) {
   return artifactType === "presentation" ? "pptx" : "xlsx";
 }
 
-function writeBufferAtomically(targetPath, buffer, expectedHash, originalPath) {
+function publishNewArtifactFile(stagedPath, resolvedPath) {
+  try {
+    // A hard link publishes the complete file only if the destination is absent.
+    fs.linkSync(stagedPath, resolvedPath);
+  } catch (err) {
+    if (!["ENOSYS", "ENOTSUP", "EOPNOTSUPP", "EXDEV", "EPERM"].includes(err?.code)) throw err;
+    // Some filesystems cannot link. Keep exclusive creation on those volumes.
+    fs.copyFileSync(stagedPath, resolvedPath, fs.constants.COPYFILE_EXCL);
+  }
+}
+
+function writeBufferAtomically(targetPath, buffer, { expectedHash, originalPath, force }) {
   const resolved = path.resolve(targetPath);
   const dir = path.dirname(resolved);
   const base = path.basename(resolved);
@@ -4322,36 +4333,59 @@ function writeBufferAtomically(targetPath, buffer, expectedHash, originalPath) {
     throw makeHostError(`Target directory does not exist: ${dir}`, "ERR_SAVE_FAILED");
   }
   const tmpPath = path.join(dir, `.${base}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`);
+  const externalConflict = () => makeHostError(
+    `File '${targetPath}' was modified externally since it was opened. Resolve conflict or export a copy.`,
+    "ERR_EXTERNAL_CONFLICT",
+    { filePath: targetPath },
+  );
+  let removeTemp = false;
   try {
     // A writable directory alone allows rename to replace a read-only file.
-    if (fs.statSync(resolved, { throwIfNoEntry: false })) fs.accessSync(resolved, fs.constants.W_OK);
-    fs.writeFileSync(tmpPath, buffer);
+    if ((force || expectedHash !== null) && fs.statSync(resolved, { throwIfNoEntry: false })) {
+      fs.accessSync(resolved, fs.constants.W_OK);
+    }
+    try {
+      fs.writeFileSync(tmpPath, buffer, { flag: "wx" });
+      removeTemp = true;
+    } catch (err) {
+      // A failed write can leave a partial file, except when open found an existing entry.
+      removeTemp = err?.code !== "EEXIST";
+      throw err;
+    }
     // Verify after staging, as in artifactDocuments.materialize. Only a new
     // copy may be absent when saving an imported file.
-    if (expectedHash) {
+    let createOnly = !force && expectedHash === null;
+    if (!force && expectedHash !== null) {
       let diskHash = null;
       try {
         diskHash = sha256Hex(fs.readFileSync(resolved));
       } catch (err) {
         if (err?.code !== "ENOENT") throw err;
       }
-      const newCopy = diskHash === null && (!originalPath || resolved !== path.resolve(originalPath));
-      if (!newCopy && diskHash !== expectedHash) {
-        throw makeHostError(
-          `File '${targetPath}' was modified externally since it was opened. Resolve conflict or export a copy.`,
-          "ERR_EXTERNAL_CONFLICT",
-          { filePath: targetPath },
-        );
-      }
+      createOnly = diskHash === null && (!originalPath || resolved !== path.resolve(originalPath));
+      if (!createOnly && diskHash !== expectedHash) throw externalConflict();
     }
-    fs.renameSync(tmpPath, resolved);
+    if (createOnly) {
+      try {
+        publishNewArtifactFile(tmpPath, resolved);
+      } catch (err) {
+        if (err?.code === "EEXIST") throw externalConflict();
+        throw err;
+      }
+    } else {
+      fs.renameSync(tmpPath, resolved);
+      removeTemp = false;
+    }
   } catch (err) {
-    try { fs.unlinkSync(tmpPath); } catch { /* ignore cleanup failure */ }
     if (err?.code === "ERR_EXTERNAL_CONFLICT") throw err;
     throw makeHostError(
       `Failed to save artifact to '${targetPath}': ${err instanceof Error ? err.message : String(err)}`,
       "ERR_SAVE_FAILED",
     );
+  } finally {
+    if (removeTemp) {
+      try { fs.unlinkSync(tmpPath); } catch { /* ignore cleanup failure */ }
+    }
   }
 }
 
@@ -4789,7 +4823,9 @@ function createArtifactSessionHost({
       } else {
         payloadBuffer = Buffer.from(`${JSON.stringify(serializeSession(session), null, 2)}\n`, "utf8");
       }
-      writeBufferAtomically(targetPath, payloadBuffer, force ? null : session.sourceFileHash, session.filePath);
+      writeBufferAtomically(targetPath, payloadBuffer, {
+        expectedHash: session.sourceFileHash, originalPath: session.filePath, force,
+      });
       session.filePath = targetPath;
       session.sourceFileHash = sha256Hex(payloadBuffer);
     }

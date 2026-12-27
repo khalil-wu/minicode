@@ -1413,6 +1413,138 @@ sys.stdout.buffer.write(out.getvalue())`, damage, format,
   }
 }
 
+function createCsvSaveFixture(t) {
+  const { createArtifactSessionHost } = require("./artifact-session-host");
+  const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "csv-save-"));
+  const host = createArtifactSessionHost();
+  t.after(async () => {
+    try { await host.dispose(); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+  const saved = [];
+  host.onEvent((event) => { if (event.event === "session.saved") saved.push(event.sessionId); });
+  return {
+    dir, host, saved,
+    open: (filePath) => host.createSession({ artifactType: "spreadsheet", filePath }),
+    edit: (sessionId, value) => host.applyOps({ sessionId, ops: [{ type: "cell.set", cell: "A1", value }] }),
+  };
+}
+
+test("FE-004 first CSV save protects files created after open and still allows explicit force", (t) => {
+  const { dir, host, saved, open } = createCsvSaveFixture(t);
+  const filePath = path.join(dir, "new.csv");
+  const { sessionId } = open(filePath);
+  const pristine = host.getSession(sessionId);
+  fs.writeFileSync(filePath, "outside\n");
+  assert.throws(() => host.markSaved({ sessionId }), { code: "ERR_EXTERNAL_CONFLICT" });
+  assert.deepEqual(host.getSession(sessionId), pristine);
+  assert.equal(fs.readFileSync(filePath, "utf8"), "outside\n");
+  assert.deepEqual(fs.readdirSync(dir), ["new.csv"]);
+  assert.deepEqual(saved, []);
+
+  host.markSaved({ sessionId, force: true });
+  assert.equal(fs.statSync(filePath).size, 0);
+  assert.deepEqual(saved, [sessionId]);
+  assert.deepEqual(fs.readdirSync(dir), ["new.csv"]);
+});
+
+for (const initiallyEmpty of [false, true]) {
+  const start = initiallyEmpty ? "an existing empty file" : "an absent file";
+  test("FE-004 first CSV save protects the winning session for " + start, async (t) => {
+    const { dir, host, saved, open, edit } = createCsvSaveFixture(t);
+    const { sendArtifactSessionRpc } = require("./artifact-session-host");
+    const filePath = path.join(dir, "shared.csv");
+    if (initiallyEmpty) fs.writeFileSync(filePath, "");
+    const first = open(filePath).sessionId;
+    const second = open(filePath).sessionId;
+    const { socketPath, tokens, generation } = await host.start();
+    const save = (sessionId) => sendArtifactSessionRpc({
+      socketPath, token: tokens.viewer, generation, method: "session.markSaved", params: { sessionId },
+    });
+
+    edit(first, "winner_A");
+    const firstSaved = await save(first);
+    assert.equal(firstSaved.lastSavedRevision, firstSaved.revision);
+    assert.equal(firstSaved.dirty, false);
+    const winnerBytes = fs.readFileSync(filePath);
+    assert.deepEqual(winnerBytes, Buffer.from(initiallyEmpty ? "winner_A" : "winner_A\n"));
+
+    for (const hasEdits of [false, true]) {
+      if (hasEdits) edit(second, "writer_B");
+      const before = host.getSession(second);
+      assert.equal(before.dirty, hasEdits);
+      await assert.rejects(save(second), { code: "ERR_EXTERNAL_CONFLICT" });
+      assert.deepEqual(host.getSession(second), before);
+      assert.deepEqual(fs.readFileSync(filePath), winnerBytes);
+      assert.deepEqual(fs.readdirSync(dir), ["shared.csv"]);
+      assert.deepEqual(saved, [first]);
+    }
+
+    const reopened = open(filePath);
+    assert.equal(reopened.state.sheets[0].cells.A1.value, "winner_A");
+    edit(reopened.sessionId, "next_A");
+    assert.equal((await save(reopened.sessionId)).dirty, false);
+    assert.equal(fs.readFileSync(filePath, "utf8"), initiallyEmpty ? "next_A" : "next_A\n");
+    assert.deepEqual(saved, [first, reopened.sessionId]);
+  });
+}
+
+for (const [target, saveCopy, linkUnavailable] of [
+  ["the original absent path", false, false],
+  ["a new copy", true, false],
+  ["a filesystem without hard links", false, true],
+]) {
+  test("FE-004 first CSV save protects a late arrival when publishing to " + target, (t) => {
+    const { dir, host, saved, open, edit } = createCsvSaveFixture(t);
+    const targetPath = path.join(dir, "target.csv");
+    const sourcePath = saveCopy ? path.join(dir, "source.csv") : targetPath;
+    if (saveCopy) fs.writeFileSync(sourcePath, "imported\n");
+    const { sessionId } = open(sourcePath);
+    edit(sessionId, "local");
+    const before = host.getSession(sessionId);
+    const save = () => host.markSaved({ sessionId, filePath: targetPath, expectedRevision: before.revision });
+    const files = saveCopy ? ["source.csv", "target.csv"] : ["target.csv"];
+    assert.throws(() => host.markSaved({ sessionId, filePath: targetPath, expectedRevision: before.revision - 1 }), {
+      code: "ERR_REVISION_CONFLICT",
+    });
+    assert.equal(fs.existsSync(targetPath), false);
+
+    if (linkUnavailable) {
+      t.mock.method(fs, "linkSync", () => { throw Object.assign(new Error("Hard links are unavailable"), { code: "ENOTSUP" }); });
+    }
+
+    const methods = linkUnavailable ? ["copyFileSync"] : ["renameSync", "linkSync"];
+    const hooks = methods.map((method) => {
+      const publish = fs[method];
+      return t.mock.method(fs, method, (staged, destination, ...options) => {
+        if (destination === targetPath) {
+          assert.equal(fs.readFileSync(staged, "utf8"), "local\n");
+          fs.writeFileSync(destination, "late\n", { flag: "wx" });
+        }
+        return publish(staged, destination, ...options);
+      });
+    });
+    try {
+      assert.throws(save, { code: "ERR_EXTERNAL_CONFLICT" });
+    } finally {
+      for (const hook of hooks) hook.mock.restore();
+    }
+    assert.equal(fs.readFileSync(targetPath, "utf8"), "late\n");
+    assert.deepEqual(host.getSession(sessionId), before);
+    assert.deepEqual(saved, []);
+    assert.deepEqual(fs.readdirSync(dir).sort(), files);
+
+    fs.unlinkSync(targetPath);
+    const persisted = save();
+    assert.equal(persisted.filePath, targetPath);
+    assert.equal(persisted.dirty, false);
+    assert.equal(persisted.lastSavedRevision, before.revision);
+    assert.equal(fs.readFileSync(targetPath, "utf8"), "local\n");
+    if (saveCopy) assert.equal(fs.readFileSync(sourcePath, "utf8"), "imported\n");
+    assert.deepEqual(fs.readdirSync(dir).sort(), files);
+    assert.deepEqual(saved, [sessionId]);
+  });
+}
+
 for (const [ext, source] of [
   ["csv", '\uFEFFold,"a\nb",\r\nsecond,row\r\n\r\n'],
   ["tsv", 'old\t"a\r\nb"\rsecond\trow'],
