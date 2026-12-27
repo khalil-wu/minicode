@@ -4,9 +4,12 @@ import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import replace
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 import pytest
@@ -58,6 +61,96 @@ async def companion(tmp_path, *, environment_config=None):
 
 def body(result):
     return "\n".join(block["text"] for block in result.content if block["type"] == "text")
+
+
+@pytest.mark.asyncio
+async def test_artifact_save_through_admitted_node_companion_preserves_unchanged_csv(tmp_path, monkeypatch, request):
+    node = os.environ.get("MINICODE_EDITOR_NODE") or shutil.which("node")
+    assert node is not None, "This real-process test requires the installed Node runtime"
+    host_module = Path(__file__).resolve().parents[2] / "desktop/artifact-session-host.js"
+    workbook = tmp_path / "workbook.csv"
+    workbook.write_bytes(b"original\n")
+    before = workbook.stat()
+    socket_dir = TemporaryDirectory(prefix="mc-art-")
+    request.addfinalizer(socket_dir.cleanup)
+    host = await asyncio.create_subprocess_exec(
+        node, "--eval", """
+const { once } = require('node:events');
+const { createArtifactSessionHost } = require(process.argv[1]);
+const host = createArtifactSessionHost({ socketDir: process.argv[3] });
+(async () => {
+  try {
+    await host.start();
+    const { sessionId, revision } = host.createSession({
+      artifactType: 'spreadsheet', filePath: process.argv[2],
+    });
+    const events = [];
+    host.onEvent(event => {
+      if (event.sessionId === sessionId) events.push([event.event, event.revision]);
+    });
+    const finished = once(process.stdin, 'end');
+    process.stdin.resume();
+    console.log(JSON.stringify({ sessionId, revision, env: host.getBackendEnv() }));
+    await finished;
+    console.log(JSON.stringify(events));
+  } finally {
+    await host.dispose();
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });
+""", str(host_module), str(workbook), socket_dir.name,
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        cwd=tmp_path, env={**os.environ, "ELECTRON_RUN_AS_NODE": "1"},
+    )
+    try:
+        startup = await asyncio.wait_for(host.stdout.readline(), 10)
+        if not startup:
+            _, stderr = await asyncio.wait_for(host.communicate(), 10)
+            pytest.fail(f"Desktop artifact host did not start: {stderr.decode(errors='replace')}")
+        opened = json.loads(startup)
+        for name, value in opened["env"].items():
+            monkeypatch.setenv(name, value)
+        async with companion(tmp_path) as fixture:
+            result = await fixture.client.call_tool("js", {"code": """
+const ping = await artifactSession.ping();
+const saved = await artifactSession.run(async ctx => {
+  ctx.workbook.setCell('A1', 'temporary');
+  await ctx.flush();
+  ctx.workbook.setCell('A1', 'original');
+  return await ctx.markSaved();
+}, { sessionId: """ + json.dumps(opened["sessionId"]) + """ });
+const live = await artifactSession.get(saved.sessionId);
+nodeRepl.write(JSON.stringify({
+  role: ping.role, generation: ping.generation, appliedCount: saved.appliedCount,
+  rev: saved.revision, savedRev: saved.result.lastSavedRevision, dirty: saved.dirty,
+  liveRev: live.revision, liveDirty: live.dirty, value: live.state.sheets[0].cells.A1.value,
+}));
+"""})
+            assert not result.is_error, body(result)
+        revision = opened["revision"] + 2
+        assert json.loads(body(result)) == {
+            "role": "mcp", "generation": opened["env"]["MINICODE_ARTIFACT_SESSION_GENERATION"],
+            "appliedCount": 2, "rev": revision, "savedRev": revision, "dirty": False,
+            "liveRev": revision, "liveDirty": False, "value": "original",
+        }
+        host.stdin.close()
+        stdout, stderr = await asyncio.wait_for(host.communicate(), 10)
+        assert host.returncode == 0, stderr.decode(errors="replace")
+        assert json.loads(stdout) == [
+            ["session.patched", revision - 1], ["session.patched", revision], ["session.saved", revision],
+        ]
+        after = workbook.stat()
+        assert workbook.read_bytes() == b"original\n"
+        assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+    finally:
+        host.stdin.close()
+        try:
+            await asyncio.wait_for(host.wait(), 3)
+        except TimeoutError:
+            try:
+                host.kill()
+            except ProcessLookupError:
+                pass
+            await host.wait()
 
 
 @pytest.mark.asyncio
