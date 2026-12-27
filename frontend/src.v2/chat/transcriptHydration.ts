@@ -1101,7 +1101,7 @@ export const hydrateMessages = (
       ...(role === "user" && typeof message.submitted_content === "string" ? { submittedContent: message.submitted_content } : {}),
       ...(message.code_review ? { codeReview: message.code_review } : {}),
       ...(memoryCitation ? ({ memory_citation: memoryCitation } as Record<string, unknown>) : {}),
-      ...(structuredTurnError ? ({ turnError: structuredTurnError } as Record<string, unknown>) : {}),
+      ...(structuredTurnError ? { turnError: structuredTurnError } : {}),
       ...(role === "user" ? { quotedMessage: normalizeQuotedMessage(message.quoted_message) } : {}),
       messageSource: role === "user" ? normalizeMessageSource(message.metadata) : undefined,
       blocks,

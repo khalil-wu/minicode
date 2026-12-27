@@ -16,6 +16,7 @@ import type { AppearanceThemes, AppearanceThemeSelection } from "../lib/appearan
 import type { CodeThemeId } from "../lib/code-themes";
 import type { CodeThemeAppearance } from "../lib/theme-sharing";
 import type { TranslationKey, TranslationValues } from "../i18n";
+import type { StructuredTurnError } from "../chat/turnErrorRegistry";
 import type {
   PreviewLaunchConfigInfo,
   PreviewLaunchProcessInfo,
@@ -1534,6 +1535,7 @@ export interface ChatMessage {
   isStreaming?: boolean;
   isThinkingStreaming?: boolean;
   terminalStatus?: "completed" | "partial" | "failed" | "interrupted";
+  turnError?: StructuredTurnError;
   /** Local delivery lifecycle for a user row awaiting durable admission. */
   deliveryStatus?: "sending" | "sent" | "failed";
   terminationReason?: string;
@@ -1848,6 +1850,7 @@ export interface ChatSlice {
     failureRecoverable?: boolean,
     durationMs?: number,
     terminationReason?: string,
+    turnError?: StructuredTurnError,
   ) => void;
   resumeStreaming: (
     conversationId?: string,

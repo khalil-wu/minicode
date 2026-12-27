@@ -1714,7 +1714,7 @@ export const createChatSlice: StateCreator<AppStore, [], [], ChatSlice> = (set, 
         return next;
       });
     }),
-  finishStreaming: (conversationId, usage, terminalStatus = "completed", messageId, failureMessage, failureRecoverable, durationMs, terminationReason) => {
+  finishStreaming: (conversationId, usage, terminalStatus = "completed", messageId, failureMessage, failureRecoverable, durationMs, terminationReason, turnError) => {
     set((s) => {
       const finishedAt = Date.now();
       const retainFailure = terminalStatus === "failed" || terminalStatus === "partial";
@@ -1728,8 +1728,8 @@ export const createChatSlice: StateCreator<AppStore, [], [], ChatSlice> = (set, 
       const targetMessageId = messageId?.trim();
       const sawOtherLiveAssistant = Boolean(targetMessageId && sourceMessages.some((message) => message.role === "assistant"
         && message.id !== targetMessageId && (message.isStreaming || message.isThinkingStreaming)));
-      // Runtime completion can seal the turn before DONE delivers its failure
-      // text and duration. A failed request may report no token usage at all.
+      // Runtime completion can seal the turn before DONE delivers its error
+      // and duration. A failed request may report no token usage at all.
       if (messageId) {
         const previous = sourceMessages.find((message) => message.id === messageId && message.role === "assistant");
         if (previous?.terminalStatus && !isInFlightProjection(previous) && !previous.isStreaming && !previous.isThinkingStreaming) {
@@ -1738,6 +1738,7 @@ export const createChatSlice: StateCreator<AppStore, [], [], ChatSlice> = (set, 
                 ...message,
                 usage: usage ?? message.usage,
                 terminalStatus,
+                turnError: turnError ?? message.turnError,
                 terminationReason: terminationReason || message.terminationReason,
                 durationMs: durationMs ?? message.durationMs,
                 failureMessage: retainFailure ? normalizedFailureMessage || message.failureMessage : undefined,
@@ -1825,6 +1826,7 @@ export const createChatSlice: StateCreator<AppStore, [], [], ChatSlice> = (set, 
               isStreaming: false,
               isThinkingStreaming: false,
               terminalStatus,
+              turnError: turnError ?? m.turnError,
               terminationReason: String(terminationReason || "").trim() || undefined,
               failureMessage: normalizedFailureMessage || (retainFailure ? m.failureMessage : undefined),
               failureRecoverable: normalizedFailureRecoverable ?? (retainFailure ? m.failureRecoverable : undefined),

@@ -5,7 +5,7 @@
 }
 .guardian-review-action { width: 100%; min-height: 24px; }
 .guardian-review-action > span, .guardian-review-detail-button > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.guardian-review-action > svg, .guardian-warning-cell > svg { flex-shrink: 0; }
+.guardian-review-action > svg { flex-shrink: 0; }
 .guardian-review-details { padding-top: 4px; color: var(--text-secondary); }
 .guardian-review-details[data-high-risk="true"] .guardian-review-detail-button,
 .guardian-review-glyph-warning { color: var(--state-warning); }
@@ -16,8 +16,24 @@
 .guardian-review-detail-button:focus-visible .guardian-review-chevron,
 .guardian-review-chevron[data-expanded="true"] { opacity: 1; }
 .guardian-review-rationale { max-width: 80ch; margin: 0; padding-top: 4px; color: var(--text-secondary); line-height: 1.6; white-space: pre-wrap; }
-.guardian-warning-cell { display: flex; align-items: center; gap: 6px; color: var(--text-secondary); }
-.guardian-warning-info { display: inline-flex; border: 0; background: none; padding: 0; color: inherit; cursor: pointer; }
+.guardian-warning-cell { min-width: 0; font-size: var(--font-ui-size); color: var(--text-secondary); }
+.guardian-warning-title {
+  container: guardian-divider / inline-size;
+  display: flex; align-items: center; justify-content: center; column-gap: 2rem; min-width: 0;
+}
+.guardian-warning-divider { display: none; flex: 1; min-width: .5rem; border-top: 1px solid var(--border-default); }
+.guardian-warning-label {
+  display: inline-flex; align-items: center; gap: .5rem; min-width: 0; margin: 1rem 2rem; text-align: center;
+}
+.guardian-warning-icon { display: none; flex-shrink: 0; }
+@container guardian-divider (min-width: 32rem) {
+  .guardian-warning-divider { display: block; }
+  .guardian-warning-label { margin-inline: 0; white-space: nowrap; }
+  .guardian-warning-icon { display: inline-flex; }
+}
+.guardian-warning-body { display: flex; flex-direction: column; gap: .25rem; line-height: var(--leading-relaxed); overflow-wrap: anywhere; }
+.guardian-warning-body p { margin: 0; }
+.guardian-warning-action { font-weight: var(--fw-medium); color: var(--text-primary); }
 .guardian-command-denial { display: flex; flex-direction: column; gap: 4px; padding-top: 8px; }
 .guardian-command-denial > p { margin: 0; }
 .guardian-manual-approval { display: flex; flex-direction: column; gap: 4px; padding-top: 8px; }

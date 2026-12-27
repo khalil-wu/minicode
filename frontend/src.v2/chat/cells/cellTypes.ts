@@ -71,7 +71,12 @@ export interface GuardianReviewCellState {
   segment?: number;
   segmentClosed?: boolean;
 }
-export interface GuardianWarningCellState { kind: "guardian_warning"; id: string; message: string; createdAt: number; }
+export interface GuardianWarningCellState {
+  kind: "guardian_warning";
+  id: string;
+  latestDenial?: import("../../protocol/guardian-types").GuardianAssessment;
+  createdAt: number;
+}
 
 export interface ContextCompactionCellState {
   kind: "context_compaction";
@@ -352,8 +357,10 @@ export type HistoryCellState =
 
 // ── Turn State ──────────────────────────────────────────────────────
 
+export type TurnProcessCell = Exclude<HistoryCellState, UserMessageCellState | StreamingAssistantTailCellState | GuardianWarningCellState>;
+
 export type TurnWorkItem =
-  | { kind: "process"; id: string; cells: Exclude<HistoryCellState, UserMessageCellState | StreamingAssistantTailCellState>[] }
+  | { kind: "process"; id: string; cells: TurnProcessCell[] }
   | { kind: "user"; id: string; cell: UserMessageCellState };
 
 export interface ChatTurnState {
@@ -366,12 +373,10 @@ export interface ChatTurnState {
   userCell: UserMessageCellState | null;
   /** Activity and admitted input within this physical turn, in event order. */
   workItems?: TurnWorkItem[];
-  committedCells: Exclude<
-    HistoryCellState,
-    UserMessageCellState | StreamingAssistantTailCellState
-  >[];
+  committedCells: TurnProcessCell[];
   activeCell: HistoryCellState | null;
   finalAnswerCell: AssistantMarkdownCellState | null;
+  guardianInterruption?: GuardianWarningCellState;
   hasPostFinalActivity?: boolean;
   hasCompletedFinalItem?: boolean;
   /** Whether an interrupted turn was stopped by this client (vs external/runtime interruption). */

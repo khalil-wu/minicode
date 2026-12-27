@@ -18,6 +18,7 @@ export interface AgentLoopTurnProjection {
   workItems?: ChatTurnState["workItems"];
   processCells: AgentLoopProcessCell[];
   answerCell: AgentLoopAnswerCell | null;
+  guardianInterruption?: ChatTurnState["guardianInterruption"];
   activeAnswerCell: StreamingAssistantTailCellState | null;
   answerIsStreaming: boolean;
   hasCompleteFinalAnswer: boolean;
@@ -110,6 +111,7 @@ export function projectChatTurnToAgentLoop(
     workItems: turn.workItems,
     processCells: committedCells,
     answerCell,
+    guardianInterruption: turn.guardianInterruption,
     activeAnswerCell,
     answerIsStreaming: Boolean(activeAnswerCell) || Boolean(turn.finalAnswerCell?.isStreaming),
     hasCompleteFinalAnswer,

@@ -9,10 +9,9 @@ const nativeAcronyms = new Set(["GH", "IA", "MCP", "API", "CI", "CLI", "LLM", "P
 const nativeBrands = new Map([["openai", "OpenAI"], ["openaideveloperdocs", "OpenAI Developer Docs"], ["openapi", "OpenAPI"],
   ["github", "GitHub"], ["imessage", "iMessage"], ["pagerduty", "PagerDuty"], ["datadog", "DataDog"], ["sharepoint", "SharePoint"], ["sqlite", "SQLite"], ["fastapi", "FastAPI"]]);
 
-/** alO6.tq → OZum.g's ordinary tool sentence, using the real invocation name. */
-function toolSentence(tool: string): string {
-  const normalized = tool.trim().toLowerCase().split(/[^a-z0-9]+/g).filter(Boolean).join(" ") || tool;
-  return normalized.replace(/[_-]+/g, " ").split(/\s+/).filter(Boolean).map((word, index) => {
+/** TQWq.g with sentence casing, shared with the automatic review warning. */
+export function mcpToolSentence(tool: string): string {
+  return tool.replace(/[_-]+/g, " ").split(/\s+/).filter(Boolean).map((word, index) => {
     const upper = word.toUpperCase();
     if (nativeAcronyms.has(upper)) return upper;
     const lower = word.toLowerCase();
@@ -29,7 +28,8 @@ export function mcpCallLabel(record: ToolCallRecord): string {
   if (invocationTitle !== undefined) return invocationTitle;
   const surface = mcpToolSurface(source);
   if (surface?.kind === "browserUse") return surface.backend === "chrome" ? "Used Chrome" : "Used the browser";
-  return toolSentence(source.tool);
+  const normalized = source.tool.trim().toLowerCase().split(/[^a-z0-9]+/g).filter(Boolean).join(" ");
+  return mcpToolSentence(normalized || source.tool);
 }
 
 /** DWcE.R gives cua_repl the computer default even before metadata arrives. */

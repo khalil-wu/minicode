@@ -1,16 +1,16 @@
-import { ChevronRight, Info } from "../../lib/icons";
-import type { GuardianAssessment } from "../../protocol/guardian-types";
+import { ChevronRight } from "../../lib/icons";
+import type { GuardianAction, GuardianAssessment } from "../../protocol/guardian-types";
 import type { GuardianReviewCellState, GuardianWarningCellState } from "./cellTypes";
 import { guardianReviewIcon } from "../../lib/guardian-review-icon";
 import { useI18n, type Translate } from "../../i18n";
 import { useTranscriptReadingPreference } from "../transcriptReadingState";
 import { useTranscriptSearch } from "../TranscriptSearchContext";
 import { useProcessDisclosure } from "../../agent-loop/components/useProcessDisclosure";
-import { Tip } from "../../components/Tooltip";
+import { mcpToolSentence } from "./mcp-call-presentation";
 import "./guardian-review.css";
 
-export function GuardianReviewGlyph({ warning = false }: { warning?: boolean }) {
-  return <svg width={15} height={15} viewBox={guardianReviewIcon.viewBox} aria-hidden="true" className={`guardian-review-glyph${warning ? " guardian-review-glyph-warning" : ""}`}>
+export function GuardianReviewGlyph({ warning = false, size = 15 }: { warning?: boolean; size?: number }) {
+  return <svg width={size} height={size} viewBox={guardianReviewIcon.viewBox} aria-hidden="true" className={`guardian-review-glyph${warning ? " guardian-review-glyph-warning" : ""}`}>
     {guardianReviewIcon.paths.map((path, index) => <path key={index} d={path} fill="currentColor" fillRule="evenodd" clipRule="evenodd" />)}
   </svg>;
 }
@@ -113,10 +113,43 @@ export function GuardianReviewCell({ cell }: { cell: GuardianReviewCellState }) 
   </div>;
 }
 
-export function GuardianWarningCell({ cell: _cell }: { cell: GuardianWarningCellState }) {
-  const { t, formatMessage } = useI18n();
-  const guidance = formatMessage({ id: "localConversation.autoReviewInterruptionWarning.recovery" });
-  return <div className="guardian-warning-cell"><GuardianReviewGlyph /><span>{formatMessage({ id: "localConversation.autoReviewInterruptionWarning", defaultMessage: "Turn ended by Auto-review" })}</span>
-    <Tip content={guidance}><button type="button" aria-label={t("任务中断详情")} className="guardian-warning-info"><Info size={12} /></button></Tip>
+function GuardianBlockedAction({ action }: { action: GuardianAction }) {
+  const { formatMessage } = useI18n();
+  if (action.type === "mcp_tool_call") {
+    return formatMessage({ id: "localConversation.autoReviewInterruptionWarning.tool" }, {
+      tool: action.tool_title?.trim() || mcpToolSentence(action.tool_name),
+    });
+  }
+  if (action.type === "network_access") {
+    return formatMessage({ id: "localConversation.autoReviewInterruptionWarning.network" }, { host: action.host });
+  }
+  const type = {
+    apply_patch: "applyPatch",
+    request_permissions: "requestPermissions",
+    write_stdin: "writeStdin",
+    command: "command",
+    execve: "execve",
+  }[action.type];
+  return formatMessage({ id: "localConversation.autoReviewInterruptionWarning.action" }, { type });
+}
+
+export function GuardianWarningCell({ cell }: { cell: GuardianWarningCellState }) {
+  const { formatMessage } = useI18n();
+  const action = cell.latestDenial?.action;
+  const rationale = cell.latestDenial?.rationale?.trim();
+  return <div className="guardian-warning-cell">
+    <div className="guardian-warning-title">
+      <div className="guardian-warning-divider" aria-hidden="true" />
+      <span className="guardian-warning-label">
+        <span className="guardian-warning-icon"><GuardianReviewGlyph size={16} /></span>
+        {formatMessage({ id: "localConversation.autoReviewInterruptionWarning" })}
+      </span>
+      <div className="guardian-warning-divider" aria-hidden="true" />
+    </div>
+    <div className="guardian-warning-body">
+      {action && <p className="guardian-warning-action"><GuardianBlockedAction action={action} /></p>}
+      {rationale && <p>{rationale}</p>}
+      <p>{formatMessage({ id: "localConversation.autoReviewInterruptionWarning.recovery" })}</p>
+    </div>
   </div>;
 }

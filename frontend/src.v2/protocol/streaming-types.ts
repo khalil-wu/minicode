@@ -674,6 +674,8 @@ export interface DoneEvent {
   reason?: string;
   duration_ms?: number;
   failure_recoverable?: boolean;
+  turn_error?: unknown;
+  turnError?: unknown;
   completion_notification?: CompletionNotification | null;
   lifecycle_cleanup_receipts?: Record<string, LifecycleCleanupReceipt>;
   lifecycle_cleanup_pending_count?: number;

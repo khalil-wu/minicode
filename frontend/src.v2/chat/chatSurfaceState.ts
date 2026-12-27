@@ -26,7 +26,6 @@ import type {
   DiffCellState,
   ErrorCellState,
   ExecCellState,
-  HistoryCellState,
   StatusNoticeCellState,
   ContextCompactionCellState,
   StreamingAssistantTailCellState,
@@ -47,10 +46,7 @@ import { canonicalArtifactKind, isExecutionResultArtifact, recordHasImageArtifac
 import { applyAuthoritativeTurnDiff } from "../lib/turn-diff";
 import { isProviderStreamError } from "../lib/provider-progress";
 
-type CommittedCellState = Exclude<
-  HistoryCellState,
-  UserMessageCellState | StreamingAssistantTailCellState
->;
+type CommittedCellState = ChatTurnState["committedCells"][number];
 
 const statusForActivity = (item: TurnActivityItem): ActivityCellState["status"] => {
   if (item.status === "running" || item.status === "pending") {
@@ -472,7 +468,6 @@ const projectProcessItem = (
   if (item.kind === "guardianReview" && item.review) return { cells: [{ kind: "guardian_review", id: item.id,
     review: item.review, status: item.status === "running" ? "running" : "done", createdAt: item.startedAt ?? message.timestamp,
     segment: item.segment, segmentClosed: item.segmentClosed }] };
-  if (item.kind === "guardianWarning") return { cells: [{ kind: "guardian_warning", id: item.id, message: item.content ?? "", createdAt: message.timestamp }] };
   if (item.kind === "contextCompaction") return { cells: [{ kind: "context_compaction", id: item.id,
     status: item.status === "running" ? "running" : item.status === "cancelled" ? "interrupted" : "completed",
     source: item.source, createdAt: item.startedAt ?? message.timestamp, completedAt: item.finishedAt }] };
@@ -897,9 +892,11 @@ function buildTurn(
     ?? (blocks.some((block, index) => block !== rawBlocks[index]) ? "partial" : undefined);
   const heartbeatFlags = heartbeatTurnFlags(userMessage);
   const projection = projectTurn(blocks, {
+    turnId: assistantMessage.turnId,
     isStreaming: assistantMessage.isStreaming,
     isThinkingStreaming: assistantMessage.isThinkingStreaming,
     terminalStatus: presentedTerminalStatus,
+    turnError: assistantMessage.turnError,
     isHeartbeatAutomationTurn: heartbeatFlags.isHeartbeatAutomationTurn,
     isHeartbeatAutomationRequest: heartbeatFlags.isHeartbeatAutomationRequest,
   });
@@ -1282,6 +1279,12 @@ function buildTurn(
     committedCells: assistantMessage.toolPage?.remaining ? committedCells.filter((cell) => cell.kind !== "diff") : committedCells,
     activeCell,
     finalAnswerCell,
+    guardianInterruption: projection.guardianInterruption ? {
+      kind: "guardian_warning",
+      id: `guardian-warning:${assistantMessage.id}`,
+      latestDenial: projection.guardianInterruption.latestDenial,
+      createdAt: assistantMessage.completedAt ?? assistantMessage.timestamp,
+    } : undefined,
     hasPostFinalActivity: Boolean(projection.hasPostFinalActivity),
     hasCompletedFinalItem: Boolean(projection.hasCompletedFinalItem),
     ...(interruptedByThisClient !== undefined ? { interruptedByThisClient } : {}),
