@@ -19,7 +19,7 @@ import net from "node:net";
 import path from "node:path";
 import process from "node:process";
 import readline from "node:readline";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const MAX_FRAME_BYTES = 8 * 1024 * 1024;
 const PROTOCOL_VERSION = "2024-11-05";
@@ -530,7 +530,19 @@ async function handleRequest(req) {
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+function isMainModule() {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  const resolved = path.resolve(entry);
+  if (import.meta.url === pathToFileURL(resolved).href) return true;
+  try {
+    return import.meta.url === pathToFileURL(fs.realpathSync(resolved)).href;
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) {
   const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
   rl.on("line", (line) => {
     if (!line || !line.trim()) return;

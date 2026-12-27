@@ -23,7 +23,7 @@ Use the scripts in this Skill only for deterministic image processing. Keep gene
 
 ## Runtime Dependencies
 
-Call `hatch_pet` with `action: "runtime"`. Its `python` is the exact local MiniCode interpreter with Pillow; its `skill_directory` names this installed bundle. Use these values as `PYTHON` and `SKILL_DIR` for the commands below. The command examples use shell notation; translate variable assignment and invocation to the accepted environment's shell, including PowerShell when selected. Use Python's json and shutil modules for the illustrative jq/cp steps when those commands are unavailable.
+Use the runtime values returned when preparing Hatch Pet (`POST /api/pets/hatch/prepare` / `prepare_hatch_pet`): `runtime.python` is the exact local MiniCode interpreter with Pillow, `runtime.skill_directory` names this installed bundle, and `runtime.pet_directory` names MiniCode's private pets folder. Use these values as `PYTHON`, `SKILL_DIR`, and `PET_DIR` for the commands below (`SKILL_DIR` defaults to `${MINICODE_CONFIG_DIR:-$HOME/.minicode}/skills/.bundled/hatch-pet`). The command examples use shell notation; translate variable assignment and invocation to the accepted environment's shell, including PowerShell when selected. Use Python's json and shutil modules for the illustrative jq/cp steps when those commands are unavailable.
 
 ## Storage Controls
 
@@ -588,7 +588,13 @@ If a blind or final visual QA worker returns `fail`, apply Blind Review Severity
 
 Only after all deterministic and visual QA passes, package the approved extended spritesheet as a v2 pet. `spriteVersionNumber: 2` is mandatory; without it the app defaults to the 9-row v1 contract and rejects the 2288-pixel-tall asset.
 
-Publish with `hatch_pet` using `action: "publish"` and `run_directory`. It validates the final atlas with the shipped validator, checks the QA evidence, writes the manifest and spritesheet together into MiniCode's private pet directory, and emits the real publication event so the desktop refreshes and selects the pet. A name already installed is retained; choose a new pet id for a separate result.
+Publish with the deterministic CLI script:
+
+```bash
+"$PYTHON" "$SKILL_DIR/scripts/publish_pet.py" --run-dir "$RUN_DIR"
+```
+
+Pass `--pet-dir "$PET_DIR"` to target a specific pets directory; otherwise it defaults to `${MINICODE_CONFIG_DIR:-$HOME/.minicode}/pets`. It validates the final atlas with the shipped `validate_atlas.py --require-v2`, checks all required QA evidence (including the blind answer-key SHA-256 match and hard cardinal gates), and atomically writes `spritesheet.webp` and `pet.json` into `<pets-dir>/<pet-id>/`. MiniCode Desktop loads custom pets on startup or manual refresh (`minicode:pets:refresh`); it does not currently watch the `pets/` folder automatically. A name already installed is replaced atomically; choose a new `pet_id` for a separate result.
 
 Before publishing, write `qa/direction-semantics.json` as `{"directions": [{"label":"000","verdict":"pass","expected":"up","observed":"up","reason":"visible landmark evidence"}, ...]}` with exactly the 16 labels from the direction stage. Warnings require review notes. The blind-review exception uses the documented `decision: "accept"`, `severity: "minor"` and supporting evidence. Preserve all QA outputs in the run folder.
 
