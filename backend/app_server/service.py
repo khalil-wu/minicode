@@ -2565,6 +2565,8 @@ def _map_mcp_runtime_status(entry: Mapping[str, Any]) -> str:
         return "connected"
     if status in {"starting", "reconnecting"}:
         return "starting"
+    if status in {"cancelled", "canceled"}:
+        return "cancelled"
     if status == "error":
         phase = str(entry.get("phase") or "").strip().lower()
         auth_status = str(entry.get("auth_status") or "").strip().lower()
@@ -2687,7 +2689,7 @@ def _parse_mcp_status_list_params(params: dict[str, Any]) -> tuple[str, str | No
         if not isinstance(raw_cursor, str):
             raise JsonRpcError(INVALID_PARAMS, f"Invalid cursor: {raw_cursor!r}")
         token = raw_cursor.strip()
-        if not token or not token.isdigit():
+        if not token or not token.isascii() or not token.isdigit():
             raise JsonRpcError(INVALID_PARAMS, f"Invalid cursor: {raw_cursor!r}")
         start = int(token)
     else:
@@ -3998,16 +4000,43 @@ class AppServerService(AppServerExtendedHandlersMixin):
         rpc_id = entry.get("rpc_request_id")
         target_tid = str(entry.get("thread_id") or thread_id or "")
         if session is not None and rpc_id is not None:
-            try:
-                await asyncio.shield(
-                    session.notify(
-                        "serverRequest/resolved",
-                        {"threadId": target_tid, "requestId": rpc_id},
-                    )
-                )
-            except BaseException:
-                pass
+            await self._notify_mcp_elicitation_resolved(session, target_tid, rpc_id)
         return True
+
+    @staticmethod
+    async def _notify_mcp_elicitation_resolved(
+        session: JsonRpcSession,
+        thread_id: str,
+        rpc_request_id: str | int,
+    ) -> None:
+        """Best-effort shielded `serverRequest/resolved` notify without swallowing cancellation."""
+        notify_task = asyncio.ensure_future(
+            session.notify(
+                "serverRequest/resolved",
+                {"threadId": thread_id, "requestId": rpc_request_id},
+            )
+        )
+
+        def _consume_notify_error(done: asyncio.Task[Any]) -> None:
+            if done.cancelled():
+                return
+            exc = done.exception()
+            if exc is not None:
+                logger.debug(
+                    "Failed to emit serverRequest/resolved for MCP elicitation %s: %s",
+                    rpc_request_id,
+                    exc,
+                )
+
+        notify_task.add_done_callback(_consume_notify_error)
+        try:
+            await asyncio.shield(notify_task)
+        except Exception:
+            logger.debug(
+                "Failed to emit serverRequest/resolved for MCP elicitation %s",
+                rpc_request_id,
+                exc_info=True,
+            )
 
     async def _handle_mcp_elicitation(self, params: dict[str, Any]) -> dict[str, Any]:
         """Bridge MCP server `elicitation/create` requests to Codex `mcpServer/elicitation/request`."""
@@ -4175,15 +4204,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 self._pending_mcp_elicitations.pop(pending_key, None)
             if not entry["resolved"]:
                 entry["resolved"] = True
-                try:
-                    await asyncio.shield(
-                        target_session.notify(
-                            "serverRequest/resolved",
-                            {"threadId": thread_id, "requestId": rpc_request_id},
-                        )
-                    )
-                except BaseException:
-                    pass
+                await self._notify_mcp_elicitation_resolved(target_session, thread_id, rpc_request_id)
         if not isinstance(response, Mapping):
             return {"action": "cancel", "abandoned": True, "reason": "mcp_elicitation_invalid_response"}
         action = str(response.get("action") or "cancel").strip().lower()
@@ -4994,12 +5015,25 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if task is not None and task is not asyncio.current_task():
             task.cancel()
 
+    def _thread_has_active_realtime(self, tid: str) -> bool:
+        rt = self._thread_runtimes.get((self._store_id(), tid))
+        realtime = getattr(rt, "realtime_runtime", None) if rt is not None else None
+        if realtime is None:
+            return False
+        if bool(getattr(realtime, "active", False)):
+            return True
+        task = getattr(realtime, "task", None)
+        if task is not None and not task.done():
+            return True
+        admissions = getattr(realtime, "admissions", None) or ()
+        return any(not adm.done() for adm in admissions)
+
     def _schedule_idle_unload(self, tid: str) -> None:
         # thread_lifecycle.rs::UnloadingState counts from the later of the
         # last subscriber leaving and the last active turn completing.
         if self._draining or tid not in self._loaded_threads or self._thread_subscribers.get(tid):
             return
-        if self._active_turn_ids_for(tid) or tid in self._idle_unloads:
+        if self._active_turn_ids_for(tid) or self._thread_has_active_realtime(tid) or tid in self._idle_unloads:
             return
         delay = self._loaded_threads[tid]
 
@@ -5032,7 +5066,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if not acquired:
             return False
         try:
-            if self._active_turn_ids_for(tid):
+            if self._active_turn_ids_for(tid) or self._thread_has_active_realtime(tid):
                 return False
             await self._run_thread_session_end_hooks(tid)
             await self._close_and_drop_thread_runtime(tid)
@@ -15414,11 +15448,18 @@ class AppServerService(AppServerExtendedHandlersMixin):
             if committed is None:
                 raise ValueError("The realtime thread disappeared before its transcript context was saved")
 
-        def _track_admission(_task: asyncio.Task[Any]) -> None:
-            return None
-
         def _active_changed() -> None:
-            return None
+            if self._thread_has_active_realtime(tid):
+                self._cancel_idle_unload(tid)
+            else:
+                self._schedule_idle_unload(tid)
+
+        def _track_admission(task: asyncio.Task[Any]) -> None:
+            self._spawned_tasks.add(task)
+            task.add_done_callback(self._spawned_tasks.discard)
+            if not task.done():
+                self._cancel_idle_unload(tid)
+            task.add_done_callback(lambda _done: _active_changed())
 
         try:
             runtime = RealtimeRuntime(

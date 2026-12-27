@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.agent.instruction_discovery import load_project_guideline_bundle
@@ -67,16 +67,20 @@ async def health_check() -> dict[str, Any]:
 
 
 @router.get("/readyz")
-async def readiness_check(response: Response) -> dict[str, Any]:
+async def readiness_check(request: Request, response: Response) -> dict[str, Any]:
     """Report whether the backend composition root can accept sessions."""
+    from .auth import _is_runtime_authorized
+
     ready = bool(
         _state.bootstrap is not None
         and getattr(_state.bootstrap, "config", None) is not None
     )
     response.status_code = 200 if ready else 503
     response.headers["Cache-Control"] = "no-store"
-    return {"status": "ok" if ready else "starting", "ready": ready,
-            "desktop_bridge_fingerprint": _desktop_bridge_fingerprint()}
+    payload: dict[str, Any] = {"status": "ok" if ready else "starting", "ready": ready}
+    if _is_runtime_authorized(request):
+        payload["desktop_bridge_fingerprint"] = _desktop_bridge_fingerprint()
+    return payload
 
 
 @router.get("/healthz")
@@ -113,7 +117,14 @@ async def doctor_structured_report(
     from backend.services.doctor_service import build_doctor_report, doctor_report_tags
 
     response.headers["Cache-Control"] = "no-store"
-    ws_root = Path(workspace).expanduser() if workspace else get_active_workspace_root(PROJECT_ROOT).resolve()
+    raw_workspace = workspace.strip() if isinstance(workspace, str) else ""
+    if raw_workspace:
+        candidate = Path(raw_workspace).expanduser()
+        if not await to_thread_cancel_safe(trust.is_workspace_trusted, candidate):
+            raise HTTPException(status_code=403, detail="Project folder is not trusted.")
+        ws_root = candidate.resolve()
+    else:
+        ws_root = get_active_workspace_root(PROJECT_ROOT).resolve()
     report = await to_thread_cancel_safe(
         build_doctor_report,
         workspace_root=ws_root,
