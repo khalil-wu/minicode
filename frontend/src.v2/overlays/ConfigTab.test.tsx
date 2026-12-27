@@ -637,3 +637,23 @@ it("W15A-HOLD-01: matches backend 409 inline_sandbox_table error message and ren
   await waitFor(() => expect(screen.getByTestId("config-sandbox-table-guidance")).toBeTruthy());
   expect(screen.getByText(/inline sandbox table/i)).toBeTruthy();
 });
+
+it("renders webview.asar 26.1218.51550 agent default descriptions in zh-CN and en-US with MiniCode branding", async () => {
+  mocks.fetch.mockImplementation(async () => Response.json(snapshot({ sandbox_mode: "workspace-write" })));
+  const view = render(<LanguageProvider locale="zh-CN"><ConfigTab active /></LanguageProvider>);
+  await ready();
+  expect(document.getElementById("config-description-approval_policy")?.textContent).toBe("选择 MiniCode 何时请求批准");
+  expect(document.getElementById("config-description-sandbox_mode")?.textContent).toBe("选择 MiniCode 运行命令时的权限范围");
+  expect(document.getElementById("config-description-network_access")?.textContent).toBe("当沙盒设为工作空间写入时允许网络访问");
+  expect(document.getElementById("config-description-web_search")?.textContent).toBe("选择 MiniCode 访问网络的方式");
+  expect(document.getElementById("config-description-model_verbosity")?.textContent).toBe("选择 MiniCode 回复包含细节的详细程度");
+  expect(document.getElementById("config-description-model_reasoning_summary")?.textContent).toBe("选择 MiniCode 总结其推理的方式");
+
+  view.rerender(<LanguageProvider locale="en-US"><ConfigTab active /></LanguageProvider>);
+  await waitFor(() => expect(document.getElementById("config-description-approval_policy")?.textContent).toBe("Choose when MiniCode asks for approval"));
+  expect(document.getElementById("config-description-sandbox_mode")?.textContent).toBe("Choose how much MiniCode can do when running commands");
+  expect(document.getElementById("config-description-network_access")?.textContent).toBe("Allow network access when the sandbox is set to workspace write");
+  expect(document.getElementById("config-description-web_search")?.textContent).toBe("Choose how MiniCode accesses the web");
+  expect(document.getElementById("config-description-model_verbosity")?.textContent).toBe("Choose how much detail MiniCode includes in responses");
+  expect(document.getElementById("config-description-model_reasoning_summary")?.textContent).toBe("Choose how MiniCode summarizes its reasoning");
+});

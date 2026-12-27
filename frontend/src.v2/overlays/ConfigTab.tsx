@@ -202,9 +202,9 @@ export function ConfigTab({ active, children }: { active: boolean; children?: Re
   const disabled = (field: Field, hasOptions = true) => !scope || page?.loading || projectDisabledReason !== null
     || page?.pending[scopeId]?.includes(field) || Boolean(lockReason(field, hasOptions));
   const descriptions: Record<Field, string> = {
-    approval_policy: t("选择 MiniCode 何时请求批准。"), sandbox_mode: t("选择 MiniCode 运行命令时的访问范围。"),
-    network_access: t("允许工作区写入沙箱访问网络。"), web_search: t("选择 MiniCode 如何访问网页。"),
-    model_verbosity: t("选择 MiniCode 在回复中包含多少细节。"), model_reasoning_summary: t("选择 MiniCode 如何概述推理过程。"),
+    approval_policy: t("选择 MiniCode 何时请求批准"), sandbox_mode: t("选择 MiniCode 运行命令时的权限范围"),
+    network_access: t("当沙盒设为工作空间写入时允许网络访问"), web_search: t("选择 MiniCode 访问网络的方式"),
+    model_verbosity: t("选择 MiniCode 回复包含细节的详细程度"), model_reasoning_summary: t("选择 MiniCode 总结其推理的方式"),
   };
   const row = (field: Field, label: string, control: ReactNode, hasOptions = true) => {
     const lock = lockReason(field, hasOptions), origin = config?.origins[field];

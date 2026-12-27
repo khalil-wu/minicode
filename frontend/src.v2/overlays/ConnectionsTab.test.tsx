@@ -1391,4 +1391,37 @@ describe("desktop remote connection controls", () => {
     fireEvent.click(screen.getByRole("button", { name: "WSL", exact: true }));
     expect(await screen.findByText(/Open the Ubuntu-24\.04 distribution/)).toBeTruthy();
   });
+
+  it("renders the SettingsSection.Header divider directly under the remote connections heading in empty and populated states", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const connectionsCss = readFileSync(resolve(process.cwd(), "src.v2/overlays/ConnectionsTab.css"), "utf8");
+    // yPHX (SettingsSection.Header): min-h-toolbar (46px), pb-1.5 (6px), border-b border-default
+    expect(connectionsCss).toMatch(
+      /\.settings-center-main\[data-settings-panel="connections"\] \.remote-connections-heading\s*\{[^}]*box-sizing:\s*border-box;[^}]*min-height:\s*46px;[^}]*padding-bottom:\s*6px;[^}]*border-bottom:\s*1px solid var\(--codex-border-default\);/s,
+    );
+    expect(connectionsCss).toMatch(
+      /\.settings-center-main\[data-settings-panel="connections"\] \.remote-connections-heading \.settings-group-title\s*\{[^}]*min-height:\s*0;[^}]*padding-bottom:\s*0;/s,
+    );
+    // EUXP (EmptyState spacing="compact"): py-6 px-3 (24px 12px), gap-3 (12px), borderless transparent
+    expect(connectionsCss).toMatch(
+      /\.settings-center-main\[data-settings-panel="connections"\] \.remote-connections-empty\s*\{[^}]*padding:\s*24px 12px;[^}]*gap:\s*12px;[^}]*border:\s*0;[^}]*border-radius:\s*0;[^}]*background:\s*transparent;/s,
+    );
+
+    api.list.mockResolvedValueOnce([]);
+    const view = render(<div className="settings-center-main" data-settings-panel="connections"><ConnectionsTab active /></div>);
+    await screen.findByText("通过 SSH 连接到远程设备");
+    const emptyHeader = view.container.querySelector(".remote-connections-heading");
+    expect(emptyHeader).toBeTruthy();
+    expect(emptyHeader?.querySelector("h3.settings-group-title")).toBeTruthy();
+    expect(view.container.querySelector(".remote-connections-empty")).toBeTruthy();
+
+    view.rerender(<div className="settings-center-main" data-settings-panel="connections"><ConnectionsTab active={false} /></div>);
+    view.rerender(<div className="settings-center-main" data-settings-panel="connections"><ConnectionsTab active /></div>);
+    await screen.findByText("Build server");
+    const populatedHeader = view.container.querySelector(".remote-connections-heading");
+    expect(populatedHeader).toBeTruthy();
+    expect(within(populatedHeader as HTMLElement).getByRole("button", { name: "添加" })).toBeTruthy();
+    expect(view.container.querySelector(".remote-connection-row")).toBeTruthy();
+  });
 });
