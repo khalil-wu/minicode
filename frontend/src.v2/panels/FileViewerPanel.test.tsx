@@ -1982,3 +1982,51 @@ it.each([
     expect(fetchSpy.mock.calls.some(([url]) => String(url).includes("/api/workspace/hex"))).toBe(false);
   } finally { fetchSpy.mockRestore(); }
 });
+
+it("applies the dark controlSurface override only to .mc-file-view-mode and keeps .mc-file-view-mode-group::before on --codex-shadow-viewer-surface", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { resolve } = await import("node:path");
+  const postcss = (await import("postcss")).default;
+  const css = readFileSync(resolve(process.cwd(), "src.v2/panels/FileViewModeButton.css"), "utf8");
+  const root = postcss.parse(css);
+  const shadows = new Map<string, string>();
+  root.walkRules((rule) => {
+    rule.walkDecls("box-shadow", (decl) => {
+      shadows.set(rule.selector.replace(/\s+/g, " ").trim(), decl.value.trim());
+    });
+  });
+  expect(shadows.get(":where([data-theme=\"dark\"]) .mc-file-view-mode")).toBe(
+    "0 0 0 var(--hairline-width) var(--codex-border-default), var(--codex-shadow-xl-spread)",
+  );
+  expect(shadows.get(".mc-file-view-mode-group::before")).toBe("var(--codex-shadow-viewer-surface)");
+
+  const style = document.createElement("style");
+  style.textContent = css;
+  const host = document.createElement("div");
+  const btn = document.createElement("button");
+  btn.className = "mc-file-view-mode";
+  const group = document.createElement("div");
+  group.className = "mc-file-view-mode-group";
+  const groupedBtn = document.createElement("button");
+  groupedBtn.className = "mc-file-view-mode";
+  group.appendChild(groupedBtn);
+  host.append(btn, group);
+  const prevRootTheme = document.documentElement.getAttribute("data-theme");
+  document.documentElement.removeAttribute("data-theme");
+  document.head.appendChild(style);
+  document.body.appendChild(host);
+  try {
+    expect(getComputedStyle(btn).boxShadow).toBe("var(--codex-shadow-viewer-surface)");
+    expect(getComputedStyle(groupedBtn).boxShadow).toBe("none");
+    host.setAttribute("data-theme", "dark");
+    expect(getComputedStyle(btn).boxShadow).toBe(
+      "0 0 0 var(--hairline-width) var(--codex-border-default), var(--codex-shadow-xl-spread)",
+    );
+    expect(getComputedStyle(groupedBtn).boxShadow).toBe("none");
+  } finally {
+    if (prevRootTheme === null) document.documentElement.removeAttribute("data-theme");
+    else document.documentElement.setAttribute("data-theme", prevRootTheme);
+    host.remove();
+    style.remove();
+  }
+});

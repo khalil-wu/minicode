@@ -1811,7 +1811,17 @@ describe("EditorPanel", () => {
       const breadcrumb = screen.getByRole("navigation", { name: "文件路径" });
       const capsule = breadcrumb.querySelector<HTMLElement>(".mc-editor-breadcrumb-capsule")!;
       expect([getComputedStyle(capsule).height, getComputedStyle(capsule).padding, getComputedStyle(capsule).borderRadius]).toEqual(["32px", "2px", "9999px"]);
-      expect(getComputedStyle(capsule).boxShadow).toBe("var(--codex-shadow-viewer-surface)");
+      const prevRootTheme = document.documentElement.getAttribute("data-theme");
+      try {
+        document.documentElement.removeAttribute("data-theme");
+        expect(getComputedStyle(capsule).boxShadow).toBe("var(--codex-shadow-viewer-surface)");
+        container.setAttribute("data-theme", "dark");
+        expect(getComputedStyle(capsule).boxShadow).toBe("0 0 0 var(--hairline-width) var(--codex-border-default), var(--codex-shadow-xl-spread)");
+        container.removeAttribute("data-theme");
+      } finally {
+        if (prevRootTheme === null) document.documentElement.removeAttribute("data-theme");
+        else document.documentElement.setAttribute("data-theme", prevRootTheme);
+      }
       expect(getComputedStyle(breadcrumb.querySelector(".mc-editor-breadcrumb-content")!).paddingInline).toBe("8px 4px");
       expect(getComputedStyle(breadcrumb.querySelector("ol")!).padding).toBe("0px");
       expect(getComputedStyle(breadcrumb.querySelector("ol")!).marginInlineEnd).toBe("4px");
