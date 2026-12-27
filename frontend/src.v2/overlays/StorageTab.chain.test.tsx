@@ -693,8 +693,9 @@ it("W10CHK-03 / W10FW12B-01: loads remote host storage via settingsRequest, disc
   useSettingsHostStore.setState({ hosts: [localHost, remoteHost], selectedHostId: "local", error: "" });
   const fetchSpy = vi.fn();
   vi.stubGlobal("fetch", fetchSpy);
+  let view: ReturnType<typeof render> | null = null;
   try {
-    render(<StorageTab />);
+    view = render(<StorageTab />);
     await waitFor(() => expect(proxyCalls).toContainEqual(["local", "read-storage"]));
 
     // Switch to remote host -> fetches remote usage through settingsRequest and renders breakdown live
@@ -717,7 +718,8 @@ it("W10CHK-03 / W10FW12B-01: loads remote host storage via settingsRequest, disc
     fireEvent.click(openButtons[0]);
     await waitFor(() => expect(openConnection).toHaveBeenCalledExactlyOnceWith("ssh:storage-node"));
   } finally {
-    useSettingsHostStore.setState(prevHosts);
+    view?.unmount();
+    act(() => { useSettingsHostStore.setState(prevHosts); });
     (runtime as Record<string, unknown>).desktop = prevDesktop;
   }
 });
@@ -727,6 +729,7 @@ it("W11SET-11: renders Incomplete scan badge and remote cleanup version gate whe
   const prevDesktop = (runtime as Record<string, unknown>).desktop;
   const localHost = { id: "local", displayName: "Local", kind: "local" as const };
   const remoteHost = { id: "ssh:old-node", displayName: "Old Node", kind: "ssh" as const };
+  let view: ReturnType<typeof render> | null = null;
   try {
     (runtime as Record<string, unknown>).desktop = {
       settings: {
@@ -748,11 +751,12 @@ it("W11SET-11: renders Incomplete scan badge and remote cleanup version gate whe
       selectedHostId: "ssh:old-node",
       error: "",
     });
-    render(<StorageTab active />);
+    view = render(<StorageTab active />);
     expect(await screen.findByTestId("storage-incomplete-badge")).toBeTruthy();
     expect(screen.getByTestId("storage-remote-cleanup-version-gate")).toBeTruthy();
   } finally {
-    useSettingsHostStore.setState(prevHosts);
+    view?.unmount();
+    act(() => { useSettingsHostStore.setState(prevHosts); });
     (runtime as Record<string, unknown>).desktop = prevDesktop;
   }
 });

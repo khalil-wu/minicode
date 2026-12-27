@@ -284,6 +284,7 @@ it.each(["fr-FR", "ar", "ja-JP", "tl"])("a real General language selection rende
   const sourceFullAccess = within(permissionRow as HTMLElement).getByRole("switch");
   fireEvent.click(sourceFullAccess);
   expect(native.set).toHaveBeenLastCalledWith({ showFullAccess: false });
+  await act(async () => {});
   expect(view.container.querySelector(".settings-general-groups")).toBe(group);
   expect(useAppStore.getState().draft).toBe("原始未发送草稿 $skill @文件");
   expect(document.documentElement.lang).toBe(locale === "tl" ? "fil" : locale);

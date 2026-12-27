@@ -5643,7 +5643,7 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
       expect(screen.queryByTestId("settings-cross-host-guard")).toBeNull();
       const archivedRegion = screen.getByRole("region", { name: "已归档的聊天" });
       expect(archivedRegion.classList.contains("settings-center-main")).toBe(true);
-      expect(archivedRegion.querySelector(".settings-archived-chats")).toBeTruthy();
+      await waitFor(() => expect(archivedRegion.querySelector(".settings-archived-chats")).toBeTruthy());
       remoteView.unmount();
     } finally {
       fetchSpy.mockRestore();

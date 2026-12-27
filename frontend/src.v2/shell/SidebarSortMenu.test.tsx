@@ -98,7 +98,7 @@ describe("SidebarSortMenu IME and Escape propagation", () => {
   it.each([
     { locale: "zh-CN" as const, expected: "项目侧边栏选项", obsolete: "选项" },
     { locale: "en-US" as const, expected: "Project sidebar options", obsolete: "Options" },
-  ])("uses sidebarElectron.flatProjectSidebar.projectOptionsLabel for the projects options tooltip in $locale", ({ locale, expected, obsolete }) => {
+  ])("uses sidebarElectron.flatProjectSidebar.projectOptionsLabel as aria-label without a tooltip wrapper in $locale", ({ locale, expected, obsolete }) => {
     vi.useFakeTimers();
     render(
       <LanguageProvider locale={locale}>
@@ -107,14 +107,16 @@ describe("SidebarSortMenu IME and Escape propagation", () => {
     );
 
     const trigger = screen.getByRole("button", { name: expected });
+    expect(trigger.getAttribute("aria-label")).toBe(expected);
+    expect(trigger.getAttribute("aria-label")).not.toBe(obsolete);
+    expect(trigger.getAttribute("title")).toBeNull();
     fireEvent.pointerEnter(trigger);
     act(() => {
       vi.advanceTimersByTime(200);
     });
 
-    const tooltip = screen.getByRole("tooltip");
-    expect(tooltip.textContent).toBe(expected);
-    expect(tooltip.textContent).not.toBe(obsolete);
-    expect(trigger.getAttribute("aria-describedby")).toBe(tooltip.id);
+    // Upstream Eq0M/cuHO renders the projects options button with aria-label and no Tooltip wrapper.
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(trigger.getAttribute("aria-describedby")).toBeNull();
   });
 });
