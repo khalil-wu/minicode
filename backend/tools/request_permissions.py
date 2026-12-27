@@ -58,7 +58,12 @@ class RequestPermissionsTool(BaseTool):
     async def execute(self, args: dict[str, Any], context: ToolExecutionContext | None = None) -> ToolResult:
         if context is None or context.turn_environment is None and context.workspace_root is None:
             return ToolResult("request_permissions requires a primary environment", is_error=True)
-        environment_id = args.get("environment_id", context.environment_id)
+        # Match `codex-rs/core/src/tools/handlers/request_permissions.rs:78-82,171-183`:
+        # accept `environmentId` alias, reject duplicates, and treat null as omitted.
+        if "environment_id" in args and "environmentId" in args:
+            return ToolResult("duplicate field `environment_id`", is_error=True)
+        raw_environment_id = args["environmentId"] if "environmentId" in args else args.get("environment_id")
+        environment_id = context.environment_id if raw_environment_id is None else raw_environment_id
         if environment_id != context.environment_id:
             return ToolResult(f"Unknown environment id: {environment_id}", is_error=True)
         scope = context.permission.environment_scope
@@ -78,8 +83,11 @@ class RequestPermissionsTool(BaseTool):
             cwd = Path(context.metadata.get("cwd") or context.workspace_root)
             roots = (Path(context.workspace_root),)
             temporary_directories = local_permission_temporary_directories()
+        raw_permissions = args.get("permissions")
+        if not isinstance(raw_permissions, dict):
+            return ToolResult("request_permissions requires a permissions object", is_error=True)
         try:
-            requested = normalize_permission_profile(args["permissions"], cwd=cwd, workspace_roots=roots, user_home_uri=user_home_uri)
+            requested = normalize_permission_profile(raw_permissions, cwd=cwd, workspace_roots=roots, user_home_uri=user_home_uri)
         except ValueError as exc:
             return ToolResult(str(exc), is_error=True)
         if requested.is_empty:
