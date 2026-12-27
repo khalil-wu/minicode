@@ -284,6 +284,20 @@ it("surfaces the actual unsupported global provider contract before any preferen
   native.assertDraftsRetained();
 });
 
+it("toasts the upstream localized saveError when persisting reasoning effort visibility fails", async () => {
+  const native = bindEffortBoundary(["low", "medium", "high"]);
+  native.set.mockRejectedValueOnce(new Error("raw preference ipc failure"));
+  renderGeneral();
+  const trigger = await screen.findByRole("button", { name: "可用推理级别，当前：已选择 3 个" });
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "轻度" }));
+  await waitFor(() => expect(pushToast).toHaveBeenCalledExactlyOnceWith("无法保存推理强度偏好设置", "error"));
+  expect(native.set).toHaveBeenCalledExactlyOnceWith({ enabledReasoningEfforts: ["medium", "high"] });
+  expect(effortTrigger(3)).toBe(trigger);
+  expect(trigger).toHaveProperty("disabled", false);
+  native.assertDraftsRetained();
+});
+
 it("SKL-06: places canonical 'none' first with localized label and matches legacy 'off' preference", async () => {
   bindEffortBoundary(["off", "low", "high"]);
   useAppStore.setState({

@@ -190,4 +190,38 @@ describe("Native Settings search destinations", () => {
     const worktreeRoot = catalog.find(entry => entry.tab === "worktrees" && entry.title === "工作树根目录");
     expect(worktreeRoot?.description).toBe("留空以使用默认位置");
   });
+
+  it("matches aligned General licenses, context usage, plain text, and Personalization memory copy from webview.asar", () => {
+    const licenses = catalog.find(entry => entry.tab === "general" && entry.title === "打开源许可证");
+    expect(licenses).toMatchObject({
+      titleId: "settings.openSourceLicenses.rowLabel",
+      descriptionId: "settings.openSourceLicenses.rowDescription",
+      description: "捆绑依赖项的第三方声明",
+      enTitle: "Open source licenses",
+      enDescription: "Third-party notices for bundled dependencies",
+    });
+    expect(rankSettingsSearchResults(panels, catalog, "开源许可证").map(item => item.target?.sourceTitle)).toContain("打开源许可证");
+
+    const contextUsage = catalog.find(entry => entry.tab === "general" && entry.title === "显示上下文使用情况");
+    expect(contextUsage).toMatchObject({
+      titleId: "settings.general.contextUsageIndicator.label",
+      descriptionId: "settings.composer.contextUsage.help",
+      description: "查看当前聊天距离上下文上限还有多少空间",
+      enTitle: "Show context usage",
+      enDescription: "See how close the current chat is to its context limit",
+    });
+    expect(rankSettingsSearchResults(panels, catalog, "显示上下文窗口使用情况").map(item => item.target?.sourceTitle)).toContain("显示上下文使用情况");
+
+    const plainText = catalog.find(entry => entry.tab === "general" && entry.title === "纯文本编辑器");
+    expect(plainText).toMatchObject({
+      titleId: "settings.general.composer.plainTextMode.label",
+      descriptionId: "settings.general.composer.plainTextMode.messageFormattingDescription",
+      description: "撰写消息和查看 Codex 提示词时，将代码、Markdown 和链接保留为纯文本",
+      enTitle: "Plain text composer",
+      enDescription: "Keep code, Markdown, and links as literal text when writing messages and viewing your Codex prompts",
+    });
+
+    const enableMemory = catalog.find(entry => entry.settingId === PERSONALIZATION_SETTING_IDS.enable);
+    expect(enableMemory?.description).toBe("根据 {v0} 上的聊天创建记忆，并使用这些记忆为今后在 {v0} 上的聊天提供个性化体验");
+  });
 });

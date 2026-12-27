@@ -256,7 +256,7 @@ export const PersonalizationTab = ({ active = true, searchAvailabilityEnabled = 
       {memory.error && <p className="personalization-inline-error" role="alert">{memory.error}</p>}
       {payload && memoriesConfig && !memory.loadError && <div className="settings-card">
         <div className="settings-row personalization-memory-row" {...searchEntry("enable")}>
-          <div className="settings-row-copy"><div className="settings-row-title">{tr("启用 MiniCode 记忆功能")}</div><div className="settings-row-description">{tr("根据 {v0} 上的聊天创建记忆，并使用这些记忆为今后在 {v0} 上的聊天提供个性化体验。", { v0: selectedHost.displayName })}</div></div>
+          <div className="settings-row-copy"><div className="settings-row-title">{tr("启用 MiniCode 记忆功能")}</div><div className="settings-row-description">{tr("根据 {v0} 上的聊天创建记忆，并使用这些记忆为今后在 {v0} 上的聊天提供个性化体验", { v0: selectedHost.displayName })}</div></div>
           <div className="settings-row-control">
             <button type="button" className="settings-toggle" role="switch" aria-label={tr("启用 MiniCode 记忆")} aria-checked={enabled} data-active={enabled} disabled={busy || payload.feature_locked || lockedFields.some(field => field === "generate_memories" || field === "use_memories")} onClick={() => void updateMemory({ enabled: !enabled })}><span /></button>
           </div>
