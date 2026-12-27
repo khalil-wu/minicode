@@ -1910,6 +1910,79 @@ describe("ActivityCell", () => {
       expect(screen.getByRole("button", { name: "下一张图片" })).toBeTruthy();
     });
 
+    it("falls back focus to a surviving sibling thumbnail when the opening thumbnail fails or unmounts before close", async () => {
+      const rootFallback = document.createElement("div");
+      rootFallback.id = "root";
+      rootFallback.tabIndex = -1;
+      document.body.appendChild(rootFallback);
+      try {
+        // Case 1: opening first thumbnail fails while viewing it -> auto-close restores to second sibling (not #root/body)
+        const first = makeImageRecord("first", { sourceUrl: imageSourceA });
+        const second = makeImageRecord("second", { sourceUrl: imageSourceB });
+        const third = makeImageRecord("third", { sourceUrl: imageSourceA });
+        const view1 = render(<ActivityCell conversationId="conv-image-view" cell={makeImageCell([first, second, third])} />);
+        await loadGallery(view1.container);
+        const thumbs1 = [...view1.container.querySelectorAll<HTMLButtonElement>("button.activity-cell-image-view-button")];
+        thumbs1[0].focus();
+        fireEvent.click(thumbs1[0]);
+        const dialog1 = await screen.findByRole("dialog", { name: "图片预览" });
+        fireEvent.error(dialog1.querySelector("img") as HTMLImageElement);
+        await waitFor(() => expect(screen.queryByRole("dialog", { name: "图片预览" })).toBeNull());
+        await waitFor(() => expect(document.activeElement).toBe(thumbs1[1]));
+        expect(document.activeElement).not.toBe(document.body);
+        expect(document.activeElement).not.toBe(rootFallback);
+        view1.unmount();
+
+        // Case 2: opening first thumbnail, navigating to third, then first fails in gallery -> Escape restores to nearest surviving sibling (second)
+        const view2 = render(<ActivityCell conversationId="conv-image-view" cell={makeImageCell([first, second, third])} />);
+        await loadGallery(view2.container);
+        const thumbs2 = [...view2.container.querySelectorAll<HTMLButtonElement>("button.activity-cell-image-view-button")];
+        thumbs2[0].focus();
+        fireEvent.click(thumbs2[0]);
+        const dialog2 = await screen.findByRole("dialog", { name: "图片预览" });
+        fireEvent.click(screen.getByRole("button", { name: "下一张图片" }));
+        fireEvent.click(screen.getByRole("button", { name: "下一张图片" }));
+        expect(dialog2.getAttribute("data-image-view-occurrence")).toBe("third");
+        const firstThumbImg = thumbs2[0].querySelector("img") as HTMLImageElement;
+        fireEvent.error(firstThumbImg);
+        await waitFor(() => expect(view2.container.querySelectorAll("button.activity-cell-image-view-button")).toHaveLength(2));
+        fireEvent.keyDown(dialog2, { key: "Escape" });
+        await waitFor(() => expect(screen.queryByRole("dialog", { name: "图片预览" })).toBeNull());
+        await waitFor(() => expect(document.activeElement).toBe(thumbs2[1]));
+        expect(document.activeElement).not.toBe(document.body);
+        expect(document.activeElement).not.toBe(rootFallback);
+        view2.unmount();
+
+        // Case 3: opening last thumbnail, unmounting it via entries update -> auto-close falls back to nearest prior sibling (second)
+        const view3 = render(<ActivityCell conversationId="conv-image-view" cell={makeImageCell([first, second, third])} />);
+        await loadGallery(view3.container);
+        const thumbs3 = [...view3.container.querySelectorAll<HTMLButtonElement>("button.activity-cell-image-view-button")];
+        thumbs3[2].focus();
+        fireEvent.click(thumbs3[2]);
+        await screen.findByRole("dialog", { name: "图片预览" });
+        view3.rerender(<ActivityCell conversationId="conv-image-view" cell={makeImageCell([first, second])} />);
+        await waitFor(() => expect(screen.queryByRole("dialog", { name: "图片预览" })).toBeNull());
+        await waitFor(() => expect(document.activeElement).toBe(thumbs3[1]));
+        expect(document.activeElement).not.toBe(document.body);
+        expect(document.activeElement).not.toBe(rootFallback);
+        view3.unmount();
+
+        // Case 4: single thumbnail fails -> no surviving sibling, falls back cleanly to #root
+        const view4 = render(<ActivityCell conversationId="conv-image-view" cell={makeImageCell([first])} />);
+        await loadGallery(view4.container);
+        const thumbs4 = [...view4.container.querySelectorAll<HTMLButtonElement>("button.activity-cell-image-view-button")];
+        thumbs4[0].focus();
+        fireEvent.click(thumbs4[0]);
+        const dialog4 = await screen.findByRole("dialog", { name: "图片预览" });
+        fireEvent.error(dialog4.querySelector("img") as HTMLImageElement);
+        await waitFor(() => expect(screen.queryByRole("dialog", { name: "图片预览" })).toBeNull());
+        await waitFor(() => expect(document.activeElement).toBe(rootFallback));
+        view4.unmount();
+      } finally {
+        rootFallback.remove();
+      }
+    });
+
     it("keeps a user's closed choice across source changes, a late running record, its completion, and a remount", async () => {
       const readingPreferences = new Map<string, unknown>();
       const first = makeImageRecord("first");

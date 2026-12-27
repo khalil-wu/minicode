@@ -158,6 +158,12 @@ export function ImageViewDialog({
     }
   };
 
+  useEffect(() => {
+    if (!viewport) return;
+    viewport.scrollLeft = 0;
+    viewport.scrollTop = 0;
+  }, [occurrenceKey, src, viewport]);
+
   const zoomCommand = useRef<(command: ImagePreviewZoomCommand) => void>(() => {});
   zoomCommand.current = command => {
     if (command.type === "reset-zoom") resetFit();
@@ -224,6 +230,10 @@ export function ImageViewDialog({
   const navigate = (callback: (() => void) | undefined) => {
     if (!callback) return;
     resetInteractions();
+    if (viewport) {
+      viewport.scrollLeft = 0;
+      viewport.scrollTop = 0;
+    }
     callback();
   };
 
