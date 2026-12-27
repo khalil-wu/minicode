@@ -25,9 +25,28 @@ import { ImageEraseLayer } from "../components/image-preview/ImageEraseLayer";
 import { ImageMarkupEditor } from "../components/image-preview/ImageMarkupEditor";
 import { ImagePreviewWorkspace } from "../components/image-preview/ImagePreviewWorkspace";
 import { closeImagePreviewOverlay, openImagePreviewOverlay } from "../components/image-preview/image-preview-state";
+import { codeThemesForVariant } from "../lib/code-themes";
+import { AppearanceThemeSharing } from "../overlays/AppearanceThemeSharing";
+import { AutomationFrequencySection } from "../overlays/AutomationFrequencySection";
+import { BrowserIntegrationTab } from "../overlays/BrowserIntegrationTab";
+import { BrowserPersonalDataSettings } from "../overlays/BrowserPersonalDataSettings";
+import { BrowserUsePermissions } from "../overlays/BrowserUsePermissions";
+import { ClearBrowsingDataDialog } from "../overlays/ClearBrowsingDataDialog";
+import { ConnectionsTab } from "../overlays/ConnectionsTab";
+import { DefaultProviderDeleteDialog } from "../overlays/DefaultProviderDeleteDialog";
+import { SkillDetailsDialog } from "../overlays/SkillDetailsDialog";
+import { SourcePetsTab } from "../overlays/SourcePetsTab";
+import { StorageTab } from "../overlays/StorageTab";
+import { browserUseSettings, embeddedBrowserSettings } from "../../test/browser-settings";
+import { sidebarWidthHost } from "../../test/sidebar-width-host";
 
 const consumerMocks = vi.hoisted(() => ({
   fetchWithTimeout: vi.fn(),
+  sessionId: undefined as string | undefined,
+}));
+
+vi.mock("../hooks/useWebSocket", () => ({
+  getWebSocket: () => (consumerMocks.sessionId ? { sessionId: consumerMocks.sessionId } : undefined),
 }));
 
 vi.mock("mermaid", () => ({
@@ -839,5 +858,514 @@ describe("useWorkbenchFocusGuard consumer overlays", () => {
     expect(writes).toEqual([true, false]);
     expect(chat.inert).toBe(false);
     expect(document.activeElement).toBe(root);
+  });
+});
+
+describe("useWorkbenchFocusGuard Batch 14 overlay consumers", () => {
+  let prevRuntime: typeof window.__MINICODE_RUNTIME__;
+
+  beforeEach(() => {
+    prevRuntime = window.__MINICODE_RUNTIME__;
+    resetOverlayFlags();
+    consumerMocks.fetchWithTimeout.mockReset();
+    consumerMocks.fetchWithTimeout.mockImplementation(async () => new Response(JSON.stringify({}), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }));
+    vi.stubGlobal("matchMedia", () => ({
+      matches: false,
+      addEventListener() {},
+      removeEventListener() {},
+    }));
+    vi.stubGlobal("ResizeObserver", class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      cb(0);
+      return 0;
+    });
+  });
+
+  afterEach(() => {
+    consumerMocks.sessionId = undefined;
+    window.__MINICODE_RUNTIME__ = prevRuntime;
+    cleanup();
+    resetOverlayFlags();
+    document.body.innerHTML = "";
+    vi.unstubAllGlobals();
+  });
+
+  it("guards AppearanceThemeSharing ThemeImportDialog on Escape after chat -> workbench flip", async () => {
+    const { root, chat, textarea } = mountChatFixture();
+    const writes = spyInertWrites(chat);
+    textarea.focus();
+
+    render(
+      <LanguageProvider locale="en-US">
+        <AppearanceThemeSharing
+          variant="light"
+          snapshot={{
+            codeThemeId: codeThemesForVariant("light")[0].id,
+            theme: {
+              accent: "#236abc",
+              accentSource: "custom",
+              contrast: 45,
+              ink: "#123456",
+              opaqueWindows: false,
+              semanticColors: { diffAdded: "#00a240", diffRemoved: "#ba2623", skill: "#924ff7" },
+              surface: "#f3e8d7",
+            },
+          }}
+          onImport={() => true}
+        />
+      </LanguageProvider>,
+    );
+
+    const trigger = screen.getByRole("button", { name: "Import Light theme" });
+    await act(async () => {
+      fireEvent.click(trigger);
+    });
+    const dialog = screen.getByRole("dialog");
+    chat.dataset.inputSurface = "workbench";
+    await act(async () => {
+      fireEvent.keyDown(dialog, { key: "Escape" });
+    });
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(writes).toEqual([true, false]);
+    expect(chat.inert).toBe(false);
+    expect(document.activeElement).toBe(trigger);
+    expect(chat.contains(document.activeElement)).toBe(false);
+  });
+
+  it("guards AutomationFrequencySection AutomationRuleDialog on Escape after chat -> workbench flip", async () => {
+    const { root, chat, textarea } = mountChatFixture();
+    const writes = spyInertWrites(chat);
+    textarea.focus();
+
+    render(
+      <LanguageProvider locale="en-US">
+        <AutomationFrequencySection
+          draft={{ mode: "custom", intervalMinutes: "60", weekdays: ["MO"], time: "09:00", customRrule: "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0" }}
+          custom={{ frequency: "daily", interval: "1", weekdays: ["MO"], month: 1, monthDays: [1], minute: "0", time: "09:00" }}
+          onChange={() => {}}
+          onCustomChange={() => {}}
+          onRuleSave={() => {}}
+        />
+      </LanguageProvider>,
+    );
+
+    const editBtn = screen.getByRole("button", { name: "Edit schedule rule" });
+    await act(async () => {
+      fireEvent.click(editBtn);
+    });
+    const dialog = screen.getByRole("dialog");
+    chat.dataset.inputSurface = "workbench";
+    await act(async () => {
+      fireEvent.keyDown(dialog, { key: "Escape" });
+    });
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(writes).toEqual([true, false]);
+    expect(chat.inert).toBe(false);
+    expect(document.activeElement).toBe(root);
+  });
+
+  it("guards BrowserUsePermissions PermissionDialog on Escape after chat -> workbench flip", async () => {
+    const { root, chat, textarea } = mountChatFixture();
+    const writes = spyInertWrites(chat);
+    textarea.focus();
+
+    render(
+      <LanguageProvider locale="en-US">
+        <BrowserUsePermissions
+          settings={browserUseSettings()}
+          active
+          saving={false}
+          onChange={async () => {}}
+        />
+      </LanguageProvider>,
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Add", exact: true }));
+    });
+    const dialog = screen.getByRole("dialog");
+    chat.dataset.inputSurface = "workbench";
+    await act(async () => {
+      fireEvent.keyDown(dialog, { key: "Escape" });
+    });
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(writes).toEqual([true, false]);
+    expect(chat.inert).toBe(false);
+    expect(document.activeElement).toBe(root);
+  });
+
+  it("guards ClearBrowsingDataDialog on unmount after chat -> workbench flip", () => {
+    const { root, chat, textarea } = mountChatFixture();
+    const writes = spyInertWrites(chat);
+    textarea.focus();
+
+    const view = render(
+      <LanguageProvider locale="en-US">
+        <ClearBrowsingDataDialog
+          initialSummary={{
+            history: { siteCount: 0, firstSite: null },
+            siteData: { siteCount: 0 },
+            cache: { sizeBytes: 0 },
+            downloads: { count: 0 },
+          }}
+          onResult={() => {}}
+        />
+      </LanguageProvider>,
+    );
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    chat.dataset.inputSurface = "workbench";
+    view.unmount();
+
+    expect(writes).toEqual([true, false]);
+    expect(chat.inert).toBe(false);
+    expect(document.activeElement).toBe(root);
+  });
+
+  it("guards DefaultProviderDeleteDialog on unmount after chat -> workbench flip", () => {
+    const { root, chat, textarea } = mountChatFixture();
+    const writes = spyInertWrites(chat);
+    textarea.focus();
+
+    const view = render(
+      <LanguageProvider locale="en-US">
+        <DefaultProviderDeleteDialog
+          target={{
+            profileId: "custom-a",
+            label: "Provider A",
+            provider: "custom",
+            model: "model-a",
+            isCustom: true,
+          }}
+          candidates={[{
+            profileId: "custom-b",
+            label: "Provider B",
+            provider: "custom",
+            model: "model-b",
+          }]}
+          onConfirm={async () => ({ ok: true })}
+          onClose={() => {}}
+        />
+      </LanguageProvider>,
+    );
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    chat.dataset.inputSurface = "workbench";
+    view.unmount();
+
+    expect(writes).toEqual([true, false]);
+    expect(chat.inert).toBe(false);
+    expect(document.activeElement).toBe(root);
+  });
+
+  it("guards SkillDetailsDialog on Escape after chat -> workbench flip", async () => {
+    const { root, chat, textarea } = mountChatFixture();
+    const writes = spyInertWrites(chat);
+    textarea.focus();
+    const onClose = vi.fn();
+    consumerMocks.fetchWithTimeout.mockResolvedValueOnce(new Response(JSON.stringify({
+      content: "# Skill",
+      raw_content: "# Skill",
+    }), { status: 200, headers: { "Content-Type": "application/json" } }));
+
+    const view = render(
+      <LanguageProvider locale="en-US">
+        <SkillDetailsDialog
+          skill={{
+            name: "demo-skill",
+            description: "Demo skill",
+            path: "/work/skills/demo/SKILL.md",
+            enabled: true,
+            source: "project",
+          }}
+          workspaceRoot="/work/repo"
+          pending={false}
+          canOpen={false}
+          canReveal={false}
+          onOpen={() => {}}
+          onReveal={() => {}}
+          onToggle={() => {}}
+          onTry={() => {}}
+          onClose={onClose}
+        />
+      </LanguageProvider>,
+    );
+    await waitFor(() => expect(screen.getByRole("dialog")).toBeTruthy());
+    chat.dataset.inputSurface = "workbench";
+    await act(async () => {
+      fireEvent.keyDown(document, { key: "Escape" });
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    view.unmount();
+
+    expect(writes).toEqual([true, false]);
+    expect(chat.inert).toBe(false);
+    expect(document.activeElement).toBe(root);
+  });
+
+  it("guards BrowserIntegrationTab BrowserProfileImportDialog on Escape after chat -> workbench flip", async () => {
+    const { root, chat, textarea } = mountChatFixture();
+    const writes = spyInertWrites(chat);
+    textarea.focus();
+    useAppStore.setState({ browserSettingsSection: "general" });
+    window.__MINICODE_RUNTIME__ = {
+      desktop: {
+        platformInfo: { isDesktop: true, platform: "darwin" },
+        preferences: sidebarWidthHost,
+        embeddedBrowser: {
+          getSettings: async () => embeddedBrowserSettings(),
+          setSettings: async () => embeddedBrowserSettings(),
+          onSettingsChanged: () => () => {},
+        },
+        browserProfileImport: {
+          isImportAllowed: async () => true,
+          listImportableBrowserProfiles: async () => [],
+          importBrowserProfile: async () => ({}),
+        },
+      } as unknown as NonNullable<typeof window.__MINICODE_RUNTIME__>["desktop"],
+    };
+
+    render(
+      <LanguageProvider locale="en-US">
+        <BrowserIntegrationTab active />
+      </LanguageProvider>,
+    );
+
+    const importBtn = await screen.findByRole("button", { name: /Import…|导入…/ });
+    await act(async () => {
+      fireEvent.click(importBtn);
+    });
+    const dialog = await screen.findByRole("dialog");
+    chat.dataset.inputSurface = "workbench";
+    await act(async () => {
+      fireEvent.keyDown(dialog, { key: "Escape" });
+    });
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(writes).toEqual([true, false]);
+    expect(chat.inert).toBe(false);
+    expect(document.activeElement).toBe(root);
+  });
+
+  it("guards BrowserPersonalDataSettings dialogs (PasswordDetailsDialog and PersonalDataDialog) on Escape", async () => {
+    const { root, chat, textarea } = mountChatFixture();
+    const writes = spyInertWrites(chat);
+    textarea.focus();
+    window.__MINICODE_RUNTIME__ = {
+      desktop: {
+        platformInfo: { isDesktop: true, platform: "darwin" },
+        browserPersonalData: {
+          listPasswords: async () => ({
+            available: true,
+            passwordAutofillEnabled: true,
+            contactAutofillEnabled: true,
+            items: [{ id: "pw-1", origin: "https://example.com", username: "alice", password: "secret", note: "" }],
+          }),
+          listContacts: async () => [],
+        },
+      } as unknown as NonNullable<typeof window.__MINICODE_RUNTIME__>["desktop"],
+    };
+
+    render(
+      <LanguageProvider locale="en-US">
+        <BrowserPersonalDataSettings section="passwords" active breadcrumb={(current) => <span>{current}</span>} />
+      </LanguageProvider>,
+    );
+
+    const addBtn = await screen.findByRole("button", { name: /Add/i });
+    await act(async () => {
+      fireEvent.click(addBtn);
+    });
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    chat.dataset.inputSurface = "workbench";
+    await act(async () => {
+      fireEvent.keyDown(document, { key: "Escape" });
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(writes).toEqual([true, false]);
+    expect(chat.inert).toBe(false);
+    expect(document.activeElement).toBe(addBtn);
+    expect(chat.contains(document.activeElement)).toBe(false);
+  });
+
+  it("guards ConnectionsTab ConnectionEditor and nested ConnectionColorPicker on simultaneous unmount", async () => {
+    const { root, chat, textarea } = mountChatFixture();
+    const writes = spyInertWrites(chat);
+    textarea.focus();
+    useAppStore.setState({ resolvedTheme: "light" });
+    window.__MINICODE_RUNTIME__ = {
+      desktop: {
+        platformInfo: { isDesktop: true, platform: "darwin" },
+        preferences: sidebarWidthHost,
+        connections: {
+          list: async () => [{ id: "host-1", kind: "ssh", displayName: "Build", sshHost: "user@build", status: "disconnected" }],
+          discover: async () => ({ sshAliases: [], wslDistributions: [] }),
+          save: async (c: unknown) => c,
+          saveMany: async (c: unknown[]) => c,
+          connect: async () => {},
+          open: async () => {},
+          remove: async () => {},
+          disconnect: async () => {},
+          logout: async () => {},
+          authStatus: async () => ({}),
+          onChanged: () => () => {},
+        },
+      } as unknown as NonNullable<typeof window.__MINICODE_RUNTIME__>["desktop"],
+    };
+
+    const view = render(
+      <LanguageProvider locale="en-US">
+        <ConnectionsTab active />
+      </LanguageProvider>,
+    );
+
+    await screen.findByText("Build");
+    const addBtn = screen.getByRole("button", { name: "Add" });
+    await act(async () => {
+      fireEvent.click(addBtn);
+    });
+    const manualBtn = await screen.findByRole("button", { name: /Add manually/i });
+    await act(async () => {
+      fireEvent.click(manualBtn);
+    });
+    expect(screen.getAllByRole("dialog").length).toBeGreaterThanOrEqual(1);
+    const colorTrigger = screen.getByRole("button", { name: /color|颜色/i });
+    await act(async () => {
+      fireEvent.click(colorTrigger);
+    });
+    expect(screen.getAllByRole("dialog").length).toBeGreaterThanOrEqual(2);
+
+    chat.dataset.inputSurface = "workbench";
+    view.unmount();
+
+    expect(writes).toEqual([true, false]);
+    expect(chat.inert).toBe(false);
+    expect(document.activeElement).toBe(root);
+  });
+
+  it("guards SourcePetsTab PetCustomizeDialog on Escape after chat -> workbench flip", async () => {
+    const { root, chat, textarea } = mountChatFixture();
+    const writes = spyInertWrites(chat);
+    textarea.focus();
+    const petState = {
+      pets: [{ id: "codex", displayName: "Codex", description: "The original Codex companion.", assetRef: "codex", spriteVersionNumber: 2, updatedAt: 0 }],
+      selectedPetId: "codex",
+      size: 112,
+      miniOpen: false,
+      petVisible: true,
+      petVisibility: "always-visible",
+      openAvatarOverlayShortcut: null,
+      openAvatarOverlayShortcutActive: false,
+      openAvatarOverlayShortcutError: "",
+      petDirectory: "/work/pets",
+      reducedMotion: false,
+      mutedConversationIds: [],
+      activity: { running: false, waiting: false, failed: false, review: false, tasks: [] },
+      issues: [],
+    };
+    window.__MINICODE_RUNTIME__ = {
+      desktop: {
+        pets: {
+          getState: async () => petState,
+          refresh: async () => petState,
+          update: async () => petState,
+          setOpenAvatarOverlayShortcut: async () => petState,
+          toggleMini: async () => petState,
+          openFolder: async () => {},
+          getSprite: async () => "data:image/webp;base64,fixture",
+          onStateChanged: () => () => {},
+        },
+      } as unknown as NonNullable<typeof window.__MINICODE_RUNTIME__>["desktop"],
+    };
+
+    render(
+      <LanguageProvider locale="en-US">
+        <SourcePetsTab onCreatePet={async () => {}} />
+      </LanguageProvider>,
+    );
+
+    const customizeBtn = await screen.findByRole("button", { name: "Customize" });
+    await act(async () => {
+      fireEvent.click(customizeBtn);
+    });
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    chat.dataset.inputSurface = "workbench";
+    await act(async () => {
+      fireEvent.keyDown(document, { key: "Escape" });
+    });
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(writes).toEqual([true, false]);
+    expect(chat.inert).toBe(false);
+    expect(document.activeElement).toBe(root);
+  });
+
+  it("guards StorageTab StorageReviewDialog on Escape after chat -> workbench flip", async () => {
+    const { root, chat, textarea } = mountChatFixture();
+    const writes = spyInertWrites(chat);
+    textarea.focus();
+    consumerMocks.sessionId = "focus-guard-storage-session";
+    useAppStore.setState({ isConnected: true, workingDirectory: "/work/repo" });
+    const storageUsage = {
+      path: "/work/storage",
+      root_bytes: 1024,
+      total_bytes: 1024,
+      cleanup_supported: true,
+      categories: [
+        { name: "chats", bytes: 0 },
+        { name: "subagents", bytes: 0 },
+        { name: "archived", bytes: 1024 },
+      ],
+    };
+    const storageReview = {
+      cutoff: new Date(Date.now() - 90 * 86_400_000).toISOString(),
+      days: 90,
+      archived_only: true,
+      chats: [{ id: "c-old", title: "Old chat", archived: true, bytes: 1024, subagent_count: 0, updated_at: "2020-01-01T00:00:00Z", snapshot: { revision: 1, runs: [], subagents: [] } }],
+      inventory: [{ id: "c-old", title: "Old chat", archived: true, bytes: 1024, subagent_count: 0, updated_at: "2020-01-01T00:00:00Z", snapshot: { revision: 1, runs: [], subagents: [] } }],
+    };
+    const respondStorage = async (url: RequestInfo | URL) => {
+      const pathname = new URL(String(url), "http://localhost:8765").pathname;
+      if (pathname === "/api/settings/storage") {
+        return new Response(JSON.stringify(storageUsage), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (pathname === "/api/settings/storage/review") {
+        return new Response(JSON.stringify(storageReview), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { "Content-Type": "application/json" } });
+    };
+    vi.stubGlobal("fetch", vi.fn(respondStorage));
+    consumerMocks.fetchWithTimeout.mockImplementation(respondStorage);
+
+    render(
+      <LanguageProvider locale="en-US">
+        <StorageTab />
+      </LanguageProvider>,
+    );
+
+    const reviewBtn = await screen.findByRole("button", { name: /Clean up old chats|Review old chats/i });
+    await waitFor(() => expect(reviewBtn).toHaveProperty("disabled", false));
+    await act(async () => {
+      fireEvent.click(reviewBtn);
+    });
+    const dialog = await screen.findByRole("dialog");
+    chat.dataset.inputSurface = "workbench";
+    await act(async () => {
+      fireEvent.keyDown(dialog, { key: "Escape" });
+    });
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(writes).toEqual([true, false]);
+    expect(chat.inert).toBe(false);
+    expect(document.activeElement).toBe(reviewBtn);
+    expect(chat.contains(document.activeElement)).toBe(false);
   });
 });

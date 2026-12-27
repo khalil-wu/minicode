@@ -10,6 +10,7 @@ import { getWebSocket } from "../hooks/useWebSocket";
 import { SelectMenu } from "../components/SelectMenu";
 import { desktop, isDesktop, openManagedSettingsTarget } from "../desktop/runtime";
 import { useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { CheckmarkBold } from "../lib/icons";
 import { ResourceRawCloseIcon } from "../lib/conversation-resource-icons";
 import { dismissToast, pushToast, ToastLoadingIndicator } from "./ToastContainer";
@@ -412,6 +413,7 @@ function StorageReviewDialog({ review, trigger, onClose, onConfirm }: {
   const [confirming, setConfirming] = useState(false);
   const submitted = useRef(false);
   const dialogRef = useFocusTrap(true, trigger);
+  useWorkbenchFocusGuard(true);
   const formRef = useRef<HTMLFormElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const titleId = useId();

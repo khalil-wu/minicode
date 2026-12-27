@@ -9,6 +9,7 @@ import { useI18n } from "../i18n";
 import { SelectMenu } from "../components/SelectMenu";
 import { companionShortcut } from "../pets/companionShortcut";
 import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { PET_SETTINGS } from "./settingsSearch";
 import "./SourcePetsTab.css";
 
@@ -616,6 +617,7 @@ function PetCustomizeDialog({
 }) {
   const { t, formatMessage } = useI18n();
   const focus = useFocusTrap(true);
+  useWorkbenchFocusGuard(true);
   useEscapeKey(onClose, true, focus);
   return createPortal(<div className="settings-pet-customize-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
     <section ref={focus} className="settings-pet-customize-dialog" role="dialog" aria-modal="true" aria-labelledby="pet-customize-title" tabIndex={-1}>

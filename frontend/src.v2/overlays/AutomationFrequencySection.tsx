@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { useI18n, type Translate } from "../i18n";
 import { SelectMenu } from "../components/SelectMenu";
 import { useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import {
   AUTOMATION_WEEKDAYS, parseAutomationRRule,
   type AutomationScheduleDraft, type AutomationScheduleMode, type AutomationWeekday,
@@ -167,6 +168,7 @@ function AutomationRuleDialog({ initialValue, onClose, onSave }: { initialValue:
   const { t: tr } = useI18n();
   const id = useId();
   const ref = useFocusTrap(true);
+  useWorkbenchFocusGuard(true);
   const [value, setValue] = useState(initialValue);
   const valid = Boolean(parseAutomationRRule(value));
   return createPortal(<div className="mc-dialog-backdrop automation-dialog-backdrop" role="presentation" onClick={onClose}>

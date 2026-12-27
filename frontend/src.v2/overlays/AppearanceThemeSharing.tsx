@@ -6,6 +6,7 @@ import { copyText } from "../lib/clipboard";
 import { canImportThemeString, exportThemeString, parseThemeString, type CodeThemeAppearance } from "../lib/theme-sharing";
 import type { AppearanceVariant } from "../lib/appearance-colors";
 import { useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { synchronizeVisibleSpin } from "../components/loading-animation";
 import { GoalLoadingIcon } from "../composer/goal-source-icons";
 import { useI18n } from "../i18n";
@@ -46,6 +47,7 @@ function ThemeImportDialog({ variant, exampleValue, onClose, onSubmit, trigger, 
 }) {
   const { t } = useI18n();
   const dialog = useFocusTrap(true, trigger);
+  useWorkbenchFocusGuard(true);
   const variantLabel = t(variant === "light" ? "浅色" : "深色");
   const valid = canImportThemeString(value, variant);
 

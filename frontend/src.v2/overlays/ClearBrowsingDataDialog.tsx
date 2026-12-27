@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useI18n, type TranslationKey } from "../i18n";
 import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { Download, FileText, History, Image, Settings2, Database } from "../lib/icons";
 import {
   embeddedBrowserClearBrowsingData,
@@ -146,6 +147,7 @@ export function ClearBrowsingDataDialog({
   const titleId = useId();
   const dialogRef = useRef<HTMLFormElement>(null);
   const trapRef = useFocusTrap(true);
+  useWorkbenchFocusGuard(true);
   const summarySeq = useRef(0);
   const initialSummaryConsumed = useRef(Boolean(initialSummary) || initialSummaryFailed);
   const [timeRange, setTimeRange] = useState<BrowserDataTimeRange>("lastHour");

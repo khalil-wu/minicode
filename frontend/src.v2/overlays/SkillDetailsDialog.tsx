@@ -6,6 +6,7 @@ import { SkillIcon } from "../components/SkillIcon";
 import { ContextMenu } from "../components/ContextMenu";
 import { MarkdownRenderer } from "../chat/messages/MarkdownRenderer";
 import { isImeComposingEvent, useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { useI18n } from "../i18n";
 import { desktop } from "../desktop/runtime";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
@@ -56,6 +57,7 @@ export function SkillDetailsDialog({ skill, workspaceRoot, pending, readOnly = f
   const titleId = useId();
   const descriptionId = useId();
   const dialog = useFocusTrap(true);
+  useWorkbenchFocusGuard(true);
   const [detail, setDetail] = useState<SkillDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");

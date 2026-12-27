@@ -19,6 +19,7 @@ import {
   type BookmarksBarVisibility,
 } from "../panels/browserBookmarks";
 import { useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import "./BrowserIntegrationTab.css";
 import { BrowserPersonalDataSettings } from "./BrowserPersonalDataSettings";
 import { BrowserUsePermissions } from "./BrowserUsePermissions";
@@ -260,6 +261,7 @@ function BrowserProfileImportDialog({ onClose }: { onClose: () => void }) {
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState("");
   const dialog = useFocusTrap(true);
+  useWorkbenchFocusGuard(true);
   useEffect(() => {
     let mounted = true;
     const bridge = desktop()!.browserProfileImport;

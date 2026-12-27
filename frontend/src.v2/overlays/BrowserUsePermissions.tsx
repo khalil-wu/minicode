@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { SelectMenu } from "../components/SelectMenu";
 import { embeddedBrowserValidateUseOrigin, type BrowserUsePermissionValue, type BrowserUseResource, type BrowserUseSettings, type BrowserUseSettingsMutation, type BrowserUseSitePermissionValue } from "../desktop/runtime";
 import { isImeComposingEvent, useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { useI18n, type Translate } from "../i18n";
 import { ChevronLeft, ChevronRight, CircleAlert, LockKeyhole, Plus, Trash2, X } from "../lib/icons";
 import { useAppStore } from "../stores";
@@ -182,6 +183,7 @@ function PermissionsMatrix({ settings, saving, onChange, onRemove }: { settings:
 function PermissionDialog({ title, description, saving, onClose, children }: { title: string; description: string; saving: boolean; onClose: () => void; children: ReactNode }) {
   const { t } = useI18n();
   const trap = useFocusTrap(true);
+  useWorkbenchFocusGuard(true);
   return createPortal(<div className="settings-browser-import-backdrop" onClick={() => { if (!saving) onClose(); }}><div ref={trap} role="dialog" aria-modal="true" aria-labelledby="browser-site-permission-title" aria-describedby="browser-site-permission-description" tabIndex={-1} className="settings-browser-import-dialog settings-browser-permission-dialog" onClick={event => event.stopPropagation()} onKeyDown={event => {
     if (isImeComposingEvent(event)) return;
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (!saving) onClose(); }

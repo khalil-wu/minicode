@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { cleanup, render } from "@testing-library/react";
-import { useEffect, useLayoutEffect } from "react";
+import { StrictMode, useEffect, useLayoutEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import { useSpotlightStore } from "../overlays/spotlight-store";
@@ -245,5 +245,293 @@ describe("useWorkbenchFocusGuard", () => {
     expect(writes).toEqual([true]);
     expect(chat.inert).toBe(true);
     expect(chat.hidden).toBe(true);
+  });
+
+  it("keeps #workbench-main-chat inert across simultaneous nested unmount until the inner focus trap cleanup completes", () => {
+    const { root, chat, textarea } = mountChatFixture("chat", false);
+    const writes = spyInertWrites(chat);
+    textarea.focus();
+
+    const events: string[] = [];
+    const inertAtPoint: Record<string, boolean> = {};
+
+    function ChildDialog({ open }: { open: boolean }) {
+      const ref = useFocusTrap(open);
+      useWorkbenchFocusGuard(open);
+
+      useEffect(() => {
+        if (!open) return;
+        return () => {
+          events.push("child-passive-after-guard");
+          inertAtPoint.childAfterGuard = chat.inert;
+        };
+      }, [open]);
+
+      if (!open) return null;
+      return (
+        <div ref={ref} tabIndex={-1} data-testid="child-dialog">
+          <button type="button">Child action</button>
+        </div>
+      );
+    }
+
+    function ParentDialog({ open }: { open: boolean }) {
+      const ref = useFocusTrap(open);
+      useWorkbenchFocusGuard(open);
+
+      useEffect(() => {
+        if (!open) return;
+        return () => {
+          events.push("parent-passive-after-guard");
+          inertAtPoint.parentAfterGuard = chat.inert;
+        };
+      }, [open]);
+
+      if (!open) return null;
+      return (
+        <div ref={ref} tabIndex={-1} data-testid="parent-dialog">
+          <button type="button">Parent action</button>
+          <ChildDialog open={open} />
+        </div>
+      );
+    }
+
+    const view = render(<ParentDialog open />);
+    chat.dataset.inputSurface = "workbench";
+    view.unmount();
+
+    expect(events).toEqual(["parent-passive-after-guard", "child-passive-after-guard"]);
+    expect(inertAtPoint.parentAfterGuard).toBe(true);
+    expect(inertAtPoint.childAfterGuard).toBe(false);
+    expect(writes).toEqual([true, false]);
+    expect(chat.inert).toBe(false);
+    expect(document.activeElement).toBe(root);
+    expect(chat.contains(document.activeElement)).toBe(false);
+  });
+
+  it("protects nested child focus trap when both parent and child rerender open=false simultaneously", () => {
+    const { root, chat, textarea } = mountChatFixture("chat", false);
+    const writes = spyInertWrites(chat);
+    textarea.focus();
+
+    let inertAfterParentGuard: boolean | undefined;
+    let inertAfterChildGuard: boolean | undefined;
+
+    function NestedPair({ open }: { open: boolean }) {
+      return (
+        <>
+          <OverlayHarness
+            open={open}
+            onPassiveCleanupAfterGuard={() => {
+              inertAfterParentGuard = chat.inert;
+            }}
+          />
+          <OverlayHarness
+            open={open}
+            onPassiveCleanupAfterGuard={() => {
+              inertAfterChildGuard = chat.inert;
+            }}
+          />
+        </>
+      );
+    }
+
+    const view = render(<NestedPair open />);
+    chat.dataset.inputSurface = "workbench";
+    view.rerender(<NestedPair open={false} />);
+
+    expect(inertAfterParentGuard).toBe(true);
+    expect(inertAfterChildGuard).toBe(false);
+    expect(writes).toEqual([true, false]);
+    expect(chat.inert).toBe(false);
+    expect(document.activeElement).toBe(root);
+  });
+
+  it("keeps #workbench-main-chat inert on nested simultaneous unmount when another tracked overlay remains open", () => {
+    const { chat, textarea } = mountChatFixture("chat", false);
+    const writes = spyInertWrites(chat);
+    textarea.focus();
+
+    const view = render(
+      <>
+        <OverlayHarness open />
+        <OverlayHarness open />
+      </>,
+    );
+    chat.dataset.inputSurface = "workbench";
+    useAppStore.setState({ commandPaletteOpen: true });
+    view.unmount();
+
+    expect(writes).toEqual([true]);
+    expect(chat.inert).toBe(true);
+  });
+
+  it("does not clobber externally inerted #workbench-main-chat on nested simultaneous unmount", () => {
+    const { chat } = mountChatFixture("workbench", true);
+    const writes = spyInertWrites(chat);
+
+    const view = render(
+      <>
+        <OverlayHarness open />
+        <OverlayHarness open />
+      </>,
+    );
+    view.unmount();
+
+    expect(writes).toEqual([]);
+    expect(chat.inert).toBe(true);
+  });
+
+  it("handles sequential child-then-parent close independently without leaking ref-count", () => {
+    const { root, chat, textarea } = mountChatFixture("chat", false);
+    const writes = spyInertWrites(chat);
+    textarea.focus();
+
+    const view = render(
+      <>
+        <OverlayHarness open />
+        <OverlayHarness open />
+      </>,
+    );
+
+    chat.dataset.inputSurface = "workbench";
+    view.rerender(
+      <>
+        <OverlayHarness open />
+        <OverlayHarness open={false} />
+      </>,
+    );
+    expect(writes).toEqual([true, false]);
+    expect(chat.inert).toBe(false);
+    // Parent trap is still open, so focus restores to the remaining trap rather than root.
+    expect(chat.contains(document.activeElement)).toBe(false);
+    expect(document.activeElement).not.toBe(root);
+    expect(document.activeElement?.closest('[data-testid="overlay-dialog"]')).toBeTruthy();
+
+    view.rerender(
+      <>
+        <OverlayHarness open={false} />
+        <OverlayHarness open={false} />
+      </>,
+    );
+    expect(writes).toEqual([true, false, true, false]);
+    expect(chat.inert).toBe(false);
+    expect(document.activeElement).toBe(root);
+  });
+
+  it("stays balanced across React StrictMode double-invocation and subsequent nested unmount", () => {
+    const { root, chat, textarea } = mountChatFixture("chat", false);
+    const writes = spyInertWrites(chat);
+    textarea.focus();
+
+    let inertAfterParentGuard: boolean | undefined;
+    let inertAfterChildGuard: boolean | undefined;
+
+    const view = render(
+      <StrictMode>
+        <OverlayHarness
+          open
+          onPassiveCleanupAfterGuard={() => {
+            inertAfterParentGuard = chat.inert;
+          }}
+        />
+        <OverlayHarness
+          open
+          onPassiveCleanupAfterGuard={() => {
+            inertAfterChildGuard = chat.inert;
+          }}
+        />
+      </StrictMode>,
+    );
+
+    expect(chat.inert).toBe(false);
+    expect(writes).toEqual([]);
+
+    chat.dataset.inputSurface = "workbench";
+    view.unmount();
+
+    expect(inertAfterParentGuard).toBe(true);
+    expect(inertAfterChildGuard).toBe(false);
+    expect(writes).toEqual([true, false]);
+    expect(chat.inert).toBe(false);
+    expect(document.activeElement).toBe(root);
+  });
+
+  it("stays balanced across StrictMode mount when inputSurface is already workbench", () => {
+    const { root, chat } = mountChatFixture("workbench", false);
+    const writes = spyInertWrites(chat);
+
+    const view = render(
+      <StrictMode>
+        <OverlayHarness open />
+      </StrictMode>,
+    );
+
+    // StrictMode runs simulated unmount/remount on mount: [true, false], leaving chat un-inerted.
+    expect(chat.inert).toBe(false);
+    expect(writes).toEqual([true, false]);
+
+    view.unmount();
+    expect(writes).toEqual([true, false, true, false]);
+    expect(chat.inert).toBe(false);
+    expect(document.activeElement).toBe(root);
+  });
+
+  it("does not double-increment or leak ref-count across chat -> workbench re-open cycles", () => {
+    const { root, chat, textarea } = mountChatFixture("chat", false);
+    const writes = spyInertWrites(chat);
+    textarea.focus();
+
+    const view = render(<OverlayHarness open />);
+    // Close while chat owns input (no acquire).
+    view.rerender(<OverlayHarness open={false} />);
+    expect(writes).toEqual([]);
+
+    // Re-open, flip to workbench, close.
+    view.rerender(<OverlayHarness open />);
+    chat.dataset.inputSurface = "workbench";
+    view.rerender(<OverlayHarness open={false} />);
+    expect(writes).toEqual([true, false]);
+    expect(chat.inert).toBe(false);
+    expect(document.activeElement).toBe(root);
+
+    // Re-open again and unmount while still workbench.
+    view.rerender(<OverlayHarness open />);
+    view.unmount();
+    expect(writes).toEqual([true, false, true, false]);
+    expect(chat.inert).toBe(false);
+    expect(document.activeElement).toBe(root);
+  });
+
+  it("cleans up the ref-count entry when chat is disconnected on nested unmount so later dialogs respect existing inert state", () => {
+    const { chat, textarea } = mountChatFixture("chat", false);
+    const writes = spyInertWrites(chat);
+    textarea.focus();
+
+    const view = render(
+      <>
+        <OverlayHarness
+          open
+          onLayoutCleanupAfterGuard={() => {
+            chat.remove();
+          }}
+        />
+        <OverlayHarness open />
+      </>,
+    );
+
+    chat.dataset.inputSurface = "workbench";
+    view.unmount();
+
+    expect(writes).toEqual([true]);
+    expect(chat.inert).toBe(true);
+
+    // Re-attaching the still-inert element must be treated as externally inert (count === 0).
+    document.body.appendChild(chat);
+    const nextView = render(<OverlayHarness open />);
+    nextView.unmount();
+
+    expect(writes).toEqual([true]);
+    expect(chat.inert).toBe(true);
   });
 });
