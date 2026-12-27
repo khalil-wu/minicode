@@ -82,12 +82,6 @@
 }
 .personalization-editor-actions { display: flex; align-items: center; gap: 8px; }
 .personalization-instructions-toolbar button { -webkit-app-region: no-drag; }
-.personalization-instructions-toolbar .settings-action-button,
-.personalization-tab .settings-action-button,
-.personalization-load-error .settings-action-button {
-  border-radius: var(--radius-lg);
-  corner-shape: round;
-}
 .personalization-editor-actions [data-loading-indicator] { display: inline-flex; line-height: 0; }
 .personalization-back {
   display: inline-flex;
