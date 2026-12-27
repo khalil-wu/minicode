@@ -4724,6 +4724,10 @@ test("W8: will-navigate allows cross-origin subframe navigation, will-download c
   tabWc.emit("will-navigate", { isMainFrame: true, url: "https://tracker.other.example/", preventDefault() { mainPrevented = true; } }, "https://tracker.other.example/");
   assert.equal(mainPrevented, true, "unactivated cross-site main-frame redirect must still be blocked");
 
+  let legacyMissingMainFramePrevented = false;
+  tabWc.emit("will-navigate", { url: "https://tracker.other.example/", preventDefault() { legacyMissingMainFramePrevented = true; } }, "https://tracker.other.example/");
+  assert.equal(legacyMissingMainFramePrevented, false, "will-navigate without event.isMainFrame must not be treated as main frame");
+
   // Trigger context-menu -> Open link in new window and verify popup's setWindowOpenHandler guards
   tabWc.emit("context-menu", {}, { linkURL: "https://popup.example.com/" });
   const openWinItem = Array.isArray(lastContextMenuTemplate)

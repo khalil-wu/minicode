@@ -111,4 +111,25 @@ describe("FileViewerCsvPreview", () => {
     expect(readColumnValues(1)).toEqual(["Apple", "", "Banana"]);
     expect(readColumnValues(3)).toEqual(["1", "", "2"]);
   });
+
+  it("falls back to Column N in the view layer for leading all-empty header rows and keeps whitespace headers verbatim", () => {
+    const csv = ["", "name,score", "Bob,10"].join("\n");
+    render(<FileViewerCsvPreview content={csv} delimiter="," onShowRaw={vi.fn()} />);
+
+    expect(screen.getByRole("button", { name: "Sort by Column 1" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Sort by Column 2" })).toBeTruthy();
+    expect(readColumnValues(1)).toEqual(["name", "Bob"]);
+    expect(readColumnValues(2)).toEqual(["score", "10"]);
+  });
+
+  it("sorts text using invariant en-US accent-sensitive collation", () => {
+    const csv = ["word", "z", "café", "cafe", "f", "ä", "é"].join("\n");
+    render(<FileViewerCsvPreview content={csv} delimiter="," onShowRaw={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Sort by word" }));
+    expect(readColumnValues(1)).toEqual(["ä", "cafe", "café", "é", "f", "z"]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Sort by word" }));
+    expect(readColumnValues(1)).toEqual(["z", "f", "é", "café", "cafe", "ä"]);
+  });
 });

@@ -101,13 +101,9 @@ export function parseDelimitedTable(content: string, delimiter: "," | "\t" = ","
   const records = parseDelimitedRecords(content, delimiter);
   if (records.length === 0) return { headers: [], rows: [] };
   const columnCount = records.reduce((max, rec) => Math.max(max, rec.length), 0);
-  // Preserve leading/intermediate all-empty rows and raw non-empty header text
-  // to align with host/client delimited import; keep `Column N` fallback only for
-  // truly empty header cells so FileViewerCsvPreview retains non-empty sort labels.
-  const headers = Array.from({ length: columnCount }, (_, idx) => {
-    const raw = records[0][idx] ?? "";
-    return raw.length > 0 ? raw : `Column ${idx + 1}`;
-  });
+  // Preserve leading/intermediate all-empty rows and raw header text (including empty cells)
+  // to align with host/client delimited import; view layers apply display fallbacks such as `Column N`.
+  const headers = Array.from({ length: columnCount }, (_, idx) => records[0][idx] ?? "");
   const rows = records.slice(1).map((rec) =>
     Array.from({ length: columnCount }, (_, idx) => rec[idx] ?? ""),
   );

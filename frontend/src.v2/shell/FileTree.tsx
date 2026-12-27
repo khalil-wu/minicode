@@ -1482,7 +1482,7 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
       }
     } catch (err) {
       pushToast(`${tr("创建失败")}: ${err instanceof Error ? err.message : String(err)}`, "error", 4000);
-      inlineCreateInputRef.current?.focus();
+      if (!hasActiveFocusTrap()) inlineCreateInputRef.current?.focus();
     } finally {
       submittingCreateRef.current = false;
     }

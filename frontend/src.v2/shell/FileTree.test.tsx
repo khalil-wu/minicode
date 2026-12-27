@@ -840,4 +840,65 @@ describe("FileTree directory request ownership", () => {
       cancelRafSpy.mockRestore();
     }
   });
+
+  it("does not steal focus from an active focus trap when inline-create fails", async () => {
+    const createRequest = deferred<void>();
+    mocks.writeWorkspaceFile.mockReturnValue(createRequest.promise);
+    mocks.listWorkspaceTree.mockResolvedValue({
+      name: "workspace-a",
+      path: ".",
+      is_dir: true,
+      children: [{ name: "alpha.ts", path: "alpha.ts", is_dir: false }],
+    });
+
+    function TrapOverlay() {
+      const ref = useFocusTrap<HTMLDivElement>(true);
+      return (
+        <div ref={ref} role="dialog" aria-modal="true" aria-label="Trap">
+          <button type="button">Trap action</button>
+        </div>
+      );
+    }
+
+    const { rerender } = render(
+      <>
+        <FileTree />
+      </>,
+    );
+    const alpha = await screen.findByRole("treeitem", { name: "alpha.ts" });
+    fireEvent.keyDown(alpha, { key: "n", altKey: true });
+    const createInput = await screen.findByRole("textbox", { name: "新建文件" });
+    fireEvent.change(createInput, { target: { value: "fail.ts" } });
+    fireEvent.keyDown(createInput, { key: "Enter" });
+    await waitFor(() => expect(mocks.writeWorkspaceFile).toHaveBeenCalledTimes(1));
+
+    // Activate a focus trap before writeWorkspaceFile rejects
+    rerender(
+      <>
+        <FileTree />
+        <TrapOverlay />
+      </>,
+    );
+    const trapBtn = screen.getByRole("button", { name: "Trap action" });
+    trapBtn.focus();
+
+    await act(async () => {
+      createRequest.reject(new Error("disk error"));
+      await createRequest.promise.catch(() => {});
+    });
+
+    expect(document.activeElement).toBe(trapBtn);
+    expect(document.activeElement).not.toBe(createInput);
+
+    // Without an active focus trap, failure restores focus to the inline-create input
+    rerender(
+      <>
+        <FileTree />
+      </>,
+    );
+    mocks.writeWorkspaceFile.mockRejectedValueOnce(new Error("disk error again"));
+    fireEvent.keyDown(createInput, { key: "Enter" });
+    await waitFor(() => expect(mocks.writeWorkspaceFile).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(document.activeElement).toBe(createInput));
+  });
 });

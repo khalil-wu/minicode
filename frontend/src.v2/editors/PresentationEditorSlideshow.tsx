@@ -68,9 +68,18 @@ export function PresentationEditorSlideshow({
   }, [fullscreen]);
 
   useEffect(() => {
+    const handleComposingEscapeCapture = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && isImeComposingEvent(event)) {
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+      }
+    };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (isImeComposingEvent(event)) {
-        if (event.key === "Escape") event.stopPropagation();
+        if (event.key === "Escape") {
+          event.stopPropagation();
+          event.stopImmediatePropagation();
+        }
         return;
       }
       if (event.defaultPrevented) return;
@@ -110,8 +119,12 @@ export function PresentationEditorSlideshow({
         if (totalSlides > 0) onStep(totalSlides - 1);
       }
     };
+    window.addEventListener("keydown", handleComposingEscapeCapture, true);
     window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleComposingEscapeCapture, true);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
   }, [boundedIndex, totalSlides, onStep, onClose]);
 
   return (

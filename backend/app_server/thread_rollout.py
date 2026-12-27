@@ -53,9 +53,14 @@ def session_source(
             if upstream is None or session_source_kind(upstream) != "subAgentThreadSpawn":
                 break
             ancestor = upstream.parent_conversation_id
+        raw_nickname = getattr(row, "agent_nickname", None)
+        raw_role = getattr(row, "agent_role", None)
+        agent_nickname = raw_nickname if isinstance(raw_nickname, str) and raw_nickname else None
+        agent_role = raw_role if isinstance(raw_role, str) and raw_role else None
+        # codex-rs app-server/src/request_processors/thread_summary.rs:138-163.
         detail = {"thread_spawn": {
             "parent_thread_id": parent, "depth": len(seen) - 1,
-            "agent_path": None, "agent_nickname": None, "agent_role": None,
+            "agent_path": None, "agent_nickname": agent_nickname, "agent_role": agent_role,
         }}
     elif kind == "subAgentOther":
         detail = {"other": row.thread_source}

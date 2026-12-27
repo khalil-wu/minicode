@@ -121,10 +121,30 @@ test("sandbox-services enforces MCP egress gating by permissionDeclarations and 
   assert.equal(services.mcpAppSandbox.setPermissionDeclarations(owner.id, mcp.id, {
     "loopback-network": true,
     "local-network": true,
-    allowedOrigins: ["https://api.allowed.test", "http://127.0.0.1:8799", "http://192.168.1.25"],
+    allowedOrigins: [
+      "https://api.allowed.test",
+      "http://127.0.0.1:8799",
+      "http://192.168.1.25",
+      "http://169.254.169.254",
+      "http://[::ffff:169.254.169.254]",
+      "http://192.0.0.1",
+      "http://198.18.0.1",
+      "http://203.0.113.1",
+      "http://224.0.0.1",
+    ],
   }), true);
   assert.deepEqual(check("http://127.0.0.1:8799/api/ok"), { cancel: false });
   assert.deepEqual(check("http://192.168.1.25/ok"), { cancel: false });
+  for (const blocked of [
+    "http://169.254.169.254/latest/meta-data",
+    "http://[::ffff:169.254.169.254]/latest/meta-data",
+    "http://192.0.0.1/api",
+    "http://198.18.0.1/api",
+    "http://203.0.113.1/api",
+    "http://224.0.0.1/api",
+  ]) {
+    assert.deepEqual(check(blocked), { cancel: true }, `MCP app must always block ${blocked}`);
+  }
   assert.deepEqual(check("https://evil.example/still-blocked"), { cancel: true });
 
   // End-to-end IPC + preload wiring for prepare options, setPermissionDeclarations, getDiagnostics, navigation & shortcut
@@ -2282,18 +2302,37 @@ test("visualization onBeforeRequest and subframe navigation allow private LAN on
   assert.equal(ordinary.isSubframeBlocked("will-frame-navigate", "http://192.168.1.50/embed"), true);
   assert.equal(ordinary.isSubframeBlocked("will-redirect", "http://192.168.1.50/redir"), true);
 
-  // Opt-in local-network-visualization-* allows private LAN hosts only (still blocking loopback and managed-blocked hosts).
+  // Opt-in local-network-visualization-* allows private LAN hosts only (still blocking loopback, metadata, reserved, and managed-blocked hosts).
   assert.deepEqual(localNet.checkReq("http://192.168.1.50/api"), { cancel: false });
+  assert.deepEqual(localNet.checkReq("http://192.168.1.10/api"), { cancel: false });
+  assert.deepEqual(localNet.checkReq("http://10.0.0.5/api"), { cancel: false });
+  assert.deepEqual(localNet.checkReq("http://100.64.0.5/api"), { cancel: false });
+  assert.deepEqual(localNet.checkReq("http://172.16.0.12/api"), { cancel: false });
+  assert.deepEqual(localNet.checkReq("http://[::ffff:192.168.1.10]/api"), { cancel: false });
   assert.deepEqual(localNet.checkReq("ws://192.168.1.50/ws", "webSocket"), { cancel: false });
   assert.deepEqual(localNet.checkReq("http://printer.local/status"), { cancel: false });
   assert.equal(localNet.isSubframeBlocked("will-frame-navigate", "http://192.168.1.50/embed"), false);
+  assert.equal(localNet.isSubframeBlocked("will-frame-navigate", "http://192.168.1.10/embed"), false);
+  assert.equal(localNet.isSubframeBlocked("will-frame-navigate", "http://10.0.0.5/embed"), false);
   assert.equal(localNet.isSubframeBlocked("will-redirect", "http://192.168.1.50/redir"), false);
 
   for (const blockedUrl of [
     "http://127.0.0.1:8000/api",
+    "http://0.0.0.0:8000/api",
     "http://[::1]:8000/api",
     "http://[::ffff:127.0.0.1]:8000/api",
     "http://localhost:3000/api",
+    "http://169.254.169.254/latest/meta-data",
+    "http://[::ffff:169.254.169.254]/latest/meta-data",
+    "http://192.0.0.1/api",
+    "http://192.0.2.1/api",
+    "http://198.18.0.1/api",
+    "http://198.19.0.1/api",
+    "http://198.51.100.1/api",
+    "http://203.0.113.1/api",
+    "http://224.0.0.1/api",
+    "http://[ff02::1]/api",
+    "http://[2001:db8::1]/api",
     "http://blocked.local/api",
     "http://192.168.1.99/admin",
   ]) {
@@ -2301,6 +2340,12 @@ test("visualization onBeforeRequest and subframe navigation allow private LAN on
   }
   assert.equal(localNet.isSubframeBlocked("will-frame-navigate", "http://127.0.0.1:8000/embed"), true);
   assert.equal(localNet.isSubframeBlocked("will-redirect", "http://127.0.0.1:8000/redir"), true);
+  assert.equal(localNet.isSubframeBlocked("will-frame-navigate", "http://169.254.169.254/latest/meta-data"), true);
+  assert.equal(localNet.isSubframeBlocked("will-redirect", "http://[::ffff:169.254.169.254]/latest/meta-data"), true);
+  assert.equal(localNet.isSubframeBlocked("will-frame-navigate", "http://192.0.0.1/embed"), true);
+  assert.equal(localNet.isSubframeBlocked("will-frame-navigate", "http://198.18.0.1/embed"), true);
+  assert.equal(localNet.isSubframeBlocked("will-frame-navigate", "http://203.0.113.1/embed"), true);
+  assert.equal(localNet.isSubframeBlocked("will-frame-navigate", "http://224.0.0.1/embed"), true);
   assert.equal(localNet.isSubframeBlocked("will-frame-navigate", "http://blocked.local/embed"), true);
 
   // Unbound guest webContentsId on a local-network-visualization-* partition is denied.

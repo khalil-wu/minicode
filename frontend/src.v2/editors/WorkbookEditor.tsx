@@ -36,7 +36,7 @@ import {
   SUPPORTED_ARTIFACT_CHART_TYPES,
   type ArtifactSourceFormat,
 } from "../lib/artifact-session-client";
-import { isImeComposingEvent, useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
+import { hasActiveFocusTrap, isImeComposingEvent, useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
 import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { saveBlobFile } from "../lib/save-blob";
 import { showConfirm } from "../overlays/DialogService";
@@ -163,6 +163,28 @@ export function WorkbookEditor({
   // The default title belongs to the document. Translating the UI must not reopen it.
   const [untitledName] = useState(isEn ? "Untitled Workbook" : "未命名工作簿");
   const dialogRef = useFocusTrap(true);
+  // WorkbookEditor owns a modal focus trap itself, so check whether another
+  // focus trap/modal is active or holds focus before reclaiming focus inside rAF.
+  const hasExternalFocusTrap = useCallback((): boolean => {
+    if (!hasActiveFocusTrap()) return false;
+    const dialog = dialogRef.current;
+    if (!dialog) return true;
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active !== document.body && !dialog.contains(active)) {
+      return true;
+    }
+    const modals = document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]');
+    for (const modal of modals) {
+      if (modal !== dialog && !modal.contains(dialog)) return true;
+    }
+    return false;
+  }, [dialogRef]);
+  const focusInlineInput = useCallback(() => {
+    requestAnimationFrame(() => {
+      if (hasExternalFocusTrap()) return;
+      inlineInputRef.current?.focus();
+    });
+  }, [hasExternalFocusTrap]);
   useWorkbenchFocusGuard(true);
   const handleCloseRef = useRef<() => Promise<void>>(async () => {});
   useEscapeKey(() => { void handleCloseRef.current(); }, true, dialogRef);
@@ -646,14 +668,14 @@ export function WorkbookEditor({
     if (event.key === "F2") {
       event.preventDefault();
       setInlineEdit({ ref: selectedCell, value: cellInput });
-      requestAnimationFrame(() => inlineInputRef.current?.focus());
+      focusInlineInput();
       return;
     }
 
     if (!mod && !event.altKey && event.key.length === 1) {
       event.preventDefault();
       setInlineEdit({ ref: selectedCell, value: event.key });
-      requestAnimationFrame(() => inlineInputRef.current?.focus());
+      focusInlineInput();
     }
   };
 
@@ -1162,7 +1184,7 @@ export function WorkbookEditor({
                             onDoubleClick={() => {
                               const currentRaw = cell?.formula ?? getExactNumericText(cell) ?? (cell?.value != null ? String(cell.value) : "");
                               setInlineEdit({ ref, value: currentRaw });
-                              requestAnimationFrame(() => inlineInputRef.current?.focus());
+                              focusInlineInput();
                             }}
                           >
                             {isEditingThis ? (

@@ -950,6 +950,10 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
             } else {
               pos = savePos;
               const argRes = evalRuntimeRight(() => parseComparison(d + 1, true));
+              if (argRes.err !== null) {
+                pos = savePos;
+                validateComparisonSyntax(d + 1);
+              }
               if (isAggregate) {
                 if (argRes.err !== null) {
                   if (firstErr === null) firstErr = argRes.err;
@@ -990,6 +994,10 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
               }
             } else {
               const argRes = evalRuntimeRight(() => parseComparison(d + 1, true));
+              if (argRes.err !== null) {
+                pos = savePos;
+                validateComparisonSyntax(d + 1);
+              }
               if (isAggregate) {
                 if (argRes.err !== null) {
                   if (firstErr === null) firstErr = argRes.err;

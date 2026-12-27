@@ -3119,5 +3119,18 @@
   "scheduled.landing.example.email.prompt": "帮我设置邮件监控，标记需要我关注的邮件。在安排定时任务之前，先问我要监控哪个收件箱或哪些发件人的邮件、哪些邮件算重要，以及多久检查一次。如有需要，帮我连接电子邮箱。",
   "scheduled.landing.example.flights.title": "为旅行搜索航班",
   "scheduled.landing.example.flights.description": "为即将启程的旅行寻找最划算的机票。",
-  "scheduled.landing.example.flights.prompt": "帮我为即将到来的旅行设置机票价格监测。请询问我的出发地、目的地、出行日期、预算，以及查询频率。找到符合条件的航班时通知我。"
+  "scheduled.landing.example.flights.prompt": "帮我为即将到来的旅行设置机票价格监测。请询问我的出发地、目的地、出行日期、预算，以及查询频率。找到符合条件的航班时通知我。",
+  "配置新聊天的权限、网页访问和智能体回复": "配置新聊天的权限、网页访问和智能体回复",
+  "管理 MiniCode 如何使用你电脑上的其他应用程序": "管理 MiniCode 如何使用你电脑上的其他应用程序",
+  "通过配置和已启用的插件管理生命周期钩子。": "通过配置和已启用的插件管理生命周期钩子。",
+  "选择 MiniCode 如何审查你的代码仓库中的变更": "选择 MiniCode 如何审查你的代码仓库中的变更",
+  "本地环境用于指导 MiniCode 如何为项目设置工作树。": "本地环境用于指导 MiniCode 如何为项目设置工作树。",
+  "选择设置主机": "选择设置主机",
+  "全部设置（本地）": "全部设置（本地）",
+  "扩展设置 · {toolName}": "扩展设置 · {toolName}",
+  "当前正在编辑远程主机：{hostName}": "当前正在编辑远程主机：{hostName}",
+  "当前正在编辑本地主机设置": "当前正在编辑本地主机设置",
+  "切回本地": "切回本地",
+  "切回 {hostName}": "切回 {hostName}",
+  "管理 {server}/{toolName} 的 Schema 扩展配置。": "管理 {server}/{toolName} 的 Schema 扩展配置。"
 }

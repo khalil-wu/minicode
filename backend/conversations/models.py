@@ -223,6 +223,10 @@ class ConversationSummary:
     history_base: dict[str, Any] | None = None
     merged_into_conversation_id: str = ""
     merged_at: str = ""
+    cli_version: str = ""
+    originator: str = ""
+    agent_nickname: str = ""
+    agent_role: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -307,6 +311,10 @@ class ConversationSummary:
             history_base=normalize_history_base(payload.get("history_base")),
             merged_into_conversation_id=str(payload.get("merged_into_conversation_id") or ""),
             merged_at=str(payload.get("merged_at") or ""),
+            cli_version=str(payload.get("cli_version") or ""),
+            originator=str(payload.get("originator") or ""),
+            agent_nickname=str(payload.get("agent_nickname") or ""),
+            agent_role=str(payload.get("agent_role") or ""),
         )
 
 
@@ -373,6 +381,10 @@ class ConversationRecord:
     history_base: dict[str, Any] | None = None
     merged_into_conversation_id: str = ""
     merged_at: str = ""
+    cli_version: str = ""
+    originator: str = ""
+    agent_nickname: str = ""
+    agent_role: str = ""
 
     def to_summary(self) -> ConversationSummary:
         return ConversationSummary(
@@ -435,6 +447,10 @@ class ConversationRecord:
             history_base=deepcopy(self.history_base) if isinstance(self.history_base, dict) else None,
             merged_into_conversation_id=self.merged_into_conversation_id,
             merged_at=self.merged_at,
+            cli_version=self.cli_version,
+            originator=self.originator,
+            agent_nickname=self.agent_nickname,
+            agent_role=self.agent_role,
         )
 
     def to_meta_dict(self) -> dict[str, Any]:
@@ -547,4 +563,8 @@ class ConversationRecord:
             history_base=normalize_history_base(payload.get("history_base")),
             merged_into_conversation_id=str(payload.get("merged_into_conversation_id") or ""),
             merged_at=str(payload.get("merged_at") or ""),
+            cli_version=str(payload.get("cli_version") or ""),
+            originator=str(payload.get("originator") or ""),
+            agent_nickname=str(payload.get("agent_nickname") or ""),
+            agent_role=str(payload.get("agent_role") or ""),
         )

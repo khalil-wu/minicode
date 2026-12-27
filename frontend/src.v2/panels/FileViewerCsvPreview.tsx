@@ -4,6 +4,7 @@ import { useI18n } from "../i18n";
 import { parseDelimitedTable } from "./file-viewer-extras";
 
 const DECIMAL_NUMBER_STRING_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+const CSV_TEXT_COLLATOR = new Intl.Collator("en-US", { sensitivity: "accent" });
 
 // Match host/client parseDecimalNumberString and delimited import semantics:
 // only exact (unpadded), finite decimal/scientific strings sort numerically;
@@ -54,7 +55,7 @@ export function FileViewerCsvPreview({
       if (numA !== null && numB !== null) {
         return (numA - numB) * dir;
       }
-      return a.localeCompare(b) * dir;
+      return CSV_TEXT_COLLATOR.compare(a, b) * dir;
     });
   }, [table.rows, filter, sortColumn, sortDir]);
 
@@ -100,19 +101,22 @@ export function FileViewerCsvPreview({
           <thead>
             <tr>
               <th className="mc-file-viewer-csv-rownum">#</th>
-              {table.headers.map((header, idx) => (
-                <th key={`${idx}-${header}`}>
-                  <button
-                    type="button"
-                    className="mc-file-viewer-csv-sort-btn"
-                    aria-label={isEn ? `Sort by ${header}` : `按 ${header} 排序`}
-                    onClick={() => toggleSort(idx)}
-                  >
-                    <span>{header}</span>
-                    {sortColumn === idx && (sortDir === "asc" ? <ArrowUp size={12} /> : <ArrowDown size={12} />)}
-                  </button>
-                </th>
-              ))}
+              {table.headers.map((header, idx) => {
+                const displayHeader = header.length > 0 ? header : `Column ${idx + 1}`;
+                return (
+                  <th key={`${idx}-${displayHeader}`}>
+                    <button
+                      type="button"
+                      className="mc-file-viewer-csv-sort-btn"
+                      aria-label={isEn ? `Sort by ${displayHeader}` : `按 ${displayHeader} 排序`}
+                      onClick={() => toggleSort(idx)}
+                    >
+                      <span>{displayHeader}</span>
+                      {sortColumn === idx && (sortDir === "asc" ? <ArrowUp size={12} /> : <ArrowDown size={12} />)}
+                    </button>
+                  </th>
+                );
+              })}
             </tr>
           </thead>
           <tbody>

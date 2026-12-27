@@ -2024,6 +2024,17 @@ test("Batch 22 W6: invariant text collation, & concatenation operator, error lit
       { type: "cell.set", sheetId: "sheet-1", cell: "C29", formula: '=IF(TRUE,#DIV/0!&"x","ok")' },
       { type: "cell.set", sheetId: "sheet-1", cell: "C30", formula: '=IF(#DIV/0!&"x","a","b")' },
       { type: "cell.set", sheetId: "sheet-1", cell: "C31", formula: '=IF(FALSE,"ok",#DIV/0!&)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C32", formula: '=SUM(#DIV/0!&"x", 2)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C33", formula: '=SUM(1/0&"x", 2)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C34", formula: '=SUM((#DIV/0!&"x"), 2)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C35", formula: "=SUM(#DIV/0!+, 2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C36", formula: '=SUM(#DIV/0!&"x", 2+)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C37", formula: '=ABS(#DIV/0!&"x")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C38", formula: '=SUM(1+"x"&"y", 2)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C39", formula: '=ROUND(#DIV/0!&"x", 2)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C40", formula: '=SUM(2, #DIV/0!&"x")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C41", formula: '=COUNT(#DIV/0!&"x", 2)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C42", formula: '=SUM(Missing!A1&"x", 2)' },
     ],
   });
   const cells = applied.snapshot.state.sheets[0].cells;
@@ -2069,4 +2080,15 @@ test("Batch 22 W6: invariant text collation, & concatenation operator, error lit
   assert.equal(cells.C29?.computed, "#DIV/0!");
   assert.equal(cells.C30?.computed, "#DIV/0!");
   assert.equal(cells.C31?.computed, "#ERROR!");
+  assert.equal(cells.C32?.computed, "#DIV/0!");
+  assert.equal(cells.C33?.computed, "#DIV/0!");
+  assert.equal(cells.C34?.computed, "#DIV/0!");
+  assert.equal(cells.C35?.computed, "#ERROR!");
+  assert.equal(cells.C36?.computed, "#ERROR!");
+  assert.equal(cells.C37?.computed, "#DIV/0!");
+  assert.equal(cells.C38?.computed, "#VALUE!");
+  assert.equal(cells.C39?.computed, "#DIV/0!");
+  assert.equal(cells.C40?.computed, "#DIV/0!");
+  assert.equal(cells.C41?.computed, "#DIV/0!");
+  assert.equal(cells.C42?.computed, "#REF!");
 });
