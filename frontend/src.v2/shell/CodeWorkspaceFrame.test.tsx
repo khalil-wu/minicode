@@ -41,6 +41,7 @@ import { closeModelsPage } from "../lib/page-navigation";
 import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
 import { WorkbenchShell } from "./WorkbenchShell";
 import { showConfirm } from "../overlays/DialogService";
+import { CommandPalette } from "../overlays/CommandPalette";
 import { SpotlightPage } from "../overlays/SpotlightPage";
 import { useSpotlightStore } from "../overlays/spotlight-store";
 import { useCodeSourceThemeStyle } from "./codeSourceTheme";
@@ -68,7 +69,7 @@ beforeEach(() => {
     },
   } as unknown as desktopRuntime.MiniCodeDesktop);
   closeAutomations();
-  useSpotlightStore.setState({ open: false, initialScope: "all", initialQuery: "" });
+  useSpotlightStore.setState({ open: false, initialScope: "all", initialQuery: "", returnFocusTo: null });
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
   useAppStore.setState({ appMode: "code", workingDirectory: "/workspace/demo", settingsOpen: false, modelsOpen: false,
     skillsMarketplaceOpen: false, projectsOpen: false, commandPaletteOpen: false, quickOpenVisible: false,
@@ -819,6 +820,120 @@ describe("production Code entry", () => {
       fireEvent.click(backdropB2);
       expect(useSpotlightStore.getState().open).toBe(false);
       expect(document.activeElement).not.toBe(composer);
+      expect(chatInputOwner).not.toHaveBeenCalled();
+      expect(aside.inert).toBe(false);
+      expect(sourceProps).toHaveBeenLastCalledWith({ workspaceRoot: "/workspace/demo", visible: true });
+      expect(useAppStore.getState().editorTabs[0].content).toBe("retained editor draft");
+    } finally {
+      delete (document as { activeElement?: Element | null }).activeElement;
+      delete (aside as { inert?: boolean }).inert;
+    }
+  });
+
+  it("preserves focus handoff across CommandPalette -> Spotlight without flickering the workbench", async () => {
+    const HandoffHarness = () => {
+      const commandPaletteOpen = useAppStore(s => s.commandPaletteOpen);
+      const spotlightOpen = useSpotlightStore(s => s.open);
+      const closeSpotlight = useSpotlightStore(s => s.closeSpotlight);
+      return <>
+        <WorkbenchShell />
+        {commandPaletteOpen && <CommandPalette />}
+        {spotlightOpen && <SpotlightPage onClose={closeSpotlight} />}
+      </>;
+    };
+
+    render(<HandoffHarness />);
+    const aside = document.querySelector<HTMLElement>("#workbench-main-chat")!;
+    const composer = screen.getByRole("textbox", { name: "Same MiniCode conversation" }) as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: "palette spotlight handoff draft" } });
+
+    let inertValue = aside.inert;
+    Object.defineProperty(aside, "inert", {
+      configurable: true,
+      get: () => inertValue,
+      set(next: boolean) {
+        inertValue = Boolean(next);
+        aside.toggleAttribute("inert", inertValue);
+        if (inertValue && document.activeElement instanceof HTMLElement && aside.contains(document.activeElement)) {
+          document.activeElement.blur();
+        }
+      },
+    });
+    const openSpotlightFromPalette = async () => {
+      const paletteInput = await screen.findByRole("combobox", { name: "搜索命令或会话" });
+      await waitFor(() => expect(document.activeElement).toBe(paletteInput));
+      sourceProps.mockClear();
+      fireEvent.change(paletteInput, { target: { value: "打开全局 Spotlight 搜索" } });
+      const option = await screen.findByRole("option", { name: /打开全局 Spotlight 搜索/ });
+      fireEvent.click(option);
+      expect(useAppStore.getState().commandPaletteOpen).toBe(false);
+      expect(useSpotlightStore.getState().open).toBe(true);
+      // appOverlayOpen must never drop to false between CommandPalette and Spotlight.
+      expect(sourceProps.mock.calls.some(([arg]) => (arg as { visible: boolean }).visible)).toBe(false);
+      const spotInput = await screen.findByRole("combobox", { name: "Spotlight 搜索内容" });
+      await waitFor(() => expect(document.activeElement).toBe(spotInput));
+      return spotInput;
+    };
+
+    try {
+      // 1. Chat composer -> CommandPalette -> Spotlight -> Escape
+      act(() => composer.focus());
+      expect(aside.dataset.inputSurface).toBe("chat");
+      expect(chatInputOwner).toHaveBeenCalledWith("chat");
+      act(() => useAppStore.setState({ commandPaletteOpen: true }));
+      const spotInputEsc = await openSpotlightFromPalette();
+      expect(useSpotlightStore.getState().returnFocusTo).toBe(composer);
+      fireEvent.keyDown(spotInputEsc, { key: "Escape" });
+      expect(useSpotlightStore.getState().open).toBe(false);
+      expect(useSpotlightStore.getState().returnFocusTo).toBeNull();
+      expect(document.activeElement).toBe(composer);
+      expect(composer.value).toBe("palette spotlight handoff draft");
+      expect(aside.dataset.inputSurface).toBe("chat");
+      expect(sourceProps).toHaveBeenLastCalledWith({ workspaceRoot: "/workspace/demo", visible: true });
+
+      // 2. Chat composer -> CommandPalette -> Spotlight -> backdrop click
+      act(() => useAppStore.setState({ commandPaletteOpen: true }));
+      const spotInputBackdrop = await openSpotlightFromPalette();
+      expect(useSpotlightStore.getState().returnFocusTo).toBe(composer);
+      const backdrop = document.querySelector<HTMLElement>(".mc-spotlight-backdrop")!;
+      // Chromium blurs the input to document.body on mousedown before click fires on backdrop.
+      act(() => spotInputBackdrop.blur());
+      fireEvent.click(backdrop);
+      expect(useSpotlightStore.getState().open).toBe(false);
+      expect(useSpotlightStore.getState().returnFocusTo).toBeNull();
+      expect(document.activeElement).toBe(composer);
+      expect(composer.value).toBe("palette spotlight handoff draft");
+      expect(aside.dataset.inputSurface).toBe("chat");
+      expect(sourceProps).toHaveBeenLastCalledWith({ workspaceRoot: "/workspace/demo", visible: true });
+
+      // 3. Chat composer -> CommandPalette -> Spotlight -> mid-open flip to workbench -> Escape
+      act(() => useAppStore.setState({ commandPaletteOpen: true }));
+      const spotInputFlipped = await openSpotlightFromPalette();
+      expect(useSpotlightStore.getState().returnFocusTo).toBe(composer);
+      chatInputOwner.mockClear();
+      aside.dataset.inputSurface = "workbench";
+      fireEvent.keyDown(spotInputFlipped, { key: "Escape" });
+      expect(useSpotlightStore.getState().open).toBe(false);
+      expect(useSpotlightStore.getState().returnFocusTo).toBeNull();
+      expect(document.activeElement).not.toBe(composer);
+      expect(aside.dataset.inputSurface).toBe("workbench");
+      expect(chatInputOwner).not.toHaveBeenCalled();
+      expect(aside.inert).toBe(false);
+      expect(sourceProps).toHaveBeenLastCalledWith({ workspaceRoot: "/workspace/demo", visible: true });
+
+      // 4. Workbench focused (stale chat activeElement) -> CommandPalette -> Spotlight -> Escape
+      expect(aside.dataset.inputSurface).toBe("workbench");
+      Object.defineProperty(document, "activeElement", { configurable: true, get: () => composer });
+      act(() => useAppStore.setState({ commandPaletteOpen: true }));
+      delete (document as { activeElement?: Element | null }).activeElement;
+      const spotInputWb = await openSpotlightFromPalette();
+      expect(useSpotlightStore.getState().returnFocusTo).toBeNull();
+      chatInputOwner.mockClear();
+      fireEvent.keyDown(spotInputWb, { key: "Escape" });
+      expect(useSpotlightStore.getState().open).toBe(false);
+      expect(useSpotlightStore.getState().returnFocusTo).toBeNull();
+      expect(document.activeElement).not.toBe(composer);
+      expect(aside.dataset.inputSurface).toBe("workbench");
       expect(chatInputOwner).not.toHaveBeenCalled();
       expect(aside.inert).toBe(false);
       expect(sourceProps).toHaveBeenLastCalledWith({ workspaceRoot: "/workspace/demo", visible: true });

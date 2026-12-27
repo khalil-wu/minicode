@@ -37,7 +37,7 @@ import {
 import { pushToast } from "./ToastContainer";
 import { desktop } from "../desktop/runtime";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
-import { hasActiveFocusTrap, useFocusTrap } from "../hooks/useFocusTrap";
+import { getPreviouslyFocusedElement, hasActiveFocusTrap, useFocusTrap } from "../hooks/useFocusTrap";
 import { openPreviewServiceManager } from "../lib/preview-server-actions";
 import { PreviewServiceCommandDialog } from "../panels/PreviewServerManager";
 import { mountDialog } from "./DialogService";
@@ -62,6 +62,7 @@ import { openWorkspaceSourceFile } from "../workspace/openWorkspaceFolder";
 import { fsSearchFiles, isDesktop, pickDirectory, subscribeRuntimeUpdates } from "../desktop/runtime";
 import { browserOwnerId, readBrowserWorkbench, writeBrowserWorkbench } from "../stores/browser-workbench";
 import {
+  isValidSpotlightReturnFocus,
   readFileMaskHistory,
   rememberFileMask,
   UNIFIED_SEARCH_SCOPES,
@@ -1145,7 +1146,8 @@ const CommandPaletteActions = ({
       keywords: "spotlight search files text chats browser tabs skills",
       group: "导航",
       run: () => {
-        useSpotlightStore.getState().openSpotlight();
+        const validTarget = isValidSpotlightReturnFocus(getPreviouslyFocusedElement());
+        useSpotlightStore.getState().openSpotlight(validTarget ? { returnFocusTo: validTarget } : undefined);
       },
     },
     {
