@@ -5182,6 +5182,22 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if targets:
             await asyncio.gather(*(_send_one(sess) for sess in targets), return_exceptions=True)
 
+    async def _broadcast_after_response(
+        self,
+        method: str,
+        params: dict[str, Any],
+        *,
+        trigger_session: JsonRpcSession,
+    ) -> None:
+        """Emit a lifecycle notification after sending the RPC response (codex-rs thread_processor.rs:727-736,769-778,868-880)."""
+        async def emit() -> None:
+            await self._broadcast_notification(method, params, trigger_session=trigger_session)
+
+        if hasattr(trigger_session, "after_response"):
+            trigger_session.after_response(emit)
+        else:
+            await emit()
+
     @staticmethod
     async def _notify_full_history(session: JsonRpcSession, *, read: bool = False) -> None:
         # thread_processor.rs:59–60,926–936. This notice only goes to the
@@ -7333,6 +7349,54 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if not isinstance(raw_ephemeral, bool):
             raise JsonRpcError(INVALID_PARAMS, "ephemeral must be a boolean")
         ephemeral = raw_ephemeral
+        raw_pred_mode = params.get("experimentalPredictionMode", False)
+        if not isinstance(raw_pred_mode, bool):
+            raise JsonRpcError(INVALID_PARAMS, "experimentalPredictionMode must be a boolean")
+        raw_disable_pred_mcp = params.get("experimentalDisablePredictionMcp", False)
+        if not isinstance(raw_disable_pred_mcp, bool):
+            raise JsonRpcError(INVALID_PARAMS, "experimentalDisablePredictionMcp must be a boolean")
+        # codex-rs thread_processor.rs:5318-5348, 5388-5393.
+        if raw_disable_pred_mcp and not raw_pred_mode:
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                "`experimentalDisablePredictionMcp` requires `experimentalPredictionMode: true`",
+            )
+        if raw_pred_mode:
+            raw_fork_cfg = params.get("config")
+            has_config_overrides = (
+                any(
+                    params.get(key) is not None
+                    for key in (
+                        "model",
+                        "modelProvider",
+                        "serviceTier",
+                        "cwd",
+                        "runtimeWorkspaceRoots",
+                        "approvalPolicy",
+                        "approvalsReviewer",
+                        "sandbox",
+                        "permissions",
+                        "baseInstructions",
+                        "developerInstructions",
+                    )
+                )
+                or (isinstance(raw_fork_cfg, Mapping) and any(key != "thread_unload_delay_secs" for key in raw_fork_cfg))
+            )
+            if has_config_overrides:
+                raise JsonRpcError(
+                    INVALID_REQUEST,
+                    "`experimentalPredictionMode` cannot be combined with configuration overrides",
+                )
+            if not ephemeral:
+                raise JsonRpcError(
+                    INVALID_REQUEST,
+                    "`experimentalPredictionMode` requires `ephemeral: true`",
+                )
+            if params.get("path") is not None or params.get("lastTurnId") is not None or params.get("beforeTurnId") is not None:
+                raise JsonRpcError(
+                    INVALID_REQUEST,
+                    "`experimentalPredictionMode` requires a thread id without a path or turn cutoff",
+                )
         defer_goal = _parse_optional_bool(params, "deferGoalContinuation", default=False)
         if attach_to_source and (ephemeral or defer_goal):
             raise JsonRpcError(INVALID_REQUEST, "attachToSource cannot be combined with ephemeral or deferGoalContinuation")
@@ -8366,12 +8430,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
             # thread_processor.rs::load_live_thread_view has no persisted
             # preview, fork metadata or read receipt to overlay on the config.
             response["thread"].update(preview="", forkedFromId=None, name=None, path=None)
-            response["readState"] = None
         if include_turns and response["thread"]["historyMode"] == "paginated":
             await self._notify_full_history(_session, read=True)
-        snap = _thread_read_state_snapshot(record)
-        if snap is not None:
-            response["readState"] = snap
+        # codex-rs protocol/v2/thread.rs:1771-1776 has no skip_serializing_if
+        # on read_state, so readState is always present (null when unavailable).
+        response["readState"] = None if record.ephemeral else _thread_read_state_snapshot(record)
         return response
 
     async def handle_thread_turns_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
@@ -9119,23 +9182,45 @@ class AppServerService(AppServerExtendedHandlersMixin):
         return page
 
     async def handle_thread_name_set(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
+        # codex-rs thread_processor.rs:763-780, 1973-2003; protocol/v2/thread.rs:818; core/src/util.rs:90-97.
         from backend.agent.side_conversation import is_temporary_side_chat_record
+        from backend.conversations.models import CONVERSATION_ID_PATTERN
 
-        tid = str(params.get("threadId") or "").strip()
-        name = str(params.get("name") or "").strip()
-        existing = await to_thread_cancel_safe(self.repository.get_conversation_summary, tid) if tid else None
+        raw_thread_id = params.get("threadId")
+        if not isinstance(raw_thread_id, str):
+            raise JsonRpcError(INVALID_PARAMS, "threadId is required")
+        if not raw_thread_id.strip():
+            raise JsonRpcError(INVALID_REQUEST, "invalid thread id: threadId must not be empty")
+        tid = raw_thread_id.strip()
+        _ensure_valid_relation_thread_id_format(tid, label="thread id")
+
+        raw_name = params.get("name")
+        if not isinstance(raw_name, str):
+            raise JsonRpcError(INVALID_PARAMS, "name must be a string")
+        name = raw_name.strip()
+        if not name:
+            raise JsonRpcError(INVALID_REQUEST, "thread name must not be empty")
+
+        if not CONVERSATION_ID_PATTERN.fullmatch(tid):
+            raise JsonRpcError(INVALID_REQUEST, f"thread not found: {tid}")
+        existing = await to_thread_cancel_safe(self.repository.get_conversation_summary, tid)
         if is_temporary_side_chat_record(existing):
             raise JsonRpcError(INVALID_REQUEST, f"Cannot rename a temporary side conversation: {tid}")
         self._require_thread_persistence(tid, "metadata updates")
-        updated = await to_thread_cancel_safe(self.repository.rename_conversation, tid, name)
+        if existing is None or bool(getattr(existing, "archived", False)):
+            raise JsonRpcError(INVALID_REQUEST, f"thread not found: {tid}")
+        try:
+            updated = await to_thread_cancel_safe(self.repository.rename_conversation, tid, name)
+        except ValueError as exc:
+            raise JsonRpcError(INVALID_REQUEST, "thread name must not be empty") from exc
         if updated is None:
-            raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
-        await self._broadcast_notification(
+            raise JsonRpcError(INVALID_REQUEST, f"thread not found: {tid}")
+        await self._broadcast_after_response(
             "thread/name/updated",
             {"threadId": tid, "threadName": name},
             trigger_session=session,
         )
-        return {"thread": self._serialize_thread_for_service(updated)}
+        return {}
 
     async def _begin_thread_closing_fence(self, store_id: str, tid: str, operation: str, deadline: float) -> None:
         while True:
@@ -9348,6 +9433,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 updated = await commit_conversation_archive(self.repository, tid, scheduler)
                 if updated is None:
                     raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
+                # codex-rs thread_processor.rs:1192-1215, 1895-1900 removes archived thread from loaded state and subscribers.
+                self._loaded_threads.pop(tid, None)
+                self._unsubscribe_thread(tid)
+                self._thread_status_cache.pop(tid, None)
                 popped_rt = self._thread_runtimes.pop((store_id, tid), None)
                 if popped_rt is not None:
                     await self._close_thread_runtime(popped_rt)
@@ -9358,7 +9447,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 await self._mcp_event_stream_manager.cancel_thread(tid)
                 for sid in [k for k, v in list(self._mcp_event_streams.items()) if v.get("threadId") == tid]:
                     self._mcp_event_streams.pop(sid, None)
-                await self._broadcast_notification(
+                await self._broadcast_after_response(
                     "thread/archived",
                     {"threadId": tid},
                     trigger_session=session,
@@ -9473,25 +9562,50 @@ class AppServerService(AppServerExtendedHandlersMixin):
             logger.debug("AppServer secondary store cleanup interrupted for %s", tid, exc_info=True)
 
     async def handle_thread_archive(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
-        tid = str(params.get("threadId") or "").strip()
-        if self.repository.is_live_ephemeral(tid):
+        # codex-rs thread_processor.rs:721-740, 1834-1915; thread-store/src/local/archive_thread.rs:77.
+        from backend.conversations.models import CONVERSATION_ID_PATTERN
+
+        raw_thread_id = params.get("threadId")
+        if not isinstance(raw_thread_id, str):
+            raise JsonRpcError(INVALID_PARAMS, "threadId is required")
+        if not raw_thread_id.strip():
+            raise JsonRpcError(INVALID_REQUEST, "invalid session id: threadId must not be empty")
+        tid = raw_thread_id.strip()
+        _ensure_valid_relation_thread_id_format(tid, label="session id")
+        if not CONVERSATION_ID_PATTERN.fullmatch(tid) or self.repository.is_live_ephemeral(tid):
             raise JsonRpcError(INVALID_REQUEST, f"no rollout found for thread id {tid}")
         self._cancel_post_turn_dispatch(tid)
         return await self._fence_and_drain_for_lifecycle(tid, operation="archive", session=session)
 
     async def handle_thread_unarchive(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
-        tid = str(params.get("threadId") or "").strip()
-        if self.repository.is_live_ephemeral(tid):
+        # codex-rs thread_processor.rs:861-884, 2221-2258; protocol/v2/thread.rs:1200-1202;
+        # thread-store/src/local/unarchive_thread.rs:64.
+        from backend.conversations.models import CONVERSATION_ID_PATTERN
+
+        raw_thread_id = params.get("threadId")
+        if not isinstance(raw_thread_id, str):
+            raise JsonRpcError(INVALID_PARAMS, "threadId is required")
+        if not raw_thread_id.strip():
+            raise JsonRpcError(INVALID_REQUEST, "invalid session id: threadId must not be empty")
+        tid = raw_thread_id.strip()
+        _ensure_valid_relation_thread_id_format(tid, label="session id")
+        if not CONVERSATION_ID_PATTERN.fullmatch(tid) or self.repository.is_live_ephemeral(tid):
             raise JsonRpcError(INVALID_REQUEST, f"no archived rollout found for thread id {tid}")
         updated = await to_thread_cancel_safe(self.repository.set_archived, tid, False)
         if updated is None:
-            raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
-        await self._broadcast_notification(
+            raise JsonRpcError(INVALID_REQUEST, f"no archived rollout found for thread id {tid}")
+        thread = self._serialize_thread_for_service(updated)
+        thread["status"] = (
+            copy.deepcopy(self._thread_status_cache.get(tid, {"type": "idle"}))
+            if tid in self._loaded_threads
+            else {"type": "notLoaded"}
+        )
+        await self._broadcast_after_response(
             "thread/unarchived",
             {"threadId": tid},
             trigger_session=session,
         )
-        return {}
+        return {"thread": thread}
 
     async def handle_thread_delete(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         tid = str(params.get("threadId") or "").strip()
