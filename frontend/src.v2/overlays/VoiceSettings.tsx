@@ -396,7 +396,7 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
           <div className="settings-row">
             <div className="settings-row-copy">
               <div className="settings-row-title">{locale === "en-US" ? "Voice chat isn't available" : "语音聊天不可用"}</div>
-              <div className="settings-row-description">{locale === "en-US" ? "Voice chat isn't available for your account or workspace." : "当前账户或工作区无法使用语音聊天。"}</div>
+              <div className="settings-row-description">{locale === "en-US" ? "Your account or workspace does not have access to voice chat" : "你的账户或工作空间无法使用语音聊天"}</div>
             </div>
           </div>
         )}
@@ -615,7 +615,7 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
     <section className="settings-group">
       <div className="settings-section-heading">
         <h2 ref={historyHeading} tabIndex={-1} className="settings-section-title voice-history-title">{tr("最近录音")}</h2>
-        <p className="settings-section-description">{history.length === 0 ? (locale === "en-US" ? "No recordings yet" : "还没有录音") : tr("最近 20 段录音保存在这台设备上。")}</p>
+        <p className="settings-section-description">{history.length === 0 ? (locale === "en-US" ? "No recordings yet" : "暂无录音") : tr("此设备上最近的 20 条录音")}</p>
       </div>
       <div className="settings-card">
         {historyError && <div className="voice-settings-observation"><p role="alert">{historyError}</p><button type="button" className="settings-action-button" onClick={changed}>{tr("重试")}</button></div>}
@@ -639,7 +639,7 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
       </div>
     </section>
     <section className="settings-group"><div className="settings-card">
-      <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{tr("听写词典")}</div><div className="settings-row-description">{tr("听写时应识别的词语或短语。")}</div></div>
+      <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{tr("听写词典")}</div><div className="settings-row-description">{tr("听写应能识别的词语或短语")}</div></div>
         <button type="button" className="settings-action-button" onMouseDown={event => event.preventDefault()} onClick={() => addEntry(dictionary.length)}><Plus size={14} />{tr("添加条目")}</button></div>
       {dictionaryError && <div className="voice-settings-observation"><p role="alert">{dictionaryError}</p><button type="button" className="settings-action-button" onClick={() => void saveDictionary(dictionary)}>{tr("重试")}</button></div>}
       {dictionary.map((value, index) => <div className="voice-dictionary-entry" key={index}>
@@ -802,7 +802,7 @@ function DictationShortcut({ mode, active, state, onState }: { mode: "hold" | "t
     finally { checkingPermissions.current = false; }
   };
   return <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{title}</div>
-    <div className="settings-row-description">{mode === "hold" ? tr("按住即可听写，双击可免提听写。") : tr("按一下开始，再按一下结束。")}</div>{error && <p id={errorId} className="voice-settings-error" role="alert">{error}</p>}</div>
+    <div className="settings-row-description">{mode === "hold" ? tr("按住即可进行语音输入，或连按两次启用免提模式") : tr("按一次开始，再按一次结束")}</div>{error && <p id={errorId} className="voice-settings-error" role="alert">{error}</p>}</div>
     <div className="voice-shortcut-control">
       {capturing ? (
         <div className="voice-shortcut-capture-group">

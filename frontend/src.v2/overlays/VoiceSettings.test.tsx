@@ -96,7 +96,8 @@ it("uses Source voice controls without custom service diagnostics or unavailable
   expect(screen.queryByRole("textbox", { name: "转录模型" })).toBeNull();
   expect(screen.queryByRole("switch", { name: "启用听写" })).toBeNull();
   expect(screen.queryByRole("button", { name: "听写快捷键" })).toBeNull();
-  expect(screen.getByText("最近 20 段录音保存在这台设备上。")).toBeTruthy();
+  expect(screen.getByText("此设备上最近的 20 条录音")).toBeTruthy();
+  expect(screen.getByText("听写应能识别的词语或短语")).toBeTruthy();
   expect(vi.mocked(fetch).mock.calls.every(([url]) => !String(url).includes("/check"))).toBe(true);
 });
 
@@ -380,7 +381,7 @@ it("renders the Voice chat unavailable fallback and real capability status plus 
   useAppStore.setState({ runtimeCapabilities: null });
   const view = render(<VoiceSettings />);
   expect(await screen.findByText("语音聊天不可用")).toBeTruthy();
-  expect(screen.getByText("当前账户或工作区无法使用语音聊天。")).toBeTruthy();
+  expect(screen.getByText("你的账户或工作空间无法使用语音聊天")).toBeTruthy();
   const unavailable = screen.getByText("语音聊天不可用").closest(".settings-row")!;
   expect(unavailable.querySelector("svg")).toBeNull();
   expect(screen.queryByTestId("voice-realtime-hotkey-input")).toBeNull();
