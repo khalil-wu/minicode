@@ -85,6 +85,7 @@ async def test_side_chat_forks_complete_persisted_context_resources_and_window_f
         assert result["level"] == "success" and result["conversation_id"] == "side-source01"
         assert result["data"]["source_conversation_id"] == result["data"]["parent_conversation_id"] == parent.id
         assert result["data"]["activated"] is False
+        assert result["data"]["ephemeral"] is result["data"]["archived"] is False
         assert result["data"]["parent_message_index"] == 29 and result["data"]["side_chat_transcript"] == []
         child = session.conversation_repo.get_conversation("side-source01")
         assert child.conversation_type == child.branch_kind == "side_chat"
@@ -213,6 +214,8 @@ async def test_side_chat_retry_preserves_accepted_target_history_and_rejects_reb
         reopened = _result(connection["websocket"].sent, "side-reopen")
         assert reopened["data"]["parent_message_index"] == history_length - 1
         assert reopened["data"]["side_chat_transcript"] == own_messages
+        assert reopened["data"]["revision"] == original["revision"]
+        assert reopened["data"]["ephemeral"] is reopened["data"]["archived"] is False
         assert session.conversation_repo.get_conversation(child.id).to_dict() == original
         another = session.conversation_repo.create_conversation(workspace_root=parent.workspace_root)
         await session.command_dispatcher._dispatch_client_command(_create_side(parent, command_id="side-rebind", source_conversation_id=another.id), session.connection_generation)

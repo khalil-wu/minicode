@@ -6,7 +6,7 @@ import { forwardRef, Profiler, useEffect, useImperativeHandle, useState } from "
 import type { TerminalPanelHandle, TerminalPanelProps } from "../panels/TerminalPanel";
 import type { BrowserPanelHandle, BrowserPanelProps } from "../panels/BrowserPanel";
 import { createPortal } from "react-dom";
-import { openNewSideChat, setSkipSideChatCloseConfirm } from "../chat/openSideChat";
+import { openNewSideChat, reopenSideChatThread, setSkipSideChatCloseConfirm } from "../chat/openSideChat";
 import { registerComposerPromptInput } from "../composer/composer-prompt-input";
 
 const {
@@ -2716,8 +2716,17 @@ describe("SidebarRight activity", () => {
 });
 
 describe("SidebarRight diagnostics", () => {
+  const rangeLayout = {
+    getBoundingClientRect: Object.getOwnPropertyDescriptor(Range.prototype, "getBoundingClientRect"),
+    getClientRects: Object.getOwnPropertyDescriptor(Range.prototype, "getClientRects"),
+  };
   beforeEach(() => {
     resetSidebarState();
+    const rect = new DOMRect();
+    Object.defineProperties(Range.prototype, {
+      getBoundingClientRect: { configurable: true, value: () => rect },
+      getClientRects: { configurable: true, value: () => [rect] },
+    });
     useAppStore.setState({ isConnected: true, connectionPhase: "connected", connectionError: null });
     vi.stubGlobal("fetch", vi.fn(async () => ({
       ok: true,
@@ -2799,6 +2808,10 @@ describe("SidebarRight diagnostics", () => {
 
   afterEach(() => {
     cleanup();
+    for (const [name, descriptor] of Object.entries(rangeLayout)) {
+      if (descriptor) Object.defineProperty(Range.prototype, name, descriptor);
+      else Reflect.deleteProperty(Range.prototype, name);
+    }
     vi.unstubAllGlobals();
   });
 
@@ -3109,6 +3122,7 @@ describe("SidebarRight diagnostics", () => {
       sideChats: {
         [sideId]: {
           id: sideId,
+          ephemeral: true,
           workspaceRoot: "/workspace/side-close",
           parentConversationId: "main-owner",
           isStreaming: true,
@@ -3169,6 +3183,72 @@ describe("SidebarRight diagnostics", () => {
     expect(useAppStore.getState().approvalQueue).toEqual([]);
   });
 
+  it("closes the last saved tab while retaining its run, history, and composer input for reopening", async () => {
+    deleteConversationMock.mockClear();
+    const parent = "side-saved-parent";
+    const id = "side-saved-child";
+    const workspace = "/workspace/saved-side";
+    useAppStore.setState({
+      isConnected: true, conversationId: parent, workingDirectory: workspace, composerDraftsReady: true,
+      rightPanelOpen: true, rightStackTab: "sidechat", sideChatOpen: true, activeSideChatId: id,
+      sideChats: { [id]: {
+        id, parentConversationId: parent, workspaceRoot: workspace, ephemeral: false, archived: false,
+        revision: 4, draft: "Keep this draft", isStreaming: true,
+        messages: [chatMessage({ id: "saved-side-history", role: "user", content: "Saved history" })],
+      } },
+    });
+    render(<SidebarRight />);
+    expect(await screen.findByText("Saved history")).toBeTruthy();
+    await waitFor(() => expect(sendClientCommandAwaitResultMock).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: "关闭侧边聊天标签页" }));
+    await waitFor(() => expect(screen.queryByRole("tab", { name: "打开侧边聊天" })).toBeNull());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(useAppStore.getState().activeSideChatId).toBeNull();
+    expect(Object.keys(useAppStore.getState().sideChats)).toEqual([id]);
+    expect(useAppStore.getState().sideChats[id]).toMatchObject({ tabClosed: true, draft: "Keep this draft", isStreaming: true });
+    expect(deleteConversationMock).not.toHaveBeenCalled();
+    expect(sendClientCommandMock).not.toHaveBeenCalled();
+
+    act(() => reopenSideChatThread(id));
+    expect(await screen.findByText("Saved history")).toBeTruthy();
+    expect(useAppStore.getState().activeSideChatId).toBe(id);
+    expect(useAppStore.getState().sideChats[id]).toMatchObject({ tabClosed: false, draft: "Keep this draft" });
+    expect(sendClientCommandAwaitResultMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps an unsent temporary draft and its attachment when closing fails", async () => {
+    deleteConversationMock.mockClear();
+    deleteConversationMock.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const parent = "temp-draft-owner";
+    const id = "temp-draft-first";
+    const sibling = "temp-draft-second";
+    const workspace = "/workspace/temp-draft";
+    const attachment = { id: "temp-draft-attachment", name: "report.txt", size: 12, type: "text/plain", status: "ready" as const };
+    const owner = { parentConversationId: parent, workspaceRoot: workspace, ephemeral: true, isStreaming: false, messages: [] };
+    useAppStore.setState({
+      isConnected: true, conversationId: parent, workingDirectory: workspace, composerDraftsReady: true,
+      rightPanelOpen: true, rightStackTab: "sidechat", sideChatOpen: true, activeSideChatId: id,
+      sideChats: { [id]: { ...owner, id, draft: "Temporary draft", attachments: [attachment] },
+        [sibling]: { ...owner, id: sibling, draft: "Another draft" } },
+    });
+    render(<SidebarRight />);
+    await screen.findByRole("tab", { name: "打开侧边聊天 2" });
+    const closeFirst = () => fireEvent.click(screen.getByRole("button", { name: "关闭侧边聊天标签页" }));
+    const confirm = async () => fireEvent.click(await screen.findByRole("button", { name: "关闭侧边聊天" }));
+    closeFirst();
+    fireEvent.click(await screen.findByRole("button", { name: "取消" }));
+    expect(deleteConversationMock).not.toHaveBeenCalled();
+    expect(useAppStore.getState().sideChats[id]).toMatchObject({ draft: "Temporary draft", attachments: [attachment] });
+    closeFirst();
+    await confirm();
+    await waitFor(() => expect(deleteConversationMock).toHaveBeenCalledTimes(1));
+    expect(useAppStore.getState().sideChats[id]).toMatchObject({ draft: "Temporary draft", attachments: [attachment] });
+    closeFirst();
+    await confirm();
+    await waitFor(() => expect(useAppStore.getState().sideChats[id]).toBeUndefined());
+    expect(useAppStore.getState().sideChats[sibling]?.draft).toBe("Another draft");
+  });
+
   it("retains completed draftless side chats across owner switches and deletes only on explicit close", async () => {
     useAppStore.setState({
       isConnected: true,
@@ -3194,6 +3274,7 @@ describe("SidebarRight diagnostics", () => {
         ...state.sideChats,
         [sideBId]: {
           ...state.sideChats[sideBId],
+          ephemeral: true,
           isStreaming: false,
           draft: "",
           messages: [
@@ -3225,6 +3306,9 @@ describe("SidebarRight diagnostics", () => {
     await waitFor(() => expect(sendClientCommandAwaitResultMock).toHaveBeenCalledTimes(1));
     const sideAId = useAppStore.getState().activeSideChatId!;
     expect(sideAId).not.toBe(sideBId);
+    act(() => useAppStore.setState(state => ({ sideChats: { ...state.sideChats,
+      [sideAId]: { ...state.sideChats[sideAId], ephemeral: true },
+    } })));
 
     fireEvent.click(screen.getByRole("button", { name: "关闭侧边聊天标签页" }));
     await waitFor(() => expect(deleteConversationMock).toHaveBeenCalledWith({
@@ -3814,6 +3898,10 @@ describe("SidebarRight diagnostics", () => {
         "conversation.create",
       ));
 
+      act(() => useAppStore.setState(state => ({ sideChats: { ...state.sideChats,
+        [firstId]: { ...state.sideChats[firstId], ephemeral: true },
+      } })));
+
       // Opening another side chat while the first is completely blank reclaims the blank shell instead of leaking an orphan.
       let secondId = "";
       act(() => {
@@ -3897,6 +3985,7 @@ describe("SidebarRight diagnostics", () => {
         sideChats: {
           "side-idle-1": {
             id: "side-idle-1",
+            ephemeral: true,
             workspaceRoot: "/workspace/side-confirm",
             parentConversationId: "conv-side-confirm",
             isStreaming: false,
@@ -3908,6 +3997,7 @@ describe("SidebarRight diagnostics", () => {
           },
           "side-idle-2": {
             id: "side-idle-2",
+            ephemeral: true,
             workspaceRoot: "/workspace/side-confirm",
             parentConversationId: "conv-side-confirm",
             isStreaming: false,
@@ -3919,6 +4009,7 @@ describe("SidebarRight diagnostics", () => {
           },
           "side-live-3": {
             id: "side-live-3",
+            ephemeral: true,
             workspaceRoot: "/workspace/side-confirm",
             parentConversationId: "conv-side-confirm",
             isStreaming: true,
