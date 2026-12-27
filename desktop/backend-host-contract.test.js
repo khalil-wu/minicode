@@ -1429,6 +1429,74 @@ function createCsvSaveFixture(t) {
   };
 }
 
+test("FE-004 acknowledges unchanged CSV bytes and only publishes a missing copy", (t) => {
+  const { dir, host, saved, open, edit } = createCsvSaveFixture(t);
+  const filePath = path.join(dir, "original.csv");
+  fs.writeFileSync(filePath, "original\n");
+  const original = fs.statSync(filePath, { bigint: true });
+  const { sessionId } = open(filePath);
+  edit(sessionId, "temporary");
+  edit(sessionId, "original");
+  const before = host.getSession(sessionId);
+  assert.equal(before.dirty, true);
+
+  const result = host.markSaved({ sessionId, expectedRevision: before.revision });
+  assert.equal(result.dirty, false);
+  assert.equal(result.lastSavedRevision, before.revision);
+  assert.deepEqual(saved, [sessionId]);
+  assert.deepEqual(fs.readdirSync(dir), ["original.csv"]);
+  const preserved = fs.statSync(filePath, { bigint: true });
+  assert.equal(preserved.ino, original.ino);
+  assert.equal(preserved.mtimeNs, original.mtimeNs);
+  assert.equal(fs.readFileSync(filePath, "utf8"), "original\n");
+
+  fs.unlinkSync(filePath);
+  assert.throws(() => host.markSaved({ sessionId }), { code: "ERR_EXTERNAL_CONFLICT" });
+  assert.deepEqual(saved, [sessionId]);
+  const copyPath = path.join(dir, "copy.csv");
+  assert.equal(host.markSaved({ sessionId, filePath: copyPath }).filePath, copyPath);
+  assert.deepEqual(fs.readdirSync(dir), ["copy.csv"]);
+  assert.equal(fs.readFileSync(copyPath, "utf8"), "original\n");
+});
+
+test("FE-004 unchanged CSV saves preserve a write after reading the baseline", (t) => {
+  const { dir, host, saved, open, edit } = createCsvSaveFixture(t);
+  const filePath = path.join(dir, "shared.csv");
+  fs.writeFileSync(filePath, "original\n");
+  const unchanged = open(filePath).sessionId;
+  const writer = open(filePath).sessionId;
+  edit(writer, "winner");
+  const read = fs.readFileSync;
+  let interleaved = false;
+  const hook = t.mock.method(fs, "readFileSync", (target, ...args) => {
+    const bytes = read(target, ...args);
+    if (!interleaved && target === filePath) {
+      interleaved = true;
+      host.markSaved({ sessionId: writer });
+    }
+    return bytes;
+  });
+  try {
+    assert.equal(host.markSaved({ sessionId: unchanged }).dirty, false);
+  } finally {
+    hook.mock.restore();
+  }
+  assert.equal(interleaved, true);
+  assert.equal(fs.readFileSync(filePath, "utf8"), "winner\n");
+  assert.deepEqual(saved, [writer, unchanged]);
+  assert.deepEqual(fs.readdirSync(dir), ["shared.csv"]);
+
+  edit(unchanged, "draft");
+  const stale = host.getSession(unchanged);
+  assert.equal(stale.dirty, true);
+  assert.throws(() => host.markSaved({ sessionId: unchanged }), { code: "ERR_EXTERNAL_CONFLICT" });
+  assert.deepEqual(host.getSession(unchanged), stale);
+  assert.deepEqual(saved, [writer, unchanged]);
+  assert.equal(open(filePath).state.sheets[0].cells.A1.value, "winner");
+  const draft = host.exportSession({ sessionId: unchanged, format: "csv" });
+  assert.equal(Buffer.from(draft.dataBase64, "base64").toString(), "draft\n");
+});
+
 test("FE-004 first CSV save protects files created after open and still allows explicit force", (t) => {
   const { dir, host, saved, open } = createCsvSaveFixture(t);
   const filePath = path.join(dir, "new.csv");

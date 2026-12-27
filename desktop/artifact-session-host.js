@@ -4335,7 +4335,7 @@ function publishNewArtifactFile(stagedPath, resolvedPath) {
   }
 }
 
-function writeBufferAtomically(targetPath, buffer, { expectedHash, originalPath, force }) {
+function writeBufferAtomically(targetPath, buffer, { expectedHash, payloadHash, originalPath, force }) {
   const resolved = path.resolve(targetPath);
   const dir = path.dirname(resolved);
   const base = path.basename(resolved);
@@ -4348,11 +4348,32 @@ function writeBufferAtomically(targetPath, buffer, { expectedHash, originalPath,
     "ERR_EXTERNAL_CONFLICT",
     { filePath: targetPath },
   );
+  const verifyTarget = () => {
+    let diskHash;
+    try {
+      diskHash = sha256Hex(fs.readFileSync(resolved));
+    } catch (err) {
+      if (err?.code !== "ENOENT") throw err;
+      // Only a new copy may be absent when saving an imported file.
+      if (!originalPath || resolved !== path.resolve(originalPath)) return false;
+      throw externalConflict();
+    }
+    if (diskHash !== expectedHash) throw externalConflict();
+    return true;
+  };
   let removeTemp = false;
   try {
     // A writable directory alone allows rename to replace a read-only file.
     if ((force || expectedHash !== null) && fs.statSync(resolved, { throwIfNoEntry: false })) {
       fs.accessSync(resolved, fs.constants.W_OK);
+    }
+    const unchanged = !force && expectedHash !== null && payloadHash === expectedHash;
+    let createOnly = !force && expectedHash === null;
+    // Like artifactDocuments.beginMaterialization, acknowledge matching bytes
+    // without replacing the public file once its baseline has been verified.
+    if (unchanged) {
+      if (verifyTarget()) return;
+      createOnly = true;
     }
     try {
       fs.writeFileSync(tmpPath, buffer, { flag: "wx" });
@@ -4362,19 +4383,8 @@ function writeBufferAtomically(targetPath, buffer, { expectedHash, originalPath,
       removeTemp = err?.code !== "EEXIST";
       throw err;
     }
-    // Verify after staging, as in artifactDocuments.materialize. Only a new
-    // copy may be absent when saving an imported file.
-    let createOnly = !force && expectedHash === null;
-    if (!force && expectedHash !== null) {
-      let diskHash = null;
-      try {
-        diskHash = sha256Hex(fs.readFileSync(resolved));
-      } catch (err) {
-        if (err?.code !== "ENOENT") throw err;
-      }
-      createOnly = diskHash === null && (!originalPath || resolved !== path.resolve(originalPath));
-      if (!createOnly && diskHash !== expectedHash) throw externalConflict();
-    }
+    // Verify after staging, as in artifactDocuments.materialize.
+    if (!force && expectedHash !== null && !unchanged) createOnly = !verifyTarget();
     if (createOnly) {
       try {
         publishNewArtifactFile(tmpPath, resolved);
@@ -4833,11 +4843,12 @@ function createArtifactSessionHost({
       } else {
         payloadBuffer = Buffer.from(`${JSON.stringify(serializeSession(session), null, 2)}\n`, "utf8");
       }
+      const payloadHash = sha256Hex(payloadBuffer);
       writeBufferAtomically(targetPath, payloadBuffer, {
-        expectedHash: session.sourceFileHash, originalPath: session.filePath, force,
+        expectedHash: session.sourceFileHash, payloadHash, originalPath: session.filePath, force,
       });
       session.filePath = targetPath;
-      session.sourceFileHash = sha256Hex(payloadBuffer);
+      session.sourceFileHash = payloadHash;
     }
     session.dirty = false;
     session.lastSavedRevision = session.revision;
