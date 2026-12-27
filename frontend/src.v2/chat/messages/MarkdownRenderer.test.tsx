@@ -2250,6 +2250,57 @@ describe("MarkdownRenderer", () => {
     }
   });
 
+  it("links gallery ImageViewDialog opened from inside MarkdownTablePreview via FocusTrapParentContext", async () => {
+    const prevPolicy = useAppStore.getState().remoteImagePolicy;
+    const prevDomains = useAppStore.getState().allowedRemoteImageDomains;
+    useAppStore.setState({ remoteImagePolicy: "allow", allowedRemoteImageDomains: [] });
+    const content = [
+      "| First | Second |",
+      "| --- | --- |",
+      "| ![Table A](https://assets.example/table-a.png) | ![Table B](https://assets.example/table-b.png) |",
+    ].join("\n");
+    const view = render(<MarkdownRenderer content={content} allowWideBlocks />);
+    try {
+      const expand = screen.getByRole("button", { name: "展开表格" });
+      expand.focus();
+      fireEvent.click(expand);
+
+      const tableDialog = screen.getByRole("dialog", { name: "表格预览" });
+      const tableATrigger = within(tableDialog).getByRole("button", { name: "在预览中打开 Table A" });
+      const tableBTrigger = within(tableDialog).getByRole("button", { name: "在预览中打开 Table B" });
+      fireEvent.load(within(tableATrigger).getByRole("img", { name: "Table A" }));
+      fireEvent.load(within(tableBTrigger).getByRole("img", { name: "Table B" }));
+
+      tableATrigger.focus();
+      fireEvent.click(tableATrigger);
+
+      const imageDialog = screen.getByRole("dialog", { name: "图片预览" });
+      expect(tableDialog.contains(imageDialog)).toBe(false);
+      expect(hasOtherActiveFocusTrap(imageDialog)).toBe(false);
+      expect(hasOtherActiveFocusTrap(tableDialog)).toBe(true);
+
+      // Navigate inside the gallery and confirm parent trap linkage stays intact.
+      fireEvent.keyDown(imageDialog, { key: "ArrowRight" });
+      expect(within(imageDialog).getByRole("img", { name: "Table B" })).toBeTruthy();
+      expect(hasOtherActiveFocusTrap(imageDialog)).toBe(false);
+      expect(hasOtherActiveFocusTrap(tableDialog)).toBe(true);
+
+      // First Escape closes only ImageViewDialog and restores focus to the trigger inside MarkdownTablePreview.
+      fireEvent.keyDown(imageDialog, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "图片预览" })).toBeNull());
+      expect(screen.getByRole("dialog", { name: "表格预览" })).toBe(tableDialog);
+      expect(document.activeElement).toBe(tableATrigger);
+
+      // Second Escape closes MarkdownTablePreview and restores focus to the expand button.
+      fireEvent.keyDown(tableATrigger, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "表格预览" })).toBeNull());
+      expect(document.activeElement).toBe(expand);
+    } finally {
+      view.unmount();
+      useAppStore.setState({ remoteImagePolicy: prevPolicy, allowedRemoteImageDomains: prevDomains });
+    }
+  });
+
   it.each(["- > ", "1. > ", "> - "])("copies a table within alternating list/quote containers %j", async prefix => {
     const source = "| A | B |\n| --- | --- |\n| x | y |";
     const continuation = prefix.replace(/(?:[-+*]|\d+[.)]) /g, marker => " ".repeat(marker.length));

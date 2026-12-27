@@ -2931,6 +2931,7 @@ interface MarkdownGalleryImageEntry {
   alt: string;
   downloadFileName: string;
   triggerRef: React.RefObject<HTMLButtonElement | null>;
+  parentTrapRef?: React.RefObject<HTMLElement | null> | null;
   onImageError: () => void;
 }
 
@@ -2977,6 +2978,7 @@ const downloadFileNameFromImageSrc = (src: string, alt: string): string => {
 
 const MarkdownImageGalleryProvider = ({ children, ownerKey = "" }: { children: React.ReactNode; ownerKey?: string }) => {
   const imagesRef = useRef(new Map<HTMLImageElement, MarkdownGalleryImageEntry>());
+  const ambientParentTrapRef = useContext(FocusTrapParentContext);
   const storeConversationId = useAppStore((s) => s.conversationId);
   const ownerKeyRef = useRef(ownerKey);
   ownerKeyRef.current = ownerKey;
@@ -2987,6 +2989,7 @@ const MarkdownImageGalleryProvider = ({ children, ownerKey = "" }: { children: R
     snapshot: GallerySnapshotEntry[] | null;
     index: number;
     openingTriggerRef: React.RefObject<HTMLButtonElement | null>;
+    openingParentTrapRef: React.RefObject<HTMLElement | null> | null;
     openingOwnerKey: string;
     openingStoreConversationId: string | null;
   } | null>(null);
@@ -3076,11 +3079,13 @@ const MarkdownImageGalleryProvider = ({ children, ownerKey = "" }: { children: R
         : null;
       const index = selectedIndex >= 0 ? selectedIndex : 0;
       const openingTriggerRef = items[index]?.triggerRef ?? fallback.triggerRef;
+      const openingParentTrapRef = fallback.parentTrapRef ?? null;
       setActiveGallery({
         items: items.map((item, position) => ({ ...item, key: `${position}:${item.src}` })),
         snapshot,
         index,
         openingTriggerRef,
+        openingParentTrapRef,
         openingOwnerKey: ownerKeyRef.current,
         openingStoreConversationId: useAppStore.getState().conversationId,
       });
@@ -3126,21 +3131,23 @@ const MarkdownImageGalleryProvider = ({ children, ownerKey = "" }: { children: R
     <MarkdownImageGalleryContext.Provider value={controller}>
       {children}
       {sameOwner && activeGallery && activeItem && (
-        <ImageViewDialog
-          occurrenceKey={activeItem.key}
-          src={activeItem.src}
-          alt={activeItem.alt}
-          downloadFileName={activeItem.downloadFileName}
-          returnFocusRef={activeGallery.openingTriggerRef}
-          onClose={closePreview}
-          onImageError={handleActiveImageError}
-          onPreviousImage={activeGallery.index > 0
-            ? () => setActiveGallery(current => current ? { ...current, index: Math.max(0, current.index - 1) } : null)
-            : undefined}
-          onNextImage={activeGallery.index < activeGallery.items.length - 1
-            ? () => setActiveGallery(current => current ? { ...current, index: Math.min(activeGallery.items.length - 1, current.index + 1) } : null)
-            : undefined}
-        />
+        <FocusTrapParentContext.Provider value={activeGallery.openingParentTrapRef ?? ambientParentTrapRef}>
+          <ImageViewDialog
+            occurrenceKey={activeItem.key}
+            src={activeItem.src}
+            alt={activeItem.alt}
+            downloadFileName={activeItem.downloadFileName}
+            returnFocusRef={activeGallery.openingTriggerRef}
+            onClose={closePreview}
+            onImageError={handleActiveImageError}
+            onPreviousImage={activeGallery.index > 0
+              ? () => setActiveGallery(current => current ? { ...current, index: Math.max(0, current.index - 1) } : null)
+              : undefined}
+            onNextImage={activeGallery.index < activeGallery.items.length - 1
+              ? () => setActiveGallery(current => current ? { ...current, index: Math.min(activeGallery.items.length - 1, current.index + 1) } : null)
+              : undefined}
+          />
+        </FocusTrapParentContext.Provider>
       )}
     </MarkdownImageGalleryContext.Provider>
   );
@@ -3155,6 +3162,7 @@ const MarkdownImage = ({ workspaceRoot, documentDirectory, conversationId, turnI
   const previewTriggerRef = useRef<HTMLButtonElement>(null);
   const isInsideLink = useContext(MarkdownLinkContext);
   const imageGallery = useContext(MarkdownImageGalleryContext);
+  const focusTrapParentRef = useContext(FocusTrapParentContext);
   const fallbackOwner = useAppStore(s => s.conversationId || s.activeConversationDraftId || "");
   const rawSrc = typeof props.src === "string" ? props.src : "";
   const alt = typeof props.alt === "string" ? props.alt : "image";
@@ -3295,6 +3303,7 @@ const MarkdownImage = ({ workspaceRoot, documentDirectory, conversationId, turnI
         alt,
         downloadFileName,
         triggerRef: previewTriggerRef,
+        parentTrapRef: focusTrapParentRef,
         onImageError: markRemoteFailed,
       });
       return;

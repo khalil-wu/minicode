@@ -50,6 +50,7 @@ import { workspaceRootsEqual } from "../../lib/workspace-path";
 import { workspaceRawResourceUrlWithToken } from "../../protocol/api";
 import { workspaceRequestOwner } from "../../protocol/workspace-owner";
 import { ImageViewDialog } from "../../components/image-preview/ImageViewDialog";
+import { FocusTrapParentContext, hasOtherActiveFocusTrap } from "../../hooks/useFocusTrap";
 import { ImageViewContextMenu, getGeneratedImageContextMenuItems } from "../../components/image-preview/image-view-context-menu";
 import {
   artifactResourceUrl,
@@ -747,6 +748,8 @@ function ImageViewGallery({
   const { t } = useI18n();
   const buttonRefs = useRef(new Map<string, HTMLButtonElement | null>());
   const focusReturnEntryId = useRef<string | null>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const parentTrapRef = useContext(FocusTrapParentContext);
   const [activeEntryId, setActiveEntryId] = useState<string | null>(null);
   const [unavailableSources, setUnavailableSources] = useState<Map<string, string>>(() => new Map());
 
@@ -767,10 +770,20 @@ function ImageViewGallery({
   const closePreview = useCallback(() => {
     setActiveEntryId(null);
     queueMicrotask(() => {
-      const entryId = focusReturnEntryId.current;
-      if (entryId !== null) buttonRefs.current.get(entryId)?.focus();
+      if (hasOtherActiveFocusTrap(parentTrapRef?.current ?? null)) return;
+      const target = returnFocusRef.current?.isConnected
+        ? returnFocusRef.current
+        : focusReturnEntryId.current !== null
+          ? buttonRefs.current.get(focusReturnEntryId.current) ?? null
+          : null;
+      if (
+        target?.isConnected
+        && (!document.activeElement || document.activeElement === document.body || document.activeElement === document.documentElement)
+      ) {
+        target.focus({ preventScroll: true });
+      }
     });
-  }, []);
+  }, [parentTrapRef]);
 
   useEffect(() => {
     if (activeEntryId !== null && activeEntry === undefined) closePreview();
@@ -779,13 +792,16 @@ function ImageViewGallery({
   const activateEntry = (index: number) => {
     const entry = previewEntries[index];
     if (!entry) return;
-    focusReturnEntryId.current = entry.id;
     setActiveEntryId(entry.id);
   };
 
   const openEntry = (entry: ImageViewGalleryEntry) => {
     const index = previewEntries.findIndex((candidate) => candidate.id === entry.id);
-    if (index >= 0) activateEntry(index);
+    if (index >= 0) {
+      focusReturnEntryId.current = entry.id;
+      returnFocusRef.current = buttonRefs.current.get(entry.id) ?? null;
+      activateEntry(index);
+    }
   };
 
   return (
@@ -865,9 +881,10 @@ function ImageViewGallery({
         );
       })}
       {activeEntry && (
-        <ImageViewDialog key={activeEntry.id + ":" + activeEntry.src}
+        <ImageViewDialog
           occurrenceKey={activeEntry.id} src={activeEntry.src} alt={activeEntry.alt}
-          downloadFileName={activeEntry.title} onClose={closePreview} onImageError={() => markUnavailable(activeEntry)}
+          downloadFileName={activeEntry.title} returnFocusRef={returnFocusRef}
+          onClose={closePreview} onImageError={() => markUnavailable(activeEntry)}
           onPreviousImage={activeIndex > 0 ? () => activateEntry(activeIndex - 1) : undefined}
           onNextImage={activeIndex < previewEntries.length - 1 ? () => activateEntry(activeIndex + 1) : undefined} />
       )}

@@ -2497,6 +2497,21 @@ test("actualPeerNavigationError, responseStarted, and assessNavigationTarget han
       assert.equal(approvedContents.stopCalls, 0, `approved private origin ${navUrl} must allow mapped peer`);
       assert.equal(h.events.filter(ev => ev?.type === "error").length, beforeErrors);
     }
+    // 5. Batch 31: colon check before .endsWith(".localhost") and matched-bracket trimming
+    assert.equal(h.manager.isLoopbackHost(" [::1] "), true);
+    assert.equal(h.manager.isLoopbackHost(" [::ffff:127.0.0.1] "), true);
+    for (const badHost of [
+      "::ffff:sub.localhost",
+      "::ffff:localhost",
+      "::1.localhost",
+      "foo:bar.localhost",
+      "[::1",
+      "::1]",
+      "[[::1]]",
+    ]) {
+      assert.equal(h.manager.isLoopbackHost(badHost), false, `expected isLoopbackHost false for ${badHost}`);
+      assert.equal(h.manager.actualPeerNavigationError(entry, targetUrl, badHost, "DIRECT"), "");
+    }
   } finally {
     h.manager.disposeAll();
   }

@@ -1790,7 +1790,7 @@ describe("ActivityCell", () => {
       expect(record.status).toBe(status);
     });
 
-    it("resets fit for a second occurrence of the same source and returns focus to its thumbnail after Escape", async () => {
+    it("resets fit for a second occurrence of the same source and returns focus to the opening thumbnail after Escape", async () => {
       const records = [makeImageRecord("first"), makeImageRecord("second")];
       const { container } = render(<ActivityCell conversationId="conv-image-view" cell={makeImageCell(records)} />);
       await loadGallery(container);
@@ -1818,6 +1818,7 @@ describe("ActivityCell", () => {
       expect(screen.queryByRole("button", { name: "上一张图片" })).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "下一张图片" }));
       const current = screen.getByRole("dialog", { name: "图片预览" });
+      expect(current).toBe(dialog);
       expect(current.getAttribute("data-image-view-occurrence")).toBe("second");
       const nextImage = loadPreview(current);
       expect(nextImage.src).toBe(firstImage.src);
@@ -1825,7 +1826,55 @@ describe("ActivityCell", () => {
       expect(screen.queryByRole("button", { name: "下一张图片" })).toBeNull();
       fireEvent.keyDown(current, { key: "Escape" });
       await waitFor(() => expect(screen.queryByRole("dialog", { name: "图片预览" })).toBeNull());
-      await waitFor(() => expect(document.activeElement).toBe(thumbnails[1]));
+      await waitFor(() => expect(document.activeElement).toBe(thumbnails[0]));
+    });
+
+    it("keeps ImageViewDialog mounted across Previous/Next navigation with distinct sources and restores focus to the opening trigger", async () => {
+      const records = [
+        makeImageRecord("first", { sourceUrl: imageSourceA }),
+        makeImageRecord("second", { sourceUrl: imageSourceB }),
+        makeImageRecord("third", { sourceUrl: imageSourceA }),
+      ];
+      const { container } = render(<ActivityCell conversationId="conv-image-view" cell={makeImageCell(records)} />);
+      await loadGallery(container);
+      const thumbnails = [...container.querySelectorAll<HTMLButtonElement>("button.activity-cell-image-view-button")];
+
+      // Forward: open first -> Next -> Next -> Previous -> Escape returns focus to first
+      thumbnails[0].focus();
+      fireEvent.click(thumbnails[0]);
+      const dialog = await screen.findByRole("dialog", { name: "图片预览" });
+      expect(dialog.getAttribute("data-image-view-occurrence")).toBe("first");
+      expect(dialog.querySelector("img")?.getAttribute("src")).toBe(imageSourceA);
+
+      fireEvent.click(screen.getByRole("button", { name: "下一张图片" }));
+      expect(screen.getByRole("dialog", { name: "图片预览" })).toBe(dialog);
+      expect(dialog.getAttribute("data-image-view-occurrence")).toBe("second");
+      expect(dialog.querySelector("img")?.getAttribute("src")).toBe(imageSourceB);
+
+      fireEvent.click(screen.getByRole("button", { name: "下一张图片" }));
+      expect(screen.getByRole("dialog", { name: "图片预览" })).toBe(dialog);
+      expect(dialog.getAttribute("data-image-view-occurrence")).toBe("third");
+      expect(dialog.querySelector("img")?.getAttribute("src")).toBe(imageSourceA);
+
+      fireEvent.click(screen.getByRole("button", { name: "上一张图片" }));
+      expect(screen.getByRole("dialog", { name: "图片预览" })).toBe(dialog);
+      expect(dialog.getAttribute("data-image-view-occurrence")).toBe("second");
+
+      fireEvent.keyDown(dialog, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "图片预览" })).toBeNull());
+      await waitFor(() => expect(document.activeElement).toBe(thumbnails[0]));
+
+      // Reverse: open third without prior focus -> Previous -> Close button restores focus to third via returnFocusRef
+      (document.activeElement as HTMLElement | null)?.blur?.();
+      fireEvent.click(thumbnails[2]);
+      const reopened = await screen.findByRole("dialog", { name: "图片预览" });
+      expect(reopened.getAttribute("data-image-view-occurrence")).toBe("third");
+      fireEvent.click(screen.getByRole("button", { name: "上一张图片" }));
+      expect(screen.getByRole("dialog", { name: "图片预览" })).toBe(reopened);
+      expect(reopened.getAttribute("data-image-view-occurrence")).toBe("second");
+      fireEvent.click(screen.getByRole("button", { name: "关闭图片预览" }));
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "图片预览" })).toBeNull());
+      await waitFor(() => expect(document.activeElement).toBe(thumbnails[2]));
     });
 
     it("closes only the failed preview occurrence, skips it in navigation, and makes a changed source available again", async () => {

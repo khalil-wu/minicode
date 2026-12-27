@@ -971,7 +971,12 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   background: var(--menu-background-color);
   -webkit-backdrop-filter: var(--menu-backdrop-filter, blur(8px));
   backdrop-filter: var(--menu-backdrop-filter, blur(8px));
-  box-shadow: var(--codex-model-picker-overlay-shadow);
+  /* webview.asar v26.1218.51550: c1686baad7bb.css@92936,102478,256880,38154.
+     Default --menu-shadow to --codex-model-picker-overlay-shadow (single .5px ring,
+     inset in dark mode + --shadow-xl) and read var(--menu-shadow) so aura.css and
+     menu-specific overrides agree regardless of stylesheet load order. */
+  --menu-shadow: var(--codex-model-picker-overlay-shadow);
+  box-shadow: var(--menu-shadow);
 }
 
 .context-menu-surface .mc-menu-item {

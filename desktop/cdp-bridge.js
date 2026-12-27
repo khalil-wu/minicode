@@ -2,6 +2,10 @@
 
 const { sleep, isHttpUrl } = require("./utils");
 const { isIP } = require("node:net");
+const {
+  normalizeHostnameForPolicy: normalizeHost,
+  isLoopbackHost,
+} = require("./managed-network-policy");
 
 // ---------------------------------------------------------------------------
 // State
@@ -44,15 +48,6 @@ function normalizeLoopbackCdpEndpoint(targetEndpoint) {
   }
   const port = parsed.port || "9222";
   return `http://${host}:${port}`;
-}
-
-function normalizeHost(value) {
-  return String(value || "").replace(/^\[|\]$/g, "").toLowerCase();
-}
-
-function isLoopbackHost(value) {
-  const host = normalizeHost(value);
-  return host === "localhost" || host === "127.0.0.1" || host === "::1";
 }
 
 function validateWebSocketDebuggerUrl(value, discoveryEndpoint) {

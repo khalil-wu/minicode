@@ -3266,4 +3266,84 @@ describe("artifact-session-client rollback and whitespace parity", () => {
       await artifactSessionClient.close(snapshot.sessionId);
     }
   });
+
+  it("matches host Batch 31 parity: sheet.* re-evaluates cross-sheet formulas and cell.set LWW/sheetId", async () => {
+    const { snapshot } = await artifactSessionClient.create({
+      artifactType: "spreadsheet",
+      initialState: {
+        activeSheetId: "sheet-1",
+        sheets: [{ id: "sheet-1", name: "Sheet1", cells: {}, charts: [], objects: [] }],
+      },
+    });
+    const getS1 = (snap: typeof snapshot) =>
+      (snap.state as SpreadsheetArtifactState).sheets.find((s) => s.id === "sheet-1")!.cells;
+
+    try {
+      const init = await artifactSessionClient.applyOps(snapshot.sessionId, [
+        { type: "sheet.add", sheetId: "sheet-2", name: "Sheet2" },
+        { type: "cell.set", sheetId: "sheet-2", cell: "A1", value: 10 },
+        { type: "cell.set", sheetId: "sheet-2", cell: "A2", value: 20 },
+        { type: "cell.set", sheetId: "sheet-1", cell: "B1", formula: "=Sheet2!A1" },
+        { type: "cell.set", sheetId: "sheet-1", cell: "B2", formula: "=SUM(Sheet2!A1:A2)" },
+        { type: "cell.set", sheetId: "sheet-1", cell: "B3", formula: "=COUNTA(Sheet2!A1)" },
+      ]);
+      expect(getS1(init.snapshot).B1.computed).toBe(10);
+      expect(getS1(init.snapshot).B2.computed).toBe(30);
+      expect(getS1(init.snapshot).B3.computed).toBe(1);
+
+      const renamedAway = await artifactSessionClient.applyOps(snapshot.sessionId, [
+        { type: "sheet.rename", sheetId: "sheet-2", name: "Data" },
+      ]);
+      expect(getS1(renamedAway.snapshot).B1.computed).toBe("#REF!");
+      expect(getS1(renamedAway.snapshot).B2.computed).toBe("#REF!");
+      expect(getS1(renamedAway.snapshot).B3.computed).toBe(1);
+
+      const readded = await artifactSessionClient.applyOps(snapshot.sessionId, [
+        { type: "sheet.add", sheetId: "sheet-3", name: "Sheet2" },
+      ]);
+      expect(getS1(readded.snapshot).B1.computed).toBe(0);
+      expect(getS1(readded.snapshot).B2.computed).toBe(0);
+      expect(getS1(readded.snapshot).B3.computed).toBe(0);
+
+      const filled = await artifactSessionClient.applyOps(snapshot.sessionId, [
+        { type: "cell.set", sheetId: "sheet-3", cell: "A1", value: 5 },
+        { type: "cell.set", sheetId: "sheet-3", cell: "A2", value: 7 },
+      ]);
+      expect(getS1(filled.snapshot).B1.computed).toBe(5);
+      expect(getS1(filled.snapshot).B2.computed).toBe(12);
+      expect(getS1(filled.snapshot).B3.computed).toBe(1);
+
+      const deleted = await artifactSessionClient.applyOps(snapshot.sessionId, [
+        { type: "sheet.delete", sheetId: "sheet-3" },
+      ]);
+      expect(getS1(deleted.snapshot).B1.computed).toBe("#REF!");
+      expect(getS1(deleted.snapshot).B2.computed).toBe("#REF!");
+      expect(getS1(deleted.snapshot).B3.computed).toBe(1);
+
+      const renamedBack = await artifactSessionClient.applyOps(snapshot.sessionId, [
+        { type: "sheet.rename", sheetId: "sheet-2", name: "Sheet2" },
+      ]);
+      expect(getS1(renamedBack.snapshot).B1.computed).toBe(10);
+      expect(getS1(renamedBack.snapshot).B2.computed).toBe(30);
+      expect(getS1(renamedBack.snapshot).B3.computed).toBe(1);
+
+      const lww = await artifactSessionClient.applyOps(snapshot.sessionId, [
+        { type: "cell.set", sheetId: "sheet-1", cell: "C1", value: "first", clock: 10, actorId: "a" },
+        { type: "cell.set", sheetId: "sheet-1", cell: "C1", value: "stale-clock", clock: 5, actorId: "z" },
+        { type: "cell.set", sheetId: "sheet-1", cell: "C1", value: "stale-actor", clock: 10, actorId: "0" },
+        { type: "cell.set", sheetId: "sheet-1", cell: "C1", value: "tie-win", clock: 10, actorId: "b" },
+        { type: "cell.set", sheetId: "sheet-1", cell: "C1", value: "newer", clock: 12, actorId: "a" },
+      ]);
+      expect(lww.results[0]).toMatchObject({ opType: "cell.set", applied: true, sheetId: "sheet-1", cell: "C1", computed: "first" });
+      expect(lww.results[1]).toEqual({ opType: "cell.set", clock: 5, actorId: "z", applied: false, reason: "lww_stale" });
+      expect(lww.results[2]).toEqual({ opType: "cell.set", clock: 10, actorId: "0", applied: false, reason: "lww_stale" });
+      expect(lww.results[3]).toMatchObject({ opType: "cell.set", applied: true, sheetId: "sheet-1", cell: "C1", computed: "tie-win" });
+      expect(lww.results[4]).toMatchObject({ opType: "cell.set", applied: true, sheetId: "sheet-1", cell: "C1", computed: "newer" });
+      expect(getS1(lww.snapshot).C1.value).toBe("newer");
+      expect(getS1(lww.snapshot).C1._clock).toBe(12);
+      expect(getS1(lww.snapshot).C1._actor).toBe("a");
+    } finally {
+      await artifactSessionClient.close(snapshot.sessionId);
+    }
+  });
 });

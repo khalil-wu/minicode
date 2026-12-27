@@ -7,7 +7,7 @@ import { LanguageProvider } from "../i18n";
 import { findLocaleCatalog } from "../i18n/locale";
 import { getCachedLocaleMessages, loadLocaleMessages } from "../i18n/locale-loader";
 import { useAppStore } from "../stores";
-import { OfficialAgentsSettings } from "./OfficialAgentsSettings";
+import { OfficialAgentsSettings, normalizeConnection } from "./OfficialAgentsSettings";
 import * as toastModule from "./ToastContainer";
 
 const fixture = vi.hoisted(() => ({ fetch: vi.fn(), open: vi.fn(), focus: vi.fn(), socket: { sessionId: "official-session" as string | undefined } }));
@@ -1591,4 +1591,186 @@ it("sanitizes nested runtime, auth, methods[], and models[] fields while preserv
   expect(within(validCard).getByText("卸载运行时（2 KB）")).toBeTruthy();
   expect(within(validCard).getByRole("button", { name: "退出登录" })).toBeTruthy();
   expect(within(validCard).getByText("1 个模型")).toBeTruthy();
+});
+
+it("preserves exact object identity for valid connections including nested quota and operation payloads", () => {
+  const validFull = {
+    id: "valid-identity",
+    provider: "codex",
+    name: "Valid Identity",
+    binary_path: "/usr/local/bin/codex",
+    arguments: ["--stdio"],
+    enabled: true,
+    can_run: true,
+    state: "ready" as const,
+    runtime: {
+      available: true,
+      version: "1.0.0",
+      path: "/usr/local/bin/codex",
+      installation_url: "https://example.com/install",
+      managed_installed: false,
+      managed_size_bytes: 4096,
+    },
+    auth: {
+      status: "signed_in" as const,
+      label: "alice@example.com",
+      plan: "Pro",
+      message: "OK",
+      supports_logout: true,
+      configured_env_vars: ["TOKEN"],
+      methods: [{ id: "m1", name: "Browser", type: "agent" as const }],
+    },
+    models: [{ id: "gpt-6", name: "GPT-6", reasoning_efforts: ["high"] }],
+    quota: {
+      plan: "Pro",
+      fetched_at: "2026-12-27T12:00:00Z",
+      windows: [
+        {
+          id: "five_hour",
+          label: "5 小时限额",
+          period: "five_hour" as const,
+          scope: "default",
+          used_percent: 25,
+          resets_at: "2099-01-01T10:00:00Z",
+          window_duration_mins: 300,
+        },
+      ],
+      reset_credits: {
+        available_count: 2,
+        next_expires_at: "2099-01-10T08:00:00Z",
+        expires_at: ["2099-01-10T08:00:00Z"],
+      },
+    },
+    operation: {
+      id: "op-valid",
+      type: "login" as const,
+      status: "pending" as const,
+      authorization_url: null,
+      user_code: "ABCD",
+      message: "Waiting",
+      requires_code: true,
+      requires_consent: false,
+      interaction_id: "ix-1",
+    },
+  };
+  expect(normalizeConnection(validFull)).toBe(validFull);
+});
+
+it("sanitizes malformed quota windows, reset_credits, and operation fields without crashing or rendering NaN", async () => {
+  const badQuotaConn = {
+    ...connection,
+    id: "bad-quota-1",
+    provider: "codex",
+    name: "Bad Quota Account",
+    state: "ready" as const,
+    can_run: true,
+    auth: { status: "signed_in" as const, label: "user@example.com", plan: "Fallback Plan" },
+    quota: {
+      plan: 999,
+      fetched_at: { bad: true },
+      windows: [
+        null,
+        { id: "", label: "Empty ID", period: "five_hour", used_percent: 10 },
+        { id: "str-pct", label: "String Pct", period: "five_hour", used_percent: "50" },
+        { id: "nan-pct", label: "NaN Pct", period: "seven_day", used_percent: Number.NaN },
+        {
+          id: "ok-window",
+          label: 42,
+          period: "bogus-period",
+          used_percent: 20,
+          scope: { s: 1 },
+          resets_at: 12345,
+          window_duration_mins: -15,
+        },
+      ],
+      reset_credits: {
+        available_count: 3,
+        next_expires_at: 777,
+        expires_at: ["2099-02-01T00:00:00Z", 123, null],
+      },
+    },
+    operation: {
+      id: "op-bad-opts",
+      type: "login",
+      status: "pending",
+      authorization_url: 404,
+      user_code: ["BAD-CODE"],
+      message: { msg: "bad" },
+      requires_code: "yes",
+      requires_consent: 1,
+      interaction_id: 888,
+    },
+  };
+
+  const normalizedQuota = normalizeConnection(badQuotaConn)!;
+  expect(normalizedQuota).not.toBe(badQuotaConn);
+  expect(normalizedQuota.quota?.plan).toBeUndefined();
+  expect(normalizedQuota.quota?.fetched_at).toBe("");
+  expect(normalizedQuota.quota?.windows).toEqual([
+    expect.objectContaining({
+      id: "ok-window",
+      label: "ok-window",
+      period: "unknown",
+      used_percent: 20,
+      scope: undefined,
+      resets_at: undefined,
+      window_duration_mins: undefined,
+    }),
+  ]);
+  expect(normalizedQuota.quota?.reset_credits).toEqual({
+    available_count: 3,
+    next_expires_at: undefined,
+    expires_at: ["2099-02-01T00:00:00Z"],
+  });
+  expect(normalizedQuota.operation).toEqual({
+    id: "op-bad-opts",
+    type: "login",
+    status: "pending",
+    authorization_url: undefined,
+    user_code: undefined,
+    message: undefined,
+    requires_code: undefined,
+    requires_consent: undefined,
+    interaction_id: undefined,
+  });
+
+  const droppedCreditsAndOp = normalizeConnection({
+    ...connection,
+    id: "bad-op-drop",
+    quota: {
+      fetched_at: "2026-12-27T12:00:00Z",
+      windows: [],
+      reset_credits: { available_count: -1 },
+    },
+    operation: { id: "", type: "login", status: "pending" },
+  })!;
+  expect(droppedCreditsAndOp.quota?.reset_credits).toBeUndefined();
+  expect(droppedCreditsAndOp.operation).toBeNull();
+
+  expect(normalizeConnection({
+    ...connection,
+    id: "bad-op-type",
+    operation: { id: "op-2", type: "teleport", status: "pending" },
+  })?.operation).toBeNull();
+  expect(normalizeConnection({
+    ...connection,
+    id: "bad-op-status",
+    operation: { id: "op-3", type: "refresh", status: "flying" },
+  })?.operation).toBeNull();
+
+  fixture.fetch.mockResolvedValueOnce(response({
+    providers: [{ id: "codex", name: "Codex", login_mode: "browser" }],
+    connections: [badQuotaConn],
+  }));
+
+  render(<OfficialAgentsSettings active />);
+  const row = await screen.findByRole("button", { name: "Bad Quota Account", exact: true });
+  const card = row.closest("section")!;
+  expect(within(card).getByText("Fallback Plan")).toBeTruthy();
+  expect(within(card).getByText("80%")).toBeTruthy();
+  expect(within(card).getByText(/重置卡 3 张/)).toBeTruthy();
+  expect(card.textContent).not.toContain("NaN");
+  expect(card.textContent).not.toContain("[object Object]");
+  expect(card.textContent).not.toContain("BAD-CODE");
+  expect(card.textContent).not.toContain("999");
 });

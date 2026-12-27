@@ -1741,6 +1741,7 @@ function applySpreadsheetOp(session, op, clock, actorId) {
       if (wb.sheets.some((s) => s.id === id)) return { applied: false, reason: "duplicate_sheet" };
       const name = typeof op.name === "string" && op.name.trim() ? op.name.trim().slice(0, 64) : `Sheet${wb.sheets.length + 1}`;
       wb.sheets.push({ id, name, cells: {}, charts: [], objects: [] });
+      evaluateWorkbookFormulas(wb);
       return { applied: true, sheetId: id };
     }
     case "sheet.rename": {
@@ -1749,6 +1750,7 @@ function applySpreadsheetOp(session, op, clock, actorId) {
       const name = typeof op.name === "string" ? op.name.trim().slice(0, 64) : "";
       if (!name) throw makeHostError("Sheet name is required.", "ERR_INVALID_OP");
       sheet.name = name;
+      evaluateWorkbookFormulas(wb);
       return { applied: true, sheetId: sheet.id };
     }
     case "sheet.delete": {
@@ -1757,6 +1759,7 @@ function applySpreadsheetOp(session, op, clock, actorId) {
       if (idx < 0) return { applied: false, reason: "not_found" };
       wb.sheets.splice(idx, 1);
       if (wb.activeSheetId === op.sheetId) wb.activeSheetId = wb.sheets[0].id;
+      evaluateWorkbookFormulas(wb);
       return { applied: true, sheetId: op.sheetId };
     }
     case "sheet.reorder": {

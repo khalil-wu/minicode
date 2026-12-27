@@ -86,7 +86,14 @@ const visualizationOrigin = value => {
   }
   return originOf(parsed);
 };
-const normalizeHostname = value => String(value || "").replace(/^\[|\]$/g, "").replace(/\.+$/, "").toLowerCase();
+const normalizeHostname = value => {
+  let host = String(value || "").trim();
+  if (!host) return "";
+  if (host.startsWith("[") && host.endsWith("]")) {
+    host = host.slice(1, -1).trim();
+  }
+  return host.replace(/\.+$/, "").toLowerCase();
+};
 const parseIpv4Host = host => {
   if (isIP(host) !== 4) return null;
   const parts = host.split(".").map(part => Number(part));
@@ -180,20 +187,21 @@ const isAlwaysBlockedIpv4 = ipv4 => {
 const isLoopbackHost = hostname => {
   const normalized = normalizeHostname(hostname);
   if (!normalized) return false;
-  if (normalized === "localhost" || normalized === "localhost.localdomain" || normalized.endsWith(".localhost")) return true;
-  if (isIP(normalized) === 6) {
+  if (normalized.includes(":")) {
+    if (isIP(normalized) !== 6) return false;
     const hextets = parseIpv6Hextets(normalized);
     if (!hextets) return false;
     if (isLoopbackIpv6Hextets(hextets)) return true;
     const mapped = extractIpv4FromMappedIpv6(normalized, hextets);
     return mapped ? isLoopbackIpv4(mapped) : false;
   }
+  if (normalized === "localhost" || normalized === "localhost.localdomain" || normalized.endsWith(".localhost")) return true;
   const ipv4 = parseIpv4Host(normalized);
   return ipv4 ? isLoopbackIpv4(ipv4) : false;
 };
 const isAlwaysBlockedNonLoopbackHost = hostname => {
   const normalized = normalizeHostname(hostname);
-  if (!normalized || isLoopbackHost(normalized)) return false;
+  if (!normalized || isLoopbackHost(hostname)) return false;
   if (isIP(normalized) === 6) {
     const hextets = parseIpv6Hextets(normalized);
     if (!hextets) return false;
@@ -209,7 +217,7 @@ const isAlwaysBlockedHost = hostname => (
 );
 const isPrivateNetworkHost = hostname => {
   const normalized = normalizeHostname(hostname);
-  if (!normalized || isAlwaysBlockedHost(normalized)) return false;
+  if (!normalized || isAlwaysBlockedHost(hostname)) return false;
   if (
     normalized.endsWith(".local")
     || normalized.endsWith(".internal")

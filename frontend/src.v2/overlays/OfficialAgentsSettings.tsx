@@ -86,7 +86,7 @@ export type OfficialAgentConnection = {
     id: string;
     type: "login" | "refresh" | "install";
     status: "pending" | "requires_action" | "completed" | "cancelled" | "error";
-    authorization_url?: string;
+    authorization_url?: string | null;
     user_code?: string;
     message?: string;
     requires_code?: boolean;
@@ -215,7 +215,150 @@ function normalizeModels(value: unknown): ConnectionModel[] {
   return changed ? out : (value as ConnectionModel[]);
 }
 
-function normalizeConnection(raw: unknown): OfficialAgentConnection | null {
+type ConnectionQuotaWindow = OfficialAgentQuota["windows"][number];
+type ConnectionResetCredits = NonNullable<OfficialAgentQuota["reset_credits"]>;
+type ConnectionOperation = NonNullable<OfficialAgentConnection["operation"]>;
+
+const isValidQuotaPeriod = (value: unknown): value is ConnectionQuotaWindow["period"] => (
+  value === "five_hour" || value === "seven_day" || value === "weekly" || value === "monthly" || value === "unknown"
+);
+
+const isValidOptionalNonNegativeNumber = (value: unknown): boolean => (
+  value === undefined || (typeof value === "number" && Number.isFinite(value) && value >= 0)
+);
+
+const isValidQuotaWindow = (value: unknown): value is ConnectionQuotaWindow => (
+  isRecord(value)
+  && typeof value.id === "string" && value.id.length > 0
+  && typeof value.label === "string"
+  && isValidQuotaPeriod(value.period)
+  && typeof value.used_percent === "number" && Number.isFinite(value.used_percent)
+  && !hasBadOptionalString(value.scope)
+  && !hasBadOptionalString(value.resets_at)
+  && isValidOptionalNonNegativeNumber(value.window_duration_mins)
+);
+
+function normalizeQuotaWindows(value: unknown): ConnectionQuotaWindow[] {
+  if (!Array.isArray(value)) return [];
+  let changed = false;
+  const out: ConnectionQuotaWindow[] = [];
+  for (const item of value) {
+    if (isValidQuotaWindow(item)) {
+      out.push(item);
+      continue;
+    }
+    changed = true;
+    if (
+      !isRecord(item)
+      || typeof item.id !== "string" || !item.id
+      || typeof item.used_percent !== "number" || !Number.isFinite(item.used_percent)
+    ) {
+      continue;
+    }
+    out.push({
+      ...item,
+      id: item.id,
+      label: typeof item.label === "string" ? item.label : item.id,
+      period: isValidQuotaPeriod(item.period) ? item.period : "unknown",
+      used_percent: item.used_percent,
+      scope: optionalString(item.scope),
+      resets_at: optionalString(item.resets_at),
+      window_duration_mins: typeof item.window_duration_mins === "number"
+        && Number.isFinite(item.window_duration_mins)
+        && item.window_duration_mins >= 0
+        ? item.window_duration_mins
+        : undefined,
+    });
+  }
+  return changed ? out : (value as ConnectionQuotaWindow[]);
+}
+
+const isValidResetCredits = (value: unknown): value is ConnectionResetCredits => (
+  isRecord(value)
+  && typeof value.available_count === "number" && Number.isFinite(value.available_count) && value.available_count >= 0
+  && !hasBadOptionalString(value.next_expires_at)
+  && isValidStringArray(value.expires_at)
+);
+
+function normalizeResetCredits(value: unknown): ConnectionResetCredits | undefined {
+  if (value === undefined) return undefined;
+  if (isValidResetCredits(value)) return value;
+  if (
+    !isRecord(value)
+    || typeof value.available_count !== "number"
+    || !Number.isFinite(value.available_count)
+    || value.available_count < 0
+  ) {
+    return undefined;
+  }
+  return {
+    ...value,
+    available_count: value.available_count,
+    next_expires_at: optionalString(value.next_expires_at),
+    expires_at: normalizeStringArray(value.expires_at),
+  };
+}
+
+const isValidQuota = (value: unknown): value is OfficialAgentQuota => (
+  isRecord(value)
+  && !hasBadOptionalString(value.plan)
+  && !hasBadOptionalString(value.fetched_at)
+  && Array.isArray(value.windows) && value.windows.every(isValidQuotaWindow)
+  && (value.reset_credits === undefined || isValidResetCredits(value.reset_credits))
+);
+
+const isValidOperationType = (value: unknown): value is ConnectionOperation["type"] => (
+  value === "login" || value === "refresh" || value === "install"
+);
+
+const isValidOperationStatus = (value: unknown): value is ConnectionOperation["status"] => (
+  value === "pending"
+  || value === "requires_action"
+  || value === "completed"
+  || value === "cancelled"
+  || value === "error"
+);
+
+const isValidOperation = (value: unknown): value is ConnectionOperation => (
+  isRecord(value)
+  && typeof value.id === "string" && value.id.length > 0
+  && isValidOperationType(value.type)
+  && isValidOperationStatus(value.status)
+  && isValidOptionalNullableString(value.authorization_url)
+  && !hasBadOptionalString(value.user_code)
+  && !hasBadOptionalString(value.message)
+  && !hasBadOptionalBoolean(value.requires_code)
+  && !hasBadOptionalBoolean(value.requires_consent)
+  && !hasBadOptionalString(value.interaction_id)
+);
+
+function normalizeOperation(value: unknown): OfficialAgentConnection["operation"] {
+  if (!isRecord(value)) return null;
+  if (isValidOperation(value)) return value;
+  if (
+    typeof value.id !== "string" || !value.id
+    || !isValidOperationType(value.type)
+    || !isValidOperationStatus(value.status)
+  ) {
+    return null;
+  }
+  return {
+    ...value,
+    id: value.id,
+    type: value.type,
+    status: value.status,
+    authorization_url: isValidOptionalNullableString(value.authorization_url)
+      ? (value.authorization_url as string | null | undefined)
+      : undefined,
+    user_code: optionalString(value.user_code),
+    message: optionalString(value.message),
+    requires_code: typeof value.requires_code === "boolean" ? value.requires_code : undefined,
+    requires_consent: typeof value.requires_consent === "boolean" ? value.requires_consent : undefined,
+    interaction_id: optionalString(value.interaction_id),
+  };
+}
+
+export function normalizeConnection(raw: unknown): OfficialAgentConnection | null {
   if (!isRecord(raw) || typeof raw.id !== "string" || !raw.id) return null;
   const rawRuntime = isRecord(raw.runtime) ? raw.runtime : null;
   const rawAuth = isRecord(raw.auth) ? raw.auth : null;
@@ -240,8 +383,8 @@ function normalizeConnection(raw: unknown): OfficialAgentConnection | null {
   const validEnvVars = isValidStringArray(rawAuth?.configured_env_vars);
   const validModels = Array.isArray(raw.models) && raw.models.every(isValidModel);
   const validArgs = isValidStringArray(raw.arguments);
-  const validQuota = raw.quota == null || (rawQuota !== null && Array.isArray(rawQuota.windows));
-  const validOp = raw.operation == null || rawOperation !== null;
+  const validQuota = raw.quota == null || isValidQuota(raw.quota);
+  const validOp = raw.operation == null || isValidOperation(raw.operation);
   if (
     validRuntime
     && validAuth
@@ -300,7 +443,15 @@ function normalizeConnection(raw: unknown): OfficialAgentConnection | null {
       : {}),
   };
   const quota: OfficialAgentConnection["quota"] = rawQuota
-    ? { ...(rawQuota as OfficialAgentQuota), windows: asArray<OfficialAgentQuota["windows"][number]>(rawQuota.windows) }
+    ? (isValidQuota(rawQuota)
+      ? rawQuota
+      : {
+          ...(rawQuota as OfficialAgentQuota),
+          plan: optionalString(rawQuota.plan),
+          fetched_at: typeof rawQuota.fetched_at === "string" ? rawQuota.fetched_at : "",
+          windows: normalizeQuotaWindows(rawQuota.windows),
+          reset_credits: normalizeResetCredits(rawQuota.reset_credits),
+        })
     : (raw.quota === null ? null : undefined);
   return {
     ...(raw as Partial<OfficialAgentConnection>),
@@ -317,7 +468,7 @@ function normalizeConnection(raw: unknown): OfficialAgentConnection | null {
     auth,
     models: normalizeModels(raw.models),
     quota,
-    operation: rawOperation ? (rawOperation as OfficialAgentConnection["operation"]) : null,
+    operation: rawOperation ? normalizeOperation(rawOperation) : null,
   };
 }
 

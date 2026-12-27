@@ -112,9 +112,11 @@ test("isLoopbackHost enforces RFC 4291 8-hextet IPv6, strict decimal IPv4, and r
     "::1%",
     "::ffff:127.0.0.1%lo0",
     "::ffff:7f00:1%25lo0",
-    // Bug fix: non-IP tail after ::ffff: must never recurse into isLoopbackHost
+    // Bug fix: non-IP tail after ::ffff: or colon-bearing *.localhost must never match
     "::ffff:localhost",
     "::ffff:sub.localhost",
+    "::1.localhost",
+    "foo:bar.localhost",
     "::ffff:127.0.0.01",
     // Malformed / shifted mapped IPv6
     "::ffff:127.0.0.1::",
@@ -165,11 +167,10 @@ test("isLoopbackHost enforces RFC 4291 8-hextet IPv6, strict decimal IPv4, and r
     assert.equal(policy.isLoopbackHost(host), false, `expected false for ${JSON.stringify(host)}`);
   }
 
-  // Verify exact parity with sandbox-services isLoopbackHost except where:
-  // (a) sandbox-services intentionally classifies unspecified bind-all addresses and
-  //     localhost.localdomain as blocked, or
-  // (b) known Batch 31 normalization gaps in sandbox-services.js (missing .trim(),
-  //     unmatched bracket regex /^\[|\]$/g, and .endsWith(".localhost") before colon check).
+  // Verify exact parity with sandbox-services isLoopbackHost except where
+  // sandbox-services intentionally classifies unspecified bind-all addresses and
+  // localhost.localdomain as blocked. All prior Batch 31 normalization diffs
+  // (" [::1] ", "::ffff:sub.localhost", "[::1", "::1]") now have exact parity.
   const intentionalBlockOnlyDiffs = new Set([
     "0.0.0.0",
     "::",
@@ -180,22 +181,10 @@ test("isLoopbackHost enforces RFC 4291 8-hextet IPv6, strict decimal IPv4, and r
     "::0.0.0.0",
     "localhost.localdomain",
   ]);
-  const knownSandboxServicesNormalizationDiffs = new Map([
-    [" [::1] ", { policy: true, sandbox: false }],
-    ["::ffff:sub.localhost", { policy: false, sandbox: true }],
-    ["[::1", { policy: false, sandbox: true }],
-    ["::1]", { policy: false, sandbox: true }],
-  ]);
   for (const host of [...mustBeTrue, ...mustBeFalse]) {
     if (intentionalBlockOnlyDiffs.has(host)) {
       assert.equal(sandboxIsLoopbackHost(host), true, `sandbox-services expected block-true for ${JSON.stringify(host)}`);
       assert.equal(policy.isLoopbackHost(host), false, `managed-network-policy expected exempt-false for ${JSON.stringify(host)}`);
-      continue;
-    }
-    if (knownSandboxServicesNormalizationDiffs.has(host)) {
-      const expected = knownSandboxServicesNormalizationDiffs.get(host);
-      assert.equal(policy.isLoopbackHost(host), expected.policy, `policy mismatch for ${JSON.stringify(host)}`);
-      assert.equal(sandboxIsLoopbackHost(host), expected.sandbox, `sandbox mismatch for ${JSON.stringify(host)}`);
       continue;
     }
     assert.equal(

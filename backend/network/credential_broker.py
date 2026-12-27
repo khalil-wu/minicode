@@ -8,6 +8,7 @@ import base64
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import datetime
+import hashlib
 import ipaddress
 import os
 import re
@@ -353,6 +354,103 @@ _PEM_CERT_BLOCK_RE = re.compile(
     rb"-----BEGIN (TRUSTED )?CERTIFICATE-----\s*([A-Za-z0-9+/=\s]+?)\s*-----END (TRUSTED )?CERTIFICATE-----"
 )
 _SSL_CERT_DIR_ENV_KEY = "SSL_CERT_DIR"
+_MANAGED_MITM_CA_TRUST_BUNDLE_PREFIX = "ca-bundle"
+_EPHEMERAL_PROXY_CA_BUNDLE_PREFIX = "minicode-proxy-ca-"
+_ACTIVE_GENERATED_TRUST_BUNDLE_PATHS: set[str] = set()
+_GENERATED_TRUST_BUNDLE_LOCK = threading.Lock()
+
+
+def _is_generated_managed_ca_artifact_path(path: str, proxy_dir: str, prefix: str) -> bool:
+    """Match `codex-rs/network-proxy/src/certs.rs:579-598`."""
+    if not path or not proxy_dir:
+        return False
+    file_name = os.path.basename(path)
+    expected_prefix = f"{prefix}-"
+    if not file_name.startswith(expected_prefix) or not file_name.endswith(".pem"):
+        return False
+    expected_hash = file_name[len(expected_prefix) : -4]
+    if len(expected_hash) != 64 or not all(ch in "0123456789abcdefABCDEF" for ch in expected_hash):
+        return False
+    try:
+        parent_norm = os.path.realpath(os.path.dirname(path))
+        dir_norm = os.path.realpath(proxy_dir)
+    except OSError:
+        parent_norm = os.path.dirname(path)
+        dir_norm = proxy_dir
+    if parent_norm != dir_norm:
+        return False
+    trust_bundle = _read_ca_file_bytes(path)
+    if trust_bundle is None:
+        return False
+    return hashlib.sha256(trust_bundle).hexdigest() == expected_hash
+
+
+def _is_generated_trust_bundle_path(path: str, proxy_dir: str) -> bool:
+    """Match `codex-rs/network-proxy/src/certs.rs:575-577`."""
+    return _is_generated_managed_ca_artifact_path(
+        path, proxy_dir, _MANAGED_MITM_CA_TRUST_BUNDLE_PREFIX
+    )
+
+
+def _is_current_generated_trust_bundle_path(
+    path: str,
+    *,
+    managed_ca_cert_path: str = "",
+    trust_bundle_dir: str = "",
+    managed_ca_pem: bytes = b"",
+) -> bool:
+    """Match `codex-rs/network-proxy/src/certs.rs:542-573` plus active ephemeral CA tracking."""
+    if not path:
+        return False
+    try:
+        resolved_path = os.path.realpath(path)
+    except OSError:
+        resolved_path = path
+    with _GENERATED_TRUST_BUNDLE_LOCK:
+        if resolved_path in _ACTIVE_GENERATED_TRUST_BUNDLE_PATHS:
+            return True
+    if trust_bundle_dir and _is_generated_trust_bundle_path(path, trust_bundle_dir):
+        return True
+    proxy_dir = os.path.dirname(managed_ca_cert_path) if managed_ca_cert_path else ""
+    if proxy_dir and _is_generated_trust_bundle_path(path, proxy_dir):
+        return True
+    file_name = os.path.basename(path)
+    if (
+        proxy_dir
+        and file_name.startswith(_MANAGED_MITM_CA_TRUST_BUNDLE_PREFIX)
+        and file_name.endswith(".pem")
+    ):
+        try:
+            parent_norm = os.path.realpath(os.path.dirname(path))
+            proxy_norm = os.path.realpath(proxy_dir)
+        except OSError:
+            parent_norm = os.path.dirname(path)
+            proxy_norm = proxy_dir
+        if parent_norm == proxy_norm:
+            trust_bundle = _read_ca_file_bytes(path)
+            ca_bytes = managed_ca_pem or (
+                _read_ca_file_bytes(managed_ca_cert_path) if managed_ca_cert_path else None
+            )
+            if trust_bundle and ca_bytes and ca_bytes in trust_bundle:
+                return True
+    effective_bundle_dir = trust_bundle_dir or tempfile.gettempdir()
+    if (
+        managed_ca_pem
+        and effective_bundle_dir
+        and file_name.startswith(_EPHEMERAL_PROXY_CA_BUNDLE_PREFIX)
+        and file_name.endswith(".pem")
+    ):
+        try:
+            parent_norm = os.path.realpath(os.path.dirname(path))
+            bundle_dir_norm = os.path.realpath(effective_bundle_dir)
+        except OSError:
+            parent_norm = os.path.dirname(path)
+            bundle_dir_norm = effective_bundle_dir
+        if parent_norm == bundle_dir_norm:
+            trust_bundle = _read_ca_file_bytes(path)
+            if trust_bundle and managed_ca_pem in trust_bundle:
+                return True
+    return False
 
 
 def _der_item_length(der: bytes) -> int | None:
@@ -421,14 +519,34 @@ def _read_ca_file_bytes(path: str) -> bytes | None:
         return None
 
 
-def _read_system_ca_bundle_bytes() -> bytes:
+def _read_system_ca_bundle_bytes(
+    *,
+    managed_ca_pem: bytes = b"",
+    managed_ca_cert_path: str = "",
+    trust_bundle_dir: str = "",
+) -> bytes:
     """Return deduplicated PEM bytes of platform roots plus startup CA env files and dirs.
 
-    Aligned with `codex-rs/network-proxy/src/certs.rs:274-294,415-496`:
+    Aligned with `codex-rs/network-proxy/src/certs.rs:274-294,415-496,542-598`:
     reads platform trust roots (`certifi` and `ssl.get_default_verify_paths()`),
     all `_CUSTOM_CA_ENV_KEYS`, and every directory listed in `SSL_CERT_DIR`,
-    deduplicating paths and certificate DER payloads with safe error handling.
+    skipping the managed CA cert and any current generated trust bundle path,
+    and deduplicating paths and certificate DER payloads with safe error handling.
     """
+    managed_ca_real = ""
+    if managed_ca_cert_path:
+        try:
+            managed_ca_real = os.path.realpath(managed_ca_cert_path)
+        except OSError:
+            managed_ca_real = managed_ca_cert_path
+    managed_ca_ders: set[bytes] = (
+        {cert_der for cert_der, _pem in _extract_pem_cert_blocks(managed_ca_pem)}
+        if managed_ca_pem
+        else set()
+    )
+    with _GENERATED_TRUST_BUNDLE_LOCK:
+        active_generated_paths = set(_ACTIVE_GENERATED_TRUST_BUNDLE_PATHS)
+
     file_candidates: list[str] = []
     try:
         import certifi  # type: ignore[import-not-found]
@@ -444,8 +562,23 @@ def _read_system_ca_bundle_bytes() -> bytes:
             file_candidates.append(str(p).strip())
     for key in _CUSTOM_CA_ENV_KEYS:
         env_ca = str(os.environ.get(key) or "").strip()
-        if env_ca:
-            file_candidates.append(env_ca)
+        if not env_ca:
+            continue
+        if managed_ca_real:
+            try:
+                env_real = os.path.realpath(env_ca)
+            except OSError:
+                env_real = env_ca
+            if env_real == managed_ca_real:
+                continue
+        if _is_current_generated_trust_bundle_path(
+            env_ca,
+            managed_ca_cert_path=managed_ca_cert_path,
+            trust_bundle_dir=trust_bundle_dir,
+            managed_ca_pem=managed_ca_pem,
+        ):
+            continue
+        file_candidates.append(env_ca)
 
     raw_cert_dir = str(os.environ.get(_SSL_CERT_DIR_ENV_KEY) or "").strip()
     if raw_cert_dir:
@@ -482,6 +615,10 @@ def _read_system_ca_bundle_bytes() -> bytes:
             resolved_path = os.path.realpath(path)
         except OSError:
             resolved_path = path
+        if resolved_path in active_generated_paths:
+            continue
+        if managed_ca_real and resolved_path == managed_ca_real:
+            continue
         if resolved_path in seen_paths:
             continue
         seen_paths.add(resolved_path)
@@ -489,6 +626,8 @@ def _read_system_ca_bundle_bytes() -> bytes:
         if not data or len(data) > _MAX_CA_FILE_BYTES:
             continue
         for cert_der, normalized_pem in _extract_pem_cert_blocks(data):
+            if managed_ca_ders and cert_der in managed_ca_ders:
+                continue
             if cert_der in seen_certs:
                 continue
             seen_certs.add(cert_der)
@@ -549,8 +688,8 @@ class _EphemeralProxyCA:
         self._bundle_path = self._write_bundle_file()
 
     def _write_bundle_file(self) -> str:
-        system_pem = _read_system_ca_bundle_bytes()
-        fd, path = tempfile.mkstemp(prefix="minicode-proxy-ca-", suffix=".pem")
+        system_pem = _read_system_ca_bundle_bytes(managed_ca_pem=self._ca_pem)
+        fd, path = tempfile.mkstemp(prefix=_EPHEMERAL_PROXY_CA_BUNDLE_PREFIX, suffix=".pem")
         try:
             try:
                 os.chmod(path, 0o600)
@@ -568,6 +707,12 @@ class _EphemeralProxyCA:
             except OSError:
                 pass
             raise
+        try:
+            resolved_path = os.path.realpath(path)
+        except OSError:
+            resolved_path = path
+        with _GENERATED_TRUST_BUNDLE_LOCK:
+            _ACTIVE_GENERATED_TRUST_BUNDLE_PATHS.add(resolved_path)
         return path
 
     @property
@@ -660,6 +805,12 @@ class _EphemeralProxyCA:
             bundle = self._bundle_path
             self._bundle_path = ""
         if bundle:
+            try:
+                resolved_bundle = os.path.realpath(bundle)
+            except OSError:
+                resolved_bundle = bundle
+            with _GENERATED_TRUST_BUNDLE_LOCK:
+                _ACTIVE_GENERATED_TRUST_BUNDLE_PATHS.discard(resolved_bundle)
             try:
                 os.unlink(bundle)
             except OSError:
