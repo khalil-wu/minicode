@@ -1533,13 +1533,13 @@ describe("SettingsCenter reasoning effort visibility", () => {
     try {
       const { container } = render(<SettingsCenter />);
       const search = screen.getByRole("searchbox", { name: "搜索设置" });
-      fireEvent.change(search, { target: { value: "可用推理强度" } });
+      fireEvent.change(search, { target: { value: "可用推理级别" } });
       expect(container.querySelectorAll(".settings-search-result")).toHaveLength(0);
 
       act(() => useAppStore.setState({ availableModelOptions: [{ model: "fixture", reasoningEffortLevels: ["low", "persistent"], defaultReasoningEffort: "low" }] }));
       const result = await waitFor(() => {
         const match = container.querySelector<HTMLButtonElement>(".settings-search-result");
-        expect(match?.textContent).toContain("可用推理强度");
+        expect(match?.textContent).toContain("可用推理级别");
         return match!;
       });
       fireEvent.click(result);
@@ -1549,7 +1549,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
         expect(row.classList.contains("settings-search-highlight")).toBe(true);
         expect(document.activeElement).toBe(row);
       });
-      expect(within(row).getByRole("button", { name: /^可用推理强度，当前：/ })).toBeTruthy();
+      expect(within(row).getByRole("button", { name: /^可用推理级别，当前：/ })).toBeTruthy();
     } finally {
       desktopModeMock.mockReturnValue(false);
       desktopPreferences.value = previousPreferences;

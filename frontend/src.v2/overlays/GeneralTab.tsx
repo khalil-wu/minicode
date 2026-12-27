@@ -299,7 +299,7 @@ const resetHiddenGlobalEffort = async (level: string) => {
 };
 
 const ReasoningEffortVisibility = ({ active }: { active: boolean }) => {
-  const { t } = useI18n();
+  const { t, locale, formatMessage } = useI18n();
   const models = useAppStore(state => state.availableModelOptions);
   const { preferences, update } = useDesktopPreferences();
   const [saving, setSaving] = useState(false);
@@ -323,9 +323,19 @@ const ReasoningEffortVisibility = ({ active }: { active: boolean }) => {
     } catch (reason) { pushToast(reason instanceof Error ? reason.message : String(reason), "error"); }
     finally { setSaving(false); }
   };
-  return <SettingsRow title={t("可用推理强度")} description={t("选择在模型控件中显示哪些推理强度级别。可用性因模型而异。")}
+  const label = formatMessage({
+    id: "settings.agent.modelFeatures.reasoningEfforts.label",
+    defaultMessage: locale === "zh-CN" ? "可用推理级别" : "Available reasoning levels",
+  });
+  const description = formatMessage({
+    id: "settings.agent.modelFeatures.reasoningEfforts.description",
+    defaultMessage: locale === "zh-CN"
+      ? "选择要在模型选择器中显示的推理级别。可用级别因模型而异。"
+      : "Choose which reasoning levels appear in the model picker. Availability varies by model.",
+  });
+  return <SettingsRow title={label} description={description}
     searchAnchor={searchableAvailable ? AVAILABLE_REASONING_SETTING_ID : undefined}>
-    <SelectMenu multiple ariaLabel={t("可用推理强度")} className="settings-select settings-select-regular" align="end" menuWidth={240}
+    <SelectMenu multiple ariaLabel={label} className="settings-select settings-select-regular" align="end" menuWidth={240}
       disabled={!active || saving} value={displayedSelected} selectedLabel={t("已选择 {count} 个", { count: displayedSelected.length })}
       onValueChange={next => void save(next)} optionActions={{ default: () => void save([...reasoningEffortOptions.default], true) }}>
       <option value="default" disabled={saving}>{t("默认")}</option>

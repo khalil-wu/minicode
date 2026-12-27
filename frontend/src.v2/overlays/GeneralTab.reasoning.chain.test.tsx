@@ -117,7 +117,7 @@ function bindHttp(selection = globalSelection("medium"), write: () => Promise<Re
 }
 
 const renderGeneral = () => render(<DesktopLanguageProvider><GeneralTab /></DesktopLanguageProvider>);
-const effortTrigger = (count: number) => screen.getByRole("button", { name: `可用推理强度，当前：已选择 ${count} 个` });
+const effortTrigger = (count: number) => screen.getByRole("button", { name: `可用推理级别，当前：已选择 ${count} 个` });
 
 afterEach(() => { cleanup(); delete window.__MINICODE_RUNTIME__; vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.clearAllMocks(); });
 
@@ -127,7 +127,7 @@ it("omits the effort visibility row until a real model catalog declares actual l
   useAppStore.setState({ availableModelOptions: [] });
   renderGeneral();
   await screen.findByRole("button", { name: "应用语言，当前：简体中文" });
-  expect(screen.queryByRole("button", { name: /^可用推理强度，当前：/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /^可用推理级别，当前：/ })).toBeNull();
   expect(native.set).not.toHaveBeenCalled();
   expect(http).not.toHaveBeenCalled();
 });
@@ -137,7 +137,7 @@ it("anchors the effort row only when a searchable non-persistent level exists", 
   const [model] = useAppStore.getState().availableModelOptions;
   useAppStore.setState({ availableModelOptions: [{ ...model, reasoningEffortLevels: ["persistent"] }] });
   const view = renderGeneral();
-  const persistentOnly = await screen.findByRole("button", { name: "可用推理强度，当前：已选择 1 个" });
+  const persistentOnly = await screen.findByRole("button", { name: "可用推理级别，当前：已选择 1 个" });
   const row = persistentOnly.closest(".settings-row") as HTMLElement;
   expect(row.id).toBe("");
   expect(row.hasAttribute("data-settings-search-entry")).toBe(false);
@@ -154,9 +154,9 @@ it("anchors the effort row only when a searchable non-persistent level exists", 
 it("shows the canonical declared order and count with Persistent disabled and Default as an ordinary action", async () => {
   bindEffortBoundary();
   renderGeneral();
-  const trigger = await screen.findByRole("button", { name: "可用推理强度，当前：已选择 6 个" });
+  const trigger = await screen.findByRole("button", { name: "可用推理级别，当前：已选择 6 个" });
   fireEvent.click(trigger);
-  const menu = screen.getByRole("menu", { name: "可用推理强度" });
+  const menu = screen.getByRole("menu", { name: "可用推理级别" });
   expect(menu.style.width).toBe("240px");
   expect(screen.getAllByRole("menuitemcheckbox").map(item => item.textContent)).toEqual(["无", "最低", "轻度", "中", "高", "极高", "Max", "Ultra", "持久", "focused"]);
   expect(screen.getAllByRole("menuitemcheckbox").filter(item => item.getAttribute("aria-checked") === "true")).toHaveLength(6);
@@ -168,7 +168,7 @@ it("shows the canonical declared order and count with Persistent disabled and De
 it("allows newly declared levels without restoring explicitly hidden levels", async () => {
   const native = bindEffortBoundary(["high"]);
   renderGeneral();
-  fireEvent.click(await screen.findByRole("button", { name: "可用推理强度，当前：已选择 1 个" }));
+  fireEvent.click(await screen.findByRole("button", { name: "可用推理级别，当前：已选择 1 个" }));
   fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "focused" }));
   await waitFor(() => expect(native.set).toHaveBeenCalledExactlyOnceWith({ enabledReasoningEfforts: ["high", "focused"] }));
   native.assertDraftsRetained();
@@ -180,14 +180,14 @@ it("changes the count only after the native preference write acknowledges the ch
   const saved = deferred<DesktopPreferences>();
   native.set.mockReturnValueOnce(saved.promise);
   renderGeneral();
-  const trigger = await screen.findByRole("button", { name: "可用推理强度，当前：已选择 6 个" });
+  const trigger = await screen.findByRole("button", { name: "可用推理级别，当前：已选择 6 个" });
   fireEvent.click(trigger);
   fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "最低" }));
   const next = [...reasoningEffortOptions.default, "minimal"];
   expect(native.set).toHaveBeenCalledExactlyOnceWith({ enabledReasoningEfforts: next });
   expect(effortTrigger(6)).toBe(trigger);
   expect(trigger).toHaveProperty("disabled", true);
-  expect(screen.queryByRole("menu", { name: "可用推理强度" })).toBeNull();
+  expect(screen.queryByRole("menu", { name: "可用推理级别" })).toBeNull();
   await act(async () => saved.resolve({ ...native.initial, enabledReasoningEfforts: next }));
   expect(effortTrigger(7)).toBe(trigger);
   expect(trigger).toHaveProperty("disabled", false);
@@ -199,12 +199,12 @@ it("restores shared defaults without reading or writing any global model setting
   const native = bindEffortBoundary(["off", "minimal", "low", "max"]);
   const http = bindHttp(globalSelection("max"));
   renderGeneral();
-  const trigger = await screen.findByRole("button", { name: "可用推理强度，当前：已选择 4 个" });
+  const trigger = await screen.findByRole("button", { name: "可用推理级别，当前：已选择 4 个" });
   fireEvent.click(trigger);
   fireEvent.click(screen.getByRole("menuitem", { name: "默认" }));
   expect(native.set).toHaveBeenCalledExactlyOnceWith({ enabledReasoningEfforts: reasoningEffortOptions.default });
   await waitFor(() => expect(effortTrigger(6)).toBe(trigger));
-  expect(screen.queryByRole("menu", { name: "可用推理强度" })).toBeNull();
+  expect(screen.queryByRole("menu", { name: "可用推理级别" })).toBeNull();
   expect(http).not.toHaveBeenCalled();
   native.assertDraftsRetained();
 });
@@ -217,7 +217,7 @@ it.each([
   const pendingWrite = deferred<Response>();
   const http = bindHttp(globalSelection(level, provider), () => pendingWrite.promise);
   renderGeneral();
-  const trigger = await screen.findByRole("button", { name: "可用推理强度，当前：已选择 9 个" });
+  const trigger = await screen.findByRole("button", { name: "可用推理级别，当前：已选择 9 个" });
   fireEvent.click(trigger);
   fireEvent.click(screen.getByRole("menuitemcheckbox", { name: label }));
   await waitFor(() => expect(http).toHaveBeenCalledTimes(2));
@@ -243,7 +243,7 @@ it("compares the raw configured global field instead of the effective effort or 
   const native = bindEffortBoundary([...reasoningEffortOptions.levels]);
   const http = bindHttp({ ...globalSelection("medium"), effective_reasoning_effort: "max" });
   renderGeneral();
-  fireEvent.click(await screen.findByRole("button", { name: "可用推理强度，当前：已选择 9 个" }));
+  fireEvent.click(await screen.findByRole("button", { name: "可用推理级别，当前：已选择 9 个" }));
   fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Max" }));
   await waitFor(() => expect(native.set).toHaveBeenCalledOnce());
   expect(http).toHaveBeenCalledOnce();
@@ -256,7 +256,7 @@ it("retains the checkbox and count when the global settings write fails", async 
   const native = bindEffortBoundary([...reasoningEffortOptions.levels]);
   const http = bindHttp(globalSelection("max"), async () => Response.json({ detail: "Global config write refused" }, { status: 409 }));
   renderGeneral();
-  const trigger = await screen.findByRole("button", { name: "可用推理强度，当前：已选择 9 个" });
+  const trigger = await screen.findByRole("button", { name: "可用推理级别，当前：已选择 9 个" });
   fireEvent.click(trigger);
   fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Max" }));
   await waitFor(() => expect(pushToast).toHaveBeenCalledExactlyOnceWith("Global config write refused", "error"));
@@ -273,7 +273,7 @@ it("surfaces the actual unsupported global provider contract before any preferen
   const native = bindEffortBoundary([...reasoningEffortOptions.levels]);
   const http = bindHttp(globalSelection("ultra", "extension-owned"));
   renderGeneral();
-  const trigger = await screen.findByRole("button", { name: "可用推理强度，当前：已选择 9 个" });
+  const trigger = await screen.findByRole("button", { name: "可用推理级别，当前：已选择 9 个" });
   fireEvent.click(trigger);
   fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Ultra" }));
   await waitFor(() => expect(pushToast).toHaveBeenCalledExactlyOnceWith("The configured provider cannot save a global reasoning effort through settings.", "error"));
@@ -294,7 +294,7 @@ it("SKL-06: places canonical 'none' first with localized label and matches legac
     }],
   });
   renderGeneral();
-  const trigger = await screen.findByRole("button", { name: "可用推理强度，当前：已选择 3 个" });
+  const trigger = await screen.findByRole("button", { name: "可用推理级别，当前：已选择 3 个" });
   fireEvent.click(trigger);
   expect(screen.getAllByRole("menuitemcheckbox").map(item => item.textContent)).toEqual(["无", "轻度", "中", "高"]);
   expect(screen.getByRole("menuitemcheckbox", { name: "无" }).getAttribute("aria-checked")).toBe("true");

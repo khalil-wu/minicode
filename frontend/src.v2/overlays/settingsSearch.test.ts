@@ -54,8 +54,16 @@ describe("Native Settings search destinations", () => {
   });
 
   it("carries the original stable reasoning setting ID through the catalog result", () => {
-    const result = rankSettingsSearchResults(panels, catalog, "推理 强度").find(item => item.target?.sourceTitle === "可用推理强度");
-    expect(result?.target).toEqual({ title: "可用推理强度", sourceTitle: "可用推理强度", settingId: AVAILABLE_REASONING_SETTING_ID });
+    for (const query of ["可用推理级别", "可用推理强度", "推理 强度"]) {
+      const result = rankSettingsSearchResults(panels, catalog, query).find(item => item.target?.sourceTitle === "可用推理级别");
+      expect(result?.target).toEqual({ title: "可用推理级别", sourceTitle: "可用推理级别", settingId: AVAILABLE_REASONING_SETTING_ID });
+    }
+    const entry = catalog.find(item => item.settingId === AVAILABLE_REASONING_SETTING_ID);
+    expect(entry?.description).toBe("选择要在模型选择器中显示的推理级别。可用级别因模型而异。");
+    expect(entry?.enTitle).toBe("Available reasoning levels");
+    expect(entry?.enDescription).toBe("Choose which reasoning levels appear in the model picker. Availability varies by model.");
+    expect(entry?.titleId).toBe("settings.agent.modelFeatures.reasoningEfforts.label");
+    expect(entry?.descriptionId).toBe("settings.agent.modelFeatures.reasoningEfforts.description");
   });
 
   it.each([
