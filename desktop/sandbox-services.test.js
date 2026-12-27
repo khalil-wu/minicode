@@ -2579,3 +2579,236 @@ test("widget-runtime buildDocumentCsp allows private LAN connectDomains strictly
   assert.equal(localOptInCsp.includes("http://192.168.1.50:8080"), true, "local-network-visualization-* with explicit opt-in allows private LAN");
   assert.equal(localOptInCsp.includes("127.0.0.1"), false, "local-network-visualization-* with explicit opt-in still blocks loopback");
 });
+
+test("3-way IPv4/IPv6 parity matrix aligns sandbox-services, widget-runtime, and embedded-browser-manager", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const { createSandboxServices } = require("./sandbox-services");
+  const widgetRuntime = require("./visualization-sandbox/widget-runtime");
+
+  // Load embedded-browser-manager with mocked electron (matching browser-lifecycle-audit.test.js).
+  const browserMod = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "embedded-browser-manager.js"), "utf8"), {
+    module: browserMod,
+    exports: browserMod.exports,
+    __dirname,
+    URL,
+    Buffer,
+    AbortController,
+    Date,
+    setTimeout,
+    clearTimeout,
+    require(name) {
+      if (name === "electron") {
+        return {
+          WebContentsView: class {},
+          app: { getPath: () => "", getLocale: () => "en-US" },
+          dialog: {},
+          Menu: { getApplicationMenu: () => null },
+          shell: { openPath: async v => v, showItemInFolder() {} },
+          session: { fromPartition: () => ({}) },
+        };
+      }
+      return require(name);
+    },
+  });
+  const browser = browserMod.exports;
+  browser.init({ isOwnedPreviewUrl: () => false, assessBrowserNavigationPolicy: null });
+
+  // Prepare ordinary visualization-* and opt-in local-network-visualization-* sessions.
+  const byPartition = new Map();
+  const mockSession = {
+    fromPartition(partition) {
+      if (byPartition.has(partition)) return byPartition.get(partition);
+      const s = {
+        partition,
+        beforeRequest: null,
+        on() {},
+        protocol: { handle() {} },
+        webRequest: {
+          onBeforeRequest(fn) { s.beforeRequest = fn; },
+        },
+        setPermissionRequestHandler() {},
+        setPermissionCheckHandler() {},
+        async clearData() {},
+      };
+      byPartition.set(partition, s);
+      return s;
+    },
+  };
+  const services = createSandboxServices({
+    session: mockSession,
+    ipcMain: { on() {} },
+    logger() {},
+  });
+  const owner = Object.assign(new EventEmitter(), { id: 91, mainFrame: {}, isDestroyed: () => false, send() {} });
+  services.attachOwner(owner);
+  const attachViz = (sandboxId, initId, instanceId, guestId) => {
+    const viz = services.visualizations.prepare(owner.id, {
+      sandboxId,
+      initId,
+      scopeId: `scope-${initId}`,
+      locale: "en-US",
+    });
+    const prefs = {};
+    owner.emit("will-attach-webview", { preventDefault() { assert.fail("unexpected preventDefault"); } }, prefs, {
+      src: viz.src,
+      partition: viz.partition,
+      instanceId,
+    });
+    const guest = Object.assign(new EventEmitter(), {
+      id: guestId,
+      viewInstanceId: instanceId,
+      session: prefs.session,
+      getURL: () => viz.src,
+      isDestroyed: () => false,
+      setWindowOpenHandler() {},
+    });
+    owner.emit("did-attach-webview", {}, guest);
+    return (url) => {
+      let result = null;
+      prefs.session.beforeRequest({ url, resourceType: "xhr", webContentsId: guest.id }, res => { result = res; });
+      return result.cancel === true;
+    };
+  };
+  const sandboxOrdinaryBlocked = attachViz("visualization-ffff000000000001", "parity-ord", 601, 6001);
+  const sandboxLocalNetBlocked = attachViz("local-network-visualization-ffff000000000002", "parity-lan", 602, 6002);
+
+  // Categories: "public" | "private" | "alwaysBlockedNonLoopback" | "loopback"
+  const matrix = [
+    // Public IPs & narrowed RFC boundaries (previously over-blocked by embedded-browser-manager)
+    { url: "https://api.example.com", rawHost: "api.example.com", category: "public" },
+    { url: "https://fcc.example.com", rawHost: "fcc.example.com", category: "public" },
+    { url: "https://fd.example.com", rawHost: "fd.example.com", category: "public" },
+    { url: "https://feed.example.com", rawHost: "feed.example.com", category: "public" },
+    { url: "https://ff.example.com", rawHost: "ff.example.com", category: "public" },
+    { url: "http://192.0.1.1", rawHost: "192.0.1.1", category: "public" },
+    { url: "http://198.51.1.1", rawHost: "198.51.1.1", category: "public" },
+    { url: "http://203.0.1.1", rawHost: "203.0.1.1", category: "public" },
+    { url: "http://100.63.255.255", rawHost: "100.63.255.255", category: "public" },
+    { url: "http://100.128.0.1", rawHost: "100.128.0.1", category: "public" },
+    { url: "http://172.15.255.255", rawHost: "172.15.255.255", category: "public" },
+    { url: "http://172.32.0.1", rawHost: "172.32.0.1", category: "public" },
+    { url: "http://169.255.0.1", rawHost: "169.255.0.1", category: "public" },
+    { url: "http://223.255.255.255", rawHost: "223.255.255.255", category: "public" },
+    { url: "http://[ff0::1]", rawHost: "ff0::1", category: "public" },
+    { url: "http://[fc0::1]", rawHost: "fc0::1", category: "public" },
+    { url: "http://[fd0::1]", rawHost: "fd0::1", category: "public" },
+    { url: "http://[fe8::1]", rawHost: "fe8::1", category: "public" },
+    { url: "http://[fec0::1]", rawHost: "fec0::1", category: "public" },
+    { url: "http://[2001:db80::1]", rawHost: "2001:db80::1", category: "public" },
+    { url: "http://[::ffff:93.184.216.34]", rawHost: "::ffff:93.184.216.34", category: "public" },
+    { url: "http://[::ffff:5db8:d822]", rawHost: "::ffff:5db8:d822", category: "public" },
+    { url: "http://[0:0:0:0:0:ffff:93.184.216.34]", rawHost: "0:0:0:0:0:ffff:93.184.216.34", category: "public" },
+    { url: "http://[::ffff:192.0.1.1]", rawHost: "::ffff:192.0.1.1", category: "public" },
+    { url: "http://[::ffff:198.51.1.1]", rawHost: "::ffff:198.51.1.1", category: "public" },
+    { url: "http://[::ffff:203.0.1.1]", rawHost: "::ffff:203.0.1.1", category: "public" },
+
+    // Loopback (always blocked)
+    { url: "http://localhost:3000", rawHost: "localhost", category: "loopback" },
+    { url: "http://localhost.:3000", rawHost: "localhost.", category: "loopback" },
+    { url: "http://sub.localhost:3000", rawHost: "sub.localhost", category: "loopback" },
+    { url: "http://localhost.localdomain", rawHost: "localhost.localdomain", category: "loopback" },
+    { url: "http://127.0.0.1", rawHost: "127.0.0.1", category: "loopback" },
+    { url: "http://127.255.255.254", rawHost: "127.255.255.254", category: "loopback" },
+    { url: "http://0.0.0.0", rawHost: "0.0.0.0", category: "loopback" },
+    { url: "http://0.1.2.3", rawHost: "0.1.2.3", category: "loopback" },
+    { url: "http://[::1]", rawHost: "::1", category: "loopback" },
+    { url: "http://[::]", rawHost: "::", category: "loopback" },
+    { url: "http://[::ffff:127.0.0.1]", rawHost: "::ffff:127.0.0.1", category: "loopback" },
+    { url: "http://[::ffff:7f00:1]", rawHost: "::ffff:7f00:1", category: "loopback" },
+    { url: "http://[0:0:0:0:0:ffff:127.0.0.1]", rawHost: "0:0:0:0:0:ffff:127.0.0.1", category: "loopback" },
+    { url: "http://[::ffff:0.0.0.0]", rawHost: "::ffff:0.0.0.0", category: "loopback" },
+    { url: "http://[0:0:0:0:0:ffff:0.0.0.0]", rawHost: "0:0:0:0:0:ffff:0.0.0.0", category: "loopback" },
+
+    // Always-blocked non-loopback (metadata, documentation, benchmark, multicast, reserved)
+    { url: "http://169.254.169.254", rawHost: "169.254.169.254", category: "alwaysBlockedNonLoopback" },
+    { url: "http://192.0.0.1", rawHost: "192.0.0.1", category: "alwaysBlockedNonLoopback" },
+    { url: "http://192.0.2.1", rawHost: "192.0.2.1", category: "alwaysBlockedNonLoopback" },
+    { url: "http://198.18.0.1", rawHost: "198.18.0.1", category: "alwaysBlockedNonLoopback" },
+    { url: "http://198.19.0.1", rawHost: "198.19.0.1", category: "alwaysBlockedNonLoopback" },
+    { url: "http://198.51.100.1", rawHost: "198.51.100.1", category: "alwaysBlockedNonLoopback" },
+    { url: "http://203.0.113.1", rawHost: "203.0.113.1", category: "alwaysBlockedNonLoopback" },
+    { url: "http://224.0.0.1", rawHost: "224.0.0.1", category: "alwaysBlockedNonLoopback" },
+    { url: "http://255.255.255.255", rawHost: "255.255.255.255", category: "alwaysBlockedNonLoopback" },
+    { url: "http://[::ffff:169.254.169.254]", rawHost: "::ffff:169.254.169.254", category: "alwaysBlockedNonLoopback" },
+    { url: "http://[::ffff:192.0.0.1]", rawHost: "::ffff:192.0.0.1", category: "alwaysBlockedNonLoopback" },
+    { url: "http://[::ffff:192.0.2.1]", rawHost: "::ffff:192.0.2.1", category: "alwaysBlockedNonLoopback" },
+    { url: "http://[::ffff:198.18.0.1]", rawHost: "::ffff:198.18.0.1", category: "alwaysBlockedNonLoopback" },
+    { url: "http://[::ffff:c612:1]", rawHost: "::ffff:c612:1", category: "alwaysBlockedNonLoopback" },
+    { url: "http://[0:0:0:0:0:ffff:198.18.0.1]", rawHost: "0:0:0:0:0:ffff:198.18.0.1", category: "alwaysBlockedNonLoopback" },
+    { url: "http://[::ffff:198.51.100.1]", rawHost: "::ffff:198.51.100.1", category: "alwaysBlockedNonLoopback" },
+    { url: "http://[::ffff:203.0.113.1]", rawHost: "::ffff:203.0.113.1", category: "alwaysBlockedNonLoopback" },
+    { url: "http://[::ffff:224.0.0.1]", rawHost: "::ffff:224.0.0.1", category: "alwaysBlockedNonLoopback" },
+    { url: "http://[ff00::1]", rawHost: "ff00::1", category: "alwaysBlockedNonLoopback" },
+    { url: "http://[ff02::1]", rawHost: "ff02::1", category: "alwaysBlockedNonLoopback" },
+    { url: "http://[ff0e::1]", rawHost: "ff0e::1", category: "alwaysBlockedNonLoopback" },
+    { url: "http://[2001:db8::]", rawHost: "2001:db8::", category: "alwaysBlockedNonLoopback" },
+    { url: "http://[2001:db8::1]", rawHost: "2001:db8::1", category: "alwaysBlockedNonLoopback" },
+    { url: "http://[2001:0db8::1]", rawHost: "2001:0db8::1", category: "alwaysBlockedNonLoopback" },
+
+    // Private LAN (blocked by default, allowed with opt-in local-network / private LAN)
+    { url: "http://10.0.0.1", rawHost: "10.0.0.1", category: "private" },
+    { url: "http://100.64.0.1", rawHost: "100.64.0.1", category: "private" },
+    { url: "http://100.127.255.254", rawHost: "100.127.255.254", category: "private" },
+    { url: "http://172.16.0.1", rawHost: "172.16.0.1", category: "private" },
+    { url: "http://172.31.255.254", rawHost: "172.31.255.254", category: "private" },
+    { url: "http://192.168.1.1", rawHost: "192.168.1.1", category: "private" },
+    { url: "http://[::ffff:10.0.0.1]", rawHost: "::ffff:10.0.0.1", category: "private" },
+    { url: "http://[0:0:0:0:0:ffff:10.0.0.1]", rawHost: "0:0:0:0:0:ffff:10.0.0.1", category: "private" },
+    { url: "http://[0:0:0:0:0:ffff:0a00:0001]", rawHost: "0:0:0:0:0:ffff:0a00:0001", category: "private" },
+    { url: "http://[::ffff:100.64.0.1]", rawHost: "::ffff:100.64.0.1", category: "private" },
+    { url: "http://[::ffff:172.16.0.1]", rawHost: "::ffff:172.16.0.1", category: "private" },
+    { url: "http://[::ffff:192.168.1.1]", rawHost: "::ffff:192.168.1.1", category: "private" },
+    { url: "http://[fc00::1]", rawHost: "fc00::1", category: "private" },
+    { url: "http://[fd00::1]", rawHost: "fd00::1", category: "private" },
+    { url: "http://[fdff::1]", rawHost: "fdff::1", category: "private" },
+    { url: "http://[fe80::1]", rawHost: "fe80::1", category: "private" },
+    { url: "http://[febf::1]", rawHost: "febf::1", category: "private" },
+    { url: "http://printer.local", rawHost: "printer.local", category: "private" },
+    { url: "http://api.internal", rawHost: "api.internal", category: "private" },
+    { url: "http://nas.lan", rawHost: "nas.lan", category: "private" },
+    { url: "http://router.home.arpa", rawHost: "router.home.arpa", category: "private" },
+  ];
+
+  const peerEntry = { conversationId: "conv-parity", approvedPrivateOrigins: new Set() };
+  for (const row of matrix) {
+    const { url, rawHost, category } = row;
+    const expectDefaultBlocked = category !== "public";
+    const expectOptInBlocked = category === "loopback" || category === "alwaysBlockedNonLoopback";
+
+    // 1) sandbox-services.js
+    assert.equal(sandboxOrdinaryBlocked(url), expectDefaultBlocked, `sandbox-services ordinary mismatch for ${url} (${category})`);
+    assert.equal(sandboxLocalNetBlocked(url), expectOptInBlocked, `sandbox-services local-network mismatch for ${url} (${category})`);
+
+    // 2) widget-runtime.js
+    const defaultCsp = widgetRuntime.buildDocumentCsp({ connectDomains: [url], includeDefaultDomains: false }, { allowPrivateNetwork: false });
+    const optInCsp = widgetRuntime.buildDocumentCsp({ connectDomains: [url], includeDefaultDomains: false }, { allowPrivateNetwork: true });
+    assert.equal(!defaultCsp.includes(url), expectDefaultBlocked, `widget-runtime default mismatch for ${url} (${category})`);
+    assert.equal(!optInCsp.includes(url), expectOptInBlocked, `widget-runtime opt-in mismatch for ${url} (${category})`);
+
+    // 3) embedded-browser-manager.js (split helpers + real caller contracts)
+    assert.equal(browser.isLoopbackHost(rawHost), category === "loopback", `browser isLoopbackHost mismatch for ${rawHost} (${category})`);
+    assert.equal(browser.isAlwaysBlockedNonLoopbackHost(rawHost), category === "alwaysBlockedNonLoopback", `browser isAlwaysBlockedNonLoopbackHost mismatch for ${rawHost} (${category})`);
+    assert.equal(browser.isAlwaysBlockedHost(rawHost), expectOptInBlocked, `browser isAlwaysBlockedHost mismatch for ${rawHost} (${category})`);
+    assert.equal(browser.isPrivateNetworkHost(rawHost), category === "private", `browser isPrivateNetworkHost mismatch for ${rawHost} (${category})`);
+    assert.equal(browser.isPrivateOrLinkLocalHost(rawHost), category === "private" || category === "alwaysBlockedNonLoopback", `browser isPrivateOrLinkLocalHost mismatch for ${rawHost} (${category})`);
+
+    const nav = browser.assessNavigationTarget(url, "conv-parity");
+    if (category === "public") {
+      assert.equal(nav.allowed, true, `browser assessNavigationTarget should allow public ${url}`);
+      assert.equal(nav.risk, "public", `browser risk mismatch for ${url}`);
+    } else if (category === "loopback") {
+      assert.equal(nav.allowed, false, `browser assessNavigationTarget should block loopback ${url}`);
+      assert.equal(nav.risk, "local", `browser risk mismatch for ${url}`);
+      assert.equal(nav.requiresPrivateNetworkApproval, true);
+    } else {
+      assert.equal(nav.allowed, false, `browser assessNavigationTarget should block non-public ${url}`);
+      assert.equal(nav.risk, "private", `browser risk mismatch for ${url}`);
+      assert.equal(nav.requiresPrivateNetworkApproval, true);
+    }
+
+    const peerErr = browser.actualPeerNavigationError(peerEntry, "https://example.com/", rawHost);
+    assert.equal(Boolean(peerErr), expectDefaultBlocked, `browser actualPeerNavigationError mismatch for ${rawHost} (${category}): ${peerErr}`);
+  }
+});
