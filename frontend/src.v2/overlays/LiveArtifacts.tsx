@@ -1,5 +1,5 @@
 import { GitCompare, Image as ImageIcon, Layers, Paperclip, RotateCcw, X } from "../lib/icons";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { fileIcon } from "../lib/file-icons";
 import { useI18n, type Translate, type TranslationKey } from "../i18n";
 import { useAppStore } from "../stores";
@@ -9,7 +9,7 @@ import type { ToolCallRecord } from "../lib/tool-call-reducer";
 import { openArtifactPreview } from "../chat/openAttachmentPreview";
 import { getWebSocket } from "../hooks/useWebSocket";
 import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
-import { useSpotlightStore } from "./spotlight-store";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { getToolCallsFromMessage } from "../lib/content-blocks";
 import { revealConversationMessage } from "../chat/revealConversationMessage";
 import { fetchConversationResources, type ConversationResource, type ConversationResourcePage } from "../protocol/conversation-resources";
@@ -129,35 +129,7 @@ export const LiveArtifacts = () => {
   const requestOwner = useRef("");
   requestOwner.current = `${liveArtifactsOpen ? 1 : 0}\u0000${conversationId ?? ""}\u0000${executionCwd}\u0000${pendingConversationSwitchId ?? ""}`;
   const dialogRef = useFocusTrap(liveArtifactsOpen);
-  const inertedWorkbenchChatRef = useRef<HTMLElement | null>(null);
-  // Runs synchronously in commit before useFocusTrap's passive cleanup so a
-  // stale #workbench-main-chat focus cannot be restored when closing while
-  // workbench owns input.
-  useLayoutEffect(() => {
-    if (!liveArtifactsOpen) return;
-    return () => {
-      const chat = document.getElementById("workbench-main-chat");
-      if (chat && chat.dataset.inputSurface === "workbench" && !chat.inert) {
-        chat.inert = true;
-        inertedWorkbenchChatRef.current = chat;
-      }
-    };
-  }, [liveArtifactsOpen]);
-  // Declared after useFocusTrap so its cleanup runs immediately after
-  // useFocusTrap finishes restoring focus.
-  useEffect(() => {
-    if (!liveArtifactsOpen) return;
-    return () => {
-      const chat = inertedWorkbenchChatRef.current;
-      inertedWorkbenchChatRef.current = null;
-      if (!chat || !chat.isConnected || chat.hidden) return;
-      const state = useAppStore.getState();
-      const overlayStillOpen = state.commandPaletteOpen || state.quickOpenVisible
-        || state.shortcutsHelpOpen || state.liveArtifactsOpen || state.taskRunnerOpen
-        || state.testExplorerOpen || state.pullRequestsOpen || useSpotlightStore.getState().open;
-      if (!overlayStillOpen) chat.inert = false;
-    };
-  }, [liveArtifactsOpen]);
+  useWorkbenchFocusGuard(liveArtifactsOpen);
   useEscapeKey(toggleLiveArtifacts, liveArtifactsOpen, dialogRef);
 
   // Reset gallery filter state whenever switching conversation or closing the overlay.

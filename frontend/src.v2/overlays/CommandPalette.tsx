@@ -38,6 +38,7 @@ import { pushToast } from "./ToastContainer";
 import { desktop } from "../desktop/runtime";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { getPreviouslyFocusedElement, hasActiveFocusTrap, useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { openPreviewServiceManager } from "../lib/preview-server-actions";
 import { PreviewServiceCommandDialog } from "../panels/PreviewServerManager";
 import { mountDialog } from "./DialogService";
@@ -188,23 +189,16 @@ function CommandMenuSurface({ label, close, onKeyDown, onAfterClose, children, u
     ? isValidSpotlightReturnFocus(getOverlayReturnFocus(handoffKey))
     : null;
   const dialogRef = useFocusTrap(true, returnFocusRef);
-  const inertedWorkbenchChatRef = useRef<HTMLElement | null>(null);
-  // Runs synchronously in commit before useFocusTrap's passive cleanup so a
-  // stale #workbench-main-chat focus (captured directly or handed off across
-  // overlays) cannot be restored when this menu closes while workbench owns
-  // input. Also focuses the container on handoffs lacking autoFocus so the
-  // outgoing overlay's trap cleanup does not leak focus transiently.
+  useWorkbenchFocusGuard(true);
+  // Focuses the container on handoffs lacking autoFocus so the outgoing
+  // overlay's trap cleanup does not leak focus transiently, and clears any
+  // returnFocusRef invalidated once #workbench-main-chat is inerted above.
   useLayoutEffect(() => {
     if (handoffKey) acknowledgeOverlayReturnFocus(handoffKey);
     if (focusContainerOnMount && dialogRef.current && !dialogRef.current.contains(document.activeElement)) {
       dialogRef.current.focus({ preventScroll: true });
     }
     return () => {
-      const chat = document.getElementById("workbench-main-chat");
-      if (chat && chat.dataset.inputSurface === "workbench" && !chat.inert) {
-        chat.inert = true;
-        inertedWorkbenchChatRef.current = chat;
-      }
       if (returnFocusRef.current && !isValidSpotlightReturnFocus(returnFocusRef.current)) {
         returnFocusRef.current = null;
       }
@@ -219,14 +213,6 @@ function CommandMenuSurface({ label, close, onKeyDown, onAfterClose, children, u
       clearOverlayReturnFocus("commandPalette");
     } else if (handoffKey === "fileContentSearch" && (!state.commandPaletteOpen || !state.workspaceSearchTarget)) {
       clearOverlayReturnFocus("fileContentSearch");
-    }
-    const chat = inertedWorkbenchChatRef.current;
-    inertedWorkbenchChatRef.current = null;
-    if (chat && chat.isConnected && !chat.hidden) {
-      const overlayStillOpen = state.commandPaletteOpen || state.quickOpenVisible
-        || state.shortcutsHelpOpen || state.liveArtifactsOpen || state.taskRunnerOpen
-        || state.testExplorerOpen || state.pullRequestsOpen || useSpotlightStore.getState().open;
-      if (!overlayStillOpen) chat.inert = false;
     }
     // The trap's earlier cleanup restores its trigger first. Explicit pane
     // navigation then completes against the newly committed shell layout.

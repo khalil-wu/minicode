@@ -9,8 +9,9 @@ import { searchWorkspaceFiles } from "../protocol/workspace";
 import { workspaceSearchEmptyReason } from "../protocol/workspace-owner";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { getPreviouslyFocusedElement, useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { workspacePathWithin, workspaceRootsEqual } from "../lib/workspace-path";
-import { isValidSpotlightReturnFocus, useSpotlightStore } from "./spotlight-store";
+import { isValidSpotlightReturnFocus } from "./spotlight-store";
 import {
   clearOverlayReturnFocus,
   getOverlayReturnFocus,
@@ -97,39 +98,21 @@ export const QuickOpen = () => {
     ? isValidSpotlightReturnFocus(getOverlayReturnFocus("quickOpen"))
     : null;
   const dialogRef = useFocusTrap(active, returnFocusRef);
-  const inertedWorkbenchChatRef = useRef<HTMLElement | null>(null);
-  // Runs synchronously in commit before useFocusTrap's passive cleanup so a
-  // stale #workbench-main-chat focus (captured directly or handed off from
-  // CommandPalette) cannot be restored when QuickOpen closes while workbench
-  // owns input.
+  useWorkbenchFocusGuard(active);
   useLayoutEffect(() => {
     if (!active) return;
     return () => {
-      const chat = document.getElementById("workbench-main-chat");
-      if (chat && chat.dataset.inputSurface === "workbench" && !chat.inert) {
-        chat.inert = true;
-        inertedWorkbenchChatRef.current = chat;
-      }
       if (returnFocusRef.current && !isValidSpotlightReturnFocus(returnFocusRef.current)) {
         returnFocusRef.current = null;
       }
     };
   }, [active]);
-  // Declared after useFocusTrap so its cleanup runs immediately after
-  // useFocusTrap finishes restoring focus.
   useEffect(() => {
     if (!active) return;
     return () => {
       returnFocusRef.current = null;
       const state = useAppStore.getState();
       if (!state.quickOpenVisible) clearOverlayReturnFocus("quickOpen");
-      const chat = inertedWorkbenchChatRef.current;
-      inertedWorkbenchChatRef.current = null;
-      if (!chat || !chat.isConnected || chat.hidden) return;
-      const overlayStillOpen = state.commandPaletteOpen || state.quickOpenVisible
-        || state.shortcutsHelpOpen || state.liveArtifactsOpen || state.taskRunnerOpen
-        || state.testExplorerOpen || state.pullRequestsOpen || useSpotlightStore.getState().open;
-      if (!overlayStillOpen) chat.inert = false;
     };
   }, [active]);
 

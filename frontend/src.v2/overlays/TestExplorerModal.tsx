@@ -3,8 +3,9 @@ import { ChevronDown, ChevronRight, FileCode2, Play, RefreshCcw, Terminal } from
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
 import { useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { appendOutputLog } from "../lib/output-channels";
-import { isValidSpotlightReturnFocus, useSpotlightStore } from "./spotlight-store";
+import { isValidSpotlightReturnFocus } from "./spotlight-store";
 import {
   acknowledgeOverlayReturnFocus,
   clearOverlayReturnFocus,
@@ -349,11 +350,8 @@ export function TestExplorerModal({
     ? isValidSpotlightReturnFocus(getOverlayReturnFocus("testExplorer"))
     : null;
   const dialogRef = useFocusTrap(open, returnFocusRef);
-  const inertedWorkbenchChatRef = useRef<HTMLElement | null>(null);
+  useWorkbenchFocusGuard(open);
 
-  // Runs synchronously in commit before useFocusTrap's passive cleanup so a
-  // stale #workbench-main-chat focus cannot be restored when TestExplorerModal
-  // closes while workbench owns input.
   useLayoutEffect(() => {
     if (!open) return;
     acknowledgeOverlayReturnFocus("testExplorer");
@@ -361,30 +359,17 @@ export function TestExplorerModal({
       dialogRef.current.focus({ preventScroll: true });
     }
     return () => {
-      const chat = document.getElementById("workbench-main-chat");
-      if (chat && chat.dataset.inputSurface === "workbench" && !chat.inert) {
-        chat.inert = true;
-        inertedWorkbenchChatRef.current = chat;
-      }
       if (returnFocusRef.current && !isValidSpotlightReturnFocus(returnFocusRef.current)) {
         returnFocusRef.current = null;
       }
     };
   }, [dialogRef, open]);
-  // Declared after useFocusTrap so its cleanup runs right after focus restore.
   useEffect(() => {
     if (!open) return;
     return () => {
       returnFocusRef.current = null;
       const state = useAppStore.getState();
       if (!state.testExplorerOpen) clearOverlayReturnFocus("testExplorer");
-      const chat = inertedWorkbenchChatRef.current;
-      inertedWorkbenchChatRef.current = null;
-      if (!chat || !chat.isConnected || chat.hidden) return;
-      const overlayStillOpen = state.commandPaletteOpen || state.quickOpenVisible
-        || state.shortcutsHelpOpen || state.liveArtifactsOpen || state.taskRunnerOpen
-        || state.testExplorerOpen || state.pullRequestsOpen || useSpotlightStore.getState().open;
-      if (!overlayStillOpen) chat.inert = false;
     };
   }, [open]);
 
