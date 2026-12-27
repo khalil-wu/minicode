@@ -13,7 +13,7 @@ import {
 } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
-import { useFocusTrap } from "../hooks/useFocusTrap";
+import { getPreviouslyFocusedElement, useFocusTrap } from "../hooks/useFocusTrap";
 import { useConversationSearch } from "../hooks/useConversationSearch";
 import { currentSearchHost, searchResultCompositeKey, searchResultConversation } from "../protocol/conversation-search";
 import { navigateToHostConversation, resolveCatalogHostDisplayName } from "../desktop/threadCatalogSync";
@@ -33,6 +33,7 @@ import {
   useSpotlightStore,
   type UnifiedSearchScope,
 } from "./spotlight-store";
+import { handoffOverlayReturnFocus } from "./CommandPaletteHandoff";
 import "./SpotlightPage.css";
 
 interface SpotlightItem {
@@ -314,8 +315,13 @@ export function SpotlightPage({
         subtitle: isEn ? "Run workspace and editor commands" : "运行工作区与编辑器命令",
         badge: "Mod+K",
         run: () => {
+          const validTarget = standalone
+            ? null
+            : (isValidSpotlightReturnFocus(returnFocusTo)
+              ?? isValidSpotlightReturnFocus(getPreviouslyFocusedElement(dialogRef.current)));
+          handoffOverlayReturnFocus("commandPalette", validTarget);
           finishClose();
-          useAppStore.setState({ commandPaletteOpen: true, commandPaletteInitialQuery: "" });
+          useAppStore.getState().openCommandPalette("");
         },
       },
       {
@@ -344,7 +350,7 @@ export function SpotlightPage({
     return list.filter((item) =>
       `${item.title} ${item.subtitle ?? ""} ${item.badge ?? ""}`.toLowerCase().includes(lowerQuery),
     );
-  }, [isEn, lowerQuery, finishClose]);
+  }, [isEn, lowerQuery, finishClose, standalone, returnFocusTo, dialogRef]);
 
   const currentHostId = currentSearchHost().hostId;
 

@@ -73,6 +73,11 @@ import { workspaceRootsEqual } from "../lib/workspace-path";
 import { diffFileDecisionForPath, diffFilePathsEqual } from "../chat/diffReviewState";
 import { openWebInBrowser } from "../chat/openWebInBrowser";
 import { pushToast } from "../overlays/ToastContainer";
+import {
+  clearAllOverlayReturnFocus,
+  clearOverlayReturnFocus,
+  consumePendingOrClearOverlayReturnFocus,
+} from "../overlays/CommandPaletteHandoff";
 import { readDiffViewPreference } from "../chat/diff/diff-view-preferences";
 import { threadSummaryDisplayMode } from "../chat/thread-summary-layout";
 import { visitNavigationRoot } from "../lib/page-navigation";
@@ -476,6 +481,7 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
       if (s.agentEditorOpen) {
         return { agentEditorOpen: false };
       }
+      clearAllOverlayReturnFocus();
       return {
         ...CLOSED_OVERLAYS,
         agentEditorOpen: true,
@@ -720,8 +726,13 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
   toggleCommandPalette: () =>
     set((s) => {
       if (s.commandPaletteOpen) {
+        clearOverlayReturnFocus("commandPalette", true);
+        clearOverlayReturnFocus("fileContentSearch", true);
         return { commandPaletteOpen: false, commandPaletteInitialQuery: "", workspaceSearchTarget: null };
       }
+      consumePendingOrClearOverlayReturnFocus("commandPalette");
+      clearOverlayReturnFocus("fileContentSearch", true);
+      clearOverlayReturnFocus("quickOpen", true);
       // Close all other modals when opening command palette
       return {
         ...CLOSED_OVERLAYS,
@@ -730,12 +741,19 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
       };
     }),
   openCommandPalette: (initialQuery = "") =>
-    set(() => ({
-      ...CLOSED_OVERLAYS,
-      commandPaletteOpen: true,
-      commandPaletteInitialQuery: initialQuery,
-      workspaceSearchTarget: null,
-    })),
+    set((s) => {
+      consumePendingOrClearOverlayReturnFocus("commandPalette");
+      if (!s.commandPaletteOpen || !s.workspaceSearchTarget) {
+        clearOverlayReturnFocus("fileContentSearch", true);
+      }
+      clearOverlayReturnFocus("quickOpen", true);
+      return {
+        ...CLOSED_OVERLAYS,
+        commandPaletteOpen: true,
+        commandPaletteInitialQuery: initialQuery,
+        workspaceSearchTarget: null,
+      };
+    }),
   toggleSettings: () =>
     set((s) => {
       if (s.settingsOpen) {
@@ -764,6 +782,7 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
           }
         : null;
       // Close all other modals when opening settings
+      clearAllOverlayReturnFocus();
       return {
         ...CLOSED_OVERLAYS,
         settingsOpen: true,
@@ -786,6 +805,7 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
         return { shortcutsHelpOpen: false };
       }
       // Close all other modals when opening shortcuts help
+      clearAllOverlayReturnFocus();
       return {
         ...CLOSED_OVERLAYS,
         shortcutsHelpOpen: true,
@@ -797,6 +817,7 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
         return { skillsMarketplaceOpen: false, skillsMarketplaceReturnTarget: "app", skillsMarketplaceReturnSettingsTab: null, skillsMarketplaceSelectedPluginId: null, skillsMarketplaceSelectedCategoryId: null };
       }
       // Close all other modals when opening skills marketplace
+      clearAllOverlayReturnFocus();
       return {
         ...CLOSED_OVERLAYS,
         skillsMarketplaceOpen: true,
@@ -813,6 +834,7 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
         return { liveArtifactsOpen: false };
       }
       // Close all other modals when opening live artifacts
+      clearAllOverlayReturnFocus();
       return {
         ...CLOSED_OVERLAYS,
         liveArtifactsOpen: true,
@@ -821,8 +843,12 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
   toggleQuickOpen: () =>
     set((s) => {
       if (s.quickOpenVisible) {
+        clearOverlayReturnFocus("quickOpen", true);
         return { quickOpenVisible: false };
       }
+      consumePendingOrClearOverlayReturnFocus("quickOpen");
+      clearOverlayReturnFocus("commandPalette", true);
+      clearOverlayReturnFocus("fileContentSearch", true);
       // Close all other modals when opening quick open
       return {
         ...CLOSED_OVERLAYS,

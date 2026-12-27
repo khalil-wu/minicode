@@ -15,7 +15,7 @@ import { SearchFolderOpen } from "./CommandPaletteIcons";
 import { codeThemesForVariant } from "../lib/code-themes";
 import { defaultAppearanceColors, effectiveAppearanceColors } from "../lib/appearance-colors";
 import { CodeThemePreview } from "./AppearanceCodeThemePicker";
-import { Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { useAppStore } from "../stores";
 import { sendClientCommand } from "../protocol/ws-outbox";
 import { sendChatMessage } from "../chat/sendChatMessage";
@@ -69,6 +69,13 @@ import {
   useSpotlightStore,
   type UnifiedSearchScope,
 } from "./spotlight-store";
+import {
+  acknowledgeOverlayReturnFocus,
+  clearOverlayReturnFocus,
+  getOverlayReturnFocus,
+  handoffOverlayReturnFocus,
+  type OverlayFocusHandoffKey,
+} from "./CommandPaletteHandoff";
 
 type CommandPaletteScope = UnifiedSearchScope | "code" | "images";
 const COMMAND_PALETTE_SCOPES: readonly CommandPaletteScope[] = [...UNIFIED_SEARCH_SCOPES, "code", "images"];
@@ -165,24 +172,67 @@ function isImeComposing(event: ReactKeyboardEvent<HTMLElement>): boolean {
   );
 }
 
-function CommandMenuSurface({ label, close, onKeyDown, onAfterClose, children, unifiedSearch }: {
+function CommandMenuSurface({ label, close, onKeyDown, onAfterClose, children, unifiedSearch, handoffKey, focusContainerOnMount }: {
   unifiedSearch?: boolean;
   label: string;
   close: () => void;
   onKeyDown?: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
   onAfterClose?: () => void;
+  handoffKey?: OverlayFocusHandoffKey;
+  focusContainerOnMount?: boolean;
   children: ReactNode;
 }) {
   const appMode = useAppStore((s) => s.appMode);
-  const dialogRef = useFocusTrap(true);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+  returnFocusRef.current = handoffKey && typeof document !== "undefined"
+    ? isValidSpotlightReturnFocus(getOverlayReturnFocus(handoffKey))
+    : null;
+  const dialogRef = useFocusTrap(true, returnFocusRef);
+  const inertedWorkbenchChatRef = useRef<HTMLElement | null>(null);
+  // Runs synchronously in commit before useFocusTrap's passive cleanup so a
+  // stale #workbench-main-chat focus (captured directly or handed off across
+  // overlays) cannot be restored when this menu closes while workbench owns
+  // input. Also focuses the container on handoffs lacking autoFocus so the
+  // outgoing overlay's trap cleanup does not leak focus transiently.
+  useLayoutEffect(() => {
+    if (handoffKey) acknowledgeOverlayReturnFocus(handoffKey);
+    if (focusContainerOnMount && dialogRef.current && !dialogRef.current.contains(document.activeElement)) {
+      dialogRef.current.focus({ preventScroll: true });
+    }
+    return () => {
+      const chat = document.getElementById("workbench-main-chat");
+      if (chat && chat.dataset.inputSurface === "workbench" && !chat.inert) {
+        chat.inert = true;
+        inertedWorkbenchChatRef.current = chat;
+      }
+      if (returnFocusRef.current && !isValidSpotlightReturnFocus(returnFocusRef.current)) {
+        returnFocusRef.current = null;
+      }
+    };
+  }, [dialogRef, focusContainerOnMount, handoffKey]);
   const afterCloseRef = useRef(onAfterClose);
   afterCloseRef.current = onAfterClose;
   useEffect(() => () => {
+    returnFocusRef.current = null;
+    const state = useAppStore.getState();
+    if (handoffKey === "commandPalette" && (!state.commandPaletteOpen || state.workspaceSearchTarget)) {
+      clearOverlayReturnFocus("commandPalette");
+    } else if (handoffKey === "fileContentSearch" && (!state.commandPaletteOpen || !state.workspaceSearchTarget)) {
+      clearOverlayReturnFocus("fileContentSearch");
+    }
+    const chat = inertedWorkbenchChatRef.current;
+    inertedWorkbenchChatRef.current = null;
+    if (chat && chat.isConnected && !chat.hidden) {
+      const overlayStillOpen = state.commandPaletteOpen || state.quickOpenVisible
+        || state.shortcutsHelpOpen || state.liveArtifactsOpen || state.taskRunnerOpen
+        || state.testExplorerOpen || state.pullRequestsOpen || useSpotlightStore.getState().open;
+      if (!overlayStillOpen) chat.inert = false;
+    }
     // The trap's earlier cleanup restores its trigger first. Explicit pane
     // navigation then completes against the newly committed shell layout.
     const afterClose = afterCloseRef.current;
     if (afterClose) queueMicrotask(afterClose);
-  }, []);
+  }, [handoffKey]);
   return <div className="overlay-backdrop unified-search-backdrop" data-code-quick-pick={appMode === "code" ? "true" : undefined} onClick={close}>
     <div ref={dialogRef} className="modal-content command-palette-surface unified-search-dialog" data-unified-search={unifiedSearch || undefined} role="dialog" aria-modal="true" aria-label={label} tabIndex={-1}
       onClick={event => event.stopPropagation()} onKeyDown={event => {
@@ -205,17 +255,50 @@ function CommandMenuSurface({ label, close, onKeyDown, onAfterClose, children, u
   </div>;
 }
 
-function FileContentCommandMenu({ target }: { target: WorkspaceFileSearchTarget }) {
+function FileContentCommandMenu({ target, focusContainerOnMount }: {
+  target: WorkspaceFileSearchTarget;
+  focusContainerOnMount?: boolean;
+}) {
   const { t } = useI18n();
   const scope = useAppStore(state => fileWorkspaceScope(state));
   const close = () => useAppStore.getState().closeWorkspaceSearch();
   useEffect(() => { if (scope !== target.owner.scopeId) close(); }, [scope, target.owner.scopeId]);
-  return <CommandMenuSurface label={t("files.search.title")} close={close}><WorkspaceSearchPanel target={target} onNavigate={close} /></CommandMenuSurface>;
+  return (
+    <CommandMenuSurface
+      label={t("files.search.title")}
+      close={close}
+      handoffKey="fileContentSearch"
+      focusContainerOnMount={focusContainerOnMount}
+    >
+      <WorkspaceSearchPanel target={target} onNavigate={close} />
+    </CommandMenuSurface>
+  );
 }
 
 export const CommandPalette = () => {
   const target = useAppStore(state => state.workspaceSearchTarget);
-  if (target) return <FileContentCommandMenu target={target} />;
+  const commandPaletteOpen = useAppStore(state => state.commandPaletteOpen);
+  const prevTargetRef = useRef<WorkspaceFileSearchTarget | null>(null);
+  const prevPaletteOpenRef = useRef(false);
+  const switchingToFileSearch = prevPaletteOpenRef.current && commandPaletteOpen && !prevTargetRef.current && Boolean(target);
+  const switchingToActions = prevPaletteOpenRef.current && commandPaletteOpen && Boolean(prevTargetRef.current) && !target;
+
+  if (switchingToFileSearch) {
+    const handedOff = isValidSpotlightReturnFocus(getOverlayReturnFocus("commandPalette"))
+      ?? isValidSpotlightReturnFocus(getPreviouslyFocusedElement());
+    handoffOverlayReturnFocus("fileContentSearch", handedOff);
+  } else if (switchingToActions) {
+    const handedOff = isValidSpotlightReturnFocus(getOverlayReturnFocus("fileContentSearch"))
+      ?? isValidSpotlightReturnFocus(getPreviouslyFocusedElement());
+    handoffOverlayReturnFocus("commandPalette", handedOff);
+  }
+
+  useLayoutEffect(() => {
+    prevTargetRef.current = target;
+    prevPaletteOpenRef.current = commandPaletteOpen;
+  }, [target, commandPaletteOpen]);
+
+  if (target) return <FileContentCommandMenu target={target} focusContainerOnMount={switchingToFileSearch} />;
   return (
     <CommandPaletteActions
       onOpenTaskRunner={() => queueMicrotask(() => useAppStore.getState().setTaskRunnerOpen(true))}
@@ -1095,7 +1178,12 @@ const CommandPaletteActions = ({
       label: tr("快速打开文件"),
       hint: formatShortcut(shortcuts.globalSearch),
       group: "导航" as const,
-      run: () => useAppStore.getState().toggleQuickOpen(),
+      run: () => {
+        const validTarget = isValidSpotlightReturnFocus(getOverlayReturnFocus("commandPalette"))
+          ?? isValidSpotlightReturnFocus(getPreviouslyFocusedElement());
+        handoffOverlayReturnFocus("quickOpen", validTarget);
+        useAppStore.getState().toggleQuickOpen();
+      },
     }] : []),
     {
       id: "sidebar.toggle",
@@ -1146,7 +1234,8 @@ const CommandPaletteActions = ({
       keywords: "spotlight search files text chats browser tabs skills",
       group: "导航",
       run: () => {
-        const validTarget = isValidSpotlightReturnFocus(getPreviouslyFocusedElement());
+        const validTarget = isValidSpotlightReturnFocus(getOverlayReturnFocus("commandPalette"))
+          ?? isValidSpotlightReturnFocus(getPreviouslyFocusedElement());
         useSpotlightStore.getState().openSpotlight(validTarget ? { returnFocusTo: validTarget } : undefined);
       },
     },
@@ -1485,11 +1574,12 @@ const CommandPaletteActions = ({
   );
 
   return (
-    <CommandMenuSurface unifiedSearch={desktopSearch} label={tr("命令面板")} close={closePaletteIfIdle} onKeyDown={handleSurfaceKeyDown} onAfterClose={completePaneFocus}>
+    <CommandMenuSurface unifiedSearch={desktopSearch} label={tr("命令面板")} close={closePaletteIfIdle} onKeyDown={handleSurfaceKeyDown} onAfterClose={completePaneFocus} handoffKey="commandPalette">
         <input
           ref={inputRef}
           className="command-palette-input"
           role="combobox"
+          autoFocus
           aria-label={locale === "en-US" ? "Search commands or chats" : "搜索命令或会话"}
           aria-expanded="true"
           aria-controls="command-palette-listbox"

@@ -1,5 +1,5 @@
 import { useI18n } from "../i18n";
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { fileIcon } from "../lib/file-icons";
 import { X } from "../lib/icons";
 import { useAppStore } from "../stores";
@@ -8,8 +8,14 @@ import { isDesktop, fsSearchFiles } from "../desktop/runtime";
 import { searchWorkspaceFiles } from "../protocol/workspace";
 import { workspaceSearchEmptyReason } from "../protocol/workspace-owner";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
-import { useFocusTrap } from "../hooks/useFocusTrap";
+import { getPreviouslyFocusedElement, useFocusTrap } from "../hooks/useFocusTrap";
 import { workspacePathWithin, workspaceRootsEqual } from "../lib/workspace-path";
+import { isValidSpotlightReturnFocus, useSpotlightStore } from "./spotlight-store";
+import {
+  clearOverlayReturnFocus,
+  getOverlayReturnFocus,
+  handoffOverlayReturnFocus,
+} from "./CommandPaletteHandoff";
 import "./QuickOpen.css";
 import "./UnifiedSearchDialog.css";
 
@@ -85,7 +91,47 @@ export const QuickOpen = () => {
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const resultsRef = useRef<HTMLDivElement>(null);
-  const dialogRef = useFocusTrap(visible && enabled);
+  const active = visible && enabled;
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+  returnFocusRef.current = active && typeof document !== "undefined"
+    ? isValidSpotlightReturnFocus(getOverlayReturnFocus("quickOpen"))
+    : null;
+  const dialogRef = useFocusTrap(active, returnFocusRef);
+  const inertedWorkbenchChatRef = useRef<HTMLElement | null>(null);
+  // Runs synchronously in commit before useFocusTrap's passive cleanup so a
+  // stale #workbench-main-chat focus (captured directly or handed off from
+  // CommandPalette) cannot be restored when QuickOpen closes while workbench
+  // owns input.
+  useLayoutEffect(() => {
+    if (!active) return;
+    return () => {
+      const chat = document.getElementById("workbench-main-chat");
+      if (chat && chat.dataset.inputSurface === "workbench" && !chat.inert) {
+        chat.inert = true;
+        inertedWorkbenchChatRef.current = chat;
+      }
+      if (returnFocusRef.current && !isValidSpotlightReturnFocus(returnFocusRef.current)) {
+        returnFocusRef.current = null;
+      }
+    };
+  }, [active]);
+  // Declared after useFocusTrap so its cleanup runs immediately after
+  // useFocusTrap finishes restoring focus.
+  useEffect(() => {
+    if (!active) return;
+    return () => {
+      returnFocusRef.current = null;
+      const state = useAppStore.getState();
+      if (!state.quickOpenVisible) clearOverlayReturnFocus("quickOpen");
+      const chat = inertedWorkbenchChatRef.current;
+      inertedWorkbenchChatRef.current = null;
+      if (!chat || !chat.isConnected || chat.hidden) return;
+      const overlayStillOpen = state.commandPaletteOpen || state.quickOpenVisible
+        || state.shortcutsHelpOpen || state.liveArtifactsOpen || state.taskRunnerOpen
+        || state.testExplorerOpen || state.pullRequestsOpen || useSpotlightStore.getState().open;
+      if (!overlayStillOpen) chat.inert = false;
+    };
+  }, [active]);
 
   useEffect(() => {
     if (visible && !enabled) {
@@ -172,9 +218,16 @@ export const QuickOpen = () => {
   const runPrefixAction = () => {
     if (parsed.kind === "command") {
       const filter = parsed.filter;
-      close();
-      if (appMode === "code") window.dispatchEvent(new CustomEvent("editor:open-commands", { detail: { query: filter } }));
-      else useAppStore.getState().openCommandPalette(filter);
+      if (appMode === "code") {
+        close();
+        window.dispatchEvent(new CustomEvent("editor:open-commands", { detail: { query: filter } }));
+      } else {
+        const validTarget = isValidSpotlightReturnFocus(getOverlayReturnFocus("quickOpen"))
+          ?? isValidSpotlightReturnFocus(getPreviouslyFocusedElement(dialogRef.current));
+        handoffOverlayReturnFocus("commandPalette", validTarget);
+        close();
+        useAppStore.getState().openCommandPalette(filter);
+      }
       return;
     }
     if (parsed.kind === "fileSymbol" || parsed.kind === "projectSymbol") {
@@ -277,6 +330,7 @@ export const QuickOpen = () => {
         <input
           ref={inputRef}
           className="quick-open-input"
+          autoFocus
           value={query}
           onChange={(e) => { keyboardNavigatingRef.current = false; setQuery(e.target.value); }}
           role="combobox"
