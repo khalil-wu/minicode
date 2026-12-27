@@ -11,10 +11,17 @@ const FOCUSABLE_SELECTOR = [
 ].join(', ');
 
 const activeFocusTraps: HTMLElement[] = [];
+const trapPreviouslyFocused = new WeakMap<HTMLElement, HTMLElement | null>();
 let bodyOverflowBeforeTraps = '';
 
 export function hasActiveFocusTrap(): boolean {
   return activeFocusTraps.length > 0;
+}
+
+export function getPreviouslyFocusedElement(container?: HTMLElement | null): HTMLElement | null {
+  const trap = container ?? activeFocusTraps.at(-1) ?? null;
+  if (!trap) return null;
+  return trapPreviouslyFocused.get(trap) ?? null;
 }
 
 function isElementHiddenForFocus(element: HTMLElement): boolean {
@@ -92,6 +99,7 @@ export function useFocusTrap(isActive: boolean, fallbackFocusRef?: RefObject<HTM
     // there by this trap's own content during commit.
     const focused = document.activeElement as HTMLElement;
     previouslyFocusedRef.current = container.contains(focused) ? focusAtActivation.current.element : focused;
+    trapPreviouslyFocused.set(container, previouslyFocusedRef.current);
 
     // Disable background scrolling
     if (activeFocusTraps.length === 0) bodyOverflowBeforeTraps = document.body.style.overflow;
@@ -163,6 +171,7 @@ export function useFocusTrap(isActive: boolean, fallbackFocusRef?: RefObject<HTM
       const wasTop = activeFocusTraps.at(-1) === container;
       const ownedFocus = container.contains(document.activeElement) || document.activeElement === document.body;
       activeFocusTraps.splice(activeFocusTraps.indexOf(container), 1);
+      trapPreviouslyFocused.delete(container);
       if (activeFocusTraps.length === 0) document.body.style.overflow = bodyOverflowBeforeTraps;
       document.removeEventListener('keydown', handleKeyDown);
       container.removeEventListener('focusout', handleFocusOut);

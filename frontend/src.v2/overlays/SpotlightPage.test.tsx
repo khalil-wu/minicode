@@ -41,7 +41,7 @@ describe("SpotlightPage FE-016 & FE-017 regression suite", () => {
     vi.clearAllMocks();
     mocks.connection.sessionId = "spot-sess-1";
     mocks.searchConversations.mockResolvedValue({ data: [], next_cursor: null });
-    useSpotlightStore.setState({ open: true, initialScope: "chats", initialQuery: "" });
+    useSpotlightStore.setState({ open: true, initialScope: "chats", initialQuery: "", returnFocusTo: null });
     useAppStore.setState({
       isConnected: true,
       conversationId: "conv-current",
@@ -196,6 +196,41 @@ describe("SpotlightPage FE-016 & FE-017 regression suite", () => {
     } finally {
       window.__MINICODE_RUNTIME__ = prevRuntime;
       useAppStore.setState({ requestConversationSwitch: originalSwitch });
+    }
+  });
+
+  it("clears returnFocusTo on closeSpotlight/toggleSpotlight and restores a connected target on Escape", async () => {
+    const trigger = document.createElement("button");
+    trigger.textContent = "Original trigger";
+    document.body.appendChild(trigger);
+    try {
+      const HandedOffHarness = () => {
+        const open = useSpotlightStore((s) => s.open);
+        const close = useSpotlightStore((s) => s.closeSpotlight);
+        return open ? <SpotlightPage onClose={close} /> : null;
+      };
+      useSpotlightStore.getState().openSpotlight({ returnFocusTo: trigger });
+      expect(useSpotlightStore.getState().returnFocusTo).toBe(trigger);
+
+      render(<HandedOffHarness />);
+      const input = await screen.findByRole("combobox", { name: "Spotlight 搜索内容" });
+      await waitFor(() => expect(document.activeElement).toBe(input));
+
+      fireEvent.keyDown(input, { key: "Escape" });
+      expect(useSpotlightStore.getState().open).toBe(false);
+      expect(useSpotlightStore.getState().returnFocusTo).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+
+      // Re-opening directly without returnFocusTo must not inherit a stale target.
+      useSpotlightStore.getState().openSpotlight();
+      expect(useSpotlightStore.getState().returnFocusTo).toBeNull();
+      useSpotlightStore.getState().closeSpotlight();
+      useSpotlightStore.getState().openSpotlight({ returnFocusTo: trigger });
+      useSpotlightStore.getState().toggleSpotlight();
+      expect(useSpotlightStore.getState().open).toBe(false);
+      expect(useSpotlightStore.getState().returnFocusTo).toBeNull();
+    } finally {
+      trigger.remove();
     }
   });
 });

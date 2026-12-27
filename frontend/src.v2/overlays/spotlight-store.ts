@@ -56,11 +56,30 @@ export function isStandaloneSpotlightRoute(): boolean {
   return pathname === "/spotlight" || hash === "/spotlight";
 }
 
+export function isValidSpotlightReturnFocus(target: HTMLElement | null): HTMLElement | null {
+  if (!target || target === document.body || !target.isConnected) return null;
+  if (target.closest("[hidden], [inert]")) return null;
+  const chat = document.getElementById("workbench-main-chat");
+  if (chat && chat.contains(target)) {
+    if (chat.dataset.inputSurface === "workbench") return null;
+    // CodeWorkspaceFrame sets aria-hidden="true" on #workbench-main-chat while
+    // an app overlay is open; that attribute clears on close before useFocusTrap
+    // restores focus. Still reject aria-hidden on inner or outer ancestors.
+    for (let node: HTMLElement | null = target; node; node = node.parentElement) {
+      if (node !== chat && node.getAttribute("aria-hidden") === "true") return null;
+    }
+    return target;
+  }
+  if (target.closest('[aria-hidden="true"]')) return null;
+  return target;
+}
+
 interface SpotlightState {
   open: boolean;
   initialScope: UnifiedSearchScope;
   initialQuery: string;
-  openSpotlight: (options?: { scope?: UnifiedSearchScope; query?: string }) => void;
+  returnFocusTo: HTMLElement | null;
+  openSpotlight: (options?: { scope?: UnifiedSearchScope; query?: string; returnFocusTo?: HTMLElement | null }) => void;
   closeSpotlight: () => void;
   toggleSpotlight: () => void;
 }
@@ -69,17 +88,20 @@ export const useSpotlightStore = create<SpotlightState>((set) => ({
   open: false,
   initialScope: "all",
   initialQuery: "",
+  returnFocusTo: null,
   openSpotlight: (options) =>
     set({
       open: true,
       initialScope: options?.scope ?? "all",
       initialQuery: options?.query ?? "",
+      returnFocusTo: options?.returnFocusTo ?? null,
     }),
-  closeSpotlight: () => set({ open: false, initialQuery: "" }),
+  closeSpotlight: () => set({ open: false, initialQuery: "", returnFocusTo: null }),
   toggleSpotlight: () =>
     set((state) => ({
       open: !state.open,
       initialScope: state.open ? state.initialScope : "all",
       initialQuery: state.open ? "" : state.initialQuery,
+      returnFocusTo: null,
     })),
 }));

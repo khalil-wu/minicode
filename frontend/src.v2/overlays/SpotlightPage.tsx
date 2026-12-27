@@ -26,6 +26,7 @@ import { openNewBrowserTab, resumeBrowserTab } from "../chat/openWebInBrowser";
 import { openSettings, publishSettingsDeepLink } from "../lib/settings-navigation";
 import { currentNewConversationOptions } from "../lib/new-conversation";
 import {
+  isValidSpotlightReturnFocus,
   readFileMaskHistory,
   rememberFileMask,
   UNIFIED_SEARCH_SCOPES,
@@ -72,6 +73,7 @@ export function SpotlightPage({
   const isEn = locale === "en-US";
   const initialScope = useSpotlightStore((state) => state.initialScope);
   const initialQuery = useSpotlightStore((state) => state.initialQuery);
+  const returnFocusTo = useSpotlightStore((state) => state.returnFocusTo);
   const workingDirectory = useAppStore((state) => state.workingDirectory);
   const conversations = useAppStore((state) => state.conversations);
   const conversationId = useAppStore((state) => state.conversationId);
@@ -96,11 +98,16 @@ export function SpotlightPage({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const maskInputRef = useRef<HTMLInputElement | null>(null);
   const scopeTabListRef = useRef<HTMLDivElement | null>(null);
-  const dialogRef = useFocusTrap(!standalone);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+  returnFocusRef.current = !standalone && typeof document !== "undefined"
+    ? isValidSpotlightReturnFocus(returnFocusTo)
+    : null;
+  const dialogRef = useFocusTrap(!standalone, returnFocusRef);
   const inertedWorkbenchChatRef = useRef<HTMLElement | null>(null);
   // Runs synchronously in commit before useFocusTrap's passive cleanup so a
-  // stale #workbench-main-chat focus captured before clearStaleChatFocus
-  // landed cannot be restored when Spotlight closes while workbench owns input.
+  // stale #workbench-main-chat focus (captured directly or handed off from
+  // CommandPalette) cannot be restored when Spotlight closes while workbench
+  // owns input.
   useLayoutEffect(() => {
     if (standalone) return;
     return () => {
@@ -109,6 +116,9 @@ export function SpotlightPage({
         chat.inert = true;
         inertedWorkbenchChatRef.current = chat;
       }
+      if (returnFocusRef.current && !isValidSpotlightReturnFocus(returnFocusRef.current)) {
+        returnFocusRef.current = null;
+      }
     };
   }, [standalone]);
   // Declared after useFocusTrap so its cleanup runs immediately after
@@ -116,6 +126,7 @@ export function SpotlightPage({
   useEffect(() => {
     if (standalone) return;
     return () => {
+      returnFocusRef.current = null;
       const chat = inertedWorkbenchChatRef.current;
       inertedWorkbenchChatRef.current = null;
       if (!chat || !chat.isConnected || chat.hidden) return;
