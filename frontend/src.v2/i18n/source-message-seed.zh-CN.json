@@ -447,6 +447,7 @@
   "files.search.missingRipgrep": "请在所选电脑上安装 ripgrep，以便搜索文件内容",
   "files.search.previousFileTypes": "之前使用的文件类型",
   "files.search.queryInvalid": "请输入不超过 256 个字符的单行文本",
+  "files.search.allFiles": "在文件中搜索",
   "files.search.title": "在文件中查找",
   "files.search.unsupportedHost": "此 Windows 主机不支持文件内容搜索",
   "files.tree.allChanges": "所有更改",
@@ -1597,5 +1598,6 @@
   "wham.message.modal.repoAndDiffStats.linesAdded": "+{linesAdded}",
   "wham.message.modal.repoAndDiffStats.linesRemoved": "-{linesRemoved}",
   "requestInputPanel.nextQuestion": "下一题",
-  "requestInputPanel.previousQuestion": "上一题"
+  "requestInputPanel.previousQuestion": "上一题",
+  "viewerHeader.moreControls": "更多控件"
 }

@@ -37,8 +37,8 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 describe("Files controls to command menu to captured file tab", () => {
   it("opens the shared menu, searches disk and navigates to the original line/column without editing drafts", async () => {
     render(<><FileBrowserControls onSearch={() => useAppStore.getState().openWorkspaceSearch(target)} /><CommandPalette /></>);
-    fireEvent.click(screen.getByRole("button", { name: "文件操作" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "在文件中查找" }));
+    fireEvent.click(screen.getByRole("button", { name: "更多控件" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "在文件中搜索" }));
     expect(await screen.findByRole("dialog", { name: "在文件中查找" })).toBeTruthy();
     await screen.findByRole("option", { name: `${target.root}/src/result.ts:2` });
     expect(searchFileContent).toHaveBeenCalledWith(owner, expect.objectContaining({ roots: [target.root], query: "needle", fileMask: "" }), expect.any(AbortSignal));
