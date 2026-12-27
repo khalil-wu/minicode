@@ -1013,6 +1013,6 @@ describe("browser fallback parity for PPTX notes, HTML aspect ratios, and docume
     expect(tb?.text).toBe("plain\n  lead\nmid  double\ntab\there\ntrail ");
     const sh = parsed.slides[0].elements.find((el) => el.id === "sh-ws");
     expect(sh?.text).toBe("  shape  text\t");
-    expect(parsed.slides[0].speakerNotes).toBe("plain note\n  spaced  note\twith tab");
+    expect(parsed.slides[0].speakerNotes).toBe("plain note\n  spaced  note\twith tab ");
   });
 });

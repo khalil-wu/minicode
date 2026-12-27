@@ -8,15 +8,16 @@ import uuid
 from pathlib import Path
 
 from backend.atomic_io import atomic_write_bytes, atomic_write_text, file_mutation_locks
-from backend.config import DATA_ROOT
+from backend import config as _config
 
 logger = logging.getLogger(__name__)
 
 
 class DictationHistory:
-    def __init__(self, root: Path = DATA_ROOT / "dictation") -> None:
-        self.root = root
-        self.index = root / "recordings.json"
+    def __init__(self, root: Path | None = None) -> None:
+        resolved_root = Path(root) if root is not None else (_config.DATA_ROOT / "dictation")
+        self.root = resolved_root
+        self.index = resolved_root / "recordings.json"
 
     def _read(self) -> list[dict]:
         if not self.index.exists():

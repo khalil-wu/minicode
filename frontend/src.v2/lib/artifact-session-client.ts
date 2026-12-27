@@ -1076,7 +1076,7 @@ function parseBrowserChartXml(xml: string, fallbackId: string): {
     const tRe = /<a:t(?:\s[^>]*)?>([\s\S]*?)<\/a:t>/g;
     let tm: RegExpExecArray | null;
     while ((tm = tRe.exec(titleBlock)) !== null) parts.push(decodeXmlText(tm[1]));
-    title = parts.join("").trim();
+    title = parts.join("");
   }
 
   const readPts = (block: string): string[] => {
@@ -1351,7 +1351,7 @@ export async function parsePptxBytesToState(bytes: Uint8Array): Promise<Presenta
           while ((tm = tRe.exec(pm[0])) !== null) runs.push(decodeXmlText(tm[1]));
           if (runs.length > 0) pTexts.push(runs.join(""));
         }
-        speakerNotes = pTexts.join("\n").trim();
+        speakerNotes = pTexts.join("\n");
       }
       break;
     }
@@ -1774,6 +1774,18 @@ export function getPersistedArtifactFile(filePath: string): { format: ArtifactSo
 
 export function clearPersistedArtifactFilesForTests(): void {
   localPersistedFiles.clear();
+}
+
+export function getDelimitedLayoutRowsForTests(
+  sessionId: string,
+  sheetId?: string,
+): DelimitedLayout["rows"] | undefined {
+  const session = localSessions.get(sessionId);
+  if (!session || session.artifactType !== "spreadsheet") return undefined;
+  const wb = session.state as SpreadsheetArtifactState;
+  const sheet = sheetId ? wb.sheets.find((s) => s.id === sheetId) : wb.sheets[0];
+  if (!sheet) return undefined;
+  return delimitedLayouts.get(sheet)?.rows;
 }
 
 export type ArtifactSessionCreateOptions = ArtifactSessionCreatePayload & {
@@ -2238,18 +2250,18 @@ export const artifactSessionClient = {
     const prevDelimitedLayouts: Array<{
       sheetId: string;
       layout: DelimitedLayout;
-      formulaSourcesByRow: Array<{ row: number; entries: Array<[number, string]> }>;
+      formulaSourcesByRow: Map<number, Array<[number, string]>>;
     }> = [];
     if (session.artifactType === "spreadsheet") {
       const wb = session.state as SpreadsheetArtifactState;
       for (const sheet of wb.sheets || []) {
         const layout = delimitedLayouts.get(sheet);
         if (!layout) continue;
-        const formulaSourcesByRow: Array<{ row: number; entries: Array<[number, string]> }> = [];
+        const formulaSourcesByRow = new Map<number, Array<[number, string]>>();
         for (let r = 0; r < layout.rows.length; r += 1) {
           const sources = layout.rows[r]?.formulaSources;
           if (sources) {
-            formulaSourcesByRow.push({ row: r, entries: Array.from(sources.entries()) });
+            formulaSourcesByRow.set(r, Array.from(sources.entries()));
           }
         }
         prevDelimitedLayouts.push({ sheetId: sheet.id, layout, formulaSourcesByRow });
@@ -2270,9 +2282,15 @@ export const artifactSessionClient = {
       if (prevDelimitedLayouts.length > 0) {
         const restoredWb = session.state as SpreadsheetArtifactState;
         for (const saved of prevDelimitedLayouts) {
-          for (const { row, entries } of saved.formulaSourcesByRow) {
-            const record = saved.layout.rows[row];
-            if (record) record.formulaSources = new Map(entries);
+          for (let r = 0; r < saved.layout.rows.length; r += 1) {
+            const record = saved.layout.rows[r];
+            if (!record) continue;
+            const entries = saved.formulaSourcesByRow.get(r);
+            if (entries) {
+              record.formulaSources = new Map(entries);
+            } else if ("formulaSources" in record) {
+              delete record.formulaSources;
+            }
           }
           const restoredSheet = restoredWb.sheets.find((s) => s.id === saved.sheetId);
           if (restoredSheet) delimitedLayouts.set(restoredSheet, saved.layout);

@@ -1139,7 +1139,9 @@ def _build_thread_lifecycle_response(
         "reasoningEffort": effort or None,
         "serviceTier": settings_snap.get("serviceTier"),
         "approvalsReviewer": settings_snap.get("approvalsReviewer") or "user",
+        "activePermissionProfile": copy.deepcopy(settings_snap.get("activePermissionProfile")),
         "collaborationMode": settings_snap.get("collaborationMode"),
+        "multiAgentMode": settings_snap.get("multiAgentMode") or "explicitRequestOnly",
         "instructionSources": list(instruction_sources) if instruction_sources is not None else [],
     }
     if model:
@@ -7355,7 +7357,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
         raw_disable_pred_mcp = params.get("experimentalDisablePredictionMcp", False)
         if not isinstance(raw_disable_pred_mcp, bool):
             raise JsonRpcError(INVALID_PARAMS, "experimentalDisablePredictionMcp must be a boolean")
-        # codex-rs thread_processor.rs:5318-5348, 5388-5393.
+        # codex-rs thread_processor.rs:5318-5348, 5388-5393, 5426-5437.
+        pred_unload_delay_secs: int | None = None
         if raw_disable_pred_mcp and not raw_pred_mode:
             raise JsonRpcError(
                 INVALID_REQUEST,
@@ -7397,6 +7400,19 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     INVALID_REQUEST,
                     "`experimentalPredictionMode` requires a thread id without a path or turn cutoff",
                 )
+            if isinstance(raw_fork_cfg, Mapping) and "thread_unload_delay_secs" in raw_fork_cfg:
+                raw_delay = raw_fork_cfg["thread_unload_delay_secs"]
+                if not isinstance(raw_delay, int) or isinstance(raw_delay, bool) or raw_delay < 0:
+                    raise JsonRpcError(
+                        INVALID_REQUEST,
+                        "`thread_unload_delay_secs` must be a non-negative integer",
+                    )
+                if raw_delay > (1 << 53) - 1:
+                    raise JsonRpcError(
+                        INVALID_REQUEST,
+                        "`thread_unload_delay_secs` is too large",
+                    )
+                pred_unload_delay_secs = raw_delay
         defer_goal = _parse_optional_bool(params, "deferGoalContinuation", default=False)
         if attach_to_source and (ephemeral or defer_goal):
             raise JsonRpcError(INVALID_REQUEST, "attachToSource cannot be combined with ephemeral or deferGoalContinuation")
@@ -7436,6 +7452,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
         source = await to_thread_cancel_safe(self.repository.get_conversation, tid)
         if source is None or source.ephemeral:
             raise JsonRpcError(INVALID_REQUEST, f"no rollout found for thread id {tid}")
+        if raw_pred_mode and (
+            tid not in self._loaded_threads
+            or _THREAD_COORDINATOR.closing_operation(self._store_id(), tid)
+        ):
+            # codex-rs thread_processor.rs:5411-5421 (`fork_options_from_parent` requires loaded parent).
+            raise JsonRpcError(INVALID_REQUEST, "`experimentalPredictionMode` requires a loaded parent")
         if ephemeral and defer_goal:
             raise JsonRpcError(INVALID_REQUEST, "`deferGoalContinuation` cannot be combined with `ephemeral`")
         paginated = history_mode(source) == "paginated"
@@ -7467,6 +7489,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
             raise JsonRpcError(INVALID_PARAMS, msg) from exc
         if permissions_override is not None:
             fork_settings_updates["active_permission_profile"] = permissions_override
+        elif has_sandbox_param:
+            fork_settings_updates["active_permission_profile"] = None
 
         has_last_param = "lastTurnId" in params and params["lastTurnId"] is not None
         has_before_param = "beforeTurnId" in params and params["beforeTurnId"] is not None
@@ -7590,8 +7614,32 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if not cloned.ephemeral:
             await to_thread_cancel_safe(record_session_metadata, self._store_id(), cloned)
         instruction_sources = await self._start_thread_instructions(cloned, cfg, effective_cwd)
-        self.thread_runtime(self._store_id(), cloned.id).history_initialization = "warm_fork" if warm else "cold_fork"
-        self._loaded_threads[cloned.id] = cfg.thread_unload_delay_secs
+        cloned_rt = self.thread_runtime(self._store_id(), cloned.id)
+        cloned_rt.history_initialization = "warm_fork" if warm else "cold_fork"
+        if raw_pred_mode:
+            # codex-rs thread_processor.rs:5438-5459 (AutoCompactionDisabled, McpServersDisabled).
+            cloned_rt.auto_compaction_disabled = True
+            if raw_disable_pred_mcp and self._parent_has_additional_tools(source):
+                sel = dict(cloned.model_selection or {})
+                pred_model = str(sel.get("model") or getattr(cfg.llm, "model", "") or "").strip()
+                pred_provider = str(sel.get("provider") or getattr(cfg.llm, "provider", "") or "").strip()
+                if pred_model:
+                    runtime = self.model_runtime
+                    if runtime is None:
+                        try:
+                            _, _, runtime = await self._capture_model_list_owner(
+                                effective_cwd.resolve(),
+                                resolve_credentials=False,
+                                config=cfg,
+                            )
+                        except Exception:
+                            runtime = None
+                    definition = runtime.get_model(pred_provider, pred_model) if runtime is not None else None
+                    if definition is not None and bool(definition.extra.get("use_responses_lite")):
+                        cloned_rt.mcp_servers_disabled = True
+        self._loaded_threads[cloned.id] = (
+            pred_unload_delay_secs if pred_unload_delay_secs is not None else cfg.thread_unload_delay_secs
+        )
         self._session_end_fired.discard(cloned.id)
         self._subscribe_thread(cloned.id, session)
         thread = self._serialize_thread_for_service(cloned, include_turns=not exclude_turns)
@@ -9252,7 +9300,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
         try:
             record = await to_thread_cancel_safe(self.repository.get_conversation_summary, tid)
             if record is None:
+                if operation == "archive":
+                    raise JsonRpcError(INVALID_REQUEST, f"no rollout found for thread id {tid}")
                 raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
+            if operation == "archive" and bool(getattr(record, "archived", False)):
+                # codex-rs thread_processor.rs:1855-1868 (include_archived=false).
+                raise JsonRpcError(INVALID_REQUEST, f"no rollout found for thread id {tid}")
 
             # 1. Stop and bounded-drain all active app-server turns across every connection.
             termination = "archived" if operation == "archive" else "deleted"
@@ -9430,28 +9483,48 @@ class AppServerService(AppServerExtendedHandlersMixin):
             if operation == "archive":
                 from backend.tasks.scheduler import commit_conversation_archive
 
+                try:
+                    subtree_thread_ids = await to_thread_cancel_safe(self._spawn_subtree_thread_ids_sync, tid)
+                except Exception as exc:
+                    raise JsonRpcError(
+                        INTERNAL_ERROR,
+                        f"failed to list spawned descendants for thread id {tid}: {exc}",
+                    ) from exc
+
                 updated = await commit_conversation_archive(self.repository, tid, scheduler)
                 if updated is None:
-                    raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
+                    raise JsonRpcError(INVALID_REQUEST, f"no rollout found for thread id {tid}")
                 # codex-rs thread_processor.rs:1192-1215, 1895-1900 removes archived thread from loaded state and subscribers.
-                self._loaded_threads.pop(tid, None)
-                self._unsubscribe_thread(tid)
-                self._thread_status_cache.pop(tid, None)
-                popped_rt = self._thread_runtimes.pop((store_id, tid), None)
-                if popped_rt is not None:
-                    await self._close_thread_runtime(popped_rt)
-                if ws_manager is not None:
-                    ctx = ws_manager.execution_contexts.context_for(tid)
-                    if ctx is not None and ctx.thread_runtime.store_identity == store_id:
-                        await ws_manager.unload_conversation_execution(tid, reason="conversation_archived")
-                await self._mcp_event_stream_manager.cancel_thread(tid)
-                for sid in [k for k, v in list(self._mcp_event_streams.items()) if v.get("threadId") == tid]:
-                    self._mcp_event_streams.pop(sid, None)
-                await self._broadcast_after_response(
-                    "thread/archived",
-                    {"threadId": tid},
-                    trigger_session=session,
-                )
+                await self._teardown_archived_thread(tid, store_id=store_id, ws_manager=ws_manager)
+
+                archived_thread_ids = [tid]
+                descendant_ids = list(reversed(subtree_thread_ids[1:]))
+                for desc_id in descendant_ids:
+                    try:
+                        desc_summary = await to_thread_cancel_safe(self.repository.get_conversation_summary, desc_id)
+                        if desc_summary is None or bool(getattr(desc_summary, "archived", False)):
+                            continue
+                        if await self._archive_descendant_best_effort(
+                            desc_id,
+                            store_id=store_id,
+                            ws_manager=ws_manager,
+                            deadline=deadline,
+                        ):
+                            archived_thread_ids.append(desc_id)
+                    except Exception as exc:
+                        logger.warning(
+                            "failed to archive spawned descendant thread %s while archiving %s: %s",
+                            desc_id,
+                            tid,
+                            exc,
+                        )
+
+                for archived_tid in archived_thread_ids:
+                    await self._broadcast_after_response(
+                        "thread/archived",
+                        {"threadId": archived_tid},
+                        trigger_session=session,
+                    )
                 return {}
             else:
                 from backend.conversations.repository import AttachedThreadsExistError, LineageReferentsExistError
@@ -9561,8 +9634,141 @@ class AppServerService(AppServerExtendedHandlersMixin):
         except Exception:
             logger.debug("AppServer secondary store cleanup interrupted for %s", tid, exc_info=True)
 
+    @staticmethod
+    def _parent_has_additional_tools(record: Any) -> bool:
+        """Return True if parent history contains a ResponseItem::AdditionalTools-equivalent entry."""
+        sources: list[Any] = []
+        transcript = getattr(record, "transcript", None)
+        if isinstance(transcript, list):
+            sources.extend(transcript)
+        snapshot = getattr(record, "context_snapshot", None)
+        if isinstance(snapshot, Mapping):
+            history = snapshot.get("history")
+            if isinstance(history, list):
+                sources.extend(history)
+        for item in sources:
+            if not isinstance(item, Mapping):
+                continue
+            if item.get("type") == "additional_tools":
+                return True
+            for nested_key in ("blocks", "items"):
+                nested = item.get(nested_key)
+                if isinstance(nested, list) and any(
+                    isinstance(sub, Mapping) and sub.get("type") == "additional_tools"
+                    for sub in nested
+                ):
+                    return True
+        return False
+
+    def _spawn_subtree_thread_ids_sync(self, root_tid: str) -> list[str]:
+        """codex-rs thread_processor.rs:1920 + state/src/runtime/threads.rs:314-366.
+
+        Returns `[root_tid, ...descendants]` ordered by `(depth ASC, child_thread_id ASC)`
+        for spawned subagent threads (`branch_kind != "fork"` and `subAgentThreadSpawn`).
+        """
+        summaries = self.repository.list_conversations(include_attached=True)
+        children_by_parent: dict[str, list[str]] = {}
+        for row in summaries:
+            rid = str(getattr(row, "id", "") or "").strip()
+            parent = str(getattr(row, "parent_conversation_id", "") or "").strip()
+            if not rid or not parent or rid == parent:
+                continue
+            if getattr(row, "branch_kind", "") == "fork":
+                continue
+            if not _thread_source_matches_kinds(row, {"subAgentThreadSpawn"}):
+                continue
+            children_by_parent.setdefault(parent, []).append(rid)
+
+        subtree: list[str] = [root_tid]
+        seen: set[str] = {root_tid}
+        frontier = [root_tid]
+        while frontier:
+            next_frontier: list[str] = []
+            for parent_id in frontier:
+                for child_id in children_by_parent.get(parent_id, ()):
+                    if child_id not in seen:
+                        seen.add(child_id)
+                        next_frontier.append(child_id)
+            next_frontier.sort()
+            subtree.extend(next_frontier)
+            frontier = next_frontier
+        return subtree
+
+    async def _teardown_archived_thread(self, tid: str, *, store_id: str, ws_manager: Any) -> None:
+        self._loaded_threads.pop(tid, None)
+        self._unsubscribe_thread(tid)
+        self._thread_status_cache.pop(tid, None)
+        popped_rt = self._thread_runtimes.pop((store_id, tid), None)
+        if popped_rt is not None:
+            await self._close_thread_runtime(popped_rt)
+        if ws_manager is not None:
+            ctx = ws_manager.execution_contexts.context_for(tid)
+            if ctx is not None and ctx.thread_runtime.store_identity == store_id:
+                await ws_manager.unload_conversation_execution(tid, reason="conversation_archived")
+        await self._mcp_event_stream_manager.cancel_thread(tid)
+        for sid in [k for k, v in list(self._mcp_event_streams.items()) if v.get("threadId") == tid]:
+            self._mcp_event_streams.pop(sid, None)
+
+    async def _archive_descendant_best_effort(
+        self,
+        desc_id: str,
+        *,
+        store_id: str,
+        ws_manager: Any,
+        deadline: float,
+    ) -> bool:
+        from backend.tasks.scheduler import commit_conversation_archive, scheduler_for_archive
+
+        self._cancel_post_turn_dispatch(desc_id)
+        acquired, _ = _THREAD_COORDINATOR.try_begin_closing(store_id, desc_id, "archive")
+        if not acquired:
+            logger.warning("skipping busy spawned descendant thread %s during archive", desc_id)
+            return False
+        desc_scheduler = None
+        desc_scheduler_fenced = False
+        desc_claim = None
+        try:
+            summary = await to_thread_cancel_safe(self.repository.get_conversation_summary, desc_id)
+            if summary is None or bool(getattr(summary, "archived", False)):
+                return False
+            remaining = max(0.05, deadline - time.monotonic())
+            if not await stop_app_server_turns_for_conversation(
+                store_id, desc_id, operation="archived", timeout=remaining
+            ):
+                logger.warning("active turn did not stop for spawned descendant %s during archive", desc_id)
+                return False
+            desc_scheduler = scheduler_for_archive(self.repository)
+            if desc_scheduler is not None and callable(getattr(desc_scheduler, "suspend_for_conversation", None)):
+                desc_scheduler_fenced = True
+                if not await await_with_deadline(
+                    desc_scheduler.suspend_for_conversation(desc_id),
+                    timeout=max(0.05, deadline - time.monotonic()),
+                    label=f"scheduled work for archived descendant {desc_id}",
+                ):
+                    logger.warning("scheduled work did not stop for spawned descendant %s during archive", desc_id)
+                    return False
+            desc_claim = conversation_query_guards().try_start(
+                desc_id, owner_id=f"app-server:archive:{uuid.uuid4().hex}"
+            )
+            if desc_claim is None:
+                logger.warning("query guard busy for spawned descendant %s during archive", desc_id)
+                return False
+            updated = await commit_conversation_archive(self.repository, desc_id, desc_scheduler)
+            if updated is None:
+                return False
+            await self._teardown_archived_thread(desc_id, store_id=store_id, ws_manager=ws_manager)
+            return True
+        finally:
+            if desc_claim is not None:
+                conversation_query_guards().end(desc_claim)
+            if desc_scheduler_fenced and desc_scheduler is not None and callable(
+                getattr(desc_scheduler, "end_conversation_delete", None)
+            ):
+                desc_scheduler.end_conversation_delete(desc_id)
+            _THREAD_COORDINATOR.end_closing(store_id, desc_id, "archive")
+
     async def handle_thread_archive(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
-        # codex-rs thread_processor.rs:721-740, 1834-1915; thread-store/src/local/archive_thread.rs:77.
+        # codex-rs thread_processor.rs:721-741, 1834-1927; thread-store/src/local/archive_thread.rs:52-78.
         from backend.conversations.models import CONVERSATION_ID_PATTERN
 
         raw_thread_id = params.get("threadId")
@@ -9574,12 +9780,15 @@ class AppServerService(AppServerExtendedHandlersMixin):
         _ensure_valid_relation_thread_id_format(tid, label="session id")
         if not CONVERSATION_ID_PATTERN.fullmatch(tid) or self.repository.is_live_ephemeral(tid):
             raise JsonRpcError(INVALID_REQUEST, f"no rollout found for thread id {tid}")
+        summary = await to_thread_cancel_safe(self.repository.get_conversation_summary, tid)
+        if summary is None or bool(getattr(summary, "archived", False)):
+            raise JsonRpcError(INVALID_REQUEST, f"no rollout found for thread id {tid}")
         self._cancel_post_turn_dispatch(tid)
         return await self._fence_and_drain_for_lifecycle(tid, operation="archive", session=session)
 
     async def handle_thread_unarchive(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         # codex-rs thread_processor.rs:861-884, 2221-2258; protocol/v2/thread.rs:1200-1202;
-        # thread-store/src/local/unarchive_thread.rs:64.
+        # thread-store/src/local/unarchive_thread.rs:61-82.
         from backend.conversations.models import CONVERSATION_ID_PATTERN
 
         raw_thread_id = params.get("threadId")
@@ -9591,20 +9800,45 @@ class AppServerService(AppServerExtendedHandlersMixin):
         _ensure_valid_relation_thread_id_format(tid, label="session id")
         if not CONVERSATION_ID_PATTERN.fullmatch(tid) or self.repository.is_live_ephemeral(tid):
             raise JsonRpcError(INVALID_REQUEST, f"no archived rollout found for thread id {tid}")
-        updated = await to_thread_cancel_safe(self.repository.set_archived, tid, False)
-        if updated is None:
-            raise JsonRpcError(INVALID_REQUEST, f"no archived rollout found for thread id {tid}")
+
+        async with self._thread_persistence_lock(tid):
+            existing = await to_thread_cancel_safe(self.repository.get_conversation_summary, tid)
+            if existing is None or not bool(getattr(existing, "archived", False)):
+                raise JsonRpcError(INVALID_REQUEST, f"no archived rollout found for thread id {tid}")
+            try:
+                subtree_thread_ids = await to_thread_cancel_safe(self._spawn_subtree_thread_ids_sync, tid)
+            except Exception as exc:
+                logger.warning("failed to list spawned descendants while unarchiving %s: %s", tid, exc)
+                subtree_thread_ids = [tid]
+            updated = await to_thread_cancel_safe(self.repository.set_archived, tid, False)
+            if updated is None:
+                raise JsonRpcError(INVALID_REQUEST, f"no archived rollout found for thread id {tid}")
+
+        restored_thread_ids = [tid]
+        for desc_id in subtree_thread_ids[1:]:
+            try:
+                async with self._thread_persistence_lock(desc_id):
+                    desc_summary = await to_thread_cancel_safe(self.repository.get_conversation_summary, desc_id)
+                    if desc_summary is None or not bool(getattr(desc_summary, "archived", False)):
+                        continue
+                    desc_updated = await to_thread_cancel_safe(self.repository.set_archived, desc_id, False)
+                    if desc_updated is not None:
+                        restored_thread_ids.append(desc_id)
+            except Exception as exc:
+                logger.warning("failed to unarchive spawned descendant thread %s: %s", desc_id, exc)
+
         thread = self._serialize_thread_for_service(updated)
         thread["status"] = (
             copy.deepcopy(self._thread_status_cache.get(tid, {"type": "idle"}))
             if tid in self._loaded_threads
             else {"type": "notLoaded"}
         )
-        await self._broadcast_after_response(
-            "thread/unarchived",
-            {"threadId": tid},
-            trigger_session=session,
-        )
+        for restored_tid in restored_thread_ids:
+            await self._broadcast_after_response(
+                "thread/unarchived",
+                {"threadId": restored_tid},
+                trigger_session=session,
+            )
         return {"thread": thread}
 
     async def handle_thread_delete(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
@@ -9747,8 +9981,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
         permission = build_thread_permission_context(record, {}, permission_checker=checker, cwd=cwd, thread_id=tid)
         builder = build_restored_context_builder(record, llm=adapter, workspace_root=cwd,
             config=config, restore_history=False, thread_runtime=owner)
+        if bool(getattr(owner, "auto_compaction_disabled", False)):
+            builder.auto_compaction_disabled = True
         run = RunContext(model_execution=execution, active_model_execution=execution,
-            context_builder=builder, environment_thread_runtime=owner, conversation_repository=self.repository)
+            context_builder=builder, environment_thread_runtime=owner, conversation_repository=self.repository,
+            mcp_servers_disabled=bool(getattr(owner, "mcp_servers_disabled", False)))
         async with AsyncExitStack() as stack:
             artifacts = ArtifactStore()
             stack.push_async_callback(artifacts.aclose)

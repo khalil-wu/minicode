@@ -22,7 +22,7 @@ from backend.services.chat_api_service import ChatApiServiceError, reserve_attac
 from backend.services.tool_registry_factory import get_attachment_store
 from backend.services.workspace_api_service import workspace_search_payload
 from backend.workspace.service import WorkspaceService
-from backend.workspace.trust import TRUSTED_WORKSPACES_FILE, trusted_workspace_roots
+from backend.workspace import trust as _workspace_trust
 
 from .terminal import NativeTerminals
 
@@ -37,7 +37,7 @@ class NativeRequest(BaseModel):
 
 def _service(path: str) -> tuple[WorkspaceService, Path]:
     target = Path(path).expanduser().resolve()
-    roots = [root for root in trusted_workspace_roots() if target.is_relative_to(root)]
+    roots = [root for root in _workspace_trust.trusted_workspace_roots() if target.is_relative_to(root)]
     if not roots:
         raise HTTPException(403, "remote path is outside the selected host's trusted workspaces")
     root = max(roots, key=lambda item: len(item.parts))
@@ -111,13 +111,14 @@ def _trust(
         raise HTTPException(409, "remote workspace path is not a directory")
     if _is_forbidden_trust_directory(target, daemon_dir=daemon_dir, state_root=state_root):
         raise HTTPException(403, "refusing to trust a filesystem root, home, system, or protected directory")
-    with file_mutation_locks([TRUSTED_WORKSPACES_FILE]):
-        payload = json.loads(TRUSTED_WORKSPACES_FILE.read_text(encoding="utf-8")) if TRUSTED_WORKSPACES_FILE.exists() else []
+    trusted_file = _workspace_trust.TRUSTED_WORKSPACES_FILE
+    with file_mutation_locks([trusted_file]):
+        payload = json.loads(trusted_file.read_text(encoding="utf-8")) if trusted_file.exists() else []
         roots = payload if isinstance(payload, list) else payload["roots"]
         if str(target) not in roots:
             roots.append(str(target))
-            TRUSTED_WORKSPACES_FILE.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write_text(TRUSTED_WORKSPACES_FILE, json.dumps(payload, ensure_ascii=False, indent=2))
+            trusted_file.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(trusted_file, json.dumps(payload, ensure_ascii=False, indent=2))
     return str(target)
 
 

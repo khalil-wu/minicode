@@ -1887,7 +1887,7 @@ test("host PPTX and XLSX exports emit <a:t xml:space=\"preserve\"> for whitespac
   const parsedPptx = parsePptxBufferToState(pptxBuf);
   assert.equal(parsedPptx.slides[0].elements.find((e) => e.id === "tb-ws").text, "plain\n  lead\nmid  double\ntab\there\ntrail ");
   assert.equal(parsedPptx.slides[0].elements.find((e) => e.id === "sh-ws").text, "  shape  text\t");
-  assert.equal(parsedPptx.slides[0].speakerNotes, "plain note\n  spaced  note\twith tab");
+  assert.equal(parsedPptx.slides[0].speakerNotes, "plain note\n  spaced  note\twith tab ");
 
   const xlsxSession = host.createSession({
     artifactType: "spreadsheet",

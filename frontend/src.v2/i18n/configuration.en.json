@@ -32,7 +32,6 @@
   "索引": "Indexed",
   "模型与 API": "Models & API",
   "模型功能": "Model features",
-  "选择在模型控件中显示哪些推理强度级别。可用性因模型而异。": "Choose which reasoning effort levels appear in model controls. Availability varies by model.",
   "已选择 {count} 个": "{count} selected",
   "轻度": "Light",
   "持久": "Persistent",

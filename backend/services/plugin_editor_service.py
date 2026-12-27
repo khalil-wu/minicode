@@ -12,7 +12,7 @@ from backend.atomic_io import atomic_write_text
 from backend.config import DATA_ROOT, STATE_ROOT
 from backend.plugins.manager import BUNDLED_MARKETPLACE_ROOT, PluginManager
 from backend.services.plugin_settings_service import PluginSettingsError
-from backend.workspace.trust import is_workspace_trusted
+from backend.workspace import trust as _workspace_trust
 
 MAX_PLUGIN_FILE_BYTES = 1024 * 1024  # 1 MiB per text file
 MAX_PLUGIN_FILES = 200
@@ -111,7 +111,7 @@ def resolve_editable_plugin_root(
         plugin_root != parent and _is_within(plugin_root, parent)
         for parent in allowed_parents
     )
-    in_trusted_workspace = (not is_bundled) and is_workspace_trusted(plugin_root)
+    in_trusted_workspace = (not is_bundled) and _workspace_trust.is_workspace_trusted(plugin_root)
     editable = (not is_bundled) and (in_installed_store or in_trusted_workspace)
 
     if require_writable and not editable:

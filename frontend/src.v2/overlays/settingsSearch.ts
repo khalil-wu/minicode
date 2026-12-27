@@ -177,7 +177,9 @@ export function translateSettingsOptionTitle(option: SettingsOption, { t, locale
 export function translateSettingsOptionDescription(option: SettingsOption, { t, locale, formatMessage }: SettingsLanguage) {
   if (option.descriptionId) {
     const text = formatMessage({ id: option.descriptionId, defaultMessage: locale === "zh-CN" ? option.description : option.enDescription });
-    return option.settingId === SPEED_SETTING.settingId ? text.replaceAll("ChatGPT", "MiniCode") : text;
+    if (option.settingId === SPEED_SETTING.settingId) return text.replaceAll("ChatGPT", "MiniCode");
+    if (option.descriptionId === "settings.general.composer.plainTextMode.messageFormattingDescription") return text.replaceAll("Codex", "MiniCode");
+    return text;
   }
   return option.enDescription !== undefined ? (locale === "en-US" ? option.enDescription : option.description) : t(option.description as TranslationKey);
 }
@@ -226,11 +228,11 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
       enTitle: "Show context usage",
       enDescription: "See how close the current chat is to its context limit",
     }],
-    ["纯文本编辑器", "撰写消息和查看 Codex 提示词时，将代码、Markdown 和链接保留为纯文本", "plain text rich composer 纯文本输入 富文本 输入 代码 列表 链接", {
+    ["纯文本编辑器", "撰写消息和查看 MiniCode 提示词时，将代码、Markdown 和链接保留为纯文本", "plain text rich composer 纯文本输入 富文本 输入 代码 列表 链接", {
       titleId: "settings.general.composer.plainTextMode.label",
       descriptionId: "settings.general.composer.plainTextMode.messageFormattingDescription",
       enTitle: "Plain text composer",
-      enDescription: "Keep code, Markdown, and links as literal text when writing messages and viewing your Codex prompts",
+      enDescription: "Keep code, Markdown, and links as literal text when writing messages and viewing your MiniCode prompts",
     }],
     ["发送消息", "选择按 Enter 时是发送提示词还是换行", "send enter shortcut 换行 输入 发送快捷键"],
     ["后续消息处理方式", "任务运行时发送新消息的方式。", "follow-up queue steer 跟进行为 队列 排队 引导 补充 消息"],

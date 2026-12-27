@@ -382,6 +382,9 @@ async def _bind_prepared_message_board_mcp(
     prepared.message_board_caller_id = clean_caller
     if callable(getattr(manager, "consume_message_board_mcp_refresh", None)):
         manager.consume_message_board_mcp_refresh(clean_caller)
+    caller_configs = getattr(manager, "message_board_contributor_configs", None)
+    if callable(caller_configs):
+        return list(caller_configs(clean_caller))
     load_contributors = getattr(manager, "_load_contributor_configs", None)
     if not callable(load_contributors):
         return []

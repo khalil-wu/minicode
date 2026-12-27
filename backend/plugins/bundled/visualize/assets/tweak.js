@@ -1,233 +1,528 @@
-/**
- * MiniCode Visualize Tweak Runtime Bridge
- * Mirrors Codex `visualize/assets/tweak.js` contract:
- * - Allows authored HTML fragments to register up to 12 design controls per component
- *   (`addSlider`, `addColorPicker`, `addToggle`, `addSelect`) without hardcoding panel UI.
- * - Forwards control descriptors and live updates to the host bridge via `postMessage`
- *   when hosted, while staying completely inert (`supported === false`) in standalone mode.
- */
-(function (root) {
-  "use strict";
+(() => {
+  const callTool = globalThis.openai?.callTool?.bind(globalThis.openai);
+  const panels = new Map();
+  const targetIds = new WeakMap();
+  let nextPanelId = 0;
+  let nextTargetId = 0;
+  let stopped = false;
+  let command = null;
+  let previews = new Map();
 
-  const MAX_CONTROLS_PER_GROUP = 12;
-  const MAX_SELECT_OPTIONS = 12;
-  const SAFE_REFERENCE_RE = /^[A-Za-z0-9_.\-/:@$#]{1,120}$/;
+  const send = (message) =>
+    Promise.resolve()
+      .then(() => callTool("__codex_visualization_annotations__", message))
+      .catch(() => null);
+  const liveTarget = (panel) => {
+    const target = panel.target.deref();
+    return target?.isConnected && target.ownerDocument === document
+      ? target
+      : null;
+  };
 
-  let groupSeq = 0;
-  const registry = new Map();
+  function owners() {
+    const result = new Map();
+    for (const panel of panels.values()) {
+      const target = liveTarget(panel);
+      if (target != null && panel.accepted != null) {
+        result.set(target, panel);
+      }
+    }
+    return result;
+  }
 
-  function postToHost(type, payload) {
+  function isValue(control, value) {
+    switch (control.type) {
+      case "range":
+        return (
+          Number.isFinite(value) && value >= control.min && value <= control.max
+        );
+      case "color":
+        return (
+          typeof value === "string" &&
+          /^#(?:[\da-f]{3}|[\da-f]{4}|[\da-f]{6}|[\da-f]{8})$/i.test(value)
+        );
+      case "toggle":
+        return typeof value === "boolean";
+      case "select":
+        return (
+          typeof value === "string" &&
+          control.options.some((option) => option.value === value)
+        );
+      default:
+        return false;
+    }
+  }
+
+  function setValue(binding, value) {
+    if (liveTarget(binding.panel) == null) {
+      return;
+    }
     try {
-      if (root.parent && root.parent !== root && typeof root.parent.postMessage === "function") {
-        root.parent.postMessage({ source: "minicode-visualize-tweak", type, payload }, "*");
-        return true;
+      if (binding.object[binding.property] === value) {
+        return;
       }
-    } catch {
-      // Ignore cross-origin host failures in standalone preview.
+      binding.object[binding.property] = value;
+      binding.panel.onChange?.();
+    } catch (error) {
+      globalThis.reportError(error);
     }
-    return false;
   }
 
-  function sanitizeReference(ref) {
-    if (typeof ref !== "string") return undefined;
-    const trimmed = ref.trim();
-    return SAFE_REFERENCE_RE.test(trimmed) ? trimmed : undefined;
-  }
-
-  function clampNumber(value, min, max) {
-    let num = Number(value);
-    if (!Number.isFinite(num)) num = Number.isFinite(min) ? min : 0;
-    if (Number.isFinite(min)) num = Math.max(min, num);
-    if (Number.isFinite(max)) num = Math.min(max, num);
-    return num;
-  }
-
-  class Tweak {
-    constructor(options = {}) {
-      this._id = `tweak-group-${++groupSeq}`;
-      this._container = options.container || null;
-      this._onChange = typeof options.onChange === "function" ? options.onChange : () => {};
-      this._label =
-        (typeof options.label === "string" && options.label.trim()) ||
-        (this._container && typeof this._container.getAttribute === "function"
-          ? this._container.getAttribute("aria-label") || this._container.id || this._id
-          : this._id);
-      this._controls = [];
-      this._disposed = false;
-      this.supported = Boolean(root.parent && root.parent !== root);
-      registry.set(this._id, this);
-      this._sync();
-    }
-
-    _assertCapacity() {
-      if (this._disposed) throw new Error("Tweak group has been disposed.");
-      if (this._controls.length >= MAX_CONTROLS_PER_GROUP) {
-        throw new Error(`Tweak supports at most ${MAX_CONTROLS_PER_GROUP} controls per component.`);
+  function syncPreviews() {
+    const desired = new Map();
+    const activeOwners = owners();
+    for (const change of command?.changes ?? []) {
+      const panel = panels.get(change.registrationId);
+      if (
+        panel == null ||
+        panel.targetId !== change.targetId ||
+        activeOwners.get(liveTarget(panel)) !== panel
+      ) {
+        continue;
+      }
+      // Globals may precede an update's acknowledgement. Keep accepted previews
+      // while adding bindings, without recapturing their edited values.
+      if (panel.inFlight) {
+        for (const [binding, value] of previews) {
+          if (binding.panel === panel) {
+            desired.set(binding, value);
+          }
+        }
+        continue;
+      }
+      for (const edit of change.annotationControlChanges) {
+        const binding = panel.bindings.get(edit.callback);
+        const control = panel.accepted.find(
+          (candidate) => candidate.callback === edit.callback,
+        );
+        if (
+          binding != null &&
+          control != null &&
+          edit.previousValue === control.currentValue &&
+          edit.value !== control.currentValue &&
+          isValue(control, edit.value)
+        ) {
+          desired.set(binding, edit.value);
+        }
       }
     }
-
-    _register(control) {
-      this._assertCapacity();
-      this._controls.push(control);
-      this._sync();
-      return control.id;
+    const previous = previews;
+    previews = desired;
+    for (const [binding] of previous) {
+      if (previews !== desired) {
+        return;
+      }
+      if (!desired.has(binding)) {
+        setValue(binding, binding.control.currentValue);
+      }
     }
-
-    addSlider(target, property, opts = {}) {
-      if (!target || typeof target !== "object") throw new TypeError("addSlider requires a target object");
-      const min = Number.isFinite(Number(opts.min)) ? Number(opts.min) : 0;
-      const max = Number.isFinite(Number(opts.max)) ? Number(opts.max) : 100;
-      const step = Number.isFinite(Number(opts.step)) && Number(opts.step) > 0 ? Number(opts.step) : 1;
-      const initial = clampNumber(target[property], min, max);
-      target[property] = initial;
-      return this._register({
-        id: `${this._id}:c${this._controls.length + 1}`,
-        kind: "slider",
-        target,
-        property: String(property),
-        label: String(opts.label || property),
-        min,
-        max,
-        step,
-        unit: typeof opts.unit === "string" ? opts.unit.slice(0, 16) : undefined,
-        reference: sanitizeReference(opts.reference),
-        initialValue: initial,
-      });
+    for (const [binding, value] of desired) {
+      // onChange can synchronously dispose a panel or register another one.
+      if (previews !== desired) {
+        return;
+      }
+      if (previous.get(binding) !== value) {
+        setValue(binding, value);
+      }
     }
+  }
 
-    addColorPicker(target, property, opts = {}) {
-      if (!target || typeof target !== "object") throw new TypeError("addColorPicker requires a target object");
-      const initial = typeof target[property] === "string" ? target[property] : "#0169cc";
-      target[property] = initial;
-      return this._register({
-        id: `${this._id}:c${this._controls.length + 1}`,
-        kind: "color",
-        target,
-        property: String(property),
-        label: String(opts.label || property),
-        reference: sanitizeReference(opts.reference),
-        initialValue: initial,
-      });
+  function targetSnapshot(panel) {
+    const target = liveTarget(panel);
+    if (target == null) {
+      throw new TypeError("Tweak container is unavailable");
     }
-
-    addToggle(target, property, opts = {}) {
-      if (!target || typeof target !== "object") throw new TypeError("addToggle requires a target object");
-      const initial = Boolean(target[property]);
-      target[property] = initial;
-      return this._register({
-        id: `${this._id}:c${this._controls.length + 1}`,
-        kind: "toggle",
-        target,
-        property: String(property),
-        label: String(opts.label || property),
-        reference: sanitizeReference(opts.reference),
-        initialValue: initial,
-      });
+    const parts = [];
+    for (
+      let element = target;
+      element != null && parts.length < 12;
+      element = element.parentElement
+    ) {
+      const id = element.id && globalThis.CSS?.escape?.(element.id);
+      if (id && id.length < 256) {
+        parts.unshift(`#${id}`);
+        break;
+      }
+      let index = 1;
+      for (
+        let sibling = element.previousElementSibling;
+        sibling != null;
+        sibling = sibling.previousElementSibling
+      ) {
+        if (sibling.localName === element.localName) {
+          index += 1;
+        }
+      }
+      parts.unshift(`${element.localName}:nth-of-type(${index})`);
     }
+    const label = [
+      target.getAttribute("aria-label"),
+      target.getAttribute("title"),
+      target.id,
+      target.localName,
+    ]
+      .map((value) =>
+        value
+          ?.replace(
+            // oxlint-disable-next-line no-control-regex -- Match the host metadata bounds.
+            /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/gu,
+            " ",
+          )
+          .replace(/\s+/g, " ")
+          .trim(),
+      )
+      .find((value) => value);
+    const { x, y, width, height } = target.getBoundingClientRect();
+    return {
+      id: panel.targetId,
+      label: label.slice(0, 80),
+      selector: parts.join(" > ").slice(0, 1024),
+      tagName: target.localName.toLowerCase(),
+      visible: panel.visible,
+      rect: { x, y, width, height },
+    };
+  }
 
-    addSelect(target, property, opts = {}) {
-      if (!target || typeof target !== "object") throw new TypeError("addSelect requires a target object");
-      const rawOptions = Array.isArray(opts.options) ? opts.options.slice(0, MAX_SELECT_OPTIONS) : [];
-      const options = rawOptions.map((item) =>
-        typeof item === "string"
-          ? { label: item, value: item }
-          : { label: String(item?.label ?? item?.value ?? ""), value: String(item?.value ?? item?.label ?? "") },
+  function dispose(panel) {
+    if (panel.disposed) {
+      return;
+    }
+    panel.disposed = true;
+    if (panels.delete(panel.id)) {
+      syncPreviews();
+      void panel.pending.then(() =>
+        send({ type: "dispose", registrationId: panel.id }),
       );
-      const initial = String(target[property] ?? options[0]?.value ?? "");
-      target[property] = initial;
-      return this._register({
-        id: `${this._id}:c${this._controls.length + 1}`,
-        kind: "select",
-        target,
-        property: String(property),
-        label: String(opts.label || property),
-        options,
-        reference: sanitizeReference(opts.reference),
-        initialValue: initial,
-      });
     }
-
-    applyValue(controlId, nextValue) {
-      const ctrl = this._controls.find((item) => item.id === controlId);
-      if (!ctrl) return false;
-      if (ctrl.kind === "slider") {
-        ctrl.target[ctrl.property] = clampNumber(nextValue, ctrl.min, ctrl.max);
-      } else if (ctrl.kind === "toggle") {
-        ctrl.target[ctrl.property] = Boolean(nextValue);
-      } else if (ctrl.kind === "color") {
-        if (typeof nextValue === "string" && /^#[0-9a-fA-F]{3,8}$/.test(nextValue.trim())) {
-          ctrl.target[ctrl.property] = nextValue.trim();
-        }
-      } else if (ctrl.kind === "select") {
-        const str = String(nextValue);
-        if (ctrl.options.some((opt) => opt.value === str)) {
-          ctrl.target[ctrl.property] = str;
-        }
-      }
-      this._onChange({ controlId, property: ctrl.property, value: ctrl.target[ctrl.property] });
-      return true;
-    }
-
-    reset() {
-      for (const ctrl of this._controls) {
-        ctrl.target[ctrl.property] = ctrl.initialValue;
-      }
-      this._onChange({ reset: true });
-      this._sync();
-    }
-
-    serialize() {
-      const variantEl =
-        this._container && typeof this._container.closest === "function"
-          ? this._container.closest("[data-variant]")
-          : null;
-      return {
-        id: this._id,
-        label: this._label,
-        variant: variantEl ? variantEl.getAttribute("data-variant") : null,
-        visible: this._container ? !this._container.hidden : true,
-        controls: this._controls.map((ctrl) => ({
-          id: ctrl.id,
-          kind: ctrl.kind,
-          label: ctrl.label,
-          value: ctrl.target[ctrl.property],
-          initialValue: ctrl.initialValue,
-          ...(ctrl.kind === "slider" ? { min: ctrl.min, max: ctrl.max, step: ctrl.step, unit: ctrl.unit } : {}),
-          ...(ctrl.kind === "select" ? { options: ctrl.options } : {}),
-          ...(ctrl.reference ? { reference: ctrl.reference } : {}),
-        })),
-      };
-    }
-
-    _sync() {
-      if (!this.supported || this._disposed) return;
-      postToHost("tweak:register", this.serialize());
-    }
-
-    dispose() {
-      if (this._disposed) return;
-      this._disposed = true;
-      registry.delete(this._id);
-      if (this.supported) postToHost("tweak:dispose", { id: this._id });
-    }
+    panel.bindings.clear();
+    panel.controls = [];
+    panel.accepted = null;
   }
 
-  if (typeof root.addEventListener === "function") {
-    root.addEventListener("message", (event) => {
-      const data = event?.data;
-      if (!data || data.source !== "minicode-visualize-host") return;
-      if (data.type === "tweak:set" && data.payload) {
-        const group = registry.get(data.payload.groupId);
-        if (group) group.applyValue(data.payload.controlId, data.payload.value);
-      } else if (data.type === "tweak:reset") {
-        if (data.payload?.groupId) {
-          registry.get(data.payload.groupId)?.reset();
-        } else {
-          for (const group of registry.values()) group.reset();
+  function queue(panel, control, target) {
+    panel.pending = panel.pending.then(async () => {
+      if (panel.disposed || stopped) {
+        return;
+      }
+      if (liveTarget(panel) == null) {
+        dispose(panel);
+        return;
+      }
+      // Rejected bindings must not leak into additions that are already queued.
+      const type = panel.accepted == null ? "register" : "update";
+      panel.inFlight = true;
+      const result = await send({
+        type,
+        registrationId: panel.id,
+        annotationControls: {
+          controlsMode: "replace",
+          controls: [...(panel.accepted ?? []), control],
+        },
+        targets: [{ ...target, visible: panel.visible }],
+      });
+      panel.inFlight = false;
+      if (panel.disposed) {
+        return;
+      }
+      if (Array.isArray(result?.annotationControls?.controls)) {
+        panel.accepted = result.annotationControls.controls;
+      } else {
+        panel.controls = panel.controls.filter(
+          (candidate) => candidate.callback !== control.callback,
+        );
+        panel.bindings.delete(control.callback);
+        if (type === "register") {
+          dispose(panel);
+          return;
         }
       }
+      syncPreviews();
     });
   }
 
-  root.Tweak = Tweak;
-})(typeof globalThis !== "undefined" ? globalThis : window);
+  // Object bindings and the sandbox bridge; the host owns all controls UI.
+  globalThis.Tweak = class Tweak {
+    #panel;
+    #disposed = false;
+
+    constructor({ container, onChange }) {
+      if (!this.supported) {
+        return;
+      }
+      if (
+        !(container instanceof Element) ||
+        container.ownerDocument !== document
+      ) {
+        throw new TypeError("Tweak needs a component element as its container");
+      }
+      let targetId = targetIds.get(container);
+      if (targetId == null) {
+        targetId = String(++nextTargetId);
+        targetIds.set(container, targetId);
+      }
+      this.#panel = {
+        id: `tweak-${++nextPanelId}`,
+        targetId,
+        target: new WeakRef(container),
+        onChange,
+        bindings: new Map(),
+        nextControlId: 0,
+        controls: [],
+        visible:
+          container.closest(".viz-carousel > [data-variant][hidden]") == null,
+        accepted: null,
+        pending: Promise.resolve(),
+        inFlight: false,
+        disposed: false,
+      };
+    }
+
+    get supported() {
+      return callTool != null && !stopped;
+    }
+
+    addSlider(
+      object,
+      property,
+      { min, max, step = 1, unit, label, reference } = {},
+    ) {
+      return this.#bind(object, property, {
+        type: "range",
+        label: unit ? `${label ?? property} (${unit})` : (label ?? property),
+        reference,
+        currentValue: object[property],
+        min,
+        max,
+        step,
+      });
+    }
+
+    addColorPicker(object, property, { label = property, reference } = {}) {
+      return this.#bind(object, property, {
+        type: "color",
+        label,
+        reference,
+        currentValue: object[property],
+      });
+    }
+
+    addToggle(object, property, { label = property, reference } = {}) {
+      return this.#bind(object, property, {
+        type: "toggle",
+        label,
+        reference,
+        currentValue: object[property],
+      });
+    }
+
+    addSelect(object, property, { options, label = property, reference }) {
+      return this.#bind(object, property, {
+        type: "select",
+        label,
+        reference,
+        currentValue: object[property],
+        options: options.map((option) =>
+          typeof option === "string"
+            ? { label: option, value: option }
+            : { label: option.label, value: option.value },
+        ),
+      });
+    }
+
+    dispose() {
+      this.#disposed = true;
+      if (this.#panel != null) {
+        dispose(this.#panel);
+      }
+    }
+
+    #bind(object, property, definition) {
+      const panel = this.#panel;
+      if (this.#disposed || panel?.disposed) {
+        throw new Error("Tweak has been disposed");
+      }
+      if (!this.supported) {
+        return this;
+      }
+      if (!isValue(definition, definition.currentValue)) {
+        throw new TypeError("Tweak bindings require a valid current value");
+      }
+      if (
+        panel.controls.length >= 12 ||
+        (!panels.has(panel.id) && panels.size >= 64)
+      ) {
+        throw new RangeError("Too many Tweak controls");
+      }
+      const callback = `${panel.id}-${++panel.nextControlId}`;
+      const payload = JSON.stringify({
+        controlsMode: "replace",
+        controls: [...panel.controls, { ...definition, callback }],
+      });
+      if (payload.length > 16_384) {
+        throw new RangeError("Tweak controls exceed the maximum size");
+      }
+      const annotationControls = JSON.parse(payload);
+      const control = annotationControls.controls.at(-1);
+      const target = targetSnapshot(panel);
+      panel.controls = annotationControls.controls;
+      panel.bindings.set(callback, {
+        panel,
+        object,
+        property,
+        control,
+      });
+      panels.set(panel.id, panel);
+      queue(panel, control, target);
+      return this;
+    }
+  };
+
+  function onGlobals(event) {
+    const globals = event.detail?.globals;
+    if (globals == null || !Object.hasOwn(globals, "visualizationAnnotation")) {
+      return;
+    }
+    const next = globals.visualizationAnnotation;
+    if (
+      next != null &&
+      (typeof next.active !== "boolean" ||
+        !Array.isArray(next.changes) ||
+        next.changes.length > 1024 ||
+        next.changes.some(
+          (change) =>
+            change == null ||
+            typeof change.registrationId !== "string" ||
+            typeof change.targetId !== "string" ||
+            !Array.isArray(change.annotationControlChanges) ||
+            change.annotationControlChanges.length > 12 ||
+            change.annotationControlChanges.some(
+              (edit) => edit == null || typeof edit.callback !== "string",
+            ),
+        ))
+    ) {
+      return;
+    }
+    command = next;
+    syncPreviews();
+  }
+
+  function close() {
+    command = { ...command, active: false };
+    void send({ type: "escape" });
+  }
+
+  function onPointerEvent(event) {
+    if (!command?.active || event.button !== 0 || event.defaultPrevented) {
+      return;
+    }
+    if (
+      event.target instanceof Element &&
+      event.target.closest(".viz-carousel > .viz-carousel-controls") != null
+    ) {
+      return;
+    }
+    const activeOwners = owners();
+    for (const target of event.composedPath()) {
+      const panel = activeOwners.get(target);
+      if (panel != null) {
+        if (event.type === "click") {
+          void send({
+            type: "select",
+            registrationId: panel.id,
+            targetId: panel.targetId,
+          });
+        }
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
+    }
+    if (event.type === "click") {
+      close();
+    }
+  }
+
+  function onKeyDown(event) {
+    if (
+      !command?.active ||
+      event.key !== "Escape" ||
+      event.defaultPrevented ||
+      event.isComposing
+    ) {
+      return;
+    }
+    event.preventDefault();
+    close();
+  }
+
+  function onPageHide(event) {
+    if (!event.isTrusted) {
+      return;
+    }
+    stopped = true;
+    command = null;
+    syncPreviews();
+    for (const panel of panels.values()) {
+      dispose(panel);
+    }
+    observer.disconnect();
+    globalThis.removeEventListener("openai:set_globals", onGlobals);
+    globalThis.removeEventListener("pointerdown", onPointerEvent, true);
+    globalThis.removeEventListener("mousedown", onPointerEvent, true);
+    globalThis.removeEventListener("click", onPointerEvent, true);
+    globalThis.removeEventListener("keydown", onKeyDown);
+    globalThis.removeEventListener("pagehide", onPageHide);
+  }
+
+  const observer = new MutationObserver(() => {
+    for (const panel of panels.values()) {
+      const target = liveTarget(panel);
+      if (target == null) {
+        if (command?.active && command.selection?.registrationId === panel.id) {
+          close();
+        }
+        dispose(panel);
+        continue;
+      }
+      const visible =
+        target.closest(".viz-carousel > [data-variant][hidden]") == null;
+      if (visible === panel.visible) {
+        continue;
+      }
+      panel.visible = visible;
+      panel.pending = panel.pending.then(async () => {
+        if (panel.disposed || stopped || panel.accepted == null) {
+          return;
+        }
+        if (liveTarget(panel) == null) {
+          dispose(panel);
+          return;
+        }
+        await send({
+          type: "update",
+          registrationId: panel.id,
+          annotationControls: {
+            controlsMode: "replace",
+            controls: panel.accepted,
+          },
+          targets: [targetSnapshot(panel)],
+        });
+      });
+    }
+  });
+  if (callTool != null) {
+    observer.observe(document, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["hidden"],
+    });
+    globalThis.addEventListener("openai:set_globals", onGlobals);
+    globalThis.addEventListener("pointerdown", onPointerEvent, true);
+    globalThis.addEventListener("mousedown", onPointerEvent, true);
+    globalThis.addEventListener("click", onPointerEvent, true);
+    globalThis.addEventListener("keydown", onKeyDown);
+    globalThis.addEventListener("pagehide", onPageHide);
+    onGlobals({ detail: { globals: globalThis.openai } });
+  }
+})();

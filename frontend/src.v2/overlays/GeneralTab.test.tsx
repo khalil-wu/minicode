@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { GeneralTab } from "./GeneralTab";
 import { OpenSourceLicenses } from "./OpenSourceLicenses";
+import { LanguageProvider } from "../i18n";
 import { useAppStore } from "../stores";
 import type { DesktopPreferenceTargets } from "../desktop/runtime";
 
@@ -168,4 +169,13 @@ it("renders the upstream Available reasoning levels label and description", () =
   expect(screen.getByText("可用推理级别")).toBeTruthy();
   expect(screen.getByText("选择要在模型选择器中显示的推理级别。可用级别因模型而异。")).toBeTruthy();
   expect(screen.getByRole("button", { name: "可用推理级别，当前：已选择 3 个" })).toBeTruthy();
+});
+
+it("adapts Codex product wording to MiniCode in plainTextMode description for zh-CN and en-US", () => {
+  const view = render(<LanguageProvider locale="zh-CN"><GeneralTab /></LanguageProvider>);
+  expect(screen.getByText("撰写消息和查看 MiniCode 提示词时，将代码、Markdown 和链接保留为纯文本")).toBeTruthy();
+  expect(screen.queryByText(/查看 Codex 提示词/)).toBeNull();
+  view.rerender(<LanguageProvider locale="en-US"><GeneralTab /></LanguageProvider>);
+  expect(screen.getByText("Keep code, Markdown, and links as literal text when writing messages and viewing your MiniCode prompts")).toBeTruthy();
+  expect(screen.queryByText(/your Codex prompts/)).toBeNull();
 });

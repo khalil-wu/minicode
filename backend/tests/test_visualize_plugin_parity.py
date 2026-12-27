@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import py_compile
@@ -14,25 +15,41 @@ from pathlib import Path
 import pytest
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1] / "plugins" / "bundled" / "visualize"
+UPSTREAM_PLUGIN_ROOT = Path(
+    "/Applications/ChatGPT.app/Contents/Resources/plugins/openai-bundled/plugins/visualize"
+)
 
 PORTED_JS_FILES = (
     ("assets/dashboard-annotations.js", 40_000),
     ("assets/dashboard-layout.js", 10_000),
     ("assets/dashboard-source-actions.js", 7_000),
+    ("assets/tweak.js", 14_000),
     ("skills/visualize/assets/dashboard-sources.js", 14_000),
+    ("skills/visualize/scripts/acorn.mjs", 200_000),
+    ("skills/visualize/scripts/check.mjs", 25_000),
+    ("skills/visualize/scripts/chart_check.mjs", 3_500_000),
 )
 
 PORTED_PY_FILES = (
     ("skills/visualize/scripts/chart_structure.py", 2_000),
     ("skills/visualize/scripts/connector_mocks.py", 18_000),
+    ("skills/visualize/scripts/dashboard_check.py", 18_000),
+    ("skills/visualize/scripts/render.py", 40_000),
+    ("skills/visualize/scripts/save.py", 15_000),
 )
 
-COMPAT_JS_FILES = (
-    "assets/tweak.js",
-    "skills/visualize/scripts/chart_check.mjs",
+PORTED_NOTICE_FILES = (
+    ("skills/visualize/scripts/acorn.LICENSE.txt", 1_000),
+    ("skills/visualize/scripts/chart_check.NOTICES.txt", 40_000),
 )
 
-ALL_PORTED_FILES = [rel for rel, _ in PORTED_JS_FILES] + [rel for rel, _ in PORTED_PY_FILES]
+ALL_PORTED_FILES = [
+    rel for rel, _ in (*PORTED_JS_FILES, *PORTED_PY_FILES, *PORTED_NOTICE_FILES)
+]
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def _node_bin() -> str:
@@ -43,7 +60,7 @@ def _node_bin() -> str:
 
 
 def test_ported_files_present_readable_and_non_stub():
-    for rel, min_bytes in (*PORTED_JS_FILES, *PORTED_PY_FILES):
+    for rel, min_bytes in (*PORTED_JS_FILES, *PORTED_PY_FILES, *PORTED_NOTICE_FILES):
         path = PLUGIN_ROOT / rel
         assert path.is_file(), f"missing ported file: {rel}"
         info = path.stat()
@@ -58,9 +75,21 @@ def test_ported_files_present_readable_and_non_stub():
         assert rel in notice_text, f"NOTICE missing attribution entry for {rel}"
 
 
+def test_ported_files_match_upstream_sha256():
+    if not UPSTREAM_PLUGIN_ROOT.is_dir():
+        pytest.skip("upstream ChatGPT.app visualize plugin is not installed")
+    for rel in ALL_PORTED_FILES:
+        upstream = UPSTREAM_PLUGIN_ROOT / rel
+        local = PLUGIN_ROOT / rel
+        assert upstream.is_file(), f"missing upstream file: {upstream}"
+        assert local.is_file(), f"missing local file: {local}"
+        assert stat.S_IMODE(local.stat().st_mode) == 0o644, f"expected 0644 on {rel}"
+        assert _sha256(local) == _sha256(upstream), f"SHA-256 mismatch for {rel}"
+
+
 def test_node_syntax_check_ported_and_compat_js():
     node = _node_bin()
-    targets = [rel for rel, _ in PORTED_JS_FILES] + list(COMPAT_JS_FILES)
+    targets = [rel for rel, _ in PORTED_JS_FILES]
     for rel in targets:
         path = PLUGIN_ROOT / rel
         assert path.is_file(), f"missing JS file: {rel}"
@@ -211,26 +240,85 @@ def test_manifest_and_agent_metadata_preserved():
         assert field in agent_text
 
 
+def test_dashboard_views_and_connector_mocks_integration(tmp_path: Path):
+    connector = runpy.run_path(str(PLUGIN_ROOT / "skills/visualize/scripts/connector_mocks.py"))
+    dashboard_check = runpy.run_path(str(PLUGIN_ROOT / "skills/visualize/scripts/dashboard_check.py"))
+    DashboardViews = dashboard_check["DashboardViews"]
+
+    tabbed_html = (
+        '<dash-tabs role="tablist">'
+        '<button role="tab" aria-selected="true" data-view="overview">Overview</button>'
+        '<button role="tab" aria-selected="false" data-view="details">Details</button>'
+        "</dash-tabs>"
+        '<dash-block id="b1" data-view="overview" sources="s1"></dash-block>'
+        '<dash-block id="b2" data-view="details" sources="s2" hidden></dash-block>'
+    ).encode("utf-8")
+    datasets = {
+        "s1": ("./s1.csv", 17_000_000),
+        "s2": ("./s2.csv", 17_000_000),
+        "shared": ("./shared.csv", 1_000_000),
+    }
+    assert DashboardViews(tabbed_html).peak(datasets) == 18_000_000
+
+    unsplit_html = (
+        '<dash-block id="b1" sources="s1"></dash-block>'
+        '<dash-block id="b2" sources="s2"></dash-block>'
+    ).encode("utf-8")
+    assert DashboardViews(unsplit_html).peak(datasets) == 35_000_000
+
+    # Exercise the real connector_mocks.py -> dashboard_check.py['DashboardViews'] call path (>32 MB total).
+    bindings = {
+        "s1": {"type": "file", "path": "./s1.csv"},
+        "s2": {"type": "file", "path": "./s2.csv"},
+    }
+    row = b"north-america-enterprise," + (b"x" * 974) + b"\n"  # 1,000 bytes/row
+    csv_bytes = b"region,pad\n" + row * 17_000  # 17,000,011 bytes each (34,000,022 total)
+    (tmp_path / "s1.csv").write_bytes(csv_bytes)
+    (tmp_path / "s2.csv").write_bytes(csv_bytes)
+
+    split_frag = tmp_path / "split.html"
+    split_frag.write_text(
+        f"<!-- vis-bindings\n{json.dumps(bindings)}\n-->\n{tabbed_html.decode('utf-8')}\n",
+        encoding="utf-8",
+    )
+    split_root = connector["pin_preview_root"](split_frag)
+    out_text, out_script = connector["read_local_preview"](split_root, None, 1_000_000, dashboard=True)
+    assert "Sampled preview" in out_script
+    assert "s1.csv" in out_script and "s2.csv" in out_script
+    assert "overview" in out_text
+
+    unsplit_frag = tmp_path / "unsplit.html"
+    unsplit_frag.write_text(
+        f"<!-- vis-bindings\n{json.dumps(bindings)}\n-->\n{unsplit_html.decode('utf-8')}\n",
+        encoding="utf-8",
+    )
+    unsplit_root = connector["pin_preview_root"](unsplit_frag)
+    with pytest.raises(ValueError, match="Dashboard active tab is 34000022 bytes; limit 32000000"):
+        connector["read_local_preview"](unsplit_root, None, 1_000_000, dashboard=True)
+
+
 def test_render_and_chart_check_compatibility(tmp_path: Path):
-    _node_bin()
+    node = _node_bin()
     render_py = PLUGIN_ROOT / "skills/visualize/scripts/render.py"
-    frag = tmp_path / "sample.html"
-    frag.write_text(
-        '<div id="kpi-box"><script type="application/json" data-viz-chart>'
-        '{"id":"kpi","title":"Monthly Revenue","columns":["month","rev"],'
-        '"rows":[["Jan",100],["Feb",120]],"spec":{"type":"line","x":"month","y":"rev"}}'
-        "</script></div>\n",
+    plot_frag = tmp_path / "plot.html"
+    plot_frag.write_text(
+        '<div id="plot"></div>\n'
+        '<script type="module">\n'
+        'import * as Plot from "https://persistent.oaistatic.com/plugins/visualize/charts/1.10.3/plot.js";\n'
+        'Plot.mount(document.getElementById("plot"), { marks: [] });\n'
+        "</script>\n",
         encoding="utf-8",
     )
     proc = subprocess.run(
-        [sys.executable, str(render_py), str(frag), "--check"],
+        [sys.executable, str(render_py), str(plot_frag), "--check"],
         capture_output=True,
         text=True,
         timeout=30,
     )
     assert proc.returncode == 0, proc.stderr or proc.stdout
     report = json.loads(proc.stdout)
-    assert report.get("ok") is True
+    assert report.get("status") == "passed"
+    assert report.get("chartPayloads") == "not-checked"
 
     dash = tmp_path / "dash.html"
     dash.write_text(
@@ -239,12 +327,50 @@ def test_render_and_chart_check_compatibility(tmp_path: Path):
         '</script><div id="dash-box"></div>\n',
         encoding="utf-8",
     )
-    dash_proc = subprocess.run(
+    dash_check_proc = subprocess.run(
+        [sys.executable, str(render_py), str(dash), "--check", "--dashboard"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert dash_check_proc.returncode == 0, dash_check_proc.stderr or dash_check_proc.stdout
+    dash_report = json.loads(dash_check_proc.stdout)
+    assert dash_report.get("status") == "passed"
+
+    dash_html_proc = subprocess.run(
         [sys.executable, str(render_py), str(dash), "--dashboard"],
         capture_output=True,
         text=True,
         timeout=30,
     )
-    assert dash_proc.returncode == 0, dash_proc.stderr or dash_proc.stdout
-    dash_report = json.loads(dash_proc.stdout)
-    assert dash_report.get("ok") is True
+    assert dash_html_proc.returncode == 0, dash_html_proc.stderr or dash_html_proc.stdout
+    assert "<!doctype html>" in dash_html_proc.stdout.lower()
+
+    # Upstream render.py rejects legacy data-viz-chart payloads for new charts.
+    legacy = tmp_path / "legacy.html"
+    legacy.write_text(
+        '<div id="kpi-box"><script type="application/json" data-viz-chart>'
+        '{"id":"kpi","title":"Monthly Revenue","columns":["month","rev"],'
+        '"rows":[["Jan",100],["Feb",120]],"spec":{"type":"line","x":"month","y":"rev"}}'
+        "</script></div>\n",
+        encoding="utf-8",
+    )
+    legacy_proc = subprocess.run(
+        [sys.executable, str(render_py), str(legacy), "--check"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert legacy_proc.returncode != 0
+    assert "Use Observable Plot for new charts" in (legacy_proc.stderr + legacy_proc.stdout)
+
+    # chart_check.mjs still parses ../charts/instructions.md cleanly and validates authored HTML.
+    chart_check = PLUGIN_ROOT / "skills/visualize/scripts/chart_check.mjs"
+    cc_proc = subprocess.run(
+        [node, str(chart_check), str(legacy)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert cc_proc.returncode != 0
+    assert "Static chart data has no loading script" in (cc_proc.stderr + cc_proc.stdout)

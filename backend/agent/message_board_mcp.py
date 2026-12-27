@@ -24,6 +24,7 @@ import hmac
 import json
 import secrets
 from typing import Any
+import weakref
 
 MCP_SERVER_NAME = "codex_message_board"
 MCP_SERVER_INFO_NAME = "codex-message-board"
@@ -455,7 +456,33 @@ class McpBoards:
         self._servers: dict[str, InMemoryMessageBoardMcpServer] = {}
         self._bindings: dict[str, _ThreadBinding] = {}
         self._pending_refresh: set[str] = set()
+        self._manager_refs: weakref.WeakSet[object] = weakref.WeakSet()
         self._lock = asyncio.Lock()
+
+    def retain_manager(self, owner: object) -> None:
+        """Idempotently record a manager holding an active binding on this registry."""
+        self._manager_refs.add(owner)
+
+    def release_manager(self, owner: object) -> int:
+        """Drop a manager reference and return the remaining active reference count."""
+        self._manager_refs.discard(owner)
+        return len(self._manager_refs)
+
+    @property
+    def manager_ref_count(self) -> int:
+        return len(self._manager_refs)
+
+    @property
+    def binding_count(self) -> int:
+        return len(self._bindings)
+
+    @property
+    def is_empty(self) -> bool:
+        return not self._bindings and not self._servers
+
+    def has_bindings_for_tree(self, tree_id: str) -> bool:
+        clean_tree = str(tree_id).strip()
+        return any(binding.tree_id == clean_tree for binding in self._bindings.values())
 
     async def open(
         self,
@@ -482,12 +509,18 @@ class McpBoards:
             created = False
             if server is None or not server.is_running:
                 server = InMemoryMessageBoardMcpServer(clean_tree)
-                await server.start()
-                self._servers[clean_tree] = server
-                created = True
+                try:
+                    await server.start()
+                    self._servers[clean_tree] = server
+                    created = True
+                except BaseException:
+                    await server.aclose()
+                    if stale_server is not None:
+                        await stale_server.aclose()
+                    raise
             try:
                 await server.bind_agent(clean_caller, handler)
-            except Exception:
+            except BaseException:
                 if created and self._servers.get(clean_tree) is server:
                     self._servers.pop(clean_tree, None)
                     await server.aclose()
