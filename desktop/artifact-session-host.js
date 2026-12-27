@@ -349,8 +349,29 @@ function getExactNumericSourceText(rawText, val) {
   return rawText;
 }
 
+const MAX_FORMULA_STRING_LENGTH = 32_767;
+const FORMULA_TEXT_COLLATOR = new Intl.Collator("en-US", { sensitivity: "accent" });
+const FORMULA_ERROR_LITERAL_LIST = ["#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#NULL!", "#N/A"];
+
+function matchFormulaErrorLiteral(text, start) {
+  if (text[start] !== "#") return null;
+  const upperSlice = text.slice(start, start + 8).toUpperCase();
+  for (const code of FORMULA_ERROR_LITERAL_LIST) {
+    if (upperSlice.startsWith(code)) {
+      const nextCh = text[start + code.length] || "";
+      if (code === "#N/A" && /[A-Za-z0-9_$!]/.test(nextCh)) return null;
+      if (code !== "#N/A" && /[A-Za-z0-9_$]/.test(nextCh)) return null;
+      return code;
+    }
+  }
+  return null;
+}
+
 // Exact decimal scaling for Excel ROUND (half away from zero) so binary float
 // representations like 1.005, 2.675, and -1.005 round without scaling drift.
+// Operates on the IEEE-754 double value (matching Excel's 15-significant-digit
+// numeric precision); >15-digit `numericSourceText` is preserved for raw cell
+// round-trip/export only and is NOT fed into ROUND.
 function roundExcelDecimal(val, rawDigits = 0) {
   if (!Number.isFinite(val) || val === 0) return 0;
   const digits = Math.max(-10, Math.min(10, Math.trunc(rawDigits))) || 0;
@@ -500,8 +521,9 @@ function evaluateWorkbookFormulas(workbook) {
     } else if (leftRank === 2) {
       cmp = Number(lhs) - Number(rhs);
     } else {
-      // Excel text comparisons are case-insensitive while remaining accent-sensitive.
-      cmp = String(lhs ?? "").localeCompare(String(rhs ?? ""), undefined, { sensitivity: "accent" });
+      // Excel text comparisons are case-insensitive and accent-sensitive, using an
+      // explicit invariant locale so host LC_ALL (e.g. tr-TR I/i, sv-SE ä/ö) cannot alter results.
+      cmp = FORMULA_TEXT_COLLATOR.compare(String(lhs ?? ""), String(rhs ?? ""));
     }
     if (op === "=") return cmp === 0;
     if (op === "<>" || op === "!=") return cmp !== 0;
@@ -549,6 +571,11 @@ function evaluateWorkbookFormulas(workbook) {
       if (ch === '"' || ch === "'") {
         inQuote = true;
         quoteChar = ch;
+        continue;
+      }
+      const errLiteral = matchFormulaErrorLiteral(expr, i);
+      if (errLiteral) {
+        i += errLiteral.length - 1;
         continue;
       }
       if (ch === "(") {
@@ -706,13 +733,19 @@ function evaluateWorkbookFormulas(workbook) {
         }
         continue;
       }
+      const errLiteral = matchFormulaErrorLiteral(expr, ti);
+      if (errLiteral) {
+        tokens.push({ type: "err" });
+        ti += errLiteral.length;
+        continue;
+      }
       const two = expr.slice(ti, ti + 2);
       if (two === "<=" || two === ">=" || two === "<>" || two === "!=") {
         tokens.push({ type: "op", value: two });
         ti += 2;
         continue;
       }
-      if ("+-*/(),:=<>".includes(ch)) {
+      if ("+-*/(),:=<>&".includes(ch)) {
         tokens.push({ type: "op", value: ch });
         ti += 1;
         continue;
@@ -724,10 +757,19 @@ function evaluateWorkbookFormulas(workbook) {
     let pos = 0;
     const validateComparison = (d) => {
       if (d > MAX_FORMULA_DEPTH) return false;
-      if (!validateAddSub(d + 1)) return false;
+      if (!validateConcat(d + 1)) return false;
       while (pos < tokens.length) {
         const cur = tokens[pos];
         if (cur.type !== "op" || !["=", "<>", "!=", "<", "<=", ">", ">="].includes(cur.value)) break;
+        pos += 1;
+        if (!validateConcat(d + 1)) return false;
+      }
+      return true;
+    };
+    const validateConcat = (d) => {
+      if (d > MAX_FORMULA_DEPTH) return false;
+      if (!validateAddSub(d + 1)) return false;
+      while (pos < tokens.length && tokens[pos].type === "op" && tokens[pos].value === "&") {
         pos += 1;
         if (!validateAddSub(d + 1)) return false;
       }
@@ -763,7 +805,7 @@ function evaluateWorkbookFormulas(workbook) {
       if (d > MAX_FORMULA_DEPTH) return false;
       const tok = tokens[pos];
       if (!tok) return false;
-      if (tok.type === "num" || tok.type === "str") {
+      if (tok.type === "num" || tok.type === "str" || tok.type === "err") {
         pos += 1;
         return true;
       }
@@ -1185,7 +1227,7 @@ function evaluateWorkbookFormulas(workbook) {
     while (ti < expr.length) {
       const ch = expr[ti];
       if (/\s/.test(ch)) { ti += 1; continue; }
-      if ("+-*/()".includes(ch)) {
+      if ("+-*/()&".includes(ch)) {
         if (ch === "(") {
           openParens += 1;
           if (openParens > MAX_FORMULA_DEPTH) return "#ERROR!";
@@ -1195,6 +1237,12 @@ function evaluateWorkbookFormulas(workbook) {
         }
         tokens.push({ type: "op", value: ch });
         ti += 1;
+        continue;
+      }
+      const errLiteral = matchFormulaErrorLiteral(expr, ti);
+      if (errLiteral) {
+        tokens.push({ type: "err", value: errLiteral });
+        ti += errLiteral.length;
         continue;
       }
       if (ch === '"') {
@@ -1333,12 +1381,32 @@ function evaluateWorkbookFormulas(workbook) {
       if (num === null) throwFormulaErr("#VALUE!");
       return num;
     };
-    const parseAddSub = (d) => {
+    const toConcatString = (val) => {
+      if (val === null || val === undefined) return "";
+      if (typeof val === "boolean") return val ? "TRUE" : "FALSE";
+      return String(val);
+    };
+    const parseConcat = (d, pEmpty = false) => {
       if (d > MAX_FORMULA_DEPTH) throwFormulaErr("#ERROR!");
-      let left = parseMulDiv(d + 1);
+      let left = parseAddSub(d + 1, pEmpty);
+      while (peek() && peek().type === "op" && peek().value === "&") {
+        consume();
+        const rightResult = evalRuntimeRight(() => parseAddSub(d + 1, true));
+        if (isFormulaError(left)) throwFormulaErr(left);
+        if (rightResult.err !== null) throwFormulaErr(rightResult.err);
+        if (isFormulaError(rightResult.value)) throwFormulaErr(rightResult.value);
+        const combined = `${toConcatString(left)}${toConcatString(rightResult.value)}`;
+        if (combined.length > MAX_FORMULA_STRING_LENGTH) throwFormulaErr("#LIMIT!");
+        left = combined;
+      }
+      return left;
+    };
+    const parseAddSub = (d, pEmpty = false) => {
+      if (d > MAX_FORMULA_DEPTH) throwFormulaErr("#ERROR!");
+      let left = parseMulDiv(d + 1, pEmpty);
       while (peek() && peek().type === "op" && (peek().value === "+" || peek().value === "-")) {
         const op = consume().value;
-        const rightResult = evalRuntimeRight(() => parseMulDiv(d + 1));
+        const rightResult = evalRuntimeRight(() => parseMulDiv(d + 1, false));
         const ln = coerceOperand(left);
         if (rightResult.err !== null) throwFormulaErr(rightResult.err);
         const rn = coerceOperand(rightResult.value);
@@ -1346,12 +1414,12 @@ function evaluateWorkbookFormulas(workbook) {
       }
       return left;
     };
-    const parseMulDiv = (d) => {
+    const parseMulDiv = (d, pEmpty = false) => {
       if (d > MAX_FORMULA_DEPTH) throwFormulaErr("#ERROR!");
-      let left = parseUnary(d + 1);
+      let left = parseUnary(d + 1, pEmpty);
       while (peek() && peek().type === "op" && (peek().value === "*" || peek().value === "/")) {
         const op = consume().value;
-        const rightResult = evalRuntimeRight(() => parseUnary(d + 1));
+        const rightResult = evalRuntimeRight(() => parseUnary(d + 1, false));
         const ln = coerceOperand(left);
         if (rightResult.err !== null) throwFormulaErr(rightResult.err);
         const rn = coerceOperand(rightResult.value);
@@ -1360,23 +1428,27 @@ function evaluateWorkbookFormulas(workbook) {
       }
       return left;
     };
-    const parseUnary = (d) => {
+    const parseUnary = (d, pEmpty = false) => {
       if (d > MAX_FORMULA_DEPTH) throwFormulaErr("#ERROR!");
       const tok = peek();
       if (tok && tok.type === "op" && (tok.value === "+" || tok.value === "-")) {
         consume();
-        const val = coerceOperand(parseUnary(d + 1));
+        const val = coerceOperand(parseUnary(d + 1, false));
         return tok.value === "-" ? -val : val;
       }
-      return parsePrimary(d + 1);
+      return parsePrimary(d + 1, pEmpty);
     };
-    const parsePrimary = (d) => {
+    const parsePrimary = (d, pEmpty = false) => {
       if (d > MAX_FORMULA_DEPTH) throwFormulaErr("#ERROR!");
       const tok = peek();
       if (!tok) throwFormulaErr("#ERROR!");
+      if (tok.type === "err") {
+        consume();
+        throwFormulaErr(tok.value);
+      }
       if (tok.type === "op" && tok.value === "(") {
         consume();
-        const inner = parseAddSub(d + 1);
+        const inner = parseConcat(d + 1, pEmpty);
         if (!peek() || peek().type !== "op" || peek().value !== ")") throwFormulaErr("#ERROR!");
         consume();
         return inner;
@@ -1402,24 +1474,26 @@ function evaluateWorkbookFormulas(workbook) {
         if (!parsedRef) throwFormulaErr("#REF!");
         const val = evaluateCell(refSheet, parsedRef.canonical, depth + 1);
         if (isFormulaError(val)) throwFormulaErr(val);
-        return val;
+        return val === null ? (pEmpty ? null : 0) : val;
       }
       if (tok.type === "ident") {
         consume();
-        if (/^(?:TRUE|FALSE)$/i.test(tok.value)) return /^TRUE$/i.test(tok.value) ? 1 : 0;
+        if (/^(?:TRUE|FALSE)$/i.test(tok.value)) return /^TRUE$/i.test(tok.value);
         const parsedRef = parseCellRef(tok.value);
         if (!parsedRef) throwFormulaErr("#NAME?");
         const val = evaluateCell(sheet, parsedRef.canonical, depth + 1);
         if (isFormulaError(val)) throwFormulaErr(val);
-        return val;
+        return val === null ? (pEmpty ? null : 0) : val;
       }
       throwFormulaErr("#ERROR!");
     };
     try {
-      const value = parseAddSub(0);
+      const value = parseConcat(0, true);
       if (pos !== tokens.length) return "#ERROR!";
-      const finalNum = coerceOperand(value);
-      return Number.isFinite(finalNum) ? finalNum : "#ERROR!";
+      if (isFormulaError(value)) return value;
+      if (typeof value === "number" && !Number.isFinite(value)) return "#ERROR!";
+      if (value === null || value === undefined) return preserveEmpty ? null : 0;
+      return value;
     } catch (err) {
       if (err && typeof err.formulaError === "string") return err.formulaError;
       throw err;
