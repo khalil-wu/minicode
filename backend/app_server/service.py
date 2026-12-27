@@ -7909,19 +7909,6 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     INVALID_REQUEST,
                     "`experimentalPredictionMode` requires a thread id without a path or turn cutoff",
                 )
-            if isinstance(raw_fork_cfg, Mapping) and "thread_unload_delay_secs" in raw_fork_cfg:
-                raw_delay = raw_fork_cfg["thread_unload_delay_secs"]
-                if not isinstance(raw_delay, int) or isinstance(raw_delay, bool) or raw_delay < 0:
-                    raise JsonRpcError(
-                        INVALID_REQUEST,
-                        "`thread_unload_delay_secs` must be a non-negative integer",
-                    )
-                if raw_delay > (1 << 53) - 1:
-                    raise JsonRpcError(
-                        INVALID_REQUEST,
-                        "`thread_unload_delay_secs` is too large",
-                    )
-                pred_unload_delay_secs = raw_delay
         defer_goal = _parse_optional_bool(params, "deferGoalContinuation", default=False)
         if attach_to_source and (ephemeral or defer_goal):
             raise JsonRpcError(INVALID_REQUEST, "attachToSource cannot be combined with ephemeral or deferGoalContinuation")
@@ -7961,12 +7948,28 @@ class AppServerService(AppServerExtendedHandlersMixin):
         source = await to_thread_cancel_safe(self.repository.get_conversation, tid)
         if source is None or source.ephemeral:
             raise JsonRpcError(INVALID_REQUEST, f"no rollout found for thread id {tid}")
-        if raw_pred_mode and (
-            tid not in self._loaded_threads
-            or _THREAD_COORDINATOR.closing_operation(self._store_id(), tid)
-        ):
-            # codex-rs thread_processor.rs:5411-5421 (`fork_options_from_parent` requires loaded parent).
-            raise JsonRpcError(INVALID_REQUEST, "`experimentalPredictionMode` requires a loaded parent")
+        if raw_pred_mode:
+            if (
+                tid not in self._loaded_threads
+                or _THREAD_COORDINATOR.closing_operation(self._store_id(), tid)
+            ):
+                # codex-rs thread_processor.rs:5411-5421 (`fork_options_from_parent` requires loaded parent).
+                raise JsonRpcError(INVALID_REQUEST, "`experimentalPredictionMode` requires a loaded parent")
+            # codex-rs thread_processor.rs:5425-5437.
+            raw_fork_cfg = params.get("config")
+            if isinstance(raw_fork_cfg, Mapping) and "thread_unload_delay_secs" in raw_fork_cfg:
+                raw_delay = raw_fork_cfg["thread_unload_delay_secs"]
+                if not isinstance(raw_delay, int) or isinstance(raw_delay, bool) or raw_delay < 0:
+                    raise JsonRpcError(
+                        INVALID_REQUEST,
+                        "`thread_unload_delay_secs` must be a non-negative integer",
+                    )
+                if raw_delay > (1 << 53) - 1:
+                    raise JsonRpcError(
+                        INVALID_REQUEST,
+                        "`thread_unload_delay_secs` is too large",
+                    )
+                pred_unload_delay_secs = raw_delay
         if ephemeral and defer_goal:
             raise JsonRpcError(INVALID_REQUEST, "`deferGoalContinuation` cannot be combined with `ephemeral`")
         paginated = history_mode(source) == "paginated"
@@ -9347,7 +9350,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
             await self._recover_thread_journal(tid)
             record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
         active = self._active_turn_ids_for(tid)
-        if record is None or (tid not in self._loaded_threads and not has_materialized_history(record, active)):
+        if record is None or (
+            tid not in self._loaded_threads
+            and (record.ephemeral or not has_materialized_history(record, active))
+        ):
             raise JsonRpcError(INVALID_REQUEST, f"thread not loaded: {tid}")
         if record.ephemeral:
             raise JsonRpcError(INVALID_REQUEST, "ephemeral threads do not support thread/turns/list")
