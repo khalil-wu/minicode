@@ -372,7 +372,17 @@ function createSandboxServices({
       }
       callback(Boolean(allowed));
     });
-    isolated.on("will-download", (event, item) => { event.preventDefault(); item.cancel(); });
+    isolated.on("will-download", (event, item, contents) => {
+      const surface = contents ? guestSurface(contents) : null;
+      if (surface?.id) {
+        recordDiagnostic(surface.id, {
+          type: "download-blocked",
+          url: String(item?.getURL?.() || "").slice(0, 300),
+        });
+      }
+      event.preventDefault();
+      item?.cancel?.();
+    });
     isolated.webRequest.onBeforeRequest((request, callback) => {
       const url = safeParseUrl(request.url);
       if (!url) { callback({ cancel: true }); return; }
@@ -460,7 +470,17 @@ function createSandboxServices({
     const isolated = session.fromPartition(partition);
     markManagedNetworkSession(isolated);
     try { isolated.setWebsiteReportingEnabled?.(false); } catch {}
-    const onWillDownload = (event, item) => { event.preventDefault(); item.cancel(); };
+    const onWillDownload = (event, item, contents) => {
+      const surface = contents ? guestSurface(contents) : null;
+      if (surface?.id) {
+        recordDiagnostic(surface.id, {
+          type: "download-blocked",
+          url: String(item?.getURL?.() || "").slice(0, 300),
+        });
+      }
+      event.preventDefault();
+      item?.cancel?.();
+    };
     isolated.setPermissionCheckHandler(() => false);
     isolated.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
     isolated.on("will-download", onWillDownload);
@@ -667,7 +687,7 @@ function createSandboxServices({
     const allowedOrigins = normalizeAllowedOrigins(allowedDomains);
     const surface = { kind: "visualization", id, ownerId, sandboxId, initId, src: url.href,
       origin: originOf(url), partition, session: visualizationSession(partition),
-      disableNetwork: networkDisabled, allowedOrigins, lifecycleState: "active" };
+      disableNetwork: networkDisabled, allowedOrigins, lifecycleState: "active", lifecycleSeq: 0 };
     surfaces.set(id, surface);
     return { id, sandboxId, initId, src: surface.src, origin: surface.origin, partition, disableNetwork: networkDisabled };
   }
@@ -757,10 +777,22 @@ function createSandboxServices({
     const guest = bound.guest;
     const dbg = guest.debugger;
     if (!dbg || typeof dbg.sendCommand !== "function") return { ok: false, reason: "debugger_unavailable", state: normalized };
+    const seq = (surface.lifecycleSeq = (surface.lifecycleSeq || 0) + 1);
     let lease = null;
     try {
       lease = acquireGuestDebuggerLease(guest);
       await dbg.sendCommand("Page.setWebLifecycleState", { state: normalized });
+      if (guest.isDestroyed?.() || !surfaces.has(surface.id)) {
+        const heldLease = frozenGuests.get(guest);
+        if (heldLease) {
+          frozenGuests.delete(guest);
+          heldLease[Symbol.dispose]();
+        }
+        return { ok: false, reason: "guest_unavailable", state: normalized };
+      }
+      if (surface.lifecycleSeq !== seq) {
+        return { ok: true, state: surface.lifecycleState };
+      }
       if (normalized === "frozen") {
         if (!frozenGuests.has(guest)) {
           const heldLease = acquireGuestDebuggerLease(guest);
@@ -836,6 +868,14 @@ function createSandboxServices({
       }
     }
     if (surface.kind === "visualization") {
+      const bound = [...guests.values()].find(entry => entry.surface === surface);
+      if (bound) {
+        const heldLease = frozenGuests.get(bound.guest);
+        if (heldLease) {
+          frozenGuests.delete(bound.guest);
+          heldLease[Symbol.dispose]();
+        }
+      }
       disposeVisualizationSession(surface.partition);
     }
   }
@@ -1121,7 +1161,13 @@ function createSandboxServices({
           // Ignore popup errors when window is closing
         }
       });
-      guest.on("console-message", (_cEvent, level, message, line, sourceId) => {
+      guest.on("console-message", (cEvent, legacyLevel, legacyMessage, legacyLine, legacySourceId) => {
+        const isObj = cEvent && typeof cEvent === "object"
+          && (typeof cEvent.message === "string" || typeof cEvent.lineNumber === "number");
+        const level = isObj ? cEvent.level : legacyLevel;
+        const message = isObj ? cEvent.message : legacyMessage;
+        const line = isObj ? cEvent.lineNumber : legacyLine;
+        const sourceId = isObj ? cEvent.sourceId : legacySourceId;
         recordDiagnostic(surface.id, {
           type: "console",
           level,
@@ -1148,28 +1194,61 @@ function createSandboxServices({
         recordDiagnostic(surface.id, entry);
         logger(`sandbox.render_process_gone ${JSON.stringify({ surfaceId: surface.id, kind: surface.kind, ...entry })}`);
       });
-      guest.setWindowOpenHandler(() => ({ action: "deny" }));
-      guest.on("will-navigate", (event, target) => { if (!sameDocument(surface.src, event.url ?? target)) event.preventDefault(); });
-      guest.on("will-frame-navigate", event => {
-        const parsed = safeParseUrl(event.url);
-        const protocol = parsed?.protocol;
-        let allowed = event.isMainFrame ? sameDocument(surface.src, event.url)
-          : protocol !== undefined && ["about:", "blob:", "data:", "http:", "https:"].includes(protocol);
-        if (allowed && !event.isMainFrame && surface.kind === "visualization") {
-          allowed = isVisualizationSubframeUrlAllowed(surface, parsed);
-        }
-        if (!allowed) event.preventDefault();
+      guest.setWindowOpenHandler((details) => {
+        recordDiagnostic(surface.id, {
+          type: "popup-blocked",
+          url: String(details?.url || "").slice(0, 300),
+        });
+        return { action: "deny" };
       });
-      guest.on("will-redirect", (event, target) => {
-        const url = event.url ?? target;
+      guest.on("will-navigate", (event, target) => {
+        const url = event?.url ?? target;
+        if (!sameDocument(surface.src, url)) {
+          recordDiagnostic(surface.id, {
+            type: "navigation-blocked",
+            isMainFrame: true,
+            url: String(url || "").slice(0, 300),
+          });
+          event.preventDefault();
+        }
+      });
+      guest.on("will-frame-navigate", event => {
+        const url = event?.url;
+        const isMainFrame = Boolean(event?.isMainFrame);
         const parsed = safeParseUrl(url);
         const protocol = parsed?.protocol;
-        let allowed = event.isMainFrame ? sameDocument(surface.src, url)
+        let allowed = isMainFrame ? sameDocument(surface.src, url)
           : protocol !== undefined && ["about:", "blob:", "data:", "http:", "https:"].includes(protocol);
-        if (allowed && !event.isMainFrame && surface.kind === "visualization") {
+        if (allowed && !isMainFrame && surface.kind === "visualization") {
           allowed = isVisualizationSubframeUrlAllowed(surface, parsed);
         }
-        if (!allowed) event.preventDefault();
+        if (!allowed) {
+          recordDiagnostic(surface.id, {
+            type: "navigation-blocked",
+            isMainFrame,
+            url: String(url || "").slice(0, 300),
+          });
+          event.preventDefault();
+        }
+      });
+      guest.on("will-redirect", (event, target, _isInPlace, legacyIsMainFrame) => {
+        const url = event?.url ?? target;
+        const isMainFrame = typeof event?.isMainFrame === "boolean" ? event.isMainFrame : legacyIsMainFrame === true;
+        const parsed = safeParseUrl(url);
+        const protocol = parsed?.protocol;
+        let allowed = isMainFrame ? sameDocument(surface.src, url)
+          : protocol !== undefined && ["about:", "blob:", "data:", "http:", "https:"].includes(protocol);
+        if (allowed && !isMainFrame && surface.kind === "visualization") {
+          allowed = isVisualizationSubframeUrlAllowed(surface, parsed);
+        }
+        if (!allowed) {
+          recordDiagnostic(surface.id, {
+            type: "redirect-blocked",
+            isMainFrame,
+            url: String(url || "").slice(0, 300),
+          });
+          event.preventDefault();
+        }
       });
       let debuggerAttached = false;
       const isolatedContextIds = new Set();

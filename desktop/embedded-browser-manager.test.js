@@ -4592,3 +4592,148 @@ test("DESK-001: live-detached tab budget suspends eligible tabs by rank, verifie
   assert.equal(coldRestored.target.canGoBack, true);
   coldMgr.disposeAll();
 });
+
+test("W8: will-navigate allows cross-origin subframe navigation, will-download cancels on save-dialog cancel, and standalone popup enforces popup/navigation guards", async () => {
+  const vm = require("node:vm");
+  const { EventEmitter } = require("node:events");
+  const root = makeTestDirectory(path.join(os.tmpdir(), "minicode-w8-ebm-"));
+  const settingsFile = path.join(root, "browser-settings.json");
+
+  let willDownloadHandler = null;
+  let lastPopupWindowOpenHandler = null;
+  let nextWcId = 700;
+  const sharedSession = {
+    setPermissionCheckHandler() {},
+    setPermissionRequestHandler() {},
+    setDevicePermissionHandler() {},
+    setDisplayMediaRequestHandler() {},
+    on(name, cb) { if (name === "will-download") willDownloadHandler = cb; },
+    webRequest: { onBeforeRequest() {}, onHeadersReceived() {}, onBeforeSendHeaders() {} },
+    setProxy: async () => {},
+  };
+
+  class FakeBrowserWindow extends EventEmitter {
+    constructor() {
+      super();
+      this.webContents = Object.assign(new EventEmitter(), {
+        id: ++nextWcId,
+        session: sharedSession,
+        isDestroyed: () => false,
+        getURL: () => "https://popup.example.com/",
+        setWindowOpenHandler(fn) { lastPopupWindowOpenHandler = fn; },
+      });
+    }
+    isDestroyed() { return false; }
+    async loadURL() {}
+  }
+
+  let tabWc = null;
+  let lastContextMenuTemplate = null;
+  class FakeWebContentsView {
+    constructor() {
+      const wc = new EventEmitter();
+      let currentUrl = "https://source.example.com/";
+      wc.id = ++nextWcId;
+      wc.session = sharedSession;
+      wc.isDestroyed = () => false;
+      wc.getURL = () => currentUrl;
+      wc.getTitle = () => "Source";
+      wc.isLoading = () => false;
+      wc.navigationHistory = { canGoBack: () => false, canGoForward: () => false };
+      wc.setWindowOpenHandler = () => {};
+      wc.setBackgroundThrottling = () => {};
+      wc.loadURL = async (url) => { currentUrl = url; };
+      wc.close = () => {};
+      this.bounds = { x: 0, y: 0, width: 800, height: 600 };
+      this.webContents = wc;
+      tabWc = wc;
+    }
+    getBounds() { return this.bounds; }
+    setBounds(b) { this.bounds = b; }
+    setVisible() {}
+  }
+
+  const ownerWin = {
+    isDestroyed: () => false,
+    getContentBounds: () => ({ width: 1000, height: 700 }),
+    webContents: { id: 101, getZoomFactor: () => 1, send() {} },
+    contentView: { addChildView() {}, removeChildView() {} },
+  };
+  const managerSource = fs.readFileSync(path.join(__dirname, "embedded-browser-manager.js"), "utf8");
+  const modBox = { exports: {} };
+  vm.runInNewContext(managerSource, {
+    module: modBox, exports: modBox.exports, __dirname, process, console, URL, Buffer, setTimeout, clearTimeout,
+    require(name) {
+      if (name === "electron") {
+        return {
+          BrowserWindow: FakeBrowserWindow,
+          WebContentsView: FakeWebContentsView,
+          app: { getLocale: () => "en-US", getPath: () => root },
+          clipboard: {},
+          dialog: { showMessageBox: async () => ({ response: 0 }), showSaveDialogSync: () => undefined },
+          ipcMain: {},
+          session: { fromPartition: () => sharedSession },
+          shell: { openExternal: async () => {} },
+          Menu: {
+            buildFromTemplate(tpl) { lastContextMenuTemplate = tpl; return { popup() {} }; },
+            getApplicationMenu: () => null,
+          },
+        };
+      }
+      return require(name);
+    },
+  });
+  const mgr = modBox.exports;
+  mgr.init({
+    browserSettingsPath: settingsFile,
+    getWindowByInstanceId: (id) => (id === "win-w8" ? ownerWin : null),
+    getMainWindows: () => [ownerWin],
+    lookupHostAddresses: async () => [{ address: "93.184.216.34", family: 4 }],
+  });
+
+  await mgr.create({ id: "tab_w8", conversation_id: "conv_w8", window_instance_id: "win-w8", url: "https://source.example.com/" });
+  // Trigger save-dialog download cancel check
+  mgr.setBrowserSettings({ promptForDownloadLocation: true });
+  let dlPrevented = false, dlCancelled = false;
+  willDownloadHandler(
+    { preventDefault() { dlPrevented = true; } },
+    { getURL: () => "https://source.example.com/a.bin", getFilename: () => "a.bin", cancel() { dlCancelled = true; } },
+    tabWc,
+  );
+  assert.equal(dlPrevented, true);
+  assert.equal(dlCancelled, true, "canceling save dialog must also cancel DownloadItem");
+
+  // Simulate finished load and stale user activation (> 1500ms ago)
+  tabWc.emit("did-finish-load");
+  // Trigger a main-frame navigate to mark pageLoaded cleanly via public behavior:
+  let subPrevented = false;
+  tabWc.emit("will-navigate", { isMainFrame: false, url: "https://embed.other.example/frame", preventDefault() { subPrevented = true; } }, "https://embed.other.example/frame");
+  assert.equal(subPrevented, false, "cross-origin subframe navigation must not be blocked by main-frame auto-redirect guard");
+
+  let subJsPrevented = false;
+  tabWc.emit("will-navigate", { isMainFrame: false, url: "javascript:alert(1)", preventDefault() { subJsPrevented = true; } }, "javascript:alert(1)");
+  assert.equal(subJsPrevented, true, "unsafe subframe scheme must still be blocked");
+
+  let mainPrevented = false;
+  tabWc.emit("will-navigate", { isMainFrame: true, url: "https://tracker.other.example/", preventDefault() { mainPrevented = true; } }, "https://tracker.other.example/");
+  assert.equal(mainPrevented, true, "unactivated cross-site main-frame redirect must still be blocked");
+
+  // Trigger context-menu -> Open link in new window and verify popup's setWindowOpenHandler guards
+  tabWc.emit("context-menu", {}, { linkURL: "https://popup.example.com/" });
+  const openWinItem = Array.isArray(lastContextMenuTemplate)
+    ? lastContextMenuTemplate.find(item => /new window|新窗口/i.test(String(item?.label || "")))
+    : null;
+  assert.ok(openWinItem, "expected Open link in new window context menu item");
+  openWinItem.click();
+  assert.equal(typeof lastPopupWindowOpenHandler, "function");
+
+  assert.deepEqual(JSON.parse(JSON.stringify(lastPopupWindowOpenHandler({ url: "https://ad.example/", userGesture: false }))), { action: "deny" });
+  assert.deepEqual(JSON.parse(JSON.stringify(lastPopupWindowOpenHandler({ url: "file:///etc/passwd", userGesture: true }))), { action: "deny" });
+  assert.deepEqual(JSON.parse(JSON.stringify(lastPopupWindowOpenHandler({ url: "https://user:pass@evil.example/", userGesture: true }))), { action: "deny" });
+  const allowed = lastPopupWindowOpenHandler({ url: "https://ok.example/page", userGesture: true });
+  assert.equal(allowed.action, "allow");
+  assert.equal(allowed.overrideBrowserWindowOptions?.webPreferences?.nodeIntegration, false);
+  assert.equal(allowed.overrideBrowserWindowOptions?.webPreferences?.sandbox, true);
+
+  mgr.disposeAll();
+});
