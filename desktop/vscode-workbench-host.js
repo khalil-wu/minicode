@@ -3,6 +3,7 @@
 // Embeds the original pinned Code OSS server/web workbench. This file owns only
 // Electron view and child-process lifetime; see NOTICE.source-vscode-workbench-host.
 const fs = require("node:fs/promises");
+const fsSync = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const net = require("node:net");
@@ -11,7 +12,65 @@ const { spawn: spawnProcess } = require("node:child_process");
 const { registerVSCodeWebviewProtocol } = require("./vscode-webview-protocol");
 const { sourceChromeInstallScript } = require("./vscode-workbench-chrome");
 
-const hash = value => crypto.createHash("sha256").update(value).digest("hex").slice(0, 24);
+// Route server stdout/stderr to private files rather than parent pipes.
+// When the Electron owner dies abruptly (SIGKILL), closed pipes cause the
+// pinned server/bootstrap SIGPIPE and uncaughtException handlers to call
+// console.error in an EPIPE loop, starving bootstrap-fork's 5s parent-death
+// timer at 100% CPU. On POSIX the files are unlinked right after spawn so
+// auth tokens and paths never remain on disk and are reclaimed on child exit.
+function openStartupStdio(dir) {
+  const id = crypto.randomUUID();
+  const outPath = path.join(dir, `startup-stdout-${id}.log`);
+  const errPath = path.join(dir, `startup-stderr-${id}.log`);
+  let outFd, errFd;
+  const unlinkPaths = () => {
+    for (const file of [outPath, errPath]) {
+      try { fsSync.unlinkSync(file); } catch (error) { if (error.code !== "ENOENT") { /* best-effort cleanup */ } }
+    }
+  };
+  const closeFds = () => {
+    for (const fd of [outFd, errFd]) {
+      if (fd !== undefined) {
+        try { fsSync.closeSync(fd); } catch { /* already closed */ }
+      }
+    }
+    outFd = errFd = undefined;
+  };
+  try {
+    outFd = fsSync.openSync(outPath, "w+", 0o600);
+    errFd = fsSync.openSync(errPath, "w+", 0o600);
+  } catch (error) {
+    closeFds();
+    unlinkPaths();
+    throw error;
+  }
+  let outPos = 0, errPos = 0;
+  const buf = Buffer.allocUnsafe(16384);
+  const readFrom = (fd, pos, onChunk) => {
+    if (fd === undefined) return pos;
+    for (;;) {
+      let bytesRead;
+      try { bytesRead = fsSync.readSync(fd, buf, 0, buf.length, pos); }
+      catch { return pos; }
+      if (bytesRead <= 0) return pos;
+      pos += bytesRead;
+      onChunk(buf.toString("utf8", 0, bytesRead));
+    }
+  };
+  return {
+    outFd,
+    errFd,
+    afterSpawn() { if (process.platform !== "win32") unlinkPaths(); },
+    read(onStdout, onStderr) {
+      outPos = readFrom(outFd, outPos, onStdout);
+      errPos = readFrom(errFd, errPos, onStderr);
+    },
+    close: closeFds,
+    cleanup() { closeFds(); unlinkPaths(); },
+  };
+}
+
+function hash(value) { return crypto.createHash("sha256").update(value).digest("hex").slice(0, 24); }
 const abortError = () => new Error("The Code workbench owner has closed.");
 
 // URI.toString normalizes the drive letter before storing a Windows path.
@@ -1706,27 +1765,63 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       // bootstrap-fork.ts owns VSCODE_PARENT_PID and loads the same server entry.
       env.VSCODE_PARENT_PID = String(process.pid);
       env.VSCODE_ESM_ENTRYPOINT = "server-main";
-      record.child = spawn(runtime.nodeExecutable, [bootstrap, "--host", "127.0.0.1", "--port", String(reservation.port),
-        "--connection-token-file", record.tokenFile, "--server-data-dir", serverData,
-        "--extensions-dir", extensions, ...(record.workspaceRoot ? ["--default-folder", record.workspaceRoot] : [])], {
-        cwd: runtime.sourceRoot, env, detached: process.platform !== "win32", windowsHide: true,
-        stdio: ["ignore", "pipe", "pipe"],
-      });
+      // File-backed stdio avoids broken-pipe EPIPE/SIGPIPE loops after abrupt
+      // parent death (see openStartupStdio). No await between open and spawn.
+      const stdio = openStartupStdio(serverData);
+      try {
+        record.child = spawn(runtime.nodeExecutable, [bootstrap, "--host", "127.0.0.1", "--port", String(reservation.port),
+          "--connection-token-file", record.tokenFile, "--server-data-dir", serverData,
+          "--extensions-dir", extensions, ...(record.workspaceRoot ? ["--default-folder", record.workspaceRoot] : [])], {
+          cwd: runtime.sourceRoot, env, detached: process.platform !== "win32", windowsHide: true,
+          stdio: ["ignore", stdio.outFd, stdio.errFd],
+        });
+      } catch (error) {
+        stdio.cleanup();
+        throw error;
+      }
+      stdio.afterSpawn();
       const child = record.child;
       const ready = new Promise((resolve, reject) => {
-        let output = "", settled = false;
+        let output = "", errOutput = "", settled = false;
+        const onStdout = chunk => {
+          if (settled) return;
+          output = (output + chunk).slice(-32768);
+          // Source emits this only after server services and web assets exist.
+          const match = output.match(/Web UI available at http:\/\/(?:localhost|127\.0\.0\.1):(\d+)(?:\/|\?)/);
+          if (match) {
+            const port = Number(match[1]);
+            finish(port === reservation.port ? null : new Error("Code OSS server changed its saved port."), port);
+          }
+        };
+        // Never forward source stderr containing auth URLs, filesystem paths
+        // or extension diagnostics to product UI/logs.
+        const onStderr = chunk => {
+          if (settled) return;
+          errOutput = (errOutput + chunk).slice(-4096);
+          if (errOutput.includes("EADDRINUSE")) {
+            finish(new Error("Code OSS server saved port is occupied; close the conflicting process before reopening this workspace."));
+          }
+        };
+        const poll = setInterval(() => stdio.read(onStdout, onStderr), 25);
         const timeout = setTimeout(() => finish(new Error("Code OSS server startup timed out.")), startupTimeoutMs);
         const finish = (error, port) => {
           if (settled) return;
           settled = true;
+          clearInterval(poll);
           clearTimeout(timeout);
           signal.removeEventListener("abort", aborted);
+          stdio.close();
           if (error) reject(error); else resolve(port);
         };
         const aborted = () => finish(abortError());
         signal.addEventListener("abort", aborted, { once: true });
-        child.once("error", () => finish(new Error("Unable to start the prepared Code OSS server.")));
+        child.once("error", () => {
+          stdio.cleanup();
+          finish(new Error("Unable to start the prepared Code OSS server."));
+        });
         child.once("exit", (code, reason) => {
+          if (!settled) stdio.read(onStdout, onStderr);
+          stdio.cleanup();
           record.serverExited = true;
           record.status = owner.disposed ? "closed" : record.closedNormally ? "starting" : "failed";
           record.visible = false;
@@ -1734,22 +1829,6 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
           finish(new Error(`Code OSS server exited before startup (${code ?? reason ?? "unknown"}).`));
           if (!owner.disposed) log("Code OSS server exited.");
           void cleanupRecord(owner, record).catch(() => log("Code workbench cleanup failed."));
-        });
-        child.stdout?.on("data", chunk => {
-          output = (output + chunk.toString()).slice(-32768);
-          // Source emits this only after server services and web assets exist.
-          const match = output.match(/Web UI available at http:\/\/(?:localhost|127\.0\.0\.1):(\d+)(?:\/|\?)/);
-          if (match) {
-            const port = Number(match[1]);
-            finish(port === reservation.port ? null : new Error("Code OSS server changed its saved port."), port);
-          }
-        });
-        // Always drain stderr, but never forward source output containing auth
-        // URLs, filesystem paths or extension diagnostics to product UI/logs.
-        child.stderr?.on("data", chunk => {
-          if (chunk.toString().includes("EADDRINUSE")) {
-            finish(new Error("Code OSS server saved port is occupied; close the conflicting process before reopening this workspace."));
-          }
         });
       });
       const port = await ready;

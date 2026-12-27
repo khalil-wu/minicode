@@ -6,6 +6,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const os = require("node:os");
 const net = require("node:net");
+const crypto = require("node:crypto");
 const { pathToFileURL } = require("node:url");
 const { EventEmitter } = require("node:events");
 const { spawn } = require("node:child_process");
@@ -3032,6 +3033,123 @@ host.show(owner, { workspaceRoot: '', windowKey: 'parent-death-fixture', bounds:
     try { process.kill(identity.child, 0); }
     catch (error) { if (error.code !== "ESRCH") throw error; break; }
     assert.ok(performance.now() - killedAt < 7000, "The original bootstrap left its listener process alive after parent death");
+    await delay(25);
+  }
+  const reservation = net.createServer();
+  await new Promise((resolve, reject) => {
+    reservation.once("error", reject);
+    reservation.listen({ host: "127.0.0.1", port: identity.port, exclusive: true }, resolve);
+  });
+  await new Promise(resolve => reservation.close(resolve));
+});
+
+test("server logging after abrupt parent death cannot starve the parent-death timer via SIGPIPE/EPIPE", { timeout: 15000 }, async t => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "minicode-parent-death-sigpipe-")));
+  const runtimeDir = path.join(root, "runtime");
+  const outDir = path.join(runtimeDir, "out");
+  await fs.mkdir(outDir, { recursive: true });
+  await fs.writeFile(path.join(outDir, "server-main.js"), "");
+  // Mirrors bootstrap-fork.js + server-main.js: installs SIGPIPE and
+  // uncaughtException listeners that log via console.error, polls
+  // VSCODE_PARENT_PID, and keeps emitting stdout/stderr after readiness.
+  await fs.writeFile(path.join(outDir, "bootstrap-fork.js"), `
+const http = require('node:http');
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const arg = name => args[args.indexOf(name) + 1];
+const token = fs.readFileSync(arg('--connection-token-file'), 'utf8');
+process.on('SIGPIPE', () => console.error(new Error('Unexpected SIGPIPE')));
+process.on('uncaughtException', err => console.error('Uncaught Exception: ', err));
+const parentPid = Number(process.env.VSCODE_PARENT_PID);
+setInterval(() => {
+  try { process.kill(parentPid, 0); }
+  catch { process.exit(0); }
+}, 250);
+const server = http.createServer((_req, res) => res.end('ok'));
+server.listen(Number(arg('--port')), arg('--host'), () => {
+  process.stdout.write('Web UI available at http://localhost:' + server.address().port + '?tkn=' + token + '\\n');
+  setInterval(() => {
+    process.stdout.write('post-ready stdout line\\n');
+    process.stderr.write('post-ready stderr line\\n');
+  }, 50);
+});
+`);
+  const readyFile = path.join(root, "ready.json");
+  const parentFile = path.join(root, "parent.cjs");
+  await fs.writeFile(parentFile, `
+const fs = require('node:fs');
+const { EventEmitter } = require('node:events');
+const { spawn } = require('node:child_process');
+const { createVSCodeWorkbenchHost } = require(${JSON.stringify(path.join(__dirname, "vscode-workbench-host.js"))});
+let child;
+class View {
+  constructor() {
+    const contents = this.webContents = new EventEmitter();
+    contents.session = { protocol: { handle() {}, unhandle() {} }, webRequest: { onBeforeRequest() {} } };
+    contents.isDestroyed = () => false;
+    contents.setWindowOpenHandler = () => {};
+    contents.loadURL = async url => { this.url = url; const res = await fetch(url); if (!res.ok) throw Error('HTTP ' + res.status); await res.text(); };
+    contents.getURL = () => this.url;
+    contents.executeJavaScript = async script => {
+      if (script.includes('source.env.retrievePerformanceMarks')) return [];
+      if (script.includes('async function installSourceFileWrites')) return;
+      if (script.includes('Navigation API unavailable')) { const u = new URL(this.url); return { origin: u.origin, pathname: u.pathname, remoteAuthority: u.host }; }
+      return new Promise(() => {});
+    };
+    contents.focus = () => {};
+  }
+  setVisible() {}
+  setBounds() {}
+}
+const owner = new EventEmitter();
+owner.isDestroyed = () => false;
+owner.webContents = new EventEmitter(); owner.webContents.isDestroyed = () => false;
+owner.contentView = { addChildView() {}, removeChildView() {} };
+const host = createVSCodeWorkbenchHost({ WebContentsView: View,
+  getRuntime: () => ({ sourceRoot: ${JSON.stringify(runtimeDir)}, nodeExecutable: process.execPath, isBuilt: true }),
+  getStateRoot: () => ${JSON.stringify(path.join(root, "state"))},
+  startupTimeoutMs: 5000,
+  spawn(...args) { child = spawn(...args); return child; },
+});
+host.show(owner, { workspaceRoot: '', windowKey: 'sigpipe-fixture', bounds: { x:0,y:0,width:400,height:300 } }).then(state => {
+  const tmp = ${JSON.stringify(readyFile)} + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify({ parent: process.pid, child: state.serverPid, port: Number(child.spawnargs[child.spawnargs.indexOf('--port') + 1]) }));
+  fs.renameSync(tmp, ${JSON.stringify(readyFile)});
+}).catch(err => { console.error(err); process.exit(1); });
+`);
+  const parent = spawn(process.execPath, [parentFile], { stdio: ["ignore", "pipe", "pipe"] });
+  let diagnostics = "", identity;
+  parent.stdout.on("data", d => { diagnostics += d; });
+  parent.stderr.on("data", d => { diagnostics += d; });
+  t.after(async () => {
+    if (parent.exitCode == null && parent.signalCode == null) parent.kill("SIGKILL");
+    if (identity?.child) {
+      try { process.kill(process.platform === "win32" ? identity.child : -identity.child, "SIGTERM"); }
+      catch (err) { if (err.code !== "ESRCH") throw err; }
+    }
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  const started = Date.now();
+  while (Date.now() - started < 6000) {
+    try { identity = JSON.parse(await fs.readFile(readyFile, "utf8")); break; }
+    catch (err) { if (err.code !== "ENOENT") throw err; }
+    assert.equal(parent.exitCode, null, diagnostics);
+    await delay(25);
+  }
+  assert.ok(identity, diagnostics || "Fixture runtime did not become ready");
+  if (process.platform !== "win32") {
+    const serverDataDir = path.dirname(path.join(root, "state", "vscode-workbench", crypto.createHash("sha256").update("sigpipe-fixture").digest("hex").slice(0, 24), "workspaces", crypto.createHash("sha256").update("").digest("hex").slice(0, 24), "connection-token"));
+    const entries = await fs.readdir(serverDataDir);
+    assert.equal(entries.some(name => name.startsWith("startup-std")), false, "Unlinked startup stdio files must not remain visible on disk");
+  }
+  const exited = new Promise(resolve => parent.once("exit", resolve));
+  parent.kill("SIGKILL");
+  await exited;
+  const killedAt = performance.now();
+  for (;;) {
+    try { process.kill(identity.child, 0); }
+    catch (err) { if (err.code !== "ESRCH") throw err; break; }
+    assert.ok(performance.now() - killedAt < 2500, "Server child stayed alive after parent death while logging stdout/stderr");
     await delay(25);
   }
   const reservation = net.createServer();
