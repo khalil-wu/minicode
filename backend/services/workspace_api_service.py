@@ -371,27 +371,37 @@ def workspace_git_status_payload(root: Path, *, workspace_root: Path | None = No
         return {"branch": "", "modified": [], "staged": [], "untracked": [], "error": str(getattr(exc, "stderr", None) or exc).strip()}
 
 
-def parse_workspace_git_status(stdout: str) -> dict[str, Any]:
+def parse_workspace_git_status_records(stdout: str) -> dict[str, Any]:
     branch = ""
-    modified: list[str] = []
-    staged: list[str] = []
-    untracked: list[str] = []
+    modified: list[tuple[str, str | None]] = []
+    staged: list[tuple[str, str | None]] = []
+    untracked: list[tuple[str, str | None]] = []
     records = iter(stdout.rstrip("\0").split("\0"))
     for line in records:
         if line.startswith("## "):
             branch = line[3:].split("...")[0].strip()
             branch = branch.removeprefix("No commits yet on ").removeprefix("Initial commit on ")
         elif line.startswith("??"):
-            untracked.append(line[3:])
+            untracked.append((line[3:], None))
         elif len(line) >= 2:
             xy, file_path = line[:2], line[3:]
-            if "R" in xy or "C" in xy:
-                next(records)  # In porcelain -z the destination precedes the source.
+            # In porcelain -z the destination precedes the source.
+            source_path = next(records, None) if ("R" in xy or "C" in xy) else None
             if xy[1] != " ":
-                modified.append(file_path)
+                modified.append((file_path, source_path))
             if xy[0] != " " and xy[0] != "?":
-                staged.append(file_path)
+                staged.append((file_path, source_path))
     return {"branch": branch, "modified": modified, "staged": staged, "untracked": untracked}
+
+
+def parse_workspace_git_status(stdout: str) -> dict[str, Any]:
+    parsed = parse_workspace_git_status_records(stdout)
+    return {
+        "branch": parsed["branch"],
+        "modified": [dest for dest, _ in parsed["modified"]],
+        "staged": [dest for dest, _ in parsed["staged"]],
+        "untracked": [dest for dest, _ in parsed["untracked"]],
+    }
 
 
 def workspace_git_diff_payload(root: Path, file: str, *, workspace_root: Path | None = None, base_ref: str = "HEAD") -> dict[str, Any]:

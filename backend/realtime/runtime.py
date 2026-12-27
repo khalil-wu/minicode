@@ -537,9 +537,13 @@ class RealtimeRuntime:
 
         async def admit():
             async with self._admission_lock:
+                if self.closing:
+                    return
                 steered_result = await self.delegate(prompt, delegation)
                 if captured:
                     self.transcript_tail = [item for item in self.transcript_tail if item.get("id") not in captured]
+                if self.closing:
+                    return
                 existing_active = next(
                     (
                         item
@@ -571,10 +575,12 @@ class RealtimeRuntime:
                     or (delegation.turn_id is not None and existing_active.turn_id == delegation.turn_id)
                 ):
                     if self.connection.version == "v2":
-                        delegation.steered = True
-                        delegation.final_sent = True
-                        self.active_handoff_id = existing_active.identity
                         async with self.write_lock:
+                            if self.closing:
+                                return
+                            delegation.steered = True
+                            delegation.final_sent = True
+                            self.active_handoff_id = existing_active.identity
                             await self.connection.acknowledge_steer(delegation.identity)
                     else:
                         existing_active.superseded = True
@@ -675,8 +681,12 @@ class RealtimeRuntime:
     async def aclose(self):
         async with self.close_lock:
             self.closing = True
+            pending = [task for task in list(self.admissions) if not task.done()]
             if self.task is not None and not self.task.done():
-                self.task.cancel()
-                await asyncio.gather(self.task, return_exceptions=True)
+                pending.append(self.task)
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
             self.active = False
             self.active_changed()

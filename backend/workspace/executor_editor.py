@@ -224,8 +224,38 @@ class ExecutorEditorService(ExecutorWorkspaceService):
     async def select_git_read_root(self, value):
         # Native Git metadata reads select a directory on the original host.
         # The captured execution cwd and enforcing permission scope stay intact.
-        self.cwd = self.resolve(value or ".")
-        await self.allowed(self.cwd)
+        original_cwd = self.cwd
+        candidate = self.resolve(value or ".")
+        if not self.scope.resolve_access(candidate).can_read:
+            raise HTTPException(403, f"Executor read permission denied: {candidate.uri}")
+        meta = await self.metadata(candidate)
+        if meta is None:
+            raise HTTPException(404, "Git folder does not exist.")
+        if not meta.get("isDirectory"):
+            raise HTTPException(400, "Git folder must be a directory.")
+        canonical = self.resolve(await self.filesystem.canonicalize(candidate.uri, sandbox=self.sandbox))
+        if not self.scope.resolve_access(canonical).can_read:
+            raise HTTPException(403, f"Executor read permission denied: {canonical.uri}")
+        in_workspace = canonical.is_relative_to(original_cwd)
+        original_canonical = None
+        if not in_workspace:
+            original_canonical = self.resolve(
+                await self.filesystem.canonicalize(original_cwd.uri, sandbox=self.sandbox)
+            )
+            in_workspace = canonical.is_relative_to(original_canonical)
+        if candidate != original_cwd and candidate.is_relative_to(original_cwd):
+            if _is_dangerous_path(candidate.relative_to(original_cwd)):
+                raise HTTPException(403, "Refusing to access protected path.")
+        if in_workspace:
+            base = original_canonical if original_canonical is not None else original_cwd
+            if canonical != base and _is_dangerous_path(canonical.relative_to(base)):
+                raise HTTPException(403, "Refusing to access protected path.")
+        if not self.context.turn_environment.is_remote and not in_workspace:
+            from backend.workspace.trust import is_workspace_trusted
+
+            if not is_workspace_trusted(canonical.to_local_path()):
+                raise HTTPException(403, "Workspace folder is not trusted.")
+        self.cwd = candidate
         return self.cwd
 
     async def _allowed_path(self, value, *, write=False, inventory=False, allow_launch_config=False):
@@ -801,7 +831,7 @@ class ExecutorEditorService(ExecutorWorkspaceService):
 
     async def git(self, operation, *, path="", file="", base_ref="HEAD"):
         from backend.workspace.executor_git import run_executor_git_metadata
-        from backend.services.workspace_api_service import parse_workspace_git_status
+        from backend.services.workspace_api_service import parse_workspace_git_status_records
         from backend.permissions.review import generate_unified_diff
 
         root = await self.select_git_read_root(path)
@@ -838,11 +868,42 @@ class ExecutorEditorService(ExecutorWorkspaceService):
             default = await default_base_branch(root, self)
             return {"is_git_repo": True, "branches": branches, "current_branch": current, "default_base_branch": default, **self.identity()}
         if operation == "status":
+            from backend.config import PermissionSettings
+            from backend.permissions.checker import PermissionChecker, _environment_path_check
+
             prefix = (await run("rev-parse", "--show-prefix")).stdout.decode("utf-8", errors="replace").removesuffix("\n")
-            result = parse_workspace_git_status((await run("status", "--porcelain=v1", "--branch", "-z", "--untracked-files=all", "--", ".")).stdout.decode("utf-8", errors="replace"))
+            toplevel = self.resolve(verified.stdout.decode("utf-8", errors="replace").strip())
+            # Omit pathspec when inside a subdirectory so Git still reports
+            # renames/copies originating outside prefix (e.g. repo-root .env -> sub/renamed).
+            # Entries outside prefix are filtered out below so siblings are never disclosed.
+            status_args = ("status", "--porcelain=v1", "--branch", "-z", "--untracked-files=all")
+            if not prefix:
+                status_args = (*status_args, "--", ".")
+            result = parse_workspace_git_status_records((await run(*status_args)).stdout.decode("utf-8", errors="replace"))
+            checker = getattr(self.context, "permission_checker", None)
+            if checker is None:
+                checker = PermissionChecker(PermissionSettings(), None)
+            permission = getattr(self.context, "permission", None)
+            if permission is not None:
+                path_allowed = checker.prepare_path_check(context=replace(permission, environment_scope=self.scope))
+            else:
+                path_allowed = _environment_path_check(self.scope, checker._path_deny_patterns(None))
+
+            def readable(candidate):
+                return self.scope.resolve_access(candidate.uri).can_read and path_allowed(candidate.uri)
+
             for key in ("modified", "staged", "untracked"):
-                result[key] = [name.removeprefix(prefix) for name in result[key]
-                               if self.scope.resolve_access(root.joinpath(name.removeprefix(prefix)).uri).can_read]
+                filtered = []
+                for raw_dest, raw_source in result[key]:
+                    if not raw_dest or (prefix and not raw_dest.startswith(prefix)):
+                        continue
+                    display_dest = raw_dest.removeprefix(prefix)
+                    if not readable(toplevel.joinpath(raw_dest)) or not readable(root.joinpath(display_dest)):
+                        continue
+                    if raw_source is not None and not readable(toplevel.joinpath(raw_source)):
+                        continue
+                    filtered.append(display_dest)
+                result[key] = filtered
             return {"is_git_repo": True, **result, **self.identity()}
         if operation == "diff":
             target = await self.allowed(file) if file else root
