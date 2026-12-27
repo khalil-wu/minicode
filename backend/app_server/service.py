@@ -144,7 +144,7 @@ from .turn_bridge import (
 )
 
 _THREAD_OCCURRENCES_DEFAULT_LIMIT = 50
-_THREAD_OCCURRENCES_MAX_LIMIT = 200
+_THREAD_OCCURRENCES_MAX_LIMIT = 250
 _FORBIDDEN_CONFIG_KEY_SEGMENTS = frozenset({"__proto__", "prototype", "constructor"})
 
 
@@ -5013,7 +5013,13 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
     def _cancel_idle_unload(self, tid: str) -> None:
         task = self._idle_unloads.pop(tid, None)
-        if task is not None and task is not asyncio.current_task():
+        if task is None or task.done():
+            return
+        try:
+            current = asyncio.current_task()
+        except RuntimeError:
+            current = None
+        if task is not current and not task.get_loop().is_closed():
             task.cancel()
 
     def _thread_has_active_realtime(self, tid: str) -> bool:
@@ -5038,17 +5044,20 @@ class AppServerService(AppServerExtendedHandlersMixin):
             return
         delay = self._loaded_threads[tid]
 
+        task: asyncio.Task[None] | None = None
+
         async def wait_for_idle() -> None:
             try:
                 await asyncio.sleep(delay)
                 async with self._thread_persistence_lock(tid):
-                    if self._idle_unloads.get(tid) is asyncio.current_task():
+                    if task is not None and self._idle_unloads.get(tid) is task:
                         await self._unload_idle_thread(tid)
             finally:
-                if self._idle_unloads.get(tid) is asyncio.current_task():
-                    self._idle_unloads.pop(tid)
+                if task is not None and self._idle_unloads.get(tid) is task:
+                    self._idle_unloads.pop(tid, None)
 
-        self._idle_unloads[tid] = asyncio.create_task(wait_for_idle())
+        task = asyncio.create_task(wait_for_idle())
+        self._idle_unloads[tid] = task
 
     async def _release_ephemeral_thread(self, tid: str) -> None:
         if self.repository.is_live_ephemeral(tid):
@@ -8621,11 +8630,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
             except Exception:
                 logger.debug("AppServer post-turn dispatch failed for thread %s", tid, exc_info=True)
             finally:
-                current_task = asyncio.current_task()
-                if self._post_turn_dispatch_tasks.get(tid) is current_task:
+                if dispatch_task is not None and self._post_turn_dispatch_tasks.get(tid) is dispatch_task:
                     self._post_turn_dispatch_tasks.pop(tid, None)
 
-        self._post_turn_dispatch_tasks[tid] = loop.create_task(_dispatch())
+        dispatch_task: asyncio.Task[None] | None = None
+        dispatch_task = loop.create_task(_dispatch())
+        self._post_turn_dispatch_tasks[tid] = dispatch_task
 
     async def handle_thread_goal_set(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         tid = str(params.get("threadId") or "").strip()
@@ -11802,14 +11812,19 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if not isinstance(raw_force, bool):
             raise JsonRpcError(INVALID_PARAMS, "forceRefetch must be a boolean")
         start = _parse_offset_cursor(params.get("cursor"))
-        limit = _parse_page_limit(params.get("limit"), default=50, maximum=200)
+        raw_limit = params.get("limit")
+        if raw_limit is not None and (isinstance(raw_limit, bool) or not isinstance(raw_limit, int) or raw_limit < 0):
+            raise JsonRpcError(INVALID_PARAMS, f"Invalid limit: {raw_limit!r}")
         snap, _stack, _cwd = await self._resolve_apps_snapshot(params, force_refresh=raw_force)
         serialized = [self._serialize_app_info(item) for item in snap.get("apps", ())]
         if raw_force or getattr(self, "_last_app_list_fingerprint", None) is not None:
             await self._broadcast_app_list_updated(serialized, trigger_session=_session, force=raw_force)
         else:
             self._last_app_list_fingerprint = json.dumps(serialized, sort_keys=True, ensure_ascii=False)
-        page, next_cursor = _paginate_slice(serialized, start=start, limit=limit)
+        if start > len(serialized):
+            raise JsonRpcError(INVALID_REQUEST, f"cursor {start} exceeds total apps {len(serialized)}")
+        effective_limit = max(1, len(serialized) if raw_limit is None else raw_limit)
+        page, next_cursor = _paginate_slice(serialized, start=start, limit=effective_limit)
         return {
             "data": page,
             "nextCursor": next_cursor,
@@ -14972,7 +14987,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         tid = await self._require_existing_thread(params, persisted_for="queued submissions")
         await self._merge_shared_durable_queue_for_thread_async(tid)
         start = _parse_offset_cursor(params.get("cursor"))
-        limit = _parse_ext_limit(params.get("limit"), default=50, maximum=200)
+        limit = _parse_ext_limit(params.get("limit"), default=25, maximum=100, clamp_zero=True)
         all_items = copy.deepcopy(self._queued_messages.get(tid, []))
         page, next_cursor = _paginate_slice(all_items, start=start, limit=limit)
         return {
@@ -15121,7 +15136,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         has_path = "path" in params and raw_path is not None
         has_name = "name" in params and raw_name is not None
         if has_path == has_name:
-            raise JsonRpcError(INVALID_PARAMS, "Specify exactly one of path or name")
+            raise JsonRpcError(INVALID_PARAMS, "skills/config/write requires exactly one of path or name")
 
         enabled = params.get("enabled")
         if not isinstance(enabled, bool):
