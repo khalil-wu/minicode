@@ -54,8 +54,12 @@ it("keeps the full 1px subtle viewer outline in light mode even on a high-densit
     const capsule = container.querySelector(".mc-new-tab-search-field")!;
     expect(getComputedStyle(capsule).boxShadow).toBe("var(--codex-shadow-viewer-surface)");
     expect(getComputedStyle(capsule).getPropertyValue("--codex-shadow-viewer-surface").trim().replace(/\s*,\s*/g, ", ")).toBe("0 0 0 1px var(--codex-border-subtle), var(--codex-shadow-card)");
+    // Self-matching controlSurface: ancestor data-theme="dark" must not trigger the dark override directly in jsdom.
     container.firstElementChild!.setAttribute("data-theme", "dark");
+    expect(getComputedStyle(capsule).boxShadow).toBe("var(--codex-shadow-viewer-surface)");
+    capsule.setAttribute("data-theme", "dark");
     expect(getComputedStyle(capsule).boxShadow).toBe("0 0 0 var(--hairline-width) var(--codex-border-default), var(--codex-shadow-xl-spread)");
+    capsule.removeAttribute("data-theme");
     container.firstElementChild!.removeAttribute("data-theme");
     expect(getComputedStyle(capsule).boxShadow).toBe("var(--codex-shadow-viewer-surface)");
     const nestedDark = document.createElement("div");
@@ -68,6 +72,8 @@ it("keeps the full 1px subtle viewer outline in light mode even on a high-densit
     nestedDark.appendChild(nestedLight);
     document.body.appendChild(nestedDark);
     try {
+      expect(getComputedStyle(nestedCapsule).boxShadow).toBe("var(--codex-shadow-viewer-surface)");
+      nestedCapsule.setAttribute("data-theme", "light");
       expect(getComputedStyle(nestedCapsule).boxShadow).toBe("var(--codex-shadow-viewer-surface)");
     } finally {
       nestedDark.remove();
