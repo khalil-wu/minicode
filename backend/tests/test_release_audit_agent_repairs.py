@@ -734,7 +734,7 @@ async def test_stop_of_local_run_without_client_id_before_runner_first_step(sess
 
 @pytest.mark.asyncio
 async def test_stop_signals_execution_and_keeps_loop_responsive_during_real_foreign_file_lock(session, tmp_path):
-    from backend.atomic_io import _MUTATION_LOCK_ROOT, canonical_file_path_key
+    from backend.atomic_io import _mutation_lock_root, canonical_file_path_key
     import hashlib
     queue = session.run_manager.durable_client_commands
     original = command()
@@ -742,7 +742,7 @@ async def test_stop_signals_execution_and_keeps_loop_responsive_during_real_fore
     queue.persist_client_command(original)
     lockname = hashlib.sha256(canonical_file_path_key(queue.path).encode('utf-8')).hexdigest() + '.lock'
     child_source = "from filelock import FileLock; import sys; lock=FileLock(sys.argv[1]); lock.acquire(); print('LOCKED', flush=True); sys.stdin.readline(); lock.release()"
-    process = subprocess.Popen([sys.executable, '-u', '-c', child_source, str(_MUTATION_LOCK_ROOT / lockname)],
+    process = subprocess.Popen([sys.executable, '-u', '-c', child_source, str(_mutation_lock_root() / lockname)],
         cwd=tmp_path, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     stopping = None
     worker = None
