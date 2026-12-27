@@ -1134,4 +1134,38 @@ describe("SessionRow hydration status", () => {
     await act(async () => { await Promise.resolve(); });
     expect(document.activeElement).toBe(trapBtn);
   });
+
+  it("ignores IME composing ContextMenu and Shift+F10 events via isImeComposingEvent", () => {
+    const onSetMenuFor = vi.fn();
+    render(
+      <SessionRow
+        conversation={{ id: "ctx-ime", title: "Context IME", updatedAt: "today", workspaceRoot: "/repo" }}
+        sessionStatus="idle"
+        active={false}
+        menuOpen={false}
+        renaming={false}
+        renameValue=""
+        waitingLabel={null}
+        {...callbacks}
+        onSetMenuFor={onSetMenuFor}
+      />,
+    );
+    const button = screen.getByRole("button", { name: "Context IME" });
+    button.focus();
+
+    fireEvent.keyDown(button, { key: "ContextMenu", isComposing: true });
+    fireEvent.keyDown(button, { key: "ContextMenu", keyCode: 229 });
+    fireEvent.keyDown(button, { key: "F10", shiftKey: true, isComposing: true });
+    fireEvent.keyDown(button, { key: "F10", shiftKey: true, keyCode: 229 });
+    fireEvent.keyDown(button, { key: "Process", shiftKey: true });
+    const processNativeCtx = new KeyboardEvent("keydown", { key: "Process", bubbles: true, cancelable: true });
+    Object.defineProperty(processNativeCtx, "keyCode", { value: 93 });
+    act(() => { button.dispatchEvent(processNativeCtx); });
+    expect(onSetMenuFor).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(button, { key: "ContextMenu" });
+    expect(onSetMenuFor).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(button, { key: "F10", shiftKey: true });
+    expect(onSetMenuFor).toHaveBeenCalledTimes(2);
+  });
 });

@@ -948,13 +948,24 @@ describe("SidebarLeft session status", () => {
     const trigger = screen.getByRole("button", { name: "切换工作模式" });
     fireEvent.click(trigger);
     const current = document.activeElement!;
-    fireEvent.keyDown(current, { key: "Escape", isComposing: true });
-    fireEvent.keyDown(current, { key: "ArrowDown", keyCode: 229 });
-    expect(screen.getByRole("menu", { name: "工作模式" })).toBeTruthy();
-    expect(document.activeElement).toBe(current);
     const outside = vi.fn();
     document.addEventListener("keydown", outside);
     try {
+      fireEvent.keyDown(current, { key: "Escape", isComposing: true });
+      fireEvent.keyDown(current, { key: "Escape", keyCode: 229 });
+      expect(outside).not.toHaveBeenCalled();
+      fireEvent.keyDown(current, { key: "Process" });
+      fireEvent.keyDown(current, { key: "ArrowDown", keyCode: 229 });
+      expect(screen.getByRole("menu", { name: "工作模式" })).toBeTruthy();
+      expect(document.activeElement).toBe(current);
+
+      const preventedEsc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+      preventedEsc.preventDefault();
+      act(() => { current.dispatchEvent(preventedEsc); });
+      expect(screen.getByRole("menu", { name: "工作模式" })).toBeTruthy();
+      expect(document.activeElement).toBe(current);
+
+      outside.mockClear();
       fireEvent.keyDown(current, { key: "Escape" });
       expect(screen.queryByRole("menu", { name: "工作模式" })).toBeNull();
       expect(document.activeElement).toBe(trigger);

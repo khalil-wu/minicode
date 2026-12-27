@@ -2,6 +2,7 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useFocusTrap } from "../hooks/useFocusTrap";
 import type { WorkspaceTreeNode } from "../protocol/workspace";
 
 vi.hoisted(() => {
@@ -515,11 +516,18 @@ describe("FileTree directory request ownership", () => {
     expect(gamma.getAttribute("data-multi-selected")).toBe("true");
     expect(screen.getByText("已选择 3 项")).toBeTruthy();
 
-    // Escape clears multi-selection
-    act(() => gamma.focus());
-    fireEvent.keyDown(gamma, { key: "Escape" });
-    expect(screen.queryByText(/已选择/)).toBeNull();
-    expect(alpha.getAttribute("data-multi-selected")).toBeNull();
+    // Escape clears multi-selection and stops propagation
+    const outerKeyDown = vi.fn();
+    document.addEventListener("keydown", outerKeyDown);
+    try {
+      act(() => gamma.focus());
+      fireEvent.keyDown(gamma, { key: "Escape" });
+      expect(outerKeyDown).not.toHaveBeenCalled();
+      expect(screen.queryByText(/已选择/)).toBeNull();
+      expect(alpha.getAttribute("data-multi-selected")).toBeNull();
+    } finally {
+      document.removeEventListener("keydown", outerKeyDown);
+    }
 
     // Right-clicking an unselected item collapses multi-selection to single-item menu
     fireEvent.click(alpha, { metaKey: true });
@@ -587,6 +595,70 @@ describe("FileTree directory request ownership", () => {
     fireEvent.keyDown(findInput, { key: "Escape" });
     expect(screen.queryByRole("textbox", { name: "搜索工作区文件" })).toBeNull();
     await waitFor(() => expect(document.activeElement?.getAttribute("role")).toBe("treeitem"));
+  });
+
+  it("does not steal focus into findInput on rAF when a focus trap is active (keyboard and toolbar)", async () => {
+    mocks.listWorkspaceTree.mockResolvedValue({
+      name: "workspace-a",
+      path: ".",
+      is_dir: true,
+      children: [{ name: "README.md", path: "README.md", is_dir: false }],
+    });
+    function TrapOverlay() {
+      const ref = useFocusTrap<HTMLDivElement>(true);
+      return (
+        <div ref={ref} role="dialog" aria-modal="true" aria-label="Trap">
+          <button type="button">Trap button</button>
+        </div>
+      );
+    }
+    const rafCallbacks: FrameRequestCallback[] = [];
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    });
+    const cancelSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+    try {
+      const { rerender } = render(<FileTree />);
+      const readmeRow = await screen.findByRole("treeitem", { name: /README\.md/ });
+      // Path 1: keyboard '/' in navigateTree queues rAF, then focus trap activates before rAF runs
+      act(() => readmeRow.focus());
+      fireEvent.keyDown(readmeRow, { key: "/" });
+      rerender(<>
+        <FileTree />
+        <TrapOverlay />
+      </>);
+      const trapBtn1 = screen.getByRole("button", { name: "Trap button" });
+      act(() => trapBtn1.focus());
+      act(() => {
+        const pending = rafCallbacks.splice(0);
+        for (const cb of pending) cb(performance.now());
+      });
+      expect(document.activeElement).toBe(trapBtn1);
+
+      // Reset find open state and unmount trap
+      rerender(<FileTree />);
+      const findBtn = screen.getByRole("button", { name: "在树中查找文件" });
+      fireEvent.click(findBtn); // closes find widget
+      act(() => { rafCallbacks.splice(0); });
+
+      // Path 2: toolbar openTreeFind queues rAF, then focus trap activates before rAF runs
+      fireEvent.click(findBtn); // reopens find widget via openTreeFind
+      rerender(<>
+        <FileTree />
+        <TrapOverlay />
+      </>);
+      const trapBtn2 = screen.getByRole("button", { name: "Trap button" });
+      act(() => trapBtn2.focus());
+      act(() => {
+        const pending = rafCallbacks.splice(0);
+        for (const cb of pending) cb(performance.now());
+      });
+      expect(document.activeElement).toBe(trapBtn2);
+    } finally {
+      rafSpy.mockRestore();
+      cancelSpy.mockRestore();
+    }
   });
 
   it("W10FW2-08: renders unified 5-view Code Activity Bar with inline Source Control, Testing, and Settings gear", async () => {

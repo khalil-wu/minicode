@@ -539,7 +539,7 @@ const SessionRowComponent = ({
         openMenu(target, { x: event.clientX, y: event.clientY }, true);
       }}
       onKeyDown={event => {
-        if (renaming || deleting || event.nativeEvent.isComposing || event.keyCode === 229
+        if (renaming || deleting || isImeComposingEvent(event)
           || !(event.key === "ContextMenu" || event.key === "F10" && event.shiftKey)) return;
         const target = event.currentTarget.querySelector<HTMLButtonElement>(":scope > button")!;
         // nJ1j.ar opens at the row's bottom left only from its navigation target.

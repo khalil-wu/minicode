@@ -410,7 +410,11 @@ const AgentDetail = ({
       aria-label={t("子智能体任务详情：{name}", { name: title })}
       data-search-active={searchOpen || undefined}
       onKeyDown={(event) => {
-        if (isImeComposingEvent(event)) return;
+        if (isImeComposingEvent(event)) {
+          if (event.key === "Escape") event.stopPropagation();
+          return;
+        }
+        if (event.defaultPrevented) return;
         if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "f") {
           event.preventDefault();
           event.stopPropagation();

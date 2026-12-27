@@ -123,6 +123,58 @@ it("consumes pending menu activation and navigation without submitting, recallin
   expect(wire.pin).toHaveBeenCalledExactlyOnceWith("background-A");
 });
 
+it("ignores IME composing and already-prevented keys while pending and stops composing Escape propagation", async () => {
+  render(<Harness />);
+  const composer = screen.getByRole("textbox", { name: "Kept composer" });
+  composer.focus();
+  const trigger = screen.getByRole("button", { name: "Open background-A" });
+  fireEvent.click(trigger);
+  await waitFor(() => expect(wire.request).toHaveBeenCalledOnce());
+
+  const bubbleListener = vi.fn();
+  document.addEventListener("keydown", bubbleListener);
+  try {
+    const composingEsc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    Object.defineProperty(composingEsc, "isComposing", { value: true });
+    act(() => { composer.dispatchEvent(composingEsc); });
+    expect(composingEsc.defaultPrevented).toBe(false);
+    expect(bubbleListener).not.toHaveBeenCalled();
+    expect(wire.closed).not.toHaveBeenCalled();
+
+    const keyCode229Esc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    Object.defineProperty(keyCode229Esc, "keyCode", { value: 229 });
+    act(() => { composer.dispatchEvent(keyCode229Esc); });
+    expect(keyCode229Esc.defaultPrevented).toBe(false);
+    expect(bubbleListener).not.toHaveBeenCalled();
+    expect(wire.closed).not.toHaveBeenCalled();
+
+    const processKey = new KeyboardEvent("keydown", { key: "Process", bubbles: true, cancelable: true });
+    act(() => { composer.dispatchEvent(processKey); });
+    expect(processKey.defaultPrevented).toBe(false);
+    expect(wire.closed).not.toHaveBeenCalled();
+
+    const preventCapture = (event: KeyboardEvent) => {
+      if (event.key === "Escape") event.preventDefault();
+    };
+    // Window capture runs before document capture registered by watchMenuPreparation.
+    window.addEventListener("keydown", preventCapture, { capture: true });
+    try {
+      const preventedEsc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+      act(() => { composer.dispatchEvent(preventedEsc); });
+      expect(preventedEsc.defaultPrevented).toBe(true);
+      expect(wire.closed).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("keydown", preventCapture, { capture: true });
+    }
+
+    fireEvent.keyDown(composer, { key: "Escape" });
+    expect(wire.closed).toHaveBeenCalledExactlyOnceWith("background-A");
+    expect(document.activeElement).toBe(trigger);
+  } finally {
+    document.removeEventListener("keydown", bubbleListener);
+  }
+});
+
 it("lets Tab leave a pending menu naturally and keeps the new focus after the module resolves", async () => {
   render(<Harness />); const trigger = screen.getByRole("button", { name: "Open background-A" }); trigger.focus(); fireEvent.click(trigger);
   await waitFor(() => expect(wire.request).toHaveBeenCalledOnce());

@@ -72,7 +72,11 @@ export function SidebarModeMenu({ menu, mode, onClose, onRestoreFocus, onSelect 
   }, [menu, onClose]);
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (isImeComposingEvent(event)) return;
+    if (isImeComposingEvent(event)) {
+      if (event.key === "Escape") event.stopPropagation();
+      return;
+    }
+    if (event.defaultPrevented) return;
     if (event.key === "Escape" || event.key === "Tab") {
       event.preventDefault();
       event.stopPropagation();

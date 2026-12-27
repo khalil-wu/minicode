@@ -1770,6 +1770,60 @@ describe("SubagentsTab", () => {
         vi.useRealTimers();
       }
     });
+
+    it("guards detail search Escape/Ctrl+F against IME composition, propagation, and defaultPrevented", async () => {
+      useAppStore.setState({
+        conversationId: "conv-search-ime",
+        workingDirectory: "/workspace-search",
+        focusedSubagentId: "worker-search-1",
+        subagents: [{
+          id: "worker-search-1",
+          role: "worker",
+          status: "running",
+          displayName: "Search worker",
+          objective: "Inspect IME escape behavior",
+        }],
+      });
+
+      const parentKeyDown = vi.fn();
+      const view = render(
+        <div onKeyDown={parentKeyDown}>
+          <SubagentsTab />
+        </div>,
+      );
+      const detail = view.container.querySelector<HTMLElement>(".subagents-detail")!;
+      expect(detail).toBeTruthy();
+
+      // Already-prevented Ctrl+F must not open search
+      const preventedFind = new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true });
+      preventedFind.preventDefault();
+      act(() => { detail.dispatchEvent(preventedFind); });
+      expect(detail.getAttribute("data-search-active")).toBeNull();
+
+      // Normal Ctrl+F opens search
+      fireEvent.keyDown(detail, { key: "f", ctrlKey: true });
+      await waitFor(() => expect(detail.getAttribute("data-search-active")).toBe("true"));
+
+      // Composing Escape stops propagation and keeps search open
+      parentKeyDown.mockClear();
+      fireEvent.keyDown(detail, { key: "Escape", isComposing: true });
+      fireEvent.keyDown(detail, { key: "Escape", keyCode: 229 });
+      expect(parentKeyDown).not.toHaveBeenCalled();
+      fireEvent.keyDown(detail, { key: "Process" });
+      expect(detail.getAttribute("data-search-active")).toBe("true");
+
+      // Already-prevented Escape must not close search
+      const preventedEsc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+      preventedEsc.preventDefault();
+      act(() => { detail.dispatchEvent(preventedEsc); });
+      expect(detail.getAttribute("data-search-active")).toBe("true");
+
+      // Normal Escape closes search and stops propagation
+      parentKeyDown.mockClear();
+      fireEvent.keyDown(detail, { key: "Escape" });
+      expect(parentKeyDown).not.toHaveBeenCalled();
+      expect(detail.getAttribute("data-search-active")).toBeNull();
+    });
   });
 
 });
