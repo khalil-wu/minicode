@@ -13,14 +13,14 @@
 .mc-file-viewer-toolbar { display:flex; align-items:center; gap:4px; flex-shrink:0; min-width:0; }
 .mc-file-viewer-toolbar > .mc-tip > button { display:inline-flex; align-items:center; gap:5px; padding:5px; border:0; background:transparent; border-radius:6px; color:var(--text-secondary); font:inherit; font-size:var(--text-sm); white-space:nowrap; }
 .mc-file-viewer-toolbar > .mc-tip > button:hover,.mc-file-viewer-toolbar > .mc-tip > button[aria-pressed=true] { color:var(--text-primary); background:var(--surface-hover); }
-.mc-file-viewer-open { display:inline-flex; align-items:center; border:1px solid var(--border-subtle); border-radius:var(--radius-sm); overflow:hidden; }
+.mc-file-viewer-open { display:inline-flex; align-items:center; border:1px solid var(--codex-border-default, var(--border-subtle)); border-radius:var(--radius-sm); overflow:hidden; }
 .mc-file-viewer-open > .mc-tip > button { display:inline-flex; align-items:center; gap:5px; min-height:27px; padding:4px 6px; border:0; background:transparent; color:var(--text-primary); font:inherit; font-size:var(--text-sm); white-space:nowrap; }
 .mc-file-viewer-open > .mc-tip > button:hover { background:var(--surface-hover); }
 .mc-file-viewer-open > .mc-tip + .mc-tip > button { padding-left:3px; }
 .mc-file-viewer-markdown { padding:20px; }
 .mc-file-viewer[data-compact-markdown] .mc-file-viewer-markdown { padding:7px 16px 12px; }
 .mc-file-viewer-content { flex:1; min-width:0; min-height:0; overflow:auto; position:relative; }
-.mc-file-viewer-find { display:flex; align-items:center; gap:4px; padding:6px 12px; border-top:1px solid var(--border-subtle); flex-shrink:0; }
+.mc-file-viewer-find { display:flex; align-items:center; gap:4px; padding:6px 12px; border-top:1px solid var(--codex-border-subtle, var(--border-subtle)); flex-shrink:0; }
 .mc-file-viewer-find input { flex:1; min-width:0; border:0; outline:0; background:transparent; color:var(--text-primary); font:inherit; font-size:var(--text-sm); }
 .mc-file-viewer-find button { display:flex; padding:3px; border:0; border-radius:4px; background:transparent; color:var(--text-secondary); }
 .mc-file-viewer-find span { color:var(--text-muted); font-size:var(--text-xs); }
@@ -28,33 +28,33 @@
 .mc-file-viewer-media { display:block; width:100%; height:100%; min-height:240px; border:0; object-fit:contain; }
 
 /* W11UI-23: Change stepper, Go to Line, CSV table preview, and LSP references panel */
-.mc-file-viewer-change-nav { display:inline-flex; align-items:center; gap:2px; padding:0 4px; border:1px solid var(--border-subtle); border-radius:var(--radius-sm); background:var(--surface-soft); }
+.mc-file-viewer-change-nav { display:inline-flex; align-items:center; gap:2px; padding:0 4px; border:1px solid var(--codex-border-default, var(--border-subtle)); border-radius:var(--radius-sm); background:var(--surface-soft); }
 .mc-file-viewer-change-nav button { display:inline-flex; align-items:center; justify-content:center; width:22px; height:22px; padding:0; border:0; border-radius:4px; background:transparent; color:var(--text-secondary); cursor:pointer; }
 .mc-file-viewer-change-nav button:hover, .mc-file-viewer-change-nav button[aria-pressed="true"] { background:var(--surface-hover); color:var(--text-primary); }
 .mc-file-viewer-change-count { font-size:11px; color:var(--text-muted); padding:0 4px; font-variant-numeric:tabular-nums; }
 .mc-file-viewer-line[data-jump-target="true"] { background:color-mix(in srgb, var(--accent-primary) 12%, transparent); }
 
-.mc-file-viewer-goto { display:flex; align-items:center; gap:8px; padding:6px 12px; border-top:1px solid var(--border-subtle); background:var(--surface-soft); font-size:var(--text-xs); color:var(--text-secondary); }
-.mc-file-viewer-goto input { width:100px; height:24px; padding:0 8px; border:1px solid var(--border-subtle); border-radius:var(--radius-sm); background:var(--surface-base); color:var(--text-primary); font-family:var(--font-mono); font-size:var(--text-xs); }
-.mc-file-viewer-goto button { height:24px; padding:0 8px; border:1px solid var(--border-subtle); border-radius:var(--radius-sm); background:var(--surface-raised); color:var(--text-primary); font-size:var(--text-xs); cursor:pointer; }
+.mc-file-viewer-goto { display:flex; align-items:center; gap:8px; padding:6px 12px; border-top:1px solid var(--codex-border-subtle, var(--border-subtle)); background:var(--surface-soft); font-size:var(--text-xs); color:var(--text-secondary); }
+.mc-file-viewer-goto input { width:100px; height:24px; padding:0 8px; border:1px solid var(--codex-border-default, var(--border-subtle)); border-radius:var(--radius-sm); background:var(--surface-base); color:var(--text-primary); font-family:var(--font-mono); font-size:var(--text-xs); }
+.mc-file-viewer-goto button { height:24px; padding:0 8px; border:1px solid var(--codex-border-default, var(--border-subtle)); border-radius:var(--radius-sm); background:var(--surface-raised); color:var(--text-primary); font-size:var(--text-xs); cursor:pointer; }
 
 .mc-file-viewer-csv { display:flex; flex-direction:column; height:100%; min-height:0; }
-.mc-file-viewer-csv-bar { display:flex; align-items:center; gap:8px; padding:8px 12px; border-bottom:1px solid var(--border-subtle); background:var(--surface-soft); }
-.mc-file-viewer-csv-filter { flex:1 1 180px; display:flex; align-items:center; gap:6px; padding:0 8px; height:26px; border:1px solid var(--border-subtle); border-radius:var(--radius-sm); background:var(--surface-base); color:var(--text-muted); }
+.mc-file-viewer-csv-bar { display:flex; align-items:center; gap:8px; padding:8px 12px; border-bottom:1px solid var(--codex-border-subtle, var(--border-subtle)); background:var(--surface-soft); }
+.mc-file-viewer-csv-filter { flex:1 1 180px; display:flex; align-items:center; gap:6px; padding:0 8px; height:26px; border:1px solid var(--codex-border-default, var(--border-subtle)); border-radius:var(--radius-sm); background:var(--surface-base); color:var(--text-muted); }
 .mc-file-viewer-csv-filter input { flex:1; min-width:0; border:0; outline:0; background:transparent; color:var(--text-primary); font-size:var(--text-xs); }
 .mc-file-viewer-csv-filter button { border:0; background:transparent; color:var(--text-muted); cursor:pointer; padding:0; display:inline-flex; }
 .mc-file-viewer-csv-meta { font-size:var(--text-xs); color:var(--text-muted); white-space:nowrap; }
-.mc-file-viewer-csv-toggle { height:26px; padding:0 10px; border:1px solid var(--border-subtle); border-radius:var(--radius-sm); background:var(--surface-raised); color:var(--text-secondary); font-size:var(--text-xs); cursor:pointer; }
+.mc-file-viewer-csv-toggle { height:26px; padding:0 10px; border:1px solid var(--codex-border-default, var(--border-subtle)); border-radius:var(--radius-sm); background:var(--surface-raised); color:var(--text-secondary); font-size:var(--text-xs); cursor:pointer; }
 .mc-file-viewer-csv-toggle:hover { background:var(--surface-hover); color:var(--text-primary); }
 .mc-file-viewer-csv-scroll { flex:1; overflow:auto; }
 .mc-file-viewer-csv-table { width:100%; border-collapse:collapse; font-size:var(--text-xs); }
-.mc-file-viewer-csv-table th, .mc-file-viewer-csv-table td { padding:6px 10px; border-bottom:1px solid var(--border-subtle); border-right:1px solid var(--border-subtle); text-align:left; white-space:nowrap; max-width:320px; overflow:hidden; text-overflow:ellipsis; }
+.mc-file-viewer-csv-table th, .mc-file-viewer-csv-table td { padding:6px 10px; border-bottom:1px solid var(--codex-border-subtle, var(--border-subtle)); border-right:1px solid var(--codex-border-subtle, var(--border-subtle)); text-align:left; white-space:nowrap; max-width:320px; overflow:hidden; text-overflow:ellipsis; }
 .mc-file-viewer-csv-table th { position:sticky; top:0; background:var(--surface-soft); font-weight:var(--fw-semibold, 600); color:var(--text-primary); z-index:1; }
 .mc-file-viewer-csv-rownum { width:44px; color:var(--text-muted); text-align:right; font-variant-numeric:tabular-nums; }
 .mc-file-viewer-csv-sort-btn { display:inline-flex; align-items:center; gap:4px; border:0; background:transparent; color:inherit; font:inherit; cursor:pointer; padding:0; }
 .mc-file-viewer-csv-empty { text-align:center; padding:18px; color:var(--text-muted); }
 
-.mc-file-viewer-lsp-status { display:inline-flex; align-items:center; gap:5px; height:22px; padding:0 8px; border:1px solid var(--border-subtle); border-radius:var(--radius-full); background:var(--surface-soft); color:var(--text-secondary); font-size:11px; white-space:nowrap; }
+.mc-file-viewer-lsp-status { display:inline-flex; align-items:center; gap:5px; height:22px; padding:0 8px; border:1px solid var(--codex-border-default, var(--border-subtle)); border-radius:var(--radius-full); background:var(--surface-soft); color:var(--text-secondary); font-size:11px; white-space:nowrap; }
 .mc-file-viewer-lsp-dot { width:6px; height:6px; border-radius:9999px; background:var(--text-muted); flex:none; }
 .mc-file-viewer-lsp-status[data-lsp-status="ready"] .mc-file-viewer-lsp-dot { background:var(--state-success, #16a34a); }
 .mc-file-viewer-lsp-status[data-lsp-status="indexing"] .mc-file-viewer-lsp-dot { background:var(--state-warning, #d97706); }

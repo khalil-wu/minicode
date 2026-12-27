@@ -16,7 +16,8 @@
   border: 0;
   border-radius: var(--radius-full, 9999px);
   background: linear-gradient(var(--viewer-control-bg), var(--viewer-control-bg));
-  box-shadow: 0 0 0 1px rgb(from var(--codex-base-ink) r g b / .049), var(--codex-shadow-card);
+  /* 900f986371e1.css .controlSurface-VUAmap + a22ebfba2edf.css --shadow-viewer-surface. */
+  box-shadow: var(--codex-shadow-viewer-surface);
   color: var(--text-primary);
   font: inherit;
   font-size: var(--text-sm);
@@ -25,7 +26,10 @@
   user-select: none;
   cursor: var(--cursor-interaction, pointer);
 }
-:is(.mc-file-view-mode, .mc-file-view-mode-group button):not(:where([data-minicode-window-type="browser"] *)) { backdrop-filter: blur(24px); }
+:is(.mc-file-view-mode, .mc-file-view-mode-group button):not(:where([data-minicode-window-type="browser"] *)) {
+  -webkit-backdrop-filter: blur(24px);
+  backdrop-filter: blur(24px);
+}
 :where([data-theme="dark"]) .mc-file-view-mode {
   box-shadow: 0 0 0 .5px var(--codex-border-default), var(--codex-model-picker-overlay-shadow);
 }
@@ -73,7 +77,8 @@
   color: var(--text-primary);
 }
 .mc-file-view-mode-group::before {
-  --viewer-control-bg: var(--color-background-viewer-control, light-dark(color-mix(in oklab, white 70%, transparent), var(--codex-surface-elevated-secondary)));
+  /* a22ebfba2edf.css --color-background-viewer-control + 900f986371e1.css .group-lJOwIE:before. */
+  --viewer-control-bg: var(--color-background-viewer-control, light-dark(var(--codex-background-control), var(--codex-surface-elevated-secondary)));
   content: "";
   position: absolute;
   inset: 0;
@@ -81,7 +86,7 @@
   pointer-events: none;
   border-radius: inherit;
   background: linear-gradient(var(--viewer-control-bg), var(--viewer-control-bg));
-  box-shadow: 0 0 0 1px light-dark(color-mix(in oklab, var(--codex-base-ink) 5%, transparent), color-mix(in oklab, var(--codex-base-ink) 4%, transparent)), var(--codex-shadow-card);
+  box-shadow: var(--codex-shadow-viewer-surface);
 }
 .mc-file-view-mode-group button {
   height: var(--viewer-group-button-height);
