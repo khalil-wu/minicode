@@ -154,6 +154,12 @@ class AppServerExtendedHandlersMixin:
         from backend.app_server import service as _svc
 
         cwd = str(getattr(summary, "execution_cwd", "") or getattr(summary, "workspace_root", "") or self.default_workspace)
+        raw_cli_version = getattr(summary, "cli_version", None)
+        cli_version = (
+            raw_cli_version
+            if isinstance(raw_cli_version, str) and raw_cli_version
+            else _svc._APP_SERVER_CLI_VERSION
+        )
         return {
             "summary": {
                 "conversationId": str(summary.id),
@@ -163,7 +169,7 @@ class AppServerExtendedHandlersMixin:
                 "updatedAt": summary_time(summary.updated_at),
                 "modelProvider": provider,
                 "cwd": cwd,
-                "cliVersion": "0.1.0",
+                "cliVersion": cli_version,
                 "source": session_source(summary, self.repository.get_conversation_summary, v1=True),
                 "gitInfo": _svc._serialize_git_info(summary),
             }

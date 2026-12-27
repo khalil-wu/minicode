@@ -2065,52 +2065,70 @@ def _has_raw_turn_input(raw_input: Any) -> bool:
     return bool(raw_input)
 
 
+def _serde_unexpected_kind(value: Any) -> str:
+    """Format a Python value to match serde's `Unexpected` Display text."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return f"boolean `{str(value).lower()}`"
+    if isinstance(value, int):
+        return f"integer `{value}`"
+    if isinstance(value, float):
+        return f"floating point `{value}`"
+    if isinstance(value, str):
+        return f"string {json.dumps(value, ensure_ascii=False)}"
+    if isinstance(value, list):
+        return "sequence"
+    if isinstance(value, Mapping):
+        return "map"
+    return type(value).__name__
+
+
 def validate_and_normalize_tool_output(
     raw_tool_output: Any,
     *,
     has_non_empty_input: bool,
 ) -> dict[str, Any] | None:
-    """Validate `turn/start` `toolOutput` (Codex turn_processor.rs:562-571)."""
+    """Validate `turn/start` `toolOutput` (Codex turn.rs:160-167, message_processor.rs:125, turn_processor.rs:562-571)."""
     if raw_tool_output is None:
         return None
     if not isinstance(raw_tool_output, Mapping):
-        raise ValueError("toolOutput must be an object")
-    if has_non_empty_input:
-        raise ValueError("`toolOutput` cannot be combined with nonempty `input`")
-    # codex-rs app-server-protocol/src/protocol/v2/turn.rs:160-167 (TurnToolOutput.name: String),
-    # message_processor.rs:125 (serde errors -> INVALID_REQUEST), and
-    # turn_processor.rs:568-570, 630 (raw .is_empty() check, preserve name verbatim).
+        raise ValueError(
+            f"Invalid request: invalid type: {_serde_unexpected_kind(raw_tool_output)}, expected struct TurnToolOutput"
+        )
+    # Serde deserialization runs before turn_processor.rs:563 checks !input.is_empty().
+    # codex-rs app-server-protocol/src/protocol/v2/turn.rs:160-167 (TurnToolOutput) &
+    # message_processor.rs:125 (serde errors -> INVALID_REQUEST).
     if "name" not in raw_tool_output:
         raise ValueError("Invalid request: missing field `name`")
     raw_name = raw_tool_output["name"]
-    if raw_name is None:
-        raise ValueError("Invalid request: invalid type: null, expected a string")
     if not isinstance(raw_name, str):
-        if isinstance(raw_name, bool):
-            kind = f"boolean `{str(raw_name).lower()}`"
-        elif isinstance(raw_name, int):
-            kind = f"integer `{raw_name}`"
-        elif isinstance(raw_name, float):
-            kind = f"floating point `{raw_name}`"
-        elif isinstance(raw_name, list):
-            kind = "sequence"
-        elif isinstance(raw_name, Mapping):
-            kind = "map"
-        else:
-            kind = type(raw_name).__name__
-        raise ValueError(f"Invalid request: invalid type: {kind}, expected a string")
+        raise ValueError(
+            f"Invalid request: invalid type: {_serde_unexpected_kind(raw_name)}, expected a string"
+        )
+    raw_ns = raw_tool_output.get("namespace")
+    if raw_ns is not None and not isinstance(raw_ns, str):
+        raise ValueError(
+            f"Invalid request: invalid type: {_serde_unexpected_kind(raw_ns)}, expected a string"
+        )
+    retain = False
+    if "retain" in raw_tool_output:
+        raw_retain = raw_tool_output["retain"]
+        if not isinstance(raw_retain, bool):
+            raise ValueError(
+                f"Invalid request: invalid type: {_serde_unexpected_kind(raw_retain)}, expected a boolean"
+            )
+        retain = raw_retain
+    if has_non_empty_input:
+        raise ValueError("`toolOutput` cannot be combined with nonempty `input`")
+    # codex-rs turn_processor.rs:568-570, 630: raw .is_empty() check (no .trim()),
+    # and preserve tool_output.name verbatim in FunctionCallOutput.
     if raw_name == "":
         raise ValueError("toolOutput.name must be a non-empty string")
     name = raw_name
-    raw_ns = raw_tool_output.get("namespace")
-    if raw_ns is not None and not isinstance(raw_ns, str):
-        raise ValueError("toolOutput.namespace must be a string")
     namespace = raw_ns.strip() if isinstance(raw_ns, str) and raw_ns.strip() else None
     raw_call_id = raw_tool_output.get("callId") if "callId" in raw_tool_output else raw_tool_output.get("call_id")
     call_id = str(raw_call_id).strip() if isinstance(raw_call_id, str) and raw_call_id.strip() else None
-    retain = bool(raw_tool_output.get("retain", False))
-    if "retain" in raw_tool_output and not isinstance(raw_tool_output.get("retain"), bool):
-        raise ValueError("toolOutput.retain must be a boolean")
     output = raw_tool_output.get("output")
     if output is None and "contentItems" in raw_tool_output:
         output = raw_tool_output.get("contentItems")

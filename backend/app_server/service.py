@@ -1061,9 +1061,32 @@ def _build_thread_settings_snapshot(
     }
 
 
-# Matches handle_initialize userAgent version (service.py:5814-5816).
-# NOTE: pyproject.toml currently declares 0.2.4; unifying the two is tracked separately.
+# Matches handle_initialize userAgent version (service.py:5836-5838).
+# Upstream audit: codex-rs thread_processor.rs:6989 and
+# login/src/auth/default_client.rs:156 both read env!("CARGO_PKG_VERSION").
+# pyproject.toml:7 declares 0.2.4, so unifying _APP_SERVER_CLI_VERSION,
+# handle_initialize userAgent, and pyproject.toml is recommended (tracked for Batch 24).
 _APP_SERVER_CLI_VERSION = "0.1.0"
+# codex-rs app-server/src/request_processors/initialize_processor.rs:19.
+_NON_ORIGINATING_CLIENT_NAMES = frozenset({"codex_app_server_daemon", "codex-backend"})
+
+
+def _apply_live_thread_settings(thread: dict[str, Any], live_settings: Mapping[str, Any]) -> None:
+    """Overlay live thread settings onto a serialized Thread.
+
+    Mirrors ``codex-rs/app-server/src/request_processors.rs:622-635``
+    (``apply_live_thread_settings``).
+    """
+    if "environments" in live_settings:
+        thread["environments"] = copy.deepcopy(live_settings["environments"])
+    live_model = live_settings.get("model")
+    if isinstance(live_model, str) and live_model.strip():
+        thread["model"] = live_model
+    if "effort" in live_settings:
+        live_effort = live_settings.get("effort")
+        thread["reasoningEffort"] = (
+            live_effort.strip() if isinstance(live_effort, str) and live_effort.strip() else None
+        )
 
 
 def _serialize_thread(
@@ -3901,6 +3924,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._outgoing = OutgoingMessageQueue()
         self._draining: bool = False
         self._explicit_gateway_oauth: bool = False
+        self._default_originator: str = ""
         from backend.mcp.event_stream import ACTIVATION_TIMEOUT_SECONDS, McpEventStreamManager
 
         self._mcp_event_stream_manager = McpEventStreamManager()
@@ -5808,6 +5832,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
         if explicit_gateway_oauth:
             self._explicit_gateway_oauth = True
+        # codex-rs app-server/src/request_processors/initialize_processor.rs:129,170-185:
+        # set_default_originator only records the first non-excluded clientInfo.name.
+        if client_name not in _NON_ORIGINATING_CLIENT_NAMES and not self._default_originator:
+            self._default_originator = client_name
 
         configure = getattr(_session, "configure_initialize_state", None)
         if callable(configure):
@@ -7341,8 +7369,17 @@ class AppServerService(AppServerExtendedHandlersMixin):
             context_snapshot=initial_snapshot,
             ephemeral=ephemeral is True,
         )
+        dirty = False
         if clean_project_id is not None:
             record.project_id = clean_project_id
+            dirty = True
+        if not record.cli_version:
+            record.cli_version = _APP_SERVER_CLI_VERSION
+            dirty = True
+        if not record.originator and self._default_originator:
+            record.originator = self._default_originator
+            dirty = True
+        if dirty:
             record = await to_thread_cancel_safe(self.repository.save_conversation, record)
         if supplied_history is not None:
             await to_thread_cancel_safe(record_session_metadata, self._store_id(), record)
@@ -8895,12 +8932,50 @@ class AppServerService(AppServerExtendedHandlersMixin):
             return result, read_states, next_cursor, backwards_cursor
 
         data, read_states, next_cursor, backwards_cursor = await to_thread_cancel_safe(_list_filtered)
+        # codex-rs app-server/src/request_processors/thread_processor.rs:2920-2926 &
+        # thread_enrichment.rs:14-90: overlay live status and settings for loaded threads.
+        self._enrich_loaded_threads(data)
         return {
             "data": data,
             "readStates": read_states,
             "nextCursor": next_cursor,
             "backwardsCursor": backwards_cursor,
         }
+
+    def _resolve_loaded_thread_status(
+        self,
+        tid: str,
+        *,
+        active_turn_ids: tuple[str, ...] | set[str] = (),
+    ) -> dict[str, Any]:
+        """Mirror ``codex-rs/app-server/src/thread_status.rs:287-301``."""
+        if tid not in self._loaded_threads:
+            return {"type": "notLoaded"}
+        cached = copy.deepcopy(self._thread_status_cache.get(tid, {"type": "idle"}))
+        if active_turn_ids and cached.get("type") in {"idle", "notLoaded"}:
+            return {"type": "active", "activeFlags": []}
+        return cached
+
+    def _enrich_loaded_threads(self, threads: list[dict[str, Any]]) -> None:
+        """Overlay live status and settings onto listed threads.
+
+        Mirrors ``codex-rs/app-server/src/request_processors/thread_enrichment.rs:14-90``.
+        """
+        store_id = self._store_id()
+        for thread in threads:
+            tid = str(thread.get("id") or "")
+            if not tid:
+                continue
+            status = self._resolve_loaded_thread_status(
+                tid,
+                active_turn_ids=self._active_turn_ids_for(tid),
+            )
+            thread["status"] = status
+            if status.get("type") == "notLoaded":
+                continue
+            owner = self._thread_runtimes.get((store_id, tid))
+            if owner is not None and owner.last_thread_settings is not None:
+                _apply_live_thread_settings(thread, owner.last_thread_settings)
 
     async def _recover_thread_journal(self, tid: str) -> None:
         """Replay unprojected execution-journal facts before exposing cold thread state."""
@@ -8965,16 +9040,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             response["thread"]["threadSource"] = None
         owner = self._thread_runtimes.get((self._store_id(), tid))
         # codex-rs thread_processor.rs:3212-3228, thread_lifecycle.rs:1443-1457, thread_status.rs:287-301.
-        cached_status = (
-            copy.deepcopy(self._thread_status_cache.get(tid, {"type": "idle"}))
-            if tid in self._loaded_threads
-            else {"type": "notLoaded"}
-        )
-        has_live_in_progress = bool(active) and tid in self._loaded_threads
-        if has_live_in_progress and cached_status.get("type") in {"idle", "notLoaded"}:
-            resolved_status: dict[str, Any] = {"type": "active", "activeFlags": []}
-        else:
-            resolved_status = cached_status
+        resolved_status = self._resolve_loaded_thread_status(tid, active_turn_ids=active)
         if resolved_status.get("type") != "active":
             for turn in response["thread"].get("turns") or ():
                 if turn.get("status") == "inProgress":
@@ -8991,16 +9057,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
         else:
             response["thread"]["canAcceptDirectInput"] = None
         if tid in self._loaded_threads and owner is not None and owner.last_thread_settings is not None:
-            response["thread"]["environments"] = copy.deepcopy(owner.last_thread_settings["environments"])
             # codex-rs request_processors.rs:622-635 (apply_live_thread_settings).
-            live_model = owner.last_thread_settings.get("model")
-            if isinstance(live_model, str) and live_model.strip():
-                response["thread"]["model"] = live_model
-            if "effort" in owner.last_thread_settings:
-                live_effort = owner.last_thread_settings.get("effort")
-                response["thread"]["reasoningEffort"] = (
-                    live_effort.strip() if isinstance(live_effort, str) and live_effort.strip() else None
-                )
+            _apply_live_thread_settings(response["thread"], owner.last_thread_settings)
         if record.ephemeral:
             # thread_processor.rs::load_live_thread_view has no persisted
             # preview, fork metadata or read receipt to overlay on the config.
