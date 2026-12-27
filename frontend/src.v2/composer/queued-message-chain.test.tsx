@@ -742,8 +742,7 @@ it("W10UX-05: lifts Edit lock on side-chat queued messages and exposes Open in s
   expect(screen.queryByRole("menuitem", { name: "在侧边聊天中打开" })).toBeNull();
 });
 
-it("W10FW3-06: supports real side-chat queued edit/cancel, awaits delete & preserves attachments on Open in side chat, and deletes persisted side chats after reload", async () => {
-  const { discardSideChatThread } = await import("../chat/openSideChat");
+it("W10FW3-06: restores a cancelled side-chat edit and carries attachments when moving a queued message to a side chat", async () => {
   // 1. Real side-chat beginQueuedMessageEdit + cancelQueuedMessageEdit
   const sideId = "side-edit-real";
   const sideQueued: ChatMessage = {
@@ -854,19 +853,6 @@ it("W10FW3-06: supports real side-chat queued edit/cancel, awaits delete & prese
       });
       return true;
     }
-    if (command.type === "conversation.delete") {
-      queueMicrotask(() => {
-        resolveClientCommandResult({
-          type: "command.result",
-          command: command.type,
-          client_command_id: command.client_command_id,
-          level: "success",
-          message: "",
-          data: { conversation_id: command.conversation_id, deleted: true },
-        } as CommandResultEvent);
-      });
-      return true;
-    }
     return true;
   });
 
@@ -891,17 +877,33 @@ it("W10FW3-06: supports real side-chat queued edit/cancel, awaits delete & prese
     expect(created.attachments[0].artifactId).toBe("original-artifact");
   });
   mainView.unmount();
+});
 
-  // 3. discardSideChatThread removes persisted side chat from conversations & sends conversation.delete even when not in state.sideChats
+it("keeps a saved side chat discoverable and reopens its transcript and draft after closing its tab", async () => {
+  const { discardSideChatThread, reopenSideChatThread } = await import("../chat/openSideChat");
+  const id = "persisted-side-9";
+  const record = { id, title: "Side after reload", updatedAt: "now", workspaceRoot: root,
+    conversationType: "side_chat" as const, ephemeral: false, parentConversationId: owner };
+  const messages: ChatMessage[] = [{ id: "saved-side-answer", role: "assistant", content: "Earlier answer", timestamp: 8, artifacts: [] }];
   useAppStore.setState((state) => ({
-    conversations: [
-      ...state.conversations,
-      { id: "persisted-side-9", title: "Side after reload", updatedAt: "now", workspaceRoot: root, isSideChat: true, parentConversationId: owner },
-    ],
+    conversations: [...state.conversations, record],
   }));
-  expect(await discardSideChatThread("persisted-side-9")).toBe(true);
-  expect(useAppStore.getState().conversations.some((c) => c.id === "persisted-side-9")).toBe(false);
-  expect(wire.commands.some((cmd) => cmd.type === "conversation.delete" && cmd.conversation_id === "persisted-side-9")).toBe(true);
+  expect(await discardSideChatThread(id, { closingTab: true })).toBe(true);
+  expect(useAppStore.getState().conversations).toContain(record);
+  expect(useAppStore.getState().sideChats[id]).toBeUndefined();
+
+  reopenSideChatThread(id);
+  useAppStore.setState((state) => ({ sideChats: { ...state.sideChats, [id]: {
+    ...state.sideChats[id], messages, draft: "Unsent follow-up",
+  } } }));
+  expect(await discardSideChatThread(id, { closingTab: true })).toBe(true);
+  expect(useAppStore.getState().sideChats[id]).toMatchObject({ tabClosed: true, messages, draft: "Unsent follow-up" });
+  expect(useAppStore.getState().conversations).toContain(record);
+  expect(wire.commands).not.toContainEqual(expect.objectContaining({ type: "conversation.delete", conversation_id: id }));
+
+  reopenSideChatThread(id);
+  expect(useAppStore.getState()).toMatchObject({ activeSideChatId: id, conversationId: owner });
+  expect(useAppStore.getState().sideChats[id]).toMatchObject({ tabClosed: false, messages, draft: "Unsent follow-up" });
 });
 
 it("W7FE2-01: routes Cmd/Ctrl+Z to focused composer undo even when current text is empty after cut/clear", async () => {
