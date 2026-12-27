@@ -2803,4 +2803,196 @@ describe("artifact-session-client rollback and whitespace parity", () => {
       expect(caught?.message).toBe("Delimited content must be a string.");
     }
   });
+
+  it("Batch 28 parity: CSV/TSV export covers layout, quoting, errors, booleans, long ints, sparse cells, and documents pinned host divergences", async () => {
+    const enc = new TextEncoder();
+    const dec = new TextDecoder("utf-8", { ignoreBOM: true });
+    const runRoundTrip = async (opts: {
+      name: string;
+      csv?: string;
+      tsv?: boolean;
+      initialState?: SpreadsheetArtifactState;
+      ops?: Array<Record<string, unknown> & { type: string }>;
+    }) => {
+      const ext = opts.tsv ? "tsv" : "csv";
+      const filePath = `/virtual/b28-${opts.name}.${ext}`;
+      const { snapshot } = await artifactSessionClient.create<SpreadsheetArtifactState>(
+        opts.csv !== undefined
+          ? { artifactType: "spreadsheet", filePath, sourceFormat: ext, sourceBytesBase64: bytesToBase64(enc.encode(opts.csv)) }
+          : { artifactType: "spreadsheet", filePath, initialState: opts.initialState },
+      );
+      try {
+        if (opts.ops?.length) {
+          await artifactSessionClient.applyOps(snapshot.sessionId, opts.ops);
+        }
+        const exp = dec.decode(base64ToBytes((await artifactSessionClient.exportSession(snapshot.sessionId, ext)).dataBase64));
+        let saved = "";
+        await artifactSessionClient.markSaved(snapshot.sessionId, {
+          persistLocalBytes: async ({ bytes }) => {
+            saved = dec.decode(bytes);
+          },
+        });
+        return { exp, saved };
+      } finally {
+        await artifactSessionClient.close(snapshot.sessionId);
+      }
+    };
+
+    // Empty sheets & BOM-only CSV (valuesOnly drops layout per WorkbookEditor.test.tsx)
+    expect(await runRoundTrip({
+      name: "empty-sheet",
+      initialState: { activeSheetId: "s1", sheets: [{ id: "s1", name: "S1", cells: {}, charts: [], objects: [] }] },
+    })).toEqual({ exp: "", saved: "" });
+    expect(await runRoundTrip({ name: "empty-csv", csv: "" })).toEqual({ exp: "", saved: "" });
+    expect(await runRoundTrip({ name: "bom-only", csv: "\uFEFF" })).toEqual({ exp: "", saved: "\uFEFF" });
+
+    // BOM + CRLF + leading-space formula: save preserves layout & formula source; valuesOnly normalizes to LF
+    expect(await runRoundTrip({
+      name: "bom-crlf-formula",
+      csv: "\uFEFFa,b\r\n1, =A2+1\r\n",
+    })).toEqual({ exp: "a,b\n1,2\n", saved: "\uFEFFa,b\r\n1, =A2+1\r\n" });
+
+    // Trailing empty rows, trailing empty cols, missing final newline, CR-only endings
+    // Save matches host byte-for-byte; valuesOnly normalizes per WorkbookEditor.test.tsx & long-int.test.ts
+    expect(await runRoundTrip({ name: "trailing-empty-rows", csv: "a,b\r\n\r\n\r\n" })).toEqual({
+      exp: "a,b\n",
+      saved: "a,b\r\n\r\n\r\n",
+    });
+    expect(await runRoundTrip({ name: "trailing-empty-cols", csv: "a,,\n1,2\n" })).toEqual({
+      exp: "a,\n1,2\n",
+      saved: "a,,\n1,2\n",
+    });
+    expect(await runRoundTrip({ name: "no-trailing-nl", csv: "a,b\n1,2" })).toEqual({
+      exp: "a,b\n1,2\n",
+      saved: "a,b\n1,2",
+    });
+    expect(await runRoundTrip({ name: "cr-only", csv: "a,b\r1,2\r" })).toEqual({
+      exp: "a,b\n1,2\n",
+      saved: "a,b\r1,2\r",
+    });
+
+    // Sparse rows/cols without layout & style-only trailing column (exact parity with host)
+    expect(await runRoundTrip({
+      name: "sparse",
+      initialState: {
+        activeSheetId: "s1",
+        sheets: [{ id: "s1", name: "S1", cells: { B2: { value: "hi", formula: null, computed: "hi", style: null } }, charts: [], objects: [] }],
+      },
+    })).toEqual({ exp: ",\n,hi\n", saved: ",\n,hi\n" });
+    expect(await runRoundTrip({
+      name: "style-only",
+      initialState: {
+        activeSheetId: "s1",
+        sheets: [{
+          id: "s1",
+          name: "S1",
+          cells: {
+            A1: { value: "x", formula: null, computed: "x", style: null },
+            C1: { value: null, formula: null, computed: null, style: { bold: true } },
+          },
+          charts: [],
+          objects: [],
+        }],
+      },
+    })).toEqual({ exp: "x,,\n", saved: "x,,\n" });
+
+    // Pinned browser-fallback divergence (WorkbookEditor.test.tsx:120,286): FE retains record.quoted on edit/clear
+    expect(await runRoundTrip({
+      name: "quoted-edited",
+      csv: '"plain","a,b"\n',
+      ops: [{ type: "cell.set", sheetId: "sheet-1", cell: "A1", value: "new" }],
+    })).toEqual({ exp: 'new,"a,b"\n', saved: '"new","a,b"\n' });
+    expect(await runRoundTrip({
+      name: "quoted-cleared",
+      csv: '"plain",2\n',
+      ops: [{ type: "cell.clear", sheetId: "sheet-1", cell: "A1" }],
+    })).toEqual({ exp: ",2\n", saved: '"",2\n' });
+
+    // Quoted formula: save preserves quote flag; valuesOnly drops layout (matches client.test.ts:202)
+    expect(await runRoundTrip({
+      name: "quoted-formula",
+      csv: '"=1+2",3\r\n',
+    })).toEqual({ exp: "3,3\n", saved: '"=1+2",3\r\n' });
+
+    // Booleans, zero, empty string computed, error values (exact parity with host)
+    expect(await runRoundTrip({
+      name: "bool-err",
+      initialState: {
+        activeSheetId: "s1",
+        sheets: [{
+          id: "s1",
+          name: "S1",
+          cells: {
+            A1: { value: true, formula: null, computed: true, style: null },
+            B1: { value: false, formula: null, computed: false, style: null },
+            C1: { value: null, formula: "=1/0", computed: null, style: null },
+            D1: { value: null, formula: "=FOO()", computed: null, style: null },
+            E1: { value: "orig", formula: "=1-1", computed: 0, style: null },
+            F1: { value: "orig", formula: '=""', computed: "", style: null },
+          },
+          charts: [],
+          objects: [],
+        }],
+      },
+    })).toEqual({
+      exp: "true,false,#DIV/0!,#NAME?,0,\n",
+      saved: "true,false,=1/0,=FOO(),=1-1,\"=\"\"\"\"\"\n",
+    });
+
+    // Quoting across commas, tabs, double quotes, LF, CR (CSV & TSV — exact parity with host)
+    const quotingState: SpreadsheetArtifactState = {
+      activeSheetId: "s1",
+      sheets: [{
+        id: "s1",
+        name: "S1",
+        cells: {
+          A1: { value: "a,b", formula: null, computed: "a,b", style: null },
+          B1: { value: "a\tb", formula: null, computed: "a\tb", style: null },
+          C1: { value: 'a"b', formula: null, computed: 'a"b', style: null },
+          D1: { value: "a\nb", formula: null, computed: "a\nb", style: null },
+          E1: { value: "a\rb", formula: null, computed: "a\rb", style: null },
+        },
+        charts: [],
+        objects: [],
+      }],
+    };
+    expect(await runRoundTrip({ name: "quote-csv", initialState: quotingState })).toEqual({
+      exp: '"a,b",a\tb,"a""b","a\nb","a\rb"\n',
+      saved: '"a,b",a\tb,"a""b","a\nb","a\rb"\n',
+    });
+    expect(await runRoundTrip({ name: "quote-tsv", tsv: true, initialState: quotingState })).toEqual({
+      exp: 'a,b\t"a\tb"\t"a""b"\t"a\nb"\t"a\rb"\n',
+      saved: 'a,b\t"a\tb"\t"a""b"\t"a\nb"\t"a\rb"\n',
+    });
+
+    // Long integers: numericSourceText & computedNumericText + stale/whitespace rejection
+    expect(await runRoundTrip({
+      name: "long-int",
+      csv: "9007199254740993,12345678901234567890,=A1\r\n",
+    })).toEqual({
+      exp: "9007199254740993,12345678901234567890,9007199254740993\n",
+      saved: "9007199254740993,12345678901234567890,=A1\r\n",
+    });
+    expect(await runRoundTrip({
+      name: "long-int-stale",
+      initialState: {
+        activeSheetId: "s1",
+        sheets: [{
+          id: "s1",
+          name: "S1",
+          cells: {
+            A1: { value: 9007199254740992, formula: null, computed: 9007199254740992, style: null, numericSourceText: "9007199254740993" },
+            B1: { value: 0, formula: null, computed: 0, style: null, numericSourceText: "   " },
+            C1: { value: 42, formula: null, computed: 42, style: null, numericSourceText: "00123" },
+            D1: { value: null, formula: "=A1", computed: null, style: null, computedNumericText: "stale" } as SpreadsheetArtifactState["sheets"][0]["cells"][string],
+          },
+          charts: [],
+          objects: [],
+        }],
+      },
+    })).toEqual({
+      exp: "9007199254740993,0,42,9007199254740993\n",
+      saved: "9007199254740993,0,42,=A1\n",
+    });
+  });
 });
