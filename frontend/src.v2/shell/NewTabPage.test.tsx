@@ -552,3 +552,31 @@ it("FE-NEWTAB-CUSTOMIZE-ENGLISH-LABEL: uses Customize for NewTabPage menu action
   // Global Custom copy for other controls remains unchanged in en-US
   expect(translate("en-US", "自定义")).toBe("Custom");
 });
+
+it("stops composing Escape propagation and respects defaultPrevented while customizing", () => {
+  const parentKeyDown = vi.fn();
+  render(
+    <div onKeyDown={parentKeyDown}>
+      <NewTabPage actions={actions(false)} onSelect={vi.fn()} />
+    </div>,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "更多工具和快捷方式选项" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "自定义" }));
+  const dialog = screen.getByRole("dialog");
+
+  fireEvent.keyDown(dialog, { key: "Escape", isComposing: true });
+  fireEvent.keyDown(dialog, { key: "Escape", keyCode: 229 });
+  expect(parentKeyDown).not.toHaveBeenCalled();
+  expect(screen.getByRole("dialog")).toBeTruthy();
+
+  const prevented = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+  prevented.preventDefault();
+  dialog.dispatchEvent(prevented);
+  expect(screen.getByRole("dialog")).toBeTruthy();
+
+  parentKeyDown.mockClear();
+  fireEvent.keyDown(dialog, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(parentKeyDown).not.toHaveBeenCalled();
+});

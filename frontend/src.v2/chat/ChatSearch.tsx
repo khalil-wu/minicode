@@ -5,6 +5,7 @@ import { ArrowDown, ArrowUp, LoaderCircle, Search, X } from "../lib/icons";
 import { getWebSocket } from "../hooks/useWebSocket";
 import { ApiError, searchConversationOccurrences } from "../protocol/api";
 import { usePanelVisible } from "../shell/panelVisibility";
+import { isImeComposingEvent } from "../hooks/useFocusTrap";
 import { useCodeSourceThemeStyle } from "../shell/codeSourceTheme";
 import { useAppStore } from "../stores";
 import type { ChatMessage } from "../stores/types";
@@ -1239,14 +1240,11 @@ export const ChatSearch = forwardRef<ChatSearchHandle, ChatSearchProps>(function
   }, [findNext]);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (
-      composingRef.current
-      || e.nativeEvent.isComposing
-      || (e as unknown as { isComposing?: boolean }).isComposing
-      || e.keyCode === 229
-    ) {
+    if (composingRef.current || isImeComposingEvent(e)) {
+      if (e.key === "Escape") e.stopPropagation();
       return;
     }
+    if (e.defaultPrevented) return;
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();

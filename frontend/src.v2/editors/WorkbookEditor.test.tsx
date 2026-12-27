@@ -828,10 +828,27 @@ describe("WorkbookEditor parity (FE-004, FE-005, FE-006)", () => {
     const inlineInput = await screen.findByLabelText<HTMLInputElement>(/编辑单元格 A1|Edit cell A1/);
     parentSpy.mockClear();
     fireEvent.keyDown(inlineInput, { key: "Escape", keyCode: 229 });
+    fireEvent.keyDown(inlineInput, { key: "Escape", isComposing: true });
     expect(parentSpy).not.toHaveBeenCalled();
+    expect(screen.getByLabelText(/编辑单元格 A1|Edit cell A1/)).toBeTruthy();
+    const preventedInlineEsc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    preventedInlineEsc.preventDefault();
+    inlineInput.dispatchEvent(preventedInlineEsc);
     expect(screen.getByLabelText(/编辑单元格 A1|Edit cell A1/)).toBeTruthy();
     fireEvent.keyDown(inlineInput, { key: "Escape" });
     expect(screen.queryByLabelText(/编辑单元格 A1|Edit cell A1/)).toBeNull();
     expect(onClose).not.toHaveBeenCalled();
+
+    // 4. Grid keydown: composing Escape stops propagation; defaultPrevented ArrowDown is ignored
+    const grid = view.container.querySelector<HTMLElement>('[role="grid"]')!;
+    parentSpy.mockClear();
+    fireEvent.keyDown(grid, { key: "Escape", isComposing: true });
+    fireEvent.keyDown(grid, { key: "Escape", keyCode: 229 });
+    expect(parentSpy).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    const preventedArrow = new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true });
+    preventedArrow.preventDefault();
+    grid.dispatchEvent(preventedArrow);
+    expect(screen.getByTestId("workbook-selected-cell")).toHaveProperty("value", "A1");
   });
 });

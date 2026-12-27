@@ -251,7 +251,12 @@ export function NewTabPage({ actions, onSelect, artifacts = [], onOpenArtifact, 
         aria-labelledby="mc-new-tab-open"
         role={customizing ? "dialog" : undefined}
         onKeyDown={(event) => {
-          if (!customizing || event.defaultPrevented || isImeComposingEvent(event) || event.key !== "Escape") return;
+          if (!customizing) return;
+          if (isImeComposingEvent(event)) {
+            if (event.key === "Escape") event.stopPropagation();
+            return;
+          }
+          if (event.defaultPrevented || event.key !== "Escape") return;
           if (draggingRef.current || (event.target instanceof Element && event.target.closest('[aria-pressed="true"]'))) return;
           event.preventDefault();
           event.stopPropagation();

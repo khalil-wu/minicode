@@ -58,7 +58,11 @@ export const SidebarSortMenu = ({
       }
     }}
     onKeyDown={event => {
-      if (isImeComposingEvent(event.nativeEvent)) return;
+      if (isImeComposingEvent(event)) {
+        if (event.key === "Escape") event.stopPropagation();
+        return;
+      }
+      if (event.defaultPrevented) return;
       if (!["Enter", " ", "ArrowDown", "ArrowUp"].includes(event.key)) return;
       event.preventDefault();
       event.stopPropagation();

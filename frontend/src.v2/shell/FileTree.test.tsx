@@ -772,4 +772,72 @@ describe("FileTree directory request ownership", () => {
     expect(screen.queryByRole("treeitem", { name: /leaf\.ts/ })).toBeNull();
     expect(readExpandedPaths("workspace-a")).toEqual(new Set());
   });
+
+  it("guards inline-create rAF focus with active focus traps and stops composing Escape propagation on tree and inline-create", async () => {
+    const rafQueue: FrameRequestCallback[] = [];
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    const cancelRafSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+    const parentKeyDown = vi.fn();
+    mocks.listWorkspaceTree.mockResolvedValue({
+      name: "workspace-a",
+      path: ".",
+      is_dir: true,
+      children: [{ name: "alpha.ts", path: "alpha.ts", is_dir: false }],
+    });
+
+    function TrapOverlay() {
+      const ref = useFocusTrap<HTMLDivElement>(true);
+      return (
+        <div ref={ref} role="dialog" aria-modal="true" aria-label="Trap">
+          <button type="button">Trap action</button>
+        </div>
+      );
+    }
+
+    try {
+      const { rerender } = render(
+        <div onKeyDown={parentKeyDown}>
+          <FileTree />
+        </div>,
+      );
+      const alpha = await screen.findByRole("treeitem", { name: "alpha.ts" });
+
+      // Composing Escape in navigateTree must stop propagation before returning early
+      fireEvent.keyDown(alpha, { key: "Escape", isComposing: true });
+      fireEvent.keyDown(alpha, { key: "Escape", keyCode: 229 });
+      expect(parentKeyDown).not.toHaveBeenCalled();
+
+      // Trigger inline create via Alt+N, then activate a focus trap BEFORE the rAF callback runs
+      rafQueue.length = 0;
+      fireEvent.keyDown(alpha, { key: "n", altKey: true });
+      const createInput = await screen.findByRole("textbox", { name: "新建文件" });
+
+      // Composing Escape on inline-create input must stop propagation and keep input open
+      fireEvent.keyDown(createInput, { key: "Escape", isComposing: true });
+      fireEvent.keyDown(createInput, { key: "Escape", keyCode: 229 });
+      expect(parentKeyDown).not.toHaveBeenCalled();
+      expect(screen.getByRole("textbox", { name: "新建文件" })).toBeTruthy();
+
+      rerender(
+        <div onKeyDown={parentKeyDown}>
+          <FileTree />
+          <TrapOverlay />
+        </div>,
+      );
+      const trapBtn = screen.getByRole("button", { name: "Trap action" });
+      trapBtn.focus();
+      expect(rafQueue.length).toBeGreaterThan(0);
+      act(() => {
+        for (const cb of rafQueue.splice(0)) cb(0);
+      });
+      expect(document.activeElement).toBe(trapBtn);
+      expect(document.activeElement).not.toBe(createInput);
+    } finally {
+      rafSpy.mockRestore();
+      cancelRafSpy.mockRestore();
+    }
+  });
 });
