@@ -413,14 +413,14 @@ it("plays the selected local recording and releases its audio when stopped or th
   const original = vi.mocked(fetch).getMockImplementation()!;
   vi.mocked(fetch).mockImplementation((url, options) => String(url).endsWith("/audio") ? Promise.resolve(new Response(new Blob(["audio"], { type: "audio/webm" }))) : original(url, options));
   const view = render(<VoiceSettings />);
-  fireEvent.click(await screen.findByRole("button", { name: /^播放 .* 的录音$/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /^播放从 .* 开始的录音$/ }));
   await waitFor(() => expect(player.play).toHaveBeenCalledOnce());
   expect(audio).toHaveBeenCalledWith("blob:local-recording");
   expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith("/original-audio-id/audio"))).toBe(true);
-  fireEvent.click(screen.getByRole("button", { name: /^停止播放 .* 的录音$/ }));
+  fireEvent.click(screen.getByRole("button", { name: /^停止播放从 .* 开始的录音$/ }));
   expect(player.pause).toHaveBeenCalledOnce();
   expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:local-recording");
-  fireEvent.click(screen.getByRole("button", { name: /^播放 .* 的录音$/ }));
+  fireEvent.click(screen.getByRole("button", { name: /^播放从 .* 开始的录音$/ }));
   await waitFor(() => expect(player.play).toHaveBeenCalledTimes(2));
   view.rerender(<VoiceSettings active={false} />);
   expect(player.pause).toHaveBeenCalledTimes(2);
@@ -436,7 +436,7 @@ it("retires an audio read on navigation before it can create a player", async ()
   vi.mocked(fetch).mockImplementation((url, options) => String(url).endsWith("/audio") ? new Promise(resolve => { release = resolve; signal = options!.signal!; }) : original(url, options));
   vi.stubGlobal("Audio", vi.fn());
   const view = render(<VoiceSettings />);
-  fireEvent.click(await screen.findByRole("button", { name: /^播放 .* 的录音$/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /^播放从 .* 开始的录音$/ }));
   await waitFor(() => expect(release).toBeTypeOf("function"));
   view.rerender(<VoiceSettings active={false} />);
   expect(signal.aborted).toBe(true);
@@ -448,8 +448,8 @@ it("shows a real playback failure and restores the play control", async () => {
   const original = vi.mocked(fetch).getMockImplementation()!;
   vi.mocked(fetch).mockImplementation((url, options) => String(url).endsWith("/audio") ? Promise.resolve(new Response("missing recording", { status: 404 })) : original(url, options));
   render(<VoiceSettings />);
-  fireEvent.click(await screen.findByRole("button", { name: /^播放 .* 的录音$/ }));
-  await waitFor(() => expect(pushToast).toHaveBeenCalledWith("无法播放此录音", "error"));
+  fireEvent.click(await screen.findByRole("button", { name: /^播放从 .* 开始的录音$/ }));
+  await waitFor(() => expect(pushToast).toHaveBeenCalledWith("未能播放这段录音", "error"));
   expect(screen.queryByRole("button", { name: /^停止播放/ })).toBeNull();
 });
 
@@ -462,7 +462,7 @@ it("shows all recordings only when clearing an actual selected-recording view", 
   expect(document.querySelectorAll('.voice-history-row[data-selected="true"]')).toHaveLength(1);
   const heading = screen.getByRole("heading", { name: "最近录音", level: 2 });
   const focus = vi.spyOn(heading, "focus");
-  const all = screen.getByRole("button", { name: "显示所有录音" });
+  const all = screen.getByRole("button", { name: "显示全部录音" });
   expect(all.classList.contains("settings-action-button")).toBe(true);
   expect(all.closest(".voice-history-show-all")).toBeTruthy();
   fireEvent.click(all, { detail: 1 });
@@ -471,7 +471,7 @@ it("shows all recordings only when clearing an actual selected-recording view", 
   expect(showAll).toHaveBeenCalledOnce();
   view.rerender(<VoiceSettings />);
   expect(document.querySelectorAll(".voice-history-row")).toHaveLength(20);
-  expect(screen.queryByRole("button", { name: "显示所有录音" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "显示全部录音" })).toBeNull();
   expect(screen.queryByText("Transcript 21")).toBeNull();
 });
 
@@ -481,7 +481,7 @@ it("keeps a missing recording recoverable from the keyboard and lets the history
   render(<VoiceSettings recordingId="expired" onShowAllRecordings={showAll} />);
   const heading = await screen.findByRole("heading", { name: "最近录音", level: 2 });
   const focus = vi.spyOn(heading, "focus");
-  const button = screen.getByRole("button", { name: "显示所有录音" });
+  const button = screen.getByRole("button", { name: "显示全部录音" });
   button.focus();
   fireEvent.click(button, { detail: 0 });
   expect(focus).toHaveBeenCalledWith({ preventScroll: false });

@@ -304,5 +304,17 @@
   "该语言服务已关闭。请在代码导航设置中重新启用。": "This language service is disabled. Enable it in Code navigation settings.",
   "sidebar.customize": "Customize",
   "执行": "Run",
-  "取消置顶": "Unpin"
+  "取消置顶": "Unpin",
+  "在 {host} 上执行安全清理前，需要将远端 MiniCode 服务升级至 {version} 或更高版本（当前版本：{current}）。": "Safe chat cleanup on {host} requires updating the remote MiniCode server to {version}+ (current: {current}).",
+  "在 {host} 上执行安全清理前，需要将远端 MiniCode 服务升级至最新版本（当前版本：{current}）。": "Safe chat cleanup on {host} requires updating the remote MiniCode server (current: {current}).",
+  "在 {host} 上执行安全清理前，需要将远端 MiniCode 服务升级至 {version} 或更高版本。": "Safe chat cleanup on {host} requires updating the remote MiniCode server to {version}+.",
+  "在 {host} 上执行安全清理前，需要将远端 MiniCode 服务升级至最新版本。": "Safe chat cleanup on {host} requires updating the remote MiniCode server.",
+  "请在连接到 {host} 的窗口中浏览文件夹或清理旧聊天。": "Open a window connected to {host} to browse folders or delete chats on that host.",
+  "正在查看远程主机存储空间：{host}": "Viewing storage on remote host: {host}",
+  "打开 {host} 窗口": "Open {host}",
+  "切换到{host}": "Switch to {host}",
+  "管理保存在 {host} 上的聊天和工作树。": "Manage chats and worktrees stored on {host}.",
+  "部分目录未能完整扫描，显示结果为已统计部分。": "Some folders could not be fully scanned.",
+  "扫描不完整": "Incomplete",
+  "不完整": "Incomplete"
 }

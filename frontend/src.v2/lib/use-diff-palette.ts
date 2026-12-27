@@ -8,7 +8,7 @@ import { useI18n } from "../i18n";
 import { pushToast } from "../overlays/ToastContainer";
 
 export function useDiffPalette() {
-  const { t } = useI18n();
+  const { formatMessage } = useI18n();
   const variant = useAppStore(state => state.resolvedTheme);
   const colors = useAppStore(state => state.appearanceColors[variant]);
   const selection = useAppStore(state => state.appearanceThemes[variant]);
@@ -22,10 +22,10 @@ export function useDiffPalette() {
     }).catch(error => {
       if (!current) return;
       console.error("Diff palette load failed", error);
-      pushToast(t("无法应用{variant}代码主题", { variant: t(variant === "light" ? "浅色" : "深色") }), "error");
+      pushToast(formatMessage({ id: "settings.general.appearance.codeTheme.applyError", defaultMessage: "Could not apply theme" }), "error");
     });
     return () => { current = false; };
-  }, [id, variant, t]);
+  }, [id, variant, formatMessage]);
   const palette = selection && loaded && loaded.id === selection.codeThemeId && loaded.variant === variant
     ? createDiffPalette(variant, loaded.colors, colors ?? effectiveAppearanceColors(), selection.semanticColors)
     : null;

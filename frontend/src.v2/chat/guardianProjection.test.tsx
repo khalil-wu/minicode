@@ -217,7 +217,7 @@ describe("Guardian Source projection", () => {
     render(<><GuardianToolReviews reviews={[assessment({ status: "denied", risk_level: "high" })]} declined />
       <GuardianWarningCell cell={{ kind: "guardian_warning", id: "warning", message: "Original breaker record", createdAt: 1000 }} /></>);
     expect(screen.getByText("此操作被视为高风险，需要明确授权")).toBeTruthy();
-    expect(screen.getByText("本轮操作已被自动审查终止")).toBeTruthy();
+    expect(screen.getByText("自动审查已终止本轮操作")).toBeTruthy();
     expect(screen.getAllByRole("button")).toHaveLength(1);
     expect(screen.getByRole("button", { name: "任务中断详情" })).toBeTruthy();
   });

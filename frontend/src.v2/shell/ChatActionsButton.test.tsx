@@ -241,7 +241,7 @@ it("disables a new scheduled task for an actual in-progress turn and can still e
     enabled: false, permission_mode: "confirm", conversation_id: "A", kind: "heartbeat", workspace_root: "C:/A" };
   mocks.inventory.mockResolvedValue([task]);
   render(<ChatActionsButton />); open();
-  const edit = await screen.findByRole("menuitem", { name: "编辑定时任务…" });
+  const edit = await screen.findByRole("menuitem", { name: "编辑定时任务" });
   expect(edit).toHaveProperty("disabled", false);
   fireEvent.click(edit);
   expect(useAppStore.getState().rightStackTab).toBe("automation:paused-A");

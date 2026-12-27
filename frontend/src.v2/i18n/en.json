@@ -1035,7 +1035,7 @@
   "重试保存": "Retry save",
   "无法保存定时任务": "Could not save scheduled task",
   "添加定时任务…": "Add scheduled task…",
-  "编辑定时任务…": "Edit scheduled task…",
+  "编辑定时任务…": "Edit scheduled task",
   "正在加载定时任务…": "Loading scheduled task…",
   "定时任务不可用": "Scheduled task unavailable",
   "已添加": "Added",

@@ -60,7 +60,7 @@ export function AppearanceCodeThemePicker({ variant, colors, value, onSelect, ac
       await onSelect(id);
     } catch (error) {
       console.error("Code theme selection failed", error);
-      pushToast(t("无法应用{variant}代码主题", { variant: variantLabel }), "error");
+      pushToast(formatMessage({ id: "settings.general.appearance.codeTheme.applyError", defaultMessage: "Could not apply theme" }), "error");
     }
   };
 
