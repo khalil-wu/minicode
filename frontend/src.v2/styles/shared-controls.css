@@ -72,7 +72,7 @@
 }
 
 .settings-action-button:not([data-primary="true"]):not([data-danger="true"]):hover:not(:disabled) {
-  background: color-mix(in oklab, var(--text-primary) 10%, transparent);
+  background: var(--codex-background-secondary-ghost-hover);
   color: var(--text-primary);
 }
 

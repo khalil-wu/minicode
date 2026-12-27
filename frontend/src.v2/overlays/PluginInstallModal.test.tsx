@@ -424,4 +424,189 @@ describe("PluginInstallModal", () => {
     const marketplaceSrc = readFileSync(resolve(__dirname, "./PluginMarketplaceDialog.tsx"), "utf8");
     expect(marketplaceSrc).not.toContain("plugin-install-dialog");
   });
+
+  it("aborts connect-step loadAppsSnapshot on unmount and ignores stale resolved/rejected responses", async () => {
+    const errorSpy = vi.spyOn(console, "error");
+    let capturedSignal: AbortSignal | undefined;
+    let resolveApps!: (value: Response) => void;
+    apiFixture.fetch.mockImplementationOnce((_url: string, init?: RequestInit) => {
+      capturedSignal = init?.signal ?? undefined;
+      return new Promise<Response>((res) => { resolveApps = res; });
+    });
+
+    const onConfirmInstall = vi.fn().mockResolvedValue(installedPlugin);
+    const onClose = vi.fn();
+
+    const view = render(
+      <PluginInstallModal
+        mode="install"
+        plugin={catalogPlugin}
+        source={source}
+        workspaceRoot="/workspace/demo"
+        installing={false}
+        onConfirmInstall={onConfirmInstall}
+        onOpenConnectors={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("plugin-install-confirm"));
+    await screen.findByTestId("plugin-install-connect-apps");
+    expect(apiFixture.fetch).toHaveBeenCalledOnce();
+    expect(capturedSignal).toBeDefined();
+    expect(capturedSignal!.aborted).toBe(false);
+
+    view.unmount();
+    expect(capturedSignal!.aborted).toBe(true);
+
+    // Even if a non-cooperative transport resolves after unmount, no state updates or warnings fire
+    await act(async () => {
+      resolveApps(jsonResponse({
+        apps: [{ id: "stale-app", name: "Stale App", enabled: true, callable: true, plugin_ids: ["acme-suite"] }],
+        installed_ids: ["stale-app"],
+        disabled_ids: [],
+        route_available: true,
+      }));
+    });
+    expect(errorSpy).not.toHaveBeenCalled();
+
+    // Also verify late rejection after unmount produces no state update warning
+    let rejectApps!: (reason: unknown) => void;
+    let secondSignal: AbortSignal | undefined;
+    apiFixture.fetch.mockImplementationOnce((_url: string, init?: RequestInit) => {
+      secondSignal = init?.signal ?? undefined;
+      return new Promise<Response>((_res, rej) => { rejectApps = rej; });
+    });
+
+    const view2 = render(
+      <PluginInstallModal
+        mode="install"
+        plugin={catalogPlugin}
+        source={source}
+        workspaceRoot="/workspace/demo"
+        installing={false}
+        onConfirmInstall={onConfirmInstall}
+        onOpenConnectors={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("plugin-install-confirm"));
+    await screen.findByTestId("plugin-install-connect-apps");
+    expect(secondSignal?.aborted).toBe(false);
+
+    view2.unmount();
+    expect(secondSignal?.aborted).toBe(true);
+
+    await act(async () => {
+      rejectApps(new Error("late failure after unmount"));
+    });
+    expect(errorSpy).not.toHaveBeenCalled();
+  });
+
+  it("ignores onConfirmInstall resolution after unmount and supersedes overlapping tools retry requests", async () => {
+    const errorSpy = vi.spyOn(console, "error");
+    let resolveInstall!: (value: PluginEntry | null) => void;
+    const onConfirmInstall = vi.fn(() => new Promise<PluginEntry | null>((res) => { resolveInstall = res; }));
+    const onClose = vi.fn();
+
+    const installView = render(
+      <PluginInstallModal
+        mode="install"
+        plugin={catalogPlugin}
+        source={source}
+        workspaceRoot="/workspace/demo"
+        installing={false}
+        onConfirmInstall={onConfirmInstall}
+        onOpenConnectors={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("plugin-install-confirm"));
+    installView.unmount();
+    await act(async () => {
+      resolveInstall(installedPlugin);
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(apiFixture.fetch).not.toHaveBeenCalled();
+    expect(errorSpy).not.toHaveBeenCalled();
+
+    // Tools mode retry re-entry: first retry superseded by workspaceRoot change
+    const signals: (AbortSignal | undefined)[] = [];
+    const resolvers: ((res: Response) => void)[] = [];
+    apiFixture.fetch
+      .mockImplementationOnce(async () => jsonResponse({ detail: "Initial failure" }, 500))
+      .mockImplementation((_url: string, init?: RequestInit) => {
+        signals.push(init?.signal ?? undefined);
+        return new Promise<Response>((res) => { resolvers.push(res); });
+      });
+
+    const toolsView = render(
+      <PluginInstallModal
+        mode="tools"
+        plugin={installedPlugin}
+        workspaceRoot="/workspace/one"
+        onOpenConnectors={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const alert = await screen.findByRole("alert");
+    fireEvent.click(within(alert).getByRole("button"));
+    expect(signals.length).toBe(1);
+    expect(signals[0]?.aborted).toBe(false);
+
+    // Re-entering via workspaceRoot change must abort the pending retry request
+    toolsView.rerender(
+      <PluginInstallModal
+        mode="tools"
+        plugin={installedPlugin}
+        workspaceRoot="/workspace/two"
+        onOpenConnectors={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(signals.length).toBe(2);
+    expect(signals[0]?.aborted).toBe(true);
+    expect(signals[1]?.aborted).toBe(false);
+
+    // Resolve newer request first, then stale request out of order
+    await act(async () => {
+      resolvers[1](jsonResponse({
+        apps: [{ id: "fresh-app", name: "Fresh App", enabled: true, callable: true, plugin_ids: ["acme-suite"] }],
+        installed_ids: ["fresh-app"],
+        disabled_ids: [],
+        route_available: true,
+      }));
+    });
+    expect(await screen.findByTestId("plugin-app-tool-row-fresh-app")).toBeTruthy();
+
+    await act(async () => {
+      resolvers[0](jsonResponse({
+        apps: [{ id: "stale-retry-app", name: "Stale Retry App", enabled: true, callable: true, plugin_ids: ["acme-suite"] }],
+        installed_ids: ["stale-retry-app"],
+        disabled_ids: [],
+        route_available: true,
+      }));
+    });
+    expect(screen.queryByTestId("plugin-app-tool-row-stale-retry-app")).toBeNull();
+    expect(screen.getByTestId("plugin-app-tool-row-fresh-app")).toBeTruthy();
+    expect(errorSpy).not.toHaveBeenCalled();
+  });
+
+  it("uses --codex-background-secondary-ghost-hover for settings-action-button hover across aligned settings stylesheets", () => {
+    const sharedCss = readFileSync(resolve(__dirname, "../styles/shared-controls.css"), "utf8");
+    const officialCss = readFileSync(resolve(__dirname, "./OfficialAgentsSettings.css"), "utf8");
+    const connectorsCss = readFileSync(resolve(__dirname, "./ConnectorsTab.css"), "utf8");
+    const skillDetailsCss = readFileSync(resolve(__dirname, "./SkillDetailsDialog.css"), "utf8");
+    const tokensCss = readFileSync(resolve(__dirname, "../styles/tokens.css"), "utf8");
+
+    expect(sharedCss).toMatch(/\.settings-action-button:not\(\[data-primary="true"\]\):not\(\[data-danger="true"\]\):hover:not\(:disabled\)\s*\{[^}]*background:\s*var\(--codex-background-secondary-ghost-hover\);/s);
+    expect(officialCss).toContain(".official-agents-settings .settings-action-button:hover:not(:disabled) { background: var(--codex-background-secondary-ghost-hover); }");
+    expect(connectorsCss).toContain(".settings-mcp-apps .settings-action-button:hover:not(:disabled) { background: var(--codex-background-secondary-ghost-hover); }");
+    expect(skillDetailsCss).toContain(".skill-details-dialog > footer > .settings-action-button:hover:not(:disabled) { background: var(--codex-background-secondary-ghost-hover); }");
+    expect(tokensCss).toMatch(/:root\s*\{[^}]*--codex-background-secondary-ghost-hover:\s*var\(--codex-background-secondary-soft-alpha\);/s);
+    expect(tokensCss).toMatch(/\[data-theme="light"\]\s*\{[^}]*--codex-background-secondary-ghost-hover:\s*var\(--codex-background-secondary-soft-alpha\);/s);
+  });
 });

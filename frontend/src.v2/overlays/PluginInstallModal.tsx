@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, CheckCircle2, Copy, ExternalLink, LoaderCircle, Plus, ShieldAlert, Wrench, X } from "../lib/icons";
 import { useI18n } from "../i18n";
@@ -108,8 +108,36 @@ export default function PluginInstallModal(props: PluginInstallModalProps) {
   const [appsLoading, setAppsLoading] = useState(false);
   const [appsError, setAppsError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const appsAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      appsAbortRef.current?.abort();
+      appsAbortRef.current = null;
+    };
+  }, []);
 
   const loadAppsSnapshot = async (workspaceRoot: string, signal?: AbortSignal) => {
+    appsAbortRef.current?.abort();
+    const controller = new AbortController();
+    appsAbortRef.current = controller;
+    const onExternalAbort = () => controller.abort();
+    if (signal) {
+      if (signal.aborted) {
+        controller.abort();
+      } else {
+        signal.addEventListener("abort", onExternalAbort, { once: true });
+      }
+    }
+    const activeSignal = controller.signal;
+    if (activeSignal.aborted || !mountedRef.current) {
+      signal?.removeEventListener("abort", onExternalAbort);
+      if (appsAbortRef.current === controller) appsAbortRef.current = null;
+      return;
+    }
     setAppsLoading(true);
     setAppsError("");
     try {
@@ -117,19 +145,27 @@ export default function PluginInstallModal(props: PluginInstallModalProps) {
       const response = await fetchWithTimeout(`${apiBase()}/api/apps?${qs}`, {
         cache: "no-store",
         headers: authHeaders(),
-        signal,
+        signal: activeSignal,
       });
       if (!response.ok) {
         throw new Error(errorMessageFromResponseText(await response.text(), isEn ? "Failed to load app connector status" : "无法读取应用连接状态"));
       }
       const payload = (await response.json()) as AppsRuntimeSnapshot;
-      if (!signal?.aborted) setAppsSnapshot(payload);
+      if (!activeSignal.aborted && appsAbortRef.current === controller && mountedRef.current) {
+        setAppsSnapshot(payload);
+      }
     } catch (error) {
-      if (!signal?.aborted) {
+      if (!activeSignal.aborted && appsAbortRef.current === controller && mountedRef.current) {
         setAppsError(error instanceof Error ? error.message : String(error));
       }
     } finally {
-      if (!signal?.aborted) setAppsLoading(false);
+      signal?.removeEventListener("abort", onExternalAbort);
+      if (appsAbortRef.current === controller) {
+        appsAbortRef.current = null;
+        if (!activeSignal.aborted && mountedRef.current) {
+          setAppsLoading(false);
+        }
+      }
     }
   };
 
@@ -373,6 +409,7 @@ export default function PluginInstallModal(props: PluginInstallModalProps) {
     setSubmitting(true);
     try {
       const installed = await onConfirmInstall({ computerUseEnabled: computerUseAccepted });
+      if (!mountedRef.current) return;
       if (!installed) {
         onClose();
         return;
@@ -392,7 +429,7 @@ export default function PluginInstallModal(props: PluginInstallModalProps) {
         onClose();
       }
     } finally {
-      setSubmitting(false);
+      if (mountedRef.current) setSubmitting(false);
     }
   };
 

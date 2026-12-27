@@ -49,7 +49,7 @@
 .official-agent-details > .settings-row::after { display: none; }
 .official-agents-settings :is(.settings-action-button, .settings-icon-button, .settings-select) { min-height: 28px; height: 28px; font-size: var(--text-chrome); line-height: 18px; }
 .official-agents-settings .settings-action-button { display: inline-flex; align-items: center; gap: 5px; padding: 0 8px; border: 1px solid transparent; border-radius: 10px; background: color-mix(in oklab, var(--text-primary) 5%, transparent); color: var(--text-primary); font-weight: var(--fw-regular); }
-.official-agents-settings .settings-action-button:hover:not(:disabled) { background: color-mix(in oklab, var(--text-primary) 10%, transparent); }
+.official-agents-settings .settings-action-button:hover:not(:disabled) { background: var(--codex-background-secondary-ghost-hover); }
 .official-agents-settings .settings-icon-button { width: 28px; padding: 0; border-color: transparent; border-radius: 10px; background: transparent; color: var(--text-secondary); }
 .official-agents-settings .official-agent-delete:hover:not(:disabled) { color: var(--state-danger); }
 .official-agent-operation, .official-agent-editor { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 12px 0; }
