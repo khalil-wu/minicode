@@ -19,7 +19,11 @@ const DEFAULT_MAX_BYTES = 16 * 1024 * 1024;
 const DEFAULT_HISTORY_LIMIT = 2_000;
 const MAX_FORMULA_DEPTH = 64;
 const MAX_FORMULA_LENGTH = 8_192;
+const MAX_XLSX_COL = 16_383; // 0-based: A (0) .. XFD (16383), i.e. 16,384 Excel columns
 const MAX_XLSX_ROW = 1_048_576;
+// ECMA-376 ST_Error values valid for OOXML t="e" formula error cells.
+// Non-standard internal errors (#CYCLE!, #LIMIT!, #ERROR!) must remain t="str".
+const OOXML_ERROR_VALUES = new Set(["#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#N/A", "#NUM!", "#NULL!"]);
 
 const SAFE_CSS_HEX_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
 const SAFE_CSS_NAMED_RE = /^[a-zA-Z]{3,24}$/;
@@ -159,7 +163,7 @@ function parseCellRef(ref) {
   if (!match) return null;
   const col = colLettersToIndex(match[1]);
   const row = Number.parseInt(match[2], 10);
-  if (col < 0 || !Number.isInteger(row) || row < 1 || row > MAX_XLSX_ROW) return null;
+  if (col < 0 || col > MAX_XLSX_COL || !Number.isInteger(row) || row < 1 || row > MAX_XLSX_ROW) return null;
   return { col, row, canonical: `${colIndexToLetters(col)}${row}` };
 }
 
@@ -339,7 +343,7 @@ function evaluateWorkbookFormulas(workbook) {
     return { sheet: currentSheet, ref: trimmed };
   };
 
-  const FORMULA_ERRORS = new Set(["#CYCLE!", "#REF!", "#LIMIT!", "#VALUE!", "#DIV/0!", "#NAME?", "#ERROR!"]);
+  const FORMULA_ERRORS = new Set([...OOXML_ERROR_VALUES, "#CYCLE!", "#LIMIT!", "#ERROR!"]);
   const isFormulaError = (val) => typeof val === "string" && FORMULA_ERRORS.has(val);
 
   const toComparableNumber = (raw) => {
@@ -353,11 +357,23 @@ function evaluateWorkbookFormulas(workbook) {
   };
 
   const compareFormulaValues = (left, op, right) => {
-    const ln = toComparableNumber(left);
-    const rn = toComparableNumber(right);
+    // Excel/OOXML uncoerced empty-cell equality: a direct empty cell reference (null)
+    // compares equal to "", 0, FALSE, or another empty cell, while standalone =Z99 still yields 0.
+    let lhs = left;
+    let rhs = right;
+    if (lhs === null && rhs === null) {
+      lhs = "";
+      rhs = "";
+    } else if (lhs === null) {
+      lhs = typeof rhs === "string" ? "" : 0;
+    } else if (rhs === null) {
+      rhs = typeof lhs === "string" ? "" : 0;
+    }
+    const ln = toComparableNumber(lhs);
+    const rn = toComparableNumber(rhs);
     const cmp = ln !== null && rn !== null
       ? ln - rn
-      : String(left ?? "").localeCompare(String(right ?? ""));
+      : String(lhs ?? "").localeCompare(String(rhs ?? ""));
     if (op === "=") return cmp === 0;
     if (op === "<>" || op === "!=") return cmp !== 0;
     if (op === "<") return cmp < 0;
@@ -510,8 +526,8 @@ function evaluateWorkbookFormulas(workbook) {
       const val = evaluateFormulaString(expr, sheet, depth + 1);
       return isFormulaError(val) ? val : Boolean(val);
     }
-    const left = evaluateFormulaString(comparison.left, sheet, depth + 1);
-    const right = evaluateFormulaString(comparison.right, sheet, depth + 1);
+    const left = evaluateFormulaString(comparison.left, sheet, depth + 1, true);
+    const right = evaluateFormulaString(comparison.right, sheet, depth + 1, true);
     if (isFormulaError(left)) return left;
     if (isFormulaError(right)) return right;
     return compareFormulaValues(left, comparison.op, right);
@@ -626,7 +642,7 @@ function evaluateWorkbookFormulas(workbook) {
     return depthCount === 0;
   };
 
-  const evaluateFormulaString = (rawExpr, sheet, depth = 0) => {
+  const evaluateFormulaString = (rawExpr, sheet, depth = 0, preserveEmpty = false) => {
     lastExact = null;
     if (depth > MAX_FORMULA_DEPTH) return "#ERROR!";
     const expr = String(rawExpr || "").trim();
@@ -634,7 +650,7 @@ function evaluateWorkbookFormulas(workbook) {
     if (expr.length > MAX_FORMULA_LENGTH) return "#ERROR!";
     if (isWrappedInMatchingParens(expr)) {
       const inner = expr.slice(1, -1).trim();
-      if (inner) return evaluateFormulaString(inner, sheet, depth + 1);
+      if (inner) return evaluateFormulaString(inner, sheet, depth + 1, preserveEmpty);
     }
     if (isSingleQuotedLiteral(expr)) {
       const inner = expr.slice(1, -1);
@@ -650,12 +666,12 @@ function evaluateWorkbookFormulas(workbook) {
 
     const comparison = findTopLevelComparison(expr);
     if (comparison) {
-      const left = evaluateFormulaString(comparison.left, sheet, depth + 1);
+      const left = evaluateFormulaString(comparison.left, sheet, depth + 1, true);
       if (isFormulaError(left)) {
         lastExact = null;
         return left;
       }
-      const right = evaluateFormulaString(comparison.right, sheet, depth + 1);
+      const right = evaluateFormulaString(comparison.right, sheet, depth + 1, true);
       if (isFormulaError(right)) {
         lastExact = null;
         return right;
@@ -693,14 +709,15 @@ function evaluateWorkbookFormulas(workbook) {
     if (singleRefMatch) {
       const { sheet: refSheet, ref } = resolveSheetAndRef(exprWithFunctionsResolved, sheet);
       if (!refSheet) return "#REF!";
-      const value = evaluateCell(refSheet, ref, depth + 1);
+      const parsedRef = parseCellRef(ref);
+      if (!parsedRef) return exprWithFunctionsResolved.includes("!") ? "#REF!" : "#NAME?";
+      const value = evaluateCell(refSheet, parsedRef.canonical, depth + 1);
       if (isFormulaError(value)) {
         lastExact = null;
         return value;
       }
-      const refCanonical = parseCellRef(ref)?.canonical || ref.toUpperCase();
-      lastExact = exactCache.get(`${refSheet.id}!${refCanonical}`) || null;
-      return value === null ? 0 : value;
+      lastExact = exactCache.get(`${refSheet.id}!${parsedRef.canonical}`) || null;
+      return value === null ? (preserveEmpty ? null : 0) : value;
     }
 
     // Substitute nested cell references and evaluate arithmetic expression safely
@@ -713,7 +730,12 @@ function evaluateWorkbookFormulas(workbook) {
           refError = "#REF!";
           return "0";
         }
-        const val = evaluateCell(refSheet, ref, depth + 1);
+        const parsedRef = parseCellRef(ref);
+        if (!parsedRef) {
+          refError = token.includes("!") ? "#REF!" : "#NAME?";
+          return "0";
+        }
+        const val = evaluateCell(refSheet, parsedRef.canonical, depth + 1);
         if (isFormulaError(val)) {
           refError = val;
           return "0";
@@ -1695,7 +1717,9 @@ function buildXlsxExportBuffer(session) {
           return styleId > 0 ? `<c r="${ref}"${sAttr}/>` : "";
         }
         if (formulaTag) {
-          return `<c r="${ref}"${sAttr} t="str">${formulaTag}<v>${escapeXml(String(val))}</v></c>`;
+          const strVal = String(val);
+          const cellType = OOXML_ERROR_VALUES.has(strVal) ? "e" : "str";
+          return `<c r="${ref}"${sAttr} t="${cellType}">${formulaTag}<v>${escapeXml(strVal)}</v></c>`;
         }
         const strVal = String(val);
         return `<c r="${ref}"${sAttr} t="inlineStr"><is>${openTTag(strVal)}${escapeXml(strVal)}</t></is></c>`;

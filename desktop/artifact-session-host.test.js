@@ -677,3 +677,184 @@ test("host PPTX parser classifies unfilled bordered rect with text as shape and 
   assert.equal(plain?.kind, "text");
   assert.equal(plain?.border, undefined);
 });
+
+test("host XLSX Batch 15 parity: lazy IF, XFD column cap, empty-cell equality, and OOXML t=\"e\" cells", (t) => {
+  const host = createArtifactSessionHost();
+  t.after(() => host.dispose());
+
+  const created = host.createSession({
+    artifactType: "spreadsheet",
+    title: "Batch 15 Parity",
+  });
+  host.applyOps({
+    sessionId: created.sessionId,
+    ops: [{ type: "sheet.add", name: "Sheet2" }],
+  });
+  const applied = host.applyOps({
+    sessionId: created.sessionId,
+    ops: [
+      { type: "cell.set", sheetId: "sheet-1", cell: "A1", value: 0 },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A2", value: "" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A3", formula: "=Z99" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A4", formula: "=1/0" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A5", formula: "=A6" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A6", formula: "=A5" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A7", formula: "=SUM(A1:Z99999)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A8", formula: "=NoSuchSheet!A1" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A9", formula: "=XFE1" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A10", formula: "=Sheet2!XFE1" },
+      // Lazy IF (including nested IF and untaken error/cycle cells)
+      { type: "cell.set", sheetId: "sheet-1", cell: "B1", formula: "=IF(1=2,1/0,5)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B2", formula: "=IF(1=1,5,1/0)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B3", formula: "=IF(1=2,IF(1=1,1/0,2),IF(1=2,3/0,9))" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B4", formula: "=IF(1=1,IF(1=2,1/0,7),1/0)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B5", formula: "=IF(1=2,A4,5)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B6", formula: "=IF(1=2,A5,5)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B7", formula: "=IF(1=2,1/0)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B8", formula: '=IF(1=1,5,"a,b)c")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B9", formula: "=IF(1=1,1/0,5)" },
+      // Uncoerced empty-cell equality vs standalone coercion
+      { type: "cell.set", sheetId: "sheet-1", cell: "C1", formula: '=Z99=""' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C2", formula: "=Z99=0" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C3", formula: '=Z99<>""' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C4", formula: "=Z99<>0" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C5", formula: '=""=Z99' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C6", formula: "=0=Z99" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C7", formula: "=Z98=Z99" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C8", formula: '=Z99="0"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C9", formula: '=Z99="a"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C10", formula: '=(Z99)=""' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C11", formula: '=IF(Z99="","empty","full")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C12", formula: '=IF(Z99=0,"zero","nonzero")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C13", formula: '=IF(Z99<>"","full","empty")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C14", formula: "=Z99" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C15", formula: '=Z99+0=""' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C16", formula: '=A1=""' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C17", formula: "=A2=0" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C18", formula: '=A3=""' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C19", formula: "=A3=0" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C20", formula: '=Sheet2!Z99=""' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C21", formula: "=Sheet2!Z99" },
+      // XFD column boundary
+      { type: "cell.set", sheetId: "sheet-1", cell: "XFD1", value: 777 },
+      { type: "cell.set", sheetId: "sheet-1", cell: "$xfd$1048576", value: 888 },
+    ],
+  });
+
+  const cells = applied.snapshot.state.sheets[0].cells;
+  assert.equal(cells.A4?.computed, "#DIV/0!");
+  assert.equal(cells.A5?.computed, "#CYCLE!");
+  assert.equal(cells.A7?.computed, "#LIMIT!");
+  assert.equal(cells.A8?.computed, "#REF!");
+  assert.equal(cells.A9?.computed, "#NAME?");
+  assert.equal(cells.A10?.computed, "#REF!");
+
+  assert.equal(cells.B1?.computed, 5);
+  assert.equal(cells.B2?.computed, 5);
+  assert.equal(cells.B3?.computed, 9);
+  assert.equal(cells.B4?.computed, 7);
+  assert.equal(cells.B5?.computed, 5);
+  assert.equal(cells.B6?.computed, 5);
+  assert.equal(cells.B7?.computed, false);
+  assert.equal(cells.B8?.computed, 5);
+  assert.equal(cells.B9?.computed, "#DIV/0!");
+
+  assert.equal(cells.C1?.computed, true);
+  assert.equal(cells.C2?.computed, true);
+  assert.equal(cells.C3?.computed, false);
+  assert.equal(cells.C4?.computed, false);
+  assert.equal(cells.C5?.computed, true);
+  assert.equal(cells.C6?.computed, true);
+  assert.equal(cells.C7?.computed, true);
+  assert.equal(cells.C8?.computed, false);
+  assert.equal(cells.C9?.computed, false);
+  assert.equal(cells.C10?.computed, true);
+  assert.equal(cells.C11?.computed, "empty");
+  assert.equal(cells.C12?.computed, "zero");
+  assert.equal(cells.C13?.computed, "empty");
+  assert.equal(cells.C14?.computed, 0);
+  assert.equal(cells.C15?.computed, false);
+  assert.equal(cells.C16?.computed, false);
+  assert.equal(cells.C17?.computed, false);
+  assert.equal(cells.C18?.computed, false);
+  assert.equal(cells.C19?.computed, true);
+  assert.equal(cells.C20?.computed, true);
+  assert.equal(cells.C21?.computed, 0);
+
+  assert.equal(cells.XFD1?.value, 777);
+  assert.equal(cells.XFD1048576?.value, 888);
+
+  for (const invalidRef of ["XFE1", "$XFE$1", "ZZZ1"]) {
+    assert.throws(
+      () => host.applyOps({
+        sessionId: created.sessionId,
+        ops: [{ type: "cell.set", sheetId: "sheet-1", cell: invalidRef, value: 1 }],
+      }),
+      (err) => err.code === "ERR_INVALID_OP",
+    );
+  }
+
+  // Exported OOXML uses t="e" for standard ST_Error formula results and t="str" for custom errors
+  const exported = host.exportSession({ sessionId: created.sessionId, format: "xlsx" });
+  const sheetXml = readZipEntries(Buffer.from(exported.dataBase64, "base64")).get("xl/worksheets/sheet1.xml").toString("utf8");
+  assert.ok(sheetXml.includes('<c r="A4" t="e"><f>1/0</f><v>#DIV/0!</v></c>'));
+  assert.ok(sheetXml.includes('<c r="A8" t="e"><f>NoSuchSheet!A1</f><v>#REF!</v></c>'));
+  assert.ok(sheetXml.includes('<c r="A9" t="e"><f>XFE1</f><v>#NAME?</v></c>'));
+  assert.ok(sheetXml.includes('<c r="A5" t="str"><f>A6</f><v>#CYCLE!</v></c>'));
+  assert.ok(sheetXml.includes('<c r="A7" t="str"><f>SUM(A1:Z99999)</f><v>#LIMIT!</v></c>'));
+  assert.ok(sheetXml.includes('<c r="XFD1"><v>777</v></c>'));
+  assert.ok(sheetXml.includes('<c r="XFD1048576"><v>888</v></c>'));
+
+  // Import XLSX with t="e" (#N/A, #NUM!, #NULL!) and out-of-bounds XFE1 / ZZZ1
+  const entries = new Map([
+    ["xl/workbook.xml", '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>'],
+    ["xl/_rels/workbook.xml.rels", '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>'],
+    ["xl/worksheets/sheet1.xml", '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' +
+      '<row r="1">' +
+        '<c r="A1" t="e"><v>#N/A</v></c>' +
+        '<c r="A2" t="e"><v>#NUM!</v></c>' +
+        '<c r="A3" t="e"><v>#NULL!</v></c>' +
+        '<c r="B1"><f>A1+1</f><v>#N/A</v></c>' +
+        '<c r="B2"><f>SUM(A2,1)</f><v>#NUM!</v></c>' +
+        '<c r="B3"><f>A3&gt;0</f><v>#NULL!</v></c>' +
+        '<c r="XFD1"><v>42</v></c>' +
+        '<c r="XFE1"><v>99</v></c>' +
+        '<c r="ZZZ1"><v>100</v></c>' +
+      '</row></sheetData></worksheet>'],
+  ]);
+  const parsed = parseXlsxBufferToState(writeStoredZip(entries));
+  const pCells = parsed.sheets[0].cells;
+  assert.equal(pCells.A1?.value, "#N/A");
+  assert.equal(pCells.A2?.value, "#NUM!");
+  assert.equal(pCells.A3?.value, "#NULL!");
+  assert.equal(pCells.B1?.computed, "#N/A");
+  assert.equal(pCells.B2?.computed, "#NUM!");
+  assert.equal(pCells.B3?.computed, "#NULL!");
+  assert.equal(pCells.XFD1?.value, 42);
+  assert.equal(pCells.XFE1, undefined);
+  assert.equal(pCells.ZZZ1, undefined);
+
+  // Re-export imported #N/A / #NUM! / #NULL! formula cells through host session to confirm t="e"
+  const errSession = host.createSession({ artifactType: "spreadsheet", title: "Err Export" });
+  const errExport = host.exportSession({
+    sessionId: (() => {
+      host.applyOps({
+        sessionId: errSession.sessionId,
+        ops: [
+          { type: "cell.set", sheetId: "sheet-1", cell: "A1", value: "#N/A" },
+          { type: "cell.set", sheetId: "sheet-1", cell: "A2", value: "#NUM!" },
+          { type: "cell.set", sheetId: "sheet-1", cell: "A3", value: "#NULL!" },
+          { type: "cell.set", sheetId: "sheet-1", cell: "B1", formula: "=A1" },
+          { type: "cell.set", sheetId: "sheet-1", cell: "B2", formula: "=A2" },
+          { type: "cell.set", sheetId: "sheet-1", cell: "B3", formula: "=A3" },
+        ],
+      });
+      return errSession.sessionId;
+    })(),
+    format: "xlsx",
+  });
+  const errXml = readZipEntries(Buffer.from(errExport.dataBase64, "base64")).get("xl/worksheets/sheet1.xml").toString("utf8");
+  assert.ok(errXml.includes('<c r="B1" t="e"><f>A1</f><v>#N/A</v></c>'));
+  assert.ok(errXml.includes('<c r="B2" t="e"><f>A2</f><v>#NUM!</v></c>'));
+  assert.ok(errXml.includes('<c r="B3" t="e"><f>A3</f><v>#NULL!</v></c>'));
+});
