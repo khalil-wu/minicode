@@ -3,7 +3,7 @@ import { _electron, expect, test, type ElectronApplication, type Page } from "@p
 import { createRequire } from "node:module";
 import { createServer } from "node:http";
 import { createServer as portServer } from "node:net";
-import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { cp, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -73,16 +73,19 @@ class DesktopRun {
   readonly native: Fact[] = [];
   readonly records: Fact[] = [];
   readonly screenshots: string[] = [];
+  readonly localIpc: Fact[] = [];
   currentScenario = "launch";
   passed = false;
   closed = true;
   constructor(readonly profile: string, readonly workspace: string, readonly evidence: string, readonly provider: ControlledProvider) {}
   async launch() {
     const { ELECTRON_RUN_AS_NODE: _node, ...environment } = process.env;
+    const isolatedMac = process.platform === "darwin" && Boolean(environment.MINICODE_E2E_ISOLATION_ROOT);
     this.provider.phase = this.phase;
     this.app = await _electron.launch({ executablePath: createRequire(path.join(root, "desktop/package.json"))("electron"),
       args: [path.join(import.meta.dirname, "fixtures/offscreen-desktop.cjs")], cwd: path.join(root, "desktop"),
-      env: { ...environment, MINICODE_USER_DATA_DIR: this.profile, MINICODE_BACKEND_PORT: String(await freePort()), ...electronFrontendEnv(),
+      env: { ...environment, ...(isolatedMac ? { MAC_CHROMIUM_TMPDIR: tmpdir() } : {}),
+        MINICODE_USER_DATA_DIR: this.profile, MINICODE_BACKEND_PORT: String(await freePort()), ...electronFrontendEnv(),
         MINICODE_PYTHON: pythonExecutable(),
         MINICODE_DISABLE_HARDWARE_ACCELERATION: "1", MINICODE_SYSTEM_CONFIG_FILE: path.join(this.profile, "absent-system.toml"),
         MINICODE_REQUIREMENTS_FILE: path.join(this.profile, "absent-requirements.toml"), MINICODE_MANAGED_SETTINGS_DIR: path.join(this.profile, "managed"),
@@ -101,7 +104,33 @@ class DesktopRun {
     await this.page.waitForLoadState("load");
     await expect.poll(() => this.page.evaluate(() => Boolean((window as any).__zustandStore?.getState().isConnected)), { timeout: 60_000 }).toBe(true);
     expect(this.page.url()).toBe(pathToFileURL(frontendFile()).href);
+    if (isolatedMac) await this.checkLocalIpc();
     await this.checkHidden();
+  }
+  async checkLocalIpc() {
+    const services = ["codex-app-pipe", "artifact-session-host"];
+    const singleton = await realpath(path.join(this.profile, "SingletonSocket"));
+    expect(singleton.startsWith(tmpdir() + path.sep)).toBe(true);
+    expect(Buffer.byteLength(singleton)).toBeLessThan(104);
+    expect((await lstat(singleton)).isSocket()).toBe(true);
+    await expect.poll(async () => {
+      const log = await readFile(path.join(this.profile, "desktop.log"), "utf8").catch(error => {
+        if (error.code === "ENOENT") return "";
+        throw error;
+      });
+      const sockets = await Promise.all(services.map(async service => {
+        const line = log.split("\n").findLast(entry => entry.includes(`[${service}] listening on `));
+        if (!line) return null;
+        const socket = line.split("listening on ")[1].split(" ")[0];
+        expect(path.dirname(socket)).toBe(tmpdir());
+        expect(Buffer.byteLength(socket)).toBeLessThan(104);
+        if (!await lstat(socket).then(info => info.isSocket(), () => false)) return null;
+        return { service, socket, bytes: Buffer.byteLength(socket) };
+      }));
+      if (sockets.some(socket => !socket)) return [];
+      this.localIpc.push({ phase: this.phase, singleton, sockets, removedOnExit: false });
+      return sockets.map(entry => entry?.service);
+    }).toEqual(services);
   }
   async state(): Promise<Fact> {
     return this.page.evaluate(() => {
@@ -110,8 +139,17 @@ class DesktopRun {
         provider: state.currentProvider, effort: state.effortLevel, mode: state.modelSelectionMode, permission: state.permissionMode,
         defaults: state.defaultModelSelection, options: state.availableModelOptions, allowedPermissions: state.runtimeCapabilities?.permission?.available_modes,
         streaming: state.isStreaming, draft: state.draft, draftId: state.activeConversationDraftId,
+        switchId: state.pendingConversationSwitchId,
         attachments: state.attachments.map((item: Fact) => ({ id: item.id, name: item.name, status: item.status })) };
     });
+  }
+  async settings(): Promise<Fact> {
+    const { apiBaseUrl, runtimeToken } = await this.page.evaluate(() => (window as any).__MINICODE_RUNTIME__.desktop.getRuntimeConfig());
+    const response = await this.page.request.get(new URL("/api/llm/settings", apiBaseUrl).toString(), {
+      headers: { "X-MiniCode-Token": runtimeToken },
+    });
+    expect(response.status()).toBe(200);
+    return response.json();
   }
   async semantic(mark: number, type: string, commandName: string) {
     await expect.poll(() => this.wire.slice(mark).some(frame => frame.outbound && frame.type === type)).toBe(true);
@@ -138,7 +176,7 @@ class DesktopRun {
   }
   async rename(title: string) {
     const mark = this.wire.length;
-    await this.page.locator(".mc-header-thread-title").click();
+    await this.page.getByRole("button", { name: "聊天操作", exact: true }).click();
     await this.page.getByRole("menuitem", { name: "重命名", exact: true }).click();
     const dialog = this.page.getByRole("dialog", { name: "重命名聊天", exact: true });
     await dialog.getByRole("textbox").fill(title); await dialog.getByRole("button", { name: "保存", exact: true }).click();
@@ -150,14 +188,14 @@ class DesktopRun {
     await expect.poll(() => this.state().then(state => state.owner)).toBe(owner);
   }
   async power() {
+    const trigger = this.page.getByRole("button", { name: /^模型与推理强度：/ });
+    if (await trigger.getAttribute("aria-expanded") === "false") await trigger.click();
+    const menu = this.page.getByRole("menu", { name: "模型与推理强度", exact: true });
+    await expect(menu).toBeVisible();
     const slider = this.page.getByRole("menuitem", { name: "推理强度", exact: true });
-    if (!await slider.isVisible()) {
-      // Closing the advanced view preserves it. Reopen that view and reselect
-      // its current option to return to effort without changing configuration.
-      const menu = this.page.getByRole("menu", { name: "模型与推理强度", exact: true });
-      if (!await menu.isVisible()) await this.page.getByRole("button", { name: /^模型与推理强度：/ }).click();
-      if (!await slider.isVisible()) await menu.locator('[role="menuitemradio"][aria-checked="true"]').click();
-    }
+    // A quick reopen can retain the model list until the close timer resets it.
+    const list = menu.getByRole("group", { name: "选择模型", exact: true });
+    if (await list.isVisible()) await list.getByRole("menuitemradio", { checked: true }).click();
     await expect(slider).toBeVisible(); return slider;
   }
   async models() {
@@ -186,12 +224,17 @@ class DesktopRun {
   }
   async probe(key: string, model: string, effort: string) {
     const state = await this.state(), mark = this.wire.length, before = this.provider.requests.length;
-    const input = this.input();
-    await input.fill(`MODEL_PERMISSION_QA:${key} owner=${state.owner}`); await input.press("Enter");
+    const content = `MODEL_PERMISSION_QA:${key}`;
+    await this.input().fill(content);
+    await expect.poll(() => this.state().then(state => state.draft)).toBe(content);
+    const send = this.page.locator(".composer-container:visible").getByRole("button", { name: "发送", exact: true });
+    await send.click();
+    const owner = state.owner ?? (await this.semantic(mark, "conversation.create", "conversation.create")).conversation_id;
+    const sent = await this.semantic(mark, "user_message", "user_message");
+    expect(sent).toMatchObject({ conversation_id: owner, content: expect.stringContaining(content) });
     await expect.poll(() => this.provider.requests.slice(before).some(request => request.main && request.caseKey === key), { timeout: 30_000 }).toBe(true);
     const request = this.provider.requests.slice(before).find(request => request.main && request.caseKey === key)!;
     expect(request.body).toMatchObject({ model, reasoning_effort: effort });
-    const owner = (await this.state()).owner;
     await expect.poll(() => this.wire.slice(mark).some(frame => frame.type === "item.completed" && frame.conversation_id === owner
       && frame.item?.type === "agent_message" && frame.item.text === `MODEL_PERMISSION_COMPLETE:${key}`), { timeout: 30_000 }).toBe(true);
     await expect(this.page.getByText(`MODEL_PERMISSION_COMPLETE:${key}`, { exact: true })).toBeVisible();
@@ -202,8 +245,8 @@ class DesktopRun {
   async permissions() { await this.page.getByRole("button", { name: "更改权限", exact: true }).click(); }
   async fullAccess(accept: boolean, screenshot?: string) {
     const before = await this.state(), mark = this.wire.length;
-    await this.permissions(); await this.page.getByRole("option", { name: "完全访问", exact: true }).click();
-    const dialog = this.page.getByRole("dialog", { name: "要开启完全访问吗？", exact: true });
+    await this.permissions(); await this.page.getByRole("option", { name: "完全访问权限", exact: true }).click();
+    const dialog = this.page.getByRole("dialog", { name: "要开启完整访问权限吗？", exact: true });
     await expect(dialog.getByText("文件和文件夹", { exact: true })).toBeVisible();
     await expect(dialog.getByText("终端命令", { exact: true })).toBeVisible();
     await expect(dialog.getByText("互联网和已连接的应用", { exact: true })).toBeVisible();
@@ -247,7 +290,21 @@ class DesktopRun {
       windows: BrowserWindow.getAllWindows().map(window => ({ bounds: window.getBounds(), zoom: window.webContents.getZoomFactor() })) }));
     expect(native.visible).toEqual([false]); this.native.push({ phase: this.phase, ...native });
   }
-  async close() { if (!this.closed) { await this.checkHidden(); await this.app.close(); this.closed = true; } }
+  async close() {
+    if (this.closed) return;
+    try {
+      await this.checkHidden();
+    } finally {
+      await this.app.close();
+      this.closed = true;
+    }
+    const ipc = this.localIpc.find(entry => entry.phase === this.phase);
+    if (!ipc) return;
+    for (const socket of [ipc.singleton, ...ipc.sockets.map((entry: Fact) => entry.socket)]) {
+      await expect(lstat(socket)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    ipc.removedOnExit = true;
+  }
   async scenario(name: string, action: () => Promise<void>) { this.currentScenario = name; await action(); this.checks.push({ name, status: "passed", phase: this.phase }); }
   async save(scenarios: string[]) {
     await this.close(); await this.provider.close();
@@ -262,7 +319,7 @@ class DesktopRun {
       writeFile(path.join(this.evidence, "desktop-output.json"), JSON.stringify(this.desktopOutput, null, 2)),
       writeFile(path.join(this.evidence, "renderer-warnings.json"), JSON.stringify(this.rendererWarnings, null, 2)),
       writeFile(path.join(this.evidence, "verdict.json"), JSON.stringify({ passed: this.passed, controlledProviderHttpOnly: true, profile: this.profile, workspace: this.workspace,
-        rawProfile, checks, failedScenario: this.passed ? null : this.currentScenario, pageErrors: this.pageErrors, native: this.native, screenshots: this.screenshots }, null, 2)),
+        rawProfile, checks, failedScenario: this.passed ? null : this.currentScenario, pageErrors: this.pageErrors, native: this.native, localIpc: this.localIpc, screenshots: this.screenshots }, null, 2)),
     ]);
     await rm(this.profile, { recursive: true }); await rm(this.workspace, { recursive: true });
   }
@@ -294,7 +351,13 @@ test("Model defaults, supported effort and Full access through the actual offscr
   try {
     await run.launch(); ownerA = await run.firstConversation(); await run.selection(modelA, "medium");
     const canonicalWorkspace = (await run.state()).workspace;
-    await expect.poll(() => run.state().then(state => state.defaults)).toMatchObject({ provider: "custom", model: modelA, reasoningEffort: "medium", conversationId: ownerA, workingDirectory: canonicalWorkspace });
+    const settings = await run.settings();
+    const providerId = settings.active_custom_provider_id;
+    expect(providerId).toEqual(expect.any(String));
+    expect(providerId).toBeTruthy();
+    expect(providerId).not.toBe("custom");
+    expect(settings.active_provider_id).toBe(providerId);
+    await expect.poll(() => run.state().then(state => state.defaults)).toMatchObject({ provider: providerId, model: modelA, reasoningEffort: "medium", conversationId: ownerA, workingDirectory: canonicalWorkspace });
     await run.capture("01-initial-model-a-medium.png");
     await run.scenario(scenarios[0], async () => {
       await run.chooseModel(modelB, "low", "02-model-list-project-default.png"); await run.capture("03-model-b-low-slider.png");
@@ -325,7 +388,7 @@ test("Model defaults, supported effort and Full access through the actual offscr
       await expect(run.page.getByRole("option", { name: "请求批准", exact: true })).toBeVisible();
       await run.capture("10-default-permission-menu.png"); await run.page.getByRole("option", { name: "请求批准", exact: true }).press("Escape");
       await run.fullAccess(false, "11-full-access-cancel-dialog.png"); await run.fullAccess(true, "12-full-access-accept-dialog.png");
-      await run.permissions(); await run.capture("13-current-full-access-menu.png"); await run.page.getByRole("option", { name: "完全访问", exact: true }).press("Escape");
+      await run.permissions(); await run.capture("13-current-full-access-menu.png"); await run.page.getByRole("option", { name: "完全访问权限", exact: true }).press("Escape");
       await run.fullAccess(false, "14-current-full-access-reconfirm-dialog.png");
       const expectedDefault = (await run.state()).allowedPermissions.find((mode: string) => mode !== "bypass"), mark = run.wire.length;
       await run.permissions(); await run.page.getByRole("option", { name: "请求批准", exact: true }).click();
@@ -335,9 +398,13 @@ test("Model defaults, supported effort and Full access through the actual offscr
     });
     await run.scenario(scenarios[4], async () => {
       await run.rename("MODEL_QA_OWNER_A"); await run.input().fill("UNSENT_MODEL_OWNER_A");
-      await run.page.locator(".mc-workspace-group-toggle").first().hover();
-      await run.page.getByRole("button", { name: /^在 .* 中新建任务$/ }).first().click();
-      await expect.poll(() => run.state().then(state => Boolean(state.draftId))).toBe(true);
+      const project = path.basename(canonicalWorkspace);
+      const projectSection = run.page.getByRole("region", { name: `工作区 ${project}`, exact: true });
+      await projectSection.getByRole("button", { name: project, exact: true }).hover();
+      await projectSection.getByRole("button", { name: `在 ${project} 中新建任务`, exact: true }).click();
+      await expect.poll(() => run.state().then(({ owner, workspace, draftId, switchId, attachments, draft }) =>
+        ({ owner, workspace, draftId, switchId, attachments, draft })))
+        .toEqual({ owner: null, workspace: canonicalWorkspace, draftId: expect.any(String), switchId: null, attachments: [], draft: "" });
       await run.probe("owner_b_initial", modelA, "medium"); ownerB = (await run.state()).owner;
       await run.selection(modelA, "medium"); await run.chooseModel(modelB, "low"); await run.extremeEffort("End", "high"); await run.probe("owner_b_warm", modelB, "high");
       await run.rename("MODEL_QA_OWNER_B"); await run.input().fill("UNSENT_MODEL_OWNER_B"); await run.power(); await run.capture("16-second-owner-b-high.png");
@@ -358,6 +425,7 @@ test("Model defaults, supported effort and Full access through the actual offscr
       expect((await run.record(ownerA, "cold-owner-a-restored")).model_selection).toMatchObject({ model: modelA, reasoning_effort: "medium", selection_mode: "default" });
       await run.probe("owner_a_cold", modelA, "medium");
       await run.switchConversation("MODEL_QA_OWNER_B", ownerB); await run.selection(modelB, "high", "model");
+      await expect(run.input()).toHaveText("UNSENT_MODEL_OWNER_B"); expect((await run.state()).attachments).toEqual([]);
       await expect.poll(() => run.state().then(state => state.defaults.conversationId)).toBe(ownerB); await run.power(); await run.capture("19-cold-owner-b-explicit-high.png");
       expect((await run.record(ownerB, "cold-owner-b-restored")).model_selection).toMatchObject({ model: modelB, reasoning_effort: "high", selection_mode: "model" });
       await run.probe("owner_b_cold", modelB, "high");
