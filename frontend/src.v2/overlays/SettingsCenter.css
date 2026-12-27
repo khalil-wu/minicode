@@ -1,13 +1,6 @@
-.settings-font-preview { padding: 16px; border-top: 1px solid var(--border-subtle); }
-.settings-font-preview p { margin: 0 0 10px; font-family: var(--font-prose); font-size: var(--prose-font-size, var(--text-base)); }
-.settings-font-preview code { font-family: var(--editor-font-family); font-size: var(--editor-font-size); }
 .settings-snippet-form { display: grid; gap: 8px; padding-block: 12px; }
 .settings-snippet-form textarea { font-family: var(--editor-font-family); min-height: 84px; padding-block: 8px; resize: vertical; }
 .settings-snippet-form > button[type="submit"] { justify-self: start; width: fit-content; }
-.settings-hook-details { display: grid; grid-template-columns: minmax(90px, auto) minmax(0, 1fr); gap: 10px 20px; }
-.settings-hook-details dt { color: var(--text-muted); }
-.settings-hook-details dd { margin: 0; overflow-wrap: anywhere; }
-.settings-hook-details pre { margin: 0; white-space: pre-wrap; font-family: var(--font-mono); }
 .settings-row input[type="number"] { width: 64px; padding: 5px 8px; border: 1px solid var(--border-subtle); border-radius: 6px; background: var(--surface-base); color: var(--text-primary); }
 /*
  * SettingsCenter.css — 设置中心（全屏页面，非对话框）。
@@ -2376,7 +2369,7 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
     animation: none;
   }
 }
-.settings-environment-output, .settings-import-preview pre { max-height: 280px; overflow: auto; padding: 12px; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--editor-font-family); font-size: var(--text-xs); background: var(--surface-soft); }
+.settings-import-preview pre { max-height: 280px; overflow: auto; padding: 12px; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--editor-font-family); font-size: var(--text-xs); background: var(--surface-soft); }
 .settings-import-preview { padding: 12px; }
 .settings-row > code, .settings-row-description { overflow-wrap: anywhere; }
 .settings-row > code { max-width: min(380px, 100%); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
