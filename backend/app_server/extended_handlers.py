@@ -2088,7 +2088,12 @@ class AppServerExtendedHandlersMixin:
         region = _non_empty_str(params.get("region"), "region")
         raw_profile = params.get("profile")
         if setup_type == "profile":
-            profile_val = _non_empty_str(raw_profile, "profile")
+            # bedrock_setup.rs:106-108 returns invalid_request when a provided profile string trims to empty.
+            if not isinstance(raw_profile, str):
+                raise JsonRpcError(INVALID_PARAMS, "profile must be a non-empty string")
+            profile_val = raw_profile.strip()
+            if not profile_val:
+                raise JsonRpcError(INVALID_REQUEST, "AWS profile name must not be empty.")
         else:
             profile_val = str(raw_profile).strip() if isinstance(raw_profile, str) and raw_profile.strip() else None
 
@@ -2127,9 +2132,8 @@ class AppServerExtendedHandlersMixin:
 
         try:
             result = await to_thread_cancel_safe(bedrock_gov_cloud_check)
-        except ValueError as exc:
-            raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
         except Exception as exc:
+            # bedrock_gov_cloud.rs:23,45,64 returns internal_error for config, hostname, and region failures.
             raise JsonRpcError(INTERNAL_ERROR, str(exc)) from exc
         return {
             "isGovCloud": bool(result.get("isGovCloud", False)),
