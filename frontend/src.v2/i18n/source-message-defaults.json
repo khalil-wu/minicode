@@ -1474,5 +1474,8 @@
   "composer.persistentWorking.elapsed": "Working {time}",
   "composer.placeholder.persistentSleeping": "Send a message to wake {productName} up",
   "settings.dataControls.archivedChats.noMatches": "No matching archived chats",
+  "settings.dataControls.archivedChats.deleteAllSuccess": "Deleted {count, plural, one {# archived chat} other {# archived chats}}",
+  "settings.dataControls.archivedChats.deleteFailureCount": "Deleted {deleted, number} of {total, plural, one {# chat} other {# chats}}",
+  "settings.dataControls.archivedChats.untitled": "Untitled chat",
   "skills.appsPage.marketplace.pluginCount": "{count, plural, one {# plugin} other {# plugins}}"
 }
