@@ -271,6 +271,7 @@ async def test_handle_thread_search_applies_configured_fallback_provider_for_emp
         model_selection={"provider": "custom-stored", "model": "m-1"},
     )
 
+    monkeypatch.setattr("backend.app_server.service.get_active_provider_id", lambda _s: "anthropic")
     monkeypatch.setattr("backend.app_server.extended_handlers.get_active_provider_id", lambda _s: "anthropic")
 
     # AppServerService path (_serialize_thread_for_service returns modelProvider="" when empty).

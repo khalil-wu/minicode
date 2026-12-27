@@ -379,17 +379,21 @@ class AppServerExtendedHandlersMixin:
         # thread_from_stored_thread (6791-6795): replace empty stored modelProvider
         # with the configured fallback provider on paginated search results.
         if any(not str(item["thread"].get("modelProvider") or "").strip() for item in page):
-            def _resolve_fallback_provider() -> str:
-                cfg = load_config(cwd=getattr(self, "default_workspace", None), resolve_credentials=False)
-                stack = getattr(cfg, "config_layer_stack", None)
-                settings = stack.effective_config() if stack is not None else None
-                return (
-                    get_active_provider_id(settings)
-                    or str(getattr(getattr(cfg, "llm", None), "provider", "") or "openai").strip()
-                    or "openai"
-                )
+            resolve_fallback = getattr(self, "_resolve_fallback_provider", None)
+            if callable(resolve_fallback):
+                fallback_provider = await to_thread_cancel_safe(resolve_fallback)
+            else:
+                def _standalone_fallback_provider() -> str:
+                    cfg = load_config(cwd=getattr(self, "default_workspace", None), resolve_credentials=False)
+                    stack = getattr(cfg, "config_layer_stack", None)
+                    settings = stack.effective_config() if stack is not None else None
+                    return (
+                        get_active_provider_id(settings)
+                        or str(getattr(getattr(cfg, "llm", None), "provider", "") or "openai").strip()
+                        or "openai"
+                    )
 
-            fallback_provider = await to_thread_cancel_safe(_resolve_fallback_provider)
+                fallback_provider = await to_thread_cancel_safe(_standalone_fallback_provider)
             for item in page:
                 if not str(item["thread"].get("modelProvider") or "").strip():
                     item["thread"]["modelProvider"] = fallback_provider
