@@ -106,13 +106,15 @@ function base64ToBlob(base64: string, mimeType: string): Blob {
 }
 
 function getExactNumericText(cell: SpreadsheetCellRecord | undefined): string | null {
-  if (!cell || cell.formula || typeof cell.numericSourceText !== "string") return null;
+  if (!cell) return null;
+  const rawText = cell.formula ? cell.computedNumericText : cell.numericSourceText;
+  if (typeof rawText !== "string") return null;
   const val = cell.computed ?? cell.value;
   if (typeof val !== "number" || !Number.isFinite(val)) return null;
-  const trimmed = cell.numericSourceText.trim();
+  const trimmed = rawText.trim();
   if (trimmed === "") return null;
   const parsed = Number(trimmed);
-  return Number.isFinite(parsed) && parsed === val ? cell.numericSourceText : null;
+  return Number.isFinite(parsed) && parsed === val ? rawText : null;
 }
 
 function formatCellDisplay(cell: SpreadsheetCellRecord | undefined): string {

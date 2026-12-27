@@ -10,9 +10,7 @@ import {
   exportSheetToCsv,
   parseXlsxBytesToState,
 } from "./artifact-session-client";
-import type { SpreadsheetArtifactState, SpreadsheetCellRecord } from "../desktop/runtime";
-
-type CellWithExact = SpreadsheetCellRecord & { computedNumericText?: string };
+import type { SpreadsheetArtifactState } from "../desktop/runtime";
 
 const CRC32_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -310,8 +308,8 @@ describe("browser fallback artifact-session-client XLSX long-integer fidelity", 
     expect(s2.A1.f).toBe("Sheet1!B1");
     expect(s2.A1.v).toBe("9007199254740993");
 
-    // Verify computedNumericText is cleared on arithmetic/aggregate formulas
-    const state = snapshot.state.sheets[0].cells as Record<string, CellWithExact>;
+    // Verify computedNumericText is populated on exact references and cleared on arithmetic/aggregate formulas
+    const state = snapshot.state.sheets[0].cells;
     expect(state.B1.numericSourceText).toBe("9007199254740993");
     expect(state.T1.computedNumericText).toBe("9007199254740993");
     expect(state.U1.computedNumericText).toBe("9007199254740993");
@@ -407,7 +405,7 @@ describe("browser fallback artifact-session-client XLSX long-integer fidelity", 
     expect(s1.C1.v).toBe("12345678901234567890");
 
     const afterDrop = await artifactSessionClient.get<SpreadsheetArtifactState>(snapshot.sessionId);
-    const dropCells = afterDrop!.state.sheets[0].cells as Record<string, CellWithExact>;
+    const dropCells = afterDrop!.state.sheets[0].cells;
     expect(dropCells.B1.numericSourceText).toBeUndefined();
     expect(dropCells.T1.computedNumericText).toBeUndefined();
     expect(dropCells.U1.computedNumericText).toBeUndefined();
@@ -436,7 +434,7 @@ describe("browser fallback artifact-session-client XLSX long-integer fidelity", 
     expect(s1.F1.v).toBe("9007199254740995");
 
     const finalState = await artifactSessionClient.get<SpreadsheetArtifactState>(snapshot.sessionId);
-    const finalCells = finalState!.state.sheets[0].cells as Record<string, CellWithExact>;
+    const finalCells = finalState!.state.sheets[0].cells;
     expect(finalCells.C1.numericSourceText).toBeUndefined();
     expect(finalCells.D1.numericSourceText).toBeUndefined();
     expect(finalCells.E1.numericSourceText).toBeUndefined();
@@ -561,5 +559,52 @@ describe("browser fallback artifact-session-client XLSX long-integer fidelity", 
     sheet.cells.D1 = { value: 0, formula: null, computed: 0, numericSourceText: "   " };
     sheet.cells.E1 = { value: 42, formula: null, computed: 42, numericSourceText: "00123" };
     expect(exportSheetToCsv(sheet)).toBe("9007199254740993,12345678901234567890,9007199254740993,0,42\n");
+  });
+
+  it("propagates computedNumericText through parenthesized refs/literals and clears stale values on formula or value changes", async () => {
+    const { snapshot } = await artifactSessionClient.create<SpreadsheetArtifactState>({
+      artifactType: "spreadsheet",
+      initialState: {
+        activeSheetId: "sheet-1",
+        sheets: [{
+          id: "sheet-1",
+          name: "Sheet1",
+          cells: {
+            A1: { value: Number("9007199254740993"), formula: null, computed: Number("9007199254740993"), numericSourceText: "9007199254740993" },
+            B1: { value: null, formula: "=(A1)", computed: null, computedNumericText: "stale" },
+            C1: { value: null, formula: "=(12345678901234567890)", computed: null },
+            D1: { value: null, formula: "=IF(1=1,(A1),0)", computed: null },
+            E1: { value: 42, formula: null, computed: 42, computedNumericText: "9007199254740993" },
+          },
+          charts: [],
+          objects: [],
+        }],
+      },
+    });
+    openSessions.push(snapshot.sessionId);
+
+    const cells0 = snapshot.state.sheets[0].cells;
+    expect(cells0.B1.computedNumericText).toBe("9007199254740993");
+    expect(cells0.C1.computedNumericText).toBe("12345678901234567890");
+    expect(cells0.D1.computedNumericText).toBe("9007199254740993");
+    expect(cells0.E1.computedNumericText).toBeUndefined();
+
+    // Changing formula to arithmetic or plain value clears computedNumericText
+    const changed = await artifactSessionClient.applyOps(snapshot.sessionId, [
+      { type: "cell.set", sheetId: "sheet-1", cell: "B1", formula: "=A1+0" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C1", value: 42 },
+    ]);
+    const cells1 = (changed.snapshot.state as SpreadsheetArtifactState).sheets[0].cells;
+    expect(cells1.B1.computedNumericText).toBeUndefined();
+    expect(cells1.C1.computedNumericText).toBeUndefined();
+    expect(cells1.D1.computedNumericText).toBe("9007199254740993");
+
+    // Changing A1 to same IEEE-754 double clears dependent computedNumericText
+    const dropped = await artifactSessionClient.applyOps(snapshot.sessionId, [
+      { type: "cell.set", sheetId: "sheet-1", cell: "A1", value: 9007199254740992 },
+    ]);
+    const cells2 = (dropped.snapshot.state as SpreadsheetArtifactState).sheets[0].cells;
+    expect(cells2.A1.numericSourceText).toBeUndefined();
+    expect(cells2.D1.computedNumericText).toBeUndefined();
   });
 });

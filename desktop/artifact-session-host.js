@@ -304,7 +304,7 @@ function evaluateWorkbookFormulas(workbook) {
   const sheetByName = new Map();
   for (const sheet of workbook.sheets) {
     sheetByName.set(sheet.name.toLowerCase(), sheet);
-    sheetByName.set(sheet.id, sheet);
+    sheetByName.set(sheet.id.toLowerCase(), sheet);
   }
   const cache = new Map();
   const exactCache = new Map();
@@ -339,6 +339,8 @@ function evaluateWorkbookFormulas(workbook) {
       exactCache.set(cacheKey, getExactNumericSourceText(cell.numericSourceText, cell.value));
       return cell.value ?? null;
     }
+    const outerLastExact = lastExact;
+    lastExact = null;
     visiting.add(cacheKey);
     try {
       const computed = evaluateFormulaString(cell.formula.trim().slice(1), sheet, depth + 1);
@@ -354,6 +356,7 @@ function evaluateWorkbookFormulas(workbook) {
       return safeErr;
     } finally {
       visiting.delete(cacheKey);
+      lastExact = outerLastExact;
     }
   };
 
@@ -495,12 +498,41 @@ function evaluateWorkbookFormulas(workbook) {
     return calls;
   };
 
+  const isWrappedInMatchingParens = (text) => {
+    if (!text.startsWith("(") || !text.endsWith(")")) return false;
+    let depthCount = 0;
+    let inQuote = false;
+    let quoteChar = "";
+    for (let i = 0; i < text.length; i += 1) {
+      const ch = text[i];
+      if (inQuote) {
+        if (ch === quoteChar) inQuote = false;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        inQuote = true;
+        quoteChar = ch;
+        continue;
+      }
+      if (ch === "(") depthCount += 1;
+      else if (ch === ")") {
+        depthCount -= 1;
+        if (depthCount === 0 && i < text.length - 1) return false;
+      }
+    }
+    return depthCount === 0;
+  };
+
   const evaluateFormulaString = (rawExpr, sheet, depth = 0) => {
     lastExact = null;
     if (depth > MAX_FORMULA_DEPTH) return "#ERROR!";
     const expr = String(rawExpr || "").trim();
     if (!expr) return "";
     if (expr.length > MAX_FORMULA_LENGTH) return "#ERROR!";
+    if (isWrappedInMatchingParens(expr)) {
+      const inner = expr.slice(1, -1).trim();
+      if (inner) return evaluateFormulaString(inner, sheet, depth + 1);
+    }
     if ((expr.startsWith('"') && expr.endsWith('"')) || (expr.startsWith("'") && expr.endsWith("'"))) {
       return expr.slice(1, -1);
     }

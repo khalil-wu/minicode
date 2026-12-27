@@ -1361,6 +1361,8 @@ export interface SpreadsheetCellStyle {
 export interface SpreadsheetCellRecord {
   /** Original delimited text when number conversion changed its spelling. */
   numericSourceText?: string;
+  /** Exact numeric spelling propagated from a formula reference or literal. */
+  computedNumericText?: string;
   value: string | number | boolean | null;
   formula: string | null;
   computed: string | number | boolean | null;

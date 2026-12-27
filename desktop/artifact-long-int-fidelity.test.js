@@ -470,3 +470,77 @@ sys.stdout.buffer.write(out.getvalue())`,
     assert.ok(out.names.includes("xl/media/image1.png"));
   }
 });
+
+test("Host session snapshots populate computedNumericText on exact formula cells and clear stale values on edit", (t) => {
+  const host = createArtifactSessionHost();
+  t.after(() => host.dispose());
+
+  const opened = host.createSession({
+    artifactType: "spreadsheet",
+    initialState: {
+      sheets: [
+        {
+          id: "Sheet-Main",
+          name: "Main",
+          cells: {
+            A1: { value: Number("9007199254740993"), numericSourceText: "9007199254740993" },
+            B1: { formula: "=A1", computedNumericText: "stale" },
+            C1: { formula: "=B1" },
+            D1: { formula: "=(A1)" },
+            E1: { formula: "=IF(1=1,(A1),0)" },
+            F1: { formula: "=(12345678901234567890)" },
+            G1: { formula: "=A1+0", computedNumericText: "9007199254740993" },
+            H1: { formula: "=SUM(A1:A1)", computedNumericText: "9007199254740993" },
+            I1: { value: 42, computedNumericText: "9007199254740993" },
+          },
+        },
+        {
+          id: "Sheet-Ref",
+          name: "Ref",
+          cells: {
+            A1: { formula: "=Main!A1" },
+          },
+        },
+      ],
+    },
+  });
+
+  const s0 = opened.state.sheets[0].cells;
+  assert.equal(s0.A1.numericSourceText, "9007199254740993");
+  assert.equal(s0.B1.computedNumericText, "9007199254740993");
+  assert.equal(s0.C1.computedNumericText, "9007199254740993");
+  assert.equal(s0.D1.computedNumericText, "9007199254740993");
+  assert.equal(s0.E1.computedNumericText, "9007199254740993");
+  assert.equal(s0.F1.computedNumericText, "12345678901234567890");
+  assert.equal(s0.G1.computedNumericText, undefined);
+  assert.equal(s0.H1.computedNumericText, undefined);
+  assert.equal(s0.I1.computedNumericText, undefined);
+  assert.equal(opened.state.sheets[1].cells.A1.computedNumericText, "9007199254740993");
+
+  // Updating formula to arithmetic / literal value clears computedNumericText immediately
+  let updated = host.applyOps({
+    sessionId: opened.sessionId,
+    ops: [
+      { type: "cell.set", sheetId: "Sheet-Main", cell: "B1", formula: "=A1+0" },
+      { type: "cell.set", sheetId: "Sheet-Main", cell: "D1", value: 42 },
+      { type: "cell.set", sheetId: "Sheet-Main", cell: "F1", formula: "=IF(1=2,A1,0)" },
+    ],
+  });
+  let s1 = updated.snapshot.state.sheets[0].cells;
+  assert.equal(s1.B1.computedNumericText, undefined);
+  assert.equal(s1.C1.computedNumericText, undefined);
+  assert.equal(s1.D1.computedNumericText, undefined);
+  assert.equal(s1.F1.computedNumericText, undefined);
+  assert.equal(s1.E1.computedNumericText, "9007199254740993");
+  assert.equal(updated.snapshot.state.sheets[1].cells.A1.computedNumericText, "9007199254740993");
+
+  // Updating A1 to same IEEE-754 double clears stale computedNumericText on all dependents
+  updated = host.applyOps({
+    sessionId: opened.sessionId,
+    ops: [{ type: "cell.set", sheetId: "Sheet-Main", cell: "A1", value: 9007199254740992 }],
+  });
+  s1 = host.getSession(opened.sessionId).state.sheets[0].cells;
+  assert.equal(s1.A1.numericSourceText, undefined);
+  assert.equal(s1.E1.computedNumericText, undefined);
+  assert.equal(host.getSession(opened.sessionId).state.sheets[1].cells.A1.computedNumericText, undefined);
+});

@@ -198,10 +198,6 @@ function isTruthyFormulaValue(raw: FormulaValue): boolean {
   return false;
 }
 
-type SpreadsheetCellWithExactNumeric = SpreadsheetCellRecord & {
-  computedNumericText?: string;
-};
-
 function getExactNumericSourceText(rawText: unknown, val: unknown): string | null {
   if (typeof rawText !== "string" || typeof val !== "number" || !Number.isFinite(val)) return null;
   const trimmed = rawText.trim();
@@ -318,7 +314,7 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
     if (depth > MAX_FORMULA_DEPTH) return "#ERROR!";
     const cacheKey = `${targetSheet.id}!${canonical}`;
     if (cache.has(cacheKey)) return cache.get(cacheKey) ?? null;
-    const cell = targetSheet.cells[canonical] as SpreadsheetCellWithExactNumeric | undefined;
+    const cell = targetSheet.cells[canonical];
     if (!cell) return null;
     if (!cell.formula) {
       const val = cell.value ?? null;
@@ -733,7 +729,7 @@ export function exportSheetToCsv(sheet: SpreadsheetSheetRecord, delimiter: "," |
     const cols: string[] = [];
     for (let c = 0; c < rowWidth; c += 1) {
       const ref = `${columnIndexToLetters(c)}${r + 1}`;
-      const cell = sheet.cells[ref] as SpreadsheetCellWithExactNumeric | undefined;
+      const cell = sheet.cells[ref];
       const numericText = !cell?.formula
         ? getExactNumericSourceText(cell?.numericSourceText, cell?.value)
         : null;
@@ -1468,10 +1464,9 @@ export function buildXlsxBytesFromState(wb: SpreadsheetArtifactState): Uint8Arra
         const val = cell.computed !== undefined && cell.computed !== null ? cell.computed : cell.value;
         const fTag = typeof cell.formula === "string" && cell.formula.startsWith("=") ? `<f>${escapeXmlText(cell.formula.slice(1))}</f>` : "";
         if (typeof val === "number" && Number.isFinite(val)) {
-          const cellWithExact = cell as SpreadsheetCellWithExactNumeric;
-          const exactNumeric = cellWithExact.formula
-            ? getExactNumericSourceText(cellWithExact.computedNumericText, val)
-            : getExactNumericSourceText(cellWithExact.numericSourceText, val);
+          const exactNumeric = cell.formula
+            ? getExactNumericSourceText(cell.computedNumericText, val)
+            : getExactNumericSourceText(cell.numericSourceText, val);
           return `<c r="${ref}">${fTag}<v>${escapeXmlText(exactNumeric ?? String(val))}</v></c>`;
         }
         if (typeof val === "boolean") return `<c r="${ref}" t="b">${fTag}<v>${val ? 1 : 0}</v></c>`;
@@ -2007,6 +2002,10 @@ export const artifactSessionClient = {
     }
 
     const state = (resolvedState ?? createDefaultState(payload.artifactType)) as TState;
+    const clonedState = JSON.parse(JSON.stringify(state)) as TState;
+    if (payload.artifactType === "spreadsheet" && payload.initialState) {
+      evaluateWorkbookFormulas(clonedState as SpreadsheetArtifactState);
+    }
     const snapshot: ArtifactSessionSnapshot<TState> = {
       sessionId: id,
       artifactType: payload.artifactType,
@@ -2023,7 +2022,7 @@ export const artifactSessionClient = {
       annotations: [],
       createdAt: now,
       updatedAt: now,
-      state: JSON.parse(JSON.stringify(state)) as TState,
+      state: clonedState,
     };
     // Office parsing can yield, so check ownership immediately before registration.
     if (localSessions.has(id)) throw new Error(`Artifact session already exists: ${id}`);
