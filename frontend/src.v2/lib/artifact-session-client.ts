@@ -283,15 +283,20 @@ function compareFormulaValues(left: FormulaValue, op: string, right: FormulaValu
   return false;
 }
 
-function isTruthyFormulaValue(raw: FormulaValue): boolean {
+// Upstream VVgb (908223.3c5679e262.js): null/undefined -> false (via ?? 0),
+// boolean -> itself, number -> n !== 0, string -> exact untrimmed case-insensitive
+// "TRUE"/"FALSE" only, any other string -> #VALUE!.
+function coerceIfCondition(raw: FormulaValue): boolean | "#VALUE!" {
+  if (raw === null || raw === undefined) return false;
   if (typeof raw === "boolean") return raw;
   if (typeof raw === "number") return raw !== 0;
   if (typeof raw === "string") {
-    const upper = raw.trim().toUpperCase();
-    if (!upper || upper === "FALSE" || upper === "0") return false;
-    return true;
+    const upper = raw.toUpperCase();
+    if (upper === "TRUE") return true;
+    if (upper === "FALSE") return false;
+    return "#VALUE!";
   }
-  return false;
+  return "#VALUE!";
 }
 
 function getExactNumericSourceText(rawText: unknown, val: unknown): string | null {
@@ -636,6 +641,7 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
               || upper === "MIN"
               || upper === "MAX"
               || upper === "COUNT"
+              || upper === "COUNTA"
             );
             while (pos < tokens.length && !(tokens[pos].type === "op" && tokens[pos].value === ")")) {
               if (isAggregateFn && tokens[pos]?.type === "op" && tokens[pos].value === ",") {
@@ -801,19 +807,29 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
         if (d > MAX_FORMULA_DEPTH) throw new Error("#ERROR!");
         if (fnName === "IF") {
           const condStart = pos;
+          let condErr: string | null = null;
           const condResult = evalRuntimeRight(() => {
-            const v = parseComparison(d + 1);
+            const v = parseComparison(d + 1, true);
             if (isFormulaErrorValue(v)) throw new Error(v);
             return v;
           });
           if (condResult.err !== null) {
+            condErr = condResult.err;
             pos = condStart;
             validateComparisonSyntax(d + 1);
           }
           if (tokens[pos]?.type !== "op" || tokens[pos].value !== ",") throw new Error("#ERROR!");
           pos += 1;
-          const condTruthy = condResult.err === null && isTruthyFormulaValue(condResult.value);
-          if (condTruthy) {
+          let condTruthy = false;
+          if (condErr === null) {
+            const coerced = coerceIfCondition(condResult.value);
+            if (typeof coerced === "string") {
+              condErr = coerced;
+            } else {
+              condTruthy = coerced;
+            }
+          }
+          if (condErr === null && condTruthy) {
             lastExact = null;
             computedWithOp = false;
             const trueStart = pos;
@@ -849,7 +865,7 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
             pos += 1;
             if (tokens[pos]?.type === "op" && tokens[pos].value === ")") {
               falseResult = { value: 0, err: null };
-            } else if (condResult.err !== null) {
+            } else if (condErr !== null) {
               validateComparisonSyntax(d + 1);
             } else {
               lastExact = null;
@@ -866,13 +882,14 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
           }
           if (tokens[pos]?.type !== "op" || tokens[pos].value !== ")") throw new Error("#ERROR!");
           pos += 1;
-          if (condResult.err !== null) throw new Error(condResult.err);
+          if (condErr !== null) throw new Error(condErr);
           if (falseResult.err !== null) throw new Error(falseResult.err);
           lastExact = falseExact;
           computedWithOp = falseWithOp;
           return falseResult.value;
         }
 
+        const isCountA = fnName === "COUNTA";
         const isAggregate = (
           fnName === "SUM"
           || fnName === "AVERAGE"
@@ -880,9 +897,12 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
           || fnName === "MIN"
           || fnName === "MAX"
           || fnName === "COUNT"
+          || isCountA
         );
         const isScalarNumericFn = fnName === "ABS" || fnName === "ROUND";
         const aggregateNums: number[] = [];
+        let countA = 0;
+        let trailingMissingArg = false;
         const values: FormulaValue[] = [];
         let firstErr: string | null = null;
         const recordScalarArg = (v: FormulaValue): void => {
@@ -895,6 +915,16 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
           values.push(v);
         };
         const recordAggregateArg = (v: FormulaValue, isRef: boolean): void => {
+          if (isCountA) {
+            // Upstream IHdO.Y / IHdO.j (908223.3c5679e262.js): count every non-null value
+            // including "", whitespace strings, booleans, 0, and runtime errors.
+            if (v === "#LIMIT!") {
+              if (firstErr === null) firstErr = "#LIMIT!";
+              return;
+            }
+            if (v !== null && v !== undefined) countA += 1;
+            return;
+          }
           if (isFormulaErrorValue(v)) {
             if (firstErr === null) firstErr = v;
             return;
@@ -923,9 +953,12 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
 
         while (pos < tokens.length && !(tokens[pos].type === "op" && tokens[pos].value === ")")) {
           if (isAggregate && tokens[pos]?.type === "op" && tokens[pos].value === ",") {
+            if (isCountA) countA += 1;
             pos += 1;
+            trailingMissingArg = isCountA;
             continue;
           }
+          trailingMissingArg = false;
           // Check range argument: [Sheet!]A1:B2
           const savePos = pos;
           let rangeSheet: SpreadsheetSheetRecord | undefined = targetSheet;
@@ -950,7 +983,8 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
             if (startParsed && endParsed) {
               pos += 3;
               if (!rangeSheet) {
-                if (firstErr === null) firstErr = "#REF!";
+                if (isCountA) countA += 1;
+                else if (firstErr === null) firstErr = "#REF!";
                 if (!isAggregate) values.push(null);
               } else if (isAggregate) {
                 const rangeRes = evalRuntimeRight(() => {
@@ -958,7 +992,10 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
                   for (const rv of rangeVals) recordAggregateArg(rv, true);
                   return null;
                 });
-                if (rangeRes.err !== null && firstErr === null) firstErr = rangeRes.err;
+                if (rangeRes.err !== null) {
+                  if (isCountA && rangeRes.err !== "#LIMIT!") countA += 1;
+                  else if (firstErr === null) firstErr = rangeRes.err;
+                }
               } else if (isScalarNumericFn && startParsed.canonical !== endParsed.canonical) {
                 // Excel non-array scalar functions reject multi-cell ranges with #VALUE!.
                 if (firstErr === null) firstErr = "#VALUE!";
@@ -982,7 +1019,8 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
               }
               if (isAggregate) {
                 if (argRes.err !== null) {
-                  if (firstErr === null) firstErr = argRes.err;
+                  if (isCountA && argRes.err !== "#LIMIT!") countA += 1;
+                  else if (firstErr === null) firstErr = argRes.err;
                 } else {
                   recordAggregateArg(argRes.value, false);
                 }
@@ -1014,7 +1052,8 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
               const parsedRef = parseCellRef(refCellTok.value);
               pos += refSheetTok?.type === "sheet" ? 2 : 1;
               if (!target || !parsedRef) {
-                if (firstErr === null) firstErr = "#REF!";
+                if (isCountA) countA += 1;
+                else if (firstErr === null) firstErr = "#REF!";
               } else {
                 recordAggregateArg(resolveCell(target, parsedRef.canonical, d + 1), true);
               }
@@ -1026,7 +1065,8 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
               }
               if (isAggregate) {
                 if (argRes.err !== null) {
-                  if (firstErr === null) firstErr = argRes.err;
+                  if (isCountA && argRes.err !== "#LIMIT!") countA += 1;
+                  else if (firstErr === null) firstErr = argRes.err;
                 } else {
                   recordAggregateArg(argRes.value, false);
                 }
@@ -1040,13 +1080,16 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
           }
           if (tokens[pos]?.type === "op" && tokens[pos].value === ",") {
             pos += 1;
-            if (!isAggregate && tokens[pos]?.type === "op" && tokens[pos].value === ")") {
+            if (isCountA) {
+              trailingMissingArg = true;
+            } else if (!isAggregate && tokens[pos]?.type === "op" && tokens[pos].value === ")") {
               throw new Error("#ERROR!");
             }
           } else {
             break;
           }
         }
+        if (trailingMissingArg) countA += 1;
         if (tokens[pos]?.type !== "op" || tokens[pos].value !== ")") throw new Error("#ERROR!");
         pos += 1;
 
@@ -1065,6 +1108,7 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
         }
         if (firstErr !== null) throw new Error(firstErr);
         if (isAggregate) {
+          if (isCountA) return countA;
           if (fnName === "SUM") return aggregateNums.reduce((a, b) => a + b, 0);
           if (fnName === "AVERAGE" || fnName === "AVG") {
             if (!aggregateNums.length) throw new Error("#DIV/0!");
@@ -2601,7 +2645,7 @@ function applyLocalOp(
         const id = typeof op.sheetId === "string" && op.sheetId.trim() ? op.sheetId.trim() : `sheet-${wb.sheets.length + 1}-${Date.now().toString(36)}`;
         const name = typeof op.name === "string" && op.name.trim() ? op.name.trim() : `Sheet${wb.sheets.length + 1}`;
         wb.sheets.push({ id, name, cells: {}, charts: [], objects: [] });
-        wb.activeSheetId = id;
+        // Align with desktop/artifact-session-host.js: sheet.add keeps wb.activeSheetId unchanged.
         return { applied: true, sheetId: id };
       }
       case "sheet.rename": {
