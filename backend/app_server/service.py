@@ -117,6 +117,7 @@ from .turn_bridge import (
     ActiveTurn,
     _format_turn_input,
     _is_hidden_visibility,
+    _has_raw_turn_input,
     _parse_turn_input,
     _retained_text_input,
     build_restored_context_builder,
@@ -7074,6 +7075,16 @@ class AppServerService(AppServerExtendedHandlersMixin):
             if "cannot both be set" in str(exc):
                 raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
             raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+        clean_project_id: str | None = None
+        if supplied_history is None and "projectId" in params and params["projectId"] is not None:
+            raw_project_id = params.get("projectId")
+            if not isinstance(raw_project_id, str):
+                raise JsonRpcError(INVALID_PARAMS, "projectId must be a non-empty string or null")
+            if not raw_project_id.strip():
+                raise JsonRpcError(INVALID_PARAMS, "projectId must not be empty")
+            clean_project_id = raw_project_id.strip()
+            # codex-rs thread_processor.rs:1314-1331 (INVALID_PARAMS matches thread/list).
+            await self._validate_project_id_exists(clean_project_id)
         # Persist the resolved route even when both options came from config.
         # With no model selected yet, a host can supply its adapter at turn/start.
         if cfg.llm.model:
@@ -7150,6 +7161,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
             context_snapshot=initial_snapshot,
             ephemeral=ephemeral is True,
         )
+        if clean_project_id is not None:
+            record.project_id = clean_project_id
+            record = await to_thread_cancel_safe(self.repository.save_conversation, record)
         if supplied_history is not None:
             await to_thread_cancel_safe(record_session_metadata, self._store_id(), record)
         if self.cloud_skill_provider is not None:
@@ -8153,6 +8167,45 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 conversation_query_guards().end(claim)
             _THREAD_COORDINATOR.end_closing(store_id, tid, "revert")
 
+    def _supports_projects(self) -> bool:
+        """Return whether the configured project store supports project operations."""
+        store = self._project_store()
+        if store is None:
+            return False
+        supports = getattr(store, "supports_projects", None)
+        if callable(supports):
+            return bool(supports())
+        if supports is not None:
+            return bool(supports)
+        return True
+
+    async def _validate_project_id_exists(self, project_id: str) -> tuple[str, Any]:
+        """Validate projectId existence against the configured project store.
+
+        Raises METHOD_NOT_FOUND when projects are unsupported, INVALID_PARAMS
+        ("project not found: <id>") when missing, and INTERNAL_ERROR on read errors.
+        """
+        if not self._supports_projects():
+            raise JsonRpcError(METHOD_NOT_FOUND, "projects is not supported yet")
+        try:
+            resolved_pid, resolved_proj, _, _ = await to_thread_cancel_safe(
+                self._find_project_by_id,
+                project_id,
+            )
+        except JsonRpcError as exc:
+            if exc.code == INVALID_PARAMS:
+                raise JsonRpcError(
+                    INVALID_PARAMS,
+                    f"project not found: {project_id}",
+                ) from exc
+            raise
+        except Exception as exc:
+            raise JsonRpcError(
+                INTERNAL_ERROR,
+                f"failed to read project: {exc}",
+            ) from exc
+        return resolved_pid, resolved_proj
+
     async def handle_thread_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         from backend.conversations.thread_sections import is_builtin_pinned_section_id
 
@@ -8171,6 +8224,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
             section_filter = None
 
         has_project_filter = "projectId" in params
+        # codex-rs thread_processor.rs:2798-2800.
+        if has_project_filter and not self._supports_projects():
+            raise JsonRpcError(METHOD_NOT_FOUND, "projects is not supported yet")
         raw_project_id = params.get("projectId")
         project_filter_values: set[str] | None = None
         if has_project_filter and raw_project_id is not None:
@@ -8180,23 +8236,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 raise JsonRpcError(INVALID_PARAMS, "projectId must not be empty")
             project_filter = raw_project_id.strip()
             # codex-rs thread_processor.rs:2801-2816: validate projectId existence.
-            try:
-                resolved_pid, resolved_proj, _, _ = await to_thread_cancel_safe(
-                    self._find_project_by_id,
-                    project_filter,
-                )
-            except JsonRpcError as exc:
-                if exc.code == INVALID_PARAMS:
-                    raise JsonRpcError(
-                        INVALID_PARAMS,
-                        f"project not found: {project_filter}",
-                    ) from exc
-                raise
-            except Exception as exc:
-                raise JsonRpcError(
-                    INTERNAL_ERROR,
-                    f"failed to read project: {exc}",
-                ) from exc
+            resolved_pid, resolved_proj = await self._validate_project_id_exists(project_filter)
             project_filter_values = {
                 v
                 for v in (project_filter, resolved_pid, getattr(resolved_proj, "path", None))
@@ -11023,7 +11063,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             has_non_empty_input = bool(prompt_text.strip() or prompt_attachments or prompt_skills)
             tool_output_spec = validate_and_normalize_tool_output(
                 params.get("toolOutput"),
-                has_non_empty_input=has_non_empty_input,
+                has_non_empty_input=_has_raw_turn_input(params.get("input")),
             )
             output_schema = validate_and_normalize_output_schema(params.get("outputSchema"))
             validate_additional_context_names(additional_context)
@@ -13689,6 +13729,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
             if raw_pid is not None and (not isinstance(raw_pid, str) or not raw_pid.strip()):
                 raise JsonRpcError(INVALID_PARAMS, "projectId must be a non-empty string or null")
             clean_pid = raw_pid.strip() if isinstance(raw_pid, str) else ""
+            if clean_pid:
+                # codex-rs thread_processor.rs:2065-2081 (INVALID_PARAMS matches thread/list).
+                await self._validate_project_id_exists(clean_pid)
             if clean_pid != str(getattr(updated, "project_id", "") or ""):
                 updated.project_id = clean_pid
                 project_updated = True
