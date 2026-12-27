@@ -878,4 +878,141 @@ describe("browser fallback parity for PPTX notes, HTML aspect ratios, and docume
     expect(chart?.title).toBe("Q4 Revenue");
     expect(parsed.slides[0].speakerNotes).toBe("Note & context\nLine 2");
   });
+
+  it("rolls back state, lamportClock, revision, dirty, syncState, limits, and delimitedLayouts formulaSources on mid-batch throw", async () => {
+    type DocState = { blocks: Array<{ id: string; text: string; kind: string; _clock?: number; _actor?: string }> };
+    const doc = await artifactSessionClient.create<DocState>({
+      artifactType: "document",
+      title: "Full Rollback Doc",
+    });
+    const docId = doc.snapshot.sessionId;
+    openSessions.push(docId);
+
+    await artifactSessionClient.applyOps<DocState>(
+      docId,
+      [{ type: "block.upsert", id: "b1", kind: "paragraph", text: "baseline" }],
+      "actor-a",
+    );
+    await artifactSessionClient.markSaved(docId);
+    const docBefore = (await artifactSessionClient.get<DocState>(docId))!;
+    expect(docBefore.dirty).toBe(false);
+    expect(docBefore.syncState).toBe("synced");
+
+    await expect(
+      artifactSessionClient.applyOps(docId, [
+        { type: "block.upsert", id: "b1", kind: "paragraph", text: "mutated", clock: 40 },
+        { type: "block.upsert", id: "b2", kind: "paragraph", text: "partial", clock: 41 },
+        { type: "block.unknown", clock: 42 },
+      ]),
+    ).rejects.toThrow(/Unsupported document op: block\.unknown/);
+
+    const docAfter = (await artifactSessionClient.get<DocState>(docId))!;
+    expect(docAfter.state).toEqual(docBefore.state);
+    expect(docAfter.lamportClock).toBe(docBefore.lamportClock);
+    expect(docAfter.revision).toBe(docBefore.revision);
+    expect(docAfter.dirty).toBe(docBefore.dirty);
+    expect(docAfter.syncState).toBe(docBefore.syncState);
+    expect(docAfter.lastSavedRevision).toBe(docBefore.lastSavedRevision);
+    expect(docAfter.limits).toEqual(docBefore.limits);
+    expect(docAfter.annotations).toEqual(docBefore.annotations);
+    expect(docAfter.updatedAt).toBe(docBefore.updatedAt);
+
+    // Spreadsheet mid-batch throw must restore state AND delimitedLayouts formulaSources
+    const csvSeed = " =1+2,10\nkeep,20\n";
+    const sheetSession = await artifactSessionClient.create<SpreadsheetArtifactState>({
+      artifactType: "spreadsheet",
+      filePath: "/virtual/rollback.csv",
+      sourceFormat: "csv",
+      sourceBytesBase64: bytesToBase64(new TextEncoder().encode(csvSeed)),
+    });
+    const sheetId = sheetSession.snapshot.sessionId;
+    openSessions.push(sheetId);
+
+    const sheetBefore = (await artifactSessionClient.get<SpreadsheetArtifactState>(sheetId))!;
+    const activeSheetId = sheetBefore.state.activeSheetId;
+
+    await expect(
+      artifactSessionClient.applyOps(sheetId, [
+        { type: "cell.set", sheetId: activeSheetId, cell: "A1", value: "OVERWRITTEN" },
+        { type: "cell.clear", sheetId: activeSheetId, cell: "A2" },
+        { type: "cell.invalidOp", sheetId: activeSheetId },
+      ]),
+    ).rejects.toThrow(/Unsupported spreadsheet op: cell\.invalidOp/);
+
+    const sheetAfter = (await artifactSessionClient.get<SpreadsheetArtifactState>(sheetId))!;
+    expect(sheetAfter.state).toEqual(sheetBefore.state);
+    expect(sheetAfter.lamportClock).toBe(sheetBefore.lamportClock);
+    expect(sheetAfter.revision).toBe(sheetBefore.revision);
+    expect(sheetAfter.dirty).toBe(sheetBefore.dirty);
+    expect(sheetAfter.syncState).toBe(sheetBefore.syncState);
+    expect(sheetAfter.limits).toEqual(sheetBefore.limits);
+
+    let savedCsv = "";
+    await artifactSessionClient.markSaved(sheetId, {
+      persistLocalBytes: async ({ bytes }) => {
+        savedCsv = new TextDecoder("utf-8").decode(bytes);
+      },
+    });
+    expect(savedCsv).toBe(csvSeed);
+  });
+
+  it("browser fallback PPTX export emits <a:t xml:space=\"preserve\"> only for whitespace-sensitive runs and round-trips verbatim", async () => {
+    const deck: PresentationArtifactState = {
+      activeSlideId: "slide-1",
+      aspectRatio: "16:9",
+      slides: [
+        {
+          id: "slide-1",
+          background: "#FFFFFF",
+          speakerNotes: "plain note\n  spaced  note\twith tab ",
+          elements: [
+            {
+              id: "tb-ws",
+              kind: "text",
+              x: 40,
+              y: 40,
+              width: 320,
+              height: 120,
+              text: "plain\n  lead\nmid  double\ntab\there\ntrail ",
+            },
+            {
+              id: "sh-ws",
+              kind: "shape",
+              shape: "rect",
+              x: 40,
+              y: 180,
+              width: 240,
+              height: 80,
+              fill: "#2563EB",
+              text: "  shape  text\t",
+            },
+          ],
+        },
+      ],
+    };
+
+    const pptxBytes = buildPptxBytesFromState(deck);
+    const xml = extractXmlMap(pptxBytes);
+    const slideXml = xml.get("ppt/slides/slide1.xml")!;
+    const notesXml = xml.get("ppt/notesSlides/notesSlide1.xml")!;
+
+    // Whitespace-sensitive runs get xml:space="preserve"; plain runs remain bare <a:t>
+    expect(slideXml).toContain("<a:t>plain</a:t>");
+    expect(slideXml).toContain('<a:t xml:space="preserve">  lead</a:t>');
+    expect(slideXml).toContain('<a:t xml:space="preserve">mid  double</a:t>');
+    expect(slideXml).toContain('<a:t xml:space="preserve">tab\there</a:t>');
+    expect(slideXml).toContain('<a:t xml:space="preserve">trail </a:t>');
+    expect(slideXml).toContain('<a:t xml:space="preserve">  shape  text\t</a:t>');
+
+    expect(notesXml).toContain("<a:t>plain note</a:t>");
+    expect(notesXml).toContain('<a:t xml:space="preserve">  spaced  note\twith tab </a:t>');
+
+    const parsed = await parsePptxBytesToState(pptxBytes);
+    expect(parsed.slides).toHaveLength(1);
+    const tb = parsed.slides[0].elements.find((el) => el.id === "tb-ws");
+    expect(tb?.text).toBe("plain\n  lead\nmid  double\ntab\there\ntrail ");
+    const sh = parsed.slides[0].elements.find((el) => el.id === "sh-ws");
+    expect(sh?.text).toBe("  shape  text\t");
+    expect(parsed.slides[0].speakerNotes).toBe("plain note\n  spaced  note\twith tab");
+  });
 });
