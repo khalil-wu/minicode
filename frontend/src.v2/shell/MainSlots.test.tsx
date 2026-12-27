@@ -37,7 +37,6 @@ vi.mock("../panels/FileViewerPanel", () => ({
 import { useAppStore } from "../stores";
 import { setCodeMainChatVisible } from "./code-main-chat";
 import { MainSlots } from "./MainSlots";
-import { HeaderGitActions } from "./HeaderGitActions";
 import { SidebarLeft } from "./SidebarLeft";
 import { __resetOpenWebInBrowserForTests, subscribeBrowserRequests } from "../chat/openWebInBrowser";
 
@@ -966,36 +965,75 @@ it("keeps Git actions out of the main chat toolbar while retaining its summary e
   } finally { view.unmount(); host.remove(); }
 });
 
-// Keep the existing Git operation assertions while retiring this component's
-// unsupported toolbar placement. Its consumer cleanup is a separate source audit.
-it("retains the existing Git action component contract independently of main toolbar placement", () => {
+// The unmounted main-chat header Git menu component was removed after confirming
+// zero production mounts (see NOTICE.source-main-chat-actions). Its unmounted
+// trigger/dropdown chrome assertions are retired; live Git delivery action
+// availability and non-Git hiding (W10FW2-05) are asserted against the live
+// GitDelivery panel below.
+it("migrates live Git delivery actions and non-Git hiding onto GitDelivery (W10FW2-05)", async () => {
+  const { GitDelivery } = await import("../panels/GitDelivery");
+  const preferences = {
+    branch_prefix: "codex/",
+    always_force_push: false,
+    create_draft_pull_requests: true,
+    pull_request_merge_method: "merge" as const,
+    commit_instructions: "",
+    pull_request_instructions: "",
+  };
+  let isGitRepo = true;
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/api/workspace/git/delivery")) {
+      return Response.json(isGitRepo
+        ? {
+            is_git_repo: true,
+            branch: "main",
+            repo_root: "/workspace/repo",
+            remotes: ["origin"],
+            upstream: "origin/main",
+            commits: [],
+            detached: false,
+            github: { eligible: true, available: true, authenticated: true, host: "github.com", message: "" },
+            preferences,
+          }
+        : {
+            is_git_repo: false,
+            branch: "",
+            repo_root: "/workspace/repo",
+            remotes: [],
+            upstream: "",
+            commits: [],
+            detached: false,
+            preferences,
+          });
+    }
+    return Response.json({});
+  }));
   useAppStore.setState({
     appMode: "cowork",
     conversationId: "conv-git",
     workingDirectory: "/workspace/repo",
     workspaceGit: { branch: "main", isWorktree: false, currentPath: "/workspace/repo" },
     conversations: [{ id: "conv-git", title: "Git task", updatedAt: "2026-12-04" }],
-    panelSlots: [{ id: "main-chat", kind: "chat", label: "Chat", focused: true }],
   });
-  const view = render(<HeaderGitActions />);
+  const view = render(<GitDelivery workspaceRoot="/workspace/repo" stagedCount={1} onChanged={() => {}} />);
   try {
-    const trigger = screen.getByTestId("header-git-actions-button");
-    expect(trigger.textContent).toContain("main");
-    fireEvent.click(trigger);
-    expect(screen.getByRole("menuitem", { name: "提交更改…" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "推送" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "新建分支…" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "切换分支…" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "创建 Pull Request…" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "查看 Pull Requests" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "提交已暂存的 1 个文件" })).toBeTruthy();
+    fireEvent.click(screen.getByText("分支与推送", { selector: "summary" }));
+    expect(screen.getByRole("button", { name: "切换 / 新建分支…" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "推送", exact: true })).toBeTruthy();
+    expect(screen.getByText("创建草稿 PR", { selector: "summary" })).toBeTruthy();
 
-    // Non-Git directory hides HeaderGitActions trigger (W10FW2-05).
-    act(() => useAppStore.setState({
-      workspaceGit: { branch: "", isWorktree: false, currentPath: "/workspace/repo" },
-    }));
-    expect(screen.queryByTestId("header-git-actions-button")).toBeNull();
+    // Non-Git directory hides push, branch switcher, and PR creation controls (W10FW2-05).
+    isGitRepo = false;
+    view.rerender(<GitDelivery workspaceRoot="/workspace/repo" stagedCount={0} onChanged={() => {}} refreshKey={1} />);
+    expect(await screen.findByRole("button", { name: "初始化 Git 仓库" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "推送", exact: true })).toBeNull();
+    expect(screen.queryByRole("button", { name: "切换 / 新建分支…" })).toBeNull();
+    expect(screen.queryByText("创建草稿 PR", { selector: "summary" })).toBeNull();
   } finally {
     view.unmount();
+    vi.unstubAllGlobals();
   }
 });
 

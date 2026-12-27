@@ -13,13 +13,15 @@ g7vY.u / I / R
   The summary trigger is a ghost-tertiary ellipsis IconButton or the supplied
   summary row. The review surface owns its own actions. These source consumers
   do not render MiniCode's independent branch-label/chevron Git menu in the main
-  chat titlebar. MainSlots previously added that extra HeaderGitActions mount.
+  chat titlebar. MainSlots previously added that extra header Git menu mount.
 
 This change removes that unsupported placement. Existing summary-to-review,
 GitPanel/GitDelivery, Code branch actions and their backend consumers remain
-separately covered. HeaderGitActions and its existing operation assertions are
-retained pending the separate cleanup/consumer audit; it has no production mount.
-This scope does not assert complete summary/review menu or toolbar pixel parity.
+separately covered. That unmounted header Git menu component has been deleted
+after migrating its live Git delivery, push-retirement, and non-Git hiding
+assertions onto GitDelivery tests (refreshWorkspaceGitSnapshot.chain.test.tsx
+and MainSlots.test.tsx). This scope does not assert complete summary/review
+menu or toolbar pixel parity.
 
 Source extracts/caller scan:
 output/continue-parity-20261208-full/ui/header-git-source/

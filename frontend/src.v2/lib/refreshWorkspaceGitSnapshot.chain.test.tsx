@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import { bindWorkspaceOwnerRuntime } from "../protocol/workspace-owner";
-import { HeaderGitActions } from "../shell/HeaderGitActions";
+import { GitDelivery } from "../panels/GitDelivery";
 import { GitBranchSwitcherModal } from "../overlays/GitBranchSwitcherModal";
 import { PullRequestsModal } from "../overlays/PullRequestsModal";
 import { captureWorkspaceGitRefreshOwner, refreshWorkspaceGitSnapshot } from "./refreshWorkspaceGitSnapshot";
@@ -143,16 +143,53 @@ describe("public manual Git buttons", () => {
     expect(feedback.toast).not.toHaveBeenCalled();
   });
 
-  it("header push retires the delivery read before confirmation and POST when the chat changes", async () => {
-    render(<HeaderGitActions />);
-    fireEvent.click(screen.getByRole("button", { name: /Git 操作|Git actions/ }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "推送", exact: true }));
+  it("GitDelivery push retires the delivery read before confirmation and POST when the chat changes", async () => {
+    const preferences = {
+      branch_prefix: "codex/",
+      always_force_push: false,
+      create_draft_pull_requests: true,
+      pull_request_merge_method: "merge" as const,
+      commit_instructions: "",
+      pull_request_instructions: "",
+    };
+    const delivery = (branch: string, conversation_id: string) => ({
+      is_git_repo: true,
+      branch,
+      repo_root: ROOT,
+      remotes: ["origin"],
+      upstream: `origin/${branch}`,
+      commits: [],
+      detached: false,
+      registration_id: `reg-${conversation_id}`,
+      environment_id: "local",
+      conversation_id,
+      preferences,
+    });
+    render(<GitDelivery workspaceRoot={ROOT} stagedCount={0} onChanged={request} />);
     await waitFor(() => expect(pending).toHaveLength(1));
+    expect(pending[0].url.pathname).toBe("/api/workspace/git/delivery");
+    expect(pending[0].url.searchParams.get("conversation_id")).toBe("A");
+    expect(pending[0].url.searchParams.get("session_id")).toBe("session-A");
     act(() => selectB());
-    await act(async () => pending[0].resolve(response({ is_git_repo: true, branch: "initial-A", remotes: ["origin"] })));
+    await waitFor(() => expect(pending).toHaveLength(2));
+    expect(pending[0].init.signal?.aborted).toBe(true);
+    expect(pending[1].url.searchParams.get("conversation_id")).toBe("B");
+    await act(async () => pending[0].resolve(response(delivery("initial-A", "A"))));
     await act(async () => {});
+    expect(screen.queryByText(/initial-A/)).toBeNull();
     expect(feedback.confirm).not.toHaveBeenCalled();
-    expect(pending).toHaveLength(1); expect(request).not.toHaveBeenCalled(); expect(feedback.toast).not.toHaveBeenCalled();
+    expect(pending.filter((item) => item.init.method === "POST")).toHaveLength(0);
+    expect(request).not.toHaveBeenCalled(); expect(feedback.toast).not.toHaveBeenCalled();
+
+    // Live chat B delivery read succeeds and gates Push behind confirmation for selected-B.
+    feedback.confirm.mockResolvedValueOnce(false);
+    await act(async () => pending[1].resolve(response(delivery("selected-B", "B"))));
+    fireEvent.click(screen.getByText("分支与推送", { selector: "summary" }));
+    fireEvent.click(screen.getByRole("button", { name: "推送", exact: true }));
+    await waitFor(() => expect(feedback.confirm).toHaveBeenCalledWith(expect.objectContaining({
+      message: "将 selected-B 推送到 origin。",
+    })));
+    expect(pending.filter((item) => item.init.method === "POST")).toHaveLength(0);
   });
 
   it("branch creation does not refresh or notify the new chat after its POST resolves", async () => {
