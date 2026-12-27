@@ -118,17 +118,7 @@ def _tool_supports_diff(tool_name: str, tool_registry: ToolRegistry) -> bool:
     return bool(tool is not None and tool.permission == PermissionLevel.DIFF_REVIEW)
 
 
-# Tools whose execution overwrites workspace content through a declared path
-# must have a recovery checkpoint before the first side effect, regardless of
-# their approval level. notebook_edit is a full-file overwrite primitive just
-# like write_file/edit_file; its CONFIRM approval level is an interaction
-# choice, not a reason to skip the restore boundary.
-_CHECKPOINT_TOOL_NAMES = {"notebook_edit"}
-
-
 def _tool_requires_checkpoint(tool_name: str, tool_registry: ToolRegistry) -> bool:
-    if tool_name in _CHECKPOINT_TOOL_NAMES:
-        return True
     return _tool_supports_diff(tool_name, tool_registry)
 
 
@@ -475,10 +465,9 @@ def _execution_arguments_for_tool(
     """
 
     execution_args = deepcopy(dict(tc.arguments or {}))
-    if tc.name in {"write_file", "edit_file", "notebook_edit"}:
+    if tc.name in {"write_file", "edit_file"}:
         execution_args.pop("expected_hash", None)
-        path_argument = "notebook_path" if tc.name == "notebook_edit" else "file_path"
-        raw_path = str(tc.arguments.get(path_argument) or "").strip()
+        raw_path = str(tc.arguments.get("file_path") or "").strip()
         if raw_path:
             if tool_ctx.turn_environment is not None:
                 from backend.workspace.executor_service import executor_read_hash
@@ -527,7 +516,7 @@ def _read_time_hashes(tool_ctx: ToolExecutionContext) -> dict[str, str] | None:
     return hashes if isinstance(hashes, dict) else None
 
 
-_EXACT_TURN_DIFF_TOOLS = frozenset({"write_file", "edit_file", "apply_patch", "notebook_edit"})
+_EXACT_TURN_DIFF_TOOLS = frozenset({"write_file", "edit_file", "apply_patch"})
 
 
 def _invalidate_workspace_views_after_mutation(
@@ -699,9 +688,8 @@ def _apply_patch_target_paths(patch_text: str) -> list[str] | None:
 
 
 def _workspace_write_targets(tc: ToolCallEvent) -> list[str] | None:
-    if tc.name in {"write_file", "edit_file", "notebook_edit"}:
-        path_argument = "notebook_path" if tc.name == "notebook_edit" else "file_path"
-        raw = tc.arguments.get(path_argument)
+    if tc.name in {"write_file", "edit_file"}:
+        raw = tc.arguments.get("file_path")
         text = str(raw or "").strip()
         return [text] if text else []
     if tc.name == "apply_patch":

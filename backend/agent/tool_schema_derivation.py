@@ -35,7 +35,6 @@ WORKSPACE_REQUIRED_TOOL_PATTERNS = (
     "workspace_*",
     "preview_*",
     "apply_patch",
-    "notebook_edit",
     "enter_plan_mode",
     "exit_plan_mode",
     "task",

@@ -20,7 +20,8 @@ from backend.hooks.manager import HookManager, HookResult
 from backend.llm.base import LLMAdapter, StreamEvent, StreamEventType, ToolCallEvent
 from backend.permissions.checker import PermissionChecker
 from backend.permissions.context import ToolExecutionContext
-from backend.tools.agent_tools import TaskStatusTool, TaskTool
+from backend.tools.agent_tools import TaskTool
+from backend.tools.collaboration_tools import InterruptAgentTool
 from backend.tools.registry import ToolRegistry
 from backend.tools.swarm_tools import FollowupTaskTool, SendMessageTool
 from backend.tools.toolsets import SESSION_TOOLSET_POLICY_METADATA_KEY, ToolsetPolicy
@@ -467,8 +468,6 @@ async def mailbox_handoff_case(startup_case):
 async def test_late_followups_reuse_resident_session_and_retire_replaced_adapter_once(
     mailbox_handoff_case, monkeypatch, delivery, cancelled,
 ):
-    from backend.tools.agent_tools import TaskStopTool
-
     case = mailbox_handoff_case
     adapter_entered, adapter_release = asyncio.Event(), asyncio.Event()
     resumed_entered, resumed_release = asyncio.Event(), asyncio.Event()
@@ -511,7 +510,7 @@ async def test_late_followups_reuse_resident_session_and_retire_replaced_adapter
         assert closed_adapters == []
         old = case.runtime.get_subagent(child_id)
         if cancelled:
-            result = await TaskStopTool().execute({"subagent_id": child_id}, context=case.context)
+            result = await InterruptAgentTool().execute({"target": child_id}, context=case.context)
             assert not result.is_error
             assert case.runtime.get_subagent(child_id).status == "completed"
         sending = asyncio.create_task(FollowupTaskTool().execute(
@@ -1986,11 +1985,10 @@ def test_startup_failures_finish_the_owned_incarnation(
         assert case.model.calls == previous_calls
         assert not case.runtime._subagent_tasks
         assert not case.runtime._subagent_slot_reservations
-        status = await TaskStatusTool().execute(
-            {"subagent_id": subagent_id}, context=case.context
-        )
-        assert status.status == record.status
-        assert expected_error in status.content
+        snapshot = case.runtime.get_subagent_snapshot(subagent_id, include_result=True)
+        assert snapshot is not None
+        assert snapshot["status"] == record.status
+        assert expected_error in str(snapshot["result"]["error"] or snapshot["result"]["content"])
 
     asyncio.run(run())
 

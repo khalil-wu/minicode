@@ -22,7 +22,7 @@ from backend.checkpoint.store import (
     checkpoint_owner_key,
 )
 
-WRITE_TOOL_NAMES = {"write_file", "edit_file", "apply_patch", "notebook_edit"}
+WRITE_TOOL_NAMES = {"write_file", "edit_file", "apply_patch"}
 # Cap per-file checkpoint snapshot size (50 MiB) to avoid disk exhaustion and OOM
 # when editing huge binary artifacts, aligned with Codex baseline size caps.
 MAX_CHECKPOINT_FILE_BYTES = 50 * 1024 * 1024
@@ -355,9 +355,6 @@ class CheckpointManager:
     def _paths_for_tool(tool_name: str, args: dict[str, Any]) -> list[str]:
         if tool_name in {"write_file", "edit_file"}:
             value = args.get("file_path") or args.get("path") or ""
-            return [str(value)] if str(value).strip() else []
-        if tool_name == "notebook_edit":
-            value = args.get("notebook_path") or ""
             return [str(value)] if str(value).strip() else []
         if tool_name == "apply_patch":
             from backend.tools.apply_patch_parser import ApplyPatchError, patch_target_paths

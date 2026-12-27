@@ -7,7 +7,6 @@ from backend.artifact.store import ArtifactStore
 from backend.tools.agent_tools import TaskTool
 from backend.tools.base import validate_tool_input
 from backend.tools.registry import ToolRegistry
-from backend.tools.subagent_control_tools import TaskStatusTool, TaskStopTool
 from backend.tools.swarm_tools import (
     MessageListTool,
     SendMessageTool,
@@ -34,8 +33,6 @@ def _schema_names(registry: ToolRegistry) -> set[str]:
 def _registry(tmp_path) -> ToolRegistry:
     registry = ToolRegistry()
     registry.register(TaskTool(artifact_store=ArtifactStore(storage_dir=tmp_path / "artifacts")))
-    registry.register(TaskStatusTool())
-    registry.register(TaskStopTool())
     registry.register(SendMessageTool())
     registry.register(MessageListTool())
     registry.register(TaskCreateTool())

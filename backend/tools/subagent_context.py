@@ -286,7 +286,6 @@ ASYNC_AGENT_ALLOWED_TOOLS = frozenset(
         "edit_file",
         "glob_files",
         "grep_files",
-        "notebook_edit",
         "read_artifact",
         "read_file",
         "run_command",

@@ -22,13 +22,13 @@ from backend.permissions.checker import PermissionChecker
 from backend.permissions.context import PermissionContext, ToolExecutionContext
 from backend.tools.base import BaseTool, PermissionLevel, ToolResult
 from backend.tools.agent_tools import (
-    TaskStatusTool,
-    TaskStopTool,
     TaskTool,
     _exclusive_parallel_task_scopes,
     _subagent_metadata,
     _subagent_prompt_cache_fork_diagnostic,
 )
+from backend.tools.agent_control_plane import AgentControlPlane
+from backend.tools.collaboration_tools import InterruptAgentTool
 from backend.tools.registry import ToolRegistry
 from backend.tools.subagent_context import AgentExecutionProfile
 from backend.tools.toolsets import SESSION_TOOLSET_POLICY_METADATA_KEY, ToolsetPolicy
@@ -2000,20 +2000,17 @@ async def _test_task_tool_can_start_background_subagent(monkeypatch, tmp_path):
     assert "background result" in done_events[-1]["result"]["content"]
     assert runtime.get_subagent_snapshot(subagent_id, include_result=False)["result_available"] is True
 
-    status_result = await TaskStatusTool().execute({"subagent_id": subagent_id}, context=ctx)
-    assert status_result.status == "completed"
-    assert "background result" in status_result.content
-    assert "Stats:" in status_result.content
+    snapshot = runtime.get_subagent_snapshot(subagent_id, include_result=True)
+    assert snapshot is not None
+    assert snapshot["status"] == "completed"
+    assert "background result" in str(snapshot["result"]["content"])
 
-    consumed_result = await TaskStatusTool().execute(
-        {"subagent_id": subagent_id, "consume": True},
-        context=ctx,
-    )
-    assert "Retained result cache released." in consumed_result.content
+    assert runtime.forget_subagent_result(subagent_id) is True
 
-    after_consume = await TaskStatusTool().execute({"subagent_id": subagent_id}, context=ctx)
-    assert after_consume.status == "completed"
-    assert "No retained result is available." in after_consume.content
+    after_consume = runtime.get_subagent_snapshot(subagent_id, include_result=True)
+    assert after_consume is not None
+    assert after_consume["status"] == "completed"
+    assert after_consume["result_available"] is False
 
 
 def test_task_stop_cancels_background_subagent(monkeypatch, tmp_path):
@@ -2065,9 +2062,9 @@ async def _test_task_stop_cancels_background_subagent(monkeypatch, tmp_path):
     subagent_id = _subagent_id_from(start_result.content)
     await asyncio.wait_for(started.wait(), timeout=1)
 
-    stop_result = await TaskStopTool().execute({"subagent_id": subagent_id}, context=ctx)
+    stop_result = await InterruptAgentTool().execute({"target": subagent_id}, context=ctx)
 
-    assert stop_result.status == "cancelled"
+    assert not stop_result.is_error
     assert stop_result.runtime_metadata["recipient_id"] == subagent_id
     assert seen_cancel_events
     assert seen_cancel_events[-1].is_set()
@@ -2081,9 +2078,9 @@ async def _test_task_stop_cancels_background_subagent(monkeypatch, tmp_path):
     assert done_events[-1]["subagent_id"] == subagent_id
     assert done_events[-1]["error"] == "cancelled"
 
-    status_result = await TaskStatusTool().execute({"subagent_id": subagent_id}, context=ctx)
-    assert status_result.status == "cancelled"
-    assert "cancelled" in status_result.content
+    status_record = runtime.get_subagent(subagent_id)
+    assert status_record is not None
+    assert status_record.status == "cancelled"
 
 
 def test_parent_run_cancels_background_subagent(monkeypatch, tmp_path):
@@ -2458,10 +2455,16 @@ def test_parallel_background_batch_runs_eight_with_four_workers_and_can_cancel_q
             assert (item["agent_path"], item["mailbox_epoch"], item["accepted_at"]) == (detail["agent_path"], detail["mailbox_epoch"], detail["accepted_at"])
 
         queued_id = str(queued[-1]["subagent_id"])
-        queued_status = await TaskStatusTool().execute({"subagent_id": queued_id}, context=ctx)
-        assert queued_status.status == "pending"
-        stopped = await TaskStopTool().execute({"subagent_id": queued_id}, context=ctx)
-        assert stopped.status == "cancelled"
+        queued_record = runtime.get_subagent(queued_id)
+        assert queued_record is not None and queued_record.status == "pending"
+        stopped = await InterruptAgentTool().execute({"target": queued_id}, context=ctx)
+        assert not stopped.is_error
+        assert stopped.runtime_metadata["recipient_id"] == queued_id
+        for _ in range(50):
+            if runtime.get_subagent(queued_id).status == "cancelled":
+                break
+            await asyncio.sleep(0.01)
+        assert runtime.get_subagent(queued_id).status == "cancelled"
 
         release.set()
         for _ in range(150):
@@ -2561,121 +2564,19 @@ async def _test_task_tool_can_start_parallel_background_subagents(monkeypatch, t
     done_events = [data for event_type, data in events if event_type == "subagent.done"]
     assert len(done_events) == 2
     status_contents = [
-        (await TaskStatusTool().execute({"subagent_id": subagent_id}, context=ctx)).content
+        str((runtime.get_subagent_snapshot(subagent_id, include_result=True) or {}).get("result", {}).get("content") or "")
         for subagent_id in subagent_ids
     ]
     assert any("alpha result" in content for content in status_contents)
     assert any("beta result" in content for content in status_contents)
 
 
-def test_task_status_returns_summary_first_for_long_retained_results(tmp_path):
-    asyncio.run(_test_task_status_returns_summary_first_for_long_retained_results(tmp_path))
-
-
 def test_task_status_lists_and_waits_for_background_subagents(tmp_path):
     asyncio.run(_test_task_status_lists_and_waits_for_background_subagents(tmp_path))
 
 
-def test_task_status_collects_a_parallel_batch_in_one_call(tmp_path):
-    asyncio.run(_test_task_status_collects_a_parallel_batch_in_one_call(tmp_path))
-
-
 def test_task_status_batch_wakes_when_any_subagent_finishes(tmp_path, monkeypatch):
     asyncio.run(_test_task_status_batch_wakes_when_any_subagent_finishes(tmp_path, monkeypatch))
-
-
-def test_task_status_batch_display_reports_mixed_status_counts(tmp_path):
-    async def run() -> None:
-        runtime = AgentRuntime(metrics_file=tmp_path / "metrics.jsonl")
-        runtime.start_run(conversation_id="conv-mixed", run_id="run-mixed")
-        runtime.start_subagent(
-            subagent_id="subagent-running-mixed",
-            parent_run_id="run-mixed",
-            agent_type="explore",
-            prompt_summary="Running task",
-            background=True,
-        )
-        runtime.start_subagent(
-            subagent_id="subagent-done-mixed",
-            parent_run_id="run-mixed",
-            agent_type="explore",
-            prompt_summary="Completed task",
-            background=True,
-        )
-        runtime.complete_subagent(
-            "subagent-done-mixed",
-            "completed",
-            summary="Done",
-            **_subagent_fence(runtime, "subagent-done-mixed"),
-        )
-        runtime.store_subagent_result(
-            "subagent-done-mixed",
-            status="completed",
-            content="Done",
-            **_subagent_fence(runtime, "subagent-done-mixed"),
-        )
-        context = ToolExecutionContext(
-            permission=PermissionContext(),
-            metadata={"run_id": "run-mixed"},
-            run_context=RunContext(agent_runtime=runtime),
-        )
-        result = await TaskStatusTool().execute(
-            {
-                "subagent_ids": ["subagent-running-mixed", "subagent-done-mixed"],
-                "include_result": True,
-            },
-            context=context,
-        )
-        assert result.status == "running"
-        assert result.display_summary == "2 delegated task(s): 1 running, 1 completed"
-
-    asyncio.run(run())
-
-
-async def _test_task_status_collects_a_parallel_batch_in_one_call(tmp_path):
-    runtime = AgentRuntime(metrics_file=tmp_path / "metrics.jsonl")
-    runtime.start_run(conversation_id="conv-batch", run_id="run-parent")
-    for index in range(2):
-        subagent_id = f"subagent-batch-{index}"
-        runtime.start_subagent(
-            subagent_id=subagent_id,
-            parent_run_id="run-parent",
-            agent_type="explore",
-            prompt_summary=f"City {index}",
-            background=True,
-            objective=f"City {index}",
-        )
-        runtime.complete_subagent(
-            subagent_id,
-            "completed",
-            summary="Done",
-            tool_count=1,
-            **_subagent_fence(runtime, subagent_id),
-        )
-        runtime.store_subagent_result(
-            subagent_id,
-            status="completed",
-            content=f"## Result\n- City {index} complete.",
-            duration_ms=100,
-            iterations=1,
-            tool_call_count=1,
-            **_subagent_fence(runtime, subagent_id),
-        )
-    ctx = ToolExecutionContext(
-        permission=PermissionContext(),
-        metadata={"run_id": "run-parent"},
-        run_context=RunContext(agent_runtime=runtime),
-    )
-
-    result = await TaskStatusTool().execute(
-        {"subagent_ids": ["subagent-batch-0", "subagent-batch-1"], "include_result": True},
-        context=ctx,
-    )
-
-    assert result.status == "completed"
-    assert "City 0 complete" in result.content
-    assert "City 1 complete" in result.content
-    assert result.display_summary == "2 delegated task(s): completed"
 
 
 async def _test_task_status_batch_wakes_when_any_subagent_finishes(tmp_path, monkeypatch):
@@ -2710,23 +2611,19 @@ async def _test_task_status_batch_wakes_when_any_subagent_finishes(tmp_path, mon
             **_subagent_fence(runtime, "subagent-fast"),
         )
 
+    control = AgentControlPlane(context, runtime=runtime)
     finisher = asyncio.create_task(finish_fast())
-    result = await TaskStatusTool().execute(
-            {
-                "subagent_ids": ["subagent-fast", "subagent-slow"],
-                "wait_seconds": 1,
-                "include_result": True,
-            },
-            context=context,
+    completed_id = await control.wait_for_any(
+        ["subagent-fast", "subagent-slow"],
+        timeout_seconds=1,
     )
     await finisher
+    assert completed_id == "subagent-fast"
     assert runtime.get_subagent("subagent-fast").status == "completed"
     assert runtime.get_subagent("subagent-slow").status == "running"
-
-    assert result.status == "running"
-    assert "Fast result is ready." in result.content
-    assert "subagent-slow" in result.content
-    assert result.display_summary == "2 delegated task(s): 1 completed, 1 running"
+    snapshot = control.subagent_snapshot("subagent-fast", include_result=True)
+    assert snapshot is not None
+    assert "Fast result is ready." in str(snapshot["result"]["content"])
 
 
 async def _test_task_status_lists_and_waits_for_background_subagents(tmp_path):
@@ -2768,12 +2665,10 @@ async def _test_task_status_lists_and_waits_for_background_subagents(tmp_path):
         run_context=RunContext(agent_runtime=runtime),
     )
 
-    listing = await TaskStatusTool().execute({}, context=ctx)
-
-    assert listing.status == "running"
-    assert "2 background subagent(s)" in listing.content
-    assert "subagent-running [running]" in listing.content
-    assert "subagent-complete [completed]" in listing.content
+    control = AgentControlPlane(ctx, runtime=runtime)
+    listed = {item["subagent_id"]: item["status"] for item in control.agents_for_scope("lifecycle")}
+    assert listed["subagent-running"] == "running"
+    assert listed["subagent-complete"] == "completed"
 
     async def finish() -> None:
         await asyncio.sleep(0.02)
@@ -2791,14 +2686,13 @@ async def _test_task_status_lists_and_waits_for_background_subagents(tmp_path):
         )
 
     finisher = asyncio.create_task(finish())
-    waited = await TaskStatusTool().execute(
-        {"subagent_id": "subagent-running", "wait_seconds": 1},
-        context=ctx,
-    )
+    assert await control.wait_for_one("subagent-running", timeout_seconds=1)
     await finisher
 
-    assert waited.status == "completed"
-    assert "Runtime inspected." in waited.content
+    waited = control.subagent_snapshot("subagent-running", include_result=True)
+    assert waited is not None
+    assert waited["status"] == "completed"
+    assert "Runtime inspected." in str(waited["result"]["content"])
 
 
 @pytest.mark.parametrize("batch", [False, True])
@@ -2830,8 +2724,13 @@ def test_task_status_waits_for_selected_completion_despite_pending_and_new_mail(
             return await original(*args, **kwargs)
 
         monkeypatch.setattr(runtime, "wait_for_agent_activity", observe)
-        waiting = asyncio.create_task(TaskStatusTool().execute({
-            **({"subagent_ids": selected} if batch else {"subagent_id": "selected"}), "wait_seconds": 30}, context))
+        control = AgentControlPlane(context, runtime=runtime)
+        waiting = asyncio.create_task(control.wait_for_activity(
+            selected,
+            after_seq=control.activity_cursor(),
+            timeout_seconds=30,
+            kinds=("completed",),
+        ))
         try:
             await asyncio.wait_for(subscribed.wait(), timeout=1)
             runtime.send_swarm_message(sender_id="selected", recipient_id="parent", content="Progress while selected is running",
@@ -2842,9 +2741,13 @@ def test_task_status_waits_for_selected_completion_despite_pending_and_new_mail(
             runtime.store_subagent_result("selected", status="completed", content="Selected task result",
                 **_subagent_fence(runtime, "selected"))
             runtime.complete_subagent("selected", **_subagent_fence(runtime, "selected"))
-            result = await waiting
-            assert result.status == ("running" if batch else "completed")
-            assert "Selected task result" in result.content
+            activity = await waiting
+            assert activity is not None
+            assert "selected" in activity["agent_ids"]
+            assert runtime.get_subagent("selected").status == "completed"
+            if batch:
+                assert runtime.get_subagent("still-running").status == "running"
+            assert "Selected task result" in str(control.subagent_snapshot("selected", include_result=True)["result"]["content"])
             assert queue.pending_count() == 1 and queue.has_message_board_notifications()
             assert any(notification["subagent_id"] == "unrelated" for notification in
                 runtime.list_parent_notifications(parent_run_id="parent", conversation_id="wait-owner", status="pending"))
@@ -2857,84 +2760,3 @@ def test_task_status_waits_for_selected_completion_despite_pending_and_new_mail(
             await runtime.aclose(release_lease=True)
 
     asyncio.run(run())
-
-
-async def _test_task_status_returns_summary_first_for_long_retained_results(tmp_path):
-    runtime = AgentRuntime(metrics_file=tmp_path / "metrics.jsonl")
-    runtime.start_run(
-        run_id="parent-run",
-        conversation_id="conversation-task-status-summary",
-    )
-    runtime.start_subagent(
-        subagent_id="subagent-long",
-        parent_run_id="parent-run",
-        agent_type="explore",
-        prompt_summary="Inspect long output",
-        background=True,
-    )
-    runtime.complete_subagent(
-        "subagent-long",
-        "completed",
-        summary="Long report",
-        tool_count=3,
-        **_subagent_fence(runtime, "subagent-long"),
-    )
-    raw_appendix = "\n".join(f"raw appendix marker {index}" for index in range(900))
-    content = "\n".join(
-        [
-            "Subagent subagent-long (explore) completed in 1.2s, 3 iteration(s).",
-            "",
-            "## Arbitrary operator notes",
-            "[tool] run_command produced a diagnostic line that must remain observable.",
-            "",
-            "## Result",
-            "- API inspection passed with one minor follow-up.",
-            "",
-            "## Evidence",
-            "- backend/api/routes_chat.py:42 validates the request shape.",
-            "",
-            "## Changes",
-            "- None.",
-            "",
-            "## Verification",
-            "- Read-only inspection; no tests run.",
-            "",
-            "## Risks or blockers",
-            "- Follow-up: add a regression test.",
-            "",
-            "## Appendix",
-            raw_appendix,
-        ]
-    )
-    runtime.store_subagent_result(
-        "subagent-long",
-        status="completed",
-        content=content,
-        duration_ms=1200,
-        iterations=3,
-        tool_call_count=3,
-        **_subagent_fence(runtime, "subagent-long"),
-    )
-    ctx = ToolExecutionContext(
-        permission=PermissionContext(),
-        task_id="parent-run",
-        conversation_id="conversation-task-status-summary",
-        run_context=RunContext(agent_runtime=runtime),
-    )
-
-    summary = await TaskStatusTool().execute({"subagent_id": "subagent-long"}, context=ctx)
-
-    assert summary.status == "completed"
-    assert "## Arbitrary operator notes" in summary.content
-    assert "[tool] run_command produced a diagnostic line" in summary.content
-    assert "## Result" in summary.content
-    assert "API inspection passed" in summary.content
-    # Pi keeps each delegated result inline up to its 50 KiB per-task cap;
-    # this fixture is below that contract and should remain fully observable.
-    assert "raw appendix marker 899" in summary.content
-
-    full = await TaskStatusTool().execute(
-        {"subagent_id": "subagent-long", "include_result": True},
-        context=ctx,
-    )
-    assert "raw appendix marker 899" in full.content

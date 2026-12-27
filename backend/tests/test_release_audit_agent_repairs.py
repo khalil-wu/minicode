@@ -19,7 +19,7 @@ from backend.llm.base import ToolCallEvent
 from backend.permissions.context import PermissionContext, ToolExecutionContext
 from backend.tools.agent_control_plane import AgentControlPlane
 from backend.tools.base import ToolResult
-from backend.tools.subagent_control_tools import TaskStatusTool, TaskStopTool
+from backend.tools.collaboration_tools import InterruptAgentTool, ListAgentsTool
 from backend.tools.swarm_tools import SendMessageTool
 from backend.ws.approval_runtime import SessionApprovalRuntimeMixin
 from backend.ws.command_dispatcher import SessionCommandDispatcher
@@ -65,12 +65,16 @@ async def test_later_parent_turn_can_observe_and_stop_its_background_worker(runt
     runtime.start_run(run_id='turn-two', conversation_id='owned-conversation')
     caller = context(runtime, 'turn-two')
     try:
-        inspected = await TaskStatusTool().execute({'subagent_id': record.subagent_id}, caller)
-        listed = await TaskStatusTool().execute({}, caller)
-        assert inspected.status == 'running' and not inspected.is_error
-        assert record.subagent_id in listed.content
-        stopped = await TaskStopTool().execute({'subagent_id': record.subagent_id}, caller)
-        assert stopped.status == 'cancelled' and worker.cancelling() == 1
+        control = AgentControlPlane(caller, runtime=runtime, source_v2=True)
+        listed = await ListAgentsTool().execute({}, caller)
+        listed_names = {entry['agent_name'] for entry in json.loads(listed.content)['agents']}
+        public_path = control.public_tree_path(record.subagent_id)
+        assert public_path in listed_names
+        assert control.subagent_snapshot(record.subagent_id, include_result=False)['status'] == 'running'
+        stopped = await InterruptAgentTool().execute({'target': record.subagent_id}, caller)
+        assert not stopped.is_error
+        assert stopped.runtime_metadata['recipient_id'] == record.subagent_id
+        assert worker.cancelling() == 1
     finally:
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
@@ -86,8 +90,8 @@ async def test_cross_turn_lifecycle_scope_does_not_cross_conversations_or_child_
     runtime.start_run(run_id='foreign-turn', conversation_id='foreign-conversation')
     foreign = start_child(runtime, 'foreign-child', parent='foreign-turn')
     runtime.start_run(run_id='turn-two', conversation_id='owned-conversation')
-    rejected = await TaskStatusTool().execute({'subagent_id': foreign.subagent_id}, context(runtime, 'turn-two'))
-    assert rejected.is_error and rejected.status == 'forbidden'
+    rejected = await InterruptAgentTool().execute({'target': foreign.subagent_id}, context(runtime, 'turn-two'))
+    assert rejected.is_error
     child_control = AgentControlPlane(context(runtime, child.subagent_id), runtime=runtime)
     assert child_control.resolve_target(nested.subagent_id, scope='lifecycle') is not None
     assert child_control.resolve_target(sibling.subagent_id, scope='lifecycle') is None
@@ -103,13 +107,9 @@ async def test_actorless_sdk_context_cannot_observe_or_interrupt_by_conversation
     control = AgentControlPlane(caller, runtime=runtime)
     assert not control.has_actor_identity
     assert control.agents_for_scope("lifecycle") == []
-    listed = await TaskStatusTool().execute({}, caller)
-    inspected = await TaskStatusTool().execute({"subagent_id": child.subagent_id}, caller)
-    interrupted = await TaskStopTool().execute({"subagent_id": child.subagent_id}, caller)
-    assert child.subagent_id not in listed.content
-    assert inspected.is_error and inspected.status == "forbidden"
-    assert interrupted.is_error and interrupted.status == "forbidden"
-    assert interrupted.runtime_metadata.get("recipient_id") is None
+    assert control.resolve_target(child.subagent_id, scope="lifecycle") is None
+    assert control.resolve_target(child.subagent_id, scope="tree") is None
+    assert control.agents_for_scope("tree") == []
     assert runtime.get_subagent(child.subagent_id).status == "running"
 
 
@@ -125,35 +125,6 @@ async def test_mail_sent_to_pending_worker_survives_promotion_in_same_incarnatio
         mailbox_epoch=promoted.mailbox_epoch, conversation_id='owned-conversation')
     assert [message.content for message in messages] == ['Apply the later instruction.']
     assert messages[0].recipient_mailbox_epoch == promoted.mailbox_epoch
-
-
-@pytest.mark.parametrize('status', ['completed', 'partial', 'failed', 'cancelled', 'interrupted', 'pending'])
-@pytest.mark.asyncio
-async def test_task_list_and_batch_keep_exact_uniform_child_status(runtime, status):
-    runtime.start_run(run_id='turn-one', conversation_id='owned-conversation')
-    records = [start_child(runtime, f'child-{index}', pending=status == 'pending') for index in range(2)]
-    if status != 'pending':
-        for record in records:
-            finish_child(runtime, record, status)
-    caller = context(runtime, 'turn-one')
-    listed = await TaskStatusTool().execute({}, caller)
-    batch = await TaskStatusTool().execute({'subagent_ids': [record.subagent_id for record in records]}, caller)
-    assert listed.status == batch.status == status
-    assert all(f'[{status}]' in listed.content for _ in records)
-    assert f'2 delegated task(s): {status}' == batch.display_summary
-
-
-@pytest.mark.asyncio
-async def test_mixed_terminal_task_results_cannot_claim_completed(runtime):
-    runtime.start_run(run_id='turn-one', conversation_id='owned-conversation')
-    records = [start_child(runtime, f'child-{index}') for index in range(2)]
-    for record, status in zip(records, ['completed', 'cancelled']):
-        finish_child(runtime, record, status)
-    caller = context(runtime, 'turn-one')
-    listed = await TaskStatusTool().execute({}, caller)
-    batch = await TaskStatusTool().execute({'subagent_ids': [record.subagent_id for record in records]}, caller)
-    assert listed.status == batch.status == 'partial'
-    assert batch.display_summary == '2 delegated task(s): 1 completed, 1 cancelled'
 
 
 def test_partial_apply_patch_result_is_not_labelled_completed():
