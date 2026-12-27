@@ -1746,6 +1746,7 @@ export interface ChatSlice {
   conversations: ConversationMeta[];
   conversationInventoryInstanceId: string | null;
   conversationInventoryRevision: number;
+  conversationInventoryRemovedAt: ReadonlyMap<string, number>;
   conversationDirectory: { nextCursor: string | null; projectCursors: Record<string, string | null> } | null;
   pinnedConversationIds: string[];
   pinnedConversationSortMode: "manual" | "updated_at";

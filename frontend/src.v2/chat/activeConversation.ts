@@ -6,9 +6,11 @@ export const isVisibleConversationMeta = (conversation: ConversationMeta | undef
 export const normalizedConversationRevision = (value: unknown): number | undefined =>
   Number.isSafeInteger(value) && Number(value) >= 0 ? Number(value) : undefined;
 
+type ConversationVersion = Partial<Pick<ConversationMeta, "revision" | "updatedAt">>;
+
 export const incomingConversationMetaIsStale = (
-  incoming: Pick<ConversationMeta, "revision" | "updatedAt">,
-  existing: Pick<ConversationMeta, "revision" | "updatedAt">,
+  incoming: ConversationVersion,
+  existing: ConversationVersion,
 ): boolean => {
   const incomingRevision = normalizedConversationRevision(incoming.revision);
   const existingRevision = normalizedConversationRevision(existing.revision);

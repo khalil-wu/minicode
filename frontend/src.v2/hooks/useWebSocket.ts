@@ -31,6 +31,7 @@ import { handleGuardianEvent } from "../chat/guardianEvents";
 import { handleRuntimeEvent } from "../chat/runtimeEvents";
 import { handleControlEvent } from "../chat/controlEvents";
 import { handleSessionEvent } from "../chat/sessionEvents";
+import { knownDirectoryConversationIds } from "../chat/directoryConversationState";
 import { handleArtifactEvent } from "../chat/artifactEvents";
 import { handleCommandCatalogEvent } from "../chat/commandCatalogEvents";
 import { handlePeripheralEvent } from "../chat/peripheralEvents";
@@ -1074,7 +1075,7 @@ export const useWebSocketConnection = () => {
         replayPendingClientCommands();
         flushOfflineQueue();
         const inventory = useAppStore.getState();
-        sendOrCoalesceCommand({ type: "conversation.list", known_conversation_ids: inventory.conversations.map(item => item.id),
+        sendOrCoalesceCommand({ type: "conversation.list", known_conversation_ids: knownDirectoryConversationIds(inventory),
           known_inventory_revision: inventory.conversationInventoryRevision, known_inventory_instance_id: inventory.conversationInventoryInstanceId });
         // Code does not mount the Cowork sidebar. Refresh its shared project
         // inventory here, after recovery and before a local draft returns.
@@ -1264,7 +1265,7 @@ export const useWebSocketConnection = () => {
               const inventory = useAppStore.getState();
               sendOrCoalesceCommand({
                 type: "conversation.list",
-                known_conversation_ids: inventory.conversations.map(item => item.id),
+                known_conversation_ids: knownDirectoryConversationIds(inventory),
                 known_inventory_revision: inventory.conversationInventoryRevision,
                 known_inventory_instance_id: inventory.conversationInventoryInstanceId,
               });
