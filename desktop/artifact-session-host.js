@@ -1038,13 +1038,13 @@ function evaluateWorkbookFormulas(workbook) {
           if (fatal) return fatal;
         }
       }
-      if (fnName === "ABS" && values.length > 1) return "#ERROR!";
-      if (fnName === "ROUND" && values.length > 2) return "#ERROR!";
+      if (fnName === "ABS" && values.length !== 1) return "#ERROR!";
+      if (fnName === "ROUND" && values.length !== 2) return "#ERROR!";
       if (firstError !== null) return firstError;
-      const num = values.length > 0 ? toArithmeticNumber(values[0]) : 0;
+      const num = toArithmeticNumber(values[0]);
       if (num === null) return "#VALUE!";
       if (fnName === "ABS") return Math.abs(num);
-      const digits = values.length > 1 ? toArithmeticNumber(values[1]) : 0;
+      const digits = toArithmeticNumber(values[1]);
       if (digits === null) return "#VALUE!";
       return roundExcelDecimal(num, digits);
     }

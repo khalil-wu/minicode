@@ -1035,13 +1035,13 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
         lastExact = null;
         computedWithOp = true;
         if (isScalarNumericFn) {
-          if (fnName === "ABS" && values.length > 1) throw new Error("#ERROR!");
-          if (fnName === "ROUND" && values.length > 2) throw new Error("#ERROR!");
+          if (fnName === "ABS" && values.length !== 1) throw new Error("#ERROR!");
+          if (fnName === "ROUND" && values.length !== 2) throw new Error("#ERROR!");
           if (firstErr !== null) throw new Error(firstErr);
-          const num = values.length > 0 ? toArithmeticNumber(values[0]) : 0;
+          const num = toArithmeticNumber(values[0]);
           if (num === null) throw new Error("#VALUE!");
           if (fnName === "ABS") return Math.abs(num);
-          const digits = values.length > 1 ? toArithmeticNumber(values[1]) : 0;
+          const digits = toArithmeticNumber(values[1]);
           if (digits === null) throw new Error("#VALUE!");
           return roundExcelDecimal(num, digits);
         }
@@ -1181,6 +1181,12 @@ export function evaluateSheetFormulas(sheet: SpreadsheetSheetRecord): void {
 export const MAX_CSV_IMPORT_COLS = 500;
 export const MAX_CSV_IMPORT_CELLS = 100_000;
 
+function makeImportError(message: string, code: "ERR_IMPORT_FAILED" | "ERR_IMPORT_LIMIT_EXCEEDED"): Error & { code: string } {
+  const err = new Error(message) as Error & { code: string };
+  err.code = code;
+  return err;
+}
+
 export function buildInitialSpreadsheetFromCsv(
   csvText: string,
   sheetName = "Sheet1",
@@ -1189,10 +1195,24 @@ export function buildInitialSpreadsheetFromCsv(
   const delimiter = options?.delimiter ?? ",";
   const maxColsLimit = options?.maxCols ?? MAX_CSV_IMPORT_COLS;
   const maxCellsLimit = options?.maxCells ?? MAX_CSV_IMPORT_CELLS;
-  const records = parseDelimitedRecords(csvText, delimiter, options?.layout, { strict: true });
+  let records: string[][];
+  try {
+    records = parseDelimitedRecords(csvText, delimiter, options?.layout, { strict: true });
+  } catch (err) {
+    if (err instanceof Error) {
+      if (!("code" in err) || !(err as { code?: unknown }).code) {
+        (err as Error & { code?: string }).code = "ERR_IMPORT_FAILED";
+      }
+      throw err;
+    }
+    throw makeImportError(String(err), "ERR_IMPORT_FAILED");
+  }
   const detectedCols = records.reduce((max, rec) => Math.max(max, rec.length), 0);
   if (detectedCols > maxColsLimit) {
-    throw new Error(`Delimited file exceeds maximum supported column limit (${detectedCols} > ${maxColsLimit}).`);
+    throw makeImportError(
+      `Delimited file exceeds maximum supported column limit (${detectedCols} > ${maxColsLimit}).`,
+      "ERR_IMPORT_LIMIT_EXCEEDED",
+    );
   }
 
   const cells: Record<string, SpreadsheetCellRecord> = {};
@@ -1204,7 +1224,10 @@ export function buildInitialSpreadsheetFromCsv(
       if (raw === "") continue;
       importedCellCount += 1;
       if (importedCellCount > maxCellsLimit) {
-        throw new Error(`Delimited file exceeds maximum supported cell limit (${maxCellsLimit} cells).`);
+        throw makeImportError(
+          `Delimited file exceeds maximum supported cell limit (${maxCellsLimit} cells).`,
+          "ERR_IMPORT_LIMIT_EXCEEDED",
+        );
       }
       const canonical = `${columnIndexToLetters(c)}${r + 1}`;
       const trimmed = raw.trim();

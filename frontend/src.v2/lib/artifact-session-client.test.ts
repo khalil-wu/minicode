@@ -2047,7 +2047,7 @@ describe("artifact-session-client rollback and whitespace parity", () => {
     expect(cells.F4?.computed).toBe("#VALUE!");
     expect(cells.F5?.computed).toBe(1);
     expect(cells.F6?.computed).toBe(0);
-    expect(cells.F7?.computed).toBe(0);
+    expect(cells.F7?.computed).toBe("#ERROR!");
     expect(cells.F8?.computed).toBe(0);
     expect(cells.F9?.computed).toBe("#VALUE!");
     expect(cells.F10?.computed).toBe(10);
@@ -2057,7 +2057,7 @@ describe("artifact-session-client rollback and whitespace parity", () => {
     expect(cells.F14?.computed).toBe(3.14);
     expect(cells.F15?.computed).toBe(3);
     expect(cells.F16?.computed).toBe(-3);
-    expect(cells.F17?.computed).toBe(3);
+    expect(cells.F17?.computed).toBe("#ERROR!");
     expect(cells.F18?.computed).toBe(0);
     expect(cells.F19?.computed).toBe(1200);
     expect(cells.F20?.computed).toBe(1300);
@@ -2353,7 +2353,15 @@ describe("artifact-session-client rollback and whitespace parity", () => {
   });
 
   it("Batch 24 parity: ROUND uses IEEE-754 double semantics on >15-digit numericSourceText and import rejects unterminated quotes without layout", () => {
-    expect(() => buildInitialSpreadsheetFromCsv('a,b\n"unterminated', "Sheet1")).toThrow("Unterminated quoted field.");
+    let importErr: unknown = null;
+    try {
+      buildInitialSpreadsheetFromCsv('a,b\n"unterminated', "Sheet1");
+    } catch (err) {
+      importErr = err;
+    }
+    expect(importErr).toBeInstanceOf(Error);
+    expect((importErr as Error).message).toBe("Unterminated quoted field.");
+    expect((importErr as Error & { code?: string }).code).toBe("ERR_IMPORT_FAILED");
 
     const workbook: SpreadsheetArtifactState = {
       activeSheetId: "sheet-1",
@@ -2559,5 +2567,82 @@ describe("artifact-session-client rollback and whitespace parity", () => {
     expect(c.G1?.computed).toBe(-3);
     expect(c.G2?.computed).toBe(0);
     expect(c.G3?.computed).toBe(-1.5);
+  });
+
+  it("Batch 26 parity: enforce ABS/ROUND missing required args and import error codes", () => {
+    const wb: SpreadsheetArtifactState = {
+      activeSheetId: "sheet-1",
+      sheets: [
+        {
+          id: "sheet-1",
+          name: "Sheet1",
+          cells: {
+            A1: { value: null, formula: "=ABS()", computed: null, style: null },
+            A2: { value: null, formula: "=ROUND()", computed: null, style: null },
+            A3: { value: null, formula: "=ROUND(2.5)", computed: null, style: null },
+            A4: { value: null, formula: "=ROUND(1/0)", computed: null, style: null },
+            A5: { value: null, formula: "=IF(FALSE,ABS(),1)", computed: null, style: null },
+            A6: { value: null, formula: "=IF(FALSE,ROUND(),1)", computed: null, style: null },
+            A7: { value: null, formula: "=IF(FALSE,ROUND(2.5),1)", computed: null, style: null },
+            A8: { value: null, formula: "=IF(TRUE,ABS(),1)", computed: null, style: null },
+            A9: { value: null, formula: "=IF(TRUE,ROUND(2.5),1)", computed: null, style: null },
+            A10: { value: null, formula: "=IF(FALSE,ABS(1,2),1)", computed: null, style: null },
+            A11: { value: null, formula: "=IF(FALSE,ROUND(1,2,3),1)", computed: null, style: null },
+          },
+          charts: [],
+          objects: [],
+        },
+      ],
+    };
+
+    evaluateWorkbookFormulas(wb);
+    const c = wb.sheets[0].cells;
+    expect(c.A1?.computed).toBe("#ERROR!");
+    expect(c.A2?.computed).toBe("#ERROR!");
+    expect(c.A3?.computed).toBe("#ERROR!");
+    expect(c.A4?.computed).toBe("#ERROR!");
+    expect(c.A5?.computed).toBe(1);
+    expect(c.A6?.computed).toBe(1);
+    expect(c.A7?.computed).toBe(1);
+    expect(c.A8?.computed).toBe("#ERROR!");
+    expect(c.A9?.computed).toBe("#ERROR!");
+    expect(c.A10?.computed).toBe(1);
+    expect(c.A11?.computed).toBe(1);
+
+    const captureImportError = (fn: () => unknown): Error & { code?: string } => {
+      try {
+        fn();
+      } catch (err) {
+        expect(err).toBeInstanceOf(Error);
+        return err as Error & { code?: string };
+      }
+      throw new Error("Expected buildInitialSpreadsheetFromCsv to throw.");
+    };
+
+    const csvErr = captureImportError(() => buildInitialSpreadsheetFromCsv('a,b\n"unterminated', "Sheet1"));
+    expect(csvErr.message).toBe("Unterminated quoted field.");
+    expect(csvErr.code).toBe("ERR_IMPORT_FAILED");
+
+    const layoutErr = captureImportError(() =>
+      buildInitialSpreadsheetFromCsv('a,b\n"unterminated', "Sheet1", { layout: { bom: false, rows: [] } }),
+    );
+    expect(layoutErr.message).toBe("Unterminated quoted field.");
+    expect(layoutErr.code).toBe("ERR_IMPORT_FAILED");
+
+    const tsvErr = captureImportError(() =>
+      buildInitialSpreadsheetFromCsv('a\tb\n"unterminated', "Sheet1", { delimiter: "\t" }),
+    );
+    expect(tsvErr.message).toBe("Unterminated quoted field.");
+    expect(tsvErr.code).toBe("ERR_IMPORT_FAILED");
+
+    const colLimitErr = captureImportError(() =>
+      buildInitialSpreadsheetFromCsv("a,b,c", "Sheet1", { maxCols: 2 }),
+    );
+    expect(colLimitErr.code).toBe("ERR_IMPORT_LIMIT_EXCEEDED");
+
+    const cellLimitErr = captureImportError(() =>
+      buildInitialSpreadsheetFromCsv("a,b,c", "Sheet1", { maxCells: 2 }),
+    );
+    expect(cellLimitErr.code).toBe("ERR_IMPORT_LIMIT_EXCEEDED");
   });
 });
