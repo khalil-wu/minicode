@@ -1,6 +1,7 @@
 """The executed process and its status use one current sandbox selection."""
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 from types import SimpleNamespace
@@ -78,10 +79,9 @@ def test_elevated_wrapper_uses_current_captured_runtime_without_second_discovery
     desktop.close()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("tty", [False, True])
 @pytest.mark.parametrize("failure", ["unavailable", "spawn"])
-async def test_local_failed_launch_records_actual_single_selection_and_cleans_owner(tmp_path, monkeypatch, tty, failure):
+def test_local_failed_launch_records_actual_single_selection_and_cleans_owner(tmp_path, monkeypatch, tty, failure):
     selected = SandboxCapability(failure != "unavailable", "unavailable" if failure == "unavailable" else "full-access",
         False, False, reason="current sandbox unavailable" if failure == "unavailable" else "")
     capability = Mock(return_value=selected)
@@ -91,18 +91,25 @@ async def test_local_failed_launch_records_actual_single_selection_and_cleans_ow
     monkeypatch.setattr("backend.workspace.executor_local.spawn_pty", spawn)
     backend, observed = LocalProcessBackend(), []
     error = SandboxUnavailableError if failure == "unavailable" else OSError
-    try:
-        with pytest.raises(error, match="current sandbox unavailable" if failure == "unavailable" else "original spawn failure"):
-            await backend.start([sys.executable, "-I", "-S", "-c", "print('never launched')"],
-                tmp_path.as_uri(), sandbox=None, tty=tty, process_observer=observed.append)
-        capability.assert_called_once_with(cwd=tmp_path)
-        assert observed[0].sandbox_backend == selected.backend
-        assert observed[0].sandbox_type == (None if failure == "unavailable" else "none")
-        assert observed[0].closed and observed[0].released and not observed[0].accepted
-        assert not backend.processes
-        if failure == "unavailable":
-            spawn.assert_not_called()
-        else:
-            spawn.assert_awaited_once()
-    finally:
-        await backend.close()
+
+    async def scenario() -> None:
+        try:
+            with pytest.raises(error, match="current sandbox unavailable" if failure == "unavailable" else "original spawn failure"):
+                await backend.start([sys.executable, "-I", "-S", "-c", "print('never launched')"],
+                    tmp_path.as_uri(), sandbox=None, tty=tty, process_observer=observed.append)
+            capability.assert_called_once_with(cwd=tmp_path)
+            assert observed[0].sandbox_backend == selected.backend
+            assert observed[0].sandbox_type == (None if failure == "unavailable" else "none")
+            assert observed[0].closed and observed[0].released and not observed[0].accepted
+            assert not backend.processes
+            if failure == "unavailable":
+                spawn.assert_not_called()
+            else:
+                spawn.assert_awaited_once()
+        finally:
+            await backend.close()
+
+    # Run via asyncio.run so pytest-asyncio 0.26's _provide_clean_event_loop
+    # teardown hook does not leave an unclosed loop for a following sync
+    # asyncio.run() test to orphan (see Batch 16 W2 investigation).
+    asyncio.run(scenario())

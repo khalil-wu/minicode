@@ -9,7 +9,7 @@ from threading import Lock
 from typing import Any
 
 from backend.agent.markdown_scopes import get_minicode_config_home_dir
-from backend.agent.user_instructions import read_global_instruction_text
+from backend.agent.user_instructions import _RUST_WHITESPACE, read_global_instruction_text
 from backend.managed_settings import default_minicode_managed_dir
 from backend.workspace.path_filters import (
     is_local_filename as _is_local_instruction_filename,
@@ -109,6 +109,13 @@ def _normalize_additional_directories(
 ) -> tuple[Path, ...]:
     normalized: list[Path] = []
     seen: set[str] = set()
+    workspace_key = ""
+    if workspace_dir is not None:
+        try:
+            workspace_canonical = workspace_dir.resolve()
+        except OSError:
+            workspace_canonical = workspace_dir
+        workspace_key = os.path.normcase(str(workspace_canonical))
     for raw_path in additional_directories or ():
         path = Path(raw_path).expanduser().absolute()
         try:
@@ -116,7 +123,6 @@ def _normalize_additional_directories(
         except OSError:
             canonical = path
         key = os.path.normcase(str(canonical))
-        workspace_key = os.path.normcase(str(workspace_dir)) if workspace_dir is not None else ""
         if key in seen or key == workspace_key:
             continue
         seen.add(key)
@@ -266,12 +272,16 @@ def _iter_guideline_specs(
             project_root_markers=project_root_markers,
             project_doc_fallback_filenames=project_doc_fallback_filenames,
         ):
-            key = os.path.normcase(str(path.absolute()))
+            try:
+                resolved = path.resolve()
+            except OSError:
+                resolved = path.absolute()
+            key = os.path.normcase(str(resolved))
             if key not in seen_paths:
                 seen_paths.add(key)
                 specs.append((path, kind, label, priority, str(path.parent)))
                 with _GUIDELINE_CACHE_LOCK:
-                    _DISCOVERED_INSTRUCTION_PATHS.add(os.path.normcase(str(path.resolve())))
+                    _DISCOVERED_INSTRUCTION_PATHS.add(key)
     return specs
 
 
@@ -348,7 +358,8 @@ def _read_blocks(
                 )
             data = data[:remaining]
         content = data.decode("utf-8", errors="replace")
-        if content.strip():
+        # codex-rs/core/src/agents_md.rs:171 uses Rust str::trim semantics.
+        if content.strip(_RUST_WHITESPACE):
             blocks.append(GuidelineBlock(path, scope, kind, label, priority, content))
             remaining -= len(data)
     return tuple(blocks)
