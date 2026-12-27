@@ -186,8 +186,9 @@ type FormulaValue = string | number | boolean | null;
 // Non-standard internal errors (#CYCLE!, #LIMIT!, #ERROR!) must remain t="str".
 const OOXML_ERROR_VALUES = new Set(["#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#N/A", "#NUM!", "#NULL!"]);
 const FORMULA_ERROR_SET = new Set([...OOXML_ERROR_VALUES, "#CYCLE!", "#LIMIT!", "#ERROR!"]);
+type FormulaErrorCode = "#DIV/0!" | "#VALUE!" | "#REF!" | "#NAME?" | "#N/A" | "#NUM!" | "#NULL!" | "#CYCLE!" | "#LIMIT!" | "#ERROR!";
 
-function isFormulaErrorValue(raw: unknown): raw is string {
+function isFormulaErrorValue(raw: unknown): raw is FormulaErrorCode {
   return typeof raw === "string" && FORMULA_ERROR_SET.has(raw);
 }
 
@@ -420,21 +421,116 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
         return refs.map((ref) => resolveCell(sheetForRange, ref, d + 1));
       };
 
-      const skipIfBranch = (): void => {
-        let parenDepth = 0;
+      const validateComparisonSyntax = (d: number): void => {
+        if (d > MAX_FORMULA_DEPTH) throw new Error("#ERROR!");
+        validateAddSubSyntax(d + 1);
         while (pos < tokens.length) {
-          const tok = tokens[pos];
-          if (tok.type === "op") {
-            if (tok.value === "(") {
-              parenDepth += 1;
-            } else if (tok.value === ")") {
-              if (parenDepth === 0) return;
-              parenDepth -= 1;
-            } else if (tok.value === "," && parenDepth === 0) {
+          const cur = tokens[pos];
+          if (cur.type !== "op" || !["=", "<>", "!=", "<", "<=", ">", ">="].includes(cur.value)) break;
+          pos += 1;
+          validateAddSubSyntax(d + 1);
+        }
+      };
+
+      const validateAddSubSyntax = (d: number): void => {
+        if (d > MAX_FORMULA_DEPTH) throw new Error("#ERROR!");
+        validateMulDivSyntax(d + 1);
+        while (pos < tokens.length && tokens[pos].type === "op" && (tokens[pos].value === "+" || tokens[pos].value === "-")) {
+          pos += 1;
+          validateMulDivSyntax(d + 1);
+        }
+      };
+
+      const validateMulDivSyntax = (d: number): void => {
+        if (d > MAX_FORMULA_DEPTH) throw new Error("#ERROR!");
+        validateUnarySyntax(d + 1);
+        while (pos < tokens.length && tokens[pos].type === "op" && (tokens[pos].value === "*" || tokens[pos].value === "/")) {
+          pos += 1;
+          validateUnarySyntax(d + 1);
+        }
+      };
+
+      const validateUnarySyntax = (d: number): void => {
+        if (d > MAX_FORMULA_DEPTH) throw new Error("#ERROR!");
+        if (pos < tokens.length && tokens[pos].type === "op" && (tokens[pos].value === "+" || tokens[pos].value === "-")) {
+          pos += 1;
+          validateUnarySyntax(d + 1);
+          return;
+        }
+        validatePrimarySyntax(d + 1);
+      };
+
+      const validatePrimarySyntax = (d: number): void => {
+        if (d > MAX_FORMULA_DEPTH) throw new Error("#ERROR!");
+        const tok = tokens[pos];
+        if (!tok) throw new Error("#ERROR!");
+        if (tok.type === "num" || tok.type === "str") {
+          pos += 1;
+          return;
+        }
+        if (tok.type === "op" && tok.value === "(") {
+          pos += 1;
+          validateComparisonSyntax(d + 1);
+          if (tokens[pos]?.type !== "op" || tokens[pos].value !== ")") throw new Error("#ERROR!");
+          pos += 1;
+          return;
+        }
+        if (tok.type === "sheet") {
+          pos += 1;
+          const cellTok = tokens[pos];
+          if (!cellTok || cellTok.type !== "ident") throw new Error("#ERROR!");
+          pos += 1;
+          return;
+        }
+        if (tok.type === "ident") {
+          const upper = tok.value.toUpperCase();
+          pos += 1;
+          if (tokens[pos]?.type === "op" && tokens[pos].value === "(") {
+            pos += 1;
+            if (upper === "IF") {
+              validateComparisonSyntax(d + 1);
+              if (tokens[pos]?.type !== "op" || tokens[pos].value !== ",") throw new Error("#ERROR!");
+              pos += 1;
+              validateComparisonSyntax(d + 1);
+              if (tokens[pos]?.type === "op" && tokens[pos].value === ",") {
+                pos += 1;
+                if (!(tokens[pos]?.type === "op" && tokens[pos].value === ")")) {
+                  validateComparisonSyntax(d + 1);
+                }
+              }
+              if (tokens[pos]?.type !== "op" || tokens[pos].value !== ")") throw new Error("#ERROR!");
+              pos += 1;
               return;
             }
+            while (pos < tokens.length && !(tokens[pos].type === "op" && tokens[pos].value === ")")) {
+              const savePos = pos;
+              const sheetTok = tokens[pos];
+              if (sheetTok?.type === "sheet") pos += 1;
+              const startNode = tokens[pos];
+              const colonNode = tokens[pos + 1];
+              const endNode = tokens[pos + 2];
+              if (
+                startNode?.type === "ident"
+                && colonNode?.type === "op"
+                && colonNode.value === ":"
+                && endNode?.type === "ident"
+              ) {
+                pos += 3;
+              } else {
+                pos = savePos;
+                validateComparisonSyntax(d + 1);
+              }
+              if (tokens[pos]?.type === "op" && tokens[pos].value === ",") {
+                pos += 1;
+              } else {
+                break;
+              }
+            }
+            if (tokens[pos]?.type !== "op" || tokens[pos].value !== ")") throw new Error("#ERROR!");
+            pos += 1;
+            return;
           }
-          pos += 1;
+          return;
         }
         throw new Error("#ERROR!");
       };
@@ -543,56 +639,108 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
       const parseFunctionArgList = (fnName: string, d: number): FormulaValue => {
         if (d > MAX_FORMULA_DEPTH) throw new Error("#ERROR!");
         if (fnName === "IF") {
-          const cond = parseComparison(d + 1);
-          if (isFormulaErrorValue(cond)) throw new Error(cond);
+          const condResult = evalRuntimeRight(() => {
+            const v = parseComparison(d + 1);
+            if (isFormulaErrorValue(v)) throw new Error(v);
+            return v;
+          });
           if (tokens[pos]?.type !== "op" || tokens[pos].value !== ",") throw new Error("#ERROR!");
           pos += 1;
-          const condTruthy = isTruthyFormulaValue(cond);
+          const condTruthy = condResult.err === null && isTruthyFormulaValue(condResult.value);
           if (condTruthy) {
             lastExact = null;
             computedWithOp = false;
-            const trueVal = parseComparison(d + 1);
+            const trueResult = evalRuntimeRight(() => parseComparison(d + 1));
             const trueExact = lastExact;
             const trueWithOp = computedWithOp;
             if (tokens[pos]?.type === "op" && tokens[pos].value === ",") {
               pos += 1;
-              skipIfBranch();
+              if (!(tokens[pos]?.type === "op" && tokens[pos].value === ")")) {
+                validateComparisonSyntax(d + 1);
+              }
             }
             if (tokens[pos]?.type !== "op" || tokens[pos].value !== ")") throw new Error("#ERROR!");
             pos += 1;
+            if (trueResult.err !== null) throw new Error(trueResult.err);
             lastExact = trueExact;
             computedWithOp = trueWithOp;
-            return trueVal;
+            return trueResult.value;
           }
-          skipIfBranch();
-          let falseVal: FormulaValue = false;
+          validateComparisonSyntax(d + 1);
+          let falseResult: { value: FormulaValue; err: string | null } = { value: false, err: null };
           let falseExact: string | null = null;
           let falseWithOp = false;
           if (tokens[pos]?.type === "op" && tokens[pos].value === ",") {
             pos += 1;
-            lastExact = null;
-            computedWithOp = false;
-            falseVal = parseComparison(d + 1);
-            falseExact = lastExact;
-            falseWithOp = computedWithOp;
+            if (!(tokens[pos]?.type === "op" && tokens[pos].value === ")")) {
+              if (condResult.err !== null) {
+                validateComparisonSyntax(d + 1);
+              } else {
+                lastExact = null;
+                computedWithOp = false;
+                falseResult = evalRuntimeRight(() => parseComparison(d + 1));
+                falseExact = lastExact;
+                falseWithOp = computedWithOp;
+              }
+            }
           }
           if (tokens[pos]?.type !== "op" || tokens[pos].value !== ")") throw new Error("#ERROR!");
           pos += 1;
+          if (condResult.err !== null) throw new Error(condResult.err);
+          if (falseResult.err !== null) throw new Error(falseResult.err);
           lastExact = falseExact;
           computedWithOp = falseWithOp;
-          return falseVal;
+          return falseResult.value;
         }
 
+        const isAggregate = (
+          fnName === "SUM"
+          || fnName === "AVERAGE"
+          || fnName === "AVG"
+          || fnName === "MIN"
+          || fnName === "MAX"
+          || fnName === "COUNT"
+        );
+        const aggregateNums: number[] = [];
         const values: FormulaValue[] = [];
+        let firstErr: string | null = null;
+        const recordAggregateArg = (v: FormulaValue, isRef: boolean): void => {
+          if (isFormulaErrorValue(v)) {
+            if (firstErr === null) firstErr = v;
+            return;
+          }
+          if (isRef) {
+            if (typeof v === "number" && Number.isFinite(v)) aggregateNums.push(v);
+            return;
+          }
+          if (typeof v === "number" && Number.isFinite(v)) {
+            aggregateNums.push(v);
+            return;
+          }
+          if (typeof v === "boolean") {
+            aggregateNums.push(v ? 1 : 0);
+            return;
+          }
+          if (typeof v === "string") {
+            const trimmed = v.trim();
+            if (trimmed !== "") {
+              const parsed = Number(trimmed);
+              if (Number.isFinite(parsed)) {
+                aggregateNums.push(parsed);
+                return;
+              }
+            }
+            if (fnName !== "COUNT" && firstErr === null) firstErr = "#VALUE!";
+          }
+        };
+
         while (pos < tokens.length && !(tokens[pos].type === "op" && tokens[pos].value === ")")) {
           // Check range argument: [Sheet!]A1:B2
           const savePos = pos;
-          let rangeSheet = targetSheet;
+          let rangeSheet: SpreadsheetSheetRecord | undefined = targetSheet;
           const sheetTok = tokens[pos];
           if (sheetTok?.type === "sheet") {
-            const found = sheetsByName.get(sheetTok.value.toLowerCase());
-            if (!found) throw new Error("#REF!");
-            rangeSheet = found;
+            rangeSheet = sheetsByName.get(sheetTok.value.toLowerCase());
             pos += 1;
           }
           const startNode = tokens[pos];
@@ -608,14 +756,75 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
             const endTok = endNode.value;
             if (parseCellRef(startTok) && parseCellRef(endTok)) {
               pos += 3;
-              values.push(...resolveRangeValues(rangeSheet, startTok, endTok, d + 1));
+              if (!rangeSheet) {
+                if (firstErr === null) firstErr = "#REF!";
+              } else {
+                const rangeVals = resolveRangeValues(rangeSheet, startTok, endTok, d + 1);
+                if (isAggregate) {
+                  for (const rv of rangeVals) recordAggregateArg(rv, true);
+                } else {
+                  for (const rv of rangeVals) {
+                    if (isFormulaErrorValue(rv) && firstErr === null) firstErr = rv;
+                    values.push(rv);
+                  }
+                }
+              }
             } else {
               pos = savePos;
-              values.push(parseComparison(d + 1));
+              const argRes = evalRuntimeRight(() => parseComparison(d + 1, true));
+              if (isAggregate) {
+                if (argRes.err !== null) {
+                  if (firstErr === null) firstErr = argRes.err;
+                } else {
+                  recordAggregateArg(argRes.value, false);
+                }
+              } else if (argRes.err !== null) {
+                if (firstErr === null) firstErr = argRes.err;
+              } else {
+                if (isFormulaErrorValue(argRes.value) && firstErr === null) firstErr = argRes.value;
+                values.push(argRes.value);
+              }
             }
           } else {
             pos = savePos;
-            values.push(parseComparison(d + 1));
+            const refSheetTok = tokens[pos];
+            const refCellTok = refSheetTok?.type === "sheet" ? tokens[pos + 1] : refSheetTok;
+            const afterRefTok = refSheetTok?.type === "sheet" ? tokens[pos + 2] : tokens[pos + 1];
+            const isSingleRefArg = (
+              isAggregate
+              && refCellTok?.type === "ident"
+              && refCellTok.value.toUpperCase() !== "TRUE"
+              && refCellTok.value.toUpperCase() !== "FALSE"
+              && afterRefTok?.type === "op"
+              && (afterRefTok.value === "," || afterRefTok.value === ")")
+              && (refSheetTok?.type === "sheet" || parseCellRef(refCellTok.value) !== null)
+            );
+            if (isSingleRefArg) {
+              const target = refSheetTok?.type === "sheet"
+                ? sheetsByName.get(refSheetTok.value.toLowerCase())
+                : targetSheet;
+              const parsedRef = parseCellRef(refCellTok.value);
+              pos += refSheetTok?.type === "sheet" ? 2 : 1;
+              if (!target || !parsedRef) {
+                if (firstErr === null) firstErr = "#REF!";
+              } else {
+                recordAggregateArg(resolveCell(target, parsedRef.canonical, d + 1), true);
+              }
+            } else {
+              const argRes = evalRuntimeRight(() => parseComparison(d + 1, true));
+              if (isAggregate) {
+                if (argRes.err !== null) {
+                  if (firstErr === null) firstErr = argRes.err;
+                } else {
+                  recordAggregateArg(argRes.value, false);
+                }
+              } else if (argRes.err !== null) {
+                if (firstErr === null) firstErr = argRes.err;
+              } else {
+                if (isFormulaErrorValue(argRes.value) && firstErr === null) firstErr = argRes.value;
+                values.push(argRes.value);
+              }
+            }
           }
           if (tokens[pos]?.type === "op" && tokens[pos].value === ",") {
             pos += 1;
@@ -628,15 +837,15 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
 
         lastExact = null;
         computedWithOp = true;
-        for (const v of values) {
-          if (isFormulaErrorValue(v)) throw new Error(v);
+        if (firstErr !== null) throw new Error(firstErr);
+        if (isAggregate) {
+          if (fnName === "SUM") return aggregateNums.reduce((a, b) => a + b, 0);
+          if (fnName === "AVERAGE" || fnName === "AVG") return aggregateNums.length ? aggregateNums.reduce((a, b) => a + b, 0) / aggregateNums.length : 0;
+          if (fnName === "MIN") return aggregateNums.length ? Math.min(...aggregateNums) : 0;
+          if (fnName === "MAX") return aggregateNums.length ? Math.max(...aggregateNums) : 0;
+          if (fnName === "COUNT") return aggregateNums.length;
         }
         const nums = values.map(toNumericValue).filter((v): v is number => v !== null);
-        if (fnName === "SUM") return nums.reduce((a, b) => a + b, 0);
-        if (fnName === "AVERAGE" || fnName === "AVG") return nums.length ? nums.reduce((a, b) => a + b, 0) / nums.length : 0;
-        if (fnName === "MIN") return nums.length ? Math.min(...nums) : 0;
-        if (fnName === "MAX") return nums.length ? Math.max(...nums) : 0;
-        if (fnName === "COUNT") return nums.length;
         if (fnName === "ABS") return nums.length ? Math.abs(nums[0]) : 0;
         if (fnName === "ROUND") {
           const val = nums[0] ?? 0;
@@ -722,9 +931,10 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
         && Number.isFinite(out)
         && candidateExact === null
         && !Number.isInteger(out)
-        && Math.abs(out * 1e10) <= Number.MAX_SAFE_INTEGER
       ) {
-        out = Math.round(out * 1e10) / 1e10;
+        // Match Excel's 15-significant-digit floating-point precision (cleans 0.1+0.2 -> 0.3
+        // without truncating small scientific-notation values like 1e-12+1e-12 -> 2e-12).
+        out = Number(out.toPrecision(15));
       }
       cell.computed = out;
       const finalExact = getExactNumericSourceText(candidateExact, out);

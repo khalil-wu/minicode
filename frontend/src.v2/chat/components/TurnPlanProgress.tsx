@@ -1,5 +1,6 @@
 import { Check, Circle, LoaderCircle } from "../../lib/icons";
 import { useEffect, useId, useRef, useState } from "react";
+import { hasActiveFocusTrap, isImeComposingEvent } from "../../hooks/useFocusTrap";
 import { useAppStore } from "../../stores";
 import type { TurnPlanStep } from "../../protocol/events";
 import type { ChatMessage, PlanState } from "../../stores/types";
@@ -24,6 +25,7 @@ export function TurnPlanProgress({ wide = false }: TurnPlanProgressProps = {}) {
   const conversationId = useAppStore((state) => state.conversationId);
   const [expanded, setExpanded] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
   const listId = useId();
 
   const livePlan = isStreaming && planBelongsToCurrentTurn(plan, conversationId, currentTurnId)
@@ -44,7 +46,24 @@ export function TurnPlanProgress({ wide = false }: TurnPlanProgressProps = {}) {
       if (!rootRef.current?.contains(event.target as Node)) setExpanded(false);
     };
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setExpanded(false);
+      if (event.key !== "Escape" || event.defaultPrevented || isImeComposingEvent(event) || hasActiveFocusTrap()) return;
+      const root = rootRef.current;
+      const target = event.target instanceof Element ? event.target : null;
+      const active = document.activeElement instanceof Element ? document.activeElement : null;
+      const inRoot = (el: Element | null) => Boolean(el && root?.contains(el));
+      if (target && !inRoot(target) && target.closest(".mc-select-menu, [role='listbox'], [role='menu'], [role='dialog'], [role='alertdialog']")) return;
+      const inExternalEditable = (el: Element | null) => Boolean(
+        el && !inRoot(el)
+        && el.closest(".monaco-editor, .ProseMirror, .xterm, [data-composer-input], input, textarea, select, [contenteditable='true']"),
+      );
+      if (!inRoot(target) && (inExternalEditable(target) || inExternalEditable(active))) return;
+      const hadFocus = inRoot(active);
+      event.preventDefault();
+      event.stopPropagation();
+      setExpanded(false);
+      if (hadFocus && triggerRef.current?.isConnected) {
+        queueMicrotask(() => triggerRef.current?.focus({ preventScroll: true }));
+      }
     };
     document.addEventListener("pointerdown", closeOnOutside);
     document.addEventListener("keydown", closeOnEscape);
@@ -72,6 +91,7 @@ export function TurnPlanProgress({ wide = false }: TurnPlanProgressProps = {}) {
         {ariaLabel}
       </span>
       <button
+        ref={triggerRef}
         type="button"
         className="turn-plan-pill"
         aria-label={ariaLabel}

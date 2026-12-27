@@ -18,6 +18,7 @@ import { TranscriptReadingContext, useTranscriptReadingPreference } from "../tra
 import { loadMessageTurnDiff } from "../loadMessageTurnDiff";
 import { summarizeTurnDiff } from "../../lib/turn-diff";
 import { openWorkspaceFilePreview } from "../openAttachmentPreview";
+import { isImeComposingEvent } from "../../hooks/useFocusTrap";
 
 interface PatchConflictEntry {
   path: string;
@@ -99,6 +100,29 @@ export function DiffCell({ cell, showActions = true, allowRevert = true, convers
   const [loadingDiff, setLoadingDiff] = useState(false);
   const [diffError, setDiffError] = useState("");
   const [outcomeDialog, setOutcomeDialog] = useState<PatchOutcomeDialogState | null>(null);
+  const outcomeDialogRef = useRef<HTMLDivElement | null>(null);
+  const outcomeReturnFocusRef = useRef<HTMLElement | null>(null);
+  const toggleActionBtnRef = useRef<HTMLButtonElement | null>(null);
+  const closeOutcomeDialog = (restoreFocus = false) => {
+    const active = document.activeElement;
+    const hadFocus = Boolean(active && outcomeDialogRef.current?.contains(active));
+    const restoreTarget = outcomeReturnFocusRef.current?.isConnected
+      ? outcomeReturnFocusRef.current
+      : toggleActionBtnRef.current;
+    setOutcomeDialog(null);
+    if ((restoreFocus || hadFocus) && restoreTarget?.isConnected) {
+      queueMicrotask(() => restoreTarget.focus({ preventScroll: true }));
+    }
+  };
+  useEffect(() => {
+    if (!outcomeDialog) return;
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (active && active !== document.body && !outcomeDialogRef.current?.contains(active)) {
+      outcomeReturnFocusRef.current = active;
+    } else if (toggleActionBtnRef.current?.isConnected) {
+      outcomeReturnFocusRef.current = toggleActionBtnRef.current;
+    }
+  }, [outcomeDialog]);
   const diffRequest = useRef<AbortController | null>(null);
   const activeWorkspace = useAppStore((state) => state.workingDirectory);
   const activeConversationId = useAppStore((state) => state.conversationId);
@@ -366,6 +390,7 @@ export function DiffCell({ cell, showActions = true, allowRevert = true, convers
         {showActions && !cell.historical && (
           <div className="diff-cell-header-actions">
             {allowRevert && activeConversationId === ownerConversationId && workspaceRootsEqual(activeWorkspace, workingDirectory) && <button
+              ref={toggleActionBtnRef}
               type="button"
               className={reverted ? "diff-cell-action-button diff-cell-action-button-accent" : "diff-cell-action-button diff-cell-action-button-danger"}
               onClick={() => void toggleTurnPatch(reverted ? "reapply" : "revert")}
@@ -392,10 +417,23 @@ export function DiffCell({ cell, showActions = true, allowRevert = true, convers
       {diffError && <span className="diff-cell-history-error" role="alert">{diffError}</span>}
       {outcomeDialog && (
         <div
+          ref={outcomeDialogRef}
+          tabIndex={-1}
           role="dialog"
           aria-modal="false"
           aria-label={outcomeDialog.action === "revert" ? pick("撤销结果详情", "Undo result details") : pick("重新应用结果详情", "Reapply result details")}
           className="diff-cell-outcome-dialog"
+          onKeyDown={(event) => {
+            if (isImeComposingEvent(event)) {
+              if (event.key === "Escape") event.stopPropagation();
+              return;
+            }
+            if (event.key === "Escape" && !event.defaultPrevented) {
+              event.preventDefault();
+              event.stopPropagation();
+              closeOutcomeDialog(true);
+            }
+          }}
           style={{
             marginTop: 8,
             padding: "10px 12px",
@@ -410,7 +448,7 @@ export function DiffCell({ cell, showActions = true, allowRevert = true, convers
         >
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
             <strong>{outcomeDialog.action === "revert" ? pick("部分文件存在撤销冲突", "Undo completed with conflicts") : pick("部分文件存在重新应用冲突", "Reapply completed with conflicts")}</strong>
-            <button type="button" onClick={() => setOutcomeDialog(null)} aria-label={tr("关闭")} style={{ background: "none", border: "none", cursor: "pointer", color: "var(--text-muted)" }}>×</button>
+            <button type="button" onClick={() => closeOutcomeDialog(true)} aria-label={tr("关闭")} style={{ background: "none", border: "none", cursor: "pointer", color: "var(--text-muted)" }}>×</button>
           </div>
           {outcomeDialog.applied.length > 0 && (
             <div>

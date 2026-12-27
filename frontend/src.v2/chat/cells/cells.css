@@ -59,16 +59,6 @@
   }
 }
 
-/* Running activity dot pulse. */
-@keyframes activity-pulse {
-  0%, 100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.4;
-  }
-}
-
 /* ════════════════════════════════════════════════════════
    Turn scaffolding (chat-turn → process stack / answer)
    ════════════════════════════════════════════════════════ */
@@ -178,15 +168,6 @@
   color: var(--text-muted);
   font-size: var(--text-xs);
   line-height: 1.2;
-}
-
-.user-cell-source-id {
-  min-width: 0;
-  max-width: 180px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-tertiary, var(--text-muted));
 }
 
 .user-cell-bubble {
@@ -685,11 +666,6 @@ button.user-cell-attachment-chip:hover {
   cursor: default;
 }
 
-.assistant-cell-image-card.assistant-cell-artifact-context-target {
-  border-color: var(--accent-primary);
-  box-shadow: 0 0 0 3px color-mix(in oklch, var(--accent-primary) 18%, transparent);
-}
-
 .assistant-cell-image-open {
   position: relative;
   display: block;
@@ -797,8 +773,7 @@ button.user-cell-attachment-chip:hover {
   backdrop-filter: blur(12px);
 }
 
-.assistant-cell-image-actions button,
-.assistant-cell-image-lightbox-close {
+.assistant-cell-image-actions button {
   display: grid;
   width: 30px;
   height: 30px;
@@ -815,45 +790,6 @@ button.user-cell-attachment-chip:hover {
 .assistant-cell-image-actions button:focus-visible {
   background: var(--surface-hover);
   color: var(--text-primary);
-}
-
-.assistant-cell-image-lightbox {
-  position: fixed;
-  z-index: var(--z-modal);
-  inset: 0;
-  display: grid;
-  place-items: center;
-  padding: 36px;
-  background: color-mix(in oklch, black 52%, transparent);
-  backdrop-filter: blur(8px);
-}
-
-/* The picture zooms up to full size the way a thumbnail opens. */
-
-.assistant-cell-image-lightbox-content {
-  position: relative;
-  display: grid;
-  max-width: min(94vw, 1440px);
-  max-height: 92vh;
-  place-items: center;
-}
-
-.assistant-cell-image-lightbox-content > img {
-  display: block;
-  max-width: 100%;
-  max-height: 92vh;
-  object-fit: contain;
-  border-radius: var(--radius-md);
-  box-shadow: 0 18px 64px color-mix(in oklch, black 36%, transparent);
-}
-
-.assistant-cell-image-lightbox-close {
-  position: absolute;
-  top: 10px;
-  right: 10px;
-  background: color-mix(in oklch, var(--surface-raised) 90%, transparent);
-  color: var(--text-primary);
-  box-shadow: 0 3px 12px color-mix(in oklch, black 18%, transparent);
 }
 
 .assistant-cell-artifact-card {
@@ -906,15 +842,6 @@ button.user-cell-attachment-chip:hover {
   html:not([data-reduced-motion="false"]) .assistant-cell-artifact-card {
     transition: none;
   }
-}
-
-.assistant-cell-sources-title {
-  margin-bottom: var(--spacing-2);
-  color: var(--text-secondary);
-  font-size: var(--text-xs);
-  font-weight: var(--fw-semibold);
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
 }
 
 .assistant-cell-output-files {
@@ -1218,14 +1145,6 @@ html[data-reduced-motion="true"] .assistant-cell-action-buttons {
   white-space: nowrap;
 }
 
-.activity-cell-detail-multi {
-  max-width: none;
-  overflow: visible;
-  text-overflow: clip;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
 .activity-cell-read-target {
   flex: 0 1 auto;
   max-width: none;
@@ -1240,16 +1159,6 @@ html[data-reduced-motion="true"] .assistant-cell-action-buttons {
   display: grid;
   gap: 4px;
   margin: 2px 0 4px 24px;
-}
-
-.activity-cell-inline-record {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 6px;
-  min-width: 0;
-  color: var(--text-muted);
-  font-size: var(--text-xs);
 }
 
 .activity-cell-inline-output {
@@ -1408,27 +1317,6 @@ html[data-reduced-motion="true"] .assistant-cell-action-buttons {
   box-shadow: 0 0 0 2px var(--focus-ring);
 }
 
-.activity-cell-change-disclosure {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-}
-
-.activity-cell-change-disclosure:disabled {
-  cursor: default;
-}
-
-.activity-cell-change-disclosure svg {
-  flex-shrink: 0;
-}
-
 .activity-cell-change-card-header .activity-cell-file-change-stats {
   gap: 4px;
   font-size: inherit;
@@ -1555,16 +1443,6 @@ html[data-reduced-motion="true"] .assistant-cell-action-buttons {
   font-size: var(--text-xs);
 }
 
-.activity-cell-elapsed {
-  flex-shrink: 0;
-  min-width: 0;
-  margin-left: auto;
-  color: var(--text-muted);
-  font-family: var(--font-ui);
-  font-size: var(--text-xs);
-  opacity: 0.6;
-}
-
 .activity-cell-toggle {
   flex-shrink: 0;
   color: var(--text-muted);
@@ -1579,12 +1457,6 @@ html[data-reduced-motion="true"] .assistant-cell-action-buttons {
 
 .activity-cell-toggle:hover {
   color: var(--text-secondary);
-}
-
-.activity-cell-long-running {
-  color: var(--text-muted);
-  font-size: var(--text-xs);
-  opacity: 0.5;
 }
 
 /* Expanded detail rows */
@@ -1865,17 +1737,6 @@ html[data-reduced-motion="true"] .assistant-cell-action-buttons {
   margin-bottom: 8px;
 }
 
-.browser-record-notice {
-  padding-left: 24px;
-}
-
-.browser-record-notice .error-cell-message,
-.browser-record-notice .error-cell-suggestion {
-  padding-left: 0;
-  font-size: var(--text-sm);
-  line-height: 1.6;
-}
-
 .activity-cell-error-label {
   margin-bottom: 4px;
   color: var(--text-secondary);
@@ -2015,16 +1876,6 @@ html[data-reduced-motion="true"] .assistant-cell-action-buttons {
   color: var(--text-tertiary);
 }
 
-.exec-cell-command {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-tertiary);
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .exec-cell-title {
   flex-shrink: 0;
   color: inherit;
@@ -2087,30 +1938,6 @@ html[data-reduced-motion="true"] .assistant-cell-action-buttons {
 .exec-cell-stop-button:active {
   background: var(--state-danger-soft);
   box-shadow: none;
-}
-
-.exec-cell-spin-icon {
-  animation: spin var(--duration-spin) linear infinite;
-}
-
-.exec-cell-source-details,
-.collaboration-cell-agent-details {
-  min-width: 0;
-  margin: 4px 0;
-  color: var(--text-muted);
-  font-size: var(--text-xs);
-  overflow-wrap: anywhere;
-}
-
-.exec-cell-source-details > summary,
-.collaboration-cell-agent-details > summary {
-  width: fit-content;
-  cursor: pointer;
-}
-
-.exec-cell-source-details[open] > summary,
-.collaboration-cell-agent-details[open] > summary {
-  margin-bottom: 4px;
 }
 
 .exec-cell-toggle {
@@ -2528,34 +2355,6 @@ button.diff-cell-file-path:hover {
   text-underline-offset: 3px;
 }
 
-.diff-cell-file-kind {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 34px;
-  min-height: 18px;
-  padding: 0 6px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-muted);
-  font-size: var(--text-xs);
-  line-height: 1;
-  white-space: nowrap;
-}
-
-.diff-cell-file-kind-created {
-  color: var(--state-success);
-}
-
-.diff-cell-file-kind-deleted {
-  color: var(--state-danger);
-}
-
-.diff-cell-file-kind-renamed {
-  color: var(--accent-primary);
-}
-
 .inline-diff {
   max-height: 240px;
   overflow: auto;
@@ -2563,12 +2362,6 @@ button.diff-cell-file-path:hover {
   font-size: var(--code-font-size);
   line-height: 1.8;
   tab-size: 2;
-}
-
-.inline-diff-truncated {
-  padding: 5px 12px;
-  color: var(--text-muted);
-  font-style: italic;
 }
 
 /* File edits are rendered as ordinary process-trace cells. */
@@ -2707,23 +2500,6 @@ button.diff-cell-file-path:hover {
   color: var(--state-warning);
 }
 
-.error-cell-source-badge,
-.error-cell-fatal-badge {
-  flex-shrink: 0;
-  padding: 1px 5px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  background: var(--surface-page);
-  color: var(--text-muted);
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-}
-
-.error-cell-fatal-badge {
-  border-color: var(--state-danger);
-  color: var(--state-danger);
-}
-
 .error-cell-message {
   max-height: 140px;
   overflow: auto;
@@ -2746,30 +2522,6 @@ button.diff-cell-file-path:hover {
 
 .error-cell-suggestion > svg {
   flex-shrink: 0;
-}
-
-.error-cell-details {
-  padding-left: 22px;
-  color: var(--text-muted);
-}
-
-.error-cell-details-summary {
-  font-size: var(--text-xs);
-  cursor: pointer;
-}
-
-.error-cell-raw-error {
-  margin: 6px 0 0;
-  padding: 8px 10px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--mc-control-radius);
-  background: var(--surface-base);
-  box-shadow: none;
-  color: var(--text-secondary);
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  white-space: pre-wrap;
-  word-break: break-word;
 }
 
 /* ════════════════════════════════════════════════════════
@@ -3231,10 +2983,6 @@ button.diff-cell-file-path:hover {
    Everything else already resolves correctly through the token layer.
    ════════════════════════════════════════════════════════ */
 
-html[data-theme="dark"] .error-cell-raw-error {
-  background: var(--surface-page);
-}
-
 /* ════════════════════════════════════════════════════════
    Responsive + touch
    ════════════════════════════════════════════════════════ */
@@ -3291,12 +3039,6 @@ html[data-theme="dark"] .error-cell-raw-error {
   border-radius: var(--radius-sm);
 }
 
-.collaboration-cell-chevron {
-  display: inline-flex;
-  flex: 0 0 auto;
-  color: var(--text-muted);
-}
-
 .collaboration-cell-details {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -3313,19 +3055,9 @@ html[data-theme="dark"] .error-cell-raw-error {
   line-height: 1.55;
 }
 
-.collaboration-cell-detail-action {
-  flex: 0 0 auto;
-  margin-right: 5px;
-}
-
 .collaboration-cell-detail strong {
   color: var(--text-secondary);
   font-weight: 600;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.collaboration-cell-message {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }

@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../../stores";
 import { DiffCell } from "./DiffCell";
@@ -271,5 +271,60 @@ describe("DiffCell", () => {
     view.unmount();
     render(<DiffCell cell={cell} conversationId="conv-1" workspaceRoot="/repo" />);
     expect(screen.getByRole("button", { name: "重新应用" })).toBeTruthy();
+  });
+
+  it("closes outcome dialog on Escape (guarding IME and defaultPrevented) and restores focus to trigger", async () => {
+    useAppStore.setState({ conversationId: "conv-esc", workingDirectory: "/repo" });
+    vi.spyOn(dialogService, "showConfirm").mockResolvedValue(true);
+    vi.spyOn(wsOutbox, "sendClientCommandAwaitResult").mockResolvedValueOnce({
+      type: "command_result",
+      command: "diff.git_revert_patch",
+      level: "error",
+      message: "partial revert",
+      data: {
+        status: "conflict",
+        ok: false,
+        applied: [],
+        applicable: [],
+        partial_available: false,
+        skipped: [],
+        conflicts: [{ path: "src/b.ts", reason: "hunk failed" }],
+      },
+    } as never);
+
+    const parentSpy = vi.fn();
+    render(
+      <div onKeyDown={parentSpy}>
+        <DiffCell cell={cell} conversationId="conv-esc" workspaceRoot="/repo" />
+      </div>,
+    );
+    const undoBtn = screen.getByRole("button", { name: "撤销" });
+    undoBtn.focus();
+    fireEvent.click(undoBtn);
+    const dialog = await screen.findByRole("dialog");
+    const closeBtn = within(dialog).getByRole("button", { name: "关闭" });
+    closeBtn.focus();
+
+    // IME composing Escape does not close or bubble
+    const imeEsc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    Object.defineProperty(imeEsc, "isComposing", { value: true });
+    closeBtn.dispatchEvent(imeEsc);
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(parentSpy).not.toHaveBeenCalled();
+
+    // defaultPrevented Escape does not close
+    const prevented = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    prevented.preventDefault();
+    closeBtn.dispatchEvent(prevented);
+    expect(screen.getByRole("dialog")).toBeTruthy();
+
+    // Normal Escape closes, prevents default, stops propagation, and restores focus to undo button
+    parentSpy.mockClear();
+    const esc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    closeBtn.dispatchEvent(esc);
+    expect(esc.defaultPrevented).toBe(true);
+    expect(parentSpy).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(undoBtn));
   });
 });

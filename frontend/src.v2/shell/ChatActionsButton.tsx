@@ -27,7 +27,7 @@ const sourceIcon = (name: "copy" | "fork" | "local" | "worktree" | "new-chat" | 
 
 /** Header actions capture the selected conversation, just like sidebar actions. */
 export function ChatActionsButton({ title, projectName }: { title?: string; projectName?: string }) {
-  const { t: tr, locale } = useI18n();
+  const { t: tr, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   const conversationId = useAppStore((state) => state.conversationId);
   const conversation = useAppStore((state) => state.conversations.find((item) => item.id === state.conversationId));
@@ -172,8 +172,13 @@ export function ChatActionsButton({ title, projectName }: { title?: string; proj
             icon: sourceIcon(owner.isWorktree ? "worktree" : "local"), onClick: () => void fork(owner, false) },
           ...(owner.isGitRepo ? [{ id: "fork-worktree", label: appMode === "cowork" ? tr("在新工作树中继续") : tr("在新工作树中创建聊天分支"), icon: sourceIcon("worktree"), onClick: () => void fork(owner, true) }] : []),
         ] }] : []),
-        ...(showAutomation ? [{ id: "scheduled-task", label: inventory?.state === "error" ? tr("定时任务不可用") : (inventory?.state !== "ready" || automationEligibility === "resuming")
-          ? tr("正在加载定时任务…") : existingAutomation ? tr("编辑定时任务…") : tr("添加定时任务…"),
+        ...(showAutomation ? [{ id: "scheduled-task", label: inventory?.state === "error"
+          ? formatMessage({ id: "threadHeader.scheduledTaskUnavailable", defaultMessage: "Scheduled task unavailable" })
+          : (inventory?.state !== "ready" || automationEligibility === "resuming")
+            ? formatMessage({ id: "threadHeader.loadingScheduledTask", defaultMessage: "Loading scheduled task…" })
+            : existingAutomation
+              ? formatMessage({ id: "sidebarElectron.editAutomation", defaultMessage: "Edit scheduled task" })
+              : formatMessage({ id: "sidebarElectron.addAutomation", defaultMessage: "Add scheduled task…" }),
           icon: sourceIcon("scheduled-task"), disabled: inventory?.state !== "ready" || automationEligibility === "resuming" || (!existingAutomation && automationEligibility !== "eligible"),
           tooltip: inventory?.error, onClick: () => openThreadAutomationEditor(owner, existingAutomation) }] : []),
       ] : []),

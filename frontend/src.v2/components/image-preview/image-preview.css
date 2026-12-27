@@ -476,8 +476,13 @@
   border-radius: 1rem;
   background: color-mix(in oklab, var(--codex-surface-elevated-secondary) 90%, transparent);
   color: var(--text-primary);
-  box-shadow: 0 0 0 .5px var(--codex-border-default), var(--codex-shadow-xl-spread);
+  /* webview.asar v26.1218.51550: 56613.162f4de5d2.js (nA.A) -> p2IL.M (946952.edf0b1fbea.js) -> --menu-box-shadow (a22ebfba2edf.css@61129): single .5px ring + --shadow-xl; dark switches to inset (@70554). */
+  box-shadow: 0 0 0 .5px var(--codex-border-default), var(--codex-shadow-xl);
   backdrop-filter: blur(8px);
+}
+
+:where([data-theme="dark"]) .mc-image-preview-resize-menu {
+  box-shadow: inset 0 0 0 .5px var(--codex-border-default), var(--codex-shadow-xl);
 }
 
 .mc-image-preview-resize-menu .mc-image-preview-menu-item:is(:hover, :focus-visible):not(:disabled) {

@@ -13,6 +13,7 @@ import { fileWorkspaceRequestOwner, readFileWorkspaceTree, searchFileWorkspace }
 import { workspaceRequestOwner } from "../../protocol/workspace-owner";
 import { rankChangedFilePaths } from "./changes-file-matcher";
 import { buildChangedFilesTree, type ChangesFileEntry, type TreeNode } from "./changed-files-tree";
+import { isImeComposingEvent } from "../../hooks/useFocusTrap";
 import "./ChangesFileNavigation.css";
 
 export { buildChangedFilesTree } from "./changed-files-tree";
@@ -112,8 +113,11 @@ export function ChangesFileJump({ anchor, entries, onSelect, onClose }: ChangesF
     dismiss(true);
   };
   const keyDown = (event: KeyboardEvent) => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-    if (event.key === "Escape") {
+    if (isImeComposingEvent(event)) {
+      if (event.key === "Escape") event.stopPropagation();
+      return;
+    }
+    if (event.key === "Escape" && !event.defaultPrevented) {
       event.preventDefault(); event.stopPropagation(); dismiss(true); return;
     }
     if (event.key === "Enter") {

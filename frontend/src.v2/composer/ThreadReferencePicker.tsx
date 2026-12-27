@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { isImeComposingEvent } from "../hooks/useFocusTrap";
 import { AlertTriangle, Check, MessageSquare, Pin, Search, X } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
@@ -100,14 +101,30 @@ export function ThreadReferencePicker({
   const conversations = useAppStore((s) => s.conversations);
   const refs = useThreadReferences(ownerKey);
   const [query, setQuery] = useState("");
+  const pickerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (active && active !== document.body && !pickerRef.current?.contains(active)) {
+      previousFocusRef.current = active;
+    }
     setQuery("");
     const timer = window.setTimeout(() => inputRef.current?.focus(), 0);
     return () => window.clearTimeout(timer);
   }, [open]);
+
+  const closeAndRestoreFocus = () => {
+    const active = document.activeElement;
+    const hadFocus = Boolean(active && pickerRef.current?.contains(active));
+    const restoreTarget = previousFocusRef.current;
+    onClose();
+    if (hadFocus && restoreTarget?.isConnected) {
+      queueMicrotask(() => restoreTarget.focus({ preventScroll: true }));
+    }
+  };
 
   const { pinnedChats, otherChats } = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -180,14 +197,21 @@ export function ThreadReferencePicker({
 
   return (
     <div
+      ref={pickerRef}
+      tabIndex={-1}
       className="mc-thread-picker"
       role="dialog"
       aria-label={isEn ? "Reference another chat" : "引用其他对话"}
       data-testid="thread-reference-picker"
       onKeyDown={(event) => {
-        if (event.key === "Escape") {
+        if (isImeComposingEvent(event)) {
+          if (event.key === "Escape") event.stopPropagation();
+          return;
+        }
+        if (event.key === "Escape" && !event.defaultPrevented) {
+          event.preventDefault();
           event.stopPropagation();
-          onClose();
+          closeAndRestoreFocus();
         }
       }}
     >
@@ -206,7 +230,7 @@ export function ThreadReferencePicker({
           type="button"
           className="mc-thread-ref-chip-remove"
           aria-label={isEn ? "Close chat picker" : "关闭对话选择器"}
-          onClick={onClose}
+          onClick={closeAndRestoreFocus}
         >
           <X size={13} aria-hidden="true" />
         </button>

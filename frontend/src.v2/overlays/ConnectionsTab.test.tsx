@@ -1424,4 +1424,45 @@ describe("desktop remote connection controls", () => {
     expect(within(populatedHeader as HTMLElement).getByRole("button", { name: "添加" })).toBeTruthy();
     expect(view.container.querySelector(".remote-connection-row")).toBeTruthy();
   });
+
+  it("aligns dark remote-connection --color-border alpha to upstream tmDd contrast=60 (.084)", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const tokensCss = readFileSync(resolve(process.cwd(), "src.v2/styles/tokens.css"), "utf8");
+    const connectionsCss = readFileSync(resolve(process.cwd(), "src.v2/overlays/ConnectionsTab.css"), "utf8");
+    const styleEl = document.createElement("style");
+    styleEl.textContent = `${tokensCss}\n${connectionsCss}`;
+    document.head.appendChild(styleEl);
+
+    const prevTheme = document.documentElement.getAttribute("data-theme");
+    const colorMenu = document.createElement("div");
+    colorMenu.className = "remote-connection-color-menu";
+    const discovery = document.createElement("div");
+    discovery.className = "remote-connection-discovery";
+    const editor = document.createElement("div");
+    editor.className = "remote-connection-editor";
+    document.body.append(colorMenu, discovery, editor);
+    try {
+      document.documentElement.setAttribute("data-theme", "dark");
+      for (const el of [colorMenu, discovery, editor]) {
+        expect(getComputedStyle(el).getPropertyValue("--color-border").trim().replace(/\s*\/\s*/g, " / ")).toBe(
+          "rgb(from var(--codex-base-ink) r g b / .084)",
+        );
+      }
+
+      document.documentElement.setAttribute("data-theme", "light");
+      for (const el of [colorMenu, discovery, editor]) {
+        expect(getComputedStyle(el).getPropertyValue("--color-border").trim().replace(/\s*,\s*/g, ", ")).toBe(
+          "rgba(26, 28, 31, 0.078)",
+        );
+      }
+    } finally {
+      if (prevTheme === null) document.documentElement.removeAttribute("data-theme");
+      else document.documentElement.setAttribute("data-theme", prevTheme);
+      colorMenu.remove();
+      discovery.remove();
+      editor.remove();
+      styleEl.remove();
+    }
+  });
 });

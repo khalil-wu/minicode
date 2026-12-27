@@ -2056,6 +2056,15 @@ def validate_and_normalize_output_schema(raw_schema: Any) -> dict[str, Any] | No
     return copy.deepcopy(dict(raw_schema))
 
 
+def _has_raw_turn_input(raw_input: Any) -> bool:
+    """Return True when raw turn/start `input` is non-empty (turn_processor.rs:563)."""
+    if raw_input is None:
+        return False
+    if isinstance(raw_input, (list, tuple, str)):
+        return len(raw_input) > 0
+    return bool(raw_input)
+
+
 def validate_and_normalize_tool_output(
     raw_tool_output: Any,
     *,
@@ -4958,10 +4967,9 @@ async def run_thread_turn(
             additional_context_items = None
         else:
             prompt, attachments, selected_skills = _parse_turn_input(params.get("input"), cwd=cwd)
-            has_non_empty_input = bool(prompt.strip() or attachments or selected_skills)
             tool_output_spec = validate_and_normalize_tool_output(
                 params.get("toolOutput"),
-                has_non_empty_input=has_non_empty_input,
+                has_non_empty_input=_has_raw_turn_input(params.get("input")),
             )
             additional_context_items = params.get("additionalContext")
         output_schema = validate_and_normalize_output_schema(params.get("outputSchema"))

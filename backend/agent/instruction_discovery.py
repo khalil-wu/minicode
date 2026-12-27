@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import os
 import stat
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from threading import Lock
@@ -48,6 +49,37 @@ class GuidelineBlock:
         }
 
 
+def format_environment_labeled_instructions(
+    entries: Sequence[tuple[str, str | Path, str]],
+    *,
+    user_instructions: str = "",
+    thread_instructions: str = "",
+) -> str:
+    """Format instructions with per-environment root labels.
+
+    Matches ``LoadedAgentsMd::environment_labeled_text`` in
+    ``codex-rs/core/src/agents_md.rs:413-463``. Single-environment bundles
+    keep ``GuidelineBundle.rendered_markdown`` (``legacy_text``), while
+    multi-environment callers (e.g. ``environment_prompt.load_environment_project_instructions``)
+    emit ``for `{environment_id}` with root {cwd}\\n\\n{contents}`` once per
+    consecutive ``(environment_id, cwd)`` group.
+    """
+    output_parts: list[str] = []
+    for instruction in (user_instructions, thread_instructions):
+        if instruction:
+            output_parts.append(instruction)
+    previous_environment: tuple[str, str] | None = None
+    for environment_id, cwd, contents in entries:
+        cwd_str = str(cwd)
+        environment = (environment_id, cwd_str)
+        if environment != previous_environment:
+            output_parts.append(f"for `{environment_id}` with root {cwd_str}\n\n{contents}")
+            previous_environment = environment
+        else:
+            output_parts.append(contents)
+    return "\n\n".join(output_parts)
+
+
 @dataclass(frozen=True)
 class GuidelineBundle:
     workspace_dir: Path | None
@@ -56,6 +88,21 @@ class GuidelineBundle:
     rendered_markdown: str
     cache_signature: tuple[tuple[str, int, int], ...]
     warnings: tuple[str, ...] = ()
+
+    def environment_labeled_text(
+        self,
+        *,
+        environment_id: str = "local",
+        cwd: str | Path | None = None,
+    ) -> str:
+        """Render this bundle using upstream's environment-labeled layout."""
+        user_parts = [block.content for block in self.blocks if block.source_kind == "user_instruction"]
+        project_blocks = [block for block in self.blocks if block.source_kind != "user_instruction"]
+        root = cwd if cwd is not None else (self.workspace_dir if self.workspace_dir is not None else "")
+        return format_environment_labeled_instructions(
+            [(environment_id, root, block.content) for block in project_blocks],
+            user_instructions="\n\n".join(user_parts),
+        )
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -195,8 +242,14 @@ def _find_project_root(
     if not markers:
         return None
     for directory in (current, *current.parents):
-        if any((directory / marker).exists() for marker in markers):
-            return directory
+        for marker in markers:
+            try:
+                if (directory / marker).exists():
+                    return directory
+            except OSError:
+                # codex-rs/core/src/agents_md.rs:219-227 uses FindUpErrorPolicy::Ignore
+                # so unreadable ancestor markers never hide readable cwd instructions.
+                continue
     return None
 
 
@@ -251,6 +304,8 @@ def _instruction_candidates(
                 metadata = path.stat()
             except FileNotFoundError:
                 continue
+            # Non-ENOENT metadata errors bubble up to match
+            # codex-rs/core/src/agents_md.rs:254-262 (sandboxed callers fail closed).
             if stat.S_ISREG(metadata.st_mode):
                 candidates.append((path, "project_instruction", "Project Instructions", 40 + depth))
                 break
@@ -350,6 +405,8 @@ def _read_blocks(
             data = path.read_bytes()
         except FileNotFoundError:
             continue
+        # Non-ENOENT read errors bubble up to match
+        # codex-rs/core/src/agents_md.rs:152-156 (sandboxed callers fail closed).
         if len(data) > remaining:
             if warnings_out is not None:
                 warnings_out.append(

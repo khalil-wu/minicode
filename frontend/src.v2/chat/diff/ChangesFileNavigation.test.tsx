@@ -402,4 +402,45 @@ describe("ChangedFilesTree", () => {
 
     view.unmount();
   });
+
+  it("ChangesFileJump guards Escape against IME composition (stopping propagation) and defaultPrevented, restoring anchor focus on Escape", () => {
+    const close = vi.fn();
+    const parentKeySpy = vi.fn();
+    render(
+      <div onKeyDown={parentKeySpy}>
+        <ChangesFileJump anchor={anchor} entries={entries} onSelect={vi.fn()} onClose={close} />
+      </div>,
+    );
+    const input = screen.getByRole("combobox");
+    input.focus();
+
+    // IME composing Escape must neither close nor bubble to parent
+    fireEvent.keyDown(input, { key: "Escape", isComposing: true });
+    fireEvent.keyDown(input, { key: "Escape", keyCode: 229 });
+    fireEvent.keyDown(input, { key: "Escape", key: "Process" });
+    expect(close).not.toHaveBeenCalled();
+
+    // Verify React stopPropagation on composing Escape (portaled dialog bubbles through React tree)
+    parentKeySpy.mockClear();
+    const imeEsc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    Object.defineProperty(imeEsc, "isComposing", { value: true });
+    act(() => { input.dispatchEvent(imeEsc); });
+    expect(parentKeySpy).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+
+    // defaultPrevented Escape does not close
+    const prevented = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    prevented.preventDefault();
+    act(() => { input.dispatchEvent(prevented); });
+    expect(close).not.toHaveBeenCalled();
+
+    // Normal Escape closes, prevents default, stops propagation, and restores anchor focus
+    parentKeySpy.mockClear();
+    const esc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    act(() => { input.dispatchEvent(esc); });
+    expect(esc.defaultPrevented).toBe(true);
+    expect(parentKeySpy).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(anchor);
+  });
 });

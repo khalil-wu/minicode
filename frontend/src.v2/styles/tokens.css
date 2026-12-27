@@ -21,6 +21,8 @@
 
 :root {
   color-scheme: dark;
+  /* webview.asar v26.1218.51550: a22ebfba2edf.css@16372 / c1686baad7bb.css@48322 */
+  --theme-variant: dark;
   --codex-base-accent: #339cff;
   --codex-base-surface: #181818;
   --codex-base-ink: #ffffff;
@@ -538,6 +540,8 @@ html[data-desktop="true"] body {
    ════════════════════════════════════════════════════════ */
 [data-theme="light"] {
   color-scheme: light;
+  /* webview.asar v26.1218.51550: a22ebfba2edf.css@16305 / c1686baad7bb.css@48255 */
+  --theme-variant: light;
   --codex-base-accent: #339cff;
   --codex-base-surface: #ffffff;
   --codex-base-ink: #1a1c1f;
@@ -822,6 +826,8 @@ html[data-desktop="true"] body {
 /* Explicit [data-theme="dark"] mirror so dark workbench surfaces and foregrounds stay synchronized. */
 [data-theme="dark"] {
   color-scheme: dark;
+  /* webview.asar v26.1218.51550: a22ebfba2edf.css@16372 / c1686baad7bb.css@48322 */
+  --theme-variant: dark;
   --codex-base-surface: #181818;
   --codex-base-ink: #ffffff;
   --desktop-shell-background: #161719;

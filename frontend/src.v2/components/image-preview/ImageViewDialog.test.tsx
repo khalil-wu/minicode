@@ -2625,5 +2625,44 @@ describe("image preview batch 83 reliability fixes", () => {
     }
   });
 
+  it("renders a single .5px border ring plus --codex-shadow-xl on .mc-image-preview-resize-menu (outer in light, inset in dark)", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const tokensCss = readFileSync(resolve(__dirname, "../../styles/tokens.css"), "utf8");
+    const previewCss = readFileSync(resolve(__dirname, "./image-preview.css"), "utf8");
+    const styleEl = document.createElement("style");
+    styleEl.textContent = `${tokensCss}\n${previewCss}`;
+    document.head.appendChild(styleEl);
+
+    const prevTheme = document.documentElement.getAttribute("data-theme");
+    try {
+      const item = { id: "resize-ring", alt: "ring.png", src: "data:image/png;base64,iVBORw0KGgo=" };
+      render(<ImagePreviewOverlay />);
+      act(() => {
+        openImagePreviewOverlay({ ownerId: "resize-ring-owner", items: [item] });
+      });
+
+      const img = screen.getByAltText("ring.png") as HTMLImageElement;
+      Object.defineProperties(img, { naturalWidth: { configurable: true, value: 800 }, naturalHeight: { configurable: true, value: 600 } });
+      fireEvent.load(img);
+
+      fireEvent.click(await screen.findByRole("button", { name: "Resize" }));
+      const menu = await screen.findByRole("menu", { name: "Resize" });
+
+      document.documentElement.setAttribute("data-theme", "light");
+      const lightShadow = getComputedStyle(menu).boxShadow.replace(/\s*,\s*/g, ", ");
+      expect(lightShadow).toBe("0 0 0 .5px var(--codex-border-default), var(--codex-shadow-xl)");
+      expect(lightShadow).not.toContain("--codex-shadow-xl-spread");
+
+      document.documentElement.setAttribute("data-theme", "dark");
+      const darkShadow = getComputedStyle(menu).boxShadow.replace(/\s*,\s*/g, ", ");
+      expect(darkShadow).toBe("inset 0 0 0 .5px var(--codex-border-default), var(--codex-shadow-xl)");
+      expect(darkShadow).not.toContain("--codex-shadow-xl-spread");
+    } finally {
+      if (prevTheme === null) document.documentElement.removeAttribute("data-theme");
+      else document.documentElement.setAttribute("data-theme", prevTheme);
+      styleEl.remove();
+    }
+  });
 
 });

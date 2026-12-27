@@ -809,3 +809,72 @@ it("reports composition state without consuming IME Enter and keeps a closed con
   expect(onSuggestion.mock.lastCall![0]).toBeNull();
   expect(useAppStore.getState().draft).toBe("keep ");
 });
+
+it("guards code-lang and link popover Escape against IME, defaultPrevented, external focus, and restores focus", async () => {
+  const { useFocusTrap } = await import("../hooks/useFocusTrap");
+  function ModalTrap() {
+    const ref = useFocusTrap(true);
+    return <div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Mock modal"><button type="button">Modal btn</button></div>;
+  }
+  const codeDoc = richDocumentState(schema.node("doc", null, [
+    schema.node("code_block", { params: "ts" }, [schema.text("const x = 1;")]),
+    schema.node("paragraph", null, [schema.text("visit "), schema.text("site", [schema.marks.link.create({ href: "https://example.com" })])]),
+  ]));
+  useAppStore.setState({ draft: codeDoc.markdown, richDraft: codeDoc });
+  const parentSpy = vi.fn();
+  const view = render(
+    <div onKeyDown={parentSpy}>
+      <input aria-label="External input" />
+      <Harness />
+    </div>,
+  );
+  const ext = screen.getByLabelText("External input");
+  const langTrigger = await screen.findByRole("button", { name: /代码块语言：/ });
+  fireEvent.click(langTrigger);
+  const langDialog = screen.getByRole("dialog", { name: "选择代码块语言" });
+  const langSearch = screen.getByRole("searchbox", { name: "搜索编程语言" });
+  langSearch.focus();
+
+  // IME composing Escape must not close code-lang popover or bubble
+  const imeEsc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+  Object.defineProperty(imeEsc, "isComposing", { value: true });
+  act(() => { langSearch.dispatchEvent(imeEsc); });
+  expect(langDialog.isConnected).toBe(true);
+
+  // External input Escape must not close code-lang popover
+  ext.focus();
+  fireEvent.keyDown(ext, { key: "Escape" });
+  expect(langDialog.isConnected).toBe(true);
+
+  // Active modal trap suppresses Escape
+  view.rerender(<div onKeyDown={parentSpy}><input aria-label="External input" /><Harness /><ModalTrap /></div>);
+  langSearch.focus();
+  fireEvent.keyDown(langSearch, { key: "Escape" });
+  expect(langDialog.isConnected).toBe(true);
+
+  // Without modal trap, Escape closes popover and restores focus to langTrigger
+  view.rerender(<div onKeyDown={parentSpy}><input aria-label="External input" /><Harness /></div>);
+  langSearch.focus();
+  const esc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+  act(() => { langSearch.dispatchEvent(esc); });
+  expect(esc.defaultPrevented).toBe(true);
+  expect(screen.queryByRole("dialog", { name: "选择代码块语言" })).toBeNull();
+  await waitFor(() => expect(document.activeElement).toBe(langTrigger));
+
+  // Click link to open link popover -> Escape guards IME & restores focus to editor
+  const link = view.container.querySelector("a[href='https://example.com']") as HTMLAnchorElement;
+  fireEvent.click(link);
+  const linkDialog = await screen.findByRole("dialog", { name: "编辑链接" });
+  const linkText = screen.getByRole("textbox", { name: "链接文本" });
+  linkText.focus();
+  const linkImeEsc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+  Object.defineProperty(linkImeEsc, "isComposing", { value: true });
+  act(() => { linkText.dispatchEvent(linkImeEsc); });
+  expect(linkDialog.isConnected).toBe(true);
+
+  const linkEsc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+  act(() => { linkText.dispatchEvent(linkEsc); });
+  expect(linkEsc.defaultPrevented).toBe(true);
+  expect(screen.queryByRole("dialog", { name: "编辑链接" })).toBeNull();
+  await waitFor(() => expect(document.activeElement).toBe(view.container.querySelector("[data-composer-input]")));
+});

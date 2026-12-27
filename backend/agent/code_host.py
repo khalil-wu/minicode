@@ -16,6 +16,7 @@ from backend.runtime_env import sanitized_subprocess_env
 from backend.sandbox.seatbelt_defaults import (
     MACOS_MACH_LOOKUP_DEFAULTS,
     MACOS_READ_ONLY_PLATFORM_DEFAULTS,
+    MACOS_SEATBELT_SYSCTL_READ_ALLOWLIST,
 )
 from backend.subprocesses import spawn_exec, terminate_process_tree
 
@@ -70,7 +71,7 @@ def _build_macos_worker_seatbelt_profile(worker_path: Path) -> str:
         "(allow ipc-posix-sem)",
         "(allow pseudo-tty)",
         "(allow dynamic-code-generation)",
-        "(allow sysctl-read)",
+        MACOS_SEATBELT_SYSCTL_READ_ALLOWLIST,
         "(allow file-map-executable)",
         MACOS_MACH_LOOKUP_DEFAULTS,
         MACOS_READ_ONLY_PLATFORM_DEFAULTS,
