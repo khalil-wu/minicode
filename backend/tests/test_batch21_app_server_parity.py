@@ -42,7 +42,7 @@ from typing import Any
 
 import pytest
 
-from backend.app_server.protocol import INVALID_PARAMS, INVALID_REQUEST, JsonRpcError
+from backend.app_server.protocol import INVALID_REQUEST, JsonRpcError
 from backend.app_server.service import (
     AppServerService,
     _sanitize_git_origin_url,
@@ -430,10 +430,10 @@ def test_tool_output_name_raw_is_empty_and_preserved_verbatim() -> None:
         validate_and_normalize_tool_output({"name": "", "output": "ok"}, has_non_empty_input=False)
     assert str(empty_exc.value) == "toolOutput.name must be a non-empty string"
 
-    # Non-string rejected.
+    # Non-string rejected as serde deserialization error (INVALID_REQUEST upstream).
     with pytest.raises(ValueError) as type_exc:
         validate_and_normalize_tool_output({"name": 42, "output": "ok"}, has_non_empty_input=False)
-    assert str(type_exc.value) == "toolOutput.name must be a string"
+    assert str(type_exc.value) == "Invalid request: invalid type: integer `42`, expected a string"
 
     # Whitespace-only and padded names are non-empty under raw .is_empty() and kept verbatim.
     for raw_name in ("   ", "\t", "  lookup  "):
@@ -471,5 +471,5 @@ async def test_turn_start_tool_output_name_type_and_empty_checks(
             {"threadId": rec.id, "input": [], "toolOutput": {"name": 123, "output": "ok"}},
             sess,
         )
-    assert type_exc.value.code == INVALID_PARAMS == -32602
-    assert type_exc.value.message == "toolOutput.name must be a string"
+    assert type_exc.value.code == INVALID_REQUEST == -32600
+    assert type_exc.value.message == "Invalid request: invalid type: integer `123`, expected a string"

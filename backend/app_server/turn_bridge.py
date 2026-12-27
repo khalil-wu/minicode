@@ -2077,13 +2077,28 @@ def validate_and_normalize_tool_output(
         raise ValueError("toolOutput must be an object")
     if has_non_empty_input:
         raise ValueError("`toolOutput` cannot be combined with nonempty `input`")
-    # codex-rs turn_processor.rs:568-570, 630: raw .is_empty() check (no .trim()),
-    # and preserve tool_output.name verbatim in FunctionCallOutput.
-    raw_name = raw_tool_output.get("name")
+    # codex-rs app-server-protocol/src/protocol/v2/turn.rs:160-167 (TurnToolOutput.name: String),
+    # message_processor.rs:125 (serde errors -> INVALID_REQUEST), and
+    # turn_processor.rs:568-570, 630 (raw .is_empty() check, preserve name verbatim).
+    if "name" not in raw_tool_output:
+        raise ValueError("Invalid request: missing field `name`")
+    raw_name = raw_tool_output["name"]
     if raw_name is None:
-        raise ValueError("toolOutput.name must be a non-empty string")
+        raise ValueError("Invalid request: invalid type: null, expected a string")
     if not isinstance(raw_name, str):
-        raise ValueError("toolOutput.name must be a string")
+        if isinstance(raw_name, bool):
+            kind = f"boolean `{str(raw_name).lower()}`"
+        elif isinstance(raw_name, int):
+            kind = f"integer `{raw_name}`"
+        elif isinstance(raw_name, float):
+            kind = f"floating point `{raw_name}`"
+        elif isinstance(raw_name, list):
+            kind = "sequence"
+        elif isinstance(raw_name, Mapping):
+            kind = "map"
+        else:
+            kind = type(raw_name).__name__
+        raise ValueError(f"Invalid request: invalid type: {kind}, expected a string")
     if raw_name == "":
         raise ValueError("toolOutput.name must be a non-empty string")
     name = raw_name
