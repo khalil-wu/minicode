@@ -2702,6 +2702,73 @@ async def execute_codex_app_tool(
         if not originator:
             app_server = getattr(resolved_bootstrap, "app_server", None) if resolved_bootstrap is not None else None
             originator = str(getattr(app_server, "_default_originator", "") or "").strip()
+        else:
+            app_server = getattr(resolved_bootstrap, "app_server", None) if resolved_bootstrap is not None else None
+
+        # codex-rs core/src/thread_manager.rs:2154-2201, codex_thread.rs:1494-1497,
+        # app-server/src/request_processors/thread_enrichment.rs:14-90:
+        # resolve multi_agent_version (explicit -> parent live runtime -> parent snapshot
+        # -> config feature flags) and stamp it onto the spawned child's context_snapshot
+        # and live ConversationThreadRuntime at spawn time.
+        resolved_spawn_version = ""
+        for container in (args, meta_map):
+            for key in ("multiAgentVersion", "multi_agent_version", "spawnVersion", "spawn_version"):
+                candidate = container.get(key)
+                if isinstance(candidate, str) and candidate.strip():
+                    resolved_spawn_version = candidate.strip()
+                    break
+            if resolved_spawn_version:
+                break
+        if not resolved_spawn_version and is_spawn:
+            if app_server is not None:
+                parent_store_id = (
+                    app_server._store_id() if callable(getattr(app_server, "_store_id", None)) else ""
+                )
+                app_runtimes = getattr(app_server, "_thread_runtimes", None)
+                parent_rt = (
+                    app_runtimes.get((parent_store_id, calling_thread_id))
+                    if isinstance(app_runtimes, Mapping)
+                    else None
+                )
+                resolve_mav = getattr(app_server, "_resolve_thread_multi_agent_version", None)
+                if callable(resolve_mav):
+                    with suppress(Exception):
+                        candidate = resolve_mav(calling_thread_id, parent_rt)
+                        if isinstance(candidate, str) and candidate.strip():
+                            resolved_spawn_version = candidate.strip()
+                elif parent_rt is not None:
+                    candidate = getattr(parent_rt, "multi_agent_version", None)
+                    if isinstance(candidate, str) and candidate.strip():
+                        resolved_spawn_version = candidate.strip()
+            if not resolved_spawn_version and resolved_ws_manager is not None:
+                exec_contexts = getattr(resolved_ws_manager, "execution_contexts", None)
+                rt_for = getattr(exec_contexts, "thread_runtime_for", None)
+                repo_store_id_fn = getattr(repo, "store_instance_id", None)
+                if callable(rt_for) and callable(repo_store_id_fn):
+                    with suppress(Exception):
+                        ws_parent_rt = rt_for(repo_store_id_fn(), calling_thread_id)
+                        candidate = getattr(ws_parent_rt, "multi_agent_version", None) if ws_parent_rt is not None else None
+                        if isinstance(candidate, str) and candidate.strip():
+                            resolved_spawn_version = candidate.strip()
+            if not resolved_spawn_version:
+                caller_record = _safe_get_conversation(repo, calling_thread_id)
+                caller_snapshot = getattr(caller_record, "context_snapshot", None) if caller_record is not None else None
+                if isinstance(caller_snapshot, Mapping):
+                    for key in ("multi_agent_version", "multiAgentVersion", "source_spawn_version"):
+                        candidate = caller_snapshot.get(key)
+                        if isinstance(candidate, str) and candidate.strip():
+                            resolved_spawn_version = candidate.strip()
+                            break
+            if not resolved_spawn_version:
+                with suppress(Exception):
+                    from backend.agents.source_roles import source_spawn_version
+                    from backend.config import load_config
+
+                    cfg = load_config(cwd=workspace_root or None, resolve_credentials=False)
+                    candidate = source_spawn_version(cfg, model=model_override)
+                    if isinstance(candidate, str) and candidate.strip():
+                        resolved_spawn_version = candidate.strip()
+
         created = repo.create_conversation(
             title=title,
             workspace_root=workspace_root,
@@ -2711,9 +2778,30 @@ async def execute_codex_app_tool(
             originator=originator,
             agent_nickname=agent_nickname,
             agent_role=agent_role,
+            context_snapshot={"multi_agent_version": resolved_spawn_version} if resolved_spawn_version else None,
             model_selection={"model": model_override} if model_override else None,
         )
         new_id = str(created.id)
+        created_runtime = None
+        created_runtime_key: tuple[str, str] | None = None
+        created_runtime_is_new = False
+        if resolved_spawn_version and app_server is not None:
+            store_id = app_server._store_id() if callable(getattr(app_server, "_store_id", None)) else ""
+            runtimes = getattr(app_server, "_thread_runtimes", None)
+            if isinstance(runtimes, dict) and store_id:
+                created_runtime_key = (store_id, new_id)
+                created_runtime_is_new = created_runtime_key not in runtimes
+            thread_rt_fn = getattr(app_server, "thread_runtime", None)
+            if callable(thread_rt_fn) and store_id:
+                with suppress(Exception):
+                    created_runtime = thread_rt_fn(store_id, new_id)
+            set_mav = getattr(app_server, "_set_thread_multi_agent_version", None)
+            if callable(set_mav):
+                with suppress(Exception):
+                    set_mav(new_id, resolved_spawn_version, owner=created_runtime, only_if_unset=True)
+            elif created_runtime is not None and getattr(created_runtime, "multi_agent_version", None) is None:
+                with suppress(Exception):
+                    created_runtime.multi_agent_version = resolved_spawn_version
         delegation_xml = format_codex_delegation(
             source_thread_id=calling_thread_id or "unknown",
             input_text=prompt,
@@ -2746,6 +2834,16 @@ async def execute_codex_app_tool(
                 turn_dispatcher=turn_dispatcher,
             )
         except Exception:
+            if created_runtime is not None and created_runtime_is_new and created_runtime_key is not None:
+                with suppress(Exception):
+                    runtimes = getattr(app_server, "_thread_runtimes", None)
+                    if isinstance(runtimes, dict) and runtimes.get(created_runtime_key) is created_runtime:
+                        runtimes.pop(created_runtime_key, None)
+                    created_runtime.multi_agent_version = None
+            with suppress(Exception):
+                fallback_mavs = getattr(app_server, "_thread_multi_agent_versions", None)
+                if isinstance(fallback_mavs, dict):
+                    fallback_mavs.pop(new_id, None)
             with suppress(Exception):
                 repo.delete_conversation(new_id)
             raise
