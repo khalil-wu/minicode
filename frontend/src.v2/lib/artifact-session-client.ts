@@ -203,16 +203,6 @@ function parseDecimalNumberString(raw: string): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-function toNumericValue(raw: unknown): number | null {
-  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
-  if (typeof raw === "boolean") return raw ? 1 : 0;
-  if (typeof raw === "string") {
-    const n = parseDecimalNumberString(raw);
-    if (n !== null) return n;
-  }
-  return null;
-}
-
 // Arithmetic coercion matching Excel: empty cells (null) coerce to 0,
 // decimal numeric strings coerce to their numeric value, booleans coerce to 1/0,
 // and non-numeric strings (including "", whitespace, and JS hex/bin/oct strings) yield null (#VALUE!).
@@ -662,6 +652,9 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
               }
               if (tokens[pos]?.type === "op" && tokens[pos].value === ",") {
                 pos += 1;
+                if (!isAggregateFn && tokens[pos]?.type === "op" && tokens[pos].value === ")") {
+                  throw new Error("#ERROR!");
+                }
               } else {
                 break;
               }
@@ -878,9 +871,19 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
           || fnName === "MAX"
           || fnName === "COUNT"
         );
+        const isScalarNumericFn = fnName === "ABS" || fnName === "ROUND";
         const aggregateNums: number[] = [];
         const values: FormulaValue[] = [];
         let firstErr: string | null = null;
+        const recordScalarArg = (v: FormulaValue): void => {
+          if (isFormulaErrorValue(v)) {
+            if (v === "#ERROR!") throw new Error("#ERROR!");
+            if (firstErr === null) firstErr = v;
+          } else if (isScalarNumericFn && toArithmeticNumber(v) === null && firstErr === null) {
+            firstErr = "#VALUE!";
+          }
+          values.push(v);
+        };
         const recordAggregateArg = (v: FormulaValue, isRef: boolean): void => {
           if (isFormulaErrorValue(v)) {
             if (firstErr === null) firstErr = v;
@@ -932,20 +935,25 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
           ) {
             const startTok = startNode.value;
             const endTok = endNode.value;
-            if (parseCellRef(startTok) && parseCellRef(endTok)) {
+            const startParsed = parseCellRef(startTok);
+            const endParsed = parseCellRef(endTok);
+            if (startParsed && endParsed) {
               pos += 3;
               if (!rangeSheet) {
                 if (firstErr === null) firstErr = "#REF!";
+                if (!isAggregate) values.push(null);
+              } else if (isAggregate) {
+                const rangeVals = resolveRangeValues(rangeSheet, startTok, endTok, d + 1);
+                for (const rv of rangeVals) recordAggregateArg(rv, true);
+              } else if (isScalarNumericFn && startParsed.canonical !== endParsed.canonical) {
+                // Excel non-array scalar functions reject multi-cell ranges with #VALUE!.
+                if (firstErr === null) firstErr = "#VALUE!";
+                values.push(null);
+              } else if (isScalarNumericFn) {
+                recordScalarArg(resolveCell(rangeSheet, startParsed.canonical, d + 1));
               } else {
                 const rangeVals = resolveRangeValues(rangeSheet, startTok, endTok, d + 1);
-                if (isAggregate) {
-                  for (const rv of rangeVals) recordAggregateArg(rv, true);
-                } else {
-                  for (const rv of rangeVals) {
-                    if (isFormulaErrorValue(rv) && firstErr === null) firstErr = rv;
-                    values.push(rv);
-                  }
-                }
+                for (const rv of rangeVals) recordScalarArg(rv);
               }
             } else {
               pos = savePos;
@@ -962,9 +970,9 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
                 }
               } else if (argRes.err !== null) {
                 if (firstErr === null) firstErr = argRes.err;
+                values.push(null);
               } else {
-                if (isFormulaErrorValue(argRes.value) && firstErr === null) firstErr = argRes.value;
-                values.push(argRes.value);
+                recordScalarArg(argRes.value);
               }
             }
           } else {
@@ -1006,14 +1014,17 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
                 }
               } else if (argRes.err !== null) {
                 if (firstErr === null) firstErr = argRes.err;
+                values.push(null);
               } else {
-                if (isFormulaErrorValue(argRes.value) && firstErr === null) firstErr = argRes.value;
-                values.push(argRes.value);
+                recordScalarArg(argRes.value);
               }
             }
           }
           if (tokens[pos]?.type === "op" && tokens[pos].value === ",") {
             pos += 1;
+            if (!isAggregate && tokens[pos]?.type === "op" && tokens[pos].value === ")") {
+              throw new Error("#ERROR!");
+            }
           } else {
             break;
           }
@@ -1023,6 +1034,17 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
 
         lastExact = null;
         computedWithOp = true;
+        if (isScalarNumericFn) {
+          if (fnName === "ABS" && values.length > 1) throw new Error("#ERROR!");
+          if (fnName === "ROUND" && values.length > 2) throw new Error("#ERROR!");
+          if (firstErr !== null) throw new Error(firstErr);
+          const num = values.length > 0 ? toArithmeticNumber(values[0]) : 0;
+          if (num === null) throw new Error("#VALUE!");
+          if (fnName === "ABS") return Math.abs(num);
+          const digits = values.length > 1 ? toArithmeticNumber(values[1]) : 0;
+          if (digits === null) throw new Error("#VALUE!");
+          return roundExcelDecimal(num, digits);
+        }
         if (firstErr !== null) throw new Error(firstErr);
         if (isAggregate) {
           if (fnName === "SUM") return aggregateNums.reduce((a, b) => a + b, 0);
@@ -1033,11 +1055,6 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
           if (fnName === "MIN") return aggregateNums.length ? Math.min(...aggregateNums) : 0;
           if (fnName === "MAX") return aggregateNums.length ? Math.max(...aggregateNums) : 0;
           if (fnName === "COUNT") return aggregateNums.length;
-        }
-        const nums = values.map(toNumericValue).filter((v): v is number => v !== null);
-        if (fnName === "ABS") return nums.length ? Math.abs(nums[0]) : 0;
-        if (fnName === "ROUND") {
-          return roundExcelDecimal(nums[0] ?? 0, nums[1] ?? 0);
         }
         throw new Error("#NAME?");
       };

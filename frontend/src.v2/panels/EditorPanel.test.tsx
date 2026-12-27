@@ -1748,6 +1748,24 @@ describe("EditorPanel", () => {
     expect(screen.queryByRole("button", { name: /表格预览|Table Preview/ })).toBeNull();
   });
 
+  it.each([
+    ["csv", ',   ," name ",\n1,2,3,4,5'],
+    ["tsv", '\t   \t name \t\n1\t2\t3\t4\t5'],
+  ] as const)("renders Column N for empty headers and preserves whitespace-only headers verbatim in %s DelimitedTablePreview", async (extension, text) => {
+    const path = `headers.${extension}`;
+    useAppStore.setState({
+      appMode: "chat",
+      editorTabs: [{ id: path, path, content: text, original: text, loading: false }],
+      activeTabPath: path,
+    });
+    render(<EditorPanel />);
+    const toggle = await screen.findByTestId("csv-table-preview-toggle");
+    fireEvent.click(toggle);
+    const preview = await screen.findByTestId("csv-table-preview");
+    const headerCells = Array.from(preview.querySelectorAll("thead th")).map((th) => th.textContent);
+    expect(headerCells).toEqual(["#", "Column 1", "   ", " name ", "Column 4", "Column 5"]);
+  });
+
   it("retires an inline edit session when its conversation changes at the same file and workspace", async () => {
     const path = "owner.ts";
     useAppStore.setState({ appMode: "code", conversationId: "inline-A", editorTabs: [{ id: path, path, content: "source", original: "source", loading: false }], activeTabPath: path });

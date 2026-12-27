@@ -1813,12 +1813,12 @@ test("host XLSX/CSV Batch 20 parity: parseDecimalNumberString on import, empty I
   assert.equal(cells.F1?.computed, 5);
   assert.equal(cells.F2?.computed, 3.5);
   assert.equal(cells.F3?.computed, 5);
-  assert.equal(cells.F4?.computed, 0);
+  assert.equal(cells.F4?.computed, "#VALUE!");
   assert.equal(cells.F5?.computed, 1);
   assert.equal(cells.F6?.computed, 0);
   assert.equal(cells.F7?.computed, 0);
   assert.equal(cells.F8?.computed, 0);
-  assert.equal(cells.F9?.computed, 5);
+  assert.equal(cells.F9?.computed, "#VALUE!");
   assert.equal(cells.F10?.computed, 10);
   assert.equal(cells.F11?.computed, "#DIV/0!");
   assert.equal(cells.F12?.computed, "#ERROR!");
@@ -1832,8 +1832,8 @@ test("host XLSX/CSV Batch 20 parity: parseDecimalNumberString on import, empty I
   assert.equal(cells.F20?.computed, 1300);
   assert.equal(cells.F21?.computed, -1300);
   assert.equal(cells.F22?.computed, 3.1);
-  assert.equal(cells.F23?.computed, 0);
-  assert.equal(cells.F24?.computed, 3);
+  assert.equal(cells.F23?.computed, "#VALUE!");
+  assert.equal(cells.F24?.computed, "#VALUE!");
   assert.equal(cells.F25?.computed, "#DIV/0!");
   assert.equal(cells.F26?.computed, "#ERROR!");
   assert.equal(cells.F27?.computed, 4.14);
@@ -2176,4 +2176,131 @@ test("host Batch 24 parity: ROUND uses IEEE-754 double semantics on >15-digit nu
   assert.equal(csvCells.A2?.computedNumericText, undefined);
   assert.equal(csvCells.B2?.computed, 1.01);
   assert.equal(csvCells.B2?.computedNumericText, undefined);
+});
+
+test("host Batch 25 parity: ABS/ROUND reject non-numeric strings, multi-cell ranges, trailing commas, and excess args with Excel scalar semantics", (t) => {
+  const host = createArtifactSessionHost();
+  t.after(() => host.dispose());
+
+  const created = host.createSession({ artifactType: "spreadsheet", title: "Batch 25 Scalar" });
+  const applied = host.applyOps({
+    sessionId: created.sessionId,
+    ops: [
+      { type: "cell.set", sheetId: "sheet-1", cell: "A1", value: -5 },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A2", value: 2 },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A3", value: "abc" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A4", value: "" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A5", value: "1.005" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A6", value: "2" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A7", value: "-7" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B1", value: 9 },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D1", formula: "=1/0" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D2", value: 2 },
+      // Non-numeric strings -> #VALUE!
+      { type: "cell.set", sheetId: "sheet-1", cell: "C1", formula: '=ROUND("abc",2)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C2", formula: '=ROUND(1.005,"abc")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C3", formula: '=ABS("abc")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C4", formula: '=ROUND("",0)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C5", formula: '=ROUND(1.005,"")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C6", formula: '=ABS("")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C7", formula: '=ABS("   ")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C8", formula: '=ABS("0x10")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C9", formula: '=ROUND("0x10",0)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C10", formula: '=ROUND(1.005,"0x10")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C11", formula: "=ABS(A3)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C12", formula: "=ROUND(A3,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C13", formula: "=ROUND(1.005,A3)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C14", formula: "=ABS(A4)" },
+      // Numeric text, boolean, and empty-cell coercion
+      { type: "cell.set", sheetId: "sheet-1", cell: "C15", formula: '=ROUND("1.005",2)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C16", formula: '=ROUND("1.005","2")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C17", formula: '=ROUND(" 1.005 "," 2 ")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C18", formula: "=ROUND(A5,A6)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C19", formula: "=ROUND(TRUE,0)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C20", formula: "=ROUND(FALSE,0)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C21", formula: "=ROUND(1.234,TRUE)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C22", formula: "=ROUND(1.234,FALSE)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C23", formula: '=ABS("-5.25")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C24", formula: '=ABS(" 5.25 ")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C25", formula: "=ABS(A7)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C26", formula: "=ABS(TRUE)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C27", formula: "=ABS(FALSE)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C28", formula: "=ABS(Z99)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C29", formula: "=ROUND(Z99,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "C30", formula: "=ROUND(1.005,Z99)" },
+      // Multi-cell ranges -> #VALUE!; single-cell ranges -> scalar; missing sheet -> #REF!
+      { type: "cell.set", sheetId: "sheet-1", cell: "E1", formula: "=ABS(A1:A2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E2", formula: "=ROUND(A1:A2,0)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E3", formula: "=ROUND(1.005,A1:A2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E4", formula: "=ABS(A1:B1)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E5", formula: "=ABS(A2:A1)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E6", formula: "=ABS(Sheet1!A1:A2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E7", formula: "=ABS(NoSuchSheet!A1:A2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E8", formula: "=ROUND(NoSuchSheet!A1:A2,0)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E9", formula: "=ABS(D1:D2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E10", formula: "=ABS(A1:A1)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E11", formula: "=ABS($A$1:$a$1)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E12", formula: "=ROUND(A1:A1,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E13", formula: "=ABS(A3:A3)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E14", formula: "=ABS(D1:D1)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E15", formula: "=ABS(Z99:Z99)" },
+      // Error ordering & syntax priority
+      { type: "cell.set", sheetId: "sheet-1", cell: "E16", formula: "=ROUND(A1:A2,1+)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E17", formula: '=ROUND("abc",1/0)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E18", formula: '=ROUND(1/0,"abc")' },
+      // Trailing comma & excess args
+      { type: "cell.set", sheetId: "sheet-1", cell: "F1", formula: "=ABS(5,)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F2", formula: "=ROUND(2.5,)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F3", formula: "=IF(1=2,ROUND(2.5,),5)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F4", formula: "=ABS(1,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F5", formula: '=ABS("abc",1/0)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F6", formula: "=ROUND(1,2,3)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F7", formula: '=ROUND(1,2,"abc")' },
+      // Aggregate functions still ignore text/blanks in ranges
+      { type: "cell.set", sheetId: "sheet-1", cell: "G1", formula: "=SUM(A1:A4)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "G2", formula: "=SUM(A5:A6)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "G3", formula: "=AVERAGE(A1:A4)" },
+    ],
+  });
+  const c = applied.snapshot.state.sheets[0].cells;
+
+  for (let i = 1; i <= 14; i += 1) {
+    assert.equal(c[`C${i}`]?.computed, "#VALUE!", `C${i}`);
+  }
+  assert.equal(c.C15?.computed, 1.01);
+  assert.equal(c.C16?.computed, 1.01);
+  assert.equal(c.C17?.computed, 1.01);
+  assert.equal(c.C18?.computed, 1.01);
+  assert.equal(c.C19?.computed, 1);
+  assert.equal(c.C20?.computed, 0);
+  assert.equal(c.C21?.computed, 1.2);
+  assert.equal(c.C22?.computed, 1);
+  assert.equal(c.C23?.computed, 5.25);
+  assert.equal(c.C24?.computed, 5.25);
+  assert.equal(c.C25?.computed, 7);
+  assert.equal(c.C26?.computed, 1);
+  assert.equal(c.C27?.computed, 0);
+  assert.equal(c.C28?.computed, 0);
+  assert.equal(c.C29?.computed, 0);
+  assert.equal(c.C30?.computed, 1);
+
+  for (const k of ["E1", "E2", "E3", "E4", "E5", "E6", "E9", "E13", "E17"]) {
+    assert.equal(c[k]?.computed, "#VALUE!", k);
+  }
+  assert.equal(c.E7?.computed, "#REF!");
+  assert.equal(c.E8?.computed, "#REF!");
+  assert.equal(c.E10?.computed, 5);
+  assert.equal(c.E11?.computed, 5);
+  assert.equal(c.E12?.computed, -5);
+  assert.equal(c.E14?.computed, "#DIV/0!");
+  assert.equal(c.E15?.computed, 0);
+  assert.equal(c.E16?.computed, "#ERROR!");
+  assert.equal(c.E18?.computed, "#DIV/0!");
+
+  for (let i = 1; i <= 7; i += 1) {
+    assert.equal(c[`F${i}`]?.computed, "#ERROR!", `F${i}`);
+  }
+  assert.equal(c.G1?.computed, -3);
+  assert.equal(c.G2?.computed, 0);
+  assert.equal(c.G3?.computed, -1.5);
 });
