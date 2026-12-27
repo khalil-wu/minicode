@@ -726,6 +726,94 @@ describe("WorkbookEditor parity (FE-004, FE-005, FE-006)", () => {
     expect(view.container.querySelector('[data-cell-ref="C1"]')?.textContent).toBe("9007199254740993");
   });
 
+  it.each(["19", "", " =1+2 "])("discards inline input %j on Escape before returning focus to the grid", async (value) => {
+    const { container } = render(<WorkbookEditor initialCsvContent="11" onClose={vi.fn()} />);
+    const grid = await screen.findByTestId("workbook-grid");
+    const cell = container.querySelector('[data-cell-ref="A1"]')!;
+    fireEvent.doubleClick(cell);
+    const input = await screen.findByLabelText<HTMLInputElement>(/编辑单元格 A1|Edit cell A1/);
+    await waitFor(() => expect(document.activeElement).toBe(input));
+    const applySpy = vi.spyOn(artifactSessionClient, "applyOps");
+    try {
+      fireEvent.change(input, { target: { value } });
+      await act(async () => { fireEvent.keyDown(input, { key: "Escape" }); });
+      expect(document.activeElement).toBe(grid);
+      expect(input.isConnected).toBe(false);
+      expect(applySpy).not.toHaveBeenCalled();
+      expect(cell.textContent).toBe("11");
+    } finally {
+      applySpy.mockRestore();
+    }
+  });
+
+  it.each(["Escape", "Save"])("preserves a newer session value when an unchanged inline edit ends with %s", async (action) => {
+    const filePath = "/repo/inline-draft.csv";
+    const { snapshot: { sessionId } } = await artifactSessionClient.create({
+      artifactType: "spreadsheet", filePath, sourceFormat: "csv", sourceBytesBase64: btoa("11\n"),
+    });
+    const view = render(<WorkbookEditor sessionId={sessionId} onClose={vi.fn()} />);
+    const applySpy = vi.spyOn(artifactSessionClient, "applyOps");
+    try {
+      const formulaInput = await screen.findByLabelText<HTMLInputElement>(/公式或单元格内容|Formula or cell value/);
+      fireEvent.doubleClick(view.container.querySelector('[data-cell-ref="A1"]')!);
+      const input = await screen.findByLabelText<HTMLInputElement>(/编辑单元格 A1|Edit cell A1/);
+      await waitFor(() => expect(document.activeElement).toBe(input));
+      let externalRevision = -1;
+      await act(async () => {
+        const res = await artifactSessionClient.applyOps(sessionId, [{ type: "cell.set", sheetId: "sheet-1", cell: "A1", value: 86 }]);
+        externalRevision = res.revision;
+      });
+      expect(formulaInput.value).toBe("86");
+      expect(input.value).toBe("11");
+      applySpy.mockClear();
+
+      if (action === "Escape") fireEvent.keyDown(input, { key: "Escape" });
+      const save = screen.getByRole("button", { name: /^(保存|Save)$/ });
+      await act(async () => { save.focus(); });
+      await act(async () => { fireEvent.click(save); });
+      expect(applySpy).not.toHaveBeenCalled();
+      expect(formulaInput.value).toBe("86");
+      expect((await artifactSessionClient.get(sessionId))?.revision).toBe(externalRevision);
+      expect(getPersistedArtifactFile(filePath)?.bytesBase64).toBe(btoa("86\n"));
+    } finally {
+      applySpy.mockRestore();
+      view.unmount();
+      await artifactSessionClient.close(sessionId);
+    }
+  });
+
+  it.each([
+    { action: "Enter", value: "19", op: { type: "cell.set", value: 19 }, selected: "A2" },
+    { action: "Tab", value: "=1+2", op: { type: "cell.set", formula: "=1+2" }, selected: "B1" },
+    { action: "Click", value: "", op: { type: "cell.clear" }, selected: "B1" },
+    { action: "Blur", value: "text", op: { type: "cell.set", value: "text" }, selected: "A1" },
+    { action: "Type", value: "7", op: { type: "cell.set", value: 7 }, selected: "A2" },
+  ])("commits a changed inline draft once with $action", async ({ action, value, op, selected }) => {
+    const { container } = render(<WorkbookEditor initialCsvContent="11" onClose={vi.fn()} />);
+    const grid = await screen.findByTestId("workbook-grid");
+    const cell = (ref: string) => container.querySelector('[data-cell-ref="' + ref + '"]')!;
+    if (action === "Type") fireEvent.keyDown(grid, { key: value });
+    else fireEvent.doubleClick(cell("A1"));
+    const input = await screen.findByLabelText<HTMLInputElement>(/编辑单元格 A1|Edit cell A1/);
+    await waitFor(() => expect(document.activeElement).toBe(input));
+    if (action === "Type") expect(input.value).toBe(value);
+    else fireEvent.change(input, { target: { value } });
+    const applySpy = vi.spyOn(artifactSessionClient, "applyOps");
+    try {
+      await act(async () => {
+        if (action === "Click") fireEvent.mouseDown(cell(selected), { button: 0 });
+        else if (action === "Blur") screen.getByRole("button", { name: /^(应用|Apply)$/ }).focus();
+        else fireEvent.keyDown(input, { key: action === "Type" ? "Enter" : action });
+      });
+      expect(input.isConnected).toBe(false);
+      expect(cell(selected).getAttribute("data-selected")).toBe("true");
+      expect(applySpy).toHaveBeenCalledTimes(1);
+      expect(applySpy).toHaveBeenCalledWith(expect.any(String), [{ ...op, sheetId: "sheet-1", cell: "A1" }]);
+    } finally {
+      applySpy.mockRestore();
+    }
+  });
+
   it("renders desktop IPC computedNumericText on formula cells and ignores mismatched stale computedNumericText", async () => {
     const prevRuntime = window.__MINICODE_RUNTIME__;
     const hostSnapshot = {

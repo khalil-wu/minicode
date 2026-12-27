@@ -318,13 +318,19 @@ function createWorkbookHelper(getSession, queueOp) {
     const state = getSession()?.state;
     return state?.activeSheetId || state?.sheets?.[0]?.id || 'sheet-1';
   };
+  const cellOptions = (options) => typeof options === 'string' ? { sheetId: options } : (options || {});
+  // Leave an omitted target for the host to resolve as it applies the batch.
+  const cellSheetTarget = ({ sheetId, sheetName }) => {
+    if (sheetId !== undefined) return { sheetId: typeof sheetId === 'string' ? sheetId.trim() : sheetId };
+    return sheetName !== undefined ? { sheetName } : {};
+  };
   return {
     get sheets() { return getSession()?.state?.sheets || []; },
     get activeSheetId() { return getSession()?.state?.activeSheetId || null; },
     getSheet(idOrName) {
       const sheets = getSession()?.state?.sheets || [];
       if (!idOrName) return sheets.find(s => s.id === getSession()?.state?.activeSheetId) || sheets[0] || null;
-      return sheets.find(s => s.id === idOrName || s.name === idOrName) || null;
+      return sheets.find(s => s.id === idOrName) || sheets.find(s => s.name === idOrName) || null;
     },
     addSheet(name, sheetId) {
       return queueOp({ type: 'sheet.add', ...(name ? { name } : {}), ...(sheetId ? { sheetId } : {}) });
@@ -339,11 +345,11 @@ function createWorkbookHelper(getSession, queueOp) {
       return queueOp({ type: 'sheet.reorder', order });
     },
     setCell(cell, valueOrFormula, options = {}) {
-      const opts = typeof options === 'string' ? { sheetId: options } : (options || {});
+      const opts = cellOptions(options);
       const isFormula = typeof valueOrFormula === 'string' && valueOrFormula.trim().startsWith('=');
       return queueOp({
         type: 'cell.set',
-        sheetId: resolveSheetId(opts.sheetId),
+        ...cellSheetTarget(opts),
         cell,
         ...(isFormula ? { formula: valueOrFormula.trim() } : { value: valueOrFormula }),
         ...(opts.formula ? { formula: opts.formula } : {}),
@@ -351,21 +357,21 @@ function createWorkbookHelper(getSession, queueOp) {
       });
     },
     setFormula(cell, formula, options = {}) {
-      const opts = typeof options === 'string' ? { sheetId: options } : (options || {});
+      const opts = cellOptions(options);
       const normalized = typeof formula === 'string' && !formula.trim().startsWith('=') ? '=' + formula.trim() : formula;
       return queueOp({
         type: 'cell.set',
-        sheetId: resolveSheetId(opts.sheetId),
+        ...cellSheetTarget(opts),
         cell,
         formula: normalized,
         ...(opts.style ? { style: opts.style } : {}),
       });
     },
-    clearCell(cell, sheetId) {
-      return queueOp({ type: 'cell.clear', sheetId: resolveSheetId(sheetId), cell });
+    clearCell(cell, options) {
+      return queueOp({ type: 'cell.clear', ...cellSheetTarget(cellOptions(options)), cell });
     },
-    styleCell(cell, style, sheetId) {
-      return queueOp({ type: 'cell.style', sheetId: resolveSheetId(sheetId), cell, style });
+    styleCell(cell, style, options) {
+      return queueOp({ type: 'cell.style', ...cellSheetTarget(cellOptions(options)), cell, style });
     },
     upsertChart(chart, sheetId) {
       return queueOp({ type: 'chart.upsert', sheetId: resolveSheetId(sheetId), chart });
