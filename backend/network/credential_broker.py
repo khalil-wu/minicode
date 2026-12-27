@@ -1203,9 +1203,14 @@ class CredentialMaskingHttpProxy:
 
 
 def _extract_policy_allowed_hosts(config: Any) -> tuple[str, ...]:
-    """Read allowed hosts from real `ApplicationNetworkPolicy` / `DestinationPolicy` or config fallback."""
+    """Read allowed hosts from real `ApplicationNetworkPolicy` / `DestinationPolicy` or config fallback.
+
+    Applies `None < Allow < Deny` precedence (`codex-rs/network-proxy/src/config.rs:25-33`)
+    so hosts present in `denied_hosts`/`denied_domains`/`domains[h]="deny"` are excluded.
+    """
     net_policy = getattr(config, "application_network_policy", None)
     hosts: list[str] = []
+    denied_hosts: list[str] = []
     if net_policy is not None:
         controller = getattr(net_policy, "controller", None)
         dest_policy = getattr(controller, "destination_policy", None) if controller is not None else None
@@ -1215,27 +1220,49 @@ def _extract_policy_allowed_hosts(config: Any) -> tuple[str, ...]:
             hosts.extend(str(h) for h in net_policy.allowed_hosts if h)
         elif getattr(net_policy, "allowed_domains", None):
             hosts.extend(str(h) for h in net_policy.allowed_domains if h)
+        if dest_policy is not None and getattr(dest_policy, "denied_hosts", None):
+            denied_hosts.extend(str(h) for h in dest_policy.denied_hosts if h)
+        if getattr(net_policy, "denied_hosts", None):
+            denied_hosts.extend(str(h) for h in net_policy.denied_hosts if h)
+        if getattr(net_policy, "denied_domains", None):
+            denied_hosts.extend(str(h) for h in net_policy.denied_domains if h)
 
-    if not hosts:
-        stack = getattr(config, "config_layer_stack", None)
-        requirements = getattr(stack, "requirements", None) if stack is not None else None
-        if requirements is not None:
-            dest_policy = getattr(requirements, "application_network_policy", None)
-            if dest_policy is not None and getattr(dest_policy, "allowed_hosts", None):
-                hosts.extend(str(h) for h in dest_policy.allowed_hosts if h)
-            net_constraints = getattr(requirements, "network_constraints", None)
-            if isinstance(net_constraints, Mapping):
+    stack = getattr(config, "config_layer_stack", None)
+    requirements = getattr(stack, "requirements", None) if stack is not None else None
+    if requirements is not None:
+        dest_policy = getattr(requirements, "application_network_policy", None)
+        if not hosts and dest_policy is not None and getattr(dest_policy, "allowed_hosts", None):
+            hosts.extend(str(h) for h in dest_policy.allowed_hosts if h)
+        if dest_policy is not None and getattr(dest_policy, "denied_hosts", None):
+            denied_hosts.extend(str(h) for h in dest_policy.denied_hosts if h)
+        net_constraints = getattr(requirements, "network_constraints", None)
+        if isinstance(net_constraints, Mapping):
+            if not hosts:
                 raw_allowed = net_constraints.get("allowed_domains")
                 if isinstance(raw_allowed, Sequence) and not isinstance(raw_allowed, (str, bytes)):
                     hosts.extend(str(h) for h in raw_allowed if h)
                 domains_map = net_constraints.get("domains")
                 if isinstance(domains_map, Mapping):
                     hosts.extend(str(k) for k, v in domains_map.items() if str(v).lower() == "allow")
+            raw_denied = net_constraints.get("denied_domains")
+            if isinstance(raw_denied, Sequence) and not isinstance(raw_denied, (str, bytes)):
+                denied_hosts.extend(str(h) for h in raw_denied if h)
+            domains_map = net_constraints.get("domains")
+            if isinstance(domains_map, Mapping):
+                denied_hosts.extend(str(k) for k, v in domains_map.items() if str(v).lower() == "deny")
 
-    return tuple(dict.fromkeys(_normalize_host(h) for h in hosts if _normalize_host(h)))
+    denied_norm = {_normalize_host(h) for h in denied_hosts if _normalize_host(h)}
+    return tuple(
+        dict.fromkeys(
+            norm
+            for h in hosts
+            if (norm := _normalize_host(h)) and norm not in denied_norm
+        )
+    )
 
 
 _CREDENTIAL_PLACEHOLDER_PREFIX = "minicode_cred_"
+# Aligned with codex-rs/network-proxy/src/proxy.rs:609-728.
 _DEFAULT_NO_PROXY_ENTRIES: tuple[str, ...] = (
     "localhost",
     "127.0.0.1",
@@ -1244,6 +1271,33 @@ _DEFAULT_NO_PROXY_ENTRIES: tuple[str, ...] = (
     "172.16.0.0/12",
     "192.168.0.0/16",
 )
+_HTTP_PROXY_ENV_KEYS: tuple[str, ...] = (
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "YARN_HTTP_PROXY",
+    "YARN_HTTPS_PROXY",
+    "npm_config_http_proxy",
+    "npm_config_https_proxy",
+    "npm_config_proxy",
+    "NPM_CONFIG_HTTP_PROXY",
+    "NPM_CONFIG_HTTPS_PROXY",
+    "NPM_CONFIG_PROXY",
+    "BUNDLE_HTTP_PROXY",
+    "BUNDLE_HTTPS_PROXY",
+    "PIP_PROXY",
+    "DOCKER_HTTP_PROXY",
+    "DOCKER_HTTPS_PROXY",
+)
+_WEBSOCKET_PROXY_ENV_KEYS: tuple[str, ...] = (
+    "WS_PROXY",
+    "WSS_PROXY",
+    "ws_proxy",
+    "wss_proxy",
+)
+_ALL_PROXY_ENV_KEYS: tuple[str, ...] = ("ALL_PROXY", "all_proxy")
+_FTP_PROXY_ENV_KEYS: tuple[str, ...] = ("FTP_PROXY", "ftp_proxy")
 _CUSTOM_CA_ENV_KEYS: tuple[str, ...] = (
     "SSL_CERT_FILE",
     "REQUESTS_CA_BUNDLE",
@@ -1261,8 +1315,24 @@ _NO_PROXY_ENV_KEYS: tuple[str, ...] = (
     "no_proxy",
     "NPM_CONFIG_NOPROXY",
     "npm_config_noproxy",
+    "YARN_NO_PROXY",
     "BUNDLE_NO_PROXY",
 )
+
+
+def _validate_proxy_endpoint(url: str, *, allowed_schemes: frozenset[str], label: str) -> str:
+    trimmed = str(url or "").strip()
+    parsed = urlsplit(trimmed)
+    scheme = parsed.scheme.lower()
+    if scheme not in allowed_schemes or not parsed.hostname:
+        raise ValueError(f"Invalid {label} endpoint URL: {url!r}")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"Invalid {label} endpoint port: {url!r}") from exc
+    if port is not None and not (1 <= port <= 65535):
+        raise ValueError(f"Invalid {label} endpoint port: {url!r}")
+    return trimmed
 
 
 def _merge_no_proxy(existing: str) -> str:
@@ -1476,30 +1546,65 @@ def prepare_masked_process_env(
     *,
     broker: CredentialBroker,
     proxy_url: str = "",
+    socks_proxy_url: str = "",
     ca_cert_path: str = "",
     mask_inherited: bool = False,
+    allow_local_binding: bool | None = None,
+    require_proxy: bool = False,
 ) -> dict[str, str]:
-    """Return a child process environment with credentials replaced by dummy placeholders."""
+    """Return a child process environment with credentials replaced by dummy placeholders.
+
+    Propagates managed proxy env vars aligned with
+    `codex-rs/network-proxy/src/proxy.rs:609-880` (`apply_proxy_env_overrides`):
+    - HTTP/HTTPS/WS/WSS/tool proxy keys + lowercase variants -> `proxy_url`
+    - ALL_PROXY/all_proxy/FTP_PROXY/ftp_proxy -> `socks_proxy_url` if set, else `proxy_url`
+    - NO_PROXY keys: `""` when `allow_local_binding is False`, else merged loopback defaults
+    - Fails closed with `ValueError` when `require_proxy=True` and `proxy_url` is missing
+      or when an explicitly supplied proxy endpoint URL is malformed.
+    """
     masked = broker.mask_environment(env)
     if mask_inherited:
         for env_var, dummy in broker.dummy_tokens.items():
             if env_var not in masked and os.environ.get(env_var):
                 masked[env_var] = dummy
+    if require_proxy and not str(proxy_url or "").strip():
+        raise ValueError("Managed credential proxy URL is required but missing")
     if proxy_url:
-        masked["HTTP_PROXY"] = proxy_url
-        masked["HTTPS_PROXY"] = proxy_url
-        masked["http_proxy"] = proxy_url
-        masked["https_proxy"] = proxy_url
-        existing_no_proxy = (
-            masked.get("NO_PROXY")
-            or masked.get("no_proxy")
-            or os.environ.get("NO_PROXY")
-            or os.environ.get("no_proxy")
-            or ""
+        validated_http = _validate_proxy_endpoint(
+            proxy_url,
+            allowed_schemes=frozenset({"http", "https"}),
+            label="HTTP proxy",
         )
-        merged_no_proxy = _merge_no_proxy(existing_no_proxy)
+        validated_all = (
+            _validate_proxy_endpoint(
+                socks_proxy_url,
+                allowed_schemes=frozenset({"socks5", "socks5h", "socks4", "socks4a", "http", "https"}),
+                label="SOCKS proxy",
+            )
+            if socks_proxy_url
+            else validated_http
+        )
+        for key in (*_HTTP_PROXY_ENV_KEYS, *_WEBSOCKET_PROXY_ENV_KEYS):
+            masked[key] = validated_http
+        for key in (*_ALL_PROXY_ENV_KEYS, *_FTP_PROXY_ENV_KEYS):
+            masked[key] = validated_all
+        if allow_local_binding is False:
+            resolved_no_proxy = ""
+        else:
+            existing_no_proxy = (
+                masked.get("NO_PROXY")
+                or masked.get("no_proxy")
+                or os.environ.get("NO_PROXY")
+                or os.environ.get("no_proxy")
+                or ""
+            )
+            resolved_no_proxy = _merge_no_proxy(existing_no_proxy)
         for no_proxy_key in _NO_PROXY_ENV_KEYS:
-            masked[no_proxy_key] = merged_no_proxy
+            masked[no_proxy_key] = resolved_no_proxy
+        masked["ELECTRON_GET_USE_PROXY"] = "true"
+        masked["NODE_USE_ENV_PROXY"] = "1"
+        if allow_local_binding is not None:
+            masked["CODEX_NETWORK_ALLOW_LOCAL_BINDING"] = "1" if allow_local_binding else "0"
         if ca_cert_path:
             for ca_key in _CUSTOM_CA_ENV_KEYS:
                 masked[ca_key] = ca_cert_path

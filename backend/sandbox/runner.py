@@ -1547,6 +1547,11 @@ class SandboxRunner:
             self._windows_launcher_env = {}
             runtime = capability.windows_runtime
             effective_cwd = Path(cwd or self._policy.policy_cwd or Path.cwd()).resolve()
+            if resolved.enforce_managed_network:
+                # Defense in depth matching codex-rs/sandboxing/src/manager.rs:367-373.
+                raise SandboxUnavailableError(
+                    "managed networking requires the elevated Windows sandbox backend"
+                )
             if not permission_profile_supports_windows_restricted_token_sandbox(resolved):
                 raise SandboxUnavailableError(
                     "windows sandbox backend cannot enforce full_disk_write or non-managed permission profile; refusing to run unsandboxed"
@@ -3149,25 +3154,126 @@ def _seatbelt_profile(
                     f'(deny file-write-unlink (require-all (vnode-type DIRECTORY) (regex #"{ancestor_regex}")))'
                 )
 
+    def _parse_bool_flag(network_cfg: Mapping[str, Any], *keys: str) -> bool:
+        """Fail closed (`False`) when conflicting aliases disagree."""
+        bool_values = [
+            network_cfg[k]
+            for k in keys
+            if k in network_cfg and isinstance(network_cfg[k], bool)
+        ]
+        if bool_values:
+            return all(bool_values)
+        return any(bool(network_cfg.get(k)) for k in keys)
+
+    def _has_proxy_config(network_cfg: Mapping[str, Any]) -> bool:
+        """Detect explicit proxy configuration (codex-rs/sandboxing/src/seatbelt.rs:195-210)."""
+        return any(
+            key in network_cfg and network_cfg[key] is not None
+            for key in (
+                "loopbackPorts",
+                "loopback_ports",
+                "proxy_url",
+                "proxyUrl",
+                "socks_url",
+                "socksUrl",
+                "httpProxyPort",
+                "http_proxy_port",
+                "socksProxyPort",
+                "socks_proxy_port",
+            )
+        )
+
+    def _extract_loopback_ports(network_cfg: Mapping[str, Any]) -> list[int]:
+        """Extract valid loopback proxy ports (codex-rs/sandboxing/src/seatbelt.rs:60-110)."""
+        from urllib.parse import urlsplit
+
+        default_ports = {
+            "https": 443,
+            "socks5": 1080,
+            "socks5h": 1080,
+            "socks4": 1080,
+            "socks4a": 1080,
+        }
+        ports: list[int] = []
+        seen: set[int] = set()
+
+        def _add_port(raw_port: Any) -> None:
+            if isinstance(raw_port, bool) or raw_port is None:
+                return
+            try:
+                port = int(raw_port)
+            except (TypeError, ValueError):
+                return
+            if 1 <= port <= 65535 and port not in seen:
+                seen.add(port)
+                ports.append(port)
+
+        for raw_port in (
+            network_cfg.get("loopbackPorts")
+            or network_cfg.get("loopback_ports")
+            or ()
+        ):
+            _add_port(raw_port)
+        for port_key in ("httpProxyPort", "http_proxy_port", "socksProxyPort", "socks_proxy_port"):
+            if port_key in network_cfg:
+                _add_port(network_cfg[port_key])
+        for url_key in ("proxy_url", "proxyUrl", "socks_url", "socksUrl"):
+            raw_url = str(network_cfg.get(url_key) or "").strip()
+            if not raw_url:
+                continue
+            candidate = raw_url if "://" in raw_url else f"http://{raw_url}"
+            try:
+                parsed = urlsplit(candidate)
+                host = (parsed.hostname or "").lower()
+                port = parsed.port
+            except ValueError:
+                continue
+            if host not in {"localhost", "127.0.0.1", "::1"}:
+                continue
+            if port is None:
+                port = default_ports.get(parsed.scheme.lower(), 80)
+            _add_port(port)
+        return ports
+
     def _append_unix_socket_policy(network_cfg: Mapping[str, Any]) -> bool:
         """Emit upstream-aligned AF_UNIX rules (codex-rs/sandboxing/src/seatbelt.rs:265-302)."""
-        if bool(
-            network_cfg.get("dangerouslyAllowAllUnixSockets")
-            or network_cfg.get("dangerously_allow_all_unix_sockets")
+        if _parse_bool_flag(
+            network_cfg,
+            "dangerouslyAllowAllUnixSockets",
+            "dangerously_allow_all_unix_sockets",
+            "allowAllUnixSockets",
+            "allow_all_unix_sockets",
         ):
             rules.append("(allow system-socket (socket-domain AF_UNIX))")
             rules.append("(allow network-bind (local unix-socket))")
             rules.append("(allow network-outbound (remote unix-socket))")
             return True
-        normalized_sockets: list[Path] = []
-        seen_sockets: set[str] = set()
-        for raw_socket in (
+        denied_sockets: set[str] = set()
+        raw_allowed: list[Any] = list(
             network_cfg.get("allowUnixSockets")
             or network_cfg.get("allow_unix_sockets")
             or ()
-        ):
+        )
+        for map_key in ("unix_sockets", "unixSockets"):
+            socket_map = network_cfg.get(map_key)
+            if isinstance(socket_map, Mapping):
+                for sock_path, perm in socket_map.items():
+                    perm_norm = str(perm or "").strip().lower()
+                    if perm_norm == "deny":
+                        raw_str = str(sock_path or "").strip()
+                        if raw_str:
+                            denied_sockets.add(raw_str)
+                            try:
+                                denied_sockets.add(str(Path(raw_str).resolve(strict=False)))
+                            except OSError:
+                                pass
+                    elif perm_norm == "allow":
+                        raw_allowed.append(sock_path)
+        normalized_sockets: list[Path] = []
+        seen_sockets: set[str] = set()
+        for raw_socket in raw_allowed:
             socket_str = str(raw_socket or "").strip()
-            if not socket_str or "\x00" in socket_str:
+            if not socket_str or "\x00" in socket_str or socket_str in denied_sockets:
                 continue
             socket_path = Path(socket_str)
             # codex-rs/sandboxing/src/seatbelt.rs:212-224 ignores relative
@@ -3180,7 +3286,7 @@ def _seatbelt_profile(
             except OSError:
                 pass
             socket_key = str(socket_path)
-            if socket_key in seen_sockets:
+            if socket_key in denied_sockets or socket_key in seen_sockets:
                 continue
             seen_sockets.add(socket_key)
             normalized_sockets.append(socket_path)
@@ -3201,25 +3307,14 @@ def _seatbelt_profile(
     managed_network_cfg = (
         resolved.managed_network if isinstance(resolved.managed_network, Mapping) else {}
     )
-    if resolved.enforce_managed_network:
-        seen_ports: set[int] = set()
-        for raw_port in (
-            managed_network_cfg.get("loopbackPorts")
-            or managed_network_cfg.get("loopback_ports")
-            or ()
-        ):
-            if isinstance(raw_port, bool):
-                continue
-            try:
-                port = int(raw_port)
-            except (TypeError, ValueError):
-                continue
-            if 1 <= port <= 65535 and port not in seen_ports:
-                seen_ports.add(port)
-                rules.append(f'(allow network-outbound (remote ip "localhost:{port}"))')
-        allow_local_binding = bool(
-            managed_network_cfg.get("allowLocalBinding")
-            or managed_network_cfg.get("allow_local_binding")
+    if resolved.enforce_managed_network or (
+        resolved.allow_network and _has_proxy_config(managed_network_cfg)
+    ):
+        seen_ports = _extract_loopback_ports(managed_network_cfg)
+        for port in seen_ports:
+            rules.append(f'(allow network-outbound (remote ip "localhost:{port}"))')
+        allow_local_binding = _parse_bool_flag(
+            managed_network_cfg, "allowLocalBinding", "allow_local_binding"
         )
         if allow_local_binding:
             # codex-rs/sandboxing/src/seatbelt.rs:314-319 allows local binding
