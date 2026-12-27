@@ -1148,7 +1148,7 @@ async def test_app_server_fork_turn_cutoff_isolates_history_tools_and_compaction
     import json
     from unittest.mock import patch
     from backend.agent.context import ContextBuilder
-    from backend.app_server.protocol import INVALID_PARAMS, JsonRpcError
+    from backend.app_server.protocol import INVALID_PARAMS, INVALID_REQUEST, JsonRpcError
     from backend.app_server.service import AppServerService
     from backend.app_server.turn_bridge import ActiveTurn
     from backend.conversations.repository import ConversationRepository
@@ -1236,14 +1236,21 @@ async def test_app_server_fork_turn_cutoff_isolates_history_tools_and_compaction
 
             # Invalid cutoffs must reject without creating forks.
             before_ids = {row.id for row in repo.list_conversations()}
-            for bad in (
-                {"threadId": tid, "lastTurnId": "t1", "beforeTurnId": "t2"},
-                {"threadId": tid, "lastTurnId": "missing-turn"},
-                {"threadId": tid, "beforeTurnId": "missing-turn"},
+            for bad, expected_code, expected_msg in (
+                # codex-rs thread_processor.rs:5475-5479: conflicting cutoffs return invalid_request.
+                (
+                    {"threadId": tid, "lastTurnId": "t1", "beforeTurnId": "t2"},
+                    INVALID_REQUEST,
+                    "`beforeTurnId` cannot be combined with `lastTurnId`",
+                ),
+                ({"threadId": tid, "lastTurnId": "missing-turn"}, INVALID_PARAMS, None),
+                ({"threadId": tid, "beforeTurnId": "missing-turn"}, INVALID_PARAMS, None),
             ):
                 with pytest.raises(JsonRpcError) as err:
                     await service.handle_thread_fork(bad, rpc)
-                assert err.value.code == INVALID_PARAMS
+                assert err.value.code == expected_code
+                if expected_msg is not None:
+                    assert err.value.message == expected_msg
             assert {row.id for row in repo.list_conversations()} == before_ids
 
             # In-progress turn cannot be targeted by lastTurnId.

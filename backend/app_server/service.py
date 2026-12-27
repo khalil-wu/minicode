@@ -1102,6 +1102,11 @@ def _is_thread_spawn_source(thread: Mapping[str, Any]) -> bool:
     return isinstance(sub, Mapping) and isinstance(sub.get("thread_spawn"), Mapping)
 
 
+_DIRECT_INPUT_TO_MULTI_AGENT_V2_SUBAGENT_ERROR = (
+    "direct app-server input is not allowed for multi-agent v2 sub-agents"
+)
+
+
 def _can_accept_direct_input(
     multi_agent_version: str | None,
     *,
@@ -7945,7 +7950,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 raise JsonRpcError(INVALID_PARAMS, "approvalsReviewer must be a non-empty string")
             fork_settings_updates["approvals_reviewer"] = raw_reviewer.strip()
 
-        source = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+        try:
+            source = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+        except ValueError as exc:
+            # codex-rs thread_processor.rs:5081-5086, 5396-5401; matches handle_thread_read.
+            raise JsonRpcError(INVALID_REQUEST, f"invalid thread id: {exc}") from exc
         if source is None or source.ephemeral:
             raise JsonRpcError(INVALID_REQUEST, f"no rollout found for thread id {tid}")
         if raw_pred_mode:
@@ -7970,14 +7979,30 @@ class AppServerService(AppServerExtendedHandlersMixin):
                         "`thread_unload_delay_secs` is too large",
                     )
                 pred_unload_delay_secs = raw_delay
-        if ephemeral and defer_goal:
-            raise JsonRpcError(INVALID_REQUEST, "`deferGoalContinuation` cannot be combined with `ephemeral`")
         paginated = history_mode(source) == "paginated"
         if attach_to_source and not paginated:
-            # codex-rs thread_processor.rs:5459-5464.
+            # codex-rs thread_processor.rs:5470-5474.
             raise JsonRpcError(INVALID_REQUEST, "attachToSource requires a paginated parent")
+        has_last_param = "lastTurnId" in params and params["lastTurnId"] is not None
+        has_before_param = "beforeTurnId" in params and params["beforeTurnId"] is not None
+        last_turn_id = str(params["lastTurnId"]).strip() if has_last_param else ""
+        before_turn_id = str(params["beforeTurnId"]).strip() if has_before_param else ""
+        if has_last_param and not last_turn_id:
+            raise JsonRpcError(INVALID_PARAMS, "lastTurnId cannot be empty")
+        if has_before_param and not before_turn_id:
+            raise JsonRpcError(INVALID_PARAMS, "beforeTurnId cannot be empty")
+        if last_turn_id and before_turn_id:
+            # codex-rs thread_processor.rs:5475-5479.
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                "`beforeTurnId` cannot be combined with `lastTurnId`",
+            )
+        if ephemeral and defer_goal:
+            # codex-rs thread_processor.rs:5480-5484.
+            raise JsonRpcError(INVALID_REQUEST, "`deferGoalContinuation` cannot be combined with `ephemeral`")
         if paginated and not exclude_turns:
             if ephemeral:
+                # codex-rs thread_processor.rs:5485-5489.
                 raise JsonRpcError(INVALID_REQUEST, "ephemeral paginated thread/fork requires `excludeTurns: true`")
             await self._notify_full_history(session)
 
@@ -8006,17 +8031,6 @@ class AppServerService(AppServerExtendedHandlersMixin):
             fork_settings_updates["active_permission_profile"] = permissions_override
         elif has_sandbox_param:
             fork_settings_updates["active_permission_profile"] = None
-
-        has_last_param = "lastTurnId" in params and params["lastTurnId"] is not None
-        has_before_param = "beforeTurnId" in params and params["beforeTurnId"] is not None
-        last_turn_id = str(params["lastTurnId"]).strip() if has_last_param else ""
-        before_turn_id = str(params["beforeTurnId"]).strip() if has_before_param else ""
-        if has_last_param and not last_turn_id:
-            raise JsonRpcError(INVALID_PARAMS, "lastTurnId cannot be empty")
-        if has_before_param and not before_turn_id:
-            raise JsonRpcError(INVALID_PARAMS, "beforeTurnId cannot be empty")
-        if last_turn_id and before_turn_id:
-            raise JsonRpcError(INVALID_PARAMS, "Cannot specify both lastTurnId and beforeTurnId")
 
         raw_cwd = str(params.get("cwd") or "").strip()
         effective_cwd = Path(
@@ -8450,6 +8464,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
             if bool(getattr(record, "archived", False)):
                 raise JsonRpcError(INVALID_REQUEST, f"Thread is archived: {tid}")
+            # codex-rs thread_processor.rs:2274-2285.
+            self._ensure_direct_input_allowed(tid, record)
             if bool(getattr(record, "ephemeral", False)):
                 raise JsonRpcError(INVALID_REQUEST, "ephemeral threads do not support thread/revert")
             if history_mode(record) != "paginated":
@@ -9095,6 +9111,21 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if active_turn_ids and cached.get("type") in {"idle", "notLoaded"}:
             return {"type": "active", "activeFlags": []}
         return cached
+
+    def _ensure_direct_input_allowed(self, tid: str, record: Any) -> None:
+        """Mirror ``codex-rs/app-server/src/request_processors/thread_input.rs:23-36``."""
+        if session_source_kind(record) != "subAgentThreadSpawn":
+            return
+        owner = self._thread_runtimes.get((self._store_id(), tid))
+        mav = (
+            self._resolve_thread_multi_agent_version(tid, owner)
+            or self._extract_explicit_multi_agent_version(record)
+        )
+        if not _can_accept_direct_input(mav, is_thread_spawn=True):
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                _DIRECT_INPUT_TO_MULTI_AGENT_V2_SUBAGENT_ERROR,
+            )
 
     def _resolve_thread_multi_agent_version(self, tid: str, owner: Any = None) -> str | None:
         raw = getattr(owner, "multi_agent_version", None) if owner is not None else None
