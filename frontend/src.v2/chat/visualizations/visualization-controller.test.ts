@@ -1033,4 +1033,100 @@ describe("dashboard callback wiring (upstream 881902 parity)", () => {
     f.finished.resolve();
     await running;
   });
+
+  it("routes __codex_dashboard_copy_image__ through desktop.copyDashboardChart with guest identity and falls back in browser mode", async () => {
+    const docState = { dashboardVisible: true, dashboardAnnotateMode: false };
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const makePngBlob = () => {
+      const blob = new Blob([pngBytes], { type: "image/png" });
+      if (typeof blob.arrayBuffer !== "function") {
+        Object.defineProperty(blob, "arrayBuffer", { value: async () => pngBytes.buffer.slice(0) });
+      }
+      return blob;
+    };
+    const write = vi.fn(async () => undefined);
+    const prevClipboard = navigator.clipboard;
+    const prevClipboardItem = (globalThis as { ClipboardItem?: unknown }).ClipboardItem;
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { write } });
+    (globalThis as { ClipboardItem?: unknown }).ClipboardItem = class {
+      constructor(public items: Record<string, Blob>) {}
+    };
+
+    try {
+      // 1. Native desktop mode: uses desktop.copyDashboardChart(identity, bytes), does not call navigator.clipboard.write
+      const nativeCopy = vi.fn(async () => true);
+      const notifyImageCopied = vi.fn();
+      const f = fixture();
+      f.options.desktop.copyDashboardChart = nativeCopy;
+      f.controller.update({
+        ...f.options,
+        dashboardDocumentState: () => docState,
+        notifyImageCopied,
+      });
+      const running = f.controller.start();
+      await flush();
+      await f.measured();
+      f.ready.resolve();
+      await flush();
+
+      const handlers = f.handlers();
+      const capability = extractCapability(f.api);
+      const prepared = vi.mocked(f.options.desktop.prepare).mock.calls[0]![0];
+      const callCopy = () => handlers.callTool.call(
+        { signal: new AbortController().signal },
+        "__codex_dashboard_copy_image__",
+        { capability, blob: makePngBlob() },
+      );
+
+      await expect(callCopy()).resolves.toEqual({ structuredContent: { copied: true }, content: [] });
+      expect(nativeCopy).toHaveBeenCalledTimes(1);
+      expect(nativeCopy).toHaveBeenCalledWith(
+        { sandboxId: prepared.sandboxId, initId: prepared.initId },
+        expect.any(Uint8Array),
+      );
+      expect(Array.from(nativeCopy.mock.calls[0]![1]!)).toEqual(Array.from(pngBytes));
+      expect(notifyImageCopied).toHaveBeenCalledTimes(1);
+      expect(write).not.toHaveBeenCalled();
+
+      // Returning false fails closed without calling notifyImageCopied or navigator.clipboard.write
+      nativeCopy.mockResolvedValueOnce(false);
+      await expect(callCopy()).rejects.toThrow("Inline visualizations cannot call tools");
+      expect(notifyImageCopied).toHaveBeenCalledTimes(1);
+      expect(write).not.toHaveBeenCalled();
+
+      f.finished.resolve();
+      await running;
+
+      // 2. Browser mode (no desktop.copyDashboardChart): falls back to gesture-gated navigator.clipboard.write
+      const fBrowser = fixture();
+      (fBrowser.options.desktop.consumeUserGesture as ReturnType<typeof vi.fn>).mockResolvedValue(true);
+      const browserNotify = vi.fn();
+      fBrowser.controller.update({
+        ...fBrowser.options,
+        dashboardDocumentState: () => docState,
+        notifyImageCopied: browserNotify,
+      });
+      const runningBrowser = fBrowser.controller.start();
+      await flush();
+      await fBrowser.measured();
+      fBrowser.ready.resolve();
+      await flush();
+
+      const browserCapability = extractCapability(fBrowser.api);
+      await expect(fBrowser.handlers().callTool.call(
+        { signal: new AbortController().signal },
+        "__codex_dashboard_copy_image__",
+        { capability: browserCapability, blob: makePngBlob() },
+      )).resolves.toEqual({ structuredContent: { copied: true }, content: [] });
+      expect(fBrowser.options.desktop.consumeUserGesture).toHaveBeenCalledTimes(1);
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(browserNotify).toHaveBeenCalledTimes(1);
+
+      fBrowser.finished.resolve();
+      await runningBrowser;
+    } finally {
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: prevClipboard });
+      (globalThis as { ClipboardItem?: unknown }).ClipboardItem = prevClipboardItem;
+    }
+  });
 });

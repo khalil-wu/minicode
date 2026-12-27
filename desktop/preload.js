@@ -367,6 +367,7 @@ const runtimeConfig = {
       setPermissionDeclarations: (id, declarations) => ipcRenderer.invoke("minicode:mcpApp:setPermissionDeclarations", id, declarations),
       setAnnotationState: (id, state) => ipcRenderer.invoke("minicode:mcpApp:setAnnotationState", id, state),
       getDiagnostics: id => ipcRenderer.invoke("minicode:mcpApp:getDiagnostics", id),
+      copyDashboardChart: (identity, bytes) => ipcRenderer.invoke("minicode:mcpApp:copyDashboardChart", identity, bytes),
       onAnnotationEvent: callback => {
         const listener = (_event, payload) => callback(payload);
         ipcRenderer.on("minicode:mcpApp:annotationEvent", listener);

@@ -3308,6 +3308,8 @@ app.whenReady().then(async () => {
     session,
     ipcMain,
     logger: appendDesktopLog,
+    clipboard,
+    nativeImage,
     userDataDir: app.getPath("userData"),
     getManagedBlockedHosts: () => readManagedBlockedHosts(),
   });

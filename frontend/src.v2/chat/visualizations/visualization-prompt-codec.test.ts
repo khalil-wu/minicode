@@ -241,6 +241,9 @@ describe("FE8-10: OrdinaryVisualizationProvider external link confirmation and f
         },
         visualizationSandbox: {
           registration: vi.fn(async () => ({ messagePorts: true, ordinaryVisualization: true })),
+          prepare: vi.fn(() => new Promise(() => {})),
+          release: vi.fn(async () => {}),
+          consumeUserGesture: vi.fn(async () => false),
         },
       } as never,
     };

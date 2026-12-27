@@ -246,6 +246,12 @@ function visualizationScopeHash(value) {
   return hash.toString(16).padStart(16, "0").slice(0, 16);
 }
 
+// Upstream app.asar:.vite/build/early-bootstrap-601-123723b3f74b8be0.js @3307526
+const MAX_DASHBOARD_CHART_BYTES = 0x1000000;
+const MAX_DASHBOARD_CHART_DIMENSION = 8192;
+const MAX_DASHBOARD_CHART_PIXELS = 0x1000000;
+const PNG_IHDR_HEADER_HEX = "89504e470d0a1a0a0000000d49484452";
+
 /** One registered guest attachment chain owns both kinds, as in native main. */
 function createSandboxServices({
   session,
@@ -254,6 +260,7 @@ function createSandboxServices({
   clock = () => performance.now(),
   Menu = null,
   clipboard = null,
+  nativeImage = null,
   userDataDir = "",
   getManagedBlockedHosts = null,
 }) {
@@ -758,6 +765,72 @@ function createSandboxServices({
     userActivations.delete(bound.guest);
     return activation !== undefined && activation.sandboxId === sandboxId
       && activation.initId === initId && clock() - activation.at <= 5000;
+  }
+
+  /** Upstream app.asar:.vite/build/early-bootstrap-601-123723b3f74b8be0.js @3307526 */
+  function copyDashboardChart(ownerId, identity, bytes) {
+    if (!identity || typeof identity !== "object") return false;
+    const { sandboxId, initId } = identity;
+    if (![sandboxId, initId].every(value => typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value))) {
+      return false;
+    }
+    const bound = [...guests.values()].find(entry => entry.surface.kind === "visualization"
+      && entry.owner.id === ownerId && entry.surface.sandboxId === sandboxId && entry.surface.initId === initId);
+    if (!bound || !surfaces.has(bound.surface.id)) return false;
+    if (bound.owner.isDestroyed?.() || bound.guest.isDestroyed?.()) return false;
+    let surfaceUrl;
+    try { surfaceUrl = new URL(bound.surface.src); } catch { return false; }
+    if (surfaceUrl.protocol !== `${VISUALIZATION_SCHEME}:`
+      || !/^codex-inline-visualization-[0-9a-f]{16}$/.test(surfaceUrl.hostname)) {
+      return false;
+    }
+    const currentUrl = typeof bound.guest.getURL === "function" ? bound.guest.getURL() : "";
+    if (currentUrl) {
+      try {
+        if (new URL(currentUrl).origin !== bound.surface.origin) return false;
+      } catch {
+        return false;
+      }
+    }
+    if (!consumeUserGesture(ownerId, { sandboxId, initId })) return false;
+    const isUint8Array = bytes instanceof Uint8Array
+      || (ArrayBuffer.isView(bytes) && Object.prototype.toString.call(bytes) === "[object Uint8Array]");
+    if (!isUint8Array || bytes.byteLength < 24 || bytes.byteLength > MAX_DASHBOARD_CHART_BYTES) {
+      return false;
+    }
+    const buffer = Buffer.from(bytes);
+    if (buffer.length < 24 || buffer.toString("hex", 0, 16) !== PNG_IHDR_HEADER_HEX) return false;
+    const width = buffer.readUInt32BE(16);
+    const height = buffer.readUInt32BE(20);
+    if (!width || !height || width > MAX_DASHBOARD_CHART_DIMENSION || height > MAX_DASHBOARD_CHART_DIMENSION
+      || width * height > MAX_DASHBOARD_CHART_PIXELS) {
+      return false;
+    }
+    let electronNativeImage = nativeImage;
+    let electronClipboard = clipboard;
+    if (!electronNativeImage || !electronClipboard) {
+      try {
+        const electron = require("electron");
+        electronNativeImage = electronNativeImage || electron.nativeImage;
+        electronClipboard = electronClipboard || electron.clipboard;
+      } catch {
+        // Non-Electron unit test context
+      }
+    }
+    if (!electronNativeImage || typeof electronNativeImage.createFromBuffer !== "function"
+      || !electronClipboard || typeof electronClipboard.writeImage !== "function") {
+      return false;
+    }
+    try {
+      const image = electronNativeImage.createFromBuffer(buffer);
+      if (!image || typeof image.isEmpty !== "function" || image.isEmpty()) return false;
+      const size = typeof image.getSize === "function" ? image.getSize() : null;
+      if (!size || size.width !== width || size.height !== height) return false;
+      electronClipboard.writeImage(image);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   function attachOwner(owner) {
@@ -1292,6 +1365,7 @@ function createSandboxServices({
       setPermissionDeclarations: setMcpPermissionDeclarations,
       setAnnotationState: setMcpAnnotationState,
       getDiagnostics: getSurfaceDiagnostics,
+      copyDashboardChart,
     },
     visualizations: {
       prepare: prepareVisualization,

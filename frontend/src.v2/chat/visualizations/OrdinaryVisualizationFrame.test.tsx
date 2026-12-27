@@ -214,4 +214,76 @@ describe("OrdinaryVisualizationSurface & OrdinaryVisualizationFrame dashboard wi
     expect(recordPainted).toHaveBeenCalledTimes(1);
     expect(overridePainted).toHaveBeenCalledTimes(1);
   });
+
+  it("wires mcpAppSandbox.copyDashboardChart onto runtime.sandbox when provided and omits it in browser mode", async () => {
+    const prevRuntime = window.__MINICODE_RUNTIME__;
+    const copyCalls: Array<{ receiver: unknown; identity: { sandboxId: string; initId: string }; bytes: Uint8Array }> = [];
+    const mcpAppSandbox = {
+      prepare: vi.fn(),
+      release: vi.fn(),
+      clearData: vi.fn(),
+      copyDashboardChart: vi.fn(async function (this: unknown, identity: { sandboxId: string; initId: string }, bytes: Uint8Array) {
+        copyCalls.push({ receiver: this, identity, bytes });
+        return true;
+      }),
+    };
+    const setRuntime = (withCopy: boolean) => {
+      window.__MINICODE_RUNTIME__ = {
+        desktop: {
+          platformInfo: { platform: "darwin" },
+          openExternal: vi.fn(async () => true),
+          saveFile: vi.fn(async () => {}),
+          windowControls: {
+            getState: vi.fn(async () => ({ isMaximized: false, isFullScreen: false, zoomFactor: 1 })),
+            onStateChanged: vi.fn(() => () => {}),
+          },
+          visualizationSandbox: {
+            registration: vi.fn(async () => ({ messagePorts: true, ordinaryVisualization: true })),
+            prepare: vi.fn(() => new Promise(() => {})),
+            release: vi.fn(async () => {}),
+            consumeUserGesture: vi.fn(async () => false),
+          },
+          ...(withCopy ? { mcpAppSandbox } : {}),
+        } as never,
+      };
+    };
+
+    try {
+      setRuntime(true);
+      let captured: ReturnType<typeof useOrdinaryVisualizationSurface> = null;
+      function Probe() {
+        captured = useOrdinaryVisualizationSurface();
+        return null;
+      }
+      const view = render(
+        <OrdinaryVisualizationProvider>
+          <OrdinaryVisualizationSurface id="copy-probe" threadId="t1" active>
+            <Probe />
+          </OrdinaryVisualizationSurface>
+        </OrdinaryVisualizationProvider>,
+      );
+      await act(async () => { await flush(); });
+      expect(typeof captured?.sandbox?.copyDashboardChart).toBe("function");
+      const sample = new Uint8Array([1, 2, 3]);
+      await expect(captured!.sandbox!.copyDashboardChart!({ sandboxId: "sb-1", initId: "init-1" }, sample)).resolves.toBe(true);
+      expect(copyCalls).toEqual([{ receiver: mcpAppSandbox, identity: { sandboxId: "sb-1", initId: "init-1" }, bytes: sample }]);
+      view.unmount();
+
+      setRuntime(false);
+      captured = null;
+      const browserView = render(
+        <OrdinaryVisualizationProvider>
+          <OrdinaryVisualizationSurface id="copy-probe-browser" threadId="t1" active>
+            <Probe />
+          </OrdinaryVisualizationSurface>
+        </OrdinaryVisualizationProvider>,
+      );
+      await act(async () => { await flush(); });
+      expect(captured?.sandbox).not.toBeNull();
+      expect(captured?.sandbox?.copyDashboardChart).toBeUndefined();
+      browserView.unmount();
+    } finally {
+      window.__MINICODE_RUNTIME__ = prevRuntime;
+    }
+  });
 });

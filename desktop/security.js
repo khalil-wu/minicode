@@ -324,6 +324,7 @@ const IPC_CAPABILITIES = new Set([
   "minicode:embeddedBrowser:setPermissionPromptMode", "minicode:embeddedBrowser:respondPermission",
   "minicode:mcpApp:prepare", "minicode:mcpApp:release", "minicode:mcpApp:clearData",
   "minicode:mcpApp:setPermissionDeclarations", "minicode:mcpApp:setAnnotationState", "minicode:mcpApp:getDiagnostics",
+  "minicode:mcpApp:copyDashboardChart",
   "minicode:visualization:registration", "minicode:visualization:prepare",
   "minicode:visualization:release", "minicode:visualization:consume-user-gesture",
   "minicode:visualization:getDiagnostics", "minicode:visualization:setNetworkPolicy",
