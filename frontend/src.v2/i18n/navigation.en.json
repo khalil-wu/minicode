@@ -92,7 +92,7 @@
   "没有符合筛选条件的聊天。": "No chats match these filters.",
   "显示更多聊天": "Show more chats",
   "已选聊天：{count} · 子智能体：{subagents}": "Selected chats: {count} · Subagents: {subagents}",
-  "正在删除聊天…": "Deleting chats…",
+  "正在删除聊天": "Deleting chats",
   "为新聊天配置权限、网络访问和智能体回复。": "Configure permissions, web access, and agent responses for new chats.",
   "审批策略": "Approval policy",
   "选择 MiniCode 何时请求批准": "Choose when MiniCode asks for approval",

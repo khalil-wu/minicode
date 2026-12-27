@@ -227,13 +227,13 @@ describe("ToastContainer", () => {
 
     let pendingId: string | null = null;
     act(() => {
-      pendingId = pushToast("正在删除聊天…", "info", 0, undefined, { loading: true, dismissible: false });
+      pendingId = pushToast("正在删除聊天", "info", 0, undefined, { loading: true, dismissible: false });
       pushToast("普通提示", "info", 0);
     });
     expect(pendingId).toBeTruthy();
 
     const cards = screen.getAllByRole("status");
-    const pendingCard = cards.find((card) => card.textContent?.includes("正在删除聊天…"))!;
+    const pendingCard = cards.find((card) => card.textContent?.includes("正在删除聊天"))!;
     const ordinaryCard = cards.find((card) => card.textContent?.includes("普通提示"))!;
     expect(pendingCard.getAttribute("data-loading")).toBe("true");
     expect(pendingCard.querySelector("[data-loading-indicator] svg")).toBeTruthy();
@@ -250,13 +250,13 @@ describe("ToastContainer", () => {
       pushToast("Extra-2", "info", 0);
       pushToast("Extra-3", "info", 0);
     });
-    expect(screen.getByText("正在删除聊天…")).toBeTruthy();
+    expect(screen.getByText("正在删除聊天")).toBeTruthy();
 
     // Replacing by the same id clears loading state, restores dismiss button, and arms auto-dismiss.
     act(() => {
       pushToast("已释放聊天存储空间：1.2 KB", "success", undefined, undefined, { id: pendingId! });
     });
-    expect(screen.queryByText("正在删除聊天…")).toBeNull();
+    expect(screen.queryByText("正在删除聊天")).toBeNull();
     const settledCard = screen.getByText("已释放聊天存储空间：1.2 KB").closest(".toast-card")!;
     expect(settledCard.getAttribute("data-loading")).toBeNull();
     expect(settledCard.querySelector("[data-loading-indicator]")).toBeNull();

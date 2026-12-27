@@ -216,7 +216,7 @@ export function StorageTab({ active = true }: { active?: boolean }) {
     const targetIds = targets.map(chat => chat.id);
     setBusy(true);
     setReview(null);
-    const pendingToast = pushToast(t("正在删除聊天…"), "info", 0, undefined, { loading: true, dismissible: false });
+    const pendingToast = pushToast(t("正在删除聊天"), "info", 0, undefined, { loading: true, dismissible: false });
     let settled = false;
     try {
       const beforeCleanup = await measureCleanupBytes(sessionId, targetIds);

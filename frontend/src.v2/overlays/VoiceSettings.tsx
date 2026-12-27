@@ -342,7 +342,7 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
 
   return <><div className="voice-settings-page">
     <section className="settings-group"><h3 className="settings-group-title">{tr("常规")}</h3><div className="settings-card">
-      <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{tr("麦克风")}</div><div className="settings-row-description">{tr(microphoneSupported ? "用于语音聊天和听写" : "当前设备不支持选择麦克风。")}</div></div>
+      <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{tr("麦克风")}</div><div className="settings-row-description">{tr(microphoneSupported ? "用于语音聊天和听写" : "此设备不支持选择麦克风。")}</div></div>
         <div className="settings-row-control voice-settings-device"><SelectMenu ariaLabel={tr("麦克风设备")} className="settings-select" popoverClassName="voice-settings-device-popover" align="end" menuWidth={240} value={settings.microphoneId} selectedLabel={microphoneLabel} selectedDescription={microphoneDescription} optionDescriptions={defaultMicrophoneName ? { "": defaultMicrophoneName } : undefined} disabled={!microphoneSupported || !active} onValueChange={value => update({ microphoneId: value })}
           onOpen={active ? () => void requestMicrophoneAccess() : undefined}
           status={microphoneLoading ? <div className="voice-microphone-message voice-microphone-loading" role="status"><span className="settings-refresh-spinner"><SettingsSourceIcon icon="spinner" size={12} /></span>{tr("正在加载麦克风")}</div>
@@ -626,7 +626,7 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
             <button type="button" className="settings-icon-button" aria-pressed={playback?.id === record.id} aria-busy={playback?.id === record.id && playback.loading}
               aria-label={locale === "en-US" ? `${playback?.id === record.id ? "Stop playing" : "Play"} recording from ${recordingTimestamp(record)}` : `${playback?.id === record.id ? "停止播放" : "播放"} ${recordingTimestamp(record)} 的录音`}
               disabled={!active} onClick={() => void playRecording(record)}>{playback?.id === record.id ? <Square size={16} /> : <Play size={16} />}</button>
-            {record.text && <button type="button" className="settings-icon-button" aria-label={tr("复制转录文字")} title={tr("复制转录文字")} disabled={busy !== null} onClick={() => void runAction(record, "copy")}><Copy size={16} /></button>}
+            {record.text && <button type="button" className="settings-icon-button" aria-label={tr("复制听写文本")} title={tr("复制听写文本")} disabled={busy !== null} onClick={() => void runAction(record, "copy")}><Copy size={16} /></button>}
             {!record.text && settings.speechEnabled && service?.can_attempt && <button type="button" className="settings-action-button" aria-label={tr("重新转录")} aria-busy={busy === record.id} disabled={busy !== null} onClick={() => void runAction(record, "retry")}>{busy === record.id && <span className="settings-refresh-spinner" role="status" aria-label={tr("正在处理录音")}><SettingsSourceIcon icon="spinner" size={12} /></span>}{tr("重试")}</button>}
             <button type="button" className="settings-icon-button" aria-label={tr("录音操作")} disabled={busy !== null} onClick={event => setMenu({ record, anchor: event.currentTarget })}><MoreHorizontal size={16} /></button>
           </div>

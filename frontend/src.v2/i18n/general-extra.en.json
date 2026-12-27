@@ -79,7 +79,7 @@
   "这将丢弃所有自定义快捷键并恢复默认设置。": "This will discard all custom shortcuts and restore the defaults",
   "重置全部": "Reset all",
   "选择何时在关闭窗口前提醒；关闭按钮仅在始终确认时提醒。": "Choose when to warn before closing. The close button warns only with Always.",
-  "没有已归档聊天": "No archived chats",
+  "暂无已归档的聊天": "No archived chats",
   "从会话菜单归档的聊天会显示在这里。": "Chats archived from the conversation menu appear here.",
   "MiniCode 存储空间": "MiniCode storage",
   "已释放聊天存储空间：{size}": "Chat storage freed: {size}",

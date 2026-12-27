@@ -254,7 +254,7 @@ it("closes on confirmed deletion, keeps the real snapshot contract, and reports 
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.getByRole("button", { name: "清理旧聊天" })).toHaveProperty("disabled", true);
   expect(command.mock.calls[0][0]).toMatchObject({ type: "conversation.delete", conversation_id: "Archived parent", storage_review: { revision: 7 }, client_resource_cleanup: false });
-  expect(toast.push).toHaveBeenCalledWith("正在删除聊天…", "info", 0, undefined, { loading: true, dismissible: false });
+  expect(toast.push).toHaveBeenCalledWith("正在删除聊天", "info", 0, undefined, { loading: true, dismissible: false });
   await act(async () => finish({ type: "command.result", level: "warning", data: { deleted: false, reason: "storage_review_changed" } }));
   await waitFor(() => expect(screen.getByRole("button", { name: "清理旧聊天" })).toHaveProperty("disabled", false));
   expect(toast.dismiss).not.toHaveBeenCalled();
@@ -539,7 +539,7 @@ it("FE-STORAGE-CLEANUP-PENDING-NOTICE: keeps non-dismissible loading toast alive
   fireEvent.click(within(screen.getByRole("dialog", { name: "删除选中的聊天？" })).getByRole("button", { name: "删除" }));
 
   await waitFor(() => {
-    expect(toast.push).toHaveBeenCalledWith("正在删除聊天…", "info", 0, undefined, { loading: true, dismissible: false });
+    expect(toast.push).toHaveBeenCalledWith("正在删除聊天", "info", 0, undefined, { loading: true, dismissible: false });
   });
   expect(screen.getByRole("button", { name: "清理旧聊天" })).toHaveProperty("disabled", true);
   expect(toast.dismiss).not.toHaveBeenCalled();

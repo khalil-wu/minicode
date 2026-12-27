@@ -125,7 +125,7 @@ it("copies only the selected transcript and deletes only its saved ID", async ()
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
   render(<VoiceSettings />); await screen.findByText("saved transcript");
   expect(screen.queryByRole("button", { name: "重新转录" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "复制转录文字" }));
+  fireEvent.click(screen.getByRole("button", { name: "复制听写文本" }));
   await waitFor(() => expect(writeText).toHaveBeenCalledWith("saved transcript"));
   await waitFor(() => expect((screen.getByRole("button", { name: "录音操作" }) as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(screen.getByRole("button", { name: "录音操作" }));
@@ -146,7 +146,7 @@ it("shows the actual audio-only recording status and keeps retries unavailable w
   expect(screen.getByText("录音已中断")).toBeTruthy();
   expect(screen.getByText("录音已保存")).toBeTruthy();
   expect(screen.getByText("interrupted provider request")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "复制转录文字" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "复制听写文本" })).toBeNull();
   expect(screen.queryByRole("button", { name: "重新转录" })).toBeNull();
 });
 
@@ -265,7 +265,7 @@ it("disables microphone selection when the actual device API is unavailable", ()
   render(<VoiceSettings />);
   const trigger = screen.getByRole("button", { name: "麦克风设备，当前：系统默认" });
   expect(trigger).toHaveProperty("disabled", true);
-  expect(screen.getByText("当前设备不支持选择麦克风。")).toBeTruthy();
+  expect(screen.getByText("此设备不支持选择麦克风。")).toBeTruthy();
   fireEvent.click(trigger);
   expect(screen.queryByRole("listbox")).toBeNull();
 });

@@ -686,7 +686,7 @@
   "连接后端后可读取完整归档对话。": "Connect to the backend to read complete archived chats.",
   "删除已归档任务": "Delete archived task",
   "搜索标题或项目…": "Search title or project…",
-  "归档项目": "Archived project",
+  "按项目筛选已归档的聊天": "Filter archived chats by project",
   "全部项目": "All projects",
   "最后活动自": "Last active from",
   "归档最后活动开始日期": "Archived activity start date",
