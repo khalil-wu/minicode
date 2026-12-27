@@ -2712,4 +2712,22 @@ describe("Source ordinary Diff annotations", () => {
     }
   });
 
+  it("aligns .mc-diff-file-section-heading min-height to 40px (--codex-diff-header-height)", () => {
+    const { readFileSync } = require("node:fs") as typeof import("node:fs");
+    const { resolve } = require("node:path") as typeof import("node:path");
+    const diffCss = readFileSync(resolve(__dirname, "./DiffPanel.css"), "utf8");
+    const styleEl = document.createElement("style");
+    styleEl.textContent = diffCss;
+    document.head.appendChild(styleEl);
+    const heading = document.createElement("div");
+    heading.className = "mc-diff-file-section-heading";
+    document.body.appendChild(heading);
+    try {
+      expect(getComputedStyle(heading).minHeight).toBe("40px");
+    } finally {
+      heading.remove();
+      styleEl.remove();
+    }
+  });
+
 });

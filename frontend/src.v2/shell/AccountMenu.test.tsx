@@ -158,3 +158,37 @@ it("applies upstream opaque surface, light/dark menu ring, and browser icon opac
     styleEl.remove();
   }
 });
+
+it("applies outer .5px ring in light mode and inset .5px ring in dark mode to .mc-rail-explore-menu", () => {
+  const { readFileSync } = require("node:fs") as typeof import("node:fs");
+  const { resolve } = require("node:path") as typeof import("node:path");
+  const shellMenusCss = readFileSync(resolve(__dirname, "./ShellMenus.css"), "utf8");
+  const accountCss = readFileSync(resolve(__dirname, "./AccountMenu.css"), "utf8");
+  const styleEl = document.createElement("style");
+  // Include base .context-menu-surface rule from ui-polish.css to verify override specificity.
+  styleEl.textContent = `
+    .context-menu-surface {
+      box-shadow: var(--codex-model-picker-overlay-shadow);
+    }
+    ${shellMenusCss}
+    ${accountCss}
+  `;
+  document.head.appendChild(styleEl);
+  const exploreMenu = document.createElement("div");
+  exploreMenu.className = "context-menu-surface mc-rail-explore-menu";
+  exploreMenu.setAttribute("role", "menu");
+  document.body.appendChild(exploreMenu);
+  try {
+    document.documentElement.removeAttribute("data-theme");
+    expect(getComputedStyle(exploreMenu).boxShadow).toBe("0 0 0 .5px var(--codex-border-default), 0 8px 16px -4px #0000001f");
+    expect(getComputedStyle(exploreMenu).getPropertyValue("--menu-shadow").trim()).toBe("0 0 0 .5px var(--codex-border-default),0 8px 16px -4px #0000001f");
+
+    document.documentElement.setAttribute("data-theme", "dark");
+    expect(getComputedStyle(exploreMenu).boxShadow).toBe("inset 0 0 0 .5px var(--codex-border-default), 0 8px 16px -4px #0000001f");
+    expect(getComputedStyle(exploreMenu).getPropertyValue("--menu-shadow").trim()).toBe("inset 0 0 0 .5px var(--codex-border-default),0 8px 16px -4px #0000001f");
+  } finally {
+    document.documentElement.removeAttribute("data-theme");
+    exploreMenu.remove();
+    styleEl.remove();
+  }
+});
