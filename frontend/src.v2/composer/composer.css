@@ -1250,10 +1250,10 @@
 
 :root #root .composer-send-btn {
   flex: 0 0 auto;
-  width: 26px !important;
-  height: 26px !important;
-  min-width: 26px !important;
-  min-height: 26px !important;
+  width: 28px !important;
+  height: 28px !important;
+  min-width: 28px !important;
+  min-height: 28px !important;
   padding: 0 !important;
   border-radius: 50% !important;
   background: var(--text-primary) !important;
@@ -1336,7 +1336,7 @@
   background: light-dark(rgba(26, 28, 31, 0.055), rgba(255, 255, 255, 0.08)) !important;
 }
 
-@container composer (max-width: 460px) {
+@container composer (max-width: 480px) {
   #root .composer-permission-btn {
     width: 26px;
     min-width: 26px;
@@ -1631,11 +1631,11 @@ html[data-reduced-motion="true"] :is(.composer-model-menu, .composer-model-menu 
 .composer-model-menu-footer { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border-subtle); text-align: center; }
 
 #root .composer-permission-btn[data-warning="true"] {
-  color: light-dark(#c25525, #fb923c) !important;
+  color: var(--color-text-warning) !important;
   background: transparent !important;
 }
 #root .composer-permission-btn[data-warning="true"]:is(:hover, [aria-expanded="true"]):not(:disabled) {
-  color: light-dark(#c25525, #fb923c) !important;
+  color: var(--color-text-warning) !important;
   background: light-dark(rgba(26, 28, 31, 0.055), rgba(255, 255, 255, 0.08)) !important;
 }
 .mc-dropdown-menu.composer-picker-menu.composer-permission-menu {
@@ -1676,6 +1676,7 @@ html[data-reduced-motion="true"] :is(.composer-model-menu, .composer-model-menu 
 .composer-permission-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 6px 8px; color: var(--text-muted); font-size: var(--text-xs); }
 .composer-permission-heading button, .composer-full-access-details button { flex-shrink: 0; padding: 0; background: transparent; border: 0; color: var(--state-info); font: inherit; cursor: pointer; }
 .composer-permission-heading button { color: var(--text-muted); text-decoration: underline; text-underline-offset: 2px; }
+.composer-permission-heading button:hover { color: var(--codex-text-foreground-tertiary, var(--text-secondary)); }
 .composer-picker-menu .composer-menu-choice {
   display: grid;
   column-gap: 8px;
