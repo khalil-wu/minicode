@@ -1286,8 +1286,20 @@ class MCPServerManager:
 
                 for servers in server_maps:
                     for server_index, (name, raw_config) in enumerate(servers.items()):
-                        plugin_settings = config_stack.effective_config().get("plugins", {}).get(plugin_id, {})
-                        policy_override = plugin_settings.get("mcp_servers", {}).get(name, {})
+                        plugins_cfg = config_stack.effective_config().get("plugins")
+                        plugin_settings = plugins_cfg.get(plugin_id) if isinstance(plugins_cfg, Mapping) else None
+                        plugin_mcp_overrides = (
+                            plugin_settings.get("mcp_servers")
+                            if isinstance(plugin_settings, Mapping)
+                            else None
+                        )
+                        policy_override = (
+                            plugin_mcp_overrides.get(name)
+                            if isinstance(plugin_mcp_overrides, Mapping)
+                            else None
+                        )
+                        if not isinstance(policy_override, Mapping):
+                            policy_override = {}
                         raw_config = deepcopy(raw_config)
                         if codex_plugin and isinstance(raw_config, dict):
                             raw_config.pop("type", None)
@@ -1301,8 +1313,16 @@ class MCPServerManager:
                         for field_name in ("enabled", "enabled_tools", "disabled_tools", "default_tools_approval_mode", "omit_tools_from"):
                             if field_name in policy_override:
                                 raw_config[field_name] = policy_override[field_name]
-                        for tool_name, tool_policy in policy_override.get("tools", {}).items():
-                            raw_config.setdefault("tools", {}).setdefault(tool_name, {}).update(tool_policy)
+                        override_tools = policy_override.get("tools")
+                        if isinstance(override_tools, Mapping) and override_tools:
+                            if not isinstance(raw_config.get("tools"), dict):
+                                raw_config["tools"] = {}
+                            for tool_name, tool_policy in override_tools.items():
+                                if not isinstance(tool_policy, Mapping):
+                                    continue
+                                if not isinstance(raw_config["tools"].get(tool_name), dict):
+                                    raw_config["tools"][tool_name] = {}
+                                raw_config["tools"][tool_name].update(tool_policy)
                         config = self._config_from_mapping(
                             f"plugin:{plugin_id}:{name}",
                             raw_config,

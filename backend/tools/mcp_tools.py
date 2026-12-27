@@ -146,6 +146,29 @@ def _is_mcp_server_enabled(
     return _ensure_mcp_server_enabled(manager, server_name, context) is None
 
 
+def _skips_resource_template_listing(manager: Any | None, server_name: str) -> bool:
+    """Match codex-rs McpConnectionSet::skips_resource_template_listing for host-owned codex_apps."""
+    if server_name != "codex_apps" or manager is None:
+        return False
+    get_config = getattr(manager, "get_server_config", None)
+    if not callable(get_config):
+        return False
+    server_cfg = get_config(server_name)
+    if server_cfg is None:
+        return False
+    return (
+        getattr(server_cfg, "source", None) == "apps"
+        and getattr(server_cfg, "environment_id", "local") == "local"
+    )
+
+
+def _projected_event_text(result: ToolResult) -> str:
+    """Return truncation-bounded text for mcpToolCall item.completed events."""
+    if isinstance(result.native_tool_output, str):
+        return result.native_tool_output
+    return result.content
+
+
 def _collect_deferred_servers(
     manager: Any | None,
     context: ToolExecutionContext | None,
@@ -306,7 +329,7 @@ async def _list_resource_payload(manager, args, context, *, templates: bool, pre
                 )
                 completed_emitted = True
                 return ToolResult(err, is_error=True)
-            payload = {"server": server, key: [{"server": server, **item} for item in result[key]]}
+            payload = {"server": server, key: [{**item, "server": server} for item in result[key]]}
             if result.get("nextCursor") is not None:
                 payload["nextCursor"] = result["nextCursor"]
             output_result = _resource_output(payload, context)
@@ -320,7 +343,7 @@ async def _list_resource_payload(manager, args, context, *, templates: bool, pre
             await _emit_mcp_tool_call_event(
                 context, call_id=call_id, server=server, tool=tool_name,
                 arguments=invocation_args, phase="end",
-                result_text=output_result.content, duration_ms=duration_ms,
+                result_text=_projected_event_text(output_result), duration_ms=duration_ms,
             )
             completed_emitted = True
             return output_result
@@ -330,10 +353,14 @@ async def _list_resource_payload(manager, args, context, *, templates: bool, pre
             name
             for name, _client in manager.iter_connected_clients()
             if _is_mcp_server_enabled(manager, name, context)
+            and not (templates and _skips_resource_template_listing(manager, name))
         }
         if prepare_call is not None:
             for name in manager.get_all_tools():
-                if _is_mcp_server_enabled(manager, name, context):
+                if (
+                    _is_mcp_server_enabled(manager, name, context)
+                    and not (templates and _skips_resource_template_listing(manager, name))
+                ):
                     names.add(name)
         ordered_names = sorted(names)
         queried_servers: set[str] = set()
@@ -362,7 +389,7 @@ async def _list_resource_payload(manager, args, context, *, templates: bool, pre
                     request_owner=owner,
                 )
                 queried_servers.add(name)
-                return [{"server": name, **item} for item in items]
+                return [{**item, "server": name} for item in items]
             except _MCP_CALL_ERRORS as error:
                 if was_deferred:
                     failed_deferred.add(name)
@@ -393,7 +420,7 @@ async def _list_resource_payload(manager, args, context, *, templates: bool, pre
         await _emit_mcp_tool_call_event(
             context, call_id=call_id, server="mcp", tool=tool_name,
             arguments=invocation_args, phase="end",
-            result_text=output_result.content, duration_ms=duration_ms,
+            result_text=_projected_event_text(output_result), duration_ms=duration_ms,
         )
         completed_emitted = True
         return output_result
@@ -619,7 +646,7 @@ class ReadMcpResourceTool(_McpResourceTool):
                 )
                 completed_emitted = True
                 return self._error_result(err)
-            projected = _resource_output({"server": server, "uri": uri, **result}, context)
+            projected = _resource_output({**result, "server": server, "uri": uri}, context)
             artifacts = []
             for content in result.get("contents") or ():
                 if not isinstance(content, dict) or "blob" not in content or self._artifact_store is None:
@@ -680,7 +707,7 @@ class ReadMcpResourceTool(_McpResourceTool):
             await _emit_mcp_tool_call_event(
                 context, call_id=call_id, server=server, tool=self.name,
                 arguments=invocation_args, phase="end",
-                result_text=projected.content, duration_ms=duration_ms,
+                result_text=_projected_event_text(projected), duration_ms=duration_ms,
             )
             completed_emitted = True
             return projected
