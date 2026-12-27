@@ -1731,6 +1731,16 @@ function createInitialDocumentState(artifactType, initialState = null) {
   };
 }
 
+function resolveCellSheet(wb, { sheetId, sheetName }) {
+  const sheet = sheetId !== undefined
+    ? wb.sheets.find((s) => s.id === sheetId)
+    : sheetName !== undefined
+      ? wb.sheets.find((s) => s.name === sheetName)
+      : wb.sheets.find((s) => s.id === wb.activeSheetId) || wb.sheets[0];
+  if (!sheet) throw makeHostError("Target sheet not found.", "ERR_SHEET_NOT_FOUND");
+  return sheet;
+}
+
 function applySpreadsheetOp(session, op, clock, actorId) {
   const wb = session.state;
   const findSheet = (sheetId) => wb.sheets.find((s) => s.id === sheetId || s.name === sheetId) || wb.sheets[0];
@@ -1775,9 +1785,9 @@ function applySpreadsheetOp(session, op, clock, actorId) {
       return { applied: true };
     }
     case "cell.set": {
-      const sheet = findSheet(op.sheetId);
+      const sheet = resolveCellSheet(wb, op);
       const parsed = parseCellRef(op.cell);
-      if (!sheet || !parsed) throw makeHostError(`Invalid cell reference: ${String(op.cell || "")}`, "ERR_INVALID_OP");
+      if (!parsed) throw makeHostError(`Invalid cell reference: ${String(op.cell || "")}`, "ERR_INVALID_OP");
       const existing = sheet.cells[parsed.canonical];
       if (existing && !compareClock(clock, actorId, existing._clock || 0, existing._actor || "")) {
         return { applied: false, reason: "lww_stale" };
@@ -1802,17 +1812,17 @@ function applySpreadsheetOp(session, op, clock, actorId) {
       return { applied: true, sheetId: sheet.id, cell: parsed.canonical, computed: sheet.cells[parsed.canonical].computed };
     }
     case "cell.clear": {
-      const sheet = findSheet(op.sheetId);
+      const sheet = resolveCellSheet(wb, op);
       const parsed = parseCellRef(op.cell);
-      if (!sheet || !parsed) throw makeHostError(`Invalid cell reference: ${String(op.cell || "")}`, "ERR_INVALID_OP");
+      if (!parsed) throw makeHostError(`Invalid cell reference: ${String(op.cell || "")}`, "ERR_INVALID_OP");
       delete sheet.cells[parsed.canonical];
       evaluateWorkbookFormulas(wb);
       return { applied: true, sheetId: sheet.id, cell: parsed.canonical };
     }
     case "cell.style": {
-      const sheet = findSheet(op.sheetId);
+      const sheet = resolveCellSheet(wb, op);
       const parsed = parseCellRef(op.cell);
-      if (!sheet || !parsed || !op.style || typeof op.style !== "object") {
+      if (!parsed || !op.style || typeof op.style !== "object") {
         throw makeHostError("cell.style requires valid cell and style object.", "ERR_INVALID_OP");
       }
       const existing = sheet.cells[parsed.canonical] || { value: null, formula: null, computed: null, style: null, _clock: clock, _actor: actorId };

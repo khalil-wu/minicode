@@ -14,7 +14,108 @@ import {
   parsePptxBytesToState,
   parseXlsxBytesToState,
 } from "./artifact-session-client";
-import type { PresentationArtifactState, SpreadsheetArtifactState } from "../desktop/runtime";
+import type { ArtifactSessionEvent, PresentationArtifactState, SpreadsheetArtifactState } from "../desktop/runtime";
+
+describe("workbook cell targets without a desktop bridge", () => {
+  async function createWorkbook() {
+    return artifactSessionClient.create<SpreadsheetArtifactState>({
+      artifactType: "spreadsheet",
+      initialState: {
+        sheets: [
+          { id: "orders-tab", name: "Orders", value: 11 },
+          { id: "budget-tab", name: "Budget", value: 22 },
+          { id: "inventory-tab", name: "Inventory", value: 33 },
+        ].map(({ id, name, value }) => ({ id, name, cells: { A1: { value }, B1: { formula: "=A1" } } })),
+      },
+    });
+  }
+
+  it.each([
+    { type: "cell.set", value: 99 },
+    { type: "cell.clear" },
+    { type: "cell.style", style: { bold: true } },
+  ])("rejects a deleted sheet ID for $type without mutating a different sheet", async (mutation) => {
+    const { mode, snapshot: { sessionId } } = await createWorkbook();
+    const initial = (await artifactSessionClient.get<SpreadsheetArtifactState>(sessionId))!;
+    const patches: ArtifactSessionEvent[] = [];
+    const unsubscribe = artifactSessionClient.onEvent((event) => {
+      if (event.sessionId === sessionId && event.event === "session.patched") patches.push(event);
+    });
+    const apply = (...ops: Array<{ type: string } & Record<string, unknown>>) =>
+      artifactSessionClient.applyOps<SpreadsheetArtifactState>(sessionId, ops);
+    const remove = { type: "sheet.delete", sheetId: "budget-tab" };
+    const edit = { ...mutation, cell: "A1", sheetId: "budget-tab" };
+    const assertRejected = async (before: typeof initial, ...ops: Parameters<typeof apply>) => {
+      const patchCount = patches.length;
+      await expect(apply(...ops)).rejects.toMatchObject({ code: "ERR_SHEET_NOT_FOUND" });
+      expect(await artifactSessionClient.get(sessionId)).toEqual(before);
+      expect(patches).toHaveLength(patchCount);
+    };
+
+    try {
+      expect(mode).toBe("local-browser");
+      await assertRejected(initial, remove, edit);
+      const removed = (await apply(remove)).snapshot;
+      await assertRejected(removed, edit);
+      const renamed = (await apply({ type: "sheet.rename", sheetId: "orders-tab", name: "budget-tab" })).snapshot;
+      await assertRejected(renamed, edit);
+      await assertRejected(renamed, { ...edit, sheetId: undefined, sheetName: "Budget" });
+      await assertRejected(renamed, { ...edit, sheetName: "budget-tab" });
+    } finally {
+      unsubscribe();
+      await artifactSessionClient.close(sessionId);
+    }
+  });
+
+  it("distinguishes IDs from names and uses the active sheet at execution time", async () => {
+    const { snapshot: { sessionId } } = await createWorkbook();
+    try {
+      const apply = (...ops: Array<{ type: string } & Record<string, unknown>>) =>
+        artifactSessionClient.applyOps<SpreadsheetArtifactState>(sessionId, ops);
+      const edited = await apply(
+        { type: "sheet.rename", sheetId: "orders-tab", name: "budget-tab" },
+        { type: "cell.set", sheetId: "budget-tab", cell: "A1", value: 24 },
+        { type: "cell.style", sheetName: "budget-tab", cell: "A1", style: { bold: true } },
+        { type: "cell.set", sheetName: "Inventory", cell: "A1", value: 34 },
+        { type: "sheet.reorder", order: ["inventory-tab", "orders-tab", "budget-tab"] },
+        { type: "cell.set", cell: "A2", value: 12 },
+      );
+      expect(edited.results.map(({ sheetId }) => sheetId)).toEqual([
+        "orders-tab", "budget-tab", "orders-tab", "inventory-tab", undefined, "orders-tab",
+      ]);
+      const [inventory, orders, budget] = edited.snapshot.state.sheets;
+      expect(edited.snapshot.state.activeSheetId).toBe(orders.id);
+      expect(inventory.cells.B1.computed).toBe(34);
+      expect(inventory.cells.A2).toBeUndefined();
+      expect(orders.cells.A1.style?.bold).toBe(true);
+      expect(orders.cells.A2.value).toBe(12);
+      expect(orders.cells.B1.computed).toBe(11);
+      expect(budget.cells.B1.computed).toBe(24);
+
+      const replaced = await apply(
+        { type: "sheet.delete", sheetId: "orders-tab" },
+        { type: "cell.clear", cell: "A1" },
+        { type: "cell.style", cell: "B1", style: { bold: true } },
+        { type: "sheet.delete", sheetId: "budget-tab" },
+        { type: "sheet.add", sheetId: "budget-tab", name: "Replacement" },
+        { type: "cell.set", sheetId: "budget-tab", cell: "A1", value: 77 },
+        { type: "cell.set", sheetId: "budget-tab", cell: "B1", formula: "=A1" },
+      );
+      expect(replaced.results.map(({ sheetId }) => sheetId)).toEqual([
+        "orders-tab", "inventory-tab", "inventory-tab", "budget-tab", "budget-tab", "budget-tab", "budget-tab",
+      ]);
+      expect(replaced.snapshot.state.activeSheetId).toBe("inventory-tab");
+      const [remaining, replacement] = replaced.snapshot.state.sheets;
+      expect(remaining.cells.A1).toBeUndefined();
+      expect(remaining.cells.B1.computed).toBe(0);
+      expect(remaining.cells.B1.style?.bold).toBe(true);
+      expect(replacement.name).toBe("Replacement");
+      expect(replacement.cells.B1.computed).toBe(77);
+    } finally {
+      await artifactSessionClient.close(sessionId);
+    }
+  });
+});
 
 const CRC32_TABLE = (() => {
   const table = new Uint32Array(256);

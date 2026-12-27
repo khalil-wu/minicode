@@ -1,9 +1,11 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { createInterface } = require("node:readline");
 const test = require("node:test");
 const zlib = require("node:zlib");
 
@@ -13,6 +15,230 @@ const {
   parsePptxBufferToState,
   parseXlsxBufferToState,
 } = require("./artifact-session-host");
+
+function createSheetTargetWorkbook(host, filePath = null) {
+  return host.createSession({
+    artifactType: "spreadsheet",
+    filePath,
+    initialState: {
+      sheets: [
+        ["orders-tab", "Orders", 11],
+        ["budget-tab", "Budget", 22],
+        ["inventory-tab", "Inventory", 33],
+      ].map(([id, name, value]) => ({ id, name, cells: { A1: { value }, B1: { formula: "=A1" } } })),
+    },
+  });
+}
+
+for (const mutation of [
+  { type: "cell.set", value: 99 },
+  { type: "cell.clear" },
+  { type: "cell.style", style: { bold: true } },
+]) {
+  test(`host ${mutation.type} rejects a deleted sheet ID without mutating a different sheet`, async (t) => {
+    const host = createArtifactSessionHost();
+    t.after(() => host.dispose());
+    const initial = createSheetTargetWorkbook(host);
+    const sessionId = initial.sessionId;
+    const patches = [];
+    t.after(host.onEvent((event) => {
+      if (event.sessionId === sessionId && event.event === "session.patched") patches.push(event);
+    }));
+    const apply = (...ops) => host.applyOps({ sessionId, ops });
+    const remove = { type: "sheet.delete", sheetId: "budget-tab" };
+    const edit = { ...mutation, cell: "A1", sheetId: "budget-tab" };
+    const assertRejected = (before, ...ops) => {
+      const patchCount = patches.length;
+      assert.throws(() => apply(...ops), { code: "ERR_SHEET_NOT_FOUND" });
+      assert.deepEqual(host.getSession(sessionId), before);
+      assert.equal(patches.length, patchCount);
+    };
+
+    assertRejected(initial, remove, edit);
+    const removed = apply(remove).snapshot;
+    assertRejected(removed, edit);
+    const renamed = apply({ type: "sheet.rename", sheetId: "orders-tab", name: "budget-tab" }).snapshot;
+    assertRejected(renamed, edit);
+    assertRejected(renamed, { ...edit, sheetId: undefined, sheetName: "Budget" });
+    assertRejected(renamed, { ...edit, sheetName: "budget-tab" });
+  });
+}
+
+test("host cell edits distinguish IDs from names and use the active sheet at execution time", async (t) => {
+  const host = createArtifactSessionHost();
+  t.after(() => host.dispose());
+  const { sessionId } = createSheetTargetWorkbook(host);
+  const apply = (...ops) => host.applyOps({ sessionId, ops });
+  const edited = apply(
+    { type: "sheet.rename", sheetId: "orders-tab", name: "budget-tab" },
+    { type: "cell.set", sheetId: "budget-tab", cell: "A1", value: 24 },
+    { type: "cell.style", sheetName: "budget-tab", cell: "A1", style: { bold: true } },
+    { type: "cell.set", sheetName: "Inventory", cell: "A1", value: 34 },
+    { type: "sheet.reorder", order: ["inventory-tab", "orders-tab", "budget-tab"] },
+    { type: "cell.set", cell: "A2", value: 12 },
+  );
+  assert.deepEqual(edited.results.map(({ sheetId }) => sheetId), [
+    "orders-tab", "budget-tab", "orders-tab", "inventory-tab", undefined, "orders-tab",
+  ]);
+  const [inventory, orders, budget] = edited.snapshot.state.sheets;
+  assert.equal(edited.snapshot.state.activeSheetId, orders.id);
+  assert.equal(inventory.cells.B1.computed, 34);
+  assert.equal(inventory.cells.A2, undefined);
+  assert.equal(orders.cells.A1.style.bold, true);
+  assert.equal(orders.cells.A2.value, 12);
+  assert.equal(orders.cells.B1.computed, 11);
+  assert.equal(budget.cells.B1.computed, 24);
+
+  const replaced = apply(
+    { type: "sheet.delete", sheetId: "orders-tab" },
+    { type: "cell.clear", cell: "A1" },
+    { type: "cell.style", cell: "B1", style: { bold: true } },
+    { type: "sheet.delete", sheetId: "budget-tab" },
+    { type: "sheet.add", sheetId: "budget-tab", name: "Replacement" },
+    { type: "cell.set", sheetId: "budget-tab", cell: "A1", value: 77 },
+    { type: "cell.set", sheetId: "budget-tab", cell: "B1", formula: "=A1" },
+  );
+  assert.deepEqual(replaced.results.map(({ sheetId }) => sheetId), [
+    "orders-tab", "inventory-tab", "inventory-tab", "budget-tab", "budget-tab", "budget-tab", "budget-tab",
+  ]);
+  assert.equal(replaced.snapshot.state.activeSheetId, "inventory-tab");
+  const [remaining, replacement] = replaced.snapshot.state.sheets;
+  assert.equal(remaining.cells.A1, undefined);
+  assert.equal(remaining.cells.B1.computed, 0);
+  assert.equal(remaining.cells.B1.style.bold, true);
+  assert.equal(replacement.name, "Replacement");
+  assert.equal(replacement.cells.B1.computed, 77);
+});
+
+test("Node REPL workbook helpers apply the right sheet targets and reject stale IDs over MCP", async (t) => {
+  const host = createArtifactSessionHost({ logger: (line) => t.diagnostic(line) });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "workbook-targets-"));
+  const filePath = path.join(dir, "targets.xlsx");
+  let child;
+  let closed;
+  t.after(async () => {
+    try {
+      if (child) {
+        const kill = setTimeout(() => child.kill("SIGKILL"), 5000);
+        try {
+          child.stdin.end();
+          await closed;
+        } finally {
+          clearTimeout(kill);
+        }
+      }
+    } finally {
+      try { await host.dispose(); }
+      finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    }
+  });
+  const { sessionId } = createSheetTargetWorkbook(host, filePath);
+  const { socketPath } = await host.start();
+  t.after(() => {
+    if (process.platform !== "win32") assert.equal(fs.existsSync(socketPath), false);
+  });
+  child = spawn(process.execPath, ["--expose-internals", path.join(__dirname, "../backend/mcp/node_repl_server.mjs")], {
+    env: { ...process.env, ...host.getBackendEnv() },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  let failure;
+  let stderr = "";
+  child.on("error", (error) => { failure = error; });
+  child.stdin.on("error", (error) => { failure = error; });
+  child.stderr.on("data", (data) => { stderr += data; });
+  closed = new Promise((resolve) => child.once("close", resolve));
+  const messages = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  let nextId = 0;
+  const rpc = async (method, params) => {
+    const id = ++nextId;
+    const response = async () => {
+      for (;;) {
+        const { done, value } = await messages.next();
+        if (done) break;
+        const reply = JSON.parse(value);
+        if (reply.id !== id) continue;
+        assert.equal(reply.error, undefined, JSON.stringify(reply.error));
+        return reply.result;
+      }
+      throw failure || new Error("MCP closed before responding to " + method + "\n" + stderr);
+    };
+    let timer;
+    try {
+      child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+      return await Promise.race([response(), new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("MCP timed out in " + method + "\n" + stderr)), 10000);
+      })]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const js = async (code) => {
+    const result = await rpc("tools/call", { name: "js", arguments: { code } });
+    assert.equal(result.isError, false, JSON.stringify(result.content));
+    return JSON.parse(result.content[0].text);
+  };
+  assert.equal((await rpc("initialize", { protocolVersion: "2024-11-05" })).serverInfo.name, "MiniCode local Node companion");
+  const run = (body) => "await artifactSession.run(async ({ workbook }) => {" + body + "}, { sessionId: " + JSON.stringify(sessionId) + " })";
+  const apply = (...ops) => host.applyOps({ sessionId, ops });
+  const patches = [];
+  t.after(host.onEvent((event) => {
+    if (event.sessionId === sessionId && event.event === "session.patched") patches.push(event);
+  }));
+  apply(
+    { type: "sheet.rename", sheetId: "orders-tab", name: "budget-tab" },
+    { type: "sheet.reorder", order: ["inventory-tab", "orders-tab", "budget-tab"] },
+  );
+  const edited = await js("nodeRepl.write(JSON.stringify(" + run(
+    "workbook.setCell('A1', 24, ' budget-tab '); " +
+    "workbook.setFormula('C1', 'A1+1', { sheetName: 'Inventory' }); " +
+    "workbook.styleCell('A1', { bold: true }, { sheetName: 'budget-tab' }); " +
+    "workbook.clearCell('B1', { sheetName: 'Inventory' }); " +
+    "workbook.setCell('A2', 55); return workbook.getSheet('budget-tab').id;",
+  ) + ")); ");
+  assert.equal(edited.result, "budget-tab");
+  assert.deepEqual(edited.patch.results.map(({ sheetId }) => sheetId), [
+    "budget-tab", "inventory-tab", "orders-tab", "inventory-tab", "orders-tab",
+  ]);
+  assert.deepEqual(host.getSession(sessionId), edited.session);
+
+  const assertRejected = async (body) => {
+    const snapshot = host.getSession(sessionId);
+    const patchCount = patches.length;
+    const code = await js("try { " + run(body) + "; } catch (error) { nodeRepl.write(JSON.stringify(error.code)); }");
+    assert.equal(code, "ERR_SHEET_NOT_FOUND");
+    assert.deepEqual(host.getSession(sessionId), snapshot);
+    assert.equal(patches.length, patchCount);
+  };
+  await assertRejected("workbook.deleteSheet('budget-tab'); workbook.setCell('A1', 99, 'budget-tab');");
+  apply({ type: "sheet.delete", sheetId: "budget-tab" });
+  await assertRejected("workbook.setCell('A1', 99, 'budget-tab');");
+  await assertRejected("workbook.setFormula('A1', 'A2', { sheetId: 'budget-tab', sheetName: 'budget-tab' });");
+  await assertRejected("workbook.clearCell('A1', 'budget-tab');");
+  await assertRejected("workbook.styleCell('A1', { italic: true }, 'budget-tab');");
+
+  const replaced = await js("nodeRepl.write(JSON.stringify(" + run(
+    "workbook.deleteSheet('orders-tab'); workbook.clearCell('A1'); " +
+    "workbook.styleCell('C1', { bold: true }); workbook.setFormula('A2', 'C1+1'); " +
+    "workbook.addSheet('Replacement', 'budget-tab'); workbook.setCell('A1', 77, { sheetId: 'budget-tab' });",
+  ) + ")); ");
+  assert.equal(replaced.appliedCount, 6);
+  assert.deepEqual(replaced.patch.results.map(({ sheetId }) => sheetId), [
+    "orders-tab", "inventory-tab", "inventory-tab", "inventory-tab", "budget-tab", "budget-tab",
+  ]);
+  assert.deepEqual(host.getSession(sessionId), replaced.session);
+  const saved = await js("nodeRepl.write(JSON.stringify(await artifactSession.markSaved(" + JSON.stringify(sessionId) + "))); ");
+  assert.equal(saved.revision, replaced.revision);
+  assert.equal(saved.dirty, false);
+  const [inventory, replacement] = host.createSession({ artifactType: "spreadsheet", filePath }).state.sheets;
+  assert.equal(inventory.name, "Inventory");
+  assert.equal(inventory.cells.A1, undefined);
+  assert.equal(inventory.cells.B1, undefined);
+  assert.equal(inventory.cells.C1.computed, 1);
+  assert.equal(inventory.cells.C1.style.bold, true);
+  assert.equal(inventory.cells.A2.computed, 2);
+  assert.equal(replacement.name, "Replacement");
+  assert.equal(replacement.cells.A1.value, 77);
+});
 
 const CRC32_TABLE = (() => {
   const table = new Uint32Array(256);

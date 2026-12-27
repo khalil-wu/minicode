@@ -2746,6 +2746,19 @@ function makeArtifactOpError(
   return err;
 }
 
+function resolveCellSheet(
+  wb: SpreadsheetArtifactState,
+  { sheetId, sheetName }: Record<string, unknown>,
+): SpreadsheetSheetRecord {
+  const sheet = sheetId !== undefined
+    ? wb.sheets.find((s) => s.id === sheetId)
+    : sheetName !== undefined
+      ? wb.sheets.find((s) => s.name === sheetName)
+      : wb.sheets.find((s) => s.id === wb.activeSheetId) || wb.sheets[0];
+  if (!sheet) throw makeArtifactOpError("Target sheet not found.", "ERR_SHEET_NOT_FOUND");
+  return sheet;
+}
+
 function applyLocalOp(
   session: ArtifactSessionSnapshot,
   op: Record<string, unknown> & { type: string },
@@ -2796,9 +2809,9 @@ function applyLocalOp(
         return { applied: true };
       }
       case "cell.set": {
-        const s = findSheet(op.sheetId);
+        const s = resolveCellSheet(wb, op);
         const parsed = parseCellRef(String(op.cell || ""));
-        if (!s || !parsed) {
+        if (!parsed) {
           throw makeArtifactOpError(`Invalid cell reference: ${String(op.cell || "")}`, "ERR_INVALID_OP");
         }
         const existing = s.cells[parsed.canonical];
@@ -2827,9 +2840,9 @@ function applyLocalOp(
         return { applied: true, sheetId: s.id, cell: parsed.canonical, computed: s.cells[parsed.canonical].computed };
       }
       case "cell.clear": {
-        const s = findSheet(op.sheetId);
+        const s = resolveCellSheet(wb, op);
         const parsed = parseCellRef(String(op.cell || ""));
-        if (!s || !parsed) {
+        if (!parsed) {
           throw makeArtifactOpError(`Invalid cell reference: ${String(op.cell || "")}`, "ERR_INVALID_OP");
         }
         delimitedLayouts.get(s)?.rows[parsed.row]?.formulaSources?.delete(parsed.col);
@@ -2838,9 +2851,9 @@ function applyLocalOp(
         return { applied: true, sheetId: s.id, cell: parsed.canonical };
       }
       case "cell.style": {
-        const s = findSheet(op.sheetId);
+        const s = resolveCellSheet(wb, op);
         const parsed = parseCellRef(String(op.cell || ""));
-        if (!s || !parsed || !op.style || typeof op.style !== "object") {
+        if (!parsed || !op.style || typeof op.style !== "object") {
           throw makeArtifactOpError("cell.style requires valid cell and style object.", "ERR_INVALID_OP");
         }
         const existing = s.cells[parsed.canonical] ?? {
