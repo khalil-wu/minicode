@@ -1,9 +1,15 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
 import { useFocusTrap } from "../hooks/useFocusTrap";
 import { appendOutputLog } from "../lib/output-channels";
 import { pushToast } from "./ToastContainer";
+import { isValidSpotlightReturnFocus, useSpotlightStore } from "./spotlight-store";
+import {
+  acknowledgeOverlayReturnFocus,
+  clearOverlayReturnFocus,
+  getOverlayReturnFocus,
+} from "./CommandPaletteHandoff";
 import {
   buildTaskExecutionCommand,
   discoverWorkspaceTasksDetailed,
@@ -24,9 +30,51 @@ export function TaskRunnerModal({
   const { t: tr } = useI18n();
   const workingDirectory = useAppStore((s) => s.workingDirectory);
   const openTerminal = useAppStore((s) => s.openTerminal);
-  const dialogRef = useFocusTrap(open);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+  returnFocusRef.current = open && typeof document !== "undefined"
+    ? isValidSpotlightReturnFocus(getOverlayReturnFocus("taskRunner"))
+    : null;
+  const dialogRef = useFocusTrap(open, returnFocusRef);
   const inputRef = useRef<HTMLInputElement>(null);
+  const inertedWorkbenchChatRef = useRef<HTMLElement | null>(null);
   const discoveredRootRef = useRef<string>("");
+
+  // Runs synchronously in commit before useFocusTrap's passive cleanup so a
+  // stale #workbench-main-chat focus cannot be restored when TaskRunnerModal
+  // closes while workbench owns input.
+  useLayoutEffect(() => {
+    if (!open) return;
+    acknowledgeOverlayReturnFocus("taskRunner");
+    if (dialogRef.current && !dialogRef.current.contains(document.activeElement)) {
+      (inputRef.current ?? dialogRef.current).focus({ preventScroll: true });
+    }
+    return () => {
+      const chat = document.getElementById("workbench-main-chat");
+      if (chat && chat.dataset.inputSurface === "workbench" && !chat.inert) {
+        chat.inert = true;
+        inertedWorkbenchChatRef.current = chat;
+      }
+      if (returnFocusRef.current && !isValidSpotlightReturnFocus(returnFocusRef.current)) {
+        returnFocusRef.current = null;
+      }
+    };
+  }, [dialogRef, open]);
+  // Declared after useFocusTrap so its cleanup runs right after focus restore.
+  useEffect(() => {
+    if (!open) return;
+    return () => {
+      returnFocusRef.current = null;
+      const state = useAppStore.getState();
+      if (!state.taskRunnerOpen) clearOverlayReturnFocus("taskRunner");
+      const chat = inertedWorkbenchChatRef.current;
+      inertedWorkbenchChatRef.current = null;
+      if (!chat || !chat.isConnected || chat.hidden) return;
+      const overlayStillOpen = state.commandPaletteOpen || state.quickOpenVisible
+        || state.shortcutsHelpOpen || state.liveArtifactsOpen || state.taskRunnerOpen
+        || state.testExplorerOpen || state.pullRequestsOpen || useSpotlightStore.getState().open;
+      if (!overlayStillOpen) chat.inert = false;
+    };
+  }, [open]);
   const [query, setQuery] = useState("");
   const [tasks, setTasks] = useState<WorkspaceTaskItem[]>([]);
   const [discoveryErrors, setDiscoveryErrors] = useState<WorkspaceTaskDiscoveryError[]>([]);
@@ -153,6 +201,7 @@ export function TaskRunnerModal({
       >
         <input
           ref={inputRef}
+          autoFocus
           className="command-palette-input"
           placeholder={tr("搜索工作区任务...")}
           value={query}

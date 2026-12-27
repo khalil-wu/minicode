@@ -212,6 +212,11 @@ function CommandMenuSurface({ label, close, onKeyDown, onAfterClose, children, u
   }, [dialogRef, focusContainerOnMount, handoffKey]);
   const afterCloseRef = useRef(onAfterClose);
   afterCloseRef.current = onAfterClose;
+  useEffect(() => {
+    if (handoffKey && !returnFocusRef.current) {
+      returnFocusRef.current = isValidSpotlightReturnFocus(getOverlayReturnFocus(handoffKey));
+    }
+  }, [handoffKey]);
   useEffect(() => () => {
     returnFocusRef.current = null;
     const state = useAppStore.getState();
@@ -281,29 +286,51 @@ export const CommandPalette = () => {
   const prevTargetRef = useRef<WorkspaceFileSearchTarget | null>(null);
   const prevPaletteOpenRef = useRef(false);
   const switchingToFileSearch = prevPaletteOpenRef.current && commandPaletteOpen && !prevTargetRef.current && Boolean(target);
-  const switchingToActions = prevPaletteOpenRef.current && commandPaletteOpen && Boolean(prevTargetRef.current) && !target;
-
-  if (switchingToFileSearch) {
-    const handedOff = isValidSpotlightReturnFocus(getOverlayReturnFocus("commandPalette"))
-      ?? isValidSpotlightReturnFocus(getPreviouslyFocusedElement());
-    handoffOverlayReturnFocus("fileContentSearch", handedOff);
-  } else if (switchingToActions) {
-    const handedOff = isValidSpotlightReturnFocus(getOverlayReturnFocus("fileContentSearch"))
-      ?? isValidSpotlightReturnFocus(getPreviouslyFocusedElement());
-    handoffOverlayReturnFocus("commandPalette", handedOff);
-  }
 
   useLayoutEffect(() => {
+    const prevTarget = prevTargetRef.current;
+    const prevOpen = prevPaletteOpenRef.current;
+    if (prevOpen && commandPaletteOpen && !prevTarget && target) {
+      if (!getOverlayReturnFocus("fileContentSearch")) {
+        const handedOff = isValidSpotlightReturnFocus(getOverlayReturnFocus("commandPalette"))
+          ?? isValidSpotlightReturnFocus(getPreviouslyFocusedElement());
+        if (handedOff) {
+          handoffOverlayReturnFocus("fileContentSearch", handedOff);
+          acknowledgeOverlayReturnFocus("fileContentSearch");
+        }
+      }
+      clearOverlayReturnFocus("commandPalette", true);
+    } else if (prevOpen && commandPaletteOpen && prevTarget && !target) {
+      if (!getOverlayReturnFocus("commandPalette")) {
+        const handedOff = isValidSpotlightReturnFocus(getOverlayReturnFocus("fileContentSearch"))
+          ?? isValidSpotlightReturnFocus(getPreviouslyFocusedElement());
+        if (handedOff) {
+          handoffOverlayReturnFocus("commandPalette", handedOff);
+          acknowledgeOverlayReturnFocus("commandPalette");
+        }
+      }
+      clearOverlayReturnFocus("fileContentSearch", true);
+    }
     prevTargetRef.current = target;
     prevPaletteOpenRef.current = commandPaletteOpen;
   }, [target, commandPaletteOpen]);
 
+  const openHandoffModal = (
+    key: "taskRunner" | "testExplorer" | "pullRequests",
+    setOpen: (open: boolean) => void,
+  ) => {
+    const validTarget = isValidSpotlightReturnFocus(getOverlayReturnFocus("commandPalette"))
+      ?? isValidSpotlightReturnFocus(getPreviouslyFocusedElement());
+    handoffOverlayReturnFocus(key, validTarget);
+    setOpen(true);
+  };
+
   if (target) return <FileContentCommandMenu target={target} focusContainerOnMount={switchingToFileSearch} />;
   return (
     <CommandPaletteActions
-      onOpenTaskRunner={() => queueMicrotask(() => useAppStore.getState().setTaskRunnerOpen(true))}
-      onOpenTestExplorer={() => queueMicrotask(() => useAppStore.getState().setTestExplorerOpen(true))}
-      onOpenPullRequests={() => queueMicrotask(() => useAppStore.getState().setPullRequestsOpen(true))}
+      onOpenTaskRunner={() => openHandoffModal("taskRunner", useAppStore.getState().setTaskRunnerOpen)}
+      onOpenTestExplorer={() => openHandoffModal("testExplorer", useAppStore.getState().setTestExplorerOpen)}
+      onOpenPullRequests={() => openHandoffModal("pullRequests", useAppStore.getState().setPullRequestsOpen)}
     />
   );
 };

@@ -73,10 +73,15 @@ import { workspaceRootsEqual } from "../lib/workspace-path";
 import { diffFileDecisionForPath, diffFilePathsEqual } from "../chat/diffReviewState";
 import { openWebInBrowser } from "../chat/openWebInBrowser";
 import { pushToast } from "../overlays/ToastContainer";
+import { getPreviouslyFocusedElement } from "../hooks/useFocusTrap";
+import { isValidSpotlightReturnFocus } from "../overlays/spotlight-store";
 import {
+  acknowledgeOverlayReturnFocus,
   clearAllOverlayReturnFocus,
   clearOverlayReturnFocus,
   consumePendingOrClearOverlayReturnFocus,
+  getOverlayReturnFocus,
+  handoffOverlayReturnFocus,
 } from "../overlays/CommandPaletteHandoff";
 import { readDiffViewPreference } from "../chat/diff/diff-view-preferences";
 import { threadSummaryDisplayMode } from "../chat/thread-summary-layout";
@@ -733,6 +738,9 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
       consumePendingOrClearOverlayReturnFocus("commandPalette");
       clearOverlayReturnFocus("fileContentSearch", true);
       clearOverlayReturnFocus("quickOpen", true);
+      clearOverlayReturnFocus("taskRunner", true);
+      clearOverlayReturnFocus("testExplorer", true);
+      clearOverlayReturnFocus("pullRequests", true);
       // Close all other modals when opening command palette
       return {
         ...CLOSED_OVERLAYS,
@@ -742,11 +750,19 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
     }),
   openCommandPalette: (initialQuery = "") =>
     set((s) => {
-      consumePendingOrClearOverlayReturnFocus("commandPalette");
-      if (!s.commandPaletteOpen || !s.workspaceSearchTarget) {
-        clearOverlayReturnFocus("fileContentSearch", true);
+      if (s.commandPaletteOpen && s.workspaceSearchTarget) {
+        const handedOff = isValidSpotlightReturnFocus(getOverlayReturnFocus("fileContentSearch"))
+          ?? isValidSpotlightReturnFocus(getPreviouslyFocusedElement());
+        handoffOverlayReturnFocus("commandPalette", handedOff);
+        acknowledgeOverlayReturnFocus("commandPalette");
+      } else {
+        consumePendingOrClearOverlayReturnFocus("commandPalette");
       }
+      clearOverlayReturnFocus("fileContentSearch", true);
       clearOverlayReturnFocus("quickOpen", true);
+      clearOverlayReturnFocus("taskRunner", true);
+      clearOverlayReturnFocus("testExplorer", true);
+      clearOverlayReturnFocus("pullRequests", true);
       return {
         ...CLOSED_OVERLAYS,
         commandPaletteOpen: true,
@@ -790,9 +806,24 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
       };
     }),
   setSettingsTab: (tab) => set({ settingsTab: tab }),
-  setTaskRunnerOpen: (open) => set({ taskRunnerOpen: open }),
-  setTestExplorerOpen: (open) => set({ testExplorerOpen: open }),
-  setPullRequestsOpen: (open) => set({ pullRequestsOpen: open }),
+  setTaskRunnerOpen: (open) =>
+    set(() => {
+      if (open) consumePendingOrClearOverlayReturnFocus("taskRunner");
+      else clearOverlayReturnFocus("taskRunner", true);
+      return { taskRunnerOpen: open };
+    }),
+  setTestExplorerOpen: (open) =>
+    set(() => {
+      if (open) consumePendingOrClearOverlayReturnFocus("testExplorer");
+      else clearOverlayReturnFocus("testExplorer", true);
+      return { testExplorerOpen: open };
+    }),
+  setPullRequestsOpen: (open) =>
+    set(() => {
+      if (open) consumePendingOrClearOverlayReturnFocus("pullRequests");
+      else clearOverlayReturnFocus("pullRequests", true);
+      return { pullRequestsOpen: open };
+    }),
   openModelsAccounts: (searchTarget) => {
     if (get().pendingConversationSwitchId) return;
     visitNavigationRoot("models");
@@ -849,6 +880,9 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
       consumePendingOrClearOverlayReturnFocus("quickOpen");
       clearOverlayReturnFocus("commandPalette", true);
       clearOverlayReturnFocus("fileContentSearch", true);
+      clearOverlayReturnFocus("taskRunner", true);
+      clearOverlayReturnFocus("testExplorer", true);
+      clearOverlayReturnFocus("pullRequests", true);
       // Close all other modals when opening quick open
       return {
         ...CLOSED_OVERLAYS,
