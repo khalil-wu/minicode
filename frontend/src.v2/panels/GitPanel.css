@@ -97,7 +97,7 @@
   box-sizing: border-box;
   min-width: 0;
   padding: 5px 8px;
-  border: 1px solid var(--mc-code-border-strong, var(--border-subtle));
+  border: 1px solid var(--mc-code-border-strong, var(--codex-border-default, var(--border-subtle)));
   border-radius: 4px;
   background: var(--mc-code-editor-bg, var(--surface-base));
   color: var(--text-primary);
@@ -130,7 +130,7 @@
   height: 26px;
   padding: 0 10px;
   color: var(--text-primary);
-  border: 1px solid var(--mc-code-border-strong, var(--border-subtle));
+  border: 1px solid var(--mc-code-border-strong, var(--codex-border-default, var(--border-subtle)));
   border-radius: 4px;
   background: var(--surface-soft);
   font-size: 12px;
@@ -430,7 +430,7 @@
 .mc-git-worktree-switch {
   height: 20px;
   padding: 0 6px;
-  border: 1px solid var(--mc-code-border-strong, var(--border-subtle));
+  border: 1px solid var(--mc-code-border-strong, var(--codex-border-default, var(--border-subtle)));
   border-radius: 3px;
   background: transparent;
   color: var(--text-secondary);

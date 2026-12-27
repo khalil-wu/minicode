@@ -26,11 +26,32 @@ export const visualizationVariantsMessageSchema = z.object({
 export type VisualizationSelectedVariant = z.infer<typeof visualizationSelectedVariantSchema>;
 export type VisualizationVariantsMessage = z.infer<typeof visualizationVariantsMessageSchema>;
 
-/** Upstream webview.asar 808062 (j7Qr) & 66629 (N4jN) dashboard host schemas. */
+/** Upstream webview.asar 808062 (j7Qr), 66629 (N4jN), & 881902 (rQ/rJ) dashboard host schemas. */
 const dashboardIdentifierSchema = z.string().min(1).max(256);
 const dashboardSourceIdSchema = z.string().min(1).max(64);
 const dashboardTitleSchema = z.string().max(256);
 const dashboardDescriptionSchema = z.string().max(512);
+
+export const dashboardEditGestureSchema = z.strictObject({
+  capability: z.string(),
+  action: z.enum(["layout", "controls"]),
+  resetKey: z.string(),
+});
+export type DashboardEditGesture = z.infer<typeof dashboardEditGestureSchema>;
+
+export const dashboardSourceNamesSchema = z.strictObject({
+  names: z.array(dashboardSourceIdSchema).max(256),
+});
+export type DashboardSourceNames = z.infer<typeof dashboardSourceNamesSchema>;
+
+export interface DashboardViewProgress {
+  useful: unknown;
+  sources: unknown;
+}
+
+export interface DashboardSourcesController {
+  getDashboardViewProgress: (names: string[]) => DashboardViewProgress | null | undefined;
+}
 
 export const dashboardLayoutItemSchema = z.strictObject({
   id: z.string().min(1),
@@ -147,10 +168,15 @@ export interface VisualizationHostContext {
   previewKey: (key: "ArrowLeft" | "ArrowRight" | "Escape") => void;
   annotations?: (payload: unknown) => Promise<unknown>;
   dashboardDocumentState?: () => DashboardSandboxDocumentState | undefined;
-  consumeDashboardEditGesture?: (action: "layout", resetKey: string) => boolean;
+  isDashboardReady?: () => boolean;
+  dashboardBindings?: Readonly<Record<string, unknown>>;
+  dashboardSources?: DashboardSourcesController;
+  recordDashboardEditGesture?: (action: "layout" | "controls", resetKey: string) => boolean;
+  consumeDashboardEditGesture?: (action: "layout" | "controls", resetKey: string) => boolean;
   onDashboardLayoutChange?: (layout: DashboardLayoutItem[]) => boolean;
   onDashboardTabLabels?: (labels: DashboardSourceTabLabel[]) => void;
   onDashboardSourceInspection?: (inspection: DashboardSourceInspection) => void;
+  onDashboardView?: (progress: DashboardViewProgress) => void;
   securityViolation: (payload: unknown) => void;
 }
 
@@ -215,8 +241,26 @@ export function createVisualizationHostHandlers(context: VisualizationHostContex
         const payload = z.object({ key: z.enum(["ArrowLeft", "ArrowRight", "Escape"]) }).safeParse(arguments_);
         if (payload.success && active()) context.previewKey(payload.data.key); return {};
       }
+      if (name === "__codex_dashboard_edit_gesture__") {
+        const state = interact() && (context.isDashboardReady?.() ?? true)
+          ? context.dashboardDocumentState?.()
+          : undefined;
+        const parsed = dashboardEditGestureSchema.safeParse(arguments_);
+        if (state?.dashboardVisible === true
+          && state.dashboardAnnotateMode !== true
+          && state.dashboardEditMode === true
+          && parsed.success
+          && parsed.data.capability === context.downloadCapability
+          && parsed.data.resetKey === state.dashboardLayoutResetKey
+          && context.recordDashboardEditGesture?.(parsed.data.action, parsed.data.resetKey) === true) {
+          return {};
+        }
+        return unavailable();
+      }
       if (name === "__codex_dashboard_layout_change__") {
-        const state = active() ? context.dashboardDocumentState?.() : undefined;
+        const state = interact() && (context.isDashboardReady?.() ?? true)
+          ? context.dashboardDocumentState?.()
+          : undefined;
         const parsed = dashboardLayoutChangeSchema.safeParse(arguments_);
         if (state?.dashboardVisible === true
           && state.dashboardAnnotateMode !== true
@@ -229,8 +273,27 @@ export function createVisualizationHostHandlers(context: VisualizationHostContex
         }
         return unavailable();
       }
+      if (name === "__codex_dashboard_view__") {
+        const state = interact() && (context.isDashboardReady?.() ?? true)
+          ? context.dashboardDocumentState?.()
+          : undefined;
+        const bindings = context.dashboardBindings;
+        const sources = context.dashboardSources;
+        const onView = context.onDashboardView;
+        if (state?.dashboardVisible !== true || bindings == null || sources == null || onView == null) {
+          return unavailable();
+        }
+        const parsed = dashboardSourceNamesSchema.safeParse(arguments_);
+        if (!parsed.success || !parsed.data.names.every(sourceName => Object.hasOwn(bindings, sourceName))) {
+          return unavailable();
+        }
+        const progress = sources.getDashboardViewProgress(parsed.data.names);
+        if (progress == null) return unavailable();
+        onView(progress);
+        return { structuredContent: { useful: progress.useful, sources: progress.sources }, content: [] };
+      }
       if (name === "__codex_dashboard_source_tab_labels__") {
-        const state = active() ? context.dashboardDocumentState?.() : undefined;
+        const state = interact() ? context.dashboardDocumentState?.() : undefined;
         const parsed = dashboardSourceTabLabelsSchema.safeParse(arguments_);
         if (state?.dashboardVisible === true
           && state.dashboardSourcesOpen === true
@@ -243,7 +306,7 @@ export function createVisualizationHostHandlers(context: VisualizationHostContex
       }
       if (name === "__codex_dashboard_source_inspection__") {
         const getHandler = () => {
-          const state = active() ? context.dashboardDocumentState?.() : undefined;
+          const state = interact() ? context.dashboardDocumentState?.() : undefined;
           return state?.dashboardSourcePanel === true
             && state.dashboardVisible === true
             && state.dashboardAnnotateMode !== true

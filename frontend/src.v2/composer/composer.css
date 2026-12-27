@@ -45,7 +45,7 @@
   --composer-layout-surface-background: color-mix(in oklab, var(--codex-surface-elevated-secondary) 50%, transparent);
 }
 
-:root #root :is(.chat-pane, .workbench-home-composer) .composer-container:has(> .composer-surface-card) {
+:root #root .chat-pane .composer-container:has(> .composer-surface-card) {
   margin-top: 8px;
   padding: 0 !important;
   border: 0 !important;
@@ -112,12 +112,6 @@
     outline: 1px solid CanvasText;
     box-shadow: none !important;
   }
-}
-
-/* Home wrapper width is not governed by polish (only the inner container is). */
-.workbench-home-composer {
-  width: min(clamp(880px, 64vw, 1160px), 100%);
-  max-width: min(clamp(880px, 64vw, 1160px), 100%);
 }
 
 /* ========== Textarea ========== */

@@ -10,7 +10,72 @@ const zlib = require("node:zlib");
 const {
   createArtifactSessionHost,
   parsePptxBufferToState,
+  parseXlsxBufferToState,
 } = require("./artifact-session-host");
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    let c = i;
+    for (let k = 0; k < 8; k += 1) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(data) {
+  let crc = 0xffffffff;
+  for (let i = 0; i < data.length; i += 1) {
+    crc = CRC32_TABLE[(crc ^ data[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function writeStoredZip(entries) {
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+  for (const [name, content] of entries.entries()) {
+    const nameBytes = Buffer.from(name, "utf8");
+    const data = Buffer.isBuffer(content) ? content : Buffer.from(content, "utf8");
+    const sum = crc32(data);
+    const local = Buffer.alloc(30 + nameBytes.length);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6);
+    local.writeUInt16LE(0, 8);
+    local.writeUInt32LE(sum, 14);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(nameBytes.length, 26);
+    nameBytes.copy(local, 30);
+    localParts.push(local, data);
+
+    const central = Buffer.alloc(46 + nameBytes.length);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt16LE(0, 10);
+    central.writeUInt32LE(sum, 16);
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(nameBytes.length, 28);
+    central.writeUInt32LE(offset, 42);
+    nameBytes.copy(central, 46);
+    centralParts.push(central);
+
+    offset += local.length + data.length;
+  }
+  const cdSize = centralParts.reduce((acc, part) => acc + part.length, 0);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.size, 8);
+  eocd.writeUInt16LE(entries.size, 10);
+  eocd.writeUInt32LE(cdSize, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...localParts, ...centralParts, eocd]);
+}
 
 function readZipEntries(buf) {
   const out = new Map();
@@ -150,4 +215,175 @@ test("host PPTX chart <c:title> <a:t xml:space=\"preserve\"> preserves leading/t
   const parsed = parsePptxBufferToState(pptxBuf);
   const chartEl = parsed.slides[0].elements.find((el) => el.kind === "chart");
   assert.equal(chartEl?.title, title);
+});
+
+test("host XLSX inlineStr emits <t xml:space=\"preserve\"> and round-trips whitespace verbatim", (t) => {
+  const host = createArtifactSessionHost();
+  t.after(() => host.dispose());
+
+  const cellValues = {
+    A1: "plain text",
+    A2: "  leading",
+    A3: "trailing  ",
+    A4: "mid  double",
+    A5: "tab\there",
+    A6: "line1\nline2",
+    A7: "   \t  ",
+  };
+
+  const created = host.createSession({
+    artifactType: "spreadsheet",
+    title: "XLSX Whitespace Test",
+  });
+  host.applyOps({
+    sessionId: created.sessionId,
+    ops: Object.entries(cellValues).map(([cell, value]) => ({
+      type: "cell.set",
+      sheetId: "sheet-1",
+      cell,
+      value,
+    })),
+  });
+
+  const exported = host.exportSession({ sessionId: created.sessionId, format: "xlsx" });
+  const xlsxBuf = Buffer.from(exported.dataBase64, "base64");
+  const entries = readZipEntries(xlsxBuf);
+  const sheetXml = entries.get("xl/worksheets/sheet1.xml").toString("utf8");
+
+  assert.ok(sheetXml.includes('<c r="A1" t="inlineStr"><is><t>plain text</t></is></c>'));
+  assert.ok(sheetXml.includes('<c r="A2" t="inlineStr"><is><t xml:space="preserve">  leading</t></is></c>'));
+  assert.ok(sheetXml.includes('<c r="A3" t="inlineStr"><is><t xml:space="preserve">trailing  </t></is></c>'));
+  assert.ok(sheetXml.includes('<c r="A4" t="inlineStr"><is><t xml:space="preserve">mid  double</t></is></c>'));
+  assert.ok(sheetXml.includes('<c r="A5" t="inlineStr"><is><t xml:space="preserve">tab\there</t></is></c>'));
+  assert.ok(sheetXml.includes('<c r="A6" t="inlineStr"><is><t xml:space="preserve">line1\nline2</t></is></c>'));
+  assert.ok(sheetXml.includes('<c r="A7" t="inlineStr"><is><t xml:space="preserve">   \t  </t></is></c>'));
+
+  const parsed = parseXlsxBufferToState(xlsxBuf);
+  for (const [ref, expected] of Object.entries(cellValues)) {
+    assert.equal(parsed.sheets[0].cells[ref]?.value, expected, `mismatch at ${ref}`);
+  }
+});
+
+test("host XLSX parser handles sharedStrings <t xml:space=\"preserve\">, <si/>, <rPh>, and self-closing inlineStr <t/>", () => {
+  const xlsxBuf = writeStoredZip(new Map([
+    ["[Content_Types].xml",
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+      '<Default Extension="xml" ContentType="application/xml"/>' +
+      '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+      '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' +
+      '<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>' +
+      "</Types>"],
+    ["_rels/.rels",
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' +
+      "</Relationships>"],
+    ["xl/workbook.xml",
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+      '<sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>'],
+    ["xl/_rels/workbook.xml.rels",
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>' +
+      '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/>' +
+      "</Relationships>"],
+    ["xl/sharedStrings.xml",
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="4" uniqueCount="4">' +
+      '<si><t xml:space="preserve">  spaced  </t></si>' +
+      "<si/>" +
+      '<si><t>漢</t><rPh sb="0" eb="1"><t>カン</t></rPh></si>' +
+      '<si><r><t xml:space="preserve">A </t></r><r><t xml:space="preserve"> B</t></r></si>' +
+      "</sst>"],
+    ["xl/worksheets/sheet1.xml",
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' +
+      '<row r="1">' +
+      '<c r="A1" t="s"><v>0</v></c>' +
+      '<c r="B1" t="s"><v>1</v></c>' +
+      '<c r="C1" t="s"><v>2</v></c>' +
+      '<c r="D1" t="s"><v>3</v></c>' +
+      '<c r="E1" t="inlineStr"><is><r><t xml:space="preserve"/></r><r><t xml:space="preserve"> ok </t></r></is></c>' +
+      '<c r="F1" t="inlineStr"><is><t>語</t><rPh sb="0" eb="1"><t>ゴ</t></rPh></is></c>' +
+      "</row></sheetData></worksheet>"],
+  ]));
+
+  const parsed = parseXlsxBufferToState(xlsxBuf);
+  const cells = parsed.sheets[0].cells;
+  assert.equal(cells.A1?.value, "  spaced  ");
+  assert.equal(cells.B1?.value, "");
+  assert.equal(cells.C1?.value, "漢");
+  assert.equal(cells.D1?.value, "A  B");
+  assert.equal(cells.E1?.value, " ok ");
+  assert.equal(cells.F1?.value, "語");
+});
+
+test("host PPTX parser preserves empty <a:p/> and <a:endParaRPr/> blank lines in slides and notes", () => {
+  const pptxBuf = writeStoredZip(new Map([
+    ["[Content_Types].xml",
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+      '<Default Extension="xml" ContentType="application/xml"/>' +
+      '<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>' +
+      '<Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>' +
+      '<Override PartName="/ppt/notesSlides/notesSlide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml"/>' +
+      "</Types>"],
+    ["_rels/.rels",
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>' +
+      "</Relationships>"],
+    ["ppt/presentation.xml",
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">' +
+      '<p:sldSz cx="9144000" cy="5143500" type="screen16x9"/>' +
+      '<p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>'],
+    ["ppt/_rels/presentation.xml.rels",
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>' +
+      "</Relationships>"],
+    ["ppt/slides/slide1.xml",
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">' +
+      '<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>' +
+      '<p:sp><p:nvSpPr><p:cNvPr id="2" name="tb-empty-p"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>' +
+      '<p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="3048000" cy="1905000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>' +
+      '<p:txBody><a:bodyPr/><a:lstStyle/>' +
+      '<a:p><a:pPr algn="ctr"/><a:r><a:t xml:space="preserve"/><a:t>Top</a:t></a:r></a:p>' +
+      "<a:p/>" +
+      '<a:p><a:endParaRPr lang="en-US"/></a:p>' +
+      '<a:p><a:r><a:t xml:space="preserve">  Bottom </a:t></a:r></a:p>' +
+      "</p:txBody></p:sp>" +
+      "</p:spTree></p:cSld></p:sld>"],
+    ["ppt/slides/_rels/slide1.xml.rels",
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rIdNotes" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide1.xml"/>' +
+      "</Relationships>"],
+    ["ppt/notesSlides/notesSlide1.xml",
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<p:notes xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">' +
+      '<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>' +
+      '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Notes"/><p:cNvSpPr/><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr>' +
+      '<p:txBody><a:bodyPr/><a:lstStyle/>' +
+      '<a:p><a:r><a:t>First</a:t></a:r></a:p>' +
+      "<a:p/>" +
+      '<a:p><a:endParaRPr lang="en-US"/></a:p>' +
+      '<a:p><a:r><a:t xml:space="preserve">  Fourth  </a:t></a:r></a:p>' +
+      "</p:txBody></p:sp>" +
+      '<p:sp><p:nvSpPr><p:cNvPr id="3" name="Slide Number"/><p:cNvSpPr/><p:nvPr><p:ph type="sldNum" idx="10"/></p:nvPr></p:nvSpPr>' +
+      '<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>1</a:t></a:r></a:p></p:txBody></p:sp>' +
+      "</p:spTree></p:cSld></p:notes>"],
+  ]));
+
+  const parsed = parsePptxBufferToState(pptxBuf);
+  const tb = parsed.slides[0].elements.find((el) => el.id === "tb-empty-p");
+  assert.equal(tb?.text, "Top\n\n\n  Bottom ");
+  assert.equal(tb?.align, "center");
+  assert.equal(parsed.slides[0].speakerNotes, "First\n\n\n  Fourth  ");
 });

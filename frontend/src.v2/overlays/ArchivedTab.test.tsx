@@ -43,19 +43,19 @@ it("shows just the empty row after the archive directory reports no chats", asyn
     data: [], next_cursor: null, backwards_cursor: null, inventory_instance_id: "empty-store", inventory_revision: 1,
   }) });
   const { container } = render(<ArchivedTab />);
-  const empty = await screen.findByText("没有已归档聊天");
+  const empty = await screen.findByText("暂无已归档的聊天");
   expect(JSON.parse(readArchive.mock.calls[0][1].body)).toMatchObject({ archived: true, conversation_type: "main" });
   expect(empty.parentElement?.classList.contains("settings-card")).toBe(true);
-  expect(empty.textContent).toBe("没有已归档聊天");
+  expect(empty.textContent).toBe("暂无已归档的聊天");
   expect(screen.queryByRole("textbox")).toBeNull();
-  expect(screen.queryByRole("button", { name: "归档项目" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "按项目筛选已归档的聊天" })).toBeNull();
   expect(container.querySelector("svg")).toBeNull();
   expect(readSearch).not.toHaveBeenCalled();
 });
 
 it("returns focus to the archive search when clearing and opens the project filter with ArrowDown", () => {
   render(<ArchivedTab />);
-  const input = screen.getByLabelText("搜索已归档任务");
+  const input = screen.getByLabelText("搜索已归档的聊天");
   expect(input.id).toBe("archived-tasks-search");
   expect(input.getAttribute("autocomplete")).toBe("off");
   expect(screen.queryByRole("button", { name: "清除搜索" })).toBeNull();
@@ -68,7 +68,7 @@ it("returns focus to the archive search when clearing and opens the project filt
   expect(document.activeElement).toBe(input);
   expect(screen.getAllByText("检查项目")).toHaveLength(2);
   expect(screen.queryByRole("button", { name: "清除搜索" })).toBeNull();
-  const project = screen.getByRole("button", { name: "归档项目" });
+  const project = screen.getByRole("button", { name: "按项目筛选已归档的聊天" });
   expect(fireEvent.keyDown(project, { key: "ArrowDown" })).toBe(false);
   expect(project.getAttribute("aria-expanded")).toBe("true");
   fireEvent.click(screen.getByRole("menuitemradio", { name: "beta" }));
@@ -105,26 +105,30 @@ it("loads all archived pages before confirming bulk deletion, including threads 
 
 it.each(["filter", "project", "project-actions"])("closes the %s portal when its page becomes inactive and keeps the chosen search and filters", kind => {
   const view = render(<ArchivedTab />);
-  fireEvent.change(screen.getByLabelText("搜索已归档任务"), { target: { value: "alpha" } });
-  fireEvent.click(screen.getByRole("button", { name: "归档类型和排序" }));
+  fireEvent.change(screen.getByLabelText("搜索已归档的聊天"), { target: { value: "alpha" } });
+  fireEvent.click(screen.getByRole("button", { name: "筛选已归档聊天" }));
   fireEvent.click(screen.getByRole("menuitemradio", { name: "本地" }));
-  fireEvent.click(screen.getByRole("button", { name: "归档类型和排序" }));
+  fireEvent.click(screen.getByRole("button", { name: "筛选已归档聊天" }));
   fireEvent.click(screen.getByRole("menuitemradio", { name: "创建时间" }));
   if (kind !== "project-actions") {
-    fireEvent.click(screen.getByRole("button", { name: "归档项目" }));
+    fireEvent.click(screen.getByRole("button", { name: "按项目筛选已归档的聊天" }));
     fireEvent.click(screen.getByRole("menuitemradio", { name: "alpha" }));
   }
-  const trigger = kind === "filter" ? "归档类型和排序" : kind === "project" ? "归档项目" : "归档项目操作 alpha";
-  fireEvent.click(screen.getByRole("button", { name: trigger }));
+  const trigger = kind === "filter"
+    ? screen.getByRole("button", { name: "筛选已归档聊天" })
+    : kind === "project"
+      ? screen.getByRole("button", { name: "按项目筛选已归档的聊天" })
+      : within(screen.getByRole("region", { name: "alpha" })).getByRole("button", { name: "项目操作" });
+  fireEvent.click(trigger);
   expect(screen.getByRole("menu")).toBeTruthy();
   view.rerender(<ArchivedTab active={false} />);
   expect(screen.queryByRole("menu")).toBeNull();
   view.rerender(<ArchivedTab active />);
   expect(screen.queryByRole("menu")).toBeNull();
-  expect(screen.getByLabelText("搜索已归档任务")).toHaveProperty("value", "alpha");
-  expect(screen.getByRole("button", { name: "归档类型和排序" }).textContent).toBe("本地");
-  if (kind !== "project-actions") expect(screen.getByRole("button", { name: "归档项目" }).textContent).toBe("alpha");
-  fireEvent.click(screen.getByRole("button", { name: "归档类型和排序" }));
+  expect(screen.getByLabelText("搜索已归档的聊天")).toHaveProperty("value", "alpha");
+  expect(screen.getByRole("button", { name: "筛选已归档聊天" }).textContent).toBe("本地");
+  if (kind !== "project-actions") expect(screen.getByRole("button", { name: "按项目筛选已归档的聊天" }).textContent).toBe("alpha");
+  fireEvent.click(screen.getByRole("button", { name: "筛选已归档聊天" }));
   expect(screen.getByRole("menuitemradio", { name: "创建时间" }).getAttribute("aria-checked")).toBe("true");
   expect(useAppStore.getState().draft).toBe("unsent current owner text");
   expect(deleteCommand).not.toHaveBeenCalled();
@@ -145,7 +149,7 @@ it("finds archived body-only matches and opens read-only preview without mutatin
   const drafts = useAppStore.getState().conversationDrafts;
   try {
     render(<ArchivedTab />);
-    fireEvent.change(screen.getByLabelText("搜索已归档任务"), { target: { value: "body-only phrase" } });
+    fireEvent.change(screen.getByLabelText("搜索已归档的聊天"), { target: { value: "body-only phrase" } });
     const match = await screen.findByText("检查项目");
     expect(readSearch.mock.calls[0][0].searchParams.get("session_id")).toBe("read-session");
     expect(readSearch.mock.calls[0][0].searchParams.get("archived")).toBe("true");
@@ -165,24 +169,24 @@ it("finds archived body-only matches and opens read-only preview without mutatin
 
 it("binds archived body requests to the selected project and sort without clearing the input", async () => {
   render(<ArchivedTab />);
-  fireEvent.change(screen.getByLabelText("搜索已归档任务"), { target: { value: "needle" } });
-  fireEvent.click(screen.getByRole("button", { name: "归档项目" }));
+  fireEvent.change(screen.getByLabelText("搜索已归档的聊天"), { target: { value: "needle" } });
+  fireEvent.click(screen.getByRole("button", { name: "按项目筛选已归档的聊天" }));
   fireEvent.click(screen.getByRole("menuitemradio", { name: "alpha" }));
-  fireEvent.click(screen.getByRole("button", { name: "归档类型和排序" }));
+  fireEvent.click(screen.getByRole("button", { name: "筛选已归档聊天" }));
   fireEvent.click(screen.getByRole("menuitemradio", { name: "创建时间" }));
   await waitFor(() => expect(readSearch).toHaveBeenCalled());
   const url = readSearch.mock.calls.at(-1)![0] as URL;
   expect(url.searchParams.get("project")).toBe("C:/alpha");
   expect(url.searchParams.get("sort")).toBe("created");
-  expect(screen.getByLabelText("搜索已归档任务")).toHaveProperty("value", "needle");
+  expect(screen.getByLabelText("搜索已归档的聊天")).toHaveProperty("value", "needle");
 });
 
 it("disambiguates duplicate titles by project and omits the redundant selected-project header", () => {
   render(<ArchivedTab />);
-  fireEvent.change(screen.getByLabelText("搜索已归档任务"), { target: { value: "alpha" } });
+  fireEvent.change(screen.getByLabelText("搜索已归档的聊天"), { target: { value: "alpha" } });
   expect(screen.getAllByText("检查项目")).toHaveLength(1);
-  fireEvent.change(screen.getByLabelText("搜索已归档任务"), { target: { value: "" } });
-  fireEvent.click(screen.getByRole("button", { name: "归档项目" }));
+  fireEvent.change(screen.getByLabelText("搜索已归档的聊天"), { target: { value: "" } });
+  fireEvent.click(screen.getByRole("button", { name: "按项目筛选已归档的聊天" }));
   fireEvent.click(screen.getByRole("menuitemradio", { name: "beta" }));
   expect(screen.getAllByText("检查项目")).toHaveLength(1);
   expect(screen.queryByRole("heading", { name: "beta" })).toBeNull();
@@ -193,12 +197,12 @@ it("disambiguates duplicate titles by project and omits the redundant selected-p
 it("leaves the active owner and draft intact when unarchiving, navigating only through View", async () => {
   const drafts = useAppStore.getState().conversationDrafts;
   render(<ArchivedTab />);
-  fireEvent.change(screen.getByLabelText("搜索已归档任务"), { target: { value: "alpha" } });
+  fireEvent.change(screen.getByLabelText("搜索已归档的聊天"), { target: { value: "alpha" } });
   fireEvent.click(screen.getByRole("button", { name: "恢复 检查项目" }));
   await waitFor(() => expect(command).toHaveBeenCalledWith({ type: "conversation.unarchive", conversation_id: "archive-A", archived: false }, "conversation.unarchive"));
-  await waitFor(() => expect(toast).toHaveBeenCalledWith("已恢复任务：检查项目", "success", undefined, expect.objectContaining({ id: "unarchive-thread-archive-A", label: "查看" })));
+  await waitFor(() => expect(toast).toHaveBeenCalledWith("聊天已取消归档", "success", undefined, expect.objectContaining({ id: "unarchive-thread-archive-A", label: "查看" })));
   act(() => useAppStore.setState((state) => ({ conversations: state.conversations.map((conversation) => conversation.id === "archive-A" ? { ...conversation, archived: false } : conversation) })));
-  expect(screen.getByLabelText("搜索已归档任务")).toHaveProperty("value", "alpha");
+  expect(screen.getByLabelText("搜索已归档的聊天")).toHaveProperty("value", "alpha");
   expect(await screen.findByText("未找到匹配的归档聊天")).toBeTruthy();
   expect(sent).not.toHaveBeenCalled();
   expect(useAppStore.getState()).toMatchObject({ conversationId: "active", draft: "unsent current owner text", settingsOpen: true });
@@ -226,7 +230,7 @@ it("sorts by real creation time and groups isolated worktrees under their projec
   ] });
   render(<ArchivedTab />);
   expect(screen.getAllByRole("heading", { name: "alpha" })).toHaveLength(1);
-  fireEvent.click(screen.getByRole("button", { name: "归档类型和排序" }));
+  fireEvent.click(screen.getByRole("button", { name: "筛选已归档聊天" }));
   fireEvent.click(screen.getByRole("menuitemradio", { name: "创建时间" }));
   const group = screen.getByRole("region", { name: "alpha" });
   const titles = within(group).getAllByText(/^(Created later|Updated later|Unknown creation)$/);
@@ -237,13 +241,13 @@ it("keeps a detached chat projectless in its row and body-search request", async
   useAppStore.setState({ conversations: [{ id: "none", title: "Standalone chat", archived: true, projectId: "", workspaceRoot: "C:/alpha", worktreePath: "C:/worktrees/one", updatedAt: "2026-10-23T03:38:00Z" }] });
   render(<ArchivedTab />);
   expect(screen.getByRole("heading", { name: "无项目" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "归档项目操作 无项目" })).toBeTruthy();
+  expect(within(screen.getByRole("region", { name: "无项目" })).getByRole("button", { name: "项目操作" })).toBeTruthy();
   const date = screen.getByText(/^2026年10月23日，/);
   expect(date.getAttribute("datetime")).toBe("2026-10-23T03:38:00Z");
   expect(screen.getByText("Standalone chat").tagName).toBe("SPAN");
-  fireEvent.click(screen.getByRole("button", { name: "归档项目" }));
+  fireEvent.click(screen.getByRole("button", { name: "按项目筛选已归档的聊天" }));
   fireEvent.click(screen.getByRole("menuitemradio", { name: "无项目" }));
-  fireEvent.change(screen.getByLabelText("搜索已归档任务"), { target: { value: "detached body" } });
+  fireEvent.change(screen.getByLabelText("搜索已归档的聊天"), { target: { value: "detached body" } });
   await waitFor(() => expect(readSearch).toHaveBeenCalled());
   expect(readSearch.mock.calls.at(-1)![0].searchParams.get("project")).toBe("");
 });
@@ -251,12 +255,12 @@ it("keeps a detached chat projectless in its row and body-search request", async
 it("requires confirmation for single, project and global archive deletion", async () => {
   render(<ArchivedTab />);
   fireEvent.click(screen.getAllByRole("button", { name: "删除 检查项目" })[0]);
-  await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ title: "删除已归档聊天？" })));
-  fireEvent.click(screen.getByRole("button", { name: "归档项目操作 alpha" }));
+  await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ title: "删除已归档的聊天？" })));
+  fireEvent.click(within(screen.getByRole("region", { name: "alpha" })).getByRole("button", { name: "项目操作" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "删除项目中的全部聊天" }));
   await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ title: "删除项目内所有已归档聊天？" })));
   fireEvent.click(screen.getByRole("button", { name: "全部删除" }));
-  await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ title: "删除所有已归档聊天？" })));
+  await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ title: "删除所有已归档本地聊天？" })));
   expect(deleteCommand).not.toHaveBeenCalled();
 });
 
@@ -268,8 +272,8 @@ it("deletes the full confirmed project independently of text filtering and stops
   confirm.mockResolvedValueOnce(true);
   deleteCommand.mockResolvedValueOnce(false);
   render(<ArchivedTab />);
-  fireEvent.change(screen.getByLabelText("搜索已归档任务"), { target: { value: "Other alpha" } });
-  fireEvent.click(screen.getByRole("button", { name: "归档项目操作 alpha" }));
+  fireEvent.change(screen.getByLabelText("搜索已归档的聊天"), { target: { value: "Other alpha" } });
+  fireEvent.click(within(screen.getByRole("region", { name: "alpha" })).getByRole("button", { name: "项目操作" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "删除项目中的全部聊天" }));
   await waitFor(() => expect(deleteCommand).toHaveBeenCalledTimes(1));
   expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ message: "这会永久删除此项目中的 2 个本地已归档聊天。 同时会永久删除关联的侧边聊天。" }));
@@ -284,17 +288,17 @@ it("filters out remote and ssh archives when type is set to local and includes s
     { id: "ssh-chat", title: "SSH task", archived: true, environment: "ssh", workspaceRoot: "C:/alpha", updatedAt: "2026-10-07" },
   ] });
   render(<ArchivedTab />);
-  expect(screen.getByRole("button", { name: "归档项目" }).textContent).toBe("所有项目");
+  expect(screen.getByRole("button", { name: "按项目筛选已归档的聊天" }).textContent).toBe("所有项目");
   expect(screen.getByText("Remote task")).toBeTruthy();
   expect(screen.getByText("SSH task")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "归档类型和排序" }));
+  fireEvent.click(screen.getByRole("button", { name: "筛选已归档聊天" }));
   fireEvent.click(screen.getByRole("menuitemradio", { name: "本地" }));
   expect(screen.getByText("Local task")).toBeTruthy();
   expect(screen.queryByText("Remote task")).toBeNull();
   expect(screen.queryByText("SSH task")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "删除 Local task" }));
   await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
-    title: "删除已归档聊天？",
+    title: "删除已归档的聊天？",
     message: "这会永久删除此已归档聊天。 同时会永久删除关联的侧边聊天。",
   })));
 });
@@ -335,12 +339,12 @@ it("loads the full archived directory when bulk-deleting a search-only project w
     }) });
 
     render(<ArchivedTab />);
-    fireEvent.change(screen.getByLabelText("搜索已归档任务"), { target: { value: "Zircon" } });
+    fireEvent.change(screen.getByLabelText("搜索已归档的聊天"), { target: { value: "Zircon" } });
     await screen.findByText("Zircon archived");
 
     // Cancel first -> full directory is enumerated for beta, confirmation shows count 2, 0 deletes sent.
     confirm.mockResolvedValueOnce(false);
-    fireEvent.click(screen.getByRole("button", { name: "归档项目操作 beta" }));
+    fireEvent.click(within(screen.getByRole("region", { name: "beta" })).getByRole("button", { name: "项目操作" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "删除项目中的全部聊天" }));
     await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
       title: "删除项目内所有已归档聊天？",
@@ -351,7 +355,7 @@ it("loads the full archived directory when bulk-deleting a search-only project w
 
     // Confirm -> deletes all Beta targets across pages without touching Alpha.
     confirm.mockResolvedValueOnce(true);
-    fireEvent.click(screen.getByRole("button", { name: "归档项目操作 beta" }));
+    fireEvent.click(within(screen.getByRole("region", { name: "beta" })).getByRole("button", { name: "项目操作" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "删除项目中的全部聊天" }));
     await waitFor(() => expect(deleteCommand).toHaveBeenCalledTimes(2));
     expect(deleteCommand.mock.calls.map(([cmd]) => cmd.conversation_id)).toEqual(["beta-old-1", "beta-old-2"]);
@@ -493,7 +497,7 @@ it("keeps the pagination sentinel separate from .settings-archive-search-status:
       .mockResolvedValueOnce({ ok: true, json: async () => ({ data: page2, next_cursor: null }) });
 
     const { container } = render(<ArchivedTab />);
-    fireEvent.change(screen.getByLabelText("搜索已归档任务"), { target: { value: "body55" } });
+    fireEvent.change(screen.getByLabelText("搜索已归档的聊天"), { target: { value: "body55" } });
     await screen.findByText("Body Hit 049");
 
     const statusEl = container.querySelector(".settings-archive-search-status") as HTMLElement;
@@ -545,7 +549,7 @@ it("immediately removes deleted search rows without resurrecting from in-flight 
   });
   try {
     render(<ArchivedTab />);
-    fireEvent.change(screen.getByLabelText("搜索已归档任务"), { target: { value: "match" } });
+    fireEvent.change(screen.getByLabelText("搜索已归档的聊天"), { target: { value: "match" } });
     await screen.findByText("Delete row 049");
 
     // Failed delete keeps row visible.
@@ -595,7 +599,7 @@ it("keeps native project grouping and batch-deletes only No Project archives wit
   render(<ArchivedTab />);
 
   expect(screen.queryByRole("button", { name: "归档分组方式" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "归档类型和排序" }));
+  fireEvent.click(screen.getByRole("button", { name: "筛选已归档聊天" }));
   expect(screen.queryByRole("menuitemradio", { name: "不分组" })).toBeNull();
   expect(screen.queryByRole("menuitemradio", { name: "按项目" })).toBeNull();
   fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
@@ -603,7 +607,7 @@ it("keeps native project grouping and batch-deletes only No Project archives wit
     .toEqual(["Detached newest", "Detached middle"]);
   expect(within(screen.getByRole("region", { name: "alpha" })).getByRole("button", { name: /预览已归档聊天/ }).textContent).toBe("Alpha oldest");
 
-  fireEvent.click(screen.getByRole("button", { name: "归档项目操作 无项目" }));
+  fireEvent.click(within(screen.getByRole("region", { name: "无项目" })).getByRole("button", { name: "项目操作" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "删除项目中的全部聊天" }));
   await waitFor(() => expect(deleteCommand).toHaveBeenCalledTimes(2));
   expect(deleteCommand.mock.calls.map(([cmd]) => cmd.conversation_id)).toEqual(["none-1", "none-2"]);

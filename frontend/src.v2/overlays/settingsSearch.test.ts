@@ -27,6 +27,7 @@ describe("Native Settings search destinations", () => {
     expect(rankSettingsSearchResults(sections, catalog, "归档").map(result => result.tab)).toEqual(["storage", "archived"]);
     expect(rankSettingsSearchResults(sections, catalog, "存储")).toMatchObject([{ tab: "storage", target: null }]);
     expect(rankSettingsSearchResults(sections, catalog, "搜索已归档任务")).toEqual([]);
+    expect(rankSettingsSearchResults(sections, catalog, "搜索已归档的聊天")).toEqual([]);
     expect(rankSettingsSearchResults(sections, catalog, "子智能体")).toMatchObject([{ target: { settingId: "storage-clean-up-old-chats" } }]);
   });
 

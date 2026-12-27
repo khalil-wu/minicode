@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Bot, LoaderCircle, Plus, Save, Trash2, X } from "../lib/icons";
 import { useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { useAppStore } from "../stores";
 import {
   apiBase,
@@ -155,6 +156,7 @@ export const AgentEditor = () => {
   const [saving, setSaving] = useState(false);
   const [deletingName, setDeletingName] = useState("");
   const dialogRef = useFocusTrap(open);
+  useWorkbenchFocusGuard(open);
   const ownerQuery = useMemo(() => {
     const query = new URLSearchParams();
     if (ownerWorkspaceRoot) query.set("workspace_root", ownerWorkspaceRoot);

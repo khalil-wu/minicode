@@ -8,6 +8,7 @@ import {
   type DesktopDiagnosticProgressEvent,
 } from "../desktop/runtime";
 import { useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { useI18n } from "../i18n";
 import { isSafeHttpUrl } from "../lib/code-review-navigation";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout, LONG_HTTP_TIMEOUT_MS } from "../protocol/api";
@@ -39,6 +40,7 @@ export function FeedbackDiagnosticsModal({
   const isEn = locale === "en-US";
   const titleId = useId();
   const dialogRef = useFocusTrap(true);
+  useWorkbenchFocusGuard(true);
   const conversationId = useAppStore((s) => s.conversationId);
   const appMode = useAppStore((s) => s.appMode);
   const workingDirectory = useAppStore((s) => s.workingDirectory);

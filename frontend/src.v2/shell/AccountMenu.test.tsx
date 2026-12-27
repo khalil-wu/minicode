@@ -106,3 +106,55 @@ it("subscribes to pet state updates and surfaces update errors via toast", async
   await act(async () => { await Promise.resolve(); });
   expect(mocks.pushToast).toHaveBeenCalledWith("Error: pet toggle failed", "error");
 });
+
+it("applies upstream opaque surface, light/dark menu ring, and browser icon opacity rules", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { resolve } = await import("node:path");
+  const accountCss = readFileSync(resolve(__dirname, "./AccountMenu.css"), "utf8");
+  const styleEl = document.createElement("style");
+  // Include base .context-menu-surface cascade rules from ui-polish.css to verify override specificity.
+  styleEl.textContent = `
+    .context-menu-surface {
+      backdrop-filter: blur(8px);
+      box-shadow: var(--codex-model-picker-overlay-shadow);
+    }
+    .context-menu-surface .mc-menu-leading-icon { opacity: .75; }
+    ${accountCss}
+  `;
+  document.head.appendChild(styleEl);
+  try {
+    document.documentElement.removeAttribute("data-theme");
+    document.documentElement.removeAttribute("data-minicode-window-type");
+    mount("en-US");
+    const rootMenu = screen.getByRole("menu", { name: "Open profile menu" });
+    const rootStyle = getComputedStyle(rootMenu);
+    expect(rootStyle.width).toBe("228px");
+    expect(rootStyle.background).toBe("var(--codex-surface-elevated-secondary)");
+    expect(rootStyle.backdropFilter).toBe("none");
+    expect(rootStyle.boxShadow).toBe("0 0 0 .5px var(--codex-border-default), 0 8px 16px -4px #0000001f");
+
+    fireEvent.click(within(rootMenu).getByRole("menuitem", { name: "Help" }));
+    const helpMenu = screen.getByRole("menu", { name: "Help" });
+    const helpStyle = getComputedStyle(helpMenu);
+    expect(helpStyle.minWidth).toBe("min(220px, calc(100vw - 16px))");
+    expect(helpStyle.background).toBe("var(--codex-surface-elevated-secondary)");
+    expect(helpStyle.backdropFilter).toBe("none");
+    expect(helpStyle.boxShadow).toBe("0 0 0 .5px var(--codex-border-default), 0 8px 16px -4px #0000001f");
+
+    const leadingIcon = rootMenu.querySelector(".mc-menu-leading-icon")!;
+    expect(getComputedStyle(leadingIcon).opacity).toBe("0.75");
+
+    // Dark theme switches --menu-stroke to inset per a22ebfba2edf.css.
+    document.documentElement.setAttribute("data-theme", "dark");
+    expect(getComputedStyle(rootMenu).boxShadow).toBe("inset 0 0 0 .5px var(--codex-border-default), 0 8px 16px -4px #0000001f");
+    expect(getComputedStyle(helpMenu).boxShadow).toBe("inset 0 0 0 .5px var(--codex-border-default), 0 8px 16px -4px #0000001f");
+
+    // Browser window sets --profile-menu-icon-opacity to 1 per 18dacdad3718.css.
+    document.documentElement.setAttribute("data-minicode-window-type", "browser");
+    expect(getComputedStyle(leadingIcon).opacity).toBe("1");
+  } finally {
+    document.documentElement.removeAttribute("data-theme");
+    document.documentElement.removeAttribute("data-minicode-window-type");
+    styleEl.remove();
+  }
+});

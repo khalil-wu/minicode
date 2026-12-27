@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { AlertTriangle, Check, Copy, GitBranch, LoaderCircle, RefreshCw, X } from "../lib/icons";
 import { getAppLocale, LanguageProvider, useI18n } from "../i18n";
 import { useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { apiBase, authHeaders, fetchWithTimeout } from "../protocol/api";
 import { HandoffLocalBranchSelection } from "../lib/handoff-worktree-confirmation";
 import {
@@ -100,6 +101,7 @@ function ThreadHandoffModalView({
   const isEn = locale === "en-US";
   const titleId = useId();
   const dialogRef = useFocusTrap(true);
+  useWorkbenchFocusGuard(true);
 
   const [target, setTarget] = useState<"local" | "worktree">(initialTarget);
   const [targetMode, setTargetMode] = useState<HandoffTargetMode>(

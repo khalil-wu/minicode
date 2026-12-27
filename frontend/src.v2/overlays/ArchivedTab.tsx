@@ -30,7 +30,7 @@ type ArchiveMenu = { anchor: HTMLButtonElement; kind: "filter" | "project"; proj
 const EMPTY_CONVERSATIONS: never[] = [];
 
 export const ArchivedTab = ({ toolbarHost, active = true }: { toolbarHost?: HTMLElement | null; active?: boolean }) => {
-  const { t, locale } = useI18n();
+  const { t, locale, formatMessage } = useI18n();
   const { hostId, selectedHost, selectHost } = useSettingsHost(active);
   const windowHost = currentSettingsHost();
   const hostMismatch = hostId !== windowHost.id;
@@ -127,7 +127,7 @@ export const ArchivedTab = ({ toolbarHost, active = true }: { toolbarHost?: HTML
         pushToast(t("恢复任务失败：{v0}", { v0: result.message || t("后端未返回具体原因") }), "error");
         return;
       }
-      pushToast(t("已恢复任务：{v0}", { v0: conversation.title }), "success", undefined, { id: `unarchive-thread-${conversation.id}`, label: t("查看"), onClick: () => {
+      pushToast(formatMessage({ id: "settings.dataControls.archivedChats.unarchiveSuccessPlain", defaultMessage: "Unarchived chat" }), "success", undefined, { id: `unarchive-thread-${conversation.id}`, label: t("查看"), onClick: () => {
         useAppStore.getState().requestConversationSwitch(conversation.id);
         useAppStore.setState({ settingsOpen: false });
       } });
@@ -167,7 +167,7 @@ export const ArchivedTab = ({ toolbarHost, active = true }: { toolbarHost?: HTML
         ? " Any attached side chats will also be permanently deleted."
         : ` 同时会永久删除关联的${t("侧边聊天")}。`;
       const confirmed = await showConfirm({
-        title: kind === "all" ? t("删除所有已归档聊天？") : kind === "project" ? t("删除项目内所有已归档聊天？") : t("删除已归档聊天？"),
+        title: kind === "all" ? t("删除所有已归档本地聊天？") : kind === "project" ? t("删除项目内所有已归档聊天？") : t("删除已归档的聊天？"),
         message: `${baseMessage}${sideChatNote}`,
         confirmLabel: t("删除"), danger: true,
       });
@@ -237,7 +237,7 @@ export const ArchivedTab = ({ toolbarHost, active = true }: { toolbarHost?: HTML
         { label: t("本地"), checked: type === "local", onClick: () => setType("local") },
         { label: "", separator: true },
         { label: t("排序方式"), content: <span className="settings-archive-menu-heading">{t("排序方式")}</span> },
-        ...(["updated", "created", "alphabetical"] as const).map(value => ({ label: value === "updated" ? t("更新时间") : value === "created" ? t("创建时间") : t("按字母排序"), checked: sort === value, onClick: () => setSort(value) })),
+        ...(["updated", "created", "alphabetical"] as const).map(value => ({ label: value === "updated" ? t("更新时间") : value === "created" ? t("创建时间") : t("字母顺序"), checked: sort === value, onClick: () => setSort(value) })),
       ];
   if (hostMismatch && selectedHost) {
     return (
@@ -256,21 +256,21 @@ export const ArchivedTab = ({ toolbarHost, active = true }: { toolbarHost?: HTML
       <div className="settings-search settings-archive-search">
         <SettingsHotkeySourceIcon icon="search" size={18} />
         <input id="archived-tasks-search" ref={searchInput} type="text" autoComplete="off"
-          aria-label={t("搜索已归档任务")} placeholder={t("搜索已归档聊天")}
+          aria-label={t("搜索已归档的聊天")} placeholder={t("搜索已归档的聊天")}
           value={query} onChange={event => setQuery(event.currentTarget.value)} />
         {query.length > 0 && <button type="button" className="settings-search-clear" aria-label={t("清除搜索")}
           onClick={() => { searchInput.current?.focus(); setQuery(""); }}>
           <SettingsHotkeySourceIcon icon="clear" />
         </button>}
       </div>
-      <button type="button" className="settings-action-button settings-archive-filter" aria-label={t("归档类型和排序")}
+      <button type="button" className="settings-action-button settings-archive-filter" aria-label={t("筛选已归档聊天")}
         aria-haspopup="menu" aria-expanded={menu?.kind === "filter"}
         onClick={event => setMenu({ kind: "filter", anchor: event.currentTarget })}>
         <ActivityFilter size={16} aria-hidden="true" />
         <span>{type === "local" ? t("本地") : t("全部聊天")}</span>
         <MenuControlSourceIcon icon="chevronDown" size={14} />
       </button>
-      <button type="button" className="settings-action-button settings-archive-filter" aria-label={t("归档项目")}
+      <button type="button" className="settings-action-button settings-archive-filter" aria-label={t("按项目筛选已归档的聊天")}
         aria-haspopup="menu" aria-expanded={projectMenu !== null}
         onKeyDown={event => {
           if (event.key === "ArrowDown") { event.preventDefault(); setProjectMenu(event.currentTarget); }
@@ -282,11 +282,11 @@ export const ArchivedTab = ({ toolbarHost, active = true }: { toolbarHost?: HTML
       </button>
     </div>}
     <div className="settings-archive-groups">{[...groups].map(([root, entries]) => <section className="settings-group" aria-label={projectName(root)} key={root}>
-      {project === null && <div className="settings-group-title settings-archive-project-heading"><Folder size={16} aria-hidden="true" /><h3 title={root}>{projectName(root)}</h3><span>{t("{count} 个聊天", { count: entries.length })}</span><button type="button" className="settings-icon-button settings-archive-icon-action" aria-label={t("归档项目操作 {project}", { project: projectName(root) })} aria-haspopup="menu" aria-expanded={menu?.kind === "project" && menu.project === root} disabled={busy} onClick={event => setMenu({ kind: "project", project: root, anchor: event.currentTarget })}><MoreHorizontal size={16} /></button></div>}
+      {project === null && <div className="settings-group-title settings-archive-project-heading"><Folder size={16} aria-hidden="true" /><h3 title={root}>{projectName(root)}</h3><span>{t("{count} 个聊天", { count: entries.length })}</span><button type="button" className="settings-icon-button settings-archive-icon-action" aria-label={t("项目操作")} aria-haspopup="menu" aria-expanded={menu?.kind === "project" && menu.project === root} disabled={busy} onClick={event => setMenu({ kind: "project", project: root, anchor: event.currentTarget })}><MoreHorizontal size={16} /></button></div>}
       <div className="settings-card settings-archive-project-chats">{entries.map(conversation => <div className="settings-row" key={conversation.id}>
         <div className="settings-row-copy"><button type="button" className="settings-archive-open-button" aria-label={locale === "en-US" ? `Preview archived chat: ${conversation.title || t("未命名任务")}` : `预览已归档聊天：${conversation.title || t("未命名任务")}`} onClick={() => void openArchivedConversationPreview(conversation)}><span className="settings-row-title settings-archive-title">{conversation.title || t("未命名任务")}</span></button><time className="settings-row-description settings-archive-date" dateTime={conversation.updatedAt}>{t("{date}，{time}", { date: new Date(conversation.updatedAt).toLocaleDateString(locale, { year: "numeric", month: "short", day: "numeric" }), time: new Date(conversation.updatedAt).toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" }) })}{project !== null && root ? ` • ${projectName(root)}` : ""}</time></div>
         <div className="settings-row-control">
-          <button type="button" className="settings-action-button" aria-label={t("恢复 {v0}", { v0: conversation.title || t("未命名任务") })} disabled={busy} onClick={() => void restoreConversation(conversation)}>{restoringIds[conversation.id] ? t("恢复中…") : t("取消归档")}</button>
+          <button type="button" className="settings-action-button" aria-label={t("恢复 {v0}", { v0: conversation.title || t("未命名任务") })} disabled={busy} onClick={() => void restoreConversation(conversation)}>{restoringIds[conversation.id] ? t("正在取消聊天归档…") : t("取消归档")}</button>
           <button type="button" className="settings-action-button settings-archive-delete-button" data-danger="true" aria-label={t("删除 {v0}", { v0: conversation.title || t("未命名任务") })} disabled={busy} onClick={() => void deleteConversations([conversation], "single")}>{t("删除")}</button>
         </div>
       </div>)}</div>
@@ -299,7 +299,7 @@ export const ArchivedTab = ({ toolbarHost, active = true }: { toolbarHost?: HTML
     {(bodySearch.hasMore || directory.hasMore) && <div ref={searchEnd} className="settings-archive-sentinel" aria-hidden="true" />}
     {matching.length === 0 && !bodySearch.loading && !bodySearch.error && !directory.loading && !directory.error
       && !directory.hasMore && !bodySearch.hasMore && <div className="settings-card">
-        <div className="settings-archive-empty">{archived.length || query.trim() ? t("未找到匹配的归档聊天") : t("没有已归档聊天")}</div>
+        <div className="settings-archive-empty">{archived.length || query.trim() ? t("未找到匹配的归档聊天") : t("暂无已归档的聊天")}</div>
       </div>}
     {active && menu && <ContextMenu position={{ x: menu.anchor.getBoundingClientRect().right - 220, y: menu.anchor.getBoundingClientRect().bottom + 6 }} anchor={menu.anchor} onClose={() => setMenu(null)} items={menuItems} />}
     {active && projectMenu && <ContextMenu position={{ x: projectMenu.getBoundingClientRect().right - 240, y: projectMenu.getBoundingClientRect().bottom + 6 }} anchor={projectMenu} onClose={() => setProjectMenu(null)} items={[

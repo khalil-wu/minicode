@@ -5,6 +5,21 @@
   backdrop-filter: none;
 }
 
+/* p2IL.M("opaque") (946952.edf0b1fbea.js) + a22ebfba2edf.css --menu-stroke / --menu-box-shadow:
+   light uses outer .5px ring; dark switches --menu-stroke to inset .5px ring. */
+.context-menu-surface:is(.mc-native-profile-menu, .mc-native-profile-help-menu)[role="menu"] {
+  box-shadow: 0 0 0 .5px var(--codex-border-default), 0 8px 16px -4px #0000001f;
+}
+:where([data-theme="dark"]) .context-menu-surface:is(.mc-native-profile-menu, .mc-native-profile-help-menu)[role="menu"] {
+  box-shadow: inset 0 0 0 .5px var(--codex-border-default), 0 8px 16px -4px #0000001f;
+}
+
+/* 18dacdad3718.css .icon-KOI0xX + a22ebfba2edf.css --profile-menu-icon-opacity:
+   .75 by default, 1 in browser windows. */
+:where([data-minicode-window-type="browser"]) .context-menu-surface:is(.mc-native-profile-menu, .mc-native-profile-help-menu) .mc-menu-leading-icon {
+  opacity: 1;
+}
+
 /* PehK tU: an opaque flyout aligned to the bottom of the retained parent menu. */
 .context-menu-surface.mc-native-profile-help-menu {
   min-width: min(220px, calc(100vw - 16px));

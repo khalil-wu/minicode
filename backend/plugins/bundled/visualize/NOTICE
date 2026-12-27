@@ -1,6 +1,6 @@
 Upstream Attribution Notice — visualize bundled plugin
 
-The following fifteen files in this directory were ported verbatim from the
+The following twenty-five files in this directory were ported verbatim from the
 upstream OpenAI Codex / ChatGPT desktop bundled `visualize` plugin
 (version 1.1.1, author: OpenAI, license: Proprietary; source path:
 `/Applications/ChatGPT.app/Contents/Resources/plugins/openai-bundled/plugins/visualize/`),
@@ -10,7 +10,17 @@ which omits per-file copyright headers and a root NOTICE file:
 - assets/dashboard-layout.js
 - assets/dashboard-source-actions.js
 - assets/tweak.js
+- assets/visualize-dark.svg
+- assets/visualize.svg
+- skills/visualize/assets/calendar.js
 - skills/visualize/assets/dashboard-sources.js
+- skills/visualize/assets/manifest.json
+- skills/visualize/assets/share-shell.css
+- skills/visualize/assets/share-shell.js
+- skills/visualize/assets/standalone-host-bridge.js
+- skills/visualize/assets/standalone-shell.js
+- skills/visualize/assets/visualize.css
+- skills/visualize/assets/visualize.html
 - skills/visualize/scripts/acorn.LICENSE.txt
 - skills/visualize/scripts/acorn.mjs
 - skills/visualize/scripts/chart_check.NOTICES.txt

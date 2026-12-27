@@ -707,19 +707,6 @@ html:not([data-full-width-pages="true"]) .mc-main-surface[data-home="true"] .cha
   opacity: .3;
 }
 
-.workbench-empty-copy-block {
-  min-width: 0;
-}
-
-.workbench-empty-kicker {
-  color: var(--text-secondary);
-  font-family: var(--font-ui);
-  font-size: var(--text-xs);
-  font-weight: var(--fw-bold);
-  letter-spacing: 0;
-  text-transform: uppercase;
-}
-
 .workbench-empty-title {
   margin: 0;
   max-width: 720px;
@@ -758,61 +745,9 @@ html:not([data-full-width-pages="true"]) .mc-main-surface[data-home="true"] .cha
   color: var(--text-secondary);
 }
 
-.workbench-empty-copy {
-  margin: 5px 0 0;
-  max-width: 620px;
-  color: var(--text-muted);
-  font-size: var(--text-sm);
-  line-height: var(--leading-normal);
-}
-
-.workbench-empty-meta {
-  min-width: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 14px;
-  align-items: center;
-  padding: 8px 0 0;
-  color: var(--text-muted);
-}
-
-.workbench-empty-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-}
-
-/* ════════════════════════════════════════════════════════
-   Workbench home composer (kept pending joint cleanup with composer.css / ui-polish.css)
-   ════════════════════════════════════════════════════════ */
-
-.workbench-home-composer {
-  flex: 0 0 auto;
-  width: min(var(--mc-chat-width, 960px), 100%);
-  margin: 0 auto;
-  padding-top: 0;
-  border-top: 0;
-}
-
-html[data-full-width-pages="true"] .workbench-home-composer {
-  width: 100%;
-  max-width: 100%;
-}
-
-.workbench-home-composer .composer-textarea {
-  font-family: var(--font-prose);
-  font-size: var(--text-md);
-  line-height: var(--leading-relaxed);
-}
-
 @media (max-width: 820px) {
-  .workbench-empty-state,
-  .workbench-home-composer {
+  .workbench-empty-state {
     width: 100%;
-  }
-
-  .workbench-empty-grid {
-    grid-template-columns: 1fr;
   }
 }
 

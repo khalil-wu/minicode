@@ -39,8 +39,20 @@ class _MutationLockEntry:
 
 _MUTATION_LOCKS_GUARD = threading.Lock()
 _MUTATION_LOCKS: dict[str, _MutationLockEntry] = {}
-_MUTATION_LOCK_ROOT = Path(tempfile.gettempdir()) / "minicode-mutation-locks"
+_MUTATION_LOCK_ROOT: Path | None = None
 _ATOMIC_REPLACE_ATTEMPTS = 5
+
+
+def _mutation_lock_root() -> Path:
+    """Resolve the cross-process mutation lock root dynamically at call time.
+
+    ``_MUTATION_LOCK_ROOT`` remains as a backwards-compatible monkeypatch seam:
+    when set to a non-``None`` path it takes precedence over
+    ``tempfile.gettempdir()``.
+    """
+    if _MUTATION_LOCK_ROOT is not None:
+        return Path(_MUTATION_LOCK_ROOT)
+    return Path(tempfile.gettempdir()) / "minicode-mutation-locks"
 
 
 def canonical_file_path_key(path: Path | str) -> str:
@@ -93,16 +105,19 @@ def file_mutation_locks(paths: Iterable[Path]) -> Iterator[None]:
     keys = sorted({canonical_file_path_key(path) for path in paths})
     entries: list[tuple[str, _MutationLockEntry]] = []
     with _MUTATION_LOCKS_GUARD:
+        lock_root: Path | None = None
         for key in keys:
             entry = _MUTATION_LOCKS.get(key)
             if entry is None:
-                _MUTATION_LOCK_ROOT.mkdir(parents=True, exist_ok=True)
+                if lock_root is None:
+                    lock_root = _mutation_lock_root()
+                lock_root.mkdir(parents=True, exist_ok=True)
                 lock_name = hashlib.sha256(key.encode("utf-8", errors="replace")).hexdigest()
                 entry = _MutationLockEntry(
                     lock=threading.RLock(),
                     # Native Windows locks release through the handle. Keep
                     # the pathname instead of deleting/recreating it per write.
-                    process_lock=FileLock(str(_MUTATION_LOCK_ROOT / f"{lock_name}.lock"), timeout=60,
+                    process_lock=FileLock(str(lock_root / f"{lock_name}.lock"), timeout=60,
                         preserve_lock_file=os.name == "nt"),
                 )
                 _MUTATION_LOCKS[key] = entry

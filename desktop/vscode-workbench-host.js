@@ -1636,6 +1636,8 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
   }
 
   function present(owner, record, bounds, restoreFocus = false) {
+    if (!record?.view || owner.disposed || record.status !== "ready" || record.serverExited || record.rendererFailed
+      || record.contents?.isDestroyed?.()) return false;
     syncWindowZoom(owner, record);
     for (const other of owner.records.values()) {
       if (other !== record && other.view && !other.contents.isDestroyed()) other.view.setVisible(false);
@@ -1661,6 +1663,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
         owner.pendingFocusRestore = record;
       }
     }
+    return true;
   }
 
   function stopProcess(record) {
@@ -2063,7 +2066,7 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       }
       if (record.chrome) await setShellState(win, owner.shellState ?? { chatOpen: true, labels: { mode: "Switch mode", chat: "Toggle MiniCode chat" } });
       if (!owner.disposed && owner.intent === intent) {
-        present(owner, record, intent.bounds, true);
+        if (!present(owner, record, intent.bounds, true)) return publicState(record, reused);
         rememberWorkspace(owner, record);
         void restoreRecentWorkspace(owner, previous, record, intent).catch(() => log("Unable to restore the previous Code workspace in Welcome."));
       }

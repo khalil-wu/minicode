@@ -711,3 +711,209 @@ describe("ordinary frame runtime state projection", () => {
     await running;
   });
 });
+
+describe("dashboard callback wiring (upstream 881902 parity)", () => {
+  const validLayout = [{ id: "revenue", row: 0, span: 6, height: 240 }];
+  const extractCapability = (api: VisualizationSandboxApi) => {
+    const call = vi.mocked(api.runWidgetCode).mock.calls[0]?.[0] as { html?: string } | undefined;
+    const match = call?.html?.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+    if (!match) throw new Error("Missing download capability in runWidgetCode html");
+    return match[0];
+  };
+
+  it("wires __codex_dashboard_edit_gesture__ -> __codex_dashboard_layout_change__ with single-use 1s TTL and state resets", async () => {
+    let docState = {
+      dashboardVisible: true,
+      dashboardAnnotateMode: false,
+      dashboardEditMode: true,
+      dashboardLayoutResetKey: "rk-1",
+    };
+    const onDashboardLayoutChange = vi.fn(() => true);
+    const f = fixture();
+    f.controller.update({
+      ...f.options,
+      dashboardDocumentState: () => docState,
+      onDashboardLayoutChange,
+    });
+    const running = f.controller.start();
+    await flush();
+    const capability = extractCapability(f.api);
+    const call = (name: string, args: unknown) =>
+      f.handlers().callTool.call({ signal: new AbortController().signal }, name, args);
+
+    // Rejected before sandbox is ready & measured (element is still inert)
+    await expect(
+      call("__codex_dashboard_edit_gesture__", { capability, action: "layout", resetKey: "rk-1" }),
+    ).rejects.toThrow("Inline visualizations cannot call tools");
+
+    await f.measured();
+    f.ready.resolve();
+    await flush();
+
+    // Happy path: record gesture, apply layout once
+    await expect(
+      call("__codex_dashboard_edit_gesture__", { capability, action: "layout", resetKey: "rk-1" }),
+    ).resolves.toEqual({});
+    await expect(
+      call("__codex_dashboard_layout_change__", { resetKey: "rk-1", layout: validLayout }),
+    ).resolves.toEqual({});
+    expect(onDashboardLayoutChange).toHaveBeenCalledTimes(1);
+    expect(onDashboardLayoutChange).toHaveBeenCalledWith(validLayout);
+
+    // Gesture is single-use: replaying layout change without a new gesture fails
+    await expect(
+      call("__codex_dashboard_layout_change__", { resetKey: "rk-1", layout: validLayout }),
+    ).rejects.toThrow("Inline visualizations cannot call tools");
+    expect(onDashboardLayoutChange).toHaveBeenCalledTimes(1);
+
+    // Gesture cleared on resetKey change
+    await expect(
+      call("__codex_dashboard_edit_gesture__", { capability, action: "layout", resetKey: "rk-1" }),
+    ).resolves.toEqual({});
+    docState = { ...docState, dashboardLayoutResetKey: "rk-2" };
+    f.controller.update({
+      ...f.options,
+      dashboardDocumentState: () => docState,
+      onDashboardLayoutChange,
+    });
+    await expect(
+      call("__codex_dashboard_layout_change__", { resetKey: "rk-2", layout: validLayout }),
+    ).rejects.toThrow("Inline visualizations cannot call tools");
+
+    // Expired gesture (>1000ms) is rejected and cleared
+    const nowSpy = vi.spyOn(performance, "now").mockReturnValue(1_000);
+    try {
+      await expect(
+        call("__codex_dashboard_edit_gesture__", { capability, action: "layout", resetKey: "rk-2" }),
+      ).resolves.toEqual({});
+      nowSpy.mockReturnValue(2_001);
+      await expect(
+        call("__codex_dashboard_layout_change__", { resetKey: "rk-2", layout: validLayout }),
+      ).rejects.toThrow("Inline visualizations cannot call tools");
+    } finally {
+      nowSpy.mockRestore();
+    }
+
+    // Gesture cleared when frame becomes inactive
+    await expect(
+      call("__codex_dashboard_edit_gesture__", { capability, action: "layout", resetKey: "rk-2" }),
+    ).resolves.toEqual({});
+    f.controller.update({
+      ...f.options,
+      isActive: false,
+      dashboardDocumentState: () => docState,
+      onDashboardLayoutChange,
+    });
+    f.controller.update({
+      ...f.options,
+      isActive: true,
+      dashboardDocumentState: () => docState,
+      onDashboardLayoutChange,
+    });
+    await expect(
+      call("__codex_dashboard_layout_change__", { resetKey: "rk-2", layout: validLayout }),
+    ).rejects.toThrow("Inline visualizations cannot call tools");
+    expect(onDashboardLayoutChange).toHaveBeenCalledTimes(1);
+
+    f.finished.resolve();
+    await running;
+  });
+
+  it("supports external consumeDashboardEditGesture override and gates tab labels, inspection, and view on document visibility and readiness", async () => {
+    const docState = {
+      dashboardVisible: true,
+      dashboardAnnotateMode: false,
+      dashboardEditMode: true,
+      dashboardLayoutResetKey: "rk-ext",
+      dashboardSourcePanel: true,
+      dashboardSourcesOpen: true,
+    };
+    const consumeDashboardEditGesture = vi.fn(() => true);
+    const onDashboardLayoutChange = vi.fn(() => true);
+    const onDashboardTabLabels = vi.fn();
+    const onDashboardSourceInspection = vi.fn();
+    const onDashboardView = vi.fn();
+    const progress = { useful: true, sources: { sales: { status: "ready" } } };
+    const dashboardSources = { getDashboardViewProgress: vi.fn(() => progress) };
+    const f = fixture();
+    (f.options.desktop.consumeUserGesture as ReturnType<typeof vi.fn>).mockResolvedValue(true);
+    f.controller.update({
+      ...f.options,
+      dashboardDocumentState: () => docState,
+      dashboardBindings: { sales: { type: "file", path: "./sales.csv" } },
+      dashboardSources,
+      consumeDashboardEditGesture,
+      onDashboardLayoutChange,
+      onDashboardTabLabels,
+      onDashboardSourceInspection,
+      onDashboardView,
+    });
+    const running = f.controller.start();
+    await flush();
+    await f.measured();
+    f.ready.resolve();
+    await flush();
+
+    const call = (name: string, args: unknown) =>
+      f.handlers().callTool.call({ signal: new AbortController().signal }, name, args);
+
+    await expect(
+      call("__codex_dashboard_layout_change__", { resetKey: "rk-ext", layout: validLayout }),
+    ).resolves.toEqual({});
+    expect(consumeDashboardEditGesture).toHaveBeenCalledWith("layout", "rk-ext");
+    expect(onDashboardLayoutChange).toHaveBeenCalledWith(validLayout);
+
+    await expect(
+      call("__codex_dashboard_source_tab_labels__", { labels: [{ value: "overview", label: "Overview" }] }),
+    ).resolves.toEqual({});
+    expect(onDashboardTabLabels).toHaveBeenCalledWith([{ value: "overview", label: "Overview" }]);
+
+    await expect(
+      call("__codex_dashboard_source_inspection__", { selection: { kind: "all" }, blocks: [] }),
+    ).resolves.toEqual({});
+    expect(onDashboardSourceInspection).toHaveBeenCalledWith({ selection: { kind: "all" }, blocks: [] });
+
+    await expect(
+      call("__codex_dashboard_view__", { names: ["sales"] }),
+    ).resolves.toEqual({ structuredContent: progress, content: [] });
+    expect(onDashboardView).toHaveBeenCalledWith(progress);
+
+    // Hidden document blocks all dashboard callbacks
+    const hiddenSpy = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    try {
+      await expect(
+        call("__codex_dashboard_source_tab_labels__", { labels: [{ value: "overview", label: "Overview" }] }),
+      ).rejects.toThrow("Inline visualizations cannot call tools");
+      await expect(
+        call("__codex_dashboard_view__", { names: ["sales"] }),
+      ).rejects.toThrow("Inline visualizations cannot call tools");
+      await expect(
+        call("__codex_dashboard_layout_change__", { resetKey: "rk-ext", layout: validLayout }),
+      ).rejects.toThrow("Inline visualizations cannot call tools");
+    } finally {
+      hiddenSpy.mockRestore();
+    }
+
+    // Updated callback via controller.update() is invoked without reloading
+    const onDashboardTabLabelsNext = vi.fn();
+    f.controller.update({
+      ...f.options,
+      dashboardDocumentState: () => docState,
+      dashboardBindings: { sales: { type: "file", path: "./sales.csv" } },
+      dashboardSources,
+      consumeDashboardEditGesture,
+      onDashboardLayoutChange,
+      onDashboardTabLabels: onDashboardTabLabelsNext,
+      onDashboardSourceInspection,
+      onDashboardView,
+    });
+    await expect(
+      call("__codex_dashboard_source_tab_labels__", { labels: [{ value: "next", label: "Next" }] }),
+    ).resolves.toEqual({});
+    expect(onDashboardTabLabels).toHaveBeenCalledTimes(1);
+    expect(onDashboardTabLabelsNext).toHaveBeenCalledWith([{ value: "next", label: "Next" }]);
+
+    f.finished.resolve();
+    await running;
+  });
+});

@@ -1759,6 +1759,8 @@ def build_restored_context_builder(
     )
     snapshot = copy.deepcopy(dict(raw_snapshot)) if restore_history and isinstance(raw_snapshot, dict) else {}
     if thread_runtime is not None:
+        if bool(getattr(thread_runtime, "auto_compaction_disabled", False)):
+            builder.auto_compaction_disabled = True
         # The prewarm and real turn have independent builders. Share only
         # the initial ID before the first durable window snapshot exists.
         window = (raw_snapshot or {}).get("context_window_state")
@@ -6116,6 +6118,7 @@ async def run_thread_turn(
             environment_requests=turn_environment_requests,
             mcp_manager=service.mcp_manager,
             environment_host_mcp_manager=service.mcp_manager,
+            mcp_servers_disabled=bool(getattr(thread_runtime, "mcp_servers_disabled", False)),
             mcp_app_runtime=(
                 getattr(service, "_mcp_apps", None)
                 or getattr(service, "mcp_apps", None)

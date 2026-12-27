@@ -234,8 +234,7 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   border-bottom: 0 !important;
 }
 
-.mc-sidebar-left,
-.sidebar-animate {
+.mc-sidebar-left {
   background: var(--native-sidebar-background, var(--desktop-shell-background)) !important;
 }
 
@@ -705,13 +704,11 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
 .md-prose code,
 .md-prose pre,
 .activity-cell-output-pre,
-.exec-cell-output-pre,
-.editor-plain-textarea {
+.exec-cell-output-pre {
   font-family: var(--font-mono);
 }
 
-#root .chat-pane .composer-container,
-#root .workbench-home-composer .composer-container {
+#root .chat-pane .composer-container {
   width: min(var(--mc-chat-width), calc(100% - 32px));
   max-width: min(var(--mc-chat-width), calc(100% - 32px));
   margin-inline: auto;
@@ -731,8 +728,7 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   max-width: min(var(--mc-chat-width), calc(100% - 32px));
 }
 
-#root .chat-pane .composer-container:has(.composer-attachment-strip),
-#root .workbench-home-composer .composer-container:has(.composer-attachment-strip) {
+#root .chat-pane .composer-container:has(.composer-attachment-strip) {
   padding-top: 8px !important;
 }
 
@@ -744,8 +740,7 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   display: none;
 }
 
-#root .chat-pane .composer-container[data-approval-replacement="true"],
-#root .workbench-home-composer .composer-container[data-approval-replacement="true"] {
+#root .chat-pane .composer-container[data-approval-replacement="true"] {
   padding: 0 !important;
   border: 0 !important;
   background: transparent !important;
@@ -775,17 +770,6 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   border: 2px dashed var(--command-accent, var(--state-info)) !important;
   border-radius: var(--radius-xl) !important;
   background: var(--surface-soft) !important;
-}
-
-#root .composer-capability-summary {
-  display: inline-flex;
-  align-items: center;
-  min-height: 30px;
-  padding-inline: 7px;
-  color: var(--text-muted);
-  font-size: var(--text-xs);
-  white-space: nowrap;
-  cursor: help;
 }
 
 #root .composer-container::before {
@@ -1087,8 +1071,6 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
 .mc-process-disclosure[data-source-icon="Hc2f"] { transition: transform var(--duration-slow) var(--easing-in-out); }
 .mc-process-disclosure[data-expanded="true"] { transform: rotate(90deg); }
 
-.composer-floating-model-icon { display: none; }
-
 /* Leaving is quicker than arriving and stays on the compositor. */
 
 .settings-center-main {
@@ -1157,8 +1139,6 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"][data-app-shell-page-surf
 .settings-center-main :where(
   .settings-card,
   .settings-section,
-  .settings-mcp-editor,
-  .settings-env-card,
   .provider-card,
   .provider-card-list,
   .plugin-summary,
