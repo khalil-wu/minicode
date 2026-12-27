@@ -222,10 +222,22 @@ it.each(["linux", "darwin"])("uses native close descriptions, inline failure and
   expect(trigger.disabled).toBe(true);
   await act(async () => resolve({ ...native.initial, confirmBeforeClose: "always" }));
   expect(trigger.disabled).toBe(false);
-  expect(within(row).getByText("选择何时在关闭窗口前显示警告。只有设置为“始终”时，按 Alt+F4 或点击关闭按钮才会显示警告。")).toBeTruthy();
+  expect(within(row).getByText("选择何时在关闭窗口前显示警告。只有设置为“始终”时，点击关闭按钮才会显示警告。")).toBeTruthy();
+  expect(within(row).queryByText(/Alt\+F4/)).toBeNull();
   expect(trigger.textContent).toBe("始终");
   expect(view.container.querySelector(".settings-general-groups")).toBe(group);
   expect(useAppStore.getState()).toMatchObject({ draft: "原始未发送草稿 $skill @文件", sendShortcut: "enter", followUpBehavior: "queue" });
+});
+
+it("keeps Windows Alt+F4 wording in confirm-before-close description on win32", async () => {
+  const native = bindDesktopLanguage("en-US", "win32");
+  native.set.mockResolvedValueOnce({ ...native.initial, confirmBeforeClose: "always" });
+  render(<DesktopLanguageProvider><GeneralTab /></DesktopLanguageProvider>);
+  const trigger = await screen.findByRole("button", { name: /^关闭窗口前确认，当前：/ }) as HTMLButtonElement;
+  const row = trigger.closest(".settings-row")! as HTMLElement;
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole("option", { name: "始终" }));
+  expect(await within(row).findByText("选择何时在关闭窗口前显示警告。只有设置为“始终”时，按 Alt+F4 或点击关闭按钮才会显示警告。")).toBeTruthy();
 });
 
 it("uses the native macOS menu-bar aria label and save-error message while retaining the committed preference", async () => {

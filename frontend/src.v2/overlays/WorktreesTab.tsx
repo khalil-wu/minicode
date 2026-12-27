@@ -184,7 +184,7 @@ function isEphemeralWorktreePath(path: string | null | undefined): boolean {
 }
 
 export function WorktreesTab({ active = true }: { active?: boolean }) {
-  const { t, locale } = useI18n();
+  const { t, locale, formatMessage } = useI18n();
   const { hostId, selectedHost, selectHost } = useSettingsHost(active);
   const windowHost = currentSettingsHost();
   const hostMismatch = hostId !== windowHost.id;
@@ -658,7 +658,7 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
           })}</div>}
         </div>}
         <div className="settings-row settings-row-compact"><div className="settings-row-copy"><div className="settings-row-title">{t("工作树根目录")}</div><div className="settings-row-description">{t("MiniCode 创建托管工作树的目录。留空则使用默认位置。")}</div></div><input className="settings-git-prefix" aria-label={t("工作树根目录")} disabled={!preferences || busy} placeholder={preferences?.default_worktree_root} value={root ?? preferences?.worktree_root ?? ""} onChange={event => setRoot(event.target.value)} onBlur={commitRoot} onKeyDown={event => { if (event.key === "Enter" && !isImeComposingEvent(event)) { event.preventDefault(); commitRoot(); } }} /></div>
-        <div className="settings-row settings-row-compact"><div className="settings-row-copy"><div className="settings-row-title">{t("创建工作树前始终获取上游更新")}</div><div className="settings-row-description">{t("通常会在常规 Git 操作中获取分支更新。开启后还会在每次新建工作树前获取。")}</div></div><button type="button" className="settings-toggle" role="switch" aria-label={t("创建工作树前始终获取上游更新")} disabled={!preferences || busy} aria-checked={preferences?.upstream_refresh_mode === "best-effort"} data-active={preferences?.upstream_refresh_mode === "best-effort"} onClick={() => { void save({ upstream_refresh_mode: preferences!.upstream_refresh_mode === "best-effort" ? "never" : "best-effort" }); }}><span /></button></div>
+        <div className="settings-row settings-row-compact"><div className="settings-row-copy"><div className="settings-row-title">{formatMessage({ id: "settings.worktrees.upstreamRefresh.label" })}</div><div className="settings-row-description">{formatMessage({ id: "settings.worktrees.fetch.help" })}</div></div><button type="button" className="settings-toggle" role="switch" aria-label={formatMessage({ id: "settings.worktrees.upstreamRefresh.label" })} disabled={!preferences || busy} aria-checked={preferences?.upstream_refresh_mode === "best-effort"} data-active={preferences?.upstream_refresh_mode === "best-effort"} onClick={() => { void save({ upstream_refresh_mode: preferences!.upstream_refresh_mode === "best-effort" ? "never" : "best-effort" }); }}><span /></button></div>
         <div className="settings-row settings-row-compact"><div className="settings-row-copy"><div className="settings-row-title">{t("自动删除旧工作树")}</div><div className="settings-row-description"><span className="settings-worktrees-snapshot-copy">{t("先保存一份恢复快照")}<Tip inline interactive preventDismissOnClick content={t("在原仓库中保存本地提交和当前文件更改（包括 Git 未忽略的未跟踪文件），以便恢复工作树")}><button type="button" className="settings-worktrees-snapshot-info" aria-label={t("关于恢复快照")}><Info size={15} aria-hidden="true" /></button></Tip></span></div></div><button type="button" className="settings-toggle" role="switch" aria-label={t("自动删除旧工作树")} disabled={!preferences || busy} aria-checked={autoCleanupEnabled} data-active={autoCleanupEnabled} aria-haspopup={autoCleanupEnabled ? "dialog" : undefined} aria-expanded={autoCleanupEnabled ? confirmingAutoCleanupDisable : undefined} onClick={() => { void toggleAutoCleanup(); }}><span /></button></div>
         <div className="settings-row settings-row-compact"><div className="settings-row-copy"><div className="settings-row-title">{t("保留的工作树数量")}</div><div className="settings-row-description">
           {locale === "en-US"
@@ -673,7 +673,7 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
         </button>
       </div>
         {!preferences && !error && <p className="settings-page-note" role="status">{t("正在获取工作树详情…")}</p>}
-        {isEmpty && <div className="settings-card settings-worktrees-empty-card"><p className="settings-worktrees-empty settings-section-description">{locale === "en-US" ? "No worktrees yet" : "尚无工作树"}</p></div>}
+        {isEmpty && <div className="settings-card settings-worktrees-empty-card"><div className="settings-row settings-row-compact settings-worktrees-empty"><p className="settings-section-description">{formatMessage({ id: "settings.worktrees.empty.title" })}</p></div></div>}
         {!isEmpty && treeGroups.length > 0 && <div className="settings-worktrees-groups">{treeGroups.map(group => {
           const expanded = !collapsedRepoGroups.has(group.key);
           const groupContentId = `${inventorySectionId}-${group.key}`;
