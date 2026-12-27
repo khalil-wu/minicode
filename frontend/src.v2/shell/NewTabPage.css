@@ -53,7 +53,8 @@
 }
 [data-theme="light"] .mc-new-tab-search-field {
   --mc-viewer-control-bg: var(--codex-surface-elevated-secondary);
-  box-shadow: 0 0 0 1px var(--codex-border-subtle), var(--codex-shadow-card);
+  /* Reference the shared token instead of duplicating the literal; keeps light specificity above :where([data-theme="dark"]). */
+  box-shadow: var(--codex-shadow-viewer-surface);
 }
 .mc-new-tab-search-inner { display: flex; align-items: center; gap: 8px; height: 100%; min-width: 0; padding-inline-start: 13px; padding-inline-end: 16px; }
 .mc-new-tab-search-icon { flex-shrink: 0; color: var(--text-secondary); }
