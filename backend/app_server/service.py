@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 import errno
 import hashlib
 import inspect
+from ipaddress import IPv6Address
 import json
 import logging
 import os
@@ -39,7 +40,7 @@ except ImportError:  # pragma: no cover - Windows fallback
     pty = None  # type: ignore[assignment]
     termios = None  # type: ignore[assignment]
 from typing import TYPE_CHECKING, Any, Callable
-from urllib.parse import quote, urlsplit, urlunsplit
+from urllib.parse import quote, urlsplit
 import uuid
 
 if TYPE_CHECKING:
@@ -626,19 +627,161 @@ def _load_remote_plugin_auth() -> tuple[str, str | None]:
     raise JsonRpcError(INVALID_REQUEST, "chatgpt authentication required for remote plugin catalog")
 
 
+_GIT_URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*$")
+_GIT_URL_BAD_HOST_CHARS = frozenset(' \t\r\n<>"{}|^`\\')
+
+
+def _validate_git_url_host_port(host_port: str, *, allow_empty_host: bool = False) -> None:
+    if not host_port:
+        if allow_empty_host:
+            return
+        raise ValueError("invalid git remote URL")
+    if any(ch in _GIT_URL_BAD_HOST_CHARS or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in host_port):
+        raise ValueError("invalid git remote URL")
+    if host_port.startswith("["):
+        end = host_port.find("]")
+        if end < 0:
+            raise ValueError("invalid git remote URL")
+        ipv6_host = host_port[1:end]
+        rest = host_port[end + 1 :]
+        try:
+            IPv6Address(ipv6_host)
+        except ValueError as exc:
+            raise ValueError("invalid git remote URL") from exc
+        if rest:
+            if not rest.startswith(":"):
+                raise ValueError("invalid git remote URL")
+            port_str = rest[1:]
+            if not port_str or not port_str.isascii() or not port_str.isdigit() or int(port_str) > 65535:
+                raise ValueError("invalid git remote URL")
+        return
+    if "[" in host_port or "]" in host_port:
+        raise ValueError("invalid git remote URL")
+    if ":" in host_port:
+        host, port_str = host_port.split(":", 1)
+        if not host or ":" in port_str:
+            raise ValueError("invalid git remote URL")
+        if not port_str or not port_str.isascii() or not port_str.isdigit() or int(port_str) > 65535:
+            raise ValueError("invalid git remote URL")
+    else:
+        host = host_port
+    if not host:
+        raise ValueError("invalid git remote URL")
+
+
 def _sanitize_git_origin_url(raw: str) -> str:
-    """Strip embedded userinfo credentials from scheme-based Git remote URLs."""
-    text = raw.strip()
-    if "://" not in text:
-        return text
-    parsed = urlsplit(text)
-    if parsed.username is None and parsed.password is None:
-        return text
-    host = parsed.hostname or ""
-    if ":" in host and not host.startswith("["):
-        host = f"[{host}]"
-    netloc = f"{host}:{parsed.port}" if parsed.port is not None else host
-    return urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment))
+    """Validate and strip embedded credentials following codex-rs SanitizedGitUrl::try_from.
+
+    Mirrors ``codex-rs/protocol/src/sanitized_git_url.rs:26-114``:
+    - Iteratively peels ``<transport>::`` remote-helper prefixes and rejects
+      whitespace command payloads (e.g. ``ext::sshpass -p ...``).
+    - Preserves ``git@`` only for SSH/SCP remotes without a password.
+    - Handles HTTP(S) query/fragment authority boundaries, non-HTTP credentials
+      containing ``?``/``#``, ``file://`` userinfo, percent-encoded paths, and
+      SCP-style IPv6 remotes with opaque paths.
+    - Raises ``ValueError("invalid git remote URL")`` without echoing input.
+    """
+    value = raw
+    # codex-rs sanitized_git_url.rs:30-46: peel remote-helper prefixes without recursion.
+    address = value
+    while "::" in address:
+        transport, nested_address = address.split("::", 1)
+        if not transport or not all(
+            ch.isascii() and (ch.isalnum() or ch in "+-.") for ch in transport
+        ):
+            break
+        if len(address) == len(value) and any(ch.isspace() for ch in nested_address):
+            raise ValueError("invalid git remote URL")
+        address = nested_address
+    helper_prefix = value[: len(value) - len(address)]
+    if not address or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in address):
+        raise ValueError("invalid git remote URL")
+
+    # Scheme-based URL form (sanitized_git_url.rs:76-94).
+    if "://" in address:
+        scheme, authority_and_path = address.split("://", 1)
+        if not _GIT_URL_SCHEME_RE.fullmatch(scheme):
+            raise ValueError("invalid git remote URL")
+        scheme_lower = scheme.lower()
+        delimiters = ("/", "?", "#") if scheme in ("http", "https") else ("/",)
+        authority_end = len(authority_and_path)
+        for delim in delimiters:
+            idx = authority_and_path.find(delim)
+            if idx != -1 and idx < authority_end:
+                authority_end = idx
+        authority = authority_and_path[:authority_end]
+        path = authority_and_path[authority_end:]
+
+        if "@" in authority:
+            userinfo, host_port = authority.rsplit("@", 1)
+            user_part, sep, password_part = userinfo.partition(":")
+            user = user_part or None
+            password = password_part if sep else None
+        else:
+            userinfo = None
+            host_port = authority
+            user = None
+            password = None
+
+        if scheme_lower == "file":
+            if not host_port and not path:
+                raise ValueError("invalid git remote URL")
+            _validate_git_url_host_port(host_port, allow_empty_host=True)
+        else:
+            _validate_git_url_host_port(host_port, allow_empty_host=False)
+
+        if userinfo is None:
+            return raw
+        preserve_ssh_git_user = scheme_lower == "ssh" and user == "git"
+        if preserve_ssh_git_user and password is None:
+            return raw
+        user_prefix = "git@" if preserve_ssh_git_user else ""
+        return f"{helper_prefix}{scheme}://{user_prefix}{host_port}{path}"
+
+    # SCP-style IPv6 fallback (sanitized_git_url.rs:53-68, 108-112).
+    if "@" in address:
+        user_part, host_and_path = address.split("@", 1)
+        if host_and_path.startswith("["):
+            if "]:" not in host_and_path:
+                raise ValueError("invalid git remote URL")
+            ipv6_host, path = host_and_path[1:].split("]:", 1)
+            if not user_part or not path or ":" in user_part or any(ch.isspace() for ch in user_part):
+                raise ValueError("invalid git remote URL")
+            try:
+                IPv6Address(ipv6_host)
+            except ValueError as exc:
+                raise ValueError("invalid git remote URL") from exc
+            if user_part == "git":
+                return raw
+            return f"{helper_prefix}{host_and_path}"
+
+    # Standard SCP-style remote: [user@]host:path (sanitized_git_url.rs:99-112).
+    colon_idx = address.find(":")
+    if colon_idx <= 0 or colon_idx == len(address) - 1:
+        raise ValueError("invalid git remote URL")
+    host_part = address[:colon_idx]
+    path = address[colon_idx + 1 :]
+    if "/" in host_part or "\\" in host_part or not path:
+        raise ValueError("invalid git remote URL")
+    # codex-rs sanitized_git_url.rs:108-111: reject user:password@host:path where
+    # the first ':' lands inside userinfo before '@'.
+    if "@" not in host_part and "@" in path:
+        at_idx = path.find("@")
+        if "/" not in path[:at_idx] and ":" in path[at_idx + 1 :]:
+            raise ValueError("invalid git remote URL")
+    if "@" in host_part:
+        user_part, host = host_part.rsplit("@", 1)
+        if not user_part or "@" in user_part or any(ch.isspace() for ch in user_part):
+            raise ValueError("invalid git remote URL")
+    else:
+        user_part = None
+        host = host_part
+        if len(host) == 1 and path.startswith(("/", "\\")):
+            raise ValueError("invalid git remote URL")
+    _validate_git_url_host_port(host, allow_empty_host=False)
+    if user_part is None or user_part == "git":
+        return raw
+    return f"{helper_prefix}{address[host_part.rfind('@') + 1:]}"
 
 
 def _serialize_git_info(summary_or_record: Any) -> dict[str, str | None] | None:
@@ -968,8 +1111,9 @@ def _serialize_thread(
         if policy.get("approval_policy") is not None:
             payload["approvalPolicy"] = policy["approval_policy"]
     payload["gitInfo"] = _serialize_git_info(summary_or_record)
-    if isinstance(snapshot, dict) and "daybreak_enabled" in snapshot:
-        payload["daybreakEnabled"] = snapshot["daybreak_enabled"]
+    # codex-rs protocol/v2/thread_data.rs:290-292: daybreakEnabled is nullable, not omitted.
+    raw_daybreak = snapshot.get("daybreak_enabled") if isinstance(snapshot, dict) else None
+    payload["daybreakEnabled"] = raw_daybreak if isinstance(raw_daybreak, bool) else None
     if isinstance(section, Mapping):
         raw_app = section.get("appearance")
         serialized_app: dict[str, str | None] | None = None
@@ -990,11 +1134,12 @@ def _serialize_thread(
         if isinstance(section_entered_at, (int, float)) and not isinstance(section_entered_at, bool)
         else None
     )
-    # codex-rs protocol/v2/thread_data.rs:238-242: projectId is required & nullable on Thread.
+    # codex-rs protocol/v2/thread_data.rs:238-243 & thread_processor.rs:6788:
+    # projectId is required, nullable, and emitted verbatim (no .trim()).
     raw_project_id = getattr(summary_or_record, "project_id", None)
     payload["projectId"] = (
-        str(raw_project_id).strip() or None
-        if isinstance(raw_project_id, str)
+        raw_project_id
+        if isinstance(raw_project_id, str) and raw_project_id != ""
         else None
     )
     if include_turns and hasattr(summary_or_record, "transcript"):
@@ -13698,11 +13843,6 @@ class AppServerService(AppServerExtendedHandlersMixin):
         tid = str(params.get("threadId") or "").strip()
         if not tid:
             raise JsonRpcError(INVALID_PARAMS, "threadId is required")
-        record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
-        if record is None:
-            raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
-
-        updated = copy.deepcopy(record)
 
         # codex-rs protocol/v2/thread.rs:1053-1071: projectId, gitInfo, and
         # daybreakEnabled are all Option<T> (NOT Option<Option<T>>), so omitted
@@ -13718,7 +13858,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             raise JsonRpcError(INVALID_PARAMS, "daybreakEnabled must be a boolean or null")
 
         # codex-rs thread_processor.rs:2065-2081: raw !project_id.is_empty() check
-        # (no .trim()) runs before empty-update and gitInfo validation.
+        # (no .trim()) runs before empty-update, gitInfo, and thread lookup checks.
         if isinstance(raw_pid, str) and raw_pid != "":
             await self._validate_project_id_exists(raw_pid, not_found_code=INVALID_REQUEST)
 
@@ -13729,31 +13869,68 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 "thread metadata update must include at least one field",
             )
 
+        git_patches: list[tuple[str, str]] = []
         if git_info is not None:
+            # codex-rs thread_processor.rs:2092-2119: field validation order is
+            # originUrl (including SanitizedGitUrl::try_from), then sha, then branch.
             git_field_map = (
-                ("branch", "git_branch", False),
-                ("sha", "git_sha", False),
                 ("originUrl", "git_origin_url", True),
+                ("sha", "git_sha", False),
+                ("branch", "git_branch", False),
             )
             if not any(wire_key in git_info for wire_key, _, _ in git_field_map):
                 # codex-rs thread_processor.rs:2097: invalid_request (-32600).
                 raise JsonRpcError(INVALID_REQUEST, "gitInfo must include at least one field")
+            for wire_key, _, _ in git_field_map:
+                if wire_key not in git_info:
+                    continue
+                raw_val = git_info.get(wire_key)
+                if raw_val is not None and not isinstance(raw_val, str):
+                    raise JsonRpcError(INVALID_PARAMS, f"gitInfo.{wire_key} must be a string or null")
             for wire_key, attr_name, sanitize_url in git_field_map:
                 if wire_key not in git_info:
                     continue
                 raw_val = git_info.get(wire_key)
                 if raw_val is None:
-                    setattr(updated, attr_name, "")
+                    git_patches.append((attr_name, ""))
                     continue
-                if not isinstance(raw_val, str):
-                    raise JsonRpcError(INVALID_PARAMS, f"gitInfo.{wire_key} must be a string or null")
                 cleaned = raw_val.strip()
                 if not cleaned:
                     # codex-rs thread_processor.rs:2212: invalid_request (-32600).
                     raise JsonRpcError(INVALID_REQUEST, f"gitInfo.{wire_key} must not be empty")
                 if sanitize_url:
-                    cleaned = _sanitize_git_origin_url(cleaned)
-                setattr(updated, attr_name, cleaned)
+                    try:
+                        cleaned = _sanitize_git_origin_url(cleaned)
+                    except ValueError:
+                        # codex-rs thread_processor.rs:2104-2106: static error without secrets.
+                        raise JsonRpcError(
+                            INVALID_REQUEST,
+                            "gitInfo.originUrl must be a valid Git remote",
+                        ) from None
+                git_patches.append((attr_name, cleaned))
+
+        # codex-rs thread_processor.rs:2135-2167:
+        # - When projectId is updated, thread_store.read_thread runs first; missing
+        #   or unpersisted (ephemeral) threads return INVALID_REQUEST "thread not found: <id>".
+        # - Otherwise thread_manager.update_thread_metadata checks ephemeral first
+        #   and maps ThreadNotFound via core_thread_write_error (thread_processor.rs:6710-6719)
+        #   to INVALID_REQUEST "thread not found: <id>".
+        has_project_update = raw_pid is not None
+        if has_project_update:
+            if self.repository.is_live_ephemeral(tid):
+                raise JsonRpcError(INVALID_REQUEST, f"thread not found: {tid}")
+            record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+            if record is None:
+                raise JsonRpcError(INVALID_REQUEST, f"thread not found: {tid}")
+        else:
+            self._require_thread_persistence(tid, "metadata updates")
+            record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+            if record is None:
+                raise JsonRpcError(INVALID_REQUEST, f"thread not found: {tid}")
+
+        updated = copy.deepcopy(record)
+        for attr_name, value in git_patches:
+            setattr(updated, attr_name, value)
 
         if daybreak is not None:
             if not isinstance(updated.context_snapshot, dict):
@@ -13762,7 +13939,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
         project_updated = False
         new_project_id: str | None = None
-        if raw_pid is not None:
+        if has_project_update:
             # codex-rs thread_processor.rs:2124-2132:
             # "" clears assignment (Some(None)); non-empty string assigns verbatim.
             clean_pid = "" if raw_pid == "" else raw_pid

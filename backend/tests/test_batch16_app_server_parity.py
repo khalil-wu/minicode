@@ -236,12 +236,14 @@ async def test_thread_start_daybreak_enabled_and_ephemeral_validation(
         assert exc_eph.value.code == INVALID_REQUEST
         assert exc_eph.value.message == "daybreakEnabled is not supported for ephemeral threads"
 
-    # Ephemeral thread with explicit null is allowed.
+    # Ephemeral thread with explicit null is allowed and serializes daybreakEnabled as null
+    # (codex-rs protocol/v2/thread_data.rs:290-292).
     eph_null = await svc.handle_thread_start(
         {"cwd": str(svc.default_workspace), "ephemeral": True, "daybreakEnabled": None},
         session,
     )
-    assert "daybreakEnabled" not in eph_null["thread"]
+    assert "daybreakEnabled" in eph_null["thread"]
+    assert eph_null["thread"]["daybreakEnabled"] is None
 
     # Non-ephemeral threads persist True and False, expose via thread/read, and inherit on fork.
     for flag in (True, False):

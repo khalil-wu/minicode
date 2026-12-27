@@ -481,20 +481,20 @@ async def test_turn_start_tool_output_input_check_precedes_name_check(
             {
                 "threadId": rec.id,
                 "input": [{"type": "text", "text": "   "}],
-                "toolOutput": {"name": "  ", "output": "ok"},
+                "toolOutput": {"name": "", "output": "ok"},
             },
             sess,
         )
     assert exc.value.code == INVALID_REQUEST
     assert exc.value.message == "`toolOutput` cannot be combined with nonempty `input`"
 
-    # Empty list input + empty toolOutput.name -> name error.
+    # Empty list input + empty toolOutput.name -> name error (turn_processor.rs:568 raw .is_empty()).
     with pytest.raises(JsonRpcError) as name_exc:
         await svc.handle_turn_start(
             {
                 "threadId": rec.id,
                 "input": [],
-                "toolOutput": {"name": "  ", "output": "ok"},
+                "toolOutput": {"name": "", "output": "ok"},
             },
             sess,
         )

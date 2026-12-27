@@ -300,9 +300,10 @@ async def test_thread_metadata_update_empty_string_clears_project_id(
     [
         (None, None),
         ("", None),
-        ("   ", None),
+        # codex-rs thread_processor.rs:6788 & thread_data.rs:243: emitted verbatim (no .trim()).
+        ("   ", "   "),
         ("proj_123", "proj_123"),
-        ("  proj_trimmed  ", "proj_trimmed"),
+        ("  proj_trimmed  ", "  proj_trimmed  "),
     ],
 )
 def test_serialize_thread_always_emits_project_id(raw: Any, expected: str | None) -> None:
