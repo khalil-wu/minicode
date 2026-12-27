@@ -24,10 +24,23 @@ PORTED_JS_FILES = (
     ("assets/dashboard-layout.js", 10_000),
     ("assets/dashboard-source-actions.js", 7_000),
     ("assets/tweak.js", 14_000),
+    ("skills/visualize/assets/calendar.js", 14_000),
     ("skills/visualize/assets/dashboard-sources.js", 14_000),
+    ("skills/visualize/assets/share-shell.js", 19_000),
+    ("skills/visualize/assets/standalone-host-bridge.js", 15_000),
+    ("skills/visualize/assets/standalone-shell.js", 11_000),
     ("skills/visualize/scripts/acorn.mjs", 200_000),
     ("skills/visualize/scripts/check.mjs", 25_000),
     ("skills/visualize/scripts/chart_check.mjs", 3_500_000),
+)
+
+PORTED_ASSET_FILES = (
+    ("assets/visualize-dark.svg", 1_700),
+    ("assets/visualize.svg", 1_700),
+    ("skills/visualize/assets/manifest.json", 12_000),
+    ("skills/visualize/assets/share-shell.css", 7_000),
+    ("skills/visualize/assets/visualize.css", 40_000),
+    ("skills/visualize/assets/visualize.html", 22_000),
 )
 
 PORTED_PY_FILES = (
@@ -44,7 +57,7 @@ PORTED_NOTICE_FILES = (
 )
 
 ALL_PORTED_FILES = [
-    rel for rel, _ in (*PORTED_JS_FILES, *PORTED_PY_FILES, *PORTED_NOTICE_FILES)
+    rel for rel, _ in (*PORTED_JS_FILES, *PORTED_ASSET_FILES, *PORTED_PY_FILES, *PORTED_NOTICE_FILES)
 ]
 
 
@@ -60,7 +73,7 @@ def _node_bin() -> str:
 
 
 def test_ported_files_present_readable_and_non_stub():
-    for rel, min_bytes in (*PORTED_JS_FILES, *PORTED_PY_FILES, *PORTED_NOTICE_FILES):
+    for rel, min_bytes in (*PORTED_JS_FILES, *PORTED_ASSET_FILES, *PORTED_PY_FILES, *PORTED_NOTICE_FILES):
         path = PLUGIN_ROOT / rel
         assert path.is_file(), f"missing ported file: {rel}"
         info = path.stat()
@@ -374,3 +387,74 @@ def test_render_and_chart_check_compatibility(tmp_path: Path):
     )
     assert cc_proc.returncode != 0
     assert "Static chart data has no loading script" in (cc_proc.stderr + cc_proc.stdout)
+
+
+def test_save_py_installed_header_and_bind_with_manifest():
+    manifest = json.loads((PLUGIN_ROOT / "skills/visualize/assets/manifest.json").read_text(encoding="utf-8"))
+    save_mod = runpy.run_path(str(PLUGIN_ROOT / "skills/visualize/scripts/save.py"))
+    installed_header = save_mod["installed_header"]
+    saved_header = save_mod["saved_header"]
+    bind = save_mod["bind"]
+
+    version = manifest["chartVersion"]
+
+    def _sri(hex_digest: str) -> str:
+        return "sha256-" + base64.b64encode(bytes.fromhex(hex_digest)).decode("ascii")
+
+    plot_url = f"https://persistent.oaistatic.com/plugins/visualize/charts/{version}/plot.js"
+    controls_url = f"https://persistent.oaistatic.com/plugins/visualize/charts/{version}/controls.js"
+    dashboard_url = f"https://persistent.oaistatic.com/plugins/visualize/charts/{version}/dashboard.js"
+
+    # Default plot-only import map
+    plot_header = installed_header()
+    assert plot_header.startswith('<script type="importmap">') and plot_header.endswith("</script>\n")
+    plot_map = json.loads(plot_header[len('<script type="importmap">') : -len("</script>\n")])
+    assert plot_map == {
+        "imports": {"visualize:plot": plot_url},
+        "integrity": {plot_url: _sri(manifest["release"])},
+    }
+    assert saved_header(plot_header) == plot_header
+
+    # Plot + controls import map
+    controls_header = installed_header(plot=True, controls=True)
+    controls_map = json.loads(controls_header[len('<script type="importmap">') : -len("</script>\n")])
+    assert controls_map == {
+        "imports": {"visualize:plot": plot_url, "visualize:controls": controls_url},
+        "integrity": {
+            plot_url: _sri(manifest["release"]),
+            controls_url: _sri(manifest["files"]["controls.js"]),
+        },
+    }
+
+    # Plot + dashboard import map
+    dash_header = installed_header(plot=True, dashboard=True)
+    dash_map = json.loads(dash_header[len('<script type="importmap">') : -len("</script>\n")])
+    assert dash_map == {
+        "imports": {"visualize:plot": plot_url, "visualize:dashboard": dashboard_url},
+        "integrity": {
+            plot_url: _sri(manifest["release"]),
+            dashboard_url: _sri(manifest["files"]["dashboard.js"]),
+        },
+    }
+    assert saved_header(dash_header) == dash_header
+
+    # Invalid flag combinations
+    with pytest.raises(ValueError, match="Dashboard already registers shared controls"):
+        installed_header(plot=True, dashboard=True, controls=True)
+    with pytest.raises(ValueError, match="Choose Plot, Dashboard or both"):
+        installed_header(plot=False, dashboard=False, controls=False)
+
+    # Real bind() execution preserving leading vis-bindings comment for dashboards
+    frag = (
+        '<!-- vis-bindings\n{"sales":{"type":"json","value":{"total":1}}}\n-->\n'
+        '<div id="plot"></div>\n'
+        '<script type="module">\n'
+        'import * as Plot from "visualize:plot";\n'
+        'import "visualize:dashboard";\n'
+        "void Plot;\n"
+        "</script>\n"
+    )
+    bound, scripts = bind(frag)
+    assert bound.startswith('<!-- vis-bindings\n{"sales":{"type":"json","value":{"total":1}}}\n-->\n' + dash_header)
+    assert scripts is not None and len(scripts) == 1
+    assert scripts[0]["type"] == "module"

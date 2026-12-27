@@ -47,6 +47,14 @@ export interface VisualizationFrameOptions {
   onHover?: (payload: VisualizationHoverPayload) => void;
   onInlineHeightCached?: (height: number, width: number | null) => void;
   onPreviewNavigate?: (direction: "previous" | "next") => void;
+  dashboardDocumentState?: VisualizationHostContext["dashboardDocumentState"];
+  dashboardBindings?: VisualizationHostContext["dashboardBindings"];
+  dashboardSources?: VisualizationHostContext["dashboardSources"];
+  consumeDashboardEditGesture?: VisualizationHostContext["consumeDashboardEditGesture"];
+  onDashboardLayoutChange?: VisualizationHostContext["onDashboardLayoutChange"];
+  onDashboardTabLabels?: VisualizationHostContext["onDashboardTabLabels"];
+  onDashboardSourceInspection?: VisualizationHostContext["onDashboardSourceInspection"];
+  onDashboardView?: VisualizationHostContext["onDashboardView"];
 }
 
 export interface VisualizationRuntimeWarning {
@@ -146,6 +154,7 @@ export class VisualizationFrameController {
   private lastSyncedInteractionSignature: string | null = null;
   private interactionSaveChain: Promise<void> = Promise.resolve();
   private interactionSaveVersion = 0;
+  private pendingDashboardEditGesture: { action: "layout" | "controls"; resetKey: string; expires: number } | null = null;
   private snapshot: VisualizationFrameSnapshot = { status: "pending", ready: false, error: null,
     runtimeWarnings: [], designTweaks: [], selectedVariants: [],
     height: visualizationLoadingHeight, width: 0, measuredWidth: null,
@@ -463,8 +472,24 @@ export class VisualizationFrameController {
       void this.render(this.retryId(this.documentSandboxId ?? this.sandboxId), false, false);
     });
   }
+  private canUseDashboardDocument(guest: VisualizationGuestRun, requireInteract: boolean): boolean {
+    if (this.guest !== guest || !this.active()) return false;
+    if (requireInteract && !this.options.allowInteractions) return false;
+    const element = guest.element;
+    if (element == null || element.inert || !element.isConnected) return false;
+    if (!this.container.contains(element) || this.container.ownerDocument.hidden) return false;
+    return true;
+  }
+  private isDashboardReadyForEdit(guest: VisualizationGuestRun): boolean {
+    if (!this.canUseDashboardDocument(guest, true) || !guest.environmentReady || guest.failed) return false;
+    const state = this.options.dashboardDocumentState?.();
+    return state?.dashboardVisible === true
+      && state.dashboardAnnotateMode !== true
+      && state.dashboardEditMode === true;
+  }
   update(options: VisualizationFrameOptions) {
     const previous = this.options;
+    const previousResetKey = previous.dashboardDocumentState?.()?.dashboardLayoutResetKey;
     const identityChanged = previous.owner.sessionId !== options.owner.sessionId
       || previous.owner.displayThreadId !== options.owner.displayThreadId
       || previous.owner.displayHostId !== options.owner.displayHostId
@@ -478,12 +503,17 @@ export class VisualizationFrameController {
       || previous.owner.environmentId !== options.owner.environmentId
       || identityChanged;
     this.options = options;
+    const nextResetKey = options.dashboardDocumentState?.()?.dashboardLayoutResetKey;
     if (this.guest?.element != null) this.guest.element.title = options.title;
     if (!options.isActive) {
+      this.pendingDashboardEditGesture = null;
       this.interactionSaveVersion += 1;
       this.confirmation.cancel(); this.setDisplayMode("inline");
       this.patch({ hovering: false, touch: false });
     } else if (!this.canExpand && this.snapshot.displayMode === "fullscreen") this.setDisplayMode("inline");
+    if (newDocument || previousResetKey !== nextResetKey) {
+      this.pendingDashboardEditGesture = null;
+    }
     if (newDocument && this.started && !this.isDisposed) {
       if (this.snapshot.selectedVariants.length > 0 || this.snapshot.designTweaks.length > 0) {
         this.patch({ selectedVariants: [], designTweaks: [] });
@@ -663,6 +693,7 @@ export class VisualizationFrameController {
       element.addEventListener("destroyed", departed, { signal });
       element.addEventListener("did-attach", reattached, { signal });
       const capability = crypto.randomUUID();
+      const controller = this;
       const handlers = (identity: VisualizationSandboxIdentity & { id: string }) => {
         guest.identity = identity;
         return createVisualizationHostHandlers({ identity, owner: options.owner, statePath: options.stateIdentity.path,
@@ -695,6 +726,36 @@ export class VisualizationFrameController {
         },
         previewKey: this.previewKey,
         annotations: async payload => this.handleAnnotationMessage(payload),
+        dashboardDocumentState: () => this.canUseDashboardDocument(guest, true)
+          ? this.options.dashboardDocumentState?.()
+          : undefined,
+        isDashboardReady: () => guest.environmentReady && !guest.failed,
+        get dashboardBindings() { return controller.options.dashboardBindings; },
+        get dashboardSources() { return controller.options.dashboardSources; },
+        recordDashboardEditGesture: (action, resetKey) => {
+          if (!this.isDashboardReadyForEdit(guest)) return false;
+          if (this.options.dashboardDocumentState?.()?.dashboardLayoutResetKey !== resetKey) return false;
+          this.pendingDashboardEditGesture = { action, resetKey, expires: performance.now() + 1_000 };
+          return true;
+        },
+        consumeDashboardEditGesture: (action, resetKey) => {
+          if (this.options.consumeDashboardEditGesture) {
+            return this.isDashboardReadyForEdit(guest)
+              && this.options.consumeDashboardEditGesture(action, resetKey) === true;
+          }
+          const gesture = this.pendingDashboardEditGesture;
+          this.pendingDashboardEditGesture = null;
+          return gesture !== null
+            && gesture.action === action
+            && performance.now() <= gesture.expires
+            && gesture.resetKey === resetKey
+            && this.isDashboardReadyForEdit(guest)
+            && this.options.dashboardDocumentState?.()?.dashboardLayoutResetKey === resetKey;
+        },
+        get onDashboardLayoutChange() { return controller.options.onDashboardLayoutChange; },
+        get onDashboardTabLabels() { return controller.options.onDashboardTabLabels; },
+        get onDashboardSourceInspection() { return controller.options.onDashboardSourceInspection; },
+        get onDashboardView() { return controller.options.onDashboardView; },
         securityViolation: payload => this.options.securityViolation(payload),
         });
       };
@@ -760,7 +821,10 @@ export class VisualizationFrameController {
   }
   private closeGuest(guest = this.guest) {
     if (guest === null) return;
-    if (this.guest === guest) this.guest = null;
+    if (this.guest === guest) {
+      this.guest = null;
+      this.pendingDashboardEditGesture = null;
+    }
     if (guest.prepared !== null) {
       guest.lifetime.abort(); guest.prepared.dispose(); this.confirmation.cancel();
       guest.api = null; guest.element = null; guest.identity = null;
@@ -777,6 +841,7 @@ export class VisualizationFrameController {
   }
   dispose() {
     if (this.isDisposed) return;
+    this.pendingDashboardEditGesture = null;
     this.interactionSaveVersion += 1;
     this.closeGuest(); this.lifetime.abort();
     this.observer?.disconnect(); this.container.remove();
