@@ -868,4 +868,101 @@ describe("TreeNode", () => {
     trap.unmount();
     view2.unmount();
   });
+
+  it("cancels without stealing focus when user blurs away during an in-flight async rename that fails or rejects, while preserving refocus on window blur", async () => {
+    const deferred = <T,>() => {
+      let resolve!: (value: T) => void;
+      let reject!: (err: Error) => void;
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    };
+
+    const outsideBtn = document.createElement("button");
+    outsideBtn.textContent = "Editor area";
+    document.body.appendChild(outsideBtn);
+
+    try {
+      // 1. Real blur to external control during in-flight rename -> no mid-flight cancel;
+      //    when rename returns false, calls onCancelInlineRename(path) and does NOT steal focus.
+      const commit1 = deferred<boolean>();
+      const onCancel = vi.fn();
+      const onCommit = vi.fn(() => commit1.promise);
+      const view = render(
+        <TreeNode
+          node={{ name: "app.ts", path: "src/app.ts", is_dir: false }}
+          depth={0}
+          gitMap={new Map()}
+          loadingPaths={new Set()}
+          expandedPaths={new Set()}
+          query=""
+          workingDirectory="/workspace"
+          activeEditorPath={null}
+          density="compact"
+          renamingPath="src/app.ts"
+          onToggleExpanded={vi.fn()}
+          onContextMenu={vi.fn()}
+          onCancelInlineRename={onCancel}
+          onCommitInlineRename={onCommit}
+        />,
+      );
+      const input = screen.getByRole("textbox", { name: "重命名" }) as HTMLInputElement;
+      input.focus();
+      fireEvent.change(input, { target: { value: "moved.ts" } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(onCommit).toHaveBeenCalledWith("src/app.ts", "moved.ts");
+
+      // User clicks into editor while RPC is still in flight
+      outsideBtn.focus();
+      fireEvent.blur(input, { relatedTarget: outsideBtn });
+      expect(onCancel).not.toHaveBeenCalled();
+
+      await act(async () => {
+        commit1.resolve(false);
+        await commit1.promise;
+      });
+      expect(document.activeElement).toBe(outsideBtn);
+      expect(onCancel).toHaveBeenCalledTimes(1);
+      expect(onCancel).toHaveBeenCalledWith("src/app.ts");
+
+      // 2. Rejected async rename after genuine blur -> caught cleanly, no focus theft, cancels rename
+      onCancel.mockClear();
+      const commit2 = deferred<boolean>();
+      onCommit.mockReturnValueOnce(commit2.promise);
+      input.focus();
+      fireEvent.change(input, { target: { value: "err.ts" } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      outsideBtn.focus();
+      fireEvent.blur(input, { relatedTarget: outsideBtn });
+      await act(async () => {
+        commit2.reject(new Error("EACCES"));
+        await commit2.promise.catch(() => {});
+      });
+      expect(document.activeElement).toBe(outsideBtn);
+      expect(onCancel).toHaveBeenCalledTimes(1);
+      expect(onCancel).toHaveBeenCalledWith("src/app.ts");
+
+      // 3. Window-level blur (relatedTarget=null while activeElement stays on input) does NOT cancel or block refocus
+      onCancel.mockClear();
+      const commit3 = deferred<boolean>();
+      onCommit.mockReturnValueOnce(commit3.promise);
+      input.focus();
+      expect(document.activeElement).toBe(input);
+      fireEvent.change(input, { target: { value: "winblur.ts" } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      fireEvent.blur(input, { relatedTarget: null });
+      await act(async () => {
+        commit3.resolve(false);
+        await commit3.promise;
+      });
+      expect(onCancel).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(input);
+
+      view.unmount();
+    } finally {
+      outsideBtn.remove();
+    }
+  });
 });

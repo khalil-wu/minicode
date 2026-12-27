@@ -385,3 +385,32 @@ it("W8VIS-07 & W6CSS-05: renders Desktop notifications heading, Dot notification
   fireEvent.click(dotSwitch);
   expect(native.update).toHaveBeenLastCalledWith({ dotNotifications: false }, { silent: true });
 });
+
+it("paints a single outer .5px ring in light mode and a single inset .5px ring in dark mode on GeneralTab select popovers", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { resolve } = await import("node:path");
+  const styleEl = document.createElement("style");
+  styleEl.textContent = readFileSync(resolve(process.cwd(), "src.v2/overlays/GeneralTab.css"), "utf8");
+  document.head.appendChild(styleEl);
+  const prevTheme = document.documentElement.getAttribute("data-theme");
+  try {
+    render(<GeneralTab active />);
+    await act(async () => {});
+    fireEvent.click(screen.getByRole("button", { name: /^发送消息，当前：/ }));
+    const menu = screen.getByRole("menu", { name: "发送消息" });
+
+    document.documentElement.setAttribute("data-theme", "light");
+    const lightShadow = getComputedStyle(menu).getPropertyValue("--settings-menu-shadow").trim();
+    expect(lightShadow.match(/var\(--settings-menu-ring\)/g)).toHaveLength(1);
+    expect(lightShadow).not.toContain("inset");
+
+    document.documentElement.setAttribute("data-theme", "dark");
+    const darkShadow = getComputedStyle(menu).getPropertyValue("--settings-menu-shadow").trim();
+    expect(darkShadow.match(/var\(--settings-menu-ring\)/g)).toHaveLength(1);
+    expect(darkShadow).toContain("inset var(--settings-menu-ring)");
+  } finally {
+    if (prevTheme === null) document.documentElement.removeAttribute("data-theme");
+    else document.documentElement.setAttribute("data-theme", prevTheme);
+    styleEl.remove();
+  }
+});

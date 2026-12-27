@@ -56,6 +56,32 @@ def _validated_proxy_port(value: Any, field_name: str) -> int:
     return value
 
 
+# Deserializable fields of NetworkProxyConfig (codex-rs/network-proxy/src/config.rs:132-182).
+# Fields annotated #[serde(skip)] (review_domains, credential_broker_enabled_mitm,
+# credential_broker_openai_host, credential_broker_context) are intentionally excluded
+# to match #[serde(deny_unknown_fields)].
+_CANONICAL_NETWORK_PROXY_CONFIG_KEYS: frozenset[str] = frozenset(
+    {
+        "enabled",
+        "proxy_url",
+        "enable_socks5",
+        "socks_url",
+        "enable_socks5_udp",
+        "allow_upstream_proxy",
+        "dangerously_allow_non_loopback_proxy",
+        "dangerously_allow_all_unix_sockets",
+        "mode",
+        "domains",
+        "unix_sockets",
+        "allow_local_binding",
+        "mitm",
+        "mitm_ca",
+        "credential_broker",
+        "credential_providers",
+        "dangerously_allow_plaintext_credential_injection",
+        "mitm_hooks",
+    }
+)
 _LEGACY_NETWORK_ALIASES: dict[str, str] = {
     "allowUnixSockets": "unix_sockets",
     "allow_unix_sockets": "unix_sockets",
@@ -134,6 +160,21 @@ def _normalize_network_controller_config(
     and `deny` > `allow` Unix-socket precedence, and fails closed on conflicting
     boolean aliases.
     """
+    unknown_keys = sorted(
+        (
+            key
+            for key in raw
+            if key not in _CONSUMED_NETWORK_KEYS
+            and _LEGACY_NETWORK_ALIASES.get(key, key) not in _CANONICAL_NETWORK_PROXY_CONFIG_KEYS
+        ),
+        key=str,
+    )
+    if unknown_keys:
+        raise ValueError(
+            "Unknown network proxy config key(s): "
+            + ", ".join(repr(key) for key in unknown_keys)
+        )
+
     controller: dict[str, Any] = {}
     for key, value in raw.items():
         if key in _CONSUMED_NETWORK_KEYS:

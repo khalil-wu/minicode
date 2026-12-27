@@ -2871,9 +2871,86 @@ async def execute_codex_app_tool(
         if source_record is None:
             raise AppToolError(f"Thread '{source_id}' not found.", code="ERR_THREAD_NOT_FOUND")
         title = str(args.get("title") or "").strip() or f"{getattr(source_record, 'title', '') or 'Thread'} (fork)"
-        cloned = repo.clone_conversation(source_id, title=title)
+        # codex-rs app-server/src/request_processors/thread_processor.rs:5634-5715:
+        # inherit multi_agent_version from persisted source snapshot or live parent
+        # ConversationThreadRuntime onto the forked child snapshot and live runtime
+        # (aligned with AppServerService.handle_thread_fork).
+        app_server = getattr(resolved_bootstrap, "app_server", None) if resolved_bootstrap is not None else None
+        src_snapshot = getattr(source_record, "context_snapshot", None)
+        inherited_mav = ""
+        if isinstance(src_snapshot, Mapping):
+            for key in ("multi_agent_version", "multiAgentVersion", "source_spawn_version"):
+                candidate = src_snapshot.get(key)
+                if isinstance(candidate, str) and candidate.strip():
+                    inherited_mav = candidate.strip()
+                    break
+        if not inherited_mav and app_server is not None:
+            parent_store_id = (
+                app_server._store_id() if callable(getattr(app_server, "_store_id", None)) else ""
+            )
+            app_runtimes = getattr(app_server, "_thread_runtimes", None)
+            parent_rt = (
+                app_runtimes.get((parent_store_id, source_id))
+                if isinstance(app_runtimes, Mapping)
+                else None
+            )
+            resolve_mav = getattr(app_server, "_resolve_thread_multi_agent_version", None)
+            if callable(resolve_mav):
+                with suppress(Exception):
+                    candidate = resolve_mav(source_id, parent_rt)
+                    if isinstance(candidate, str) and candidate.strip():
+                        inherited_mav = candidate.strip()
+            elif parent_rt is not None:
+                candidate = getattr(parent_rt, "multi_agent_version", None)
+                if isinstance(candidate, str) and candidate.strip():
+                    inherited_mav = candidate.strip()
+        if not inherited_mav and resolved_ws_manager is not None:
+            exec_contexts = getattr(resolved_ws_manager, "execution_contexts", None)
+            rt_for = getattr(exec_contexts, "thread_runtime_for", None)
+            repo_store_id_fn = getattr(repo, "store_instance_id", None)
+            if callable(rt_for) and callable(repo_store_id_fn):
+                with suppress(Exception):
+                    ws_parent_rt = rt_for(repo_store_id_fn(), source_id)
+                    candidate = getattr(ws_parent_rt, "multi_agent_version", None) if ws_parent_rt is not None else None
+                    if isinstance(candidate, str) and candidate.strip():
+                        inherited_mav = candidate.strip()
+        context_snapshot_override: dict[str, Any] | None = None
+        if inherited_mav and not (
+            isinstance(src_snapshot, Mapping)
+            and str(src_snapshot.get("multi_agent_version") or "").strip()
+        ):
+            context_snapshot_override = dict(src_snapshot) if isinstance(src_snapshot, Mapping) else {}
+            context_snapshot_override["multi_agent_version"] = inherited_mav
+        cloned = repo.clone_conversation(
+            source_id,
+            title=title,
+            context_snapshot_override=context_snapshot_override,
+        )
         if cloned is None:
             raise AppToolError(f"Failed to fork thread '{source_id}'.", code="ERR_FORK_FAILED")
+        if inherited_mav and app_server is not None:
+            store_id = app_server._store_id() if callable(getattr(app_server, "_store_id", None)) else ""
+            thread_rt_fn = getattr(app_server, "thread_runtime", None)
+            cloned_rt = None
+            if callable(thread_rt_fn) and store_id:
+                with suppress(Exception):
+                    cloned_rt = thread_rt_fn(store_id, str(cloned.id))
+            set_mav = getattr(app_server, "_set_thread_multi_agent_version", None)
+            if callable(set_mav):
+                with suppress(Exception):
+                    set_mav(str(cloned.id), inherited_mav, owner=cloned_rt, only_if_unset=True)
+            elif cloned_rt is not None and getattr(cloned_rt, "multi_agent_version", None) is None:
+                with suppress(Exception):
+                    cloned_rt.multi_agent_version = inherited_mav
+        if inherited_mav and resolved_ws_manager is not None:
+            exec_contexts = getattr(resolved_ws_manager, "execution_contexts", None)
+            ws_rt_fn = getattr(exec_contexts, "thread_runtime", None)
+            repo_store_id_fn = getattr(repo, "store_instance_id", None)
+            if callable(ws_rt_fn) and callable(repo_store_id_fn):
+                with suppress(Exception):
+                    ws_cloned_rt = ws_rt_fn(repo_store_id_fn(), str(cloned.id))
+                    if ws_cloned_rt is not None and getattr(ws_cloned_rt, "multi_agent_version", None) is None:
+                        ws_cloned_rt.multi_agent_version = inherited_mav
         # Copy threadReferences metadata when present
         src_meta = getattr(source_record, "metadata", None)
         if isinstance(src_meta, Mapping) and src_meta.get("threadReferences"):

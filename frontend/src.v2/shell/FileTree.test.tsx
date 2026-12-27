@@ -26,6 +26,7 @@ const mocks = vi.hoisted(() => ({
   searchWorkspaceFiles: vi.fn(),
   writeWorkspaceFile: vi.fn(),
   createWorkspaceDirectory: vi.fn(),
+  renameWorkspacePath: vi.fn(),
   showPrompt: vi.fn(),
   showAlert: vi.fn(),
 }));
@@ -35,6 +36,7 @@ vi.mock("../protocol/workspace", () => ({
   fetchWorkspaceGitStatus: (...args: unknown[]) => mocks.fetchWorkspaceGitStatus(...args),
   writeWorkspaceFile: mocks.writeWorkspaceFile,
   createWorkspaceDirectory: mocks.createWorkspaceDirectory,
+  renameWorkspacePath: (...args: unknown[]) => mocks.renameWorkspacePath(...args),
   searchWorkspaceFiles: mocks.searchWorkspaceFiles,
 }));
 
@@ -198,6 +200,7 @@ describe("FileTree directory request ownership", () => {
     mocks.searchWorkspaceFiles.mockReset().mockResolvedValue([]);
     mocks.writeWorkspaceFile.mockReset();
     mocks.createWorkspaceDirectory.mockReset();
+    mocks.renameWorkspacePath.mockReset();
     mocks.showPrompt.mockReset();
     mocks.showAlert.mockReset();
     useAppStore.setState({
@@ -1218,6 +1221,99 @@ describe("FileTree directory request ownership", () => {
       });
       rafSpy.mockRestore();
       cancelRafSpy.mockRestore();
+    }
+  });
+
+  it("preserves external focus on post-rename scroll, closes inline create when starting rename, keeps rename session path-scoped, and cancels pending scroll timer on unmount", async () => {
+    const renameReq = deferred<null>();
+    mocks.renameWorkspacePath.mockReturnValueOnce(renameReq.promise);
+
+    let renamed = false;
+    mocks.listWorkspaceTree.mockImplementation(async () => ({
+      name: "workspace-a",
+      path: ".",
+      is_dir: true,
+      children: [
+        { name: renamed ? "alpha-new.ts" : "alpha.ts", path: renamed ? "alpha-new.ts" : "alpha.ts", is_dir: false },
+        { name: "beta.ts", path: "beta.ts", is_dir: false },
+      ],
+    }));
+
+    const externalEditor = document.createElement("button");
+    externalEditor.textContent = "External editor";
+    document.body.appendChild(externalEditor);
+
+    try {
+      const view = render(<FileTree />);
+      const alpha = await screen.findByRole("treeitem", { name: "alpha.ts" });
+
+      // 1. Starting inline create, then pressing F2 on a row closes inline create (mutual exclusion).
+      fireEvent.keyDown(alpha, { key: "n", altKey: true });
+      expect(await screen.findByRole("textbox", { name: "新建文件" })).toBeTruthy();
+      fireEvent.keyDown(alpha, { key: "F2" });
+      expect(screen.queryByRole("textbox", { name: "新建文件" })).toBeNull();
+      const renameInput = await screen.findByRole("textbox", { name: "重命名" });
+
+      // 2. Submit rename, then move focus to external editor while rename is in flight.
+      //    When rename succeeds and refreshes, the 80ms post-rename scroll MUST NOT steal focus.
+      renameInput.focus();
+      fireEvent.change(renameInput, { target: { value: "alpha-new.ts" } });
+      fireEvent.keyDown(renameInput, { key: "Enter" });
+      await waitFor(() => expect(mocks.renameWorkspacePath).toHaveBeenCalledWith("alpha.ts", "alpha-new.ts", "workspace-a"));
+
+      externalEditor.focus();
+      fireEvent.blur(renameInput, { relatedTarget: externalEditor });
+      renamed = true;
+      await act(async () => {
+        renameReq.resolve(null);
+        await renameReq.promise;
+      });
+      await screen.findByRole("treeitem", { name: "alpha-new.ts" });
+      await act(async () => {
+        await new Promise((resolve) => window.setTimeout(resolve, 120));
+      });
+      expect(document.activeElement).toBe(externalEditor);
+
+      // 3. Path-scoped cancelInlineRename: failing async rename on alpha-new.ts after blurring to
+      //    start renaming beta.ts must NOT cancel beta.ts's active rename input.
+      const failRename = deferred<null>();
+      mocks.renameWorkspacePath.mockReturnValueOnce(failRename.promise);
+      const alphaNew = screen.getByRole("treeitem", { name: "alpha-new.ts" });
+      const beta = screen.getByRole("treeitem", { name: "beta.ts" });
+      fireEvent.keyDown(alphaNew, { key: "F2" });
+      const alphaInput = await screen.findByRole("textbox", { name: "重命名" });
+      alphaInput.focus();
+      fireEvent.change(alphaInput, { target: { value: "alpha-bad.ts" } });
+      fireEvent.keyDown(alphaInput, { key: "Enter" });
+      await waitFor(() => expect(mocks.renameWorkspacePath).toHaveBeenCalledTimes(2));
+
+      // Blur alpha's input and start renaming beta
+      fireEvent.blur(alphaInput, { relatedTarget: beta });
+      fireEvent.keyDown(beta, { key: "F2" });
+      const betaInput = (await screen.findByRole("textbox", { name: "重命名" })) as HTMLInputElement;
+      betaInput.focus();
+      expect(beta.contains(betaInput)).toBe(true);
+
+      await act(async () => {
+        failRename.reject(new Error("permission denied"));
+        await failRename.promise.catch(() => {});
+      });
+      // beta's rename input stays open and focused!
+      expect(screen.getByRole("textbox", { name: "重命名" })).toBe(betaInput);
+      expect(document.activeElement).toBe(betaInput);
+
+      // 4. Unmounting before the 80ms post-rename scroll timer fires cancels it cleanly.
+      const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+      mocks.renameWorkspacePath.mockResolvedValueOnce(null);
+      fireEvent.change(betaInput, { target: { value: "beta-new.ts" } });
+      fireEvent.keyDown(betaInput, { key: "Enter" });
+      await waitFor(() => expect(mocks.renameWorkspacePath).toHaveBeenCalledWith("beta.ts", "beta-new.ts", "workspace-a"));
+      await waitFor(() => expect(screen.queryByRole("textbox", { name: "重命名" })).toBeNull());
+      view.unmount();
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+      clearTimeoutSpy.mockRestore();
+    } finally {
+      externalEditor.remove();
     }
   });
 });

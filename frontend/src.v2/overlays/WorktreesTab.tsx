@@ -93,6 +93,7 @@ function protectionReasonMessage(
   reason: string,
   pinned: boolean,
   t: ReturnType<typeof useI18n>["t"],
+  formatMessage: ReturnType<typeof useI18n>["formatMessage"],
   locale = "zh-CN",
 ): string | undefined {
   const isEn = locale === "en-US";
@@ -100,7 +101,7 @@ function protectionReasonMessage(
   const normalized = reason.trim().toLowerCase().replace(/_/g, "-");
   switch (normalized) {
     case "pinned":
-      return t("已置顶的聊天会阻止此工作树被删除");
+      return formatMessage({ id: "settings.worktrees.row.manualDeletionPinned" });
     case "repository-not-trusted":
       return t("原仓库尚未受信任，无法删除此工作树");
     case "loaded-or-running-conversation":
@@ -128,7 +129,7 @@ function protectionReasonMessage(
         ? "Failed to capture a lossless recovery snapshot; automatic cleanup skipped."
         : "无法创建无损恢复快照，已跳过自动清理。";
     default:
-      if (pinned) return t("已置顶的聊天会阻止此工作树被删除");
+      if (pinned) return formatMessage({ id: "settings.worktrees.row.manualDeletionPinned" });
       return reason ? (isEn ? "Protected" : "受保护") : undefined;
   }
 }
@@ -659,7 +660,7 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
         </div>}
         <div className="settings-row settings-row-compact"><div className="settings-row-copy"><div className="settings-row-title">{t("工作树根目录")}</div><div className="settings-row-description">{t("留空以使用默认位置")}</div></div><input className="settings-git-prefix" aria-label={t("工作树根目录")} disabled={!preferences || busy} placeholder={preferences?.default_worktree_root} value={root ?? preferences?.worktree_root ?? ""} onChange={event => setRoot(event.target.value)} onBlur={commitRoot} onKeyDown={event => { if (event.key === "Enter" && !isImeComposingEvent(event)) { event.preventDefault(); commitRoot(); } }} /></div>
         <div className="settings-row settings-row-compact"><div className="settings-row-copy"><div className="settings-row-title">{formatMessage({ id: "settings.worktrees.upstreamRefresh.label" })}</div><div className="settings-row-description">{formatMessage({ id: "settings.worktrees.fetch.help" })}</div></div><button type="button" className="settings-toggle" role="switch" aria-label={formatMessage({ id: "settings.worktrees.upstreamRefresh.label" })} disabled={!preferences || busy} aria-checked={preferences?.upstream_refresh_mode === "best-effort"} data-active={preferences?.upstream_refresh_mode === "best-effort"} onClick={() => { void save({ upstream_refresh_mode: preferences!.upstream_refresh_mode === "best-effort" ? "never" : "best-effort" }); }}><span /></button></div>
-        <div className="settings-row settings-row-compact"><div className="settings-row-copy"><div className="settings-row-title">{t("自动删除旧工作树")}</div><div className="settings-row-description"><span className="settings-worktrees-snapshot-copy">{t("先保存一份恢复快照")}<Tip inline interactive preventDismissOnClick content={t("在原仓库中保存本地提交和当前文件更改（包括 Git 未忽略的未跟踪文件），以便恢复工作树")}><button type="button" className="settings-worktrees-snapshot-info" aria-label={t("关于恢复快照")}><Info size={15} aria-hidden="true" /></button></Tip></span></div></div><button type="button" className="settings-toggle" role="switch" aria-label={t("自动删除旧工作树")} disabled={!preferences || busy} aria-checked={autoCleanupEnabled} data-active={autoCleanupEnabled} aria-haspopup={autoCleanupEnabled ? "dialog" : undefined} aria-expanded={autoCleanupEnabled ? confirmingAutoCleanupDisable : undefined} onClick={() => { void toggleAutoCleanup(); }}><span /></button></div>
+        <div className="settings-row settings-row-compact"><div className="settings-row-copy"><div className="settings-row-title">{t("自动删除旧工作树")}</div><div className="settings-row-description"><span className="settings-worktrees-snapshot-copy">{t("先保存一份恢复快照")}<Tip inline interactive preventDismissOnClick content={formatMessage({ id: "settings.worktrees.autoCleanup.snapshotLimits" })}><button type="button" className="settings-worktrees-snapshot-info" aria-label={t("关于恢复快照")}><Info size={15} aria-hidden="true" /></button></Tip></span></div></div><button type="button" className="settings-toggle" role="switch" aria-label={t("自动删除旧工作树")} disabled={!preferences || busy} aria-checked={autoCleanupEnabled} data-active={autoCleanupEnabled} aria-haspopup={autoCleanupEnabled ? "dialog" : undefined} aria-expanded={autoCleanupEnabled ? confirmingAutoCleanupDisable : undefined} onClick={() => { void toggleAutoCleanup(); }}><span /></button></div>
         <div className="settings-row settings-row-compact"><div className="settings-row-copy"><div className="settings-row-title">{t("保留的工作树数量")}</div><div className="settings-row-description">
           {locale === "en-US"
             ? "Worktrees linked to a live chat count toward this limit, but MiniCode keeps them. Above the limit, MiniCode removes the oldest worktrees it can safely archive."
@@ -695,10 +696,10 @@ export function WorktreesTab({ active = true }: { active?: boolean }) {
                 const pinned = Boolean(tree.pinned || tree.protection_reason === "pinned");
                 const dirty = isWorktreeDirty(tree);
                 const dirtySummary = dirty ? formatDirtyWorktreeSummary(tree, locale) : null;
-                const pinnedHint = pinned ? t("已置顶的聊天会阻止此工作树被删除") : undefined;
+                const pinnedHint = pinned ? formatMessage({ id: "settings.worktrees.row.manualDeletionPinned" }) : undefined;
                 const reasonCode = tree.prune_reason || tree.last_cleanup_reason || tree.protection_reason || "";
                 const protectedHint = !tree.can_remove || Boolean(tree.prune_reason || tree.last_cleanup_reason)
-                  ? protectionReasonMessage(reasonCode, pinned, t, locale)
+                  ? protectionReasonMessage(reasonCode, pinned, t, formatMessage, locale)
                   : undefined;
                 const deleteTooltip = protectedHint
                   ?? (dirty

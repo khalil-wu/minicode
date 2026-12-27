@@ -115,7 +115,7 @@ export function GuardianReviewCell({ cell }: { cell: GuardianReviewCellState }) 
 
 export function GuardianWarningCell({ cell: _cell }: { cell: GuardianWarningCellState }) {
   const { t, formatMessage } = useI18n();
-  const guidance = t("因多次被驳回，自动审查已停止本轮操作。请添加更多上下文或选择其他权限模式以继续。");
+  const guidance = formatMessage({ id: "localConversation.autoReviewInterruptionWarning.recovery" });
   return <div className="guardian-warning-cell"><GuardianReviewGlyph /><span>{formatMessage({ id: "localConversation.autoReviewInterruptionWarning", defaultMessage: "Turn ended by Auto-review" })}</span>
     <Tip content={guidance}><button type="button" aria-label={t("任务中断详情")} className="guardian-warning-info"><Info size={12} /></button></Tip>
   </div>;

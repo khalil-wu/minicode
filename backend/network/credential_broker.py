@@ -420,6 +420,11 @@ class _EphemeralProxyCA:
             .sign(self._ca_key, hashes.SHA256())
         )
         self._ca_pem = self._ca_cert.public_bytes(serialization.Encoding.PEM)
+        self._startup_env_values: dict[str, str] = {
+            key: value
+            for key in _CUSTOM_CA_ENV_KEYS
+            if (value := os.environ.get(key))
+        }
         self._host_contexts: dict[str, ssl.SSLContext] = {}
         self._lock = threading.Lock()
         self._bundle_path = self._write_bundle_file()
@@ -449,6 +454,10 @@ class _EphemeralProxyCA:
     @property
     def ca_bundle_path(self) -> str:
         return self._bundle_path
+
+    @property
+    def startup_env_values(self) -> dict[str, str]:
+        return dict(self._startup_env_values)
 
     def ssl_context_for_host(self, host: str) -> ssl.SSLContext:
         norm = _normalize_host(host)
@@ -681,6 +690,10 @@ class CredentialMaskingHttpProxy:
     @property
     def ca_cert_path(self) -> str:
         return self._mitm_ca.ca_bundle_path if self._mitm_ca is not None else ""
+
+    @property
+    def ca_startup_env_values(self) -> dict[str, str]:
+        return self._mitm_ca.startup_env_values if self._mitm_ca is not None else {}
 
     @property
     def url(self) -> str:
@@ -1300,7 +1313,9 @@ _WEBSOCKET_PROXY_ENV_KEYS: tuple[str, ...] = (
 )
 _ALL_PROXY_ENV_KEYS: tuple[str, ...] = ("ALL_PROXY", "all_proxy")
 _FTP_PROXY_ENV_KEYS: tuple[str, ...] = ("FTP_PROXY", "ftp_proxy")
+# Aligned with codex-rs/network-proxy/src/certs.rs:274-286.
 _CUSTOM_CA_ENV_KEYS: tuple[str, ...] = (
+    "CODEX_CA_CERTIFICATE",
     "SSL_CERT_FILE",
     "REQUESTS_CA_BUNDLE",
     "CURL_CA_BUNDLE",
@@ -1309,8 +1324,8 @@ _CUSTOM_CA_ENV_KEYS: tuple[str, ...] = (
     "CARGO_HTTP_CAINFO",
     "PIP_CERT",
     "BUNDLE_SSL_CA_CERT",
-    "NPM_CONFIG_CAFILE",
     "npm_config_cafile",
+    "NPM_CONFIG_CAFILE",
 )
 _NO_PROXY_ENV_KEYS: tuple[str, ...] = (
     "NO_PROXY",
@@ -1587,6 +1602,7 @@ def prepare_masked_process_env(
     proxy_url: str = "",
     socks_proxy_url: str = "",
     ca_cert_path: str = "",
+    ca_startup_env_values: Mapping[str, str] | None = None,
     mask_inherited: bool = False,
     allow_local_binding: bool | None = None,
     require_proxy: bool = False,
@@ -1647,7 +1663,30 @@ def prepare_masked_process_env(
         if allow_local_binding is not None:
             masked["CODEX_NETWORK_ALLOW_LOCAL_BINDING"] = "1" if allow_local_binding else "0"
         if ca_cert_path:
+            # Aligned with codex-rs/network-proxy/src/proxy.rs:862-883:
+            # replace startup/empty CA env values with the managed trust bundle,
+            # while preserving distinct non-empty command-scoped overrides.
+            startup_ca_values: Mapping[str, str] = (
+                ca_startup_env_values
+                if ca_startup_env_values is not None
+                else (
+                    {
+                        key: value
+                        for key in _CUSTOM_CA_ENV_KEYS
+                        if (value := os.environ.get(key))
+                    }
+                    if mask_inherited
+                    else {}
+                )
+            )
             for ca_key in _CUSTOM_CA_ENV_KEYS:
+                existing_ca = masked.get(ca_key)
+                if (
+                    existing_ca
+                    and existing_ca != ca_cert_path
+                    and startup_ca_values.get(ca_key) != existing_ca
+                ):
+                    continue
                 masked[ca_key] = ca_cert_path
     if validated_http or validated_socks:
         validated_all = validated_socks or validated_http
@@ -1657,6 +1696,10 @@ def prepare_masked_process_env(
         socks_addr = _format_socks_addr_for_nc(validated_socks)
         if socks_addr is not None:
             existing_ssh = masked.get(GIT_SSH_COMMAND_ENV_KEY)
+            if existing_ssh is None and mask_inherited:
+                existing_ssh = os.environ.get(GIT_SSH_COMMAND_ENV_KEY)
+                if existing_ssh is not None and not _is_codex_proxy_git_ssh_command(existing_ssh):
+                    masked[GIT_SSH_COMMAND_ENV_KEY] = existing_ssh
             # Preserve existing non-Codex SSH wrappers (e.g. Secretive/Teleport)
             # while refreshing stale Codex fallback wrappers (proxy.rs:846-860).
             if existing_ssh is None or _is_codex_proxy_git_ssh_command(existing_ssh):

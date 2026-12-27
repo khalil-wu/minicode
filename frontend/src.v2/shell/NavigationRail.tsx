@@ -16,7 +16,7 @@ import "./ShellMenus.css";
 import "./NavigationRail.css";
 
 export function NavigationRail({ onExpandSidebar }: { onExpandSidebar?: () => void }) {
-  const { t: tr, locale } = useI18n();
+  const { t: tr, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   const appMode = useAppStore(state => state.appMode);
   const settingsOpen = useAppStore(state => state.settingsOpen);
@@ -78,7 +78,7 @@ export function NavigationRail({ onExpandSidebar }: { onExpandSidebar?: () => vo
     onExpandSidebar?.();
   }}>
     <div className="mc-navigation-rail-main">
-      <button type="button" title={tr("首页")} aria-label={tr("首页")} aria-current={railDestination === "home" ? "page" : undefined} data-active={glyphDestination === "home" ? "true" : undefined} onClick={() => visitNavigationRoot("home")}><HomeIcon size={20} /></button>
+      <button type="button" title={formatMessage({ id: "sidebarElectron.productMode.home" })} aria-label={formatMessage({ id: "sidebarElectron.productMode.home" })} aria-current={railDestination === "home" ? "page" : undefined} data-active={glyphDestination === "home" ? "true" : undefined} onClick={() => visitNavigationRoot("home")}><HomeIcon size={20} /></button>
       <button
         type="button"
         title={tr("定时任务")}

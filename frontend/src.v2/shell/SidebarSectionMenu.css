@@ -20,15 +20,20 @@
   }
 }
 
-/* pJ → rmk3. Use the MR1J roles projected by appearanceColorTokens.
-   The dropdown ring and --shadow-xl-spread each paint a half-pixel border. */
+/* webview.asar v26.1218.51550: c1686baad7bb.css@92936,102504,256880,38154.
+   --menu-box-shadow paints a single .5px ring (inset in dark mode) plus --shadow-xl. */
 .context-menu-surface.mc-conversation-menu[data-point-menu],
 .context-menu-surface.mc-sidebar-section-menu {
   -webkit-font-smoothing: antialiased;
   --section-menu-ring: 0 0 0 .5px var(--codex-border-default);
-  --menu-shadow: var(--section-menu-ring), var(--section-menu-ring), 0 8px 16px -4px #0000001f;
+  --menu-shadow: var(--section-menu-ring), 0 8px 16px -4px #0000001f;
   --surface-hover: var(--codex-background-secondary-ghost-hover);
   --border-subtle: var(--codex-border-default);
+}
+
+:where([data-theme="dark"]) .context-menu-surface.mc-conversation-menu[data-point-menu],
+:where([data-theme="dark"]) .context-menu-surface.mc-sidebar-section-menu {
+  --menu-shadow: inset var(--section-menu-ring), 0 8px 16px -4px #0000001f;
 }
 
 .context-menu-surface.mc-conversation-menu[data-point-menu] .mc-menu-leading-icon,
@@ -50,6 +55,11 @@
   --menu-shadow: var(--section-menu-ring), 0 4px 8px -2px #0000001a;
   --mc-menu-item-padding: 6px;
   --border-subtle: color-mix(in oklab, var(--codex-border-default) 60%, transparent);
+}
+
+:where([data-theme="dark"]) .context-menu-surface.mc-conversation-menu[data-point-menu],
+:where([data-theme="dark"]) .context-menu-surface.mc-sidebar-section-menu[data-side="right"] {
+  --menu-shadow: inset var(--section-menu-ring), 0 4px 8px -2px #0000001a;
 }
 
 .context-menu-surface.mc-conversation-menu[data-point-menu] > [role="separator"],

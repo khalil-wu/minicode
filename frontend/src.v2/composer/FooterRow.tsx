@@ -465,9 +465,14 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
     const fallback = owner.runtimeCapabilities?.permission?.available_modes?.find(mode => mode !== "bypass");
     const { showChoice } = await import("../overlays/DialogService");
     const choice = await showChoice({ title: formatMessage({ id: "composer.mode.agentMode.ultraFullAccessConfirm.title.withNames" }, { ultraName: "Ultra" }), titleIcon: <ShieldAlert size={17} />,
-      message: fallback ? tr("开启 Ultra 和完全访问后，MiniCode 可在未经询问的前提下运行命令、联网检索、编辑电脑内任意路径文件，同时启用深度推理。你可切换至管控更严格的权限模式，或使用完全访问。")
-        : tr("开启 Ultra 和完全访问后，MiniCode 可在未经询问的前提下运行命令、联网检索、编辑电脑内任意路径文件，同时启用深度推理。目前没有可用的更严格权限模式。"),
-      confirmLabel: tr("使用完全访问"), cancelLabel: tr("继续"), cancelDisabled: !fallback, danger: true });
+      message: formatMessage({
+        id: fallback
+          ? "composer.mode.agentMode.ultraFullAccessConfirm.description.codeMode.withNames"
+          : "composer.mode.agentMode.ultraFullAccessConfirm.noFallbackDescription.codeMode.withNames",
+      }, { ultraName: "Ultra" }),
+      confirmLabel: tr("使用完全访问"),
+      cancelLabel: formatMessage({ id: "composer.mode.agentMode.ultraFullAccessConfirm.continueWithRestrictedPermissions" }),
+      cancelDisabled: !fallback, danger: true });
     const current = useAppStore.getState();
     if (choice === null || current.conversationId !== owner.conversationId || current.activeConversationDraftId !== owner.activeConversationDraftId || !workspaceRootsEqual(current.workingDirectory, owner.workingDirectory)) return false;
     if (choice === false && (!fallback || !await setPermissionMode(fallback))) return false;

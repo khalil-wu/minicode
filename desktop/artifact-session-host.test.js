@@ -2513,3 +2513,209 @@ test("host Batch 27 parity: formula evaluator & CSV/TSV import edge cases match 
     );
   }
 });
+
+test("host Batch 28 parity: CSV/TSV export matches client across layout, quoting, errors, booleans, long ints, and sparse cells", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "b28-export-"));
+  const host = createArtifactSessionHost();
+  t.after(() => {
+    host.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const runRoundTrip = ({ name, csv, tsv = false, initialState, ops = [] }) => {
+    const ext = tsv ? "tsv" : "csv";
+    const filePath = path.join(dir, `${name}.${ext}`);
+    let opened;
+    if (csv !== undefined) {
+      fs.writeFileSync(filePath, csv, "utf8");
+      opened = host.createSession({ artifactType: "spreadsheet", filePath, sourceFormat: ext });
+    } else {
+      opened = host.createSession({ artifactType: "spreadsheet", filePath, initialState });
+    }
+    if (ops.length > 0) {
+      host.applyOps({ sessionId: opened.sessionId, ops });
+    }
+    const exp = Buffer.from(host.exportSession({ sessionId: opened.sessionId, format: ext }).dataBase64, "base64").toString("utf8");
+    host.markSaved({ sessionId: opened.sessionId });
+    const saved = fs.readFileSync(filePath, "utf8");
+    host.destroySession({ sessionId: opened.sessionId });
+    return { exp, saved };
+  };
+
+  // Empty sheets & BOM-only CSV
+  assert.deepEqual(
+    runRoundTrip({
+      name: "empty-sheet",
+      initialState: { activeSheetId: "s1", sheets: [{ id: "s1", name: "S1", cells: {}, charts: [], objects: [] }] },
+    }),
+    { exp: "", saved: "" },
+  );
+  assert.deepEqual(runRoundTrip({ name: "empty-csv", csv: "" }), { exp: "", saved: "" });
+  assert.deepEqual(runRoundTrip({ name: "bom-only", csv: "\uFEFF" }), { exp: "\uFEFF", saved: "\uFEFF" });
+
+  // BOM + CRLF + leading-space formula + valuesOnly vs !valuesOnly
+  assert.deepEqual(
+    runRoundTrip({ name: "bom-crlf-formula", csv: "\uFEFFa,b\r\n1, =A2+1\r\n" }),
+    { exp: "\uFEFFa,b\r\n1,2\r\n", saved: "\uFEFFa,b\r\n1, =A2+1\r\n" },
+  );
+
+  // Trailing empty rows, trailing empty cols, missing final newline, CR-only endings
+  assert.deepEqual(runRoundTrip({ name: "trailing-empty-rows", csv: "a,b\r\n\r\n\r\n" }), {
+    exp: "a,b\r\n\r\n\r\n",
+    saved: "a,b\r\n\r\n\r\n",
+  });
+  assert.deepEqual(runRoundTrip({ name: "trailing-empty-cols", csv: "a,,\n1,2\n" }), {
+    exp: "a,,\n1,2\n",
+    saved: "a,,\n1,2\n",
+  });
+  assert.deepEqual(runRoundTrip({ name: "no-trailing-nl", csv: "a,b\n1,2" }), {
+    exp: "a,b\n1,2",
+    saved: "a,b\n1,2",
+  });
+  assert.deepEqual(runRoundTrip({ name: "cr-only", csv: "a,b\r1,2\r" }), {
+    exp: "a,b\r1,2\r",
+    saved: "a,b\r1,2\r",
+  });
+
+  // Sparse rows/cols without layout & style-only trailing column
+  assert.deepEqual(
+    runRoundTrip({
+      name: "sparse",
+      initialState: {
+        activeSheetId: "s1",
+        sheets: [{ id: "s1", name: "S1", cells: { B2: { value: "hi", formula: null, computed: "hi", style: null } }, charts: [], objects: [] }],
+      },
+    }),
+    { exp: ",\n,hi\n", saved: ",\n,hi\n" },
+  );
+  assert.deepEqual(
+    runRoundTrip({
+      name: "style-only",
+      initialState: {
+        activeSheetId: "s1",
+        sheets: [{
+          id: "s1",
+          name: "S1",
+          cells: {
+            A1: { value: "x", formula: null, computed: "x", style: null },
+            C1: { value: null, formula: null, computed: null, style: { bold: true } },
+          },
+          charts: [],
+          objects: [],
+        }],
+      },
+    }),
+    { exp: "x,,\n", saved: "x,,\n" },
+  );
+
+  // Unedited quoted field preserved; edited/cleared quoted field drops stale quote flag
+  assert.deepEqual(
+    runRoundTrip({
+      name: "quoted-edited",
+      csv: '"plain","a,b"\n',
+      ops: [{ type: "cell.set", sheetId: "sheet-1", cell: "A1", value: "new" }],
+    }),
+    { exp: 'new,"a,b"\n', saved: 'new,"a,b"\n' },
+  );
+  assert.deepEqual(
+    runRoundTrip({
+      name: "quoted-cleared",
+      csv: '"plain",2\n',
+      ops: [{ type: "cell.clear", sheetId: "sheet-1", cell: "A1" }],
+    }),
+    { exp: ",2\n", saved: ",2\n" },
+  );
+
+  // Quoted formula keeps quote flag on valuesOnly export and save
+  assert.deepEqual(
+    runRoundTrip({ name: "quoted-formula", csv: '"=1+2",3\r\n' }),
+    { exp: '"3",3\r\n', saved: '"=1+2",3\r\n' },
+  );
+
+  // Booleans, zero, empty string computed, error values
+  assert.deepEqual(
+    runRoundTrip({
+      name: "bool-err",
+      initialState: {
+        activeSheetId: "s1",
+        sheets: [{
+          id: "s1",
+          name: "S1",
+          cells: {
+            A1: { value: true, formula: null, computed: true, style: null },
+            B1: { value: false, formula: null, computed: false, style: null },
+            C1: { value: null, formula: "=1/0", computed: null, style: null },
+            D1: { value: null, formula: "=FOO()", computed: null, style: null },
+            E1: { value: "orig", formula: "=1-1", computed: 0, style: null },
+            F1: { value: "orig", formula: '=""', computed: "", style: null },
+          },
+          charts: [],
+          objects: [],
+        }],
+      },
+    }),
+    {
+      exp: "true,false,#DIV/0!,#NAME?,0,\n",
+      saved: "true,false,=1/0,=FOO(),=1-1,\"=\"\"\"\"\"\n",
+    },
+  );
+
+  // Quoting across commas, tabs, double quotes, LF, CR (CSV & TSV)
+  const quotingState = {
+    activeSheetId: "s1",
+    sheets: [{
+      id: "s1",
+      name: "S1",
+      cells: {
+        A1: { value: "a,b", formula: null, computed: "a,b", style: null },
+        B1: { value: "a\tb", formula: null, computed: "a\tb", style: null },
+        C1: { value: 'a"b', formula: null, computed: 'a"b', style: null },
+        D1: { value: "a\nb", formula: null, computed: "a\nb", style: null },
+        E1: { value: "a\rb", formula: null, computed: "a\rb", style: null },
+      },
+      charts: [],
+      objects: [],
+    }],
+  };
+  assert.deepEqual(runRoundTrip({ name: "quote-csv", initialState: quotingState }), {
+    exp: '"a,b",a\tb,"a""b","a\nb","a\rb"\n',
+    saved: '"a,b",a\tb,"a""b","a\nb","a\rb"\n',
+  });
+  assert.deepEqual(runRoundTrip({ name: "quote-tsv", tsv: true, initialState: quotingState }), {
+    exp: 'a,b\t"a\tb"\t"a""b"\t"a\nb"\t"a\rb"\n',
+    saved: 'a,b\t"a\tb"\t"a""b"\t"a\nb"\t"a\rb"\n',
+  });
+
+  // Long integers: numericSourceText & computedNumericText + stale/whitespace rejection
+  assert.deepEqual(
+    runRoundTrip({ name: "long-int", csv: "9007199254740993,12345678901234567890,=A1\r\n" }),
+    {
+      exp: "9007199254740993,12345678901234567890,9007199254740993\r\n",
+      saved: "9007199254740993,12345678901234567890,=A1\r\n",
+    },
+  );
+  assert.deepEqual(
+    runRoundTrip({
+      name: "long-int-stale",
+      initialState: {
+        activeSheetId: "s1",
+        sheets: [{
+          id: "s1",
+          name: "S1",
+          cells: {
+            A1: { value: 9007199254740992, formula: null, computed: 9007199254740992, style: null, numericSourceText: "9007199254740993" },
+            B1: { value: 0, formula: null, computed: 0, style: null, numericSourceText: "   " },
+            C1: { value: 42, formula: null, computed: 42, style: null, numericSourceText: "00123" },
+            D1: { value: null, formula: "=A1", computed: null, style: null, computedNumericText: "stale" },
+          },
+          charts: [],
+          objects: [],
+        }],
+      },
+    }),
+    {
+      exp: "9007199254740993,0,42,9007199254740993\n",
+      saved: "9007199254740993,0,42,=A1\n",
+    },
+  );
+});

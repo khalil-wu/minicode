@@ -8873,6 +8873,13 @@ class AppServerService(AppServerExtendedHandlersMixin):
                         section_rank_by_id = {tid: idx for idx, tid in enumerate(item_keys)}
 
             preview_cache: dict[str, str] = {}
+            fallback_provider: str | None = None
+
+            def _get_fallback_provider() -> str:
+                nonlocal fallback_provider
+                if fallback_provider is None:
+                    fallback_provider = self._resolve_fallback_provider()
+                return fallback_provider
 
             def _preview_for_row(row: Any) -> str:
                 rid = str(row.id)
@@ -8950,6 +8957,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 if provider_filter is not None:
                     selection = getattr(row, "model_selection", None) or {}
                     row_provider = str(selection.get("provider") or "").strip().lower()
+                    if not row_provider and not use_state_db_only:
+                        # codex-rs rollout/src/list.rs:951-974 (ProviderMatcher): empty stored
+                        # provider matches the configured default provider. The state DB path
+                        # (state/src/runtime/threads.rs:1600-1609) compares stored values literally.
+                        row_provider = _get_fallback_provider().strip().lower()
                     if row_provider not in provider_filter:
                         continue
                 if search_needle:
@@ -9046,6 +9058,14 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     snap = _thread_read_state_snapshot(row)
                     if snap is not None:
                         read_states[rid] = snap
+            # codex-rs app-server/src/request_processors/thread_processor.rs:2910-2919 &
+            # thread_from_stored_thread (6791-6795): replace empty stored modelProvider
+            # with the configured fallback provider without mutating _serialize_thread.
+            if any(not str(item.get("modelProvider") or "").strip() for item in result):
+                resolved_fallback = _get_fallback_provider()
+                for item in result:
+                    if not str(item.get("modelProvider") or "").strip():
+                        item["modelProvider"] = resolved_fallback
             return result, read_states, next_cursor, backwards_cursor
 
         data, read_states, next_cursor, backwards_cursor = await to_thread_cancel_safe(_list_filtered)
@@ -9152,6 +9172,21 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     return val.strip()
         return None
 
+    def _resolve_fallback_provider(self) -> str:
+        """Resolve configured fallback model provider for empty stored thread records.
+
+        Mirrors ``codex-rs/app-server/src/request_processors/thread_processor.rs``
+        (``self.config.model_provider_id`` passed to ``thread_from_stored_thread``).
+        """
+        cfg = load_config(cwd=getattr(self, "default_workspace", None), resolve_credentials=False)
+        stack = getattr(cfg, "config_layer_stack", None)
+        settings = stack.effective_config() if stack is not None else None
+        return (
+            get_active_provider_id(settings)
+            or str(getattr(getattr(cfg, "llm", None), "provider", "") or "openai").strip()
+            or "openai"
+        )
+
     def _enrich_loaded_threads(self, threads: list[dict[str, Any]]) -> None:
         """Overlay live status, settings, and sub-agent state onto listed threads.
 
@@ -9252,6 +9287,13 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 active_turn_ids=active,
             )
         }
+        # codex-rs app-server/src/request_processors/thread_processor.rs:3236-3261 &
+        # thread_from_stored_thread (6791-6795): replace empty stored modelProvider
+        # with the configured fallback provider before overlaying live settings.
+        if not str(response["thread"].get("modelProvider") or "").strip():
+            response["thread"]["modelProvider"] = await to_thread_cancel_safe(
+                self._resolve_fallback_provider
+            )
         # A stored legacy view lacks the label. Resume still uses the original
         # session configuration, as does read before the first turn is stored.
         if history_mode(record) == "legacy" and has_materialized_history(record, active):

@@ -269,11 +269,32 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
   const [fileNesting, setFileNesting] = useState<boolean>(() => readTreeBoolPreference("minicode.files.fileNesting"));
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(() => new Set());
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
+  const renameCommitSeqRef = useRef(0);
+  const pendingScrollTimerRef = useRef<number | null>(null);
   const [inlineCreate, setInlineCreate] = useState<{ kind: InlineCreateKind; parentDir: string } | null>(null);
   const [inlineCreateDraft, setInlineCreateDraft] = useState("");
   const inlineCreateInputRef = useRef<HTMLInputElement | null>(null);
   const submittingCreateRef = useRef(false);
   const selectionAnchorRef = useRef<string | null>(null);
+  const clearPendingScrollTimer = useCallback(() => {
+    if (pendingScrollTimerRef.current !== null) {
+      window.clearTimeout(pendingScrollTimerRef.current);
+      pendingScrollTimerRef.current = null;
+    }
+  }, []);
+  const startInlineRename = useCallback((path: string) => {
+    renameCommitSeqRef.current += 1;
+    clearPendingScrollTimer();
+    setInlineCreate(null);
+    setRenamingPath(path);
+  }, [clearPendingScrollTimer]);
+  const cancelInlineRename = useCallback((path?: string) => {
+    setRenamingPath((current) => {
+      if (!current) return null;
+      if (!path || isSameTreePath(current, path, workingDirectory)) return null;
+      return current;
+    });
+  }, [workingDirectory]);
   const openContextMenu = useCallback((menu: ContextMenuState) => {
     if (selectedPaths.size > 1 && selectedPaths.has(menu.path)) {
       setContextMenu({
@@ -290,11 +311,14 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
     setContextMenu({ ...menu, selectedPaths: undefined, workspaceRoot: workingDirectory });
   }, [selectedPaths, workingDirectory]);
   useEffect(() => {
+    renameCommitSeqRef.current += 1;
+    clearPendingScrollTimer();
     setSelectedPaths(new Set());
     setRenamingPath(null);
     setInlineCreate(null);
     selectionAnchorRef.current = null;
-  }, [workingDirectory, query]);
+  }, [clearPendingScrollTimer, workingDirectory, query]);
+  useEffect(() => clearPendingScrollTimer, [clearPendingScrollTimer]);
   useEffect(() => {
     if (!inlineCreate) return;
     setInlineCreateDraft("");
@@ -790,15 +814,37 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
     return chain;
   }, [workingDirectory]);
 
-  const scrollToTreePath = useCallback((path: string) => {
+  const scrollToTreePath = useCallback((path: string, options?: { preserveFocus?: boolean }) => {
     const rows = Array.from(listRef.current?.querySelectorAll<HTMLElement>("[data-tree-path]") ?? []);
     const row = rows.find((item) => isSameTreePath(item.dataset.treePath, path, workingDirectory))
       ?? (isSameTreePath(path, workingDirectory, workingDirectory)
         ? rows.find(item => item.tabIndex === 0) ?? rows[0] : undefined);
     if (!row) return;
     row.scrollIntoView({ block: "center" });
-    if (!hasActiveFocusTrap()) row.focus({ preventScroll: true });
+    if (!options?.preserveFocus && !hasActiveFocusTrap()) row.focus({ preventScroll: true });
   }, [workingDirectory]);
+
+  const shouldPreserveFocusOnReveal = useCallback(() => {
+    const active = document.activeElement;
+    if (!active || active === document.body || active === document.documentElement) return false;
+    if (
+      active instanceof HTMLElement
+      && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.isContentEditable)
+    ) {
+      return true;
+    }
+    return !listRef.current?.contains(active);
+  }, []);
+
+  const scheduleScrollToTreePath = useCallback((path: string, targetRoot: string, isStillCurrent?: () => boolean) => {
+    clearPendingScrollTimer();
+    pendingScrollTimerRef.current = window.setTimeout(() => {
+      pendingScrollTimerRef.current = null;
+      if (!workspaceRootsEqual(targetRoot, useAppStore.getState().workingDirectory)) return;
+      if (isStillCurrent && !isStillCurrent()) return;
+      scrollToTreePath(path, { preserveFocus: shouldPreserveFocusOnReveal() });
+    }, 80);
+  }, [clearPendingScrollTimer, scrollToTreePath, shouldPreserveFocusOnReveal]);
 
   const expandFolderChainAndScroll = useCallback(async (
     rawFolderPath: string,
@@ -1413,6 +1459,7 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
     if (!targetRoot) return false;
     const newPath = buildRenamedTreePath(sourcePath, newName, targetRoot);
     if (!newPath) return false;
+    const commitSeq = ++renameCommitSeqRef.current;
     try {
       const moved = await moveWorkspaceTreePath({
         sourcePath,
@@ -1420,17 +1467,20 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
         workingDirectory: targetRoot,
         shouldContinue: () => workspaceRootsEqual(targetRoot, useAppStore.getState().workingDirectory),
       });
-      if (!moved) return false;
-      setRenamingPath(null);
+      if (!moved || !workspaceRootsEqual(targetRoot, useAppStore.getState().workingDirectory)) return false;
+      setRenamingPath((current) => (
+        current && isSameTreePath(current, sourcePath, targetRoot) ? null : current
+      ));
       if (clipboard && clipboard.mode === "cut" && isSameTreePath(clipboard.path, sourcePath, targetRoot)) {
         clearFileTreeClipboard();
       }
       await refresh();
-      window.setTimeout(() => {
-        if (workspaceRootsEqual(targetRoot, useAppStore.getState().workingDirectory)) {
-          scrollToTreePath(newPath);
-        }
-      }, 80);
+      if (
+        renameCommitSeqRef.current === commitSeq
+        && workspaceRootsEqual(targetRoot, useAppStore.getState().workingDirectory)
+      ) {
+        scheduleScrollToTreePath(newPath, targetRoot, () => renameCommitSeqRef.current === commitSeq);
+      }
       return true;
     } catch (err) {
       pushToast(tr("重命名失败：{v0}", { v0: err instanceof Error ? err.message : String(err) }), "error", 4000);
@@ -1490,11 +1540,7 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
         });
         onNavigate?.();
       } else {
-        window.setTimeout(() => {
-          if (workspaceRootsEqual(targetRoot, useAppStore.getState().workingDirectory)) {
-            scrollToTreePath(targetPath);
-          }
-        }, 80);
+        scheduleScrollToTreePath(targetPath, targetRoot);
       }
     } catch (err) {
       pushToast(`${tr("创建失败")}: ${err instanceof Error ? err.message : String(err)}`, "error", 4000);
@@ -2088,8 +2134,8 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
             selectedPaths={selectedPaths}
             onMultiSelect={handleMultiSelect}
             renamingPath={renamingPath}
-            onStartInlineRename={setRenamingPath}
-            onCancelInlineRename={() => setRenamingPath(null)}
+            onStartInlineRename={startInlineRename}
+            onCancelInlineRename={cancelInlineRename}
             onCommitInlineRename={handleCommitInlineRename}
           />
         ))
