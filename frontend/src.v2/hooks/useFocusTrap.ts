@@ -18,6 +18,10 @@ export function hasActiveFocusTrap(): boolean {
   return activeFocusTraps.length > 0;
 }
 
+export function hasOtherActiveFocusTrap(container: HTMLElement | null): boolean {
+  return activeFocusTraps.some((trap) => trap !== container);
+}
+
 export function getPreviouslyFocusedElement(container?: HTMLElement | null): HTMLElement | null {
   const trap = container ?? activeFocusTraps.at(-1) ?? null;
   if (!trap) return null;

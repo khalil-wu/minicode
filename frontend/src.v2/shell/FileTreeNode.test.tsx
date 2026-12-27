@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.hoisted(() => {
@@ -423,5 +423,145 @@ describe("TreeNode", () => {
 
     fireEvent.keyDown(dirRow, { key: "ArrowRight" });
     expect(onToggleExpanded).toHaveBeenCalledWith("src/dir", true);
+  });
+
+  it("guards mount auto-focus, empty Enter cancel, and async rename failure when a focus trap is active", async () => {
+    const rafQueue: FrameRequestCallback[] = [];
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    const cancelRafSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+    const flushRaf = () => {
+      act(() => {
+        for (const cb of rafQueue.splice(0)) cb(0);
+      });
+    };
+
+    const deferred = <T,>() => {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((r) => { resolve = r; });
+      return { promise, resolve };
+    };
+
+    function TrapOverlay() {
+      const ref = useFocusTrap(true);
+      return (
+        <div ref={ref} tabIndex={-1}>
+          <button type="button">Trap action</button>
+        </div>
+      );
+    }
+
+    const onCancelInlineRename = vi.fn();
+    const onCommitInlineRename = vi.fn<() => Promise<boolean>>();
+
+    try {
+      // 1. Mount auto-focus rAF yields to active focus trap
+      const view = render(
+        <>
+          <TreeNode
+            node={{ name: "app.ts", path: "src/app.ts", is_dir: false }}
+            depth={0}
+            gitMap={new Map()}
+            loadingPaths={new Set()}
+            expandedPaths={new Set()}
+            query=""
+            workingDirectory="/workspace"
+            activeEditorPath={null}
+            density="compact"
+            renamingPath="src/app.ts"
+            onToggleExpanded={vi.fn()}
+            onContextMenu={vi.fn()}
+            onCancelInlineRename={onCancelInlineRename}
+            onCommitInlineRename={onCommitInlineRename}
+          />
+          <TrapOverlay />
+        </>,
+      );
+      const trapBtn = screen.getByRole("button", { name: "Trap action" });
+      trapBtn.focus();
+      const renameInput = screen.getByRole("textbox", { name: "重命名" }) as HTMLInputElement;
+      flushRaf();
+      expect(document.activeElement).toBe(trapBtn);
+      expect(document.activeElement).not.toBe(renameInput);
+
+      // 2. Empty/unchanged Enter cancel does not steal focus from active trap
+      fireEvent.change(renameInput, { target: { value: "   " } });
+      fireEvent.keyDown(renameInput, { key: "Enter" });
+      expect(onCancelInlineRename).toHaveBeenCalledTimes(1);
+      expect(document.activeElement).toBe(trapBtn);
+
+      // 3. Async rename failure does not steal focus from active trap
+      const failRename = deferred<boolean>();
+      onCommitInlineRename.mockReturnValueOnce(failRename.promise);
+      fireEvent.change(renameInput, { target: { value: "next.ts" } });
+      fireEvent.keyDown(renameInput, { key: "Enter" });
+      expect(onCommitInlineRename).toHaveBeenCalledWith("src/app.ts", "next.ts");
+      await act(async () => {
+        failRename.resolve(false);
+        await failRename.promise;
+      });
+      expect(document.activeElement).toBe(trapBtn);
+      expect(document.activeElement).not.toBe(renameInput);
+
+      // 4. Without an active focus trap, mount auto-focus focuses & selects, empty Enter returns focus to row, and async failure refocuses input
+      rafQueue.length = 0;
+      view.rerender(
+        <TreeNode
+          node={{ name: "app.ts", path: "src/app.ts", is_dir: false }}
+          depth={0}
+          gitMap={new Map()}
+          loadingPaths={new Set()}
+          expandedPaths={new Set()}
+          query=""
+          workingDirectory="/workspace"
+          activeEditorPath={null}
+          density="compact"
+          renamingPath={null}
+          onToggleExpanded={vi.fn()}
+          onContextMenu={vi.fn()}
+          onCancelInlineRename={onCancelInlineRename}
+          onCommitInlineRename={onCommitInlineRename}
+        />,
+      );
+      view.rerender(
+        <TreeNode
+          node={{ name: "app.ts", path: "src/app.ts", is_dir: false }}
+          depth={0}
+          gitMap={new Map()}
+          loadingPaths={new Set()}
+          expandedPaths={new Set()}
+          query=""
+          workingDirectory="/workspace"
+          activeEditorPath={null}
+          density="compact"
+          renamingPath="src/app.ts"
+          onToggleExpanded={vi.fn()}
+          onContextMenu={vi.fn()}
+          onCancelInlineRename={onCancelInlineRename}
+          onCommitInlineRename={onCommitInlineRename}
+        />,
+      );
+      const row = screen.getByRole("treeitem");
+      const activeRenameInput = screen.getByRole("textbox", { name: "重命名" }) as HTMLInputElement;
+      flushRaf();
+      expect(document.activeElement).toBe(activeRenameInput);
+      expect(activeRenameInput.selectionStart).toBe(0);
+      expect(activeRenameInput.selectionEnd).toBe(3);
+      onCancelInlineRename.mockClear();
+      fireEvent.change(activeRenameInput, { target: { value: "app.ts" } });
+      fireEvent.keyDown(activeRenameInput, { key: "Enter" });
+      expect(onCancelInlineRename).toHaveBeenCalledTimes(1);
+      expect(document.activeElement).toBe(row);
+
+      onCommitInlineRename.mockResolvedValueOnce(false);
+      fireEvent.change(activeRenameInput, { target: { value: "fail.ts" } });
+      fireEvent.keyDown(activeRenameInput, { key: "Enter" });
+      await waitFor(() => expect(document.activeElement).toBe(activeRenameInput));
+    } finally {
+      rafSpy.mockRestore();
+      cancelRafSpy.mockRestore();
+    }
   });
 });

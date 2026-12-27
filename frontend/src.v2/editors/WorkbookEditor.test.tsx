@@ -952,6 +952,36 @@ describe("WorkbookEditor parity (FE-004, FE-005, FE-006)", () => {
       flushRaf();
       expect(document.activeElement).toBe(plainTrapBtn);
       expect(document.activeElement).not.toBe(inlineInput);
+
+      // Even with focus blurred to document.body, a non-dialog focus trap still blocks grid/inline focus
+      plainTrapBtn.blur();
+      fireEvent.keyDown(inlineInput, { key: "Escape" });
+      expect(document.activeElement).not.toBe(grid);
+      const formulaInput = screen.getByLabelText<HTMLInputElement>(/公式或单元格内容|Formula or cell value/);
+      fireEvent.keyDown(formulaInput, { key: "Escape" });
+      expect(document.activeElement).not.toBe(grid);
+      fireEvent.mouseDown(view.container.querySelector('[data-cell-ref="A1"]')!, { button: 0 });
+      expect(document.activeElement).not.toBe(grid);
+
+      // Unmounting WorkbookEditor cancels any pending inline-edit focus rAF callback
+      const cancelSpy = vi.spyOn(window, "cancelAnimationFrame");
+      view.rerender(
+        <WorkbookEditor
+          title="trap.csv"
+          sourceFormat="csv"
+          sourceBytesBase64={btoa("10,20\n30,40")}
+          onClose={vi.fn()}
+        />,
+      );
+      rafQueue.length = 0;
+      const prevCancelCount = cancelSpy.mock.calls.length;
+      fireEvent.keyDown(grid, { key: "F2" });
+      await screen.findByLabelText<HTMLInputElement>(/编辑单元格 A1|Edit cell A1/);
+      const queuedRafCount = rafQueue.length;
+      expect(queuedRafCount).toBeGreaterThan(0);
+      view.unmount();
+      expect(cancelSpy.mock.calls.length).toBeGreaterThan(prevCancelCount);
+      cancelSpy.mockRestore();
     } finally {
       rafSpy.mockRestore();
     }

@@ -2084,6 +2084,49 @@ def _serde_unexpected_kind(value: Any) -> str:
     return type(value).__name__
 
 
+_IMAGE_DETAIL_VALUES: frozenset[str] = frozenset({"auto", "low", "high", "original"})
+_FUNCTION_CALL_OUTPUT_BODY_ERR = (
+    "Invalid request: data did not match any variant of untagged enum FunctionCallOutputBody"
+)
+
+
+def _is_valid_function_call_output_content_item(item: Any) -> bool:
+    """Validate one `FunctionCallOutputContentItem` (codex-rs protocol/src/models.rs:2312-2334)."""
+    if not isinstance(item, Mapping):
+        return False
+    itype = item.get("type")
+    if itype == "input_text":
+        return isinstance(item.get("text"), str)
+    if itype == "input_image":
+        has_inline = isinstance(item.get("image_url"), str)
+        has_file = isinstance(item.get("file_id"), str)
+        if not (has_inline or has_file):
+            return False
+        if "detail" in item and item["detail"] is not None:
+            detail = item["detail"]
+            if not isinstance(detail, str) or detail not in _IMAGE_DETAIL_VALUES:
+                return False
+        return True
+    if itype == "input_audio":
+        return isinstance(item.get("audio_url"), str)
+    if itype == "encrypted_content":
+        return isinstance(item.get("encrypted_content"), str)
+    return False
+
+
+def _validate_function_call_output_body(value: Any) -> None:
+    """Validate `FunctionCallOutputBody` (`Text(String) | ContentItems(Vec<...>)`).
+
+    Mirrors ``codex-rs/protocol/src/models.rs:2420-2425`` and serde's untagged
+    enum error surfaced via ``message_processor.rs:121-126``.
+    """
+    if isinstance(value, str):
+        return
+    if isinstance(value, list) and all(_is_valid_function_call_output_content_item(el) for el in value):
+        return
+    raise ValueError(_FUNCTION_CALL_OUTPUT_BODY_ERR)
+
+
 def validate_and_normalize_tool_output(
     raw_tool_output: Any,
     *,
@@ -2111,6 +2154,10 @@ def validate_and_normalize_tool_output(
         raise ValueError(
             f"Invalid request: invalid type: {_serde_unexpected_kind(raw_ns)}, expected a string"
         )
+    if "output" not in raw_tool_output:
+        raise ValueError("Invalid request: missing field `output`")
+    output = raw_tool_output["output"]
+    _validate_function_call_output_body(output)
     retain = False
     if "retain" in raw_tool_output:
         raw_retain = raw_tool_output["retain"]
@@ -2129,13 +2176,6 @@ def validate_and_normalize_tool_output(
     namespace = raw_ns.strip() if isinstance(raw_ns, str) and raw_ns.strip() else None
     raw_call_id = raw_tool_output.get("callId") if "callId" in raw_tool_output else raw_tool_output.get("call_id")
     call_id = str(raw_call_id).strip() if isinstance(raw_call_id, str) and raw_call_id.strip() else None
-    output = raw_tool_output.get("output")
-    if output is None and "contentItems" in raw_tool_output:
-        output = raw_tool_output.get("contentItems")
-    if output is None and "content" in raw_tool_output:
-        output = raw_tool_output.get("content")
-    if output is None:
-        output = ""
     validate_response_item_image_urls([{"type": "function_call_output", "call_id": call_id, "name": name, "output": output}])
     return {
         "name": name,
@@ -2174,10 +2214,15 @@ def build_turn_tool_output_message(tool_output_spec: Mapping[str, Any]) -> Any:
             if etype in {"inputText", "input_text", "text"}:
                 wire_output.append({"type": "input_text", "text": str(entry.get("text") or "")})
             elif etype in {"inputImage", "input_image"}:
-                img_item: dict[str, Any] = {
-                    "type": "input_image",
-                    "image_url": str(entry.get("imageUrl") or entry.get("image_url") or ""),
-                }
+                img_item: dict[str, Any] = {"type": "input_image"}
+                if entry.get("imageUrl") is not None or entry.get("image_url") is not None:
+                    img_item["image_url"] = str(
+                        entry.get("imageUrl") if entry.get("imageUrl") is not None else entry.get("image_url")
+                    )
+                elif entry.get("file_id") is not None:
+                    img_item["file_id"] = str(entry["file_id"])
+                else:
+                    img_item["image_url"] = ""
                 if entry.get("detail") is not None:
                     img_item["detail"] = entry.get("detail")
                 wire_output.append(img_item)

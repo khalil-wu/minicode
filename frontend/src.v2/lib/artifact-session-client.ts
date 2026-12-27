@@ -1172,7 +1172,7 @@ export function buildInitialSpreadsheetFromCsv(
   const delimiter = options?.delimiter ?? ",";
   const maxColsLimit = options?.maxCols ?? MAX_CSV_IMPORT_COLS;
   const maxCellsLimit = options?.maxCells ?? MAX_CSV_IMPORT_CELLS;
-  const records = parseDelimitedRecords(csvText, delimiter, options?.layout);
+  const records = parseDelimitedRecords(csvText, delimiter, options?.layout, { strict: true });
   const detectedCols = records.reduce((max, rec) => Math.max(max, rec.length), 0);
   if (detectedCols > maxColsLimit) {
     throw new Error(`Delimited file exceeds maximum supported column limit (${detectedCols} > ${maxColsLimit}).`);

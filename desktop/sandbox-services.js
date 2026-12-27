@@ -93,8 +93,9 @@ const parseIpv4Host = host => {
   return parts;
 };
 const extractIpv4FromMappedIpv6 = normalized => {
-  if (!normalized.startsWith("::ffff:")) return null;
-  const tail = normalized.slice("::ffff:".length);
+  const match = /^(?:::ffff:|0:0:0:0:0:ffff:)(.+)$/i.exec(normalized);
+  if (!match) return null;
+  const tail = match[1];
   const dotted = parseIpv4Host(tail);
   if (dotted) return dotted;
   const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail);
@@ -139,7 +140,7 @@ const isAlwaysBlockedNonLoopbackHost = hostname => {
   if (isIP(normalized) === 6) {
     const mapped = extractIpv4FromMappedIpv6(normalized);
     if (mapped) return isAlwaysBlockedIpv4(mapped);
-    return normalized.startsWith("ff") || normalized.startsWith("2001:db8:");
+    return /^ff[0-9a-f]{2}:/.test(normalized) || normalized.startsWith("2001:db8:");
   }
   const ipv4 = parseIpv4Host(normalized);
   return ipv4 ? isAlwaysBlockedIpv4(ipv4) : false;
@@ -161,9 +162,7 @@ const isPrivateNetworkHost = hostname => {
   if (isIP(normalized) === 6) {
     const mapped = extractIpv4FromMappedIpv6(normalized);
     if (mapped) return isPrivateLanIpv4(mapped);
-    return normalized.startsWith("fc")
-      || normalized.startsWith("fd")
-      || /^fe[89ab]/.test(normalized);
+    return /^(?:(?:fc|fd)[0-9a-f]{2}|fe[89ab][0-9a-f]):/.test(normalized);
   }
   const ipv4 = parseIpv4Host(normalized);
   return ipv4 ? isPrivateLanIpv4(ipv4) : false;

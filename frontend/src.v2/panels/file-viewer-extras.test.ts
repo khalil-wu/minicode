@@ -46,4 +46,26 @@ describe("parseDelimitedTable / parseDelimitedRecords parity", () => {
       rows: [["x\ty", 'line1\n"line2"']],
     });
   });
+
+  it("keeps preview permissive on unterminated quoted fields while rejecting them for layout or strict import mode", () => {
+    const damagedCsv = 'a,b\n"unterminated';
+    expect(parseDelimitedRecords(damagedCsv)).toEqual([
+      ["a", "b"],
+      ["unterminated", ""],
+    ]);
+    expect(parseDelimitedTable(damagedCsv)).toEqual({
+      headers: ["a", "b"],
+      rows: [["unterminated", ""]],
+    });
+    expect(parseDelimitedRecords('a,b\n"')).toEqual([["a", "b"]]);
+    expect(parseDelimitedRecords('a,"')).toEqual([["a", ""]]);
+    expect(parseDelimitedRecords('a\tb\n"unterminated', "\t")).toEqual([
+      ["a", "b"],
+      ["unterminated", ""],
+    ]);
+
+    expect(() => parseDelimitedRecords(damagedCsv, ",", { bom: false, rows: [] })).toThrow("Unterminated quoted field.");
+    expect(() => parseDelimitedRecords(damagedCsv, ",", undefined, { strict: true })).toThrow("Unterminated quoted field.");
+    expect(() => parseDelimitedRecords('a\tb\n"unterminated', "\t", undefined, { strict: true })).toThrow("Unterminated quoted field.");
+  });
 });

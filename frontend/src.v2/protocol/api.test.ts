@@ -56,6 +56,10 @@ describe("api base URLs", () => {
 
   it("uses the Vite proxy for runtime overrides that match the dev backend", async () => {
     vi.resetModules();
+    vi.stubGlobal("location", {
+      protocol: "http:",
+      host: "127.0.0.1:5173",
+    });
     vi.stubEnv("DEV", true as never);
     vi.stubEnv("VITE_DEV_BACKEND_ORIGIN", "http://127.0.0.1:8100");
     vi.stubEnv("VITE_WS_BASE_URL", "ws://127.0.0.1:8100");

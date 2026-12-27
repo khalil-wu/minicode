@@ -8,6 +8,7 @@ const test = require("node:test");
 const zlib = require("node:zlib");
 
 const {
+  buildSpreadsheetStateFromDelimited,
   createArtifactSessionHost,
   parsePptxBufferToState,
   parseXlsxBufferToState,
@@ -2091,4 +2092,88 @@ test("Batch 22 W6: invariant text collation, & concatenation operator, error lit
   assert.equal(cells.C40?.computed, "#DIV/0!");
   assert.equal(cells.C41?.computed, "#DIV/0!");
   assert.equal(cells.C42?.computed, "#REF!");
+});
+
+test("host Batch 24 parity: ROUND uses IEEE-754 double semantics on >15-digit numericSourceText and import rejects unterminated quotes without layout", (t) => {
+  assert.throws(
+    () => buildSpreadsheetStateFromDelimited('a,b\n"unterminated', ",", "Sheet1"),
+    (err) => err && err.code === "ERR_IMPORT_FAILED" && /Unterminated quoted field\./.test(err.message),
+  );
+
+  const host = createArtifactSessionHost({});
+  t.after(() => host.dispose?.());
+  const session = host.createSession({
+    artifactType: "spreadsheet",
+    initialState: {
+      activeSheetId: "sheet-1",
+      sheets: [
+        {
+          id: "sheet-1",
+          name: "Sheet1",
+          cells: {
+            A1: { value: Number("9007199254740993"), numericSourceText: "9007199254740993", formula: null, computed: null, style: null },
+            A2: { value: Number("12345678901234567890"), numericSourceText: "12345678901234567890", formula: null, computed: null, style: null },
+            A3: { value: Number("1.0049999999999999"), numericSourceText: "1.0049999999999999", formula: null, computed: null, style: null },
+            A4: { value: Number("12345678901234500500"), numericSourceText: "12345678901234500500", formula: null, computed: null, style: null },
+            A5: { value: Number("123456.12345678955"), numericSourceText: "123456.12345678955", formula: null, computed: null, style: null },
+            B1: { value: null, formula: "=ROUND(A1,0)", computed: null, style: null },
+            B2: { value: null, formula: "=ROUND(A1,-1)", computed: null, style: null },
+            B3: { value: null, formula: "=ROUND(9007199254740993,0)", computed: null, style: null },
+            B4: { value: null, formula: "=IF(1=1,ROUND(A1,0),A1)", computed: null, style: null },
+            B5: { value: null, formula: "=ROUND(IF(1=1,A1,0),0)", computed: null, style: null },
+            B6: { value: null, formula: "=ROUND(A1,0)+0", computed: null, style: null },
+            B7: { value: null, formula: "=ROUND(A2,-1)", computed: null, style: null },
+            B8: { value: null, formula: "=ROUND(A2,-4)", computed: null, style: null },
+            B9: { value: null, formula: "=ROUND(A2,-5)", computed: null, style: null },
+            B10: { value: null, formula: "=ROUND(A2,-10)", computed: null, style: null },
+            B11: { value: null, formula: "=ROUND(-12345678901234567890,-5)", computed: null, style: null },
+            B12: { value: null, formula: "=ROUND(A3,2)", computed: null, style: null },
+            B13: { value: null, formula: "=ROUND(-1.0049999999999999,2)", computed: null, style: null },
+            B14: { value: null, formula: "=ROUND(A4,-3)", computed: null, style: null },
+            B15: { value: null, formula: "=ROUND(A5,10)", computed: null, style: null },
+          },
+          charts: [],
+          objects: [],
+        },
+      ],
+    },
+  });
+
+  const cells = session.state.sheets[0].cells;
+  assert.equal(cells.A1?.numericSourceText, "9007199254740993");
+  assert.equal(cells.A2?.numericSourceText, "12345678901234567890");
+  assert.equal(cells.A3?.numericSourceText, "1.0049999999999999");
+  assert.equal(cells.A4?.numericSourceText, "12345678901234500500");
+  assert.equal(cells.A5?.numericSourceText, "123456.12345678955");
+  assert.equal(cells.B1?.computed, 9007199254740992);
+  assert.equal(cells.B2?.computed, 9007199254740990);
+  assert.equal(cells.B3?.computed, 9007199254740992);
+  assert.equal(cells.B4?.computed, 9007199254740992);
+  assert.equal(cells.B5?.computed, 9007199254740992);
+  assert.equal(cells.B6?.computed, 9007199254740992);
+  assert.equal(cells.B7?.computed, 12345678901234567000);
+  assert.equal(cells.B8?.computed, 12345678901234570000);
+  assert.equal(cells.B9?.computed, 12345678901234600000);
+  assert.equal(cells.B10?.computed, 12345678900000000000);
+  assert.equal(cells.B11?.computed, -12345678901234600000);
+  assert.equal(cells.B12?.computed, 1.01);
+  assert.equal(cells.B13?.computed, -1.01);
+  assert.equal(cells.B14?.computed, 12345678901234500000);
+  assert.equal(cells.B15?.computed, 123456.12345679);
+  for (let i = 1; i <= 15; i += 1) {
+    assert.equal(cells[`B${i}`]?.computedNumericText, undefined);
+  }
+
+  const csvWb = buildSpreadsheetStateFromDelimited(
+    '9007199254740993,1.0049999999999999\n"=ROUND(A1,0)","=ROUND(B1,2)"\n',
+    ",",
+    "Sheet1",
+  );
+  const csvCells = csvWb.sheets[0].cells;
+  assert.equal(csvCells.A1?.numericSourceText, "9007199254740993");
+  assert.equal(csvCells.B1?.numericSourceText, "1.0049999999999999");
+  assert.equal(csvCells.A2?.computed, 9007199254740992);
+  assert.equal(csvCells.A2?.computedNumericText, undefined);
+  assert.equal(csvCells.B2?.computed, 1.01);
+  assert.equal(csvCells.B2?.computedNumericText, undefined);
 });

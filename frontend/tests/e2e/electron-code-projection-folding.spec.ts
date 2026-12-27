@@ -497,7 +497,7 @@ async function expectRealFinalFileHover(app: ElectronApplication, page: Page, pa
   const summary = page.locator('.diff-cell').filter({ has: page.locator('.diff-cell-title').filter({ hasText: "fact-parent.txt" }) });
   await expect(summary).toHaveCount(1);
   await expect(summary.locator(".diff-cell-header-stats")).toHaveText("+2-2");
-  await expect(summary.locator(".diff-file-section, .diff-file-toggle, .diff-file-section-body")).toHaveCount(0);
+  await expect(summary.locator(".diff-file-section, .inline-diff")).toHaveCount(0);
   const header = summary.locator(".diff-cell-header-row");
   const preview = page.locator('.diff-cell-hover-preview[aria-label="fact-parent.txt"]');
   await header.scrollIntoViewIfNeeded();

@@ -20,7 +20,12 @@ export interface DelimitedLayout {
  * escaped quotes (""), embedded CR/LF newlines, custom delimiter (comma or tab),
  * and preserving legitimate empty fields while trimming only trailing all-empty rows.
  */
-export function parseDelimitedRecords(content: string, delimiter: "," | "\t" = ",", layout?: DelimitedLayout): string[][] {
+export function parseDelimitedRecords(
+  content: string,
+  delimiter: "," | "\t" = ",",
+  layout?: DelimitedLayout,
+  options?: { strict?: boolean },
+): string[][] {
   const records: string[][] = [];
   let row: string[] = [];
   let field = "";
@@ -74,8 +79,8 @@ export function parseDelimitedRecords(content: string, delimiter: "," | "\t" = "
     }
   }
 
-  // Preview stays permissive. Editable sources must round-trip intact.
-  if (layout && inQuotes) throw new Error("Unterminated quoted field.");
+  // Preview stays permissive. Editable and import sources must fail on damaged quotes.
+  if ((layout || options?.strict) && inQuotes) throw new Error("Unterminated quoted field.");
   if (fieldStarted || field.length > 0 || row.length > 0) finishRow("");
   if (layout) return records;
 

@@ -6,11 +6,13 @@
     "https://esm.sh", "https://fonts.bunny.net", "https://fonts.googleapis.com",
     "https://fonts.gstatic.com", "https://unpkg.com"];
 
-  function isAlwaysBlockedIpv4Octets(a, b) {
+  function isAlwaysBlockedIpv4Octets(a, b, c) {
     return a === 127
       || a === 0
       || (a === 169 && b === 254)
-      || (a === 192 && b === 0)
+      || (a === 192 && b === 0 && (c === 0 || c === 2))
+      || (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100)))
+      || (a === 203 && b === 0 && c === 113)
       || a >= 224;
   }
 
@@ -49,21 +51,26 @@
       // Loopback is always blocked even for opt-in local-network-visualization-* sandboxes.
       if (host === "localhost" || host === "localhost.localdomain" || host.endsWith(".localhost") || host === "0.0.0.0") return true;
       if (host === "::1" || host === "::") return true;
-      const mappedV4 = extractIpv4FromMappedIpv6(host);
-      if (mappedV4 === "invalid") return true;
-      if (Array.isArray(mappedV4)) {
-        if (isAlwaysBlockedIpv4Octets(mappedV4[0], mappedV4[1])) return true;
-        return !allowPrivateNetwork && isPrivateLanIpv4Octets(mappedV4[0], mappedV4[1]);
-      }
-      if (host.startsWith("fc") || host.startsWith("fd") || /^fe[89ab]/.test(host)) {
-        return !allowPrivateNetwork;
+      if (host.includes(":")) {
+        const mappedV4 = extractIpv4FromMappedIpv6(host);
+        if (mappedV4 === "invalid") return true;
+        if (Array.isArray(mappedV4)) {
+          if (isAlwaysBlockedIpv4Octets(mappedV4[0], mappedV4[1], mappedV4[2])) return true;
+          return !allowPrivateNetwork && isPrivateLanIpv4Octets(mappedV4[0], mappedV4[1]);
+        }
+        if (/^ff[0-9a-f]{2}:/.test(host) || host.startsWith("2001:db8:")) {
+          return true;
+        }
+        if (/^(?:(?:fc|fd)[0-9a-f]{2}|fe[89ab][0-9a-f]):/.test(host)) {
+          return !allowPrivateNetwork;
+        }
       }
       if (host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".lan") || host.endsWith(".home.arpa")) {
         return !allowPrivateNetwork;
       }
       const parts = host.split(".").map(Number);
       if (parts.length === 4 && parts.every(n => Number.isInteger(n) && n >= 0 && n <= 255)) {
-        if (isAlwaysBlockedIpv4Octets(parts[0], parts[1])) return true;
+        if (isAlwaysBlockedIpv4Octets(parts[0], parts[1], parts[2])) return true;
         return !allowPrivateNetwork && isPrivateLanIpv4Octets(parts[0], parts[1]);
       }
       return false;

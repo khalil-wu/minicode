@@ -12,7 +12,7 @@ import hashlib
 import ctypes
 from ctypes import wintypes
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import os
 from pathlib import Path
@@ -471,6 +471,150 @@ def _permission_profile(resolved: ResolvedSandboxPolicy, cwd: Path) -> dict[str,
     }
 
 
+def _normalize_windows_path(path: Path) -> Path:
+    try:
+        resolved = path.resolve(strict=False)
+    except OSError:
+        resolved = path
+    return Path(os.path.normcase(str(resolved)))
+
+
+def permission_profile_supports_windows_restricted_token_sandbox(
+    resolved: ResolvedSandboxPolicy,
+) -> bool:
+    """Mirror ``codex-rs/sandboxing/src/windows.rs:66-76``."""
+    if resolved.enforcement is not SandboxEnforcement.MANAGED:
+        return False
+    return not resolved.full_disk_write
+
+
+def has_reopened_writable_descendant(writable_roots: Iterable[Any]) -> bool:
+    """Mirror ``codex-rs/sandboxing/src/windows.rs:389-405``."""
+    normalized = [
+        (
+            _normalize_windows_path(Path(wr.root)),
+            tuple(_normalize_windows_path(Path(sub)) for sub in (wr.read_only_subpaths or ())),
+        )
+        for wr in writable_roots
+    ]
+    for root_path, read_only_subpaths in normalized:
+        for ro_subpath in read_only_subpaths:
+            for candidate_path, _ in normalized:
+                if candidate_path != root_path and candidate_path.is_relative_to(ro_subpath):
+                    return True
+    return False
+
+
+def _entry_concrete_paths(entry: Any, cwd: Path | None) -> set[Path]:
+    fs_path = getattr(entry, "path", None)
+    if getattr(fs_path, "kind", None) != "path":
+        return set()
+    raw = Path(fs_path.value).expanduser()
+    if not raw.is_absolute():
+        raw = (cwd if cwd is not None else Path.cwd()) / raw
+    paths = {_normalize_windows_path(raw)}
+    try:
+        paths.add(_normalize_windows_path(raw.resolve(strict=False)))
+    except OSError:
+        pass
+    return paths
+
+
+def _skip_missing_only_paths(entries: Iterable[Any], cwd: Path | None) -> set[Path]:
+    skip_paths: set[Path] = set()
+    kept_paths: set[Path] = set()
+    for entry in entries:
+        concrete = _entry_concrete_paths(entry, cwd)
+        if getattr(entry, "missing_path_behavior", None) == "skip":
+            skip_paths.update(concrete)
+        else:
+            kept_paths.update(concrete)
+    return skip_paths - kept_paths
+
+
+def remove_skip_missing_path_entries(
+    resolved: ResolvedSandboxPolicy,
+    *,
+    cwd: Path | None = None,
+) -> ResolvedSandboxPolicy:
+    """Remove ``missing_path_behavior="skip"`` entries before Windows ACL projection.
+
+    Mirrors ``codex-rs/sandboxing/src/windows.rs:106,224`` and
+    ``codex-rs/protocol/src/permissions.rs:638``.
+    """
+    if not any(getattr(entry, "missing_path_behavior", None) == "skip" for entry in resolved.entries):
+        return resolved
+    dropped = _skip_missing_only_paths(resolved.entries, cwd)
+    kept_entries = tuple(
+        entry for entry in resolved.entries if getattr(entry, "missing_path_behavior", None) != "skip"
+    )
+    if not dropped:
+        return replace(resolved, entries=kept_entries)
+    def _is_dropped(path: Path) -> bool:
+        return _normalize_windows_path(path) in dropped
+
+    filtered_resolved = tuple(
+        (path, access) for path, access in resolved.resolved_entries if not _is_dropped(path)
+    )
+    filtered_readable = tuple(path for path in resolved.readable_roots if not _is_dropped(path))
+    filtered_unreadable = tuple(path for path in resolved.unreadable_roots if not _is_dropped(path))
+    filtered_writable = tuple(
+        replace(
+            writable,
+            read_only_subpaths=tuple(
+                sub for sub in writable.read_only_subpaths if not _is_dropped(sub)
+            ),
+        )
+        for writable in resolved.writable_roots
+    )
+    return replace(
+        resolved,
+        entries=kept_entries,
+        resolved_entries=filtered_resolved,
+        readable_roots=filtered_readable,
+        unreadable_roots=filtered_unreadable,
+        writable_roots=filtered_writable,
+    )
+
+
+def windows_policy_has_root_read_access(
+    resolved: ResolvedSandboxPolicy,
+    cwd: Path,
+) -> bool:
+    """Mirror ``codex-rs/sandboxing/src/windows.rs:367-375``."""
+    anchor = Path(cwd.anchor) if cwd.anchor else (Path(cwd.parts[0]) if cwd.parts else None)
+    if anchor is None or not resolved.root_read_baseline:
+        return False
+    return resolved.resolve_access(anchor).can_read
+
+
+def resolve_windows_elevated_read_roots(
+    resolved: ResolvedSandboxPolicy,
+    cwd: Path,
+) -> tuple[list[str] | None, bool]:
+    """Return ``(read_roots_override, read_roots_include_platform_defaults)``.
+
+    Mirrors ``codex-rs/sandboxing/src/windows.rs:285-296, 344-350``.
+    """
+    if windows_policy_has_root_read_access(resolved, cwd):
+        return None, False
+    readable: list[str] = []
+    seen: set[str] = set()
+    for candidate in (
+        *resolved.readable_roots,
+        *(root.root for root in resolved.writable_roots),
+    ):
+        resolved_path = Path(candidate).resolve(strict=False)
+        if not resolved.resolve_access(resolved_path).can_read:
+            continue
+        rendered = str(resolved_path)
+        key = os.path.normcase(rendered)
+        if key not in seen:
+            seen.add(key)
+            readable.append(rendered)
+    return readable, bool(resolved.include_platform_defaults)
+
+
 def command_launcher_env(args: list[str], private_temp: Path) -> dict[str, str]:
     """Keep policy-specific capability identities out of the workload environment."""
     profile = json.loads(args[args.index("--permission-profile") + 1])
@@ -484,6 +628,10 @@ def command_launcher_env(args: list[str], private_temp: Path) -> dict[str, str]:
     }
     for option in ("--deny-read-paths-json", "--deny-write-paths-json"):
         scope[option] = sorted(json.loads(args[args.index(option) + 1])) if option in args else []
+    if "--read-roots-json" in args:
+        scope["--read-roots-json"] = sorted(json.loads(args[args.index("--read-roots-json") + 1]))
+    if "--read-roots-include-platform-defaults" in args:
+        scope["--read-roots-include-platform-defaults"] = True
     digest = hashlib.sha256(_json(scope).encode("utf-8")).hexdigest()
     return {POLICY_SCOPE_ENV: digest}
 
@@ -534,6 +682,12 @@ def prepare_command(
     tty: bool = False,
     runtime: WindowsNativeRuntime | None = None,
 ) -> tuple[list[str], PrivateDesktop, Path]:
+    dropped_skip_paths = _skip_missing_only_paths(resolved.entries, cwd)
+    resolved = remove_skip_missing_path_entries(resolved, cwd=cwd)
+    if has_reopened_writable_descendant(resolved.writable_roots):
+        raise ValueError(
+            "windows elevated sandbox cannot reopen writable descendants under read-only carveouts directly; refusing to run unsandboxed"
+        )
     if runtime is None:
         runtime, reason = discover_runtime()
         if runtime is None:
@@ -552,6 +706,9 @@ def prepare_command(
         ]
         write_roots.append(str(private_temp.resolve()))
         profile = _permission_profile(resolved, cwd)
+        read_roots_override, read_roots_include_platform_defaults = (
+            resolve_windows_elevated_read_roots(resolved, cwd)
+        )
         child_env = {
             key: value
             for key, value in scrub_launch_transport_env(env).items()
@@ -573,9 +730,25 @@ def prepare_command(
             args.extend(("--proxy-enforced", "--require-existing-sandbox", "--network-proxy-restricting-sid", resolved.network_proxy_restricting_sid))
         for root in workspace_roots:
             args.extend(("--workspace-root", str(root.resolve())))
+        if read_roots_override is not None:
+            if read_roots_include_platform_defaults:
+                args.append("--read-roots-include-platform-defaults")
+            args.extend(("--read-roots-json", _json(read_roots_override)))
         args.extend(("--write-roots-json", _json(write_roots)))
-        deny_read = list(dict.fromkeys(str(path.resolve()) for path in deny_read_paths))
-        deny_write = list(dict.fromkeys(str(path.resolve()) for path in deny_write_paths))
+        deny_read = list(
+            dict.fromkeys(
+                str(path.resolve())
+                for path in deny_read_paths
+                if _normalize_windows_path(path) not in dropped_skip_paths
+            )
+        )
+        deny_write = list(
+            dict.fromkeys(
+                str(path.resolve())
+                for path in deny_write_paths
+                if _normalize_windows_path(path) not in dropped_skip_paths
+            )
+        )
         if deny_read:
             args.extend(("--deny-read-paths-json", _json(deny_read)))
         if deny_write:

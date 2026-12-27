@@ -109,6 +109,18 @@ class FileSystemSandboxPolicy:
     def has_denied_read_restrictions(self) -> bool:
         return any(entry.access is FileSystemAccessMode.DENY for entry in self.entries)
 
+    def remove_skip_missing_path_entries(self) -> "FileSystemSandboxPolicy":
+        """Remove entries marked ``missing_path_behavior="skip"``.
+
+        Mirrors ``codex-rs/protocol/src/permissions.rs:638`` so ACL materializers
+        never turn skip-missing metadata entries into newly-created sentinels.
+        """
+        return FileSystemSandboxPolicy(
+            kind=self.kind,
+            entries=tuple(entry for entry in self.entries if entry.missing_path_behavior != "skip"),
+            glob_scan_max_depth=self.glob_scan_max_depth,
+        )
+
 
 class NetworkSandboxPolicy(str, Enum):
     RESTRICTED = "restricted"

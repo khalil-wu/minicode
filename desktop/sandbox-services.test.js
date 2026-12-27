@@ -128,20 +128,54 @@ test("sandbox-services enforces MCP egress gating by permissionDeclarations and 
       "http://169.254.169.254",
       "http://[::ffff:169.254.169.254]",
       "http://192.0.0.1",
+      "http://192.0.2.1",
       "http://198.18.0.1",
+      "http://198.19.0.1",
+      "http://198.51.100.1",
       "http://203.0.113.1",
       "http://224.0.0.1",
+      "http://[::ffff:198.18.0.1]",
+      "http://[::ffff:198.51.100.1]",
+      "http://[::ffff:203.0.113.1]",
+      "http://[0:0:0:0:0:ffff:198.18.0.1]",
+      "http://[ff00::1]",
+      "http://[ff02::1]",
+      "http://[2001:db8::1]",
+      "http://10.0.0.5",
+      "http://100.64.0.5",
+      "http://172.16.0.12",
+      "http://[::ffff:192.168.1.25]",
+      "http://192.0.1.1",
+      "http://[ff0::1]",
+      "http://[2001:db80::1]",
     ],
   }), true);
   assert.deepEqual(check("http://127.0.0.1:8799/api/ok"), { cancel: false });
   assert.deepEqual(check("http://192.168.1.25/ok"), { cancel: false });
+  assert.deepEqual(check("http://10.0.0.5/ok"), { cancel: false });
+  assert.deepEqual(check("http://100.64.0.5/ok"), { cancel: false });
+  assert.deepEqual(check("http://172.16.0.12/ok"), { cancel: false });
+  assert.deepEqual(check("http://[::ffff:192.168.1.25]/ok"), { cancel: false });
+  assert.deepEqual(check("http://192.0.1.1/ok"), { cancel: false });
+  assert.deepEqual(check("http://[ff0::1]/ok"), { cancel: false });
+  assert.deepEqual(check("http://[2001:db80::1]/ok"), { cancel: false });
   for (const blocked of [
     "http://169.254.169.254/latest/meta-data",
     "http://[::ffff:169.254.169.254]/latest/meta-data",
     "http://192.0.0.1/api",
+    "http://192.0.2.1/api",
     "http://198.18.0.1/api",
+    "http://198.19.0.1/api",
+    "http://198.51.100.1/api",
     "http://203.0.113.1/api",
     "http://224.0.0.1/api",
+    "http://[::ffff:198.18.0.1]/api",
+    "http://[::ffff:198.51.100.1]/api",
+    "http://[::ffff:203.0.113.1]/api",
+    "http://[0:0:0:0:0:ffff:198.18.0.1]/api",
+    "http://[ff00::1]/api",
+    "http://[ff02::1]/api",
+    "http://[2001:db8::1]/api",
   ]) {
     assert.deepEqual(check(blocked), { cancel: true }, `MCP app must always block ${blocked}`);
   }
@@ -2294,6 +2328,7 @@ test("visualization onBeforeRequest and subframe navigation allow private LAN on
     "ws://192.168.1.50/ws",
     "http://printer.local/status",
     "http://127.0.0.1:8000/api",
+    "http://[fe80::1]/api",
     "http://[::1]:8000/api",
     "http://[::ffff:127.0.0.1]:8000/api",
   ]) {
@@ -2308,7 +2343,16 @@ test("visualization onBeforeRequest and subframe navigation allow private LAN on
   assert.deepEqual(localNet.checkReq("http://10.0.0.5/api"), { cancel: false });
   assert.deepEqual(localNet.checkReq("http://100.64.0.5/api"), { cancel: false });
   assert.deepEqual(localNet.checkReq("http://172.16.0.12/api"), { cancel: false });
+  assert.deepEqual(localNet.checkReq("http://[fc00::1]/api"), { cancel: false });
+  assert.deepEqual(localNet.checkReq("http://[fd00::1]/api"), { cancel: false });
+  assert.deepEqual(localNet.checkReq("http://[fe80::1]/api"), { cancel: false });
   assert.deepEqual(localNet.checkReq("http://[::ffff:192.168.1.10]/api"), { cancel: false });
+  assert.deepEqual(localNet.checkReq("http://[::ffff:10.0.0.5]/api"), { cancel: false });
+  assert.deepEqual(localNet.checkReq("http://[::ffff:100.64.0.5]/api"), { cancel: false });
+  assert.deepEqual(localNet.checkReq("http://[::ffff:172.16.0.12]/api"), { cancel: false });
+  assert.deepEqual(localNet.checkReq("http://192.0.1.1/api"), { cancel: false });
+  assert.deepEqual(localNet.checkReq("http://[ff0::1]/api"), { cancel: false });
+  assert.deepEqual(localNet.checkReq("http://[2001:db80::1]/api"), { cancel: false });
   assert.deepEqual(localNet.checkReq("ws://192.168.1.50/ws", "webSocket"), { cancel: false });
   assert.deepEqual(localNet.checkReq("http://printer.local/status"), { cancel: false });
   assert.equal(localNet.isSubframeBlocked("will-frame-navigate", "http://192.168.1.50/embed"), false);
@@ -2331,7 +2375,17 @@ test("visualization onBeforeRequest and subframe navigation allow private LAN on
     "http://198.51.100.1/api",
     "http://203.0.113.1/api",
     "http://224.0.0.1/api",
+    "http://[::ffff:192.0.0.1]/api",
+    "http://[::ffff:192.0.2.1]/api",
+    "http://[::ffff:198.18.0.1]/api",
+    "http://[::ffff:198.19.0.1]/api",
+    "http://[::ffff:198.51.100.1]/api",
+    "http://[::ffff:203.0.113.1]/api",
+    "http://[::ffff:224.0.0.1]/api",
+    "http://[0:0:0:0:0:ffff:198.18.0.1]/api",
+    "http://[ff00::1]/api",
     "http://[ff02::1]/api",
+    "http://[2001:db8::]/api",
     "http://[2001:db8::1]/api",
     "http://blocked.local/api",
     "http://192.168.1.99/admin",
@@ -2344,8 +2398,11 @@ test("visualization onBeforeRequest and subframe navigation allow private LAN on
   assert.equal(localNet.isSubframeBlocked("will-redirect", "http://[::ffff:169.254.169.254]/latest/meta-data"), true);
   assert.equal(localNet.isSubframeBlocked("will-frame-navigate", "http://192.0.0.1/embed"), true);
   assert.equal(localNet.isSubframeBlocked("will-frame-navigate", "http://198.18.0.1/embed"), true);
+  assert.equal(localNet.isSubframeBlocked("will-frame-navigate", "http://[::ffff:198.18.0.1]/embed"), true);
   assert.equal(localNet.isSubframeBlocked("will-frame-navigate", "http://203.0.113.1/embed"), true);
   assert.equal(localNet.isSubframeBlocked("will-frame-navigate", "http://224.0.0.1/embed"), true);
+  assert.equal(localNet.isSubframeBlocked("will-frame-navigate", "http://[ff02::1]/embed"), true);
+  assert.equal(localNet.isSubframeBlocked("will-frame-navigate", "http://[2001:db8::1]/embed"), true);
   assert.equal(localNet.isSubframeBlocked("will-frame-navigate", "http://blocked.local/embed"), true);
 
   // Unbound guest webContentsId on a local-network-visualization-* partition is denied.
@@ -2376,8 +2433,22 @@ test("widget-runtime buildDocumentCsp allows private LAN connectDomains strictly
     "http://api.internal:9000",
     "http://nas.lan:5000",
     "http://router.home.arpa",
+    "http://[fc00::1]:8080",
     "http://[fd00::1]:8080",
+    "http://[fe80::1]:8080",
+    "http://[::ffff:10.0.0.5]:3000",
+    "http://[::ffff:100.64.0.5]:3000",
+    "http://[::ffff:172.16.0.12]:3000",
     "http://[::ffff:192.168.1.5]:3000",
+  ];
+  const allowedPublicLookalikes = [
+    "https://api.example.com",
+    "https://fcc.example.com",
+    "https://fd.example.com",
+    "https://feed.example.com",
+    "http://192.0.1.1",
+    "http://[ff0::1]",
+    "http://[2001:db80::1]",
   ];
   const alwaysBlockedDomains = [
     "http://127.0.0.1:8080",
@@ -2391,18 +2462,40 @@ test("widget-runtime buildDocumentCsp allows private LAN connectDomains strictly
     "http://[::ffff:127.0.0.1]:8080",
     "http://[::ffff:7f00:1]:8080",
     "http://[::ffff:169.254.169.254]",
+    "http://[::ffff:192.0.0.1]",
+    "http://[::ffff:192.0.2.1]",
+    "http://[::ffff:198.18.0.1]",
+    "http://[::ffff:198.19.0.1]",
+    "http://[::ffff:c612:1]",
+    "http://[0:0:0:0:0:ffff:198.18.0.1]",
+    "http://[::ffff:198.51.100.1]",
+    "http://[::ffff:203.0.113.1]",
+    "http://[::ffff:224.0.0.1]",
     "http://169.254.169.254/latest/meta-data",
+    "http://192.0.0.1",
     "http://192.0.2.1",
+    "http://198.18.0.1",
+    "http://198.19.0.1",
+    "http://198.51.100.1",
+    "http://203.0.113.1",
     "http://224.0.0.1",
+    "http://239.255.255.250",
+    "http://255.255.255.255",
+    "http://[ff00::1]",
+    "http://[ff02::1]",
+    "http://[ff0e::1]",
+    "http://[2001:db8::]",
+    "http://[2001:db8::1]",
+    "http://[2001:0db8::1]",
   ];
 
   // 1) Default-deny when allowPrivateNetwork is omitted or false.
   for (const opts of [undefined, {}, { allowPrivateNetwork: false }]) {
     const csp = widgetRuntime.buildDocumentCsp({
-      connectDomains: [...privateLanDomains, ...alwaysBlockedDomains, "https://api.example.com"],
+      connectDomains: [...privateLanDomains, ...alwaysBlockedDomains, ...allowedPublicLookalikes],
       includeDefaultDomains: false,
     }, opts);
-    assert.match(csp, /connect-src blob: data: https:\/\/api\.example\.com/);
+    assert.equal(csp.includes(`connect-src blob: data: ${allowedPublicLookalikes.join(" ")}`), true, "default CSP must keep public lookalikes");
     for (const host of privateLanDomains) {
       assert.equal(csp.includes(host), false, `default CSP must strip private LAN ${host}`);
     }
@@ -2416,7 +2509,7 @@ test("widget-runtime buildDocumentCsp allows private LAN connectDomains strictly
     resourceDomains: ["http://192.168.1.50:8080", "https://cdn.example.com"],
     frameDomains: ["http://192.168.1.50:8080", "https://embed.example.com"],
     baseUriDomains: ["http://192.168.1.50:8080"],
-    connectDomains: [...privateLanDomains, ...alwaysBlockedDomains, "https://api.example.com"],
+    connectDomains: [...privateLanDomains, ...alwaysBlockedDomains, ...allowedPublicLookalikes],
     includeDefaultDomains: false,
   }, { allowPrivateNetwork: true });
 
@@ -2433,7 +2526,9 @@ test("widget-runtime buildDocumentCsp allows private LAN connectDomains strictly
   for (const host of alwaysBlockedDomains) {
     assert.equal(directives["connect-src"].includes(host), false, `opt-in connect-src must still block ${host}`);
   }
-  assert.equal(directives["connect-src"].includes("https://api.example.com"), true);
+  for (const host of allowedPublicLookalikes) {
+    assert.equal(directives["connect-src"].includes(host), true, `opt-in connect-src must allow public lookalike ${host}`);
+  }
   assert.equal(directives["script-src"].includes("https://cdn.example.com"), true);
   assert.equal(directives["frame-src"].includes("https://embed.example.com"), true);
 

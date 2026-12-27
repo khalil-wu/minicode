@@ -121,17 +121,31 @@ def _jump(code: int, k: int, jt: int, jf: int) -> tuple[int, int, int, int]:
     return (code, jt, jf, k)
 
 
-def seccomp_mode_for_policy(resolved: Any) -> tuple[str | None, bool]:
-    """Return `(mode, allow_all_unix_sockets)` matching Codex `seccomp.rs`."""
+def seccomp_mode_for_policy(
+    resolved: Any,
+    *,
+    proxy_routing_active: bool | None = None,
+) -> tuple[str | None, bool]:
+    """Return `(mode, allow_all_unix_sockets)` matching Codex `seccomp.rs:107-128`.
+
+    When `proxy_routing_active` is explicitly `False` (or unset on a non-proxied
+    path), managed-network policies fail closed to `"restricted"` instead of
+    emitting `"proxy_routed"` without an active proxy-routing bridge.
+    """
     network = resolved.managed_network if isinstance(getattr(resolved, "managed_network", None), Mapping) else {}
     allow_all_unix = bool(
         network.get("dangerouslyAllowAllUnixSockets")
         or network.get("dangerously_allow_all_unix_sockets")
     )
-    if getattr(resolved, "enforce_managed_network", False):
-        return "proxy_routed", allow_all_unix
-    if not getattr(resolved, "allow_network", False):
-        return "restricted", allow_all_unix
+    enforce_managed = bool(getattr(resolved, "enforce_managed_network", False))
+    allow_network = bool(getattr(resolved, "allow_network", False))
+    if proxy_routing_active is None:
+        resolved_proxy_active = getattr(resolved, "proxy_routing_active", None)
+        proxy_active = enforce_managed if resolved_proxy_active is None else bool(resolved_proxy_active)
+    else:
+        proxy_active = bool(proxy_routing_active)
+    if not allow_network or enforce_managed:
+        return ("proxy_routed" if proxy_active else "restricted"), allow_all_unix
     # codex-rs/linux-sandbox/src/seccomp.rs:63 checks has_full_disk_write_access(),
     # so ROOT:WRITE narrowed by read-only/deny carveouts still blocks io_uring & AF_VSOCK.
     if not getattr(resolved, "full_disk_write", False):

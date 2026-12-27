@@ -70,7 +70,7 @@ describe("actual Source locale resources and mounted consumers", () => {
     expect(document.documentElement.lang).toBe(locale);
     expect(document.documentElement.dir).toBe(localeDirection(locale));
     const loaded = getCachedLocaleMessages(locale)!;
-    expect(Object.keys(loaded)).toHaveLength(locale === "hi-Latn" ? 36267 : 44496);
+    expect(Object.keys(loaded)).toHaveLength(locale === "hi-Latn" ? 36509 : 49254);
     const { "settings.consumerBilling.cancelPlanButton": _patched, ...rest } = loaded;
     const { "settings.consumerBilling.cancelPlanButton": _original, ...expectedRest } = expected;
     expect(rest).toEqual(expectedRest);

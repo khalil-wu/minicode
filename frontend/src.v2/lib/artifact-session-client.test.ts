@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   artifactSessionClient,
   base64ToBytes,
+  buildInitialSpreadsheetFromCsv,
   buildPptxBytesFromState,
   buildXlsxBytesFromState,
   bytesToBase64,
@@ -2349,5 +2350,81 @@ describe("artifact-session-client rollback and whitespace parity", () => {
     expect(cells.C40?.computed).toBe("#DIV/0!");
     expect(cells.C41?.computed).toBe("#DIV/0!");
     expect(cells.C42?.computed).toBe("#REF!");
+  });
+
+  it("Batch 24 parity: ROUND uses IEEE-754 double semantics on >15-digit numericSourceText and import rejects unterminated quotes without layout", () => {
+    expect(() => buildInitialSpreadsheetFromCsv('a,b\n"unterminated', "Sheet1")).toThrow("Unterminated quoted field.");
+
+    const workbook: SpreadsheetArtifactState = {
+      activeSheetId: "sheet-1",
+      sheets: [
+        {
+          id: "sheet-1",
+          name: "Sheet1",
+          cells: {
+            A1: { value: Number("9007199254740993"), numericSourceText: "9007199254740993", formula: null, computed: null, style: null },
+            A2: { value: Number("12345678901234567890"), numericSourceText: "12345678901234567890", formula: null, computed: null, style: null },
+            A3: { value: Number("1.0049999999999999"), numericSourceText: "1.0049999999999999", formula: null, computed: null, style: null },
+            A4: { value: Number("12345678901234500500"), numericSourceText: "12345678901234500500", formula: null, computed: null, style: null },
+            A5: { value: Number("123456.12345678955"), numericSourceText: "123456.12345678955", formula: null, computed: null, style: null },
+            B1: { value: null, formula: "=ROUND(A1,0)", computed: null, style: null },
+            B2: { value: null, formula: "=ROUND(A1,-1)", computed: null, style: null },
+            B3: { value: null, formula: "=ROUND(9007199254740993,0)", computed: null, style: null },
+            B4: { value: null, formula: "=IF(1=1,ROUND(A1,0),A1)", computed: null, style: null },
+            B5: { value: null, formula: "=ROUND(IF(1=1,A1,0),0)", computed: null, style: null },
+            B6: { value: null, formula: "=ROUND(A1,0)+0", computed: null, style: null },
+            B7: { value: null, formula: "=ROUND(A2,-1)", computed: null, style: null },
+            B8: { value: null, formula: "=ROUND(A2,-4)", computed: null, style: null },
+            B9: { value: null, formula: "=ROUND(A2,-5)", computed: null, style: null },
+            B10: { value: null, formula: "=ROUND(A2,-10)", computed: null, style: null },
+            B11: { value: null, formula: "=ROUND(-12345678901234567890,-5)", computed: null, style: null },
+            B12: { value: null, formula: "=ROUND(A3,2)", computed: null, style: null },
+            B13: { value: null, formula: "=ROUND(-1.0049999999999999,2)", computed: null, style: null },
+            B14: { value: null, formula: "=ROUND(A4,-3)", computed: null, style: null },
+            B15: { value: null, formula: "=ROUND(A5,10)", computed: null, style: null },
+          },
+          charts: [],
+          objects: [],
+        },
+      ],
+    };
+
+    evaluateWorkbookFormulas(workbook);
+    const cells = workbook.sheets[0].cells;
+    expect(cells.A1?.numericSourceText).toBe("9007199254740993");
+    expect(cells.A2?.numericSourceText).toBe("12345678901234567890");
+    expect(cells.A3?.numericSourceText).toBe("1.0049999999999999");
+    expect(cells.A4?.numericSourceText).toBe("12345678901234500500");
+    expect(cells.A5?.numericSourceText).toBe("123456.12345678955");
+    expect(cells.B1?.computed).toBe(9007199254740992);
+    expect(cells.B2?.computed).toBe(9007199254740990);
+    expect(cells.B3?.computed).toBe(9007199254740992);
+    expect(cells.B4?.computed).toBe(9007199254740992);
+    expect(cells.B5?.computed).toBe(9007199254740992);
+    expect(cells.B6?.computed).toBe(9007199254740992);
+    expect(cells.B7?.computed).toBe(12345678901234567000);
+    expect(cells.B8?.computed).toBe(12345678901234570000);
+    expect(cells.B9?.computed).toBe(12345678901234600000);
+    expect(cells.B10?.computed).toBe(12345678900000000000);
+    expect(cells.B11?.computed).toBe(-12345678901234600000);
+    expect(cells.B12?.computed).toBe(1.01);
+    expect(cells.B13?.computed).toBe(-1.01);
+    expect(cells.B14?.computed).toBe(12345678901234500000);
+    expect(cells.B15?.computed).toBe(123456.12345679);
+    for (let i = 1; i <= 15; i += 1) {
+      expect(cells[`B${i}`]?.computedNumericText).toBeUndefined();
+    }
+
+    const csvWb = buildInitialSpreadsheetFromCsv(
+      '9007199254740993,1.0049999999999999\n"=ROUND(A1,0)","=ROUND(B1,2)"\n',
+      "Sheet1",
+    );
+    const csvCells = csvWb.sheets[0].cells;
+    expect(csvCells.A1?.numericSourceText).toBe("9007199254740993");
+    expect(csvCells.B1?.numericSourceText).toBe("1.0049999999999999");
+    expect(csvCells.A2?.computed).toBe(9007199254740992);
+    expect(csvCells.A2?.computedNumericText).toBeUndefined();
+    expect(csvCells.B2?.computed).toBe(1.01);
+    expect(csvCells.B2?.computedNumericText).toBeUndefined();
   });
 });

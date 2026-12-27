@@ -444,7 +444,7 @@ test.describe("real provider desktop multi-agent path", () => {
           ))
           .map((block: any) => String(block.content ?? block.text ?? block.summary ?? ""))
           .filter(Boolean);
-        const renderedProcessText = Array.from(document.querySelectorAll(".agent-loop-process-note, .thinking-cell-process"))
+        const renderedProcessText = Array.from(document.querySelectorAll(".thinking-cell-commentary"))
           .map((element) => element.textContent?.trim() ?? "")
           .filter(Boolean);
         const assistantText = messages

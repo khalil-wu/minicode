@@ -36,24 +36,38 @@ def permission_profile(resolved: ResolvedSandboxPolicy) -> dict:
     project roots, the user home and temporary directories. Use their already
     resolved native entries so a helper cannot rebind those selectors to cwd.
     """
-    entries = []
-    if resolved.root_access is not None:
-        entries.append({"path": {"type": "special", "value": {"kind": "root"}},
-                        "access": resolved.root_access.value})
-    if resolved.include_platform_defaults:
-        entries.append({"path": {"type": "special", "value": {"kind": "minimal"}}, "access": "read"})
-    concrete = dict(resolved.resolved_entries)
-    for writable in resolved.writable_roots:
-        for path in (*writable.read_only_subpaths,
-                *(writable.root / name for name in writable.protected_metadata_names)):
-            concrete.setdefault(path, FileSystemAccessMode.READ)
-    entries.extend({"path": {"type": "path", "path": str(path)}, "access": access.value}
-                   for path, access in concrete.items())
-    entries.extend({"path": {"type": "glob_pattern", "pattern": pattern}, "access": "deny"}
-                   for pattern in resolved.unreadable_globs)
-    filesystem = {"type": "restricted", "entries": entries}
-    if resolved.glob_scan_max_depth is not None:
-        filesystem["glob_scan_max_depth"] = resolved.glob_scan_max_depth
+    if (
+        resolved.full_disk_read
+        and resolved.full_disk_write
+        and not resolved.entries
+        and not resolved.resolved_entries
+        and not resolved.unreadable_roots
+        and not resolved.unreadable_globs
+        and not any(
+            writable.read_only_subpaths or writable.protected_metadata_names
+            for writable in resolved.writable_roots
+        )
+    ):
+        filesystem: dict = {"type": "unrestricted"}
+    else:
+        entries = []
+        if resolved.root_access is not None:
+            entries.append({"path": {"type": "special", "value": {"kind": "root"}},
+                            "access": resolved.root_access.value})
+        if resolved.include_platform_defaults:
+            entries.append({"path": {"type": "special", "value": {"kind": "minimal"}}, "access": "read"})
+        concrete = dict(resolved.resolved_entries)
+        for writable in resolved.writable_roots:
+            for path in (*writable.read_only_subpaths,
+                    *(writable.root / name for name in writable.protected_metadata_names)):
+                concrete.setdefault(path, FileSystemAccessMode.READ)
+        entries.extend({"path": {"type": "path", "path": str(path)}, "access": access.value}
+                       for path, access in concrete.items())
+        entries.extend({"path": {"type": "glob_pattern", "pattern": pattern}, "access": "deny"}
+                       for pattern in resolved.unreadable_globs)
+        filesystem = {"type": "restricted", "entries": entries}
+        if resolved.glob_scan_max_depth is not None:
+            filesystem["glob_scan_max_depth"] = resolved.glob_scan_max_depth
     return {"type": "managed", "file_system": filesystem,
             "network": "enabled" if resolved.allow_network else "restricted"}
 
