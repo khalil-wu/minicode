@@ -105,6 +105,16 @@ function base64ToBlob(base64: string, mimeType: string): Blob {
   return new Blob([bytes], { type: mimeType });
 }
 
+function getExactNumericText(cell: SpreadsheetCellRecord | undefined): string | null {
+  if (!cell || cell.formula || typeof cell.numericSourceText !== "string") return null;
+  const val = cell.computed ?? cell.value;
+  if (typeof val !== "number" || !Number.isFinite(val)) return null;
+  const trimmed = cell.numericSourceText.trim();
+  if (trimmed === "") return null;
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) && parsed === val ? cell.numericSourceText : null;
+}
+
 function formatCellDisplay(cell: SpreadsheetCellRecord | undefined): string {
   if (!cell) return "";
   const val = cell.computed ?? cell.value;
@@ -117,7 +127,7 @@ function formatCellDisplay(cell: SpreadsheetCellRecord | undefined): string {
       return `${(val * 100).toFixed(1)}%`;
     }
   }
-  return String(val);
+  return getExactNumericText(cell) ?? String(val);
 }
 
 function inferDelimiter(
@@ -349,7 +359,7 @@ export function WorkbookEditor({
     [activeSheetId, sheets],
   );
   const selectedCellRecord = activeSheet?.cells?.[selectedCell];
-  const cellInput = selectedCellRecord?.formula ?? String(selectedCellRecord?.value ?? "");
+  const cellInput = selectedCellRecord?.formula ?? getExactNumericText(selectedCellRecord) ?? String(selectedCellRecord?.value ?? "");
   const formulaInput = formulaDraft ?? cellInput;
 
   // Compute true usedRange across all populated cells in the active sheet (FE-005)
@@ -485,8 +495,16 @@ export function WorkbookEditor({
       return;
     }
     const asNumber = Number(trimmed);
-    const value = Number.isFinite(asNumber) && trimmed !== "" && trimmed === rawInput ? asNumber : rawInput;
-    await applyOps([{ type: "cell.set", sheetId: activeSheet.id, cell: cellRef, value }]);
+    const isNumeric = Number.isFinite(asNumber) && trimmed !== "" && trimmed === rawInput;
+    const value = isNumeric ? asNumber : rawInput;
+    const numericSourceText = isNumeric && String(asNumber) !== rawInput ? rawInput : undefined;
+    await applyOps([{
+      type: "cell.set",
+      sheetId: activeSheet.id,
+      cell: cellRef,
+      value,
+      ...(numericSourceText !== undefined ? { numericSourceText } : {}),
+    }]);
   };
 
   const commitInlineEdit = async () => {
@@ -1118,7 +1136,7 @@ export function WorkbookEditor({
                               selectCoord({ col: colIdx, row: rowIdx }, { extendSelection: event.shiftKey });
                             }}
                             onDoubleClick={() => {
-                              const currentRaw = cell?.formula ?? (cell?.value != null ? String(cell.value) : "");
+                              const currentRaw = cell?.formula ?? getExactNumericText(cell) ?? (cell?.value != null ? String(cell.value) : "");
                               setInlineEdit({ ref, value: currentRaw });
                               requestAnimationFrame(() => inlineInputRef.current?.focus());
                             }}
