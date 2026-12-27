@@ -27,7 +27,7 @@ from backend.tasks.scheduler import ScheduledTask, ScheduledTaskRun, TaskSchedul
 from backend.tests.test_agent_runner_done_fallback import _Session
 from backend.tests.test_scheduled_runtime_boundaries import scheduled_case
 from backend.tests.test_ws_cold_connection import _connection
-from backend.tools.file_tools import ReadFileTool
+from backend.tools.read_file import ReadFileTool
 from backend.tools.registry import ToolRegistry
 from backend.ws.durable_user_queue import DurableUserMessageQueue
 from backend.ws.manager import WebSocketManager

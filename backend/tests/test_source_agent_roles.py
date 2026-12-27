@@ -26,7 +26,7 @@ from backend.skills.loader import SkillLoader
 from backend.skills.manager import SkillManager
 from backend.tools.agent_tools import TaskTool
 from backend.tools.command_tool import RunCommandTool
-from backend.tools.file_tools import ReadFileTool
+from backend.tools.read_file import ReadFileTool
 from backend.tools.registry import ToolRegistry
 from backend.tools.subagent_catalog import agent_type_description, normalize_agent_type
 from backend.tools.subagent_context import build_subagent_prompt
@@ -501,7 +501,7 @@ async def test_subagent_child_cwd_and_followup_use_child_executor_scope_while_pa
     import asyncio
     from backend.agent.environment_runtime import prepare_run_environments
     from backend.environments.manager import EnvironmentManager
-    from backend.tools.file_tools import ReadFileTool as FileToolsReadFileTool
+    from backend.tools.read_file import ReadFileTool as FileToolsReadFileTool
     from backend.tools.swarm_tools import FollowupTaskTool
     from backend.workspace.executor_local import LocalExecutionEnvironmentBackend
 

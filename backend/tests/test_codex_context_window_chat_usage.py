@@ -18,7 +18,7 @@ from backend.tests.test_codex_context_window_ws import release_window_session
 from backend.tests.test_context_fork_activation_chain import _connected_fork_session
 from backend.tools.code_execution import ToolExecTool, ToolWaitTool
 from backend.tools.context_window_tools import GetContextRemainingTool, NewContextTool
-from backend.tools.file_tools import ReadFileTool
+from backend.tools.read_file import ReadFileTool
 from backend.tools.registry import ToolRegistry
 
 

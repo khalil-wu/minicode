@@ -11,7 +11,9 @@ from backend.llm.base import StreamEvent, StreamEventType, ToolCallEvent
 from backend.permissions.context import PermissionContext, ToolCallSource, ToolExecutionContext
 from backend.tests import test_ws_code_cell_ownership as ownership
 from backend.tools.base import BaseTool, ToolSchema
-from backend.tools.file_tools import EditFileTool, ReadFileTool, WriteFileTool
+from backend.tools.edit_file import EditFileTool
+from backend.tools.read_file import ReadFileTool
+from backend.tools.write_file import WriteFileTool
 from backend.tools.registry import ToolRegistry
 
 

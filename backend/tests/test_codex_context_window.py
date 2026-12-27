@@ -35,7 +35,8 @@ from backend.tools.base import ToolResult
 from backend.tools.command_tool import RunCommandTool
 from backend.tools.apply_patch import ApplyPatchTool
 from backend.tools.context_window_tools import GetContextRemainingTool, NewContextTool
-from backend.tools.file_tools import EditFileTool, ReadFileTool
+from backend.tools.edit_file import EditFileTool
+from backend.tools.read_file import ReadFileTool
 from backend.tools.registry import ToolRegistry
 from backend.tools.toolsets import ToolsetPolicy
 

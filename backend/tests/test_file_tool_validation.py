@@ -6,12 +6,9 @@ from backend.artifact.store import ArtifactStore
 from backend.agent.tool_execution import changed_file_event_payload
 from backend.llm.base import ToolCallEvent
 from backend.permissions.context import PermissionContext, ToolExecutionContext
-from backend.tools.file_tools import (
-    EditFileTool,
-    WriteFileTool,
-)
+from backend.tools.edit_file import EditFileTool
+from backend.tools.write_file import WriteFileTool
 from backend.tools.file_tools_common import content_hash
-from backend.tools.notebook_tool import NotebookEditTool
 from backend.tools.read_file import ReadFileTool
 from backend.workspace.fuzzy_search import get_global_fuzzy_search
 from backend.workspace.service import WorkspaceService
@@ -307,15 +304,12 @@ def test_new_file_write_invalidates_fuzzy_file_tree_cache():
     asyncio.run(_go())
 
 
-def test_notebook_edit_invalidates_shared_read_file_cache():
+def test_edit_file_invalidates_shared_read_file_cache():
     async def _go():
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            notebook = root / "demo.ipynb"
-            notebook.write_text(
-                '{"cells":[{"id":"cell-1","cell_type":"code","metadata":{},"source":["old\\n"],"outputs":[],"execution_count":1}],"metadata":{},"nbformat":4,"nbformat_minor":5}',
-                encoding="utf-8",
-            )
+            target = root / "demo.txt"
+            target.write_text("old\n", encoding="utf-8")
             context = ToolExecutionContext(
                 permission=PermissionContext(mode="auto"),
                 workspace_root=root,
@@ -324,28 +318,27 @@ def test_notebook_edit_invalidates_shared_read_file_cache():
             reader = ReadFileTool(ArtifactStore(storage_dir=root / "artifacts"))
 
             first = await reader.execute(
-                {"file_path": "demo.ipynb"},
+                {"file_path": "demo.txt"},
                 context,
             )
             assert "old" in first.content
 
-            edited = await NotebookEditTool().execute(
+            edited = await EditFileTool().execute(
                 {
-                    "notebook_path": "demo.ipynb",
-                    "cell_id": "cell-1",
-                    "new_source": "new\\n",
-                    "edit_mode": "replace",
+                    "file_path": "demo.txt",
+                    "old_string": "old\n",
+                    "new_string": "new\n",
                 },
                 context,
             )
             assert edited.is_error is False
 
             second = await reader.execute(
-                {"file_path": "demo.ipynb"},
+                {"file_path": "demo.txt"},
                 context,
             )
             assert "new" in second.content
-            assert '"old\\n"' not in second.content
+            assert "old\n" not in second.content
 
     asyncio.run(_go())
 

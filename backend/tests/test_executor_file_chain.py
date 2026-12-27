@@ -20,7 +20,6 @@ from backend.tools.apply_patch import ApplyPatchTool
 from backend.tools.edit_file import EditFileTool
 from backend.tools import git_support
 from backend.tools.list_files import ListFilesTool
-from backend.tools.notebook_tool import NotebookEditTool
 from backend.tools.read_file import ReadFileTool
 from backend.tools.search_tools import GlobFilesTool, GrepFilesTool
 from backend.tools.write_file import WriteFileTool
@@ -41,7 +40,7 @@ async def accepted(executor_host):
 
 
 @pytest.mark.asyncio
-async def test_actual_text_and_notebook_edits_preserve_bytes_and_uri_diff_identity(accepted):
+async def test_actual_text_edits_preserve_bytes_and_uri_diff_identity(accepted):
     host, context = accepted
     target = host.workspace / "spaces #%.txt"
     target.write_bytes(b"before\r\nsecond\r\n")
@@ -59,14 +58,6 @@ async def test_actual_text_and_notebook_edits_preserve_bytes_and_uri_diff_identi
     stale = await WriteFileTool().execute({"file_path": target.name, "content": "wrong", "expected_hash": args["expected_hash"]}, context)
     assert stale.is_error and "changed" in stale.content.lower()
     assert target.read_bytes() == b"external\r\n"
-    notebook = host.workspace / "owned.ipynb"
-    notebook.write_text(json.dumps({"cells": [{"id": "one", "cell_type": "code", "source": ["old"], "outputs": [1]}]}), encoding="utf-8")
-    assert not (await ReadFileTool(host.context.artifact_store).execute({"file_path": notebook.name}, context)).is_error
-    changed = await NotebookEditTool().execute({"notebook_path": notebook.name, "cell_id": "one", "new_source": "print(2)"}, context)
-    assert not changed.is_error, changed.content
-    cell = json.loads(notebook.read_text())["cells"][0]
-    assert cell["id"] == "one" and cell["outputs"] == [] and cell["source"] == ["print(2)"]
-    assert changed.runtime_metadata["committed_diff"]["files"][0]["path_uri"] == notebook.as_uri()
 
 
 @pytest.mark.asyncio

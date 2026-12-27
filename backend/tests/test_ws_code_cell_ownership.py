@@ -317,7 +317,7 @@ async def test_user_stop_on_later_turn_cancels_previous_turn_cells_without_affec
 ):
     from backend.conversations.repository import ConversationRepository
     from backend.tests import test_ws_code_cell_ownership as ownership
-    from backend.tools.file_tools import WriteFileTool
+    from backend.tools.write_file import WriteFileTool
     from backend.ws.handlers.misc import handle_interrupt_command
 
     monkeypatch.setenv("MINICODE_STATE_ROOT", str(tmp_path / "state"))
@@ -447,7 +447,7 @@ async def test_tool_wait_is_exempt_from_hooks_while_leaf_tools_remain_governed(t
     from backend.conversations.repository import ConversationRepository
     from backend.hooks.manager import HookManager
     from backend.tests import test_ws_code_cell_ownership as ownership
-    from backend.tools.file_tools import WriteFileTool
+    from backend.tools.write_file import WriteFileTool
 
     monkeypatch.setenv("MINICODE_STATE_ROOT", str(tmp_path / "state"))
     make_session = ownership.session_for

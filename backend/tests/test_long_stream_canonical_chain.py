@@ -25,7 +25,7 @@ from backend.llm.base import LLMAdapter, StreamEvent, StreamEventType, ToolCallE
 from backend.hooks.manager import HookEvent, HookManager, HookResult
 from backend.permissions.context import PermissionContext
 from backend.sdk import query
-from backend.tools.file_tools import ReadFileTool
+from backend.tools.read_file import ReadFileTool
 from backend.tools.registry import ToolRegistry
 from backend.ws.agent_runner import _project_agent_message_event
 from backend.ws.event_outbox import EventOutbox

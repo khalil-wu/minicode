@@ -22,9 +22,9 @@ from backend.tools.apply_patch import ApplyPatchTool, build_apply_patch_diff_pay
 from backend.tools.apply_patch_parser import apply_update_hunks, parse_patch
 from backend.tools.edit_file import EditFileTool
 from backend.tools.file_tools_common import content_hash
-from backend.tools.notebook_tool import NotebookEditTool
 from backend.tools.registry import ToolRegistry
 from backend.tools.worktree_tools import CreateWorktreeTool, RemoveWorktreeTool
+from backend.tools.write_file import WriteFileTool
 from backend.workspace.worktree import WorktreeManager
 
 
@@ -39,42 +39,42 @@ def _context(root, events):
 
 
 @pytest.mark.parametrize(("path", "read_only", "allowed"), [
-    ("allowed/notebook.ipynb", False, True),
-    ("other/notebook.ipynb", False, False),
-    ("allowed/notebook.ipynb", True, False),
+    ("allowed/note.txt", False, True),
+    ("other/note.txt", False, False),
+    ("allowed/note.txt", True, False),
 ])
-def test_notebook_edit_respects_subagent_write_scope(tmp_path, path, read_only, allowed):
+def test_write_file_respects_subagent_write_scope(tmp_path, path, read_only, allowed):
     context = _context(tmp_path, [])
     context.metadata.update({"write_scope": ["allowed"], "read_only": read_only})
     registry = ToolRegistry()
-    registry.register(NotebookEditTool())
-    call = ToolCallEvent(id="scoped-notebook", name="notebook_edit", arguments={
-        "notebook_path": path, "cell_id": "known", "new_source": "updated",
+    registry.register(WriteFileTool())
+    call = ToolCallEvent(id="scoped-write", name="write_file", arguments={
+        "file_path": path, "content": "updated",
     })
     reason = subagent_scope_guard_reason(call, registry, context)
     assert (not reason) is allowed
 
 
-def test_notebook_scope_and_hash_use_its_declared_path_not_an_unrelated_alias(tmp_path):
-    actual = tmp_path / "other" / "notebook.ipynb"
-    alias = tmp_path / "allowed" / "notebook.ipynb"
+def test_write_file_scope_and_hash_use_its_declared_path_not_an_unrelated_alias(tmp_path):
+    actual = tmp_path / "other" / "note.txt"
+    alias = tmp_path / "allowed" / "note.txt"
     actual.parent.mkdir()
     alias.parent.mkdir()
-    actual.write_text("actual notebook", encoding="utf-8")
+    actual.write_text("actual file", encoding="utf-8")
     alias.write_text("unrelated file", encoding="utf-8")
     context = _context(tmp_path, [])
     context.metadata.update({"write_scope": ["allowed"], "_read_file_hashes": {
-        str(actual): content_hash("actual notebook"), str(alias): content_hash("unrelated file"),
+        str(actual): content_hash("actual file"), str(alias): content_hash("unrelated file"),
     }})
     registry = ToolRegistry()
-    registry.register(NotebookEditTool())
-    call = ToolCallEvent(id="notebook-alias", name="notebook_edit", arguments={
-        "notebook_path": "other/notebook.ipynb", "file_path": "allowed/notebook.ipynb",
-        "cell_id": "known", "new_source": "updated",
+    registry.register(WriteFileTool())
+    call = ToolCallEvent(id="write-alias", name="write_file", arguments={
+        "file_path": "other/note.txt", "path": "allowed/note.txt",
+        "content": "updated",
     })
     assert subagent_scope_guard_reason(call, registry, context)
     execution_args = _execution_arguments_for_tool(call, tool_registry=registry, tool_ctx=context)
-    assert execution_args["expected_hash"] == content_hash("actual notebook")
+    assert execution_args["expected_hash"] == content_hash("actual file")
     assert "expected_hash" not in call.arguments
 
 
@@ -141,56 +141,6 @@ def test_patch_lenient_context_preserves_original_bytes(context_line, patch_line
 def test_patch_contextless_append_preserves_real_blank_line():
     patch = "*** Begin Patch\n*** Update File: f\n@@\n+appended\n*** End Patch"
     assert apply_update_hunks("before\n\n", parse_patch(patch)[0].hunks, "f") == "before\n\nappended\n"
-
-
-def _notebook(path):
-    old = json.dumps({
-        "nbformat": 4, "nbformat_minor": 5, "metadata": {},
-        "cells": [{"id": "known", "cell_type": "code", "metadata": {}, "source": ["before\n"], "outputs": [], "execution_count": None}],
-    })
-    path.write_text(old, encoding="utf-8")
-    return old
-
-
-@pytest.mark.parametrize("cell_id", ["cell-1", "missing"])
-def test_notebook_replace_missing_cell_never_appends(tmp_path, cell_id):
-    path = tmp_path / "notebook.ipynb"
-    old = _notebook(path)
-    context = _context(tmp_path, [])
-    context.metadata["_read_file_hashes"] = {str(path): content_hash(old)}
-    result = asyncio.run(NotebookEditTool().execute({"notebook_path": path.name, "cell_id": cell_id, "new_source": "unexpected"}, context))
-    assert result.is_error
-    assert path.read_text(encoding="utf-8") == old
-
-
-@pytest.mark.parametrize("mode,args", [
-    ("replace", {"cell_id": "known", "new_source": "after\n"}),
-    ("insert", {"cell_id": "known", "new_source": "inserted\n", "cell_type": "markdown"}),
-    ("delete", {"cell_id": "known"}),
-])
-def test_notebook_committed_diff_joins_existing_file_edits(tmp_path, mode, args):
-    path = tmp_path / "notebook.ipynb"
-    old = _notebook(path)
-    (tmp_path / "base.txt").write_text("before\n", encoding="utf-8")
-    events = []
-    context = _context(tmp_path, events)
-    context.metadata["_read_file_hashes"] = {str(path): content_hash(old)}
-
-    async def run():
-        await EditFileTool().execute({"file_path": "base.txt", "old_string": "before", "new_string": "after"}, context)
-        return await NotebookEditTool().execute({"notebook_path": path.name, "edit_mode": mode, **args}, context)
-
-    result = asyncio.run(run())
-    assert not result.is_error, result.content
-    assert result.runtime_metadata["committed_diff"]["files"][0]["path"] == path.name
-    assert "base.txt" in events[-1][1]["diff"] and path.name in events[-1][1]["diff"]
-    cells = json.loads(path.read_text(encoding="utf-8"))["cells"]
-    if mode == "replace":
-        assert cells[0]["id"] == "known" and cells[0]["source"] == ["after\n"]
-    elif mode == "insert":
-        assert cells[1]["cell_type"] == "markdown"
-    else:
-        assert cells == []
 
 
 def test_hook_worktree_registration_survives_repository_reload(tmp_path, monkeypatch):
@@ -291,46 +241,18 @@ def test_store_result_preserves_real_partial_patch_diff_over_proposed_diff(tmp_p
     assert "second.txt" not in json.dumps(event.data["diff"])
 
 
-def test_store_result_uses_notebook_committed_diff_over_proposed_diff(tmp_path):
-    path = tmp_path / "notebook.ipynb"
-    old = _notebook(path)
-    context = _context(tmp_path, [])
-    context.metadata["_read_file_hashes"] = {str(path): content_hash(old)}
-    tool = NotebookEditTool()
-    call = ToolCallEvent(id="notebook", name=tool.name,
-        arguments={"notebook_path": path.name, "cell_id": "known", "new_source": "after\n"})
-    result = asyncio.run(tool.execute(call.arguments, context))
-    registry = ToolRegistry()
-    registry.register(tool)
-    builder = ContextBuilder()
-    builder.append_user("edit notebook")
-    builder.append_assistant_tool_calls([call])
-    proposed = {"format": "structured", "stats": {"additions": 1, "deletions": 0, "files_count": 1},
-        "files": [{"path": path.name, "patch": "+WRONG_PENDING_OUTPUT", "additions": 1, "deletions": 0}]}
-    event = store_result(call, result, builder, AgentState(user_message="edit notebook"),
-        diff=proposed, tool_ctx=context, tool_registry=registry)
-    assert event.data["status"] == "success"
-    assert event.data["diff"] == result.runtime_metadata["committed_diff"]
-    assert "after" in json.dumps(event.data["diff"]) and "WRONG_PENDING_OUTPUT" not in json.dumps(event.data["diff"])
-
-
 @pytest.mark.asyncio
-async def test_notebook_edit_reports_an_external_change_instead_of_crashing(tmp_path):
-    import json as _json
-
-    notebook = tmp_path / "analysis.ipynb"
-    body = {"cells": [{"cell_type": "code", "id": "first", "metadata": {}, "source": ["x = 1"], "outputs": [], "execution_count": None}],
-            "metadata": {}, "nbformat": 4, "nbformat_minor": 5}
-    notebook.write_text(_json.dumps(body), encoding="utf-8")
-    stale = content_hash(notebook.read_text(encoding="utf-8"))
-    body["cells"][0]["source"] = ["x = 2  # saved by Jupyter"]
-    notebook.write_text(_json.dumps(body), encoding="utf-8")
-    result = await NotebookEditTool().execute({"notebook_path": "analysis.ipynb", "cell_id": "first",
-        "new_source": "x = 3", "expected_hash": stale}, context=_context(tmp_path, []))
+async def test_write_file_reports_an_external_change_instead_of_crashing(tmp_path):
+    target = tmp_path / "analysis.txt"
+    target.write_text("x = 1\n", encoding="utf-8")
+    stale = content_hash(target.read_text(encoding="utf-8"))
+    target.write_text("x = 2  # saved externally\n", encoding="utf-8")
+    result = await WriteFileTool().execute({"file_path": "analysis.txt",
+        "content": "x = 3\n", "expected_hash": stale}, context=_context(tmp_path, []))
     assert result.is_error
     assert "changed on disk" in result.content
     assert result.display_summary == "File changed on disk"
-    assert "saved by Jupyter" in notebook.read_text(encoding="utf-8")
+    assert "saved externally" in target.read_text(encoding="utf-8")
 
 
 @pytest.mark.asyncio
