@@ -10,7 +10,7 @@ import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { useDesktopPreferenceTargets } from "../hooks/useDesktopPreferenceTargets";
 import { useFileChangeRevision } from "../hooks/useFileChangeRevision";
 import { getWebSocket } from "../hooks/useWebSocket";
-import { isImeComposingEvent } from "../hooks/useFocusTrap";
+import { hasActiveFocusTrap, isImeComposingEvent } from "../hooks/useFocusTrap";
 import { desktop, isDesktop, runtime, type FileOpenTargetId } from "../desktop/runtime";
 import { openPreferredWebLink, preferredFileTargetForWorkspace } from "../lib/open-preferred-target";
 import { workspacePathWithin, workspaceRootsEqual } from "../lib/workspace-path";
@@ -287,12 +287,16 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
   const [goToLineOpen, setGoToLineOpen] = useState(false);
   const [goToLineInput, setGoToLineInput] = useState("");
   const [jumpLine, setJumpLine] = useState<number | null>(null);
+  const panelRootRef = useRef<HTMLElement>(null);
   const goToLineInputRef = useRef<HTMLInputElement>(null);
   const goToLineReturnFocusRef = useRef<HTMLElement | null>(null);
   const openGoToLine = useCallback(() => {
     const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    if (activeEl && !activeEl.closest(".mc-file-viewer-goto")) {
-      goToLineReturnFocusRef.current = activeEl;
+    if (!activeEl?.closest(".mc-file-viewer-goto")) {
+      goToLineReturnFocusRef.current =
+        activeEl && activeEl !== document.body && activeEl !== document.documentElement
+          ? activeEl
+          : panelRootRef.current;
     }
     setGoToLineOpen(true);
   }, []);
@@ -301,7 +305,18 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
     if (restoreFocus) {
       const target = goToLineReturnFocusRef.current;
       goToLineReturnFocusRef.current = null;
-      if (target?.isConnected) queueMicrotask(() => target.focus({ preventScroll: true }));
+      const restoreTarget =
+        target && target.isConnected && target !== document.body && target !== document.documentElement
+          ? target
+          : panelRootRef.current?.isConnected
+            ? panelRootRef.current
+            : null;
+      if (restoreTarget) {
+        queueMicrotask(() => {
+          if (hasActiveFocusTrap()) return;
+          if (restoreTarget.isConnected) restoreTarget.focus({ preventScroll: true });
+        });
+      }
     }
   }, []);
   const activeRef = useRef(active);
@@ -974,7 +989,7 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
   );
   const compactMarkdown = Boolean(tab.isPreview) && media === "text/markdown" && !treeVisible;
 
-  return <section className="mc-file-viewer" tabIndex={-1} data-compact-markdown={compactMarkdown || undefined} data-word-wrap={wordWrap || undefined} aria-label={t("文件查看器：{v0}", { v0: tab.title })} onKeyDown={event => {
+  return <section ref={panelRootRef} className="mc-file-viewer" tabIndex={-1} data-compact-markdown={compactMarkdown || undefined} data-word-wrap={wordWrap || undefined} aria-label={t("文件查看器：{v0}", { v0: tab.title })} onKeyDown={event => {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") { event.preventDefault(); event.stopPropagation(); openOrFocusFind(); }
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "g" && !nativeMedia && preview?.kind !== "binary") {
       event.preventDefault();

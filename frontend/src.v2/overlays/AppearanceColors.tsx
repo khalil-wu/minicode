@@ -10,6 +10,7 @@ import { AppearanceThemeSharing } from "./AppearanceThemeSharing";
 import { AppearanceCodeThemePicker } from "./AppearanceCodeThemePicker";
 import { AppearanceFonts } from "./AppearanceFonts";
 import { AppearanceAccentPicker } from "./AppearanceAccentPicker";
+import { isImeComposingEvent } from "../hooks/useFocusTrap";
 import { isSettingsNavigationTarget } from "./settingsControlOwner";
 import { useAppearanceTranslucency } from "./appearanceWindowCapabilities";
 export { AppearanceWindowCapabilitiesProvider, useAppearanceTranslucency } from "./appearanceWindowCapabilities";
@@ -59,21 +60,30 @@ function ColorControl({ label, value, onChange, active }: { label: string; value
   }, [open, active]);
 
   const onKeyDown = (event: KeyboardEvent) => {
-    if (open && event.key === "Tab" && !event.shiftKey && document.activeElement === trigger.current) {
-      event.preventDefault(); event.stopPropagation();
-      popover.current!.querySelector<HTMLElement>('[role="slider"]')!.focus();
+    if (isImeComposingEvent(event)) {
+      if (open && event.key === "Escape") event.stopPropagation();
       return;
     }
-    if (open && event.key === "Tab" && popover.current!.contains(document.activeElement)) {
-      event.preventDefault(); event.stopPropagation();
-      const sliders = [...popover.current!.querySelectorAll<HTMLElement>('[role="slider"]')];
-      const next = sliders.indexOf(document.activeElement as HTMLElement) + (event.shiftKey ? -1 : 1);
-      sliders[(next + sliders.length) % sliders.length].focus();
+    if (open && !event.defaultPrevented && event.key === "Tab" && !event.shiftKey && document.activeElement === trigger.current) {
+      const firstSlider = popover.current?.querySelector<HTMLElement>('[role="slider"]');
+      if (firstSlider) {
+        event.preventDefault(); event.stopPropagation();
+        firstSlider.focus();
+      }
       return;
     }
-    if (event.key !== "Escape" || !open) return;
+    if (open && !event.defaultPrevented && event.key === "Tab" && popover.current?.contains(document.activeElement)) {
+      const sliders = [...popover.current.querySelectorAll<HTMLElement>('[role="slider"]')];
+      if (sliders.length > 0) {
+        event.preventDefault(); event.stopPropagation();
+        const next = sliders.indexOf(document.activeElement as HTMLElement) + (event.shiftKey ? -1 : 1);
+        sliders[(next + sliders.length) % sliders.length].focus();
+      }
+      return;
+    }
+    if (event.key !== "Escape" || !open || event.defaultPrevented) return;
     event.preventDefault(); event.stopPropagation();
-    close(); trigger.current!.focus({ preventScroll: true });
+    close(); trigger.current?.focus({ preventScroll: true });
   };
 
   return <div ref={root} className="appearance-color-control" data-editing={draft !== null ? "true" : undefined} onKeyDown={onKeyDown} onBlur={event => {

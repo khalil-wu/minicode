@@ -5,6 +5,7 @@ const { fetchSettings } = vi.hoisted(() => ({ fetchSettings: vi.fn() }));
 vi.hoisted(() => Object.defineProperty(globalThis, "matchMedia", { configurable: true, value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) }));
 vi.mock("../protocol/api", async original => ({ ...await original<typeof import("../protocol/api")>(), apiBase: () => "http://environment.test", authHeaders: () => ({}), fetchWithTimeout: fetchSettings }));
 import { SourceEnvironmentsTab } from "./SourceEnvironmentsTab";
+import { useFocusTrap } from "../hooks/useFocusTrap";
 import { useAppStore } from "../stores";
 
 const root = "C:/project";
@@ -357,4 +358,67 @@ it("FE-LOCAL-ENVIRONMENT-CONFLICT-RECOVERY exposes reload action on 409 conflict
   const puts = fetchSettings.mock.calls.filter(([input, init]) => init?.method === "PUT" && !new URL(input).pathname.endsWith("/selection"));
   expect(puts).toHaveLength(2);
   expect(JSON.parse(puts[1][1].body)).toMatchObject({ expected_revision: "rev-external-2", environment: { name: "Env Merged V3" } });
+});
+
+it("guards script variables popover Escape against IME, defaultPrevented, and active modal traps, and restores trigger focus from body", async () => {
+  function TrapModal() {
+    const ref = useFocusTrap(true);
+    return (
+      <div ref={ref} role="dialog" aria-modal="true" aria-label="External modal" tabIndex={-1}>
+        <input aria-label="Trap input" />
+      </div>
+    );
+  }
+  const view = render(<SourceEnvironmentsTab />);
+  await createEnvironment();
+  const textarea = screen.getByRole("textbox", { name: "设置脚本 · default" });
+  const varsButton = screen.getByRole("button", { name: "变量" });
+  fireEvent.click(varsButton);
+  expect(screen.getByRole("dialog", { name: "设置脚本环境变量" })).toBeTruthy();
+
+  // IME composing Escape inside editor must not close popover or bubble to document
+  const docSpy = vi.fn();
+  document.addEventListener("keydown", docSpy);
+  try {
+    textarea.focus();
+    fireEvent.keyDown(textarea, { key: "Escape", isComposing: true });
+    fireEvent.keyDown(textarea, { key: "Escape", keyCode: 229 });
+    expect(screen.getByRole("dialog", { name: "设置脚本环境变量" })).toBeTruthy();
+    expect(docSpy).not.toHaveBeenCalled();
+
+    // defaultPrevented Escape must not close popover
+    const prevented = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    prevented.preventDefault();
+    act(() => { textarea.dispatchEvent(prevented); });
+    expect(screen.getByRole("dialog", { name: "设置脚本环境变量" })).toBeTruthy();
+
+    // Active modal trap suppresses capture Escape from outside the editor
+    view.rerender(
+      <>
+        <SourceEnvironmentsTab />
+        <TrapModal />
+      </>,
+    );
+    const trapInput = screen.getByLabelText("Trap input");
+    trapInput.focus();
+    fireEvent.keyDown(trapInput, { key: "Escape" });
+    expect(screen.getByRole("dialog", { name: "设置脚本环境变量" })).toBeTruthy();
+
+    // Closing from textarea keeps focus in textarea
+    view.rerender(<SourceEnvironmentsTab />);
+    textarea.focus();
+    fireEvent.keyDown(textarea, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "设置脚本环境变量" })).toBeNull();
+    expect(document.activeElement).toBe(textarea);
+
+    // Closing from document.body restores focus to varsButton
+    fireEvent.click(varsButton);
+    expect(screen.getByRole("dialog", { name: "设置脚本环境变量" })).toBeTruthy();
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "设置脚本环境变量" })).toBeNull();
+    expect(document.activeElement).toBe(varsButton);
+  } finally {
+    document.removeEventListener("keydown", docSpy);
+  }
 });

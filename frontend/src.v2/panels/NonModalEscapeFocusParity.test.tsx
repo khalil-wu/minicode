@@ -674,8 +674,17 @@ describe("Non-modal dialog/popover Escape layering and focus restoration", () =>
     fireEvent.click(symTrigger);
     const symList = await screen.findByRole("listbox", { name: "文档符号列表" });
 
+    parentSpy.mockClear();
     fireEvent.keyDown(symList, { key: "Escape", isComposing: true });
     fireEvent.keyDown(symList, { key: "Escape", keyCode: 229 });
+    expect(parentSpy).not.toHaveBeenCalled();
+    expect(screen.getByRole("listbox", { name: "文档符号列表" })).toBeTruthy();
+
+    // IME-composing Escape on breadcrumb symbol trigger while picker is open must not bubble
+    parentSpy.mockClear();
+    fireEvent.keyDown(symTrigger, { key: "Escape", isComposing: true });
+    fireEvent.keyDown(symTrigger, { key: "Escape", keyCode: 229 });
+    expect(parentSpy).not.toHaveBeenCalled();
     expect(screen.getByRole("listbox", { name: "文档符号列表" })).toBeTruthy();
 
     const preventedSym = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
@@ -697,8 +706,17 @@ describe("Non-modal dialog/popover Escape layering and focus restoration", () =>
     fireEvent.click(dirTrigger);
     const tree = await screen.findByRole("tree");
 
+    parentSpy.mockClear();
     fireEvent.keyDown(tree, { key: "Escape", isComposing: true });
     fireEvent.keyDown(tree, { key: "Escape", keyCode: 229 });
+    expect(parentSpy).not.toHaveBeenCalled();
+    expect(screen.getByRole("tree")).toBeTruthy();
+
+    // IME-composing Escape on breadcrumb path trigger while picker is open must not bubble
+    parentSpy.mockClear();
+    fireEvent.keyDown(dirTrigger, { key: "Escape", isComposing: true });
+    fireEvent.keyDown(dirTrigger, { key: "Escape", keyCode: 229 });
+    expect(parentSpy).not.toHaveBeenCalled();
     expect(screen.getByRole("tree")).toBeTruthy();
 
     const preventedDir = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
@@ -753,6 +771,46 @@ describe("Non-modal dialog/popover Escape layering and focus restoration", () =>
     expect(parentSpy).not.toHaveBeenCalled();
     expect(screen.queryByRole("dialog", { name: "转到行" })).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(panel));
+  });
+
+  it("FileViewerPanel go-to-line falls back to panel root from document.body and respects active focus traps", async () => {
+    const owner = { scopeId: "fv-esc-body", conversationId: null, executionCwd: "/repo", browserRoot: "/repo" };
+    useAppStore.setState({ workingDirectory: "/repo", conversationId: null, workspaceFileTabs: [] });
+    const tabId = useAppStore.getState().openWorkspaceFileTab(owner, "src/body-focus.py");
+    const view = render(<FileViewerPanel tabId={tabId} />);
+    const panel = await screen.findByRole("region", { name: "文件查看器：body-focus.py" });
+
+    // Trigger go-to-line while focus is on document.body
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    expect(document.activeElement).toBe(document.body);
+    act(() => { window.dispatchEvent(new CustomEvent("file-viewer:goto-line")); });
+    const dialog = screen.getByRole("dialog", { name: "转到行" });
+    const input = within(dialog).getByRole("textbox", { name: "行号" });
+    await waitFor(() => expect(document.activeElement).toBe(input));
+
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "转到行" })).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(panel));
+    expect(document.activeElement).not.toBe(document.body);
+
+    // If a modal focus trap mounts as go-to-line closes, the microtask must not steal focus from the trap
+    panel.focus();
+    fireEvent.keyDown(panel, { key: "g", ctrlKey: true });
+    const reopened = await screen.findByRole("dialog", { name: "转到行" });
+    const closeBtn = within(reopened).getByRole("button", { name: "关闭跳转行" });
+    act(() => {
+      fireEvent.click(closeBtn);
+      view.rerender(
+        <>
+          <FileViewerPanel tabId={tabId} />
+          <ActiveTrapHarness />
+        </>,
+      );
+    });
+    const trapButton = screen.getByRole("button", { name: "Modal button" });
+    trapButton.focus();
+    await act(async () => { await Promise.resolve(); });
+    expect(document.activeElement).toBe(trapButton);
   });
 
   it("DiffPanel PatchFailureDetailsDialog guards IME/defaultPrevented Escape, stops propagation, and restores focus", async () => {

@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { useI18n } from "../i18n";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { ChevronDown } from "../lib/icons";
-import { isImeComposingEvent } from "../hooks/useFocusTrap";
+import { hasActiveFocusTrap, isImeComposingEvent } from "../hooks/useFocusTrap";
 import type { BrowserBookmarkActionResult, BrowserBookmarkLibrary, BrowserBookmarkLibraryAction, BrowserBookmarkLibraryBookmark, BrowserBookmarkLibraryFolder } from "../desktop/runtime";
 
 type Action = (action: BrowserBookmarkLibraryAction) => Promise<BrowserBookmarkActionResult>;
@@ -45,7 +45,13 @@ export function BookmarkPopover({ anchor, pending, onClose, restoreFocus, childr
       interactedOutside.current = true; close();
     };
     const key = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || isImeComposingEvent(event)) return;
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      const inside = Boolean(surface.current?.contains(event.target as Node) || anchor.contains(event.target as Node));
+      if (hasActiveFocusTrap() && !inside) return;
+      if (isImeComposingEvent(event)) {
+        if (inside) event.stopPropagation();
+        return;
+      }
       if (document.activeElement instanceof Element && document.activeElement.closest('[role="menu"],[role="listbox"]')) return;
       event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation();
       const cancel = surface.current?.querySelector<HTMLButtonElement>("[data-bookmark-folder-cancel]");
@@ -56,7 +62,11 @@ export function BookmarkPopover({ anchor, pending, onClose, restoreFocus, childr
     document.addEventListener("keydown", key, true);
     return () => {
       document.removeEventListener("pointerdown", pointer); document.removeEventListener("focusin", focus); document.removeEventListener("keydown", key, true);
-      queueMicrotask(() => { if (!anchor.isConnected) callbacks.current.restoreFocus(); else if (!interactedOutside.current) anchor.focus({ preventScroll: true }); });
+      queueMicrotask(() => {
+        if (hasActiveFocusTrap()) return;
+        if (!anchor.isConnected) callbacks.current.restoreFocus();
+        else if (!interactedOutside.current) anchor.focus({ preventScroll: true });
+      });
     };
   }, [anchor]);
   return createPortal(<div ref={surface} role="dialog" aria-label={useI18n().locale === "en-US" ? "Bookmark" : "书签"} className="bookmark-popover" style={position} onKeyDown={event => {
@@ -103,7 +113,11 @@ export function BookmarkFolderEditor({ folder, available, defaultFolderChildrenE
     <div className="bookmark-folder-form">
       <label htmlFor={id}>{text("Folder name", "文件夹名称")}</label>
       <input id={id} value={title} autoFocus disabled={pending || !available || !editable} onFocus={event => event.target.select()} onChange={event => setTitle(event.target.value)} onKeyDown={event => {
-        if (isImeComposingEvent(event.nativeEvent)) return;
+        if (isImeComposingEvent(event)) {
+          if (event.key === "Escape") event.stopPropagation();
+          return;
+        }
+        if (event.defaultPrevented) return;
         if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); void save(); }
         if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (!pending) onCancel(); }
       }} />

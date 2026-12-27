@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { BrowserBookmarksSettings } from "./BrowserBookmarksSettings";
 import { bookmarkMoveTarget } from "./BrowserBookmarkDrag";
+import { useFocusTrap } from "../hooks/useFocusTrap";
 import type { BrowserBookmarkLibrary } from "../desktop/runtime";
 const bridge = vi.hoisted(() => ({ get: vi.fn(), action: vi.fn(), listener: undefined as undefined | ((value: BrowserBookmarkLibrary | null) => void), open: vi.fn(() => true), leave: vi.fn() }));
 vi.mock("../i18n", () => ({ useI18n: () => ({ locale: "en-US", t: (key: string) => key }) }));
@@ -81,4 +82,56 @@ it("validates source move permissions, cycles, beforeId, and no-op placement", (
   expect(bookmarkMoveTarget(nodes, "first", { parentId: "root" }).ok).toBe(false);
   expect(bookmarkMoveTarget(nodes, "first", { parentId: "bar", beforeId: "missing" }).ok).toBe(false);
   expect(bookmarkMoveTarget(nodes, "first", { parentId: "bar", beforeId: "folder" })).toEqual({ ok: true, value: null });
+});
+
+it("guards BookmarkPopover Escape against IME/defaultPrevented/external modal traps and skips microtask focus restore during active traps", async () => {
+  function TrapModal() {
+    const ref = useFocusTrap(true);
+    return (
+      <div ref={ref} role="dialog" aria-modal="true" aria-label="External modal" tabIndex={-1}>
+        <input aria-label="Trap input" />
+      </div>
+    );
+  }
+  const docSpy = vi.fn();
+  document.addEventListener("keydown", docSpy);
+  try {
+    const view = render(<BrowserBookmarksSettings />);
+    const trigger = await screen.findByRole("button", { name: "New folder" });
+    fireEvent.click(trigger);
+    const input = screen.getByLabelText("Folder name");
+
+    // IME composing Escape must not close popover or bubble to document listener
+    docSpy.mockClear();
+    fireEvent.keyDown(input, { key: "Escape", isComposing: true });
+    fireEvent.keyDown(input, { key: "Escape", keyCode: 229 });
+    expect(screen.getByRole("dialog", { name: "Bookmark" })).toBeTruthy();
+    expect(docSpy).not.toHaveBeenCalled();
+
+    // defaultPrevented Escape must not close popover
+    const prevented = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    prevented.preventDefault();
+    act(() => { input.dispatchEvent(prevented); });
+    expect(screen.getByRole("dialog", { name: "Bookmark" })).toBeTruthy();
+
+    // External modal focus trap suppresses popover capture Escape and prevents microtask focus steal
+    view.rerender(
+      <>
+        <BrowserBookmarksSettings />
+        <TrapModal />
+      </>,
+    );
+    const trapInput = screen.getByLabelText("Trap input");
+    trapInput.focus();
+    fireEvent.keyDown(trapInput, { key: "Escape" });
+    expect(screen.getByRole("dialog", { name: "Bookmark" })).toBeTruthy();
+
+    // Unmounting popover while trap is active must not steal focus back to trigger
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    trapInput.focus();
+    await act(async () => { await Promise.resolve(); });
+    expect(document.activeElement).toBe(trapInput);
+  } finally {
+    document.removeEventListener("keydown", docSpy);
+  }
 });
