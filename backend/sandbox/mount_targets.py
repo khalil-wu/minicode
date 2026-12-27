@@ -20,7 +20,19 @@ import psutil
 from filelock import FileLock
 
 
-MOUNT_TARGET_REGISTRY_ROOT = Path(tempfile.gettempdir()) / "minicode-bwrap-mount-targets"
+MOUNT_TARGET_REGISTRY_ROOT: Path | None = None
+
+
+def _mount_target_registry_root() -> Path:
+    """Resolve the mount-target registry root dynamically at call time.
+
+    ``MOUNT_TARGET_REGISTRY_ROOT`` remains as a backwards-compatible monkeypatch
+    seam: when set to a non-``None`` path it takes precedence over
+    ``tempfile.gettempdir()``.
+    """
+    if MOUNT_TARGET_REGISTRY_ROOT is not None:
+        return Path(MOUNT_TARGET_REGISTRY_ROOT)
+    return Path(tempfile.gettempdir()) / "minicode-bwrap-mount-targets"
 
 
 def _identity(value: os.stat_result) -> list[int]:
@@ -57,7 +69,7 @@ class BubblewrapMountTargets:
     """One command's registrations, shared with overlapping command owners."""
 
     def __init__(self) -> None:
-        self.registry_root = MOUNT_TARGET_REGISTRY_ROOT
+        self.registry_root = _mount_target_registry_root()
         self.token = f"owner-{os.getpid()}-{uuid4().hex}"
         self.masks: dict[Path, str] = {}
         self._registrations: list[Path] = []
