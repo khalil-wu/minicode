@@ -3856,6 +3856,119 @@ test("an openFile completing while blurred defers workbench focus restore once w
   assert.equal(view.focusCalls, 2);
 });
 
+test("workbench focus clears stale parent chat DOM focus without disturbing active parent input or overlays", async t => {
+  const { JSDOM } = require("jsdom");
+  const dom = new JSDOM(`<!doctype html><body>
+    <aside id="workbench-main-chat"><textarea data-composer-input></textarea></aside>
+    <div role="dialog"><input id="overlay-input" /></div>
+  </body>`, { runScripts: "outside-only" });
+  t.after(() => dom.window.close());
+  const composer = dom.window.document.querySelector("[data-composer-input]");
+  const overlayInput = dom.window.document.querySelector("#overlay-input");
+  // Simulate offscreen / lagging Blink document.hasFocus() staying true even
+  // while main-process parent.isFocused() is false and child owns native focus.
+  dom.window.document.hasFocus = () => true;
+
+  const f = await setup(t);
+  let foreground = true;
+  let parentFocused = false;
+  const parentScripts = [];
+  f.owner.isFocused = () => foreground;
+  f.owner.webContents.isFocused = () => parentFocused;
+  f.owner.webContents.executeJavaScript = async script => {
+    parentScripts.push(script);
+    return dom.window.eval(script);
+  };
+
+  await f.show();
+  const view = f.views[0];
+  const fileA = path.join(f.workspaceA, "a.ts");
+
+  // 1. User focuses chat, then clicks workbench child view -> stale composer focus is blurred
+  //    even when renderer document.hasFocus() lags behind main-process focus ownership.
+  f.host.setInputSurface(f.owner, "chat");
+  composer.focus();
+  parentFocused = false;
+  parentScripts.length = 0;
+  view.webContents.emit("focus");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.host.getInputSurface(f.owner), "workbench");
+  assert.equal(parentScripts.length, 1);
+  assert.equal(dom.window.document.activeElement, dom.window.document.body);
+
+  // 2. If the parent WebContents reports isFocused() === true, host skips executeJavaScript completely.
+  f.host.setInputSurface(f.owner, "chat");
+  composer.focus();
+  parentFocused = true;
+  parentScripts.length = 0;
+  view.webContents.emit("focus");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(parentScripts.length, 0);
+  assert.equal(dom.window.document.activeElement, composer);
+
+  // 3. Focus inside an overlay outside #workbench-main-chat is never blurred.
+  parentFocused = false;
+  overlayInput.focus();
+  parentScripts.length = 0;
+  view.webContents.emit("focus");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(parentScripts.length, 1);
+  assert.equal(dom.window.document.activeElement, overlayInput);
+
+  // 4. Child without focus does not blur parent chat DOM.
+  f.host.setInputSurface(f.owner, "chat");
+  composer.focus();
+  view.webContents.isFocused = () => false;
+  parentScripts.length = 0;
+  view.webContents.emit("focus");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(parentScripts.length, 0);
+  assert.equal(dom.window.document.activeElement, composer);
+  delete view.webContents.isFocused;
+
+  // 5. openFile(preserveFocus: false) taking focus from chat also clears stale composer focus.
+  f.host.setInputSurface(f.owner, "chat");
+  composer.focus();
+  parentFocused = false;
+  parentScripts.length = 0;
+  await f.host.openFile(f.owner, { workspaceRoot: f.workspaceA, path: fileA, preserveFocus: false });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.host.getInputSurface(f.owner), "workbench");
+  assert.ok(parentScripts.length >= 1);
+  assert.equal(dom.window.document.activeElement, dom.window.document.body);
+
+  // 6. A rejecting parent.executeJavaScript is swallowed cleanly.
+  f.owner.webContents.executeJavaScript = () => Promise.reject(new Error("renderer busy"));
+  f.host.setInputSurface(f.owner, "chat");
+  view.webContents.emit("focus");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.host.getInputSurface(f.owner), "workbench");
+});
+
+test("a rapid workspace switch clears a prior workspace pendingFocusRestore before the new workspace starts", async t => {
+  const f = await setup(t);
+  let foreground = true;
+  f.owner.isFocused = () => foreground;
+  await f.show(f.workspaceA);
+  const viewA = f.views[0];
+  const fileA = path.join(f.workspaceA, "a.ts");
+
+  // Queue pendingFocusRestore on workspace A while blurred.
+  foreground = false;
+  await f.host.openFile(f.owner, { workspaceRoot: f.workspaceA, path: fileA, preserveFocus: false });
+  const callsBeforeSwitch = viewA.focusCalls;
+
+  // Begin switching to workspace B; regain focus before B finishes starting.
+  const switching = f.show(f.workspaceB);
+  foreground = true;
+  f.owner.emit("focus");
+  assert.equal(viewA.focusCalls, callsBeforeSwitch, "stale workspace A must not steal focus mid-switch");
+  await switching;
+  const viewB = f.views[1];
+  assert.equal(viewA.focusCalls, callsBeforeSwitch);
+  assert.equal(viewB.focusCalls, 1, "new workspace B receives focus once ready");
+});
+
 test("disposeAll awaits owners already removed by a window close and drains every source process group", async t => {
   const f = await setup(t);
   await f.show();

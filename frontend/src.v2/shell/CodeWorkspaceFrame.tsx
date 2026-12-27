@@ -201,12 +201,21 @@ export function CodeWorkspaceFrame() {
   useLayoutEffect(() => {
     const region = chatRegion.current;
     const opened = chatOpen && !wasChatOpen.current;
+    const closed = !chatOpen && wasChatOpen.current;
     wasChatOpen.current = chatOpen;
     if (!region) return;
     // Only a collapsed chat pane is inert. Marking an open chat pane inert in
     // useLayoutEffect blurs the focused composer before an opening overlay's
     // useFocusTrap effect captures previouslyFocusedRef, stranding Esc return.
     region.inert = !chatOpen;
+    if (closed) {
+      // Collapsing chat hides its input. Release a prior "chat" owner so menu
+      // shortcuts and later overlay dismissals return focus to the workbench.
+      if (chatInputEpoch.current > 0) {
+        void desktop()?.vscodeWorkbench?.setInputSurface("workbench").catch(() => {});
+      }
+      return;
+    }
     // VS Code ToggleChatAction focuses the input only on explicit reveal.
     // Keep the editor's focus on startup, resize and overlay dismissal.
     if (!opened || !chatVisible) return;

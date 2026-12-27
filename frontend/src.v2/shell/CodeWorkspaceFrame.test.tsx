@@ -607,4 +607,83 @@ describe("production Code entry", () => {
     const nextInput = screen.getByRole("textbox", { name: "Same MiniCode conversation" });
     expect(document.activeElement).toBe(nextInput);
   });
+
+  it("releases chat input ownership when collapsing chat and reclaims it only on explicit reopen", () => {
+    render(<WorkbenchShell />);
+    const input = screen.getByRole("textbox", { name: "Same MiniCode conversation" }) as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: "keep across collapse" } });
+    input.setSelectionRange(2, 6);
+
+    // Collapsing while workbench already owns input must not send a spurious release.
+    act(() => sourceCallbacks.current.onShellAction?.({ kind: "toggle-chat" }));
+    expect(chatInputOwner).not.toHaveBeenCalled();
+
+    // Reopen focuses chat and claims "chat".
+    act(() => sourceCallbacks.current.onShellAction?.({ kind: "toggle-chat" }));
+    expect(chatInputOwner).toHaveBeenCalledTimes(1);
+    expect(chatInputOwner).toHaveBeenCalledWith("chat");
+    expect([input.selectionStart, input.selectionEnd]).toEqual([2, 6]);
+    chatInputOwner.mockClear();
+
+    // Collapsing chat after chat owned input releases ownership back to "workbench".
+    act(() => sourceCallbacks.current.onShellAction?.({ kind: "toggle-chat" }));
+    expect(chatInputOwner).toHaveBeenCalledTimes(1);
+    expect(chatInputOwner).toHaveBeenCalledWith("workbench");
+    expect(useAppStore.getState().draft).toBe("keep across collapse");
+
+    // Reopening chat focuses the same composer and reclaims "chat".
+    chatInputOwner.mockClear();
+    act(() => sourceCallbacks.current.onShellAction?.({ kind: "toggle-chat" }));
+    expect(chatInputOwner).toHaveBeenCalledTimes(1);
+    expect(chatInputOwner).toHaveBeenCalledWith("chat");
+    expect(document.activeElement).toBe(input);
+    expect([input.selectionStart, input.selectionEnd]).toEqual([2, 6]);
+  });
+
+  it("never steals focus back to chat when dismissing Command Palette or Quick Open after workbench clears stale chat focus", async () => {
+    const OverlayHarness = () => {
+      const commandPaletteOpen = useAppStore(s => s.commandPaletteOpen);
+      const quickOpenVisible = useAppStore(s => s.quickOpenVisible);
+      const paletteRef = useFocusTrap(commandPaletteOpen);
+      const quickOpenRef = useFocusTrap(quickOpenVisible);
+      return <>
+        <WorkbenchShell />
+        {commandPaletteOpen && (
+          <div ref={paletteRef} role="dialog" aria-modal="true" aria-label="命令面板" tabIndex={-1}
+            onKeyDown={e => { if (e.key === "Escape") { e.preventDefault(); useAppStore.setState({ commandPaletteOpen: false }); } }}>
+            <input autoFocus role="combobox" aria-label="搜索命令或会话" />
+          </div>
+        )}
+        {quickOpenVisible && (
+          <div ref={quickOpenRef} role="dialog" aria-modal="true" aria-label="快速打开文件" tabIndex={-1}
+            onKeyDown={e => { if (e.key === "Escape") { e.preventDefault(); useAppStore.setState({ quickOpenVisible: false }); } }}>
+            <input autoFocus role="combobox" aria-label="搜索文件" />
+          </div>
+        )}
+      </>;
+    };
+
+    render(<OverlayHarness />);
+    const composer = screen.getByRole("textbox", { name: "Same MiniCode conversation" }) as HTMLTextAreaElement;
+    act(() => composer.focus());
+    expect(chatInputOwner).toHaveBeenCalledWith("chat");
+    chatInputOwner.mockClear();
+
+    // Host clears stale DOM focus inside #workbench-main-chat when native workbench took focus.
+    act(() => composer.blur());
+
+    act(() => useAppStore.setState({ commandPaletteOpen: true }));
+    const paletteBox = screen.getByRole("combobox", { name: "搜索命令或会话" });
+    await waitFor(() => expect(document.activeElement).toBe(paletteBox));
+    fireEvent.keyDown(paletteBox, { key: "Escape" });
+    expect(document.activeElement).not.toBe(composer);
+    expect(chatInputOwner).not.toHaveBeenCalled();
+
+    act(() => useAppStore.setState({ quickOpenVisible: true }));
+    const quickBox = screen.getByRole("combobox", { name: "搜索文件" });
+    await waitFor(() => expect(document.activeElement).toBe(quickBox));
+    fireEvent.keyDown(quickBox, { key: "Escape" });
+    expect(document.activeElement).not.toBe(composer);
+    expect(chatInputOwner).not.toHaveBeenCalled();
+  });
 });
