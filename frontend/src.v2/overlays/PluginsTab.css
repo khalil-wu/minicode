@@ -290,6 +290,9 @@
 .plugin-marketplace-dialog footer button { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-height: 32px; padding: 6px 16px; border-radius: var(--radius-lg); font-family: inherit; font-size: var(--text-base); line-height: 18px; cursor: pointer; }
 .plugin-marketplace-dialog footer button > svg { width: 16px; height: 16px; }
 .plugin-marketplace-dialog footer .settings-action-button { border: 1px solid var(--border-subtle); background: light-dark(color-mix(in oklab, var(--text-primary) 2%, transparent), rgb(255 255 255 / 3%)); }
+/* Upstream plugins.installModal.needsApps (323920.532161c220.js) uses CcBj size="dialog" (860372.ef7d37dcc3.js): min-h-9 px-3 text-sm font-medium.
+   Scoped to .plugin-install-dialog so AddMarketplaceDialog (size="medium", 32px) stays undisturbed. */
+.plugin-marketplace-dialog.plugin-install-dialog footer button { height: auto; min-height: 36px; padding: 6px 12px; font-size: var(--text-sm); font-weight: var(--fw-medium); }
 .plugin-marketplace-submit-error { color: var(--state-danger); font-size: var(--mc-font-secondary); overflow-wrap: anywhere; }
 .plugin-marketplace-settings { display: grid; gap: 8px; }
 .plugin-marketplace-settings .settings-action-button { display: inline-flex; align-items: center; gap: 4px; height: 28px; min-height: 28px; padding: 0 8px; border: 1px solid transparent; font: inherit; font-size: var(--text-chrome); line-height: 18px; }

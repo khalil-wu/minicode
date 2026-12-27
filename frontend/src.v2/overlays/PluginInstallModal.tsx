@@ -160,7 +160,7 @@ export default function PluginInstallModal(props: PluginInstallModalProps) {
       <div className="plugin-marketplace-backdrop" onClick={onClose}>
         <div
           ref={dialogRef}
-          className="plugin-marketplace-dialog"
+          className="plugin-marketplace-dialog plugin-install-dialog"
           role="dialog"
           aria-modal="true"
           aria-labelledby={titleId}
@@ -405,7 +405,7 @@ export default function PluginInstallModal(props: PluginInstallModalProps) {
     <div className="plugin-marketplace-backdrop" onClick={() => { if (!busy) onClose(); }}>
       <div
         ref={dialogRef}
-        className="plugin-marketplace-dialog"
+        className="plugin-marketplace-dialog plugin-install-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
