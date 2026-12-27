@@ -93,44 +93,72 @@ const parseIpv4Host = host => {
   if (parts.length !== 4 || parts.some(part => !Number.isInteger(part) || part < 0 || part > 255)) return null;
   return parts;
 };
-const extractIpv4FromMappedIpv6 = normalized => {
-  const match = /^(.*?)((?:::)|:)ffff(::|:)(.*)$/i.exec(normalized);
-  if (!match) return null;
-  const [, head, sep, postSep, tail] = match;
-  if (postSep === "::") {
-    if (sep !== ":" || !head || head.includes("::")) return null;
-    const groups = head.split(":");
-    if (groups.length !== 5 || groups.some(seg => !/^0{1,4}$/.test(seg))) return null;
-    if (tail === "") return [0, 0, 0, 0];
-    if (!/^[0-9a-f]{1,4}$/i.test(tail)) return null;
-    const lo = Number.parseInt(tail, 16);
-    return [0, 0, (lo >> 8) & 0xff, lo & 0xff];
-  }
-  if (!tail) return null;
-  if (sep === "::") {
-    const left = head ? head.split(":") : [];
-    if (left.length > 4 || left.some(seg => !/^0{1,4}$/.test(seg))) return null;
+const parseIpv6Hextets = host => {
+  if (typeof host !== "string" || !host) return null;
+  const compressionIndex = host.indexOf("::");
+  let leftTokens;
+  let rightTokens = null;
+  if (compressionIndex !== -1) {
+    if (host.indexOf("::", compressionIndex + 1) !== -1) return null;
+    const leftRaw = host.slice(0, compressionIndex);
+    const rightRaw = host.slice(compressionIndex + 2);
+    leftTokens = leftRaw ? leftRaw.split(":") : [];
+    rightTokens = rightRaw ? rightRaw.split(":") : [];
   } else {
-    if (!head) return null;
-    if (head.includes("::")) {
-      const halves = head.split("::");
-      if (halves.length !== 2) return null;
-      const left = halves[0] ? halves[0].split(":") : [];
-      const right = halves[1] ? halves[1].split(":") : [];
-      if (left.length + right.length >= 5) return null;
-      if ([...left, ...right].some(seg => !/^0{1,4}$/.test(seg))) return null;
-    } else {
-      const groups = head.split(":");
-      if (groups.length !== 5 || groups.some(seg => !/^0{1,4}$/.test(seg))) return null;
-    }
+    leftTokens = host.split(":");
   }
-  const dotted = parseIpv4Host(tail);
-  if (dotted) return dotted;
-  const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(tail);
-  if (!hexMatch) return null;
-  const hi = Number.parseInt(hexMatch[1], 16);
-  const lo = Number.parseInt(hexMatch[2], 16);
-  return [(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff];
+  const parseTokens = (tokens, allowIpv4Tail) => {
+    const out = [];
+    for (let i = 0; i < tokens.length; i += 1) {
+      const seg = tokens[i];
+      if (!seg) return null;
+      if (seg.includes(".")) {
+        if (!allowIpv4Tail || i !== tokens.length - 1) return null;
+        const ipv4 = parseIpv4Host(seg);
+        if (!ipv4) return null;
+        out.push((ipv4[0] << 8) | ipv4[1], (ipv4[2] << 8) | ipv4[3]);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/i.test(seg)) return null;
+        out.push(Number.parseInt(seg, 16));
+      }
+    }
+    return out;
+  };
+  const left = parseTokens(leftTokens, rightTokens === null);
+  if (!left) return null;
+  if (rightTokens === null) return left.length === 8 ? left : null;
+  const right = parseTokens(rightTokens, true);
+  if (!right) return null;
+  const missing = 8 - left.length - right.length;
+  if (missing < 1) return null;
+  return [...left, ...new Array(missing).fill(0), ...right];
+};
+const isLoopbackIpv6Hextets = h => (
+  h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0
+  && h[4] === 0 && h[5] === 0 && h[6] === 0 && (h[7] === 0 || h[7] === 1)
+);
+const isAlwaysBlockedNonLoopbackIpv6Hextets = h => (
+  // Deprecated IPv4-compatible ::/96 (excluding :: and ::1, handled as loopback)
+  (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0
+    && !(h[6] === 0 && (h[7] === 0 || h[7] === 1)))
+  // RFC 8215 local-use NAT64 64:ff9b:1::/48
+  || (h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0x0001)
+  // RFC 3849 documentation 2001:db8::/32
+  || (h[0] === 0x2001 && h[1] === 0x0db8)
+  // Multicast ff00::/8
+  || ((h[0] & 0xff00) === 0xff00)
+);
+const isPrivateLanIpv6Hextets = h => (
+  // ULA fc00::/7 or link-local fe80::/10
+  (h[0] & 0xfe00) === 0xfc00 || (h[0] & 0xffc0) === 0xfe80
+);
+const extractIpv4FromMappedIpv6 = (normalized, hextets) => {
+  const h = hextets === undefined ? parseIpv6Hextets(normalized) : hextets;
+  if (!h) return null;
+  if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0xffff) {
+    return [(h[6] >> 8) & 0xff, h[6] & 0xff, (h[7] >> 8) & 0xff, h[7] & 0xff];
+  }
+  return null;
 };
 const isLoopbackIpv4 = ipv4 => ipv4[0] === 127 || ipv4[0] === 0;
 const isPrivateLanIpv4 = ipv4 => {
@@ -154,10 +182,11 @@ const isLoopbackHost = hostname => {
   if (!normalized) return false;
   if (normalized === "localhost" || normalized === "localhost.localdomain" || normalized.endsWith(".localhost")) return true;
   if (isIP(normalized) === 6) {
-    if (normalized === "::1" || normalized === "::") return true;
-    const mapped = extractIpv4FromMappedIpv6(normalized);
-    if (mapped) return isLoopbackIpv4(mapped);
-    return false;
+    const hextets = parseIpv6Hextets(normalized);
+    if (!hextets) return false;
+    if (isLoopbackIpv6Hextets(hextets)) return true;
+    const mapped = extractIpv4FromMappedIpv6(normalized, hextets);
+    return mapped ? isLoopbackIpv4(mapped) : false;
   }
   const ipv4 = parseIpv4Host(normalized);
   return ipv4 ? isLoopbackIpv4(ipv4) : false;
@@ -166,9 +195,11 @@ const isAlwaysBlockedNonLoopbackHost = hostname => {
   const normalized = normalizeHostname(hostname);
   if (!normalized || isLoopbackHost(normalized)) return false;
   if (isIP(normalized) === 6) {
-    const mapped = extractIpv4FromMappedIpv6(normalized);
+    const hextets = parseIpv6Hextets(normalized);
+    if (!hextets) return false;
+    const mapped = extractIpv4FromMappedIpv6(normalized, hextets);
     if (mapped) return isAlwaysBlockedIpv4(mapped);
-    return /^ff[0-9a-f]{2}:/.test(normalized) || /^2001:0?db8:/.test(normalized);
+    return isAlwaysBlockedNonLoopbackIpv6Hextets(hextets);
   }
   const ipv4 = parseIpv4Host(normalized);
   return ipv4 ? isAlwaysBlockedIpv4(ipv4) : false;
@@ -188,9 +219,11 @@ const isPrivateNetworkHost = hostname => {
     return true;
   }
   if (isIP(normalized) === 6) {
-    const mapped = extractIpv4FromMappedIpv6(normalized);
+    const hextets = parseIpv6Hextets(normalized);
+    if (!hextets) return false;
+    const mapped = extractIpv4FromMappedIpv6(normalized, hextets);
     if (mapped) return isPrivateLanIpv4(mapped);
-    return /^(?:(?:fc|fd)[0-9a-f]{2}|fe[89ab][0-9a-f]):/.test(normalized);
+    return isPrivateLanIpv6Hextets(hextets);
   }
   const ipv4 = parseIpv4Host(normalized);
   return ipv4 ? isPrivateLanIpv4(ipv4) : false;

@@ -2714,6 +2714,10 @@ test("3-way IPv4/IPv6 parity matrix aligns sandbox-services, widget-runtime, and
     { url: "http://[0::ffff:93.184.216.34]", rawHost: "0::ffff:93.184.216.34", category: "public" },
     { url: "http://[::0:ffff:5db8:d822]", rawHost: "::0:ffff:5db8:d822", category: "public" },
     { url: "http://[1::ffff:10.0.0.1]", rawHost: "1::ffff:10.0.0.1", category: "public" },
+    { url: "http://[64:ff9b::1]", rawHost: "64:ff9b::1", category: "public" },
+    { url: "http://[64:ff9b:2::1]", rawHost: "64:ff9b:2::1", category: "public" },
+    { url: "http://[::1:0:0:0]", rawHost: "::1:0:0:0", category: "public" },
+    { url: "http://[0:0:0:0:0:1::]", rawHost: "0:0:0:0:0:1::", category: "public" },
     // Malformed IPv4 octets (must not coerce via Number() into valid IPv4 addresses)
     { url: "http://127.0.0.+1", rawHost: "127.0.0.+1", category: "public" },
     { url: "http://192.168.1.+1", rawHost: "192.168.1.+1", category: "public" },
@@ -2730,6 +2734,10 @@ test("3-way IPv4/IPv6 parity matrix aligns sandbox-services, widget-runtime, and
     { url: "http://0.1.2.3", rawHost: "0.1.2.3", category: "loopback" },
     { url: "http://[::1]", rawHost: "::1", category: "loopback" },
     { url: "http://[::]", rawHost: "::", category: "loopback" },
+    { url: "http://[0:0:0:0:0:0:0:0]", rawHost: "0:0:0:0:0:0:0:0", category: "loopback" },
+    { url: "http://[0:0:0:0:0:0:0:1]", rawHost: "0:0:0:0:0:0:0:1", category: "loopback" },
+    { url: "http://[0::0]", rawHost: "0::0", category: "loopback" },
+    { url: "http://[0::1]", rawHost: "0::1", category: "loopback" },
     { url: "http://[::ffff:127.0.0.1]", rawHost: "::ffff:127.0.0.1", category: "loopback" },
     { url: "http://[::ffff:7f00:1]", rawHost: "::ffff:7f00:1", category: "loopback" },
     { url: "http://[0:0:0:0:0:ffff:127.0.0.1]", rawHost: "0:0:0:0:0:ffff:127.0.0.1", category: "loopback" },
@@ -2747,6 +2755,8 @@ test("3-way IPv4/IPv6 parity matrix aligns sandbox-services, widget-runtime, and
     { url: "http://[0:0:0:0:0:ffff::0]", rawHost: "0:0:0:0:0:ffff::0", category: "loopback" },
     { url: "http://[0:0:0:0:0:ffff::1]", rawHost: "0:0:0:0:0:ffff::1", category: "loopback" },
     { url: "http://[0:0:0:0:0:ffff::7f00]", rawHost: "0:0:0:0:0:ffff::7f00", category: "loopback" },
+    { url: "http://[0:0:0:0:0:ffff:7f00::]", rawHost: "0:0:0:0:0:ffff:7f00::", category: "loopback" },
+    { url: "http://[0:0:0:0:0:ffff:0::]", rawHost: "0:0:0:0:0:ffff:0::", category: "loopback" },
     { url: "http://[0000:0000:0000:0000:0000:ffff::a9fe]", rawHost: "0000:0000:0000:0000:0000:ffff::a9fe", category: "loopback" },
     { url: "http://[0000:0000:0000:0000:0000:FFFF::c612]", rawHost: "0000:0000:0000:0000:0000:FFFF::c612", category: "loopback" },
 
@@ -2784,6 +2794,17 @@ test("3-way IPv4/IPv6 parity matrix aligns sandbox-services, widget-runtime, and
     { url: "http://[2001:db8::1]", rawHost: "2001:db8::1", category: "alwaysBlockedNonLoopback" },
     { url: "http://[2001:0db8::1]", rawHost: "2001:0db8::1", category: "alwaysBlockedNonLoopback" },
     { url: "http://[2001:0db8:0000:0000:0000:0000:0000:0001]", rawHost: "2001:0db8:0000:0000:0000:0000:0000:0001", category: "alwaysBlockedNonLoopback" },
+    // RFC 8215 local-use NAT64 64:ff9b:1::/48
+    { url: "http://[64:ff9b:1::1]", rawHost: "64:ff9b:1::1", category: "alwaysBlockedNonLoopback" },
+    { url: "http://[64:ff9b:1::10.0.0.1]", rawHost: "64:ff9b:1::10.0.0.1", category: "alwaysBlockedNonLoopback" },
+    { url: "http://[0064:ff9b:0001::1]", rawHost: "0064:ff9b:0001::1", category: "alwaysBlockedNonLoopback" },
+    // Deprecated IPv4-compatible ::/96 (excluding :: and ::1, which stay loopback)
+    { url: "http://[::10.0.0.1]", rawHost: "::10.0.0.1", category: "alwaysBlockedNonLoopback" },
+    { url: "http://[::127.0.0.1]", rawHost: "::127.0.0.1", category: "alwaysBlockedNonLoopback" },
+    { url: "http://[::192.168.1.1]", rawHost: "::192.168.1.1", category: "alwaysBlockedNonLoopback" },
+    { url: "http://[::169.254.169.254]", rawHost: "::169.254.169.254", category: "alwaysBlockedNonLoopback" },
+    { url: "http://[::93.184.216.34]", rawHost: "::93.184.216.34", category: "alwaysBlockedNonLoopback" },
+    { url: "http://[0:0:0:0:0:0:ffff::]", rawHost: "0:0:0:0:0:0:ffff::", category: "alwaysBlockedNonLoopback" },
 
     // Private LAN (blocked by default, allowed with opt-in local-network / private LAN)
     { url: "http://10.0.0.1", rawHost: "10.0.0.1", category: "private" },
@@ -2915,8 +2936,6 @@ test("3-way IPv4/IPv6 parity matrix aligns sandbox-services, widget-runtime, and
   assert.equal(rawWidgetBlocked("http://[0::ffff:127.0.0.+1]", true), true);
 
   // Malformed / over-segment / non-zero IPv4-mapped IPv6 prefixes must NOT be misclassified as mapped IPv4.
-  // Note: 0:0:0:0:0:ffff:7f00:: is rejected by raw non-URL extractIpv4FromMappedIpv6 per Batch 28 contract,
-  // though Node net.isIP("0:0:0:0:0:ffff:7f00::") === 6 and WHATWG URL normalizes it to [::ffff:7f00:0] (127.0.0.0).
   for (const malformedMapped of [
     "0:0:0:0:0:0:ffff:10.0.0.1",
     "0:0:0:0:0::ffff:10.0.0.1",
@@ -2929,16 +2948,15 @@ test("3-way IPv4/IPv6 parity matrix aligns sandbox-services, widget-runtime, and
     "1::ffff:10.0.0.1",
     "::ffff::",
     "0::ffff::",
-    "0:0:0:0:0:ffff:7f00::",
-    "0:0:0:0:0:ffff:0::",
     "0:0:0:0:0:ffff::1:2",
     "0:0:0:0:ffff::1",
     "0:0:0:0:0:ffff::127.0.0.1",
     "0:0:0:0:0:ffff::00001",
-    "0:0:0:0:0:0:ffff::",
     "0:0::0:ffff::",
     "0:0:0:0:0:ffff:",
     "0:0:0:0:0:ffff:::",
+    "0:0:0:0:0:ffff:127.0.0.1::",
+    "0:0:0:0:0:ffff:127.0.0.1:0",
   ]) {
     assert.equal(sandboxIsLoopbackHost(malformedMapped), false, `sandbox isLoopbackHost must reject ${malformedMapped}`);
     assert.equal(sandboxIsAlwaysBlockedNonLoopbackHost(malformedMapped), false, `sandbox isAlwaysBlockedNonLoopbackHost must reject ${malformedMapped}`);
@@ -2950,12 +2968,10 @@ test("3-way IPv4/IPv6 parity matrix aligns sandbox-services, widget-runtime, and
     assert.equal(rawWidgetBlocked(`http://[${malformedMapped}]`, false), false, `raw widget-runtime must not misclassify ${malformedMapped} as mapped IPv4`);
   }
 
-  // Exact decoded octet parity across all 3 raw non-URL extractIpv4FromMappedIpv6 implementations
-  const extractFnFromFile = (relPath, isArrow) => {
-    const src = fs.readFileSync(path.join(__dirname, relPath), "utf8");
-    const marker = isArrow ? "const extractIpv4FromMappedIpv6 = " : "function extractIpv4FromMappedIpv6(";
+  // Exact decoded octet parity across all 3 raw non-URL parseIpv6Hextets + extractIpv4FromMappedIpv6 implementations
+  const extractNamedBlock = (src, marker, isArrow, relPath) => {
     const start = src.indexOf(marker);
-    assert.notEqual(start, -1, `missing extractIpv4FromMappedIpv6 in ${relPath}`);
+    assert.notEqual(start, -1, `missing ${marker} in ${relPath}`);
     const bodyOpen = src.indexOf("{", start);
     let depth = 0;
     let end = -1;
@@ -2969,14 +2985,19 @@ test("3-way IPv4/IPv6 parity matrix aligns sandbox-services, widget-runtime, and
         }
       }
     }
-    assert.notEqual(end, -1, `unterminated extractIpv4FromMappedIpv6 in ${relPath}`);
-    const block = src.slice(start, end) + (isArrow ? ";" : "");
+    assert.notEqual(end, -1, `unterminated ${marker} in ${relPath}`);
+    return src.slice(start, end) + (isArrow ? ";" : "");
+  };
+  const extractFnFromFile = (relPath, isArrow) => {
+    const src = fs.readFileSync(path.join(__dirname, relPath), "utf8");
+    const parserBlock = extractNamedBlock(src, isArrow ? "const parseIpv6Hextets = " : "function parseIpv6Hextets(", isArrow, relPath);
+    const extractBlock = extractNamedBlock(src, isArrow ? "const extractIpv4FromMappedIpv6 = " : "function extractIpv4FromMappedIpv6(", isArrow, relPath);
     const ctx = {
       parseIpv4Host: host => (/^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){3}$/.test(host) ? host.split(".").map(Number) : null),
       parseStrictIpv4Octets: host => (/^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){3}$/.test(host) ? host.split(".").map(Number) : null),
       result: null,
     };
-    vm.runInNewContext(`${block}\nresult = extractIpv4FromMappedIpv6;`, ctx);
+    vm.runInNewContext(`${parserBlock}\n${extractBlock}\nresult = extractIpv4FromMappedIpv6;`, ctx);
     return ctx.result;
   };
   const extractors = [
@@ -2989,18 +3010,20 @@ test("3-way IPv4/IPv6 parity matrix aligns sandbox-services, widget-runtime, and
     ["0:0:0:0:0:ffff::0", [0, 0, 0, 0]],
     ["0:0:0:0:0:ffff::1", [0, 0, 0, 1]],
     ["0:0:0:0:0:ffff::7f00", [0, 0, 127, 0]],
+    ["0:0:0:0:0:ffff:7f00::", [127, 0, 0, 0]],
+    ["0:0:0:0:0:ffff:0::", [0, 0, 0, 0]],
     ["0000:0000:0000:0000:0000:ffff::a9fe", [0, 0, 169, 254]],
     ["0000:0000:0000:0000:0000:FFFF::c612", [0, 0, 198, 18]],
     ["::ffff::", null],
     ["0::ffff::", null],
-    ["0:0:0:0:0:ffff:7f00::", null],
-    ["0:0:0:0:0:ffff:0::", null],
     ["0:0:0:0:0:ffff::1:2", null],
     ["0:0:0:0:ffff::1", null],
     ["0:0:0:0:0:ffff::127.0.0.1", null],
     ["0:0:0:0:0:ffff::00001", null],
     ["0:0:0:0:0:0:ffff::", null],
     ["0:0::0:ffff::", null],
+    ["0:0:0:0:0:ffff:127.0.0.1::", null],
+    ["0:0:0:0:0:ffff:127.0.0.1:0", null],
   ]) {
     for (const [name, fn] of extractors) {
       const raw = fn(input);
@@ -3008,6 +3031,10 @@ test("3-way IPv4/IPv6 parity matrix aligns sandbox-services, widget-runtime, and
       assert.deepEqual(actual, expected, `${name} extractIpv4FromMappedIpv6(${JSON.stringify(input)}) mismatch`);
     }
   }
+  // widget-runtime preserves "invalid" fail-closed only for valid mapped prefix + malformed dotted-quad tail
+  const widgetExtract = extractors[1][1];
+  assert.equal(widgetExtract("0::ffff:127.0.0.+1"), "invalid");
+  assert.equal(widgetExtract("1::ffff:127.0.0.+1"), null);
   // ffff:10.0.0.1 is rejected as non-mapped IPv4 by Node modules (net.isIP === 0) and fails closed via ^ff[0-9a-f]{2}: multicast rule in raw widget-runtime.
   assert.equal(sandboxIsPrivateNetworkHost("ffff:10.0.0.1"), false);
   assert.equal(browser.isPrivateNetworkHost("ffff:10.0.0.1"), false);
