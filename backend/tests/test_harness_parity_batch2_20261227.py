@@ -12,7 +12,7 @@ import pytest
 from fastapi import FastAPI
 
 from backend.api import routes_health
-from backend.app_server.protocol import INVALID_PARAMS, JsonRpcError
+from backend.app_server.protocol import INVALID_PARAMS, INVALID_REQUEST, JsonRpcError
 from backend.app_server.service import AppServerService
 from backend.conversations.repository import ConversationRepository
 from backend.realtime.transport import RealtimeConfig
@@ -360,10 +360,11 @@ async def test_mcp_status_list_upstream_schema_enums_and_ascii_cursor(tmp_path: 
     assert by_name["s_failed_with_tools"]["runtimeStatus"] == "failed"
     assert by_name["s_failed_with_tools"]["toolsError"] is None
 
-    # Unicode superscript digit must raise JsonRpcError(INVALID_PARAMS), not ValueError.
+    # codex-rs mcp_processor.rs:552-558 returns INVALID_REQUEST for unparseable cursor strings.
     with pytest.raises(JsonRpcError) as exc_info:
         await service.handle_mcp_status_list({"cursor": "²"}, session)  # type: ignore[arg-type]
-    assert exc_info.value.code == INVALID_PARAMS
+    assert exc_info.value.code == INVALID_REQUEST
+    assert exc_info.value.message == "invalid cursor: ²"
 
 
 @pytest.mark.asyncio

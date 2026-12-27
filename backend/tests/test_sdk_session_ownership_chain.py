@@ -281,7 +281,8 @@ class _RpcSessionRecorder:
         self.events.append({"method": method, "params": deepcopy(params)})
 
 
-def test_app_server_permissions_keep_approval_and_sandbox_independent(tmp_path) -> None:
+@pytest.mark.asyncio
+async def test_app_server_permissions_keep_approval_and_sandbox_independent(tmp_path) -> None:
     from unittest.mock import patch
     from backend.app_server.protocol import INVALID_PARAMS, JsonRpcError
     from backend.app_server.service import AppServerService
@@ -344,10 +345,11 @@ def test_app_server_permissions_keep_approval_and_sandbox_independent(tmp_path) 
                 await service.handle_thread_start({"cwd": str(workspace), "approvalPolicy": "always-skip"}, rpc_session)
             assert bad_ap.value.code == INVALID_PARAMS
 
-    asyncio.run(scenario())
+    await scenario()
 
 
-def test_app_server_preserves_multi_turn_resumed_context_isolation_and_model_priority(monkeypatch, tmp_path) -> None:
+@pytest.mark.asyncio
+async def test_app_server_preserves_multi_turn_resumed_context_isolation_and_model_priority(monkeypatch, tmp_path) -> None:
     from copy import deepcopy
     from unittest.mock import patch
     from backend.app_server.service import AppServerService
@@ -433,10 +435,11 @@ def test_app_server_preserves_multi_turn_resumed_context_isolation_and_model_pri
         finally:
             rt.close(release_lease=True)
 
-    asyncio.run(scenario())
+    await scenario()
 
 
-def test_app_server_tool_projection_and_turn_history_follow_v2_schema(tmp_path) -> None:
+@pytest.mark.asyncio
+async def test_app_server_tool_projection_and_turn_history_follow_v2_schema(tmp_path) -> None:
     from unittest.mock import patch
     from backend.agent.message import AgentEvent
     from backend.app_server.service import AppServerService, _transcript_to_turns
@@ -545,10 +548,11 @@ def test_app_server_tool_projection_and_turn_history_follow_v2_schema(tmp_path) 
             assert t1_items[4]["text"] == "ASSISTANT_DONE"
             assert _transcript_to_turns(repo.get_conversation(tid).transcript) == turns
 
-    asyncio.run(scenario())
+    await scenario()
 
 
-def test_app_server_turn_steer_delivers_normalized_input_once_and_rejects_invalid(monkeypatch, tmp_path) -> None:
+@pytest.mark.asyncio
+async def test_app_server_turn_steer_delivers_normalized_input_once_and_rejects_invalid(monkeypatch, tmp_path) -> None:
     from copy import deepcopy
     from unittest.mock import patch
     from backend.agent.message import AgentEvent
@@ -707,10 +711,11 @@ def test_app_server_turn_steer_delivers_normalized_input_once_and_rejects_invali
         finally:
             rt.close(release_lease=True)
 
-    asyncio.run(scenario())
+    await scenario()
 
 
-def test_app_server_compact_executes_real_compaction_before_notifying_and_reports_failures(monkeypatch, tmp_path) -> None:
+@pytest.mark.asyncio
+async def test_app_server_compact_executes_real_compaction_before_notifying_and_reports_failures(monkeypatch, tmp_path) -> None:
     import hashlib
     from copy import deepcopy
     from unittest.mock import patch
@@ -817,10 +822,11 @@ def test_app_server_compact_executes_real_compaction_before_notifying_and_report
         finally:
             rt.close(release_lease=True)
 
-    asyncio.run(scenario())
+    await scenario()
 
 
-def test_app_server_turn_start_rejects_invalid_input_and_emits_failed_completion_on_init_error(tmp_path) -> None:
+@pytest.mark.asyncio
+async def test_app_server_turn_start_rejects_invalid_input_and_emits_failed_completion_on_init_error(tmp_path) -> None:
     from unittest.mock import patch
     from backend.app_server.protocol import INVALID_PARAMS, JsonRpcError
     from backend.app_server.service import AppServerService
@@ -869,10 +875,11 @@ def test_app_server_turn_start_rejects_invalid_input_and_emits_failed_completion
         assert completed_notifs[0]["params"]["turn"]["status"] == "failed"
         assert "adapter initialization exploded" in completed_notifs[0]["params"]["turn"]["error"]["message"]
 
-    asyncio.run(scenario())
+    await scenario()
 
 
-def test_app_server_resume_model_and_model_provider_field_end_to_end(monkeypatch, tmp_path) -> None:
+@pytest.mark.asyncio
+async def test_app_server_resume_model_and_model_provider_field_end_to_end(monkeypatch, tmp_path) -> None:
     from unittest.mock import patch
     from backend.app_server.protocol import INVALID_PARAMS, INVALID_REQUEST, JsonRpcError
     from backend.app_server.service import AppServerService
@@ -983,10 +990,11 @@ def test_app_server_resume_model_and_model_provider_field_end_to_end(monkeypatch
         finally:
             rt.close(release_lease=True)
 
-    asyncio.run(scenario())
+    await scenario()
 
 
-def test_app_server_resume_and_fork_apply_cwd_and_sandbox_overrides_on_real_execution(monkeypatch, tmp_path) -> None:
+@pytest.mark.asyncio
+async def test_app_server_resume_and_fork_apply_cwd_and_sandbox_overrides_on_real_execution(monkeypatch, tmp_path) -> None:
     from unittest.mock import patch
     from backend.app_server.protocol import INVALID_PARAMS, JsonRpcError
     from backend.app_server.service import AppServerService
@@ -1132,10 +1140,11 @@ def test_app_server_resume_and_fork_apply_cwd_and_sandbox_overrides_on_real_exec
         finally:
             rt.close(release_lease=True)
 
-    asyncio.run(scenario())
+    await scenario()
 
 
-def test_app_server_fork_turn_cutoff_isolates_history_tools_and_compaction(monkeypatch, tmp_path) -> None:
+@pytest.mark.asyncio
+async def test_app_server_fork_turn_cutoff_isolates_history_tools_and_compaction(monkeypatch, tmp_path) -> None:
     import json
     from unittest.mock import patch
     from backend.agent.context import ContextBuilder
@@ -1291,10 +1300,11 @@ def test_app_server_fork_turn_cutoff_isolates_history_tools_and_compaction(monke
         finally:
             rt.close(release_lease=True)
 
-    asyncio.run(scenario())
+    await scenario()
 
 
-def test_app_server_turns_and_items_pagination_filtering_and_payload_bounds(monkeypatch, tmp_path) -> None:
+@pytest.mark.asyncio
+async def test_app_server_turns_and_items_pagination_filtering_and_payload_bounds(monkeypatch, tmp_path) -> None:
     import json
     from backend.app_server.protocol import INVALID_PARAMS, INVALID_REQUEST, JsonRpcError
     from backend.app_server.service import AppServerService
@@ -1426,10 +1436,11 @@ def test_app_server_turns_and_items_pagination_filtering_and_payload_bounds(monk
         finally:
             rt.close(release_lease=True)
 
-    asyncio.run(scenario())
+    await scenario()
 
 
-def test_app_server_archive_and_delete_stop_cross_connection_turns_and_block_late_tool_effects(monkeypatch, tmp_path) -> None:
+@pytest.mark.asyncio
+async def test_app_server_archive_and_delete_stop_cross_connection_turns_and_block_late_tool_effects(monkeypatch, tmp_path) -> None:
     from pathlib import Path
     from unittest.mock import patch
     from backend.app_server.protocol import INTERNAL_ERROR, INVALID_PARAMS, JsonRpcError
@@ -1576,10 +1587,11 @@ def test_app_server_archive_and_delete_stop_cross_connection_turns_and_block_lat
         finally:
             rt.close(release_lease=True)
 
-    asyncio.run(scenario())
+    await scenario()
 
 
-def test_standalone_stdio_rpc_filesystem_contracts_end_to_end(tmp_path) -> None:
+@pytest.mark.asyncio
+async def test_standalone_stdio_rpc_filesystem_contracts_end_to_end(tmp_path) -> None:
     import base64
     from contextlib import asynccontextmanager
     import hashlib
@@ -1980,10 +1992,11 @@ def test_standalone_stdio_rpc_filesystem_contracts_end_to_end(tmp_path) -> None:
     async def call_pair(cold_call, method: str, params: dict) -> tuple[dict | None, dict | None]:
         return await cold_call(method, params)
 
-    asyncio.run(scenario())
+    await scenario()
 
 
-def test_app_server_fs_platform_metadata_and_windows_reparse_boundaries(tmp_path, monkeypatch) -> None:
+@pytest.mark.asyncio
+async def test_app_server_fs_platform_metadata_and_windows_reparse_boundaries(tmp_path, monkeypatch) -> None:
     import os
     import shutil
     import stat
@@ -2074,10 +2087,11 @@ def test_app_server_fs_platform_metadata_and_windows_reparse_boundaries(tmp_path
             assert rm_res == {}
             assert len(removed_paths) == 1
 
-    asyncio.run(scenario())
+    await scenario()
 
 
-def test_app_server_plugin_uninstall_uses_real_service_isolates_same_name_and_maps_errors(
+@pytest.mark.asyncio
+async def test_app_server_plugin_uninstall_uses_real_service_isolates_same_name_and_maps_errors(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -2260,10 +2274,11 @@ def test_app_server_plugin_uninstall_uses_real_service_isolates_same_name_and_ma
             await cold_service.handle_plugin_read({"pluginId": "r53-shared@r53-a"}, session)
         assert (await cold_service.handle_plugin_read({"pluginId": "r53-shared@r53-b"}, session))["plugin"]["id"] == "r53-shared@r53-b"
 
-    asyncio.run(scenario())
+    await scenario()
 
 
-def test_app_server_mcp_status_list_uses_real_mcp_manager_inventory_reload_and_error_distinction(
+@pytest.mark.asyncio
+async def test_app_server_mcp_status_list_uses_real_mcp_manager_inventory_reload_and_error_distinction(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -2273,7 +2288,7 @@ def test_app_server_mcp_status_list_uses_real_mcp_manager_inventory_reload_and_e
     from types import SimpleNamespace
 
     import backend.config as config
-    from backend.app_server.protocol import INVALID_PARAMS, JsonRpcError
+    from backend.app_server.protocol import INVALID_PARAMS, INVALID_REQUEST, JsonRpcError
     from backend.app_server.service import AppServerService
     from backend.config_requirements import ConfigRequirements
     from backend.feature_flags import FeatureFlags
@@ -2479,9 +2494,11 @@ for line in sys.stdin:
             assert [item["name"] for item in page2["data"]] == ["srv-b"]
             assert page2["nextCursor"] is None
 
+            # codex-rs mcp_processor.rs:560-564 returns INVALID_REQUEST for out-of-bounds cursor.
             with pytest.raises(JsonRpcError) as bad_cursor:
                 await service.handle_mcp_status_list({"cursor": "99"}, session)
-            assert bad_cursor.value.code == INVALID_PARAMS
+            assert bad_cursor.value.code == INVALID_REQUEST
+            assert bad_cursor.value.message == "cursor 99 exceeds total MCP servers 2"
 
             # 4. Writing v2 config without calling reload must NOT pretend runtime switched.
             write_mcp_config({
@@ -2523,10 +2540,11 @@ for line in sys.stdin:
         finally:
             await manager.stop_all()
 
-    asyncio.run(scenario())
+    await scenario()
 
 
-def test_thread_loaded_list_pagination_limit_cursor_and_unsubscribe(tmp_path: Path, monkeypatch) -> None:
+@pytest.mark.asyncio
+async def test_thread_loaded_list_pagination_limit_cursor_and_unsubscribe(tmp_path: Path, monkeypatch) -> None:
     from backend.app_server.protocol import INVALID_REQUEST, JsonRpcError
     from backend.app_server.service import AppServerService
     from backend.conversations.repository import ConversationRepository
@@ -2590,10 +2608,11 @@ def test_thread_loaded_list_pagination_limit_cursor_and_unsubscribe(tmp_path: Pa
         assert unsub_cursor.value.code == INVALID_REQUEST
         await service.shutdown()
 
-    asyncio.run(scenario())
+    await scenario()
 
 
-def test_plugin_list_respects_cwds_aggregation_order_empty_and_same_name_paths(
+@pytest.mark.asyncio
+async def test_plugin_list_respects_cwds_aggregation_order_empty_and_same_name_paths(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2671,7 +2690,7 @@ def test_plugin_list_respects_cwds_aggregation_order_empty_and_same_name_paths(
             await service.handle_plugin_list({"cwds": ["   "]}, rpc)
         assert blank_entry.value.code == INVALID_PARAMS
 
-    asyncio.run(scenario())
+    await scenario()
 
 
 async def _open_app_server_rpc(service):
@@ -2722,7 +2741,8 @@ async def _open_app_server_rpc(service):
     return transport, session, serve_task, call
 
 
-def test_app_server_model_list_catalog_provider_hidden_and_pagination(
+@pytest.mark.asyncio
+async def test_app_server_model_list_catalog_provider_hidden_and_pagination(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2730,7 +2750,7 @@ def test_app_server_model_list_catalog_provider_hidden_and_pagination(
     import backend.config as config
     import backend.config_helpers as config_helpers
     import backend.llm.model_runtime as model_runtime_mod
-    from backend.app_server.protocol import INVALID_PARAMS
+    from backend.app_server.protocol import INVALID_PARAMS, INVALID_REQUEST
     from backend.app_server.service import AppServerService
     from backend.conversations.repository import ConversationRepository
 
@@ -2856,23 +2876,31 @@ def test_app_server_model_list_catalog_provider_hidden_and_pagination(
             bad_provider = await call("model/list", {"modelProvider": "does-not-exist"})
             assert bad_provider["error"]["code"] == INVALID_PARAMS
 
+            # codex-rs catalog_processor.rs:335-348: invalid/oob cursor -> INVALID_REQUEST; limit=0 -> 1.
             bad_cursor = await call("model/list", {"cursor": "invalid", "limit": 1})
-            assert bad_cursor["error"]["code"] == INVALID_PARAMS
+            assert bad_cursor["error"]["code"] == INVALID_REQUEST
+            assert bad_cursor["error"]["message"] == "invalid cursor: invalid"
 
             oob_cursor = await call("model/list", {"cursor": "99", "limit": 1})
-            assert oob_cursor["error"]["code"] == INVALID_PARAMS
+            assert oob_cursor["error"]["code"] == INVALID_REQUEST
+            assert oob_cursor["error"]["message"] == "cursor 99 exceeds total models 3"
 
-            bad_limit = await call("model/list", {"limit": 0})
+            clamped_limit = await call("model/list", {"limit": 0})
+            assert [item["id"] for item in clamped_limit["result"]["data"]] == ["audit-c1"]
+            assert clamped_limit["result"]["nextCursor"] == "1"
+
+            bad_limit = await call("model/list", {"limit": -1})
             assert bad_limit["error"]["code"] == INVALID_PARAMS
         finally:
             await transport.inbound.put(None)
             await asyncio.wait_for(serve_task, 10)
             await service.shutdown()
 
-    asyncio.run(scenario())
+    await scenario()
 
 
-def test_app_server_skills_list_multi_cwd_order_and_error_isolation(
+@pytest.mark.asyncio
+async def test_app_server_skills_list_multi_cwd_order_and_error_isolation(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2980,10 +3008,11 @@ def test_app_server_skills_list_multi_cwd_order_and_error_isolation(
             await asyncio.wait_for(serve_task, 10)
             await service.shutdown()
 
-    asyncio.run(scenario())
+    await scenario()
 
 
-def test_app_server_skills_extra_roots_contract_and_discovery(
+@pytest.mark.asyncio
+async def test_app_server_skills_extra_roots_contract_and_discovery(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3073,10 +3102,11 @@ def test_app_server_skills_extra_roots_contract_and_discovery(
             await service.shutdown()
         assert service.runtime_skill_roots is not None and service.runtime_skill_roots._closed is True
 
-    asyncio.run(scenario())
+    await scenario()
 
 
-def test_app_server_empty_and_partial_failed_or_interrupted_turns_persist_status_and_error_across_cold_read(
+@pytest.mark.asyncio
+async def test_app_server_empty_and_partial_failed_or_interrupted_turns_persist_status_and_error_across_cold_read(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -3312,4 +3342,4 @@ def test_app_server_empty_and_partial_failed_or_interrupted_turns_persist_status
         finally:
             rt.close(release_lease=True)
 
-    asyncio.run(scenario())
+    await scenario()
