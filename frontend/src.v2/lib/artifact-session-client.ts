@@ -191,8 +191,6 @@ function isFormulaErrorValue(raw: unknown): raw is string {
   return typeof raw === "string" && FORMULA_ERROR_SET.has(raw);
 }
 
-type SpreadsheetCellWithErrorFlag = SpreadsheetCellRecord & { isError?: true };
-
 function toNumericValue(raw: unknown): number | null {
   if (typeof raw === "number" && Number.isFinite(raw)) return raw;
   if (typeof raw === "boolean") return raw ? 1 : 0;
@@ -317,6 +315,14 @@ function tokenizeFormula(body: string): FormulaToken[] {
     if (/[0-9]/.test(ch) || (ch === "." && /[0-9]/.test(body[i + 1] || ""))) {
       let end = i + 1;
       while (end < body.length && /[0-9.]/.test(body[end])) end += 1;
+      if (end < body.length && (body[end] === "e" || body[end] === "E")) {
+        let expEnd = end + 1;
+        if (expEnd < body.length && (body[expEnd] === "+" || body[expEnd] === "-")) expEnd += 1;
+        const expDigitsStart = expEnd;
+        while (expEnd < body.length && /[0-9]/.test(body[expEnd])) expEnd += 1;
+        if (expEnd === expDigitsStart) throw new Error("#ERROR!");
+        end = expEnd;
+      }
       const rawNum = body.slice(i, end);
       const num = Number(rawNum);
       if (!Number.isFinite(num)) throw new Error("#ERROR!");
@@ -433,6 +439,16 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
         throw new Error("#ERROR!");
       };
 
+      const evalRuntimeRight = (fn: () => FormulaValue): { value: FormulaValue; err: string | null } => {
+        try {
+          return { value: fn(), err: null };
+        } catch (err) {
+          const msg = err instanceof Error && err.message.startsWith("#") ? err.message : "#ERROR!";
+          if (msg === "#ERROR!") throw err;
+          return { value: null, err: msg };
+        }
+      };
+
       const parseComparison = (d: number, preserveEmpty = false): FormulaValue => {
         if (d > MAX_FORMULA_DEPTH) throw new Error("#ERROR!");
         let left = parseAddSub(d + 1, true);
@@ -443,10 +459,11 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
           hasComparison = true;
           const op = cur.value;
           pos += 1;
-          const right = parseAddSub(d + 1, true);
+          const rightResult = evalRuntimeRight(() => parseAddSub(d + 1, true));
           if (isFormulaErrorValue(left)) throw new Error(left);
-          if (isFormulaErrorValue(right)) throw new Error(right);
-          left = compareFormulaValues(left, op, right);
+          if (rightResult.err !== null) throw new Error(rightResult.err);
+          if (isFormulaErrorValue(rightResult.value)) throw new Error(rightResult.value);
+          left = compareFormulaValues(left, op, rightResult.value);
           lastExact = null;
           computedWithOp = true;
         }
@@ -459,12 +476,14 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
         while (pos < tokens.length && tokens[pos].type === "op" && (tokens[pos].value === "+" || tokens[pos].value === "-")) {
           const op = tokens[pos].value;
           pos += 1;
-          const right = parseMulDiv(d + 1, false);
+          const rightResult = evalRuntimeRight(() => parseMulDiv(d + 1, false));
           if (isFormulaErrorValue(left)) throw new Error(left);
-          if (isFormulaErrorValue(right)) throw new Error(right);
           const ln = toArithmeticNumber(left);
-          const rn = toArithmeticNumber(right);
-          if (ln === null || rn === null) throw new Error("#VALUE!");
+          if (ln === null) throw new Error("#VALUE!");
+          if (rightResult.err !== null) throw new Error(rightResult.err);
+          if (isFormulaErrorValue(rightResult.value)) throw new Error(rightResult.value);
+          const rn = toArithmeticNumber(rightResult.value);
+          if (rn === null) throw new Error("#VALUE!");
           left = op === "+" ? ln + rn : ln - rn;
           lastExact = null;
           computedWithOp = true;
@@ -478,12 +497,14 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
         while (pos < tokens.length && tokens[pos].type === "op" && (tokens[pos].value === "*" || tokens[pos].value === "/")) {
           const op = tokens[pos].value;
           pos += 1;
-          const right = parseUnary(d + 1, false);
+          const rightResult = evalRuntimeRight(() => parseUnary(d + 1, false));
           if (isFormulaErrorValue(left)) throw new Error(left);
-          if (isFormulaErrorValue(right)) throw new Error(right);
           const ln = toArithmeticNumber(left);
-          const rn = toArithmeticNumber(right);
-          if (ln === null || rn === null) throw new Error("#VALUE!");
+          if (ln === null) throw new Error("#VALUE!");
+          if (rightResult.err !== null) throw new Error(rightResult.err);
+          if (isFormulaErrorValue(rightResult.value)) throw new Error(rightResult.value);
+          const rn = toArithmeticNumber(rightResult.value);
+          if (rn === null) throw new Error("#VALUE!");
           if (op === "/" && rn === 0) throw new Error("#DIV/0!");
           left = op === "*" ? ln * rn : ln / rn;
           lastExact = null;
@@ -1414,7 +1435,7 @@ export async function parseXlsxBytesToState(bytes: Uint8Array): Promise<Spreadsh
           }
         }
         if (formula || value !== null || style) {
-          const cellRecord: SpreadsheetCellWithErrorFlag = {
+          const cellRecord: SpreadsheetCellRecord = {
             ...(numericSourceText !== null && !formula ? { numericSourceText } : {}),
             ...(isError ? { isError: true } : {}),
             value: formula ? null : value,
@@ -1751,7 +1772,7 @@ export function buildXlsxBytesFromState(wb: SpreadsheetArtifactState): Uint8Arra
           return `<c r="${ref}" t="${cellType}">${fTag}<v>${escapeXmlText(strVal)}</v></c>`;
         }
         const strVal = String(val);
-        if ((cell as SpreadsheetCellWithErrorFlag).isError === true && OOXML_ERROR_VALUES.has(strVal)) {
+        if (cell.isError === true && OOXML_ERROR_VALUES.has(strVal)) {
           return `<c r="${ref}" t="e"><v>${escapeXmlText(strVal)}</v></c>`;
         }
         return `<c r="${ref}" t="inlineStr"><is>${openTTag(strVal)}${escapeXmlText(strVal)}</t></is></c>`;

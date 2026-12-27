@@ -1363,6 +1363,8 @@ export interface SpreadsheetCellRecord {
   numericSourceText?: string;
   /** Exact numeric spelling propagated from a formula reference or literal. */
   computedNumericText?: string;
+  /** Explicit OOXML error flag for static `t="e"` cells (distinguished from text strings like "#N/A"). */
+  isError?: true;
   value: string | number | boolean | null;
   formula: string | null;
   computed: string | number | boolean | null;
