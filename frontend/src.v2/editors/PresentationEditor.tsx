@@ -203,7 +203,7 @@ export function PresentationEditor({
         return;
       }
       setSlideshowState(nextState);
-      const slideList = snapshot.state?.slides ?? [];
+      const slideList = snapshotRef.current?.state?.slides ?? [];
       const syncedSlide = slideList[nextState.currentSlideIndex];
       if (syncedSlide) {
         setActiveSlideId(syncedSlide.id);
@@ -214,7 +214,7 @@ export function PresentationEditor({
       unsubEvent();
       unsubSlideshow();
     };
-  }, [snapshot?.sessionId, snapshot?.state?.slides]);
+  }, [snapshot?.sessionId]);
 
   const slides = snapshot?.state?.slides ?? [];
   const aspectRatio = snapshot?.state?.aspectRatio || "16:9";
@@ -225,8 +225,8 @@ export function PresentationEditor({
     [activeSlide, selectedElementId],
   );
 
-  const applyOps = async (ops: Array<Record<string, unknown> & { type: string }>) => {
-    if (!snapshot) return;
+  const applyOps = async (ops: Array<Record<string, unknown> & { type: string }>): Promise<boolean> => {
+    if (!snapshot) return false;
     try {
       const res = await artifactSessionClient.applyOps<PresentationArtifactState>(snapshot.sessionId, ops);
       setSnapshot(res.snapshot);
@@ -239,16 +239,19 @@ export function PresentationEditor({
           currentSlideIndex: nextIdx,
           withNotes,
           fullscreen,
-        });
+        }).catch(() => {});
       }
+      return true;
     } catch (err) {
       pushToast(err instanceof Error ? err.message : String(err), "error");
+      return false;
     }
   };
 
   const handleAddSlide = async () => {
     const id = `slide-${slides.length + 1}-${Date.now().toString(36)}`;
-    await applyOps([{ type: "slide.add", slideId: id, background: "#ffffff", speakerNotes: "" }]);
+    const ok = await applyOps([{ type: "slide.add", slideId: id, background: "#ffffff", speakerNotes: "" }]);
+    if (!ok) return;
     setActiveSlideId(id);
     setSelectedElementId(null);
   };
@@ -274,7 +277,8 @@ export function PresentationEditor({
         },
       })),
     ];
-    await applyOps(ops);
+    const ok = await applyOps(ops);
+    if (!ok) return;
     setActiveSlideId(id);
   };
 
@@ -290,7 +294,8 @@ export function PresentationEditor({
   const handleDeleteSlide = async () => {
     if (!activeSlide || slides.length <= 1) return;
     const nextSlide = slides[Math.max(0, activeSlideIndex - 1)];
-    await applyOps([{ type: "slide.delete", slideId: activeSlide.id }]);
+    const ok = await applyOps([{ type: "slide.delete", slideId: activeSlide.id }]);
+    if (!ok) return;
     if (nextSlide) setActiveSlideId(nextSlide.id);
     setSelectedElementId(null);
   };
@@ -320,7 +325,8 @@ export function PresentationEditor({
                 { label: "Q4", value: 58 },
               ],
             };
-    await applyOps([{ type: "element.upsert", slideId: activeSlide.id, element }]);
+    const ok = await applyOps([{ type: "element.upsert", slideId: activeSlide.id, element }]);
+    if (!ok) return;
     setSelectedElementId(id);
   };
 
@@ -419,21 +425,30 @@ export function PresentationEditor({
   const handleStepSlideshow = async (nextIndex: number) => {
     if (!snapshot || nextIndex < 0 || nextIndex >= slides.length) return;
     setActiveSlideId(slides[nextIndex].id);
-    const updated = await artifactSessionClient.syncSlideshow({
-      sessionId: snapshot.sessionId,
-      aspectRatio,
-      slides,
-      currentSlideIndex: nextIndex,
-      withNotes,
-      fullscreen,
-    });
-    if (updated) setSlideshowState(isSlideshowOpen(updated) ? updated : null);
+    try {
+      const updated = await artifactSessionClient.syncSlideshow({
+        sessionId: snapshot.sessionId,
+        aspectRatio,
+        slides,
+        currentSlideIndex: nextIndex,
+        withNotes,
+        fullscreen,
+      });
+      if (updated) setSlideshowState(isSlideshowOpen(updated) ? updated : null);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), "error");
+    }
   };
 
   const handleStopSlideshow = async () => {
     if (!snapshot) return;
-    await artifactSessionClient.closeSlideshow(snapshot.sessionId);
-    setSlideshowState(null);
+    try {
+      await artifactSessionClient.closeSlideshow(snapshot.sessionId);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setSlideshowState(null);
+    }
   };
 
   const handleExport = async (format: "pptx" | "html") => {
@@ -509,9 +524,13 @@ export function PresentationEditor({
 
   const handleRetrySync = async () => {
     if (!snapshot) return;
-    const synced = await artifactSessionClient.retrySync<PresentationArtifactState>(snapshot.sessionId);
-    setSnapshot(synced);
-    pushToast(isEn ? "Sync refreshed" : "已重新同步演示文稿", "info", 1600);
+    try {
+      const synced = await artifactSessionClient.retrySync<PresentationArtifactState>(snapshot.sessionId);
+      setSnapshot(synced);
+      pushToast(isEn ? "Sync refreshed" : "已重新同步演示文稿", "info", 1600);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), "error");
+    }
   };
 
   const handleClose = async () => {
@@ -623,7 +642,13 @@ export function PresentationEditor({
               {isEn ? "Present" : "放映幻灯片"}
             </button>
           )}
-          <button type="button" className="mc-art-btn" onClick={() => void handleRetrySync()}>
+          <button
+            type="button"
+            className="mc-art-btn"
+            aria-label={isEn ? "Refresh sync" : "刷新同步"}
+            title={isEn ? "Refresh sync" : "刷新同步"}
+            onClick={() => void handleRetrySync()}
+          >
             <RefreshCw size={13} aria-hidden="true" />
           </button>
           <button type="button" className="mc-art-btn" onClick={() => void handleExport("pptx")}>
@@ -786,7 +811,7 @@ export function PresentationEditor({
                 <textarea
                   className="mc-ppt-notes-input"
                   aria-label={isEn ? "Speaker notes" : "演讲者备注"}
-                  value={activeSlide.speakerNotes}
+                  value={activeSlide.speakerNotes ?? ""}
                   placeholder={isEn ? "Add speaker notes for dual-screen presenter view…" : "为双屏演讲者视图添加备注…"}
                   onChange={(e) => void applyOps([{ type: "slide.setSpeakerNotes", slideId: activeSlide.id, speakerNotes: e.target.value }])}
                 />
@@ -807,8 +832,11 @@ export function PresentationEditor({
                     type="button"
                     className="mc-art-btn"
                     onClick={() => {
-                      void applyOps([{ type: "element.delete", slideId: activeSlide!.id, elementId: selectedElement.id }]);
-                      setSelectedElementId(null);
+                      const slideId = activeSlide!.id;
+                      const elementId = selectedElement.id;
+                      void applyOps([{ type: "element.delete", slideId, elementId }]).then((ok) => {
+                        if (ok) setSelectedElementId(null);
+                      });
                     }}
                   >
                     <Trash2 size={12} aria-hidden="true" />
@@ -823,7 +851,7 @@ export function PresentationEditor({
                       <input
                         type="number"
                         className="mc-art-input"
-                        value={selectedElement[field]}
+                        value={Number.isFinite(selectedElement[field]) ? selectedElement[field] : 0}
                         onChange={(e) => void updateSelectedElement({ [field]: Number(e.target.value) || 0 })}
                       />
                     </label>
@@ -848,7 +876,7 @@ export function PresentationEditor({
                           min={8}
                           max={120}
                           className="mc-art-input"
-                          value={selectedElement.fontSize || 18}
+                          value={Number.isFinite(selectedElement.fontSize) && selectedElement.fontSize! > 0 ? selectedElement.fontSize : 18}
                           onChange={(e) => void updateSelectedElement({ fontSize: Math.max(8, Math.min(120, Number(e.target.value) || 18)) })}
                         />
                       </label>

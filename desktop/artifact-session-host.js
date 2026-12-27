@@ -1979,9 +1979,13 @@ function buildPptxExportBuffer(session) {
 
     if (slide.speakerNotes) {
       overrides.push(`<Override PartName="/ppt/notesSlides/notesSlide${n}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml"/>`);
+      const notesParagraphs = String(slide.speakerNotes)
+        .split(/\r?\n/)
+        .map((line) => `<a:p><a:r><a:t>${escapeXml(line)}</a:t></a:r></a:p>`)
+        .join("");
       const notesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <p:notes xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
-  <p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="Notes Placeholder"/><p:cNvSpPr/><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>${escapeXml(slide.speakerNotes)}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld>
+  <p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="Notes Placeholder"/><p:cNvSpPr/><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/>${notesParagraphs}</p:txBody></p:sp></p:spTree></p:cSld>
 </p:notes>`;
       extraEntries.push({ name: `ppt/notesSlides/notesSlide${n}.xml`, data: Buffer.from(notesXml, "utf8") });
       slideRels.push(`<Relationship Id="rIdNotes" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide${n}.xml"/>`);
@@ -2086,6 +2090,8 @@ function buildPptxExportBuffer(session) {
 
 function buildPresentationHtmlExport(session) {
   const deck = session.state;
+  const aspectRatio = String(deck.aspectRatio || "16:9");
+  const slideHeightPx = aspectRatio === "4:3" ? 720 : (aspectRatio === "16:10" ? 600 : 540);
   const sections = deck.slides.map((slide, idx) => {
     const items = (slide.elements || []).map((el) => {
       const left = Number.isFinite(Number(el.x)) ? Number(el.x) : 0;
@@ -2133,7 +2139,7 @@ function buildPresentationHtmlExport(session) {
     const notes = slide.speakerNotes
       ? `<aside class="notes">${escapeHtml(slide.speakerNotes)}</aside>`
       : "";
-    return `<section class="slide" data-index="${idx}" style="position:relative;width:960px;height:540px;overflow:hidden;background:${escapeHtml(sanitizeCssBackground(slide.background))}">${items}${notes}</section>`;
+    return `<section class="slide" data-index="${idx}" style="position:relative;width:960px;height:${slideHeightPx}px;overflow:hidden;background:${escapeHtml(sanitizeCssBackground(slide.background))}">${items}${notes}</section>`;
   }).join("\n");
   return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(session.title)}</title></head><body>${sections}</body></html>\n`;
 }
@@ -3554,10 +3560,15 @@ function createArtifactSessionHost({
           if (op.type === "block.upsert") {
             const id = typeof op.id === "string" && op.id.trim() ? op.id.trim() : `blk-${crypto.randomBytes(4).toString("hex")}`;
             const idx = session.state.blocks.findIndex((b) => b.id === id);
-            const nextBlock = { id, text: String(op.text ?? ""), kind: String(op.kind || "paragraph"), _clock: effectiveClock, _actor: effectiveActor };
-            if (idx >= 0) session.state.blocks[idx] = nextBlock;
-            else session.state.blocks.push(nextBlock);
-            res = { applied: true, blockId: id };
+            const existing = idx >= 0 ? session.state.blocks[idx] : null;
+            if (existing && !compareClock(effectiveClock, effectiveActor, existing._clock || 0, existing._actor || "")) {
+              res = { applied: false, reason: "lww_stale" };
+            } else {
+              const nextBlock = { id, text: String(op.text ?? ""), kind: String(op.kind || "paragraph"), _clock: effectiveClock, _actor: effectiveActor };
+              if (idx >= 0) session.state.blocks[idx] = nextBlock;
+              else session.state.blocks.push(nextBlock);
+              res = { applied: true, blockId: id };
+            }
           } else {
             throw makeHostError(`Unsupported document op: ${op.type}`, "ERR_INVALID_OP");
           }

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PresentationEditor } from "./PresentationEditor";
 import {
@@ -201,5 +201,148 @@ describe("PresentationEditor parity (FE-004, FE-007)", () => {
 
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => expect(screen.queryByTestId("presentation-slideshow-stage")).toBeNull());
+  });
+
+  it("handles applyOps/retrySync/closeSlideshow failures gracefully without dangling selection or trapped slideshow", async () => {
+    const { artifactSessionClient } = await import("../lib/artifact-session-client");
+    const toastModule = await import("../overlays/ToastContainer");
+    const toastSpy = vi.spyOn(toastModule, "pushToast").mockImplementation(() => 1);
+    const consoleErrorSpy = vi.spyOn(console, "error");
+    try {
+      const view = render(<PresentationEditor title="resilience-deck.pptx" onClose={vi.fn()} />);
+      const canvas = await screen.findByTestId("presentation-editor-canvas");
+      const initialSlideId = canvas.getAttribute("data-slide-id");
+
+      // Add a text element and select it first
+      fireEvent.click(screen.getByRole("button", { name: /文本|Text/ }));
+      await waitFor(() => expect(view.container.querySelector('[data-element-kind="text"][data-selected="true"]')).toBeTruthy());
+      const selectedElId = view.container.querySelector('[data-element-kind="text"][data-selected="true"]')?.getAttribute("data-element-id");
+
+      // Reject applyOps -> slide.add, element.upsert, element.delete must NOT dangle activeSlideId or clear selection
+      const applySpy = vi.spyOn(artifactSessionClient, "applyOps").mockRejectedValueOnce(new Error("write limit exceeded"));
+      fireEvent.click(screen.getByRole("button", { name: /^新建$|^New$/ }));
+      await waitFor(() => expect(toastSpy).toHaveBeenCalledWith("write limit exceeded", "error"));
+      expect(screen.getByTestId("presentation-editor-canvas").getAttribute("data-slide-id")).toBe(initialSlideId);
+      expect(view.container.querySelector(`[data-element-id="${selectedElId}"][data-selected="true"]`)).toBeTruthy();
+
+      applySpy.mockRejectedValueOnce(new Error("delete blocked"));
+      fireEvent.click(screen.getByRole("button", { name: /^删除$|^Delete$/ }));
+      await waitFor(() => expect(toastSpy).toHaveBeenCalledWith("delete blocked", "error"));
+      expect(view.container.querySelector(`[data-element-id="${selectedElId}"][data-selected="true"]`)).toBeTruthy();
+
+      // Reject retrySync -> error toast, no unhandled rejection
+      const retrySpy = vi.spyOn(artifactSessionClient, "retrySync").mockRejectedValueOnce(new Error("sync host offline"));
+      fireEvent.click(screen.getByRole("button", { name: /刷新同步|Refresh sync/ }));
+      await waitFor(() => expect(toastSpy).toHaveBeenCalledWith("sync host offline", "error"));
+
+      // Reject closeSlideshow -> still closes overlay so user isn't trapped
+      fireEvent.click(screen.getByTestId("presentation-start-slideshow"));
+      await screen.findByTestId("presentation-slideshow-stage");
+      const closeShowSpy = vi.spyOn(artifactSessionClient, "closeSlideshow").mockRejectedValueOnce(new Error("window gone"));
+      fireEvent.click(screen.getByTestId("presentation-slideshow-exit"));
+      await waitFor(() => expect(screen.queryByTestId("presentation-slideshow-stage")).toBeNull());
+      expect(toastSpy).toHaveBeenCalledWith("window gone", "error");
+
+      // Ensure zero controlled/uncontrolled warnings
+      const controlledWarnings = consoleErrorSpy.mock.calls.filter((call) =>
+        call.some((arg) => typeof arg === "string" && /controlled input to be uncontrolled|uncontrolled input to be controlled/i.test(arg)),
+      );
+      expect(controlledWarnings).toEqual([]);
+
+      applySpy.mockRestore();
+      retrySpy.mockRestore();
+      closeShowSpy.mockRestore();
+    } finally {
+      toastSpy.mockRestore();
+      consoleErrorSpy.mockRestore();
+    }
+  });
+
+  it("keeps inspector numeric inputs controlled if an external patch omits geometry fields", async () => {
+    const consoleErrorSpy = vi.spyOn(console, "error");
+    let eventListener: ((ev: { event: string; sessionId: string; revision?: number; snapshot?: unknown }) => void) | null = null;
+    const prevRuntime = window.__MINICODE_RUNTIME__;
+    const hostState = {
+      sessionId: "art-partial-1",
+      artifactType: "presentation" as const,
+      title: "Partial Patch.pptx",
+      filePath: null,
+      revision: 1,
+      lamportClock: 1,
+      dirty: false,
+      paused: false,
+      pauseReason: null,
+      syncState: "synced",
+      lastSavedRevision: 1,
+      limits: { maxOps: 2000, maxBytes: 4000000, opCount: 0, estimatedBytes: 128 },
+      annotations: [],
+      createdAt: 1,
+      updatedAt: 1,
+      state: {
+        aspectRatio: "16:9",
+        activeSlideId: "slide-1",
+        slides: [
+          {
+            id: "slide-1",
+            background: "#ffffff",
+            speakerNotes: "notes",
+            elements: [
+              { id: "el-1", kind: "text", x: 40, y: 50, width: 200, height: 60, text: "Hello", fontSize: 20 },
+            ],
+          },
+        ],
+      },
+    };
+    window.__MINICODE_RUNTIME__ = {
+      ...(prevRuntime ?? {}),
+      desktop: {
+        ...(prevRuntime?.desktop ?? {}),
+        artifactSession: {
+          ensureHost: vi.fn(async () => ({ running: true, generation: "gen-1", socketPath: "/tmp/art.sock", viewerToken: "v" })),
+          create: vi.fn(async () => structuredClone(hostState)),
+          get: vi.fn(async () => structuredClone(hostState)),
+          list: vi.fn(async () => [structuredClone(hostState)]),
+          applyOps: vi.fn(),
+          export: vi.fn(),
+          markSaved: vi.fn(),
+          retrySync: vi.fn(),
+          close: vi.fn(async () => ({ destroyed: true })),
+          openSlideshow: vi.fn(),
+          syncSlideshow: vi.fn(),
+          closeSlideshow: vi.fn(),
+          onEvent: (cb: typeof eventListener) => { eventListener = cb; return () => { eventListener = null; }; },
+          onSlideshowState: () => () => {},
+        },
+      } as never,
+    };
+    try {
+      render(<PresentationEditor title="Partial Patch.pptx" onClose={vi.fn()} />);
+      const canvas = await screen.findByTestId("presentation-editor-canvas");
+      const elNode = await waitFor(() => {
+        const found = canvas.querySelector('[data-element-id="el-1"]');
+        expect(found).toBeTruthy();
+        return found!;
+      });
+      fireEvent.mouseDown(elNode);
+      await screen.findByLabelText("X");
+      // Emit external snapshot where geometry fields & speakerNotes are undefined
+      const partial = structuredClone(hostState);
+      partial.revision = 2;
+      partial.state.slides[0].speakerNotes = undefined as unknown as string;
+      partial.state.slides[0].elements[0] = { id: "el-1", kind: "text", text: "Updated" } as never;
+      act(() => {
+        eventListener?.({ event: "session.patched", sessionId: "art-partial-1", revision: 2, snapshot: partial });
+      });
+      await waitFor(() => expect((screen.getByLabelText("X") as HTMLInputElement).value).toBe("0"));
+      expect((screen.getByRole("textbox", { name: /演讲者备注|Speaker notes/ }) as HTMLTextAreaElement).value).toBe("");
+      const controlledWarnings = consoleErrorSpy.mock.calls.filter((call) =>
+        call.some((arg) => typeof arg === "string" && /controlled input to be uncontrolled|uncontrolled input to be controlled/i.test(arg)),
+      );
+      expect(controlledWarnings).toEqual([]);
+    } finally {
+      window.__MINICODE_RUNTIME__ = prevRuntime;
+      consoleErrorSpy.mockRestore();
+      cleanup();
+    }
   });
 });
