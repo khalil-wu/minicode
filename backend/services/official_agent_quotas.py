@@ -19,6 +19,7 @@ from backend.subprocesses import (
 
 QUOTA_CACHE_TTL_SECONDS = 15.0
 _MAX_QUOTA_STDOUT_BYTES = 1024 * 1024  # 1 MiB ceiling for quota probe output
+_MAX_WINDOW_ID_LENGTH = 100
 _VALID_PERIODS = {"five_hour", "seven_day", "weekly", "monthly", "unknown"}
 
 _CODEX_PLAN_LABELS: dict[str, str] = {
@@ -142,7 +143,7 @@ def _make_window(
     pct = _clamp_percent(used_percent)
     if pct is None:
         return None
-    safe_id = redact_secrets(str(window_id).strip())[:100]
+    safe_id = redact_secrets(str(window_id).strip())[:_MAX_WINDOW_ID_LENGTH]
     safe_label = redact_secrets(str(label).strip())[:160]
     if not safe_id or not safe_label:
         return None
@@ -221,7 +222,8 @@ def _parse_codex_bucket(bucket: Any) -> dict[str, Any] | None:
     if bucket.get("limitId") not in (None, "codex"):
         return None
     windows: list[dict[str, Any]] = []
-    for raw_win in (bucket.get("primary"), bucket.get("secondary")):
+    for role in ("primary", "secondary"):
+        raw_win = bucket.get(role)
         if not isinstance(raw_win, dict):
             continue
         mins = raw_win.get("windowDurationMins")
@@ -242,6 +244,11 @@ def _parse_codex_bucket(bucket: Any) -> dict[str, Any] | None:
             window_duration_mins=mins,
         )
         if item:
+            # Desktop RZ9n preserves each role when the display keys collide.
+            if windows and windows[0]["id"] == item["id"]:
+                suffix = f"_{role}"
+                base_id = item["id"][:_MAX_WINDOW_ID_LENGTH - len(suffix)]
+                item["id"] = f"{base_id}{suffix}"
             windows.append(item)
     return {"windows": windows, "plan": bucket.get("planType")} if windows else None
 

@@ -1,6 +1,8 @@
 /* @vitest-environment jsdom */
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { translate } from "../i18n";
+import { quotaWindowLabel } from "../lib/official-quota";
 import type { OfficialAgentQuota } from "../protocol/official-agents";
 import { OfficialQuotaMeter } from "./OfficialQuotaMeter";
 
@@ -66,4 +68,36 @@ it("replaces connection rows without merging a previous account's windows or cre
   expect(screen.queryByText("1 周")).toBeNull();
   expect(container.querySelectorAll(".mc-quota-inline-item")).toHaveLength(1);
   expect(screen.queryByRole("button")).toBeNull();
+});
+
+it("renders both same-period settings rows with their own remaining quota and reset time", () => {
+  const [base] = fixture().windows;
+  const reset = "2026-12-08T12:30:00Z";
+  const quota: OfficialAgentQuota = { fetched_at: now.toISOString(), windows: [
+    { ...base, used_percent: 21 },
+    { ...base, id: "five_hour_secondary", used_percent: 87, resets_at: reset },
+  ] };
+  const { container, rerender } = render(<OfficialQuotaMeter quota={quota} variant="settings" />);
+  const readRows = () => Array.from(container.querySelectorAll(".mc-quota-inline-item"), row => [
+    row.querySelector(".mc-quota-label")?.textContent,
+    row.querySelector(".mc-quota-percent")?.textContent,
+    row.querySelector(".mc-quota-reset-inline")?.getAttribute("title"),
+  ]);
+  const formatTime = (value: string) => new Intl.DateTimeFormat(undefined, { timeStyle: "short" }).format(new Date(value));
+  expect(readRows()).toEqual([["5 小时", "79%", formatTime(base.resets_at!)], ["5 小时", "13%", formatTime(reset)]]);
+
+  const newReset = "2026-12-08T13:30:00Z";
+  rerender(<OfficialQuotaMeter quota={{ ...quota, windows: [quota.windows[0],
+    { ...quota.windows[1], used_percent: 90, resets_at: newReset },
+  ] }} variant="settings" />);
+  expect(readRows()).toEqual([["5 小时", "79%", formatTime(base.resets_at!)], ["5 小时", "10%", formatTime(newReset)]]);
+});
+
+it("keeps the duplicate Codex period labels translatable in quota tooltips", () => {
+  const t: Parameters<typeof quotaWindowLabel>[1] = (key, values) => translate("en-US", key, values);
+  for (const window of fixture().windows) {
+    const primary = quotaWindowLabel(window, t);
+    expect(primary).not.toBe(window.label);
+    expect(quotaWindowLabel({ ...window, id: window.id + "_secondary" }, t)).toBe(primary);
+  }
 });
