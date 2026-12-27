@@ -270,10 +270,12 @@ async def test_fork_thread_preserves_resource_references_without_dead_metadata_c
 
 @pytest.mark.asyncio
 async def test_fork_thread_ignores_synthetic_metadata_thread_references(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    _isolate_settings_env(monkeypatch, tmp_path)
     src = SimpleNamespace(
         id="conv_synthetic_src",
+        execution_cwd=str(tmp_path),
         title="Synthetic",
         ephemeral=False,
         context_snapshot={},
@@ -301,9 +303,13 @@ async def test_fork_thread_ignores_synthetic_metadata_thread_references(
             *,
             title: str = "",
             context_snapshot_override: dict[str, Any] | None = None,
+            multi_agent_version_override: str | None = None,
+            multi_agent_version_fallback: str | None = None,
         ) -> Any:
             assert title == "Synthetic (fork)"
             assert context_snapshot_override is None
+            assert multi_agent_version_override is None
+            assert multi_agent_version_fallback == "v1"
             return cloned
 
         def save_conversation(self, record: Any) -> Any:

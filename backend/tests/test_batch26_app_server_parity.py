@@ -326,7 +326,7 @@ async def test_runtime_writers_on_start_resume_fork_and_status_transitions(
     assert snap_rt.agent_status == "pending_init"
     assert resumed_snap["canAcceptDirectInput"] is False
 
-    # Seeded spawned thread without explicit metadata stays multi_agent_version=None / canAcceptDirectInput=None.
+    # Seeded spawned thread without explicit metadata restores the legacy v1 surface.
     seeded_bare = _seed_thread(
         svc,
         title="bare-spawn",
@@ -335,9 +335,9 @@ async def test_runtime_writers_on_start_resume_fork_and_status_transitions(
     )
     resumed_bare = (await svc.handle_thread_resume({"threadId": seeded_bare.id, "cwd": ws}, sess))["thread"]
     bare_rt = svc._thread_runtimes[(store_id, seeded_bare.id)]
-    assert bare_rt.multi_agent_version is None
+    assert bare_rt.multi_agent_version == "v1"
     assert bare_rt.agent_status == "pending_init"
-    assert resumed_bare["canAcceptDirectInput"] is None
+    assert resumed_bare["canAcceptDirectInput"] is True
 
     # 5. Fallback dicts are still written & cleared when no owner runtime exists.
     orphan_id = "orphan-no-runtime"

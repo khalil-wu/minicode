@@ -269,7 +269,7 @@ async def test_fork_thread_propagates_live_app_server_multi_agent_version_and_pe
     assert snap_child_rec is not None
     assert snap_child_rec.context_snapshot == {"multi_agent_version": "v1", "marker": 42}
 
-    # Plain thread with no multi_agent_version anywhere does not stamp snapshot or create runtime.
+    # Forked history with no multi_agent_version keeps the legacy v1 surface.
     plain_parent = svc.repository.create_conversation(
         title="plain-parent",
         workspace_root=str(svc.default_workspace),
@@ -283,10 +283,10 @@ async def test_fork_thread_propagates_live_app_server_multi_agent_version_and_pe
         bootstrap=bootstrap,
     )
     plain_child_id = plain_fork["threadId"]
-    assert (store_id, plain_child_id) not in svc._thread_runtimes
+    assert svc._thread_runtimes[(store_id, plain_child_id)].multi_agent_version == "v1"
     plain_child_rec = svc.repository.get_conversation(plain_child_id)
     assert plain_child_rec is not None
-    assert "multi_agent_version" not in (plain_child_rec.context_snapshot or {})
+    assert plain_child_rec.context_snapshot["multi_agent_version"] == "v1"
 
     await svc.shutdown()
 

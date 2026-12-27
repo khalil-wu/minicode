@@ -352,14 +352,28 @@ def get_execution_agent(name: str, workspace_root: str | Path | None = None, *, 
     return discover_execution_agents(workspace_root, config=config).get(name)
 
 
-def source_spawn_version(config: Any, *, model: str = "", definition: Any = None) -> str:
+def source_multi_agent_version_override(
+    config: Any, *, effective_agents: dict[str, Any] | None = None,
+) -> str | None:
     if config.feature_flags.enabled("multi_agent_v2"):
         return "v2"
-    effective = config.config_layer_stack.effective_config() if config.config_layer_stack is not None else {}
-    if not effective.get("agents", {}).get("enabled", True):
+    if effective_agents is None:
+        effective = config.config_layer_stack.effective_config() if config.config_layer_stack is not None else {}
+        effective_agents = effective.get("agents", {})
+    if not effective_agents.get("enabled", True):
         return "disabled"
+    return None
+
+
+def _model_multi_agent_version(config: Any, *, model: str, definition: Any) -> str:
     model_version = source_model_request_capabilities(model or config.llm.model, definition).get("multi_agent_version")
     return model_version or ("v1" if config.feature_flags.enabled("multi_agent") else "disabled")
+
+
+def source_spawn_version(config: Any, *, model: str = "", definition: Any = None) -> str:
+    return source_multi_agent_version_override(config) or _model_multi_agent_version(
+        config, model=model, definition=definition,
+    )
 
 
 def source_agent_options(config: Any, *, model: str = "", definition: Any = None, version: str = "") -> dict[str, Any]:
@@ -368,12 +382,11 @@ def source_agent_options(config: Any, *, model: str = "", definition: Any = None
     agents = effective.get("agents", {})
     declared = effective.get("features", {}).get("multi_agent_v2")
     options = declared if isinstance(declared, dict) else {}
-    if config.feature_flags.enabled("multi_agent_v2"):
-        version = "v2"
-    elif not agents.get("enabled", True):
-        version = "disabled"
-    else:
-        version = version or source_spawn_version(config, model=model, definition=definition)
+    version = (
+        source_multi_agent_version_override(config, effective_agents=agents)
+        or version
+        or _model_multi_agent_version(config, model=model, definition=definition)
+    )
     enabled = version != "disabled"
     if version == "v2" and "max_concurrent_threads_per_session" in agents and (
             type(agents["max_concurrent_threads_per_session"]) is not int or agents["max_concurrent_threads_per_session"] < 1):

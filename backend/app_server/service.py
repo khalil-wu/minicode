@@ -61,6 +61,7 @@ from backend.async_cleanup import (
     cancel_and_drain,
     to_thread_cancel_safe,
 )
+from backend.agents.source_roles import source_multi_agent_version_override
 from backend.config import (
     SettingsError,
     get_active_provider_id,
@@ -70,7 +71,10 @@ from backend.config import (
 )
 from backend.terminal.manager import BackgroundCommandManager
 from backend.conversations.models import ConversationSummary
-from backend.conversations.multi_agent_version import multi_agent_version_from_snapshot
+from backend.conversations.multi_agent_version import (
+    multi_agent_version_from_snapshot,
+    resolve_history_multi_agent_version,
+)
 from backend.conversations.public_projection import _nonnegative_int, read_guardian_abort_error
 from backend.conversations.read_state import initial_read_state
 from backend.conversations.repository import ConversationRepository
@@ -7321,7 +7325,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         record, cfg, instruction_sources = await self._create_thread_session(params)
         owner = self.thread_runtime(self._store_id(), record.id)
         owner.history_initialization = "new"
-        explicit_mav = self._requested_multi_agent_version(params)
+        explicit_mav = source_multi_agent_version_override(cfg) or self._requested_multi_agent_version(params)
         if explicit_mav is not None:
             self._set_thread_multi_agent_version(record.id, explicit_mav, owner=owner, only_if_unset=True)
         if owner.agent_status is None:
@@ -7450,6 +7454,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
             initial_snapshot.setdefault("app_server_settings", {})["active_permission_profile"] = permissions
         if supplied_history is not None:
             initial_snapshot["history"] = supplied_history
+            initial_snapshot["multi_agent_version"] = resolve_history_multi_agent_version(
+                initial_snapshot,
+                override=source_multi_agent_version_override(cfg) or self._requested_multi_agent_version(params),
+            )
             initial_snapshot["app_server_meta"] = {"history_mode": "paginated"}
             for key in ("summary", "personality"):
                 if key in overrides:
@@ -7786,11 +7794,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 owner.history_initialization = (
                     "supplied_history" if raw_history is not None else "cold_resume"
                 )
-                restored_mav = self._requested_multi_agent_version(params) or multi_agent_version_from_snapshot(
+                restored_mav = resolve_history_multi_agent_version(
                     record.context_snapshot,
+                    override=source_multi_agent_version_override(cfg) or self._requested_multi_agent_version(params),
+                    inherited=self._resolve_thread_multi_agent_version(record.id, owner),
                 )
-                if restored_mav is not None:
-                    self._set_thread_multi_agent_version(record.id, restored_mav, owner=owner, only_if_unset=True)
+                self._set_thread_multi_agent_version(record.id, restored_mav, owner=owner)
                 if owner.agent_status is None:
                     self._set_thread_agent_status(record.id, "pending_init", owner=owner)
             self._loaded_threads.setdefault(record.id, cfg.thread_unload_delay_secs)
@@ -8070,7 +8079,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
         store_id = self._store_id()
         source_rt = self._thread_runtimes.get((store_id, source.id))
-        fork_mav_override = self._requested_multi_agent_version(params)
+        fork_mav_override = source_multi_agent_version_override(cfg) or self._requested_multi_agent_version(params)
         live_source_mav = self._resolve_thread_multi_agent_version(source.id, source_rt)
         active_turn_ids = self._active_turn_ids_for(tid)
         transcript_override: list[dict[str, Any]] | None = None
@@ -8104,7 +8113,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
             # thread_processor.rs:5632-5645,5704-5717 uses the version from the
             # exact untrimmed history used for the cutoff. Full forks can read
             # the latest snapshot under the repository lock instead.
-            fork_mav_override = fork_mav_override or multi_agent_version_from_snapshot(source.context_snapshot)
+            fork_mav_override = resolve_history_multi_agent_version(
+                source.context_snapshot, override=fork_mav_override, inherited=live_source_mav,
+            )
 
         # An ordinary fork of an attached thread retains the last hidden boundary even
         # when the repository materializes its history and replaces parent_message_index.

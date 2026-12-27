@@ -22,7 +22,7 @@ from markdown_it import MarkdownIt
 from backend.agent.turn_state import content_from_blocks
 from backend.atomic_io import atomic_write_text, canonical_file_path_key, file_mutation_locks
 from backend.conversations.context_delta import apply_context_snapshot_delta, compose_context_snapshot_deltas, context_snapshot_delta
-from backend.conversations.multi_agent_version import multi_agent_version_from_snapshot
+from backend.conversations.multi_agent_version import resolve_history_multi_agent_version
 from backend.conversations.transcript_projection import TranscriptProjectionError, apply_transcript_projection, extend_transcript_projection, overlay_rows
 from backend.conversations.projection_log import append_projection, read_projection
 from backend.conversations.read_state import (
@@ -822,13 +822,14 @@ class ConversationRepository:
             if context_snapshot_override is not None:
                 clone.context_snapshot = copy.deepcopy(dict(context_snapshot_override))
             # A fork cutoff can remove the only context carrying the version.
-            multi_agent_version = (
-                multi_agent_version_override
-                or multi_agent_version_from_snapshot(source.context_snapshot)
-                or multi_agent_version_fallback
+            version = resolve_history_multi_agent_version(
+                source.context_snapshot,
+                override=multi_agent_version_override,
+                inherited=multi_agent_version_fallback,
+                default="v1" if branch_kind == "fork" else None,
             )
-            if multi_agent_version is not None:
-                clone.context_snapshot["multi_agent_version"] = multi_agent_version
+            if version is not None:
+                clone.context_snapshot["multi_agent_version"] = version
             if app_server_meta_override is not None:
                 existing_meta = clone.context_snapshot.get("app_server_meta")
                 meta = dict(existing_meta) if isinstance(existing_meta, Mapping) else {}

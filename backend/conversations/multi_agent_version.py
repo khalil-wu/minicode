@@ -25,3 +25,16 @@ def multi_agent_version_from_snapshot(snapshot: Any) -> str | None:
             if isinstance(item, Mapping) and (version := context_version(item.get("context"))) is not None:
                 return version
     return context_version(snapshot.get("reference_context_item"))
+
+
+def resolve_history_multi_agent_version(
+    snapshot: Any, *, override: str | None = None, inherited: str | None = None,
+    default: str | None = "v1",
+) -> str | None:
+    """Select the session version for resumed and forked history."""
+    # codex-rs/core/src/session/mod.rs::resolve_multi_agent_version
+    if override is not None:
+        return override
+    if inherited == "disabled":
+        return inherited
+    return multi_agent_version_from_snapshot(snapshot) or inherited or default

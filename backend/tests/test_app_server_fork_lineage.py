@@ -3,6 +3,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -15,8 +16,8 @@ from backend.tests.test_app_server_prompt_and_shell_lifecycle import _PromptCapt
 
 
 @asynccontextmanager
-async def _server(tmp_path: Path, calls=None):
-    service = AppServerService(
+async def _server(tmp_path: Path, calls=None, *, service=None):
+    service = service or AppServerService(
         repository=ConversationRepository(tmp_path / "store"),
         default_workspace=tmp_path,
         llm_factory=lambda _: _PromptCapturingLLM(calls if calls is not None else []),
@@ -224,8 +225,8 @@ async def test_spawned_fork_keeps_compaction_admission_after_reopen(
         transcript=transcript, context_snapshot=snapshot,
     )
     source_before = repo.get_conversation(source.id).to_dict()
-    version = explicit or source_version
-    can_accept = None if version is None else version == "v1"
+    version = explicit or source_version or "v1"
+    can_accept = version != "v2"
     expected_turns = turn_ids if cutoff is None else turn_ids[:1]
 
     async def check_compaction(rpc, req_id, child_id):
@@ -252,7 +253,7 @@ async def test_spawned_fork_keeps_compaction_admission_after_reopen(
     async with _server(tmp_path) as rpc:
         if warm:
             loaded = (await rpc.rpc(2, "thread/resume", {"threadId": source.id}))["thread"]
-            assert loaded["canAcceptDirectInput"] is (None if source_version is None else source_version == "v1")
+            assert loaded["canAcceptDirectInput"] is (source_version != "v2")
         assert (source.id in (await rpc.rpc(3, "thread/loaded/list", {}))["data"]) is warm
         params = {"threadId": source.id}
         if cutoff is not None:
@@ -276,17 +277,13 @@ async def test_spawned_fork_keeps_compaction_admission_after_reopen(
 
     reopened_repo = ConversationRepository(tmp_path / "store")
     stored = reopened_repo.get_conversation(child["id"]).context_snapshot
-    if version is None:
-        assert "multi_agent_version" not in stored and "multiAgentVersion" not in stored
-    else:
-        assert stored["multi_agent_version"] == version
+    assert stored["multi_agent_version"] == version
     assert reopened_repo.get_conversation(source.id).to_dict() == source_before
 
 
 @pytest.mark.asyncio
 async def test_spawned_thread_keeps_v1_after_successful_compaction_and_turn(tmp_path, monkeypatch):
-    settings = _isolate_settings_env(monkeypatch, tmp_path)
-    settings.write_text(json.dumps({"agents": {"enabled": False}}))
+    _isolate_settings_env(monkeypatch, tmp_path)
     repo = ConversationRepository(tmp_path / "store")
     source = repo.create_conversation(
         workspace_root=str(tmp_path), execution_cwd=str(tmp_path), thread_source="subAgentThreadSpawn",
@@ -350,3 +347,56 @@ async def test_app_tool_fork_recovers_turn_context_version_and_uses_current_lock
     async with _server(tmp_path, []) as rpc:
         restored = (await rpc.rpc(2, "thread/resume", {"threadId": tid}))["thread"]
         assert restored["canAcceptDirectInput"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("settings_data, stored_version, live_version, requested, expected", [
+    ({}, "v2", "disabled", None, "disabled"),
+    ({}, "v1", "v2", None, "v1"),
+    ({}, None, "v2", None, "v2"),
+    ({}, "v2", "disabled", "v1", "v1"),
+    ({"agents": {"enabled": False}}, "v2", "v1", "v2", "disabled"),
+    ({"features": {"multi_agent_v2": True}, "agents": {"enabled": False}}, "v1", "disabled", "v1", "v2"),
+], ids=["inherited-disabled", "persisted", "inherited-v2", "rpc-override", "config-disabled", "config-v2"])
+async def test_history_version_precedence_across_fork_and_resume(
+    tmp_path, monkeypatch, settings_data, stored_version, live_version, requested, expected,
+):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    settings.write_text(json.dumps(settings_data))
+    repo = ConversationRepository(tmp_path / "store")
+    history = {"multi_agent_version": stored_version} if stored_version else {}
+    transcript = [
+        {"id": "old-user", "role": "user", "content": "Original question", "turn_id": "old-turn"},
+        {"id": "old-answer", "role": "assistant", "content": "Original answer", "turn_id": "old-turn",
+         "terminal_status": "completed"},
+    ]
+    source = repo.create_conversation(workspace_root=str(tmp_path), transcript=transcript, context_snapshot=history)
+    before = repo.get_conversation(source.id).to_dict()
+    params = {"threadId": source.id}
+    if requested is not None:
+        params["multiAgentVersion"] = requested
+    service = AppServerService(repository=repo, default_workspace=tmp_path)
+    async with _server(tmp_path, service=service) as rpc:
+        store_id = service._store_id()
+        owner = service.thread_runtime(store_id, source.id)
+        owner.multi_agent_version = live_version
+        for index, payload in enumerate((params, {**params, "beforeTurnId": "old-turn"}), 2):
+            fork = (await rpc.rpc(index, "thread/fork", payload))["thread"]
+            assert repo.get_conversation(fork["id"]).context_snapshot["multi_agent_version"] == expected
+            assert service.thread_runtime(store_id, fork["id"]).multi_agent_version == expected
+        if requested is None:
+            tool_fork = await execute_codex_app_tool(
+                "fork_thread", {"threadId": source.id}, repository=repo,
+                bootstrap=SimpleNamespace(app_server=service),
+            )
+            assert repo.get_conversation(tool_fork["threadId"]).context_snapshot["multi_agent_version"] == expected
+        assert repo.get_conversation(source.id).to_dict() == before
+        assert source.id not in (await rpc.rpc(4, "thread/loaded/list", {}))["data"]
+        await rpc.rpc(5, "thread/resume", params)
+        assert owner.multi_agent_version == expected
+
+
+def test_plain_copy_does_not_assign_a_version_to_unversioned_history(tmp_path):
+    repo = ConversationRepository(tmp_path / "store")
+    source = repo.create_conversation(workspace_root=str(tmp_path), context_snapshot={"marker": 42})
+    assert repo.clone_conversation(source.id).context_snapshot == {"marker": 42}

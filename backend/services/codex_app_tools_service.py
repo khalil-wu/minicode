@@ -2905,8 +2905,19 @@ async def execute_codex_app_tool(
                     candidate = getattr(ws_parent_rt, "multi_agent_version", None) if ws_parent_rt is not None else None
                     if isinstance(candidate, str) and candidate.strip():
                         live_source_mav = candidate.strip()
-        options = {"multi_agent_version_fallback": live_source_mav} if live_source_mav is not None else {}
-        cloned = repo.clone_conversation(source_id, title=title, **options)
+        from backend.agents.source_roles import source_multi_agent_version_override
+        from backend.async_cleanup import to_thread_cancel_safe
+        from backend.config import load_config
+
+        source_cwd = getattr(source_record, "execution_cwd", "") or getattr(source_record, "workspace_root", "")
+        config = await to_thread_cancel_safe(
+            load_config, cwd=Path(source_cwd) if source_cwd else None, resolve_credentials=False,
+        )
+        cloned = repo.clone_conversation(
+            source_id, title=title,
+            multi_agent_version_override=source_multi_agent_version_override(config),
+            multi_agent_version_fallback=live_source_mav or "v1",
+        )
         if cloned is None:
             raise AppToolError(f"Failed to fork thread '{source_id}'.", code="ERR_FORK_FAILED")
         inherited_mav = multi_agent_version_from_snapshot(getattr(cloned, "context_snapshot", None))
