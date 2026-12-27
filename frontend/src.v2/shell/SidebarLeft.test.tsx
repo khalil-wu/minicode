@@ -26,6 +26,7 @@ vi.hoisted(() => {
 
 import { SidebarLeft } from "./SidebarLeft";
 import { HeaderBar } from "./HeaderBar";
+import { LanguageProvider } from "../i18n";
 import { useAppStore, waitEditorDraftRecovery } from "../stores";
 import { sendClientCommand, sendClientCommandAwaitResult, sendConversationDeleteCommand } from "../protocol/ws-outbox";
 import { openWorkspaceFolder } from "../workspace/openWorkspaceFolder";
@@ -1595,5 +1596,23 @@ describe("SidebarLeft session status", () => {
     });
     expect(useAppStore.getState().workingDirectory).toBe("C:\\Desktop\\MiniCode");
     expect(useAppStore.getState().appMode).toBe("cowork");
+  });
+
+  it("renders installed plugin search via browserPluginSettings.searchInstalled in zh-CN and en-US", () => {
+    useAppStore.setState({ skillsMarketplaceOpen: true });
+    const view = render(<LanguageProvider locale="zh-CN"><SidebarLeft /></LanguageProvider>);
+    const triggerZh = screen.getByRole("button", { name: "搜索已安装的插件" });
+    expect(triggerZh.getAttribute("title")).toBe("搜索已安装的插件");
+    fireEvent.click(triggerZh);
+    const inputZh = screen.getByRole("textbox", { name: "搜索已安装的插件" });
+    expect(inputZh.getAttribute("placeholder")).toBe("搜索已安装的插件");
+    fireEvent.keyDown(inputZh, { key: "Escape" });
+    expect(screen.queryByRole("textbox", { name: "搜索已安装的插件" })).toBeNull();
+    expect(document.activeElement).toBe(triggerZh);
+
+    view.rerender(<LanguageProvider locale="en-US"><SidebarLeft /></LanguageProvider>);
+    const triggerEn = screen.getByRole("button", { name: "Search installed plugins" });
+    fireEvent.click(triggerEn);
+    expect(screen.getByRole("textbox", { name: "Search installed plugins" }).getAttribute("placeholder")).toBe("Search installed plugins");
   });
 });

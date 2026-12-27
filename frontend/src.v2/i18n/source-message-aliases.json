@@ -889,7 +889,6 @@
   "已复制 SKILL.md": "skills.card.copiedSkillMarkdown",
   "插件信息": "plugins.detail.information",
   "插件服务条款": "plugins.detail.information.termsOfService",
-  "搜索已安装插件": "sidebar.customize.searchInstalledPlugins",
   "卸载插件失败": "plugins.card.uninstallError",
   "添加插件市场失败": "skills.appsPage.addMarketplace.failed",
   "移除插件市场失败": "plugins.marketplace.removeError",

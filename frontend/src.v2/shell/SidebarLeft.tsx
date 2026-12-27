@@ -66,7 +66,7 @@ export const SidebarLeft = ({
   withGlobalRail?: boolean;
   onNavigate?: () => void;
 }) => {
-  const { t: tr } = useI18n();
+  const { t: tr, formatMessage } = useI18n();
   const appMode = useAppStore((s) => s.appMode);
   const conversationId = useAppStore((s) => s.conversationId);
   const workingDirectory = useAppStore((s) => s.workingDirectory);
@@ -174,7 +174,7 @@ export const SidebarLeft = ({
           </SourceNavigationButton>
         </HeaderShortcutTip>}
         {skillsMarketplaceOpen ? <button ref={catalogSearchTrigger} type="button" className="btn-ghost mc-icon-button"
-          aria-label={tr("搜索已安装插件")} title={tr("搜索已安装插件")} aria-expanded={catalogQuery !== null}
+          aria-label={formatMessage({ id: "browserPluginSettings.searchInstalled" })} title={formatMessage({ id: "browserPluginSettings.searchInstalled" })} aria-expanded={catalogQuery !== null}
           aria-controls="customize-installed-search" aria-pressed={catalogQuery !== null}
           onClick={() => setCatalogQuery(query => query === null ? "" : null)}><Search size={16} /></button>
         : globalSearchEnabled && <HeaderShortcutTip title={tr("搜索")} bindings={shortcutBindings.commandPalette}>
@@ -187,7 +187,7 @@ export const SidebarLeft = ({
 
       {skillsMarketplaceOpen && catalogQuery !== null && <label className="mc-sidebar-catalog-search">
         <Search size={16} aria-hidden="true" />
-        <input ref={catalogSearchInput} id="customize-installed-search" type="text" autoComplete="off" autoFocus value={catalogQuery} aria-label={tr("搜索已安装插件")} placeholder={tr("搜索已安装插件")}
+        <input ref={catalogSearchInput} id="customize-installed-search" type="text" autoComplete="off" autoFocus value={catalogQuery} aria-label={formatMessage({ id: "browserPluginSettings.searchInstalled" })} placeholder={formatMessage({ id: "browserPluginSettings.searchInstalled" })}
           onChange={event => setCatalogQuery(event.target.value)} onKeyDown={event => {
             if (isImeComposingEvent(event)) {
               if (event.key === "Escape") event.stopPropagation();
