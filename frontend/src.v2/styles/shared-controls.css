@@ -71,8 +71,9 @@
   stroke-width: var(--mc-icon-stroke);
 }
 
+/* webview.asar v26.1218.51550: 860372.ef7d37dcc3.js@31763 (CcBj secondary) uses bg-text/5 -> hover:bg-text/10 in oklab. */
 .settings-action-button:not([data-primary="true"]):not([data-danger="true"]):hover:not(:disabled) {
-  background: var(--codex-background-secondary-ghost-hover);
+  background: color-mix(in oklab, var(--text-primary) 10%, transparent);
   color: var(--text-primary);
 }
 
