@@ -253,8 +253,50 @@ class AppServerExtendedHandlersMixin:
             ms = _svc._normalize_timestamp_ms(raw_ts)
             return int(ms // 1000) if ms is not None else 0
 
+        serialize_fn = getattr(self, "_serialize_thread_for_service", None)
+        store_id_fn = getattr(self, "_store_id", None)
+        store_id = store_id_fn() if callable(store_id_fn) else None
+
+        def _build_search_thread(
+            summary: Any,
+            *,
+            title: str,
+            preview: str,
+            section_map: Mapping[str, tuple[dict[str, Any], int | None]],
+        ) -> dict[str, Any]:
+            if callable(serialize_fn):
+                return serialize_fn(
+                    summary,
+                    preview_override=preview or title,
+                    store_id=store_id,
+                    section_map=section_map,
+                )
+            selection = dict(getattr(summary, "model_selection", {}) or {})
+            provider = str(selection.get("provider") or "").strip() or "openai"
+            cwd_val = str(
+                getattr(summary, "execution_cwd", "") or getattr(summary, "workspace_root", "") or ""
+            )
+            created_sec = _to_unix_sec(getattr(summary, "created_at", None))
+            updated_sec = _to_unix_sec(getattr(summary, "updated_at", None))
+            return {
+                "id": str(summary.id),
+                "name": title or None,
+                "preview": preview or title,
+                "archived": bool(getattr(summary, "archived", False)),
+                "createdAt": created_sec,
+                "updatedAt": updated_sec,
+                "cwd": cwd_val,
+                "modelProvider": provider,
+            }
+
         def _scan() -> list[dict[str, Any]]:
             matches: list[dict[str, Any]] = []
+            thread_sections = getattr(self.repository, "thread_sections", None)
+            section_map = (
+                thread_sections.thread_section_map()
+                if thread_sections is not None and callable(getattr(thread_sections, "thread_section_map", None))
+                else {}
+            )
             fts_search = getattr(self.repository, "search_threads_fts", None)
             if callable(fts_search):
                 hits = fts_search(search_term, archived=archived_filter)
@@ -263,25 +305,14 @@ class AppServerExtendedHandlersMixin:
                     title = str(getattr(summary, "title", "") or "")
                     preview = str(hit.get("preview") or getattr(summary, "summary", "") or title)
                     snippet = str(hit.get("snippet") or preview or title)
-                    selection = dict(getattr(summary, "model_selection", {}) or {})
-                    provider = str(selection.get("provider") or "").strip() or "openai"
-                    cwd_val = str(
-                        getattr(summary, "execution_cwd", "") or getattr(summary, "workspace_root", "") or ""
-                    )
-                    created_sec = _to_unix_sec(getattr(summary, "created_at", None))
-                    updated_sec = _to_unix_sec(getattr(summary, "updated_at", None))
                     matches.append(
                         {
-                            "thread": {
-                                "id": str(summary.id),
-                                "name": title or None,
-                                "preview": preview or title,
-                                "archived": bool(getattr(summary, "archived", False)),
-                                "createdAt": created_sec,
-                                "updatedAt": updated_sec,
-                                "cwd": cwd_val,
-                                "modelProvider": provider,
-                            },
+                            "thread": _build_search_thread(
+                                summary,
+                                title=title,
+                                preview=preview,
+                                section_map=section_map,
+                            ),
                             "snippet": snippet or preview or title,
                         }
                     )
@@ -315,25 +346,14 @@ class AppServerExtendedHandlersMixin:
                                         snippet = txt[lo:hi].replace("\n", " ").strip()
                                         break
                     if matched:
-                        selection = dict(getattr(summary, "model_selection", {}) or {})
-                        provider = str(selection.get("provider") or "").strip() or "openai"
-                        cwd_val = str(
-                            getattr(summary, "execution_cwd", "") or getattr(summary, "workspace_root", "") or ""
-                        )
-                        created_sec = _to_unix_sec(getattr(summary, "created_at", None))
-                        updated_sec = _to_unix_sec(getattr(summary, "updated_at", None))
                         matches.append(
                             {
-                                "thread": {
-                                    "id": str(summary.id),
-                                    "name": title or None,
-                                    "preview": preview or title,
-                                    "archived": bool(getattr(summary, "archived", False)),
-                                    "createdAt": created_sec,
-                                    "updatedAt": updated_sec,
-                                    "cwd": cwd_val,
-                                    "modelProvider": provider,
-                                },
+                                "thread": _build_search_thread(
+                                    summary,
+                                    title=title,
+                                    preview=preview,
+                                    section_map=section_map,
+                                ),
                                 "snippet": snippet or preview or title,
                             }
                         )
@@ -355,6 +375,12 @@ class AppServerExtendedHandlersMixin:
 
         all_matches = await to_thread_cancel_safe(_scan)
         page, next_cursor = _paginate_slice(all_matches, start=start, limit=limit)
+        # codex-rs app-server/src/request_processors/thread_processor.rs:3049-3054 &
+        # thread_enrichment.rs:14-90: overlay live status, settings, and sub-agent state
+        # on paginated thread/search results (matching thread/list:2921-2926).
+        enrich_fn = getattr(self, "_enrich_loaded_threads", None)
+        if callable(enrich_fn) and page:
+            enrich_fn([item["thread"] for item in page])
         backwards_cursor = str(max(0, start - limit)) if start > 0 else None
         return {"data": page, "nextCursor": next_cursor, "backwardsCursor": backwards_cursor}
 

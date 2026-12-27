@@ -4285,6 +4285,7 @@ async def run_thread_turn(
     llm_lease_count = 1
     llm_resources_released = False
     run_context: Any | None = None
+    thread_runtime: Any | None = None
     pending_user_entry: dict[str, Any] | None = None
     prompt_hook_manager = None
     interrupted_prewarm = False
@@ -8064,6 +8065,18 @@ async def run_thread_turn(
                             message_text_by_id.clear()
                         # bespoke_event_handling.rs:1059–1083 publishes status
                         # before the terminal error, unlike a retryable stream error.
+                        set_agent_status = getattr(service, "_set_thread_agent_status", None)
+                        if callable(set_agent_status):
+                            err_msg = (
+                                str(event_error.get("message") or "").strip()
+                                if isinstance(event_error, Mapping)
+                                else str(event_error or "").strip()
+                            )
+                            set_agent_status(
+                                thread_id,
+                                {"errored": err_msg} if err_msg else "errored",
+                                owner=thread_runtime,
+                            )
                         await _notify_thread_status({"type": "systemError"})
                     await _notify_turn("error", {
                         "threadId": thread_id,
@@ -8867,7 +8880,29 @@ async def run_thread_turn(
                     "completedAt": completed_at_sec,
                     "durationMs": turn_duration_ms,
                 }
+                set_mav = getattr(service, "_set_thread_multi_agent_version", None)
+                if callable(set_mav) and run_context is not None:
+                    rc_mav = getattr(run_context, "multi_agent_version", None)
+                    if isinstance(rc_mav, str) and rc_mav.strip():
+                        set_mav(thread_id, rc_mav, owner=thread_runtime, only_if_unset=True)
                 if active_turn.termination_reason != "deleted":
+                    set_agent_status = getattr(service, "_set_thread_agent_status", None)
+                    if callable(set_agent_status):
+                        if status == "failed":
+                            err_msg = (
+                                str(error_payload.get("message") or "").strip()
+                                if isinstance(error_payload, Mapping)
+                                else str(error_payload or "").strip()
+                            )
+                            set_agent_status(
+                                thread_id,
+                                {"errored": err_msg} if err_msg else "errored",
+                                owner=thread_runtime,
+                            )
+                        elif status == "interrupted":
+                            set_agent_status(thread_id, "interrupted", owner=thread_runtime)
+                        else:
+                            set_agent_status(thread_id, "completed", owner=thread_runtime)
                     await _notify_thread_status(
                         {"type": "systemError"} if status == "failed" else {"type": "idle"}
                     )
