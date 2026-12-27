@@ -2168,7 +2168,7 @@ it("uses row Actions menu with isolated saved-config testing, keyboard Escape la
     expect((screen.getByRole("textbox", { name: "接口地址" }) as HTMLInputElement).value).toBe("https://draft-oa.invalid/v1");
 
     // Cached hit must NOT be reported as connected; retry button is shown under active row.
-    await waitFor(() => expect(within(alphaRow).getByRole("status").textContent).toBe("连接失败"));
+    await waitFor(() => expect(within(alphaRow).getByRole("status").textContent).toBe("未成功"));
     const failureAlert = screen.getByRole("alert");
     expect(failureAlert.textContent).toContain("缓存");
 
@@ -2215,7 +2215,7 @@ it("uses row Actions menu with isolated saved-config testing, keyboard Escape la
     }));
     fireEvent.click(alphaMenuBtn);
     fireEvent.click(screen.getByRole("menuitem", { name: "测试连接" }));
-    await waitFor(() => expect(within(alphaRow).getByRole("status").textContent).toBe("连接失败"));
+    await waitFor(() => expect(within(alphaRow).getByRole("status").textContent).toBe("未成功"));
     const sanitizedAlert = screen.getByRole("alert");
     const statusTitle = within(alphaRow).getByRole("status").getAttribute("title") || "";
     const rowErrorToast = pushCalls[errorPushesBefore].message;
