@@ -4261,13 +4261,38 @@ class AppServerExtendedHandlersMixin:
             raise JsonRpcError(INVALID_PARAMS, "feedback/save params must be an object")
 
         raw_save_path = params.get("savePath")
-        if not isinstance(raw_save_path, str) or not raw_save_path.strip():
+        if not isinstance(raw_save_path, str):
+            raise JsonRpcError(INVALID_PARAMS, "savePath must be a string")
+        if not raw_save_path.strip():
             raise JsonRpcError(INVALID_REQUEST, "feedback savePath must be an absolute host path")
         save_path = Path(raw_save_path.strip())
         if not save_path.is_absolute():
             raise JsonRpcError(INVALID_REQUEST, "feedback savePath must be an absolute host path")
         if save_path.exists():
             raise JsonRpcError(INVALID_REQUEST, f"feedback savePath already exists: {save_path}")
+
+        raw_thread_id = params.get("threadId")
+        if raw_thread_id is not None:
+            if not isinstance(raw_thread_id, str):
+                raise JsonRpcError(INVALID_PARAMS, "threadId must be a string")
+            if not raw_thread_id.strip():
+                raise JsonRpcError(INVALID_REQUEST, "invalid thread id: threadId must not be empty")
+            thread_id = raw_thread_id.strip()
+        else:
+            thread_id = None
+
+        raw_include_logs = params.get("includeLogs", True)
+        if not isinstance(raw_include_logs, bool):
+            raise JsonRpcError(INVALID_PARAMS, "includeLogs must be a boolean")
+        include_logs = raw_include_logs
+
+        raw_tags = params.get("tags")
+        if raw_tags is not None and not isinstance(raw_tags, Mapping):
+            raise JsonRpcError(INVALID_PARAMS, "tags must be an object")
+
+        raw_extra_param = params.get("extraLogFiles")
+        if raw_extra_param is not None and not isinstance(raw_extra_param, list):
+            raise JsonRpcError(INVALID_PARAMS, "extraLogFiles must be an array")
 
         max_concurrent = 3
         inflight = int(getattr(self, "_feedback_save_inflight", 0) or 0)
@@ -4281,16 +4306,15 @@ class AppServerExtendedHandlersMixin:
             classification = str(params.get("classification") or "other").strip() or "other"
             raw_reason = params.get("reason")
             reason = str(raw_reason).strip() if isinstance(raw_reason, str) and raw_reason.strip() else None
-            raw_thread_id = params.get("threadId")
-            thread_id = str(raw_thread_id).strip() if isinstance(raw_thread_id, str) and raw_thread_id.strip() else None
-            include_logs = bool(params.get("includeLogs", True))
-            raw_tags = params.get("tags")
             tags: dict[str, str] = {}
             if isinstance(raw_tags, Mapping):
                 for key, val in raw_tags.items():
                     clean_k = str(key or "").strip()
                     if clean_k and val is not None:
                         tags[clean_k] = str(val)
+            # codex-rs feedback_processor.rs:412-415 strips reserved client-supplied prompt tags.
+            tags.pop("prompt_hash", None)
+            tags.pop("prompt_version", None)
 
             attachments: list[FeedbackAttachment | Path] = []
             workspace_root: Path | None = None
