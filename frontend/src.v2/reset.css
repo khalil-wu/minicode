@@ -42,18 +42,6 @@ select {
   50% { opacity: 1; transform: scale(1); }
 }
 
-/* Opacity and transform only: a blur filter re-rasterises the text on every
-   frame, which is exactly when a streaming turn is already busy. */
-@keyframes message-in {
-  from { opacity: 0; transform: translateY(5px); }
-  to { opacity: 1; transform: none; }
-}
-
-@keyframes slide-up {
-  from { opacity: 0; transform: translateY(6px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
 @keyframes fade-in {
   from { opacity: 0; }
   to { opacity: 1; }
@@ -68,28 +56,9 @@ select {
   to { opacity: 0; transform: translateY(-100%); }
 }
 
-@keyframes progress-indeterminate {
-  0% { transform: translateX(-100%); }
-  100% { transform: translateX(400%); }
-}
-
 @keyframes spin {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
-}
-
-/* 命名为 shimmer-slide：styles/animations.css 另有一个 background-position
-   版的 @keyframes shimmer（.panel-skeleton-shimmer 使用），
-   且加载顺序在其后。同名会让下面这条 42%-宽滑块实现被全局覆盖失效。 */
-@keyframes shimmer-slide {
-  0% { transform: translate3d(-120%, 0, 0); }
-  100% { transform: translate3d(220%, 0, 0); }
-}
-
-/* ── Message Animations ──────────────────────────────── */
-
-.tool-call-enter {
-  animation: slide-up var(--duration-slow) var(--easing-enter) both;
 }
 
 /* ── Toast Notifications ─────────────────────────────── */
@@ -101,42 +70,6 @@ select {
 .toast-exit { animation: toast-out var(--duration-base) ease both; pointer-events: none; }
 
 /* ── Progress & Loading ──────────────────────────────── */
-
-.progress-bar {
-  overflow: hidden;
-  border-radius: 2px;
-  background: var(--surface-soft);
-}
-
-.progress-bar::after {
-  content: '';
-  display: block;
-  width: 25%;
-  height: 100%;
-  background: var(--accent-primary);
-  border-radius: 2px;
-  animation: progress-indeterminate 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-}
-
-.skeleton {
-  position: relative;
-  overflow: hidden;
-  background: var(--surface-soft);
-  border-radius: var(--radius-sm);
-  contain: paint;
-}
-
-.skeleton::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  width: 42%;
-  border-radius: inherit;
-  background: linear-gradient(90deg, transparent, var(--surface-hover), transparent);
-  transform: translate3d(-120%, 0, 0);
-  will-change: transform;
-  animation: shimmer-slide 1.7s cubic-bezier(0.22, 0.68, 0.26, 1) infinite;
-}
 
 /* Breathing dot: 1.4s reads as "alive" where 2.4s read as stalled, and the
    sine-like easing keeps the loop seamless at both ends. */
