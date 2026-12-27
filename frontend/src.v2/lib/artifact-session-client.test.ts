@@ -2267,6 +2267,17 @@ describe("artifact-session-client rollback and whitespace parity", () => {
             C29: { value: null, formula: '=IF(TRUE,#DIV/0!&"x","ok")', computed: null, style: null },
             C30: { value: null, formula: '=IF(#DIV/0!&"x","a","b")', computed: null, style: null },
             C31: { value: null, formula: '=IF(FALSE,"ok",#DIV/0!&)', computed: null, style: null },
+            C32: { value: null, formula: '=SUM(#DIV/0!&"x", 2)', computed: null, style: null },
+            C33: { value: null, formula: '=SUM(1/0&"x", 2)', computed: null, style: null },
+            C34: { value: null, formula: '=SUM((#DIV/0!&"x"), 2)', computed: null, style: null },
+            C35: { value: null, formula: "=SUM(#DIV/0!+, 2)", computed: null, style: null },
+            C36: { value: null, formula: '=SUM(#DIV/0!&"x", 2+)', computed: null, style: null },
+            C37: { value: null, formula: '=ABS(#DIV/0!&"x")', computed: null, style: null },
+            C38: { value: null, formula: '=SUM(1+"x"&"y", 2)', computed: null, style: null },
+            C39: { value: null, formula: '=ROUND(#DIV/0!&"x", 2)', computed: null, style: null },
+            C40: { value: null, formula: '=SUM(2, #DIV/0!&"x")', computed: null, style: null },
+            C41: { value: null, formula: '=COUNT(#DIV/0!&"x", 2)', computed: null, style: null },
+            C42: { value: null, formula: '=SUM(Missing!A1&"x", 2)', computed: null, style: null },
           },
           charts: [],
           objects: [],
@@ -2327,5 +2338,16 @@ describe("artifact-session-client rollback and whitespace parity", () => {
     expect(cells.C29?.computed).toBe("#DIV/0!");
     expect(cells.C30?.computed).toBe("#DIV/0!");
     expect(cells.C31?.computed).toBe("#ERROR!");
+    expect(cells.C32?.computed).toBe("#DIV/0!");
+    expect(cells.C33?.computed).toBe("#DIV/0!");
+    expect(cells.C34?.computed).toBe("#DIV/0!");
+    expect(cells.C35?.computed).toBe("#ERROR!");
+    expect(cells.C36?.computed).toBe("#ERROR!");
+    expect(cells.C37?.computed).toBe("#DIV/0!");
+    expect(cells.C38?.computed).toBe("#VALUE!");
+    expect(cells.C39?.computed).toBe("#DIV/0!");
+    expect(cells.C40?.computed).toBe("#DIV/0!");
+    expect(cells.C41?.computed).toBe("#DIV/0!");
+    expect(cells.C42?.computed).toBe("#REF!");
   });
 });

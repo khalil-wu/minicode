@@ -134,6 +134,7 @@ import {
 } from "../protocol/workspace-latex";
 import { cancelInlinePrediction, hasNonEmptyEditorSelection, hasPendingInlinePrediction, registerInlinePredictionTabAcceptance, triggerInlinePrediction } from "./editorInlineCompletion";
 import { editorLanguages, guessEditorLanguage as guessLanguage, loadEditorLanguages } from "./editorLanguages";
+import { parseDelimitedTable } from "./file-viewer-extras";
 import {
   closeSecondaryGroup,
   focusEditorGroup,
@@ -435,48 +436,6 @@ const editorLanguageName = (language: string, tr: Translate, filePath?: string) 
     return tr("纯文本");
   }
   return editorLanguages.find(([id]) => id === language)?.[1] ?? language;
-};
-
-const parseDelimitedTable = (text: string, delimiter: "," | "\t"): string[][] => {
-  const rows: string[][] = [];
-  let row: string[] = [];
-  let cell = "";
-  let inQuotes = false;
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i];
-    if (inQuotes) {
-      if (ch === "\"") {
-        if (text[i + 1] === "\"") {
-          cell += "\"";
-          i += 1;
-        } else {
-          inQuotes = false;
-        }
-      } else {
-        cell += ch;
-      }
-      continue;
-    }
-    if (ch === "\"" && cell.length === 0) {
-      inQuotes = true;
-    } else if (ch === delimiter) {
-      row.push(cell);
-      cell = "";
-    } else if (ch === "\r" || ch === "\n") {
-      if (ch === "\r" && text[i + 1] === "\n") i += 1;
-      row.push(cell);
-      cell = "";
-      if (row.length > 1 || row[0] !== "") rows.push(row);
-      row = [];
-    } else {
-      cell += ch;
-    }
-  }
-  if (cell.length > 0 || row.length > 0) {
-    row.push(cell);
-    rows.push(row);
-  }
-  return rows;
 };
 
 const basename = (path: string) => path.split(/[/\\]/).filter(Boolean).pop() ?? path;
@@ -6401,12 +6360,12 @@ const DelimitedTablePreview = ({
 }) => {
   const isEn = locale === "en-US";
   const delimiter = kind === "tsv" ? "\t" : ",";
-  const rows = useMemo(() => parseDelimitedTable(content, delimiter), [content, delimiter]);
-  const header = rows[0] ?? [];
-  const bodyRows = rows.slice(1);
+  const table = useMemo(() => parseDelimitedTable(content, delimiter), [content, delimiter]);
+  const header = table.headers;
+  const bodyRows = table.rows;
   const columnCount = Math.max(header.length, ...bodyRows.map((row) => row.length), 0);
 
-  if (rows.length === 0 || columnCount === 0) {
+  if ((header.length === 0 && bodyRows.length === 0) || columnCount === 0) {
     return (
       <div
         data-testid="csv-table-preview"

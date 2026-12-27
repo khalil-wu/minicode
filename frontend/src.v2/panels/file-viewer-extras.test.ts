@@ -22,7 +22,7 @@ describe("parseDelimitedTable / parseDelimitedRecords parity", () => {
 
     const leading = "\nname,score\nBob,10\n";
     expect(parseDelimitedTable(leading)).toEqual({
-      headers: ["Column 1", "Column 2"],
+      headers: ["", ""],
       rows: [
         ["name", "score"],
         ["Bob", "10"],
@@ -30,10 +30,10 @@ describe("parseDelimitedTable / parseDelimitedRecords parity", () => {
     });
   });
 
-  it("preserves non-empty header whitespace verbatim and falls back to Column N only for empty header cells", () => {
+  it("preserves non-empty header whitespace verbatim and returns empty string for empty header cells", () => {
     const csv = '"  id  ",,  ,label\n1,a,b,c\n';
     expect(parseDelimitedTable(csv)).toEqual({
-      headers: ["  id  ", "Column 2", "  ", "label"],
+      headers: ["  id  ", "", "  ", "label"],
       rows: [["1", "a", "b", "c"]],
     });
   });
