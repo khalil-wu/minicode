@@ -2,7 +2,7 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Profiler } from "react";
+import { createRef, Profiler } from "react";
 
 const fsListTree = vi.fn();
 const fsSearchFiles = vi.fn();
@@ -32,6 +32,8 @@ import { applyTextScale, applyTheme } from "../stores/shared-helpers";
 import { __clearMentionFileCacheForTests } from "./mentionCache";
 import { pluginAssetResourceUrlWithToken } from "../protocol/api";
 import { rankComposerSuggestions } from "./composer-suggestion-match";
+import { LanguageProvider } from "../i18n";
+import { ComposerPermissionPicker } from "./ComposerPermissionPicker";
 
 describe("MenuOverlay mentions", () => {
   beforeEach(() => {
@@ -1049,5 +1051,120 @@ describe("composer native surfaces after the production stylesheet chain", () =>
 
     fireEvent.keyDown(document, { key: "Enter" });
     expect(onSelect).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["light", "dark"] as const)("aligns composer send button, warning token, 480px collapse, and popover item radii in %s", async theme => {
+    const style = await mountComposerApplicationStyles({ width: 760 });
+    paintComposerTheme(theme);
+    useAppStore.setState({
+      permissionMode: "bypass",
+      runtimeCapabilities: {
+        permission: { available_modes: ["confirm", "auto", "bypass"] },
+      } as never,
+    });
+    try {
+      const { unmount } = render(
+        <div id="root">
+          <div className="composer-container" style={{ width: 760 }}>
+            <FooterRow sendState="idle" onSend={vi.fn()} />
+          </div>
+        </div>,
+      );
+      const sendBtn = document.querySelector<HTMLButtonElement>(".composer-send-btn")!;
+      expect(getComputedStyle(sendBtn).width).toBe("28px");
+      expect(getComputedStyle(sendBtn).height).toBe("28px");
+      const permBtn = screen.getByRole("button", { name: "更改权限" });
+      expect(permBtn.getAttribute("data-warning")).toBe("true");
+      expect(getComputedStyle(permBtn).color).toBe("var(--color-text-warning)");
+      expect(getComputedStyle(document.documentElement).getPropertyValue("--color-text-warning").trim()).toBe(
+        theme === "dark" ? "#e25507" : "#923b0f",
+      );
+      unmount();
+
+      // At 480px, the icon-only collapse and compact 26px width apply together (no 461–480px gap).
+      style.remove();
+      const narrowStyle = await mountComposerApplicationStyles({ width: 475 });
+      try {
+        render(
+          <div id="root">
+            <div className="composer-container" style={{ width: 475 }}>
+              <FooterRow sendState="idle" onSend={vi.fn()} />
+            </div>
+          </div>,
+        );
+        const narrowPermBtn = screen.getByRole("button", { name: "更改权限" });
+        expect(getComputedStyle(narrowPermBtn).width).toBe("26px");
+        expect(getComputedStyle(narrowPermBtn).paddingLeft).toBe("0px");
+        expect(getComputedStyle(narrowPermBtn).gap).toBe("0px");
+        const label = narrowPermBtn.querySelector(".composer-control-label")!;
+        expect(getComputedStyle(label).display).toBe("none");
+      } finally {
+        narrowStyle.remove();
+      }
+    } finally {
+      style.remove();
+    }
+  });
+
+  it("renders verbatim upstream en-US permission descriptions, hover rule, and warning token without stale hex", async () => {
+    const style = await mountComposerApplicationStyles({ width: 760 });
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const composerCss = readFileSync(resolve(process.cwd(), "src.v2/composer/composer.css"), "utf8");
+    expect(composerCss).toContain(".composer-permission-heading button:hover { color: var(--codex-text-foreground-tertiary, var(--text-secondary)); }");
+    expect(composerCss).not.toContain("#c25525");
+    expect(composerCss).not.toContain("#fb923c");
+    try {
+      const refEl = createRef<HTMLDivElement>();
+      render(
+        <LanguageProvider locale="en-US">
+          <div id="root">
+            <div className="composer-container" style={{ width: 760 }}>
+              <ComposerPermissionPicker
+                refEl={refEl}
+                open
+                setOpen={vi.fn()}
+                mode="confirm"
+                availableModes={["confirm", "auto", "bypass"]}
+                showFullAccess
+                onSelect={vi.fn()}
+              />
+            </div>
+          </div>
+        </LanguageProvider>,
+      );
+      const menu = screen.getByRole("listbox", { name: "Change permissions" });
+      expect(menu.textContent).toContain("Always ask to edit external files and use the internet");
+      expect(menu.textContent).toContain("Only ask for actions detected as potentially unsafe");
+      expect(menu.textContent).toContain("Unrestricted access to the internet and any file on your computer");
+      cleanup();
+
+      // Also verify Escape dismissal and focus restoration via FooterRow in en-US.
+      useAppStore.setState({
+        permissionMode: "confirm",
+        runtimeCapabilities: {
+          permission: { available_modes: ["confirm", "auto", "bypass"] },
+        } as never,
+      });
+      render(
+        <LanguageProvider locale="en-US">
+          <div id="root">
+            <div className="composer-container" style={{ width: 760 }}>
+              <FooterRow sendState="idle" onSend={vi.fn()} />
+            </div>
+          </div>
+        </LanguageProvider>,
+      );
+      const trigger = screen.getByRole("button", { name: "Change permissions" });
+      fireEvent.click(trigger);
+      const footerMenu = screen.getByRole("listbox", { name: "Change permissions" });
+      expect(footerMenu.textContent).toContain("Always ask to edit external files and use the internet");
+      expect(footerMenu.textContent).toContain("Only ask for actions detected as potentially unsafe");
+      fireEvent.keyDown(footerMenu, { key: "Escape" });
+      expect(screen.queryByRole("listbox", { name: "Change permissions" })).toBeNull();
+      await waitFor(() => expect(document.activeElement).toBe(trigger));
+    } finally {
+      style.remove();
+    }
   });
 });

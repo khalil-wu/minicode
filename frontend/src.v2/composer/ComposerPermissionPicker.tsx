@@ -26,7 +26,7 @@ const PERMISSION_MODES: ReadonlyArray<{
     labelEn: "Ask for approval",
     icon: <PromptSourceIcon icon="approval-hand" size={18} />,
     descZh: "编辑外部文件和使用互联网时始终询问",
-    descEn: "Always ask when editing external files or using the internet",
+    descEn: "Always ask to edit external files and use the internet",
   },
   {
     id: "auto",
@@ -34,7 +34,7 @@ const PERMISSION_MODES: ReadonlyArray<{
     labelEn: "Approve for me",
     icon: <Smile size={18} />,
     descZh: "仅对检测到的风险操作请求批准",
-    descEn: "Only ask for approval on detected risky actions",
+    descEn: "Only ask for actions detected as potentially unsafe",
   },
   {
     id: "bypass",
