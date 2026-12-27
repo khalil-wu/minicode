@@ -1,6 +1,6 @@
 Upstream Attribution Notice — visualize bundled plugin
 
-The following six files in this directory were ported verbatim from the
+The following fifteen files in this directory were ported verbatim from the
 upstream OpenAI Codex / ChatGPT desktop bundled `visualize` plugin
 (version 1.1.1, author: OpenAI, license: Proprietary; source path:
 `/Applications/ChatGPT.app/Contents/Resources/plugins/openai-bundled/plugins/visualize/`),
@@ -9,9 +9,22 @@ which omits per-file copyright headers and a root NOTICE file:
 - assets/dashboard-annotations.js
 - assets/dashboard-layout.js
 - assets/dashboard-source-actions.js
+- assets/tweak.js
 - skills/visualize/assets/dashboard-sources.js
+- skills/visualize/scripts/acorn.LICENSE.txt
+- skills/visualize/scripts/acorn.mjs
+- skills/visualize/scripts/chart_check.NOTICES.txt
+- skills/visualize/scripts/chart_check.mjs
 - skills/visualize/scripts/chart_structure.py
+- skills/visualize/scripts/check.mjs
 - skills/visualize/scripts/connector_mocks.py
+- skills/visualize/scripts/dashboard_check.py
+- skills/visualize/scripts/render.py
+- skills/visualize/scripts/save.py
+
+Third-party license notices bundled by upstream are preserved verbatim in
+`skills/visualize/scripts/acorn.LICENSE.txt` and
+`skills/visualize/scripts/chart_check.NOTICES.txt`.
 
 Note: MiniCode-specific manifest and agent metadata files
 (`.minicode-plugin/plugin.json` and `skills/visualize/agents/minicode.yaml`)
