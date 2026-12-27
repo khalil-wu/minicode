@@ -83,7 +83,7 @@ describe("ToastContainer", () => {
 
     render(<ToastContainer />);
     act(() => {
-      pushToast("已恢复任务：审计对话", "success", undefined, { id: "unarchive-thread-audit", label: "查看", onClick });
+      pushToast("聊天已取消归档", "success", undefined, { id: "unarchive-thread-audit", label: "查看", onClick });
     });
 
     act(() => vi.advanceTimersByTime(1000));
@@ -116,7 +116,7 @@ describe("ToastContainer", () => {
     expect(screen.getByRole("status").className).toContain("toast-exit");
 
     act(() => vi.advanceTimersByTime(200));
-    expect(screen.queryByText("已恢复任务：审计对话")).toBeNull();
+    expect(screen.queryByText("聊天已取消归档")).toBeNull();
   });
 
   it("grants a toast created while document is hidden its full duration once visible", () => {

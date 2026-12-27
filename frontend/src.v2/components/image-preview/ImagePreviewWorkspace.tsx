@@ -12,6 +12,7 @@ import {
 } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { useEscapeKey, useFocusTrap } from "../../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../../hooks/useWorkbenchFocusGuard";
 import { useImagePreviewI18n } from "./image-preview-i18n";
 import {
   imagePreviewAllowsKeyboardNavigation,
@@ -250,6 +251,7 @@ export function ImagePreviewWorkspace({
   }, [comments.length, discardCommentsNow]);
 
   const commentDiscardDialogRef = useFocusTrap(confirmingDiscardComments);
+  useWorkbenchFocusGuard(confirmingDiscardComments);
   useEscapeKey(
     useCallback(() => setConfirmingDiscardComments(false), []),
     confirmingDiscardComments,

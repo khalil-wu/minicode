@@ -11,7 +11,7 @@ import { VisualizationThreadFramesHost } from "./VisualizationThreadFramesHost";
 import { visualizationThreadStatus } from "./visualization-production-owner";
 import type { resolveOrdinaryVisualizationAppearance } from "./visualization-appearance-owner";
 import { nativeVisualizationLabelsForLocale } from "./visualization-labels";
-import type { VisualizationDesktopService, VisualizationFrameOptions } from "./visualization-controller";
+import type { VisualizationDashboardOptions, VisualizationDesktopService, VisualizationFrameOptions } from "./visualization-controller";
 import type { OrdinaryVisualizationPresentation, VisualizationExternalLinkDialogBinding, VisualizationWindowChrome } from "./visualization-presentation";
 import type { NativeVisualizationAppearance } from "./visualization-theme";
 import type { VisualizationSandboxPrewarm } from "./visualization-prewarm";
@@ -73,7 +73,13 @@ export interface OrdinaryVisualizationRuntime {
   securityViolation: VisualizationFrameOptions["securityViolation"];
 }
 
-type SurfaceOwner = { id: string; threadId: string | null; active: boolean; readOnly: boolean };
+type SurfaceOwner = {
+  id: string;
+  threadId: string | null;
+  active: boolean;
+  readOnly: boolean;
+  dashboard?: VisualizationDashboardOptions;
+};
 const RuntimeContext = createContext<OrdinaryVisualizationRuntime | null>(null);
 const SurfaceContext = createContext<SurfaceOwner | null>(null);
 const diagnostic: VisualizationFrameOptions["diagnostic"] = (operation, error) => console.error(operation, error);
@@ -232,14 +238,22 @@ export function OrdinaryVisualizationProvider({ active = true, children }: { act
 }
 
 /** Main, side and child transcripts publish their actual visibility and route. */
-export function OrdinaryVisualizationSurface({ id, threadId, active, readOnly = false, children }: {
-  id: string; threadId: string | null; active: boolean; readOnly?: boolean; children: ReactNode;
+export function OrdinaryVisualizationSurface({ id, threadId, active, readOnly = false, dashboard, children }: {
+  id: string; threadId: string | null; active: boolean; readOnly?: boolean;
+  dashboard?: VisualizationDashboardOptions; children: ReactNode;
 }) {
   const services = useContext(RuntimeContext);
   const parent = useContext(SurfaceContext);
   const visible = active && (services?.active ?? false) && (parent?.active ?? true);
   const readonly = readOnly || (parent?.readOnly ?? false);
-  const value = useMemo(() => ({ id, threadId, active: visible, readOnly: readonly }), [id, threadId, visible, readonly]);
+  const mergedDashboard = useMemo(() => {
+    if (!parent?.dashboard) return dashboard;
+    if (!dashboard) return parent.dashboard;
+    return { ...parent.dashboard, ...dashboard };
+  }, [parent?.dashboard, dashboard]);
+  const value = useMemo(() => ({ id, threadId, active: visible, readOnly: readonly,
+    ...(mergedDashboard !== undefined ? { dashboard: mergedDashboard } : {}) }),
+  [id, threadId, visible, readonly, mergedDashboard]);
   useLayoutEffect(() => services?.registry.bindSurfaceThread(id, visible ? threadId : null),
     [services?.registry, id, threadId, visible]);
   return <SurfaceContext.Provider value={value}>{children}</SurfaceContext.Provider>;

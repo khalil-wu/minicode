@@ -69,7 +69,7 @@ const ThreadSummary = ({ pane }: { pane: HTMLDivElement }) => {
 };
 
 export const ChatPane = memo(function ChatPane({ active = true }: { active?: boolean }) {
-  const { t: tr, locale } = useI18n();
+  const { t: tr, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   const panelVisible = usePanelVisible();
   const [showSearch, setShowSearch] = useState(false);
@@ -196,21 +196,19 @@ export const ChatPane = memo(function ChatPane({ active = true }: { active?: boo
       }
       closeArchivedConversationPreview();
       useAppStore.getState().requestConversationSwitch(archivedPreview.id);
-      pushToast(tr("已恢复任务：{v0}", { v0: archivedPreview.title || tr("未命名任务") }), "success");
+      pushToast(formatMessage({ id: "settings.dataControls.archivedChats.unarchiveSuccessPlain", defaultMessage: "Unarchived chat" }), "success");
     } catch (reason) {
       pushToast(tr("恢复任务失败：{v0}", { v0: reason instanceof Error ? reason.message : String(reason) }), "error");
     } finally {
       setUnarchivingPreview(false);
     }
-  }, [archivedPreview, unarchivingPreview, deletingPreview, tr]);
+  }, [archivedPreview, unarchivingPreview, deletingPreview, tr, formatMessage]);
 
   const handleDeletePreview = useCallback(async () => {
     if (!archivedPreview || unarchivingPreview || deletingPreview) return;
     const confirmed = await showConfirm({
-      title: tr("删除已归档聊天？"),
-      message: isEn
-        ? "This permanently deletes this archived chat and any attached side chats."
-        : `${tr("这会永久删除此已归档聊天。")} 同时会永久删除关联的${tr("侧边聊天")}。`,
+      title: tr("删除已归档的聊天？"),
+      message: tr("此操作将永久删除该已归档聊天及其关联的侧边聊天"),
       confirmLabel: tr("删除"),
       danger: true,
     });
@@ -231,7 +229,7 @@ export const ChatPane = memo(function ChatPane({ active = true }: { active?: boo
     } finally {
       setDeletingPreview(false);
     }
-  }, [archivedPreview, unarchivingPreview, deletingPreview, tr, isEn]);
+  }, [archivedPreview, unarchivingPreview, deletingPreview, tr]);
 
   const handleCloseSearch = useCallback(() => {
     messageListRef.current?.captureSearchCloseAnchor();
@@ -514,7 +512,7 @@ export const ChatPane = memo(function ChatPane({ active = true }: { active?: boo
               <div
                 className="chat-archived-readonly-banner"
                 role="region"
-                aria-label={isEn ? "Archived chat" : "已归档聊天"}
+                aria-label={tr("已归档的聊天")}
                 data-testid="archived-conversation-readonly-banner"
               >
                 <div className="chat-archived-readonly-copy">
@@ -554,7 +552,7 @@ export const ChatPane = memo(function ChatPane({ active = true }: { active?: boo
                     disabled={unarchivingPreview || deletingPreview}
                     onClick={() => void handleUnarchivePreview()}
                   >
-                    <span>{unarchivingPreview ? tr("恢复中…") : tr("取消归档")}</span>
+                    <span>{unarchivingPreview ? tr("正在取消聊天归档…") : tr("取消归档")}</span>
                   </button>
                 </div>
               </div>

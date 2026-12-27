@@ -9433,20 +9433,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     )
 
             # 5. Close MCP App invocations/admissions before mutating durable persistence.
-            mcp_runtimes: list[Any] = []
-            for candidate in (
-                self._mcp_apps,
-                getattr(getattr(_state, "bootstrap", None), "mcp_apps", None),
-            ):
-                if candidate is not None and candidate not in mcp_runtimes:
-                    mcp_runtimes.append(candidate)
-            if ws_manager is not None:
-                ctx = ws_manager.execution_contexts.context_for(tid)
-                if ctx is not None and ctx.thread_runtime.store_identity == store_id:
-                    runtime_candidate = getattr(ctx.thread_runtime, "mcp_app_runtime", None)
-                    if runtime_candidate is not None and runtime_candidate not in mcp_runtimes:
-                        mcp_runtimes.append(runtime_candidate)
-            for app_runtime in mcp_runtimes:
+            for app_runtime in self._collect_mcp_app_runtimes(tid, store_id=store_id, ws_manager=ws_manager):
                 remaining = max(0.05, deadline - time.monotonic())
                 try:
                     await app_runtime.close_conversation(store_id, tid, timeout=remaining)
@@ -9462,7 +9449,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             ):
                 remaining = max(0.05, deadline - time.monotonic())
                 try:
-                    await await_with_deadline(
+                    bg_ok = await await_with_deadline(
                         self._background_manager.destroy_for_conversation(tid),
                         timeout=remaining,
                         label=f"background shell cleanup for thread/{operation} {tid}",
@@ -9472,6 +9459,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
                         INTERNAL_ERROR,
                         f"Background commands could not be stopped before thread/{operation}: {exc}",
                     ) from exc
+                if not bg_ok:
+                    raise JsonRpcError(
+                        INTERNAL_ERROR,
+                        f"Background commands did not stop before thread/{operation}; thread was kept intact.",
+                    )
                 for cid in [
                     key
                     for key, entry in list(self._command_executions.items())
@@ -9695,6 +9687,24 @@ class AppServerService(AppServerExtendedHandlersMixin):
             frontier = next_frontier
         return subtree
 
+    def _collect_mcp_app_runtimes(self, tid: str, *, store_id: str, ws_manager: Any) -> list[Any]:
+        from backend.api import _state
+
+        mcp_runtimes: list[Any] = []
+        for candidate in (
+            self._mcp_apps,
+            getattr(getattr(_state, "bootstrap", None), "mcp_apps", None),
+        ):
+            if candidate is not None and candidate not in mcp_runtimes:
+                mcp_runtimes.append(candidate)
+        if ws_manager is not None:
+            ctx = ws_manager.execution_contexts.context_for(tid)
+            if ctx is not None and ctx.thread_runtime.store_identity == store_id:
+                runtime_candidate = getattr(ctx.thread_runtime, "mcp_app_runtime", None)
+                if runtime_candidate is not None and runtime_candidate not in mcp_runtimes:
+                    mcp_runtimes.append(runtime_candidate)
+        return mcp_runtimes
+
     async def _teardown_archived_thread(self, tid: str, *, store_id: str, ws_manager: Any) -> None:
         self._loaded_threads.pop(tid, None)
         self._unsubscribe_thread(tid)
@@ -9807,12 +9817,36 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 ):
                     logger.warning("scheduled work did not stop for spawned descendant %s during archive", desc_id)
                     return False
-            desc_claim = conversation_query_guards().try_start(
-                desc_id, owner_id=f"app-server:archive:{uuid.uuid4().hex}"
-            )
-            if desc_claim is None:
-                logger.warning("query guard busy for spawned descendant %s during archive", desc_id)
-                return False
+            # Acquire the conversation query guard with bounded retry matching root archive.
+            guards = conversation_query_guards()
+            owner_id = f"app-server:archive:{uuid.uuid4().hex}"
+            while True:
+                desc_claim = guards.try_start(desc_id, owner_id=owner_id)
+                if desc_claim is not None:
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    logger.warning("query guard busy for spawned descendant %s during archive", desc_id)
+                    return False
+                await asyncio.sleep(min(0.01, remaining))
+            # Best-effort MCP App close matching root archive before committing persistence.
+            for app_runtime in self._collect_mcp_app_runtimes(desc_id, store_id=store_id, ws_manager=ws_manager):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    logger.warning(
+                        "deadline exceeded closing MCP Apps for spawned descendant %s during archive",
+                        desc_id,
+                    )
+                    return False
+                try:
+                    await app_runtime.close_conversation(store_id, desc_id, timeout=remaining)
+                except Exception as exc:
+                    logger.warning(
+                        "failed closing MCP Apps for spawned descendant %s during archive: %s",
+                        desc_id,
+                        exc,
+                    )
+                    return False
             if self._background_manager is not None and callable(
                 getattr(self._background_manager, "destroy_for_conversation", None)
             ):

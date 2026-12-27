@@ -82,6 +82,7 @@ import { computeFitZoomPercent, computeZoomRamp, pinchPoints, wheelZoomPoint, ty
 import { registerImagePreviewZoomHandler, retainImagePreviewContext, type ImagePreviewZoomCommand } from "../../lib/image-preview-zoom";
 import { ImageViewDialog } from "../../components/image-preview/ImageViewDialog";
 import { useFocusTrap, useEscapeKey } from "../../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../../hooks/useWorkbenchFocusGuard";
 import { Tip } from "../../components/Tooltip";
 import "../../components/image-preview/image-view-dialog.css";
 import { withoutCodeCommentDirectives } from "../../lib/code-comment";
@@ -1901,6 +1902,7 @@ function MermaidPreview({ svg, triggerRef, onClose, onDownload }: {
   const { t, locale } = useI18n();
   const layout = useImageViewWindowLayout();
   const dialogRef = useFocusTrap(true, triggerRef);
+  useWorkbenchFocusGuard(true);
   const contentRef = useRef<HTMLDivElement>(null);
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
   const [viewportSize, setViewportSize] = useState<ImageDimensions | null>(null);
@@ -2897,6 +2899,7 @@ const MarkdownImageConsent = ({ host, src, onClose, onConfirm, trigger }: {
   const { t } = useI18n();
   const titleId = useId(), descriptionId = useId();
   const dialog = useFocusTrap(true, trigger);
+  useWorkbenchFocusGuard(true);
   useEscapeKey(onClose, true, dialog);
   return createPortal(<div className="md-image-consent-backdrop" onPointerDown={event => {
     if (event.target === event.currentTarget) onClose();
@@ -3533,6 +3536,7 @@ function MarkdownTablePreview({ children, triggerRef, onClose }: {
   const labels = useMarkdownTableLabels();
   const layout = useImageViewWindowLayout();
   const dialogRef = useFocusTrap(true, triggerRef);
+  useWorkbenchFocusGuard(true);
   const rawId = useId();
   const previewContext = useMemo(() => ({
     idPrefix: `md-table-preview-${rawId.replace(/[^a-zA-Z0-9_-]/g, "")}`,

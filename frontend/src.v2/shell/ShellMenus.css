@@ -11,6 +11,17 @@
   corner-shape: var(--codex-corner-shape);
   -webkit-font-smoothing: antialiased;
 }
+/* webview.asar v26.1218.51550: a22ebfba2edf.css@70554 switches --menu-stroke to inset in dark mode.
+   Apply box-shadow directly on .mc-rail-explore-menu so it overrides ui-polish.css (.context-menu-surface). */
+:where([data-theme="dark"]) .context-menu-surface:is(.mc-rail-explore-menu, .mc-native-profile-menu, .mc-native-profile-help-menu)[role="menu"] {
+  --menu-shadow: inset 0 0 0 .5px var(--codex-border-default), 0 8px 16px -4px #0000001f;
+}
+.context-menu-surface.mc-rail-explore-menu[role="menu"] {
+  box-shadow: 0 0 0 .5px var(--codex-border-default), 0 8px 16px -4px #0000001f;
+}
+:where([data-theme="dark"]) .context-menu-surface.mc-rail-explore-menu[role="menu"] {
+  box-shadow: inset 0 0 0 .5px var(--codex-border-default), 0 8px 16px -4px #0000001f;
+}
 .context-menu-surface:is(.mc-rail-explore-menu, .mc-native-profile-menu, .mc-native-profile-help-menu)[role="menu"] .mc-menu-item {
   border-radius: var(--radius-xl);
   corner-shape: var(--codex-corner-shape);

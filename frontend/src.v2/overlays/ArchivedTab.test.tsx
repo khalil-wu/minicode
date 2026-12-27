@@ -254,13 +254,23 @@ it("keeps a detached chat projectless in its row and body-search request", async
 
 it("requires confirmation for single, project and global archive deletion", async () => {
   render(<ArchivedTab />);
+  expect(screen.getByRole("region", { name: "已归档的聊天" })).toBeTruthy();
   fireEvent.click(screen.getAllByRole("button", { name: "删除 检查项目" })[0]);
-  await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ title: "删除已归档的聊天？" })));
+  await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
+    title: "删除已归档的聊天？",
+    message: "此操作将永久删除该已归档聊天及其关联的侧边聊天",
+  })));
   fireEvent.click(within(screen.getByRole("region", { name: "alpha" })).getByRole("button", { name: "项目操作" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "删除项目中的全部聊天" }));
-  await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ title: "删除项目内所有已归档聊天？" })));
+  await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
+    title: "要删除 1 个本地聊天 吗？",
+    message: "此操作将永久删除所选电脑上此项目中的 1 个已归档的本地聊天及其附带的所有侧边聊天",
+  })));
   fireEvent.click(screen.getByRole("button", { name: "全部删除" }));
-  await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ title: "删除所有已归档本地聊天？" })));
+  await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
+    title: "删除所有已归档本地聊天？",
+    message: "此操作会永久删除所选电脑上所有本地已归档的聊天及其关联的所有侧边聊天。",
+  })));
   expect(deleteCommand).not.toHaveBeenCalled();
 });
 
@@ -276,7 +286,7 @@ it("deletes the full confirmed project independently of text filtering and stops
   fireEvent.click(within(screen.getByRole("region", { name: "alpha" })).getByRole("button", { name: "项目操作" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "删除项目中的全部聊天" }));
   await waitFor(() => expect(deleteCommand).toHaveBeenCalledTimes(1));
-  expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ message: "这会永久删除此项目中的 2 个本地已归档聊天。 同时会永久删除关联的侧边聊天。" }));
+  expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ message: "此操作将永久删除所选电脑上此项目中的 2 个已归档的本地聊天及其附带的所有侧边聊天" }));
   expect(deleteCommand).toHaveBeenCalledWith({ type: "conversation.delete", conversation_id: "archive-A", cleanup_worktree: false, require_archived: true });
   expect(useAppStore.getState().conversations).toHaveLength(4);
 });
@@ -299,7 +309,7 @@ it("filters out remote and ssh archives when type is set to local and includes s
   fireEvent.click(screen.getByRole("button", { name: "删除 Local task" }));
   await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
     title: "删除已归档的聊天？",
-    message: "这会永久删除此已归档聊天。 同时会永久删除关联的侧边聊天。",
+    message: "此操作将永久删除该已归档聊天及其关联的侧边聊天",
   })));
 });
 
@@ -347,8 +357,8 @@ it("loads the full archived directory when bulk-deleting a search-only project w
     fireEvent.click(within(screen.getByRole("region", { name: "beta" })).getByRole("button", { name: "项目操作" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "删除项目中的全部聊天" }));
     await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
-      title: "删除项目内所有已归档聊天？",
-      message: "这会永久删除此项目中的 2 个本地已归档聊天。 同时会永久删除关联的侧边聊天。",
+      title: "要删除 2 个本地聊天 吗？",
+      message: "此操作将永久删除所选电脑上此项目中的 2 个已归档的本地聊天及其附带的所有侧边聊天",
     })));
     expect(toast).not.toHaveBeenCalled();
     expect(deleteCommand).not.toHaveBeenCalled();

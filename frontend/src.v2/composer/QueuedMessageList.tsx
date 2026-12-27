@@ -23,6 +23,7 @@ import { openNewSideChat } from "../chat/openSideChat";
 import { isDesktop } from "../desktop/runtime";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 const NO_MESSAGES: ChatMessage[] = [];
 const STEER_TIP_DISMISSED_KEY = "minicode.composer.followUpSteerTipDismissed";
 const STEER_TIP_SEEN_KEY = "minicode.composer.firstSteerTriggered";
@@ -564,6 +565,7 @@ function QueuedMessagePreviewModal({
 }) {
   const { t: tr } = useI18n();
   const dialogRef = useFocusTrap(true);
+  useWorkbenchFocusGuard(true);
   useEscapeKey(onClose, true, dialogRef);
   return createPortal(
     <div className="mc-dialog-backdrop" onClick={onClose}>

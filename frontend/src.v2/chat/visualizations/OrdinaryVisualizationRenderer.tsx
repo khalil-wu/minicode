@@ -53,7 +53,12 @@ export function OrdinaryVisualizationRenderer({ path, instanceKey, surfaceId, is
   [owner, surfaceId, retentionKey, fragment, read, stateIdentity?.hostId, stateIdentity?.threadId, stateIdentity?.path,
     file, source.error, query.retry, presentation, isWide, appearance.theme, styleVariables, options.isActive, options.isStreaming,
     options.allowInteractions, options.locale, options.windowZoom, options.loadingHeight, options.desktop, options.prewarm, options.sender,
-    options.openExternal, options.download, options.securityViolation, options.diagnostic, options.onClick, options.onHover]);
+    options.openExternal, options.download, options.securityViolation, options.diagnostic, options.onClick, options.onHover,
+    options.dashboardDocumentState, options.dashboardBindings, options.dashboardSources, options.dashboardVersionQueries,
+    options.consumeDashboardEditGesture, options.copyDashboardChart, options.notifyImageCopied,
+    options.loadDashboardTextAssets, options.onDashboardTextEdits, options.loadDashboardSourcesAsset,
+    options.onDashboardSourcesGuestAction, options.onDashboardLayoutChange, options.onDashboardTabLabels,
+    options.onDashboardSourceInspection, options.onDashboardView, options.onDashboardPainted, options.waitForDashboardPaint]);
   if (source.loading && read == null) return <div className={blockClass(isWide)} style={presentation.chromeVariables as CSSProperties}
     data-wide-markdown-block={isWide ? "true" : undefined} data-wide-markdown-block-kind={isWide ? "visualization" : undefined}>
     <VisualizationLoading height={options.loadingHeight} variant="inline" theme={appearance.theme} labels={presentation.labels} />

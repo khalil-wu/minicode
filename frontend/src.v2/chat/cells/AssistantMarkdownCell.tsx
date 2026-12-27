@@ -6,6 +6,7 @@ import { createPortal } from "react-dom";
 import type React from "react";
 import type { AssistantMarkdownCellState, AssistantReplyAttachment, HookOutputKind, HookRunOutcome, TurnHookDiagnosticEntry } from "./cellTypes";
 import { useFocusTrap } from "../../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../../hooks/useWorkbenchFocusGuard";
 import type { ArtifactPreview, ProgressContentBlock } from "../../stores/types";
 import { MarkdownRenderer, projectStandaloneFileResources } from "../messages/MarkdownRenderer";
 import { citationUrl } from "../citationProjection";
@@ -761,6 +762,7 @@ function HookStatsDialogContent({
 }) {
   const titleId = useId();
   const dialogRef = useFocusTrap(true);
+  useWorkbenchFocusGuard(true);
   const [expandedIndices, setExpandedIndices] = useState<Set<number>>(() => new Set(hooks.length > 0 ? [0] : []));
 
   useEffect(() => {

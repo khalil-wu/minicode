@@ -4,7 +4,7 @@ import { X } from "../../lib/codex-source-icons";
 import { AlertTriangle, Check, Copy, Download, Image as ImageIcon } from "../../lib/icons";
 import { copyText } from "../../lib/clipboard";
 import { pushToast } from "../../overlays/ToastContainer";
-import { VisualizationFrameController, type VisualizationFrameOptions } from "./visualization-controller";
+import { VisualizationFrameController, type VisualizationDashboardOptions, type VisualizationFrameOptions } from "./visualization-controller";
 import { VisualizationConfirmationController } from "./visualization-confirmation";
 import { placeVisualizationFullscreen } from "./visualization-fullscreen";
 import type { OrdinaryVisualizationFrameRecord, OrdinaryVisualizationRegistry } from "./visualization-registry";
@@ -66,28 +66,44 @@ export function canReloadVisualizationFailure(failure: unknown) {
     || (failure as Error).name === "TimeoutError";
 }
 
-/** EvBl's unavailable/loaded key keeps document replacement separate from anchor moves. */
-export function OrdinaryVisualizationFrame({ record, registry, isActive }: {
-  record: OrdinaryVisualizationFrameRecord; registry: OrdinaryVisualizationRegistry; isActive: boolean;
-}) {
-  return record.fragment === null ? <UnavailableVisualizationFrame record={record} isActive={isActive} />
-    : <LoadedVisualizationFrame record={record} registry={registry} isActive={isActive} />;
+function mergeDashboardOptions(
+  dashboard?: VisualizationDashboardOptions,
+): VisualizationDashboardOptions {
+  if (!dashboard) return {};
+  const merged: VisualizationDashboardOptions = {};
+  for (const [key, value] of Object.entries(dashboard) as [keyof VisualizationDashboardOptions, unknown][]) {
+    if (value !== undefined) (merged as Record<string, unknown>)[key] = value;
+  }
+  return merged;
 }
 
-function LoadedVisualizationFrame({ record, registry, isActive }: {
+/** EvBl's unavailable/loaded key keeps document replacement separate from anchor moves. */
+export function OrdinaryVisualizationFrame({ record, registry, isActive, dashboard }: {
   record: OrdinaryVisualizationFrameRecord; registry: OrdinaryVisualizationRegistry; isActive: boolean;
+  dashboard?: VisualizationDashboardOptions;
+}) {
+  return record.fragment === null ? <UnavailableVisualizationFrame record={record} isActive={isActive} />
+    : <LoadedVisualizationFrame record={record} registry={registry} isActive={isActive} dashboard={dashboard} />;
+}
+
+function LoadedVisualizationFrame({ record, registry, isActive, dashboard }: {
+  record: OrdinaryVisualizationFrameRecord; registry: OrdinaryVisualizationRegistry; isActive: boolean;
+  dashboard?: VisualizationDashboardOptions;
 }) {
   const outer = useRef<HTMLDivElement>(null);
   const [controller, setController] = useState<VisualizationFrameController | null>(null);
   const latest = useRef(record);
+  const latestDashboard = useRef(dashboard);
   const active = useRef(isActive);
   useLayoutEffect(() => { latest.current = record; }, [record]);
+  useLayoutEffect(() => { latestDashboard.current = dashboard; }, [dashboard]);
   useLayoutEffect(() => { active.current = isActive; return () => { active.current = false; }; }, [isActive]);
   useLayoutEffect(() => {
     const current = latest.current;
     const cached = registry.getHeight(current.heightCacheKey);
     const same = cached?.fragmentData.deref()?.contents === current.fragment;
-    const instance = new VisualizationFrameController({ ...current, fragment: current.fragment!,
+    const instance = new VisualizationFrameController({ ...current, ...mergeDashboardOptions(latestDashboard.current),
+      fragment: current.fragment!,
       stateIdentity: current.stateIdentity!, isActive: active.current,
       onInlineHeightCached: (height, width) => registry.setHeight(current.sandboxId, current.fragmentData!, height, width) },
     current.sandboxId, same && cached !== null ? { fragment: current.fragment!, height: cached.height, width: cached.width } : undefined);
@@ -99,13 +115,14 @@ function LoadedVisualizationFrame({ record, registry, isActive }: {
   return <div ref={outer} className="mc-visualization-frame" style={{ ...record.presentation.chromeVariables,
     height: (record.loadingHeight ?? visualizationLoadingHeight) + visualizationPaintGutter } as CSSProperties}>
     {controller !== null ? <MountedVisualizationFrame record={record} registry={registry} isActive={isActive}
-      controller={controller} outer={outer} /> : null}
+      controller={controller} outer={outer} dashboard={dashboard} /> : null}
   </div>;
 }
 
-function MountedVisualizationFrame({ record, registry, isActive, controller, outer }: {
+function MountedVisualizationFrame({ record, registry, isActive, controller, outer, dashboard }: {
   record: OrdinaryVisualizationFrameRecord; registry: OrdinaryVisualizationRegistry; isActive: boolean;
   controller: VisualizationFrameController; outer: RefObject<HTMLDivElement>;
+  dashboard?: VisualizationDashboardOptions;
 }) {
   const latest = useRef(record);
   useLayoutEffect(() => { latest.current = record; }, [record]);
@@ -127,12 +144,14 @@ function MountedVisualizationFrame({ record, registry, isActive, controller, out
       registry.requestFullscreen(targetId);
     }
   }, [controller, record.sandboxId, registry]);
-  const options = useMemo<VisualizationFrameOptions>(() => ({ ...record, fragment: record.fragment!,
+  const options = useMemo<VisualizationFrameOptions>(() => ({ ...record,
+    ...mergeDashboardOptions(dashboard),
+    fragment: record.fragment!,
     stateIdentity: record.stateIdentity!, isActive,
     onPreviewNavigate: navigatePreview,
     onInlineHeightCached: (height, width) => {
       registry.setHeight(record.sandboxId, record.fragmentData!, height, width);
-    } }), [record, registry, isActive, navigatePreview]);
+    } }), [record, dashboard, registry, isActive, navigatePreview]);
   const frame = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
   const confirmation = useSyncExternalStore(controller.confirmation.subscribe, controller.confirmation.getSnapshot,
     controller.confirmation.getSnapshot);

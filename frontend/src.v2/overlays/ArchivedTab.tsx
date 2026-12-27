@@ -158,17 +158,18 @@ export const ArchivedTab = ({ toolbarHost, active = true }: { toolbarHost?: HTML
         items = selectedProject === null ? all : all.filter(item => canonicalWorkspacePath(projectRoot(item)) === canonicalWorkspacePath(selectedProject));
       }
       if (isStale() || items.length === 0) return;
-      const baseMessage = kind === "all"
-        ? t("这会永久删除所有本地已归档聊天。")
+      const message = kind === "all"
+        ? t("此操作会永久删除所选电脑上所有本地已归档的聊天及其关联的所有侧边聊天。")
         : kind === "project"
-          ? t("这会永久删除此项目中的 {count} 个本地已归档聊天。", { count: items.length })
-          : t("这会永久删除此已归档聊天。");
-      const sideChatNote = locale === "en-US"
-        ? " Any attached side chats will also be permanently deleted."
-        : ` 同时会永久删除关联的${t("侧边聊天")}。`;
+          ? t("此操作将永久删除所选电脑上此项目中的 {count, plural, other {# 个已归档的本地聊天}}及其附带的所有侧边聊天", { count: items.length })
+          : t("此操作将永久删除该已归档聊天及其关联的侧边聊天");
       const confirmed = await showConfirm({
-        title: kind === "all" ? t("删除所有已归档本地聊天？") : kind === "project" ? t("删除项目内所有已归档聊天？") : t("删除已归档的聊天？"),
-        message: `${baseMessage}${sideChatNote}`,
+        title: kind === "all"
+          ? t("删除所有已归档本地聊天？")
+          : kind === "project"
+            ? t("要删除 {count, plural, one {# 个本地聊天} other {# 个本地聊天}} 吗？", { count: items.length })
+            : t("删除已归档的聊天？"),
+        message,
         confirmLabel: t("删除"), danger: true,
       });
       if (!confirmed || isStale()) return;
@@ -250,7 +251,7 @@ export const ArchivedTab = ({ toolbarHost, active = true }: { toolbarHost?: HTML
       />
     );
   }
-  return <section className="settings-archived-chats" aria-label={t("已归档聊天")}>
+  return <section className="settings-archived-chats" aria-label={t("已归档的聊天")}>
     {toolbarHost && active ? createPortal(deleteAll, toolbarHost) : <div className="settings-archive-delete-all">{deleteAll}</div>}
     {showToolbar && <div className="settings-archive-toolbar">
       <div className="settings-search settings-archive-search">

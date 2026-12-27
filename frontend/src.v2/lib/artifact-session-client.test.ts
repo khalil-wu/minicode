@@ -473,4 +473,163 @@ describe("artifact-session-client rollback and whitespace parity", () => {
     expect(tb?.text).toBe("Top\n\n\n  Bottom ");
     expect(parsed.slides[0].speakerNotes).toBe("First\n\n\n  Fourth  ");
   });
+
+  it("splits multi-line shape text into <a:p> paragraphs and preserves shape styling, callout, text fill, empty textbox, and CRLF notes", async () => {
+    const deck: PresentationArtifactState = {
+      activeSlideId: "slide-1",
+      aspectRatio: "16:9",
+      slides: [
+        {
+          id: "slide-1",
+          background: "rgb(240, 244, 248)",
+          speakerNotes: "Note line 1\r\n\r\n  Note line 3\t",
+          elements: [
+            {
+              id: "sh-multi",
+              kind: "shape",
+              shape: "callout",
+              x: 40,
+              y: 40,
+              width: 280,
+              height: 140,
+              fill: "#dbe",
+              color: "#059669",
+              fontSize: 20,
+              text: "Line 1\r\n\r\n  Line 3  \n\tLine 4",
+            },
+            {
+              id: "sh-empty",
+              kind: "shape",
+              shape: "rounded",
+              x: 40,
+              y: 200,
+              width: 120,
+              height: 60,
+              fill: "#2563eb",
+              text: "",
+            },
+            {
+              id: "tb-empty",
+              kind: "text",
+              x: 200,
+              y: 200,
+              width: 180,
+              height: 60,
+              fill: "#f3f4f6",
+              text: "",
+            },
+          ],
+        },
+      ],
+    };
+
+    const pptxBytes = buildPptxBytesFromState(deck);
+    const entries = readStoredZip(pptxBytes);
+    const decoder = new TextDecoder("utf-8");
+    const slideXml = decoder.decode(entries.get("ppt/slides/slide1.xml")!);
+    const notesXml = decoder.decode(entries.get("ppt/notesSlides/notesSlide1.xml")!);
+
+    expect(slideXml).toContain('<a:srgbClr val="F0F4F8"/>');
+    expect(slideXml).toContain('<a:prstGeom prst="wedgeRoundRectCallout">');
+    expect(slideXml).toContain('<a:srgbClr val="DDBBEE"/>');
+
+    const multiShapeBlock = slideXml.match(/<p:sp><p:nvSpPr><p:cNvPr id="2" name="sh-multi"[\s\S]*?<\/p:sp>/)?.[0] || "";
+    expect(multiShapeBlock).toBeTruthy();
+    expect(multiShapeBlock.match(/<a:p>/g)?.length).toBe(4);
+    expect(multiShapeBlock).toContain('sz="2000"');
+    expect(multiShapeBlock).toContain('<a:srgbClr val="059669"/>');
+    expect(multiShapeBlock).toContain("<a:t>Line 1</a:t>");
+    expect(multiShapeBlock).toContain("<a:t></a:t>");
+    expect(multiShapeBlock).toContain('<a:t xml:space="preserve">  Line 3  </a:t>');
+    expect(multiShapeBlock).toContain('<a:t xml:space="preserve">\tLine 4</a:t>');
+    expect(multiShapeBlock).not.toMatch(/<a:t[^>]*>[^<]*[\r\n][^<]*<\/a:t>/);
+
+    const emptyShapeBlock = slideXml.match(/<p:sp><p:nvSpPr><p:cNvPr id="3" name="sh-empty"[\s\S]*?<\/p:sp>/)?.[0] || "";
+    expect(emptyShapeBlock).toBeTruthy();
+    expect(emptyShapeBlock).not.toContain("<p:txBody>");
+
+    const emptyTbBlock = slideXml.match(/<p:sp><p:nvSpPr><p:cNvPr id="4" name="tb-empty"[\s\S]*?<\/p:sp>/)?.[0] || "";
+    expect(emptyTbBlock).toBeTruthy();
+    expect(emptyTbBlock).toContain('<a:srgbClr val="F3F4F6"/>');
+
+    expect(notesXml).toContain('<p:ph type="body" idx="1"/>');
+    expect(notesXml.match(/<a:p>/g)?.length).toBe(3);
+    expect(notesXml).not.toMatch(/<a:t[^>]*>[^<]*[\r\n][^<]*<\/a:t>/);
+
+    const parsed = await parsePptxBytesToState(pptxBytes);
+    expect(parsed.slides[0].background).toBe("#f0f4f8");
+    expect(parsed.slides[0].speakerNotes).toBe("Note line 1\n\n  Note line 3\t");
+    const shMulti = parsed.slides[0].elements.find((el) => el.id === "sh-multi");
+    expect(shMulti?.kind).toBe("shape");
+    expect(shMulti?.shape).toBe("callout");
+    expect(shMulti?.fill).toBe("#ddbbee");
+    expect(shMulti?.color).toBe("#059669");
+    expect(shMulti?.fontSize).toBe(20);
+    expect(shMulti?.text).toBe("Line 1\n\n  Line 3  \n\tLine 4");
+    const shEmpty = parsed.slides[0].elements.find((el) => el.id === "sh-empty");
+    expect(shEmpty?.kind).toBe("shape");
+    expect(shEmpty?.text).toBeUndefined();
+    const tbEmpty = parsed.slides[0].elements.find((el) => el.id === "tb-empty");
+    expect(tbEmpty?.kind).toBe("text");
+    expect(tbEmpty?.fill).toBe("#f3f4f6");
+    expect(tbEmpty?.text).toBe("");
+  });
+
+  it("round-trips XLSX leading-space formulas, booleans, empty strings, null cells, and formula errors", async () => {
+    const wb: SpreadsheetArtifactState = {
+      activeSheetId: "sheet-1",
+      sheets: [
+        {
+          id: "sheet-1",
+          name: "EdgeCases",
+          cells: {
+            A1: { value: null, formula: " =1+2", computed: null, style: null },
+            A2: { value: true, formula: null, computed: true, style: null },
+            A3: { value: false, formula: null, computed: false, style: null },
+            A4: { value: null, formula: "=1=1", computed: null, style: null },
+            A5: { value: null, formula: "=1=2", computed: null, style: null },
+            A6: { value: "", formula: null, computed: "", style: null },
+            A7: { value: null, formula: '=IF(1=2,"x","")', computed: null, style: null },
+            A8: { value: null, formula: "=Z99", computed: null, style: null },
+            A9: { value: null, formula: null, computed: null, style: null },
+            A10: { value: null, formula: "=A11", computed: null, style: null },
+            A11: { value: null, formula: "=A10", computed: null, style: null },
+          },
+        },
+      ],
+    };
+
+    const xlsxBytes = buildXlsxBytesFromState(wb);
+    const entries = readStoredZip(xlsxBytes);
+    const sheetXml = new TextDecoder("utf-8").decode(entries.get("xl/worksheets/sheet1.xml")!);
+
+    expect(sheetXml).toContain('<c r="A1"><f>1+2</f><v>3</v></c>');
+    expect(sheetXml).toContain('<c r="A2" t="b"><v>1</v></c>');
+    expect(sheetXml).toContain('<c r="A3" t="b"><v>0</v></c>');
+    expect(sheetXml).toContain('<c r="A4" t="b"><f>1=1</f><v>1</v></c>');
+    expect(sheetXml).toContain('<c r="A5" t="b"><f>1=2</f><v>0</v></c>');
+    expect(sheetXml).toContain('<c r="A6" t="inlineStr"><is><t></t></is></c>');
+    expect(sheetXml).toContain('<c r="A7" t="str"><f>IF(1=2,&quot;x&quot;,&quot;&quot;)</f><v></v></c>');
+    expect(sheetXml).toContain('<c r="A8"><f>Z99</f></c>');
+    expect(sheetXml).not.toContain('r="A9"');
+
+    const parsed = await parseXlsxBytesToState(xlsxBytes);
+    const cells = parsed.sheets[0].cells;
+    expect(cells.A1?.formula).toBe("=1+2");
+    expect(cells.A1?.computed).toBe(3);
+    expect(cells.A2?.value).toBe(true);
+    expect(cells.A3?.value).toBe(false);
+    expect(cells.A4?.formula).toBe("=1=1");
+    expect(cells.A4?.computed).toBe(true);
+    expect(cells.A5?.formula).toBe("=1=2");
+    expect(cells.A5?.computed).toBe(false);
+    expect(cells.A6?.value).toBe("");
+    expect(cells.A7?.formula).toBe('=IF(1=2,"x","")');
+    expect(cells.A7?.computed).toBe("");
+    expect(cells.A8?.formula).toBe("=Z99");
+    expect(cells.A8?.computed).toBeNull();
+    expect(cells.A9).toBeUndefined();
+    expect(cells.A10?.computed).toBe("#CYCLE!");
+    expect(cells.A11?.computed).toBe("#CYCLE!");
+  });
 });

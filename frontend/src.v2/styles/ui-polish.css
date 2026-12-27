@@ -321,7 +321,6 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
 :is(.mc-sidebar-left, .mc-pinned-drag-overlay, .mc-sidebar-sort-overlay) :where(
   section[aria-label] > button,
   .session-row-hover,
-  .conversation-row,
   [data-session-row="true"]
 ) {
   font-family: var(--font-ui) !important;
@@ -351,7 +350,7 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   font-weight: var(--font-ui-weight) !important;
 }
 
-:is(.mc-sidebar-left, .mc-pinned-drag-overlay, .mc-sidebar-sort-overlay) :where(.session-meta-line, time, small) {
+:is(.mc-sidebar-left, .mc-pinned-drag-overlay, .mc-sidebar-sort-overlay) :where(time, small) {
   font-size: var(--mc-font-caption) !important;
 }
 
@@ -1141,8 +1140,6 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"][data-app-shell-page-surf
   .settings-section,
   .provider-card,
   .provider-card-list,
-  .plugin-summary,
-  .plugin-dev-card,
   .skills-catalog-row,
   .skills-empty-state,
   .scheduler-editor
@@ -1252,7 +1249,6 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"][data-app-shell-page-surf
 #root :where(
   .mc-browser-panel,
   .mc-browser-surface,
-  .mc-browser-settings,
   .mc-browser-inspector,
   .mc-pdf-preview,
   .mc-bottom-drawer-content,
@@ -1264,7 +1260,6 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"][data-app-shell-page-surf
 [data-theme="light"] #root :where(
   .mc-browser-panel,
   .mc-browser-surface,
-  .mc-browser-settings,
   .mc-browser-inspector,
   .mc-pdf-preview,
   .mc-bottom-drawer,
@@ -1281,7 +1276,6 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"][data-app-shell-page-surf
   .mc-browser-tab,
   .mc-browser-annotation input,
   .mc-browser-annotation textarea,
-  .mc-browser-setting-row .mc-select-trigger,
   .mc-browser-picker-button
 ) {
   border-radius: var(--mc-control-radius);
@@ -1319,7 +1313,7 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"][data-app-shell-page-surf
    解析到这两个标准属性，就会切到「标准滚动条」渲染路径，同一元素的整套
    ::-webkit-scrollbar 伪元素全部失效 —— 而标准属性没有圆角能力，结果就是方角
    灰条。二者互斥，本项目只跑 Chromium(Electron)，因此统一走伪元素方案。
-   需要隐藏滚动条的地方用 scrollbar-width: none（见下方 .scroll-hidden 等），
+   需要隐藏滚动条的地方用 scrollbar-width: none（见下方 .settings-center-tabs 等），
    那是有意让标准路径接管，不涉及圆角。 */
 *::-webkit-scrollbar {
   width: 6px;
@@ -1365,8 +1359,7 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"][data-app-shell-page-surf
   .agent-loop-timeline-group-items,
   .activity-cell-output-pre,
   .activity-cell-error-pre,
-  .error-cell-message,
-  .agent-loop-shell-output,
+  .error-cell-message
 )::-webkit-scrollbar {
   width: 8px;
   height: 8px;
@@ -1381,8 +1374,7 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"][data-app-shell-page-surf
   .agent-loop-timeline-group-items,
   .activity-cell-output-pre,
   .activity-cell-error-pre,
-  .error-cell-message,
-  .agent-loop-shell-output,
+  .error-cell-message
 )::-webkit-scrollbar-track {
   background: transparent;
 }
@@ -1396,8 +1388,7 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"][data-app-shell-page-surf
   .agent-loop-timeline-group-items,
   .activity-cell-output-pre,
   .activity-cell-error-pre,
-  .error-cell-message,
-  .agent-loop-shell-output,
+  .error-cell-message
 )::-webkit-scrollbar-thumb {
   min-height: 36px;
   border: 1px solid transparent;
@@ -1425,8 +1416,7 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"][data-app-shell-page-surf
   .agent-loop-timeline-group-items,
   .activity-cell-output-pre,
   .activity-cell-error-pre,
-  .error-cell-message,
-  .agent-loop-shell-output,
+  .error-cell-message
 )::-webkit-scrollbar-thumb:hover {
   border-width: 1px;
   background: color-mix(in oklch, var(--text-primary) 38%, transparent);
@@ -1434,7 +1424,6 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"][data-app-shell-page-surf
 }
 
 #root :where(
-  .scroll-hidden,
   .settings-center-tabs,
   .mc-browser-tabs-scroll,
   .mc-sidebar-right-tabs,
@@ -1451,7 +1440,6 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"][data-app-shell-page-surf
 }
 
 #root :where(
-  .scroll-hidden,
   .settings-center-tabs,
   .mc-browser-tabs-scroll,
   .mc-sidebar-right-tabs,
@@ -1511,13 +1499,9 @@ html[data-reduced-motion="true"] :where(
   .mc-loading-indicator,
   .mc-connection-status-spinner,
   .mc-select-trigger-loading,
-  .mc-account-spin,
   .settings-spin,
-  .generated-image-loading-aura,
-  .assistant-image-placeholder-spinner,
   .process-shimmer[data-sweeping] > .process-shimmer-sweep,
-  .process-shimmer[data-sweeping] > .process-shimmer-sweep > .process-shimmer-highlight,
-  .cell-shimmer-sweep > span
+  .process-shimmer[data-sweeping] > .process-shimmer-sweep > .process-shimmer-highlight
 ) {
   animation: none !important;
 }
@@ -1560,9 +1544,9 @@ html[data-reduced-motion="true"]::view-transition-new(*) {
   background: var(--surface-active) !important;
 }
 
-/* Meters glide to a new value instead of jumping: the storage breakdown and
-   the context usage bar resize on the same curve. */
-:where(.settings-storage-segment, .mc-usage-details-bar > span) {
+/* Meters glide to a new value instead of jumping: the storage breakdown
+   resizes on the same curve. */
+:where(.settings-storage-segment) {
   transition: width var(--duration-surface) var(--easing-enter);
 }
 

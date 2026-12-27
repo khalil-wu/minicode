@@ -636,6 +636,7 @@ describe("ChatPane search shortcuts", () => {
 
       expect(screen.queryByRole("textbox", { name: "composer" })).toBeNull();
       const banner = screen.getByTestId("archived-conversation-readonly-banner");
+      expect(banner.getAttribute("aria-label")).toBe("已归档的聊天");
       expect(banner.textContent).toContain("Archived architecture note");
       expect(banner.textContent).toContain("取消归档");
       expect(banner.textContent).toContain("删除");

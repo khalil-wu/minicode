@@ -11,6 +11,7 @@ import { createPortal } from "react-dom";
 import { useAppStore } from "../../stores";
 import { useImagePreviewI18n } from "./image-preview-i18n";
 import { useEscapeKey, useFocusTrap } from "../../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../../hooks/useWorkbenchFocusGuard";
 import { saveBlobFile } from "../../lib/save-blob";
 import { pushToast } from "../../overlays/ToastContainer";
 import { CloseIcon, DownloadIcon, RedoIcon, UndoIcon } from "./image-preview-icons";
@@ -231,6 +232,7 @@ export function ImageEraseLayer({
   }, [cancelActiveStrokeRef, onCancel]);
 
   const discardDialogRef = useFocusTrap(confirmingDiscard);
+  useWorkbenchFocusGuard(confirmingDiscard);
   useEscapeKey(handleKeepEditing, confirmingDiscard, discardDialogRef);
 
   useEffect(() => {

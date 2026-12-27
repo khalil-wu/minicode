@@ -24,7 +24,8 @@
 .mc-diff-commit-age > span { margin-inline-start: 4px; }
 .mc-diff-file-sections { height: 100%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding-bottom: 12px; background: var(--surface-base); }
 .mc-diff-file-section { min-width: 0; border-bottom: 1px solid var(--codex-border-subtle, var(--border-subtle)); }
-.mc-diff-file-section-heading { display: flex; align-items: center; min-height: 42px; gap: 3px; padding: 0 8px; }
+/* webview.asar v26.1218.51550: 34058.c1dbd524c4.js@58251 (--codex-diff-header-height: 40px), a22ebfba2edf.css@11059 (--height-toolbar-pane: 40px). */
+.mc-diff-file-section-heading { display: flex; align-items: center; min-height: 40px; gap: 3px; padding: 0 8px; }
 .mc-diff-file-section-trigger { display: flex; align-items: center; flex: 1; min-width: 0; gap: 8px; padding: 9px 4px; border: 0; background: transparent; color: var(--text-primary); font: inherit; font-family: var(--font-ui); font-size: var(--text-sm); text-align: left; cursor: pointer; }
 .mc-diff-file-section-trigger:focus-visible, .mc-diff-file-section-actions button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; border-radius: 4px; }
 .mc-diff-file-section-trigger > svg { flex-shrink: 0; }

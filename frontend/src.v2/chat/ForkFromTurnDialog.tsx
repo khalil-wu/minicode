@@ -2,6 +2,7 @@ import { createElement, useId, useState } from "react";
 import { GitBranch, Laptop } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { mountDialog } from "../overlays/DialogService";
 
 export type ForkTurnTarget = "same" | "worktree";
@@ -23,6 +24,7 @@ export function ForkFromTurnDialog({
   const isEn = locale === "en-US";
   const titleId = useId();
   const trapRef = useFocusTrap(true);
+  useWorkbenchFocusGuard(true);
   const [selected, setSelected] = useState<ForkTurnTarget>(isGitRepo ? "worktree" : "same");
   useEscapeKey(() => onResult(null), true, trapRef);
 

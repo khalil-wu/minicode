@@ -1,5 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { useEscapeKey, useFocusTrap } from "../../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../../hooks/useWorkbenchFocusGuard";
 import type { VisualizationConfirmationController, VisualizationFollowUpConfirmation } from "./visualization-confirmation";
 import { VisualizationConfirmationDraft } from "./visualization-confirmation-draft";
 import type { VisualizationLabels } from "./visualization-labels";
@@ -26,6 +27,7 @@ function EditableConfirmation({ confirmation, controller, windowZoom, labels, st
   const state = useSyncExternalStore(draft.subscribe, draft.getSnapshot, draft.getSnapshot);
   const titleId = useId();
   const dialog = useFocusTrap(true);
+  useWorkbenchFocusGuard(true);
   const body = useRef<HTMLDivElement>(null);
   const json = useRef<HTMLTextAreaElement>(null);
   useEscapeKey(controller.cancel, true, dialog);

@@ -46,7 +46,7 @@ function BoundOrdinaryVisualizationRenderer({ reference, displayThreadId, source
   return <OrdinaryVisualizationRenderer path={path} instanceKey={`${turnId ?? id}:${reference.sourceOffset}`}
     surfaceId={runtime.surface.id} isWide={reference.attributes.mode === "wide"} registry={runtime.registry}
     sourceCache={runtime.sourceCache} appearance={runtime.appearance} presentation={presentation}
-    options={{ owner: captured.owner, desktop: runtime.sandbox, prewarm: runtime.prewarm, locale: runtime.locale, windowZoom: runtime.windowZoom,
+    options={{ ...(runtime.surface.dashboard ?? {}), owner: captured.owner, desktop: runtime.sandbox, prewarm: runtime.prewarm, locale: runtime.locale, windowZoom: runtime.windowZoom,
       isStreaming, isActive: runtime.surface.active, allowInteractions: interactive,
       sender: interactive ? senders?.followUp ?? null : null, openExternal: runtime.openExternal,
       download: runtime.download, diagnostic: runtime.diagnostic, securityViolation: runtime.securityViolation }} />;

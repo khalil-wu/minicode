@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties, type Poin
 import { createPortal, flushSync } from "react-dom";
 import { Tip } from "../Tooltip";
 import { useFocusTrap, useEscapeKey } from "../../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../../hooks/useWorkbenchFocusGuard";
 import { useI18n } from "../../i18n";
 import {
   imagePreviewAllowsKeyboardNavigation,
@@ -54,6 +55,7 @@ export function ImageViewDialog({
   const { locale, t } = useI18n();
   const windowLayout = useImageViewWindowLayout();
   const dialogRef = useFocusTrap(true, returnFocusRef);
+  useWorkbenchFocusGuard(true);
   const imageRef = useRef<HTMLImageElement | null>(null);
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
   const [viewportSize, setViewportSize] = useState<ImageDimensions | null>(null);

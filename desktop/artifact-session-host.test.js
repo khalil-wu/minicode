@@ -387,3 +387,157 @@ test("host PPTX parser preserves empty <a:p/> and <a:endParaRPr/> blank lines in
   assert.equal(tb?.align, "center");
   assert.equal(parsed.slides[0].speakerNotes, "First\n\n\n  Fourth  ");
 });
+
+test("host PPTX export splits multi-line shape text into <a:p> paragraphs and preserves shape styling and CRLF notes", (t) => {
+  const host = createArtifactSessionHost();
+  t.after(() => host.dispose());
+
+  const created = host.createSession({
+    artifactType: "presentation",
+    title: "Multi-line Shape Test",
+  });
+  host.applyOps({
+    sessionId: created.sessionId,
+    ops: [
+      {
+        type: "slide.updateBackground",
+        slideId: "slide-1",
+        background: "rgb(240, 244, 248)",
+      },
+      {
+        type: "slide.setSpeakerNotes",
+        slideId: "slide-1",
+        speakerNotes: "Note line 1\r\n\r\n  Note line 3\t",
+      },
+      {
+        type: "element.upsert",
+        slideId: "slide-1",
+        element: {
+          id: "sh-multi",
+          kind: "shape",
+          shape: "callout",
+          x: 40,
+          y: 40,
+          width: 280,
+          height: 140,
+          fill: "#dbe",
+          color: "#059669",
+          fontSize: 20,
+          text: "Line 1\r\n\r\n  Line 3  \n\tLine 4",
+        },
+      },
+      {
+        type: "element.upsert",
+        slideId: "slide-1",
+        element: {
+          id: "sh-empty",
+          kind: "shape",
+          shape: "rounded",
+          x: 40,
+          y: 200,
+          width: 120,
+          height: 60,
+          fill: "#2563eb",
+          text: "",
+        },
+      },
+      {
+        type: "element.upsert",
+        slideId: "slide-1",
+        element: {
+          id: "tb-empty",
+          kind: "text",
+          x: 200,
+          y: 200,
+          width: 180,
+          height: 60,
+          fill: "#f3f4f6",
+          text: "",
+        },
+      },
+    ],
+  });
+
+  const exported = host.exportSession({ sessionId: created.sessionId, format: "pptx" });
+  const pptxBuf = Buffer.from(exported.dataBase64, "base64");
+  const entries = readZipEntries(pptxBuf);
+  const slideXml = entries.get("ppt/slides/slide1.xml").toString("utf8");
+  const notesXml = entries.get("ppt/notesSlides/notesSlide1.xml").toString("utf8");
+
+  assert.ok(slideXml.includes('<a:srgbClr val="F0F4F8"/>'));
+  assert.ok(slideXml.includes('<a:prstGeom prst="wedgeRoundRectCallout">'));
+  assert.ok(slideXml.includes('<a:srgbClr val="DDBBEE"/>'));
+  assert.ok(notesXml.includes('<p:ph type="body" idx="1"/>'));
+  assert.equal((notesXml.match(/<a:p>/g) || []).length, 3);
+  assert.ok(!/<a:t[^>]*>[^<]*[\r\n][^<]*<\/a:t>/.test(notesXml));
+
+  const parsed = parsePptxBufferToState(pptxBuf);
+  assert.equal(parsed.slides[0].background, "#f0f4f8");
+  assert.equal(parsed.slides[0].speakerNotes, "Note line 1\n\n  Note line 3\t");
+  const shMulti = parsed.slides[0].elements.find((el) => el.id === "sh-multi");
+  assert.equal(shMulti?.kind, "shape");
+  assert.equal(shMulti?.shape, "callout");
+  assert.equal(shMulti?.fill, "#ddbbee");
+  assert.equal(shMulti?.color, "#059669");
+  assert.equal(shMulti?.fontSize, 20);
+  assert.equal(shMulti?.text, "Line 1\n\n  Line 3  \n\tLine 4");
+  const shEmpty = parsed.slides[0].elements.find((el) => el.id === "sh-empty");
+  assert.equal(shEmpty?.kind, "shape");
+  assert.equal(shEmpty?.text, undefined);
+  const tbEmpty = parsed.slides[0].elements.find((el) => el.id === "tb-empty");
+  assert.equal(tbEmpty?.kind, "text");
+  assert.equal(tbEmpty?.fill, "#f3f4f6");
+  assert.equal(tbEmpty?.text, "");
+});
+
+test("host XLSX export preserves leading-space formulas, booleans, empty strings, null cells, and cycle errors", (t) => {
+  const host = createArtifactSessionHost();
+  t.after(() => host.dispose());
+
+  const created = host.createSession({
+    artifactType: "spreadsheet",
+    title: "XLSX Edge Cases Test",
+  });
+  host.applyOps({
+    sessionId: created.sessionId,
+    ops: [
+      { type: "cell.set", sheetId: "sheet-1", cell: "A1", formula: " =1+2" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A2", value: true },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A3", value: false },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A4", formula: "=IF(1=1,1,0)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A5", value: "" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A6", formula: "=Z99" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A7", value: null },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A8", formula: "=A9" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A9", formula: "=A8" },
+    ],
+  });
+
+  const exported = host.exportSession({ sessionId: created.sessionId, format: "xlsx" });
+  const xlsxBuf = Buffer.from(exported.dataBase64, "base64");
+  const entries = readZipEntries(xlsxBuf);
+  const sheetXml = entries.get("xl/worksheets/sheet1.xml").toString("utf8");
+
+  assert.ok(sheetXml.includes('<c r="A1"><f>1+2</f><v>3</v></c>'));
+  assert.ok(sheetXml.includes('<c r="A2" t="b"><v>1</v></c>'));
+  assert.ok(sheetXml.includes('<c r="A3" t="b"><v>0</v></c>'));
+  assert.ok(sheetXml.includes('<c r="A4"><f>IF(1=1,1,0)</f><v>1</v></c>'));
+  assert.ok(sheetXml.includes('<c r="A5" t="inlineStr"><is><t></t></is></c>'));
+  assert.ok(sheetXml.includes('<c r="A6"><f>Z99</f><v>0</v></c>'));
+  assert.ok(!sheetXml.includes('r="A7"'));
+
+  const parsed = parseXlsxBufferToState(xlsxBuf);
+  const cells = parsed.sheets[0].cells;
+  assert.equal(cells.A1?.formula, "=1+2");
+  assert.equal(cells.A1?.computed, 3);
+  assert.equal(cells.A2?.value, true);
+  assert.equal(cells.A3?.value, false);
+  assert.equal(cells.A4?.formula, "=IF(1=1,1,0)");
+  assert.equal(cells.A4?.computed, 1);
+  assert.equal(cells.A5?.value, "");
+  assert.equal(cells.A6?.formula, "=Z99");
+  assert.equal(cells.A6?.computed, 0);
+  assert.equal(cells.A7, undefined);
+  assert.equal(cells.A8?.computed, "#CYCLE!");
+  assert.equal(cells.A9?.computed, "#CYCLE!");
+});

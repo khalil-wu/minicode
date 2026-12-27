@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Tip } from "../components/Tooltip";
 import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { useSettingsHostStore } from "../hooks/useSettingsHost";
 import { useI18n } from "../i18n";
 import { observeDialogHeight } from "../lib/dialog-height";
@@ -151,6 +152,7 @@ function HookReviewDialog({ review, hostId, root, onClose, onSaved }: {
   const { formatMessage, formatRichMessage } = useI18n();
   const id = useId();
   const dialog = useFocusTrap(true);
+  useWorkbenchFocusGuard(true);
   const form = useRef<HTMLFormElement>(null);
   useLayoutEffect(() => {
     if (dialog.current && form.current) return observeDialogHeight(dialog.current, form.current);

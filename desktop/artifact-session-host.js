@@ -1563,8 +1563,9 @@ function buildXlsxExportBuffer(session) {
         const styleId = styleRegistry.registerCellStyle(cell?.style);
         const sAttr = styleId > 0 ? ` s="${styleId}"` : "";
         const val = cell.computed !== undefined && cell.computed !== null ? cell.computed : cell.value;
-        const formulaTag = typeof cell.formula === "string" && cell.formula.startsWith("=")
-          ? `<f>${escapeXml(cell.formula.slice(1))}</f>`
+        const trimmedFormula = typeof cell.formula === "string" ? cell.formula.trim() : "";
+        const formulaTag = trimmedFormula.startsWith("=")
+          ? `<f>${escapeXml(trimmedFormula.slice(1))}</f>`
           : "";
         if (typeof val === "number" && Number.isFinite(val)) {
           const exactNumeric = cell.formula
