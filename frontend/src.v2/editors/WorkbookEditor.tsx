@@ -86,6 +86,20 @@ interface InlineCellDraft {
   value: string;
 }
 
+type WorkbookSnapshot = ArtifactSessionSnapshot<SpreadsheetArtifactState>;
+
+function mergeWorkbookSnapshot(current: WorkbookSnapshot | null, incoming: WorkbookSnapshot): WorkbookSnapshot | null {
+  if (current?.sessionId !== incoming.sessionId || incoming.revision < current.revision) return current;
+  if (incoming.revision > current.revision) return incoming;
+
+  // Saving and pausing can change the session without advancing its revision.
+  const latestSave = current.lastSavedRevision > incoming.lastSavedRevision ? current : incoming;
+  const pause = current.paused ? current : incoming;
+  return pause.paused && !latestSave.paused
+    ? { ...latestSave, paused: true, pauseReason: pause.pauseReason, syncState: "paused" }
+    : latestSave;
+}
+
 function coordToRef(coord: CellCoord): string {
   return `${columnIndexToLetters(Math.max(0, coord.col))}${Math.max(0, coord.row) + 1}`;
 }
@@ -200,7 +214,17 @@ export function WorkbookEditor({
   useWorkbenchFocusGuard(true);
   const handleCloseRef = useRef<() => Promise<void>>(async () => {});
   useEscapeKey(() => { void handleCloseRef.current(); }, true, dialogRef);
-  const [snapshot, setSnapshot] = useState<ArtifactSessionSnapshot<SpreadsheetArtifactState> | null>(null);
+  const [snapshot, setSnapshot] = useState<WorkbookSnapshot | null>(null);
+  const acceptSnapshot = useCallback((next: WorkbookSnapshot) => {
+    setSnapshot(current => mergeWorkbookSnapshot(current, next));
+  }, []);
+  const refreshSnapshot = useCallback(async (sessionId: string, minimumRevision?: number) => {
+    const latest = await artifactSessionClient.get<SpreadsheetArtifactState>(sessionId);
+    if (latest?.sessionId !== sessionId || !latest.state
+      || (minimumRevision !== undefined && latest.revision < minimumRevision)) return null;
+    acceptSnapshot(latest);
+    return latest;
+  }, [acceptSnapshot]);
   const [sessionMode, setSessionMode] = useState<"desktop-host" | "local-browser">("local-browser");
   const [activeSheetId, setActiveSheetId] = useState<string>("sheet-1");
 
@@ -232,14 +256,12 @@ export function WorkbookEditor({
   const [error, setError] = useState<string>("");
 
   const ownedSessionIdRef = useRef<string | null>(null);
-  const currentRevisionRef = useRef<number>(-1);
-  const refreshSeqRef = useRef<number>(0);
-  const snapshotRef = useRef<ArtifactSessionSnapshot<SpreadsheetArtifactState> | null>(null);
+  const snapshotRef = useRef<WorkbookSnapshot | null>(null);
   const savePromiseRef = useRef<Promise<boolean> | null>(null);
   const gridWrapRef = useRef<HTMLDivElement>(null);
   const inlineInputRef = useRef<HTMLInputElement>(null);
 
-  snapshotRef.current = snapshot;
+  useLayoutEffect(() => { snapshotRef.current = snapshot; }, [snapshot]);
 
   // Resolve route-supplied source bytes/format/delimiter when mounted via App.tsx
   const effectiveDelimiter = inferDelimiter(
@@ -258,10 +280,6 @@ export function WorkbookEditor({
   useEffect(() => {
     setAddressDraft(formatSelectionAddress(selectionAnchor, activeCoord));
   }, [selectionAnchor, activeCoord]);
-
-  useEffect(() => {
-    currentRevisionRef.current = snapshot?.revision ?? -1;
-  }, [snapshot?.revision]);
 
   useEffect(() => () => {
     const owned = ownedSessionIdRef.current;
@@ -308,7 +326,8 @@ export function WorkbookEditor({
         if (initialSessionId) {
           const existing = await artifactSessionClient.get<SpreadsheetArtifactState>(initialSessionId);
           if (existing && active) {
-            setSnapshot(existing);
+            setSnapshot(current => current?.sessionId === existing.sessionId
+              ? mergeWorkbookSnapshot(current, existing) : existing);
             setSessionMode(artifactSessionClient.hasDesktopHost() ? "desktop-host" : "local-browser");
             setActiveSheetId(existing.state?.activeSheetId || existing.state?.sheets?.[0]?.id || "sheet-1");
             setLoading(false);
@@ -368,38 +387,33 @@ export function WorkbookEditor({
   ]);
 
   useEffect(() => {
-    if (!snapshot?.sessionId) return;
-    const sid = snapshot.sessionId;
-    let alive = true;
-    const unsub = artifactSessionClient.onEvent((event) => {
+    const sid = snapshot?.sessionId;
+    if (!sid) return;
+    return artifactSessionClient.onEvent((event) => {
       if (event.sessionId !== sid) return;
-      if (event.snapshot && event.snapshot.artifactType === "spreadsheet") {
-        const next = event.snapshot as ArtifactSessionSnapshot<SpreadsheetArtifactState>;
-        setSnapshot((prev) => prev?.sessionId === next.sessionId && prev.revision <= next.revision ? next : prev);
-      } else if (
-        event.event === "session.patched"
-        && (event.revision === undefined || event.revision > currentRevisionRef.current)
-      ) {
-        const seq = ++refreshSeqRef.current;
-        void artifactSessionClient.get<SpreadsheetArtifactState>(sid).then((latest) => {
-          if (!alive || seq !== refreshSeqRef.current || !latest) return;
-          if (latest.revision >= currentRevisionRef.current) {
-            setSnapshot(latest);
-          }
-        }).catch(() => {});
-      } else if (event.event === "session.paused") {
-        setSnapshot((prev) => prev ? { ...prev, paused: true, pauseReason: event.reason || prev.pauseReason, syncState: "paused" } : prev);
-      } else if (event.event === "session.saved") {
-        setSnapshot((prev) => prev?.sessionId === sid && prev.revision === event.revision
+      if (event.snapshot?.artifactType === "spreadsheet" && event.snapshot.state) {
+        acceptSnapshot(event.snapshot as WorkbookSnapshot);
+        return;
+      }
+      if (event.event !== "session.patched" && event.event !== "session.saved" && event.event !== "session.paused") return;
+
+      const current = snapshotRef.current;
+      if (current?.sessionId !== sid) return;
+      const { revision } = event;
+      if (revision === undefined || revision > current.revision) {
+        void refreshSnapshot(sid, revision).catch(() => {});
+      }
+      if (event.event === "session.saved") {
+        setSnapshot(prev => prev?.sessionId === sid && prev.revision === revision && prev.dirty
           ? { ...prev, dirty: false, lastSavedRevision: prev.revision, syncState: prev.paused ? "paused" : "synced" }
+          : prev);
+      } else if (event.event === "session.paused") {
+        setSnapshot(prev => prev?.sessionId === sid && prev.revision === revision
+          ? { ...prev, paused: true, pauseReason: event.reason || prev.pauseReason, syncState: "paused" }
           : prev);
       }
     });
-    return () => {
-      alive = false;
-      unsub();
-    };
-  }, [snapshot?.sessionId]);
+  }, [snapshot?.sessionId, acceptSnapshot, refreshSnapshot]);
 
   const sheets = snapshot?.state?.sheets ?? [];
   const activeSheet = useMemo(
@@ -529,11 +543,13 @@ export function WorkbookEditor({
 
   const applyOps = async (ops: Array<Record<string, unknown> & { type: string }>) => {
     if (!snapshot) return;
+    const { sessionId } = snapshot;
     try {
-      const res = await artifactSessionClient.applyOps<SpreadsheetArtifactState>(snapshot.sessionId, ops);
-      setSnapshot(res.snapshot);
-      setStatusMessage("");
+      const res = await artifactSessionClient.applyOps<SpreadsheetArtifactState>(sessionId, ops);
+      acceptSnapshot(res.snapshot);
+      if (snapshotRef.current?.sessionId === sessionId) setStatusMessage("");
     } catch (err) {
+      if (snapshotRef.current?.sessionId !== sessionId) return;
       const msg = err instanceof Error ? err.message : String(err);
       setStatusMessage(msg);
       pushToast(msg, "error");
@@ -808,9 +824,18 @@ export function WorkbookEditor({
         // A save can finish after another edit or after switching documents.
         const current = snapshotRef.current;
         if (current?.sessionId !== saved.sessionId || current.revision > saved.revision) return false;
-        setSnapshot((prev) => prev?.sessionId === saved.sessionId && prev.revision <= saved.revision
-          ? { ...prev, ...saved, state: prev.state }
-          : prev);
+        if (saved.state) {
+          acceptSnapshot(saved as WorkbookSnapshot);
+        } else if (current.revision < saved.revision) {
+          // The host acknowledges a save without sending its cell data.
+          const latest = await refreshSnapshot(saved.sessionId, saved.revision);
+          if (latest?.revision !== saved.revision || snapshotRef.current?.sessionId !== saved.sessionId
+            || snapshotRef.current.revision > saved.revision) return false;
+        } else {
+          setSnapshot(prev => prev?.sessionId === saved.sessionId && prev.revision === saved.revision
+            ? mergeWorkbookSnapshot(prev, { ...saved, state: prev.state })
+            : prev);
+        }
         setSaveError("");
         pushToast(
           targetPath
@@ -839,11 +864,14 @@ export function WorkbookEditor({
 
   const handleRetrySync = async () => {
     if (!snapshot) return;
+    const { sessionId } = snapshot;
     try {
-      const synced = await artifactSessionClient.retrySync<SpreadsheetArtifactState>(snapshot.sessionId);
-      setSnapshot(synced);
+      const synced = await artifactSessionClient.retrySync<SpreadsheetArtifactState>(sessionId);
+      acceptSnapshot(synced);
+      if (snapshotRef.current?.sessionId !== sessionId) return;
       pushToast(isEn ? "Sync refreshed" : "已重新同步工作簿会话", "info", 1600);
     } catch (err) {
+      if (snapshotRef.current?.sessionId !== sessionId) return;
       pushToast(err instanceof Error ? err.message : String(err), "error");
     }
   };

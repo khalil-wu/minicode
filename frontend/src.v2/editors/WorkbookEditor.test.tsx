@@ -1,8 +1,13 @@
 // @vitest-environment jsdom
 import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Profiler } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ArtifactSessionEvent, ArtifactSessionSnapshot, SpreadsheetArtifactState } from "../desktop/runtime";
 import { WorkbookEditor } from "./WorkbookEditor";
 import { useFocusTrap } from "../hooks/useFocusTrap";
 import {
@@ -28,6 +33,229 @@ afterEach(() => {
   vi.unstubAllGlobals();
   clearPersistedArtifactFilesForTests();
   closeArtifactEditor();
+});
+
+describe("WorkbookEditor host reply ordering", () => {
+  type Snapshot = ArtifactSessionSnapshot<SpreadsheetArtifactState>;
+  type DeferredMethod = "session.get" | "session.applyOps" | "session.retrySync";
+
+  function deferReply() {
+    let start!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>(resolve => { start = resolve; });
+    const released = new Promise<void>(resolve => { release = resolve; });
+    return { start, started, release, released };
+  }
+
+  async function withHost(run: (workbook: {
+    holdNext: (method: DeferredMethod) => ReturnType<typeof deferReply>;
+    ignoreEvent: (event: string) => void;
+    editFromMcp: (value: number) => Promise<void>;
+    reachWriteLimit: () => Promise<void>;
+    saveFromMcp: () => Promise<void>;
+    edit: (value: string) => Promise<void>;
+    save: () => Promise<void>;
+    retry: () => Promise<void>;
+    expectEditor: (value: string, revision: number, tone: "dirty" | "synced" | "paused") => void;
+    expectOnDisk: (value: number) => void;
+  }) => Promise<void>, maxOps = 50_000) {
+    const { createArtifactSessionHost } = createRequire(import.meta.url)("../../../desktop/artifact-session-host.js");
+    const host = createArtifactSessionHost({ maxOps });
+    const { generation, tokens } = host.getConnectionInfo();
+    const pending = new Map<DeferredMethod, ReturnType<typeof deferReply>>();
+    const gates: ReturnType<typeof deferReply>[] = [];
+    const ignoredEvents = new Set<string>();
+    const rpc = <T,>(role: "admin" | "viewer" | "mcp", method: string, params: Record<string, unknown>): T =>
+      host.handleRpcRequest({ token: tokens[role], generation, method, params }) as T;
+    const respond = async (method: DeferredMethod, params: Record<string, unknown>) => {
+      const result = rpc("viewer", method, params);
+      const gate = pending.get(method);
+      if (gate) {
+        pending.delete(method);
+        gate.start();
+        await gate.released;
+      }
+      return result;
+    };
+    const dir = mkdtempSync(join(tmpdir(), "workbook-replies-"));
+    const filePath = join(dir, "values.csv");
+    let sessionId = "";
+    try {
+      writeFileSync(filePath, "11\n");
+      vi.stubGlobal("__MINICODE_RUNTIME__", {
+        desktop: {
+          artifactSession: {
+            create: async (payload: Record<string, unknown>) => {
+              const snapshot = rpc<Snapshot>("admin", "session.create", payload);
+              sessionId = snapshot.sessionId;
+              return snapshot;
+            },
+            get: (id: string) => respond("session.get", { sessionId: id }),
+            applyOps: (payload: Record<string, unknown>) => respond("session.applyOps", payload),
+            markSaved: async (id: string, expectedRevision?: number) =>
+              rpc("viewer", "session.markSaved", { sessionId: id, expectedRevision }),
+            retrySync: (id: string) => respond("session.retrySync", { sessionId: id }),
+            close: async (id: string) => rpc("admin", "session.destroy", { sessionId: id }),
+            onEvent: (listener: (event: ArtifactSessionEvent) => void) => host.onEvent((event: ArtifactSessionEvent) => {
+              if (!ignoredEvents.has(event.event)) listener(event);
+            }),
+          },
+        },
+      });
+      const view = render(<WorkbookEditor filePath={filePath} onClose={vi.fn()} />);
+      const input = await screen.findByLabelText<HTMLInputElement>(/公式或单元格内容|Formula or cell value/);
+      const expectEditor = (value: string, revision: number, tone: "dirty" | "synced" | "paused") => {
+        expect(view.container.querySelector('[data-cell-ref="A1"]')?.textContent).toBe(value);
+        expect(input.value).toBe(value);
+        const badge = screen.getByTestId("workbook-sync-state");
+        expect(badge.getAttribute("data-tone")).toBe(tone);
+        expect(badge.textContent).toMatch(tone === "paused"
+          ? /Paused|同步暂停/ : new RegExp("(?:rev|修订) " + revision + "$"));
+        if (tone === "paused") expect(rpc<Snapshot>("viewer", "session.get", { sessionId }).revision).toBe(revision);
+      };
+      const writeCellFromMcp = (value: number) => rpc("mcp", "session.applyOps", {
+        sessionId, ops: [{ type: "cell.set", sheetId: "sheet-1", cell: "A1", value }],
+      });
+      expectEditor("11", 1, "synced");
+      await run({
+        holdNext: method => {
+          expect(pending.has(method)).toBe(false);
+          const gate = deferReply();
+          gates.push(gate);
+          pending.set(method, gate);
+          return gate;
+        },
+        ignoreEvent: event => { ignoredEvents.add(event); },
+        editFromMcp: async (value) => {
+          await act(async () => { writeCellFromMcp(value); });
+        },
+        reachWriteLimit: async () => {
+          await act(async () => { expect(() => writeCellFromMcp(999)).toThrow(/operation budget/); });
+        },
+        saveFromMcp: async () => {
+          await act(async () => { rpc("mcp", "session.markSaved", { sessionId }); });
+        },
+        edit: async value => {
+          fireEvent.change(input, { target: { value } });
+          await act(async () => { fireEvent.submit(input.form!); });
+        },
+        save: async () => {
+          await act(async () => { fireEvent.click(screen.getByRole("button", { name: /^保存$|^Save$/ })); });
+        },
+        retry: async () => {
+          await act(async () => { fireEvent.click(screen.getByRole("button", { name: /^重试同步$|^Retry Sync$/ })); });
+        },
+        expectEditor,
+        expectOnDisk: value => {
+          expect(readFileSync(filePath, "utf8")).toBe(value + "\n");
+          const reopened = rpc<Snapshot>("admin", "session.create", { artifactType: "spreadsheet", filePath });
+          expect(reopened.sessionId).not.toBe(sessionId);
+          expect(reopened.state?.sheets[0]?.cells.A1?.value).toBe(value);
+          rpc("admin", "session.destroy", { sessionId: reopened.sessionId });
+        },
+      });
+    } finally {
+      cleanup();
+      await act(async () => { for (const gate of gates) gate.release(); });
+      vi.unstubAllGlobals();
+      try { await host.dispose(); }
+      finally { rmSync(dir, { recursive: true, force: true }); }
+    }
+  }
+
+  it("keeps the latest edit when an older successful apply reply arrives", async () => {
+    await withHost(async ({ holdNext, edit, save, expectEditor, expectOnDisk }) => {
+      const oldApply = holdNext("session.applyOps");
+      await edit("72");
+      await oldApply.started;
+      expectEditor("72", 2, "dirty");
+      await edit("86");
+      expectEditor("86", 3, "dirty");
+
+      await act(async () => { oldApply.release(); });
+      expectEditor("86", 3, "dirty");
+      await save();
+      expectEditor("86", 3, "synced");
+      expectOnDisk(86);
+    });
+  });
+
+  it("preserves the saved status when a pre-save reply for the same revision arrives", async () => {
+    await withHost(async ({ holdNext, edit, save, expectEditor, expectOnDisk }) => {
+      const oldApply = holdNext("session.applyOps");
+      await edit("72");
+      await oldApply.started;
+      await save();
+      expectEditor("72", 2, "synced");
+
+      await act(async () => { oldApply.release(); });
+      expectEditor("72", 2, "synced");
+      expectOnDisk(72);
+    });
+  });
+
+  it.each(["save reply", "save event"])("loads full state when a %s is ahead of the grid", async source => {
+    await withHost(async ({ holdNext, ignoreEvent, editFromMcp, saveFromMcp, save, expectEditor, expectOnDisk }) => {
+      const oldGet = holdNext("session.get");
+      await editFromMcp(86);
+      await oldGet.started;
+      expectEditor("11", 1, "synced");
+
+      if (source === "save reply") {
+        ignoreEvent("session.saved");
+        await save();
+      } else {
+        await saveFromMcp();
+      }
+      expectEditor("86", 2, "synced");
+      await act(async () => { oldGet.release(); });
+      expectEditor("86", 2, "synced");
+      expectOnDisk(86);
+    });
+  });
+
+  it("keeps a later edit when an older retry sync reply arrives", async () => {
+    await withHost(async ({ holdNext, edit, retry, expectEditor }) => {
+      await edit("72");
+      const oldRetry = holdNext("session.retrySync");
+      await retry();
+      await oldRetry.started;
+      await edit("86");
+      expectEditor("86", 3, "dirty");
+
+      await act(async () => { oldRetry.release(); });
+      expectEditor("86", 3, "dirty");
+    });
+  });
+
+  it("keeps a newer edit when a patch read and edit reply update the grid in one batch", async () => {
+    await withHost(async ({ holdNext, ignoreEvent, editFromMcp, edit, expectEditor }) => {
+      const oldGet = holdNext("session.get");
+      await editFromMcp(72);
+      await oldGet.started;
+      // Isolate the second edit reply from its patch event so neither read cancels the other.
+      ignoreEvent("session.patched");
+      await act(async () => {
+        await edit("86");
+        oldGet.release();
+      });
+      expectEditor("86", 3, "dirty");
+    });
+  });
+
+  it("keeps the write-limit pause when a same-revision edit reply arrives", async () => {
+    await withHost(async ({ holdNext, edit, reachWriteLimit, save, expectEditor, expectOnDisk }) => {
+      const oldApply = holdNext("session.applyOps");
+      await edit("72");
+      await oldApply.started;
+      await reachWriteLimit();
+      expectEditor("72", 2, "paused");
+      await save();
+      await act(async () => { oldApply.release(); });
+      expectEditor("72", 2, "paused");
+      expectOnDisk(72);
+    }, 1);
+  });
 });
 
 describe("WorkbookEditor parity (FE-004, FE-005, FE-006)", () => {
