@@ -709,7 +709,15 @@ class MCPServerManager:
         self._message_board_mcp: Any | None = None
         self._message_board_mcp_owned = False
         self._message_board_callers: list[str] = []
+        self._message_board_caller_contributors: dict[str, Callable[[], list[dict[str, Any]]]] = {}
         self._message_board_contributor_registered = False
+        if (
+            source_manager is not None
+            and self.message_board_mcp_enabled()
+            and getattr(source_manager, "message_board_mcp", None) is not None
+        ):
+            self._message_board_mcp = source_manager.message_board_mcp
+            self._message_board_mcp_owned = False
         # OAuth tokens for HTTP MCP servers, persisted alongside the MCP config.
         from backend.mcp.oauth import TokenStore
 
@@ -1130,6 +1138,42 @@ class MCPServerManager:
         """Active `McpBoards` registry attached to this manager, if any."""
         return self._message_board_mcp
 
+    def _root_source_manager(self) -> "MCPServerManager | None":
+        seen: set[int] = {id(self)}
+        current = self.source_manager
+        last: MCPServerManager | None = None
+        while current is not None and id(current) not in seen:
+            seen.add(id(current))
+            last = current
+            current = getattr(current, "source_manager", None)
+        return last
+
+    def _find_inherited_message_board_mcp(self) -> Any | None:
+        if self._message_board_mcp is not None:
+            return self._message_board_mcp
+        seen: set[int] = {id(self)}
+        current = self.source_manager
+        while current is not None and id(current) not in seen:
+            seen.add(id(current))
+            registry = getattr(current, "message_board_mcp", None)
+            if registry is not None:
+                return registry
+            current = getattr(current, "source_manager", None)
+        return None
+
+    @staticmethod
+    def _can_close_message_board_registry(registry: Any) -> bool:
+        if registry is None:
+            return False
+        binding_count = getattr(registry, "binding_count", None)
+        if binding_count is not None and binding_count > 0:
+            return False
+        ref_count = getattr(registry, "manager_ref_count", None)
+        if ref_count is not None and ref_count > 0:
+            return False
+        bound_ids = getattr(registry, "bound_caller_ids", ())
+        return not bound_ids
+
     def _sync_message_board_contributor(self) -> None:
         from backend.agent.message_board_mcp import MCP_CONTRIBUTOR_ID
 
@@ -1139,9 +1183,30 @@ class MCPServerManager:
                 self._server_contributors.pop(MCP_CONTRIBUTOR_ID, None)
                 self._message_board_contributor_registered = False
             return
-        active_caller = self._message_board_callers[-1]
-        self._server_contributors[MCP_CONTRIBUTOR_ID] = registry.as_server_contributor(active_caller)
+        # Pin the manager's primary contributor to the first active caller so
+        # a subagent sharing this manager never hijacks the parent's caller_id.
+        primary_caller = self._message_board_callers[0]
+        contributor = self._message_board_caller_contributors.get(primary_caller)
+        if contributor is None:
+            contributor = registry.as_server_contributor(primary_caller)
+            self._message_board_caller_contributors[primary_caller] = contributor
+        self._server_contributors[MCP_CONTRIBUTOR_ID] = contributor
         self._message_board_contributor_registered = True
+
+    def message_board_contributor_configs(self, caller_id: str) -> list[MCPServerConfig]:
+        """Return `codex_message_board` configs scoped strictly to `caller_id`."""
+        from backend.agent.message_board_mcp import MCP_CONTRIBUTOR_ID
+
+        clean_caller = str(caller_id or "").strip()
+        if not clean_caller or not self.message_board_mcp_enabled():
+            return []
+        contributor = self._message_board_caller_contributors.get(clean_caller)
+        if contributor is None and self._message_board_mcp is not None and clean_caller in self._message_board_callers:
+            contributor = self._message_board_mcp.as_server_contributor(clean_caller)
+            self._message_board_caller_contributors[clean_caller] = contributor
+        if contributor is None:
+            return []
+        return self._parse_contributor_configs(MCP_CONTRIBUTOR_ID, contributor())
 
     async def bind_message_board_thread(
         self,
@@ -1174,28 +1239,52 @@ class MCPServerManager:
                 self._message_board_mcp = boards
                 self._message_board_mcp_owned = False
         elif self._message_board_mcp is None:
-            self._message_board_mcp = McpBoards()
-            self._message_board_mcp_owned = True
+            inherited = self._find_inherited_message_board_mcp()
+            if inherited is not None:
+                self._message_board_mcp = inherited
+                self._message_board_mcp_owned = False
+            else:
+                created_boards = McpBoards()
+                root_source = self._root_source_manager()
+                if root_source is not None and getattr(root_source, "_message_board_mcp", None) is None:
+                    # Anchor the shared registry on the root source manager without
+                    # holding an idle manager ref so parent and subagent managers
+                    # share one McpBoards instance across turns and siblings.
+                    root_source._message_board_mcp = created_boards
+                    root_source._message_board_mcp_owned = True
+                    self._message_board_mcp = created_boards
+                    self._message_board_mcp_owned = False
+                else:
+                    self._message_board_mcp = created_boards
+                    self._message_board_mcp_owned = True
         registry = self._message_board_mcp
+        retain = getattr(registry, "retain_manager", None)
+        if callable(retain):
+            retain(self)
         try:
             server = await registry.open(
                 tree_id=tree_id,
                 caller_id=clean_caller,
                 handler=handler,
             )
-        except Exception:
-            if self._message_board_mcp_owned and not self._message_board_callers:
-                try:
-                    await registry.aclose()
-                finally:
+        except BaseException:
+            if not self._message_board_callers:
+                release = getattr(registry, "release_manager", None)
+                if callable(release):
+                    release(self)
+                if self._message_board_mcp_owned and self._can_close_message_board_registry(registry):
+                    try:
+                        await registry.aclose()
+                    finally:
+                        self._message_board_mcp = None
+                        self._message_board_mcp_owned = False
+                else:
                     self._message_board_mcp = None
                     self._message_board_mcp_owned = False
-            elif not self._message_board_callers and boards is not None:
-                self._message_board_mcp = None
             raise
-        if clean_caller in self._message_board_callers:
-            self._message_board_callers.remove(clean_caller)
-        self._message_board_callers.append(clean_caller)
+        if clean_caller not in self._message_board_callers:
+            self._message_board_callers.append(clean_caller)
+        self._message_board_caller_contributors[clean_caller] = registry.as_server_contributor(clean_caller)
         self._sync_message_board_contributor()
         return server
 
@@ -1215,6 +1304,7 @@ class MCPServerManager:
         was_tracked = clean_caller in self._message_board_callers
         if was_tracked:
             self._message_board_callers.remove(clean_caller)
+        self._message_board_caller_contributors.pop(clean_caller, None)
         self._sync_message_board_contributor()
         stop_error: BaseException | None = None
         if not self._message_board_callers:
@@ -1226,17 +1316,69 @@ class MCPServerManager:
                     stop_error = exc
         registry = self._message_board_mcp
         if registry is not None:
-            await registry.on_thread_stop(clean_caller)
-            if not self._message_board_callers:
-                try:
-                    if self._message_board_mcp_owned:
-                        await registry.aclose()
-                finally:
-                    self._message_board_mcp = None
-                    self._message_board_mcp_owned = False
+            try:
+                await registry.on_thread_stop(clean_caller)
+            except BaseException as exc:
+                if stop_error is None:
+                    stop_error = exc
+            finally:
+                if not self._message_board_callers:
+                    release = getattr(registry, "release_manager", None)
+                    if callable(release):
+                        release(self)
+                    try:
+                        if self._message_board_mcp_owned and self._can_close_message_board_registry(registry):
+                            await registry.aclose()
+                    finally:
+                        self._message_board_mcp = None
+                        self._message_board_mcp_owned = False
         if stop_error is not None:
             raise stop_error
         return was_tracked
+
+    def _parse_contributor_configs(
+        self,
+        contributor_id: str,
+        entries: Iterable[Mapping[str, Any]],
+    ) -> list[MCPServerConfig]:
+        configs: list[MCPServerConfig] = []
+        for entry in entries:
+            if not isinstance(entry, Mapping):
+                continue
+            name = str(entry.get("name") or "").strip()
+            raw_cfg = entry.get("config")
+            if not name or not isinstance(raw_cfg, Mapping):
+                continue
+            transport_obj = raw_cfg.get("transport")
+            if not isinstance(transport_obj, Mapping):
+                continue
+            raw_transport = str(transport_obj.get("type") or "").strip().lower()
+            if raw_transport == "streamable_http":
+                transport = "http"
+            else:
+                transport = raw_transport
+            raw_headers = transport_obj.get("http_headers")
+            headers = (
+                {str(k): str(v) for k, v in raw_headers.items()}
+                if isinstance(raw_headers, Mapping)
+                else {}
+            )
+            config = MCPServerConfig(
+                name=name,
+                transport=transport,
+                url=str(transport_obj.get("url") or "").strip() or None,
+                headers=headers,
+                enabled=bool(raw_cfg.get("enabled", True)),
+                required=bool(raw_cfg.get("required", False)),
+                supports_parallel_tool_calls=bool(raw_cfg.get("supports_parallel_tool_calls", False)),
+                default_tools_approval_mode=raw_cfg.get("default_tools_approval_mode"),
+                source=contributor_id,
+                priority=-50,
+                environment_id=str(raw_cfg.get("environment_id") or "local"),
+            )
+            validate_mcp_server_config(config)
+            configs.append(config)
+        return configs
 
     def _load_contributor_configs(self) -> list[MCPServerConfig]:
         if not self._server_contributors:
@@ -1250,42 +1392,7 @@ class MCPServerManager:
                 MCP_CONTRIBUTOR_ID, default=False
             ):
                 continue
-            for entry in contributor():
-                if not isinstance(entry, Mapping):
-                    continue
-                name = str(entry.get("name") or "").strip()
-                raw_cfg = entry.get("config")
-                if not name or not isinstance(raw_cfg, Mapping):
-                    continue
-                transport_obj = raw_cfg.get("transport")
-                if not isinstance(transport_obj, Mapping):
-                    continue
-                raw_transport = str(transport_obj.get("type") or "").strip().lower()
-                if raw_transport == "streamable_http":
-                    transport = "http"
-                else:
-                    transport = raw_transport
-                raw_headers = transport_obj.get("http_headers")
-                headers = (
-                    {str(k): str(v) for k, v in raw_headers.items()}
-                    if isinstance(raw_headers, Mapping)
-                    else {}
-                )
-                config = MCPServerConfig(
-                    name=name,
-                    transport=transport,
-                    url=str(transport_obj.get("url") or "").strip() or None,
-                    headers=headers,
-                    enabled=bool(raw_cfg.get("enabled", True)),
-                    required=bool(raw_cfg.get("required", False)),
-                    supports_parallel_tool_calls=bool(raw_cfg.get("supports_parallel_tool_calls", False)),
-                    default_tools_approval_mode=raw_cfg.get("default_tools_approval_mode"),
-                    source=contributor_id,
-                    priority=-50,
-                    environment_id=str(raw_cfg.get("environment_id") or "local"),
-                )
-                validate_mcp_server_config(config)
-                configs.append(config)
+            configs.extend(self._parse_contributor_configs(contributor_id, contributor()))
         return configs
 
     def allows_user_server_install(self, config: MCPServerConfig) -> bool:
@@ -2661,6 +2768,7 @@ class MCPServerManager:
             callers = list(self._message_board_callers)
             owned = self._message_board_mcp_owned
             self._message_board_callers.clear()
+            self._message_board_caller_contributors.clear()
             self._sync_message_board_contributor()
             if registry is not None:
                 for caller_id in callers:
@@ -2668,7 +2776,10 @@ class MCPServerManager:
                         await registry.on_thread_stop(caller_id)
                     except Exception as exc:
                         results.append(exc)
-                if owned:
+                release = getattr(registry, "release_manager", None)
+                if callable(release):
+                    release(self)
+                if owned and self._can_close_message_board_registry(registry):
                     try:
                         await registry.aclose()
                     except Exception as exc:

@@ -32,7 +32,7 @@ from backend.plugins.manifest import (
 from backend.plugins.materializer import MaterializationError, _safe_archive_member
 from backend.plugins.policy import PluginSettingsError
 from backend.security.sensitive_files import _is_dangerous_path
-from backend.workspace.trust import is_workspace_trusted, trusted_workspace_roots
+from backend.workspace import trust as _workspace_trust
 
 _ZIP_COPY_CHUNK_BYTES = 64 * 1024
 _PROTECTED_OUTPUT_DIRS = (
@@ -82,8 +82,8 @@ def _validate_package_output_dir(
         except OSError:
             continue
     allowed_roots: list[Path] = [default_root]
-    allowed_roots.extend(trusted_workspace_roots())
-    trusted = is_workspace_trusted(resolved)
+    allowed_roots.extend(_workspace_trust.trusted_workspace_roots())
+    trusted = _workspace_trust.is_workspace_trusted(resolved)
     if not trusted and not restrict_to_trusted:
         try:
             source_resolved = source.resolve()

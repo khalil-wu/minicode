@@ -224,6 +224,38 @@ def start_workspace_metadata_enrichment(run_context, permission_context, snapsho
         retain_cleanup_task(run_context.git_enrichment_task, run_context.lifecycle_cleanup_tasks)
 
 
+def _resolve_shared_message_board_mcp(run_context: Any, manager: Any | None = None) -> Any | None:
+    """Walk active/host/source/root managers to share one `McpBoards` instance."""
+    seen: set[int] = set()
+    queue: list[Any] = []
+    if manager is not None:
+        queue.append(manager)
+    if run_context is not None:
+        for attr in ("mcp_manager", "environment_host_mcp_manager"):
+            candidate = getattr(run_context, attr, None)
+            if candidate is not None:
+                queue.append(candidate)
+        root_ctx = getattr(run_context, "coordination_root_context", None)
+        root_rc = getattr(root_ctx, "run_context", None) if root_ctx is not None else None
+        if root_rc is not None and root_rc is not run_context:
+            for attr in ("mcp_manager", "environment_host_mcp_manager"):
+                candidate = getattr(root_rc, attr, None)
+                if candidate is not None:
+                    queue.append(candidate)
+    while queue:
+        current = queue.pop(0)
+        if current is None or id(current) in seen:
+            continue
+        seen.add(id(current))
+        registry = getattr(current, "message_board_mcp", None)
+        if registry is not None:
+            return registry
+        source = getattr(current, "source_manager", None)
+        if source is not None:
+            queue.append(source)
+    return None
+
+
 async def refresh_run_environment_capabilities(run_context, *, permission_context, config_stack,
         feature_flags, registry, artifact_store, workspace_root, conversation_id: str,
         turn_id: str, agent_session=None, mcp_optional_startup_grace_ms: int = 1000,
@@ -231,6 +263,15 @@ async def refresh_run_environment_capabilities(run_context, *, permission_contex
         message_board_handler: Any | None = None, message_board_boards: Any | None = None):
     if run_context.environment_manager is None:
         return None
+    if (
+        message_board_boards is None
+        and feature_flags is not None
+        and feature_flags.enabled("agent_message_board_mcp", False)
+    ):
+        message_board_boards = _resolve_shared_message_board_mcp(
+            run_context,
+            run_context.environment_host_mcp_manager,
+        )
     snapshot = await prepare_run_environments(run_context, agent_session=agent_session,
         permission_context=permission_context, config_stack=config_stack,
         workspace_root=workspace_root, conversation_id=conversation_id)
@@ -423,6 +464,8 @@ async def bind_message_board_mcp_for_turn(tool_context: Any, *, boards: Any | No
     ):
         return actor.actor_id
 
+    if boards is None:
+        boards = _resolve_shared_message_board_mcp(run_context, manager)
     server = await manager.bind_message_board_thread(
         tree_id=actor.tree,
         caller_id=actor.actor_id,
@@ -437,29 +480,35 @@ async def bind_message_board_mcp_for_turn(tool_context: Any, *, boards: Any | No
         if callable(getattr(manager, "consume_message_board_mcp_refresh", None)):
             refreshed = bool(manager.consume_message_board_mcp_refresh(actor.actor_id))
         if refreshed and getattr(manager, "_runtime_configs", None) is not None:
-            load_contributors = getattr(manager, "_load_contributor_configs", None)
-            if callable(load_contributors):
-                from backend.agent.message_board_mcp import MCP_CONTRIBUTOR_ID
+            caller_configs = getattr(manager, "message_board_contributor_configs", None)
+            if callable(caller_configs):
+                board_configs = list(caller_configs(actor.actor_id))
+            else:
+                load_contributors = getattr(manager, "_load_contributor_configs", None)
+                if callable(load_contributors):
+                    from backend.agent.message_board_mcp import MCP_CONTRIBUTOR_ID
 
-                board_configs = [
-                    cfg
-                    for cfg in load_contributors()
-                    if getattr(cfg, "source", None) == MCP_CONTRIBUTOR_ID
-                ]
-                if board_configs:
-                    stack = getattr(config, "config_layer_stack", None) if config is not None else None
-                    if stack is not None and callable(getattr(manager, "_apply_mcp_policies", None)):
-                        from backend.mcp.policy import load_mcp_policy
+                    board_configs = [
+                        cfg
+                        for cfg in load_contributors()
+                        if getattr(cfg, "source", None) == MCP_CONTRIBUTOR_ID
+                    ]
+                else:
+                    board_configs = []
+            if board_configs:
+                stack = getattr(config, "config_layer_stack", None) if config is not None else None
+                if stack is not None and callable(getattr(manager, "_apply_mcp_policies", None)):
+                    from backend.mcp.policy import load_mcp_policy
 
-                        policy = load_mcp_policy(
-                            managed_settings_dir=getattr(manager, "_managed_settings_dir", None),
-                            config_stack=stack,
-                        )
-                        board_configs = manager._apply_mcp_policies(board_configs, policy=policy)
-                    merged = {cfg.name: cfg for cfg in manager._runtime_configs}
-                    for cfg in board_configs:
-                        merged[cfg.name] = cfg
-                    manager._runtime_configs = tuple(merged.values())
+                    policy = load_mcp_policy(
+                        managed_settings_dir=getattr(manager, "_managed_settings_dir", None),
+                        config_stack=stack,
+                    )
+                    board_configs = manager._apply_mcp_policies(board_configs, policy=policy)
+                merged = {cfg.name: cfg for cfg in manager._runtime_configs}
+                for cfg in board_configs:
+                    merged[cfg.name] = cfg
+                manager._runtime_configs = tuple(merged.values())
         if prepared is not None and getattr(prepared, "mcp_manager", None) is manager:
             prepared.message_board_caller_id = actor.actor_id
         elif prepared is None:
