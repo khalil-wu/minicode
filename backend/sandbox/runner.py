@@ -1653,6 +1653,8 @@ class SandboxRunner:
                 private_mount_targets=self._bubblewrap_mount_targets,
                 seccomp_fd=seccomp_fd,
                 command_cwd=logical_command_cwd,
+                sandbox_policy_cwd=self._policy.policy_cwd,
+                executable=str(argv[0]) if argv else None,
             )
 
         if capability.backend == "seatbelt":
@@ -2434,6 +2436,33 @@ def _container_join(root: str, relative: Path) -> str:
     return f"{root}/{'/'.join(relative.parts)}"
 
 
+WSLG_DISTRO_ROOT = "/mnt/wslg/distro"
+
+
+def ensure_supported_wslg_path(
+    path: str | Path,
+    *,
+    alias: str | Path = WSLG_DISTRO_ROOT,
+) -> None:
+    """Reject explicit or symlink-resolved paths under the WSLg duplicate distro root.
+
+    Mirrors ``codex-rs/linux-sandbox/src/wslg.rs:34-46``.
+    """
+    raw = Path(path)
+    alias_path = Path(alias)
+    under_alias = raw.is_relative_to(alias_path)
+    if not under_alias:
+        try:
+            under_alias = raw.resolve(strict=True).is_relative_to(alias_path)
+        except OSError:
+            under_alias = False
+    if under_alias:
+        raise SandboxUnavailableError(
+            f"restricted sandboxes do not support paths under {alias_path}: {raw}; "
+            "use the corresponding path under the primary filesystem root instead"
+        )
+
+
 def _bubblewrap_command(
     command: str,
     policy: ResolvedSandboxPolicy | SandboxPolicy,
@@ -2448,6 +2477,8 @@ def _bubblewrap_command(
     mount_proc: bool = True,
     inherit_pid_namespace: bool = False,
     command_cwd: Path | None = None,
+    sandbox_policy_cwd: Path | None = None,
+    executable: str | None = None,
     home_dir: str | Path | None = None,
 ) -> str:
     """Build Codex-style layered mounts for a canonical filesystem policy."""
@@ -2495,8 +2526,38 @@ def _bubblewrap_command(
         args.extend(("--", "sh", "-c", command))
         return " ".join(_shell_quote(part) for part in args)
 
-    should_mask_wslg = Path("/mnt/wslg/distro").exists() if mask_wslg_distro is None else bool(mask_wslg_distro)
-    masked_wslg_root = Path("/mnt/wslg/distro") if should_mask_wslg else None
+    should_mask_wslg = Path(WSLG_DISTRO_ROOT).exists() if mask_wslg_distro is None else bool(mask_wslg_distro)
+    masked_wslg_root = Path(WSLG_DISTRO_ROOT) if should_mask_wslg else None
+    if should_mask_wslg:
+        # codex-rs/linux-sandbox/src/bwrap.rs:310-326: reject explicit grants,
+        # policy/command cwds, and command executables pointing under WSLg's
+        # duplicate distro root before constructing mounts.
+        wslg_candidates: list[Path] = [
+            *(path for path, access in resolved.resolved_entries if access.can_read),
+            *resolved.readable_roots,
+            *(wr.root for wr in resolved.writable_roots),
+        ]
+        if sandbox_policy_cwd is not None:
+            wslg_candidates.append(Path(sandbox_policy_cwd))
+        if command_cwd is not None:
+            wslg_candidates.append(Path(command_cwd))
+        exe_token = executable
+        if exe_token is None and command:
+            try:
+                tokens = shlex.split(command)
+            except ValueError:
+                tokens = []
+            if tokens:
+                exe_token = tokens[0]
+        if exe_token and "/" in exe_token:
+            exe_path = Path(exe_token)
+            if not exe_path.is_absolute():
+                base_cwd = command_cwd if command_cwd is not None else sandbox_policy_cwd
+                if base_cwd is not None:
+                    exe_path = Path(base_cwd) / exe_path
+            wslg_candidates.append(exe_path)
+        for candidate in wslg_candidates:
+            ensure_supported_wslg_path(candidate, alias=WSLG_DISTRO_ROOT)
 
     resolved_daemon_dirs: list[Path] = []
     seen_daemon_dirs: set[str] = set()
@@ -2607,7 +2668,7 @@ def _bubblewrap_command(
     if should_mask_wsl:
         args.extend(("--tmpfs", "/run/WSL"))
     if should_mask_wslg:
-        args.extend(("--perms", "000", "--tmpfs", "/mnt/wslg/distro", "--remount-ro", "/mnt/wslg/distro"))
+        args.extend(("--perms", "000", "--tmpfs", WSLG_DISTRO_ROOT, "--remount-ro", WSLG_DISTRO_ROOT))
     if (should_mask_wsl or should_mask_wslg) and not mount_proc:
         # codex-rs/linux-sandbox/src/bwrap.rs:344-349: without a fresh procfs,
         # hide host procfs so process root links cannot bypass masked WSL views.
@@ -2853,14 +2914,14 @@ def _seatbelt_profile(
     rules.append(MACOS_SEATBELT_SYSCTL_WRITE_ALLOWLIST)
     rules.append(MACOS_SEATBELT_IOKIT_ROOT_DOMAIN_POLICY)
     rules.append(MACOS_MACH_LOOKUP_DEFAULTS)
-    if resolved.root_read_baseline:
-        if not has_nested_reopen:
-            rules.append("(allow file-read*)")
+    if resolved.root_read_baseline and not has_nested_reopen:
+        rules.append("(allow file-read*)")
+    if resolved.full_disk_read:
         # codex-rs/sandboxing/src/seatbelt.rs:1011-1013 gates cfprefsd and
         # user-preference-read behind full-disk read access because
         # preferences IPC can expose data outside restricted read roots.
         rules.append(MACOS_SEATBELT_PREFERENCES_POLICY)
-    elif resolved.include_platform_defaults:
+    elif not resolved.root_read_baseline and resolved.include_platform_defaults:
         rules.append(MACOS_READ_ONLY_PLATFORM_DEFAULTS)
     if include_process_defaults:
         # codex-rs/sandboxing/src/seatbelt.rs:841-845,1014-1016: grant
@@ -3018,6 +3079,8 @@ def _seatbelt_profile(
                 nested_events.append((len(variant.parts), 2, "deny", variant))
             for root in resolved.writable_roots:
                 _collect_protected_ancestors(root.root, unreadable, protected_ancestors)
+            if resolved.root_write_baseline and not resolved.writable_roots:
+                _collect_protected_ancestors(Path("/"), unreadable, protected_ancestors)
         for grant_root in (
             *resolved.readable_roots,
             *(wr.root for wr in resolved.writable_roots),
@@ -3055,6 +3118,8 @@ def _seatbelt_profile(
                 )
             for root in resolved.writable_roots:
                 _collect_protected_ancestors(root.root, unreadable, protected_ancestors)
+            if resolved.root_write_baseline and not resolved.writable_roots:
+                _collect_protected_ancestors(Path("/"), unreadable, protected_ancestors)
 
     glob_ancestor_deny_rules: list[str] = []
     for pattern in resolved.unreadable_globs:
@@ -3190,7 +3255,7 @@ def _seatbelt_profile(
     # Phase 3 (LAST): Keep daemon socket denies (higher priority than global
     # unix-socket allowlists), ancestor directory file-write-unlink denies, and
     # destructive fcntl denies at the very end so no broader allowance can reopen them.
-    if not resolved.root_write_baseline:
+    if not resolved.full_disk_write:
         from backend.sandbox.daemon_mounts import (
             seatbelt_daemon_protection_policy,
             shared_daemon_socket_directories,
@@ -3211,7 +3276,7 @@ def _seatbelt_profile(
             f'(deny file-write-unlink (require-all (vnode-type DIRECTORY) (literal "{escaped_ancestor}")))'
         )
     rules.extend(dict.fromkeys(glob_ancestor_deny_rules))
-    if not resolved.root_write_baseline:
+    if not resolved.full_disk_write:
         # F_MAKECOMPRESSED = 80, F_TRANSFEREXTENTS = 110 (codex seatbelt.rs:1027-1029)
         rules.append("(deny system-fcntl (fcntl-command 80 110))")
     # Deny injecting input into the shell that resumes after this child. Keep the deny last.
