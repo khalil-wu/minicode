@@ -1571,3 +1571,176 @@ test("FE-006 keeps numeric source text from a renderer-provided initial sheet un
   host.applyOps({ sessionId, ops: [{ type: "cell.set", cell: "A1", value: 123 }] });
   assert.equal(read(), "123\n");
 });
+
+test("Batch 7: artifact-session-host exports multi-line speakerNotes as separate <a:p> paragraphs and round-trips via parsePptxBufferToState", (t) => {
+  const { execFileSync } = require("node:child_process");
+  const { createArtifactSessionHost, parsePptxBufferToState } = require("./artifact-session-host");
+  const host = createArtifactSessionHost();
+  t.after(() => host.dispose());
+
+  const rawNotes = "Line 1 & <tag>\n\nLine 3 \"quoted\" 'ok'\r\nLine 4";
+  const expectedNotes = "Line 1 & <tag>\n\nLine 3 \"quoted\" 'ok'\nLine 4";
+  const { sessionId } = host.createSession({ artifactType: "presentation", title: "Notes Fidelity" });
+  host.applyOps({
+    sessionId,
+    ops: [
+      { type: "slide.setSpeakerNotes", slideId: "slide-1", speakerNotes: rawNotes },
+      { type: "slide.add", slideId: "slide-2", speakerNotes: "" },
+    ],
+  });
+
+  const exported = host.exportSession({ sessionId, format: "pptx" });
+  const pptxBuf = Buffer.from(exported.dataBase64, "base64");
+  const pythonBin = process.env.MINICODE_TEST_PYTHON || "python3";
+  const zipInfo = JSON.parse(execFileSync(pythonBin, [
+    "-c",
+    [
+      "import io, json, sys, zipfile",
+      "with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as z:",
+      "  assert z.testzip() is None",
+      "  names = z.namelist()",
+      "  notes1 = z.read('ppt/notesSlides/notesSlide1.xml').decode('utf-8')",
+      "  print(json.dumps({'names': names, 'notes1': notes1}))",
+    ].join("\n"),
+  ], { input: pptxBuf, encoding: "utf8" }));
+
+  assert.equal(zipInfo.names.includes("ppt/notesSlides/notesSlide1.xml"), true);
+  assert.equal(zipInfo.names.includes("ppt/notesSlides/notesSlide2.xml"), false);
+
+  const paragraphs = zipInfo.notes1.match(/<a:p>[\s\S]*?<\/a:p>/g) || [];
+  assert.deepEqual(paragraphs, [
+    "<a:p><a:r><a:t>Line 1 &amp; &lt;tag&gt;</a:t></a:r></a:p>",
+    "<a:p><a:r><a:t></a:t></a:r></a:p>",
+    "<a:p><a:r><a:t>Line 3 &quot;quoted&quot; &apos;ok&apos;</a:t></a:r></a:p>",
+    "<a:p><a:r><a:t>Line 4</a:t></a:r></a:p>",
+  ]);
+
+  const parsed = parsePptxBufferToState(pptxBuf);
+  assert.equal(parsed.slides[0].speakerNotes, expectedNotes);
+  assert.equal(parsed.slides[1].speakerNotes, "");
+
+  // Also verify multi-run <a:p> stays on one line during parsePptxBufferToState
+  const multiRunBuf = execFileSync(pythonBin, [
+    "-c",
+    [
+      "import io, re, sys, zipfile",
+      "out = io.BytesIO()",
+      "with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as src, zipfile.ZipFile(out, 'w') as dst:",
+      "  for name in src.namelist():",
+      "    data = src.read(name)",
+      "    if name == 'ppt/notesSlides/notesSlide1.xml':",
+      "      data = re.sub(rb'<a:p>.*?</a:p>', b'<a:p><a:r><a:t>Hello </a:t></a:r><a:r><a:t>&amp; World</a:t></a:r></a:p>', data, count=1, flags=re.S)",
+      "    dst.writestr(name, data)",
+      "sys.stdout.buffer.write(out.getvalue())",
+    ].join("\n"),
+  ], { input: pptxBuf });
+  const parsedMultiRun = parsePptxBufferToState(multiRunBuf);
+  assert.equal(parsedMultiRun.slides[0].speakerNotes, "Hello & World\n\nLine 3 \"quoted\" 'ok'\nLine 4");
+});
+
+test("Batch 7: artifact-session-host buildPresentationHtmlExport maps 4:3, 16:10, and 16:9 aspect ratios to 720, 600, and 540px heights", (t) => {
+  const { createArtifactSessionHost } = require("./artifact-session-host");
+  const host = createArtifactSessionHost();
+  t.after(() => host.dispose());
+
+  const cases = [
+    { ratio: "4:3", expectedHeight: 720 },
+    { ratio: "16:10", expectedHeight: 600 },
+    { ratio: "16:9", expectedHeight: 540 },
+    { ratio: undefined, expectedHeight: 540 },
+    { ratio: "21:9", expectedHeight: 540 },
+  ];
+
+  for (const [idx, entry] of cases.entries()) {
+    const initialState = {
+      ...(entry.ratio !== undefined ? { aspectRatio: entry.ratio } : {}),
+      slides: [{
+        id: "slide-1",
+        background: "#f8fafc",
+        elements: [{ id: "t1", kind: "text", x: 10, y: 20, width: 200, height: 60, text: `Ratio ${entry.ratio ?? "default"}` }],
+        speakerNotes: "Note <1> & 2",
+      }],
+    };
+    const { sessionId } = host.createSession({
+      sessionId: `html-ratio-${idx}`,
+      artifactType: "presentation",
+      title: `Deck ${idx}`,
+      initialState,
+    });
+    const exported = host.exportSession({ sessionId, format: "html" });
+    assert.equal(exported.format, "html");
+    assert.equal(exported.mimeType, "text/html");
+    const html = Buffer.from(exported.dataBase64, "base64").toString("utf8");
+    assert.match(html, new RegExp(`<section class="slide" data-index="0" style="position:relative;width:960px;height:${entry.expectedHeight}px;overflow:hidden;background:#f8fafc">`));
+    assert.ok(html.includes('<aside class="notes">Note &lt;1&gt; &amp; 2</aside>'));
+  }
+});
+
+test("Batch 7: artifact-session-host document block.upsert rejects stale clocks and lower tie-breaking actors with lww_stale", (t) => {
+  const { createArtifactSessionHost } = require("./artifact-session-host");
+  const host = createArtifactSessionHost();
+  t.after(() => host.dispose());
+
+  const { sessionId } = host.createSession({ artifactType: "document", title: "Spec Doc" });
+
+  const initial = host.applyOps({
+    sessionId,
+    actorId: "actor-b",
+    ops: [{ type: "block.upsert", id: "b1", kind: "heading", text: "v10", clock: 10 }],
+  });
+  assert.equal(initial.results[0].applied, true);
+  assert.equal(initial.results[0].blockId, "b1");
+
+  const staleClock = host.applyOps({
+    sessionId,
+    actorId: "actor-z",
+    ops: [{ type: "block.upsert", id: "b1", kind: "paragraph", text: "stale-v5", clock: 5 }],
+  });
+  assert.equal(staleClock.results[0].applied, false);
+  assert.equal(staleClock.results[0].reason, "lww_stale");
+  assert.deepEqual(staleClock.snapshot.state.blocks, [
+    { id: "b1", text: "v10", kind: "heading", _clock: 10, _actor: "actor-b" },
+  ]);
+
+  const staleTie = host.applyOps({
+    sessionId,
+    actorId: "actor-a",
+    ops: [{ type: "block.upsert", id: "b1", kind: "paragraph", text: "tie-lose", clock: 10 }],
+  });
+  assert.equal(staleTie.results[0].applied, false);
+  assert.equal(staleTie.results[0].reason, "lww_stale");
+  assert.equal(staleTie.snapshot.state.blocks[0].text, "v10");
+
+  const winTie = host.applyOps({
+    sessionId,
+    actorId: "actor-c",
+    ops: [{ type: "block.upsert", id: "b1", kind: "paragraph", text: "tie-win", clock: 10 }],
+  });
+  assert.equal(winTie.results[0].applied, true);
+  assert.deepEqual(winTie.snapshot.state.blocks[0], {
+    id: "b1",
+    text: "tie-win",
+    kind: "paragraph",
+    _clock: 10,
+    _actor: "actor-c",
+  });
+
+  const newer = host.applyOps({
+    sessionId,
+    actorId: "actor-a",
+    ops: [{ type: "block.upsert", id: "b1", kind: "paragraph", text: "v12", clock: 12 }],
+  });
+  assert.equal(newer.results[0].applied, true);
+  assert.deepEqual(newer.snapshot.state.blocks[0], {
+    id: "b1",
+    text: "v12",
+    kind: "paragraph",
+    _clock: 12,
+    _actor: "actor-a",
+  });
+
+  assert.throws(
+    () => host.applyOps({ sessionId, ops: [{ type: "block.unknown" }] }),
+    (err) => err.code === "ERR_INVALID_OP",
+  );
+});
