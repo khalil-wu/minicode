@@ -531,7 +531,7 @@ test.describe("MiniCode New Cell UI & Interactive Flow E2E Tests", () => {
     await expandWorkGroups(page);
     await expect(page.locator('.activity-cell[data-status="running"]')).toHaveCount(1);
     await expect(page.getByRole("status", { name: "处理中", exact: true })).toHaveCount(0);
-    await expect(page.locator(".agent-loop-process-summary-status-label")).toHaveText(/^已处理 \d+秒$/);
+    await expect(page.locator(".agent-loop-process-summary-status-label")).toHaveText(/^处理中，已用时 \d+秒$/);
     await expect(page.locator(".thinking-cell").filter({ hasText: /^\.\.\.$/ })).toHaveCount(0);
     const plan = page.getByRole("button", { name: "已完成 2 / 3 项 · 更新 README" });
     await expect(plan).toBeVisible();
@@ -543,7 +543,7 @@ test.describe("MiniCode New Cell UI & Interactive Flow E2E Tests", () => {
       summary: "(no matches)", activity_kind: "workspaceSearch", conversation_id: "conv-cells", message_id: "readme-answer",
     }));
     await expect(page.locator('.activity-cell[data-status="running"]')).toHaveCount(0);
-    await expect(page.locator(".agent-loop-process-summary-status-label")).toHaveText(/^已处理 \d+秒$/);
+    await expect(page.locator(".agent-loop-process-summary-status-label")).toHaveText(/^处理中，已用时 \d+秒$/);
     await page.evaluate(() => {
       const store = (window as any).__zustandStore;
       const content = "已核实备份使用 JSON，依据 `src/backup/backupService.native.ts`。";

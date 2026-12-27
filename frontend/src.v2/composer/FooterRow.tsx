@@ -470,7 +470,7 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
           ? "composer.mode.agentMode.ultraFullAccessConfirm.description.codeMode.withNames"
           : "composer.mode.agentMode.ultraFullAccessConfirm.noFallbackDescription.codeMode.withNames",
       }, { ultraName: "Ultra" }),
-      confirmLabel: tr("使用完全访问"),
+      confirmLabel: formatMessage({ id: "composer.mode.agentMode.ultraFullAccessConfirm.continueWithFullAccess" }),
       cancelLabel: formatMessage({ id: "composer.mode.agentMode.ultraFullAccessConfirm.continueWithRestrictedPermissions" }),
       cancelDisabled: !fallback, danger: true });
     const current = useAppStore.getState();

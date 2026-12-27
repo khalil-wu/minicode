@@ -666,7 +666,7 @@ describe("real item/terminal disclosure and child roles", () => {
     rerender(<ChatTurn turn={phaseTurn()} conversationId="phases" />);
     const liveFolded = screen.getByRole("button", { name: "展开处理步骤" });
     expect(liveFolded.getAttribute("aria-expanded")).toBe("false");
-    expect(liveFolded.textContent).toMatch(/^已处理 /);
+    expect(liveFolded.textContent).toMatch(/^处理中，已用时 /);
     expect(screen.getByText("首段最终结论已经可读。")).toBeTruthy();
     expect(screen.queryByText("我会先读取目标文件。")).toBeNull();
 
@@ -686,7 +686,7 @@ describe("real item/terminal disclosure and child roles", () => {
     emitPhase({ type: "item.completed", conversation_id: "phases", message_id: "a1", turn_id: "t-phases",
       item: { id: "final-2", type: "agent_message", text: "补充验证已完成。", source: "model_final", status: "completed" }, finish_reason: "stop" });
     rerender(<ChatTurn turn={phaseTurn()} conversationId="phases" />);
-    expect(screen.getByRole("button", { name: "展开处理步骤" }).textContent).toMatch(/^已处理 /);
+    expect(screen.getByRole("button", { name: "展开处理步骤" }).textContent).toMatch(/^处理中，已用时 /);
     emitPhase({ type: "done", conversation_id: "phases", message_id: "a1", turn_id: "t-phases", status: "completed", duration_ms: 4_000, usage: {} });
     rerender(<ChatTurn turn={phaseTurn()} conversationId="phases" />);
     expect(screen.getByRole("button", { name: "展开处理步骤" }).textContent).toMatch(/^用时 /);

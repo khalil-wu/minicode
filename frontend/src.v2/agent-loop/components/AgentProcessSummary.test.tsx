@@ -17,10 +17,10 @@ describe("AgentProcessSummary", () => {
     vi.setSystemTime(100_000);
     const props = { processExpanded: true, hasTimelineItems: true, startedAt: 53_000, onToggle: () => undefined };
     const view = render(<AgentProcessSummary {...props} status="running" durationMs={null} />);
-    expect(screen.getByText("已处理 47秒")).toBeTruthy();
+    expect(screen.getByText("处理中，已用时 47秒")).toBeTruthy();
     expect(view.container.querySelector('[data-running="true"]')).toBeNull();
     act(() => vi.advanceTimersByTime(1000));
-    expect(screen.getByText("已处理 48秒")).toBeTruthy();
+    expect(screen.getByText("处理中，已用时 48秒")).toBeTruthy();
     view.rerender(<AgentProcessSummary {...props} status="completed" durationMs={48_000} />);
     act(() => vi.advanceTimersByTime(5000));
     expect(screen.getByText("用时 48秒")).toBeTruthy();
@@ -100,7 +100,7 @@ describe("AgentProcessSummary", () => {
     expect(screen.getByText("处理中")).toBeTruthy();
     expect(screen.queryByText(/不到|0秒|0\.9/)).toBeNull();
     act(() => vi.advanceTimersByTime(1000));
-    expect(screen.getByText("已处理 1秒")).toBeTruthy();
+    expect(screen.getByText("处理中，已用时 1秒")).toBeTruthy();
     view.rerender(<AgentProcessSummary {...props} status="completed" durationMs={1_950} />);
     act(() => vi.advanceTimersByTime(5000));
     expect(screen.getByText("用时 1秒")).toBeTruthy();

@@ -453,7 +453,7 @@ test("Ultra and Full access have separate Continue, Full access and close choice
     await run.scenario(scenarios[2], async () => {
       await run.extremeEffort("Home", "high"); await run.fullAccess(true);
       const mark = run.wire.length; await (await run.power()).press("ArrowRight"); await expect(dialog()).toBeVisible(); await run.capture("04-ultra-use-full-access-dialog.png");
-      await dialog().getByRole("button", { name: "使用完全访问", exact: true }).click(); await run.semantic(mark, "llm.config.set", "effort"); await run.selection(model, "ultra", "model");
+      await dialog().getByRole("button", { name: "使用完整访问权限", exact: true }).click(); await run.semantic(mark, "llm.config.set", "effort"); await run.selection(model, "ultra", "model");
       expect((await run.state()).permission).toBe("bypass"); expect(run.wire.slice(mark).filter(frame => frame.outbound && frame.type === "conversation.permission_mode.set")).toEqual([]);
       await expect(run.input()).toHaveText("UNSENT_ULTRA_PERMISSION_DRAFT"); await run.capture("05-ultra-with-full-access-draft.png");
       await run.probe("ultra_full_access", model, "ultra"); await run.record(owner, "full-access-ultra");

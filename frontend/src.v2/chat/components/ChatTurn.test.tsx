@@ -982,7 +982,7 @@ describe("ChatTurn", () => {
       },
     }} />);
     const disclosure = screen.getByRole("button", { name: "展开处理步骤" });
-    expect(disclosure.textContent).toMatch(/^已处理 /);
+    expect(disclosure.textContent).toMatch(/^处理中，已用时 /);
     expect(disclosure.getAttribute("aria-expanded")).toBe("false");
     expect(screen.getByText("已找到结论。")).toBeTruthy();
   });
