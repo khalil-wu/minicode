@@ -66,7 +66,9 @@
   --codex-background-secondary-ghost-hover: var(--codex-background-secondary-soft-alpha);
   --codex-background-text-selection: #00284d;
   --desktop-shell-background: #161719;
-  /* webview.asar v26.1218.51550: a22ebfba2edf.css@18577,@52281 / c1686baad7bb.css@50527,@84231 (base alpha-30 literal; no root --alpha-base yet). */
+  /* webview.asar v26.1218.51550: a22ebfba2edf.css@18577,@52281 (base fallback); upgraded via @supports color-mix at @22630,@23574. */
+  --color-text: var(--text-primary);
+  --alpha-base: var(--color-text);
   --alpha-30: #ffffff4d;
   --scrollbar-color: var(--alpha-30);
   /* webview.asar v26.1218.51550: 953835.37b8cf3858.js tmDd dark default contrast=60 -> --app-color-border-light / --app-color-border / --app-color-border-heavy */
@@ -588,6 +590,8 @@ html[data-desktop="true"] body {
   --codex-background-secondary-ghost-hover: var(--codex-background-secondary-soft-alpha);
   --codex-background-text-selection: #e5f3ff;
   --desktop-shell-background: #f7f7f8;
+  --color-text: var(--text-primary);
+  --alpha-base: var(--color-text);
   --alpha-30: #0d0d0d4d;
   --scrollbar-color: var(--alpha-30);
   --color-border-subtle: rgba(26, 28, 31, 0.049);
@@ -864,6 +868,8 @@ html[data-desktop="true"] body {
   --codex-border-subtle: rgba(255, 255, 255, 0.042);
   --codex-border-default: rgba(255, 255, 255, 0.084);
   --codex-border-strong: rgba(255, 255, 255, 0.156);
+  --color-text: var(--text-primary);
+  --alpha-base: var(--color-text);
   --alpha-30: #ffffff4d;
   --scrollbar-color: var(--alpha-30);
   --color-border-subtle: rgba(255, 255, 255, 0.042);
@@ -873,4 +879,13 @@ html[data-desktop="true"] body {
   --shadow-refined-hover: 0 2px 4px oklch(0 0 0 / 0.30), 0 8px 24px oklch(0 0 0 / 0.36);
   --editor-background: #181818;
   --editor-foreground: #d4d4d4;
+}
+
+/* webview.asar v26.1218.51550: a22ebfba2edf.css@22630,@23574 (matches (0,1,0) specificity of fallback declarations above). */
+@supports (color: color-mix(in lab, red, red)) {
+  :root,
+  [data-theme="light"],
+  [data-theme="dark"] {
+    --alpha-30: color-mix(in oklab, var(--alpha-base) 30%, transparent);
+  }
 }

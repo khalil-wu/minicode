@@ -48,7 +48,7 @@
 /* zHJ3.K → j9wQ.O1 → h1wm.O / capsule + controlSurface; see NOTICE.source-new-tab-search. */
 .mc-new-tab-search-field { --viewer-control-height: 3rem; --mc-viewer-control-bg: var(--codex-background-composer-surface); box-sizing: border-box; height: var(--viewer-control-height); min-width: 0; padding: 2px; border: 0; border-radius: var(--radius-full, 9999px); background: linear-gradient(var(--mc-viewer-control-bg), var(--mc-viewer-control-bg)); -webkit-backdrop-filter: blur(24px); backdrop-filter: blur(24px); box-shadow: var(--codex-shadow-viewer-surface); cursor: text; }
 /* webview.asar v26.1218.51550: 370149.d2c2fbaf83.js@512 -> umQ2.O -> 900f986371e1.css@43535,@43713 .controlSurface-VUAmap. */
-:where([data-theme="dark"]) .mc-new-tab-search-field {
+.mc-new-tab-search-field:where([data-theme="dark"]) {
   box-shadow: 0 0 0 var(--hairline-width) var(--codex-border-default), var(--codex-shadow-xl-spread);
 }
 @container style(--theme-variant: dark) {
@@ -58,8 +58,6 @@
 }
 [data-theme="light"] .mc-new-tab-search-field {
   --mc-viewer-control-bg: var(--codex-surface-elevated-secondary);
-  /* Reference the shared token instead of duplicating the literal; keeps light specificity above :where([data-theme="dark"]). */
-  box-shadow: var(--codex-shadow-viewer-surface);
 }
 .mc-new-tab-search-inner { display: flex; align-items: center; gap: 8px; height: 100%; min-width: 0; padding-inline-start: 13px; padding-inline-end: 16px; }
 .mc-new-tab-search-icon { flex-shrink: 0; color: var(--text-secondary); }
