@@ -70,6 +70,7 @@ from backend.config import (
 )
 from backend.terminal.manager import BackgroundCommandManager
 from backend.conversations.models import ConversationSummary
+from backend.conversations.multi_agent_version import multi_agent_version_from_snapshot
 from backend.conversations.public_projection import _nonnegative_int, read_guardian_abort_error
 from backend.conversations.read_state import initial_read_state
 from backend.conversations.repository import ConversationRepository
@@ -7320,7 +7321,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         record, cfg, instruction_sources = await self._create_thread_session(params)
         owner = self.thread_runtime(self._store_id(), record.id)
         owner.history_initialization = "new"
-        explicit_mav = self._extract_explicit_multi_agent_version(record, params=params)
+        explicit_mav = self._requested_multi_agent_version(params)
         if explicit_mav is not None:
             self._set_thread_multi_agent_version(record.id, explicit_mav, owner=owner, only_if_unset=True)
         if owner.agent_status is None:
@@ -7785,9 +7786,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 owner.history_initialization = (
                     "supplied_history" if raw_history is not None else "cold_resume"
                 )
-                explicit_mav = self._extract_explicit_multi_agent_version(record, params=params)
-                if explicit_mav is not None:
-                    self._set_thread_multi_agent_version(record.id, explicit_mav, owner=owner, only_if_unset=True)
+                restored_mav = self._requested_multi_agent_version(params) or multi_agent_version_from_snapshot(
+                    record.context_snapshot,
+                )
+                if restored_mav is not None:
+                    self._set_thread_multi_agent_version(record.id, restored_mav, owner=owner, only_if_unset=True)
                 if owner.agent_status is None:
                     self._set_thread_agent_status(record.id, "pending_init", owner=owner)
             self._loaded_threads.setdefault(record.id, cfg.thread_unload_delay_secs)
@@ -8065,13 +8068,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
             if self._use_default_environments_on_load(inherited):
                 fork_settings_updates["environments"] = None
 
-        # thread_processor.rs:5632-5645,5704-5717 recovers the version from
-        # the untrimmed source or live parent before constructing the fork.
         store_id = self._store_id()
         source_rt = self._thread_runtimes.get((store_id, source.id))
-        inherited_mav = self._extract_explicit_multi_agent_version(
-            source, params=params,
-        ) or self._resolve_thread_multi_agent_version(source.id, source_rt)
+        fork_mav_override = self._requested_multi_agent_version(params)
+        live_source_mav = self._resolve_thread_multi_agent_version(source.id, source_rt)
         active_turn_ids = self._active_turn_ids_for(tid)
         transcript_override: list[dict[str, Any]] | None = None
         snapshot_override: dict[str, Any] | None = None
@@ -8101,26 +8101,19 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 kept_turns=slices[:cut_idx],
                 cwd=effective_cwd,
             )
-            if inherited_mav is not None:
-                snapshot_override["multi_agent_version"] = inherited_mav
+            # thread_processor.rs:5632-5645,5704-5717 uses the version from the
+            # exact untrimmed history used for the cutoff. Full forks can read
+            # the latest snapshot under the repository lock instead.
+            fork_mav_override = fork_mav_override or multi_agent_version_from_snapshot(source.context_snapshot)
 
         # An ordinary fork of an attached thread retains the last hidden boundary even
         # when the repository materializes its history and replaces parent_message_index.
         history_start = _thread_history_start(source)
-        keep_boundary = history_start and not attach_to_source
-        if keep_boundary or thread_source is not None or thread_source_label(source) is not None:
-            if snapshot_override is None:
-                snapshot_override = dict(source.context_snapshot or {})
-            meta = dict(snapshot_override.get("app_server_meta") or {})
-            if keep_boundary:
-                meta["history_page_start"] = history_start
-            # The fork has its own analytics label. It cannot set the stored
-            # session identity used by subagent routing and read receipts.
-            if thread_source is None:
-                meta.pop("thread_source", None)
-            else:
-                meta["thread_source"] = thread_source
-            snapshot_override["app_server_meta"] = meta
+        # The fork has its own analytics label. It cannot set the stored
+        # session identity used by subagent routing and read receipts.
+        fork_meta: dict[str, Any] = {"thread_source": thread_source}
+        if history_start and not attach_to_source:
+            fork_meta["history_page_start"] = history_start
         merged_selection = (
             {**(dict(source.model_selection or {})), **model_updates}
             if model_updates
@@ -8149,6 +8142,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 shallow=shallow,
                 transcript_override=transcript_override,
                 context_snapshot_override=snapshot_override,
+                multi_agent_version_override=fork_mav_override,
+                multi_agent_version_fallback=live_source_mav,
+                app_server_meta_override=fork_meta,
                 clear_compaction=clear_compaction,
                 cwd_override=raw_cwd or None,
                 permission_mode_override=mode,
@@ -8165,6 +8161,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         instruction_sources = await self._start_thread_instructions(cloned, cfg, effective_cwd)
         cloned_rt = self.thread_runtime(store_id, cloned.id)
         cloned_rt.history_initialization = "warm_fork" if warm else "cold_fork"
+        inherited_mav = multi_agent_version_from_snapshot(cloned.context_snapshot)
         if inherited_mav is not None:
             self._set_thread_multi_agent_version(
                 cloned.id, inherited_mav, owner=cloned_rt, only_if_unset=True
@@ -9155,7 +9152,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         owner = self._thread_runtimes.get((self._store_id(), tid))
         mav = (
             self._resolve_thread_multi_agent_version(tid, owner)
-            or self._extract_explicit_multi_agent_version(record)
+            or multi_agent_version_from_snapshot(getattr(record, "context_snapshot", None))
         )
         if not _can_accept_direct_input(mav, is_thread_spawn=True):
             raise JsonRpcError(
@@ -9252,23 +9249,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
             rt.agent_status = None
 
     @staticmethod
-    def _extract_explicit_multi_agent_version(
-        record: Any,
-        *,
-        params: Mapping[str, Any] | None = None,
-    ) -> str | None:
-        """Read explicit multi_agent_version from RPC params or persisted context snapshot."""
-        if isinstance(params, Mapping):
-            for key in ("multiAgentVersion", "multi_agent_version"):
-                val = params.get(key)
-                if isinstance(val, str) and val.strip():
-                    return val.strip()
-        snapshot = getattr(record, "context_snapshot", None)
-        if isinstance(snapshot, Mapping):
-            for key in ("multi_agent_version", "multiAgentVersion"):
-                val = snapshot.get(key)
-                if isinstance(val, str) and val.strip():
-                    return val.strip()
+    def _requested_multi_agent_version(params: Mapping[str, Any]) -> str | None:
+        for key in ("multiAgentVersion", "multi_agent_version"):
+            val = params.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
         return None
 
     def _resolve_fallback_provider(self) -> str:
@@ -11357,6 +11342,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 llm_adapter = execution.llm
                 compact_memory_manager = None
                 thread_rt_for_compact = self.thread_runtime(store_id, tid)
+                compact_mav = self._resolve_thread_multi_agent_version(tid, thread_rt_for_compact) or (
+                    multi_agent_version_from_snapshot(record.context_snapshot)
+                )
                 await model_resources.bind_transport(thread_rt_for_compact)
                 compact_mem_settings = thread_rt_for_compact.capture_memory_settings(config.memories)
                 config = replace(config, memories=compact_mem_settings)
@@ -11455,6 +11443,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 compact_run = RunContext(context_builder=context_builder, hook_manager=hook_manager,
                     mcp_app_runtime=thread_rt_for_compact.mcp_app_runtime,
                     environment_thread_runtime=thread_rt_for_compact, turn_kind="compact", responses_workspaces={},
+                    multi_agent_version=compact_mav or "",
                     conversation_repository=self.repository, model_execution=execution, active_model_execution=execution)
                 compact_request_metadata["_source_responses_metadata"]["workspaces"] = compact_run.responses_workspaces
                 hook_context = ToolExecutionContext(
@@ -11525,6 +11514,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 failure_stage = "Context compaction commit failed"
                 saved_snapshot = context_builder.export_snapshot()
                 _carry_app_server_snapshot_keys(getattr(record, "context_snapshot", None), saved_snapshot)
+                if compact_mav is not None:
+                    # core/src/session/mod.rs saves the selected version in the
+                    # compacted resume metadata even when history is rewritten.
+                    saved_snapshot["multi_agent_version"] = compact_mav
                 summary_text = str(summary or "").strip()
                 # Rollback checkpoints are keyed by the operation, independently
                 # of the item ID used for the live and persisted history entry.

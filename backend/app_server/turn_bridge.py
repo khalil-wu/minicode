@@ -27,6 +27,7 @@ from backend.mcp.codex_json_schema import ToolInputSchemaError, parse_tool_input
 from backend.agent.turn_input import TurnInput, TurnInputQueue
 from backend.agent.turn_state import complete_agent_message_block, content_from_blocks, record_user_input_block
 from backend.async_cleanup import to_thread_cancel_safe
+from backend.conversations.multi_agent_version import multi_agent_version_from_snapshot
 from backend.conversations.public_projection import project_guardian_abort_error
 from backend.ids import new_uuid7
 from .dynamic_tools import dynamic_tool_registrations
@@ -4287,6 +4288,7 @@ async def run_thread_turn(
     llm_resources_released = False
     run_context: Any | None = None
     thread_runtime: Any | None = None
+    restored_mav: str | None = None
     pending_user_entry: dict[str, Any] | None = None
     prompt_hook_manager = None
     interrupted_prewarm = False
@@ -4885,6 +4887,12 @@ async def run_thread_turn(
                     for snap_key, snap_val in old_snap.items():
                         if str(snap_key).startswith("app_server_") and snap_key not in exported:
                             exported[snap_key] = copy.deepcopy(snap_val)
+                # The builder exports turn context, which may be absent before
+                # sampling or after compaction. Keep the session's own version.
+                active_mav = run_context.multi_agent_version if run_context is not None and not is_review_task else None
+                persisted_mav = active_mav or restored_mav or multi_agent_version_from_snapshot(old_snap)
+                if persisted_mav is not None:
+                    exported["multi_agent_version"] = persisted_mav
                 if turn_compaction_checkpoints:
                     merged_cps = [
                         copy.deepcopy(cp)
@@ -5395,6 +5403,9 @@ async def run_thread_turn(
         runtime = default_runtime()
         store_id = await to_thread_cancel_safe(repo.store_instance_id)
         thread_runtime = service.thread_runtime(store_id, thread_id)
+        restored_mav = service._resolve_thread_multi_agent_version(thread_id, thread_runtime) or (
+            multi_agent_version_from_snapshot(record.context_snapshot)
+        )
         journal = None if record.ephemeral else runtime.execution_journal(
             execution_journal_owner("review", store_id, thread_id, turn_id)
             if is_review_task else execution_journal_owner("conversation", store_id, thread_id)
@@ -6211,6 +6222,7 @@ async def run_thread_turn(
             active_final_output_json_schema=copy.deepcopy(output_schema),
             apply_pending_turn_settings=_apply_pending_turn_settings,
             disabled_plugin_ids=tuple(effective_disabled_plugins or ()),
+            multi_agent_version=restored_mav or "" if not is_review_task else "",
             conversation_repository=repo,
             environment_thread_runtime=thread_runtime,
             environment_requests=turn_environment_requests,
@@ -8872,7 +8884,7 @@ async def run_thread_turn(
                     "durationMs": turn_duration_ms,
                 }
                 set_mav = getattr(service, "_set_thread_multi_agent_version", None)
-                if callable(set_mav) and run_context is not None:
+                if callable(set_mav) and run_context is not None and not is_review_task:
                     rc_mav = getattr(run_context, "multi_agent_version", None)
                     if isinstance(rc_mav, str) and rc_mav.strip():
                         set_mav(thread_id, rc_mav, owner=thread_runtime, only_if_unset=True)

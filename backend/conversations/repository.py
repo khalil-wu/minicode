@@ -22,6 +22,7 @@ from markdown_it import MarkdownIt
 from backend.agent.turn_state import content_from_blocks
 from backend.atomic_io import atomic_write_text, canonical_file_path_key, file_mutation_locks
 from backend.conversations.context_delta import apply_context_snapshot_delta, compose_context_snapshot_deltas, context_snapshot_delta
+from backend.conversations.multi_agent_version import multi_agent_version_from_snapshot
 from backend.conversations.transcript_projection import TranscriptProjectionError, apply_transcript_projection, extend_transcript_projection, overlay_rows
 from backend.conversations.projection_log import append_projection, read_projection
 from backend.conversations.read_state import (
@@ -750,6 +751,9 @@ class ConversationRepository:
         thread_source: str | None = None,
         transcript_override: list[dict[str, Any]] | None = None,
         context_snapshot_override: dict[str, Any] | None = None,
+        multi_agent_version_override: str | None = None,
+        multi_agent_version_fallback: str | None = None,
+        app_server_meta_override: dict[str, Any] | None = None,
         clear_compaction: bool = False,
         cwd_override: str | None = None,
         permission_mode_override: str | None = None,
@@ -780,6 +784,10 @@ class ConversationRepository:
                 request["attach_to_source"] = True
             if shallow:
                 request["shallow"] = True
+            if multi_agent_version_override is not None:
+                request["multi_agent_version_override"] = multi_agent_version_override
+            if app_server_meta_override is not None:
+                request["app_server_meta_override"] = app_server_meta_override
             request = json.dumps(request,
                                  ensure_ascii=False, sort_keys=True, separators=(",", ":"))
             creation_command_id = identity + ":" + hashlib.sha256(request.encode("utf-8")).hexdigest()
@@ -813,6 +821,24 @@ class ConversationRepository:
                 clone.transcript = copy.deepcopy(list(transcript_override))
             if context_snapshot_override is not None:
                 clone.context_snapshot = copy.deepcopy(dict(context_snapshot_override))
+            # A fork cutoff can remove the only context carrying the version.
+            multi_agent_version = (
+                multi_agent_version_override
+                or multi_agent_version_from_snapshot(source.context_snapshot)
+                or multi_agent_version_fallback
+            )
+            if multi_agent_version is not None:
+                clone.context_snapshot["multi_agent_version"] = multi_agent_version
+            if app_server_meta_override is not None:
+                existing_meta = clone.context_snapshot.get("app_server_meta")
+                meta = dict(existing_meta) if isinstance(existing_meta, Mapping) else {}
+                for key, value in app_server_meta_override.items():
+                    if value is None:
+                        meta.pop(key, None)
+                    else:
+                        meta[key] = copy.deepcopy(value)
+                if meta or isinstance(existing_meta, Mapping):
+                    clone.context_snapshot["app_server_meta"] = meta
             rebind_transcript_turn_diffs(clone.transcript, clone.id)
             clone.creation_command_id = creation_command_id
             clone.revision = 0

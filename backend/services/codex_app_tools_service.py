@@ -37,6 +37,7 @@ from uuid import uuid4
 
 from backend.atomic_io import atomic_write_text
 from backend.conversations.message_sources import format_codex_delegation
+from backend.conversations.multi_agent_version import multi_agent_version_from_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -2870,20 +2871,11 @@ async def execute_codex_app_tool(
         if source_record is None:
             raise AppToolError(f"Thread '{source_id}' not found.", code="ERR_THREAD_NOT_FOUND")
         title = str(args.get("title") or "").strip() or f"{getattr(source_record, 'title', '') or 'Thread'} (fork)"
-        # codex-rs app-server/src/request_processors/thread_processor.rs:5634-5715:
-        # inherit multi_agent_version from persisted source snapshot or live parent
-        # ConversationThreadRuntime onto the forked child snapshot and live runtime
-        # (aligned with AppServerService.handle_thread_fork).
+        # The repository recovers the persisted version from the same locked
+        # snapshot it copies. The source runtime supplies a fallback.
         app_server = getattr(resolved_bootstrap, "app_server", None) if resolved_bootstrap is not None else None
-        src_snapshot = getattr(source_record, "context_snapshot", None)
-        inherited_mav = ""
-        if isinstance(src_snapshot, Mapping):
-            for key in ("multi_agent_version", "multiAgentVersion", "source_spawn_version"):
-                candidate = src_snapshot.get(key)
-                if isinstance(candidate, str) and candidate.strip():
-                    inherited_mav = candidate.strip()
-                    break
-        if not inherited_mav and app_server is not None:
+        live_source_mav = None
+        if app_server is not None:
             parent_store_id = (
                 app_server._store_id() if callable(getattr(app_server, "_store_id", None)) else ""
             )
@@ -2898,12 +2890,12 @@ async def execute_codex_app_tool(
                 with suppress(Exception):
                     candidate = resolve_mav(source_id, parent_rt)
                     if isinstance(candidate, str) and candidate.strip():
-                        inherited_mav = candidate.strip()
+                        live_source_mav = candidate.strip()
             elif parent_rt is not None:
                 candidate = getattr(parent_rt, "multi_agent_version", None)
                 if isinstance(candidate, str) and candidate.strip():
-                    inherited_mav = candidate.strip()
-        if not inherited_mav and resolved_ws_manager is not None:
+                    live_source_mav = candidate.strip()
+        if live_source_mav is None and resolved_ws_manager is not None:
             exec_contexts = getattr(resolved_ws_manager, "execution_contexts", None)
             rt_for = getattr(exec_contexts, "thread_runtime_for", None)
             repo_store_id_fn = getattr(repo, "store_instance_id", None)
@@ -2912,21 +2904,12 @@ async def execute_codex_app_tool(
                     ws_parent_rt = rt_for(repo_store_id_fn(), source_id)
                     candidate = getattr(ws_parent_rt, "multi_agent_version", None) if ws_parent_rt is not None else None
                     if isinstance(candidate, str) and candidate.strip():
-                        inherited_mav = candidate.strip()
-        context_snapshot_override: dict[str, Any] | None = None
-        if inherited_mav and not (
-            isinstance(src_snapshot, Mapping)
-            and str(src_snapshot.get("multi_agent_version") or "").strip()
-        ):
-            context_snapshot_override = dict(src_snapshot) if isinstance(src_snapshot, Mapping) else {}
-            context_snapshot_override["multi_agent_version"] = inherited_mav
-        cloned = repo.clone_conversation(
-            source_id,
-            title=title,
-            context_snapshot_override=context_snapshot_override,
-        )
+                        live_source_mav = candidate.strip()
+        options = {"multi_agent_version_fallback": live_source_mav} if live_source_mav is not None else {}
+        cloned = repo.clone_conversation(source_id, title=title, **options)
         if cloned is None:
             raise AppToolError(f"Failed to fork thread '{source_id}'.", code="ERR_FORK_FAILED")
+        inherited_mav = multi_agent_version_from_snapshot(getattr(cloned, "context_snapshot", None))
         if inherited_mav and app_server is not None:
             store_id = app_server._store_id() if callable(getattr(app_server, "_store_id", None)) else ""
             thread_rt_fn = getattr(app_server, "thread_runtime", None)
