@@ -3251,6 +3251,7 @@ def _seatbelt_profile(
         """
         denied_sockets: set[str] = set()
         denied_literal_paths: list[Path] = []
+        denied_variant_groups: list[tuple[Path, ...]] = []
         seen_denied_literals: set[str] = set()
         raw_allowed: list[Any] = list(
             network_cfg.get("allowUnixSockets")
@@ -3282,6 +3283,7 @@ def _seatbelt_profile(
                         if str(resolved_path) != str(raw_path):
                             denied_sockets.add(str(resolved_path))
                             variants.append(resolved_path)
+                        denied_variant_groups.append(tuple(variants))
                         for variant in variants:
                             variant_key = str(variant)
                             if variant_key not in seen_denied_literals:
@@ -3335,6 +3337,24 @@ def _seatbelt_profile(
             escaped_socket = literal(socket_path)
             rules.append(f'(allow network-bind (local unix-socket (subpath "{escaped_socket}")))')
             rules.append(f'(allow network-outbound (remote unix-socket (subpath "{escaped_socket}")))')
+        # In Seatbelt last-match-wins semantics, emit explicit per-path denies
+        # for any denied child socket contained inside an allowed parent subpath.
+        emitted_restricted_denies: set[str] = set()
+        for variants in denied_variant_groups:
+            if not any(
+                variant.is_relative_to(allowed)
+                for variant in variants
+                for allowed in normalized_sockets
+            ):
+                continue
+            for variant in variants:
+                variant_key = str(variant)
+                if variant_key in emitted_restricted_denies:
+                    continue
+                emitted_restricted_denies.add(variant_key)
+                escaped_denied = literal(variant)
+                rules.append(f'(deny network-bind (local unix-socket (literal "{escaped_denied}")))')
+                rules.append(f'(deny network-outbound (remote unix-socket (literal "{escaped_denied}")))')
         return True
 
     from collections.abc import Mapping
