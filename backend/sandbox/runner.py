@@ -19,6 +19,7 @@ import tempfile
 import time
 from uuid import uuid4
 from dataclasses import dataclass, field, replace
+from enum import Enum
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Awaitable, BinaryIO, Callable
 
@@ -40,6 +41,7 @@ from backend.sandbox.seatbelt_defaults import (
     MACOS_READ_ONLY_PLATFORM_DEFAULTS,
     MACOS_SEATBELT_NETWORK_POLICY,
     MACOS_SEATBELT_PREFERENCES_POLICY,
+    MACOS_SEATBELT_SYSCTL_READ_ALLOWLIST,
     MACOS_SEATBELT_TLS_TRUST_POLICY,
 )
 from backend.sandbox.result import SandboxResult
@@ -1633,7 +1635,14 @@ class SandboxRunner:
                     raise SandboxUnavailableError(
                         f"Cannot enforce macOS Seatbelt sandbox for {raw_root} because it crosses nested symlink {symlink_component}"
                     )
-            profile = _seatbelt_profile(resolved)
+            profile = _seatbelt_profile(
+                resolved,
+                profile=(
+                    MacosSeatbeltProfile.PROCESS_WITH_INHERITED_TERMINAL
+                    if tty
+                    else MacosSeatbeltProfile.PROCESS
+                ),
+            )
             return [MACOS_SEATBELT_EXECUTABLE, "-p", profile, "--", "sh", "-c", shell_command]
 
         if capability.backend in {"docker", "podman"}:
@@ -2532,6 +2541,29 @@ def _bubblewrap_command(
 _MACOS_TOP_LEVEL_SYSTEM_ALIASES = frozenset({"tmp", "var", "etc"})
 
 
+class MacosSeatbeltProfile(str, Enum):
+    """Subset of Codex ``MacosSeatbeltProfile`` variants implemented here."""
+
+    PROCESS = "Process"
+    PROCESS_WITH_INHERITED_TERMINAL = "ProcessWithInheritedTerminal"
+
+
+def _macos_tiocsti_ioctl_command() -> int:
+    if sys.platform == "darwin":
+        import termios
+
+        return int(termios.TIOCSTI)
+    # macOS <sys/ttycom.h>: _IOW('t', 114, char) == 0x80017472 (2147578994).
+    return 0x80017472
+
+
+def _normalize_top_level_system_alias(path: Path) -> Path:
+    raw = path.expanduser().absolute()
+    if len(raw.parts) >= 2 and raw.parts[0] == "/" and raw.parts[1] in _MACOS_TOP_LEVEL_SYSTEM_ALIASES:
+        return Path("/private") / Path(*raw.parts[1:])
+    return raw
+
+
 def _seatbelt_nested_symlink_component(path: Path) -> Path | None:
     """Return the first user-controllable symlink component, matching Codex `nested_symlink_component`.
 
@@ -2557,18 +2589,19 @@ def _seatbelt_profile(
     policy: ResolvedSandboxPolicy | SandboxPolicy,
     *,
     daemon_socket_dirs: tuple[Path, ...] | list[Path] | None = None,
+    profile: MacosSeatbeltProfile = MacosSeatbeltProfile.PROCESS,
 ) -> str:
     resolved = _resolved_policy(policy)
 
-    # Reject user-controllable nested symlinks on writable roots and protected subpaths
-    # (matching codex-rs/sandboxing/src/seatbelt.rs:400-442).
+    # Reject user-controllable nested symlinks on writable roots (matching
+    # codex-rs/sandboxing/src/seatbelt.rs:422-442). Excluded read_only_subpaths
+    # emit dual logical + resolved deny rules below (seatbelt.rs:536-545).
     for root in resolved.writable_roots:
-        for candidate in (root.root, *root.read_only_subpaths):
-            symlink_component = _seatbelt_nested_symlink_component(candidate)
-            if symlink_component is not None:
-                raise SandboxUnavailableError(
-                    f"Cannot enforce macOS Seatbelt sandbox for {candidate} because it crosses nested symlink {symlink_component}"
-                )
+        symlink_component = _seatbelt_nested_symlink_component(root.root)
+        if symlink_component is not None:
+            raise SandboxUnavailableError(
+                f"Cannot enforce macOS Seatbelt sandbox for {root.root} because it crosses nested symlink {symlink_component}"
+            )
     for unreadable in resolved.unreadable_roots:
         symlink_component = _seatbelt_nested_symlink_component(unreadable)
         if symlink_component is not None:
@@ -2589,10 +2622,11 @@ def _seatbelt_profile(
         return f'(literal "{escaped}") (subpath "{escaped}")'
 
     def _path_variants(path: Path) -> tuple[Path, ...]:
-        variants: list[Path] = [path]
+        logical = _normalize_top_level_system_alias(path)
+        variants: list[Path] = [logical]
         try:
-            canon = path.resolve(strict=False)
-            if canon != path:
+            canon = logical.resolve(strict=False)
+            if canon != logical:
                 variants.append(canon)
         except OSError:
             pass
@@ -2615,7 +2649,7 @@ def _seatbelt_profile(
     rules.append("(allow ipc-posix-sem)")
     rules.append("(allow pseudo-tty)")
     rules.append('(allow file-write-data (require-all (path "/dev/null") (vnode-type CHARACTER-DEVICE)))')
-    rules.append("(allow sysctl-read)")
+    rules.append(MACOS_SEATBELT_SYSCTL_READ_ALLOWLIST)
     rules.append(MACOS_MACH_LOOKUP_DEFAULTS)
     if resolved.root_read_baseline:
         rules.append("(allow file-read*)")
@@ -2641,7 +2675,10 @@ def _seatbelt_profile(
         for rv in _path_variants(root.root):
             protected_ancestors.add(rv)
         for readonly in root.read_only_subpaths:
-            rules.append(f"(deny file-write* {filters_for(readonly)})")
+            # codex-rs/sandboxing/src/seatbelt.rs:536-557 emits literal+subpath
+            # exclusions for both the logical path and its resolved target.
+            for variant in _path_variants(readonly):
+                rules.append(f"(deny file-write* {filters_for(variant, directory=True)})")
             _collect_protected_ancestors(root.root, readonly, protected_ancestors)
         for name in root.protected_metadata_names:
             protected = root.root / name
@@ -2786,6 +2823,10 @@ def _seatbelt_profile(
     if not resolved.root_write_baseline:
         # F_MAKECOMPRESSED = 80, F_TRANSFEREXTENTS = 110 (codex seatbelt.rs:1027-1029)
         rules.append("(deny system-fcntl (fcntl-command 80 110))")
+    # Deny injecting input into the shell that resumes after this child. Keep the deny last.
+    # (codex-rs/sandboxing/src/seatbelt.rs:1032-1037)
+    if profile == MacosSeatbeltProfile.PROCESS_WITH_INHERITED_TERMINAL:
+        rules.append(f"(deny file-ioctl (ioctl-command {_macos_tiocsti_ioctl_command()}))")
     return "\n".join(rules)
 
 

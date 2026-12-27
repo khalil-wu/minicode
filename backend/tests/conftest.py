@@ -1,9 +1,47 @@
 from __future__ import annotations
 
+import asyncio
 import os
 from pathlib import Path
 
 import pytest
+
+
+def _current_thread_event_loop() -> asyncio.AbstractEventLoop | None:
+    policy = asyncio.get_event_loop_policy()
+    local = getattr(policy, "_local", None)
+    if local is None:
+        return None
+    return getattr(local, "_loop", None)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None):
+    """Close orphan event loops created by pytest-asyncio's teardown helper.
+
+    pytest-asyncio==0.26.0 calls ``_provide_clean_event_loop()`` in its
+    ``event_loop`` finalizer, installing a brand-new unmarked event loop on the
+    thread policy. When the next test is synchronous (calling ``asyncio.run()``)
+    or the session ends, that replacement loop is dropped unclosed and emits a
+    ``ResourceWarning``. Closing only a newly installed, unmarked, idle loop
+    across async -> non-async/EOF boundaries avoids masking real loop leaks.
+    """
+    loop_before = _current_thread_event_loop()
+    yield
+    if item.get_closest_marker("asyncio") is None:
+        return
+    if nextitem is not None and nextitem.get_closest_marker("asyncio") is not None:
+        return
+    loop_after = _current_thread_event_loop()
+    if (
+        loop_after is not None
+        and loop_after is not loop_before
+        and not loop_after.is_closed()
+        and not loop_after.is_running()
+        and not getattr(loop_after, "__pytest_asyncio", False)
+    ):
+        loop_after.close()
+        asyncio.set_event_loop(None)
 
 
 @pytest.fixture(autouse=True)
