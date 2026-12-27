@@ -704,6 +704,7 @@ class MCPServerManager:
         self._selected_plugin_apps: dict[str, tuple[dict[str, Any], ...]] = {}
         self._disabled_plugin_ids: frozenset[str] = frozenset()
         self._plugins_available = False
+        self._server_contributors: dict[str, Callable[[], Iterable[Mapping[str, Any]]]] = {}
         # OAuth tokens for HTTP MCP servers, persisted alongside the MCP config.
         from backend.mcp.oauth import TokenStore
 
@@ -1090,10 +1091,77 @@ class MCPServerManager:
                 base_dir=self.workspace_root or self._config_path.parent,
             )
 
+        for contributor_config in self._load_contributor_configs():
+            merged[contributor_config.name] = contributor_config
+
         return self._apply_mcp_policies(
             sorted(merged.values(), key=_mcp_catalog_sort_key),
             policy=policy,
         )
+
+    def register_server_contributor(
+        self,
+        contributor_id: str,
+        contributor: Callable[[], Iterable[Mapping[str, Any]]],
+    ) -> None:
+        """Register a dynamic `McpServerContributor` equivalent (e.g. `agent_message_board_mcp`)."""
+        clean_id = str(contributor_id or "").strip()
+        if not clean_id:
+            raise ValueError("contributor_id must not be empty")
+        self._server_contributors[clean_id] = contributor
+
+    def unregister_server_contributor(self, contributor_id: str) -> None:
+        self._server_contributors.pop(str(contributor_id or "").strip(), None)
+
+    def _load_contributor_configs(self) -> list[MCPServerConfig]:
+        if not self._server_contributors:
+            return []
+        from backend.agent.message_board_mcp import MCP_CONTRIBUTOR_ID
+
+        configs: list[MCPServerConfig] = []
+        for contributor_id, contributor in self._server_contributors.items():
+            # Gate `ext/agent-message-board` MCP contributor behind its feature flag (OFF by default).
+            if contributor_id == MCP_CONTRIBUTOR_ID and not self._feature_flags.enabled(
+                MCP_CONTRIBUTOR_ID, default=False
+            ):
+                continue
+            for entry in contributor():
+                if not isinstance(entry, Mapping):
+                    continue
+                name = str(entry.get("name") or "").strip()
+                raw_cfg = entry.get("config")
+                if not name or not isinstance(raw_cfg, Mapping):
+                    continue
+                transport_obj = raw_cfg.get("transport")
+                if not isinstance(transport_obj, Mapping):
+                    continue
+                raw_transport = str(transport_obj.get("type") or "").strip().lower()
+                if raw_transport == "streamable_http":
+                    transport = "http"
+                else:
+                    transport = raw_transport
+                raw_headers = transport_obj.get("http_headers")
+                headers = (
+                    {str(k): str(v) for k, v in raw_headers.items()}
+                    if isinstance(raw_headers, Mapping)
+                    else {}
+                )
+                config = MCPServerConfig(
+                    name=name,
+                    transport=transport,
+                    url=str(transport_obj.get("url") or "").strip() or None,
+                    headers=headers,
+                    enabled=bool(raw_cfg.get("enabled", True)),
+                    required=bool(raw_cfg.get("required", False)),
+                    supports_parallel_tool_calls=bool(raw_cfg.get("supports_parallel_tool_calls", False)),
+                    default_tools_approval_mode=raw_cfg.get("default_tools_approval_mode"),
+                    source=contributor_id,
+                    priority=-50,
+                    environment_id=str(raw_cfg.get("environment_id") or "local"),
+                )
+                validate_mcp_server_config(config)
+                configs.append(config)
+        return configs
 
     def allows_user_server_install(self, config: MCPServerConfig) -> bool:
         """Check a proposed global server against the current managed MCP policy."""

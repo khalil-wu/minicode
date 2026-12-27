@@ -868,7 +868,17 @@ class RunCommandTool(BaseTool):
         policy = sandbox_policy_with_grants(policy, captured_context)
         from backend.permissions.approval_policy import rejected_approval_reason
         from backend.permissions.grants import normalize_permission_profile, intersect_permission_profiles
-        requested_mode = args.get("sandbox_permissions", "use_default")
+        raw_requested_mode = args.get("sandbox_permissions")
+        # Match `codex-rs/core/src/tools/handlers/mod.rs:99-110`:
+        # explicit JSON null maps to `None` -> `use_default`, and `justification`
+        # requires an explicit `sandbox_permissions`.
+        if args.get("justification") is not None and raw_requested_mode is None:
+            raise ValueError(
+                '`justification` requires an explicit `sandbox_permissions`; '
+                'use `sandbox_permissions: "require_escalated"` for unsandboxed execution, '
+                'or omit `justification`.'
+            )
+        requested_mode = "use_default" if raw_requested_mode is None else raw_requested_mode
         requested_profile = args.get("additional_permissions")
         wanted = (normalize_permission_profile(
             requested_profile, cwd=cwd_path, workspace_roots=roots,
@@ -2128,14 +2138,25 @@ class ExecCommandTool(RunCommandTool):
                         raw, context, result.runtime_metadata.get("unified_exec_max_output_tokens"),
                         omitted_bytes=result.runtime_metadata.get("unified_exec_omitted_bytes", 0))
                     result.runtime_metadata["hook_output"] = hook_output
-                elif args.get("max_output_tokens") is None and isinstance(unified.get("output"), str):
-                    out_text, orig_tokens, truncated = truncate_output_to_token_budget(
-                        unified["output"], DEFAULT_MAX_OUTPUT_TOKENS
-                    )
-                    unified["output"] = out_text
-                    if truncated:
-                        prior = int(unified.get("original_token_count") or 0)
-                        unified["original_token_count"] = max(prior, orig_tokens)
+                elif (
+                    not result.runtime_metadata.get("intercepted_apply_patch")
+                    and isinstance(unified.get("output"), str)
+                ):
+                    try:
+                        budget_tokens = parse_max_output_tokens(
+                            args.get("max_output_tokens"),
+                            default=DEFAULT_MAX_OUTPUT_TOKENS,
+                        )
+                    except ValueError:
+                        budget_tokens = DEFAULT_MAX_OUTPUT_TOKENS
+                    if budget_tokens is not None:
+                        out_text, orig_tokens, truncated = truncate_output_to_token_budget(
+                            unified["output"], budget_tokens
+                        )
+                        unified["output"] = out_text
+                        if truncated:
+                            prior = int(unified.get("original_token_count") or 0)
+                            unified["original_token_count"] = max(prior, orig_tokens)
                 result.runtime_metadata["unified_exec_output"] = unified
                 result.runtime_metadata["code_mode_result"] = code_result if isinstance(raw, dict) else unified
                 result.content = unified_exec_response_text(unified)
