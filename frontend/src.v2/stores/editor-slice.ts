@@ -31,6 +31,15 @@ import { translateApp } from "../i18n";
 import { dismissToast, pushToast } from "../overlays/ToastContainer";
 import { editorEncodingId, editorTabHasChanges } from "../lib/editor-encoding";
 import { nativeTextFileWorkingCopies } from "./nativeTextFileWorkingCopies";
+import { getPreviouslyFocusedElement } from "../hooks/useFocusTrap";
+import { isValidSpotlightReturnFocus } from "../overlays/spotlight-store";
+import {
+  acknowledgeOverlayReturnFocus,
+  clearOverlayReturnFocus,
+  consumePendingOrClearOverlayReturnFocus,
+  getOverlayReturnFocus,
+  handoffOverlayReturnFocus,
+} from "../overlays/CommandPaletteHandoff";
 
 const MAX_CLOSED_EDITOR_TABS = 20;
 
@@ -151,7 +160,26 @@ export const createEditorSlice: StateCreator<AppStore, [], [], EditorSlice> = (s
     workspaceSearchOpen: false,
     workspaceSearchTarget: null,
     openWorkspaceSearch: (target) => set((state) => {
-      if (target) return { workspaceSearchTarget: target, commandPaletteOpen: true, settingsOpen: false, modelsOpen: false, skillsMarketplaceOpen: false };
+      if (target) {
+        if (state.commandPaletteOpen && !state.workspaceSearchTarget) {
+          const handedOff = isValidSpotlightReturnFocus(getOverlayReturnFocus("commandPalette"))
+            ?? isValidSpotlightReturnFocus(getPreviouslyFocusedElement());
+          handoffOverlayReturnFocus("fileContentSearch", handedOff);
+          acknowledgeOverlayReturnFocus("fileContentSearch");
+        } else if (state.commandPaletteOpen && state.workspaceSearchTarget) {
+          const existing = isValidSpotlightReturnFocus(getOverlayReturnFocus("fileContentSearch"));
+          if (existing) {
+            handoffOverlayReturnFocus("fileContentSearch", existing);
+            acknowledgeOverlayReturnFocus("fileContentSearch");
+          } else {
+            clearOverlayReturnFocus("fileContentSearch", true);
+          }
+        } else {
+          consumePendingOrClearOverlayReturnFocus("fileContentSearch");
+        }
+        clearOverlayReturnFocus("commandPalette", true);
+        return { workspaceSearchTarget: target, commandPaletteOpen: true, settingsOpen: false, modelsOpen: false, skillsMarketplaceOpen: false };
+      }
       const panelSlots = ensureCodePanelSlots(state.panelSlots).map((slot) => ({ ...slot, focused: slot.kind === "editor" }));
       persistPanelSlots(panelSlots);
       return {
@@ -166,8 +194,14 @@ export const createEditorSlice: StateCreator<AppStore, [], [], EditorSlice> = (s
         skillsMarketplaceOpen: false,
       };
     }),
-    closeWorkspaceSearch: () => set(state => ({ workspaceSearchOpen: false, workspaceSearchTarget: null,
-      ...(state.workspaceSearchTarget ? { commandPaletteOpen: false } : {}) })),
+    closeWorkspaceSearch: () => set((state) => {
+      if (state.workspaceSearchTarget) clearOverlayReturnFocus("fileContentSearch", true);
+      return {
+        workspaceSearchOpen: false,
+        workspaceSearchTarget: null,
+        ...(state.workspaceSearchTarget ? { commandPaletteOpen: false } : {}),
+      };
+    }),
     queueEditorBufferTransaction: (path, transaction, original, contentHash, workspaceRoot) => updateWorkspace(workspaceRoot, (state) => {
       const existing = state.editorTabs.find((tab) => editorPathsEqual(tab.path, path, workspaceRoot));
       const tab = existing ?? { id: uniqueMessageId("editor"), path, content: transaction.before, original, contentHash, loading: false, error: null };

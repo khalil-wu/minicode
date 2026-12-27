@@ -773,7 +773,8 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
           const chat = document.getElementById('workbench-main-chat');
           if (!chat) return false;
           const prev = Number(chat.dataset.inputSurfaceGen || 0);
-          if (${generation} > prev) chat.dataset.inputSurfaceGen = '${generation}';
+          if (${generation} <= prev) return false;
+          chat.dataset.inputSurfaceGen = '${generation}';
           chat.dataset.inputSurface = 'chat';
           return true;
         })()`, false)).catch(() => {});
@@ -1022,7 +1023,8 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
       owner.pendingFocusRestore = null;
       if (owner.disposed || getInputSurface(win) !== "workbench"
         || getActiveWebContents(win) !== pending.contents) return;
-      focus(win);
+      const genBefore = inputSurfaces.get(win)?.generation ?? 0;
+      if (focus(win) && (inputSurfaces.get(win)?.generation ?? 0) === genBefore) clearStaleChatFocus(win);
     };
     win.once("closed", owner.closed);
     win.on("focus", owner.focused);
