@@ -1,7 +1,9 @@
 /* Source gPzM / pKMN / nzx4 / FkTw / okCa, 26.1201.41126. Numeric spacing
    expands the original spacing(4px) classes; UI zoom belongs to the host. */
 .bookmark-manager, .bookmark-popover, .bookmark-drag-overlay { --bookmark-border:light-dark(rgb(26 28 31 / 8%),rgb(255 255 255 / 8%)); --bookmark-outline:light-dark(rgb(26 28 31 / 12%),rgb(255 255 255 / 16%)); --bookmark-surface:light-dark(#fff,#181818); --bookmark-viewer-shadow:0 0 0 1px rgb(26 28 31 / 5%),0 4px 16px #0000000d; }
-[data-theme="dark"] :is(.bookmark-manager,.bookmark-popover) { --bookmark-viewer-shadow:0 0 0 .5px #ffffff14,0 0 0 .5px #ffffff14,0 8px 16px -4px #0000001f; }
+/* webview.asar v26.1218.51550: c1686baad7bb.css@92936,102528,256858,38154 paints a
+   single .5px ring (inset in dark mode) plus --shadow-xl. Match root and nested dark scopes. */
+:where([data-theme="dark"]) :is(.bookmark-manager,.bookmark-popover) { --bookmark-viewer-shadow:inset 0 0 0 .5px #ffffff14,0 8px 16px -4px #0000001f; }
 .bookmark-manager { line-height:1.428571; display:flex; flex-direction:column; min-height:0; color:var(--text-primary); font-size:13px; }
 .bookmark-navigation, .bookmark-navigation nav, .bookmark-breadcrumbs, .bookmark-breadcrumb-part { display:flex; min-width:0; align-items:center; gap:4px; }
 .bookmark-navigation { gap:1px; margin-bottom:24px; }
