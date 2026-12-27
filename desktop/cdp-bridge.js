@@ -38,15 +38,10 @@ function normalizeLoopbackCdpEndpoint(targetEndpoint) {
   if (parsed.protocol !== "http:") {
     throw new Error("Chrome DevTools endpoint must use http://.");
   }
-  const host = parsed.hostname.toLowerCase();
-  const isLoopback =
-    host === "127.0.0.1" ||
-    host === "localhost" ||
-    host === "::1" ||
-    host === "[::1]";
-  if (!isLoopback) {
+  if (!isLoopbackHost(parsed.hostname)) {
     throw new Error("Chrome DevTools endpoint must be local.");
   }
+  const host = parsed.hostname.toLowerCase();
   const port = parsed.port || "9222";
   return `http://${host}:${port}`;
 }
@@ -683,6 +678,7 @@ async function typeIntoChromeTarget(targetEndpoint, targetId, selector, text) {
 
 module.exports = {
   init,
+  normalizeLoopbackCdpEndpoint,
   isPrivateOrLocalBrowserHost,
   assessBrowserNavigationPolicy,
   discoverChromeCdp,

@@ -26,6 +26,8 @@ const { canonicalJson, publicBrowserCommand } = require("./browser-command-captu
 const { browserNumberShortcut } = require("./browser-shortcuts");
 const { isConnectorOAuthCallbackUrl } = require("./deep-link");
 const {
+  parseStrictIpv4Octets,
+  parseIpv6Hextets,
   isManagedBlockedUrl,
   readManagedBlockedHosts,
   markManagedNetworkSession,
@@ -2348,54 +2350,6 @@ function normalizeNetworkHost(host) {
   return normalized.replace(/\.+$/, "").toLowerCase();
 }
 
-function parseIpv4Host(host) {
-  if (net.isIP(host) !== 4) return null;
-  const parts = host.split(".").map((part) => Number(part));
-  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return null;
-  return parts;
-}
-
-function parseIpv6Hextets(host) {
-  if (typeof host !== "string" || !host) return null;
-  const compressionIndex = host.indexOf("::");
-  let leftTokens;
-  let rightTokens = null;
-  if (compressionIndex !== -1) {
-    if (host.indexOf("::", compressionIndex + 1) !== -1) return null;
-    const leftRaw = host.slice(0, compressionIndex);
-    const rightRaw = host.slice(compressionIndex + 2);
-    leftTokens = leftRaw ? leftRaw.split(":") : [];
-    rightTokens = rightRaw ? rightRaw.split(":") : [];
-  } else {
-    leftTokens = host.split(":");
-  }
-  const parseTokens = (tokens, allowIpv4Tail) => {
-    const out = [];
-    for (let i = 0; i < tokens.length; i += 1) {
-      const seg = tokens[i];
-      if (!seg) return null;
-      if (seg.includes(".")) {
-        if (!allowIpv4Tail || i !== tokens.length - 1) return null;
-        const ipv4 = parseIpv4Host(seg);
-        if (!ipv4) return null;
-        out.push((ipv4[0] << 8) | ipv4[1], (ipv4[2] << 8) | ipv4[3]);
-      } else {
-        if (!/^[0-9a-f]{1,4}$/i.test(seg)) return null;
-        out.push(Number.parseInt(seg, 16));
-      }
-    }
-    return out;
-  };
-  const left = parseTokens(leftTokens, rightTokens === null);
-  if (!left) return null;
-  if (rightTokens === null) return left.length === 8 ? left : null;
-  const right = parseTokens(rightTokens, true);
-  if (!right) return null;
-  const missing = 8 - left.length - right.length;
-  if (missing < 1) return null;
-  return [...left, ...new Array(missing).fill(0), ...right];
-}
-
 function isLoopbackIpv6Hextets(h) {
   return h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0
     && h[4] === 0 && h[5] === 0 && h[6] === 0 && (h[7] === 0 || h[7] === 1);
@@ -2463,7 +2417,7 @@ function isLoopbackHost(host) {
     return mapped ? isLoopbackIpv4(mapped) : false;
   }
   if (normalized === "localhost" || normalized === "localhost.localdomain" || normalized.endsWith(".localhost")) return true;
-  const ipv4 = parseIpv4Host(normalized);
+  const ipv4 = parseStrictIpv4Octets(normalized);
   return ipv4 ? isLoopbackIpv4(ipv4) : false;
 }
 
@@ -2477,7 +2431,7 @@ function isAlwaysBlockedNonLoopbackHost(host) {
     if (mapped) return isAlwaysBlockedIpv4(mapped);
     return isAlwaysBlockedNonLoopbackIpv6Hextets(hextets);
   }
-  const ipv4 = parseIpv4Host(normalized);
+  const ipv4 = parseStrictIpv4Octets(normalized);
   return ipv4 ? isAlwaysBlockedIpv4(ipv4) : false;
 }
 
@@ -2504,7 +2458,7 @@ function isPrivateNetworkHost(host) {
   ) {
     return true;
   }
-  const ipv4 = parseIpv4Host(normalized);
+  const ipv4 = parseStrictIpv4Octets(normalized);
   return ipv4 ? isPrivateLanIpv4(ipv4) : false;
 }
 

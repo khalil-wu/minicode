@@ -291,4 +291,41 @@ test("readManagedBlockedHosts merges env and policy JSON, session tracking uses 
   assert.deepEqual(policy.parseIpv6Hextets("64:ff9b:1::1"), [0x0064, 0xff9b, 0x0001, 0, 0, 0, 0, 1]);
   assert.equal(policy.parseIpv6Hextets("::ffff:foo.local"), null);
   assert.equal(policy.parseIpv6Hextets("::1.internal"), null);
+
+  // Batch 33: cross-module helper parity & deduplication checks
+  const { normalizeLoopbackCdpEndpoint, isPrivateOrLocalBrowserHost } = require("./cdp-bridge");
+  for (const [input, expectedOk, expectedUrl] of [
+    ["http://127.0.0.2:9222", true, "http://127.0.0.2:9222"],
+    ["http://[::ffff:127.0.0.1]:9222", true, "http://[::ffff:7f00:1]:9222"],
+    ["http://foo.localhost:9222", true, "http://foo.localhost:9222"],
+    ["http://[0:0::1]:9222", true, "http://[::1]:9222"],
+    ["http://[::ffff:8.8.8.8]:9222", false, null],
+    ["http://0.0.0.0:9222", false, null],
+    ["http://[::]:9222", false, null],
+    ["http://[::127.0.0.1]:9222", false, null],
+  ]) {
+    const parsedHost = new URL(input).hostname;
+    assert.equal(policy.isLoopbackHost(parsedHost), expectedOk, `isLoopbackHost mismatch for ${input}`);
+    if (expectedOk) {
+      assert.equal(normalizeLoopbackCdpEndpoint(input), expectedUrl);
+    } else {
+      assert.throws(() => normalizeLoopbackCdpEndpoint(input), /must be local/);
+    }
+  }
+  assert.equal(isPrivateOrLocalBrowserHost("::ffff:8.8.8.8"), true);
+  assert.equal(policy.isLoopbackHost("127.0.0.2"), true);
+  assert.equal(policy.isLoopbackHost("foo.localhost"), true);
+  assert.equal(policy.isLoopbackHost("[0:0::1]"), true);
+  assert.equal(policy.isLoopbackHost("::ffff:127.0.0.1"), true);
+  assert.equal(policy.isLoopbackHost("127.0.0.01"), false);
+  assert.equal(policy.isLoopbackHost("0177.0.0.1"), false);
+  assert.equal(policy.isLoopbackHost("::ffff:8.8.8.8"), false);
+
+  for (const rel of ["sandbox-services.js", "embedded-browser-manager.js"]) {
+    const src = fs.readFileSync(path.join(__dirname, rel), "utf8");
+    assert.equal(src.includes("parseIpv4Host"), false, `${rel} must not contain local parseIpv4Host`);
+    assert.equal(/^(?:const\s+parseIpv6Hextets\s*=|function\s+parseIpv6Hextets\s*\()/m.test(src), false, `${rel} must not contain local parseIpv6Hextets`);
+  }
+  const widgetSrc = fs.readFileSync(path.join(__dirname, "visualization-sandbox/widget-runtime.js"), "utf8");
+  assert.equal(/\brequire\s*\(/.test(widgetSrc), false, "widget-runtime.js must remain zero-require");
 });
