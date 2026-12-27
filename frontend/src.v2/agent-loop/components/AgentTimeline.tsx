@@ -66,7 +66,7 @@ const timelineGroupKind = (cell: AgentLoopProcessCell): TimelineGroupKind => {
     return cell.action === "completed" && cell.entries.length > 0 ? "subagent_completion" : "collaboration";
   }
   if (cell.kind === "error" || isStreamErrorActivityCell(cell)) return "notice";
-  if (cell.kind === "guardian_review" && cell.review.status !== "in_progress" || cell.kind === "guardian_warning") return "notice";
+  if (cell.kind === "guardian_review" && cell.review.status !== "in_progress") return "notice";
   if (cell.kind === "context_compaction") return "context";
   if (cell.kind === "status_notice" && /压缩|compac/i.test(`${cell.title} ${cell.message || ""}`)) return "context";
   if (cell.kind === "status_notice") return "notice";

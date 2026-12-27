@@ -322,6 +322,7 @@ export const AgentTurn = memo(function AgentTurn({
 
       {!turn.answerCell && fileChanges}
 
+      {turn.guardianInterruption && renderCell({ cell: turn.guardianInterruption })}
     </div>
   );
 });

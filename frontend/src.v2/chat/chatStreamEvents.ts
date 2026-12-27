@@ -1611,15 +1611,15 @@ const applyChatStreamEvent = (
       flushLiveBuffers(handlers);
       const usage = usageFromDoneEvent(e);
       const replayed = isReplayedChatEvent(e);
-      const cleanup = e as DoneEvent;
-      const cleanupPending = cleanup.lifecycle_cleanup_pending_count ?? 0;
-      if (cleanupPending > 0 || Object.keys(cleanup.lifecycle_cleanup_receipts ?? {}).length > 0) {
-        addInspectorPayload("message", terminalMessageId || cleanup.message_id, {
+      const done = e as DoneEvent;
+      const cleanupPending = done.lifecycle_cleanup_pending_count ?? 0;
+      if (cleanupPending > 0 || Object.keys(done.lifecycle_cleanup_receipts ?? {}).length > 0) {
+        addInspectorPayload("message", terminalMessageId || done.message_id, {
           event: "done",
           conversationId,
-          messageId: terminalMessageId || cleanup.message_id,
+          messageId: terminalMessageId || done.message_id,
           lifecycle_cleanup_pending_count: cleanupPending,
-          lifecycle_cleanup_receipts: cleanup.lifecycle_cleanup_receipts ?? {},
+          lifecycle_cleanup_receipts: done.lifecycle_cleanup_receipts ?? {},
         });
         if (cleanupPending > 0 && !replayed && !metadataOnly) {
           pushToast(
@@ -1674,6 +1674,10 @@ const applyChatStreamEvent = (
         : undefined;
       const durationMs = Number((e as unknown as { duration_ms?: unknown; durationMs?: unknown }).duration_ms
         ?? (e as unknown as { duration_ms?: unknown; durationMs?: unknown }).durationMs);
+      const doneTurnError = normalizeStructuredTurnError(done.turn_error ?? done.turnError);
+      if (doneTurnError && (terminalMessageId || messageId)) {
+        recordTurnError(terminalMessageId || messageId!, doneTurnError, { live: true });
+      }
       if (!metadataOnly) s.finishAgentProgress(
         conversationId,
         terminalStatus === "failed" || terminalStatus === "interrupted"
@@ -1690,15 +1694,9 @@ const applyChatStreamEvent = (
         recoverableFailure?.text,
         failureRecoverable,
         Number.isFinite(durationMs) ? durationMs : undefined,
-        String((e as unknown as { reason?: unknown }).reason || "").trim() || undefined,
+        String(done.reason || "").trim() || undefined,
+        doneTurnError,
       );
-      const doneTurnError = normalizeStructuredTurnError(
-        (e as unknown as { turn_error?: unknown; turnError?: unknown }).turn_error
-          ?? (e as unknown as { turn_error?: unknown; turnError?: unknown }).turnError,
-      );
-      if (doneTurnError && (terminalMessageId || messageId)) {
-        recordTurnError(terminalMessageId || messageId!, doneTurnError, { live: true });
-      }
       const doneMemoryCitation = (e as unknown as { memory_citation?: unknown }).memory_citation
         ?? (providerRaw as Record<string, unknown> | undefined)?.memory_citation;
       if (doneMemoryCitation !== undefined) {

@@ -771,7 +771,6 @@
   "权限请求：{reason}": "localConversation.automaticApprovalReview.actionSummary.permissionRequestWithReason",
   "需要明确授权": "localConversation.automaticApprovalReview.explicitAuthorization",
   "此操作被视为高风险，需要明确授权": "localConversation.automaticApprovalReview.explicitAuthorizationHighRisk",
-  "任务中断详情": "localConversation.autoReviewInterruptionWarning.details",
   "已记录批准": "composer.autoReviewDenialsSlashCommand.approvedToast",
   "无法记录自动审核批准": "composer.autoReviewDenialsSlashCommand.approvalFailedToast",
   "批准后允许的操作": "localConversation.autoReviewDenial.whatApprovalAllows",

@@ -1,4 +1,6 @@
 import type { ContentBlock } from "../stores/types";
+import type { GuardianAssessment } from "../protocol/guardian-types";
+import type { StructuredTurnError } from "../chat/turnErrorRegistry";
 import { projectSourceAssistantOutput, type HeartbeatStructuredOutput } from "./source-assistant-text";
 import {
   isCompletedAgentMessageBlock,
@@ -36,7 +38,6 @@ export type TurnActivityKind =
   | "skill"
   | "hook"
   | "guardianReview"
-  | "guardianWarning"
   | "contextCompaction"
   | "progress";
 
@@ -89,6 +90,7 @@ export interface TurnActivityItem {
 
 export interface TurnProjection {
   activityItems: TurnActivityItem[];
+  guardianInterruption?: { latestDenial?: GuardianAssessment };
   /** User input items split activity while retaining the physical turn. */
   userInputs?: Array<{ userMessageId: string; segment: number }>;
   finalAnswer: string;
@@ -104,9 +106,11 @@ export interface TurnProjection {
 }
 
 export interface ProjectTurnOptions {
+  turnId?: string;
   isStreaming?: boolean;
   isThinkingStreaming?: boolean;
   terminalStatus?: "completed" | "partial" | "failed" | "interrupted";
+  turnError?: StructuredTurnError;
   includeHiddenActivity?: boolean;
   isHeartbeatAutomationTurn?: boolean;
   isHeartbeatAutomationRequest?: boolean;
@@ -130,7 +134,6 @@ const ACTIVITY_KINDS = new Set<TurnActivityKind>([
   "skill",
   "hook",
   "guardianReview",
-  "guardianWarning",
   "contextCompaction",
   "progress",
 ]);
@@ -388,6 +391,31 @@ const narrationItem = (
   segmentClosed: false,
 });
 
+function projectGuardianInterruption(blocks: ContentBlock[], options: ProjectTurnOptions): TurnProjection["guardianInterruption"] {
+  const warning = blocks.find((block): block is Extract<ContentBlock, { type: "guardian_warning" }> =>
+    block.type === "guardian_warning"
+    && (options.turnId === undefined || block.turnId === options.turnId)
+    && (block.interruption === true
+      || block.message.startsWith("Automatic approval review rejected too many approval requests for this turn")),
+  );
+  const code = options.turnError?.codexErrorInfo;
+  const interruptedByDenialLimit = !options.isStreaming && !options.isThinkingStreaming
+    && options.terminalStatus === "interrupted" && (code === "tooManyDenials" || code === "too_many_denials");
+  if (!warning && !interruptedByDenialLimit) {
+    return undefined;
+  }
+  // Codex collects the latest denial before attaching reviews to their tool rows.
+  const turnId = options.turnId ?? warning?.turnId;
+  let latestDenial: GuardianAssessment | undefined;
+  for (const block of blocks) {
+    if (block.type !== "guardian_assessment" || block.review.turn_id !== turnId || block.review.status !== "denied") continue;
+    if (!latestDenial || (block.review.completed_at_ms ?? 0) >= (latestDenial.completed_at_ms ?? 0)) {
+      latestDenial = block.review;
+    }
+  }
+  return { latestDenial };
+}
+
 export function projectTurn(
   blocks: ContentBlock[],
   options: ProjectTurnOptions = {},
@@ -441,7 +469,8 @@ export function projectTurn(
       }
     }
   }
-  const attachedReviews = new Map<string, import("../protocol/guardian-types").GuardianAssessment[]>();
+  const guardianInterruption = projectGuardianInterruption(blocks, options);
+  const attachedReviews = new Map<string, GuardianAssessment[]>();
   const attachedPatchFiles = new Map<string, string[]>();
   const attachedIds = new Set<string>();
   const reviewTargets = new Map(blocks.flatMap(block => block.type === "tool_call" && isVisibleActivity(block, false)
@@ -476,7 +505,7 @@ export function projectTurn(
   };
   blocks.forEach((block, index) => {
     // 509236 omits sleep from the transcript. Its timing belongs to the turn.
-    if (block.type === "sleep") return;
+    if (block.type === "sleep" || block.type === "guardian_warning") return;
     // A typed lifecycle owns its persisted progress mirror.
     if (block.type === "progress" && block.toolCallId && typedToolIds.has(block.toolCallId)) return;
     const codeModeWrapper = block.type === "tool_call" && codeModeToolKind(block.record);
@@ -503,14 +532,6 @@ export function projectTurn(
         status: review.status === "in_progress" ? "running" : "completed", startedAt: review.started_at_ms,
         finishedAt: review.completed_at_ms, hasFailure: false, hasPendingUserAction: false, segment });
       if (review.status !== "in_progress") segment += 1;
-      return;
-    }
-    if (block.type === "guardian_warning") {
-      if (block.interruption) {
-        markPostFinalActivity();
-        activityItems.push({ id: `guardian-warning:${index}`, kind: "guardianWarning", blocks: [block],
-          content: block.message, status: "info", hasFailure: false, hasPendingUserAction: false, segment });
-      }
       return;
     }
     if (block.type === "tool_call") {
@@ -772,7 +793,7 @@ export function projectTurn(
         ? "interrupted"
         : terminalPartial
           ? "partial"
-          : finalAnswer.trim() || activityItems.length || structuredOutput || sawCompletedFinalItem
+          : finalAnswer.trim() || activityItems.length || guardianInterruption || structuredOutput || sawCompletedFinalItem
             ? "completed"
             : "empty";
 
@@ -781,6 +802,7 @@ export function projectTurn(
 
   return {
     activityItems,
+    ...(guardianInterruption ? { guardianInterruption } : {}),
     ...(userInputs.length ? { userInputs } : {}),
     finalAnswer,
     finalAnswerSource,
