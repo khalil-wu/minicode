@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { applyPendingTurnInputSnapshot, applyQueuedUserMessageSnapshot, handleSessionEvent } from "./sessionEvents";
+import { applyPendingTurnInputSnapshot, applyQueuedUserMessageSnapshot, handleSessionEvent, toConversationMeta } from "./sessionEvents";
 import { hydrateMessages } from "./transcriptHydration";
 import { getSideChatEffort, useSideChatMetaStore } from "./openSideChat";
 import { handleRuntimeEvent } from "./runtimeEvents";
@@ -26,6 +26,13 @@ const makeBuffer = (): StreamBuffer & { destroy: ReturnType<typeof vi.fn> } => (
   push: vi.fn(),
   flush: vi.fn(),
   destroy: vi.fn(),
+});
+
+it("distinguishes a saved side chat from a directory row that omits its persistence flag", () => {
+  const sideChat = { id: "saved-side", conversation_type: "side_chat" as const };
+  expect(toConversationMeta({ ...sideChat, ephemeral: false }).ephemeral).toBe(false);
+  expect(toConversationMeta({ ...sideChat, ephemeral: true }).ephemeral).toBe(true);
+  expect(toConversationMeta(sideChat)).not.toHaveProperty("ephemeral");
 });
 
 describe("handleSessionEvent", () => {

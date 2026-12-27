@@ -296,7 +296,7 @@ export const applyUserMessageQueueUpdate = (event: UserMessageQueueUpdatedEvent)
 
 export const toConversationMeta = (conversation: ConversationSummary) => ({
   id: conversation.id,
-  ...(conversation.ephemeral ? { ephemeral: true } : {}),
+  ...(typeof conversation.ephemeral === "boolean" ? { ephemeral: conversation.ephemeral } : {}),
   title: maybeString(conversation.title) ?? "未命名",
   updatedAt: maybeString(conversation.updated_at) ?? new Date().toISOString(),
   createdAt: maybeString(conversation.created_at),
