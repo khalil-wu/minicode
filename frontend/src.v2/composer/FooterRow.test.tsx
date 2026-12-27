@@ -2225,4 +2225,54 @@ describe("FooterRow permission picker", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("uses singular Reset to default label in en-US matching webview.asar composer.modelPicker.resetToDefault", () => {
+    useAppStore.setState({
+      currentModel: "model-b", modelSelectionMode: "model", effortLevel: "high",
+      availableModels: ["model-a", "model-b"], availableModelOptions: [],
+      defaultModelSelection: {
+        provider: "openai", model: "model-a", reasoningEffort: "low",
+        conversationId: "conv-footer", workingDirectory: useAppStore.getState().workingDirectory,
+      },
+      runtimeCapabilities: { provider_capabilities: { reasoning_effort: true, reasoning_effort_levels: ["low", "high"] } },
+    });
+    render(<LanguageProvider locale="en-US"><FooterRow sendState="idle" onSend={() => {}} /></LanguageProvider>);
+    fireEvent.click(screen.getByRole("button", { name: /Model and reasoning effort:/ }));
+    const reset = screen.getByRole("menuitem", { name: "Reset to default" });
+    expect(reset.getAttribute("title")).toBe("Reset to default");
+    expect(screen.queryByRole("menuitem", { name: "Reset to defaults" })).toBeNull();
+  });
+
+  it("cycles Tab from the effort slider thumb inside ModelPickerMenu matching webview.asar 970205", () => {
+    useAppStore.setState({
+      currentModel: "model-b", modelSelectionMode: "model", effortLevel: "high",
+      availableModels: ["model-a", "model-b"], availableModelOptions: [],
+      defaultModelSelection: {
+        provider: "openai", model: "model-a", reasoningEffort: "low",
+        conversationId: "conv-footer", workingDirectory: useAppStore.getState().workingDirectory,
+      },
+      runtimeCapabilities: { provider_capabilities: { reasoning_effort: true, reasoning_effort_levels: ["low", "high"] } },
+    });
+    render(<LanguageProvider locale="en-US"><FooterRow sendState="idle" onSend={() => {}} /></LanguageProvider>);
+    fireEvent.click(screen.getByRole("button", { name: /Model and reasoning effort:/ }));
+    const thumb = document.querySelector<HTMLElement>('[role="slider"]')!;
+    thumb.focus();
+    const tabEvent = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+    thumb.dispatchEvent(tabEvent);
+    expect(tabEvent.defaultPrevented).toBe(true);
+    expect(document.activeElement).not.toBe(thumb);
+    expect(screen.getByRole("menu", { name: "Model and reasoning effort" }).contains(document.activeElement)).toBe(true);
+  });
+
+  it("shows upstream guardianApproval.disabledDescription when Approve for me is disallowed", () => {
+    useAppStore.setState({
+      permissionMode: "confirm",
+      runtimeCapabilities: { permission: { available_modes: ["confirm", "bypass"] } },
+    });
+    render(<LanguageProvider locale="en-US"><FooterRow sendState="idle" onSend={() => {}} /></LanguageProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Change permissions" }));
+    const autoOption = screen.getByRole("option", { name: "Approve for me" }) as HTMLButtonElement;
+    expect(autoOption.disabled).toBe(true);
+    expect(autoOption.textContent).toContain("Requires default sandboxed permissions in this workspace");
+  });
 });

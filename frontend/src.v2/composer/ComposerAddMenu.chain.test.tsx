@@ -1008,3 +1008,36 @@ it("keeps code and work native source ordering distinct, including work plugin a
   expect(keys("work")).toEqual(["context-action:pick-local-files", "command:sketch", "plugin:p", "command:plan", "file:server"]);
   expect(keys("work", "计划模式")).toEqual(["command:plan", "file:server"]);
 });
+
+it("aligns en-US labels, descriptions, and canonical PAWn keys with webview.asar v26.1218.51550", () => {
+  render(<LanguageProvider locale="en-US">
+    <ComposerAddMenu workspaceRoot="C:/menu-project" planMode={false} planAvailable showGoal goalAvailable
+      onFiles={vi.fn()} onCaptureAppshot={vi.fn()} onGoal={vi.fn()} onPlan={vi.fn()} onPlugin={vi.fn()} onClose={vi.fn()} />
+  </LanguageProvider>);
+  expect(screen.getByRole("menuitem", { name: /^Attach appshot/ })).toBeTruthy();
+  const project = screen.getByRole("menuitem", { name: /^Work in a project/ });
+  expect(project.textContent).toContain("Choose project for new chats");
+  const goal = screen.getByRole("menuitem", { name: /^Goal/ });
+  expect(goal.textContent).toContain("Set a goal to keep pursuing");
+  expect(screen.getByRole("menuitem", { name: /^Plan mode/ })).toBeTruthy();
+  const recordSkill = screen.getByRole("menuitem", { name: "Record a skill" });
+  expect(recordSkill).toBeTruthy();
+  expect(recordSkill.querySelector(".composer-menu-detail")).toBeNull();
+});
+
+it("places Work in a project into the Work primary section using the canonical command:project key", () => {
+  const item = (key: string, label: string) => ({ key, label, value: key });
+  const actions = [
+    item("context-action:pick-local-files", "Files and folders"),
+    item("context-action:capture-appshot", "Attach appshot"),
+    item("command:project", "Work in a project"),
+    item("command:plan-mode", "Plan mode"),
+    item("context-action:record-skill", "Record a skill"),
+  ];
+  const sections = rankComposerSuggestions([], "", actions, "work");
+  expect(sections[0].id).toBe("chatgpt-primary");
+  expect(sections[0].items.map(entry => entry.key)).toEqual([
+    "context-action:pick-local-files",
+    "command:project",
+  ]);
+});
