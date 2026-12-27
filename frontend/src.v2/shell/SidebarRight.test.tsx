@@ -3998,4 +3998,90 @@ describe("SidebarRight diagnostics", () => {
       resetPlanSidePanels();
     }
   });
+
+  it("B5-W5: defines exact Codex light/dark tokens and preserves titlebar pill geometry over ui-polish", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const postcss = (await import("postcss")).default;
+
+    const tokensCss = fs.readFileSync(path.join(process.cwd(), "src.v2/styles/tokens.css"), "utf8");
+    const shellCss = fs.readFileSync(path.join(process.cwd(), "src.v2/shell/shell.css"), "utf8");
+    const uiPolishCss = fs.readFileSync(path.join(process.cwd(), "src.v2/styles/ui-polish.css"), "utf8");
+    const newTabCss = fs.readFileSync(path.join(process.cwd(), "src.v2/shell/NewTabPage.css"), "utf8");
+
+    const tokensRoot = postcss.parse(tokensCss);
+    const readBlockDecls = (selector: string) => {
+      const decls = new Map<string, string>();
+      tokensRoot.walkRules((rule) => {
+        if (rule.selector.trim() === selector) {
+          rule.walkDecls((decl) => decls.set(decl.prop, decl.value));
+        }
+      });
+      return decls;
+    };
+    const darkTokens = readBlockDecls(":root");
+    const lightTokens = readBlockDecls('[data-theme="light"]');
+
+    expect(darkTokens.get("--codex-text-foreground-tertiary")).toBe("rgb(from var(--codex-base-ink) r g b / .51)");
+    expect(darkTokens.get("--codex-background-secondary-soft-hover")).toBe("rgb(from var(--codex-base-ink) r g b / .078)");
+    expect(lightTokens.get("--codex-text-foreground-tertiary")).toBe("rgb(from var(--codex-base-ink) r g b / .495)");
+    expect(lightTokens.get("--codex-background-secondary-soft-hover")).toBe("rgb(from var(--codex-base-ink) r g b / .0535)");
+
+    // Ensure token parity between dark :root and [data-theme="light"] for the added Codex tokens
+    for (const key of ["--codex-text-foreground-tertiary", "--codex-background-secondary-soft-hover"]) {
+      expect(darkTokens.has(key)).toBe(true);
+      expect(lightTokens.has(key)).toBe(true);
+    }
+
+    // Verify NewTabPage shortcut hover resolves through the Codex token rather than --surface-hover
+    const newTabRoot = postcss.parse(newTabCss);
+    let hoverBg: string | undefined;
+    newTabRoot.walkRules((rule) => {
+      if (rule.selector.trim() === ".mc-new-tab-shortcut:hover .mc-new-tab-card") {
+        rule.walkDecls("background", (decl) => { hoverBg = decl.value; });
+      }
+    });
+    expect(hoverBg).toBe("var(--codex-background-secondary-soft-hover)");
+
+    // Verify shell.css beats ui-polish.css:162 in the real stylesheet cascade (shell.css then ui-polish.css)
+    // for non-code native titlebar header controls without changing code mode.
+    const style = document.createElement("style");
+    style.textContent = `${tokensCss}\n${shellCss}\n${uiPolishCss}`;
+    document.head.appendChild(style);
+    try {
+      const { container } = render(
+        <div id="root">
+          <div className="mc-desktop-shell" data-native-titlebar="true">
+            <header className="mc-header header-bar">
+              <div className="mc-header-center">
+                <button type="button" className="mc-header-thread-title">Thread</button>
+              </div>
+              <div className="mc-header-end">
+                <div className="mc-header-chat-actions">
+                  <button type="button" className="mc-icon-button">More</button>
+                </div>
+                <button type="button" className="mc-icon-button mc-header-right-toggle">Toggle</button>
+              </div>
+            </header>
+          </div>
+          <div className="mc-desktop-shell" data-native-titlebar="true" data-app-mode="code">
+            <header className="mc-header header-bar">
+              <div className="mc-header-end">
+                <button type="button" className="mc-icon-button mc-header-right-toggle">CodeToggle</button>
+              </div>
+            </header>
+          </div>
+        </div>,
+      );
+      // jsdom does not substitute CSS custom properties inside shorthand properties, so verify both
+      // the winning cascaded value AND the resolved --radius-full token definition in tokens.css.
+      expect(darkTokens.get("--radius-full")).toBe("9999px");
+      expect(getComputedStyle(container.querySelector(".mc-header-thread-title")!).borderRadius).toBe("var(--radius-full)");
+      expect(getComputedStyle(container.querySelector(".mc-header-chat-actions .mc-icon-button")!).borderRadius).toBe("var(--radius-full)");
+      expect(getComputedStyle(container.querySelector('[data-native-titlebar="true"]:not([data-app-mode="code"]) .mc-header-right-toggle')!).borderRadius).toBe("var(--radius-full)");
+      expect(getComputedStyle(container.querySelector('[data-app-mode="code"] .mc-header-right-toggle')!).borderRadius).toBe("var(--radius-sm)");
+    } finally {
+      style.remove();
+    }
+  });
 });
