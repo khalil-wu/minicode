@@ -962,6 +962,7 @@
   "settings.hooks.source.sessionFlags": "会话标记",
   "settings.hooks.source.unknownPlugin": "未知插件",
   "settings.hotkeySetter.capturePrompt": "按下快捷键",
+  "settings.hostDropdown.title": "主机",
   "settings.ide.defaultOpenTarget.label": "默认文件打开位置",
   "settings.ide.language.auto": "自动检测",
   "settings.ide.language.autoOption": "自动检测",

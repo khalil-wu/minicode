@@ -3119,5 +3119,18 @@
   "scheduled.landing.example.email.prompt": "Help me set up an email monitor that flags messages needing my attention. Ask which inbox or senders to watch, what counts as important, and how often to check before scheduling. Help me connect email if needed.",
   "scheduled.landing.example.flights.title": "Find flights for a trip",
   "scheduled.landing.example.flights.description": "Find the best deal on flights for an upcoming trip.",
-  "scheduled.landing.example.flights.prompt": "Help me set up a flight price watch for an upcoming trip. Ask where I’m flying from and to, my dates, budget, and how often to check. Notify me when there’s a good match."
+  "scheduled.landing.example.flights.prompt": "Help me set up a flight price watch for an upcoming trip. Ask where I’m flying from and to, my dates, budget, and how often to check. Notify me when there’s a good match.",
+  "配置新聊天的权限、网页访问和智能体回复": "Configure permissions, web access, and agent responses for new chats",
+  "管理 MiniCode 如何使用你电脑上的其他应用程序": "Manage how MiniCode uses other apps on your computer",
+  "通过配置和已启用的插件管理生命周期钩子。": "Manage lifecycle hooks from configuration and enabled plugins.",
+  "选择 MiniCode 如何审查你的代码仓库中的变更": "Choose how MiniCode reviews changes in your repositories",
+  "本地环境用于指导 MiniCode 如何为项目设置工作树。": "Local environments guide MiniCode on how to set up worktrees for your projects.",
+  "选择设置主机": "Settings host",
+  "全部设置（本地）": "All settings",
+  "扩展设置 · {toolName}": "Extension settings · {toolName}",
+  "当前正在编辑远程主机：{hostName}": "Editing remote host: {hostName}",
+  "当前正在编辑本地主机设置": "Editing local host settings",
+  "切回本地": "Local",
+  "切回 {hostName}": "Switch to {hostName}",
+  "管理 {server}/{toolName} 的 Schema 扩展配置。": "Configure schema-backed parameters for {server}/{toolName}."
 }

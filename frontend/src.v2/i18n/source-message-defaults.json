@@ -962,6 +962,7 @@
   "settings.hooks.source.sessionFlags": "Session flags",
   "settings.hooks.source.unknownPlugin": "Unknown plugin",
   "settings.hotkeySetter.capturePrompt": "Press shortcut",
+  "settings.hostDropdown.title": "Host",
   "settings.ide.defaultOpenTarget.label": "Default file open destination",
   "settings.ide.language.auto": "Auto detect",
   "settings.ide.language.autoOption": "Auto detect",
