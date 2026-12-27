@@ -16,6 +16,7 @@ from backend.sandbox.policy import SandboxPolicy
 from backend.sandbox.runner import SandboxRunner, SandboxUnavailableError
 from backend.services import workspace_service
 from backend.subprocesses import communicate_bounded
+from backend.tests.test_executor_editor_api import editor_server, executor_host
 
 
 @pytest.mark.parametrize("windows_wrapper", [False, True])
@@ -74,15 +75,26 @@ def test_git_argv_preserves_literal_paths(tmp_path):
     assert result.stdout == ("?? " + path + "\0").encode()
 
 
-def test_git_status_rejects_an_escaped_path_before_launch(tmp_path, monkeypatch):
-    from backend.tools import git_tools
+@pytest.mark.asyncio
+async def test_git_status_rejects_an_escaped_path_before_launch(editor_server, monkeypatch):
+    from fastapi import HTTPException
+    from backend.services.workspace_api_service import capture_workspace_execution
+    from backend.workspace import executor_git
+    from backend.workspace.executor_editor import ExecutorEditorService
+
+    server = editor_server
 
     async def launch(*_args, **_kwargs):
         pytest.fail("An escaped path must not dispatch Git in a different directory")
 
-    monkeypatch.setattr(git_tools, "_run_git", launch)
-    result = asyncio.run(git_tools.GitStatusTool(tmp_path).execute({"path": ".."}))
-    assert result.is_error
+    monkeypatch.setattr(executor_git, "run_executor_git_metadata", launch)
+    async with capture_workspace_execution(server.session, server.params["conversation_id"]) as context:
+        async with ExecutorEditorService(context) as service:
+            original_cwd = service.cwd
+            with pytest.raises(HTTPException) as exc_info:
+                await service.git("status", path="..")
+            assert exc_info.value.status_code == 403
+            assert service.cwd == original_cwd
 
 
 @pytest.mark.parametrize("force", [False, True])
