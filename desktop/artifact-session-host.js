@@ -841,16 +841,18 @@ function evaluateWorkbookFormulas(workbook) {
         if (tokens[pos]?.type === "op" && tokens[pos].value === "(") {
           pos += 1;
           if (upper === "IF") {
-            if (!validateComparison(d + 1)) return false;
-            if (!tokens[pos] || tokens[pos].type !== "op" || tokens[pos].value !== ",") return false;
-            pos += 1;
-            if (!(tokens[pos]?.type === "op" && (tokens[pos].value === "," || tokens[pos].value === ")"))) {
+            // Upstream 243078.578606fbf8.js @25900 parses IF with arbitrary arg count and MissingArg;
+            // upstream 908223.3c5679e262.js @1152471 (ehvA.h) returns #VALUE! at runtime when arg count < 2 or > 3.
+            while (pos < tokens.length && !(tokens[pos].type === "op" && tokens[pos].value === ")")) {
+              if (tokens[pos]?.type === "op" && tokens[pos].value === ",") {
+                pos += 1;
+                continue;
+              }
               if (!validateComparison(d + 1)) return false;
-            }
-            if (tokens[pos]?.type === "op" && tokens[pos].value === ",") {
-              pos += 1;
-              if (!(tokens[pos]?.type === "op" && tokens[pos].value === ")")) {
-                if (!validateComparison(d + 1)) return false;
+              if (tokens[pos]?.type === "op" && tokens[pos].value === ",") {
+                pos += 1;
+              } else {
+                break;
               }
             }
             if (!tokens[pos] || tokens[pos].type !== "op" || tokens[pos].value !== ")") return false;
@@ -1066,11 +1068,14 @@ function evaluateWorkbookFormulas(workbook) {
   const invokeBuiltinFunction = (fnName, rawArgs, sheet, depth) => {
     const args = splitTopLevelArgs(rawArgs);
     if (fnName === "IF") {
-      if (args.length < 2 || args.length > 3) return "#ERROR!";
-      if (args[0] === "") return "#ERROR!";
-      if (args[1] !== "" && !validateFormulaSyntax(args[1], depth + 1)) return "#ERROR!";
-      if (args[2] !== undefined && args[2] !== "" && !validateFormulaSyntax(args[2], depth + 1)) return "#ERROR!";
-      const cond = evaluateCondition(args[0], sheet, depth + 1);
+      // Upstream 243078.578606fbf8.js @25900 parses IF with arbitrary arg count and MissingArg.
+      // Upstream 908223.3c5679e262.js @1152471 (ehvA.h): arity < 2 or > 3 returns #VALUE!.
+      // Empty condition arg is MissingArg -> undefined -> VVgb.IF(undefined,1,2) -> false (0 !== 0).
+      for (const arg of args) {
+        if (arg !== "" && !validateFormulaSyntax(arg, depth + 1)) return "#ERROR!";
+      }
+      if (args.length < 2 || args.length > 3) return "#VALUE!";
+      const cond = args[0] === "" ? false : evaluateCondition(args[0], sheet, depth + 1);
       if (isFormulaError(cond)) return cond;
       if (cond) return args[1] === "" ? 0 : evaluateFormulaString(args[1], sheet, depth + 1);
       if (args[2] === undefined) return false;

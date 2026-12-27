@@ -1372,7 +1372,10 @@ test("host XLSX Batch 18 parity: 15-sig-digit IEEE-754 precision, SUM/aggregate 
   assert.equal(cells.D16?.computed, "#DIV/0!");
 
   for (let n = 1; n <= 22; n += 1) {
-    assert.equal(cells[`E${n}`]?.computed, "#ERROR!", `E${n} should be #ERROR!`);
+    // E18 (=IF(1=1,5,1/0,99)) and E19 (=IF(1=1)) are arity mismatches:
+    // upstream 908223.3c5679e262.js @1152471 (ehvA.h) returns #VALUE! for IF arg count < 2 or > 3.
+    const expectedErr = (n === 18 || n === 19) ? "#VALUE!" : "#ERROR!";
+    assert.equal(cells[`E${n}`]?.computed, expectedErr, `E${n} should be ${expectedErr}`);
   }
 });
 
@@ -1537,7 +1540,9 @@ test("host XLSX Batch 19 parity: reject hex/bin/oct strings, AVERAGE empty #DIV/
   assert.equal(cells.E4?.computed, false);
   assert.equal(cells.E5?.computed, 1);
   assert.equal(cells.E6?.computed, true);
-  assert.equal(cells.E7?.computed, "#ERROR!");
+  // E7 (=IF(1=1,5,1/0,)): 4th trailing empty arg is MissingArg in 243078 @25900;
+  // ehvA.h (908223 @1152471) returns #VALUE! for IF arg count > 3.
+  assert.equal(cells.E7?.computed, "#VALUE!");
   assert.equal(cells.E8?.computed, "#DIV/0!");
   assert.equal(cells.E9?.computed, "#ERROR!");
   assert.equal(cells.E10?.computed, 0);
@@ -1753,7 +1758,9 @@ test("host XLSX/CSV Batch 20 parity: parseDecimalNumberString on import, empty I
   assert.equal(cells.B12?.computed, true);
   assert.equal(cells.B13?.computed, 5);
   assert.equal(cells.B14?.computed, 0);
-  assert.equal(cells.B15?.computed, "#ERROR!");
+  // B15 (=IF(1=1,,1/0,)): 4th trailing empty arg is MissingArg in 243078 @25900;
+  // ehvA.h (908223 @1152471) returns #VALUE! for IF arg count > 3.
+  assert.equal(cells.B15?.computed, "#VALUE!");
 
   assert.equal(cells.C1?.computed, 0);
   assert.equal(cells.C2?.computed, 0);
@@ -2465,7 +2472,9 @@ test("host Batch 27 parity: formula evaluator & CSV/TSV import edge cases match 
   assert.equal(c.AA12?.computed, 2);
   assert.equal(c.AA13?.computed, "#VALUE!");
   assert.equal(c.AA14?.computed, "#VALUE!");
-  assert.equal(c.AA15?.computed, "#ERROR!");
+  // AA15 (=IF(,1,2)): upstream 243078.578606fbf8.js @25900 emits MissingArg for leading comma,
+  // E9Ea.z returns undefined, VVgb.IF(undefined,1,2) coerces via ?? 0 to false -> selects arg 2 (2).
+  assert.equal(c.AA15?.computed, 2);
   assert.equal(c.AA16?.computed, 5);
   assert.equal(c.AA17?.computed, 2);
   assert.equal(c.AA18?.computed, -1);
@@ -2887,4 +2896,99 @@ test("host Batch 29 parity: upstream VVgb IF coercion, IHdO COUNTA, and sheet.ad
   for (const [ref, exp] of Object.entries(expected)) {
     assert.equal(c[ref]?.computed, exp, `host cell ${ref}`);
   }
+});
+
+test("host Batch 30 parity: upstream 908223 IF arity/MissingArg semantics and sheet.* op guards", (t) => {
+  const host = createArtifactSessionHost();
+  t.after(() => host.dispose());
+
+  const created = host.createSession({
+    artifactType: "spreadsheet",
+    title: "Batch 30 Parity",
+  });
+  const longName = "S".repeat(80);
+  const applied = host.applyOps({
+    sessionId: created.sessionId,
+    ops: [
+      { type: "cell.set", sheetId: "sheet-1", cell: "H1", formula: "=IF()" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "H2", formula: "=IF( )" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "H3", formula: "=IF(TRUE)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "H4", formula: "=IF(1/0)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "H5", formula: "=IF(1/0,1,2,3)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "H6", formula: "=IF(TRUE,1,2,3)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "H7", formula: "=IF(TRUE,1,2,)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "H8", formula: "=IF(TRUE,1,,)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "H9", formula: "=IF(TRUE,1,,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "H10", formula: "=IF(TRUE,1/0,2,3)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "H11", formula: "=IF(,1,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "H12", formula: "=IF(,1)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "H13", formula: "=IF(,1,)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "H14", formula: "=IF(,)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "H15", formula: "=IF(,,)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "H16", formula: "=IF(TRUE,)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "H17", formula: "=IF(FALSE,)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "H18", formula: "=IF(TRUE,,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "H19", formula: "=IF(FALSE,,2)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "H20", formula: "=IF(1=1,5,IF(1=1))" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "H21", formula: "=IF(1=2,5,IF(1=1))" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "H22", formula: "=IF(1=1,5,IF())" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "H23", formula: "=IF(1=2,5,IF())" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "H24", formula: "=IF(1=1,5,IF(1=1,1,2,3))" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "H25", formula: "=IF(1=2,5,IF(1=1,1,2,3))" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "H26", formula: "=IF(1+)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "H27", formula: "=IF(1+,2,3)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "H28", formula: "=IF(TRUE,1,2,1+)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "H29", formula: "=IF(1=1,5,IF(1=1,1+,2))" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "H30", formula: "=COUNTA(IF())" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "H31", formula: "=SUM(IF())" },
+      { type: "sheet.add", sheetId: "sheet-1", name: "Duplicate" },
+      { type: "sheet.add", sheetId: "sheet-long", name: longName },
+      { type: "sheet.add", sheetId: "sheet-extra", name: "Extra" },
+      { type: "sheet.rename", sheetId: "Extra", name: "R".repeat(80) },
+      { type: "sheet.delete", sheetId: "missing-sheet" },
+      { type: "sheet.reorder", order: ["sheet-extra", "sheet-1"] },
+    ],
+  });
+
+  const c = applied.snapshot.state.sheets.find((s) => s.id === "sheet-1").cells;
+  const expected = {
+    H1: "#VALUE!", H2: "#VALUE!", H3: "#VALUE!", H4: "#VALUE!", H5: "#VALUE!",
+    H6: "#VALUE!", H7: "#VALUE!", H8: "#VALUE!", H9: "#VALUE!", H10: "#VALUE!",
+    H11: 2, H12: false, H13: 0, H14: false, H15: 0, H16: 0, H17: false, H18: 0, H19: 2,
+    H20: 5, H21: "#VALUE!", H22: 5, H23: "#VALUE!", H24: 5, H25: "#VALUE!",
+    H26: "#ERROR!", H27: "#ERROR!", H28: "#ERROR!", H29: "#ERROR!",
+    H30: 1, H31: "#VALUE!",
+  };
+  for (const [ref, exp] of Object.entries(expected)) {
+    assert.equal(c[ref]?.computed, exp, `host cell ${ref}`);
+  }
+
+  const results = applied.results;
+  const dupRes = results.find((r) => r.opType === "sheet.add" && r.reason === "duplicate_sheet");
+  assert.equal(dupRes?.applied, false);
+  const delMissing = results.find((r) => r.opType === "sheet.delete" && r.reason === "not_found");
+  assert.equal(delMissing?.applied, false);
+  assert.deepEqual(
+    applied.snapshot.state.sheets.map((s) => s.id),
+    ["sheet-extra", "sheet-1", "sheet-long"],
+  );
+  assert.equal(applied.snapshot.state.sheets.find((s) => s.id === "sheet-long")?.name.length, 64);
+  assert.equal(applied.snapshot.state.sheets.find((s) => s.id === "sheet-extra")?.name.length, 64);
+  assert.equal(applied.snapshot.state.activeSheetId, "sheet-1");
+
+  const deleted = host.applyOps({
+    sessionId: created.sessionId,
+    ops: [{ type: "sheet.delete", sheetId: "sheet-long" }],
+  });
+  assert.equal(deleted.results[0].applied, true);
+  assert.equal(deleted.results[0].sheetId, "sheet-long");
+
+  assert.throws(() => host.applyOps({
+    sessionId: created.sessionId,
+    ops: [{ type: "sheet.rename", sheetId: "sheet-1", name: "   " }],
+  }));
+  assert.throws(() => host.applyOps({
+    sessionId: created.sessionId,
+    ops: [{ type: "sheet.reorder", order: "bad" }],
+  }));
 });

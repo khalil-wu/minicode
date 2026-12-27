@@ -618,16 +618,18 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
           if (tokens[pos]?.type === "op" && tokens[pos].value === "(") {
             pos += 1;
             if (upper === "IF") {
-              validateComparisonSyntax(d + 1);
-              if (tokens[pos]?.type !== "op" || tokens[pos].value !== ",") throw new Error("#ERROR!");
-              pos += 1;
-              if (!(tokens[pos]?.type === "op" && (tokens[pos].value === "," || tokens[pos].value === ")"))) {
+              // Upstream 243078.578606fbf8.js @25900 parses IF with arbitrary arg count and MissingArg;
+              // upstream 908223.3c5679e262.js @1152471 (ehvA.h) returns #VALUE! at runtime when arg count < 2 or > 3.
+              while (pos < tokens.length && !(tokens[pos].type === "op" && tokens[pos].value === ")")) {
+                if (tokens[pos]?.type === "op" && tokens[pos].value === ",") {
+                  pos += 1;
+                  continue;
+                }
                 validateComparisonSyntax(d + 1);
-              }
-              if (tokens[pos]?.type === "op" && tokens[pos].value === ",") {
-                pos += 1;
-                if (!(tokens[pos]?.type === "op" && tokens[pos].value === ")")) {
-                  validateComparisonSyntax(d + 1);
+                if (tokens[pos]?.type === "op" && tokens[pos].value === ",") {
+                  pos += 1;
+                } else {
+                  break;
                 }
               }
               if (tokens[pos]?.type !== "op" || tokens[pos].value !== ")") throw new Error("#ERROR!");
@@ -806,68 +808,78 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
       const parseFunctionArgList = (fnName: string, d: number): FormulaValue => {
         if (d > MAX_FORMULA_DEPTH) throw new Error("#ERROR!");
         if (fnName === "IF") {
-          const condStart = pos;
-          let condErr: string | null = null;
-          const condResult = evalRuntimeRight(() => {
-            const v = parseComparison(d + 1, true);
-            if (isFormulaErrorValue(v)) throw new Error(v);
-            return v;
-          });
-          if (condResult.err !== null) {
-            condErr = condResult.err;
-            pos = condStart;
-            validateComparisonSyntax(d + 1);
+          // Upstream 243078.578606fbf8.js @25900 parses IF with arbitrary arg count and MissingArg.
+          // Upstream 908223.3c5679e262.js @1152471 (ehvA.h): arity < 2 or > 3 returns #VALUE!.
+          // Empty condition arg is MissingArg -> undefined -> VVgb.IF(undefined,1,2) -> false (0 !== 0).
+          if (tokens[pos]?.type === "op" && tokens[pos].value === ")") {
+            pos += 1;
+            throw new Error("#VALUE!");
           }
-          if (tokens[pos]?.type !== "op" || tokens[pos].value !== ",") throw new Error("#ERROR!");
-          pos += 1;
+          let condErr: string | null = null;
           let condTruthy = false;
-          if (condErr === null) {
-            const coerced = coerceIfCondition(condResult.value);
-            if (typeof coerced === "string") {
-              condErr = coerced;
+          if (tokens[pos]?.type === "op" && tokens[pos].value === ",") {
+            condTruthy = false;
+          } else {
+            const condStart = pos;
+            const condResult = evalRuntimeRight(() => {
+              const v = parseComparison(d + 1, true);
+              if (isFormulaErrorValue(v)) throw new Error(v);
+              return v;
+            });
+            if (condResult.err !== null) {
+              condErr = condResult.err;
+              pos = condStart;
+              validateComparisonSyntax(d + 1);
             } else {
-              condTruthy = coerced;
+              const coerced = coerceIfCondition(condResult.value);
+              if (typeof coerced === "string") {
+                condErr = coerced;
+              } else {
+                condTruthy = coerced;
+              }
             }
           }
-          if (condErr === null && condTruthy) {
+          if (tokens[pos]?.type !== "op" || tokens[pos].value !== ",") {
+            if (tokens[pos]?.type === "op" && tokens[pos].value === ")") {
+              pos += 1;
+              throw new Error("#VALUE!");
+            }
+            throw new Error("#ERROR!");
+          }
+          pos += 1;
+
+          let trueResult: { value: FormulaValue; err: string | null } = { value: 0, err: null };
+          let trueExact: string | null = null;
+          let trueWithOp = false;
+          if (tokens[pos]?.type === "op" && (tokens[pos].value === "," || tokens[pos].value === ")")) {
+            trueResult = { value: 0, err: null };
+          } else if (condErr === null && condTruthy) {
             lastExact = null;
             computedWithOp = false;
             const trueStart = pos;
-            const trueResult = tokens[pos]?.type === "op" && (tokens[pos].value === "," || tokens[pos].value === ")")
-              ? { value: 0 as FormulaValue, err: null }
-              : evalRuntimeRight(() => parseComparison(d + 1));
+            trueResult = evalRuntimeRight(() => parseComparison(d + 1));
             if (trueResult.err !== null) {
               pos = trueStart;
               validateComparisonSyntax(d + 1);
             }
-            const trueExact = lastExact;
-            const trueWithOp = computedWithOp;
-            if (tokens[pos]?.type === "op" && tokens[pos].value === ",") {
-              pos += 1;
-              if (!(tokens[pos]?.type === "op" && tokens[pos].value === ")")) {
-                validateComparisonSyntax(d + 1);
-              }
-            }
-            if (tokens[pos]?.type !== "op" || tokens[pos].value !== ")") throw new Error("#ERROR!");
-            pos += 1;
-            if (trueResult.err !== null) throw new Error(trueResult.err);
-            lastExact = trueExact;
-            computedWithOp = trueWithOp;
-            return trueResult.value;
-          }
-          if (!(tokens[pos]?.type === "op" && (tokens[pos].value === "," || tokens[pos].value === ")"))) {
+            trueExact = lastExact;
+            trueWithOp = computedWithOp;
+          } else {
             validateComparisonSyntax(d + 1);
           }
+
           let falseResult: { value: FormulaValue; err: string | null } = { value: false, err: null };
           let falseExact: string | null = null;
           let falseWithOp = false;
+          let hasExtraArg = false;
           if (tokens[pos]?.type === "op" && tokens[pos].value === ",") {
             pos += 1;
             if (tokens[pos]?.type === "op" && tokens[pos].value === ")") {
               falseResult = { value: 0, err: null };
-            } else if (condErr !== null) {
-              validateComparisonSyntax(d + 1);
-            } else {
+            } else if (tokens[pos]?.type === "op" && tokens[pos].value === ",") {
+              falseResult = { value: 0, err: null };
+              hasExtraArg = true;
+            } else if (condErr === null && !condTruthy) {
               lastExact = null;
               computedWithOp = false;
               const falseStart = pos;
@@ -878,11 +890,30 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
               }
               falseExact = lastExact;
               falseWithOp = computedWithOp;
+            } else {
+              validateComparisonSyntax(d + 1);
+            }
+            if (tokens[pos]?.type === "op" && tokens[pos].value === ",") {
+              hasExtraArg = true;
+              while (tokens[pos]?.type === "op" && tokens[pos].value === ",") {
+                pos += 1;
+                if (tokens[pos]?.type === "op" && (tokens[pos].value === "," || tokens[pos].value === ")")) {
+                  continue;
+                }
+                validateComparisonSyntax(d + 1);
+              }
             }
           }
           if (tokens[pos]?.type !== "op" || tokens[pos].value !== ")") throw new Error("#ERROR!");
           pos += 1;
+          if (hasExtraArg) throw new Error("#VALUE!");
           if (condErr !== null) throw new Error(condErr);
+          if (condTruthy) {
+            if (trueResult.err !== null) throw new Error(trueResult.err);
+            lastExact = trueExact;
+            computedWithOp = trueWithOp;
+            return trueResult.value;
+          }
           if (falseResult.err !== null) throw new Error(falseResult.err);
           lastExact = falseExact;
           computedWithOp = falseWithOp;
@@ -2639,25 +2670,42 @@ function applyLocalOp(
 ): Record<string, unknown> {
   if (session.artifactType === "spreadsheet") {
     const wb = session.state as SpreadsheetArtifactState;
-    const findSheet = (id?: unknown) => wb.sheets.find((s) => s.id === id) || wb.sheets[0];
+    const findSheet = (id?: unknown) => wb.sheets.find((s) => s.id === id || s.name === id) || wb.sheets[0];
     switch (op.type) {
       case "sheet.add": {
         const id = typeof op.sheetId === "string" && op.sheetId.trim() ? op.sheetId.trim() : `sheet-${wb.sheets.length + 1}-${Date.now().toString(36)}`;
-        const name = typeof op.name === "string" && op.name.trim() ? op.name.trim() : `Sheet${wb.sheets.length + 1}`;
+        if (wb.sheets.some((s) => s.id === id)) return { applied: false, reason: "duplicate_sheet" };
+        const name = typeof op.name === "string" && op.name.trim() ? op.name.trim().slice(0, 64) : `Sheet${wb.sheets.length + 1}`;
         wb.sheets.push({ id, name, cells: {}, charts: [], objects: [] });
         // Align with desktop/artifact-session-host.js: sheet.add keeps wb.activeSheetId unchanged.
         return { applied: true, sheetId: id };
       }
       case "sheet.rename": {
         const s = findSheet(op.sheetId);
-        if (!s || typeof op.name !== "string" || !op.name.trim()) return { applied: false };
-        s.name = op.name.trim();
+        if (!s) throw new Error("Target sheet not found.");
+        const name = typeof op.name === "string" ? op.name.trim().slice(0, 64) : "";
+        if (!name) throw new Error("Sheet name is required.");
+        s.name = name;
         return { applied: true, sheetId: s.id };
       }
       case "sheet.delete": {
         if (wb.sheets.length <= 1) throw new Error("Workbook must retain at least one sheet.");
-        wb.sheets = wb.sheets.filter((s) => s.id !== op.sheetId);
+        const idx = wb.sheets.findIndex((s) => s.id === op.sheetId);
+        if (idx < 0) return { applied: false, reason: "not_found" };
+        wb.sheets.splice(idx, 1);
         if (wb.activeSheetId === op.sheetId) wb.activeSheetId = wb.sheets[0].id;
+        return { applied: true, sheetId: op.sheetId };
+      }
+      case "sheet.reorder": {
+        if (!Array.isArray(op.order)) throw new Error("sheet.reorder requires an order array.");
+        const byId = new Map(wb.sheets.map((s) => [s.id, s]));
+        const reordered: SpreadsheetArtifactState["sheets"] = [];
+        for (const id of op.order) {
+          const s = byId.get(id as string);
+          if (s) { reordered.push(s); byId.delete(id as string); }
+        }
+        for (const remaining of byId.values()) reordered.push(remaining);
+        wb.sheets = reordered;
         return { applied: true };
       }
       case "cell.set": {
