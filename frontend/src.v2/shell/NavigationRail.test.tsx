@@ -261,11 +261,18 @@ describe("W10ICO-06: Automations unread dot and HeaderBar 3-state sidebar collap
     expect(automationsBtn.querySelector(".mc-rail-unread-dot")).toBeTruthy();
 
     fireEvent.contextMenu(automationsBtn);
+    expect(await screen.findByRole("menu", { name: "定时任务" })).toBeTruthy();
     const markRead = await screen.findByRole("menuitem", { name: "全部标为已读" });
     fireEvent.click(markRead);
 
     await waitFor(() => expect(automationsBtn.getAttribute("data-unread")).toBeNull());
     expect(automationsBtn.querySelector(".mc-rail-unread-dot")).toBeNull();
+
+    // Opening profile menu dismisses an open automations context menu.
+    fireEvent.contextMenu(automationsBtn);
+    expect(await screen.findByRole("menu", { name: "定时任务" })).toBeTruthy();
+    openProfile();
+    expect(screen.queryByRole("menu", { name: "定时任务" })).toBeNull();
   });
 
   it("renders 3-state sidebar toggle icon in HeaderBar (open / hidden / hidden with unread badge)", async () => {

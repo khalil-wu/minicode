@@ -1,6 +1,7 @@
 import { useI18n } from "../i18n";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Folder, MoreHorizontal, Trash2 } from "../lib/icons";
+import { Folder, MoreHorizontal } from "../lib/icons";
+import { conversationMenuIcons } from "./ConversationMenuIcons";
 import { MenuControlSourceIcon } from "../lib/menu-control-source-icons";
 import { Tip } from "../components/Tooltip";
 import { ContextMenu } from "../components/ContextMenu";
@@ -159,7 +160,7 @@ export function ChatActionsButton({ title, projectName }: { title?: string; proj
 
   return <>
     {trigger}
-    {menu && owner && owner.id === conversationId && !pendingOwner && <ContextMenu className="mc-chat-actions-menu" position={menu.position} anchor={menu.anchor} returnFocusTo={menu.anchor}
+    {menu && owner && owner.id === conversationId && !pendingOwner && <ContextMenu className="mc-chat-actions-menu" ariaLabel={title === undefined ? tr("聊天操作") : title} position={menu.position} anchor={menu.anchor} returnFocusTo={menu.anchor}
       align={title === undefined ? "end" : "start"} onClose={closeMenu} items={[
       ...(!owner.archived ? [{ id: "rename", label: tr("重命名"), icon: sourceIcon("rename"), shortcut: formatShortcutForDisplay(shortcutBindings.renameThread), onClick: () => void runThreadAction("renameThread", owner) },
         ...(owner.conversationType !== "side_chat"
@@ -187,7 +188,7 @@ export function ChatActionsButton({ title, projectName }: { title?: string; proj
       ...(!owner.archived ? [
         { id: "sep-danger", label: "", separator: true },
         { id: "archive", label: tr("归档"), icon: sourceIcon("archive"), shortcut: formatShortcutForDisplay(shortcutBindings.archiveThread), onClick: () => void runThreadAction("archiveThread", owner) },
-        { id: "delete", label: tr("删除"), icon: <Trash2 size={15} />, danger: true, onClick: () => void runThreadAction("deleteChat", owner) },
+        { id: "delete", label: tr("删除"), icon: conversationMenuIcons.delete, danger: true, onClick: () => void runThreadAction("deleteChat", owner) },
       ] : []),
     ]} />}
   </>;

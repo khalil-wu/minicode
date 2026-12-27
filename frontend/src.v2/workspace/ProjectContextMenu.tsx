@@ -197,23 +197,28 @@ export function ProjectContextMenu({ path, chats, loadAllChats, position, anchor
       }
     } catch (reason) { pushToast(String(reason), "error"); }
   };
-  return <ContextMenu className="mc-project-menu" align="start" style={{ minWidth: "min(160px, calc(100vw - 16px))" }} position={position} anchor={anchor} onClose={onClose} items={[
-    { label: t(project.pinned !== false ? "取消固定" : "固定"), icon: threadMenuIcon(project.pinned !== false ? "unpin" : "pin"),
+  // ChatGPT 26.1218.51550, 946952.edf0b1fbea.js (@818781 & @790040) and
+  // 509236.9d5822ab29.js vvS9 (@14278301).
+  const platform = desktop()?.platformInfo?.platform;
+  const revealLabel = t(platform === "darwin" ? "在 Finder 中显示"
+    : platform === "linux" ? "在文件管理器中打开" : "在资源管理器中打开");
+  return <ContextMenu className="mc-project-menu" ariaLabel={pick("项目操作", "Project actions")} align="start" style={{ minWidth: "min(160px, calc(100vw - 16px))" }} position={position} anchor={anchor} onClose={onClose} items={[
+    { id: project.pinned !== false ? "unpin-project" : "pin-project", label: t(project.pinned !== false ? "取消固定" : "固定"), icon: threadMenuIcon(project.pinned !== false ? "unpin" : "pin"), shortcut: "P",
       onClick: () => { void saveProject({ path, pinned: project.pinned === false }).catch(reason => pushToast(String(reason), "error")); } },
-    { label: t("编辑"), icon: <MenuSourceIcon kind="settings" />, onClick: onEdit || (() => useAppStore.setState({ projectEditTarget: path })) },
-    { label: "", separator: true },
-    { label: t("分组"), icon: threadMenuIcon("section"), submenu: [
+    { id: "edit-project", label: t("编辑"), icon: <MenuSourceIcon kind="settings" />, shortcut: "E", onClick: onEdit || (() => useAppStore.setState({ projectEditTarget: path })) },
+    { id: "project-actions-separator", label: "", separator: true },
+    { id: "move-to-section", label: t("分组"), icon: threadMenuIcon("section"), submenu: [
       ...sections.map(section => ({ label: section.name, checked: section.id === currentSection?.id,
         checkType: "checkbox" as const, onClick: () => { void move(section.id === currentSection?.id ? null : section.id); } })),
       ...(sections.length ? [{ label: "", separator: true }] : []),
       { label: t("新建分组…"), icon: threadMenuIcon("project-target"), onClick: () => { void createSection(); } },
     ] },
-    ...(isDesktop() && sourceFolders.length === 1 ? [{ label: t("在资源管理器中打开"), icon: threadMenuIcon("project-folder"),
+    ...(isDesktop() && sourceFolders.length === 1 ? [{ id: "reveal-project-folder", label: revealLabel, icon: threadMenuIcon("project-folder"), shortcut: "O",
       onClick: () => { void desktop()!.openPreferredPath(sourceFolders[0], undefined, { targetId: "fileManager", workspaceRoot: sourceFolders[0] }).catch(reason => pushToast(String(reason), "error")); } }] : []),
-    { label: "", separator: true },
-    ...(hasTargets ? [{ label: t("全部标记为已读"), icon: threadMenuIcon("mark-read-all"), onClick: () => { void markRead(); } }] : []),
-    { label: t("归档聊天"), icon: threadMenuIcon("archive"), disabled: chats.length === 0, onClick: () => { void archive(); } },
-    { label: "", separator: true },
-    { label: t("移除项目"), icon: threadMenuIcon("project-remove"), onClick: () => { void remove(); } },
+    { id: "project-chat-actions-separator", label: "", separator: true },
+    ...(hasTargets ? [{ id: "mark-project-threads-read", label: t("全部标记为已读"), icon: threadMenuIcon("mark-read-all"), onClick: () => { void markRead(); } }] : []),
+    { id: "archive-project-threads", label: t("归档聊天"), icon: threadMenuIcon("archive"), shortcut: "A", disabled: chats.length === 0, onClick: () => { void archive(); } },
+    { id: "project-remove-separator", label: "", separator: true },
+    { id: "remove-project", label: t("移除项目"), icon: threadMenuIcon("project-remove"), onClick: () => { void remove(); } },
   ]} />;
 }

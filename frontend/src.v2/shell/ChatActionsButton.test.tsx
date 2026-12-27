@@ -309,6 +309,22 @@ it("keeps scheduled-task slot reserved on resuming conversation so delete never 
   expect(mocks.send).not.toHaveBeenCalled();
 });
 
+it("exposes menu aria-label and renders the upstream trash-light-16 delete icon", () => {
+  const view = render(<ChatActionsButton />);
+  open();
+  expect(screen.getByRole("menu", { name: "聊天操作" })).toBeTruthy();
+  const deleteItem = screen.getByRole("menuitem", { name: "删除" });
+  const deleteSvg = deleteItem.querySelector("svg");
+  expect(deleteSvg?.getAttribute("viewBox")).toBe("0 0 16 16");
+  const deletePaths = Array.from(deleteSvg?.querySelectorAll("path") ?? [], (el) => el.getAttribute("d") ?? "").join(" ");
+  expect(deletePaths).toContain("M8 1.25c1.6625");
+  view.unmount();
+
+  render(<ChatActionsButton title="Chat A" />);
+  fireEvent.click(screen.getByRole("button", { name: "Chat A", exact: true }));
+  expect(screen.getByRole("menu", { name: "Chat A" })).toBeTruthy();
+});
+
 it("blocks stationary click on shifted archive item when dynamic item inserts above delete", async () => {
   useAppStore.setState({
     isStreaming: false,

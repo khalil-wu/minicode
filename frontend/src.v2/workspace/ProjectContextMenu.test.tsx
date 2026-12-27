@@ -8,7 +8,7 @@ import type { ServerEvent } from "../protocol/events";
 import type { ConversationMeta } from "../stores/types";
 import { ProjectContextMenu } from "./ProjectContextMenu";
 
-const mocks = vi.hoisted(() => ({ send: vi.fn(), fetch: vi.fn(), confirm: vi.fn(), toast: vi.fn(), native: false, open: vi.fn() }));
+const mocks = vi.hoisted(() => ({ send: vi.fn(), fetch: vi.fn(), confirm: vi.fn(), toast: vi.fn(), native: false, platform: undefined as string | undefined, open: vi.fn() }));
 vi.hoisted(() => Object.defineProperty(globalThis, "matchMedia", { configurable: true, writable: true,
   value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
 }));
@@ -16,7 +16,7 @@ vi.mock("../protocol/ws-outbox", async load => ({ ...await load<typeof import(".
 vi.mock("../protocol/api", async load => ({ ...await load<typeof import("../protocol/api")>(), apiBase: () => "http://project-owner", fetchWithTimeout: mocks.fetch, authHeaders: () => ({}) }));
 vi.mock("../desktop/runtime", () => ({
   isDesktop: () => mocks.native,
-  desktop: () => mocks.native ? { openPreferredPath: mocks.open } : null,
+  desktop: () => mocks.native ? { openPreferredPath: mocks.open, ...(mocks.platform ? { platformInfo: { isDesktop: true, platform: mocks.platform, arch: "arm64" } } : {}) } : null,
   runtime: () => undefined,
 }));
 vi.mock("../overlays/DialogService", () => ({ showConfirm: mocks.confirm, showPrompt: vi.fn() }));
@@ -28,7 +28,7 @@ const menu = (ids = ["owned", "legacy"], loadAllChats?: () => Promise<Conversati
     loadAllChats={loadAllChats} position={{ x: 100, y: 100 }} onClose={vi.fn()} />,
 );
 beforeEach(() => {
-  vi.clearAllMocks(); mocks.native = false;
+  vi.clearAllMocks(); mocks.native = false; mocks.platform = undefined;
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   mocks.send.mockImplementation(async command => ({ type: "command.result", command: command.type, level: "success", message: "", data: {} }));
   mocks.confirm.mockResolvedValue(true); mocks.open.mockResolvedValue({});
@@ -212,4 +212,20 @@ it("omits the file manager action for a multi-source project", () => {
   useAppStore.setState({ recentWorkspaces: [{ ...useAppStore.getState().recentWorkspaces[0], sourceFolders: ["C:/A", "C:/secondary"] }] });
   menu();
   expect(screen.queryByRole("menuitem", { name: "在资源管理器中打开", exact: true })).toBeNull();
+});
+
+it("exposes upstream menu shortcuts (P, E, O, A), aria-label, and platform-aware reveal labels", () => {
+  mocks.native = true;
+  mocks.platform = "darwin";
+  const view = menu();
+  expect(screen.getByRole("menu", { name: "项目操作" })).toBeTruthy();
+  expect(screen.getByRole("menuitem", { name: "取消固定", exact: true }).textContent).toContain("P");
+  expect(screen.getByRole("menuitem", { name: "编辑", exact: true }).textContent).toContain("E");
+  expect(screen.getByRole("menuitem", { name: "在 Finder 中显示", exact: true }).textContent).toContain("O");
+  expect(screen.getByRole("menuitem", { name: "归档聊天", exact: true }).textContent).toContain("A");
+  view.unmount();
+
+  mocks.platform = "linux";
+  menu();
+  expect(screen.getByRole("menuitem", { name: "在文件管理器中打开", exact: true }).textContent).toContain("O");
 });
