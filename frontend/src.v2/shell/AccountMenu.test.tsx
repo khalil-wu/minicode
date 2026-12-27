@@ -1,0 +1,108 @@
+/* @vitest-environment jsdom */
+import { useRef, useState } from "react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { DesktopPetState } from "../desktop/runtime";
+import { LanguageProvider } from "../i18n";
+import { DEFAULT_SHORTCUT_BINDINGS, formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
+import { useAppStore } from "../stores";
+import { ProfileAccountMenu } from "./AccountMenu";
+
+const mocks = vi.hoisted(() => ({ pushToast: vi.fn() }));
+vi.mock("../hooks/useDesktopPreferences", () => ({
+  useDesktopPreferences: () => ({ preferences: { urlOpenTarget: "external-browser" }, error: "", update: vi.fn() }),
+}));
+vi.mock("../overlays/ToastContainer", () => ({ pushToast: mocks.pushToast }));
+
+function createPetsMock(initial: DesktopPetState) {
+  let listener: ((state: DesktopPetState) => void) | undefined;
+  return {
+    getState: vi.fn(async () => initial),
+    update: vi.fn(async () => initial),
+    onStateChanged: vi.fn((cb: (state: DesktopPetState) => void) => {
+      listener = cb;
+      return () => { listener = undefined; };
+    }),
+    emit: (next: DesktopPetState) => listener?.(next),
+  };
+}
+
+function mount(locale: "zh-CN" | "en-US", opts?: { pets?: ReturnType<typeof createPetsMock>; petState?: DesktopPetState }) {
+  const onOpenSettings = vi.fn();
+  const onClose = vi.fn();
+  function Harness() {
+    const trigger = useRef<HTMLButtonElement>(null);
+    const [open, setOpen] = useState(false);
+    return <>
+      <button ref={trigger} type="button" onClick={() => setOpen(true)}>Profile trigger</button>
+      {open && <ProfileAccountMenu
+        position={{ x: 16, y: 16 }}
+        anchor={trigger.current!}
+        returnFocusTo={trigger.current!}
+        pets={opts?.pets as never}
+        petState={opts?.petState}
+        onOpenSettings={onOpenSettings}
+        onClose={() => { onClose(); setOpen(false); }}
+      />}
+    </>;
+  }
+  render(<LanguageProvider locale={locale}><Harness /></LanguageProvider>);
+  fireEvent.click(screen.getByRole("button", { name: "Profile trigger" }));
+  return { onOpenSettings, onClose };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  useAppStore.setState({ shortcutBindings: { ...DEFAULT_SHORTCUT_BINDINGS } });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+it.each([
+  ["en-US", "Open profile menu"],
+  ["zh-CN", "打开个人资料菜单"],
+] as const)("sets the upstream aria-label in %s", (locale, ariaLabel) => {
+  mount(locale);
+  expect(screen.getByRole("menu", { name: ariaLabel })).toBeTruthy();
+});
+
+it("shows Show Pet with its shortcut when closed and hides the shortcut when Hide Pet is shown", () => {
+  const closedState: DesktopPetState = {
+    petVisible: false,
+    miniOpen: false,
+    openAvatarOverlayShortcut: "CommandOrControl+Shift+P",
+    openAvatarOverlayShortcutActive: true,
+  } as DesktopPetState;
+  const pets = createPetsMock(closedState);
+  mount("en-US", { pets, petState: closedState });
+  const root = screen.getByRole("menu", { name: "Open profile menu" });
+  const items = within(root).getAllByRole("menuitem");
+  expect(items.map(el => el.querySelector(".flex-fill.truncate")?.textContent)).toEqual(["Show Pet", "Settings", "Help"]);
+  expect(items[0].textContent).toContain(formatShortcutForDisplay("Mod+Shift+P"));
+  expect(items[1].textContent).toContain(formatShortcutForDisplay(DEFAULT_SHORTCUT_BINDINGS.settings));
+  fireEvent.click(items[0]);
+  expect(pets.update).toHaveBeenCalledExactlyOnceWith({ petVisible: true });
+
+  cleanup();
+  const openState: DesktopPetState = { ...closedState, petVisible: true, miniOpen: true };
+  mount("en-US", { pets: createPetsMock(openState), petState: openState });
+  const hideItem = screen.getByRole("menuitem", { name: "Hide Pet" });
+  expect(hideItem.textContent).not.toContain(formatShortcutForDisplay("Mod+Shift+P"));
+});
+
+it("subscribes to pet state updates and surfaces update errors via toast", async () => {
+  const closedState: DesktopPetState = { petVisible: false, miniOpen: false } as DesktopPetState;
+  const pets = createPetsMock(closedState);
+  pets.update.mockRejectedValueOnce(new Error("pet toggle failed"));
+  mount("en-US", { pets });
+  const showItem = await screen.findByRole("menuitem", { name: /Show Pet/ });
+  act(() => pets.emit({ ...closedState, petVisible: true, miniOpen: true }));
+  expect(await screen.findByRole("menuitem", { name: "Hide Pet" })).toBeTruthy();
+  fireEvent.click(showItem);
+  await act(async () => { await Promise.resolve(); });
+  expect(mocks.pushToast).toHaveBeenCalledWith("Error: pet toggle failed", "error");
+});

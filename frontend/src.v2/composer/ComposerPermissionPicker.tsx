@@ -116,7 +116,7 @@ export function ComposerPermissionPicker({ refEl, surfaceRef, open, setOpen, mod
       root.removeEventListener("keydown", handleMenuKeyDown);
       if (surface !== root) surface.removeEventListener("keydown", handleMenuKeyDown);
     };
-  }, [open, refEl, portal]);
+  }, [open, refEl, portal, setOpen]);
 
   return <Picker refEl={refEl} portal={portal} open={open && (!portal || panelVisible)} setOpen={setOpen}
     label={permissionLabel(mode, tr, locale === "en-US")} title={title ?? tr("更改权限")}
@@ -127,7 +127,7 @@ export function ComposerPermissionPicker({ refEl, surfaceRef, open, setOpen, mod
       const allowed = Boolean(availableModes?.includes(item.id));
       return <MenuChoice key={item.id} active={item.id === "confirm" ? mode === "confirm" || mode === "plan" : mode === item.id}
         label={pick(item.labelZh, item.labelEn)} icon={item.icon}
-        description={!allowed ? item.id === "bypass" ? tr("被 requirements.toml 禁用") : pick("当前策略未启用此模式", "Disabled by current policy") : pick(item.descZh, item.descEn)}
+        description={!allowed ? item.id === "bypass" ? tr("被 requirements.toml 禁用") : item.id === "auto" ? pick("需要此工作区的默认沙箱权限", "Requires default sandboxed permissions in this workspace") : pick("当前策略未启用此模式", "Disabled by current policy") : pick(item.descZh, item.descEn)}
         disabled={!allowed} warning={item.id === "bypass"} onClick={() => onSelect(item.id)} />;
     })}
   </Picker>;
