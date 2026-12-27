@@ -24,7 +24,7 @@ from backend.tools.path_resolution import PathTraversalError, _is_bypass_mode, _
 
 
 VIEW_IMAGE_UNSUPPORTED_MESSAGE = "view_image is not allowed because you do not support image inputs"
-VIEW_IMAGE_INVALID_MESSAGE = "image could not be decoded as a supported image"
+VIEW_IMAGE_INVALID_MESSAGE = "unable to process image: invalid or unsupported image data"
 VALID_IMAGE_DETAILS = frozenset({"high", "original"})
 
 PROMPT_IMAGE_PATCH_SIZE = 32

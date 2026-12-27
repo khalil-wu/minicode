@@ -12,8 +12,8 @@ from uuid import uuid4
 
 from backend.async_cleanup import to_thread_cancel_safe
 from backend.atomic_io import canonical_file_path_key, file_mutation_locks
+from backend import config as _backend_config
 from backend.config import (
-    SETTINGS_FILE,
     _SETTINGS_WRITE_LOCK,
     _load_settings_json,
     _write_settings_json as _config_write_settings_json,
@@ -87,11 +87,24 @@ def _write_settings_json(data: dict[str, Any]) -> None:
     _config_write_settings_json(data)
 
 
+# Compatibility seam for tests that monkeypatch plugin_settings_service.SETTINGS_FILE.
+# Leave unset (None) so production and config-isolated callers always resolve the
+# current backend.config.SETTINGS_FILE dynamically instead of freezing at import time.
+SETTINGS_FILE: Path | None = None
+
+
+def _settings_file() -> Path:
+    """Resolve the active user settings file dynamically."""
+    if SETTINGS_FILE is not None:
+        return Path(SETTINGS_FILE)
+    return Path(_backend_config.SETTINGS_FILE)
+
+
 def _update_settings_json(mutator: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
     """Apply one serialized settings update while preserving test injection."""
 
     with _SETTINGS_WRITE_LOCK:
-        with file_mutation_locks([SETTINGS_FILE]):
+        with file_mutation_locks([_settings_file()]):
             settings_data = _load_settings_json()
             mutator(settings_data)
             _write_settings_json(settings_data)

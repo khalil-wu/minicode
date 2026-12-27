@@ -143,9 +143,9 @@ def _native_exec_output_projections(
             notice = "" if marker in truncated else marker + "\n"
             if len(raw.encode("utf-8")) <= budget:
                 return notice + truncated
-            original_tokens = payload.get(
-                "original_token_count", approx_token_count(raw)
-            )
+            original_tokens = payload.get("original_token_count")
+            if original_tokens is None:
+                original_tokens = approx_token_count(raw)
             return f"Warning: truncated output (original token count: {original_tokens})\n{notice}\n{truncated}"
         if len(raw.encode("utf-8")) <= budget:
             return raw
