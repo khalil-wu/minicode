@@ -5,7 +5,7 @@ import { useEffect } from "react";
 import { useCodeComposerMenuPosition } from "./useCodeComposerMenuPosition";
 import { createPortal } from "react-dom";
 import { useI18n, type Translate, type TranslationKey } from "../i18n";
-import { Check, Folder, Globe, ShieldAlert, Smile, TerminalSquare } from "../lib/icons";
+import { Check, Folder, Globe, TerminalSquare } from "../lib/icons";
 import { PromptSourceIcon } from "../lib/prompt-source-icons";
 import { isDesktop, openExternal } from "../desktop/runtime";
 import { useCodeSourceThemeStyle } from "../shell/codeSourceTheme";
@@ -32,7 +32,7 @@ const PERMISSION_MODES: ReadonlyArray<{
     id: "auto",
     labelZh: "帮我批准",
     labelEn: "Approve for me",
-    icon: <Smile size={18} />,
+    icon: <PromptSourceIcon icon="guardian-shield" size={18} />,
     descZh: "仅对检测到的风险操作请求批准",
     descEn: "Only ask for actions detected as potentially unsafe",
   },
@@ -40,7 +40,7 @@ const PERMISSION_MODES: ReadonlyArray<{
     id: "bypass",
     labelZh: "完全访问权限",
     labelEn: "Full access",
-    icon: <ShieldAlert size={18} />,
+    icon: <PromptSourceIcon icon="full-access-shield" size={18} />,
     descZh: "可不受限制地访问互联网和你电脑上的任何文件",
     descEn: "Unrestricted access to the internet and any file on your computer",
   },
@@ -120,7 +120,7 @@ export function ComposerPermissionPicker({ refEl, surfaceRef, open, setOpen, mod
 
   return <Picker refEl={refEl} portal={portal} open={open && (!portal || panelVisible)} setOpen={setOpen}
     label={permissionLabel(mode, tr, locale === "en-US")} title={title ?? tr("更改权限")}
-    icon={mode === "bypass" ? <ShieldAlert size={16} /> : mode === "auto" ? <Smile size={16} /> : <PromptSourceIcon icon="hand-light-16" />}
+    icon={mode === "bypass" ? <PromptSourceIcon icon="full-access-shield" size={16} /> : mode === "auto" ? <PromptSourceIcon icon="guardian-shield" size={16} /> : <PromptSourceIcon icon="hand-light-16" />}
     disabled={availableModes === undefined || disabled} warning={mode === "bypass"}>
     <div className="composer-permission-heading"><span>{tr("应如何批准操作？")}</span><button type="button" onClick={openPermissionsHelp}>{tr("了解更多")}</button></div>
     {PERMISSION_MODES.filter(item => item.id !== "bypass" || showFullAccess).map(item => {

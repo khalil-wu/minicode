@@ -1137,7 +1137,31 @@ describe("composer native surfaces after the production stylesheet chain", () =>
       expect(menu.textContent).toContain("Always ask to edit external files and use the internet");
       expect(menu.textContent).toContain("Only ask for actions detected as potentially unsafe");
       expect(menu.textContent).toContain("Unrestricted access to the internet and any file on your computer");
+      expect(Array.from(menu.querySelectorAll('[role="option"] .composer-menu-choice-icon [data-source-icon]')).map(el => el.getAttribute("data-source-icon"))).toEqual([
+        "approval-hand",
+        "terminal-shield-light-20",
+        "shield-exclamationmark-light-20",
+      ]);
+      expect(screen.getByRole("button", { name: "Change permissions" }).querySelector("[data-source-icon]")?.getAttribute("data-source-icon")).toBe("hand-light-16");
       cleanup();
+
+      for (const [mode, icon] of [["auto", "terminal-shield-light-20"], ["bypass", "shield-exclamationmark-light-20"]] as const) {
+        render(
+          <LanguageProvider locale="en-US">
+            <ComposerPermissionPicker
+              refEl={createRef<HTMLDivElement>()}
+              open={false}
+              setOpen={vi.fn()}
+              mode={mode}
+              availableModes={["confirm", "auto", "bypass"]}
+              showFullAccess
+              onSelect={vi.fn()}
+            />
+          </LanguageProvider>,
+        );
+        expect(screen.getByRole("button", { name: "Change permissions" }).querySelector("[data-source-icon]")?.getAttribute("data-source-icon")).toBe(icon);
+        cleanup();
+      }
 
       // Also verify Escape dismissal and focus restoration via FooterRow in en-US.
       useAppStore.setState({

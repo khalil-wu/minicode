@@ -263,6 +263,53 @@ test("refresh() serializes concurrent calls without dropping trailing writes", a
   assert.ok(s2.pets.some((pet) => pet.id === "custom:queued-pet"));
 });
 
+test("no-op refreshes after initialize() suppress spurious onStateChanged emissions while real updates still emit", async (t) => {
+  const h = createHarness(t, { watchDebounceMs: 60 });
+  await h.manager.initialize();
+  const initialCount = h.changes.length;
+  assert.equal(initialCount, 1, "initialize() should emit once");
+
+  // Wait past multiple debounce windows with no writes to verify macOS FSEvents mkdir noise is suppressed.
+  await wait(360);
+  await h.manager.refresh();
+  assert.equal(h.changes.length, initialCount, "Unchanged empty pets snapshot must not emit spurious onStateChanged");
+
+  writeAtomicCustomPet(h.petDir, "sig-pet", {
+    id: "sig-pet",
+    displayName: "Sig Pet",
+    description: "First",
+    spriteVersionNumber: 2,
+    spritesheetPath: "spritesheet.webp",
+  });
+  await waitFor(
+    () => h.manager.getState().pets.some((pet) => pet.id === "custom:sig-pet"),
+    { message: "Expected custom:sig-pet addition to emit" },
+  );
+  const afterAdd = h.changes.length;
+  assert.equal(afterAdd, initialCount + 1);
+
+  // Calling refresh() with unchanged custom pet must suppress no-op emission.
+  await h.manager.refresh();
+  assert.equal(h.changes.length, afterAdd, "Unchanged custom pet snapshot must not emit");
+
+  // Updating sprite content in place (different valid 1536x2288 spritesheet) must emit.
+  const altSprite = path.join(assetRoot, "dewey.webp");
+  fs.copyFileSync(altSprite, path.join(h.petDir, "sig-pet", "spritesheet.webp"));
+  await waitFor(
+    () => h.changes.length > afterAdd,
+    { message: "Expected in-place spritesheet change to emit onStateChanged" },
+  );
+  const afterSpriteChange = h.changes.length;
+
+  // Deleting the custom pet must emit.
+  fs.rmSync(path.join(h.petDir, "sig-pet"), { recursive: true, force: true });
+  await waitFor(
+    () => !h.manager.getState().pets.some((pet) => pet.id === "custom:sig-pet"),
+    { message: "Expected custom:sig-pet deletion to emit" },
+  );
+  assert.ok(h.changes.length > afterSpriteChange);
+});
+
 test("dispose() closes watcher, clears pending timer, and blocks refreshes after dispose", async (t) => {
   let closeCount = 0;
   const wrappedFs = {

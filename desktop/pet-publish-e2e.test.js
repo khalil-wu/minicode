@@ -194,10 +194,8 @@ test("publish_pet.py atomically publishes a v2 pet into a live watched $MINICODE
   });
 
   await manager.initialize();
-  // Let macOS FSEvents flush the initial directory-creation notification from initialize()
-  // before measuring emissions triggered by publish_pet.py.
-  await wait(300);
   const initialCount = changes.length;
+  assert.equal(initialCount, 1, `Expected initialize() to emit once, got ${initialCount}`);
   const petId = "e2e-fox";
   const expectedId = `custom:${petId}`;
   const { runDir, spriteBytes, sha256 } = createValidRunDir(
