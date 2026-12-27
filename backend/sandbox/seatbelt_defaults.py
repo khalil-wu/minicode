@@ -30,7 +30,7 @@ MACOS_MACH_LOOKUP_DEFAULTS = r"""; Allow IPC to core directory, logging, and sys
   (global-name "com.apple.xpc.activity.unmanaged"))
 """
 
-# codex-rs/sandboxing/src/seatbelt_base_policy.sbpl:24-75
+# codex-rs/sandboxing/src/seatbelt_base_policy.sbpl:23-77
 MACOS_SEATBELT_SYSCTL_READ_ALLOWLIST = r"""; sysctls permitted.
 (allow sysctl-read
   (sysctl-name "hw.activecpu")
@@ -86,6 +86,34 @@ MACOS_SEATBELT_SYSCTL_READ_ALLOWLIST = r"""; sysctls permitted.
   (sysctl-name-prefix "kern.proc.pid.")
   (sysctl-name-prefix "net.routetable.")
 )
+"""
+
+# codex-rs/sandboxing/src/seatbelt_base_policy.sbpl:79-82
+MACOS_SEATBELT_SYSCTL_WRITE_ALLOWLIST = r"""; Allow Java to read some CPU info. This is misclassified as a "write" because
+; userspace passes a memory buffer to the sysctl, but conceptually it is a read.
+(allow sysctl-write
+  (sysctl-name "kern.grade_cputype"))
+"""
+
+# codex-rs/sandboxing/src/seatbelt_base_policy.sbpl:97-101
+MACOS_SEATBELT_LIBOMP_SHM_POLICY = r"""; Needed for PyTorch/libomp on macOS to register OpenMP runtimes.
+(allow ipc-posix-shm-read-data
+  ipc-posix-shm-write-create
+  ipc-posix-shm-write-unlink
+  (ipc-posix-name-regex #"^/__KMP_REGISTERED_LIB_[0-9]+$"))
+"""
+
+# codex-rs/sandboxing/src/seatbelt_base_policy.sbpl:107-116
+MACOS_SEATBELT_PTY_POLICY = r"""; allow openpty()
+(allow pseudo-tty)
+(allow file-read* file-write* file-ioctl (literal "/dev/ptmx"))
+(allow file-read* file-write*
+  (require-all
+    (regex #"^/dev/ttys[0-9]+")
+    (extension "com.apple.sandbox.pty")))
+; PTYs created before entering seatbelt may lack the extension; allow ioctl
+; on those slave ttys so interactive shells detect a TTY and remain functional.
+(allow file-ioctl (regex #"^/dev/ttys[0-9]+"))
 """
 
 MACOS_READ_ONLY_PLATFORM_DEFAULTS = r"""; macOS platform defaults included when a split filesystem policy requests `:minimal`.

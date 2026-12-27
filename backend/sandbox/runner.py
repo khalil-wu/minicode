@@ -39,9 +39,12 @@ from backend.sandbox.policy import (
 from backend.sandbox.seatbelt_defaults import (
     MACOS_MACH_LOOKUP_DEFAULTS,
     MACOS_READ_ONLY_PLATFORM_DEFAULTS,
+    MACOS_SEATBELT_LIBOMP_SHM_POLICY,
     MACOS_SEATBELT_NETWORK_POLICY,
     MACOS_SEATBELT_PREFERENCES_POLICY,
+    MACOS_SEATBELT_PTY_POLICY,
     MACOS_SEATBELT_SYSCTL_READ_ALLOWLIST,
+    MACOS_SEATBELT_SYSCTL_WRITE_ALLOWLIST,
     MACOS_SEATBELT_TLS_TRUST_POLICY,
 )
 from backend.sandbox.result import SandboxResult
@@ -2542,10 +2545,11 @@ _MACOS_TOP_LEVEL_SYSTEM_ALIASES = frozenset({"tmp", "var", "etc"})
 
 
 class MacosSeatbeltProfile(str, Enum):
-    """Subset of Codex ``MacosSeatbeltProfile`` variants implemented here."""
+    """Codex ``MacosSeatbeltProfile`` variants (codex-rs/sandboxing/src/seatbelt.rs:34-39)."""
 
     PROCESS = "Process"
     PROCESS_WITH_INHERITED_TERMINAL = "ProcessWithInheritedTerminal"
+    FILE_SYSTEM_HELPER = "FileSystemHelper"
 
 
 def _macos_tiocsti_ioctl_command() -> int:
@@ -2593,20 +2597,15 @@ def _seatbelt_profile(
 ) -> str:
     resolved = _resolved_policy(policy)
 
-    # Reject user-controllable nested symlinks on writable roots (matching
+    # Reject user-controllable nested symlinks on writable roots only (matching
     # codex-rs/sandboxing/src/seatbelt.rs:422-442). Excluded read_only_subpaths
-    # emit dual logical + resolved deny rules below (seatbelt.rs:536-545).
+    # and unreadable_roots emit dual logical + resolved deny rules below
+    # (seatbelt.rs:528-557,892-960).
     for root in resolved.writable_roots:
         symlink_component = _seatbelt_nested_symlink_component(root.root)
         if symlink_component is not None:
             raise SandboxUnavailableError(
                 f"Cannot enforce macOS Seatbelt sandbox for {root.root} because it crosses nested symlink {symlink_component}"
-            )
-    for unreadable in resolved.unreadable_roots:
-        symlink_component = _seatbelt_nested_symlink_component(unreadable)
-        if symlink_component is not None:
-            raise SandboxUnavailableError(
-                f"Cannot enforce macOS Seatbelt sandbox for {unreadable} because it crosses nested symlink {symlink_component}"
             )
 
     def literal(path: Path) -> str:
@@ -2641,15 +2640,25 @@ def _seatbelt_profile(
                 else:
                     break
 
+    include_process_defaults = (
+        resolved.include_platform_defaults
+        and profile in {
+            MacosSeatbeltProfile.PROCESS,
+            MacosSeatbeltProfile.PROCESS_WITH_INHERITED_TERMINAL,
+        }
+    )
+
     rules = ["(version 1)", "(deny default)"]
     rules.append("(allow process-exec)")
     rules.append("(allow process-fork)")
     rules.append("(allow signal (target same-sandbox))")
     rules.append("(allow process-info* (target same-sandbox))")
     rules.append("(allow ipc-posix-sem)")
-    rules.append("(allow pseudo-tty)")
+    rules.append(MACOS_SEATBELT_LIBOMP_SHM_POLICY)
+    rules.append(MACOS_SEATBELT_PTY_POLICY)
     rules.append('(allow file-write-data (require-all (path "/dev/null") (vnode-type CHARACTER-DEVICE)))')
     rules.append(MACOS_SEATBELT_SYSCTL_READ_ALLOWLIST)
+    rules.append(MACOS_SEATBELT_SYSCTL_WRITE_ALLOWLIST)
     rules.append(MACOS_MACH_LOOKUP_DEFAULTS)
     if resolved.root_read_baseline:
         rules.append("(allow file-read*)")
@@ -2659,6 +2668,10 @@ def _seatbelt_profile(
         rules.append(MACOS_SEATBELT_PREFERENCES_POLICY)
     elif resolved.include_platform_defaults:
         rules.append(MACOS_READ_ONLY_PLATFORM_DEFAULTS)
+    if include_process_defaults:
+        # codex-rs/sandboxing/src/seatbelt.rs:841-845,1014-1016: grant
+        # /Applications only to process profiles, never to FileSystemHelper.
+        rules.append('(allow file-read* (subpath "/Applications"))')
     if resolved.root_write_baseline:
         rules.append("(allow file-write*)")
 
@@ -2688,9 +2701,12 @@ def _seatbelt_profile(
                 )
             _collect_protected_ancestors(root.root, protected, protected_ancestors)
     for unreadable in resolved.unreadable_roots:
-        rules.append(
-            f"(deny file-read* file-read-metadata file-write* {filters_for(unreadable)})"
-        )
+        # codex-rs/sandboxing/src/seatbelt.rs:528-557,892-960: emit dual
+        # logical + resolved literal/subpath denies and protect ancestors.
+        for variant in _path_variants(unreadable):
+            rules.append(
+                f"(deny file-read* file-read-metadata file-write* {filters_for(variant, directory=True)})"
+            )
         for root in resolved.writable_roots:
             _collect_protected_ancestors(root.root, unreadable, protected_ancestors)
 
