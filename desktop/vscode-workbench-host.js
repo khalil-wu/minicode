@@ -387,6 +387,8 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
   }
   const owners = new Map();
   const inputSurfaces = new WeakMap();
+  const inFlightChatClears = new WeakMap();
+  let nextInputSurfaceGeneration = 0;
   const shellStates = new WeakMap();
   const folderNavigationKey = "__minicodeWorkspaceFolderNavigation";
   const beforeUnloadScopeKey = "__minicodeBeforeUnloadScope";
@@ -756,10 +758,26 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
   function setInputSurface(win, surface) {
     if (surface !== "chat" && surface !== "workbench") throw new TypeError("Code input surface must be chat or workbench.");
     if (!win || win.isDestroyed?.()) return;
-    inputSurfaces.set(win, { surface });
+    const generation = ++nextInputSurfaceGeneration;
+    inputSurfaces.set(win, { surface, generation });
     if (surface === "chat") {
       const owner = owners.get(win);
       if (owner) owner.pendingFocusRestore = null;
+      // Supersede any in-flight clearStaleChatFocus evaluation so a delayed
+      // blur script from a prior workbench focus cannot clobber the chat.
+      const parent = win.webContents;
+      if (inFlightChatClears.has(win) && parent && !parent.isDestroyed?.()
+        && typeof parent.executeJavaScript === "function") {
+        inFlightChatClears.delete(win);
+        void Promise.resolve(parent.executeJavaScript(`(() => {
+          const chat = document.getElementById('workbench-main-chat');
+          if (!chat) return false;
+          const prev = Number(chat.dataset.inputSurfaceGen || 0);
+          if (${generation} > prev) chat.dataset.inputSurfaceGen = '${generation}';
+          chat.dataset.inputSurface = 'chat';
+          return true;
+        })()`, false)).catch(() => {});
+      }
     }
     // The source toolbar lives in a child WebContentsView. Focusing the
     // parent DOM input alone does not return native keystrokes to the parent.
@@ -775,21 +793,32 @@ function createVSCodeWorkbenchHost({ WebContentsView, getRuntime, getStateRoot, 
     if (!parent || parent.isDestroyed?.() || typeof parent.executeJavaScript !== "function"
       || parent.isFocused?.() === true || getInputSurface(win) !== "workbench"
       || getActiveWebContents(win)?.isFocused?.() === false) return;
+    const clearGen = inputSurfaces.get(win)?.generation ?? 0;
+    inFlightChatClears.set(win, clearGen);
     // Moving native focus to a child WebContentsView does not clear the parent
     // document's activeElement in Chromium. Blur stale focus inside the Code
     // sidechat pane so a later overlay Escape cannot steal focus back from the
     // workbench to the chat composer. Main-process focus ownership is checked
     // above because renderer document.hasFocus() can lag PageBlur (and stays
     // true in offscreen Electron), while containment guards overlays.
+    // Guard against a fast workbench->chat click race: skip clearing if the
+    // renderer has a pending chat-surface click or a newer chat generation.
     void Promise.resolve(parent.executeJavaScript(`(() => {
       const chat = document.getElementById('workbench-main-chat');
+      if (!chat) return false;
+      if (chat.dataset.inputSurfacePending === '1') return false;
+      if (Number(chat.dataset.inputSurfaceGen || 0) > ${clearGen}) return false;
       const active = document.activeElement;
-      if (chat && active instanceof HTMLElement && chat.contains(active)) {
+      chat.dataset.inputSurface = 'workbench';
+      chat.dataset.inputSurfaceGen = '${clearGen}';
+      if (active instanceof HTMLElement && chat.contains(active)) {
         active.blur();
         return true;
       }
       return false;
-    })()`, false)).catch(() => {});
+    })()`, false)).catch(() => {}).finally(() => {
+      if (inFlightChatClears.get(win) === clearGen) inFlightChatClears.delete(win);
+    });
   }
 
   const readyRecords = owner => [...owner.records.values()].filter(record =>

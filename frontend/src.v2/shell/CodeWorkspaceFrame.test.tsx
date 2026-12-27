@@ -41,6 +41,8 @@ import { closeModelsPage } from "../lib/page-navigation";
 import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
 import { WorkbenchShell } from "./WorkbenchShell";
 import { showConfirm } from "../overlays/DialogService";
+import { SpotlightPage } from "../overlays/SpotlightPage";
+import { useSpotlightStore } from "../overlays/spotlight-store";
 import { useCodeSourceThemeStyle } from "./codeSourceTheme";
 import { LS } from "../stores/shared-helpers";
 
@@ -66,6 +68,7 @@ beforeEach(() => {
     },
   } as unknown as desktopRuntime.MiniCodeDesktop);
   closeAutomations();
+  useSpotlightStore.setState({ open: false, initialScope: "all", initialQuery: "" });
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
   useAppStore.setState({ appMode: "code", workingDirectory: "/workspace/demo", settingsOpen: false, modelsOpen: false,
     skillsMarketplaceOpen: false, projectsOpen: false, commandPaletteOpen: false, quickOpenVisible: false,
@@ -685,5 +688,144 @@ describe("production Code entry", () => {
     fireEvent.keyDown(quickBox, { key: "Escape" });
     expect(document.activeElement).not.toBe(composer);
     expect(chatInputOwner).not.toHaveBeenCalled();
+  });
+
+  it("sets data-input-surface-pending synchronously on pointerdown capture (even when stopped) and clears it when IPC resolves", async () => {
+    const resolvers: Array<() => void> = [];
+    chatInputOwner.mockImplementation(() => new Promise<void>(resolve => { resolvers.push(resolve); }));
+    render(<WorkbenchShell />);
+    const aside = document.querySelector<HTMLElement>("#workbench-main-chat")!;
+    expect(aside.dataset.inputSurface).toBe("workbench");
+    expect(aside.dataset.inputSurfacePending).toBeUndefined();
+
+    const child = document.createElement("button");
+    child.addEventListener("pointerdown", event => event.stopPropagation());
+    aside.appendChild(child);
+    fireEvent.pointerDown(child);
+    expect(aside.dataset.inputSurface).toBe("chat");
+    expect(aside.dataset.inputSurfacePending).toBe("1");
+    expect(chatInputOwner).toHaveBeenCalledTimes(1);
+    expect(chatInputOwner).toHaveBeenCalledWith("chat");
+
+    // Second pointerdown overlaps the first: resolving the first must keep pending="1".
+    fireEvent.pointerDown(child);
+    expect(chatInputOwner).toHaveBeenCalledTimes(2);
+    await act(async () => { resolvers.shift()?.(); });
+    expect(aside.dataset.inputSurfacePending).toBe("1");
+
+    await act(async () => { resolvers.shift()?.(); });
+    expect(aside.dataset.inputSurfacePending).toBeUndefined();
+
+    // Collapsing chat clears pending and resets data-input-surface to "workbench".
+    fireEvent.pointerDown(child);
+    expect(aside.dataset.inputSurfacePending).toBe("1");
+    act(() => sourceCallbacks.current.onShellAction?.({ kind: "toggle-chat" }));
+    expect(aside.dataset.inputSurface).toBe("workbench");
+    expect(aside.dataset.inputSurfacePending).toBeUndefined();
+    await act(async () => { resolvers.shift()?.(); });
+    expect(aside.dataset.inputSurface).toBe("workbench");
+    child.remove();
+    chatInputOwner.mockReset().mockResolvedValue(undefined);
+  });
+
+  it("restores Spotlight focus to workbench on Escape and backdrop click when workbench owns input, and to chat when chat owns input", async () => {
+    const SpotlightHarness = () => {
+      const spotlightOpen = useSpotlightStore(s => s.open);
+      const closeSpotlight = useSpotlightStore(s => s.closeSpotlight);
+      return <>
+        <WorkbenchShell />
+        {spotlightOpen && <SpotlightPage onClose={closeSpotlight} />}
+      </>;
+    };
+
+    render(<SpotlightHarness />);
+    const aside = document.querySelector<HTMLElement>("#workbench-main-chat")!;
+    const composer = screen.getByRole("textbox", { name: "Same MiniCode conversation" }) as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: "keep spotlight draft" } });
+
+    // Mirror Chromium inert semantics: setting inert=true reflects the HTML
+    // inert attribute and blurs focused subtree elements.
+    let inertValue = aside.inert;
+    Object.defineProperty(aside, "inert", {
+      configurable: true,
+      get: () => inertValue,
+      set(next: boolean) {
+        inertValue = Boolean(next);
+        aside.toggleAttribute("inert", inertValue);
+        if (inertValue && document.activeElement instanceof HTMLElement && aside.contains(document.activeElement)) {
+          document.activeElement.blur();
+        }
+      },
+    });
+    try {
+      // Path B1: workbench owns input (stale DOM focus inside chat) -> open Spotlight -> Escape
+      expect(aside.dataset.inputSurface).toBe("workbench");
+      composer.focus = HTMLElement.prototype.focus.bind(composer);
+      // Simulate stale activeElement inside chat without changing data-input-surface away from workbench.
+      Object.defineProperty(document, "activeElement", { configurable: true, get: () => composer });
+      act(() => useSpotlightStore.getState().openSpotlight());
+      delete (document as { activeElement?: Element | null }).activeElement;
+      expect(aside.inert).toBe(true);
+      expect(sourceProps).toHaveBeenLastCalledWith({ workspaceRoot: "/workspace/demo", visible: false });
+      const spotInputB1 = screen.getByRole("combobox", { name: "Spotlight 搜索内容" });
+      await waitFor(() => expect(document.activeElement).toBe(spotInputB1));
+      chatInputOwner.mockClear();
+
+      fireEvent.keyDown(spotInputB1, { key: "Escape" });
+      expect(useSpotlightStore.getState().open).toBe(false);
+      expect(document.activeElement).not.toBe(composer);
+      expect(chatInputOwner).not.toHaveBeenCalled();
+      expect(aside.inert).toBe(false);
+      expect(sourceProps).toHaveBeenLastCalledWith({ workspaceRoot: "/workspace/demo", visible: true });
+
+      // Path A1: chat owns input -> open Spotlight -> Escape restores composer focus & draft.
+      act(() => composer.focus());
+      expect(aside.dataset.inputSurface).toBe("chat");
+      expect(chatInputOwner).toHaveBeenCalledWith("chat");
+      act(() => useSpotlightStore.getState().openSpotlight());
+      expect(aside.inert).toBe(false);
+      expect(sourceProps).toHaveBeenLastCalledWith({ workspaceRoot: "/workspace/demo", visible: false });
+      const spotInputA1 = screen.getByRole("combobox", { name: "Spotlight 搜索内容" });
+      await waitFor(() => expect(document.activeElement).toBe(spotInputA1));
+      fireEvent.keyDown(spotInputA1, { key: "Escape" });
+      expect(useSpotlightStore.getState().open).toBe(false);
+      expect(document.activeElement).toBe(composer);
+      expect(composer.value).toBe("keep spotlight draft");
+      expect(aside.dataset.inputSurface).toBe("chat");
+      expect(sourceProps).toHaveBeenLastCalledWith({ workspaceRoot: "/workspace/demo", visible: true });
+
+      // Path A2: chat owns input -> open Spotlight -> outside backdrop click restores composer focus.
+      act(() => useSpotlightStore.getState().openSpotlight());
+      const spotInputA2 = screen.getByRole("combobox", { name: "Spotlight 搜索内容" });
+      await waitFor(() => expect(document.activeElement).toBe(spotInputA2));
+      const backdropA2 = document.querySelector<HTMLElement>(".mc-spotlight-backdrop")!;
+      // Chromium blurs the input to document.body on mousedown before click fires on backdrop.
+      act(() => spotInputA2.blur());
+      fireEvent.click(backdropA2);
+      expect(useSpotlightStore.getState().open).toBe(false);
+      expect(document.activeElement).toBe(composer);
+      expect(composer.value).toBe("keep spotlight draft");
+      expect(aside.dataset.inputSurface).toBe("chat");
+
+      // Path B2: Spotlight captured composer while chat owned input, then clearStaleChatFocus
+      // flipped data-input-surface="workbench" mid-open -> backdrop click must NOT steal focus back to chat.
+      act(() => useSpotlightStore.getState().openSpotlight());
+      const spotInputB2 = screen.getByRole("combobox", { name: "Spotlight 搜索内容" });
+      await waitFor(() => expect(document.activeElement).toBe(spotInputB2));
+      chatInputOwner.mockClear();
+      aside.dataset.inputSurface = "workbench";
+      const backdropB2 = document.querySelector<HTMLElement>(".mc-spotlight-backdrop")!;
+      act(() => spotInputB2.blur());
+      fireEvent.click(backdropB2);
+      expect(useSpotlightStore.getState().open).toBe(false);
+      expect(document.activeElement).not.toBe(composer);
+      expect(chatInputOwner).not.toHaveBeenCalled();
+      expect(aside.inert).toBe(false);
+      expect(sourceProps).toHaveBeenLastCalledWith({ workspaceRoot: "/workspace/demo", visible: true });
+      expect(useAppStore.getState().editorTabs[0].content).toBe("retained editor draft");
+    } finally {
+      delete (document as { activeElement?: Element | null }).activeElement;
+      delete (aside as { inert?: boolean }).inert;
+    }
   });
 });
