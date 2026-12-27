@@ -1273,3 +1273,74 @@ it("sanitizes malformed providers entries missing non-empty string id or name wh
   await waitFor(() => expect(fixture.fetch).toHaveBeenCalledTimes(2));
   await waitFor(() => expect(screen.getByRole("button", { name: /^添加官方智能体账号，/ })).toHaveProperty("disabled", true));
 });
+
+it("strips non-string optional string fields on valid providers without crashing dropdown or details render", async () => {
+  const malformedOptionalProviders = [
+    {
+      id: "odd-optional-provider",
+      name: "Odd Optional Provider",
+      description: 123,
+      installation_url: { href: "https://bad.example" },
+      login_command: ["bad-cmd"],
+      channel_label: { text: "bad-label" },
+      login_mode: "terminal",
+    },
+    {
+      id: "numeric-label-provider",
+      name: "Numeric Label Provider",
+      channel_label: 456,
+      installation_url: null,
+      login_command: true,
+      login_mode: "browser",
+    },
+  ];
+  fixture.fetch.mockResolvedValueOnce(response({
+    providers: malformedOptionalProviders,
+    connections: [
+      {
+        ...connection,
+        id: "odd-conn-1",
+        provider: "odd-optional-provider",
+        name: "Odd Conn",
+        state: "not_installed",
+        runtime: { available: false },
+        auth: { status: "signed_out" },
+      },
+      {
+        ...connection,
+        id: "odd-conn-2",
+        provider: "odd-optional-provider",
+        name: "Odd Terminal Conn",
+        state: "signed_out",
+        runtime: { available: true },
+        auth: { status: "signed_out" },
+      },
+    ],
+  }));
+
+  render(<OfficialAgentsSettings active />);
+  const notInstalledRow = await screen.findByRole("button", { name: "Odd Conn", exact: true });
+  fireEvent.click(notInstalledRow);
+  const notInstalledCard = notInstalledRow.closest("section")!;
+  expect(within(notInstalledCard).getByText("Odd Optional Provider")).toBeTruthy();
+  expect(within(notInstalledCard).queryByRole("button", { name: "安装指南" })).toBeNull();
+  expect(notInstalledCard.textContent).not.toContain("[object Object]");
+
+  const terminalRow = screen.getByRole("button", { name: "Odd Terminal Conn", exact: true });
+  fireEvent.click(terminalRow);
+  const terminalCard = terminalRow.closest("section")!;
+  expect(within(terminalCard).getByText("Odd Optional Provider")).toBeTruthy();
+  expect(terminalCard.textContent).not.toContain("bad-cmd");
+
+  const addSelect = screen.getByRole("button", { name: /^添加官方智能体账号，/ });
+  fireEvent.click(addSelect);
+  const options = screen.getAllByRole("option").filter((el) => el.getAttribute("aria-disabled") !== "true" && !el.hasAttribute("disabled"));
+  expect(options.map((el) => el.querySelector(".mc-select-option-label")?.textContent ?? el.textContent)).toEqual([
+    "Odd Optional Provider",
+    "Numeric Label Provider",
+  ]);
+  for (const option of options) {
+    expect(option.textContent).not.toContain("[object Object]");
+    expect(option.textContent).not.toContain("456");
+  }
+});

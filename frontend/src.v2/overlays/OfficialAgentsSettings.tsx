@@ -185,13 +185,41 @@ const isValidProvider = (value: unknown): value is Provider => (
   && typeof value.name === "string" && value.name.trim().length > 0
 );
 
+const optionalString = (value: unknown): string | undefined => (
+  typeof value === "string" ? value : undefined
+);
+
+const hasBadOptionalString = (value: unknown): boolean => (
+  value !== undefined && typeof value !== "string"
+);
+
+function normalizeProvider(item: Provider): Provider {
+  if (
+    !hasBadOptionalString(item.description)
+    && !hasBadOptionalString(item.installation_url)
+    && !hasBadOptionalString(item.login_command)
+    && !hasBadOptionalString(item.channel_label)
+  ) {
+    return item;
+  }
+  return {
+    ...item,
+    description: optionalString(item.description),
+    installation_url: optionalString(item.installation_url),
+    login_command: optionalString(item.login_command),
+    channel_label: optionalString(item.channel_label),
+  };
+}
+
 function normalizeProviders(value: unknown): Provider[] {
   if (!Array.isArray(value)) return [];
   let changed = false;
   const out: Provider[] = [];
   for (const item of value) {
     if (isValidProvider(item)) {
-      out.push(item);
+      const normalized = normalizeProvider(item);
+      if (normalized !== item) changed = true;
+      out.push(normalized);
     } else {
       changed = true;
     }
@@ -780,7 +808,11 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
 
   const providerMap = useMemo(() => new Map(safeProviders.map(provider => [provider.id, provider])), [safeProviders]);
   const optionDescriptions = useMemo(
-    () => Object.fromEntries(safeProviders.filter(p => p.channel_label).map(p => [p.id, tr(p.channel_label! as TranslationKey)])),
+    () => Object.fromEntries(
+      safeProviders
+        .filter((p): p is Provider & { channel_label: string } => typeof p.channel_label === "string" && p.channel_label.trim().length > 0)
+        .map(p => [p.id, tr(p.channel_label as TranslationKey)]),
+    ),
     [safeProviders, tr],
   );
   const renderOptionIcon = useCallback((value: string) => {
@@ -913,7 +945,7 @@ export function OfficialAgentsSettings({ active, currentConnectionId }: { active
               <div className="settings-row-title">
                 {providerName}
                 {connection.runtime.version ? ` · ${connection.runtime.version}` : ""}
-                {provider?.channel_label ? ` · ${tr(provider.channel_label as TranslationKey)}` : ""}
+                {typeof provider?.channel_label === "string" && provider.channel_label.trim().length > 0 ? ` · ${tr(provider.channel_label as TranslationKey)}` : ""}
               </div>
               <div className="settings-row-description">
                 {connection.auth.label ? <MaskedEmail value={connection.auth.label} /> : connection.auth.message}
