@@ -2,7 +2,7 @@
  * animations.css — Keyframe animations & utility transition classes.
  *
  * Companion to reset.css (which holds component-specific animation
- * classes like .tool-call-enter, .modal-content, .toast-enter).
+ * classes like .toast-enter).
  *
  * This file provides:
  *   1. Reusable @keyframes for common motion patterns.

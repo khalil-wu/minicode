@@ -25,8 +25,7 @@
 
   /* Improve touch targets */
   button:not(.md-file-chip),
-  a:not(.md-web-link):not(.md-text-link),
-  .clickable {
+  a:not(.md-web-link):not(.md-text-link) {
     min-height: 44px;
     min-width: 44px;
   }
