@@ -704,7 +704,7 @@ describe("useWorkbenchFocusGuard consumer overlays", () => {
       </LanguageProvider>,
       { container: host },
     );
-    const trigger = screen.getByRole("button", { name: "Preview queued message 1" });
+    const trigger = screen.getByRole("button", { name: "Preview queued message 1: Queued follow-up message" });
     trigger.focus();
     await act(async () => {
       fireEvent.click(trigger);

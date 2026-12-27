@@ -2,6 +2,7 @@ import { useI18n } from "../i18n";
 import { AlertTriangle, CornerDownLeft, Copy, ListEnd, MessageCirclePlus, MoreHorizontal, Pencil, Play, RotateCcw, Trash2, X } from "../lib/icons";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import truncate from "lodash-es/truncate.js";
 import { DndContext, KeyboardSensor, PointerSensor, useSensor, useSensors } from "@dnd-kit/core";
 import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
@@ -355,6 +356,10 @@ export const QueuedMessageList = ({ wide = false, minimal = false, ownerId }: { 
         const commentLabel = commentCount === 1 ? tr("1 条评论") : tr("{count} 条评论", { count: commentCount });
         const label = message.content.trim() || attachmentNames.join(", ") || (commentCount ? commentLabel : "Attachment");
         const displayNumber = message.queuePosition ?? index + 1;
+        const previewLabel = formatMessage({ id: "composer.queuedMessage.preview.trigger.label" }, {
+          position: displayNumber,
+          preview: truncate(label.replace(/\s+/g, " ").trim(), { length: 80, omission: "…" }),
+        });
         const deleteLabel = formatMessage({ id: "composer.queuedMessage.deleteAtPosition" }, { position: displayNumber });
         const delivery = deliveryStateById[message.id]
           ?? (message.deliveryStatus === "failed" || Boolean(message.failureMessage)
@@ -382,7 +387,7 @@ export const QueuedMessageList = ({ wide = false, minimal = false, ownerId }: { 
               type="button"
               className="queued-message-text queued-message-text-trigger"
               title={label}
-              aria-label={isEn ? `Preview queued message ${displayNumber}` : `预览第 ${displayNumber} 条排队消息`}
+              aria-label={previewLabel}
               onClick={() => setPreviewMessageId(message.id)}
             >
               {label}
@@ -564,7 +569,8 @@ function QueuedMessagePreviewModal({
   onEdit: () => void;
   onSendNow: () => void;
 }) {
-  const { t: tr } = useI18n();
+  const { t: tr, formatMessage } = useI18n();
+  const previewLabel = formatMessage({ id: "composer.queuedMessage.preview.dialog.label" });
   const dialogRef = useFocusTrap(true);
   useWorkbenchFocusGuard(true);
   useEscapeKey(onClose, true, dialogRef);
@@ -575,12 +581,12 @@ function QueuedMessagePreviewModal({
         className="mc-dialog-panel queued-message-preview-dialog"
         role="dialog"
         aria-modal="true"
-        aria-label={isEn ? "Queued message preview" : "排队消息全文预览"}
+        aria-label={previewLabel}
         tabIndex={-1}
         onClick={(event) => event.stopPropagation()}
       >
         <header className="queued-message-preview-header">
-          <h3>{isEn ? "Queued message preview" : "排队消息全文预览"}</h3>
+          <h3>{previewLabel}</h3>
           <button type="button" className="mc-icon-button mc-icon-button-compact" aria-label={tr("关闭")} onClick={onClose}>
             <X size={16} aria-hidden="true" />
           </button>

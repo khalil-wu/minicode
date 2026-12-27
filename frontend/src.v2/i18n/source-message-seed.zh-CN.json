@@ -346,6 +346,8 @@
   "composer.permissionsDropdown.trigger.tooltip": "更改权限",
   "composer.planSlashCommand.title": "计划模式",
   "composer.queuedMessage.deleteAtPosition": "删除队列中第 {position, number} 条消息",
+  "composer.queuedMessage.preview.dialog.label": "排队中的消息预览",
+  "composer.queuedMessage.preview.trigger.label": "预览排队中的第 {position, number} 条消息：{preview}",
   "composer.queuedMessage.turnOff": "关闭排队",
   "composer.queuedMessage.turnOn": "启用队列模式",
   "composer.realtime.muteSpeakers": "将扬声器静音",

@@ -346,6 +346,8 @@
   "composer.permissionsDropdown.trigger.tooltip": "Change permissions",
   "composer.planSlashCommand.title": "Plan mode",
   "composer.queuedMessage.deleteAtPosition": "Delete queued message {position, number}",
+  "composer.queuedMessage.preview.dialog.label": "Queued message preview",
+  "composer.queuedMessage.preview.trigger.label": "Preview queued message {position, number}: {preview}",
   "composer.queuedMessage.turnOff": "Turn off queueing",
   "composer.queuedMessage.turnOn": "Turn on queueing",
   "composer.realtime.muteSpeakers": "Mute speakers",

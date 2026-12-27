@@ -1,6 +1,8 @@
 /* @vitest-environment jsdom */
 
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Profiler } from "react";
 
@@ -22,10 +24,10 @@ vi.hoisted(() => {
 });
 
 import { useAppStore } from "../stores";
-import { LanguageProvider } from "../i18n";
+import { DesktopLanguageProvider, LanguageProvider } from "../i18n";
 import { sendClientCommand } from "../protocol/ws-outbox";
 import { QueuedMessageList } from "./QueuedMessageList";
-import type { DiffCommentContextRef } from "../stores/types";
+import type { ChatMessage, DiffCommentContextRef } from "../stores/types";
 import { pushToast } from "../overlays/ToastContainer";
 import type { ClientCommand } from "../protocol/events";
 import { resetQueuedMessageHistoryForTests } from "./queued-message-undo";
@@ -248,6 +250,70 @@ describe("QueuedMessageList", () => {
     expect(useAppStore.getState().draft).toBe("preserve draft");
   });
 
+  const summaryPrefix = "a".repeat(71);
+  const fullPreviewText = summaryPrefix + "\n\t draft 👩‍💻 followed by the rest of the message";
+  const expectedSummary = summaryPrefix + " draft 👩‍💻…";
+
+  it.each([
+    { locale: "en", systemLocale: "en", side: true,
+      label: "Preview queued message 2: ", title: "Queued message preview" },
+    { locale: "en-GB", systemLocale: "en-GB", side: false,
+      label: "Preview queued message 2: ", title: "Queued message preview" },
+    { locale: "zh-CN", systemLocale: "zh-Hans-CN", side: false, failCatalog: true,
+      label: "预览排队中的第 2 条消息：", title: "排队中的消息预览" },
+    { locale: "fr-FR", systemLocale: "fr-BE", side: false,
+      label: "Prévisualiser le message n°\u00a02 en file d’attente\u00a0: ", title: "Aperçu du message en attente" },
+    { locale: "ja-JP", systemLocale: "ja", side: true,
+      label: "キュー内の2番目のメッセージをプレビュー：", title: "送信待ちのメッセージプレビュー" },
+    { locale: "hi-Latn", systemLocale: "en-US", localeOverride: "hi-Latn", side: false,
+      label: "Queue mein maujood message 2 ka preview dekhein: ", title: "Queue mein lage message ka preview" },
+  ])("uses the $locale locale for the queued preview summary and dialog", async ({ locale, systemLocale, localeOverride, side, failCatalog, label, title }) => {
+    const previousRuntime = window.__MINICODE_RUNTIME__;
+    const previousSideChats = useAppStore.getState().sideChats;
+    const ownerId = side ? "side-preview" : undefined;
+    const messages: ChatMessage[] = [{ id: "preview-message", role: "user", content: fullPreviewText,
+      timestamp: 1, queueState: "queued", queuePosition: 2, queueMessageId: "preview-queue-item" }];
+    if (ownerId) {
+      useAppStore.setState({ sideChats: { ...previousSideChats, [ownerId]: { id: ownerId, messages, draft: "", isStreaming: true } } });
+    } else {
+      useAppStore.setState({ messages });
+    }
+    window.__MINICODE_RUNTIME__ = { desktop: {
+      preferences: { get: async () => ({ localeOverride: localeOverride ?? null, systemLocale }), onChanged: () => () => {} },
+    } } as never;
+    const fetchCatalog = vi.fn(async (url: string | URL | Request) => {
+      if (failCatalog) return new Response(null, { status: 503 });
+      const file = String(url).split("/").at(-1)!;
+      const bytes = readFileSync(resolve(__dirname, "../../public/locales", file));
+      return new Response(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
+    });
+    vi.stubGlobal("fetch", fetchCatalog);
+    try {
+      render(<DesktopLanguageProvider><QueuedMessageList ownerId={ownerId} minimal={side} /></DesktopLanguageProvider>);
+      await waitFor(() => expect(document.documentElement.lang).toBe(locale));
+      const expectedLabel = label + expectedSummary;
+      const trigger = await screen.findByRole("button", { name: expectedLabel });
+      expect(trigger.getAttribute("aria-label")).toBe(expectedLabel);
+      expect(fetchCatalog).toHaveBeenCalledTimes(locale === "en" || locale === "en-GB" ? 0 : 2);
+      trigger.focus();
+      fireEvent.click(trigger);
+      const dialog = screen.getByRole("dialog", { name: title });
+      expect(within(dialog).getByRole("heading", { name: title })).toBeTruthy();
+      expect(dialog.querySelector("pre")?.textContent).toBe(fullPreviewText);
+      const close = within(dialog).getByRole("button", { name: locale === "zh-CN" ? "关闭" : "Close" });
+      await waitFor(() => expect(document.activeElement).toBe(close));
+      fireEvent.click(close);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+      expect(sendClientCommand).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+      window.__MINICODE_RUNTIME__ = previousRuntime;
+      if (ownerId) useAppStore.setState({ sideChats: previousSideChats });
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("W10UX-06: renders paused banner with Resume, failed Retry, unconfirmed status, full preview modal, and first-Steer inline tip", async () => {
     localStorage.removeItem("minicode.composer.followUpSteerTipDismissed");
     localStorage.removeItem("minicode.composer.firstSteerTriggered");
@@ -305,12 +371,12 @@ describe("QueuedMessageList", () => {
     expect(screen.getByRole("button", { name: "重试" })).toBeTruthy();
 
     // Clicking message text opens full preview modal
-    fireEvent.click(screen.getByRole("button", { name: "预览第 1 条排队消息" }));
-    const dialog = screen.getByRole("dialog", { name: "排队消息全文预览" });
+    fireEvent.click(screen.getByRole("button", { name: "预览排队中的第 1 条消息：First paused queued message with full multi-line body Line two detail" }));
+    const dialog = screen.getByRole("dialog", { name: "排队中的消息预览" });
     expect(dialog.textContent).toContain("Line two detail");
     expect(dialog.textContent).toContain("spec.md");
     fireEvent.click(screen.getByRole("button", { name: "关闭" }));
-    expect(screen.queryByRole("dialog", { name: "排队消息全文预览" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "排队中的消息预览" })).toBeNull();
 
     // Steering once shows first-Steer inline tip with "默认使用排队"
     vi.mocked(sendClientCommand).mockReturnValueOnce(false);
