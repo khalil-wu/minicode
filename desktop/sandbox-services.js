@@ -104,15 +104,20 @@ const extractIpv4FromMappedIpv6 = normalized => {
   return [(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff];
 };
 const isLoopbackIpv4 = ipv4 => ipv4[0] === 127 || ipv4[0] === 0;
-const isPrivateIpv4 = ipv4 => {
+const isPrivateLanIpv4 = ipv4 => {
   const [a, b] = ipv4;
   return a === 10
     || (a === 100 && b >= 64 && b <= 127)
-    || (a === 169 && b === 254)
     || (a === 172 && b >= 16 && b <= 31)
-    || (a === 192 && (b === 0 || b === 168))
-    || (a === 198 && (b === 18 || b === 19 || b === 51))
-    || (a === 203 && b === 0)
+    || (a === 192 && b === 168);
+};
+const isAlwaysBlockedIpv4 = ipv4 => {
+  const [a, b, c] = ipv4;
+  return isLoopbackIpv4(ipv4)
+    || (a === 169 && b === 254)
+    || (a === 192 && b === 0 && (c === 0 || c === 2))
+    || (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100)))
+    || (a === 203 && b === 0 && c === 113)
     || a >= 224;
 };
 const isLoopbackHost = hostname => {
@@ -128,9 +133,23 @@ const isLoopbackHost = hostname => {
   const ipv4 = parseIpv4Host(normalized);
   return ipv4 ? isLoopbackIpv4(ipv4) : false;
 };
-const isPrivateNetworkHost = hostname => {
+const isAlwaysBlockedNonLoopbackHost = hostname => {
   const normalized = normalizeHostname(hostname);
   if (!normalized || isLoopbackHost(normalized)) return false;
+  if (isIP(normalized) === 6) {
+    const mapped = extractIpv4FromMappedIpv6(normalized);
+    if (mapped) return isAlwaysBlockedIpv4(mapped);
+    return normalized.startsWith("ff") || normalized.startsWith("2001:db8:");
+  }
+  const ipv4 = parseIpv4Host(normalized);
+  return ipv4 ? isAlwaysBlockedIpv4(ipv4) : false;
+};
+const isAlwaysBlockedHost = hostname => (
+  isLoopbackHost(hostname) || isAlwaysBlockedNonLoopbackHost(hostname)
+);
+const isPrivateNetworkHost = hostname => {
+  const normalized = normalizeHostname(hostname);
+  if (!normalized || isAlwaysBlockedHost(normalized)) return false;
   if (
     normalized.endsWith(".local")
     || normalized.endsWith(".internal")
@@ -141,15 +160,13 @@ const isPrivateNetworkHost = hostname => {
   }
   if (isIP(normalized) === 6) {
     const mapped = extractIpv4FromMappedIpv6(normalized);
-    if (mapped) return isPrivateIpv4(mapped);
+    if (mapped) return isPrivateLanIpv4(mapped);
     return normalized.startsWith("fc")
       || normalized.startsWith("fd")
-      || /^fe[89ab]/.test(normalized)
-      || normalized.startsWith("ff")
-      || normalized.startsWith("2001:db8:");
+      || /^fe[89ab]/.test(normalized);
   }
   const ipv4 = parseIpv4Host(normalized);
-  return ipv4 ? isPrivateIpv4(ipv4) : false;
+  return ipv4 ? isPrivateLanIpv4(ipv4) : false;
 };
 const normalizePermissionDeclarations = input => {
   const src = input && typeof input === "object"
@@ -466,16 +483,15 @@ function createSandboxServices({
             callback({ cancel: true });
             return;
           }
-        } else if (isPrivateNetworkHost(url.hostname)) {
-          if (!surface.permissionDeclarations?.["local-network"]) {
-            recordDiagnostic(surface.id, {
-              type: "network-blocked",
-              reason: "local-network-denied",
-              url: request.url.slice(0, 300),
-            });
-            callback({ cancel: true });
-            return;
-          }
+        } else if (isAlwaysBlockedNonLoopbackHost(url.hostname)
+          || (isPrivateNetworkHost(url.hostname) && !surface.permissionDeclarations?.["local-network"])) {
+          recordDiagnostic(surface.id, {
+            type: "network-blocked",
+            reason: "local-network-denied",
+            url: request.url.slice(0, 300),
+          });
+          callback({ cancel: true });
+          return;
         }
         if (surface.allowedOrigins !== null && !isOriginAllowedByList(url, surface.allowedOrigins)) {
           recordDiagnostic(surface.id, {
@@ -580,7 +596,7 @@ function createSandboxServices({
           callback({ cancel: true });
           return;
         }
-        if (isLoopbackHost(url.hostname)) {
+        if (isAlwaysBlockedHost(url.hostname)) {
           if (surface?.id) {
             recordDiagnostic(surface.id, {
               type: "network-blocked",
@@ -592,7 +608,7 @@ function createSandboxServices({
           return;
         }
         // Upstream app.asar:.vite/build/early-bootstrap-601-123723b3f74b8be0.js @4451812 (n), @4452216 (addSessionRestriction):
-        // Opt-in local-network-visualization-* grants ONLY "local-network" (private LAN, not loopback).
+        // Opt-in local-network-visualization-* grants ONLY "local-network" (private LAN, not loopback or reserved/metadata).
         // Standard visualization-* sandboxes remain strictly default-deny for private network hosts.
         if (isPrivateNetworkHost(url.hostname) && !isLocalNetworkVizSurface(surface)) {
           if (surface?.id) {
@@ -984,7 +1000,7 @@ function createSandboxServices({
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return true;
     if (surface.disableNetwork === true) return false;
     if (isManagedBlockedUrl(parsed.href, resolveManagedBlockedHosts())) return false;
-    if (isLoopbackHost(parsed.hostname)) return false;
+    if (isAlwaysBlockedHost(parsed.hostname)) return false;
     if (isPrivateNetworkHost(parsed.hostname) && !isLocalNetworkVisualizationAllowed(surface)) return false;
     if (surface.allowedOrigins !== null && Array.isArray(surface.allowedOrigins)
       && !isOriginAllowedByList(parsed, surface.allowedOrigins)) {

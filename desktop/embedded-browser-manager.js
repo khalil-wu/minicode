@@ -4373,10 +4373,8 @@ function attachViewEvents(entry) {
 
   // Electron 43.8.6 electron.d.ts:17735 guarantees Event<WebContentsWillNavigateEventParams>
   // (event.url, event.isMainFrame); args 2..6 are @deprecated.
-  // Keep `!== false` for undefined event.isMainFrame until legacy emits in
-  // desktop/browser-lifecycle-audit.test.js (lines 572, 2166, 2171) are migrated.
   webContents.on("will-navigate", (event, url) => {
-    const mainFrame = event?.isMainFrame !== false;
+    const mainFrame = Boolean(event?.isMainFrame);
     const targetUrl = typeof event?.url === "string" ? event.url : (typeof url === "string" ? url : "");
     if (mainFrame && isConnectorOAuthCallbackUrl(targetUrl)) {
       event.preventDefault();

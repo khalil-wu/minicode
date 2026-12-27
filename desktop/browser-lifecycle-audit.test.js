@@ -176,7 +176,7 @@ test("authenticated manual navigation and its native redirects, children and his
   await new Promise(setImmediate);
   assert.equal(cancelled, false);
   let prevented = false;
-  contents.emit("will-redirect", { preventDefault() { prevented = true; } }, "http://192.168.1.20/redirect", false, true);
+  contents.emit("will-redirect", { url: "http://192.168.1.20/redirect", isMainFrame: true, preventDefault() { prevented = true; } });
   contents.url = "http://192.168.1.20/redirect";
   contents.emit("did-navigate", {}, contents.url);
   assert.equal(prevented, false); assert.equal(contents.stopCalls, 0);
@@ -569,7 +569,7 @@ test("private-network approval continues the original main-frame transaction and
     await h.manager.create({ ...target, url: "https://example.com/" });
     const contents = h.views[0].webContents;
     let blocked = false;
-    contents.emit("will-navigate", { preventDefault() { blocked = true; } }, "http://127.0.0.1/submit");
+    contents.emit("will-navigate", { url: "http://127.0.0.1/submit", isMainFrame: true, preventDefault() { blocked = true; } });
     assert.equal(blocked, false);
     const results = [];
     h.beforeRequest({ id: 19, webContentsId: contents.id, resourceType: "mainFrame", method: "POST", url: "http://127.0.0.1/submit" }, decision => results.push(decision));
@@ -1359,15 +1359,16 @@ test("authenticated backend owned-preview navigation skips host approval while m
     assert.equal(prompts, 0);
     assert.equal(views.length, 1);
     const contents = views[0].webContents;
-    const event = { prevented: false, preventDefault() { this.prevented = true; } };
-    contents.emit("will-redirect", event, "http://127.0.0.1:5173/preview-token/next.html", false, true);
+    const event = { url: "http://127.0.0.1:5173/preview-token/next.html", isMainFrame: true, prevented: false, preventDefault() { this.prevented = true; } };
+    contents.emit("will-redirect", event);
     assert.equal(event.prevented, false);
     responseStarted({ webContentsId: contents.id, resourceType: "mainFrame", url, ip: "127.0.0.1" });
     await new Promise(setImmediate);
     assert.equal(contents.stopCalls, 0);
     const other = "http://127.0.0.1:8000/admin";
-    contents.emit("will-redirect", event, other, false, true);
-    assert.equal(event.prevented, false);
+    const otherEvent = { url: other, isMainFrame: true, prevented: false, preventDefault() { this.prevented = true; } };
+    contents.emit("will-redirect", otherEvent);
+    assert.equal(otherEvent.prevented, false);
     let redirectDecision;
     beforeRequest({ id: 73, webContentsId: contents.id, resourceType: "mainFrame", url: other }, value => { redirectDecision = value; });
     await new Promise(setImmediate);
@@ -1436,7 +1437,7 @@ for (const terminal of ["cancelled", "load-failed"]) test(`late redirect confirm
   const redirectDecisions = [];
   contents.loadURL = (url) => {
     loads.push(url);
-    contents.emit("will-redirect", { preventDefault() {} }, "http://127.0.0.1:8000/admin", false, true);
+    contents.emit("will-redirect", { url: "http://127.0.0.1:8000/admin", isMainFrame: true, preventDefault() {} });
     beforeRequest({ id: 81, webContentsId: contents.id, resourceType: "mainFrame", url: "http://127.0.0.1:8000/admin" }, value => redirectDecisions.push(value));
     return new Promise((_resolve, reject) => { finishLoad = reject; });
   };
@@ -2163,12 +2164,12 @@ test("enforces popups (with redirects), multi-file automaticDownloads bursts, pd
     const idleContents = hIdle.views[0].webContents;
     idleContents.emit("did-finish-load");
     let blockedRedirect = false;
-    idleContents.emit("will-navigate", { preventDefault() { blockedRedirect = true; } }, "https://other.example/redirected");
+    idleContents.emit("will-navigate", { url: "https://other.example/redirected", isMainFrame: true, preventDefault() { blockedRedirect = true; } });
     assert.equal(blockedRedirect, true);
     hIdle.manager.setSitePolicy({ origin: "https://site.example", category: "popups", setting: "allow" });
     assert.equal(idleContents.windowOpenHandler({ url: "https://other.example/popup-allowed" }).action, "allow");
     let allowedRedirect = false;
-    idleContents.emit("will-navigate", { preventDefault() { allowedRedirect = true; } }, "https://other.example/redirected");
+    idleContents.emit("will-navigate", { url: "https://other.example/redirected", isMainFrame: true, preventDefault() { allowedRedirect = true; } });
     assert.equal(allowedRedirect, false);
 
     // 2. Automatic downloads burst: 1st admitted, 2nd triggers ask prompt -> user cancels (no history leak); new click -> user approves permanently
