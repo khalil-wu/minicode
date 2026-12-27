@@ -37,6 +37,15 @@ const settingsSidebarPointer = (target: Element | Window, type: string, clientX:
   fireEvent(target, event);
 };
 
+const realSetTimeout = globalThis.setTimeout;
+async function flushSettingsAct() {
+  await act(async () => {
+    await vi.dynamicImportSettled();
+    await new Promise<void>(resolve => realSetTimeout(resolve, 0));
+    await new Promise<void>(resolve => realSetTimeout(resolve, 0));
+  });
+}
+
 let removeThemeTokens: () => void;
 beforeEach(() => { removeThemeTokens = installAppThemeTokens(); });
 afterEach(() => removeThemeTokens());
@@ -429,6 +438,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(useAppStore.getState().draft).toBe("Keep this draft");
     fireEvent.change(screen.getByRole("searchbox", { name: "搜索设置" }), { target: { value: "始终允许" } });
     expect(screen.getByRole("button", { name: /^始终允许.*电脑操控$/ })).toBeTruthy();
+    await flushSettingsAct();
   });
 
   it("hides unsupported provider management from navigation and search and redirects a hidden direct route", async () => {
@@ -443,6 +453,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     fireEvent.change(screen.getByRole("searchbox", { name: "搜索设置" }), { target: { value: "始终允许" } });
     expect(screen.queryByRole("button", { name: /^始终允许.*电脑操控$/ })).toBeNull();
     expect(screen.queryByRole("heading", { name: "始终允许的应用" })).toBeNull();
+    await flushSettingsAct();
   });
 
   it.each([
@@ -474,6 +485,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     } finally {
       view.rerender(<LanguageProvider locale="zh-CN">{null}</LanguageProvider>);
     }
+    await flushSettingsAct();
   });
 
   it.each(["接口地址", "API 密钥"])("keeps the exact provider field destination for %s", async title => {
@@ -612,6 +624,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
         expect(control.querySelector('button, input, [role="radiogroup"]')).toBeTruthy();
       }
     } finally { view.rerender(<LanguageProvider locale="zh-CN">{null}</LanguageProvider>); }
+    await flushSettingsAct();
   });
 
   it("uses the actual Appearance stylesheet cascade for nested and compact rows", async () => {
@@ -697,6 +710,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(within(visual).getAllByRole("heading", { level: 2 })).toHaveLength(1);
     expect(within(visual).getByRole("textbox", { name: "深色 背景颜色" })).toBeTruthy();
     for (const description of copy) expect(within(visual).getAllByText(description)).toHaveLength(1);
+    await flushSettingsAct();
   });
 
   it("hides portals from the retained Appearance page without discarding its unsubmitted input", async () => {
@@ -723,6 +737,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     fireEvent.click(screen.getByRole("button", { name: "外观", exact: true }));
     expect(screen.getByRole("textbox", { name: "浅色 背景颜色" })).toBe(color);
     expect(color).toHaveProperty("value", "#AB");
+    await flushSettingsAct();
   });
 
   it("keeps a directly opened settings category visible in the narrow navigation", async () => {
@@ -761,7 +776,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     }
   });
 
-  it("shows the native page frame through settings navigation without changing standalone backgrounds", () => {
+  it("shows the native page frame through settings navigation without changing standalone backgrounds", async () => {
     const style = document.createElement("style");
     style.textContent = fs.readFileSync(path.resolve(__dirname, "../styles/ui-polish.css"), "utf8");
     document.head.appendChild(style);
@@ -785,9 +800,10 @@ describe("SettingsCenter reasoning effort visibility", () => {
     } finally {
       style.remove();
     }
+    await flushSettingsAct();
   });
 
-  it.each([false, true])("keeps the shell layout across settings pages with external rail=%s", (withGlobalRail) => {
+  it.each([false, true])("keeps the shell layout across settings pages with external rail=%s", async (withGlobalRail) => {
     useAppStore.setState({ settingsTab: "general" });
     const { container } = render(<SettingsCenter withGlobalRail={withGlobalRail} />);
     const workspace = container.querySelector(".settings-workspace")!;
@@ -796,6 +812,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
       expect(workspace.querySelector(".settings-center-main")?.getAttribute("data-settings-panel")).toBe(tab);
       expect(workspace.getAttribute("data-settings-layout")).toBe(withGlobalRail ? "slate" : "classic");
     }
+    await flushSettingsAct();
   });
 
   it.each([false, true])("keeps settings navigation at the saved total with external rail=%s through collapse and page search", async (withGlobalRail) => {
@@ -852,9 +869,10 @@ describe("SettingsCenter reasoning effort visibility", () => {
     fireEvent.click(handle, { detail: 2 });
     expect(useAppStore.getState()).toMatchObject({ leftSidebarWidth: collapsed ? 0 : 275, leftSidebarExpandedWidth: 275 });
     expect(document.body.classList.contains("layout-dragging")).toBe(false);
+    await flushSettingsAct();
   });
 
-  it("clamps the noncollapsible settings drag and preserves its saved width during viewport changes", () => {
+  it("clamps the noncollapsible settings drag and preserves its saved width during viewport changes", async () => {
     const originalWidth = window.innerWidth;
     useAppStore.getState().setLeftSidebarWidth(290);
     const { container } = render(<SettingsCenter withGlobalRail />);
@@ -879,9 +897,10 @@ describe("SettingsCenter reasoning effort visibility", () => {
       fireEvent(window, new Event("resize"));
       expect(page.style.getPropertyValue("--settings-sidebar-width")).toBe("calc(520px - var(--desktop-rail-width))");
     } finally { window.innerWidth = originalWidth; }
+    await flushSettingsAct();
   });
 
-  it("spaces the desktop settings search between Back to app and the scrolling navigation", () => {
+  it("spaces the desktop settings search between Back to app and the scrolling navigation", async () => {
     const style = document.createElement("style");
     style.textContent = fs.readFileSync(path.resolve(__dirname, "SettingsCenter.css"), "utf8");
     document.head.appendChild(style);
@@ -906,9 +925,10 @@ describe("SettingsCenter reasoning effort visibility", () => {
       else root.dataset.minicodeWindowType = windowType;
       style.remove();
     }
+    await flushSettingsAct();
   });
 
-  it.each([false, true])("offers the full-page Back to app link outside the settings category list with rail=%s", withGlobalRail => {
+  it.each([false, true])("offers the full-page Back to app link outside the settings category list with rail=%s", async withGlobalRail => {
     useAppStore.setState({ settingsOpen: true, settingsTab: "general", draft: "Unsent chat" });
     const { container } = render(<SettingsCenter withGlobalRail={withGlobalRail} />);
     const nav = screen.getByRole("navigation", { name: "设置" });
@@ -920,6 +940,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     fireEvent.change(within(nav).getByRole("searchbox"), { target: { value: "通知" } });
     fireEvent.click(back);
     expect(useAppStore.getState()).toMatchObject({ settingsOpen: false, draft: "Unsent chat" });
+    await flushSettingsAct();
   });
 
   it("allows nonmodal settings focus to reach the rail and preserves explicit navigation", async () => {
@@ -1163,7 +1184,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(awaitCommandResultMock).not.toHaveBeenCalledWith(expect.objectContaining({ type: "conversation.memory_mode.set" }));
   });
 
-  it("uses the desktop page heading without adding a subtitle or composer permission controls", () => {
+  it("uses the desktop page heading without adding a subtitle or composer permission controls", async () => {
     render(<SettingsCenter />);
 
     expect(screen.getByRole("heading", { name: "常规", level: 1 })).toBeTruthy();
@@ -1172,6 +1193,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(screen.queryByText("当前模型")).toBeNull();
     expect(screen.queryByRole("radio", { name: "使用自动审核" })).toBeNull();
     expect(screen.queryByRole("radio", { name: "使用规划模式" })).toBeNull();
+    await flushSettingsAct();
   });
 
   it("opens the dedicated Source import navigation and preserves the existing workspace draft and settings pages", async () => {
@@ -1227,7 +1249,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(useAppStore.getState()).toMatchObject({ settingsOpen: false, workingDirectory: "C:/existing-project", draft: "Unsaved workspace draft" });
   });
 
-  it("keeps unsupported selectors out of General and preserves stored media preferences", () => {
+  it("keeps unsupported selectors out of General and preserves stored media preferences", async () => {
     useAppStore.setState({ remoteImagePolicy: "block", allowedRemoteImageDomains: ["images.example.com"] });
     render(<SettingsCenter />);
 
@@ -1240,6 +1262,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(screen.queryByRole("button", { name: /远程 Markdown 图片/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "清除列表" })).toBeNull();
     expect(useAppStore.getState()).toMatchObject({ remoteImagePolicy: "block", allowedRemoteImageDomains: ["images.example.com"] });
+    await flushSettingsAct();
   });
 
   it("resets the shortcuts scroller only when the section or trimmed query changes", async () => {
@@ -1288,7 +1311,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(screen.queryByRole("button", { name: "编辑 打开终端" })).toBeNull();
   });
 
-  it("persists code sizing and reduced-motion preferences with real consumers", () => {
+  it("persists code sizing and reduced-motion preferences with real consumers", async () => {
     render(<SettingsCenter />);
     fireEvent.click(screen.getByRole("button", { name: "外观" }));
     fireEvent.click(document.querySelector<HTMLElement>('[data-settings-tab="appearance"] .settings-appearance-advanced-trigger')!);
@@ -1301,9 +1324,10 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(document.documentElement.style.getPropertyValue("--code-text-scale")).toBe(String(16 / 12));
     expect(useAppStore.getState().reducedMotion).toBe(true);
     expect(document.documentElement.getAttribute("data-reduced-motion")).toBe("true");
+    await flushSettingsAct();
   });
 
-  it("changes the composer send shortcut and running-turn follow-up behavior", () => {
+  it("changes the composer send shortcut and running-turn follow-up behavior", async () => {
     render(<SettingsCenter />);
 
     fireEvent.click(screen.getByRole("button", { name: /^发送消息，当前：/ }));
@@ -1312,6 +1336,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
 
     expect(useAppStore.getState().sendShortcut).toBe("mod-enter");
     expect(useAppStore.getState().followUpBehavior).toBe("steer");
+    await flushSettingsAct();
   });
 
   it("records shortcut edits, cancels a reassignment, deletes bindings, and restores the actual defaults", async () => {
@@ -1353,7 +1378,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(screen.queryByRole("button", { name: "全部重置为默认值" })).toBeNull();
   });
 
-  it("closes settings with Escape after a disabled control releases focus to the document", () => {
+  it("closes settings with Escape after a disabled control releases focus to the document", async () => {
     useAppStore.setState({ draft: "Keep the current chat draft", rightPanelOpen: true, rightStackTab: "terminal" });
     render(<SettingsCenter />);
     fireEvent.click(screen.getByRole("button", { name: "键盘快捷键" }));
@@ -1363,9 +1388,10 @@ describe("SettingsCenter reasoning effort visibility", () => {
     fireEvent.keyDown(document.body, { key: "Escape" });
     expect(useAppStore.getState()).toMatchObject({ settingsOpen: false, rightPanelOpen: true,
       rightStackTab: "terminal", draft: "Keep the current chat draft" });
+    await flushSettingsAct();
   });
 
-  it("finds setting pages by their actual controls", () => {
+  it("finds setting pages by their actual controls", async () => {
     render(<SettingsCenter />);
 
     fireEvent.change(screen.getByRole("searchbox", { name: "搜索设置" }), { target: { value: "下载" } });
@@ -1378,6 +1404,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     fireEvent.change(screen.getByRole("searchbox", { name: "搜索设置" }), { target: { value: "" } });
     expect(screen.getByRole("button", { name: "浏览器" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "模型" })).toBeNull();
+    await flushSettingsAct();
   });
 
   it("returns browser search destinations to their owning settings page from a nested detail", async () => {
@@ -1389,7 +1416,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(useAppStore.getState()).toMatchObject({ settingsTab: "browser", browserSettingsSection: "general", draft: "Unsent browser search draft" });
   });
 
-  it("ends shortcut recording when its page is hidden or settings is closed", () => {
+  it("ends shortcut recording when its page is hidden or settings is closed", async () => {
     render(<SettingsCenter />);
     fireEvent.click(screen.getByRole("button", { name: "键盘快捷键" }));
     fireEvent.click(screen.getByRole("button", { name: "编辑 命令面板" }));
@@ -1404,6 +1431,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(document.querySelector('[data-shortcut-recording="true"]')).toBeNull();
     fireEvent.keyDown(window, { key: "K", code: "KeyK", ctrlKey: true, shiftKey: true });
     expect(useAppStore.getState().shortcutBindings.commandPalette).toEqual(["Mod+K"]);
+    await flushSettingsAct();
   });
 
   it("keeps a scoped configuration draft across pages and returning to the app", async () => {
@@ -1420,6 +1448,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     act(() => useAppStore.setState({ settingsOpen: true, settingsTab: "connectors" }));
     expect(screen.getByLabelText("服务名称")).toHaveProperty("value", "未保存的服务");
     expect(screen.getByLabelText("启动命令")).toHaveProperty("value", "npx");
+    await flushSettingsAct();
   });
 
   it("preserves a model draft if the reopen refresh fails", async () => {
@@ -1432,6 +1461,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     act(() => useAppStore.getState().openModelsAccounts());
     expect(await screen.findByText("模型设置刷新失败，编辑草稿已保留")).toBeTruthy();
     expect(screen.getByLabelText("API 密钥")).toHaveProperty("value", "unsaved-credential");
+    await flushSettingsAct();
   });
 
   it.each(["resolved", "rejected"] as const)("keeps a saved provider authoritative when an older reopen GET is %s", async outcome => {
@@ -1517,6 +1547,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     }
     expect(useAppStore.getState()).toMatchObject({ draft: "Unsent general search draft", followUpBehavior: "queue", composerPlainTextMode: false });
     view.rerender(<LanguageProvider locale="zh-CN">{null}</LanguageProvider>);
+    await flushSettingsAct();
   });
 
   it("hides the persistent-only reasoning search target and focuses the exact row when a searchable level appears", async () => {
@@ -1553,8 +1584,9 @@ describe("SettingsCenter reasoning effort visibility", () => {
     } finally {
       desktopModeMock.mockReturnValue(false);
       desktopPreferences.value = previousPreferences;
-      useAppStore.setState({ availableModelOptions: previousModelOptions });
+      act(() => useAppStore.setState({ availableModelOptions: previousModelOptions }));
     }
+    await flushSettingsAct();
   });
 
   it("focuses registered appearance rows without activating their switches or radios", async () => {
@@ -1638,6 +1670,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     }
     expect(useAppStore.getState().draft).toBe("Keep the existing color search draft");
     view.rerender(<LanguageProvider locale="zh-CN">{null}</LanguageProvider>);
+    await flushSettingsAct();
   });
 
   it.each([
@@ -1682,9 +1715,10 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(detach).toHaveBeenCalledTimes(2);
     expect(listeners.size).toBe(0);
     render(<LanguageProvider locale="zh-CN">{null}</LanguageProvider>);
+    await flushSettingsAct();
   });
 
-  it.each(["MacIntel", "Linux x86_64"])("uses the native Control+n/p platform rule on %s while preserving input focus and IME", platform => {
+  it.each(["MacIntel", "Linux x86_64"])("uses the native Control+n/p platform rule on %s while preserving input focus and IME", async platform => {
     vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
     render(<SettingsCenter />);
     const search = screen.getByRole("searchbox", { name: "搜索设置" });
@@ -1704,9 +1738,10 @@ describe("SettingsCenter reasoning effort visibility", () => {
     }
     expect(document.activeElement).toBe(search);
     expect(useAppStore.getState().settingsTab).toBe("general");
+    await flushSettingsAct();
   });
 
-  it.each(["altKey", "ctrlKey", "metaKey", "shiftKey"] as const)("does not select a settings search result with %s + Enter", modifier => {
+  it.each(["altKey", "ctrlKey", "metaKey", "shiftKey"] as const)("does not select a settings search result with %s + Enter", async modifier => {
     render(<SettingsCenter />);
     const search = screen.getByRole("searchbox", { name: "搜索设置" });
     fireEvent.change(search, { target: { value: "字体" } });
@@ -1719,6 +1754,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(useAppStore.getState().settingsTab).toBe("general");
     expect(search.getAttribute("aria-activedescendant")).toBe(selected);
     expect(search).toHaveProperty("value", "字体");
+    await flushSettingsAct();
   });
 
   it("navigates search results without moving input focus and clears before closing settings", async () => {
@@ -1758,7 +1794,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     view.unmount(); HTMLElement.prototype.scrollIntoView = previousScroll;
   });
 
-  it("selects adjacent visible categories with arrows and stops at both boundaries", () => {
+  it("selects adjacent visible categories with arrows and stops at both boundaries", async () => {
     render(<SettingsCenter />);
     const categories = Array.from(document.querySelectorAll<HTMLButtonElement>("button[data-settings-panel]"));
     categories[0].focus();
@@ -1770,6 +1806,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     categories.at(-1)!.focus();
     fireEvent.keyDown(categories.at(-1)!, { key: "ArrowDown" });
     expect(document.activeElement).toBe(categories.at(-1));
+    await flushSettingsAct();
   });
 
   it("searches the actual advanced typography and pointer controls without stale size entries", async () => {
@@ -1825,7 +1862,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(screen.getByRole("button", { name: "重试" })).toBeTruthy();
   });
 
-  it("renders the settings destination selected before the lazy panel mounts", () => {
+  it("renders the settings destination selected before the lazy panel mounts", async () => {
     useAppStore.setState({ settingsTab: "connectors" });
 
     render(<SettingsCenter />);
@@ -1833,9 +1870,10 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(screen.getByRole("region", { name: "插件" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "MCP 服务", exact: true }).getAttribute("aria-pressed")).toBe("true");
     expect(screen.queryByRole("region", { name: "常规" })).toBeNull();
+    await flushSettingsAct();
   });
 
-  it("uses the installed MCP Settings title in search while keeping installed capabilities under plugins", () => {
+  it("uses the installed MCP Settings title in search while keeping installed capabilities under plugins", async () => {
     useAppStore.setState({ mcpServers: [{ name: "node_repl", status: "connected", tools: 7 }, { name: "browser", status: "connected", tools: 3 }] });
     render(<SettingsCenter />);
     const navigation = screen.getByRole("navigation", { name: "设置" });
@@ -1853,6 +1891,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "搜索 MCP 服务器" }), { target: { value: "node" } });
     expect(screen.getByText("node_repl")).toBeTruthy();
     expect(screen.queryByText("browser", { exact: true })).toBeNull();
+    await flushSettingsAct();
   });
 
   it("keeps MCP permanent and shows only counted installed extension types", async () => {
@@ -2019,6 +2058,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     fireEvent.click(screen.getByRole("button", { name: "外观" }));
     fireEvent.click(screen.getByRole("button", { name: "环境" }));
     expect((screen.getByRole("textbox", { name: "环境名称" }) as HTMLInputElement).value).toBe("Unsaved environment");
+    await flushSettingsAct();
   });
 
   it("reports environment read failure without rendering unrelated global secrets", async () => {
@@ -2043,20 +2083,22 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(screen.getByRole("switch", { name: "允许 MiniCode 控制内置浏览器" }).getAttribute("aria-checked")).toBe("true");
   });
 
-  it("keeps the browser-history subpage to the desktop app that owns the history bridge", () => {
+  it("keeps the browser-history subpage to the desktop app that owns the history bridge", async () => {
     render(<SettingsCenter />);
     fireEvent.click(screen.getByRole("button", { name: "浏览器" }));
     expect(screen.getByText("管理你的 Browser Use 偏好设置和网站访问权限。")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "管理浏览历史" })).toBeNull();
     expect(useAppStore.getState().browserSettingsSection).not.toBe("history");
+    await flushSettingsAct();
   });
 
-  it("keeps unsupported workspace launchers out of Browser settings", () => {
+  it("keeps unsupported workspace launchers out of Browser settings", async () => {
     render(<SettingsCenter />);
     fireEvent.click(screen.getByRole("button", { name: "浏览器" }));
     expect(screen.queryByRole("button", { name: "打开浏览器" })).toBeNull();
     expect(screen.queryByText("浏览器工作区")).toBeNull();
     expect(screen.queryByText("浏览器下载策略")).toBeNull();
+    await flushSettingsAct();
   });
 
   it("restores archived tasks through the existing conversation command", async () => {
@@ -2092,6 +2134,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     fireEvent.click(screen.getByRole("button", { name: "环境" }));
     expect(screen.queryByText("Runtime and environment")).toBeNull();
     expect(screen.queryByText("Encrypted local vault for secrets injected into tool execution")).toBeNull();
+    await flushSettingsAct();
   });
 
   it("does not expose the removed prompt identity switch", async () => {
@@ -2196,6 +2239,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     act(() => openSettings("provider"));
     expect(screen.getByDisplayValue("https://retained-provider.invalid/v1")).toBe(endpoint);
     expect(useAppStore.getState().draft).toBe("Retained current conversation input");
+    await flushSettingsAct();
   });
 
   it("keeps provider-declared reasoning metadata out of the provider form", async () => {
@@ -3194,7 +3238,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     });
     render(<SettingsCenter />);
 
-    useAppStore.setState({ settingsOpen: true });
+    act(() => useAppStore.setState({ settingsOpen: true }));
 
     await waitFor(() => expect(screen.getByText("暂无定时任务")).toBeTruthy());
     expect(fetchLLMSettingsMock).not.toHaveBeenCalled();
@@ -3203,6 +3247,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
       owner_conversation_id: "conv-memory",
       workspace_root: "C:/A",
     });
+    await flushSettingsAct();
   });
 
   it("shows and saves feature flag overrides from the settings center", async () => {
@@ -3633,6 +3678,7 @@ describe("SettingsCenter search IME Escape and narrow layout", () => {
 
   it("keeps SettingsCenter open and retains search state when IME composition dispatches Escape or Enter, then clears and closes on plain Escape", async () => {
     const view = render(<SettingsCenter />);
+    await flushSettingsAct();
     const searchbox = await within(view.container).findByRole("searchbox", { name: "搜索设置" }) as HTMLInputElement;
     fireEvent.change(searchbox, { target: { value: "麦克风" } });
     fireEvent.keyDown(searchbox, { key: "ArrowDown" });
@@ -3640,18 +3686,18 @@ describe("SettingsCenter search IME Escape and narrow layout", () => {
     expect(initialHighlighted.length).toBe(1);
 
     const composingEscape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, isComposing: true });
-    searchbox.dispatchEvent(composingEscape);
+    act(() => { searchbox.dispatchEvent(composingEscape); });
     expect(useAppStore.getState().settingsOpen).toBe(true);
     expect(searchbox.value).toBe("麦克风");
     expect(view.container.querySelectorAll(".settings-search-result[data-highlighted]").length).toBe(1);
 
     const ime229Escape = new KeyboardEvent("keydown", { key: "Escape", keyCode: 229, bubbles: true, cancelable: true });
-    searchbox.dispatchEvent(ime229Escape);
+    act(() => { searchbox.dispatchEvent(ime229Escape); });
     expect(useAppStore.getState().settingsOpen).toBe(true);
     expect(searchbox.value).toBe("麦克风");
 
     const composingEnter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, isComposing: true });
-    searchbox.dispatchEvent(composingEnter);
+    act(() => { searchbox.dispatchEvent(composingEnter); });
     expect(useAppStore.getState().settingsTab).toBe("general");
     expect(useAppStore.getState().settingsOpen).toBe(true);
 
@@ -3660,8 +3706,9 @@ describe("SettingsCenter search IME Escape and narrow layout", () => {
     expect(useAppStore.getState().settingsOpen).toBe(true);
 
     const plainEscape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
-    searchbox.dispatchEvent(plainEscape);
+    act(() => { searchbox.dispatchEvent(plainEscape); });
     expect(useAppStore.getState().settingsOpen).toBe(false);
+    await flushSettingsAct();
   });
 
   it("marks active search state on settings navigation and defines vertical non-overlapping narrow search CSS", async () => {
@@ -3689,6 +3736,7 @@ describe("SettingsCenter search IME Escape and narrow layout", () => {
 
     fireEvent.change(searchbox, { target: { value: "" } });
     expect(navigationList.getAttribute("data-search-active")).toBeNull();
+    await flushSettingsAct();
   });
 
   it("applies integrationSearch when openSettings navigates to plugins and clears pending search afterward", async () => {
@@ -3930,7 +3978,7 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
     } finally { companionNative.api = null; }
   });
 
-  it("keeps the compact Mini & Pets icon in search even when the page is selected", () => {
+  it("keeps the compact Mini & Pets icon in search even when the page is selected", async () => {
     render(<SettingsCenter />);
     const nav = within(screen.getByRole("navigation", { name: "设置" }));
     const title = "迷你界面和智能伙伴";
@@ -3952,9 +4000,10 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
     fireEvent.keyDown(search, { key: "Escape" });
     expect(document.activeElement).toBe(search);
     expect(icon().getAttribute("data-source-icon")).toBe("pet-active");
+    await flushSettingsAct();
   });
 
-  it("uses the installed English navigation titles for configuration, code review, and environments", () => {
+  it("uses the installed English navigation titles for configuration, code review, and environments", async () => {
     render(<LanguageProvider locale="en-US"><SettingsCenter /></LanguageProvider>);
     const navigation = screen.getByRole("navigation", { name: "Settings" });
     expect(within(navigation).getByRole("button", { name: "Configuration", exact: true })).toBeTruthy();
@@ -3962,6 +4011,7 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
     expect(within(navigation).getByRole("button", { name: "Environments", exact: true })).toBeTruthy();
     fireEvent.change(screen.getByRole("searchbox", { name: "Search settings" }), { target: { value: "MCP servers" } });
     expect(within(navigation).getByRole("button", { name: "MCP servers, Plugins" })).toBeTruthy();
+    await flushSettingsAct();
   });
 
   it("routes a registered desktop hash through the lazy storage pane and ignores an unrelated duplicate id", async () => {
@@ -4015,6 +4065,7 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
       expect(search.getAttribute("aria-activedescendant")).toBeNull();
       expect(screen.queryByRole("dialog")).toBeNull();
     } finally { settingsNativeOverride.api = null; }
+    await flushSettingsAct();
   });
 
   it.each([
@@ -4054,6 +4105,7 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
       }
       expect(useAppStore.getState().draft).toBe("Keep settings parity draft");
     } finally { settingsNativeOverride.api = null; }
+    await flushSettingsAct();
   });
 
   it.each([
@@ -4096,6 +4148,7 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
     } finally {
       view.rerender(<LanguageProvider locale="zh-CN">{null}</LanguageProvider>);
     }
+    await flushSettingsAct();
   });
 
   it.each([
@@ -4133,6 +4186,7 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
       notificationPermissionFixture.status = null;
       view.rerender(<LanguageProvider locale="zh-CN">{null}</LanguageProvider>);
     }
+    await flushSettingsAct();
   });
 
   it.each([
@@ -4169,6 +4223,7 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
     } finally {
       view.rerender(<LanguageProvider locale="zh-CN">{null}</LanguageProvider>);
     }
+    await flushSettingsAct();
   });
 
   it("reveals numbered commands from settings search and repeated desktop links without editing a preset", async () => {
@@ -4193,6 +4248,7 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
     }
     expect(desktopPreferences.update).not.toHaveBeenCalled();
     expect(useAppStore.getState().draft).toBe("Keep settings parity draft");
+    await flushSettingsAct();
   });
 
   it("uses native shortcut anchors for searches and repeated desktop routes without overwriting an edit", async () => {
@@ -4213,6 +4269,7 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
     }
     expect(desktopPreferences.update).not.toHaveBeenCalled();
     expect(useAppStore.getState().draft).toBe("Keep settings parity draft");
+    await flushSettingsAct();
   });
 
   it.each(([
@@ -4251,6 +4308,7 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
       notificationPermissionFixture.status = null;
       view.rerender(<LanguageProvider locale="zh-CN">{null}</LanguageProvider>);
     }
+    await flushSettingsAct();
   });
 
   it.each([
@@ -4292,6 +4350,7 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
     } finally {
       view.rerender(<LanguageProvider locale="zh-CN">{null}</LanguageProvider>);
     }
+    await flushSettingsAct();
   });
 
   it.each([
@@ -4313,6 +4372,7 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
     } finally {
       view.rerender(<LanguageProvider locale="zh-CN">{null}</LanguageProvider>);
     }
+    await flushSettingsAct();
   });
 
   it.each([true, false])("limits system sound search to macOS (host is macOS %s)", async darwin => {
@@ -4396,6 +4456,7 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
     fireEvent.change(search, { target: { value: "智能体编辑器" } });
     expect(within(nav).queryByRole("button", { name: /智能体编辑器/ })).toBeNull();
     expect(useAppStore.getState().agentEditorOpen).toBe(false);
+    await flushSettingsAct();
   });
 
   it.each(["native-tab", "native-event", "http-tab", "http-event"])("surfaces cached code navigation refresh failures and retries the same owner (%s)", async (mode) => {
@@ -5194,14 +5255,17 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
       await releaseEditorLanguageClient(Monaco);
       settingsNativeOverride.api = null;
       runtimeHostOverride.value = undefined;
-      useAppStore.setState({ workingDirectory: prevWorkingDir });
-      useSettingsHostStore.setState(prevHostState);
+      act(() => {
+        useAppStore.setState({ workingDirectory: prevWorkingDir });
+        useSettingsHostStore.setState(prevHostState);
+      });
       if (queryCommandSupportedDesc) Object.defineProperty(document, "queryCommandSupported", queryCommandSupportedDesc);
       else delete (document as { queryCommandSupported?: unknown }).queryCommandSupported;
       if (cssDesc) Object.defineProperty(globalThis, "CSS", cssDesc);
       else delete (globalThis as { CSS?: unknown }).CSS;
       if (matchMediaDesc) Object.defineProperty(window, "matchMedia", matchMediaDesc);
     }
+    await flushSettingsAct();
   });
 });
 
@@ -5340,9 +5404,10 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
     expect(useAppStore.getState()).toMatchObject({ settingsOpen: true, settingsTab: "general" });
     act(() => navigatePageHistory(-1));
     expect(useAppStore.getState()).toMatchObject({ settingsOpen: false, skillsMarketplaceOpen: true });
+    await flushSettingsAct();
   });
 
-  it("restores skills tab origin on toggleSettings close, while Home rail click from Settings navigates home instead of plugins", () => {
+  it("restores skills tab origin on toggleSettings close, while Home rail click from Settings navigates home instead of plugins", async () => {
     render(<>
       <SettingsPageHistoryBridge />
       <NavigationRail />
@@ -5377,6 +5442,7 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
       conversationId: "chat-owner-plugin-return",
       draft: "Keep unsent chat draft",
     });
+    await flushSettingsAct();
   });
 
   it("W10FW2-02 (SETTINGS-01): keeps worktrees and storage tabs reachable on remote hosts without redirecting to general", async () => {
@@ -5392,6 +5458,7 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
         useAppStore.setState({ settingsOpen: true, settingsTab: "worktrees" });
       });
       render(<SettingsCenter />);
+      await flushSettingsAct();
       await waitFor(() => {
         expect(useAppStore.getState().settingsTab).toBe("worktrees");
       });
@@ -5417,13 +5484,17 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
       await waitFor(() => {
         expect(useAppStore.getState().settingsTab).toBe("storage");
       });
+      await flushSettingsAct();
     } finally {
       runtimeHostOverride.value = null;
-      useSettingsHostStore.setState({
-        selectedHostId: "local",
-        hosts: [{ id: "local", displayName: "Local", kind: "local" }],
-        error: "",
+      act(() => {
+        useSettingsHostStore.setState({
+          selectedHostId: "local",
+          hosts: [{ id: "local", displayName: "Local", kind: "local" }],
+          error: "",
+        });
       });
+      await flushSettingsAct();
     }
   });
 
@@ -5432,6 +5503,7 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
       useAppStore.setState({ settingsOpen: true, settingsTab: "fileTypeHandlers" });
     });
     render(<SettingsCenter />);
+    await flushSettingsAct();
     await waitFor(() => {
       expect(document.body.querySelector('button[data-settings-panel="codeReview"]')).toBeTruthy();
     });
@@ -5471,9 +5543,11 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
     expect(document.body.querySelector('.settings-search-results svg[data-source-icon="hard-drive-connector-light-16"]')).toBeTruthy();
     fireEvent.change(searchInput, { target: { value: "已安排" } });
     expect(document.body.querySelector('.settings-search-results svg[data-source-icon="calendar-check-light-20"]')).toBeTruthy();
+    await flushSettingsAct();
     const { SettingsSourceIcon } = await import("./SettingsSourceIcon");
     const featuresIcon = render(<SettingsSourceIcon icon="features" />);
     expect(featuresIcon.container.querySelector('svg[data-source-icon="flask-light-16"]')).toBeTruthy();
+    await flushSettingsAct();
   });
 
   it("opens Models & Accounts from the legacy gateways deep link", async () => {
@@ -5512,6 +5586,7 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
     expect(shortcutsCss).toMatch(/\.settings-shortcut-controls\s*\{[^}]*position:\s*sticky;[^}]*top:\s*0;/s);
 
     expect(appearanceColorsCss).toContain('html[data-reduced-motion="true"] .appearance-colors-advanced > summary > svg');
+    await flushSettingsAct();
   });
 
   it("W15A-HOLD-03: blocks cross-host local miswrites with RemoteHostMismatchCard on local window while allowing remote window tabs directly", async () => {
@@ -5581,6 +5656,7 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
         error: "",
       });
     }
+    await flushSettingsAct();
   });
 
   it("W8FE1-05: advances OnboardingRoutes across /welcome, /select-workspace, and /first-run steps", async () => {

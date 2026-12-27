@@ -1431,7 +1431,6 @@
   "settings.dataControls.archivedChats.unarchiveError": "Failed to unarchive chat",
   "settings.dataControls.archivedChats.unarchiveSuccessPlain": "Unarchived chat",
   "settings.dataControls.archivedChats.viewNow": "View",
-  "sidebar.projects.optionsTooltip": "Options",
   "sidebarCustomSections.createSection": "New section",
   "sidebarElectron.customSections.defaultName": "New section",
   "sidebarElectron.customSections.createTitle": "New section",

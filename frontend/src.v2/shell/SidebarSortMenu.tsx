@@ -79,7 +79,7 @@ export const SidebarSortMenu = ({
     }}><SidebarSortSourceIcon kind="options" /></button>;
 
   return <>
-    {section === "projects" ? <Tip content={formatMessage({ id: "sidebar.projects.optionsTooltip" })}>{button}</Tip> : button}
+    {section === "projects" ? <Tip content={label}>{button}</Tip> : button}
     {opening && <ContextMenu position={{ x: 0, y: 0 }} anchor={trigger.current!} align="start" onClose={() => setOpening(null)}
       ariaLabel={label} initialFocus={opening === "last" ? "last" : "first"} escapeBehavior="back"
       compactDropdown={opening === "pointer" ? "pointer" : "keyboard"} className="mc-sidebar-sort-menu"

@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { LanguageProvider } from "../i18n";
 import { SidebarSortMenu } from "./SidebarSortMenu";
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -91,5 +93,28 @@ describe("SidebarSortMenu IME and Escape propagation", () => {
       wrapper.remove();
       style.remove();
     }
+  });
+
+  it.each([
+    { locale: "zh-CN" as const, expected: "项目侧边栏选项", obsolete: "选项" },
+    { locale: "en-US" as const, expected: "Project sidebar options", obsolete: "Options" },
+  ])("uses sidebarElectron.flatProjectSidebar.projectOptionsLabel for the projects options tooltip in $locale", ({ locale, expected, obsolete }) => {
+    vi.useFakeTimers();
+    render(
+      <LanguageProvider locale={locale}>
+        <SidebarSortMenu section="projects" mode="manual" onSelect={vi.fn()} />
+      </LanguageProvider>,
+    );
+
+    const trigger = screen.getByRole("button", { name: expected });
+    fireEvent.pointerEnter(trigger);
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+
+    const tooltip = screen.getByRole("tooltip");
+    expect(tooltip.textContent).toBe(expected);
+    expect(tooltip.textContent).not.toBe(obsolete);
+    expect(trigger.getAttribute("aria-describedby")).toBe(tooltip.id);
   });
 });

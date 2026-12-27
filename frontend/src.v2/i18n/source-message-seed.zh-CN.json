@@ -1431,7 +1431,6 @@
   "settings.dataControls.archivedChats.unarchiveError": "无法取消归档聊天",
   "settings.dataControls.archivedChats.unarchiveSuccessPlain": "聊天已取消归档",
   "settings.dataControls.archivedChats.viewNow": "查看",
-  "sidebar.projects.optionsTooltip": "选项",
   "sidebarCustomSections.createSection": "新建分区",
   "sidebarElectron.customSections.defaultName": "新建分区",
   "sidebarElectron.customSections.createTitle": "新建分区",
