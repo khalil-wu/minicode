@@ -1105,6 +1105,9 @@ def _is_thread_spawn_source(thread: Mapping[str, Any]) -> bool:
 _DIRECT_INPUT_TO_MULTI_AGENT_V2_SUBAGENT_ERROR = (
     "direct app-server input is not allowed for multi-agent v2 sub-agents"
 )
+_DIRECT_INPUT_TO_UNLOADED_SUBAGENT_ERROR = (
+    "direct app-server input is not allowed for unloaded spawned sub-agents"
+)
 
 
 def _can_accept_direct_input(
@@ -9157,6 +9160,35 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 _DIRECT_INPUT_TO_MULTI_AGENT_V2_SUBAGENT_ERROR,
             )
 
+    def _ensure_queue_direct_input_allowed(self, tid: str, record: Any) -> None:
+        """Mirror ``codex-rs/app-server/src/request_processors/thread_queue_processor.rs:298-315``."""
+        if session_source_kind(record) != "subAgentThreadSpawn":
+            return
+        owner = self._thread_runtimes.get((self._store_id(), tid))
+        if tid not in self._loaded_threads and owner is None:
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                _DIRECT_INPUT_TO_UNLOADED_SUBAGENT_ERROR,
+            )
+        self._ensure_direct_input_allowed(tid, record)
+
+    async def _resolve_direct_input_record(self, tid: str, record: Any) -> Any:
+        """Upgrade a summary record to the full conversation record when checking sub-agent ownership."""
+        if (
+            session_source_kind(record) == "subAgentThreadSpawn"
+            and self._resolve_thread_multi_agent_version(
+                tid, self._thread_runtimes.get((self._store_id(), tid))
+            )
+            is None
+        ):
+            try:
+                full_record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+            except ValueError as exc:
+                raise JsonRpcError(INVALID_REQUEST, f"invalid thread id: {exc}") from exc
+            if full_record is not None:
+                return full_record
+        return record
+
     def _resolve_thread_multi_agent_version(self, tid: str, owner: Any = None) -> str | None:
         raw = getattr(owner, "multi_agent_version", None) if owner is not None else None
         if raw is None:
@@ -9759,6 +9791,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
         record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
         if record is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
+        # codex-rs thread_goal_processor.rs:145 -> 330 (GoalAccess::Mutate).
+        self._ensure_direct_input_allowed(tid, record)
         self._require_thread_persistence(tid, "goals")
         if getattr(record, "archived", False):
             raise JsonRpcError(
@@ -9899,6 +9933,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
         record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
         if record is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
+        # codex-rs thread_goal_processor.rs:287 -> 330 (GoalAccess::Mutate).
+        self._ensure_direct_input_allowed(tid, record)
         self._require_thread_persistence(tid, "goals")
         if getattr(record, "archived", False):
             raise JsonRpcError(
@@ -10976,6 +11012,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
             raise JsonRpcError(INVALID_REQUEST, f"thread not found: {tid}")
         if _THREAD_COORDINATOR.closing_operation(self._store_id(), tid) is not None:
             raise JsonRpcError(INVALID_REQUEST, f"Thread is closing: {tid}")
+        # codex-rs thread_processor.rs:2603-2608: check direct input before
+        # check_thread_model_provider and returning the {} ack.
+        direct_input_record = await self._resolve_direct_input_record(tid, record)
+        self._ensure_direct_input_allowed(tid, direct_input_record)
         cwd = Path(params.get("cwd") or record.execution_cwd or record.workspace_root or self.default_workspace)
         try:
             model_updates = resolve_model_override_params(params, cwd=cwd)
@@ -11279,6 +11319,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 # Align with _submit_thread_compact_start and codex-rs load_thread
                 # (thread_processor.rs:1109-1112).
                 raise JsonRpcError(INVALID_REQUEST, f"thread not found: {tid}")
+            # codex-rs thread_processor.rs:2604 (also covers direct in-process callers).
+            self._ensure_direct_input_allowed(tid, record)
             cwd = Path(params.get("cwd") or record.execution_cwd or record.workspace_root or self.default_workspace)
             config = await to_thread_cancel_safe(load_config, cwd=cwd)
             selection = dict(getattr(record, "model_selection", None) or {})
@@ -11845,17 +11887,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         )
         if steer_record is not None:
             # codex-rs turn_processor.rs:1083-1088.
-            direct_input_record: Any = steer_record
-            if (
-                session_source_kind(steer_record) == "subAgentThreadSpawn"
-                and self._resolve_thread_multi_agent_version(
-                    tid, self._thread_runtimes.get((self._store_id(), tid))
-                )
-                is None
-            ):
-                full_record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
-                if full_record is not None:
-                    direct_input_record = full_record
+            direct_input_record = await self._resolve_direct_input_record(tid, steer_record)
             self._ensure_direct_input_allowed(tid, direct_input_record)
             active_cwd = next((item.cwd for item in turns if item.cwd), None)
             steer_cwd = Path(
@@ -13907,6 +13939,15 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if raw_thread_id is not None and not isinstance(raw_thread_id, str):
             raise JsonRpcError(INVALID_PARAMS, "threadId must be a string")
         thread_id = raw_thread_id.strip() if isinstance(raw_thread_id, str) and raw_thread_id.strip() else None
+        if thread_id is not None:
+            # codex-rs mcp_processor.rs:787-788: guard direct input on persisted sub-agent threads.
+            mcp_record = None
+            try:
+                mcp_record = await to_thread_cancel_safe(self.repository.get_conversation, thread_id)
+            except ValueError:
+                mcp_record = None
+            if mcp_record is not None:
+                self._ensure_direct_input_allowed(thread_id, mcp_record)
         # codex-rs mcp_processor.rs:831-852 injects threadId into _meta when supplied.
         effective_meta: dict[str, Any] | None = None
         if raw_meta is not None:
@@ -14434,6 +14475,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
         record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
         if record is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
+        # codex-rs turn_processor.rs:981-983.
+        self._ensure_direct_input_allowed(tid, record)
 
         has_sandbox_param = (
             ("sandboxPolicy" in params and params["sandboxPolicy"] is not None)
@@ -15011,6 +15054,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
             )
         else:
             timeout_ms = raw_timeout
+
+        # codex-rs thread_processor.rs:2704-2705.
+        self._ensure_direct_input_allowed(tid, record)
 
         # core/src/tasks/user_shell.rs uses the host environment's login shell.
         # Its display string is never used to execute the command.
@@ -16710,6 +16756,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
             raise JsonRpcError(INVALID_REQUEST, f"invalid thread id: {exc}") from exc
         if record is None or getattr(record, "archived", False):
             raise JsonRpcError(INVALID_REQUEST, f"thread not found: {tid}")
+        # codex-rs turn_processor.rs:385-387.
+        self._ensure_direct_input_allowed(tid, record)
         try:
             request = review_request_from_target(params.get("target"))
         except ValueError as exc:
@@ -17148,6 +17196,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
         record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
         if record is None or getattr(record, "archived", False):
             raise JsonRpcError(INVALID_PARAMS, f"Thread does not exist or is archived: {tid}")
+        # codex-rs turn_processor.rs:1222-1224 -> 1281.
+        self._ensure_direct_input_allowed(tid, record)
         try:
             start_params = Start.model_validate(dict(params))
         except ValidationError as exc:
@@ -17287,6 +17337,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
         from backend.realtime.protocol import AppendAudio
 
         tid = await self._require_existing_thread(params)
+        record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+        if record is not None:
+            # codex-rs turn_processor.rs:1222-1224 -> 1349.
+            self._ensure_direct_input_allowed(tid, record)
         try:
             parsed = AppendAudio.model_validate(dict(params))
         except ValidationError as exc:
@@ -17306,6 +17360,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
         from backend.realtime.protocol import AppendText
 
         tid = await self._require_existing_thread(params)
+        record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+        if record is not None:
+            # codex-rs turn_processor.rs:1222-1224 -> 1376.
+            self._ensure_direct_input_allowed(tid, record)
         try:
             parsed = AppendText.model_validate(dict(params))
         except ValidationError as exc:
@@ -17325,6 +17383,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
         from backend.realtime.protocol import AppendSpeech
 
         tid = await self._require_existing_thread(params)
+        record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+        if record is not None:
+            # codex-rs turn_processor.rs:1222-1224 -> 1404.
+            self._ensure_direct_input_allowed(tid, record)
         try:
             parsed = AppendSpeech.model_validate(dict(params))
         except ValidationError as exc:
@@ -17344,6 +17406,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
         from backend.realtime.protocol import Thread
 
         tid = await self._require_existing_thread(params)
+        record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+        if record is not None:
+            # codex-rs turn_processor.rs:1222-1224 -> 1429.
+            self._ensure_direct_input_allowed(tid, record)
         try:
             Thread.model_validate(dict(params))
         except ValidationError as exc:
