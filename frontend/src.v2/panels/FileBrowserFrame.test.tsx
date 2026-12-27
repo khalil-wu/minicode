@@ -68,22 +68,22 @@ it("resizes within the page width and closes below the native drag threshold", a
 it("exposes both the wide inline search button and narrow overflow controls menu", () => {
   const onSearch = vi.fn();
   render(<FileBrowserFrame navigation="/" controls={<FileBrowserControls onSearch={onSearch} />} tree={<div />} />);
-  fireEvent.click(screen.getByRole("button", { name: "在文件中查找" }));
+  fireEvent.click(screen.getByRole("button", { name: "在文件中搜索" }));
   expect(onSearch).toHaveBeenCalledTimes(1);
-  fireEvent.click(screen.getByRole("button", { name: "文件操作" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "在文件中查找" }));
+  fireEvent.click(screen.getByRole("button", { name: "更多控件" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "在文件中搜索" }));
   expect(onSearch).toHaveBeenCalledTimes(2);
 });
 
 it("returns focus to the overflow button after Escape, even when another control was focused", () => {
   render(<FileBrowserFrame navigation="/" controls={<FileBrowserControls onSearch={() => {}} />} tree={<div />} />);
   const previous = screen.getByRole("button", { name: "显示文件" });
-  const trigger = screen.getByRole("button", { name: "文件操作" });
+  const trigger = screen.getByRole("button", { name: "更多控件" });
   previous.focus();
   expect(fireEvent.mouseDown(trigger)).toBe(false);
   expect(document.activeElement).toBe(previous);
   fireEvent.click(trigger);
-  const menu = screen.getByRole("menu", { name: "文件操作" });
+  const menu = screen.getByRole("menu", { name: "更多控件" });
   expect(document.activeElement).toBe(menu);
   fireEvent.keyDown(menu, { key: "Escape" });
   expect(screen.queryByRole("menu")).toBeNull();
@@ -98,8 +98,8 @@ it("moves focus to inline search when resizing hides the open overflow menu", ()
     disconnect() {}
   });
   render(<FileBrowserFrame navigation="/" controls={<FileBrowserControls onSearch={() => {}} />} tree={<div />} />);
-  const trigger = screen.getByRole("button", { name: "文件操作" });
-  const search = screen.getByRole("button", { name: "在文件中查找" });
+  const trigger = screen.getByRole("button", { name: "更多控件" });
+  const search = screen.getByRole("button", { name: "在文件中搜索" });
   vi.spyOn(search, "getClientRects").mockReturnValue([new DOMRect(0, 0, 32, 32)] as unknown as DOMRectList);
   fireEvent.click(trigger);
   expect(screen.getByRole("menu")).toBeTruthy();

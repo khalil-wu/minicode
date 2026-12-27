@@ -447,6 +447,7 @@
   "files.search.missingRipgrep": "Install ripgrep on the selected computer to search file contents",
   "files.search.previousFileTypes": "Previous file types",
   "files.search.queryInvalid": "Use a single line with at most 256 characters",
+  "files.search.allFiles": "Search in files",
   "files.search.title": "Find in files",
   "files.search.unsupportedHost": "File content search is not supported on this Windows host",
   "files.tree.allChanges": "All changes",
@@ -1597,5 +1598,6 @@
   "wham.message.modal.repoAndDiffStats.linesAdded": "+{linesAdded}",
   "wham.message.modal.repoAndDiffStats.linesRemoved": "-{linesRemoved}",
   "requestInputPanel.nextQuestion": "Next question",
-  "requestInputPanel.previousQuestion": "Previous question"
+  "requestInputPanel.previousQuestion": "Previous question",
+  "viewerHeader.moreControls": "More controls"
 }
