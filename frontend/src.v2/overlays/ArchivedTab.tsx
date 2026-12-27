@@ -246,12 +246,12 @@ export const ArchivedTab = ({ toolbarHost, active = true }: { toolbarHost?: HTML
         selectedHost={selectedHost}
         windowHost={windowHost}
         locale={locale}
-        sectionLabel={locale === "en-US" ? "archived threads" : "已归档聊天"}
+        sectionLabel={formatMessage({ id: "settings.nav.archived-chats", defaultMessage: locale === "en-US" ? "Archived chats" : "已归档的聊天" })}
         onSelectHost={selectHost}
       />
     );
   }
-  return <section className="settings-archived-chats" aria-label={t("已归档的聊天")}>
+  return <div className="settings-archived-chats">
     {toolbarHost && active ? createPortal(deleteAll, toolbarHost) : <div className="settings-archive-delete-all">{deleteAll}</div>}
     {showToolbar && <div className="settings-archive-toolbar">
       <div className="settings-search settings-archive-search">
@@ -308,5 +308,5 @@ export const ArchivedTab = ({ toolbarHost, active = true }: { toolbarHost?: HTML
       { label: "", separator: true },
       ...projects.map(root => ({ label: projectName(root), tooltip: root, icon: <Folder size={15} />, checked: project === root, onClick: () => setProject(root) })),
     ]} />}
-  </section>;
+  </div>;
 };

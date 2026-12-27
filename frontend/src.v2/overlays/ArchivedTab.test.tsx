@@ -254,7 +254,8 @@ it("keeps a detached chat projectless in its row and body-search request", async
 
 it("requires confirmation for single, project and global archive deletion", async () => {
   render(<ArchivedTab />);
-  expect(screen.getByRole("region", { name: "已归档的聊天" })).toBeTruthy();
+  expect(document.querySelector(".settings-archived-chats")).toBeTruthy();
+  expect(screen.queryByRole("region", { name: "已归档的聊天" })).toBeNull();
   fireEvent.click(screen.getAllByRole("button", { name: "删除 检查项目" })[0]);
   await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
     title: "删除已归档的聊天？",

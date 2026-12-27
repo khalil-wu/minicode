@@ -2200,7 +2200,7 @@ export const ConversationsTab = memo(function ConversationsTab({
                 ownerId: `batch-archive:section:${section.id}`,
                 expiresAfterMs: 60_000,
                 switchToOwnerOnRestore: false,
-                undoToast: isEn ? `Restored ${archivedIds.length} archived chats` : `已恢复 ${archivedIds.length} 个已归档聊天`,
+                undoToast: isEn ? `Restored ${archivedIds.length} archived chats` : `已恢复 ${archivedIds.length} 个已归档的聊天`,
                 redoToast: isEn ? `Re-archived ${archivedIds.length} chats` : `已重新归档 ${archivedIds.length} 个聊天`,
                 undo: async () => {
                   const restored = await Promise.all(archivedIds.map(id => setConversationArchived(id, false)
