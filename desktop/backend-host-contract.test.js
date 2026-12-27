@@ -1744,3 +1744,55 @@ test("Batch 7: artifact-session-host document block.upsert rejects stale clocks 
     (err) => err.code === "ERR_INVALID_OP",
   );
 });
+
+test("parsePptxBufferToState preserves <a:t xml:space=\"preserve\"> leading/trailing whitespace and multi-run text", () => {
+  const { parsePptxBufferToState } = require("./artifact-session-host");
+  const { buildBoundedZipBuffer } = require("./crash-reporter");
+  const files = {
+    "ppt/presentation.xml":
+      '<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldSz cx="9144000" cy="5143500"/><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>',
+    "ppt/_rels/presentation.xml.rels":
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>',
+    "ppt/slides/slide1.xml":
+      '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+      '<p:cSld><p:spTree>' +
+      '<p:sp><p:nvSpPr><p:cNvPr id="2" name="tb-spaced"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>' +
+      '<p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="3810000" cy="952500"/></a:xfrm></p:spPr>' +
+      '<p:txBody><a:bodyPr/><a:lstStyle/>' +
+      '<a:p><a:r><a:t xml:space="preserve">  Lead &amp; </a:t></a:r><a:r><a:t>mid</a:t></a:r><a:r><a:t xml:space="preserve" lang="en-US"> trail  </a:t></a:r></a:p>' +
+      '<a:p><a:r><a:t xml:space="preserve"> second </a:t></a:r><a:r><a:t xml:space="preserve">line </a:t></a:r></a:p>' +
+      '</p:txBody></p:sp>' +
+      '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="3" name="chart-spaced"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>' +
+      '<p:xfrm><a:off x="0" y="1000000"/><a:ext cx="3810000" cy="1905000"/></p:xfrm>' +
+      '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart r:id="rIdChart"/></a:graphicData></a:graphic></p:graphicFrame>' +
+      '</p:spTree></p:cSld></p:sld>',
+    "ppt/slides/_rels/slide1.xml.rels":
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rIdNotes" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide1.xml"/>' +
+      '<Relationship Id="rIdChart" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart1.xml"/>' +
+      '</Relationships>',
+    "ppt/notesSlides/notesSlide1.xml":
+      '<p:notes xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">' +
+      '<p:cSld><p:spTree><p:sp><p:txBody>' +
+      '<a:p><a:r><a:t xml:space="preserve">Note </a:t></a:r><a:r><a:t xml:space="preserve">&amp; context</a:t></a:r></a:p>' +
+      '<a:p><a:r><a:t xml:space="preserve">Line 2</a:t></a:r></a:p>' +
+      '</p:txBody></p:sp></p:spTree></p:cSld></p:notes>',
+    "ppt/charts/chart1.xml":
+      '<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">' +
+      '<c:chart><c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t xml:space="preserve">Q4 </a:t></a:r><a:r><a:t xml:space="preserve">Revenue</a:t></a:r></a:p></c:rich></c:tx></c:title>' +
+      '<c:plotArea><c:barChart><c:ser><c:cat><c:strLit><c:pt idx="0"><c:v>A</c:v></c:pt></c:strLit></c:cat>' +
+      '<c:val><c:numLit><c:pt idx="0"><c:v>10</c:v></c:pt></c:numLit></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>',
+  };
+  const { buffer } = buildBoundedZipBuffer(
+    Object.entries(files).map(([name, xml]) => ({ name, data: Buffer.from(xml, "utf8") })),
+  );
+  const parsed = parsePptxBufferToState(buffer);
+  assert.equal(parsed.slides.length, 1);
+  const tb = parsed.slides[0].elements.find((el) => el.id === "tb-spaced");
+  assert.ok(tb, "expected tb-spaced text element");
+  assert.equal(tb.text, "  Lead & mid trail  \n second line ");
+  const chart = parsed.slides[0].elements.find((el) => el.id === "chart-spaced");
+  assert.ok(chart, "expected chart-spaced element");
+  assert.equal(chart.title, "Q4 Revenue");
+  assert.equal(parsed.slides[0].speakerNotes, "Note & context\nLine 2");
+});

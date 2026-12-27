@@ -2395,7 +2395,7 @@ function parseChartPartXml(xmlText, fallbackId = "chart-1") {
   const titleMatch = xmlText.match(/<c:title\b[\s\S]*?<\/c:title>/i);
   if (titleMatch) {
     const parts = [];
-    const tRe = /<a:t>([\s\S]*?)<\/a:t>/g;
+    const tRe = /<a:t(?:\s[^>]*)?>([\s\S]*?)<\/a:t>/g;
     let tm;
     while ((tm = tRe.exec(titleMatch[0])) !== null) {
       parts.push(decodeXmlEntities(tm[1]));
@@ -2763,7 +2763,7 @@ function parseXlsxBufferToState(buffer) {
           if (spMatch) {
             const cNvPrAttrs = parseXmlAttrs((spMatch[0].match(/<xdr:cNvPr\b([^>]*)\/?>/) || [])[1] || "");
             const tParts = [];
-            const tRe = /<a:t>([\s\S]*?)<\/a:t>/g;
+            const tRe = /<a:t(?:\s[^>]*)?>([\s\S]*?)<\/a:t>/g;
             let tm;
             while ((tm = tRe.exec(spMatch[0])) !== null) tParts.push(decodeXmlEntities(tm[1]));
             const text = tParts.join("");
@@ -2906,7 +2906,7 @@ function parsePptxBufferToState(buffer) {
       let pm;
       while ((pm = pRe.exec(notesXml)) !== null) {
         const runs = [];
-        const tRe = /<a:t>([\s\S]*?)<\/a:t>/g;
+        const tRe = /<a:t(?:\s[^>]*)?>([\s\S]*?)<\/a:t>/g;
         let tm;
         while ((tm = tRe.exec(pm[0])) !== null) runs.push(decodeXmlEntities(tm[1]));
         if (runs.length > 0) pTexts.push(runs.join(""));
@@ -3046,7 +3046,7 @@ function parsePptxBufferToState(buffer) {
           }
         }
         const runs = [];
-        const tRe = /<a:t>([\s\S]*?)<\/a:t>/g;
+        const tRe = /<a:t(?:\s[^>]*)?>([\s\S]*?)<\/a:t>/g;
         let tm;
         while ((tm = tRe.exec(pBlock)) !== null) runs.push(decodeXmlEntities(tm[1]));
         paragraphs.push(runs.join(""));
