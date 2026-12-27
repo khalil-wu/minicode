@@ -3061,6 +3061,22 @@ test("3-way IPv4/IPv6 parity matrix aligns sandbox-services, widget-runtime, and
     assert.equal(sandboxIsLoopbackHost(spoofOrUnmatched), false, `sandbox isLoopbackHost must reject ${spoofOrUnmatched}`);
     assert.equal(browser.isLoopbackHost(spoofOrUnmatched), false, `browser isLoopbackHost must reject ${spoofOrUnmatched}`);
   }
+  // Batch 32: colon check before .local / .internal / .lan / .home.arpa suffixes in isPrivateNetworkHost
+  for (const colonLocalSpoof of [
+    "::ffff:foo.local",
+    "::1.internal",
+    "foo:bar.lan",
+    "foo:bar.home.arpa",
+    "[::ffff:foo.local]",
+    "[::1.internal]",
+  ]) {
+    assert.equal(sandboxIsPrivateNetworkHost(colonLocalSpoof), false, `sandbox isPrivateNetworkHost must reject ${colonLocalSpoof}`);
+    assert.equal(browser.isPrivateNetworkHost(colonLocalSpoof), false, `browser isPrivateNetworkHost must reject ${colonLocalSpoof}`);
+  }
+  for (const validLocalHost of ["printer.local", "api.internal", "nas.lan", "router.home.arpa"]) {
+    assert.equal(sandboxIsPrivateNetworkHost(validLocalHost), true, `sandbox isPrivateNetworkHost must accept ${validLocalHost}`);
+    assert.equal(browser.isPrivateNetworkHost(validLocalHost), true, `browser isPrivateNetworkHost must accept ${validLocalHost}`);
+  }
   // In raw widget-runtime, non-mapped colon+.localhost hosts must NOT hit .endsWith(".localhost");
   // ::ffff:sub.localhost still fails closed via valid mapped prefix + invalid dotted tail.
   assert.equal(rawWidgetBlocked("http://[::1.localhost]", false), false);

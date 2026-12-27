@@ -112,11 +112,15 @@ test("isLoopbackHost enforces RFC 4291 8-hextet IPv6, strict decimal IPv4, and r
     "::1%",
     "::ffff:127.0.0.1%lo0",
     "::ffff:7f00:1%25lo0",
-    // Bug fix: non-IP tail after ::ffff: or colon-bearing *.localhost must never match
+    // Bug fix: non-IP tail after ::ffff: or colon-bearing local suffixes must never match
     "::ffff:localhost",
     "::ffff:sub.localhost",
+    "::ffff:foo.local",
     "::1.localhost",
+    "::1.internal",
     "foo:bar.localhost",
+    "foo:bar.lan",
+    "foo:bar.home.arpa",
     "::ffff:127.0.0.01",
     // Malformed / shifted mapped IPv6
     "::ffff:127.0.0.1::",
@@ -134,6 +138,7 @@ test("isLoopbackHost enforces RFC 4291 8-hextet IPv6, strict decimal IPv4, and r
     "::127.0.0.1",
     "::7f00:1",
     "::7f00:0001",
+    "::10.0.0.1",
     "0:0:0:0:0:0:127.0.0.1",
     "0:0:0:0:0:0:7f00:1",
     "::0.0.0.0",
@@ -150,6 +155,7 @@ test("isLoopbackHost enforces RFC 4291 8-hextet IPv6, strict decimal IPv4, and r
     "[::1].",
     // NAT64, documentation, link-local, ULA, multicast, public IPv6
     "64:ff9b::127.0.0.1",
+    "64:ff9b:1::1",
     "64:ff9b:1::127.0.0.1",
     "2001:db8::1",
     "fe80::1",
@@ -277,4 +283,12 @@ test("readManagedBlockedHosts merges env and policy JSON, session tracking uses 
   assert.equal(security.readManagedBlockedHosts, policy.readManagedBlockedHosts);
   assert.equal(security.markManagedNetworkSession, policy.markManagedNetworkSession);
   assert.equal(security.isManagedNetworkSession, policy.isManagedNetworkSession);
+
+  // Batch 32: exported shared RFC 4291 / strict IPv4 parser helpers reused by cdp-bridge.js
+  assert.deepEqual(policy.parseStrictIpv4Octets("127.0.0.1"), [127, 0, 0, 1]);
+  assert.equal(policy.parseStrictIpv4Octets("0177.0.0.1"), null);
+  assert.equal(policy.parseStrictIpv4Octets("127.0.0.01"), null);
+  assert.deepEqual(policy.parseIpv6Hextets("64:ff9b:1::1"), [0x0064, 0xff9b, 0x0001, 0, 0, 0, 0, 1]);
+  assert.equal(policy.parseIpv6Hextets("::ffff:foo.local"), null);
+  assert.equal(policy.parseIpv6Hextets("::1.internal"), null);
 });

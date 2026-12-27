@@ -1,9 +1,10 @@
 "use strict";
 
 const { sleep, isHttpUrl } = require("./utils");
-const { isIP } = require("node:net");
 const {
   normalizeHostnameForPolicy: normalizeHost,
+  parseStrictIpv4Octets,
+  parseIpv6Hextets,
   isLoopbackHost,
 } = require("./managed-network-policy");
 
@@ -467,21 +468,27 @@ function normalizeBrowserNavigationUrl(target) {
   return withProtocol;
 }
 
-function parseIpv4Host(host) {
-  const parts = host.split(".").map((part) => Number(part));
-  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return null;
-  return parts;
-}
-
 function isPrivateOrLocalBrowserHost(host) {
-  const normalized = String(host || "").replace(/^\[|\]$/g, "").toLowerCase();
+  const normalized = normalizeHost(host);
   if (!normalized) return false;
-  if (normalized === "localhost" || normalized === "localhost.localdomain" || normalized.endsWith(".localhost")) return true;
-  if (isIP(normalized) === 6) {
-    if (normalized.startsWith("::ffff:")) return true;
-    if (normalized === "::1" || normalized === "::" || normalized.startsWith("fc") || normalized.startsWith("fd") || /^fe[89ab]/.test(normalized) || normalized.startsWith("ff") || normalized.startsWith("2001:db8:")) return true;
+  if (normalized.includes(":")) {
+    const h = parseIpv6Hextets(normalized);
+    if (!h) return false;
+    // Deprecated IPv4-compatible ::/96 (includes :: and ::1)
+    if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) return true;
+    // IPv4-mapped ::ffff:0:0/96 (fail closed for all IPv4-mapped IPv6 addresses)
+    if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0xffff) return true;
+    // RFC 8215 local-use NAT64 64:ff9b:1::/48
+    if (h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0x0001) return true;
+    // RFC 3849 documentation 2001:db8::/32
+    if (h[0] === 0x2001 && h[1] === 0x0db8) return true;
+    // ULA fc00::/7, link-local fe80::/10, multicast ff00::/8
+    return (h[0] & 0xfe00) === 0xfc00
+      || (h[0] & 0xffc0) === 0xfe80
+      || (h[0] & 0xff00) === 0xff00;
   }
-  const ipv4 = parseIpv4Host(normalized);
+  if (normalized === "localhost" || normalized === "localhost.localdomain" || normalized.endsWith(".localhost")) return true;
+  const ipv4 = parseStrictIpv4Octets(normalized);
   if (!ipv4) return false;
   const [a, b] = ipv4;
   return a === 0
@@ -676,6 +683,7 @@ async function typeIntoChromeTarget(targetEndpoint, targetId, selector, text) {
 
 module.exports = {
   init,
+  isPrivateOrLocalBrowserHost,
   assessBrowserNavigationPolicy,
   discoverChromeCdp,
   captureChromeTargetScreenshot,

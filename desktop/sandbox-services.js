@@ -218,6 +218,14 @@ const isAlwaysBlockedHost = hostname => (
 const isPrivateNetworkHost = hostname => {
   const normalized = normalizeHostname(hostname);
   if (!normalized || isAlwaysBlockedHost(hostname)) return false;
+  if (normalized.includes(":")) {
+    if (isIP(normalized) !== 6) return false;
+    const hextets = parseIpv6Hextets(normalized);
+    if (!hextets) return false;
+    const mapped = extractIpv4FromMappedIpv6(normalized, hextets);
+    if (mapped) return isPrivateLanIpv4(mapped);
+    return isPrivateLanIpv6Hextets(hextets);
+  }
   if (
     normalized.endsWith(".local")
     || normalized.endsWith(".internal")
@@ -225,13 +233,6 @@ const isPrivateNetworkHost = hostname => {
     || normalized.endsWith(".home.arpa")
   ) {
     return true;
-  }
-  if (isIP(normalized) === 6) {
-    const hextets = parseIpv6Hextets(normalized);
-    if (!hextets) return false;
-    const mapped = extractIpv4FromMappedIpv6(normalized, hextets);
-    if (mapped) return isPrivateLanIpv4(mapped);
-    return isPrivateLanIpv6Hextets(hextets);
   }
   const ipv4 = parseIpv4Host(normalized);
   return ipv4 ? isPrivateLanIpv4(ipv4) : false;
