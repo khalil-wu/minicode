@@ -14,6 +14,7 @@ import {
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
 import { getPreviouslyFocusedElement, useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { useConversationSearch } from "../hooks/useConversationSearch";
 import { currentSearchHost, searchResultCompositeKey, searchResultConversation } from "../protocol/conversation-search";
 import { navigateToHostConversation, resolveCatalogHostDisplayName } from "../desktop/threadCatalogSync";
@@ -104,38 +105,19 @@ export function SpotlightPage({
     ? isValidSpotlightReturnFocus(returnFocusTo)
     : null;
   const dialogRef = useFocusTrap(!standalone, returnFocusRef);
-  const inertedWorkbenchChatRef = useRef<HTMLElement | null>(null);
-  // Runs synchronously in commit before useFocusTrap's passive cleanup so a
-  // stale #workbench-main-chat focus (captured directly or handed off from
-  // CommandPalette) cannot be restored when Spotlight closes while workbench
-  // owns input.
+  useWorkbenchFocusGuard(!standalone);
   useLayoutEffect(() => {
     if (standalone) return;
     return () => {
-      const chat = document.getElementById("workbench-main-chat");
-      if (chat && chat.dataset.inputSurface === "workbench" && !chat.inert) {
-        chat.inert = true;
-        inertedWorkbenchChatRef.current = chat;
-      }
       if (returnFocusRef.current && !isValidSpotlightReturnFocus(returnFocusRef.current)) {
         returnFocusRef.current = null;
       }
     };
   }, [standalone]);
-  // Declared after useFocusTrap so its cleanup runs immediately after
-  // useFocusTrap finishes restoring focus.
   useEffect(() => {
     if (standalone) return;
     return () => {
       returnFocusRef.current = null;
-      const chat = inertedWorkbenchChatRef.current;
-      inertedWorkbenchChatRef.current = null;
-      if (!chat || !chat.isConnected || chat.hidden) return;
-      const state = useAppStore.getState();
-      const overlayStillOpen = state.commandPaletteOpen || state.quickOpenVisible
-        || state.shortcutsHelpOpen || state.liveArtifactsOpen || state.taskRunnerOpen
-        || state.testExplorerOpen || state.pullRequestsOpen || useSpotlightStore.getState().open;
-      if (!overlayStillOpen) chat.inert = false;
     };
   }, [standalone]);
 

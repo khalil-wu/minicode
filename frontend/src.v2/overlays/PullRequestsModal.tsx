@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { desktop, isDesktop, openExternal } from "../desktop/runtime";
 import { useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { useI18n } from "../i18n";
-import { isValidSpotlightReturnFocus, useSpotlightStore } from "./spotlight-store";
+import { isValidSpotlightReturnFocus } from "./spotlight-store";
 import {
   acknowledgeOverlayReturnFocus,
   clearOverlayReturnFocus,
@@ -81,12 +82,9 @@ export function PullRequestsModal({
     ? isValidSpotlightReturnFocus(getOverlayReturnFocus("pullRequests"))
     : null;
   const dialogRef = useFocusTrap(open, returnFocusRef);
+  useWorkbenchFocusGuard(open);
   const inputRef = useRef<HTMLInputElement>(null);
-  const inertedWorkbenchChatRef = useRef<HTMLElement | null>(null);
 
-  // Runs synchronously in commit before useFocusTrap's passive cleanup so a
-  // stale #workbench-main-chat focus cannot be restored when PullRequestsModal
-  // closes while workbench owns input.
   useLayoutEffect(() => {
     if (!open) return;
     acknowledgeOverlayReturnFocus("pullRequests");
@@ -94,30 +92,17 @@ export function PullRequestsModal({
       (inputRef.current ?? dialogRef.current).focus({ preventScroll: true });
     }
     return () => {
-      const chat = document.getElementById("workbench-main-chat");
-      if (chat && chat.dataset.inputSurface === "workbench" && !chat.inert) {
-        chat.inert = true;
-        inertedWorkbenchChatRef.current = chat;
-      }
       if (returnFocusRef.current && !isValidSpotlightReturnFocus(returnFocusRef.current)) {
         returnFocusRef.current = null;
       }
     };
   }, [dialogRef, open]);
-  // Declared after useFocusTrap so its cleanup runs right after focus restore.
   useEffect(() => {
     if (!open) return;
     return () => {
       returnFocusRef.current = null;
       const state = useAppStore.getState();
       if (!state.pullRequestsOpen) clearOverlayReturnFocus("pullRequests");
-      const chat = inertedWorkbenchChatRef.current;
-      inertedWorkbenchChatRef.current = null;
-      if (!chat || !chat.isConnected || chat.hidden) return;
-      const overlayStillOpen = state.commandPaletteOpen || state.quickOpenVisible
-        || state.shortcutsHelpOpen || state.liveArtifactsOpen || state.taskRunnerOpen
-        || state.testExplorerOpen || state.pullRequestsOpen || useSpotlightStore.getState().open;
-      if (!overlayStillOpen) chat.inert = false;
     };
   }, [open]);
   const [stateFilter, setStateFilter] = useState<PullRequestFilterState>("open");
