@@ -1855,15 +1855,3 @@ html[data-reduced-motion="true"] .settings-workspace .settings-search,
 html[data-reduced-motion="true"] .settings-browser-history-day-toggle svg {
   transition: none;
 }
-
-/* Codex v26.1120 centered modal settings dialog surface */
-.settings-dialog {
-  width: min(920px, calc(100vw - 48px));
-  height: min(680px, calc(100vh - 48px));
-  display: grid;
-  grid-template-columns: min(33.333%, 275px) minmax(0, 1fr);
-  overflow: hidden;
-  border-radius: var(--radius-3xl, 20px);
-  background: var(--surface-base);
-  box-shadow: var(--codex-shadow-xl-spread);
-}
