@@ -41,7 +41,6 @@ _FILE_TOOL_GLOBS: tuple[str, ...] = (
     "edit_file",
     "save_*",
     "apply_patch",
-    "notebook_edit",
     "multi_env_copy_file",
     "list_files",
     "glob_files",
@@ -168,12 +167,6 @@ def _extract_contents(tool_name: str, args: dict[str, Any] | None) -> list[str]:
                 if candidate and candidate not in paths:
                     paths.append(candidate)
             return paths
-        if tool_name == "notebook_edit":
-            for key in ("notebook_path", "file_path", "path"):
-                candidate = str(args.get(key) or "").strip()
-                if candidate:
-                    return [candidate]
-            return []
         if tool_name == "view_image":
             for key in ("path", "file_path", "image_path"):
                 candidate = str(args.get(key) or "").strip()

@@ -1,6 +1,6 @@
 """Conversation-scoped memory of write targets the user declined.
 
-When the user rejects a write_file, edit_file, notebook_edit, apply_patch or
+When the user rejects a write_file, edit_file, apply_patch or
 shell write, the target paths are recorded on the live PermissionContext. A
 later shell command that the execution policy would run without asking, but
 that writes one of those paths, is asked again: the refusal applies to the
@@ -19,7 +19,6 @@ from typing import Any
 _WRITE_PATH_ARGUMENTS: dict[str, tuple[str, ...]] = {
     "write_file": ("file_path",),
     "edit_file": ("file_path",),
-    "notebook_edit": ("notebook_path",),
 }
 _NON_FILE_TARGETS = frozenset({"/dev/null", "/dev/stdout", "/dev/stderr", "nul", "NUL"})
 _QUOTED_REDIRECT_RE = re.compile(

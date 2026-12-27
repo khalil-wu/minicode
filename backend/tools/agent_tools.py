@@ -79,8 +79,6 @@ from backend.tools.base import BaseTool, PermissionLevel, ToolResult, ToolSchema
 from backend.tools.registry import ToolRegistry, get_task_tool_delegate
 from backend.tools.agent_artifact_tools import ReadArtifactTool as ReadArtifactTool
 from backend.tools.agent_user_tools import RequestUserInputTool as RequestUserInputTool
-from backend.tools.subagent_control_tools import TaskStatusTool as TaskStatusTool
-from backend.tools.subagent_control_tools import TaskStopTool as TaskStopTool
 from backend.tools.subagent_catalog import (
     BUILTIN_AGENT_TYPES,
     agent_type_description,

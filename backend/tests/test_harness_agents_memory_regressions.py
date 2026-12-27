@@ -28,7 +28,7 @@ from backend.memory.job_store import MemoryJobStore
 from backend.permissions.context import PermissionContext, ToolExecutionContext
 from backend.tasks.manager import TaskManager
 from backend.tasks import scheduler as scheduler_module
-from backend.tools import agent_tools, subagent_control_tools, subagent_support
+from backend.tools import agent_tools, subagent_support
 from backend.tools.agent_control_plane import AgentControlPlane
 from backend.tools.base import ToolResult
 from backend.tools.subagent_context import AgentExecutionProfile, _child_denied_tools, build_agent_execution_profile
@@ -325,14 +325,18 @@ def test_agent_editor_preserves_policy_frontmatter(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_task_stop_forwards_reason_and_lifecycle_tools_follow_profile(monkeypatch):
-    target = SimpleNamespace(subagent_id="child")
-    control = SimpleNamespace(can_use_operation=lambda _: True, interrupt=Mock(return_value=SimpleNamespace(interrupt_status="cancelled", target=target)))
-    monkeypatch.setattr(subagent_control_tools, "require_runtime_from_context", lambda _: object())
-    monkeypatch.setattr(subagent_control_tools, "_authorized_target", lambda *args, **kwargs: (control, target))
-    result = await subagent_control_tools.TaskStopTool().execute({"subagent_id": "child", "reason": "  User changed scope  "})
-    assert not result.is_error
-    control.interrupt.assert_called_once_with(target, reason="User changed scope")
+async def test_agent_control_interrupt_forwards_reason_and_lifecycle_tools_follow_profile(tmp_path):
+    target = SimpleNamespace(subagent_id="child", record={"status": "running"})
+    cancel = Mock(return_value="cancelled")
+    fake_runtime = SimpleNamespace(cancel_subagent_task=cancel, state_root=tmp_path)
+    control = AgentControlPlane(
+        ToolExecutionContext(permission=PermissionContext(), metadata={"run_id": "root"}),
+        runtime=fake_runtime,
+    )
+    outcome = control.interrupt(target, reason="User changed scope")
+    assert outcome.interrupt_status == "cancelled"
+    assert outcome.previous_status == "running"
+    cancel.assert_called_once_with("child", reason="User changed scope")
     profile = AgentExecutionProfile(agent_lifecycle=True)
     denied = _child_denied_tools(execution_profile=profile)
     assert not {"task_status", "task_stop"} & denied

@@ -29,8 +29,8 @@ from backend.permissions.checker import PermissionChecker
 from backend.permissions.context import PermissionContext, ToolExecutionContext
 from backend.tools.base import BaseTool, PermissionLevel, ToolResult, ToolSchema
 from backend.tools.agent_control_plane import AgentControlPlane
+from backend.tools.collaboration_tools import InterruptAgentTool
 from backend.tools.registry import ToolRegistry
-from backend.tools.subagent_control_tools import TaskStopTool
 
 
 class OutputTool(BaseTool):
@@ -55,13 +55,13 @@ def test_task_stop_receipt_keeps_resolved_child_across_live_journal_and_rest(tmp
                 agent_type="general-purpose", agent_path_segment="review", background=True)
             runtime.complete_subagent(child.subagent_id, "completed", agent_path=child.agent_path, mailbox_epoch=child.mailbox_epoch)
             registry = ToolRegistry()
-            registry.register(TaskStopTool())
+            registry.register(InterruptAgentTool())
             checker = PermissionChecker(PermissionSettings(), tmp_path)
             context = ToolExecutionContext(permission=PermissionContext(mode="bypass"), workspace_root=tmp_path,
                 permission_checker=checker, conversation_id="receipt-parent", metadata={"run_id": "receipt-parent-run"},
                 run_context=RunContext(agent_runtime=runtime))
             target = child.subagent_id if target_kind == "id" else AgentControlPlane(context).public_tree_path(child.subagent_id)
-            call = ToolCallEvent(id="actual-stop-call", name="task_stop", arguments={"subagent_id": target})
+            call = ToolCallEvent(id="actual-stop-call", name="interrupt_agent", arguments={"target": target})
             builder = ContextBuilder(conversation_id="receipt-parent", workspace_root=tmp_path)
             builder.append_assistant_tool_calls([call])
             state = AgentState(user_message="inspect the finished child", iterations=1)
