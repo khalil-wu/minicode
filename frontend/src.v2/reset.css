@@ -140,23 +140,11 @@ select {
 
 /* Breathing dot: 1.4s reads as "alive" where 2.4s read as stalled, and the
    sine-like easing keeps the loop seamless at both ends. */
-.thinking-mini-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--accent-primary);
-  box-shadow: none;
-  will-change: transform, opacity;
-  animation: thinking-pulse 1.4s var(--easing-breathe) infinite;
-  flex-shrink: 0;
-}
-
 .thinking-pulse-dot {
   animation: thinking-pulse 1.4s var(--easing-breathe) infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  html:not([data-reduced-motion="false"]) .thinking-mini-dot,
   html:not([data-reduced-motion="false"]) .thinking-pulse-dot {
     animation: none;
   }

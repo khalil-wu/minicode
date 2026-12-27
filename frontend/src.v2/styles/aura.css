@@ -67,10 +67,6 @@
 
 /* ── Live output ───────────────────────────────────────── */
 
-.thinking-mini-dot {
-  background: var(--text-secondary);
-}
-
 @media (prefers-reduced-motion: reduce) {
   html:not([data-reduced-motion="false"]) .workbench-empty-mark {
     animation: none;
