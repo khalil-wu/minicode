@@ -9,6 +9,7 @@ import {
 } from "../desktop/runtime";
 import { useAppStore } from "../stores";
 import { pushToast } from "../overlays/ToastContainer";
+import { hasActiveFocusTrap, isImeComposingEvent } from "../hooks/useFocusTrap";
 
 export interface BrowserAgentViewportLock {
   width: number;
@@ -194,6 +195,11 @@ export function BrowserCuaPipControl({
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const closePopover = useCallback(() => {
+    setOpen(false);
+    triggerRef.current?.focus({ preventScroll: true });
+  }, []);
 
   useEffect(() => {
     const api = desktop()?.cuaPip;
@@ -220,7 +226,15 @@ export function BrowserCuaPipControl({
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key !== "Escape" || event.defaultPrevented || isImeComposingEvent(event) || hasActiveFocusTrap()) return;
+      const target = event.target instanceof Node ? event.target : null;
+      const active = document.activeElement instanceof Node ? document.activeElement : null;
+      const inPopover = Boolean((target && rootRef.current?.contains(target)) || (active && rootRef.current?.contains(active)));
+      const lostFocus = !active || active === document.body || active === document.documentElement;
+      if (!inPopover && !lostFocus) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closePopover();
     };
     document.addEventListener("pointerdown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
@@ -228,7 +242,7 @@ export function BrowserCuaPipControl({
       document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [onPopoverChange, open]);
+  }, [closePopover, onPopoverChange, open]);
 
   const runPip = useCallback(async (task: () => Promise<CuaPipState | { ok: boolean } | void>) => {
     setBusy(true);
@@ -294,6 +308,7 @@ export function BrowserCuaPipControl({
   return (
     <div ref={rootRef} className="mc-browser-cua-pip-wrap">
       <button
+        ref={triggerRef}
         type="button"
         className="mc-browser-cua-pip-trigger"
         data-cua-pip-trigger="true"
@@ -316,7 +331,7 @@ export function BrowserCuaPipControl({
         >
           <header className="mc-browser-cua-pip-header">
             <strong>{isEn ? "Live PiP Preview" : "画中画实时预览"}</strong>
-            <button type="button" aria-label={isEn ? "Close PiP controls" : "关闭画中画控制"} onClick={() => setOpen(false)}>
+            <button type="button" aria-label={isEn ? "Close PiP controls" : "关闭画中画控制"} onClick={closePopover}>
               <X size={13} />
             </button>
           </header>

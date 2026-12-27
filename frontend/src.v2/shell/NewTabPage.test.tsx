@@ -39,21 +39,42 @@ it("uses the full panel height to position shortcuts and leaves overlay space in
 
 it("keeps the full 1px subtle viewer outline in light mode even on a high-density display", () => {
   const style = document.createElement("style");
-  style.textContent = fs.readFileSync(path.join(process.cwd(), "src.v2/shell/NewTabPage.css"), "utf8");
+  const tokensCss = fs.readFileSync(path.join(process.cwd(), "src.v2/styles/tokens.css"), "utf8");
+  const newTabCss = fs.readFileSync(path.join(process.cwd(), "src.v2/shell/NewTabPage.css"), "utf8");
+  style.textContent = `${tokensCss}\n${newTabCss}`;
   document.head.appendChild(style);
   const prevRootTheme = document.documentElement.getAttribute("data-theme");
+  const prevHairline = document.documentElement.style.getPropertyValue("--hairline-width");
   try {
     document.documentElement.removeAttribute("data-theme");
+    document.documentElement.style.setProperty("--hairline-width", "0.5px");
     const { container } = render(<div data-theme="light">
       <NewTabPage actions={actions(true)} onSelect={vi.fn()} onOpenFile={vi.fn()} onOpenUrl={vi.fn()} />
     </div>);
     const capsule = container.querySelector(".mc-new-tab-search-field")!;
-    expect(getComputedStyle(capsule).boxShadow).toBe("0 0 0 1px var(--codex-border-subtle), var(--codex-shadow-card)");
+    expect(getComputedStyle(capsule).boxShadow).toBe("var(--codex-shadow-viewer-surface)");
+    expect(getComputedStyle(capsule).getPropertyValue("--codex-shadow-viewer-surface").trim().replace(/\s*,\s*/g, ", ")).toBe("0 0 0 1px var(--codex-border-subtle), var(--codex-shadow-card)");
     container.firstElementChild!.setAttribute("data-theme", "dark");
     expect(getComputedStyle(capsule).boxShadow).toBe("0 0 0 var(--hairline-width) var(--codex-border-default), var(--codex-shadow-xl-spread)");
     container.firstElementChild!.removeAttribute("data-theme");
     expect(getComputedStyle(capsule).boxShadow).toBe("var(--codex-shadow-viewer-surface)");
+    const nestedDark = document.createElement("div");
+    nestedDark.setAttribute("data-theme", "dark");
+    const nestedLight = document.createElement("div");
+    nestedLight.setAttribute("data-theme", "light");
+    const nestedCapsule = document.createElement("div");
+    nestedCapsule.className = "mc-new-tab-search-field";
+    nestedLight.appendChild(nestedCapsule);
+    nestedDark.appendChild(nestedLight);
+    document.body.appendChild(nestedDark);
+    try {
+      expect(getComputedStyle(nestedCapsule).boxShadow).toBe("var(--codex-shadow-viewer-surface)");
+    } finally {
+      nestedDark.remove();
+    }
   } finally {
+    if (prevHairline) document.documentElement.style.setProperty("--hairline-width", prevHairline);
+    else document.documentElement.style.removeProperty("--hairline-width");
     if (prevRootTheme === null) document.documentElement.removeAttribute("data-theme");
     else document.documentElement.setAttribute("data-theme", prevRootTheme);
     style.remove();

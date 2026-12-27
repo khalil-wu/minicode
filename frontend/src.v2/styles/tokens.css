@@ -849,6 +849,7 @@ html[data-desktop="true"] body {
   --codex-border-subtle: rgba(255, 255, 255, 0.042);
   --codex-border-default: rgba(255, 255, 255, 0.084);
   --codex-border-strong: rgba(255, 255, 255, 0.156);
+  --color-border: rgba(255, 255, 255, 0.084);
   --shadow-refined: 0 1px 2px oklch(0 0 0 / 0.24), 0 4px 14px oklch(0 0 0 / 0.28);
   --shadow-refined-hover: 0 2px 4px oklch(0 0 0 / 0.30), 0 8px 24px oklch(0 0 0 / 0.36);
   --editor-background: #181818;

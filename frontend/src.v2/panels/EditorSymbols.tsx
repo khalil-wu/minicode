@@ -166,7 +166,7 @@ export function EditorSymbols({ monaco, workspaceRoot, path, project, sourceFile
         if (event.key === "Escape") event.stopPropagation();
         return;
       }
-      if (event.key === "Escape") { event.stopPropagation(); onClose(); }
+      if (event.key === "Escape" && !event.defaultPrevented) { event.stopPropagation(); onClose(); }
       else if (event.target !== search.current) return;
       else if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); setSelected((value) => Math.max(0, Math.min(matches.length - 1, value + (event.key === "ArrowDown" ? 1 : -1)))); }
       else if (event.key === "Enter" && matches[selected]) { event.preventDefault(); open(matches[selected]); }

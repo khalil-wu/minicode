@@ -10,6 +10,7 @@ import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { useDesktopPreferenceTargets } from "../hooks/useDesktopPreferenceTargets";
 import { useFileChangeRevision } from "../hooks/useFileChangeRevision";
 import { getWebSocket } from "../hooks/useWebSocket";
+import { isImeComposingEvent } from "../hooks/useFocusTrap";
 import { desktop, isDesktop, runtime, type FileOpenTargetId } from "../desktop/runtime";
 import { openPreferredWebLink, preferredFileTargetForWorkspace } from "../lib/open-preferred-target";
 import { workspacePathWithin, workspaceRootsEqual } from "../lib/workspace-path";
@@ -287,6 +288,22 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
   const [goToLineInput, setGoToLineInput] = useState("");
   const [jumpLine, setJumpLine] = useState<number | null>(null);
   const goToLineInputRef = useRef<HTMLInputElement>(null);
+  const goToLineReturnFocusRef = useRef<HTMLElement | null>(null);
+  const openGoToLine = useCallback(() => {
+    const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (activeEl && !activeEl.closest(".mc-file-viewer-goto")) {
+      goToLineReturnFocusRef.current = activeEl;
+    }
+    setGoToLineOpen(true);
+  }, []);
+  const closeGoToLine = useCallback((restoreFocus = true) => {
+    setGoToLineOpen(false);
+    if (restoreFocus) {
+      const target = goToLineReturnFocusRef.current;
+      goToLineReturnFocusRef.current = null;
+      if (target?.isConnected) queueMicrotask(() => target.focus({ preventScroll: true }));
+    }
+  }, []);
   const activeRef = useRef(active);
   activeRef.current = active;
   useEffect(() => {
@@ -343,14 +360,14 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
   useEffect(() => {
     if (!active) return;
     const onGoToLine = () => {
-      setGoToLineOpen(true);
+      openGoToLine();
       queueMicrotask(() => goToLineInputRef.current?.focus());
     };
     window.addEventListener("file-viewer:goto-line", onGoToLine);
     return () => {
       window.removeEventListener("file-viewer:goto-line", onGoToLine);
     };
-  }, [active]);
+  }, [active, openGoToLine]);
   const delimitedType = useMemo(() => isDelimitedTableFile(tab.path), [tab.path]);
   const [renderCsvTable, setRenderCsvTable] = useState(Boolean(isDelimitedTableFile(tab.path)));
   const [lspPanel, setLspPanel] = useState<LspNavigationPanel | null>(null);
@@ -692,7 +709,7 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
     const requested = Math.max(1, Math.min(Number(match[1]), rows.length));
     if (canToggleHtml) setHtmlSourceFile(fileKey);
     setJumpLine(requested);
-    setGoToLineOpen(false);
+    closeGoToLine(true);
   };
   const lspProbeKey = `${comparisonRoot || tab.owner.executionCwd}\0${language}`;
   useEffect(() => {
@@ -962,7 +979,7 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "g" && !nativeMedia && preview?.kind !== "binary") {
       event.preventDefault();
       event.stopPropagation();
-      setGoToLineOpen(true);
+      openGoToLine();
     }
   }}>
     <ConversationFilesTree key={`${treeOwner.executionCwd}:${treeRoot}`} owner={treeOwner} browserRoot={treeRoot} rootSelected={treeRootSelected} activeFilePath={absolutePath} connected={active && connected && treeVisible} version={treeVersion} onRootChange={changeTreeRoot}
@@ -1008,7 +1025,7 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
           </Tip>
         </div>
       )}
-      {!nativeMedia && preview?.kind !== "binary" && action(isEn ? "Go to line (Ctrl+G)" : "转到行 (Ctrl+G)", <Code2 size={15} />, () => setGoToLineOpen(value => !value), goToLineOpen)}
+      {!nativeMedia && preview?.kind !== "binary" && action(isEn ? "Go to line (Ctrl+G)" : "转到行 (Ctrl+G)", <Code2 size={15} />, () => { if (goToLineOpen) closeGoToLine(true); else openGoToLine(); }, goToLineOpen)}
       {action(t("复制路径"), <ClipboardCopy size={16} />, () => { void copyPath(); })}
       {showHtmlMode ? <div className="mc-file-view-mode-group" role="group" aria-label={isEn ? "Preview controls" : "预览控件"}>
         <FileViewModeButton mode={renderHtml ? "preview" : "source"}
@@ -1068,6 +1085,17 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
           className="mc-file-viewer-goto"
           role="dialog"
           aria-label={isEn ? "Go to line" : "转到行"}
+          onKeyDown={(event) => {
+            if (isImeComposingEvent(event)) {
+              if (event.key === "Escape") event.stopPropagation();
+              return;
+            }
+            if (event.key === "Escape" && !event.defaultPrevented) {
+              event.preventDefault();
+              event.stopPropagation();
+              closeGoToLine(true);
+            }
+          }}
           onSubmit={(event) => {
             event.preventDefault();
             submitGoToLine();
@@ -1081,15 +1109,9 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
             placeholder={`1–${rows.length}`}
             value={goToLineInput}
             onChange={(event) => setGoToLineInput(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                event.stopPropagation();
-                setGoToLineOpen(false);
-              }
-            }}
           />
           <button type="submit">{isEn ? "Go" : "跳转"}</button>
-          <button type="button" aria-label={isEn ? "Close go to line" : "关闭跳转行"} onClick={() => setGoToLineOpen(false)}>
+          <button type="button" aria-label={isEn ? "Close go to line" : "关闭跳转行"} onClick={() => closeGoToLine(true)}>
             <X size={14} aria-hidden="true" />
           </button>
         </form>

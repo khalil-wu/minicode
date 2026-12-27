@@ -13,7 +13,7 @@ import type { PreviewLaunchProcessInfo } from "../protocol/events";
 import type { PreviewVerificationInfo } from "../stores/types";
 import { pushToast } from "../overlays/ToastContainer";
 import { workspaceRootsEqual } from "../lib/workspace-path";
-import { useFocusTrap } from "../hooks/useFocusTrap";
+import { hasActiveFocusTrap, isImeComposingEvent, useFocusTrap } from "../hooks/useFocusTrap";
 import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { usePanelVisible } from "../shell/panelVisibility";
 import { useCodeWorkbenchPage } from "../shell/workbench-page";
@@ -256,7 +256,8 @@ const PreviewServicesMenu = ({ scope, anchor, togglesFromAnchor, onClose, onDism
       onDismiss();
     };
     const escape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (event.key !== "Escape" || event.defaultPrevented || isImeComposingEvent(event)) return;
+      if (anchor && hasActiveFocusTrap()) return;
       const menu = menuRef.current;
       if (!menu) return;
       const activeElement = document.activeElement;
@@ -353,7 +354,7 @@ const PreviewServicesMenu = ({ scope, anchor, togglesFromAnchor, onClose, onDism
   };
   return <section ref={menuRef} role="dialog" aria-modal={!anchor || undefined} aria-label={tr("预览服务管理")} tabIndex={-1}
     className="mc-preview-services-menu" style={anchor ? position : { position: "relative" }}
-    onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose(); } }}>
+    onKeyDown={(event) => { if (event.key === "Escape" && !event.defaultPrevented && !isImeComposingEvent(event)) { event.preventDefault(); event.stopPropagation(); onClose(); } }}>
     <header><div><strong>{tr("预览服务")}</strong><span>{scope.workspace_root || tr("先打开项目工作区")}</span></div><button type="button" aria-label={tr("关闭服务菜单")} onClick={onClose}><X size={16} /></button></header>
     <div className="mc-preview-services-toolbar">
       <button type="button" disabled={!scoped || !connected || loading || Boolean(busy)} onClick={() => void reload()}><RefreshCw size={14} className={loading ? "mc-browser-spin" : undefined} />{tr("刷新服务")}</button>

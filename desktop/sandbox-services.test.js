@@ -1679,3 +1679,144 @@ app.whenReady().then(() => {
     { isEmpty: false, size: { width: 2, height: 3 } },
   ]);
 });
+
+test("frozenGuests WeakMap retains debugger while frozen, detaches on active, respects external ownership, and cleans up on error/detach/destroy", async () => {
+  const { createSandboxServices } = require("./sandbox-services");
+  const byPartition = new Map();
+  const session = {
+    fromPartition(partition) {
+      if (byPartition.has(partition)) return byPartition.get(partition);
+      const s = {
+        partition,
+        on() {},
+        removeListener() {},
+        protocol: { handle() {}, unhandle() {} },
+        webRequest: { onBeforeRequest() {} },
+        setPermissionRequestHandler() {},
+        setPermissionCheckHandler() {},
+        clearStorageData: async () => {},
+        clearCache: async () => {},
+      };
+      byPartition.set(partition, s);
+      return s;
+    },
+  };
+  const services = createSandboxServices({ session, ipcMain: { on() {} }, logger() {} });
+  const owner = new EventEmitter();
+  owner.id = 910;
+  owner.isDestroyed = () => false;
+  services.attachOwner(owner);
+
+  const makeGuest = (sandboxId, initId, instanceId, guestId, { initiallyAttached = false } = {}) => {
+    const viz = services.visualizations.prepare(owner.id, {
+      sandboxId, initId, scopeId: `scope-${initId}`, locale: "en-US",
+    });
+    const prefs = {};
+    owner.emit("will-attach-webview", { preventDefault() { assert.fail("unexpected preventDefault"); } }, prefs, {
+      src: viz.src, partition: viz.partition, instanceId,
+    });
+    const ops = [];
+    let attached = initiallyAttached;
+    let failNextCommand = null;
+    const dbg = Object.assign(new EventEmitter(), {
+      isAttached: () => attached,
+      attach(ver) {
+        assert.equal(attached, false, "must not attach twice");
+        attached = true;
+        ops.push({ op: "attach", ver });
+      },
+      detach() {
+        assert.equal(attached, true, "must not detach when not attached");
+        attached = false;
+        ops.push({ op: "detach" });
+        this.emit("detach", {}, "target closed");
+      },
+      async sendCommand(method, params) {
+        ops.push({ op: "send", method, params });
+        if (failNextCommand) {
+          const err = failNextCommand;
+          failNextCommand = null;
+          throw err;
+        }
+        return {};
+      },
+    });
+    const guest = Object.assign(new EventEmitter(), {
+      id: guestId,
+      viewInstanceId: instanceId,
+      session: prefs.session,
+      getURL: () => viz.src,
+      isDestroyed: () => false,
+      setWindowOpenHandler() {},
+      debugger: dbg,
+    });
+    owner.emit("did-attach-webview", {}, guest);
+    return {
+      viz,
+      guest,
+      dbg,
+      ops,
+      isAttached: () => attached,
+      setExternalAttached: (v) => { attached = v; },
+      failNext: (err) => { failNextCommand = err; },
+    };
+  };
+
+  // 1) Normal freeze keeps debugger attached across duplicate freezes; active detaches it.
+  const g1 = makeGuest("visualization-aaaa000000000001", "init-fg-1", 101, 1001);
+  assert.equal(g1.isAttached(), false);
+  assert.deepEqual(await services.visualizations.setGuestLifecycle(owner.id, g1.viz.id, "frozen"), { ok: true, state: "frozen" });
+  assert.equal(g1.isAttached(), true, "debugger must stay attached while frozen");
+  assert.deepEqual(await services.visualizations.setGuestLifecycle(owner.id, g1.viz.id, "frozen"), { ok: true, state: "frozen" });
+  assert.equal(g1.isAttached(), true);
+  assert.equal(g1.ops.filter(o => o.op === "attach").length, 1);
+
+  assert.deepEqual(await services.visualizations.setGuestLifecycle(owner.id, g1.viz.id, "active"), { ok: true, state: "active" });
+  assert.equal(g1.isAttached(), false, "debugger must detach on active");
+  assert.equal(g1.ops.filter(o => o.op === "detach").length, 1);
+
+  // 2) Second freeze/active cycle re-attaches and detaches cleanly.
+  assert.deepEqual(await services.visualizations.setGuestLifecycle(owner.id, g1.viz.id, "frozen"), { ok: true, state: "frozen" });
+  assert.equal(g1.isAttached(), true);
+  assert.equal(g1.ops.filter(o => o.op === "attach").length, 2);
+  assert.deepEqual(await services.visualizations.setGuestLifecycle(owner.id, g1.viz.id, "active"), { ok: true, state: "active" });
+  assert.equal(g1.isAttached(), false);
+  assert.equal(g1.ops.filter(o => o.op === "detach").length, 2);
+
+  // 3) Failed freeze detaches temporary lease in finally.
+  g1.failNext(new Error("freeze boom"));
+  const failedFreeze = await services.visualizations.setGuestLifecycle(owner.id, g1.viz.id, "frozen");
+  assert.equal(failedFreeze.ok, false);
+  assert.equal(failedFreeze.reason, "cdp_error");
+  assert.equal(g1.isAttached(), false, "failed initial freeze must detach temporary debugger lease");
+
+  // 4) Failed active while frozen keeps frozenGuests lease until a subsequent active succeeds.
+  assert.deepEqual(await services.visualizations.setGuestLifecycle(owner.id, g1.viz.id, "frozen"), { ok: true, state: "frozen" });
+  g1.failNext(new Error("active boom"));
+  const failedActive = await services.visualizations.setGuestLifecycle(owner.id, g1.viz.id, "active");
+  assert.equal(failedActive.ok, false);
+  assert.equal(g1.isAttached(), true, "failed active must retain frozen debugger lease");
+  assert.deepEqual(await services.visualizations.setGuestLifecycle(owner.id, g1.viz.id, "active"), { ok: true, state: "active" });
+  assert.equal(g1.isAttached(), false);
+
+  // 5) External debugger detach while frozen clears frozenGuests lease cleanly.
+  assert.deepEqual(await services.visualizations.setGuestLifecycle(owner.id, g1.viz.id, "frozen"), { ok: true, state: "frozen" });
+  g1.setExternalAttached(false);
+  g1.dbg.emit("detach", {}, "canceled_by_user");
+  const attachesBefore = g1.ops.filter(o => o.op === "attach").length;
+  const detachesBefore = g1.ops.filter(o => o.op === "detach").length;
+  assert.deepEqual(await services.visualizations.setGuestLifecycle(owner.id, g1.viz.id, "active"), { ok: true, state: "active" });
+  assert.equal(g1.ops.filter(o => o.op === "attach").length, attachesBefore + 1);
+  assert.equal(g1.ops.filter(o => o.op === "detach").length, detachesBefore + 1);
+  assert.equal(g1.isAttached(), false);
+
+  // 6) Pre-attached external debugger is never detached on active or destroy.
+  const g2 = makeGuest("visualization-aaaa000000000002", "init-fg-2", 102, 1002, { initiallyAttached: true });
+  assert.deepEqual(await services.visualizations.setGuestLifecycle(owner.id, g2.viz.id, "frozen"), { ok: true, state: "frozen" });
+  assert.equal(g2.ops.filter(o => o.op === "attach").length, 0);
+  assert.deepEqual(await services.visualizations.setGuestLifecycle(owner.id, g2.viz.id, "active"), { ok: true, state: "active" });
+  assert.equal(g2.isAttached(), true, "externally attached debugger must remain attached");
+  assert.equal(g2.ops.filter(o => o.op === "detach").length, 0);
+  g2.guest.emit("destroyed");
+  assert.equal(g2.isAttached(), true);
+});

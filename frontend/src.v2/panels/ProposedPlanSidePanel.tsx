@@ -8,6 +8,7 @@ import {
   usePlanSidePanels,
 } from "../lib/plan-side-panel";
 import { MarkdownRenderer } from "../chat/messages/MarkdownRenderer";
+import { isImeComposingEvent } from "../hooks/useFocusTrap";
 
 export function ProposedPlanSidePanel({
   planKey,
@@ -124,8 +125,9 @@ export function ProposedPlanSidePanel({
             value={entry.content}
             onChange={(event) => updatePlanSidePanelContent(entry.key, event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === "Escape") {
+              if (event.key === "Escape" && !event.defaultPrevented && !isImeComposingEvent(event)) {
                 event.preventDefault();
+                event.stopPropagation();
                 setEditing(false);
               }
             }}

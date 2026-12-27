@@ -71,5 +71,17 @@
   "周末计划": "Weekend plans",
   "按住 Fn 按钮以试用听写": "Hold the Fn button to try dictation",
   "用于语音聊天和听写": "Used for voice chat and dictation",
-  "选择你说话时使用的语言，或让 MiniCode 自动识别": "Choose the language you speak or let MiniCode detect it"
+  "选择你说话时使用的语言，或让 MiniCode 自动识别": "Choose the language you speak or let MiniCode detect it",
+  "语音设置": "voice settings",
+  "实时语音会话": "Realtime Voice",
+  "可在输入框中使用": "Available in composer",
+  "共享屏幕上下文": "Share screen context",
+  "允许实时语音会话在回复时读取当前页面上下文。": "Allow voice sessions to read active screen context when responding.",
+  "设置启动或切换实时语音聊天的快捷键。": "Shortcut to start or toggle realtime voice chat.",
+  "需要输入监控权限": "Input Monitoring permission required",
+  "当前状态：{status}。授予输入监控权限后，全局听写快捷键可在任意应用中触发。": "Status: {status}. Grant Input Monitoring so global dictation hotkeys work in every app.",
+  "授予权限": "Grant access",
+  "打开设置向导": "Open setup",
+  "输出扬声器": "Output speaker",
+  "选择用于语音播报与实时语音的输出设备。": "Choose the audio output device for voice playback."
 }

@@ -71,7 +71,7 @@ it("selects by keyboard, keeps the controlled value and exposes the actual faile
   expect(screen.getByRole("button", { name: "深色 代码主题" })).toBe(trigger);
   expect(document.activeElement).toBe(trigger);
   expect(logged).toHaveBeenCalledWith("Code theme selection failed", error);
-  expect(mocks.toast).toHaveBeenCalledWith("无法应用深色代码主题", "error");
+  expect(mocks.toast).toHaveBeenCalledWith("无法应用主题", "error");
 });
 
 it("W6FE2-17: loadCodeTheme safely falls back for single-variant themes instead of throwing TypeError", async () => {

@@ -7,6 +7,7 @@ import {
   type LspQueryStatus,
 } from "./file-viewer-extras";
 import "./FileViewerLspReferences.css";
+import { isImeComposingEvent } from "../hooks/useFocusTrap";
 
 function localizedStatusNotice(status: LspQueryStatus | undefined, warning: string | undefined, isEn: boolean): string {
   if (status === "unconfigured") {
@@ -134,7 +135,7 @@ export function FileViewerLspReferences({
 
   // ep owns Tab and vertical movement. fdHE handles the horizontal tab list.
   const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (event.defaultPrevented || event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.defaultPrevented || isImeComposingEvent(event) || event.altKey || event.ctrlKey || event.metaKey) return;
     if (event.key === "Escape") {
       event.stopPropagation();
       onClose();

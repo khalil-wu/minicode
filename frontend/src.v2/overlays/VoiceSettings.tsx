@@ -24,7 +24,7 @@ import "./VoiceSettings.css";
 const dictionaryPlaceholders = ["Jane Doe", "Acme Widget", "checkout-form.tsx", "useCartState"];
 
 export function VoiceSettings({ active = true, recordingId, onShowAllRecordings, searchTarget }: { active?: boolean; recordingId?: string | null; onShowAllRecordings?: () => void; searchTarget?: string }) {
-  const { t: tr, locale } = useI18n();
+  const { t: tr, locale, formatMessage } = useI18n();
   const { hostId, selectedHost, selectHost } = useSettingsHost(active);
   const windowHost = currentSettingsHost();
   const hostMismatch = hostId !== windowHost.id;
@@ -103,7 +103,7 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
     const failed = () => {
       if (playbackOwner.current !== owner) return;
       stopPlayback();
-      pushToast(locale === "en-US" ? "Couldn’t play this recording" : "无法播放此录音", "error");
+      pushToast(formatMessage({ id: "settings.voice.recording.playbackError" }), "error");
     };
     try {
       const bytes = await fetchDictationRecordingAudio(record.id, owner.controller.signal);
@@ -283,7 +283,7 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
         selectedHost={selectedHost}
         windowHost={windowHost}
         locale={locale}
-        sectionLabel={locale === "en-US" ? "voice settings" : "语音设置"}
+        sectionLabel={tr("语音设置")}
         onSelectHost={selectHost}
       />
     );
@@ -377,37 +377,35 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
         </SelectMenu>
       </div>
     </div></section>
-    <section className="settings-group" aria-label={locale === "en-US" ? "Voice chat" : "语音聊天"}>
-      <h3 className="settings-group-title">{locale === "en-US" ? "Voice chat" : "语音聊天"}</h3>
+    <section className="settings-group" aria-label={formatMessage({ id: "settings.general.realtimeVoice" })}>
+      <h3 className="settings-group-title">{formatMessage({ id: "settings.general.realtimeVoice" })}</h3>
       <div className="settings-card">
         {voiceAvailable ? (
           <div className="settings-row">
             <div className="settings-row-copy">
-              <div className="settings-row-title">{locale === "en-US" ? "Realtime Voice" : "实时语音会话"}</div>
+              <div className="settings-row-title">{tr("实时语音会话")}</div>
               <div className="settings-row-description">
                 {[realtime.model, realtime.version, realtime.transports.join(", ")].filter(Boolean).join(" · ")}
               </div>
             </div>
             <div className="settings-row-control">
-              <span className="settings-row-description">{locale === "en-US" ? "Available in composer" : "可在输入框中使用"}</span>
+              <span className="settings-row-description">{tr("可在输入框中使用")}</span>
             </div>
           </div>
         ) : (
           <div className="settings-row">
             <div className="settings-row-copy">
-              <div className="settings-row-title">{locale === "en-US" ? "Voice chat isn't available" : "语音聊天不可用"}</div>
-              <div className="settings-row-description">{locale === "en-US" ? "Your account or workspace does not have access to voice chat" : "你的账户或工作空间无法使用语音聊天"}</div>
+              <div className="settings-row-title">{formatMessage({ id: "settings.general.realtimeVoice.unavailable.label" })}</div>
+              <div className="settings-row-description">{formatMessage({ id: "settings.general.realtimeVoice.unavailable.description" })}</div>
             </div>
           </div>
         )}
         {voiceAvailable && isDesktop() && (
           <div className="settings-row" data-voice-screen-context="true">
             <div className="settings-row-copy">
-              <div className="settings-row-title">{locale === "en-US" ? "Share screen context" : "共享屏幕上下文"}</div>
+              <div className="settings-row-title">{tr("共享屏幕上下文")}</div>
               <div className="settings-row-description">
-                {locale === "en-US"
-                  ? "Allow voice sessions to read active screen context when responding."
-                  : "允许实时语音会话在回复时读取当前页面上下文。"}
+                {tr("允许实时语音会话在回复时读取当前页面上下文。")}
               </div>
             </div>
             <div className="settings-row-control">
@@ -415,7 +413,7 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
                 type="button"
                 className="settings-toggle"
                 role="switch"
-                aria-label={locale === "en-US" ? "Share screen context" : "共享屏幕上下文"}
+                aria-label={tr("共享屏幕上下文")}
                 aria-checked={screenContextEnabled}
                 data-active={screenContextEnabled}
                 disabled={!active || savingScreenContext}
@@ -439,15 +437,15 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
         )}
         {voiceAvailable && <div className="settings-row" data-voice-realtime-hotkey="true">
           <div className="settings-row-copy">
-            <div className="settings-row-title">{locale === "en-US" ? "Realtime voice hotkey" : "实时语音快捷键"}</div>
-            <div className="settings-row-description">{locale === "en-US" ? "Shortcut to start or toggle realtime voice chat." : "设置启动或切换实时语音聊天的快捷键。"}</div>
+            <div className="settings-row-title">{formatMessage({ id: "settings.general.realtimeVoiceHotkey.label" })}</div>
+            <div className="settings-row-description">{tr("设置启动或切换实时语音聊天的快捷键。")}</div>
           </div>
           <div className="settings-row-control" style={{ display: "flex", alignItems: "center", gap: 6 }}>
             <input
               type="text"
               readOnly
               data-testid="voice-realtime-hotkey-input"
-              aria-label={locale === "en-US" ? "Realtime voice hotkey" : "实时语音快捷键"}
+              aria-label={formatMessage({ id: "settings.general.realtimeVoiceHotkey.label" })}
               className="voice-shortcut-capture-input"
               value={capturingRealtimeHotkey ? tr("按下快捷键") : (settings.voiceRealtimeHotkey || tr("未分配"))}
               disabled={!active}
@@ -519,11 +517,9 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
         <div className="voice-realtime-card" data-testid="voice-input-monitoring-card" role="status">
           <Info size={16} aria-hidden="true" />
           <div className="voice-realtime-copy" style={{ flex: 1 }}>
-            <div className="settings-row-title">{locale === "en-US" ? "Input Monitoring permission required" : "需要输入监控权限"}</div>
+            <div className="settings-row-title">{tr("需要输入监控权限")}</div>
             <div className="settings-row-description">
-              {locale === "en-US"
-                ? `Status: ${dictationSetup.inputMonitoring}. Grant Input Monitoring so global dictation hotkeys work in every app.`
-                : `当前状态：${dictationSetup.inputMonitoring}。授予输入监控权限后，全局听写快捷键可在任意应用中触发。`}
+              {tr("当前状态：{status}。授予输入监控权限后，全局听写快捷键可在任意应用中触发。", { status: dictationSetup.inputMonitoring })}
             </div>
           </div>
           <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
@@ -534,7 +530,7 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
               disabled={!active || requestingInputMonitoring}
               onClick={() => void requestInputMonitoringPermission()}
             >
-              {locale === "en-US" ? "Grant access" : "授予权限"}
+              {tr("授予权限")}
             </button>
             <button
               type="button"
@@ -543,22 +539,22 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
               disabled={!active}
               onClick={() => void desktop()?.dictation?.openSetup().catch(reason => pushToast(reason instanceof Error ? reason.message : String(reason), "error"))}
             >
-              {locale === "en-US" ? "Open setup" : "打开设置向导"}
+              {tr("打开设置向导")}
             </button>
           </div>
         </div>
       )}
       <div className="settings-row">
         <div className="settings-row-copy">
-          <div className="settings-row-title">{locale === "en-US" ? "Always show live transcription" : "始终显示实时转写文本"}</div>
-          <div className="settings-row-description">{locale === "en-US" ? "Show the transcript from the start of dictation" : "从头显示听写的转录文本"}</div>
+          <div className="settings-row-title">{formatMessage({ id: "settings.voice.alwaysShowLiveTranscription.label" })}</div>
+          <div className="settings-row-description">{formatMessage({ id: "settings.voice.alwaysShowLiveTranscription.help" })}</div>
         </div>
         <div className="settings-row-control">
           <button
             type="button"
             className="settings-toggle"
             role="switch"
-            aria-label={locale === "en-US" ? "Always show live transcription" : "始终显示实时转写文本"}
+            aria-label={formatMessage({ id: "settings.voice.alwaysShowLiveTranscription.toggleLabel" })}
             aria-checked={settings.voiceAlwaysLiveTranscribe}
             data-active={settings.voiceAlwaysLiveTranscribe}
             data-testid="voice-always-live-transcribe-toggle"
@@ -571,15 +567,15 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
       </div>
       <div className="settings-row">
         <div className="settings-row-copy">
-          <div className="settings-row-title">{locale === "en-US" ? "Lower other app audio" : "降低其他应用的音量"}</div>
-          <div className="settings-row-description">{locale === "en-US" ? "Lower the volume of other apps while dictating" : "语音输入时，自动调低其他应用的音量"}</div>
+          <div className="settings-row-title">{formatMessage({ id: "settings.voice.dictationPlaybackDucking.label" })}</div>
+          <div className="settings-row-description">{formatMessage({ id: "settings.voice.dictationPlaybackDucking.description" })}</div>
         </div>
         <div className="settings-row-control">
           <button
             type="button"
             className="settings-toggle"
             role="switch"
-            aria-label={locale === "en-US" ? "Lower other app audio" : "降低其他应用的音量"}
+            aria-label={formatMessage({ id: "settings.voice.dictationPlaybackDucking.label" })}
             aria-checked={playbackDuckingEnabled}
             data-active={playbackDuckingEnabled}
             data-testid="voice-playback-ducking-toggle"
@@ -592,14 +588,14 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
       </div>
       <div className="settings-row">
         <div className="settings-row-copy">
-          <div className="settings-row-title">{locale === "en-US" ? "Play start and stop sounds" : "开始和停止时播放提示音"}</div>
+          <div className="settings-row-title">{formatMessage({ id: "settings.voice.dictation.startStopSounds" })}</div>
         </div>
         <div className="settings-row-control">
           <button
             type="button"
             className="settings-toggle"
             role="switch"
-            aria-label={locale === "en-US" ? "Toggle dictation sounds" : "开启或关闭听写提示音"}
+            aria-label={formatMessage({ id: "settings.voice.dictationSounds.toggleLabel" })}
             aria-checked={dictationChimesEnabled}
             data-active={dictationChimesEnabled}
             data-testid="voice-dictation-chimes-toggle"
@@ -614,7 +610,7 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
     <section className="settings-group">
       <div className="settings-section-heading">
         <h2 ref={historyHeading} tabIndex={-1} className="settings-section-title voice-history-title">{tr("最近录音")}</h2>
-        <p className="settings-section-description">{history.length === 0 ? (locale === "en-US" ? "No recordings yet" : "暂无录音") : tr("此设备上最近的 20 条录音")}</p>
+        <p className="settings-section-description">{history.length === 0 ? formatMessage({ id: "settings.voice.dictation.noRecordings" }) : tr("此设备上最近的 20 条录音")}</p>
       </div>
       <div className="settings-card">
         {historyError && <div className="voice-settings-observation"><p role="alert">{historyError}</p><button type="button" className="settings-action-button" onClick={changed}>{tr("重试")}</button></div>}
@@ -624,7 +620,7 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
             {record.error && <p className="voice-recording-error">{record.error}</p>}</div>
           <div className="voice-history-actions">
             <button type="button" className="settings-icon-button" aria-pressed={playback?.id === record.id} aria-busy={playback?.id === record.id && playback.loading}
-              aria-label={locale === "en-US" ? `${playback?.id === record.id ? "Stop playing" : "Play"} recording from ${recordingTimestamp(record)}` : `${playback?.id === record.id ? "停止播放" : "播放"} ${recordingTimestamp(record)} 的录音`}
+              aria-label={formatMessage({ id: "settings.voice.recording.playback" }, { active: String(playback?.id === record.id), timestamp: recordingTimestamp(record) })}
               disabled={!active} onClick={() => void playRecording(record)}>{playback?.id === record.id ? <Square size={16} /> : <Play size={16} />}</button>
             {record.text && <button type="button" className="settings-icon-button" aria-label={tr("复制听写文本")} title={tr("复制听写文本")} disabled={busy !== null} onClick={() => void runAction(record, "copy")}><Copy size={16} /></button>}
             {!record.text && settings.speechEnabled && service?.can_attempt && <button type="button" className="settings-action-button" aria-label={tr("重新转录")} aria-busy={busy === record.id} disabled={busy !== null} onClick={() => void runAction(record, "retry")}>{busy === record.id && <span className="settings-refresh-spinner" role="status" aria-label={tr("正在处理录音")}><SettingsSourceIcon icon="spinner" size={12} /></span>}{tr("重试")}</button>}
@@ -634,7 +630,7 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
         {recordingId && <div className="voice-history-show-all"><button type="button" className="settings-action-button" disabled={!active} onClick={event => {
           historyHeading.current?.focus({ preventScroll: event.detail > 0 });
           onShowAllRecordings?.();
-        }}>{locale === "en-US" ? "Show all recordings" : "显示所有录音"}</button></div>}
+        }}>{formatMessage({ id: "settings.voice.allRecordings" })}</button></div>}
       </div>
     </section>
     <section className="settings-group"><div className="settings-card">
@@ -653,16 +649,16 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
     <section className="settings-group"><h3 className="settings-group-title">{tr("音频")}</h3><div className="settings-card">
       <div className="settings-row">
         <div className="settings-row-copy">
-          <div className="settings-row-title">{locale === "en-US" ? "Output speaker" : "输出扬声器"}</div>
+          <div className="settings-row-title">{tr("输出扬声器")}</div>
           <div className="settings-row-description">
             {speakerStatus
               ? <span role="status">{speakerStatus}</span>
-              : (locale === "en-US" ? "Choose the audio output device for voice playback." : "选择用于语音播报与实时语音的输出设备。")}
+              : tr("选择用于语音播报与实时语音的输出设备。")}
           </div>
         </div>
         <div className="settings-row-control voice-settings-device">
           <SelectMenu
-            ariaLabel={locale === "en-US" ? "Output speaker" : "输出扬声器"}
+            ariaLabel={tr("输出扬声器")}
             className="settings-select"
             popoverClassName="voice-settings-device-popover"
             align="end"
@@ -678,7 +674,7 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
             {speakerOptions.length > 0 && <hr />}
             {speakerOptions.map((device, index) => (
               <option key={device.deviceId} value={device.deviceId}>
-                {device.label || (locale === "en-US" ? `Speaker ${index + 1}` : `扬声器 ${index + 1}`)}
+                {device.label || formatMessage({ id: "settings.voice.audioDevices.unnamed" }, { kind: "audiooutput", number: index + 1 })}
               </option>
             ))}
           </SelectMenu>

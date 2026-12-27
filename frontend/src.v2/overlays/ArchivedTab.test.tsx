@@ -276,20 +276,22 @@ it("requires confirmation for single, project and global archive deletion", asyn
   expect(deleteCommand).not.toHaveBeenCalled();
 });
 
-it("deletes the full confirmed project independently of text filtering and stops on a rejected delete", async () => {
+it("deletes the full confirmed project independently of text filtering and continues past a rejected delete", async () => {
   useAppStore.setState(state => ({ conversations: [...state.conversations,
     { id: "archive-A2", title: "Other alpha chat", archived: true, workspaceRoot: "C:/alpha", updatedAt: "2026-10-03" },
     { id: "detached", title: "Detached chat", archived: true, projectId: "", workspaceRoot: "C:/alpha", updatedAt: "2026-10-03" },
   ] }));
   confirm.mockResolvedValueOnce(true);
-  deleteCommand.mockResolvedValueOnce(false);
+  deleteCommand.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
   render(<ArchivedTab />);
   fireEvent.change(screen.getByLabelText("搜索已归档的聊天"), { target: { value: "Other alpha" } });
   fireEvent.click(within(screen.getByRole("region", { name: "alpha" })).getByRole("button", { name: "项目操作" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "删除项目中的全部聊天" }));
-  await waitFor(() => expect(deleteCommand).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(deleteCommand).toHaveBeenCalledTimes(2));
   expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ message: "此操作将永久删除所选电脑上此项目中的 2 个已归档的本地聊天及其附带的所有侧边聊天" }));
-  expect(deleteCommand).toHaveBeenCalledWith({ type: "conversation.delete", conversation_id: "archive-A", cleanup_worktree: false, require_archived: true });
+  expect(deleteCommand).toHaveBeenNthCalledWith(1, { type: "conversation.delete", conversation_id: "archive-A", cleanup_worktree: false, require_archived: true });
+  expect(deleteCommand).toHaveBeenNthCalledWith(2, { type: "conversation.delete", conversation_id: "archive-A2", cleanup_worktree: false, require_archived: true });
+  expect(toast).toHaveBeenCalledWith("无法删除已归档聊天", "error");
   expect(useAppStore.getState().conversations).toHaveLength(4);
 });
 
@@ -637,7 +639,7 @@ it("uses upstream archivedChats untitled and bulk-delete partial failure copy in
     ],
   });
   confirm.mockResolvedValue(true);
-  deleteCommand.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+  deleteCommand.mockResolvedValueOnce(true).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
   const view = render(<ArchivedTab />);
   expect(screen.getByText("无标题聊天")).toBeTruthy();
   expect(screen.getByRole("button", { name: "预览已归档聊天：无标题聊天" })).toBeTruthy();
@@ -645,12 +647,12 @@ it("uses upstream archivedChats untitled and bulk-delete partial failure copy in
   expect(screen.getByRole("button", { name: "删除 无标题聊天" })).toBeTruthy();
 
   fireEvent.click(screen.getByRole("button", { name: "全部删除" }));
-  await waitFor(() => expect(toast).toHaveBeenCalledWith("已删除 1 个聊天，共 3 个", "error"));
-  expect(deleteCommand).toHaveBeenCalledTimes(2);
+  await waitFor(() => expect(toast).toHaveBeenCalledWith("已删除 2 个聊天，共 3 个", "error"));
+  expect(deleteCommand).toHaveBeenCalledTimes(3);
 
   toast.mockClear();
   deleteCommand.mockReset();
-  deleteCommand.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+  deleteCommand.mockResolvedValueOnce(true).mockResolvedValueOnce(false).mockResolvedValueOnce(false);
   view.rerender(<LanguageProvider locale="en-US"><ArchivedTab /></LanguageProvider>);
   expect(screen.getByText("Untitled chat")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Preview archived chat: Untitled chat" })).toBeTruthy();
@@ -659,7 +661,7 @@ it("uses upstream archivedChats untitled and bulk-delete partial failure copy in
 
   fireEvent.click(screen.getByRole("button", { name: "Delete all" }));
   await waitFor(() => expect(toast).toHaveBeenCalledWith("Deleted 1 of 3 chats", "error"));
-  expect(deleteCommand).toHaveBeenCalledTimes(2);
+  expect(deleteCommand).toHaveBeenCalledTimes(3);
 
   toast.mockClear();
   deleteCommand.mockReset();
@@ -673,7 +675,7 @@ it("uses upstream archivedChats untitled and bulk-delete partial failure copy in
   deleteCommand.mockResolvedValue(false);
   fireEvent.click(screen.getByRole("button", { name: "Delete all" }));
   await waitFor(() => expect(toast).toHaveBeenCalledWith("Failed to delete archived chats", "error"));
-  expect(deleteCommand).toHaveBeenCalledTimes(1);
+  expect(deleteCommand).toHaveBeenCalledTimes(3);
 
   toast.mockClear();
   deleteCommand.mockReset();
@@ -681,5 +683,5 @@ it("uses upstream archivedChats untitled and bulk-delete partial failure copy in
   view.rerender(<LanguageProvider locale="zh-CN"><ArchivedTab /></LanguageProvider>);
   fireEvent.click(screen.getByRole("button", { name: "全部删除" }));
   await waitFor(() => expect(toast).toHaveBeenCalledWith("无法删除已归档聊天", "error"));
-  expect(deleteCommand).toHaveBeenCalledTimes(1);
+  expect(deleteCommand).toHaveBeenCalledTimes(3);
 });

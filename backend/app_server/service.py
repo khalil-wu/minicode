@@ -3692,6 +3692,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._command_executions: dict[str, dict[str, Any]] = {}
         self._command_finalize_locks: dict[str, asyncio.Lock] = {}
         self._active_turns: dict[tuple[str, str], ActiveTurn] = {}
+        # Per-thread terminal turn tracking & pending interrupt waiters
+        # (codex-rs thread_state.rs:128-131, 258-262; turn_processor.rs:1478-1522).
+        self._last_terminal_turn_id: dict[str, str] = {}
+        self._pending_interrupts: dict[str, list[tuple[str, asyncio.Future[None]]]] = {}
         # Loaded thread ID -> delay captured by its listener, in seconds.
         self._loaded_threads: dict[str, int] = {}
         self._idle_unloads: dict[str, asyncio.Task[None]] = {}
@@ -6823,6 +6827,37 @@ class AppServerService(AppServerExtendedHandlersMixin):
         shared_ids = set(_THREAD_COORDINATOR.active_turn_ids_for(self._store_id(), thread_id))
         return tuple(sorted(local_ids | shared_ids))
 
+    def _remove_pending_interrupt(self, thread_id: str, waiter: asyncio.Future[None]) -> None:
+        pending = self._pending_interrupts.get(thread_id)
+        if not pending:
+            return
+        remaining = [entry for entry in pending if entry[1] is not waiter]
+        if remaining:
+            self._pending_interrupts[thread_id] = remaining
+        else:
+            self._pending_interrupts.pop(thread_id, None)
+
+    def _record_terminal_turn(self, thread_id: str, turn_id: str) -> None:
+        """Record terminal turn id and wake pending turn/interrupt waiters for that turn.
+
+        Mirrors codex-rs thread_state.rs:128-131, 258-262 and
+        bespoke_event_handling.rs:1637-1649.
+        """
+        tid = str(thread_id or "").strip()
+        if tid and turn_id:
+            self._last_terminal_turn_id[tid] = turn_id
+        pending = self._pending_interrupts.pop(tid, None)
+        if pending:
+            remaining: list[tuple[str, asyncio.Future[None]]] = []
+            for pending_turn_id, waiter in pending:
+                if pending_turn_id == turn_id:
+                    if not waiter.done():
+                        waiter.set_result(None)
+                else:
+                    remaining.append((pending_turn_id, waiter))
+            if remaining:
+                self._pending_interrupts[tid] = remaining
+
     def _release_registered_turn(self, active: ActiveTurn) -> None:
         """Release the finished owner before a client can act on turn/completed."""
         key = (active.thread_id, active.turn_id)
@@ -6832,6 +6867,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if not _THREAD_COORDINATOR.unregister_turn(self._store_id(), *key, owner=active):
             return
         self._active_turns.pop(key)
+        self._record_terminal_turn(active.thread_id, active.turn_id)
         self._schedule_idle_unload(active.thread_id)
         # Keep the runner owned during delivery without blocking the next turn.
         if active.task is not None and active.task not in self._spawned_tasks:
@@ -8136,10 +8172,36 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
         has_project_filter = "projectId" in params
         raw_project_id = params.get("projectId")
+        project_filter_values: set[str] | None = None
         if has_project_filter and raw_project_id is not None:
-            if not isinstance(raw_project_id, str) or not raw_project_id.strip():
+            if not isinstance(raw_project_id, str):
                 raise JsonRpcError(INVALID_PARAMS, "projectId must be a non-empty string or null")
+            if not raw_project_id.strip():
+                raise JsonRpcError(INVALID_PARAMS, "projectId must not be empty")
             project_filter = raw_project_id.strip()
+            # codex-rs thread_processor.rs:2801-2816: validate projectId existence.
+            try:
+                resolved_pid, resolved_proj, _, _ = await to_thread_cancel_safe(
+                    self._find_project_by_id,
+                    project_filter,
+                )
+            except JsonRpcError as exc:
+                if exc.code == INVALID_PARAMS:
+                    raise JsonRpcError(
+                        INVALID_PARAMS,
+                        f"project not found: {project_filter}",
+                    ) from exc
+                raise
+            except Exception as exc:
+                raise JsonRpcError(
+                    INTERNAL_ERROR,
+                    f"failed to read project: {exc}",
+                ) from exc
+            project_filter_values = {
+                v
+                for v in (project_filter, resolved_pid, getattr(resolved_proj, "path", None))
+                if isinstance(v, str) and v
+            }
         else:
             project_filter = None
 
@@ -8494,7 +8556,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     if project_filter is None:
                         if row_project is not None:
                             continue
-                    elif row_project != project_filter:
+                    elif row_project not in (project_filter_values or {project_filter}):
                         continue
                 if cwd_filter is not None:
                     row_cwd = str(getattr(row, "execution_cwd", "") or getattr(row, "workspace_root", "") or "")
@@ -10977,13 +11039,13 @@ class AppServerService(AppServerExtendedHandlersMixin):
             resolve_model_override_params(params, cwd=turn_cwd)
         except ValueError as exc:
             msg = str(exc)
-            # turn_processor.rs:562-571 returns invalid_request with exact message for empty toolOutput.name.
+            # turn_processor.rs:562-571 returns invalid_request with exact messages for toolOutput.
             if msg == "toolOutput.name must be a non-empty string":
                 raise JsonRpcError(INVALID_REQUEST, "`toolOutput.name` must not be empty") from exc
             if (
                 "Remote image URLs" in msg
                 or "cannot both be set" in msg
-                or "cannot be combined with non-empty input" in msg
+                or "cannot be combined with nonempty `input`" in msg
             ):
                 raise JsonRpcError(INVALID_REQUEST, msg) from exc
             raise JsonRpcError(INVALID_PARAMS, msg) from exc
@@ -11000,14 +11062,31 @@ class AppServerService(AppServerExtendedHandlersMixin):
             # Codex start_or_steer_turn parity (turn_processor.rs:687-738):
             # When the thread already has a steerable active turn, turn/start steers it
             # rather than rejecting with "Thread already has an active turn".
-            can_steer = (
+            steerable_active = (
                 existing_active.accepting_steer
                 and not existing_active.finalizing
                 and not existing_active.cancel_event.is_set()
                 and not existing_active.turn_input_queue.sealed
+            )
+            schema_matches = (
+                output_schema is None
+                or (
+                    existing_active.output_schema is not None
+                    and json.dumps(output_schema, sort_keys=True, ensure_ascii=False)
+                    == json.dumps(existing_active.output_schema, sort_keys=True, ensure_ascii=False)
+                )
+            )
+            if steerable_active and tool_output_spec is None and has_non_empty_input and not schema_matches:
+                # core/src/session/turn_input.rs:1003-1006 -> turn_processor.rs:730-738.
+                raise JsonRpcError(
+                    INTERNAL_ERROR,
+                    "failed to submit turn input: ActiveTurnOutputSchemaMismatch",
+                )
+            can_steer = (
+                steerable_active
                 and tool_output_spec is None
                 and has_non_empty_input
-                and (output_schema is None or output_schema == existing_active.output_schema)
+                and schema_matches
             )
             if can_steer:
                 client_msg_id = str(params.get("clientUserMessageId") or "").strip()
@@ -11172,6 +11251,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 cwd=active.cwd or self.default_workspace,
             )
             self._validate_turn_input_size(params.get("input"), steer_text)
+            steer_output_schema = validate_and_normalize_output_schema(params.get("outputSchema"))
             steer_settings = validate_turn_settings_fields(params)
             if isinstance(params.get("collaborationMode"), Mapping):
                 normalize_collaboration_mode(params["collaborationMode"])
@@ -11182,6 +11262,13 @@ class AppServerService(AppServerExtendedHandlersMixin):
             raise JsonRpcError(INVALID_PARAMS, msg) from exc
         if not steer_text.strip() and not steer_attachments and not steer_skills:
             raise JsonRpcError(INVALID_REQUEST, "input must not be empty")
+        if steer_output_schema is not None and (
+            active.output_schema is None
+            or json.dumps(steer_output_schema, sort_keys=True, ensure_ascii=False)
+            != json.dumps(active.output_schema, sort_keys=True, ensure_ascii=False)
+        ):
+            # codex-rs core/src/session/turn_input.rs:1003-1006 -> turn_processor.rs:1193-1197.
+            raise JsonRpcError(INVALID_REQUEST, "active turn uses a different output schema")
         client_msg_id = str(params.get("clientUserMessageId") or "").strip()
         cmd_data: dict[str, Any] = {
             "content": steer_text,
@@ -11215,10 +11302,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if not tid:
             raise JsonRpcError(INVALID_PARAMS, "threadId is required")
         turn_id = str(params.get("turnId") or "")
+        is_startup_interrupt = not turn_id
         turns = self._all_active_turns_for(tid)
-        # turn_processor.rs:1475–1496. Validate the target before cancelling
+        # turn_processor.rs:1475–1523. Validate the target before cancelling
         # any pending dispatch. An empty id still requests a startup interrupt.
-        if turn_id:
+        if not is_startup_interrupt:
             targets = [active for active in turns if active.turn_id == turn_id]
             if not targets:
                 if turns:
@@ -11226,13 +11314,39 @@ class AppServerService(AppServerExtendedHandlersMixin):
                         f"expected active turn id {turn_id} but found {turns[0].turn_id}")
                 if tid not in self._loaded_threads and _session in self._sessions:
                     raise JsonRpcError(INVALID_REQUEST, f"thread not found: {tid}")
+                if self._last_terminal_turn_id.get(tid) == turn_id or not turns:
+                    raise JsonRpcError(INVALID_REQUEST, "no active turn to interrupt")
+            # Race guard (turn_processor.rs:1488-1491): a target still in the
+            # lookup snapshot may already have transitioned to terminal.
+            if all(
+                active.completed_event.is_set()
+                or (active.task is not None and active.task.done())
+                or self._last_terminal_turn_id.get(tid) == active.turn_id
+                for active in targets
+            ):
                 raise JsonRpcError(INVALID_REQUEST, "no active turn to interrupt")
             turns = targets
         elif not turns and tid not in self._loaded_threads and _session in self._sessions:
             # turn_processor.rs:1473 calls load_thread before checking is_startup_interrupt.
             raise JsonRpcError(INVALID_REQUEST, f"thread not found: {tid}")
+
+        waiter: asyncio.Future[None] | None = None
+        if not is_startup_interrupt:
+            waiter = asyncio.get_running_loop().create_future()
+            self._pending_interrupts.setdefault(tid, []).append((turn_id, waiter))
         self._cancel_post_turn_dispatch(tid)
-        await self._interrupt_active_turns(turns, reason="user_interrupted")
+        try:
+            await self._interrupt_active_turns(turns, reason="user_interrupted")
+        except Exception as exc:
+            if waiter is not None:
+                self._remove_pending_interrupt(tid, waiter)
+            if isinstance(exc, JsonRpcError):
+                raise
+            interrupt_target = "startup" if is_startup_interrupt else "turn"
+            raise JsonRpcError(INTERNAL_ERROR, f"failed to interrupt {interrupt_target}: {exc}") from exc
+        finally:
+            if waiter is not None:
+                self._remove_pending_interrupt(tid, waiter)
         return {}
 
     @staticmethod

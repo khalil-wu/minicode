@@ -10,6 +10,7 @@ import { listWorkspaceTree, type WorkspaceTreeNode } from "../protocol/workspace
 import { workspaceHasConversation, workspaceRequestOwner, type WorkspaceRequestOwner } from "../protocol/workspace-owner";
 import { joinWorkspacePath, nodesFromEntries, sortNodes } from "../shell/fileTreeHelpers";
 import { usePanelVisible } from "../shell/panelVisibility";
+import { isImeComposingEvent } from "../hooks/useFocusTrap";
 
 export type BreadcrumbSymbol = { name: string; line: number; column: number; kind?: number; depth?: number };
 
@@ -407,7 +408,7 @@ export function EditorBreadcrumbs({ path, displayPath, workspaceRoot, owner, int
               const next = event.key === "ArrowRight" ? Math.min(index + 1, buttons.length - 1) : event.key === "ArrowLeft" ? Math.max(index - 1, 0) : event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : -1;
               if (next >= 0) { event.preventDefault(); buttons[next]?.focus(); buttons[next]?.scrollIntoView({ inline: "nearest", block: "nearest" }); }
               else if (event.key === "ArrowDown" || event.key === "Enter" || event.key === " ") { event.preventDefault(); returnFocusRef.current = event.currentTarget; open(item, event.currentTarget); }
-              else if (event.key === "Escape" && currentPicker) { event.preventDefault(); close(true); }
+              else if (event.key === "Escape" && currentPicker && !event.defaultPrevented && !isImeComposingEvent(event)) { event.preventDefault(); event.stopPropagation(); close(true); }
             }}>{index === breadcrumbs.length - 1 && <span className="mc-editor-breadcrumb-file-icon" style={{ color: fileGlyphColor(path) }} aria-hidden="true">{fileIcon(path, { size: 16, code: isCode })}</span>}<span>{item.name}</span></button> : <span className="overflow-hidden text-ellipsis whitespace-nowrap">{item.name}</span>}
         </li>)}
         {symbols && symbols.length > 0 && symbols.map((sym, symIndex) => {
@@ -457,8 +458,9 @@ export function EditorBreadcrumbs({ path, displayPath, workspaceRoot, owner, int
                   event.preventDefault();
                   returnFocusRef.current = event.currentTarget;
                   openSymbolPicker(sym, event.currentTarget);
-                } else if (event.key === "Escape" && currentSymbolPicker) {
+                } else if (event.key === "Escape" && currentSymbolPicker && !event.defaultPrevented && !isImeComposingEvent(event)) {
                   event.preventDefault();
+                  event.stopPropagation();
                   closeSymbolPicker(true);
                 }
               }}
@@ -474,7 +476,7 @@ export function EditorBreadcrumbs({ path, displayPath, workspaceRoot, owner, int
     {currentPicker && createPortal(<div ref={popupRef} tabIndex={-1} className="mc-editor-breadcrumb-picker mc-editor-portal-scope" id={popupId}
       style={{ left: placement.left, top: placement.top, width: placement.width }}
       onKeyDown={(event) => {
-        if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(true); return; }
+        if (event.key === "Escape" && !event.defaultPrevented && !isImeComposingEvent(event)) { event.preventDefault(); event.stopPropagation(); close(true); return; }
         const index = rows.findIndex((row) => row.node.path === focusedPath);
         const next = event.key === "ArrowDown" ? Math.min(index + 1, rows.length - 1) : event.key === "ArrowUp" ? Math.max(index - 1, 0) : event.key === "Home" ? 0 : event.key === "End" ? rows.length - 1 : -1;
         if (next >= 0 && rows[next]) { event.preventDefault(); focusRow(rows[next].node.path); return; }
@@ -513,7 +515,7 @@ export function EditorBreadcrumbs({ path, displayPath, workspaceRoot, owner, int
         id={symbolPopupId}
         style={{ left: symbolPlacement.left, top: symbolPlacement.top, width: symbolPlacement.width }}
         onKeyDown={(event) => {
-          if (event.key === "Escape") {
+          if (event.key === "Escape" && !event.defaultPrevented && !isImeComposingEvent(event)) {
             event.preventDefault();
             event.stopPropagation();
             closeSymbolPicker(true);

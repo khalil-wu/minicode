@@ -55,9 +55,9 @@
 .mc-diff-file-loading { padding: 16px 12px; color: var(--text-muted); font-size: var(--text-sm); }
 .mc-diff-git-layout { position: relative; height: 100%; min-height: 0; }
 .mc-diff-git-sections { padding-bottom: 64px; }
-/* webview.asar v26.1218.51550: 414607.fecd302754.js@169953 (aC: shadow-lg ring-[0.5px] ring-border); a22ebfba2edf.css@6165/@723163/@728345/@732996, c1686baad7bb.css@38115/@741971/@747153/@751804. */
-.mc-diff-git-actions { position: absolute; z-index: 30; bottom: 20px; left: 50%; transform: translateX(-50%); display: flex; gap: 8px; align-items: center;
-  max-width: calc(100% - 16px); padding: 4px; border: 0; border-radius: 999px; background: var(--codex-surface-elevated-secondary, var(--surface-raised)); box-shadow: 0 0 0 0.5px var(--codex-border-default), var(--codex-shadow-lg); }
+/* webview.asar v26.1218.51550: 414607.fecd302754.js@169953 (aC: flex items-center justify-center gap-2 rounded-full bg-surface-elevated-secondary px-2 py-1 shadow-lg ring-[0.5px] ring-border); a22ebfba2edf.css@6165/@723163/@728345/@732996, c1686baad7bb.css@38115/@741971/@747153/@751804. */
+.mc-diff-git-actions { position: absolute; z-index: 30; bottom: 20px; left: 50%; transform: translateX(-50%); display: flex; gap: 8px; align-items: center; justify-content: center;
+  max-width: calc(100% - 16px); padding: 4px 8px; border: 0; border-radius: 999px; background: var(--codex-surface-elevated-secondary, var(--surface-raised)); box-shadow: 0 0 0 0.5px var(--codex-border-default), var(--codex-shadow-lg); }
 .mc-diff-git-layout[data-expanded="true"] .mc-diff-git-actions { z-index: 40; bottom: min(calc(var(--right-panel-composer-overlay-height, 0px) + 8px), calc(100% - 48px)); }
 .mc-diff-git-layout[data-expanded="true"] .mc-diff-git-sections { padding-bottom: calc(var(--right-panel-composer-overlay-height, 0px) + 68px); }
 .mc-diff-git-actions > button { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 5px 8px; border: 0; border-radius: 999px;

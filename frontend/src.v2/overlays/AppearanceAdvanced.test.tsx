@@ -137,9 +137,9 @@ it("waits for advanced platform reset and preserves committed values and the rea
     await waitFor(() => expect(reset).toHaveProperty("disabled", false));
     expect(within(screen.getByRole("radiogroup", { name: "Dock 图标" })).getByRole("radio", { name: "使用 MiniCode 系统 Dock 图标" })).toHaveProperty("checked", true);
     expect(screen.getByRole("switch", { name: "字体平滑" }).getAttribute("aria-checked")).toBe("false");
-    expect(screen.getByRole("alert").textContent).toBe("部分外观设置未能恢复（平台外观选项未保存），请重试。");
+    expect(screen.getByRole("alert").textContent).toBe("部分外观设置无法重置。请重试。");
     expect(pushToast).toHaveBeenCalledTimes(1);
-    expect(pushToast).toHaveBeenCalledWith("部分外观设置未能恢复（平台外观选项未保存），请重试。", "error");
+    expect(pushToast).toHaveBeenCalledWith("部分外观设置无法重置。请重试。", "error");
     expect(pushToast).not.toHaveBeenCalledWith("Actual advanced reset disk error", "error");
     expect(consoleErrorSpy).toHaveBeenCalled();
   } finally {
@@ -505,7 +505,7 @@ it("keeps pointer cursor reset available when the native setting cannot be saved
   expect(screen.getByRole("switch", { name: "使用指针光标" }).getAttribute("aria-checked")).toBe("true");
   expect(useAppStore.getState().pointerCursors).toBe(true);
   expect(reset).toHaveProperty("disabled", false);
-  expect(screen.getByRole("alert").textContent).toBe("部分外观设置未能恢复（平台外观选项未保存），请重试。");
+  expect(screen.getByRole("alert").textContent).toBe("部分外观设置无法重置。请重试。");
 });
 
 it("preserves the web pointer preference and cursor token when its local save fails", async () => {

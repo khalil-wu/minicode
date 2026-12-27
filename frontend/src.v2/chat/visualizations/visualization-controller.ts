@@ -188,6 +188,7 @@ export class VisualizationFrameController {
   private started = false;
   private needsReattachRender = false;
   private autoRecoveryAttempts = 0;
+  private lifecycleReloadAttempts = 0;
   private recoveryScheduled = false;
   private documentSandboxId: string | null = null;
   private documentScopeId: string | null = null;
@@ -472,6 +473,47 @@ export class VisualizationFrameController {
     this.clearDesignTweaks();
     return true;
   };
+  private scheduleLifecycleReload() {
+    if (this.recoveryScheduled || this.isDisposed) return;
+    this.recoveryScheduled = true;
+    queueMicrotask(() => {
+      this.recoveryScheduled = false;
+      if (this.isDisposed || !this.active() || !this.container.isConnected
+        || this.guest !== null || !this.needsReattachRender) {
+        return;
+      }
+      this.needsReattachRender = false;
+      void this.render(this.retryId(this.documentSandboxId ?? this.sandboxId), false, false);
+    });
+  }
+  private handleLifecycleFailure(
+    guest: VisualizationGuestRun,
+    surfaceId: string,
+    desired: "active" | "frozen",
+    element: HTMLElement,
+    diagnosticName: "visualization_sandbox.lifecycle_rejected" | "visualization_sandbox.lifecycle_failed",
+    detail: Record<string, unknown>,
+  ) {
+    this.options.diagnostic(diagnosticName, { id: surfaceId, state: desired, ...detail });
+    if (guest.desiredLifecycle !== desired) return;
+    guest.desiredLifecycle = guest.lifecycleState;
+    // Matches upstream webview.asar 881902 @271847: if the guest is still connected
+    // when setLifecycle fails, reload it instead of leaving it in an unknown lifecycle state.
+    if (!element.isConnected || guest.identity?.id !== surfaceId || guest.element !== element) return;
+    if (desired === "active" && this.lifecycleReloadAttempts >= VisualizationFrameController.MAX_AUTO_RECOVERY_ATTEMPTS) {
+      return;
+    }
+    if (this.active() && this.lifecycleReloadAttempts >= VisualizationFrameController.MAX_AUTO_RECOVERY_ATTEMPTS) {
+      return;
+    }
+    this.closeGuest(guest);
+    this.needsReattachRender = true;
+    this.patch({ status: "pending", ready: false, error: null, hovering: false, touch: false });
+    if (this.active()) {
+      this.lifecycleReloadAttempts += 1;
+      this.scheduleLifecycleReload();
+    }
+  }
   private syncGuestLifecycle(guest = this.guest) {
     if (guest === null || this.guest !== guest || guest.lifetime.signal.aborted || this.isDisposed) return;
     const setLifecycle = guest.desktop.setLifecycle;
@@ -491,15 +533,16 @@ export class VisualizationFrameController {
       if (guest.desiredLifecycle !== desired || guest.lifecycleState === desired) return;
       try {
         const result = await setLifecycle.call(guest.desktop, surfaceId, desired);
+        if (this.guest !== guest || guest.lifetime.signal.aborted || this.isDisposed) return;
         if (result?.ok) {
           guest.lifecycleState = desired;
+          if (desired === "active") this.lifecycleReloadAttempts = 0;
         } else {
-          this.options.diagnostic("visualization_sandbox.lifecycle_rejected", { id: surfaceId, state: desired, result });
-          if (guest.desiredLifecycle === desired) guest.desiredLifecycle = guest.lifecycleState;
+          this.handleLifecycleFailure(guest, surfaceId, desired, element, "visualization_sandbox.lifecycle_rejected", { result });
         }
       } catch (error) {
-        this.options.diagnostic("visualization_sandbox.lifecycle_failed", { id: surfaceId, state: desired, error });
-        if (guest.desiredLifecycle === desired) guest.desiredLifecycle = guest.lifecycleState;
+        if (this.guest !== guest || guest.lifetime.signal.aborted || this.isDisposed) return;
+        this.handleLifecycleFailure(guest, surfaceId, desired, element, "visualization_sandbox.lifecycle_failed", { error });
       }
     });
   }
@@ -628,6 +671,7 @@ export class VisualizationFrameController {
       }
       this.needsReattachRender = false;
       this.autoRecoveryAttempts = 0;
+      this.lifecycleReloadAttempts = 0;
       void this.reload();
       return;
     }
@@ -647,6 +691,7 @@ export class VisualizationFrameController {
     ) {
       this.needsReattachRender = false;
       this.autoRecoveryAttempts = 0;
+      this.lifecycleReloadAttempts = 0;
       void this.reload();
       return;
     }
@@ -691,6 +736,7 @@ export class VisualizationFrameController {
     if (this.isDisposed) return Promise.resolve();
     this.needsReattachRender = false;
     this.autoRecoveryAttempts = 0;
+    this.lifecycleReloadAttempts = 0;
     this.closeGuest();
     this.measuredHeight = null; this.ignoreFullscreenHeight = null;
     const cached = this.inlineHeightCache?.fragment === this.options.fragment ? this.inlineHeightCache : null;

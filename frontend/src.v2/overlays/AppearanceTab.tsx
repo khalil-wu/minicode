@@ -132,9 +132,7 @@ function AppearanceSettings({ active }: { active: boolean }) {
       if (localFailed) console.error("Failed to reset local appearance settings:", localResult.reason);
       if (platformFailed) console.error("Failed to reset platform appearance settings:", platformResult.reason);
       if (localFailed || platformFailed) {
-        const message = !localFailed && platformFailed
-          ? t("部分外观设置未能恢复（平台外观选项未保存），请重试。")
-          : formatMessage({ id: "settings.appearance.resetError", defaultMessage: "Some appearance settings could not be reset. Try again." });
+        const message = formatMessage({ id: "settings.appearance.resetError", defaultMessage: "Some appearance settings could not be reset. Try again." });
         setResetError(message);
         pushToast(message, "error");
       }

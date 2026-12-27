@@ -1122,7 +1122,7 @@ describe("artifact-session-client rollback and whitespace parity", () => {
       '</row></sheetData></worksheet>')],
     ]));
     const parsed = await parseXlsxBytesToState(rawZip);
-    const pCells = parsed.sheets[0].cells as Record<string, { value: unknown; isError?: true }>;
+    const pCells = parsed.sheets[0].cells;
     expect(pCells.A1?.value).toBe("#N/A");
     expect(pCells.A1?.isError).toBe(true);
     expect(pCells.A2?.isError).toBe(true);
@@ -1155,17 +1155,199 @@ describe("artifact-session-client rollback and whitespace parity", () => {
       const styled = await artifactSessionClient.applyOps(sessionId, [
         { type: "cell.style", sheetId: parsed.sheets[0].id, cell: "A1", style: { bold: true } },
       ]);
-      const styledA1 = (styled.snapshot.state as SpreadsheetArtifactState).sheets[0].cells.A1 as { isError?: true };
+      const styledA1 = (styled.snapshot.state as SpreadsheetArtifactState).sheets[0].cells.A1;
       expect(styledA1?.isError).toBe(true);
       const edited = await artifactSessionClient.applyOps(sessionId, [
         { type: "cell.set", sheetId: parsed.sheets[0].id, cell: "A1", value: "#N/A" },
       ]);
       const editedState = edited.snapshot.state as SpreadsheetArtifactState;
-      expect((editedState.sheets[0].cells.A1 as { isError?: true })?.isError).toBeUndefined();
+      expect(editedState.sheets[0].cells.A1?.isError).toBeUndefined();
       const reXml = new TextDecoder("utf-8").decode(readStoredZip(buildXlsxBytesFromState(editedState)).get("xl/worksheets/sheet1.xml")!);
       expect(reXml).toContain('<c r="A1" t="inlineStr"><is><t>#N/A</t></is></c>');
     } finally {
       await artifactSessionClient.close(sessionId).catch(() => {});
+    }
+  });
+
+  it("matches host Batch 17 parity: scientific notation literals and left-to-right mixed error precedence", () => {
+    const wb: SpreadsheetArtifactState = {
+      activeSheetId: "sheet-1",
+      sheets: [
+        {
+          id: "sheet-1",
+          name: "Batch17",
+          cells: {
+            E2: { value: 999, formula: null, computed: 999, style: null },
+            E10: { value: 999, formula: null, computed: 999, style: null },
+            A1: { value: 1e-7, formula: null, computed: 1e-7, style: null },
+            A2: { value: 1e21, formula: null, computed: 1e21, style: null },
+            A3: { value: "abc", formula: null, computed: "abc", style: null },
+            A9: { value: "#N/A", formula: null, computed: "#N/A", style: null, isError: true },
+            B1: { value: null, formula: "=1/0", computed: null, style: null },
+            // Scientific notation literals & expressions
+            D1: { value: null, formula: "=1e-7", computed: null, style: null },
+            D2: { value: null, formula: "=1.5E+3", computed: null, style: null },
+            D3: { value: null, formula: "=2e10", computed: null, style: null },
+            D4: { value: null, formula: "=1e2+1", computed: null, style: null },
+            D5: { value: null, formula: "=2e10+1", computed: null, style: null },
+            D6: { value: null, formula: "=E10+2e10", computed: null, style: null },
+            D7: { value: null, formula: "=$E$10+2e10", computed: null, style: null },
+            D8: { value: null, formula: "=1e-7*1e7", computed: null, style: null },
+            D9: { value: null, formula: "=1.5E+3+2.5e-1", computed: null, style: null },
+            D10: { value: null, formula: "=.5e2", computed: null, style: null },
+            D11: { value: null, formula: "=1.e-3", computed: null, style: null },
+            D12: { value: null, formula: "=0e0", computed: null, style: null },
+            D13: { value: null, formula: "=-1e-7", computed: null, style: null },
+            D14: { value: null, formula: "=+1.5E+3", computed: null, style: null },
+            D15: { value: null, formula: "=A1+1", computed: null, style: null },
+            D16: { value: null, formula: "=A2+1", computed: null, style: null },
+            D17: { value: null, formula: '="1e-7"+1', computed: null, style: null },
+            D18: { value: null, formula: "=SUM(1e2,2.5e-1)", computed: null, style: null },
+            D19: { value: null, formula: "=SUM(1e2,2e3)+1e-1", computed: null, style: null },
+            D20: { value: null, formula: "=IF(1e-7>0,1.5E+3,0)", computed: null, style: null },
+            D21: { value: null, formula: "='Sheet 2'!E10+2e10", computed: null, style: null },
+            D22: { value: null, formula: "=1e309", computed: null, style: null },
+            D23: { value: null, formula: "=1e", computed: null, style: null },
+            D24: { value: null, formula: "=1e+", computed: null, style: null },
+            D25: { value: null, formula: "=1e-", computed: null, style: null },
+            D26: { value: null, formula: "=1e2a", computed: null, style: null },
+            D27: { value: null, formula: "=1e2e3", computed: null, style: null },
+            D28: { value: null, formula: "=1.2.3e4", computed: null, style: null },
+            D29: { value: null, formula: "=1e2.5", computed: null, style: null },
+            D30: { value: null, formula: "=.e2", computed: null, style: null },
+            // Mixed error precedence (left-to-right operand evaluation order)
+            F1: { value: null, formula: '="abc"+1/0', computed: null, style: null },
+            F2: { value: null, formula: '=1/0+"abc"', computed: null, style: null },
+            F3: { value: null, formula: '="abc"*(1/0)', computed: null, style: null },
+            F4: { value: null, formula: '=(1/0)*"abc"', computed: null, style: null },
+            F5: { value: null, formula: '="abc"/0', computed: null, style: null },
+            F6: { value: null, formula: "=A3+1/0", computed: null, style: null },
+            F7: { value: null, formula: "=1/0+A3", computed: null, style: null },
+            F8: { value: null, formula: "=A9+1/0", computed: null, style: null },
+            F9: { value: null, formula: "=1/0+A9", computed: null, style: null },
+            F10: { value: null, formula: "=NoSuchSheet!A1+1/0", computed: null, style: null },
+            F11: { value: null, formula: "=1/0+NoSuchSheet!A1", computed: null, style: null },
+            F12: { value: null, formula: '="abc"+NoSuchSheet!A1', computed: null, style: null },
+            F13: { value: null, formula: '=NoSuchSheet!A1+"abc"', computed: null, style: null },
+            F14: { value: null, formula: '=1+2/0+"abc"', computed: null, style: null },
+            F15: { value: null, formula: '=1+"abc"+2/0', computed: null, style: null },
+            F16: { value: null, formula: "=SUM(A9,1)+1/0", computed: null, style: null },
+            F17: { value: null, formula: "=1/0+SUM(A9,1)", computed: null, style: null },
+            F18: { value: null, formula: '=1+("abc"+1/0)', computed: null, style: null },
+            F19: { value: null, formula: '=1+(1/0+"abc")', computed: null, style: null },
+            F20: { value: null, formula: '="abc"+-1/0', computed: null, style: null },
+            F21: { value: null, formula: '=-1/0+"abc"', computed: null, style: null },
+            F22: { value: null, formula: '=IF(1=1,"abc",0)+1/0', computed: null, style: null },
+            F23: { value: null, formula: '=1/0+IF(1=1,"abc",0)', computed: null, style: null },
+            F24: { value: null, formula: "=A9+A3", computed: null, style: null },
+            F25: { value: null, formula: "=A3+A9", computed: null, style: null },
+            F26: { value: null, formula: "=A9=1/0", computed: null, style: null },
+            F27: { value: null, formula: "=1/0=A9", computed: null, style: null },
+            F28: { value: null, formula: '="abc"=1/0', computed: null, style: null },
+            F29: { value: null, formula: '="abc"+(1+)', computed: null, style: null },
+            F30: { value: null, formula: "=0+1/0", computed: null, style: null },
+            F31: { value: null, formula: "=1/0+0", computed: null, style: null },
+            F32: { value: null, formula: '="abc"+1e-7', computed: null, style: null },
+            F33: { value: null, formula: '=1e-7+"abc"', computed: null, style: null },
+            F34: { value: null, formula: "=1e-7+1/0", computed: null, style: null },
+            F35: { value: null, formula: "=A9+B1", computed: null, style: null },
+            F36: { value: null, formula: "=B1+A9", computed: null, style: null },
+            F37: { value: null, formula: "=A3+B1", computed: null, style: null },
+            F38: { value: null, formula: "=B1+A3", computed: null, style: null },
+            F39: { value: null, formula: '="abc"+(1/0)*2', computed: null, style: null },
+            F40: { value: null, formula: '=(1/0)*2+"abc"', computed: null, style: null },
+            F41: { value: null, formula: "=XFE1+1/0", computed: null, style: null },
+            F42: { value: null, formula: "=1/0+XFE1", computed: null, style: null },
+          },
+          charts: [],
+          objects: [],
+        },
+        {
+          id: "sheet-2",
+          name: "Sheet 2",
+          cells: {
+            E10: { value: 5, formula: null, computed: 5, style: null },
+          },
+          charts: [],
+          objects: [],
+        },
+      ],
+    };
+
+    evaluateWorkbookFormulas(wb);
+    const cells = wb.sheets[0].cells;
+
+    expect(cells.D1?.computed).toBe(1e-7);
+    expect(cells.D2?.computed).toBe(1500);
+    expect(cells.D3?.computed).toBe(2e10);
+    expect(cells.D4?.computed).toBe(101);
+    expect(cells.D5?.computed).toBe(20000000001);
+    expect(cells.D6?.computed).toBe(20000000999);
+    expect(cells.D7?.computed).toBe(20000000999);
+    expect(cells.D8?.computed).toBe(1);
+    expect(cells.D9?.computed).toBe(1500.25);
+    expect(cells.D10?.computed).toBe(50);
+    expect(cells.D11?.computed).toBe(0.001);
+    expect(cells.D12?.computed).toBe(0);
+    expect(cells.D13?.computed).toBe(-1e-7);
+    expect(cells.D14?.computed).toBe(1500);
+    expect(cells.D15?.computed).toBe(1.0000001);
+    expect(cells.D16?.computed).toBe(1e21);
+    expect(cells.D17?.computed).toBe(1.0000001);
+    expect(cells.D18?.computed).toBe(100.25);
+    expect(cells.D19?.computed).toBe(2100.1);
+    expect(cells.D20?.computed).toBe(1500);
+    expect(cells.D21?.computed).toBe(20000000005);
+    for (let n = 22; n <= 30; n += 1) {
+      expect(cells[`D${n}`]?.computed, `D${n} should be #ERROR!`).toBe("#ERROR!");
+    }
+
+    const expectedErrors: Record<string, string> = {
+      F1: "#VALUE!",
+      F2: "#DIV/0!",
+      F3: "#VALUE!",
+      F4: "#DIV/0!",
+      F5: "#VALUE!",
+      F6: "#VALUE!",
+      F7: "#DIV/0!",
+      F8: "#N/A",
+      F9: "#DIV/0!",
+      F10: "#REF!",
+      F11: "#DIV/0!",
+      F12: "#VALUE!",
+      F13: "#REF!",
+      F14: "#DIV/0!",
+      F15: "#VALUE!",
+      F16: "#N/A",
+      F17: "#DIV/0!",
+      F18: "#VALUE!",
+      F19: "#DIV/0!",
+      F20: "#VALUE!",
+      F21: "#DIV/0!",
+      F22: "#VALUE!",
+      F23: "#DIV/0!",
+      F24: "#N/A",
+      F25: "#VALUE!",
+      F26: "#N/A",
+      F27: "#DIV/0!",
+      F28: "#DIV/0!",
+      F29: "#ERROR!",
+      F30: "#DIV/0!",
+      F31: "#DIV/0!",
+      F32: "#VALUE!",
+      F33: "#VALUE!",
+      F34: "#DIV/0!",
+      F35: "#N/A",
+      F36: "#DIV/0!",
+      F37: "#VALUE!",
+      F38: "#DIV/0!",
+      F39: "#VALUE!",
+      F40: "#DIV/0!",
+      F41: "#NAME?",
+      F42: "#DIV/0!",
+    };
+    for (const [ref, expected] of Object.entries(expectedErrors)) {
+      expect(cells[ref]?.computed, `${ref} should be ${expected}`).toBe(expected);
     }
   });
 });

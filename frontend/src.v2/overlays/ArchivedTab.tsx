@@ -183,53 +183,61 @@ export const ArchivedTab = ({ toolbarHost, active = true }: { toolbarHost?: HTML
       confirmedIds = items.map(item => item.id);
       setDeletingIds(current => ({ ...current, ...Object.fromEntries(confirmedIds.map(id => [id, true])) }));
       let deletedCount = 0;
+      let failedCount = 0;
       for (const conversation of items) {
         if (isStale()) return;
-        const deleted = await sendConversationDeleteCommand({
-          type: "conversation.delete",
-          conversation_id: conversation.id,
-          cleanup_worktree: Boolean(conversation.gitIsolated),
-          require_archived: true,
-        });
+        let deleted = false;
+        try {
+          deleted = await sendConversationDeleteCommand({
+            type: "conversation.delete",
+            conversation_id: conversation.id,
+            cleanup_worktree: Boolean(conversation.gitIsolated),
+            require_archived: true,
+          });
+        } catch (reason) {
+          if (kind === "single") throw reason;
+          deleted = false;
+        }
         if (deleted) {
           deletedCount += 1;
           bodySearch.removeConversationIds([conversation.id]);
           if (useArchivedPreviewStore.getState().conversation?.id === conversation.id) {
             closeArchivedConversationPreview();
           }
-        }
-        if (!deleted || isStale()) {
-          if (kind !== "single" && !isStale()) {
-            pushToast(
-              deletedCount > 0
-                ? formatMessage(
-                    {
-                      id: "settings.dataControls.archivedChats.deleteFailureCount",
-                      defaultMessage: "Deleted {deleted, number} of {total, plural, one {# chat} other {# chats}}",
-                    },
-                    { deleted: deletedCount, total: items.length },
-                  )
-                : formatMessage({
-                    id: "settings.dataControls.archivedChats.deleteAllError",
-                    defaultMessage: "Failed to delete archived chats",
-                  }),
-              "error",
-            );
-          }
-          return;
+        } else {
+          failedCount += 1;
+          if (kind === "single" || isStale()) return;
         }
       }
-      if (kind !== "single" && !isStale() && deletedCount > 0) {
-        pushToast(
-          formatMessage(
-            {
-              id: "settings.dataControls.archivedChats.deleteAllSuccess",
-              defaultMessage: "Deleted {count, plural, one {# archived chat} other {# archived chats}}",
-            },
-            { count: deletedCount },
-          ),
-          "success",
-        );
+      if (kind !== "single" && !isStale()) {
+        if (failedCount > 0) {
+          pushToast(
+            deletedCount > 0
+              ? formatMessage(
+                  {
+                    id: "settings.dataControls.archivedChats.deleteFailureCount",
+                    defaultMessage: "Deleted {deleted, number} of {total, plural, one {# chat} other {# chats}}",
+                  },
+                  { deleted: deletedCount, total: deletedCount + failedCount },
+                )
+              : formatMessage({
+                  id: "settings.dataControls.archivedChats.deleteAllError",
+                  defaultMessage: "Failed to delete archived chats",
+                }),
+            "error",
+          );
+        } else if (deletedCount > 0) {
+          pushToast(
+            formatMessage(
+              {
+                id: "settings.dataControls.archivedChats.deleteAllSuccess",
+                defaultMessage: "Deleted {count, plural, one {# archived chat} other {# archived chats}}",
+              },
+              { count: deletedCount },
+            ),
+            "success",
+          );
+        }
       }
     } catch (reason) {
       if (!isStale()) pushToast(reason instanceof Error ? reason.message : t("删除失败"), "error");

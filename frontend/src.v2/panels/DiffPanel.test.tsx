@@ -2730,7 +2730,7 @@ describe("Source ordinary Diff annotations", () => {
     }
   });
 
-  it("aligns .mc-diff-git-actions shadow and hairline ring to upstream 414607.fecd302754.js (shadow-lg ring-[0.5px] ring-border)", () => {
+  it("aligns .mc-diff-git-actions layout, shadow, and hairline ring to upstream 414607.fecd302754.js (justify-center px-2 py-1 shadow-lg ring-[0.5px] ring-border)", () => {
     const { readFileSync } = require("node:fs") as typeof import("node:fs");
     const { resolve } = require("node:path") as typeof import("node:path");
     const tokensCss = readFileSync(resolve(__dirname, "../styles/tokens.css"), "utf8");
@@ -2750,6 +2750,8 @@ describe("Source ordinary Diff annotations", () => {
     try {
       const check = (expectedBorder: string) => {
         const computed = getComputedStyle(actions);
+        expect(computed.justifyContent).toBe("center");
+        expect(computed.padding).toBe("4px 8px");
         expect(computed.boxShadow.replace(/\s*,\s*/g, ", ")).toBe(
           "0 0 0 0.5px var(--codex-border-default), var(--codex-shadow-lg)",
         );

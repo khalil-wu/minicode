@@ -214,7 +214,19 @@ function parseArithmeticExpression(expr, maxDepth = MAX_FORMULA_DEPTH) {
     }
     if ((ch >= "0" && ch <= "9") || ch === ".") {
       let end = i + 1;
-      while (end < src.length && ((src[end] >= "0" && src[end] <= "9") || src[end] === ".")) end += 1;
+      let hasDigit = ch >= "0" && ch <= "9";
+      while (end < src.length && ((src[end] >= "0" && src[end] <= "9") || src[end] === ".")) {
+        if (src[end] >= "0" && src[end] <= "9") hasDigit = true;
+        end += 1;
+      }
+      if (hasDigit && end < src.length && (src[end] === "e" || src[end] === "E")) {
+        let expEnd = end + 1;
+        if (expEnd < src.length && (src[expEnd] === "+" || src[expEnd] === "-")) expEnd += 1;
+        const expDigitsStart = expEnd;
+        while (expEnd < src.length && src[expEnd] >= "0" && src[expEnd] <= "9") expEnd += 1;
+        if (expEnd === expDigitsStart) return Number.NaN;
+        end = expEnd;
+      }
       const num = Number(src.slice(i, end));
       if (!Number.isFinite(num)) return Number.NaN;
       tokens.push({ type: "num", value: num });
@@ -697,9 +709,10 @@ function evaluateWorkbookFormulas(workbook) {
       const inner = expr.slice(1, -1);
       return expr[0] === '"' ? inner.replace(/""/g, '"') : inner;
     }
-    if (/^[+-]?\d+(?:\.\d+)?$/.test(expr)) {
+    if (/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(expr)) {
       const num = Number(expr);
-      if (Number.isFinite(num) && String(num) !== expr) lastExact = expr;
+      if (!Number.isFinite(num)) return "#ERROR!";
+      if (String(num) !== expr) lastExact = expr;
       return num;
     }
     if (/^TRUE$/i.test(expr)) return true;
@@ -721,37 +734,21 @@ function evaluateWorkbookFormulas(workbook) {
       return compareFormulaValues(left, comparison.op, right);
     }
 
-    // Balanced function call resolution (handles both single calls and compound expressions)
+    // Balanced single function call (preserves non-numeric return values and IF exact text)
     const calls = findTopLevelFunctionCalls(expr);
     if (calls.length === 1 && calls[0].start === 0 && calls[0].end === expr.length) {
       const fnResult = invokeBuiltinFunction(calls[0].name, calls[0].rawArgs, sheet, depth + 1);
       if (calls[0].name !== "IF") lastExact = null;
       return fnResult;
     }
-    let exprWithFunctionsResolved = expr;
-    if (calls.length > 0) {
-      let out = "";
-      let cursor = 0;
-      for (const call of calls) {
-        out += expr.slice(cursor, call.start);
-        const val = invokeBuiltinFunction(call.name, call.rawArgs, sheet, depth + 1);
-        if (isFormulaError(val)) return val;
-        const num = toArithmeticNumber(val);
-        if (num === null) return "#VALUE!";
-        out += String(num);
-        cursor = call.end;
-      }
-      out += expr.slice(cursor);
-      exprWithFunctionsResolved = out;
-    }
 
     // Single cell ref (optionally cross-sheet)
-    const singleRefMatch = exprWithFunctionsResolved.match(/^(?:(?:'[^']+'|[A-Za-z0-9_]+)!)?\$?[A-Za-z]{1,3}\$?[1-9][0-9]*$/);
+    const singleRefMatch = expr.match(/^(?:(?:'[^']+'|[A-Za-z0-9_]+)!)?\$?[A-Za-z]{1,3}\$?[1-9][0-9]*$/);
     if (singleRefMatch) {
-      const { sheet: refSheet, ref } = resolveSheetAndRef(exprWithFunctionsResolved, sheet);
+      const { sheet: refSheet, ref } = resolveSheetAndRef(expr, sheet);
       if (!refSheet) return "#REF!";
       const parsedRef = parseCellRef(ref);
-      if (!parsedRef) return exprWithFunctionsResolved.includes("!") ? "#REF!" : "#NAME?";
+      if (!parsedRef) return expr.includes("!") ? "#REF!" : "#NAME?";
       const value = evaluateCell(refSheet, parsedRef.canonical, depth + 1);
       if (isFormulaError(value)) {
         lastExact = null;
@@ -761,57 +758,251 @@ function evaluateWorkbookFormulas(workbook) {
       return value === null ? (preserveEmpty ? null : 0) : value;
     }
 
-    // Substitute string literals, booleans, and cell references and evaluate arithmetic safely
-    let refError = null;
-    const substituted = exprWithFunctionsResolved.replace(
-      /"(?:""|[^"])*"|(?:'[^']+'!|[A-Za-z0-9_]+!)?\$?[A-Za-z]{1,3}\$?[1-9][0-9]*|\b(?:TRUE|FALSE)\b/gi,
-      (token) => {
-        if (token.startsWith('"')) {
-          const unescaped = token.slice(1, -1).replace(/""/g, '"');
-          if (isFormulaError(unescaped)) {
-            if (!refError) refError = unescaped;
-            return "0";
-          }
-          const num = toArithmeticNumber(unescaped);
-          if (num === null) {
-            if (!refError) refError = "#VALUE!";
-            return "0";
-          }
-          return String(num);
-        }
-        if (/^(?:TRUE|FALSE)$/i.test(token)) {
-          return /^TRUE$/i.test(token) ? "1" : "0";
-        }
-        const { sheet: refSheet, ref } = resolveSheetAndRef(token, sheet);
-        if (!refSheet) {
-          if (!refError) refError = "#REF!";
-          return "0";
-        }
-        const parsedRef = parseCellRef(ref);
-        if (!parsedRef) {
-          if (!refError) refError = token.includes("!") ? "#REF!" : "#NAME?";
-          return "0";
-        }
-        const val = evaluateCell(refSheet, parsedRef.canonical, depth + 1);
-        if (isFormulaError(val)) {
-          if (!refError) refError = val;
-          return "0";
-        }
-        const num = toArithmeticNumber(val);
-        if (num === null) {
-          if (!refError) refError = "#VALUE!";
-          return "0";
-        }
-        return String(num);
-      },
-    );
-    if (refError) {
-      lastExact = null;
-      return refError;
-    }
+    // Tokenize and evaluate arithmetic expressions left-to-right so scientific literals are
+    // never mis-parsed as cell references and mixed operand errors follow Excel order.
     lastExact = null;
-    const result = parseArithmeticExpression(substituted, MAX_FORMULA_DEPTH);
-    return Number.isFinite(result) ? result : "#ERROR!";
+    const tokens = [];
+    let ti = 0;
+    let openParens = 0;
+    while (ti < expr.length) {
+      const ch = expr[ti];
+      if (/\s/.test(ch)) { ti += 1; continue; }
+      if ("+-*/()".includes(ch)) {
+        if (ch === "(") {
+          openParens += 1;
+          if (openParens > MAX_FORMULA_DEPTH) return "#ERROR!";
+        } else if (ch === ")") {
+          openParens -= 1;
+          if (openParens < 0) return "#ERROR!";
+        }
+        tokens.push({ type: "op", value: ch });
+        ti += 1;
+        continue;
+      }
+      if (ch === '"') {
+        let end = ti + 1;
+        let str = "";
+        while (end < expr.length) {
+          if (expr[end] === '"') {
+            if (expr[end + 1] === '"') {
+              str += '"';
+              end += 2;
+              continue;
+            }
+            break;
+          }
+          str += expr[end];
+          end += 1;
+        }
+        if (end >= expr.length) return "#ERROR!";
+        tokens.push({ type: "str", value: str });
+        ti = end + 1;
+        continue;
+      }
+      if (ch === "'") {
+        let end = ti + 1;
+        let sheetName = "";
+        while (end < expr.length) {
+          if (expr[end] === "'") {
+            if (expr[end + 1] === "'") {
+              sheetName += "'";
+              end += 2;
+              continue;
+            }
+            break;
+          }
+          sheetName += expr[end];
+          end += 1;
+        }
+        if (end >= expr.length || expr[end + 1] !== "!") return "#ERROR!";
+        let refEnd = end + 2;
+        while (refEnd < expr.length && /[A-Za-z0-9_$]/.test(expr[refEnd])) refEnd += 1;
+        const refPart = expr.slice(end + 2, refEnd);
+        if (!refPart) return "#REF!";
+        tokens.push({ type: "ref", sheetName, refPart });
+        ti = refEnd;
+        continue;
+      }
+      if ((ch >= "0" && ch <= "9") || (ch === "." && ti + 1 < expr.length && expr[ti + 1] >= "0" && expr[ti + 1] <= "9")) {
+        let end = ti + 1;
+        while (end < expr.length && ((expr[end] >= "0" && expr[end] <= "9") || expr[end] === ".")) end += 1;
+        if (end < expr.length && (expr[end] === "e" || expr[end] === "E")) {
+          let expEnd = end + 1;
+          if (expEnd < expr.length && (expr[expEnd] === "+" || expr[expEnd] === "-")) expEnd += 1;
+          const expDigitsStart = expEnd;
+          while (expEnd < expr.length && expr[expEnd] >= "0" && expr[expEnd] <= "9") expEnd += 1;
+          if (expEnd === expDigitsStart) return "#ERROR!";
+          end = expEnd;
+        }
+        const num = Number(expr.slice(ti, end));
+        if (!Number.isFinite(num)) return "#ERROR!";
+        tokens.push({ type: "num", value: num });
+        ti = end;
+        continue;
+      }
+      if (/[A-Za-z_$]/.test(ch)) {
+        let end = ti + 1;
+        while (end < expr.length && /[A-Za-z0-9_$]/.test(expr[end])) end += 1;
+        const word = expr.slice(ti, end);
+        if (expr[end] === "!") {
+          let refEnd = end + 1;
+          while (refEnd < expr.length && /[A-Za-z0-9_$]/.test(expr[refEnd])) refEnd += 1;
+          const refPart = expr.slice(end + 1, refEnd);
+          if (!refPart) return "#REF!";
+          tokens.push({ type: "ref", sheetName: word, refPart });
+          ti = refEnd;
+          continue;
+        }
+        if (expr[end] === "(") {
+          let pDepth = 1;
+          let j = end + 1;
+          let q = false;
+          let qc = "";
+          while (j < expr.length && pDepth > 0) {
+            const c = expr[j];
+            if (q) {
+              if (c === qc) {
+                if (qc === '"' && expr[j + 1] === '"') {
+                  j += 2;
+                  continue;
+                }
+                q = false;
+              }
+            } else if (c === '"' || c === "'") {
+              q = true;
+              qc = c;
+            } else if (c === "(") {
+              pDepth += 1;
+            } else if (c === ")") {
+              pDepth -= 1;
+            }
+            j += 1;
+          }
+          if (pDepth !== 0) return "#ERROR!";
+          tokens.push({ type: "fn", name: word.toUpperCase(), rawArgs: expr.slice(end + 1, j - 1) });
+          ti = j;
+          continue;
+        }
+        tokens.push({ type: "ident", value: word });
+        ti = end;
+        continue;
+      }
+      return "#ERROR!";
+    }
+    if (openParens !== 0 || tokens.length === 0) return "#ERROR!";
+
+    let pos = 0;
+    const peek = () => tokens[pos];
+    const consume = () => tokens[pos++];
+    const throwFormulaErr = (code) => {
+      const err = new Error(code);
+      err.formulaError = code;
+      throw err;
+    };
+    const evalRuntimeRight = (fn) => {
+      try {
+        return { value: fn(), err: null };
+      } catch (err) {
+        if (err && typeof err.formulaError === "string" && err.formulaError !== "#ERROR!") {
+          return { value: null, err: err.formulaError };
+        }
+        throw err;
+      }
+    };
+    const coerceOperand = (val) => {
+      if (isFormulaError(val)) throwFormulaErr(val);
+      const num = toArithmeticNumber(val);
+      if (num === null) throwFormulaErr("#VALUE!");
+      return num;
+    };
+    const parseAddSub = (d) => {
+      if (d > MAX_FORMULA_DEPTH) throwFormulaErr("#ERROR!");
+      let left = parseMulDiv(d + 1);
+      while (peek() && peek().type === "op" && (peek().value === "+" || peek().value === "-")) {
+        const op = consume().value;
+        const rightResult = evalRuntimeRight(() => parseMulDiv(d + 1));
+        const ln = coerceOperand(left);
+        if (rightResult.err !== null) throwFormulaErr(rightResult.err);
+        const rn = coerceOperand(rightResult.value);
+        left = op === "+" ? ln + rn : ln - rn;
+      }
+      return left;
+    };
+    const parseMulDiv = (d) => {
+      if (d > MAX_FORMULA_DEPTH) throwFormulaErr("#ERROR!");
+      let left = parseUnary(d + 1);
+      while (peek() && peek().type === "op" && (peek().value === "*" || peek().value === "/")) {
+        const op = consume().value;
+        const rightResult = evalRuntimeRight(() => parseUnary(d + 1));
+        const ln = coerceOperand(left);
+        if (rightResult.err !== null) throwFormulaErr(rightResult.err);
+        const rn = coerceOperand(rightResult.value);
+        if (op === "/" && rn === 0) throwFormulaErr("#DIV/0!");
+        left = op === "*" ? ln * rn : ln / rn;
+      }
+      return left;
+    };
+    const parseUnary = (d) => {
+      if (d > MAX_FORMULA_DEPTH) throwFormulaErr("#ERROR!");
+      const tok = peek();
+      if (tok && tok.type === "op" && (tok.value === "+" || tok.value === "-")) {
+        consume();
+        const val = coerceOperand(parseUnary(d + 1));
+        return tok.value === "-" ? -val : val;
+      }
+      return parsePrimary(d + 1);
+    };
+    const parsePrimary = (d) => {
+      if (d > MAX_FORMULA_DEPTH) throwFormulaErr("#ERROR!");
+      const tok = peek();
+      if (!tok) throwFormulaErr("#ERROR!");
+      if (tok.type === "op" && tok.value === "(") {
+        consume();
+        const inner = parseAddSub(d + 1);
+        if (!peek() || peek().type !== "op" || peek().value !== ")") throwFormulaErr("#ERROR!");
+        consume();
+        return inner;
+      }
+      if (tok.type === "num" || tok.type === "str") {
+        consume();
+        return tok.value;
+      }
+      if (tok.type === "fn") {
+        consume();
+        const fnVal = invokeBuiltinFunction(tok.name, tok.rawArgs, sheet, depth + 1);
+        if (isFormulaError(fnVal)) throwFormulaErr(fnVal);
+        return fnVal;
+      }
+      if (tok.type === "ref") {
+        consume();
+        const refSheet = sheetByName.get(tok.sheetName.trim().toLowerCase()) || null;
+        if (!refSheet) throwFormulaErr("#REF!");
+        const parsedRef = parseCellRef(tok.refPart);
+        if (!parsedRef) throwFormulaErr("#REF!");
+        const val = evaluateCell(refSheet, parsedRef.canonical, depth + 1);
+        if (isFormulaError(val)) throwFormulaErr(val);
+        return val;
+      }
+      if (tok.type === "ident") {
+        consume();
+        if (/^(?:TRUE|FALSE)$/i.test(tok.value)) return /^TRUE$/i.test(tok.value) ? 1 : 0;
+        const parsedRef = parseCellRef(tok.value);
+        if (!parsedRef) throwFormulaErr("#NAME?");
+        const val = evaluateCell(sheet, parsedRef.canonical, depth + 1);
+        if (isFormulaError(val)) throwFormulaErr(val);
+        return val;
+      }
+      throwFormulaErr("#ERROR!");
+    };
+    try {
+      const value = parseAddSub(0);
+      if (pos !== tokens.length) return "#ERROR!";
+      const finalNum = coerceOperand(value);
+      return Number.isFinite(finalNum) ? finalNum : "#ERROR!";
+    } catch (err) {
+      if (err && typeof err.formulaError === "string") return err.formulaError;
+      throw err;
+    }
   };
 
   for (const sheet of workbook.sheets) {

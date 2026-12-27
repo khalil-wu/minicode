@@ -116,3 +116,33 @@ it("excludes .mc-file-viewer-directory-menu from superellipse(1.5) 20px context-
     styleEl.remove();
   }
 });
+
+it("mirrors --color-border in [data-theme=dark] so nested dark containers do not inherit light border ink", () => {
+  const tokensCss = readFileSync(resolve(__dirname, "./tokens.css"), "utf8");
+  const styleEl = document.createElement("style");
+  styleEl.textContent = tokensCss;
+  document.head.appendChild(styleEl);
+  const lightHost = document.createElement("div");
+  lightHost.setAttribute("data-theme", "light");
+  const nestedDark = document.createElement("div");
+  nestedDark.setAttribute("data-theme", "dark");
+  lightHost.appendChild(nestedDark);
+  document.body.appendChild(lightHost);
+  const prevRootTheme = document.documentElement.getAttribute("data-theme");
+  try {
+    document.documentElement.removeAttribute("data-theme");
+    expect(getComputedStyle(document.documentElement).getPropertyValue("--color-border").trim().replace(/\s*,\s*/g, ", ")).toBe("rgba(255, 255, 255, 0.084)");
+
+    document.documentElement.setAttribute("data-theme", "dark");
+    expect(getComputedStyle(document.documentElement).getPropertyValue("--color-border").trim().replace(/\s*,\s*/g, ", ")).toBe("rgba(255, 255, 255, 0.084)");
+
+    document.documentElement.setAttribute("data-theme", "light");
+    expect(getComputedStyle(lightHost).getPropertyValue("--color-border").trim().replace(/\s*,\s*/g, ", ")).toBe("rgba(26, 28, 31, 0.078)");
+    expect(getComputedStyle(nestedDark).getPropertyValue("--color-border").trim().replace(/\s*,\s*/g, ", ")).toBe("rgba(255, 255, 255, 0.084)");
+  } finally {
+    if (prevRootTheme === null) document.documentElement.removeAttribute("data-theme");
+    else document.documentElement.setAttribute("data-theme", prevRootTheme);
+    lightHost.remove();
+    styleEl.remove();
+  }
+});

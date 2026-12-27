@@ -151,13 +151,6 @@ export function FileTimelineModal({
       role="presentation"
       className="mc-editor-portal-scope"
       onClick={onClose}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") {
-          event.preventDefault();
-          event.stopPropagation();
-          onClose();
-        }
-      }}
       style={{
         position: "fixed",
         inset: 0,

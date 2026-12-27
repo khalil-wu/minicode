@@ -1010,3 +1010,176 @@ test("host XLSX Batch 16 parity: escaped quotes in IF, non-numeric arithmetic #V
   const reXml = readZipEntries(Buffer.from(reExport.dataBase64, "base64")).get("xl/worksheets/sheet1.xml").toString("utf8");
   assert.match(reXml, /<c r="A1" s="\d+" t="inlineStr"><is><t>#N\/A<\/t><\/is><\/c>/);
 });
+
+test("host XLSX Batch 17 parity: scientific notation literals and left-to-right mixed error precedence", (t) => {
+  const host = createArtifactSessionHost();
+  t.after(() => host.dispose());
+
+  const created = host.createSession({
+    artifactType: "spreadsheet",
+    title: "Batch 17 Parity",
+  });
+  const applied = host.applyOps({
+    sessionId: created.sessionId,
+    ops: [
+      { type: "sheet.add", sheetId: "sheet-2", name: "Sheet 2" },
+      // Seed E2 / E10 so any mis-parse of 1e2 / 2e10 as cell refs is caught immediately
+      { type: "cell.set", sheetId: "sheet-1", cell: "E2", value: 999 },
+      { type: "cell.set", sheetId: "sheet-1", cell: "E10", value: 999 },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A1", value: 1e-7 },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A2", value: 1e21 },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A3", value: "abc" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A9", value: "#N/A" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B1", formula: "=1/0" },
+      { type: "cell.set", sheetId: "sheet-2", cell: "E10", value: 5 },
+      // Scientific notation literals & expressions
+      { type: "cell.set", sheetId: "sheet-1", cell: "D1", formula: "=1e-7" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D2", formula: "=1.5E+3" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D3", formula: "=2e10" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D4", formula: "=1e2+1" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D5", formula: "=2e10+1" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D6", formula: "=E10+2e10" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D7", formula: "=$E$10+2e10" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D8", formula: "=1e-7*1e7" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D9", formula: "=1.5E+3+2.5e-1" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D10", formula: "=.5e2" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D11", formula: "=1.e-3" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D12", formula: "=0e0" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D13", formula: "=-1e-7" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D14", formula: "=+1.5E+3" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D15", formula: '=A1+1' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D16", formula: '=A2+1' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D17", formula: '="1e-7"+1' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D18", formula: "=SUM(1e2,2.5e-1)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D19", formula: "=SUM(1e2,2e3)+1e-1" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D20", formula: "=IF(1e-7>0,1.5E+3,0)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D21", formula: "='Sheet 2'!E10+2e10" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D22", formula: "=1e309" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D23", formula: "=1e" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D24", formula: "=1e+" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D25", formula: "=1e-" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D26", formula: "=1e2a" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D27", formula: "=1e2e3" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D28", formula: "=1.2.3e4" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D29", formula: "=1e2.5" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "D30", formula: "=.e2" },
+      // Mixed error precedence (left-to-right operand evaluation order)
+      { type: "cell.set", sheetId: "sheet-1", cell: "F1", formula: '="abc"+1/0' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F2", formula: '=1/0+"abc"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F3", formula: '="abc"*(1/0)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F4", formula: '=(1/0)*"abc"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F5", formula: '="abc"/0' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F6", formula: "=A3+1/0" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F7", formula: "=1/0+A3" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F8", formula: "=A9+1/0" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F9", formula: "=1/0+A9" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F10", formula: "=NoSuchSheet!A1+1/0" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F11", formula: "=1/0+NoSuchSheet!A1" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F12", formula: '="abc"+NoSuchSheet!A1' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F13", formula: '=NoSuchSheet!A1+"abc"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F14", formula: '=1+2/0+"abc"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F15", formula: '=1+"abc"+2/0' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F16", formula: "=SUM(A9,1)+1/0" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F17", formula: "=1/0+SUM(A9,1)" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F18", formula: '=1+("abc"+1/0)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F19", formula: '=1+(1/0+"abc")' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F20", formula: '="abc"+-1/0' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F21", formula: '=-1/0+"abc"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F22", formula: '=IF(1=1,"abc",0)+1/0' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F23", formula: '=1/0+IF(1=1,"abc",0)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F24", formula: "=A9+A3" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F25", formula: "=A3+A9" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F26", formula: "=A9=1/0" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F27", formula: "=1/0=A9" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F28", formula: '="abc"=1/0' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F29", formula: '="abc"+(1+)' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F30", formula: "=0+1/0" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F31", formula: "=1/0+0" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F32", formula: '="abc"+1e-7' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F33", formula: '=1e-7+"abc"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F34", formula: "=1e-7+1/0" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F35", formula: "=A9+B1" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F36", formula: "=B1+A9" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F37", formula: "=A3+B1" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F38", formula: "=B1+A3" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F39", formula: '="abc"+(1/0)*2' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F40", formula: '=(1/0)*2+"abc"' },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F41", formula: "=XFE1+1/0" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "F42", formula: "=1/0+XFE1" },
+    ],
+  });
+  const cells = applied.snapshot.state.sheets[0].cells;
+
+  assert.equal(cells.D1?.computed, 1e-7);
+  assert.equal(cells.D2?.computed, 1500);
+  assert.equal(cells.D3?.computed, 2e10);
+  assert.equal(cells.D4?.computed, 101);
+  assert.equal(cells.D5?.computed, 20000000001);
+  assert.equal(cells.D6?.computed, 20000000999);
+  assert.equal(cells.D7?.computed, 20000000999);
+  assert.equal(cells.D8?.computed, 1);
+  assert.equal(cells.D9?.computed, 1500.25);
+  assert.equal(cells.D10?.computed, 50);
+  assert.equal(cells.D11?.computed, 0.001);
+  assert.equal(cells.D12?.computed, 0);
+  assert.equal(cells.D13?.computed, -1e-7);
+  assert.equal(cells.D14?.computed, 1500);
+  assert.equal(cells.D15?.computed, 1.0000001);
+  assert.equal(cells.D16?.computed, 1e21);
+  assert.equal(cells.D17?.computed, 1.0000001);
+  assert.equal(cells.D18?.computed, 100.25);
+  assert.equal(cells.D19?.computed, 2100.1);
+  assert.equal(cells.D20?.computed, 1500);
+  assert.equal(cells.D21?.computed, 20000000005);
+  for (let n = 22; n <= 30; n += 1) {
+    assert.equal(cells[`D${n}`]?.computed, "#ERROR!", `D${n} should be #ERROR!`);
+  }
+
+  const expectedErrors = {
+    F1: "#VALUE!",
+    F2: "#DIV/0!",
+    F3: "#VALUE!",
+    F4: "#DIV/0!",
+    F5: "#VALUE!",
+    F6: "#VALUE!",
+    F7: "#DIV/0!",
+    F8: "#N/A",
+    F9: "#DIV/0!",
+    F10: "#REF!",
+    F11: "#DIV/0!",
+    F12: "#VALUE!",
+    F13: "#REF!",
+    F14: "#DIV/0!",
+    F15: "#VALUE!",
+    F16: "#N/A",
+    F17: "#DIV/0!",
+    F18: "#VALUE!",
+    F19: "#DIV/0!",
+    F20: "#VALUE!",
+    F21: "#DIV/0!",
+    F22: "#VALUE!",
+    F23: "#DIV/0!",
+    F24: "#N/A",
+    F25: "#VALUE!",
+    F26: "#N/A",
+    F27: "#DIV/0!",
+    F28: "#DIV/0!",
+    F29: "#ERROR!",
+    F30: "#DIV/0!",
+    F31: "#DIV/0!",
+    F32: "#VALUE!",
+    F33: "#VALUE!",
+    F34: "#DIV/0!",
+    F35: "#N/A",
+    F36: "#DIV/0!",
+    F37: "#VALUE!",
+    F38: "#DIV/0!",
+    F39: "#VALUE!",
+    F40: "#DIV/0!",
+    F41: "#NAME?",
+    F42: "#DIV/0!",
+  };
+  for (const [ref, expected] of Object.entries(expectedErrors)) {
+    assert.equal(cells[ref]?.computed, expected, `${ref} should be ${expected}`);
+  }
+});

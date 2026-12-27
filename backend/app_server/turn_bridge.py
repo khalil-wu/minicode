@@ -2061,13 +2061,13 @@ def validate_and_normalize_tool_output(
     *,
     has_non_empty_input: bool,
 ) -> dict[str, Any] | None:
-    """Validate `turn/start` `toolOutput` (Codex turn_processor.rs:602-646)."""
+    """Validate `turn/start` `toolOutput` (Codex turn_processor.rs:562-571)."""
     if raw_tool_output is None:
         return None
     if not isinstance(raw_tool_output, Mapping):
         raise ValueError("toolOutput must be an object")
     if has_non_empty_input:
-        raise ValueError("toolOutput cannot be combined with non-empty input")
+        raise ValueError("`toolOutput` cannot be combined with nonempty `input`")
     name = str(raw_tool_output.get("name") or "").strip()
     if not name:
         raise ValueError("toolOutput.name must be a non-empty string")
@@ -8779,6 +8779,8 @@ async def run_thread_turn(
                     )
                 if active_turn.task is not None:
                     service._release_registered_turn(active_turn)
+                elif not active_turn.suppress_terminal_events:
+                    service._record_terminal_turn(thread_id, turn_id)
                 await _safe_notify("turn/completed", {"threadId": thread_id, "turn": turn_obj})
                 if (
                     status == "completed"

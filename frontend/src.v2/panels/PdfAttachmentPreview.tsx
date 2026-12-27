@@ -847,11 +847,24 @@ function PdfPageAnnotationLayer({
           )}
           <div
             className="mc-pdf-annotation-popover"
+            role="dialog"
+            aria-label={isEn ? "Add PDF annotation" : "添加 PDF 批注"}
             data-pdf-annotation-ui="true"
             data-testid="pdf-annotation-editor"
             style={popoverAnchorFor(draft.geometry)}
             onPointerDown={(event) => event.stopPropagation()}
             onClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => {
+              if (isImeComposingEvent(event)) {
+                if (event.key === "Escape") event.stopPropagation();
+                return;
+              }
+              if (event.key === "Escape" && !event.defaultPrevented) {
+                event.preventDefault();
+                event.stopPropagation();
+                onDraftCancel();
+              }
+            }}
           >
             <div style={{ fontWeight: 600, fontSize: 11 }}>
               {draft.geometry.kind === "region"
@@ -867,10 +880,7 @@ function PdfPageAnnotationLayer({
               onChange={(event) => setDraftComment(event.target.value)}
               onKeyDown={(event) => {
                 if (isImeComposingEvent(event)) return;
-                if (event.key === "Escape") {
-                  event.preventDefault();
-                  onDraftCancel();
-                } else if (event.key === "Enter" && draftComment.trim() && !submitting) {
+                if (event.key === "Enter" && draftComment.trim() && !submitting) {
                   event.preventDefault();
                   setSubmitting(true);
                   void onDraftSubmit(draft, draftComment.trim()).finally(() => setSubmitting(false));
@@ -901,11 +911,24 @@ function PdfPageAnnotationLayer({
       {editingItem?.pdfGeometry && (
         <div
           className="mc-pdf-annotation-popover"
+          role="dialog"
+          aria-label={isEn ? "Edit PDF annotation" : "编辑 PDF 批注"}
           data-pdf-annotation-ui="true"
           data-testid="pdf-annotation-edit-popover"
           style={popoverAnchorFor(editingItem.pdfGeometry)}
           onPointerDown={(event) => event.stopPropagation()}
           onClick={(event) => event.stopPropagation()}
+          onKeyDown={(event) => {
+            if (isImeComposingEvent(event)) {
+              if (event.key === "Escape") event.stopPropagation();
+              return;
+            }
+            if (event.key === "Escape" && !event.defaultPrevented) {
+              event.preventDefault();
+              event.stopPropagation();
+              onEditClose();
+            }
+          }}
         >
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 11 }}>
             <strong>#{editingItem.annotationNumber ?? "?"} · P.{pageNumber}</strong>
@@ -935,10 +958,7 @@ function PdfPageAnnotationLayer({
             onChange={(event) => setEditBody(event.target.value)}
             onKeyDown={(event) => {
               if (isImeComposingEvent(event)) return;
-              if (event.key === "Escape") {
-                event.preventDefault();
-                onEditClose();
-              } else if (event.key === "Enter" && editBody.trim()) {
+              if (event.key === "Enter" && editBody.trim()) {
                 event.preventDefault();
                 onEditSave(editingItem.id, editBody.trim());
                 onEditClose();
@@ -1767,7 +1787,7 @@ export const PdfAttachmentPreview = ({
           openLocalFind();
           return;
         }
-        if (event.key === "Escape") {
+        if (event.key === "Escape" && !event.defaultPrevented && !isImeComposingEvent(event)) {
           if (annotationDraft) {
             event.stopPropagation();
             setAnnotationDraft(null);

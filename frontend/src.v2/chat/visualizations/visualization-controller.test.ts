@@ -1202,4 +1202,110 @@ describe("dashboard callback wiring (upstream 881902 parity)", () => {
     f.finished.resolve();
     await running;
   });
+
+  it("retries/reloads on connected setLifecycle failure (881902@271847), caps active retries, and skips reload when disconnected", async () => {
+    // 1) Inactive freeze rejection rolls back desiredLifecycle, closes failed guest, and reloads cleanly on reactivation.
+    const f1 = fixture();
+    let calls1 = 0;
+    f1.options.desktop.setLifecycle = vi.fn(async (_id, state) => {
+      calls1 += 1;
+      if (calls1 === 1) return { ok: false, reason: "cdp_error", state };
+      return { ok: true, state };
+    });
+    const run1 = f1.controller.start();
+    await flush();
+    f1.ready.resolve();
+    await flush();
+    const firstEl = f1.controller.container.querySelector("webview");
+    expect(firstEl).not.toBeNull();
+
+    f1.controller.update({ ...f1.options, isActive: false });
+    await flush();
+    await flush();
+    expect(calls1).toBe(1);
+    expect(f1.options.diagnostic).toHaveBeenCalledWith(
+      "visualization_sandbox.lifecycle_rejected",
+      expect.objectContaining({ state: "frozen" }),
+    );
+    expect(f1.options.desktop.release).toHaveBeenCalledTimes(1);
+    expect(f1.controller.container.querySelector("webview")).toBeNull();
+    expect(f1.controller.getSnapshot().status).toBe("pending");
+
+    f1.controller.update({ ...f1.options, isActive: true });
+    await flush();
+    await flush();
+    expect(f1.options.desktop.prepare).toHaveBeenCalledTimes(2);
+    expect(f1.controller.container.querySelector("webview")).not.toBeNull();
+    f1.finished.resolve();
+    await run1;
+
+    // 2) Connected active resume failure triggers automatic reload up to MAX_AUTO_RECOVERY_ATTEMPTS (2), then stops looping.
+    const f2 = fixture();
+    let activeFailures = 0;
+    f2.options.desktop.setLifecycle = vi.fn(async (_id, state) => {
+      if (state === "active") {
+        activeFailures += 1;
+        throw new Error("resume cdp failed");
+      }
+      return { ok: true, state };
+    });
+    const run2 = f2.controller.start();
+    await flush();
+    f2.ready.resolve();
+    await flush();
+
+    // Retry cycle 1: freeze succeeds, active throws -> auto reload #1 (prepare #2)
+    f2.controller.update({ ...f2.options, isActive: false });
+    await flush();
+    f2.controller.update({ ...f2.options, isActive: true });
+    await flush();
+    await flush();
+    expect(activeFailures).toBe(1);
+    expect(f2.options.desktop.prepare).toHaveBeenCalledTimes(2);
+    expect(f2.options.diagnostic).toHaveBeenCalledWith(
+      "visualization_sandbox.lifecycle_failed",
+      expect.objectContaining({ state: "active" }),
+    );
+
+    // Retry cycle 2: freeze succeeds, active throws -> auto reload #2 (prepare #3)
+    f2.controller.update({ ...f2.options, isActive: false });
+    await flush();
+    f2.controller.update({ ...f2.options, isActive: true });
+    await flush();
+    await flush();
+    expect(activeFailures).toBe(2);
+    expect(f2.options.desktop.prepare).toHaveBeenCalledTimes(3);
+
+    // Retry cycle 3: cap reached -> rolls back without closing/reloading guest #3
+    f2.controller.update({ ...f2.options, isActive: false });
+    await flush();
+    f2.controller.update({ ...f2.options, isActive: true });
+    await flush();
+    await flush();
+    expect(activeFailures).toBe(3);
+    expect(f2.options.desktop.prepare).toHaveBeenCalledTimes(3);
+    expect(f2.controller.container.querySelector("webview")).not.toBeNull();
+    f2.finished.resolve();
+    await run2;
+
+    // 3) Disconnected element during in-flight setLifecycle failure does NOT trigger close/reload.
+    const f3 = fixture();
+    let resolveInFlight!: (value: { ok: boolean; reason?: string; state: "frozen" | "active" }) => void;
+    f3.options.desktop.setLifecycle = vi.fn(() => new Promise(resolve => { resolveInFlight = resolve; }));
+    const run3 = f3.controller.start();
+    await flush();
+    f3.ready.resolve();
+    await flush();
+    f3.controller.update({ ...f3.options, isActive: false });
+    await flush();
+    const el3 = f3.controller.container.querySelector("webview")!;
+    el3.remove(); // disconnect while setLifecycle is in flight
+    resolveInFlight({ ok: false, reason: "cdp_error", state: "frozen" });
+    await flush();
+    await flush();
+    expect(f3.options.desktop.release).not.toHaveBeenCalled();
+    expect(f3.options.desktop.prepare).toHaveBeenCalledTimes(1);
+    f3.finished.resolve();
+    await run3;
+  });
 });
