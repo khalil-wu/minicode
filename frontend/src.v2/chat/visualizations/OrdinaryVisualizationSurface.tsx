@@ -140,7 +140,7 @@ export function OrdinaryVisualizationProvider({ active = true, children }: { act
       if (attached && registration.messagePorts && registration.ordinaryVisualization) {
         const mcpAppSandbox = nativeDesktop?.mcpAppSandbox;
         const copyChart = mcpAppSandbox?.copyDashboardChart;
-        const setLifecycle = (service as { setLifecycle?: VisualizationDesktopService["setLifecycle"] }).setLifecycle;
+        const setLifecycle = service.setLifecycle;
         setSandbox(typeof copyChart === "function" || typeof setLifecycle === "function" ? {
           prepare: request => service.prepare(request),
           release: id => service.release(id),

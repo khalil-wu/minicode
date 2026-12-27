@@ -1770,6 +1770,9 @@ export interface MiniCodeDesktop {
     }>;
     release(id: string): Promise<void>;
     consumeUserGesture(request: { sandboxId: string; initId: string }): Promise<boolean>;
+    setLifecycle?(id: string, state: "frozen" | "active"): Promise<{
+      ok: boolean; reason?: string; state?: "frozen" | "active"; error?: string;
+    }>;
   };
   browserPersonalData: {
     listPasswords(): Promise<BrowserPersonalDataState>;
