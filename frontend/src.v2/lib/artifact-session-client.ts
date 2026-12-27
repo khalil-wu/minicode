@@ -2662,6 +2662,12 @@ function validateStrictHostCrop(crop: unknown): SlideElementCrop | null {
   return out;
 }
 
+function makeArtifactOpError(message: string, code: "ERR_INVALID_OP" = "ERR_INVALID_OP"): Error & { code: string } {
+  const err = new Error(message) as Error & { code: string };
+  err.code = code;
+  return err;
+}
+
 function applyLocalOp(
   session: ArtifactSessionSnapshot,
   op: Record<string, unknown> & { type: string },
@@ -2742,20 +2748,33 @@ function applyLocalOp(
       case "cell.clear": {
         const s = findSheet(op.sheetId);
         const parsed = parseCellRef(String(op.cell || ""));
-        if (!s || !parsed) return { applied: false };
+        if (!s || !parsed) {
+          throw makeArtifactOpError(`Invalid cell reference: ${String(op.cell || "")}`, "ERR_INVALID_OP");
+        }
         delimitedLayouts.get(s)?.rows[parsed.row]?.formulaSources?.delete(parsed.col);
         delete s.cells[parsed.canonical];
         evaluateWorkbookFormulas(wb);
-        return { applied: true };
+        return { applied: true, sheetId: s.id, cell: parsed.canonical };
       }
       case "cell.style": {
         const s = findSheet(op.sheetId);
         const parsed = parseCellRef(String(op.cell || ""));
-        if (!s || !parsed || !op.style || typeof op.style !== "object") return { applied: false };
-        const existing = s.cells[parsed.canonical] ?? { value: null, formula: null, computed: null, style: null };
+        if (!s || !parsed || !op.style || typeof op.style !== "object") {
+          throw makeArtifactOpError("cell.style requires valid cell and style object.", "ERR_INVALID_OP");
+        }
+        const existing = s.cells[parsed.canonical] ?? {
+          value: null,
+          formula: null,
+          computed: null,
+          style: null,
+          _clock: effectiveClock,
+          _actor: effectiveActor,
+        };
         existing.style = { ...(existing.style || {}), ...(op.style as Record<string, unknown>) };
+        existing._clock = effectiveClock;
+        existing._actor = effectiveActor;
         s.cells[parsed.canonical] = existing;
-        return { applied: true };
+        return { applied: true, sheetId: s.id, cell: parsed.canonical };
       }
       case "chart.upsert": {
         const s = findSheet(op.sheetId);

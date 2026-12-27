@@ -3346,4 +3346,100 @@ describe("artifact-session-client rollback and whitespace parity", () => {
       await artifactSessionClient.close(snapshot.sessionId);
     }
   });
+
+  it("matches host Batch 32 parity: cell.style and cell.clear LWW stamp/guard, return fields, errors, and rollback", async () => {
+    const { snapshot } = await artifactSessionClient.create({
+      artifactType: "spreadsheet",
+      initialState: {
+        activeSheetId: "sheet-1",
+        sheets: [{ id: "sheet-1", name: "Sheet1", cells: {}, charts: [], objects: [] }],
+      },
+    });
+    expect(snapshot.lamportClock).toBe(0);
+    const getS1 = (snap: typeof snapshot) =>
+      (snap.state as SpreadsheetArtifactState).sheets.find((s) => s.id === "sheet-1")!.cells;
+
+    try {
+      // cell.style on empty cell stamps _clock/_actor, returns { sheetId, cell }, and blocks stale cell.set
+      const styled = await artifactSessionClient.applyOps(snapshot.sessionId, [
+        { type: "cell.style", sheetId: "sheet-1", cell: " a1 ", style: { bold: true }, clock: 10, actorId: "a" },
+        { type: "cell.set", sheetId: "sheet-1", cell: "A1", value: "stale-after-style", clock: 5, actorId: "b" },
+      ]);
+      expect(styled.results[0]).toEqual({ opType: "cell.style", clock: 10, actorId: "a", applied: true, sheetId: "sheet-1", cell: "A1" });
+      expect(styled.results[1]).toEqual({ opType: "cell.set", clock: 5, actorId: "b", applied: false, reason: "lww_stale" });
+      expect(getS1(styled.snapshot).A1).toEqual({
+        value: null,
+        formula: null,
+        computed: null,
+        style: { bold: true },
+        _clock: 10,
+        _actor: "a",
+      });
+
+      // Newer cell.set succeeds and preserves existing style
+      const setNewer = await artifactSessionClient.applyOps(snapshot.sessionId, [
+        { type: "cell.set", sheetId: "sheet-1", cell: "A1", value: 42, clock: 15, actorId: "b" },
+        { type: "cell.set", sheetId: "sheet-1", cell: "B1", formula: "=A1*2", clock: 16, actorId: "b" },
+      ]);
+      expect(getS1(setNewer.snapshot).A1.style).toEqual({ bold: true });
+      expect(getS1(setNewer.snapshot).B1.computed).toBe(84);
+
+      // Host has no LWW guard on cell.style: lower clock still merges style and overwrites _clock/_actor
+      const restyledLower = await artifactSessionClient.applyOps(snapshot.sessionId, [
+        { type: "cell.style", sheetId: "sheet-1", cell: "A1", style: { italic: true }, clock: 5, actorId: "c" },
+      ]);
+      expect(restyledLower.results[0]).toEqual({ opType: "cell.style", clock: 5, actorId: "c", applied: true, sheetId: "sheet-1", cell: "A1" });
+      expect(getS1(restyledLower.snapshot).A1.style).toEqual({ bold: true, italic: true });
+      expect(getS1(restyledLower.snapshot).A1._clock).toBe(5);
+      expect(getS1(restyledLower.snapshot).A1._actor).toBe("c");
+
+      // Default client actorId matches desktop/ipc-handlers.js:3261 ("viewer:renderer")
+      const rendererOp = await artifactSessionClient.applyOps(snapshot.sessionId, [
+        { type: "cell.style", sheetId: "sheet-1", cell: "C1", style: { bold: true } },
+      ]);
+      expect(rendererOp.results[0].actorId).toBe("viewer:renderer");
+      expect(getS1(rendererOp.snapshot).C1._actor).toBe("viewer:renderer");
+
+      // Invalid cell.style throws ERR_INVALID_OP and rolls back mid-batch mutation
+      for (const badOp of [
+        { type: "cell.style", sheetId: "sheet-1", cell: "NOT_A_CELL", style: { bold: true } },
+        { type: "cell.style", sheetId: "sheet-1", cell: "A1", style: null },
+        { type: "cell.style", sheetId: "sheet-1", cell: "A1", style: "bold" },
+        { type: "cell.style", sheetId: "sheet-1", cell: "A1" },
+      ]) {
+        await expect(
+          artifactSessionClient.applyOps(snapshot.sessionId, [
+            { type: "cell.set", sheetId: "sheet-1", cell: "D1", value: "rollback-me", clock: 50, actorId: "z" },
+            badOp,
+          ]),
+        ).rejects.toMatchObject({
+          code: "ERR_INVALID_OP",
+          message: "cell.style requires valid cell and style object.",
+        });
+        expect(getS1((await artifactSessionClient.get(snapshot.sessionId))!).D1).toBeUndefined();
+      }
+
+      // Invalid cell.clear throws ERR_INVALID_OP and rolls back mid-batch mutation
+      await expect(
+        artifactSessionClient.applyOps(snapshot.sessionId, [
+          { type: "cell.set", sheetId: "sheet-1", cell: "D1", value: "rollback-me", clock: 50, actorId: "z" },
+          { type: "cell.clear", sheetId: "sheet-1", cell: "NOT_A_CELL" },
+        ]),
+      ).rejects.toMatchObject({
+        code: "ERR_INVALID_OP",
+        message: "Invalid cell reference: NOT_A_CELL",
+      });
+      expect(getS1((await artifactSessionClient.get(snapshot.sessionId))!).D1).toBeUndefined();
+
+      // cell.clear has no LWW guard, returns { sheetId, cell }, deletes cell, and re-evaluates formulas
+      const cleared = await artifactSessionClient.applyOps(snapshot.sessionId, [
+        { type: "cell.clear", sheetId: "sheet-1", cell: " a1 ", clock: 1, actorId: "a" },
+      ]);
+      expect(cleared.results[0]).toEqual({ opType: "cell.clear", clock: 1, actorId: "a", applied: true, sheetId: "sheet-1", cell: "A1" });
+      expect(getS1(cleared.snapshot).A1).toBeUndefined();
+      expect(getS1(cleared.snapshot).B1.computed).toBe(0);
+    } finally {
+      await artifactSessionClient.close(snapshot.sessionId);
+    }
+  });
 });

@@ -3088,3 +3088,106 @@ test("host Batch 31 parity: sheet.* re-evaluates cross-sheet formulas and cell.s
   assert.equal(getS1(lww.snapshot).C1._clock, 12);
   assert.equal(getS1(lww.snapshot).C1._actor, "a");
 });
+
+test("host Batch 32 parity: cell.style and cell.clear LWW stamp/guard, return fields, errors, and rollback", (t) => {
+  const host = createArtifactSessionHost();
+  t.after(() => host.dispose());
+
+  const created = host.createSession({
+    artifactType: "spreadsheet",
+    title: "Batch 32 Parity",
+  });
+  assert.equal(created.lamportClock, 1);
+
+  const getS1 = (snap) => snap.state.sheets.find((s) => s.id === "sheet-1").cells;
+
+  // cell.style on empty cell stamps _clock/_actor, returns { sheetId, cell }, and blocks stale cell.set
+  const styled = host.applyOps({
+    sessionId: created.sessionId,
+    ops: [
+      { type: "cell.style", sheetId: "sheet-1", cell: " a1 ", style: { bold: true }, clock: 10, actorId: "a" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A1", value: "stale-after-style", clock: 5, actorId: "b" },
+    ],
+  });
+  assert.deepEqual(styled.results[0], { opType: "cell.style", clock: 10, actorId: "a", applied: true, sheetId: "sheet-1", cell: "A1" });
+  assert.deepEqual(styled.results[1], { opType: "cell.set", clock: 5, actorId: "b", applied: false, reason: "lww_stale" });
+  assert.deepEqual(getS1(styled.snapshot).A1, {
+    value: null,
+    formula: null,
+    computed: null,
+    style: { bold: true },
+    _clock: 10,
+    _actor: "a",
+  });
+
+  // Newer cell.set succeeds and preserves existing style
+  const setNewer = host.applyOps({
+    sessionId: created.sessionId,
+    ops: [
+      { type: "cell.set", sheetId: "sheet-1", cell: "A1", value: 42, clock: 15, actorId: "b" },
+      { type: "cell.set", sheetId: "sheet-1", cell: "B1", formula: "=A1*2", clock: 16, actorId: "b" },
+    ],
+  });
+  assert.deepEqual(getS1(setNewer.snapshot).A1.style, { bold: true });
+  assert.equal(getS1(setNewer.snapshot).B1.computed, 84);
+
+  // Host has no LWW guard on cell.style: lower clock still merges style and overwrites _clock/_actor
+  const restyledLower = host.applyOps({
+    sessionId: created.sessionId,
+    ops: [{ type: "cell.style", sheetId: "sheet-1", cell: "A1", style: { italic: true }, clock: 5, actorId: "c" }],
+  });
+  assert.deepEqual(restyledLower.results[0], { opType: "cell.style", clock: 5, actorId: "c", applied: true, sheetId: "sheet-1", cell: "A1" });
+  assert.deepEqual(getS1(restyledLower.snapshot).A1.style, { bold: true, italic: true });
+  assert.equal(getS1(restyledLower.snapshot).A1._clock, 5);
+  assert.equal(getS1(restyledLower.snapshot).A1._actor, "c");
+
+  // Default direct-host actorId is "anonymous"
+  const anon = host.applyOps({
+    sessionId: created.sessionId,
+    ops: [{ type: "cell.style", sheetId: "sheet-1", cell: "C1", style: { bold: true } }],
+  });
+  assert.equal(anon.results[0].actorId, "anonymous");
+  assert.equal(getS1(anon.snapshot).C1._actor, "anonymous");
+
+  // Invalid cell.style throws ERR_INVALID_OP and rolls back mid-batch mutation
+  for (const badOp of [
+    { type: "cell.style", sheetId: "sheet-1", cell: "NOT_A_CELL", style: { bold: true } },
+    { type: "cell.style", sheetId: "sheet-1", cell: "A1", style: null },
+    { type: "cell.style", sheetId: "sheet-1", cell: "A1", style: "bold" },
+    { type: "cell.style", sheetId: "sheet-1", cell: "A1" },
+  ]) {
+    assert.throws(
+      () => host.applyOps({
+        sessionId: created.sessionId,
+        ops: [
+          { type: "cell.set", sheetId: "sheet-1", cell: "D1", value: "rollback-me", clock: 50, actorId: "z" },
+          badOp,
+        ],
+      }),
+      (err) => err && err.code === "ERR_INVALID_OP" && err.message === "cell.style requires valid cell and style object.",
+    );
+    assert.equal(getS1(host.getSession(created.sessionId)).D1, undefined);
+  }
+
+  // Invalid cell.clear throws ERR_INVALID_OP and rolls back mid-batch mutation
+  assert.throws(
+    () => host.applyOps({
+      sessionId: created.sessionId,
+      ops: [
+        { type: "cell.set", sheetId: "sheet-1", cell: "D1", value: "rollback-me", clock: 50, actorId: "z" },
+        { type: "cell.clear", sheetId: "sheet-1", cell: "NOT_A_CELL" },
+      ],
+    }),
+    (err) => err && err.code === "ERR_INVALID_OP" && err.message === "Invalid cell reference: NOT_A_CELL",
+  );
+  assert.equal(getS1(host.getSession(created.sessionId)).D1, undefined);
+
+  // cell.clear has no LWW guard, returns { sheetId, cell }, deletes cell, and re-evaluates formulas
+  const cleared = host.applyOps({
+    sessionId: created.sessionId,
+    ops: [{ type: "cell.clear", sheetId: "sheet-1", cell: " a1 ", clock: 1, actorId: "a" }],
+  });
+  assert.deepEqual(cleared.results[0], { opType: "cell.clear", clock: 1, actorId: "a", applied: true, sheetId: "sheet-1", cell: "A1" });
+  assert.equal(getS1(cleared.snapshot).A1, undefined);
+  assert.equal(getS1(cleared.snapshot).B1.computed, 0);
+});
