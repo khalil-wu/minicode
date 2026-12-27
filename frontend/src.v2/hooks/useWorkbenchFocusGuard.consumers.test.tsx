@@ -19,6 +19,8 @@ import { AssistantMarkdownCell } from "../chat/cells/AssistantMarkdownCell";
 import { MarkdownRenderer } from "../chat/messages/MarkdownRenderer";
 import { ComposerHookReview } from "../composer/ComposerHookReview";
 import { QueuedMessageList } from "../composer/QueuedMessageList";
+import { useKeyboardShortcuts } from "./useKeyboardShortcuts";
+import { getWebSocketSender, registerWebSocketSender } from "../protocol/ws-outbox";
 import { ImagePreviewOverlay } from "../components/image-preview/ImagePreviewOverlay";
 import { ImageViewDialog } from "../components/image-preview/ImageViewDialog";
 import { ImageEraseLayer } from "../components/image-preview/ImageEraseLayer";
@@ -679,48 +681,56 @@ describe("useWorkbenchFocusGuard consumer overlays", () => {
     expect(chat.contains(document.activeElement)).toBe(false);
   });
 
-  it("guards QueuedMessageList QueuedMessagePreviewModal on Escape after chat -> workbench flip", async () => {
+  it("closes the queued text preview on Escape without taking workbench focus or interrupting the turn", () => {
     const { root, chat } = mountChatFixture();
     const writes = spyInertWrites(chat);
     const host = document.createElement("div");
     chat.appendChild(host);
+    const previousSender = getWebSocketSender();
+    const send = vi.fn(() => true);
+    const oldState = useAppStore.getState();
     useAppStore.setState({
       isConnected: true,
-      isStreaming: false,
+      isStreaming: true,
       conversationId: "conv-q",
-      messages: [{
+      messages: [{ id: "active-q", role: "assistant", turnId: "turn-q", isStreaming: true, content: "Working", timestamp: 1 }, {
         id: "q-1",
         role: "user",
-        content: "Queued follow-up message",
-        timestamp: Date.now(),
+        content: "Queued follow-up\nmessage",
+        timestamp: 2,
         queueState: "queued",
         queueMessageId: "qm-1",
       }],
     });
+    function QueueWithShortcuts() {
+      useKeyboardShortcuts();
+      return <QueuedMessageList />;
+    }
+    registerWebSocketSender(send);
+    try {
+      render(<LanguageProvider locale="en-US"><QueueWithShortcuts /></LanguageProvider>, { container: host });
+      const trigger = screen.getByRole("group", { name: "Preview queued message 1: Queued follow-up message" });
+      act(() => trigger.focus());
+      const dialog = screen.getByRole("dialog", { name: "Queued message preview" });
+      fireEvent.keyDown(trigger, { key: "Tab" });
+      const focused = document.activeElement!;
+      expect(dialog.contains(focused)).toBe(true);
+      const restored = vi.spyOn(trigger, "focus");
 
-    render(
-      <LanguageProvider locale="en-US">
-        <QueuedMessageList />
-      </LanguageProvider>,
-      { container: host },
-    );
-    const trigger = screen.getByRole("button", { name: "Preview queued message 1: Queued follow-up message" });
-    trigger.focus();
-    await act(async () => {
-      fireEvent.click(trigger);
-    });
-    expect(screen.getByRole("dialog", { name: "Queued message preview" })).toBeTruthy();
-
-    chat.dataset.inputSurface = "workbench";
-    await act(async () => {
-      fireEvent.keyDown(document, { key: "Escape" });
-    });
-
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(writes).toEqual([true, false]);
-    expect(chat.inert).toBe(false);
-    expect(document.activeElement).toBe(root);
-    expect(chat.contains(document.activeElement)).toBe(false);
+      chat.dataset.inputSurface = "workbench";
+      expect(fireEvent.keyDown(focused, { key: "Escape" })).toBe(false);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(writes).toEqual([]);
+      expect(chat.inert).toBe(false);
+      expect(restored).not.toHaveBeenCalled();
+      expect(root.contains(document.activeElement)).toBe(false);
+      expect(send).not.toHaveBeenCalled();
+      expect(useAppStore.getState().isStreaming).toBe(true);
+    } finally {
+      registerWebSocketSender(previousSender);
+      act(() => useAppStore.setState({ isConnected: oldState.isConnected, isStreaming: oldState.isStreaming,
+        conversationId: oldState.conversationId, messages: oldState.messages }));
+    }
   });
 
   it("guards ImagePreviewOverlay on Escape after chat -> workbench flip", async () => {

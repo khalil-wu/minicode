@@ -1,8 +1,6 @@
 import { useI18n } from "../i18n";
 import { AlertTriangle, CornerDownLeft, Copy, ListEnd, MessageCirclePlus, MoreHorizontal, Pencil, Play, RotateCcw, Trash2, X } from "../lib/icons";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { createPortal } from "react-dom";
-import truncate from "lodash-es/truncate.js";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { DndContext, KeyboardSensor, PointerSensor, useSensor, useSensors } from "@dnd-kit/core";
 import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
@@ -23,8 +21,8 @@ import { openAttachmentPreview, openLocalFilePreview } from "../chat/openAttachm
 import { openNewSideChat } from "../chat/openSideChat";
 import { isDesktop } from "../desktop/runtime";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
-import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
-import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
+import { QueuedMessagePreview } from "./QueuedMessagePreview";
+
 const NO_MESSAGES: ChatMessage[] = [];
 const STEER_TIP_DISMISSED_KEY = "minicode.composer.followUpSteerTipDismissed";
 const STEER_TIP_SEEN_KEY = "minicode.composer.firstSteerTriggered";
@@ -67,6 +65,10 @@ export const QueuedMessageList = ({ wide = false, minimal = false, ownerId }: { 
   const isQueueingEnabled = followUpBehavior === "queue";
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [previewMessageId, setPreviewMessageId] = useState<string | null>(null);
+  const [dragActive, setDragActive] = useState(false);
+  const setPreviewOpen = useCallback((messageId: string, open: boolean) => {
+    setPreviewMessageId(current => open ? messageId : current === messageId ? null : current);
+  }, []);
   const [resumingQueue, setResumingQueue] = useState(false);
   const [deliveryStateById, setDeliveryStateById] = useState<Record<string, QueuedDeliveryState>>({});
   const [steerTipVisible, setSteerTipVisible] = useState(
@@ -80,6 +82,7 @@ export const QueuedMessageList = ({ wide = false, minimal = false, ownerId }: { 
   useEffect(() => useAppStore.subscribe((state, previous) => {
     if (!ownerId && (state.conversationId !== previous.conversationId || state.pendingConversationSwitchId !== previous.pendingConversationSwitchId)) {
       dragging.current = null;
+      setDragActive(false);
       setMenuFor(null);
       setPreviewMessageId(null);
       setDeliveryStateById((prev) => (Object.keys(prev).length ? {} : prev));
@@ -97,7 +100,9 @@ export const QueuedMessageList = ({ wide = false, minimal = false, ownerId }: { 
   );
   const pausedMessages = useMemo(() => queued.filter((message) => Boolean(message.queuePaused)), [queued]);
   const hasPausedQueue = pausedMessages.length > 0;
-  const previewMessage = previewMessageId ? queued.find((item) => item.id === previewMessageId) ?? null : null;
+  useEffect(() => {
+    if (previewMessageId && !queued.some(item => item.id === previewMessageId)) setPreviewMessageId(null);
+  }, [queued, previewMessageId]);
 
   useEffect(() => {
     if (!menuFor) return;
@@ -336,9 +341,13 @@ export const QueuedMessageList = ({ wide = false, minimal = false, ownerId }: { 
           </button>
         </div>
       )}
-      <DndContext sensors={sensors} onDragStart={() => { dragging.current = { ownerId: conversationId, ids: queued.map(message => message.queueMessageId!) }; }}
-        onDragCancel={() => { dragging.current = null; }} onDragEnd={({ active, over }) => {
+      <DndContext sensors={sensors} onDragStart={() => {
+          dragging.current = { ownerId: conversationId, ids: queued.map(message => message.queueMessageId!) };
+          setDragActive(true);
+          setPreviewMessageId(null);
+        }} onDragCancel={() => { dragging.current = null; setDragActive(false); }} onDragEnd={({ active, over }) => {
           const captured = dragging.current; dragging.current = null;
+          setDragActive(false);
           if (!captured || !over || active.id === over.id) return;
           const ids = [...captured.ids];
           const from = ids.indexOf(String(active.id)); const to = ids.indexOf(String(over.id));
@@ -354,12 +363,9 @@ export const QueuedMessageList = ({ wide = false, minimal = false, ownerId }: { 
         const attachmentNames = (message.attachmentRefs ?? []).map((attachment) => attachment.name).filter(Boolean);
         const commentCount = message.contextRefs?.filter(ref => ref.kind === "diff_comment").length ?? 0;
         const commentLabel = commentCount === 1 ? tr("1 条评论") : tr("{count} 条评论", { count: commentCount });
-        const label = message.content.trim() || attachmentNames.join(", ") || (commentCount ? commentLabel : "Attachment");
+        const hasText = Boolean(message.content.trim());
+        const label = hasText ? message.content : attachmentNames.join(", ") || (commentCount ? commentLabel : "");
         const displayNumber = message.queuePosition ?? index + 1;
-        const previewLabel = formatMessage({ id: "composer.queuedMessage.preview.trigger.label" }, {
-          position: displayNumber,
-          preview: truncate(label.replace(/\s+/g, " ").trim(), { length: 80, omission: "…" }),
-        });
         const deleteLabel = formatMessage({ id: "composer.queuedMessage.deleteAtPosition" }, { position: displayNumber });
         const delivery = deliveryStateById[message.id]
           ?? (message.deliveryStatus === "failed" || Boolean(message.failureMessage)
@@ -383,15 +389,17 @@ export const QueuedMessageList = ({ wide = false, minimal = false, ownerId }: { 
                   : <span className="queued-message-attachment" key={attachment.id} title={attachment.name}>{contents}</span>;
               })}
             </span>}
-            <button
-              type="button"
-              className="queued-message-text queued-message-text-trigger"
-              title={label}
-              aria-label={previewLabel}
-              onClick={() => setPreviewMessageId(message.id)}
-            >
-              {label}
-            </button>
+            {label ? <QueuedMessagePreview
+              messageId={message.id}
+              position={displayNumber}
+              summary={label}
+              text={hasText ? message.content : label}
+              formatted={hasText}
+              conversationId={conversationId}
+              open={previewMessageId === message.id}
+              dragging={dragActive}
+              onOpenChange={setPreviewOpen}
+            /> : <div className="queued-message-text" />}
             {message.queuePaused ? <span className="queued-message-paused">{tr("已暂停")}</span> : null}
             {delivery?.kind === "unconfirmed" ? (
               <span className="queued-message-unconfirmed" role="status" title={delivery.reason || undefined}>
@@ -501,7 +509,7 @@ export const QueuedMessageList = ({ wide = false, minimal = false, ownerId }: { 
                     type="button"
                     role="menuitem"
                     onClick={() => {
-                      void navigator.clipboard?.writeText(message.content || label);
+                      void navigator.clipboard?.writeText(message.content || label || "Attachment");
                       setMenuFor(null);
                     }}
                   >
@@ -526,111 +534,9 @@ export const QueuedMessageList = ({ wide = false, minimal = false, ownerId }: { 
       })}
       </SortableContext>
       </DndContext>
-      {previewMessage && (
-        <QueuedMessagePreviewModal
-          message={previewMessage}
-          conversationId={conversationId}
-          isStreaming={Boolean(isStreaming)}
-          isConnected={isConnected}
-          isEn={isEn}
-          onClose={() => setPreviewMessageId(null)}
-          onEdit={() => {
-            const target = previewMessage;
-            setPreviewMessageId(null);
-            void beginQueuedMessageEdit(conversationId, target);
-          }}
-          onSendNow={() => {
-            const target = previewMessage;
-            setPreviewMessageId(null);
-            sendQueueAction("send", target);
-          }}
-        />
-      )}
     </div>
   );
 };
-
-function QueuedMessagePreviewModal({
-  message,
-  conversationId,
-  isStreaming,
-  isConnected,
-  isEn,
-  onClose,
-  onEdit,
-  onSendNow,
-}: {
-  message: ChatMessage;
-  conversationId: string;
-  isStreaming: boolean;
-  isConnected: boolean;
-  isEn: boolean;
-  onClose: () => void;
-  onEdit: () => void;
-  onSendNow: () => void;
-}) {
-  const { t: tr, formatMessage } = useI18n();
-  const previewLabel = formatMessage({ id: "composer.queuedMessage.preview.dialog.label" });
-  const dialogRef = useFocusTrap(true);
-  useWorkbenchFocusGuard(true);
-  useEscapeKey(onClose, true, dialogRef);
-  return createPortal(
-    <div className="mc-dialog-backdrop" onClick={onClose}>
-      <div
-        ref={dialogRef}
-        className="mc-dialog-panel queued-message-preview-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-label={previewLabel}
-        tabIndex={-1}
-        onClick={(event) => event.stopPropagation()}
-      >
-        <header className="queued-message-preview-header">
-          <h3>{previewLabel}</h3>
-          <button type="button" className="mc-icon-button mc-icon-button-compact" aria-label={tr("关闭")} onClick={onClose}>
-            <X size={16} aria-hidden="true" />
-          </button>
-        </header>
-        <div className="queued-message-preview-body">
-          <pre className="queued-message-preview-content">{message.content || (isEn ? "(No text)" : "（无正文）")}</pre>
-          {Boolean(message.attachmentRefs?.length) && (
-            <div className="queued-message-preview-attachments">
-              {message.attachmentRefs!.map((attachment) => {
-                const imageUrl = attachment.kind === "image"
-                  ? artifactResourceUrl({
-                      artifactId: attachment.artifactId,
-                      originalUrl: attachment.dataUrl,
-                      source: "attachment",
-                      conversationId,
-                      sessionId: getWebSocket()?.sessionId,
-                      isConnected,
-                    })
-                  : "";
-                return (
-                  <div key={attachment.id} className="queued-message-preview-attachment-chip">
-                    {imageUrl ? <img src={imageUrl} alt={attachment.name} /> : chatFileIcon(attachment.name, { size: 16 })}
-                    <span>{attachment.name}</span>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-        <footer className="queued-message-preview-footer">
-          <button type="button" className="btn btn-sm" onClick={onEdit}>
-            <Pencil size={13} aria-hidden="true" />
-            <span>{tr("编辑")}</span>
-          </button>
-          <button type="button" className="btn btn-sm btn-primary" onClick={onSendNow}>
-            <CornerDownLeft size={13} aria-hidden="true" />
-            <span>{isStreaming ? tr("引导") : tr("发送")}</span>
-          </button>
-        </footer>
-      </div>
-    </div>,
-    document.body,
-  );
-}
 
 function SortableQueuedRow({ id, numberLabel, dragLabel, children }: {
   id: string; numberLabel: string; dragLabel: string; children: ReactNode;

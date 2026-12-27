@@ -32,6 +32,7 @@ import { pushToast } from "../overlays/ToastContainer";
 import type { ClientCommand } from "../protocol/events";
 import { resetQueuedMessageHistoryForTests } from "./queued-message-undo";
 import { openAttachmentPreview, openLocalFilePreview } from "../chat/openAttachmentPreview";
+import { openWebLinkFromClick } from "../lib/open-preferred-target";
 
 vi.mock("../protocol/ws-outbox", async load => {
   const original = await load<typeof import("../protocol/ws-outbox")>();
@@ -43,11 +44,18 @@ vi.mock("../protocol/ws-outbox", async load => {
 });
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn() }));
 vi.mock("../chat/openAttachmentPreview", () => ({ openAttachmentPreview: vi.fn(), openLocalFilePreview: vi.fn() }));
+vi.mock("../lib/open-preferred-target", async load => ({
+  ...await load<typeof import("../lib/open-preferred-target")>(),
+  openWebLinkFromClick: vi.fn((_, event) => { event?.preventDefault?.(); return true; }),
+}));
 
 describe("QueuedMessageList", () => {
   beforeEach(() => {
     vi.mocked(sendClientCommand).mockClear();
     vi.mocked(pushToast).mockClear();
+    vi.mocked(openAttachmentPreview).mockClear();
+    vi.mocked(openLocalFilePreview).mockClear();
+    vi.mocked(openWebLinkFromClick).mockClear();
     useAppStore.setState({
       conversationId: "conv-queue",
       isStreaming: true,
@@ -292,18 +300,19 @@ describe("QueuedMessageList", () => {
       render(<DesktopLanguageProvider><QueuedMessageList ownerId={ownerId} minimal={side} /></DesktopLanguageProvider>);
       await waitFor(() => expect(document.documentElement.lang).toBe(locale));
       const expectedLabel = label + expectedSummary;
-      const trigger = await screen.findByRole("button", { name: expectedLabel });
+      const trigger = await screen.findByRole("group", { name: expectedLabel });
       expect(trigger.getAttribute("aria-label")).toBe(expectedLabel);
       expect(fetchCatalog).toHaveBeenCalledTimes(locale === "en" || locale === "en-GB" ? 0 : 2);
-      trigger.focus();
-      fireEvent.click(trigger);
+      act(() => trigger.focus());
       const dialog = screen.getByRole("dialog", { name: title });
-      expect(within(dialog).getByRole("heading", { name: title })).toBeTruthy();
-      expect(dialog.querySelector("pre")?.textContent).toBe(fullPreviewText);
-      const close = within(dialog).getByRole("button", { name: locale === "zh-CN" ? "关闭" : "Close" });
-      await waitFor(() => expect(document.activeElement).toBe(close));
-      fireEvent.click(close);
+      expect(dialog.textContent).toBe(fullPreviewText);
+      expect(dialog.getAttribute("aria-modal")).not.toBe("true");
+      expect(trigger.getAttribute("aria-controls")).toBe(dialog.id);
+      expect(trigger.getAttribute("aria-expanded")).toBe("true");
+      expect(document.activeElement).toBe(trigger);
+      fireEvent.keyDown(trigger, { key: "Escape" });
       expect(screen.queryByRole("dialog")).toBeNull();
+      expect(trigger.getAttribute("aria-expanded")).toBe("false");
       expect(document.activeElement).toBe(trigger);
       expect(sendClientCommand).not.toHaveBeenCalled();
     } finally {
@@ -314,7 +323,98 @@ describe("QueuedMessageList", () => {
     }
   });
 
-  it("W10UX-06: renders paused banner with Resume, failed Retry, unconfirmed status, full preview modal, and first-Steer inline tip", async () => {
+  it("keeps a short message collapsed on focus and click", () => {
+    render(<QueuedMessageList />);
+    const trigger = screen.getByRole("group", { name: /second request/ });
+    act(() => trigger.focus());
+    fireEvent.click(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it.each([[101, 100, 20, 20], [100, 100, 22, 20]])("opens when the summary overflows (%i/%i width, %i/%i height)", (scrollWidth, clientWidth, scrollHeight, clientHeight) => {
+    render(<QueuedMessageList />);
+    const trigger = screen.getByRole("group", { name: /second request/ });
+    Object.defineProperties(trigger.firstElementChild!, {
+      scrollWidth: { value: scrollWidth }, clientWidth: { value: clientWidth },
+      scrollHeight: { value: scrollHeight }, clientHeight: { value: clientHeight },
+    });
+    fireEvent.click(trigger);
+    expect(screen.getByRole("dialog").textContent).toBe("second request");
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("waits 700 ms for hover and closes when sorting starts", () => {
+    const code = "\x60\x60\x60ts\nconst example = 1;\n\x60\x60\x60";
+    useAppStore.setState(state => ({ messages: state.messages.map(message => message.id === "user-two" ? { ...message, content: code } : message) }));
+    vi.useFakeTimers();
+    try {
+      render(<QueuedMessageList />);
+      const trigger = screen.getByRole("group", { name: /const example/ });
+      expect(trigger.querySelector("[data-queued-code]")?.textContent).toBe("const example = 1;");
+      fireEvent.pointerMove(trigger, { pointerType: "touch" });
+      act(() => { vi.advanceTimersByTime(700); });
+      expect(screen.queryByRole("dialog")).toBeNull();
+
+      fireEvent.pointerMove(trigger, { pointerType: "mouse" });
+      act(() => { vi.advanceTimersByTime(699); });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      act(() => { vi.advanceTimersByTime(1); });
+      expect(screen.getByRole("dialog").textContent).toBe(code);
+
+      const handle = screen.getByRole("button", { name: "队列第 1 项" });
+      act(() => handle.focus());
+      fireEvent.keyDown(handle, { key: " ", code: "Space" });
+      expect(handle.getAttribute("aria-pressed")).toBe("true");
+      expect(screen.queryByRole("dialog")).toBeNull();
+      fireEvent.click(trigger);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      act(() => { vi.advanceTimersByTime(0); });
+      fireEvent.keyDown(document, { key: "Escape", code: "Escape" });
+      expect(handle.getAttribute("aria-pressed")).toBeNull();
+      fireEvent.click(trigger);
+      expect(screen.getByRole("dialog")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("opens summary links with the owning conversation without opening the text preview", () => {
+    const url = "https://example.invalid/notes";
+    useAppStore.setState(state => ({ messages: state.messages.map(message => message.id === "user-two"
+      ? { ...message, content: "Read [the notes](" + url + ")" } : message) }));
+    render(<QueuedMessageList />);
+    const link = within(screen.getByRole("group", { name: /Read/ })).getByRole("link", { name: "the notes" });
+    expect(link.getAttribute("href")).toBe(url);
+    fireEvent.click(link);
+    fireEvent(link, new MouseEvent("auxclick", { button: 1, bubbles: true, cancelable: true }));
+    expect(openWebLinkFromClick).toHaveBeenCalledTimes(2);
+    expect(openWebLinkFromClick).toHaveBeenLastCalledWith(url, expect.objectContaining({ button: 1 }), "conv-queue");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("lets the user Tab into the text and return to the summary or continue past it", () => {
+    const content = "First line\n\nSecond paragraph";
+    useAppStore.setState(state => ({ messages: state.messages.map(message => message.id === "user-two" ? { ...message, content } : message) }));
+    render(<QueuedMessageList />);
+    const trigger = screen.getByRole("group", { name: /First line/ });
+    Object.defineProperties(trigger.firstElementChild!, { scrollHeight: { value: 40 }, clientHeight: { value: 20 } });
+    act(() => trigger.focus());
+    const body = screen.getByRole("dialog").querySelector<HTMLElement>(".queued-message-preview-content")!;
+    expect(fireEvent.keyDown(trigger, { key: "Tab" })).toBe(false);
+    expect(document.activeElement).toBe(body);
+    expect(fireEvent.keyDown(body, { key: "Tab", shiftKey: true })).toBe(false);
+    expect(document.activeElement).toBe(trigger);
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    fireEvent.keyDown(trigger, { key: "Tab" });
+    expect(document.activeElement).toBe(body);
+    expect(fireEvent.keyDown(body, { key: "Tab" })).toBe(true);
+    expect(document.activeElement).toBe(trigger);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("W10UX-06: renders paused banner with Resume, failed Retry, unconfirmed status, text preview, and first-Steer inline tip", async () => {
     localStorage.removeItem("minicode.composer.followUpSteerTipDismissed");
     localStorage.removeItem("minicode.composer.firstSteerTriggered");
     useAppStore.setState({
@@ -333,7 +433,7 @@ describe("QueuedMessageList", () => {
           queuePosition: 1,
           queuePaused: true,
           queueMessageId: "assistant-paused",
-          attachmentRefs: [{ id: "att-q1", name: "spec.md", kind: "document", mediaType: "text/markdown", sizeBytes: 128 }],
+          attachmentRefs: [{ id: "att-q1", name: "spec.md", kind: "document", mediaType: "text/markdown", sizeBytes: 128, artifactId: "artifact-q1" }],
         },
         {
           id: "user-failed",
@@ -370,13 +470,17 @@ describe("QueuedMessageList", () => {
     // Failed row exposes Retry button
     expect(screen.getByRole("button", { name: "重试" })).toBeTruthy();
 
-    // Clicking message text opens full preview modal
-    fireEvent.click(screen.getByRole("button", { name: "预览排队中的第 1 条消息：First paused queued message with full multi-line body Line two detail" }));
+    // The row keeps attachment actions separate from the full text.
+    const details = screen.getByRole("group", { name: "预览排队中的第 1 条消息：First paused queued message with full multi-line body Line two detail" });
+    fireEvent.click(details);
     const dialog = screen.getByRole("dialog", { name: "排队中的消息预览" });
-    expect(dialog.textContent).toContain("Line two detail");
-    expect(dialog.textContent).toContain("spec.md");
-    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+    expect(dialog.textContent).toBe("First paused queued message with full multi-line body\nLine two detail");
+    expect(within(dialog).queryByRole("button")).toBeNull();
+    fireEvent.keyDown(details, { key: "Escape" });
     expect(screen.queryByRole("dialog", { name: "排队中的消息预览" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "预览 spec.md" }));
+    expect(openAttachmentPreview).toHaveBeenCalledWith({ artifactId: "artifact-q1", name: "spec.md", kind: "document",
+      mediaType: "text/markdown", conversationId: "conv-queue" });
 
     // Steering once shows first-Steer inline tip with "默认使用排队"
     vi.mocked(sendClientCommand).mockReturnValueOnce(false);
