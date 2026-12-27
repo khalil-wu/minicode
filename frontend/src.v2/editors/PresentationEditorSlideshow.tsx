@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Pause, Play, RotateCw, Square } from "../lib/icons";
 import type { PresentationSlideRecord } from "../desktop/runtime";
 import { PresentationEditorCanvas } from "./PresentationEditorCanvas";
+import { isImeComposingEvent } from "../hooks/useFocusTrap";
 
 export interface PresentationEditorSlideshowProps {
   title: string;
@@ -68,8 +69,19 @@ export function PresentationEditorSlideshow({
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || isImeComposingEvent(event)) return;
       if (event.key === "Escape") {
+        const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        if (
+          active
+          && active !== document.body
+          && !stageRootRef.current?.contains(active)
+          && active.closest('[role="dialog"][aria-modal="true"], [role="menu"], [role="listbox"]')
+        ) {
+          return;
+        }
         event.preventDefault();
+        event.stopPropagation();
         onClose();
       } else if (
         event.key === "ArrowRight"

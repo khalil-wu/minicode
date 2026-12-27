@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { hasActiveFocusTrap, isImeComposingEvent } from "../hooks/useFocusTrap";
 import { ArrowDown, ArrowLeft, ArrowUp, ChevronRight, Cookie, LockKeyhole, Minus, Plus, RotateCcw, Settings2, X } from "../lib/icons";
 import { ContextMenu } from "../components/ContextMenu";
 import { desktop, embeddedBrowserClearSiteData, embeddedBrowserGetSettings, embeddedBrowserSetSettings, onEmbeddedBrowserEvent, onEmbeddedBrowserSettingsChanged, type BrowserSiteCategory, type BrowserSiteDecision, type BrowserSitePolicy } from "../desktop/runtime";
@@ -179,6 +180,12 @@ export function BrowserSiteInfo({ conversationId, tabId, url, anchor, onClose }:
   const [saving, setSaving] = useState(false);
   const settingsRevision = useRef(0);
   const [anchorTop, setAnchorTop] = useState<number>();
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const closeAndRestoreFocus = useCallback(() => {
+    onCloseRef.current();
+    anchor?.focus({ preventScroll: true });
+  }, [anchor]);
   useLayoutEffect(() => {
     const surface = root.current;
     if (!anchor || !surface) { setAnchorTop(undefined); return; }
@@ -210,8 +217,28 @@ export function BrowserSiteInfo({ conversationId, tabId, url, anchor, onClose }:
       if (!liveApi?.getSitePolicy) return;
       void Promise.resolve(liveApi.getSitePolicy()).then(next => { if (active && settingsRevision.current === current) setPolicy(next); }).catch(reason => { if (active) setError(String(reason)); });
     });
-    const outside = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node) && !anchor?.contains(event.target as Node) && !(event.target as Element).closest('[role="listbox"]')) onClose(); };
-    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
+    const outside = (event: PointerEvent) => {
+      const target = event.target;
+      if (target instanceof Node && (root.current?.contains(target) || anchor?.contains(target))) return;
+      if (target instanceof Element && target.closest('[role="listbox"], [role="menu"], .mc-select-menu')) return;
+      onCloseRef.current();
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || isImeComposingEvent(event) || hasActiveFocusTrap()) return;
+      const target = event.target;
+      if (target instanceof Element && target.closest('[role="listbox"], [role="menu"], .mc-select-menu')) return;
+      const active = document.activeElement instanceof Node ? document.activeElement : null;
+      const inPopover = Boolean(
+        (target instanceof Node && (root.current?.contains(target) || anchor?.contains(target)))
+        || (active && (root.current?.contains(active) || anchor?.contains(active))),
+      );
+      const lostFocus = !active || active === document.body || active === document.documentElement;
+      if (!inPopover && !lostFocus) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onCloseRef.current();
+      anchor?.focus({ preventScroll: true });
+    };
     document.addEventListener("pointerdown", outside); document.addEventListener("keydown", escape);
     return () => { active = false; unsubscribe?.(); document.removeEventListener("pointerdown", outside); document.removeEventListener("keydown", escape); };
   }, [conversationId, tabId, url, anchor]);
@@ -242,7 +269,7 @@ export function BrowserSiteInfo({ conversationId, tabId, url, anchor, onClose }:
   };
   const title = page === "home" ? site?.hostname || new URL(url).hostname : page === "connection" ? t("连接") : page === "cookies" ? t("Cookie 和网站数据") : t("网站设置");
   return <section ref={root} role="dialog" aria-label={t("站点信息")} className="mc-browser-site-info" style={anchorTop === undefined ? undefined : { top: anchorTop }}>
-    <header>{page !== "home" && <button type="button" aria-label={t("返回")} onClick={() => setPage("home")}><ArrowLeft size={16} /></button>}<strong>{title}</strong><button type="button" aria-label={t("关闭")} onClick={onClose}><X size={16} /></button></header>
+    <header>{page !== "home" && <button type="button" aria-label={t("返回")} onClick={() => setPage("home")}><ArrowLeft size={16} /></button>}<strong>{title}</strong><button type="button" aria-label={t("关闭")} onClick={closeAndRestoreFocus}><X size={16} /></button></header>
     {error && <p role="alert">{error}</p>}
     {site && page === "home" && <>
       <button type="button" onClick={() => setPage("connection")}><LockKeyhole size={16} /><span>{t(site.secure ? "连接安全" : "连接不安全")}</span><ChevronRight size={16} /></button>

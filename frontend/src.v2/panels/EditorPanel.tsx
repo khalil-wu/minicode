@@ -10,6 +10,7 @@ import type { CodeSelectionRange, EditorOpenRequest, EditorTab } from "../stores
 import { nativeTextFileWorkingCopies, hasNativeShortAutoSaveDelay, type NativeTextFileRevertResult } from "../stores/nativeTextFileWorkingCopies";
 import { editorEncodingLabel, editorTabHasChanges, type EditorEncodingAction, type EditorEncodingId } from "../lib/editor-encoding";
 import { EditorEncodingPicker } from "./EditorEncodingPicker";
+import { hasActiveFocusTrap, isImeComposingEvent } from "../hooks/useFocusTrap";
 const NativeGitMultiDiffTitle = lazy(() => import("./NativeGitMultiDiffTitle").then(module => ({ default: module.NativeGitMultiDiffTitle })));
 const NativeGitMultiDiff = lazy(() => import("./NativeGitMultiDiff").then(module => ({ default: module.NativeGitMultiDiff })));
 const NativeScmMultiDiff = lazy(() => import("./NativeScmMultiDiff").then(module => ({ default: module.NativeScmMultiDiff })));
@@ -954,10 +955,11 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       setStatusOverflowOpen(false);
     };
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.defaultPrevented || isImeComposingEvent(event) || hasActiveFocusTrap()) return;
       const wrap = statusWrapRef.current;
       const target = event.target instanceof Element ? event.target : null;
       const active = document.activeElement instanceof Element ? document.activeElement : null;
+      if (target?.closest(".mc-select-menu, [role='listbox'], [role='menu']")) return;
       const inWrap = (el: Element | null) => Boolean(el && wrap?.contains(el));
       const inExternalEditable = (el: Element | null) => Boolean(
         el && !inWrap(el)
@@ -965,6 +967,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       );
       if (!inWrap(target) && (inExternalEditable(target) || inExternalEditable(active))) return;
       event.preventDefault();
+      event.stopPropagation();
       setStatusOverflowOpen(false);
       queueMicrotask(() => statusOverflowBtnRef.current?.focus({ preventScroll: true }));
     };
@@ -5217,7 +5220,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
             role="region"
             aria-label={compareView.title}
             onKeyDown={(event) => {
-              if (event.key === "Escape") {
+              if (event.key === "Escape" && !event.defaultPrevented && !isImeComposingEvent(event)) {
                 event.preventDefault();
                 event.stopPropagation();
                 compareRequestSeqRef.current += 1;

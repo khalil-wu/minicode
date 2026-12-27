@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { createPortal } from "react-dom";
 import { useI18n } from "../i18n";
 import { ChevronDown } from "../lib/icons";
+import { hasActiveFocusTrap, isImeComposingEvent } from "../hooks/useFocusTrap";
 import {
   defaultTerminalShellProfiles,
   detectTerminalPlatform,
@@ -131,17 +132,24 @@ export function TerminalShellProfilePicker({
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        closeMenu(true);
-      }
+      if (event.key !== "Escape" || event.defaultPrevented || isImeComposingEvent(event) || hasActiveFocusTrap()) return;
+      const target = event.target instanceof Node ? event.target : null;
+      const active = document.activeElement instanceof Node ? document.activeElement : null;
+      const inPicker = Boolean(
+        (target && (menuRef.current?.contains(target) || rootRef.current?.contains(target)))
+        || (active && (menuRef.current?.contains(active) || rootRef.current?.contains(active))),
+      );
+      const lostFocus = !active || active === document.body || active === document.documentElement;
+      if (!inPicker && !lostFocus) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeMenu(true);
     };
     window.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("keydown", onKeyDown);
     };
   }, [open, closeMenu]);
 
@@ -183,7 +191,7 @@ export function TerminalShellProfilePicker({
     } else if (event.key === "End") {
       event.preventDefault();
       focusItem(profiles.length - 1);
-    } else if (event.key === "Escape") {
+    } else if (event.key === "Escape" && !event.defaultPrevented && !isImeComposingEvent(event)) {
       event.preventDefault();
       event.stopPropagation();
       closeMenu(true);

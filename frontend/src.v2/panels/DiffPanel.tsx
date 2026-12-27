@@ -5,6 +5,7 @@ import { AlertTriangle, ArrowDown, ArrowLeft, ArrowUp, Check, CheckCircle, Chevr
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
 import { appendWorkspaceOwner, workspaceRequestOwner } from "../protocol/workspace-owner";
 import { deleteWorkspacePath } from "../protocol/workspace";
+import { isImeComposingEvent } from "../hooks/useFocusTrap";
 import {
   commandResultSucceeded,
   sendClientCommand,
@@ -723,17 +724,43 @@ const PatchFailureDetailsDialog = ({
 }) => {
   const { t: tr, locale } = useI18n();
   const isEn = locale === "en-US";
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (active && active !== document.body && !dialogRef.current?.contains(active)) {
+      previousFocusRef.current = active;
+    }
+  }, []);
+  const closeAndRestoreFocus = () => {
+    const active = document.activeElement;
+    const hadFocus = Boolean(active && dialogRef.current?.contains(active));
+    const restoreTarget = previousFocusRef.current;
+    onClose();
+    if (hadFocus && restoreTarget?.isConnected) {
+      queueMicrotask(() => restoreTarget.focus({ preventScroll: true }));
+    }
+  };
   return (
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       className="mc-diff-patch-failure-dialog"
       role="dialog"
       aria-modal="false"
       aria-label={isEn ? "Patch failure details" : "补丁失败详情"}
       data-testid="diff-patch-failure-dialog"
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && !event.defaultPrevented && !isImeComposingEvent(event)) {
+          event.preventDefault();
+          event.stopPropagation();
+          closeAndRestoreFocus();
+        }
+      }}
     >
       <div className="mc-diff-patch-failure-header">
         <strong>{details.actionLabel}: {isEn ? "Patch details" : "部分或全部更改失败"}</strong>
-        <button type="button" onClick={onClose} aria-label={tr("关闭")}><X size={14} /></button>
+        <button type="button" onClick={closeAndRestoreFocus} aria-label={tr("关闭")}><X size={14} /></button>
       </div>
       {details.applied.length > 0 && (
         <div className="mc-diff-patch-failure-group">

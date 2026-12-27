@@ -8,7 +8,7 @@ import "../../node_modules/monaco-editor/esm/vs/base/browser/ui/codicons/codicon
 import { useAppStore } from "../stores";
 import { editorWorkspaceKey, normalizeEditorPath } from "../stores/shared-helpers";
 import { normalizeWorkspacePath, workspacePathWithin, workspaceRootsEqual } from "../lib/workspace-path";
-import { useFocusTrap } from "../hooks/useFocusTrap";
+import { isImeComposingEvent, useFocusTrap } from "../hooks/useFocusTrap";
 import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { searchWorkspaceText, selectedReplacementFiles, type WorkspaceSearchMatch, type WorkspaceSearchOptions, type WorkspaceSearchResult } from "../protocol/workspace-search";
 import { applyWorkspaceBufferEdits } from "./applyWorkspaceBufferEdits";
@@ -378,7 +378,7 @@ function SearchWorkspace({ workspace, sessionKey: key, onNavigate }: { workspace
       </section>;
     })}{session.result && files.length === 0 && <p className="workspace-search-notice">{tr("没有匹配项。")}</p>}</div>
     {!!session.result?.issues.length && <details className="workspace-search-issues"><summary>{session.result.issues.length} {tr("个文件未参与搜索")}</summary>{session.result.issues.map((issue) => <p key={issue.path}>{issue.path} · {issue.message}</p>)}</details>}
-    {preview && createPortal(<div className="overlay-backdrop workspace-replacement-backdrop mc-editor-portal-scope"><section ref={dialog} className="workspace-replacement-dialog" role="dialog" aria-modal="true" aria-label={tr("项目替换预览")} onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setPreview(false); } }}>
+    {preview && createPortal(<div className="overlay-backdrop workspace-replacement-backdrop mc-editor-portal-scope"><section ref={dialog} className="workspace-replacement-dialog" role="dialog" aria-modal="true" aria-label={tr("项目替换预览")} onKeyDown={(event) => { if (event.key === "Escape" && !event.defaultPrevented && !isImeComposingEvent(event)) { event.preventDefault(); event.stopPropagation(); setPreview(false); } }}>
       <header><strong>{tr("替换预览 ·") + " "}{replacements.length} {tr("个文件")}</strong><button type="button" className="mc-icon-button" aria-label={tr("关闭替换预览")} onClick={() => setPreview(false)}><X size={16} /></button></header>
       <div className="workspace-replacement-body"><nav aria-label={tr("待替换文件")}>{replacements.map((file) => <button key={file.path} type="button" aria-current={file === currentPreview ? "page" : undefined} onClick={() => setPreviewPath(file.path)}>{file.path}<small>{file.edits.length} {tr("处")}</small></button>)}</nav>
         <div className="workspace-replacement-diff">{currentPreview && <Suspense fallback={<p>{tr("正在载入差异…")}</p>}><ReplacementDiff file={currentPreview} theme={theme} scale={codeTextScale} /></Suspense>}</div></div>

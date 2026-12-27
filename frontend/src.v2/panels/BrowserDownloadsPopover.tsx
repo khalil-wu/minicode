@@ -3,6 +3,7 @@ import { Copy, Download, FolderOpen, Pause, Play, Trash2, X } from "../lib/icons
 import { useI18n } from "../i18n";
 import { desktop, type BrowserDownload, type BrowserDownloadAction } from "../desktop/runtime";
 import { pushToast } from "../overlays/ToastContainer";
+import { hasActiveFocusTrap, isImeComposingEvent } from "../hooks/useFocusTrap";
 
 function formatSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -84,7 +85,15 @@ export function BrowserDownloadsControl({ onPopoverChange }: { onPopoverChange?:
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") closePopover();
+      if (event.key !== "Escape" || event.defaultPrevented || isImeComposingEvent(event) || hasActiveFocusTrap()) return;
+      const target = event.target instanceof Node ? event.target : null;
+      const active = document.activeElement instanceof Node ? document.activeElement : null;
+      const inPopover = Boolean((target && rootRef.current?.contains(target)) || (active && rootRef.current?.contains(active)));
+      const lostFocus = !active || active === document.body || active === document.documentElement;
+      if (!inPopover && !lostFocus) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closePopover();
     };
     document.addEventListener("pointerdown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);

@@ -408,7 +408,7 @@ function DiffCommentCard({
         onBlur={event => { if (comment && value === diffCommentText(comment) && !event.currentTarget.parentElement?.contains(event.relatedTarget as Node)) setEditing(false); }}
         onKeyDown={event => {
           if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-          if (event.key === "Escape") { event.preventDefault(); cancel(); }
+          if (event.key === "Escape" && !event.defaultPrevented) { event.preventDefault(); event.stopPropagation(); cancel(); }
           if (event.key === "Enter" && !event.shiftKey && !disabled) { event.preventDefault(); submit(); }
         }} />
       {!disabled && <div className="mc-diff-comment-footer">
