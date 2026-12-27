@@ -153,10 +153,45 @@ type CatalogPlugin = {
   mcp_server_count?: number;
   app_count?: number;
   hook_count?: number;
+  teams?: unknown[];
   installation?: { available: boolean; reason?: string };
 };
+type PluginDirectoryTab = "public" | "workspace" | "teams" | "personal";
 export type PluginMarketplace = { name: string; status: string; error?: string; source: Record<string, string>; plugins: CatalogPlugin[];
-  isBuiltIn?: boolean; isConfigured?: boolean; canManage?: boolean; directory?: "public" | "personal"; interface?: { displayName?: string }; materialized_path?: string };
+  isBuiltIn?: boolean; isConfigured?: boolean; canManage?: boolean; directory?: PluginDirectoryTab;
+  workspaceName?: string; organization?: { structure?: string; name?: string }; teams?: unknown[];
+  interface?: { displayName?: string }; materialized_path?: string };
+
+// Mirrors V5Lc in webview.asar (320801.ccdf3c3416.js) + featured section title bar (92353.6a8b8f8ed8.js).
+const PLUGIN_CATALOG_SKELETON_ROWS = [
+  { key: "first", titleWidth: "80px", descriptionWidth: "60%" },
+  { key: "second", titleWidth: "64px", descriptionWidth: "50%" },
+  { key: "third", titleWidth: "96px", descriptionWidth: "66.6667%" },
+  { key: "fourth", titleWidth: "64px", descriptionWidth: "40%" },
+  { key: "fifth", titleWidth: "80px", descriptionWidth: "60%" },
+  { key: "sixth", titleWidth: "64px", descriptionWidth: "50%" },
+] as const;
+
+function PluginCatalogSkeleton({ label }: { label: string }) {
+  return (
+    <div className="plugin-catalog-skeleton" role="status" data-testid="plugin-catalog-skeleton">
+      <span className="plugin-sr-only">{label}</span>
+      <div className="plugin-catalog-skeleton-heading" aria-hidden="true" />
+      <div className="plugin-discover-grid plugin-catalog-skeleton-grid" aria-hidden="true">
+        {PLUGIN_CATALOG_SKELETON_ROWS.map((row) => (
+          <div className="plugin-catalog-skeleton-row" key={row.key}>
+            <div className="plugin-catalog-skeleton-icon" />
+            <div className="plugin-catalog-skeleton-copy">
+              <div className="plugin-catalog-skeleton-bar" style={{ width: row.titleWidth }} />
+              <div className="plugin-catalog-skeleton-bar" style={{ width: row.descriptionWidth }} />
+            </div>
+            <div className="plugin-catalog-skeleton-action" />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
 type MarketplaceRemoval = { source: PluginMarketplace; api: string; headers: HeadersInit; workspaceRoot: string };
 
 const runtimeErrors = (payload: PluginSettingsPayload): string[] => {
@@ -304,7 +339,7 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
   const catalogSearchInput = useRef<HTMLInputElement>(null);
   const catalogHeaderRef = useRef<HTMLDivElement>(null);
   const [catalogHeaderScrolled, setCatalogHeaderScrolled] = useState(false);
-  const [directory, setDirectory] = useState<"public" | "personal">("public");
+  const [directory, setDirectory] = useState<PluginDirectoryTab>("public");
   const [marketplaceDialogOpen, setMarketplaceDialogOpen] = useState(false);
   const [addMenu, setAddMenu] = useState<HTMLElement | null>(null);
   const [cardMenu, setCardMenu] = useState<{ plugin: PluginEntry; anchor: HTMLElement } | null>(null);
@@ -461,7 +496,7 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
     useAppStore.setState({ skillsMarketplaceSelectedPluginId: null, skillsMarketplaceSelectedCategoryId: null });
     closeDetail();
   };
-  const selectDirectory = (next: "public" | "personal") => {
+  const selectDirectory = (next: PluginDirectoryTab) => {
     setDirectory(next);
     useAppStore.setState({ skillsMarketplaceSelectedCategoryId: null });
   };
@@ -839,19 +874,51 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
   const q = (search ?? query).trim().toLocaleLowerCase();
   const filteredPlugins = useMemo(() => plugins.filter((plugin) => !q || `${plugin.id || ""} ${plugin.name} ${plugin.displayName || ""} ${plugin.description || ""}`.toLocaleLowerCase().includes(q)), [plugins, q]);
   const installedPluginIds = useMemo(() => new Set(plugins.map(plugin => plugin.id || plugin.name)), [plugins]);
-  const directorySources = useMemo(() => marketplaces.filter(source => (source.directory ?? "personal") === directory), [marketplaces, directory]);
-  const directoryTabs = useMemo<readonly ("public" | "personal")[]>(() => {
+  const workspaceSource = useMemo(
+    () => marketplaces.find(source => source.directory === "workspace" || source.organization?.structure === "workspace"),
+    [marketplaces],
+  );
+  const hasWorkspaceDirectory = directory === "workspace" || Boolean(workspaceSource);
+  const hasTeamsDirectory = useMemo(() => (
+    directory === "teams"
+    || marketplaces.some(source => source.directory === "teams" && (source.plugins.length > 0 || Boolean(source.error)))
+    || (Boolean(workspaceSource) && marketplaces.some(source =>
+      (source.teams?.length ?? 0) > 0 || source.plugins.slice(0, 50).some(plugin => (plugin.teams?.length ?? 0) > 0)))
+  ), [directory, marketplaces, workspaceSource]);
+  const workspaceTabLabel = workspaceSource?.workspaceName?.trim()
+    || workspaceSource?.organization?.name?.trim()
+    || (workspaceSource?.directory === "workspace" ? workspaceSource.interface?.displayName?.trim() : "")
+    || t("工作区");
+  const directorySources = useMemo(() => marketplaces.filter(source => {
+    if (directory === "workspace") return source.directory === "workspace" || source.organization?.structure === "workspace";
+    if (directory === "teams") {
+      return source.directory === "teams"
+        || (source.teams?.length ?? 0) > 0
+        || source.plugins.some(plugin => (plugin.teams?.length ?? 0) > 0);
+    }
+    return (source.directory ?? "personal") === directory;
+  }), [marketplaces, directory]);
+  const directoryTabs = useMemo<readonly PluginDirectoryTab[]>(() => {
     const showPersonal = directory === "personal" || !marketplacesLoaded || marketplaces.some(source => (source.directory ?? "personal") === "personal" && (source.plugins.length > 0 || Boolean(source.error)));
-    return showPersonal ? ["public", "personal"] : ["public"];
-  }, [directory, marketplaces, marketplacesLoaded]);
+    const tabs: PluginDirectoryTab[] = ["public"];
+    if (hasWorkspaceDirectory) tabs.push("workspace");
+    if (hasTeamsDirectory) tabs.push("teams");
+    if (showPersonal) tabs.push("personal");
+    return tabs;
+  }, [directory, marketplaces, marketplacesLoaded, hasWorkspaceDirectory, hasTeamsDirectory]);
   const catalogSections = useMemo(() => {
     const sections = new Map<string, { title: string; items: { plugin: CatalogPlugin; source: PluginMarketplace }[] }>();
-    for (const source of directorySources) for (const plugin of source.plugins) {
-      const title = directory === "personal" ? marketplaceName(source) : plugin.interface?.category || plugin.category || marketplaceName(source);
-      const key = directory === "personal" ? source.name : title;
-      let section = sections.get(key);
-      if (!section) { section = { title, items: [] }; sections.set(key, section); }
-      section.items.push({ plugin, source });
+    for (const source of directorySources) {
+      const pluginsForDirectory = directory === "teams" && source.directory !== "teams" && (source.teams?.length ?? 0) === 0
+        ? source.plugins.filter(plugin => (plugin.teams?.length ?? 0) > 0)
+        : source.plugins;
+      for (const plugin of pluginsForDirectory) {
+        const title = directory === "personal" ? marketplaceName(source) : plugin.interface?.category || plugin.category || marketplaceName(source);
+        const key = directory === "personal" ? source.name : title;
+        let section = sections.get(key);
+        if (!section) { section = { title, items: [] }; sections.set(key, section); }
+        section.items.push({ plugin, source });
+      }
     }
     return Array.from(sections, ([id, section]) => ({ id, ...section }));
   }, [directorySources, directory]);
@@ -1417,8 +1484,14 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
           tabs[index].scrollIntoView({ block: "nearest", inline: "nearest" });
           selectDirectory(directoryTabs[index]);
         }}>
-          {directoryTabs.map(value => <button type="button" key={value} role="tab" data-directory={value} id={`plugin-directory-${value}`} aria-controls="plugin-directory-results"
-            aria-selected={directory === value} tabIndex={directory === value ? 0 : -1} onClick={() => selectDirectory(value)}>{value === "public" ? t("公开") : t("个人")}</button>)}
+          {directoryTabs.map(value => {
+            const label = value === "public" ? t("公开")
+              : value === "workspace" ? workspaceTabLabel
+              : value === "teams" ? (isEn ? "Teams" : "团队")
+              : t("个人");
+            return <button type="button" key={value} role="tab" data-directory={value} id={`plugin-directory-${value}`} aria-controls="plugin-directory-results"
+              aria-selected={directory === value} tabIndex={directory === value ? 0 : -1} onClick={() => selectDirectory(value)}>{label}</button>;
+          })}
         </div>}
       </>}
       {!catalog && <section className="settings-group plugin-settings-group">
@@ -1505,7 +1578,7 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
             </button>
           </div>;
         })}
-        {marketplacesLoading && marketplaces.length === 0 && <div className="plugin-empty" role="status">{t("正在加载插件…")}</div>}
+        {marketplacesLoading && marketplaces.length === 0 && <PluginCatalogSkeleton label={t("正在加载插件…")} />}
         {q || selectedCategoryId !== null ? <div className="plugin-discover-grid">{catalogItems.map(renderCatalogPlugin)}</div> : catalogSections.map(section => {
           const remaining = section.items.slice(6);
           const previewPlugins = remaining.filter(({ plugin }) => plugin.iconAsset || plugin.iconDarkAsset || plugin.iconUrl || plugin.iconDarkUrl || (plugin.path && (plugin.iconVariant || plugin.iconVariants?.length))).slice(0, 3);
