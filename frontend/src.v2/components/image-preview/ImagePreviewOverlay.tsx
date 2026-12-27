@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useEscapeKey, useFocusTrap } from "../../hooks/useFocusTrap";
+import { FocusTrapParentContext, useEscapeKey, useFocusTrap } from "../../hooks/useFocusTrap";
 import { useWorkbenchFocusGuard } from "../../hooks/useWorkbenchFocusGuard";
 import { imagePreviewAllowsKeyboardNavigation } from "../../lib/image-preview-zoom";
 import { useImagePreviewI18n } from "./image-preview-i18n";
@@ -158,27 +158,29 @@ export function ImagePreviewOverlay() {
           </button>
         )}
 
-        <ImagePreviewWorkspace
-          item={activeItem}
-          items={items}
-          onSelectItem={(index) => setImagePreviewActiveIndex(index)}
-          presentation="overlay"
-          navigationDisabled={isEditing}
-          onEditingModeChange={setEditingMode}
-          registerEscapeCancel={(handler) => {
-            escapeCancelRef.current = handler;
-          }}
-          onClose={() => closeImagePreviewOverlay({ expectedGeneration: currentGeneration })}
-          onOpenInSidePanel={
-            activeItem.canOpenInSidePanel === false
-              ? undefined
-              : () => {
-                  if (openPreviewItemInSidePanel(activeItem)) {
-                    closeImagePreviewOverlay({ restoreFocus: false, expectedGeneration: currentGeneration });
+        <FocusTrapParentContext.Provider value={dialogRef}>
+          <ImagePreviewWorkspace
+            item={activeItem}
+            items={items}
+            onSelectItem={(index) => setImagePreviewActiveIndex(index)}
+            presentation="overlay"
+            navigationDisabled={isEditing}
+            onEditingModeChange={setEditingMode}
+            registerEscapeCancel={(handler) => {
+              escapeCancelRef.current = handler;
+            }}
+            onClose={() => closeImagePreviewOverlay({ expectedGeneration: currentGeneration })}
+            onOpenInSidePanel={
+              activeItem.canOpenInSidePanel === false
+                ? undefined
+                : () => {
+                    if (openPreviewItemInSidePanel(activeItem)) {
+                      closeImagePreviewOverlay({ restoreFocus: false, expectedGeneration: currentGeneration });
+                    }
                   }
-                }
-          }
-        />
+            }
+          />
+        </FocusTrapParentContext.Provider>
 
         {canGoNext && (
           <button
