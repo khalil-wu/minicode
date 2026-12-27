@@ -219,12 +219,13 @@ def test_bypass_still_waives_the_users_own_settings_denylist():
 
 
 def test_git_diff_permission_failure_fails_closed(tmp_path) -> None:
-    from backend.tools.git_tools import GitDiffTool
+    from backend.tools.list_files import ListFilesTool
 
     class _BrokenChecker:
         def is_path_allowed(self, *_args, **_kwargs):
             raise RuntimeError("policy unavailable")
 
+    (tmp_path / ".env").write_text("SECRET=1\n", encoding="utf-8")
     context = type("Context", (), {
         "permission_checker": _BrokenChecker(),
         "permission": PermissionContext(mode="auto"),
@@ -234,4 +235,4 @@ def test_git_diff_permission_failure_fails_closed(tmp_path) -> None:
     with pytest.raises(RuntimeError, match="policy unavailable"):
         _is_denied_path(context, ".env")
     with pytest.raises(RuntimeError, match="policy unavailable"):
-        asyncio.run(GitDiffTool().execute({"file_path": ".env"}, context=context))
+        asyncio.run(ListFilesTool().execute({"path": "."}, context=context))

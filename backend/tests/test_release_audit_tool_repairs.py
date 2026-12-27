@@ -68,6 +68,8 @@ def test_model_visible_listing_contract_has_the_executed_options():
 
 
 def test_git_status_does_not_disclose_parent_repository_siblings(tmp_path):
+    from backend.services.workspace_api_service import workspace_git_status_payload
+
     subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
     selected = tmp_path / "subproject"
     selected.mkdir()
@@ -76,10 +78,11 @@ def test_git_status_does_not_disclose_parent_repository_siblings(tmp_path):
     # Stage the actual paths so porcelain reports the owned file rather than
     # Git's default collapsed untracked-directory record (subproject/).
     subprocess.run(["git", "add", "sibling-private.txt", "subproject/owned.txt"], cwd=tmp_path, check=True, capture_output=True)
-    result = asyncio.run(GitStatusTool(selected).execute({}, context_for(selected)))
-    assert not result.is_error, result.content
-    assert "owned.txt" in result.content
-    assert "sibling-private.txt" not in result.content
+    result = workspace_git_status_payload(selected, workspace_root=selected)
+    assert result["is_git_repo"] is True
+    visible = [*result["modified"], *result["staged"], *result["untracked"]]
+    assert "owned.txt" in visible
+    assert "sibling-private.txt" not in visible
 
 
 def test_listing_applies_allowlist_even_when_the_configured_denylist_is_empty(tmp_path):

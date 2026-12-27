@@ -383,7 +383,6 @@ async def test_git_launch_review_real_fsmonitor_and_commit_boundary(tmp_path, mo
     from backend.permissions.context import PermissionContext, ToolExecutionContext
     from backend.sandbox import SandboxPolicy, SandboxRunner
     from backend.sandbox.runner import _container_readable_target
-    from backend.tools import git_tools
     from backend.tools.git_support import _run_git
 
     root = tmp_path / "repo"
@@ -432,12 +431,18 @@ async def test_git_launch_review_real_fsmonitor_and_commit_boundary(tmp_path, mo
         result = await _run_git(argv, **kwargs)
         captured.append(result)
         return result
-    monkeypatch.setattr(git_tools, "_run_git", capture)
     context = ToolExecutionContext(PermissionContext(mode="plan", allow_unsandboxed_commands=False),
                                    workspace_root=root, sandbox_policy=readonly)
-    result = await git_tools.GitStatusTool(root).execute({}, context)
-    assert not result.is_error, result.content
-    status_result, location_result = captured
+    status_result = await capture(
+        ["git", "status", "--porcelain=v1", "--branch", "-z"],
+        root=root, cwd=root, context=context, sandbox_policy=readonly,
+    )
+    location_result = await capture(
+        ["git", "rev-parse", "--show-toplevel"],
+        root=root, cwd=root, context=context, sandbox_policy=readonly,
+    )
+    assert status_result.returncode == 0, status_result.stderr
+    assert location_result.returncode == 0, location_result.stderr
     assert status_result.args[:13] == [
         "git", "--no-optional-locks",
         "-c", "safe.bareRepository=explicit",
@@ -453,9 +458,12 @@ async def test_git_launch_review_real_fsmonitor_and_commit_boundary(tmp_path, mo
     assert b"MINICODE_FSMONITOR_ATTEMPTED" not in status_result.stderr
     assert not (outside / "marker").exists()
     assert not (root / ".git" / "index.lock").exists()
-    for tool, args in [(git_tools.GitDiffTool(root), {}), (git_tools.GitLogTool(root), {})]:
-        result = await tool.execute(args, context)
-        assert not result.is_error, result.content
+    for argv in (
+        ["git", "diff", "--relative", "--no-ext-diff", "--no-textconv", "--unified=3", "--"],
+        ["git", "log", "-10", "--pretty=format:%h - %an, %ar : %s"],
+    ):
+        result = await capture(argv, root=root, context=context)
+        assert result.returncode == 0, result.stderr
     hook = root / ".git" / "hooks" / "pre-commit"
     hook.write_text(
         "#!/bin/sh\necho MINICODE_COMMIT_HOOK_ATTEMPTED >&2\n"
@@ -466,8 +474,10 @@ async def test_git_launch_review_real_fsmonitor_and_commit_boundary(tmp_path, mo
     (root / "tracked.py").write_text("final\n", encoding="utf-8")
     approved = ToolExecutionContext(PermissionContext(), workspace_root=root, sandbox_policy=write)
     message = "literal ' quote $variable ; \" text"
-    result = await git_tools.GitCommitTool(root).execute({"message": message, "add_all": True}, approved)
-    assert not result.is_error, result.content
+    add_result = await capture(["git", "add", "-A"], root=root, context=approved, write_git_metadata=True)
+    assert add_result.returncode == 0, add_result.stderr
+    commit_result = await capture(["git", "commit", "-m", message], root=root, context=approved, write_git_metadata=True)
+    assert commit_result.returncode == 0, commit_result.stderr
     # Untrusted repo hooks are disabled by core.hooksPath=/dev/null (Windows NUL).
     assert b"MINICODE_COMMIT_HOOK_ATTEMPTED" not in captured[-1].stderr
     assert not (outside / "marker").exists()
@@ -640,7 +650,6 @@ async def test_git_linked_review_real_status_diff_prompt_commit_and_cancel(tmp_p
     from backend.agent import prompting
     from backend.permissions.context import PermissionContext, ToolExecutionContext
     from backend.sandbox import SandboxPolicy, SandboxRunner
-    from backend.tools.git_tools import GitStatusTool, GitDiffTool, GitLogTool, GitCommitTool
     from backend.tools.git_support import _run_git
 
     primary = tmp_path / "primary"
@@ -685,14 +694,18 @@ async def test_git_linked_review_real_status_diff_prompt_commit_and_cancel(tmp_p
     (linked / "tracked.py").write_text("linked final\n", encoding="utf-8")
     context = ToolExecutionContext(PermissionContext(mode="plan", allow_unsandboxed_commands=False),
                                    workspace_root=linked, sandbox_policy=readonly)
-    for tool, args in [(GitStatusTool(linked), {}), (GitDiffTool(linked), {"file_path": "tracked.py"}),
-                       (GitLogTool(linked), {})]:
-        result = await tool.execute(args, context)
-        assert not result.is_error, result.content
-        if tool.name == "git_status":
-            assert "M tracked.py" in result.content
-        if tool.name == "git_diff":
-            assert "+linked final" in result.content
+    for name, argv in (
+        ("git_status", ["git", "status", "--porcelain=v1", "--branch", "-z"]),
+        ("git_diff", ["git", "diff", "--relative", "--no-ext-diff", "--no-textconv", "--unified=3", "--", ":(literal)tracked.py"]),
+        ("git_log", ["git", "log", "-10", "--pretty=format:%h - %an, %ar : %s"]),
+    ):
+        result = await _run_git(argv, root=linked, context=context)
+        assert result.returncode == 0, result.stderr
+        text = result.stdout.decode("utf-8", errors="replace")
+        if name == "git_status":
+            assert "M tracked.py" in text or " M tracked.py" in text
+        if name == "git_diff":
+            assert "+linked final" in text
     raw = await _run_git(["git", "status", "--short"], root=linked, context=context)
     # Untrusted repo core.fsmonitor is blocked by -c core.fsmonitor=false.
     assert b"LINKED_FSMONITOR_ATTEMPTED" not in raw.stderr
@@ -704,14 +717,16 @@ async def test_git_linked_review_real_status_diff_prompt_commit_and_cancel(tmp_p
     refused_context = ToolExecutionContext(PermissionContext(), workspace_root=linked, sandbox_policy=no_external_write)
     before_index = hashlib.sha256((git_dir / "index").read_bytes()).hexdigest()
     with pytest.raises(PermissionError, match="explicit write authority"):
-        await GitCommitTool(linked).execute({"message": "must not grant external", "add_all": True}, refused_context)
+        await _run_git(["git", "add", "-A"], root=linked, context=refused_context, write_git_metadata=True)
     assert hashlib.sha256((git_dir / "index").read_bytes()).hexdigest() == before_index
 
     authorized = readable_host_git_policy(SandboxPolicy(workspace_root=linked,
                                writable_roots=(linked, common, git_dir), readable_roots=(outside,)))
     approved = ToolExecutionContext(PermissionContext(), workspace_root=linked, sandbox_policy=authorized)
-    committed = await GitCommitTool(linked).execute({"message": "linked approved", "add_all": True}, approved)
-    assert not committed.is_error, committed.content
+    added = await _run_git(["git", "add", "-A"], root=linked, context=approved, write_git_metadata=True)
+    assert added.returncode == 0, added.stderr
+    committed = await _run_git(["git", "commit", "-m", "linked approved"], root=linked, context=approved, write_git_metadata=True)
+    assert committed.returncode == 0, committed.stderr
     assert host(linked, "log", "-1", "--format=%s").stdout.strip() == b"linked approved"
     assert host(primary, "rev-parse", "HEAD").stdout == original_primary_head
     assert (linked / ".git").read_bytes() == marker_bytes
