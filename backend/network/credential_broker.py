@@ -1187,12 +1187,24 @@ class CredentialMaskingHttpProxy:
             return self.url
         if self._enable_https_mitm and self._mitm_ca is None and self._broker.all_allowed_hosts:
             self._mitm_ca = _EphemeralProxyCA()
-        self._server = await asyncio.start_server(
-            self._handle_client, self._host, self._requested_port
-        )
-        sockets = self._server.sockets or []
-        if sockets:
-            self._bound_port = int(sockets[0].getsockname()[1])
+        try:
+            self._server = await asyncio.start_server(
+                self._handle_client, self._host, self._requested_port
+            )
+            sockets = self._server.sockets or []
+            if sockets:
+                self._bound_port = int(sockets[0].getsockname()[1])
+        except BaseException:
+            server = self._server
+            self._server = None
+            self._bound_port = 0
+            ca = self._mitm_ca
+            self._mitm_ca = None
+            if ca is not None:
+                ca.close()
+            if server is not None:
+                server.close()
+            raise
         return self.url
 
     async def aclose(self) -> None:
@@ -1200,6 +1212,7 @@ class CredentialMaskingHttpProxy:
             self._server.close()
             await self._server.wait_closed()
             self._server = None
+        self._bound_port = 0
         if self._mitm_ca is not None:
             self._mitm_ca.close()
             self._mitm_ca = None
@@ -1671,9 +1684,15 @@ class _CredentialProxyRuntime:
                 open_non_credential_hosts=open_non_credential,
                 enable_https_mitm=True,
             )
+            future = asyncio.run_coroutine_threadsafe(proxy.start(), loop)
             try:
-                url = asyncio.run_coroutine_threadsafe(proxy.start(), loop).result(timeout=3.0)
+                url = future.result(timeout=3.0)
             except Exception:
+                future.cancel()
+                try:
+                    asyncio.run_coroutine_threadsafe(proxy.aclose(), loop).result(timeout=1.0)
+                except Exception:
+                    pass
                 return "", broker, "", {}
             self._proxies[cache_key] = proxy
             return url, proxy.broker, proxy.ca_cert_path, proxy.ca_startup_env_values

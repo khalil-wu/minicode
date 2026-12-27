@@ -286,7 +286,7 @@ def capture_thread_network_policy(stack) -> ThreadNetworkPolicyDraft:
     if not sandbox.get("enabled", False) or not legacy:
         return ThreadNetworkPolicyDraft(None, requirements)
     controller, requirements = _normalize_network_controller_config(
-        legacy,
+        apply_network_toml_mitm(legacy),
         requirements,
         default_enabled=True,
     )
