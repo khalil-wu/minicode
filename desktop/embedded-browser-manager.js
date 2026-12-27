@@ -2340,7 +2340,12 @@ function isAllowedNavigationUrl(value) {
 }
 
 function normalizeNetworkHost(host) {
-  return String(host || "").trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  let normalized = String(host || "").trim();
+  if (!normalized) return "";
+  if (normalized.startsWith("[") && normalized.endsWith("]")) {
+    normalized = normalized.slice(1, -1).trim();
+  }
+  return normalized.replace(/\.+$/, "").toLowerCase();
 }
 
 function parseIpv4Host(host) {
@@ -2449,21 +2454,22 @@ function isAlwaysBlockedIpv4(ipv4) {
 function isLoopbackHost(host) {
   const normalized = normalizeNetworkHost(host);
   if (!normalized) return false;
-  if (normalized === "localhost" || normalized === "localhost.localdomain" || normalized.endsWith(".localhost")) return true;
-  if (net.isIP(normalized) === 6) {
+  if (normalized.includes(":")) {
+    if (net.isIP(normalized) !== 6) return false;
     const hextets = parseIpv6Hextets(normalized);
     if (!hextets) return false;
     if (isLoopbackIpv6Hextets(hextets)) return true;
     const mapped = extractIpv4FromMappedIpv6(normalized, hextets);
     return mapped ? isLoopbackIpv4(mapped) : false;
   }
+  if (normalized === "localhost" || normalized === "localhost.localdomain" || normalized.endsWith(".localhost")) return true;
   const ipv4 = parseIpv4Host(normalized);
   return ipv4 ? isLoopbackIpv4(ipv4) : false;
 }
 
 function isAlwaysBlockedNonLoopbackHost(host) {
   const normalized = normalizeNetworkHost(host);
-  if (!normalized || isLoopbackHost(normalized)) return false;
+  if (!normalized || isLoopbackHost(host)) return false;
   if (net.isIP(normalized) === 6) {
     const hextets = parseIpv6Hextets(normalized);
     if (!hextets) return false;
@@ -2481,7 +2487,7 @@ function isAlwaysBlockedHost(host) {
 
 function isPrivateNetworkHost(host) {
   const normalized = normalizeNetworkHost(host);
-  if (!normalized || isAlwaysBlockedHost(normalized)) return false;
+  if (!normalized || isAlwaysBlockedHost(host)) return false;
   if (
     normalized.endsWith(".local")
     || normalized.endsWith(".internal")
@@ -2659,7 +2665,7 @@ async function assessNavigationTargetForRequest(value, conversationId = "", entr
 
 function actualPeerNavigationError(entry, url, peerIp, proxyResolution = "DIRECT") {
   if (isManualNavigation(entry)) return "";
-  const peer = String(peerIp || "").trim().replace(/^\[|\]$/g, "");
+  const peer = String(peerIp || "").trim();
   if (!peer || (!isLoopbackHost(peer) && !isPrivateOrLinkLocalHost(peer))) return "";
   // Chromium reports the proxy server as the connected peer.  A loopback or
   // fake-IP peer is therefore expected when Electron resolved this request

@@ -72,4 +72,48 @@ test("CDP discovery accepts only same-host loopback websocket targets", () => {
     "ws://[::1]:9222/devtools/page-1",
   );
   assert.equal(validateWebSocketDebuggerUrl("ws://192.168.1.2:9222/devtools/page-1", localhostEndpoint), "");
+
+  // Batch 31: strict RFC 4291 8-hextet IPv6 + strict decimal IPv4 loopback via managed-network-policy
+  assert.equal(
+    validateWebSocketDebuggerUrl("ws://[0:0:0:0:0:0:0:1]:9222/devtools/page-1", "http://[::1]:9222"),
+    "ws://[::1]:9222/devtools/page-1",
+  );
+  assert.equal(
+    validateWebSocketDebuggerUrl("ws://[::ffff:127.0.0.1]:9222/devtools/page-1", "http://[::ffff:127.0.0.1]:9222"),
+    "ws://[::ffff:7f00:1]:9222/devtools/page-1",
+  );
+  assert.equal(
+    validateWebSocketDebuggerUrl("ws://[0:0::ffff:127.0.0.1]:9222/devtools/page-1", "http://[::ffff:7f00:1]:9222"),
+    "ws://[::ffff:7f00:1]:9222/devtools/page-1",
+  );
+  assert.equal(
+    validateWebSocketDebuggerUrl("ws://127.0.0.2:9222/devtools/page-1", "http://127.0.0.2:9222"),
+    "ws://127.0.0.2:9222/devtools/page-1",
+  );
+  assert.equal(
+    validateWebSocketDebuggerUrl("ws://sub.localhost:9222/devtools/page-1", "http://sub.localhost:9222"),
+    "ws://sub.localhost:9222/devtools/page-1",
+  );
+  // WHATWG URL canonicalizes leading-zero/octal IPv4 to strict dotted-quad before matching (never returns raw form)
+  assert.equal(
+    validateWebSocketDebuggerUrl("ws://127.0.0.01:9222/devtools/page-1", "http://127.0.0.1:9222"),
+    "ws://127.0.0.1:9222/devtools/page-1",
+  );
+  assert.equal(
+    validateWebSocketDebuggerUrl("ws://127.0.0.01:9222/devtools/page-1", "http://127.0.0.2:9222"),
+    "",
+  );
+  // Reject unspecified, deprecated ::/96 IPv4-compatible, non-loopback mapped IPv6, zone IDs, and malformed hosts
+  for (const [wsUrl, ep] of [
+    ["ws://0.0.0.0:9222/devtools/page-1", "http://0.0.0.0:9222"],
+    ["ws://[::]:9222/devtools/page-1", "http://[::]:9222"],
+    ["ws://[::ffff:0.0.0.0]:9222/devtools/page-1", "http://[::ffff:0.0.0.0]:9222"],
+    ["ws://[::127.0.0.1]:9222/devtools/page-1", "http://[::127.0.0.1]:9222"],
+    ["ws://[::7f00:1]:9222/devtools/page-1", "http://[::7f00:1]:9222"],
+    ["ws://[::ffff:169.254.169.254]:9222/devtools/page-1", "http://[::ffff:169.254.169.254]:9222"],
+    ["ws://[::1%25lo0]:9222/devtools/page-1", "http://[::1]:9222"],
+    ["ws://[::ffff:sub.localhost]:9222/devtools/page-1", "http://localhost:9222"],
+  ]) {
+    assert.equal(validateWebSocketDebuggerUrl(wsUrl, ep), "", `expected rejection for ${wsUrl}`);
+  }
 });

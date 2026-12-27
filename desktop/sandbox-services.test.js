@@ -3041,4 +3041,51 @@ test("3-way IPv4/IPv6 parity matrix aligns sandbox-services, widget-runtime, and
   assert.equal(browser.actualPeerNavigationError(peerEntry, "https://example.com/", "ffff:10.0.0.1"), "");
   assert.equal(rawWidgetBlocked("http://[ffff:10.0.0.1]", false), true);
   assert.equal(rawWidgetBlocked("http://[ffff:10.0.0.1]", true), true);
+
+  // Batch 31: colon check before .endsWith(".localhost") + .trim() + matched [...] brackets only
+  assert.equal(sandboxIsLoopbackHost(" [::1] "), true);
+  assert.equal(browser.isLoopbackHost(" [::1] "), true);
+  assert.equal(sandboxIsLoopbackHost(" [::ffff:127.0.0.1] "), true);
+  assert.equal(browser.isLoopbackHost(" [::ffff:127.0.0.1] "), true);
+  for (const spoofOrUnmatched of [
+    "::ffff:sub.localhost",
+    "::ffff:localhost",
+    "::1.localhost",
+    "foo:bar.localhost",
+    "[::1",
+    "::1]",
+    "[[::1]]",
+    "[::ffff:127.0.0.1",
+    "::ffff:127.0.0.1]",
+  ]) {
+    assert.equal(sandboxIsLoopbackHost(spoofOrUnmatched), false, `sandbox isLoopbackHost must reject ${spoofOrUnmatched}`);
+    assert.equal(browser.isLoopbackHost(spoofOrUnmatched), false, `browser isLoopbackHost must reject ${spoofOrUnmatched}`);
+  }
+  // In raw widget-runtime, non-mapped colon+.localhost hosts must NOT hit .endsWith(".localhost");
+  // ::ffff:sub.localhost still fails closed via valid mapped prefix + invalid dotted tail.
+  assert.equal(rawWidgetBlocked("http://[::1.localhost]", false), false);
+  assert.equal(rawWidgetBlocked("http://[foo:bar.localhost]", false), false);
+  assert.equal(rawWidgetBlocked("http://[foo:bar.local]", false), false);
+  assert.equal(rawWidgetBlocked("http://[::ffff:sub.localhost]", false), true);
+  assert.equal(rawWidgetBlocked("http://[sub.localhost]", false), true);
+  assert.equal(rawWidgetBlocked("http://[::1]", false), true);
+  assert.equal(rawWidgetBlocked("http://[::]", false), true);
+  // Test raw unmatched bracket hostnames directly (without URL regex truncating at ':')
+  const unmatchedWidgetMod = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "visualization-sandbox/widget-runtime.js"), "utf8"), {
+    module: unmatchedWidgetMod,
+    exports: unmatchedWidgetMod.exports,
+    URL: class ExactRawHostUrl {
+      constructor(source) {
+        this.hostname = source.replace(/^(?:https?|wss?):\/\//i, "");
+      }
+    },
+  });
+  for (const rawBad of ["http://[::1", "http://::1]", "http://[[::1]]"]) {
+    const csp = unmatchedWidgetMod.exports.buildDocumentCsp(
+      { connectDomains: [rawBad], includeDefaultDomains: false },
+      { allowPrivateNetwork: false },
+    );
+    assert.equal(csp.includes(rawBad), true, `raw widget-runtime must not strip unmatched brackets for ${rawBad}`);
+  }
 });

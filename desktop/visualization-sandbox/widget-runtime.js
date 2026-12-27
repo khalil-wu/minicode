@@ -118,11 +118,12 @@
   function isBlockedLocalCspHost(source, { allowPrivateNetwork = false } = {}) {
     try {
       const parsed = new URL(source);
-      const host = String(parsed.hostname || "").replace(/^\[|\]$/g, "").replace(/\.+$/, "").toLowerCase();
+      let host = String(parsed.hostname || "").trim();
+      if (host.startsWith("[") && host.endsWith("]")) {
+        host = host.slice(1, -1).trim();
+      }
+      host = host.replace(/\.+$/, "").toLowerCase();
       if (!host) return true;
-      // Loopback is always blocked even for opt-in local-network-visualization-* sandboxes.
-      if (host === "localhost" || host === "localhost.localdomain" || host.endsWith(".localhost") || host === "0.0.0.0") return true;
-      if (host === "::1" || host === "::") return true;
       if (host.includes(":")) {
         const hextets = parseIpv6Hextets(host);
         if (hextets) {
@@ -138,13 +139,17 @@
         }
         const mappedV4 = extractIpv4FromMappedIpv6(host, null);
         if (mappedV4 === "invalid") return true;
+        // Fail-closed fallback for unparseable/zone-ID IPv6 prefixes (e.g. ffff:10.0.0.1) in raw non-URL CSP inputs.
         if (/^ff[0-9a-f]{2}:/.test(host) || /^2001:0?db8:/.test(host)) {
           return true;
         }
         if (/^(?:(?:fc|fd)[0-9a-f]{2}|fe[89ab][0-9a-f]):/.test(host)) {
           return !allowPrivateNetwork;
         }
+        return false;
       }
+      // Loopback is always blocked even for opt-in local-network-visualization-* sandboxes.
+      if (host === "localhost" || host === "localhost.localdomain" || host.endsWith(".localhost") || host === "0.0.0.0") return true;
       if (host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".lan") || host.endsWith(".home.arpa")) {
         return !allowPrivateNetwork;
       }
