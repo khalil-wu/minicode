@@ -3,14 +3,17 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   artifactSessionClient,
   buildInitialSpreadsheetFromCsv,
+  buildPptxBytesFromState,
+  buildPresentationHtmlFromState,
   buildXlsxBytesFromState,
   bytesToBase64,
   base64ToBytes,
   clearPersistedArtifactFilesForTests,
   exportSheetToCsv,
+  parsePptxBytesToState,
   parseXlsxBytesToState,
 } from "./artifact-session-client";
-import type { SpreadsheetArtifactState } from "../desktop/runtime";
+import type { PresentationArtifactState, SpreadsheetArtifactState } from "../desktop/runtime";
 
 const CRC32_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -606,5 +609,184 @@ describe("browser fallback artifact-session-client XLSX long-integer fidelity", 
     const cells2 = (dropped.snapshot.state as SpreadsheetArtifactState).sheets[0].cells;
     expect(cells2.A1.numericSourceText).toBeUndefined();
     expect(cells2.D1.computedNumericText).toBeUndefined();
+  });
+});
+
+describe("browser fallback parity for PPTX notes, HTML aspect ratios, and document LWW", () => {
+  const openSessions: string[] = [];
+
+  afterEach(async () => {
+    for (const id of openSessions.splice(0)) {
+      await artifactSessionClient.close(id).catch(() => {});
+    }
+    clearPersistedArtifactFilesForTests();
+  });
+
+  it("exports multi-line speakerNotes as separate <a:p> paragraphs with XML escaping and round-trips via parsePptxBytesToState", async () => {
+    const rawNotes = "Line 1 & <tag>\n\nLine 3 \"quoted\" 'ok'\r\nLine 4";
+    const expectedNotes = "Line 1 & <tag>\n\nLine 3 \"quoted\" 'ok'\nLine 4";
+    const deck: PresentationArtifactState = {
+      aspectRatio: "4:3",
+      activeSlideId: "slide-1",
+      slides: [
+        {
+          id: "slide-1",
+          background: "#ffffff",
+          elements: [{ id: "t1", kind: "text", x: 10, y: 10, width: 200, height: 60, text: "Notes test" }],
+          speakerNotes: rawNotes,
+        },
+        {
+          id: "slide-2",
+          background: "#ffffff",
+          elements: [],
+          speakerNotes: "",
+        },
+      ],
+    };
+
+    const pptxBytes = buildPptxBytesFromState(deck);
+    const entries = readStoredZip(pptxBytes);
+    const decoder = new TextDecoder("utf-8");
+    const presXml = decoder.decode(entries.get("ppt/presentation.xml")!);
+    expect(presXml).toContain('<p:sldSz cx="9144000" cy="6858000" type="screen4x3"/>');
+    expect(entries.has("ppt/notesSlides/notesSlide1.xml")).toBe(true);
+    expect(entries.has("ppt/notesSlides/notesSlide2.xml")).toBe(false);
+
+    const notes1Xml = decoder.decode(entries.get("ppt/notesSlides/notesSlide1.xml")!);
+    const paragraphs = notes1Xml.match(/<a:p>[\s\S]*?<\/a:p>/g) ?? [];
+    expect(paragraphs).toEqual([
+      "<a:p><a:r><a:t>Line 1 &amp; &lt;tag&gt;</a:t></a:r></a:p>",
+      "<a:p><a:r><a:t></a:t></a:r></a:p>",
+      "<a:p><a:r><a:t>Line 3 &quot;quoted&quot; &apos;ok&apos;</a:t></a:r></a:p>",
+      "<a:p><a:r><a:t>Line 4</a:t></a:r></a:p>",
+    ]);
+
+    const parsed = await parsePptxBytesToState(pptxBytes);
+    expect(parsed.aspectRatio).toBe("4:3");
+    expect(parsed.slides[0].speakerNotes).toBe(expectedNotes);
+    expect(parsed.slides[1].speakerNotes).toBe("");
+
+    // Multi-run <a:p> stays on one line on import
+    const encoder = new TextEncoder();
+    const patchedEntries = new Map(entries);
+    patchedEntries.set(
+      "ppt/notesSlides/notesSlide1.xml",
+      encoder.encode(notes1Xml.replace(
+        /<a:p>[\s\S]*?<\/a:p>/,
+        "<a:p><a:r><a:t>Hello </a:t></a:r><a:r><a:t>&amp; World</a:t></a:r></a:p>",
+      )),
+    );
+    const parsedMultiRun = await parsePptxBytesToState(writeStoredZip(patchedEntries));
+    expect(parsedMultiRun.slides[0].speakerNotes).toBe("Hello & World\n\nLine 3 \"quoted\" 'ok'\nLine 4");
+  });
+
+  it("exports presentation HTML with 720/600/540px heights for 4:3, 16:10, and 16:9 decks", async () => {
+    const cases: Array<{ ratio: string | undefined; expectedHeight: number }> = [
+      { ratio: "4:3", expectedHeight: 720 },
+      { ratio: "16:10", expectedHeight: 600 },
+      { ratio: "16:9", expectedHeight: 540 },
+      { ratio: undefined, expectedHeight: 540 },
+    ];
+
+    for (const [idx, entry] of cases.entries()) {
+      const state: PresentationArtifactState = {
+        ...(entry.ratio !== undefined ? { aspectRatio: entry.ratio } : {}),
+        activeSlideId: "slide-1",
+        slides: [{
+          id: "slide-1",
+          background: "#f8fafc",
+          elements: [
+            { id: "t1", kind: "text", x: 10, y: 20, width: 200, height: 60, text: `Ratio ${entry.ratio ?? "default"}` },
+          ],
+          speakerNotes: "Note <1> & 2",
+        }],
+      };
+      const directHtml = buildPresentationHtmlFromState(state, `Deck ${idx}`);
+      expect(directHtml).toContain(`style="position:relative;width:960px;height:${entry.expectedHeight}px;overflow:hidden;background:#f8fafc"`);
+      expect(directHtml).toContain('<aside class="notes">Note &lt;1&gt; &amp; 2</aside>');
+
+      const created = await artifactSessionClient.create<PresentationArtifactState>({
+        artifactType: "presentation",
+        title: `Deck ${idx}`,
+        initialState: state,
+      });
+      openSessions.push(created.snapshot.sessionId);
+      const exported = await artifactSessionClient.exportSession(created.snapshot.sessionId, "html");
+      expect(exported.format).toBe("html");
+      expect(exported.mimeType).toBe("text/html");
+      const html = new TextDecoder("utf-8").decode(base64ToBytes(exported.dataBase64));
+      expect(html).toContain(`style="position:relative;width:960px;height:${entry.expectedHeight}px;overflow:hidden;background:#f8fafc"`);
+      expect(html).toContain('<aside class="notes">Note &lt;1&gt; &amp; 2</aside>');
+    }
+  });
+
+  it("rejects stale-clock and lower tie-breaking actor document block.upsert ops with lww_stale", async () => {
+    type DocState = { blocks: Array<{ id: string; text: string; kind: string; _clock?: number; _actor?: string }> };
+    const created = await artifactSessionClient.create<DocState>({
+      artifactType: "document",
+      title: "Spec Doc",
+    });
+    const sessionId = created.snapshot.sessionId;
+    openSessions.push(sessionId);
+
+    const initial = await artifactSessionClient.applyOps<DocState>(
+      sessionId,
+      [{ type: "block.upsert", id: "b1", kind: "heading", text: "v10", clock: 10 }],
+      "actor-b",
+    );
+    expect(initial.results[0].applied).toBe(true);
+    expect(initial.results[0].blockId).toBe("b1");
+
+    const staleClock = await artifactSessionClient.applyOps<DocState>(
+      sessionId,
+      [{ type: "block.upsert", id: "b1", kind: "paragraph", text: "stale-v5", clock: 5 }],
+      "actor-z",
+    );
+    expect(staleClock.results[0].applied).toBe(false);
+    expect(staleClock.results[0].reason).toBe("lww_stale");
+    expect(staleClock.snapshot.state.blocks).toEqual([
+      { id: "b1", text: "v10", kind: "heading", _clock: 10, _actor: "actor-b" },
+    ]);
+
+    const staleTie = await artifactSessionClient.applyOps<DocState>(
+      sessionId,
+      [{ type: "block.upsert", id: "b1", kind: "paragraph", text: "tie-lose", clock: 10 }],
+      "actor-a",
+    );
+    expect(staleTie.results[0].applied).toBe(false);
+    expect(staleTie.results[0].reason).toBe("lww_stale");
+    expect(staleTie.snapshot.state.blocks[0].text).toBe("v10");
+
+    const winTie = await artifactSessionClient.applyOps<DocState>(
+      sessionId,
+      [{ type: "block.upsert", id: "b1", kind: "paragraph", text: "tie-win", clock: 10 }],
+      "actor-c",
+    );
+    expect(winTie.results[0].applied).toBe(true);
+    expect(winTie.snapshot.state.blocks[0]).toEqual({
+      id: "b1",
+      text: "tie-win",
+      kind: "paragraph",
+      _clock: 10,
+      _actor: "actor-c",
+    });
+
+    const newer = await artifactSessionClient.applyOps<DocState>(
+      sessionId,
+      [{ type: "block.upsert", id: "b1", kind: "paragraph", text: "v12", clock: 12 }],
+      "actor-a",
+    );
+    expect(newer.results[0].applied).toBe(true);
+    expect(newer.snapshot.state.blocks[0]).toEqual({
+      id: "b1",
+      text: "v12",
+      kind: "paragraph",
+      _clock: 12,
+      _actor: "actor-a",
+    });
+
+    await expect(
+      artifactSessionClient.applyOps(sessionId, [{ type: "block.unknown" }]),
+    ).rejects.toThrow(/Unsupported document op: block\.unknown/);
   });
 });

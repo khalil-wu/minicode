@@ -796,6 +796,35 @@ function escapeXmlText(text: unknown): string {
     .replace(/'/g, "&apos;");
 }
 
+function escapeHtmlText(text: unknown): string {
+  return String(text ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function isSafeHttpImageUrl(rawSrc: unknown): boolean {
+  if (typeof rawSrc !== "string") return false;
+  try {
+    const parsed = new URL(rawSrc.trim());
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+function isSafeImageDataUrl(rawSrc: unknown): boolean {
+  if (typeof rawSrc !== "string") return false;
+  return /^data:image\/([a-zA-Z0-9.+-]+);base64,([\s\S]+)$/.test(rawSrc.trim());
+}
+
+/** Mirrors `desktop/artifact-session-host.js:compareClock`. */
+function compareClock(nextClock: number, nextActor: string, prevClock: number, prevActor: string): boolean {
+  if (nextClock !== prevClock) return nextClock > prevClock;
+  return String(nextActor || "") >= String(prevActor || "");
+}
+
 function decodeXmlText(text: string): string {
   return String(text ?? "")
     .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex) => {
@@ -1261,11 +1290,17 @@ export async function parsePptxBytesToState(bytes: Uint8Array): Promise<Presenta
   const presRels = parseZipRelationships(entries.get("ppt/_rels/presentation.xml.rels") ? decoder.decode(entries.get("ppt/_rels/presentation.xml.rels")!) : "");
 
   const EMU_PER_PX = 9525;
+  let aspectRatio = "16:9";
   let emuScale = 1 / EMU_PER_PX;
   const sldSzMatch = presXml.match(/<p:sldSz\b([^>]*)\/?>/);
   if (sldSzMatch) {
     const sz = parseXmlAttributes(sldSzMatch[1]);
     const cx = Number(sz.cx || 9144000);
+    const cy = Number(sz.cy || 5143500);
+    const ratio = cx / Math.max(1, cy);
+    if (Math.abs(ratio - 4 / 3) < 0.08 || sz.type === "screen4x3") aspectRatio = "4:3";
+    else if (Math.abs(ratio - 16 / 10) < 0.08 || sz.type === "screen16x10") aspectRatio = "16:10";
+    else aspectRatio = "16:9";
     if (cx > 9_600_000) emuScale = 800 / cx;
   }
 
@@ -1301,11 +1336,17 @@ export async function parsePptxBytesToState(bytes: Uint8Array): Promise<Presenta
       const nBytes = entries.get(nPath);
       if (nBytes) {
         const nXml = decoder.decode(nBytes);
-        const tParts: string[] = [];
-        const tRe = /<a:t>([\s\S]*?)<\/a:t>/g;
-        let tm: RegExpExecArray | null;
-        while ((tm = tRe.exec(nXml)) !== null) tParts.push(decodeXmlText(tm[1]));
-        speakerNotes = tParts.join("\n").trim();
+        const pTexts: string[] = [];
+        const pRe = /<a:p\b[\s\S]*?<\/a:p>/g;
+        let pm: RegExpExecArray | null;
+        while ((pm = pRe.exec(nXml)) !== null) {
+          const runs: string[] = [];
+          const tRe = /<a:t>([\s\S]*?)<\/a:t>/g;
+          let tm: RegExpExecArray | null;
+          while ((tm = tRe.exec(pm[0])) !== null) runs.push(decodeXmlText(tm[1]));
+          if (runs.length > 0) pTexts.push(runs.join(""));
+        }
+        speakerNotes = pTexts.join("\n").trim();
       }
       break;
     }
@@ -1434,7 +1475,7 @@ export async function parsePptxBytesToState(bytes: Uint8Array): Promise<Presenta
   });
 
   if (slides.length === 0) throw new Error("Invalid PPTX file: presentation contains no slides.");
-  return { activeSlideId: slides[0].id, slides };
+  return { aspectRatio, activeSlideId: slides[0].id, slides };
 }
 
 export function buildXlsxBytesFromState(wb: SpreadsheetArtifactState): Uint8Array {
@@ -1506,6 +1547,12 @@ export function buildXlsxBytesFromState(wb: SpreadsheetArtifactState): Uint8Arra
 export function buildPptxBytesFromState(deck: PresentationArtifactState): Uint8Array {
   const encoder = new TextEncoder();
   const EMU = 9525;
+  const aspectRatio = String(deck.aspectRatio || "16:9");
+  const slideSize = aspectRatio === "4:3"
+    ? { cx: 9144000, cy: 6858000, type: "screen4x3" }
+    : (aspectRatio === "16:10"
+      ? { cx: 9144000, cy: 5715000, type: "screen16x10" }
+      : { cx: 9144000, cy: 5143500, type: "screen16x9" });
   const sldIds: string[] = [];
   const presRels: string[] = [];
   const overrides: string[] = [];
@@ -1546,9 +1593,13 @@ export function buildPptxBytesFromState(deck: PresentationArtifactState): Uint8A
     if (slide.speakerNotes) {
       overrides.push(`<Override PartName="/ppt/notesSlides/notesSlide${n}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml"/>`);
       slideRels.push(`<Relationship Id="rIdNotes" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide${n}.xml"/>`);
+      const notesParagraphs = String(slide.speakerNotes)
+        .split(/\r?\n/)
+        .map((line) => `<a:p><a:r><a:t>${escapeXmlText(line)}</a:t></a:r></a:p>`)
+        .join("");
       extra.push({
         name: `ppt/notesSlides/notesSlide${n}.xml`,
-        data: encoder.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:notes xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="Notes"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>${escapeXmlText(slide.speakerNotes)}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:notes>`),
+        data: encoder.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:notes xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="Notes"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/>${notesParagraphs}</p:txBody></p:sp></p:spTree></p:cSld></p:notes>`),
       });
     }
     extra.push({
@@ -1568,7 +1619,7 @@ export function buildPptxBytesFromState(deck: PresentationArtifactState): Uint8A
     },
     {
       name: "ppt/presentation.xml",
-      data: encoder.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst>${sldIds.join("")}</p:sldIdLst><p:sldSz cx="9144000" cy="5143500" type="screen16x9"/></p:presentation>`),
+      data: encoder.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst>${sldIds.join("")}</p:sldIdLst><p:sldSz cx="${slideSize.cx}" cy="${slideSize.cy}" type="${slideSize.type}"/></p:presentation>`),
     },
     {
       name: "ppt/_rels/presentation.xml.rels",
@@ -1576,6 +1627,91 @@ export function buildPptxBytesFromState(deck: PresentationArtifactState): Uint8A
     },
     ...extra,
   ]);
+}
+
+const DEFAULT_CHART_PALETTE = ["4472C4", "ED7D31", "A5A5A5", "FFC000", "5B9BD5", "70AD47", "264478", "9E480E"];
+
+/** Mirrors `desktop/artifact-session-host.js:buildPresentationHtmlExport`. */
+export function buildPresentationHtmlFromState(
+  deck: PresentationArtifactState,
+  title = "Untitled Presentation",
+): string {
+  const aspectRatio = String(deck.aspectRatio || "16:9");
+  const slideHeightPx = aspectRatio === "4:3" ? 720 : (aspectRatio === "16:10" ? 600 : 540);
+  const sections = deck.slides.map((slide, idx) => {
+    const items = (slide.elements || []).map((el) => {
+      const left = Number.isFinite(Number(el.x)) ? Number(el.x) : 0;
+      const top = Number.isFinite(Number(el.y)) ? Number(el.y) : 0;
+      const width = Number.isFinite(Number(el.width)) ? Number(el.width) : 320;
+      const height = Number.isFinite(Number(el.height)) ? Number(el.height) : 180;
+      const borderCss = el.border && el.border.style !== "none"
+        ? `border:${Number(el.border.width) || 1}px ${escapeHtmlText(el.border.style || "solid")} ${escapeHtmlText(sanitizeCssBackground(el.border.color || "#000000"))};`
+        : "";
+      const baseStyle = `position:absolute;left:${left}px;top:${top}px;width:${width}px;height:${height}px;box-sizing:border-box;${borderCss}`;
+      if (el.kind === "image") {
+        const safeSrc = (isSafeImageDataUrl(el.src) || isSafeHttpImageUrl(el.src)) ? String(el.src).trim() : "";
+        const crop = el.crop && typeof el.crop === "object"
+          ? `clip-path:inset(${Math.round((Number(el.crop.top) || 0) * 100)}% ${Math.round((Number(el.crop.right) || 0) * 100)}% ${Math.round((Number(el.crop.bottom) || 0) * 100)}% ${Math.round((Number(el.crop.left) || 0) * 100)}%);`
+          : "";
+        return safeSrc
+          ? `<img class="el el-image" src="${escapeHtmlText(safeSrc)}" alt="${escapeHtmlText(el.alt || "")}" style="${baseStyle}object-fit:cover;${crop}"/>`
+          : `<div class="el el-image" style="${baseStyle}">${escapeHtmlText(el.alt || "")}</div>`;
+      }
+      if (el.kind === "shape") {
+        const fill = el.fill ? `background:${escapeHtmlText(sanitizeCssBackground(el.fill))};` : "";
+        const radius = el.shape === "ellipse" ? "border-radius:50%;" : (el.shape === "rounded" ? "border-radius:12px;" : "");
+        const color = el.color ? `color:${escapeHtmlText(sanitizeCssBackground(el.color))};` : "";
+        return `<div class="el el-shape" data-shape="${escapeHtmlText(el.shape || "rect")}" style="${baseStyle}${fill}${radius}${color}display:flex;align-items:center;justify-content:center;">${escapeHtmlText(el.text || "")}</div>`;
+      }
+      if (el.kind === "chart") {
+        const rawSeries = Array.isArray(el.series) ? el.series as Array<Record<string, unknown>> : [];
+        let vals: number[] = [0];
+        let categories: string[] = ["Item 1"];
+        let baseColor = DEFAULT_CHART_PALETTE[0];
+        if (rawSeries.some((s) => Array.isArray(s?.values))) {
+          const first = rawSeries[0];
+          const firstVals = Array.isArray(first?.values) ? first.values : [];
+          vals = firstVals.length > 0 ? firstVals.map((v) => (Number.isFinite(Number(v)) ? Number(v) : 0)) : [0];
+          const firstWithCats = rawSeries.find((s) => Array.isArray(s?.categories) && s.categories.length > 0);
+          categories = firstWithCats && Array.isArray(firstWithCats.categories)
+            ? vals.map((_, bi) => String(firstWithCats.categories && Array.isArray(firstWithCats.categories) ? (firstWithCats.categories[bi] ?? `Item ${bi + 1}`) : `Item ${bi + 1}`))
+            : vals.map((_, bi) => `Item ${bi + 1}`);
+          const hex = typeof first?.color === "string" ? /^#?([0-9a-f]{6})$/i.exec(first.color.trim())?.[1]?.toUpperCase() : undefined;
+          if (hex) baseColor = hex;
+        } else if (rawSeries.length > 0) {
+          categories = rawSeries.map((pt, bi) => String(pt?.label || pt?.name || `Item ${bi + 1}`));
+          vals = rawSeries.map((pt) => {
+            const n = Number(pt?.value ?? pt?.y ?? 0);
+            return Number.isFinite(n) ? n : 0;
+          });
+        }
+        const maxVal = Math.max(1, ...vals.map((v) => Math.abs(v)));
+        const bars = vals.map((v, bi) => {
+          const bh = Math.max(2, Math.round((Math.abs(v) / maxVal) * 70));
+          const bw = Math.max(8, Math.floor(180 / Math.max(1, vals.length)) - 4);
+          const bx = 10 + bi * (bw + 4);
+          const ptColor = typeof rawSeries[bi]?.color === "string"
+            ? /^#?([0-9a-f]{6})$/i.exec((rawSeries[bi].color as string).trim())?.[1]?.toUpperCase()
+            : undefined;
+          const fill = (!rawSeries.some((s) => Array.isArray(s?.values)) && ptColor)
+            ? ptColor
+            : (rawSeries.some((s) => Array.isArray(s?.values)) ? baseColor : DEFAULT_CHART_PALETTE[bi % DEFAULT_CHART_PALETTE.length]);
+          return `<rect x="${bx}" y="${85 - bh}" width="${bw}" height="${bh}" fill="#${fill}"><title>${escapeHtmlText(`${categories[bi] || ""}: ${v}`)}</title></rect>`;
+        }).join("");
+        return `<figure class="el el-chart" data-chart-type="${escapeHtmlText(el.chartType || "bar")}" style="${baseStyle}margin:0;padding:8px;"><figcaption>${escapeHtmlText(el.title || "")}</figcaption><svg viewBox="0 0 200 100" width="100%" height="85%">${bars}</svg></figure>`;
+      }
+      const color = el.color ? `color:${escapeHtmlText(sanitizeCssBackground(el.color))};` : "";
+      const fill = el.fill ? `background:${escapeHtmlText(sanitizeCssBackground(el.fill))};` : "";
+      const fontSize = Number.isFinite(Number(el.fontSize)) ? `font-size:${Number(el.fontSize)}px;` : "";
+      const weight = (el as SlideElementRecord & { bold?: boolean }).bold ? "font-weight:700;" : "";
+      return `<div class="el el-text" style="${baseStyle}${fill}${color}${fontSize}${weight}white-space:pre-wrap;">${escapeHtmlText(el.text || "")}</div>`;
+    }).join("\n");
+    const notes = slide.speakerNotes
+      ? `<aside class="notes">${escapeHtmlText(slide.speakerNotes)}</aside>`
+      : "";
+    return `<section class="slide" data-index="${idx}" style="position:relative;width:960px;height:${slideHeightPx}px;overflow:hidden;background:${escapeHtmlText(sanitizeCssBackground(slide.background))}">${items}${notes}</section>`;
+  }).join("\n");
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtmlText(title)}</title></head><body>${sections}</body></html>\n`;
 }
 
 // ---------------------------------------------------------------------------
@@ -1717,7 +1853,12 @@ function validateStrictHostCrop(crop: unknown): SlideElementCrop | null {
   return out;
 }
 
-function applyLocalOp(session: ArtifactSessionSnapshot, op: Record<string, unknown> & { type: string }): Record<string, unknown> {
+function applyLocalOp(
+  session: ArtifactSessionSnapshot,
+  op: Record<string, unknown> & { type: string },
+  effectiveClock = 0,
+  effectiveActor = "anonymous",
+): Record<string, unknown> {
   if (session.artifactType === "spreadsheet") {
     const wb = session.state as SpreadsheetArtifactState;
     const findSheet = (id?: unknown) => wb.sheets.find((s) => s.id === id) || wb.sheets[0];
@@ -1926,7 +2067,29 @@ function applyLocalOp(session: ArtifactSessionSnapshot, op: Record<string, unkno
         throw new Error(`Unsupported presentation op: ${op.type}`);
     }
   }
-  return { applied: false };
+  if (op.type === "block.upsert") {
+    const doc = session.state as { blocks: Array<{ id: string; text: string; kind: string; _clock?: number; _actor?: string }> };
+    if (!Array.isArray(doc.blocks)) doc.blocks = [];
+    const id = typeof op.id === "string" && op.id.trim()
+      ? op.id.trim()
+      : `blk-${Math.random().toString(16).slice(2, 10)}`;
+    const idx = doc.blocks.findIndex((b) => b.id === id);
+    const existing = idx >= 0 ? doc.blocks[idx] : null;
+    if (existing && !compareClock(effectiveClock, effectiveActor, existing._clock || 0, existing._actor || "")) {
+      return { applied: false, reason: "lww_stale" };
+    }
+    const nextBlock = {
+      id,
+      text: String(op.text ?? ""),
+      kind: String(op.kind || "paragraph"),
+      _clock: effectiveClock,
+      _actor: effectiveActor,
+    };
+    if (idx >= 0) doc.blocks[idx] = nextBlock;
+    else doc.blocks.push(nextBlock);
+    return { applied: true, blockId: id };
+  }
+  throw new Error(`Unsupported document op: ${op.type}`);
 }
 
 export interface ArtifactSessionHandle<TState> {
@@ -2052,9 +2215,17 @@ export const artifactSessionClient = {
     }
     const session = localSessions.get(sessionId);
     if (!session) throw new Error(`Artifact session not found: ${sessionId}`);
-    const results = ops.map((op) => applyLocalOp(session, op));
+    const results = ops.map((op) => {
+      const incomingClock = Number.isInteger(op.clock) ? (op.clock as number) : session.lamportClock + 1;
+      session.lamportClock = Math.max(session.lamportClock, incomingClock) + 1;
+      const effectiveClock = Number.isInteger(op.clock) ? (op.clock as number) : session.lamportClock;
+      const effectiveActor = typeof op.actorId === "string" && op.actorId.trim()
+        ? op.actorId.trim()
+        : String(actorId || "anonymous");
+      const res = applyLocalOp(session, op, effectiveClock, effectiveActor);
+      return { opType: op.type, clock: effectiveClock, actorId: effectiveActor, ...res };
+    });
     session.revision += 1;
-    session.lamportClock += ops.length;
     session.dirty = true;
     session.syncState = "dirty";
     session.updatedAt = Date.now();
@@ -2198,6 +2369,19 @@ export const artifactSessionClient = {
         artifactType: session.artifactType,
         format: "pptx",
         mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        revision: session.revision,
+        sizeBytes: bytes.byteLength,
+        dataBase64: bytesToBase64(bytes),
+      };
+    }
+    if (format === "html" && session.artifactType === "presentation") {
+      const html = buildPresentationHtmlFromState(session.state as PresentationArtifactState, session.title);
+      const bytes = new TextEncoder().encode(html);
+      return {
+        sessionId,
+        artifactType: session.artifactType,
+        format: "html",
+        mimeType: "text/html",
         revision: session.revision,
         sizeBytes: bytes.byteLength,
         dataBase64: bytesToBase64(bytes),
