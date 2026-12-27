@@ -4195,4 +4195,84 @@ describe("SidebarRight diagnostics", () => {
       style.remove();
     }
   });
+
+  it("B9-W5: aligns light-mode tmDd Codex border tokens, preserves 90% menu surface & ChatPane surfaces, and keeps pointer cursor rule intact", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const postcss = (await import("postcss")).default;
+
+    const tokensCss = fs.readFileSync(path.join(process.cwd(), "src.v2/styles/tokens.css"), "utf8");
+    const uiPolishCss = fs.readFileSync(path.join(process.cwd(), "src.v2/styles/ui-polish.css"), "utf8");
+
+    const tokensRoot = postcss.parse(tokensCss);
+    const readBlockDecls = (selector: string) => {
+      const decls = new Map<string, string>();
+      tokensRoot.walkRules((rule) => {
+        if (rule.selector.trim() === selector) {
+          rule.walkDecls((decl) => decls.set(decl.prop, decl.value));
+        }
+      });
+      return decls;
+    };
+    const rootTokens = readBlockDecls(":root");
+    const lightTokens = readBlockDecls('[data-theme="light"]');
+
+    // webview.asar v26.1218.51550: 953835.37b8cf3858.js tmDd light default contrast=45
+    expect(lightTokens.get("--codex-border-subtle")).toBe("rgba(26, 28, 31, 0.049)");
+    expect(lightTokens.get("--codex-border-default")).toBe("rgba(26, 28, 31, 0.078)");
+    expect(lightTokens.get("--codex-border-strong")).toBe("rgba(26, 28, 31, 0.117)");
+    // Preserve P1.2/P1.3 base border tokens
+    expect(lightTokens.get("--border-subtle")).toBe("rgba(26, 28, 31, 0.078)");
+    expect(lightTokens.get("--border-default")).toBe("rgba(26, 28, 31, 0.11)");
+    expect(lightTokens.get("--border-strong")).toBe("oklch(0.300 0.006 250 / 0.28)");
+
+    // webview.asar v26.1218.51550: a22ebfba2edf.css@60800 --menu-background-color 90% opacity
+    const expectedMenuBg = "color-mix(in oklab, var(--codex-surface-elevated-secondary) 90%, transparent)";
+    expect(rootTokens.get("--menu-background-color")).toBe(expectedMenuBg);
+    expect(lightTokens.get("--menu-background-color")).toBe(expectedMenuBg);
+    expect(rootTokens.get("--surface-base")).toBe("#181818");
+    expect(lightTokens.get("--surface-base")).toBe("#ffffff");
+
+    // Verify ui-polish.css:47-49 cursor rule remains untouched
+    const polishRoot = postcss.parse(uiPolishCss);
+    let cursorRuleValue: string | undefined;
+    let chatPaneBg: string | undefined;
+    let userBubbleBg: string | undefined;
+    polishRoot.walkRules((rule) => {
+      const sel = rule.selector.replace(/\s+/g, " ").trim();
+      if (sel.startsWith("html[data-pointer-cursors] :is(body, #root)")) {
+        rule.walkDecls("cursor", (d) => { cursorRuleValue = d.value; });
+      }
+      if (sel === ".mc-main-surface, .chat-pane, .message-list-scroll") {
+        rule.walkDecls("background", (d) => { chatPaneBg = d.value; });
+      }
+      if (sel === ".user-cell-bubble") {
+        rule.walkDecls("background", (d) => { userBubbleBg = d.value; });
+      }
+    });
+    expect(cursorRuleValue).toBe("var(--cursor-interaction, default)");
+    expect(chatPaneBg).toBe("var(--surface-base)");
+    expect(userBubbleBg).toBe("var(--message-user-bg)");
+
+    const style = document.createElement("style");
+    style.textContent = `${tokensCss}\n${uiPolishCss}`;
+    document.head.appendChild(style);
+    try {
+      const { container } = render(
+        <div id="root" data-theme="light">
+          <div className="chat-pane">
+            <div className="user-cell-bubble">Hi</div>
+          </div>
+          <div className="context-menu-surface">Context</div>
+          <div className="mc-dropdown-menu composer-menu-list">List</div>
+        </div>,
+      );
+      expect(getComputedStyle(container.querySelector(".chat-pane")!).background).toContain("var(--surface-base)");
+      expect(getComputedStyle(container.querySelector(".user-cell-bubble")!).background).toContain("var(--message-user-bg)");
+      expect(getComputedStyle(container.querySelector(".context-menu-surface")!).background).toContain("var(--menu-background-color)");
+      expect(getComputedStyle(container.querySelector(".composer-menu-list")!).background).toContain("var(--menu-background-color)");
+    } finally {
+      style.remove();
+    }
+  });
 });

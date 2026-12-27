@@ -565,9 +565,10 @@ html[data-desktop="true"] body {
   --codex-context-tooltip-background: var(--text-primary);
   --codex-context-tooltip-text: var(--codex-surface-elevated-secondary);
   --codex-surface-secondary: var(--surface-sunken);
-  --codex-border-subtle: var(--border-subtle);
-  --codex-border-default: var(--border-default);
-  --codex-border-strong: var(--border-strong);
+  /* webview.asar v26.1218.51550: 953835.37b8cf3858.js tmDd light default contrast=45 */
+  --codex-border-subtle: rgba(26, 28, 31, 0.049);
+  --codex-border-default: rgba(26, 28, 31, 0.078);
+  --codex-border-strong: rgba(26, 28, 31, 0.117);
   --codex-background-composer-surface: #ffffff;
   --color-codex-editor-cursor: var(--text-primary);
   --menu-background-color: color-mix(in oklab, var(--codex-surface-elevated-secondary) 90%, transparent);
