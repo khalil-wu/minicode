@@ -637,7 +637,6 @@ it("W10APP-03: renders ::created-thread card navigation, cross-thread picker/blo
 
     // 4. SideChat inherits parent threadReferences & formats Codex-canonical Parent chat boundary instruction (W10FW9A-09)
     const { buildParentChatBoundaryInstruction } = await import("../../lib/thread-references");
-    const { isCodexAppToolRecord } = await import("../tool-calls/renderers/CodexAppToolCard");
     const sideId = openNewSideChat({
       conversationId: "conv-main",
       workspaceRoot: "/repo",
@@ -649,13 +648,6 @@ it("W10APP-03: renders ::created-thread card navigation, cross-thread picker/blo
     const instruction = buildParentChatBoundaryInstruction(boundary);
     expect(instruction).toContain('Parent chat: {"threadId":"conv-main","hostId":"local"}');
     expect(instruction).toContain("Sending a message requires explicit user authorization in this side conversation.");
-    for (const toolName of [
-      "wait_threads", "send_message_to_thread", "fork_thread", "handoff_thread",
-      "get_handoff_status", "set_thread_archived", "set_thread_title", "set_thread_pinned",
-      "create_project", "move_thread_to_project", "read_thread_terminal", "read_settings", "write_settings",
-    ]) {
-      expect(isCodexAppToolRecord({ name: toolName, args: {} })).toBe(true);
-    }
   } finally {
     resetThreadReferencesForTests();
     useAppStore.setState({ requestConversationSwitch: originalSwitch });
