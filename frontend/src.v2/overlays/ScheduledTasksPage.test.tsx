@@ -78,8 +78,9 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     expect(document.querySelector(".scheduled-tasks-calendar-icon")).toBeTruthy();
     expect(mocks.send).toHaveBeenCalledExactlyOnceWith({ type: "scheduler.list", scheduler_scope: "global" }, "scheduler.list");
     expect(within(sidebar).getByRole("button", { name: "新建任务", exact: true }).closest(".scheduled-sidebar-heading")).toBeNull();
-    expect(document.querySelector('.scheduled-sidebar-heading [data-sidebar-source-icon="sort"]')).toBeTruthy();
-    expect(document.querySelector('.scheduled-task-group-heading [data-sidebar-source-icon="sort"]')).toBeNull();
+    expect(document.querySelector('.scheduled-sidebar-heading [data-sidebar-source-icon="filter"]')).toBeTruthy();
+    expect(document.querySelector('.scheduled-sidebar-heading [data-sidebar-source-icon="sort"]')).toBeNull();
+    expect(document.querySelector('.scheduled-task-group-heading [data-sidebar-source-icon="filter"]')).toBeNull();
     expect(within(sidebar).getByText("已开启")).toBeTruthy();
     expect(screen.getByRole("button", { name: /A task/ })).toBeTruthy(); expect(screen.getByRole("button", { name: /B task/ })).toBeTruthy();
     expect(screen.queryByText("自定义 Cron")).toBeNull(); expect(screen.queryByLabelText("任务权限模式")).toBeNull();
@@ -751,8 +752,8 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     it.each([
       ["zh-CN", "已安排任务文件夹", "新建任务", "设置定时任务", "说明…", "重复计划", "取消", { isComposing: true }],
       ["zh-CN", "已安排任务文件夹", "新建任务", "设置定时任务", "说明…", "重复计划", "取消", { keyCode: 229, isComposing: false }],
-      ["en-US", "Scheduled task folders", "New task", "Set up scheduled task", "Instructions…", "Repeat schedule", "Cancel", { isComposing: true }],
-      ["en-US", "Scheduled task folders", "New task", "Set up scheduled task", "Instructions…", "Repeat schedule", "Cancel", { keyCode: 229, isComposing: false }],
+      ["en-US", "Scheduled task folders", "New task", "Schedule a task", "Instructions…", "Repeat schedule", "Cancel", { isComposing: true }],
+      ["en-US", "Scheduled task folders", "New task", "Schedule a task", "Instructions…", "Repeat schedule", "Cancel", { keyCode: 229, isComposing: false }],
     ] as const)("keeps create dialog open with draft instructions and custom interval on composing Escape in %s", async (
       locale,
       navLabel,
@@ -844,6 +845,11 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
     expect(screen.queryByTestId("scheduled-create-with-ai")).toBeNull();
     expect(screen.queryByTestId("scheduled-welcome-actions")).toBeNull();
     expect(await screen.findByTestId("scheduled-plugin-templates")).toBeTruthy();
+    const hero = document.querySelector(".scheduled-tasks-welcome-hero");
+    const pluginTemplates = screen.getByTestId("scheduled-plugin-templates");
+    expect(hero).toBeTruthy();
+    expect(hero!.contains(screen.getByTestId("scheduled-empty-suggestions"))).toBe(true);
+    expect(hero!.contains(pluginTemplates)).toBe(false);
 
     // Clicking upstream suggestion opens create dialog prefilled with prompt & strictly 2-pill footer
     fireEvent.click(screen.getByTestId("scheduled-suggestion-sleep"));
