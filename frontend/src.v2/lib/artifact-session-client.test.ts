@@ -2645,4 +2645,162 @@ describe("artifact-session-client rollback and whitespace parity", () => {
     );
     expect(cellLimitErr.code).toBe("ERR_IMPORT_LIMIT_EXCEEDED");
   });
+
+  it("Batch 27 parity: formula evaluator & CSV/TSV import edge cases match host", () => {
+    const cells: SpreadsheetArtifactState["sheets"][0]["cells"] = {
+      A1: { value: 10, formula: null, computed: 10, style: null },
+      A2: { value: 20, formula: null, computed: 20, style: null },
+      A3: { value: "FALSE", formula: null, computed: "FALSE", style: null },
+      A4: { value: "0", formula: null, computed: "0", style: null },
+      A5: { value: "   ", formula: null, computed: "   ", style: null },
+      A6: { value: false, formula: null, computed: false, style: null },
+      A7: { value: null, formula: null, computed: null, style: null },
+      A5001: { value: 100, formula: null, computed: 100, style: null },
+      // Empty / whitespace / non-= formulas
+      AA1: { value: null, formula: "=", computed: null, style: null },
+      AA2: { value: null, formula: "=   ", computed: null, style: null },
+      AA3: { value: null, formula: "1+2", computed: null, style: null },
+      // Unknown function names (including $ and COUNTA)
+      AA4: { value: null, formula: "=FOO(1)", computed: null, style: null },
+      AA5: { value: null, formula: "=FOO()", computed: null, style: null },
+      AA6: { value: null, formula: "=COUNTA(A1:A2)", computed: null, style: null },
+      AA7: { value: null, formula: "=foo$bar(1)", computed: null, style: null },
+      // IF truthiness & empty condition
+      AA8: { value: null, formula: '=IF("FALSE",1,2)', computed: null, style: null },
+      AA9: { value: null, formula: '=IF("0",1,2)', computed: null, style: null },
+      AA10: { value: null, formula: '=IF("   ",1,2)', computed: null, style: null },
+      AA11: { value: null, formula: '=IF("TRUE",1,2)', computed: null, style: null },
+      AA12: { value: null, formula: "=IF(A3,1,2)", computed: null, style: null },
+      AA13: { value: null, formula: "=IF(A4,1,2)", computed: null, style: null },
+      AA14: { value: null, formula: "=IF(A5,1,2)", computed: null, style: null },
+      AA15: { value: null, formula: "=IF(,1,2)", computed: null, style: null },
+      // Comparisons inside sub-expressions and != vs sheet separator
+      AA16: { value: null, formula: "=(2>1)*5", computed: null, style: null },
+      AA17: { value: null, formula: "=1+(2>1)", computed: null, style: null },
+      AA18: { value: null, formula: "=-(1=1)", computed: null, style: null },
+      AA19: { value: null, formula: "=+(1=1)", computed: null, style: null },
+      AA20: { value: null, formula: '=(1=1)&"!"', computed: null, style: null },
+      AA21: { value: null, formula: "=1+(1<>2)", computed: null, style: null },
+      AA22: { value: null, formula: "=1+(1!=2)", computed: null, style: null },
+      AA23: { value: null, formula: "=1+(2<=3)", computed: null, style: null },
+      AA24: { value: null, formula: "=1+(3>=2)", computed: null, style: null },
+      AA25: { value: null, formula: "=(A1!=A2)+0", computed: null, style: null },
+      AA26: { value: null, formula: "=1+(A1!=A2)", computed: null, style: null },
+      // Sheet refs with $ and whitespace after !
+      AA27: { value: null, formula: "=SUM(Sheet$1!A1:A2)", computed: null, style: null },
+      AA28: { value: null, formula: "=ABS(Sheet$1!A1:A1)", computed: null, style: null },
+      AA29: { value: null, formula: "=ROUND(Sheet$1!A1:A1,1)", computed: null, style: null },
+      AA30: { value: null, formula: "=Sheet2! A1", computed: null, style: null },
+      AA31: { value: null, formula: "=SUM(Sheet2! A1:A2)", computed: null, style: null },
+      // Range size limit & out-of-bounds ref in range
+      AA32: { value: null, formula: "=SUM(A1:Z99999)", computed: null, style: null },
+      AA33: { value: null, formula: "=SUM(A1:A10001)", computed: null, style: null },
+      AA34: { value: null, formula: "=SUM(A1:A5001)", computed: null, style: null },
+      AA35: { value: null, formula: '=SUM("abc",A1:Z99999)', computed: null, style: null },
+      AA36: { value: null, formula: "=SUM(A1:XFE1)", computed: null, style: null },
+      AA37: { value: null, formula: "=ABS(A1:XFE1)", computed: null, style: null },
+      AA38: { value: null, formula: "=ROUND(A1:XFE1,1)", computed: null, style: null },
+      // Unary -0 normalization & MAX_FORMULA_LENGTH on raw formula
+      AA39: { value: null, formula: "=-0", computed: null, style: null },
+      AA40: { value: null, formula: "=-A6", computed: null, style: null },
+      AA41: { value: null, formula: "=-A7", computed: null, style: null },
+      AA42: { value: null, formula: `=${" ".repeat(8191)}1`, computed: null, style: null },
+    };
+
+    const wb: SpreadsheetArtifactState = {
+      activeSheetId: "sheet-1",
+      sheets: [
+        { id: "sheet-1", name: "Sheet1", cells, charts: [], objects: [] },
+        {
+          id: "sheet-2",
+          name: "Sheet$1",
+          cells: {
+            A1: { value: 9, formula: null, computed: 9, style: null },
+            A2: { value: 11, formula: null, computed: 11, style: null },
+          },
+          charts: [],
+          objects: [],
+        },
+        {
+          id: "sheet-3",
+          name: "Sheet2",
+          cells: {
+            A1: { value: 7, formula: null, computed: 7, style: null },
+            A2: { value: 8, formula: null, computed: 8, style: null },
+          },
+          charts: [],
+          objects: [],
+        },
+      ],
+    };
+
+    evaluateWorkbookFormulas(wb);
+    const c = wb.sheets[0].cells;
+    expect(c.AA1?.computed).toBe("#ERROR!");
+    expect(c.AA2?.computed).toBe("#ERROR!");
+    expect(c.AA3?.computed).toBeNull();
+    expect(c.AA4?.computed).toBe("#NAME?");
+    expect(c.AA5?.computed).toBe("#NAME?");
+    expect(c.AA6?.computed).toBe("#NAME?");
+    expect(c.AA7?.computed).toBe("#NAME?");
+    expect(c.AA8?.computed).toBe(2);
+    expect(c.AA9?.computed).toBe(2);
+    expect(c.AA10?.computed).toBe(2);
+    expect(c.AA11?.computed).toBe(1);
+    expect(c.AA12?.computed).toBe(2);
+    expect(c.AA13?.computed).toBe(2);
+    expect(c.AA14?.computed).toBe(2);
+    expect(c.AA15?.computed).toBe("#ERROR!");
+    expect(c.AA16?.computed).toBe(5);
+    expect(c.AA17?.computed).toBe(2);
+    expect(c.AA18?.computed).toBe(-1);
+    expect(c.AA19?.computed).toBe(1);
+    expect(c.AA20?.computed).toBe("TRUE!");
+    expect(c.AA21?.computed).toBe(2);
+    expect(c.AA22?.computed).toBe(2);
+    expect(c.AA23?.computed).toBe(2);
+    expect(c.AA24?.computed).toBe(2);
+    expect(c.AA25?.computed).toBe(1);
+    expect(c.AA26?.computed).toBe(2);
+    expect(c.AA27?.computed).toBe(20);
+    expect(c.AA28?.computed).toBe(9);
+    expect(c.AA29?.computed).toBe(9);
+    expect(c.AA30?.computed).toBe(7);
+    expect(c.AA31?.computed).toBe(15);
+    expect(c.AA32?.computed).toBe("#LIMIT!");
+    expect(c.AA33?.computed).toBe("#LIMIT!");
+    expect(c.AA34?.computed).toBe(130);
+    expect(c.AA35?.computed).toBe("#VALUE!");
+    expect(c.AA36?.computed).toBe("#ERROR!");
+    expect(c.AA37?.computed).toBe("#ERROR!");
+    expect(c.AA38?.computed).toBe("#ERROR!");
+    expect(Object.is(c.AA39?.computed, 0)).toBe(true);
+    expect(Object.is(c.AA40?.computed, 0)).toBe(true);
+    expect(Object.is(c.AA41?.computed, 0)).toBe(true);
+    expect(c.AA42?.computed).toBe("#ERROR!");
+
+    // CSV/TSV edge cases
+    expect(buildInitialSpreadsheetFromCsv("", "Sheet1").sheets[0].cells).toEqual({});
+    expect(buildInitialSpreadsheetFromCsv("\uFEFF", "Sheet1").sheets[0].cells).toEqual({});
+    const bomCrlf = buildInitialSpreadsheetFromCsv("\uFEFFa,b\r\n1,2\r\n\r\n,\r\n", "Sheet1").sheets[0].cells;
+    expect(bomCrlf.A1?.value).toBe("a");
+    expect(bomCrlf.B2?.value).toBe(2);
+    expect(bomCrlf.A3).toBeUndefined();
+    const tsvBom = buildInitialSpreadsheetFromCsv("\uFEFFx\ty\r\n3\t4\r\n\t\r\n", "Sheet1", { delimiter: "\t" }).sheets[0].cells;
+    expect(tsvBom.A1?.value).toBe("x");
+    expect(tsvBom.B2?.value).toBe(4);
+    expect(tsvBom.A3).toBeUndefined();
+
+    for (const bad of [null, undefined, 123, { a: 1 }]) {
+      let caught: (Error & { code?: string }) | null = null;
+      try {
+        buildInitialSpreadsheetFromCsv(bad as unknown as string, "Sheet1");
+      } catch (err) {
+        caught = err as Error & { code?: string };
+      }
+      expect(caught).toBeInstanceOf(Error);
+      expect(caught?.code).toBe("ERR_IMPORT_FAILED");
+      expect(caught?.message).toBe("Delimited content must be a string.");
+    }
+  });
 });

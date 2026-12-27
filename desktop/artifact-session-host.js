@@ -524,6 +524,17 @@ function evaluateWorkbookFormulas(workbook) {
     return false;
   };
 
+  const isTruthyFormulaValue = (raw) => {
+    if (typeof raw === "boolean") return raw;
+    if (typeof raw === "number") return raw !== 0;
+    if (typeof raw === "string") {
+      const upper = raw.trim().toUpperCase();
+      if (!upper || upper === "FALSE" || upper === "0") return false;
+      return true;
+    }
+    return false;
+  };
+
   // Match Excel/client: only double-quoted string literals are valid; single quotes
   // are reserved for sheet names (e.g., 'Sheet 1'!A1) and rejected as literals.
   const isSingleQuotedLiteral = (text) => {
@@ -608,6 +619,12 @@ function evaluateWorkbookFormulas(workbook) {
       exactCache.set(cacheKey, getExactNumericSourceText(cell.numericSourceText, cell.value));
       return cell.value ?? null;
     }
+    if (cell.formula.length > MAX_FORMULA_LENGTH) {
+      cell.computed = "#ERROR!";
+      cache.set(cacheKey, "#ERROR!");
+      exactCache.set(cacheKey, null);
+      return "#ERROR!";
+    }
     const outerLastExact = lastExact;
     const outerComputedWithOp = computedWithOp;
     lastExact = null;
@@ -648,7 +665,7 @@ function evaluateWorkbookFormulas(workbook) {
     }
   };
 
-  const SHEET_PREFIX_SRC = "(?:'(?:[^']|'')*'|[A-Za-z0-9_]+)!";
+  const SHEET_PREFIX_SRC = "(?:'(?:[^']|'')*'|[A-Za-z0-9_$]+)!\\s*";
   const CELL_REF_SRC = "\\$?[A-Za-z]{1,3}\\$?[1-9][0-9]*";
   const RANGE_ARG_RE = new RegExp(`^(?:${SHEET_PREFIX_SRC})?${CELL_REF_SRC}:${CELL_REF_SRC}$`);
   const SINGLE_REF_ARG_RE = new RegExp(`^(?:${SHEET_PREFIX_SRC})?${CELL_REF_SRC}$`);
@@ -895,6 +912,9 @@ function evaluateWorkbookFormulas(workbook) {
           continue;
         }
         const [startRef, endRef] = rangeExpr.split(":");
+        if (!parseCellRef(startRef) || !parseCellRef(endRef)) {
+          return { error: "#ERROR!" };
+        }
         let expanded;
         try {
           expanded = expandCellRange(startRef, endRef);
@@ -960,7 +980,7 @@ function evaluateWorkbookFormulas(workbook) {
     const comparison = findTopLevelComparison(expr);
     if (!comparison) {
       const val = evaluateFormulaString(expr, sheet, depth + 1);
-      return isFormulaError(val) ? val : Boolean(val);
+      return isFormulaError(val) ? val : isTruthyFormulaValue(val);
     }
     const left = evaluateFormulaString(comparison.left, sheet, depth + 1, true);
     const right = evaluateFormulaString(comparison.right, sheet, depth + 1, true);
@@ -973,6 +993,7 @@ function evaluateWorkbookFormulas(workbook) {
     const args = splitTopLevelArgs(rawArgs);
     if (fnName === "IF") {
       if (args.length < 2 || args.length > 3) return "#ERROR!";
+      if (args[0] === "") return "#ERROR!";
       if (args[1] !== "" && !validateFormulaSyntax(args[1], depth + 1)) return "#ERROR!";
       if (args[2] !== undefined && args[2] !== "" && !validateFormulaSyntax(args[2], depth + 1)) return "#ERROR!";
       const cond = evaluateCondition(args[0], sheet, depth + 1);
@@ -1009,15 +1030,13 @@ function evaluateWorkbookFormulas(workbook) {
         if (!trimmed) return "#ERROR!";
         if (RANGE_ARG_RE.test(trimmed)) {
           const { sheet: rangeSheet, ref: rangeExpr } = resolveSheetAndRef(trimmed, sheet);
-          if (!rangeSheet) {
-            if (firstError === null) firstError = "#REF!";
-            values.push(null);
-            continue;
-          }
           const [startRef, endRef] = rangeExpr.split(":");
           const startParsed = parseCellRef(startRef);
           const endParsed = parseCellRef(endRef);
           if (!startParsed || !endParsed) {
+            return "#ERROR!";
+          }
+          if (!rangeSheet) {
             if (firstError === null) firstError = "#REF!";
             values.push(null);
             continue;
@@ -1048,7 +1067,7 @@ function evaluateWorkbookFormulas(workbook) {
       if (digits === null) return "#VALUE!";
       return roundExcelDecimal(num, digits);
     }
-    return "#ERROR!";
+    return "#NAME?";
   };
 
   // Balanced-parenthesis scan to evaluate arbitrary compound function expressions like
@@ -1077,10 +1096,10 @@ function evaluateWorkbookFormulas(workbook) {
         i += 1;
         continue;
       }
-      if (/[A-Za-z_]/.test(ch)) {
+      if (/[A-Za-z_$]/.test(ch)) {
         const start = i;
         let endName = i + 1;
-        while (endName < expr.length && /[A-Za-z0-9_]/.test(expr[endName])) endName += 1;
+        while (endName < expr.length && /[A-Za-z0-9_$]/.test(expr[endName])) endName += 1;
         if (expr[endName] === "(") {
           let pDepth = 1;
           let j = endName + 1;
@@ -1161,7 +1180,7 @@ function evaluateWorkbookFormulas(workbook) {
     computedWithOp = false;
     if (depth > MAX_FORMULA_DEPTH) return "#ERROR!";
     const expr = String(rawExpr || "").trim();
-    if (!expr) return "";
+    if (!expr) return "#ERROR!";
     if (expr.length > MAX_FORMULA_LENGTH) return "#ERROR!";
     if (isWrappedInMatchingParens(expr)) {
       const inner = expr.slice(1, -1).trim();
@@ -1233,7 +1252,13 @@ function evaluateWorkbookFormulas(workbook) {
     while (ti < expr.length) {
       const ch = expr[ti];
       if (/\s/.test(ch)) { ti += 1; continue; }
-      if ("+-*/()&".includes(ch)) {
+      const two = expr.slice(ti, ti + 2);
+      if (two === "<=" || two === ">=" || two === "<>" || two === "!=") {
+        tokens.push({ type: "op", value: two });
+        ti += 2;
+        continue;
+      }
+      if ("+-*/()&=<>".includes(ch)) {
         if (ch === "(") {
           openParens += 1;
           if (openParens > MAX_FORMULA_DEPTH) return "#ERROR!";
@@ -1287,9 +1312,11 @@ function evaluateWorkbookFormulas(workbook) {
           end += 1;
         }
         if (end >= expr.length || expr[end + 1] !== "!") return "#ERROR!";
-        let refEnd = end + 2;
+        let refStart = end + 2;
+        while (refStart < expr.length && /\s/.test(expr[refStart])) refStart += 1;
+        let refEnd = refStart;
         while (refEnd < expr.length && /[A-Za-z0-9_$]/.test(expr[refEnd])) refEnd += 1;
-        const refPart = expr.slice(end + 2, refEnd);
+        const refPart = expr.slice(refStart, refEnd);
         if (!refPart) return "#REF!";
         tokens.push({ type: "ref", sheetName, refPart });
         ti = refEnd;
@@ -1316,10 +1343,12 @@ function evaluateWorkbookFormulas(workbook) {
         let end = ti + 1;
         while (end < expr.length && /[A-Za-z0-9_$]/.test(expr[end])) end += 1;
         const word = expr.slice(ti, end);
-        if (expr[end] === "!") {
-          let refEnd = end + 1;
+        if (expr[end] === "!" && expr[end + 1] !== "=") {
+          let refStart = end + 1;
+          while (refStart < expr.length && /\s/.test(expr[refStart])) refStart += 1;
+          let refEnd = refStart;
           while (refEnd < expr.length && /[A-Za-z0-9_$]/.test(expr[refEnd])) refEnd += 1;
-          const refPart = expr.slice(end + 1, refEnd);
+          const refPart = expr.slice(refStart, refEnd);
           if (!refPart) return "#REF!";
           tokens.push({ type: "ref", sheetName: word, refPart });
           ti = refEnd;
@@ -1392,6 +1421,21 @@ function evaluateWorkbookFormulas(workbook) {
       if (typeof val === "boolean") return val ? "TRUE" : "FALSE";
       return String(val);
     };
+    const parseComparison = (d, pEmpty = false) => {
+      if (d > MAX_FORMULA_DEPTH) throwFormulaErr("#ERROR!");
+      let left = parseConcat(d + 1, true);
+      let hasComparison = false;
+      while (peek() && peek().type === "op" && ["=", "<>", "!=", "<", "<=", ">", ">="].includes(peek().value)) {
+        hasComparison = true;
+        const op = consume().value;
+        const rightResult = evalRuntimeRight(() => parseConcat(d + 1, true));
+        if (isFormulaError(left)) throwFormulaErr(left);
+        if (rightResult.err !== null) throwFormulaErr(rightResult.err);
+        if (isFormulaError(rightResult.value)) throwFormulaErr(rightResult.value);
+        left = compareFormulaValues(left, op, rightResult.value);
+      }
+      return !hasComparison && left === null && !pEmpty ? 0 : left;
+    };
     const parseConcat = (d, pEmpty = false) => {
       if (d > MAX_FORMULA_DEPTH) throwFormulaErr("#ERROR!");
       let left = parseAddSub(d + 1, pEmpty);
@@ -1454,7 +1498,7 @@ function evaluateWorkbookFormulas(workbook) {
       }
       if (tok.type === "op" && tok.value === "(") {
         consume();
-        const inner = parseConcat(d + 1, pEmpty);
+        const inner = parseComparison(d + 1, pEmpty);
         if (!peek() || peek().type !== "op" || peek().value !== ")") throwFormulaErr("#ERROR!");
         consume();
         return inner;
@@ -1494,7 +1538,7 @@ function evaluateWorkbookFormulas(workbook) {
       throwFormulaErr("#ERROR!");
     };
     try {
-      const value = parseConcat(0, true);
+      const value = parseComparison(0, true);
       if (pos !== tokens.length) return "#ERROR!";
       if (isFormulaError(value)) return value;
       if (typeof value === "number" && !Number.isFinite(value)) return "#ERROR!";
@@ -4014,7 +4058,10 @@ function parsePptxBufferToState(buffer) {
 }
 
 function parseDelimitedRecords(content, delimiter = ",", layout = null) {
-  const normalized = String(content ?? "").replace(/^\uFEFF/, "");
+  if (typeof content !== "string") {
+    throw makeHostError("Delimited content must be a string.", "ERR_IMPORT_FAILED");
+  }
+  const normalized = content.replace(/^\uFEFF/, "");
   if (!normalized) return [];
   const records = [];
   let row = [];

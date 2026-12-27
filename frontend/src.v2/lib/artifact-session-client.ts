@@ -154,6 +154,8 @@ export function parseCellRef(ref: string): { col: number; row: number; canonical
   };
 }
 
+const MAX_FORMULA_RANGE_CELLS = 10_000;
+
 export function expandCellRange(rangeExpr: string): string[] {
   const trimmed = rangeExpr.trim();
   const parts = trimmed.split(":");
@@ -170,11 +172,10 @@ export function expandCellRange(rangeExpr: string): string[] {
   const minRow = Math.min(start.row, end.row);
   const maxRow = Math.max(start.row, end.row);
   const refs: string[] = [];
-  const MAX_CELLS = 5000;
   for (let r = minRow; r <= maxRow; r += 1) {
     for (let c = minCol; c <= maxCol; c += 1) {
       refs.push(`${columnIndexToLetters(c)}${r + 1}`);
-      if (refs.length >= MAX_CELLS) return refs;
+      if (refs.length >= MAX_FORMULA_RANGE_CELLS) return refs;
     }
   }
   return refs;
@@ -489,7 +490,7 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
     if (cache.has(cacheKey)) return cache.get(cacheKey) ?? null;
     const cell = targetSheet.cells[canonical];
     if (!cell) return null;
-    if (!cell.formula) {
+    if (typeof cell.formula !== "string" || !cell.formula.trim().startsWith("=")) {
       const val = cell.value ?? null;
       cell.computed = val;
       delete cell.computedNumericText;
@@ -524,6 +525,14 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
       let pos = 0;
 
       const resolveRangeValues = (sheetForRange: SpreadsheetSheetRecord, startRef: string, endRef: string, d: number): FormulaValue[] => {
+        const start = parseCellRef(startRef);
+        const end = parseCellRef(endRef);
+        if (!start || !end) return [];
+        const width = Math.abs(end.col - start.col) + 1;
+        const height = Math.abs(end.row - start.row) + 1;
+        if (width * height > MAX_FORMULA_RANGE_CELLS) {
+          throw new Error("#LIMIT!");
+        }
         const refs = expandCellRange(`${startRef}:${endRef}`);
         return refs.map((ref) => resolveCell(sheetForRange, ref, d + 1));
       };
@@ -770,7 +779,8 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
           if (isFormulaErrorValue(operand)) throw new Error(operand);
           const val = toArithmeticNumber(operand);
           if (val === null) throw new Error("#VALUE!");
-          const nextVal = op === "-" ? -val : val;
+          const rawNextVal = op === "-" ? -val : val;
+          const nextVal = rawNextVal === 0 ? 0 : rawNextVal;
           const tok = tokens[rawUnaryStart];
           if (tok?.type === "num" && pos === rawUnaryStart + 1 && typeof operand === "number") {
             const signedRaw = `${op}${tok.raw}`;
@@ -943,8 +953,12 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
                 if (firstErr === null) firstErr = "#REF!";
                 if (!isAggregate) values.push(null);
               } else if (isAggregate) {
-                const rangeVals = resolveRangeValues(rangeSheet, startTok, endTok, d + 1);
-                for (const rv of rangeVals) recordAggregateArg(rv, true);
+                const rangeRes = evalRuntimeRight(() => {
+                  const rangeVals = resolveRangeValues(rangeSheet, startTok, endTok, d + 1);
+                  for (const rv of rangeVals) recordAggregateArg(rv, true);
+                  return null;
+                });
+                if (rangeRes.err !== null && firstErr === null) firstErr = rangeRes.err;
               } else if (isScalarNumericFn && startParsed.canonical !== endParsed.canonical) {
                 // Excel non-array scalar functions reject multi-cell ranges with #VALUE!.
                 if (firstErr === null) firstErr = "#VALUE!";
@@ -952,8 +966,12 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
               } else if (isScalarNumericFn) {
                 recordScalarArg(resolveCell(rangeSheet, startParsed.canonical, d + 1));
               } else {
-                const rangeVals = resolveRangeValues(rangeSheet, startTok, endTok, d + 1);
-                for (const rv of rangeVals) recordScalarArg(rv);
+                const rangeRes = evalRuntimeRight(() => {
+                  const rangeVals = resolveRangeValues(rangeSheet, startTok, endTok, d + 1);
+                  for (const rv of rangeVals) recordScalarArg(rv);
+                  return null;
+                });
+                if (rangeRes.err !== null && firstErr === null) firstErr = rangeRes.err;
               }
             } else {
               pos = savePos;
@@ -1192,6 +1210,9 @@ export function buildInitialSpreadsheetFromCsv(
   sheetName = "Sheet1",
   options?: { delimiter?: "," | "\t"; maxCols?: number; maxCells?: number; layout?: DelimitedLayout },
 ): SpreadsheetArtifactState {
+  if (typeof csvText !== "string") {
+    throw makeImportError("Delimited content must be a string.", "ERR_IMPORT_FAILED");
+  }
   const delimiter = options?.delimiter ?? ",";
   const maxColsLimit = options?.maxCols ?? MAX_CSV_IMPORT_COLS;
   const maxCellsLimit = options?.maxCells ?? MAX_CSV_IMPORT_CELLS;
