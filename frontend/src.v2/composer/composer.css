@@ -27,7 +27,7 @@
   margin-top: 10px;
 }
 
-:root[data-theme="dark"] .composer-container {
+:root:not([data-theme="light"]) .composer-container {
   --composer-layout-surface-background: var(--codex-background-composer-surface);
   --composer-layout-surface-shadow: var(--elevation-composer-dark);
 }
@@ -1642,8 +1642,8 @@ html[data-reduced-motion="true"] :is(.composer-model-menu, .composer-model-menu 
   padding: 6px;
   border: 0 !important;
   border-radius: 16px !important;
-  background: light-dark(rgba(255, 255, 255, 0.96), rgba(32, 34, 38, 0.96)) !important;
-  box-shadow: 0 0 0 0.5px light-dark(rgba(26, 28, 31, 0.08), rgba(255, 255, 255, 0.12)), 0 8px 16px -4px rgba(0, 0, 0, 0.12) !important;
+  background: var(--codex-background-control) !important;
+  box-shadow: var(--codex-model-picker-overlay-shadow) !important;
   -webkit-backdrop-filter: blur(16px) !important;
   backdrop-filter: blur(16px) !important;
 }
@@ -1658,10 +1658,10 @@ html[data-reduced-motion="true"] :is(.composer-model-menu, .composer-model-menu 
   border: 0 !important;
   border-radius: 16px !important;
   corner-shape: round !important;
-  background: light-dark(rgba(255, 255, 255, 0.96), rgba(32, 34, 38, 0.96)) !important;
+  background: var(--codex-background-control) !important;
   -webkit-backdrop-filter: blur(16px) !important;
   backdrop-filter: blur(16px) !important;
-  box-shadow: 0 0 0 0.5px light-dark(rgba(26, 28, 31, 0.08), rgba(255, 255, 255, 0.12)), 0 8px 16px -4px rgba(0, 0, 0, 0.12) !important;
+  box-shadow: var(--codex-model-picker-overlay-shadow) !important;
 }
 
 :root body :is(

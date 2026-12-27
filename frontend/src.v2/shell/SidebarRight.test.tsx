@@ -4094,4 +4094,105 @@ describe("SidebarRight diagnostics", () => {
       style.remove();
     }
   });
+
+  it("B8-W5: aligns dark-mode Codex border tokens, composer/menu charcoal surfaces, and scoped right-header action radius", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const postcss = (await import("postcss")).default;
+
+    const tokensCss = fs.readFileSync(path.join(process.cwd(), "src.v2/styles/tokens.css"), "utf8");
+    const composerCss = fs.readFileSync(path.join(process.cwd(), "src.v2/composer/composer.css"), "utf8");
+    const uiPolishCss = fs.readFileSync(path.join(process.cwd(), "src.v2/styles/ui-polish.css"), "utf8");
+    const shellCss = fs.readFileSync(path.join(process.cwd(), "src.v2/shell/shell.css"), "utf8");
+
+    const tokensRoot = postcss.parse(tokensCss);
+    const readBlockDecls = (selector: string) => {
+      const decls = new Map<string, string>();
+      tokensRoot.walkRules((rule) => {
+        if (rule.selector.trim() === selector) {
+          rule.walkDecls((decl) => decls.set(decl.prop, decl.value));
+        }
+      });
+      return decls;
+    };
+    const rootTokens = readBlockDecls(":root");
+    const darkTokens = readBlockDecls('[data-theme="dark"]');
+    const lightTokens = readBlockDecls('[data-theme="light"]');
+
+    // webview.asar v26.1218.51550: 953835.37b8cf3858.js tmDd dark default contrast=60
+    const expectedDarkBorders = {
+      "--codex-border-subtle": "rgba(255, 255, 255, 0.042)",
+      "--codex-border-default": "rgba(255, 255, 255, 0.084)",
+      "--codex-border-strong": "rgba(255, 255, 255, 0.156)",
+    };
+    for (const [key, value] of Object.entries(expectedDarkBorders)) {
+      expect(rootTokens.get(key)).toBe(value);
+      expect(darkTokens.get(key)).toBe(value);
+      expect(lightTokens.has(key)).toBe(true);
+    }
+
+    // Default :root dark composer must use --codex-background-composer-surface even without data-theme="dark".
+    const composerRoot = postcss.parse(composerCss);
+    let defaultDarkComposerBg: string | undefined;
+    let defaultDarkComposerShadow: string | undefined;
+    composerRoot.walkRules((rule) => {
+      if (rule.selector.trim() === ':root:not([data-theme="light"]) .composer-container') {
+        rule.walkDecls("--composer-layout-surface-background", (d) => { defaultDarkComposerBg = d.value; });
+        rule.walkDecls("--composer-layout-surface-shadow", (d) => { defaultDarkComposerShadow = d.value; });
+      }
+    });
+    expect(defaultDarkComposerBg).toBe("var(--codex-background-composer-surface)");
+    expect(defaultDarkComposerShadow).toBe("var(--elevation-composer-dark)");
+
+    // No stale blue-gray rgba(32, 34, 38, ...) popup backgrounds in composer.css or ui-polish.css.
+    expect(composerCss).not.toContain("32, 34, 38");
+    expect(uiPolishCss).not.toContain("32, 34, 38");
+
+    // Verify permission heading hover remains aligned to upstream hover:text-codex-description (454358.218b8434d3.js).
+    let permissionHover: string | undefined;
+    composerRoot.walkRules((rule) => {
+      if (rule.selector.trim() === ".composer-permission-heading button:hover") {
+        rule.walkDecls("color", (d) => { permissionHover = d.value; });
+      }
+    });
+    expect(permissionHover).toBe("var(--codex-text-foreground-tertiary, var(--text-secondary))");
+
+    // Verify right-header action button pill radius does not leak !important into code mode.
+    const polishRoot = postcss.parse(uiPolishCss);
+    let actionRadiusImportant = false;
+    polishRoot.walkRules((rule) => {
+      if (rule.selector.trim() === ".mc-header-right-tabs .mc-sidebar-right-action") {
+        rule.walkDecls("border-radius", (d) => { actionRadiusImportant = Boolean(d.important); });
+      }
+    });
+    expect(actionRadiusImportant).toBe(false);
+
+    const style = document.createElement("style");
+    style.textContent = `${tokensCss}\n${shellCss}\n${uiPolishCss}\n${composerCss}`;
+    document.head.appendChild(style);
+    try {
+      const { container } = render(
+        <div id="root">
+          <div className="mc-desktop-shell" data-native-titlebar="true">
+            <div className="mc-header-right-tabs">
+              <button type="button" className="mc-icon-button mc-sidebar-right-action">Add</button>
+            </div>
+          </div>
+          <div className="mc-desktop-shell" data-native-titlebar="true" data-app-mode="code">
+            <div className="mc-header-right-tabs">
+              <button type="button" className="mc-icon-button mc-sidebar-right-action">CodeAdd</button>
+            </div>
+          </div>
+          <div className="context-menu-surface">Menu</div>
+          <div className="mc-dropdown-menu composer-picker-menu composer-permission-menu">Perm</div>
+        </div>,
+      );
+      expect(getComputedStyle(container.querySelector('[data-native-titlebar="true"]:not([data-app-mode="code"]) .mc-sidebar-right-action')!).borderRadius).toBe("var(--radius-full)");
+      expect(getComputedStyle(container.querySelector('[data-app-mode="code"] .mc-sidebar-right-action')!).borderRadius).toBe("var(--radius-sm)");
+      expect(getComputedStyle(container.querySelector(".context-menu-surface")!).background).toContain("var(--menu-background-color)");
+      expect(getComputedStyle(container.querySelector(".composer-permission-menu")!).background).toContain("var(--codex-background-control)");
+    } finally {
+      style.remove();
+    }
+  });
 });

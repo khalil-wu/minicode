@@ -52,9 +52,10 @@
   --codex-context-tooltip-background: var(--codex-surface-elevated-secondary);
   --codex-context-tooltip-text: var(--text-primary);
   --codex-surface-secondary: var(--surface-sunken);
-  --codex-border-subtle: var(--border-subtle);
-  --codex-border-default: var(--border-default);
-  --codex-border-strong: var(--border-strong);
+  /* webview.asar v26.1218.51550: 953835.37b8cf3858.js tmDd dark default contrast=60 */
+  --codex-border-subtle: rgba(255, 255, 255, 0.042);
+  --codex-border-default: rgba(255, 255, 255, 0.084);
+  --codex-border-strong: rgba(255, 255, 255, 0.156);
   --codex-background-composer-surface: #363636;
   --color-codex-editor-cursor: var(--text-primary);
   caret-color: var(--color-codex-editor-cursor);
@@ -839,8 +840,10 @@ html[data-desktop="true"] body {
   --text-muted: oklch(0.706 0 0);
   --border-subtle: rgba(255, 255, 255, 0.08);
   --border-default: rgba(255, 255, 255, 0.12);
-  --codex-border-subtle: var(--border-subtle);
-  --codex-border-default: var(--border-default);
+  /* webview.asar v26.1218.51550: 953835.37b8cf3858.js tmDd dark default contrast=60 */
+  --codex-border-subtle: rgba(255, 255, 255, 0.042);
+  --codex-border-default: rgba(255, 255, 255, 0.084);
+  --codex-border-strong: rgba(255, 255, 255, 0.156);
   --shadow-refined: 0 1px 2px oklch(0 0 0 / 0.24), 0 4px 14px oklch(0 0 0 / 0.28);
   --shadow-refined-hover: 0 2px 4px oklch(0 0 0 / 0.30), 0 8px 24px oklch(0 0 0 / 0.36);
   --editor-background: #181818;

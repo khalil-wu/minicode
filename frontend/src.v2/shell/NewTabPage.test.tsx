@@ -223,7 +223,8 @@ it("FE-NEWTAB-ARTIFACT-CAPTION-LAYOUT: groups artifact title and type in a cente
       expect(titleStyle.whiteSpace).toBe("nowrap");
       expect(typeStyle.textOverflow).toBe("ellipsis");
       expect(typeStyle.whiteSpace).toBe("nowrap");
-      expect(typeStyle.color).toBe("var(--text-tertiary)");
+      expect(typeStyle.color).toBe("var(--codex-text-foreground-tertiary)");
+      expect(typeStyle.lineHeight).toBe("16px");
     }
     expect(cards[0].querySelector("img")).toBeTruthy();
     expect(cards[0].querySelector(".mc-new-tab-artifact-type")?.textContent).toBe("生成的图像");
@@ -231,6 +232,29 @@ it("FE-NEWTAB-ARTIFACT-CAPTION-LAYOUT: groups artifact title and type in a cente
     expect(cards[1].querySelector(".mc-new-tab-artifact-type")?.textContent).toBe("文件");
   } finally {
     style.remove();
+  }
+});
+
+it("B8-W5: uses --codex-text-foreground-tertiary for all four upstream text-tertiary roles in NewTabPage.css", async () => {
+  const postcss = (await import("postcss")).default;
+  const css = fs.readFileSync(path.join(process.cwd(), "src.v2/shell/NewTabPage.css"), "utf8");
+  const root = postcss.parse(css);
+  const colorOf = (selector: string) => {
+    let color: string | undefined;
+    root.walkRules((rule) => {
+      if (rule.selector.trim() === selector) {
+        rule.walkDecls("color", (decl) => { color = decl.value; });
+      }
+    });
+    return color;
+  };
+  for (const selector of [
+    ".mc-new-tab-card-check",
+    ".mc-new-tab-move",
+    ".mc-new-tab-search-input-wrap > input::placeholder",
+    ".mc-new-tab-artifact-type",
+  ]) {
+    expect(colorOf(selector)).toBe("var(--codex-text-foreground-tertiary)");
   }
 });
 
