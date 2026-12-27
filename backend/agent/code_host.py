@@ -68,6 +68,10 @@ def _build_macos_worker_seatbelt_profile(worker_path: Path) -> str:
     rules = [
         "(version 1)",
         "(deny default)",
+        # Keep an explicit deny before the system framework and read_roots
+        # allowlists: on modern macOS, (deny default) alone still allows dyld
+        # to dlopen() a readable .so/.dylib outside read_roots.
+        "(deny file-map-executable)",
         "(allow process-exec)",
         "(allow process-fork)",
         "(allow signal (target same-sandbox))",

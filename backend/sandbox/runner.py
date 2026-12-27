@@ -2783,15 +2783,26 @@ def _seatbelt_profile(
 
         write_access_roots: list[tuple[Path, tuple[Path, ...], tuple[str, ...]]] = []
         if resolved.root_write_baseline:
-            all_ro = tuple(
-                ro
-                for wr in resolved.writable_roots
-                for ro in wr.read_only_subpaths
-            )
+            root_excluded: list[Path] = []
+            root_metadata_names: list[str] = []
+            for wr in resolved.writable_roots:
+                root_excluded.extend(wr.read_only_subpaths)
+                for name in wr.protected_metadata_names:
+                    if wr.root == Path("/"):
+                        root_metadata_names.append(name)
+                    else:
+                        root_excluded.append(wr.root / name)
+            root_excluded.extend(resolved.unreadable_roots)
             write_access_roots.append(
-                (Path("/"), (*all_ro, *resolved.unreadable_roots), ())
+                (
+                    Path("/"),
+                    tuple(dict.fromkeys(root_excluded)),
+                    tuple(dict.fromkeys(root_metadata_names)),
+                )
             )
         for wr in resolved.writable_roots:
+            if resolved.root_write_baseline and wr.root == Path("/"):
+                continue
             excluded = tuple(
                 cand
                 for cand in (*wr.read_only_subpaths, *resolved.unreadable_roots)
