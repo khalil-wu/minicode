@@ -831,29 +831,6 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
 .settings-theme-card:focus-visible { outline: none; }
 .settings-theme-card:focus-visible .settings-theme-preview { outline: 2px solid var(--codex-ring-secondary); outline-offset: 2px; }
 
-.settings-scale-value {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--text-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.settings-scale-value svg {
-  width: 14px;
-  height: 14px;
-}
-
-/* ── 个性化：指令编辑器 / 记忆隔离 / 来源 ─────────────────────────────── */
-
-.settings-personalization-state {
-  min-height: 88px;
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  color: var(--text-secondary);
-}
-
 /* ── 快捷键 ───────────────────────────────────────────────────────────── */
 
 .settings-shortcuts-card {
@@ -947,11 +924,6 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
   height: 14px;
 }
 
-.settings-shortcut-error {
-  margin: 0;
-  color: var(--state-danger);
-}
-
 .settings-shortcut-reset {
   flex: 0 0 auto;
 }
@@ -981,23 +953,9 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
   overflow: hidden;
 }
 
-/* ── 技能 / 记忆行 ────────────────────────────────────────────────────── */
+/* ── 技能行 ────────────────────────────────────────────────────────────── */
 
-.settings-skill-summary {
-  min-height: 72px;
-  display: grid;
-  grid-template-columns: 38px minmax(0, 1fr) 32px auto;
-  align-items: center;
-  gap: 11px;
-  padding: 11px 13px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  background: var(--surface-base);
-}
-
-.settings-skill-summary-icon,
-.settings-skill-icon,
-.settings-memory-icon {
+.settings-skill-icon {
   display: grid;
   place-items: center;
   flex: 0 0 auto;
@@ -1005,34 +963,6 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
   border-radius: var(--mc-control-radius);
   background: var(--surface-base);
   color: var(--text-muted);
-}
-
-.settings-skill-summary-icon {
-  width: 38px;
-  height: 38px;
-}
-
-.settings-skill-summary-icon > svg {
-  width: 17px;
-  height: 17px;
-  stroke-width: var(--mc-icon-stroke);
-}
-
-.settings-skill-summary > div {
-  min-width: 0;
-  display: grid;
-  gap: 3px;
-}
-
-.settings-skill-summary strong {
-  color: var(--text-primary);
-  font-size: var(--text-sm);
-  font-weight: var(--fw-bold);
-}
-
-.settings-skill-summary strong + span {
-  color: var(--text-muted);
-  font-weight: var(--fw-medium);
 }
 
 /* 圆角 / 描边 / 底色由 ui-polish 接管，这里只留裁剪。 */
@@ -1097,43 +1027,6 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
   white-space: nowrap;
 }
 
-.settings-skill-empty {
-  min-height: 150px;
-  display: grid;
-  place-content: center;
-  justify-items: center;
-  gap: 8px;
-  color: var(--text-muted);
-}
-
-.settings-skill-empty > svg {
-  width: 21px;
-  height: 21px;
-  stroke-width: var(--mc-icon-stroke);
-}
-
-.settings-skill-empty > strong {
-  color: var(--text-primary);
-  font-size: var(--text-sm);
-  font-weight: var(--fw-bold);
-}
-
-.settings-memory-icon {
-  width: 32px;
-  height: 32px;
-}
-
-.settings-memory-icon > svg {
-  width: 16px;
-  height: 16px;
-  stroke-width: var(--mc-icon-stroke);
-}
-
-.settings-memory-row {
-  grid-template-columns: 32px minmax(0, 1fr) auto;
-  gap: 13px;
-}
-
 /* ── MCP ──────────────────────────────────────────────────────────────── */
 
 .settings-mcp-list {
@@ -1150,14 +1043,6 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
   display: flex;
   align-items: center;
   gap: 12px;
-}
-
-.settings-mcp-server-meta {
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
 }
 
 .settings-mcp-server-actions {
@@ -1182,17 +1067,6 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
 .settings-mcp-toggle > span {
   width: 14px;
   height: 14px;
-}
-
-/* ── 浏览器 ───────────────────────────────────────────────────────────── */
-
-.settings-embedded-tool {
-  height: min(620px, calc(100vh - 220px));
-  min-height: 460px;
-  overflow: hidden;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  background: var(--surface-base);
 }
 
 /* ── 定时任务 ─────────────────────────────────────────────────────────── */
@@ -1720,34 +1594,11 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
     overflow-x: auto;
   }
 
-  .settings-embedded-tool {
-    height: calc(100vh - 250px);
-    min-height: 400px;
-  }
-
-  .settings-skill-summary {
-    grid-template-columns: 38px minmax(0, 1fr) 32px;
-  }
-
-  .settings-skill-summary > .settings-action-button {
-    grid-column: 2 / -1;
-    justify-self: start;
-  }
-
   .settings-skill-row {
     grid-template-columns: 36px minmax(0, 1fr);
   }
 
   .settings-skill-row > .settings-action-button {
-    grid-column: 2;
-    justify-self: start;
-  }
-
-  .settings-memory-row {
-    grid-template-columns: 32px minmax(0, 1fr);
-  }
-
-  .settings-memory-row .settings-row-control {
     grid-column: 2;
     justify-self: start;
   }
