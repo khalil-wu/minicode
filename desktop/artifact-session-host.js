@@ -2916,7 +2916,7 @@ function parsePptxBufferToState(buffer) {
         while ((tm = tRe.exec(pm[0])) !== null) runs.push(decodeXmlEntities(tm[1]));
         if (runs.length > 0) pTexts.push(runs.join(""));
       }
-      speakerNotes = pTexts.join("\n").trim();
+      speakerNotes = pTexts.join("\n");
       break;
     }
 
