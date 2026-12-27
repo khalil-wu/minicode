@@ -382,13 +382,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-.agent-loop-process-summary-failure {
-  display: inline-block;
-  margin-left: 0.35em;
-  color: var(--text-muted);
-  font: inherit;
-}
-
 .agent-loop-process-summary-icon {
   display: inline-flex;
   align-items: center;
@@ -399,14 +392,6 @@
 
 .agent-loop-process-summary svg {
   color: inherit;
-}
-
-.agent-loop-done-icon {
-  color: var(--text-muted);
-}
-
-.agent-loop-process-summary .agent-loop-failed-icon {
-  color: var(--text-muted);
 }
 
 /* ── Timeline ────────────────────────────────────────────────────────── */
@@ -481,7 +466,6 @@
 
 .agent-loop-process-cell :is(.activity-cell-main-button, .exec-cell-header-button) > :is(
   .activity-cell-tool-icon,
-  .activity-cell-file-change-icon,
   .exec-cell-status-badge
 ) {
   margin-right: 4px;
@@ -548,20 +532,6 @@
   animation: none;
 }
 
-.agent-loop-process-cell .activity-cell-provider-icon {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  color: var(--text-muted);
-}
-
-.agent-loop-process-cell .activity-cell-provider-icon[data-failed="true"] {
-  color: var(--text-muted);
-}
-
 /* Tool records share their evidence frame; file diffs own their cards. */
 .agent-loop-process-cell .activity-cell-expanded:not(.activity-cell-file-change-expanded) {
   margin: 4px 0 6px;
@@ -583,14 +553,6 @@
 
 .agent-loop-process-cell .activity-cell-error-detail {
   padding-left: 0;
-}
-
-.agent-loop-process-cell :is(.activity-cell-failure-summary, .exec-cell-failure-summary) {
-  margin: 0 0 4px 23px;
-  color: var(--text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .agent-loop-process-cell .activity-cell-error-pre {
@@ -635,16 +597,13 @@
   .activity-cell-plan-summary,
   .activity-cell-plan-step,
   .activity-cell-error-label,
-  .exec-cell-expanded-heading,
-  .exec-cell-shell-label
+  .exec-cell-expanded-heading
 ) {
   font-size: var(--text-sm);
 }
 
 .agent-loop-process-cell :is(
   .activity-cell-progress,
-  .activity-cell-elapsed,
-  .activity-cell-long-running,
   .activity-cell-detail-meta,
   .activity-cell-detail-count,
   .activity-cell-detail-duration,
@@ -874,15 +833,6 @@
   border-radius: calc(0.25rem * 1.25);
 }
 
-.tool-call-file-created-dot {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  flex-shrink: 0;
-  border-radius: 9999px;
-  background: color-mix(in oklab, var(--accent-primary) 70%, transparent);
-}
-
 .agent-loop-process-cell .activity-cell-artifact-gallery:not(.activity-cell-image-view-gallery) {
   display: flex;
   align-items: center;
@@ -932,7 +882,7 @@
   max-width: none;
 }
 
-.agent-loop-process-cell .activity-cell-read-target:not(.activity-cell-detail-multi) {
+.agent-loop-process-cell .activity-cell-read-target {
   flex: 0 1 auto;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1021,32 +971,19 @@
   display: inline;
 }
 
-.agent-loop-subagent-name[role="button"],
-.agent-loop-subagent-more {
+.agent-loop-subagent-name[role="button"] {
   cursor: pointer;
   border-radius: calc(0.25rem * 1.25);
   text-align: start;
 }
 
-.agent-loop-subagent-more {
-  display: inline;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  vertical-align: baseline;
-}
-
 @media (hover: hover) {
-  .agent-loop-subagent-name[role="button"]:hover,
-  .agent-loop-subagent-more:hover {
+  .agent-loop-subagent-name[role="button"]:hover {
     color: var(--text-primary);
   }
 }
 
-.agent-loop-subagent-name[role="button"]:focus-visible,
-.agent-loop-subagent-more:focus-visible {
+.agent-loop-subagent-name[role="button"]:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 0;
 }
