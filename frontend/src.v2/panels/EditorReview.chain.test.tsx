@@ -283,8 +283,12 @@ describe("actual editor review ownership and native Undo chains", () => {
                   }
                 }
                 const idx = hostState.state.slides[0].elements.findIndex((e: { id: string }) => e.id === el.id);
-                if (idx >= 0) hostState.state.slides[0].elements[idx] = el as never;
-                else hostState.state.slides[0].elements.push(el as never);
+                if (idx >= 0) {
+                  const existing = hostState.state.slides[0].elements[idx] as Record<string, unknown>;
+                  hostState.state.slides[0].elements[idx] = { ...existing, ...el } as never;
+                } else {
+                  hostState.state.slides[0].elements.push(el as never);
+                }
               }
             }
             return { sessionId: hostState.sessionId, revision: hostState.revision, lamportClock: hostState.revision, dirty: true, results: [], snapshot: structuredClone(hostState) };
@@ -302,6 +306,7 @@ describe("actual editor review ownership and native Undo chains", () => {
       } as never,
     };
 
+    const consoleErrorSpy = vi.spyOn(console, "error");
     try {
       const presView = render(<PresentationEditor title="Launch Deck.pptx" onClose={vi.fn()} />);
       await waitFor(() => expect(screen.getByTestId("presentation-start-slideshow")).toBeTruthy());
@@ -352,7 +357,12 @@ describe("actual editor review ownership and native Undo chains", () => {
       // Unmounting editor releases self-created session via artifactSession.close
       presView.unmount();
       await waitFor(() => expect(closeSession).toHaveBeenCalledWith("art-pres-1"));
+      const controlledWarnings = consoleErrorSpy.mock.calls.filter((call) =>
+        call.some((arg) => typeof arg === "string" && /controlled input to be uncontrolled|uncontrolled input to be controlled/i.test(arg)),
+      );
+      expect(controlledWarnings).toEqual([]);
     } finally {
+      consoleErrorSpy.mockRestore();
       window.__MINICODE_RUNTIME__ = prevRuntime;
       cleanup();
     }
