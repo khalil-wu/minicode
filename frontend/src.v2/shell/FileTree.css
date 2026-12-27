@@ -752,14 +752,6 @@
   justify-content: center;
 }
 
-.file-tree-viewpane-badge {
-  flex: 0 0 auto;
-  font-family: var(--font-mono);
-  font-size: 10px;
-  color: var(--accent-primary);
-  opacity: 0.85;
-}
-
 .file-tree-viewpane-name {
   flex: 0 1 auto;
   min-width: 0;
@@ -805,7 +797,6 @@
   border-color: #2b2b2b;
 }
 [data-theme="dark"] .file-tree-code-pane .file-tree-row,
-[data-theme="dark"] .file-tree-code-pane .file-tree-root-title,
 [data-theme="dark"] .file-tree-code-pane .file-tree-viewpane-row {
   color: var(--text-primary, #dfdfdf);
 }

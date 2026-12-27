@@ -947,12 +947,6 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
 .settings-appearance-advanced-trigger > svg { flex: none; }
 .settings-appearance-advanced-body { display: grid; gap: 16px; }
 
-/* ── 环境：运行时探测 / 环境变量 ──────────────────────────────────────── */
-
-.settings-env-card {
-  overflow: hidden;
-}
-
 /* ── 技能行 ────────────────────────────────────────────────────────────── */
 
 .settings-skill-icon {
@@ -1049,12 +1043,6 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
   display: flex;
   flex: 0 0 auto;
   gap: 4px;
-}
-
-.settings-mcp-editor {
-  display: grid;
-  gap: 8px;
-  padding: 12px;
 }
 
 .settings-mcp-toggle {
