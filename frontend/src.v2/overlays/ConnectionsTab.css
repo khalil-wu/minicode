@@ -284,9 +284,10 @@
   line-height: var(--leading-normal);
   font-weight: var(--fw-regular);
 }
+/* webview.asar v26.1218.51550: 953835.37b8cf3858.js tmDd dark default contrast=60 (0.06 + 0.04 * 0.6 = 0.084). */
 [data-theme="dark"] .remote-connection-color-menu,
 [data-theme="dark"] .remote-connection-discovery,
-[data-theme="dark"] .remote-connection-editor { --color-border: rgb(from var(--codex-base-ink) r g b / .082); }
+[data-theme="dark"] .remote-connection-editor { --color-border: rgb(from var(--codex-base-ink) r g b / .084); }
 [data-theme="light"] .remote-connection-color-menu,
 [data-theme="light"] .remote-connection-discovery,
 [data-theme="light"] .remote-connection-editor {

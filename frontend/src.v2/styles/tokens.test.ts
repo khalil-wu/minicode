@@ -146,3 +146,40 @@ it("mirrors --color-border in [data-theme=dark] so nested dark containers do not
     styleEl.remove();
   }
 });
+
+it("defines --theme-variant matching upstream a22ebfba2edf.css across root, dark, light, and nested theme boundaries", () => {
+  const tokensCss = readFileSync(resolve(__dirname, "./tokens.css"), "utf8");
+  const styleEl = document.createElement("style");
+  styleEl.textContent = tokensCss;
+  document.head.appendChild(styleEl);
+
+  const lightHost = document.createElement("div");
+  lightHost.setAttribute("data-theme", "light");
+  const nestedDark = document.createElement("div");
+  nestedDark.setAttribute("data-theme", "dark");
+  const nestedLight = document.createElement("div");
+  nestedLight.setAttribute("data-theme", "light");
+  lightHost.appendChild(nestedDark);
+  nestedDark.appendChild(nestedLight);
+  document.body.appendChild(lightHost);
+
+  const prevRootTheme = document.documentElement.getAttribute("data-theme");
+  try {
+    document.documentElement.removeAttribute("data-theme");
+    expect(getComputedStyle(document.documentElement).getPropertyValue("--theme-variant").trim()).toBe("dark");
+
+    document.documentElement.setAttribute("data-theme", "dark");
+    expect(getComputedStyle(document.documentElement).getPropertyValue("--theme-variant").trim()).toBe("dark");
+
+    document.documentElement.setAttribute("data-theme", "light");
+    expect(getComputedStyle(document.documentElement).getPropertyValue("--theme-variant").trim()).toBe("light");
+    expect(getComputedStyle(lightHost).getPropertyValue("--theme-variant").trim()).toBe("light");
+    expect(getComputedStyle(nestedDark).getPropertyValue("--theme-variant").trim()).toBe("dark");
+    expect(getComputedStyle(nestedLight).getPropertyValue("--theme-variant").trim()).toBe("light");
+  } finally {
+    if (prevRootTheme === null) document.documentElement.removeAttribute("data-theme");
+    else document.documentElement.setAttribute("data-theme", prevRootTheme);
+    lightHost.remove();
+    styleEl.remove();
+  }
+});
