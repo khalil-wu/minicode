@@ -1061,14 +1061,81 @@ def _build_thread_settings_snapshot(
     }
 
 
-# Matches handle_initialize userAgent version (service.py:5836-5838).
-# Upstream audit: codex-rs thread_processor.rs:6989 and
-# login/src/auth/default_client.rs:156 both read env!("CARGO_PKG_VERSION").
-# pyproject.toml:7 declares 0.2.4, so unifying _APP_SERVER_CLI_VERSION,
-# handle_initialize userAgent, and pyproject.toml is recommended (tracked for Batch 24).
-_APP_SERVER_CLI_VERSION = "0.1.0"
+def _resolve_package_version() -> str:
+    """Resolve the single package version matching upstream `env!("CARGO_PKG_VERSION")`.
+
+    Mirrors ``codex-rs/app-server/src/request_processors/thread_processor.rs:6989``
+    and ``codex-rs/login/src/auth/default_client.rs:152-167``.
+    """
+    try:
+        from importlib.metadata import PackageNotFoundError, version
+
+        installed = version("minicode")
+        if isinstance(installed, str) and installed.strip():
+            return installed.strip()
+    except (PackageNotFoundError, Exception):
+        pass
+    pyproject_path = Path(__file__).resolve().parents[2] / "pyproject.toml"
+    try:
+        import tomllib
+
+        data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+        raw = data.get("project", {}).get("version")
+        if isinstance(raw, str) and raw.strip():
+            return raw.strip()
+    except Exception:
+        pass
+    return "0.0.0"
+
+
+_APP_SERVER_CLI_VERSION = _resolve_package_version()
 # codex-rs app-server/src/request_processors/initialize_processor.rs:19.
 _NON_ORIGINATING_CLIENT_NAMES = frozenset({"codex_app_server_daemon", "codex-backend"})
+
+
+def _is_thread_spawn_source(thread: Mapping[str, Any]) -> bool:
+    """Return True when serialized `thread.source` is `subAgent.thread_spawn`."""
+    source = thread.get("source")
+    if not isinstance(source, Mapping):
+        return False
+    sub = source.get("subAgent")
+    return isinstance(sub, Mapping) and isinstance(sub.get("thread_spawn"), Mapping)
+
+
+def _can_accept_direct_input(
+    multi_agent_version: str | None,
+    *,
+    is_thread_spawn: bool,
+) -> bool:
+    """Mirror ``codex-rs/app-server/src/request_processors/thread_input.rs:12-21``."""
+    normalized = str(multi_agent_version or "").strip().lower()
+    return normalized != "v2" or not is_thread_spawn
+
+
+def _normalize_agent_status(raw_status: Any) -> str | None:
+    """Normalize upstream `AgentStatus` (string or single-key enum dict) to snake_case tag."""
+    tag: str | None = None
+    if isinstance(raw_status, str):
+        tag = raw_status
+    elif isinstance(raw_status, Mapping) and len(raw_status) == 1:
+        key = next(iter(raw_status.keys()))
+        if isinstance(key, str):
+            tag = key
+    if tag is None:
+        return None
+    normalized = tag.strip().lower()
+    mapping = {
+        "running": "running",
+        "pending_init": "pending_init",
+        "pendinginit": "pending_init",
+        "interrupted": "interrupted",
+        "completed": "completed",
+        "errored": "errored",
+        "shutdown": "shutdown",
+        "not_found": "not_found",
+        "notfound": "not_found",
+    }
+    return mapping.get(normalized)
 
 
 def _apply_live_thread_settings(thread: dict[str, Any], live_settings: Mapping[str, Any]) -> None:
@@ -3909,6 +3976,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._sessions: set[JsonRpcSession] = set()
         self._thread_subscribers: dict[str, set[JsonRpcSession]] = {}
         self._thread_status_cache: dict[str, dict[str, Any]] = {}
+        self._thread_multi_agent_versions: dict[str, str] = {}
+        self._thread_agent_statuses: dict[str, Any] = {}
         self._shared_ws_queues: dict[Path, Any] = {}
         self._queued_messages: dict[str, list[dict[str, Any]]] = self._load_persisted_queues()
         self._post_turn_dispatch_tasks: dict[str, asyncio.Task[Any]] = {}
@@ -5369,6 +5438,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
             return
         if normalized.get("type") == "notLoaded":
             self._thread_status_cache.pop(tid, None)
+            self._thread_multi_agent_versions.pop(tid, None)
+            self._thread_agent_statuses.pop(tid, None)
         else:
             self._thread_status_cache[tid] = normalized
         if normalized.get("type") == "active":
@@ -5861,9 +5932,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
         else:
             platform_os = "linux"
         user_agent = (
-            f"minicode-app-server/0.1.0 ({client_name}; {client_version or '0.0.0'})"
+            f"minicode-app-server/{_APP_SERVER_CLI_VERSION} ({client_name}; {client_version or '0.0.0'})"
             if client_name
-            else "minicode-app-server/0.1.0"
+            else f"minicode-app-server/{_APP_SERVER_CLI_VERSION}"
         )
         return {
             "userAgent": user_agent,
@@ -7183,11 +7254,18 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 )
         thread["environments"] = copy.deepcopy(settings["environments"])
         thread["status"] = copy.deepcopy(self._thread_status_cache.get(record.id, {"type": "idle"}))
-        # codex-rs thread_processor.rs:6982, 6995-6998 (build_thread_from_snapshot).
+        # codex-rs thread_processor.rs:6982, 6995-6998 (build_thread_from_snapshot);
+        # thread_input.rs:12-21.
         thread["reasoningEffort"] = settings["effort"]
-        thread["canAcceptDirectInput"] = (
-            True if session_source_kind(record) != "subAgentThreadSpawn" else None
-        )
+        if session_source_kind(record) != "subAgentThreadSpawn":
+            thread["canAcceptDirectInput"] = True
+        else:
+            mav = self._resolve_thread_multi_agent_version(record.id, owner)
+            thread["canAcceptDirectInput"] = (
+                _can_accept_direct_input(mav, is_thread_spawn=True)
+                if mav is not None
+                else None
+            )
         if record.ephemeral:
             thread.update(path=None, name=None)
         response = _build_thread_lifecycle_response(thread, config=cfg, record=record, settings_snap=settings, **options)
@@ -8956,8 +9034,22 @@ class AppServerService(AppServerExtendedHandlersMixin):
             return {"type": "active", "activeFlags": []}
         return cached
 
+    def _resolve_thread_multi_agent_version(self, tid: str, owner: Any = None) -> str | None:
+        raw = getattr(owner, "multi_agent_version", None) if owner is not None else None
+        if raw is None:
+            raw = self._thread_multi_agent_versions.get(tid)
+        if isinstance(raw, str) and raw.strip():
+            return raw.strip()
+        return None
+
+    def _resolve_thread_agent_status(self, tid: str, owner: Any = None) -> str | None:
+        raw = getattr(owner, "agent_status", None) if owner is not None else None
+        if raw is None:
+            raw = self._thread_agent_statuses.get(tid)
+        return _normalize_agent_status(raw)
+
     def _enrich_loaded_threads(self, threads: list[dict[str, Any]]) -> None:
-        """Overlay live status and settings onto listed threads.
+        """Overlay live status, settings, and sub-agent state onto listed threads.
 
         Mirrors ``codex-rs/app-server/src/request_processors/thread_enrichment.rs:14-90``.
         """
@@ -8966,16 +9058,38 @@ class AppServerService(AppServerExtendedHandlersMixin):
             tid = str(thread.get("id") or "")
             if not tid:
                 continue
+            watched_status = self._thread_status_cache.get(tid)
             status = self._resolve_loaded_thread_status(
                 tid,
                 active_turn_ids=self._active_turn_ids_for(tid),
             )
             thread["status"] = status
-            if status.get("type") == "notLoaded":
+            if status.get("type") == "notLoaded" or (
+                watched_status is not None and watched_status.get("type") == "notLoaded"
+            ):
                 continue
             owner = self._thread_runtimes.get((store_id, tid))
             if owner is not None and owner.last_thread_settings is not None:
                 _apply_live_thread_settings(thread, owner.last_thread_settings)
+            if not _is_thread_spawn_source(thread):
+                continue
+            agent_status = self._resolve_thread_agent_status(tid, owner)
+            if agent_status == "running":
+                if watched_status is None:
+                    thread["status"] = {"type": "active", "activeFlags": []}
+            elif agent_status in {"pending_init", "interrupted", "completed"}:
+                if watched_status is None:
+                    thread["status"] = {"type": "idle"}
+            elif agent_status == "errored":
+                thread["status"] = {"type": "systemError"}
+            elif agent_status in {"shutdown", "not_found"}:
+                thread["status"] = {"type": "notLoaded"}
+                continue
+            mav = self._resolve_thread_multi_agent_version(tid, owner)
+            if mav is not None:
+                thread["canAcceptDirectInput"] = _can_accept_direct_input(
+                    mav, is_thread_spawn=True
+                )
 
     async def _recover_thread_journal(self, tid: str) -> None:
         """Replay unprojected execution-journal facts before exposing cold thread state."""
@@ -9050,10 +9164,18 @@ class AppServerService(AppServerExtendedHandlersMixin):
         persisted_effort = str((getattr(record, "model_selection", None) or {}).get("reasoning_effort") or "").strip()
         response["thread"]["reasoningEffort"] = persisted_effort or None
         # codex-rs thread_processor.rs:3325, 6808, 6998; thread_input.rs:12-21.
-        # Unloaded threads return None; loaded spawned threads also return None until
-        # multi_agent_version is persisted/tracked on ConversationRecord or ThreadRuntime.
-        if tid in self._loaded_threads and session_source_kind(record) != "subAgentThreadSpawn":
-            response["thread"]["canAcceptDirectInput"] = True
+        # Unloaded threads return None; loaded spawned threads return None when
+        # multi_agent_version is not tracked, otherwise apply can_accept_direct_input.
+        if tid in self._loaded_threads:
+            if session_source_kind(record) != "subAgentThreadSpawn":
+                response["thread"]["canAcceptDirectInput"] = True
+            else:
+                mav = self._resolve_thread_multi_agent_version(tid, owner)
+                response["thread"]["canAcceptDirectInput"] = (
+                    _can_accept_direct_input(mav, is_thread_spawn=True)
+                    if mav is not None
+                    else None
+                )
         else:
             response["thread"]["canAcceptDirectInput"] = None
         if tid in self._loaded_threads and owner is not None and owner.last_thread_settings is not None:
@@ -10338,6 +10460,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._loaded_threads.pop(tid, None)
         self._unsubscribe_thread(tid)
         self._thread_status_cache.pop(tid, None)
+        self._thread_multi_agent_versions.pop(tid, None)
+        self._thread_agent_statuses.pop(tid, None)
         popped_rt = self._thread_runtimes.pop((store_id, tid), None)
         if popped_rt is not None:
             await self._close_thread_runtime(popped_rt)

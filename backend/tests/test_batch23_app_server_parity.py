@@ -414,9 +414,8 @@ def test_session_source_projects_agent_metadata_for_thread_spawn() -> None:
     }
 
 
-def test_cli_version_audit_documents_mismatch_with_pyproject() -> None:
+def test_cli_version_matches_pyproject_single_source() -> None:
     pyproject_text = Path("pyproject.toml").read_text(encoding="utf-8")
     assert 'version = "0.2.4"' in pyproject_text
-    # Currently pinned to 0.1.0 to match handle_initialize userAgent; unifying both
-    # to pyproject.toml (0.2.4) mirrors upstream env!("CARGO_PKG_VERSION").
-    assert _APP_SERVER_CLI_VERSION == "0.1.0"
+    # Unified via _resolve_package_version() mirroring upstream env!("CARGO_PKG_VERSION").
+    assert _APP_SERVER_CLI_VERSION == "0.2.4"
