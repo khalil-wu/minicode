@@ -19,7 +19,19 @@ from backend.workspace.recent_projects import RecentProject, RecentProjectPersis
 logger = logging.getLogger(__name__)
 
 
-CODE_NAVIGATION_PREFERENCES_FILE = get_minicode_config_home_dir() / "code-navigation-preferences.json"
+CODE_NAVIGATION_PREFERENCES_FILE: Path | None = None
+
+
+def _code_navigation_preferences_file() -> Path:
+    """Resolve the code navigation preferences file dynamically at call time.
+
+    ``CODE_NAVIGATION_PREFERENCES_FILE`` remains as a backwards-compatible
+    monkeypatch seam: when set to a non-``None`` path it takes precedence over
+    ``get_minicode_config_home_dir()``.
+    """
+    if CODE_NAVIGATION_PREFERENCES_FILE is not None:
+        return Path(CODE_NAVIGATION_PREFERENCES_FILE)
+    return get_minicode_config_home_dir() / "code-navigation-preferences.json"
 RECENT_PROJECTS_STORE_PATH: Path | None = None
 
 CodeNavigationLanguageId = Literal[
@@ -190,9 +202,10 @@ def _path_covers(parent_raw: str | Path, child_raw: str | Path) -> bool:
         return _path_identity(parent_norm) == _path_identity(child_norm)
 
 
-def _read_store() -> CodeNavigationStoreModel:
+def _read_store(preferences_file: Path | None = None) -> CodeNavigationStoreModel:
+    target = preferences_file if preferences_file is not None else _code_navigation_preferences_file()
     try:
-        contents = CODE_NAVIGATION_PREFERENCES_FILE.read_text(encoding="utf-8")
+        contents = target.read_text(encoding="utf-8")
     except FileNotFoundError:
         return CodeNavigationStoreModel()
     except OSError as exc:
@@ -204,16 +217,17 @@ def _read_store() -> CodeNavigationStoreModel:
     except (json.JSONDecodeError, ValidationError, ValueError, TypeError, UnicodeDecodeError) as exc:
         logger.warning(
             "Corrupt code navigation preferences at %s; falling back to defaults: %s",
-            CODE_NAVIGATION_PREFERENCES_FILE,
+            target,
             exc,
         )
         return CodeNavigationStoreModel()
 
 
-def _write_store(store: CodeNavigationStoreModel) -> None:
-    CODE_NAVIGATION_PREFERENCES_FILE.parent.mkdir(parents=True, exist_ok=True)
+def _write_store(store: CodeNavigationStoreModel, preferences_file: Path | None = None) -> None:
+    target = preferences_file if preferences_file is not None else _code_navigation_preferences_file()
+    target.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_text(
-        CODE_NAVIGATION_PREFERENCES_FILE,
+        target,
         json.dumps(store.model_dump(), ensure_ascii=False, indent=2) + "\n",
     )
 
@@ -323,8 +337,9 @@ def check_code_navigation_enabled(
     host_id: str = "local",
 ) -> tuple[bool, str | None]:
     resolved_host = _normalize_host_id(host_id)
-    with file_mutation_locks([CODE_NAVIGATION_PREFERENCES_FILE]):
-        store = _read_store()
+    preferences_file = _code_navigation_preferences_file()
+    with file_mutation_locks([preferences_file]):
+        store = _read_store(preferences_file)
     host_prefs = store.hosts.get(resolved_host) or HostCodeNavigationPreferences()
     if not host_prefs.enabled:
         return False, "global_disabled"
@@ -415,8 +430,9 @@ def _build_projects_snapshot(
 
 def get_code_navigation_snapshot(*, workspace_root: str = "", host_id: str = "local") -> dict[str, Any]:
     resolved_host = _normalize_host_id(host_id)
-    with file_mutation_locks([CODE_NAVIGATION_PREFERENCES_FILE]):
-        store = _read_store()
+    preferences_file = _code_navigation_preferences_file()
+    with file_mutation_locks([preferences_file]):
+        store = _read_store(preferences_file)
     host_prefs = store.hosts.get(resolved_host) or HostCodeNavigationPreferences()
     disabled_languages = set(host_prefs.disabled_languages)
     languages = [
@@ -447,8 +463,9 @@ def _mutate_store_sync(
     languages_to_stop: set[str] | None = None
     stop_all = False
 
-    with file_mutation_locks([CODE_NAVIGATION_PREFERENCES_FILE]):
-        store = _read_store()
+    preferences_file = _code_navigation_preferences_file()
+    with file_mutation_locks([preferences_file]):
+        store = _read_store(preferences_file)
         host_prefs = store.hosts.get(resolved_host)
         updated = host_prefs.model_copy(deep=True) if host_prefs is not None else HostCodeNavigationPreferences()
 

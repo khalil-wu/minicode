@@ -163,7 +163,7 @@ def test_duplicate_skill_name_requires_explicit_source_path(monkeypatch, tmp_pat
 
 
 def test_marketplace_defaults_to_minicode_private_skill_dir() -> None:
-    assert marketplace.USER_SKILLS_DIR == marketplace.get_minicode_config_home_dir() / "skills"
+    assert marketplace._user_skills_dir() == marketplace.get_minicode_config_home_dir() / "skills"
 
 
 def test_marketplace_network_catalog_respects_explicit_offline_mode(monkeypatch) -> None:
