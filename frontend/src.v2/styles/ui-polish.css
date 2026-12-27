@@ -1041,8 +1041,8 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
 #root .composer-add-menu > button:focus-visible,
 #root .composer-add-menu .composer-menu-item:focus-visible { outline: none; }
 @supports (corner-shape: superellipse(1.5)) {
-  .context-menu-surface:not(.mc-editor-menu-surface), .mc-dropdown-menu.composer-add-menu { border-radius: 20px; corner-shape: superellipse(1.5); }
-  .context-menu-surface:not(.mc-editor-menu-surface) .mc-menu-item, .composer-add-menu > button, .composer-add-menu .composer-menu-item { border-radius: 15px; corner-shape: superellipse(1.5); }
+  .context-menu-surface:not(.mc-editor-menu-surface, .mc-file-viewer-directory-menu), .mc-dropdown-menu.composer-add-menu { border-radius: 20px; corner-shape: superellipse(1.5); }
+  .context-menu-surface:not(.mc-editor-menu-surface, .mc-file-viewer-directory-menu) .mc-menu-item, .composer-add-menu > button, .composer-add-menu .composer-menu-item { border-radius: 15px; corner-shape: superellipse(1.5); }
   .mc-dropdown-menu.composer-menu-list,
   .mc-dropdown-menu.composer-project-menu { border-radius: var(--radius-2xl); corner-shape: var(--codex-corner-shape); }
   .composer-menu-list .composer-menu-item,

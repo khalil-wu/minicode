@@ -468,20 +468,27 @@ class SandboxPolicy:
         profile = self.permission_profile
         if profile.enforcement is SandboxEnforcement.DISABLED:
             return self
-        # codex returns Unrestricted/ExternalSandbox file policies unchanged
-        # when merging additional permissions (policy_transforms.rs); folding
-        # EXTERNAL into a restricted managed profile would deny the preview
-        # subprocess everything.
-        if profile.enforcement is SandboxEnforcement.EXTERNAL:
-            return self
-
-        entries = list(profile.file_system.entries)
-        glob_depth = profile.file_system.glob_scan_max_depth
-        if additional.file_system is not None:
-            entries.extend(entry for entry in additional.file_system.entries if entry not in entries)
+        # codex-rs/sandboxing/src/policy_transforms.rs:568-642 keeps
+        # Unrestricted/ExternalSandbox file policies unchanged while still
+        # applying grant-only network elevation.
+        file_system = profile.file_system
+        if (
+            file_system.kind is FileSystemSandboxKind.RESTRICTED
+            and additional.file_system is not None
+            and additional.file_system.entries
+        ):
+            entries = list(file_system.entries)
+            entries.extend(
+                entry for entry in additional.file_system.entries if entry not in entries
+            )
             glob_depth = merge_glob_scan_max_depth(
-                profile.file_system.entries, profile.file_system.glob_scan_max_depth,
-                additional.file_system.entries, additional.file_system.glob_scan_max_depth,
+                file_system.entries,
+                file_system.glob_scan_max_depth,
+                additional.file_system.entries,
+                additional.file_system.glob_scan_max_depth,
+            )
+            file_system = FileSystemSandboxPolicy.restricted(
+                entries, glob_scan_max_depth=glob_depth
             )
         network = profile.network
         # codex's network merge is grant-only (policy_transforms
@@ -494,8 +501,11 @@ class SandboxPolicy:
             and network is not NetworkSandboxPolicy.ENABLED
         ):
             network = NetworkSandboxPolicy.ENABLED
-        effective = PermissionProfile.managed(
-            FileSystemSandboxPolicy.restricted(entries, glob_scan_max_depth=glob_depth),
+        if file_system == profile.file_system and network is profile.network:
+            return self
+        effective = PermissionProfile(
+            enforcement=profile.enforcement,
+            file_system=file_system,
             network=network,
         )
         return replace(self, permission_profile=effective)

@@ -16,8 +16,6 @@
   border: 0;
   border-radius: var(--radius-full, 9999px);
   background: linear-gradient(var(--viewer-control-bg), var(--viewer-control-bg));
-  /* 900f986371e1.css .controlSurface-VUAmap + a22ebfba2edf.css --shadow-viewer-surface. */
-  box-shadow: var(--codex-shadow-viewer-surface);
   color: var(--text-primary);
   font: inherit;
   font-size: var(--text-sm);
@@ -26,12 +24,17 @@
   user-select: none;
   cursor: var(--cursor-interaction, pointer);
 }
+/* 900f986371e1.css .controlSurface-VUAmap + a22ebfba2edf.css --shadow-viewer-surface. */
+.mc-file-view-mode {
+  box-shadow: var(--codex-shadow-viewer-surface);
+}
 :is(.mc-file-view-mode, .mc-file-view-mode-group button):not(:where([data-minicode-window-type="browser"] *)) {
   -webkit-backdrop-filter: blur(24px);
   backdrop-filter: blur(24px);
 }
+/* webview.asar v26.1218.51550: 900f986371e1.css@43535 .controlSurface-VUAmap:where([data-theme=dark]). */
 :where([data-theme="dark"]) .mc-file-view-mode {
-  box-shadow: 0 0 0 .5px var(--codex-border-default), var(--codex-model-picker-overlay-shadow);
+  box-shadow: 0 0 0 var(--hairline-width) var(--codex-border-default), var(--codex-shadow-xl-spread);
 }
 [data-viewer-density="compact"] :is(.mc-file-view-mode, .mc-file-view-mode-group) {
   --viewer-control-height: 32px;

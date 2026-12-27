@@ -9,6 +9,7 @@ import { useAppStore } from "../stores";
 import { editorWorkspaceKey, normalizeEditorPath } from "../stores/shared-helpers";
 import { normalizeWorkspacePath, workspacePathWithin, workspaceRootsEqual } from "../lib/workspace-path";
 import { useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { searchWorkspaceText, selectedReplacementFiles, type WorkspaceSearchMatch, type WorkspaceSearchOptions, type WorkspaceSearchResult } from "../protocol/workspace-search";
 import { applyWorkspaceBufferEdits } from "./applyWorkspaceBufferEdits";
 import { configureMiniCodeMonacoWorkers } from "./monacoLanguageServices";
@@ -144,6 +145,7 @@ function SearchWorkspace({ workspace, sessionKey: key, onNavigate }: { workspace
   const autoSearchPending = useRef(false);
   const searchRef = useRef<() => Promise<void>>(async () => {});
   const dialog = useFocusTrap(preview);
+  useWorkbenchFocusGuard(preview);
   const theme = useAppStore((state) => state.resolvedTheme);
   const codeTextScale = useAppStore((state) => state.codeTextScale);
   const clearDebounce = () => {

@@ -20,6 +20,7 @@ import { ChatErrorFallback } from "../components/ChatErrorFallback";
 import { desktop, isDesktop, runtime } from "../desktop/runtime";
 import { isMacDesktop } from "../desktop/platform";
 import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { getConnectionPresentation } from "./connectionPresentation";
 import { toggleAutomationsSidebar, useAutomationsPageState, useThreadAutomationEditors } from "../lib/automations-navigation";
@@ -189,6 +190,7 @@ const NarrowSidebarDrawer = ({
 }) => {
   const { t: tr } = useI18n();
   const dialogRef = useFocusTrap(modal && open);
+  useWorkbenchFocusGuard(modal && open);
   useEscapeKey(onClose, modal && open, dialogRef);
   return (
     <div

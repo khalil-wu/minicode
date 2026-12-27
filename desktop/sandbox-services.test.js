@@ -1183,7 +1183,7 @@ test("copyDashboardChart validates sender, gesture, PNG header/bounds, image emp
   services.attachOwner(otherOwner);
 
   const viz = services.visualizations.prepare(owner.id, {
-    sandboxId: "codex-inline-visualization-0123456789abcdef",
+    sandboxId: "visualization-0123456789abcdef",
     initId: "init-chart-1",
     scopeId: "thread-chart-1",
     locale: "en-US",
@@ -1192,7 +1192,8 @@ test("copyDashboardChart validates sender, gesture, PNG header/bounds, image emp
   owner.emit("will-attach-webview", { preventDefault() { assert.fail("unexpected preventDefault"); } }, prefs, {
     src: viz.src, partition: viz.partition, instanceId: 42,
   });
-  let guestUrl = "";
+  assert.equal(prefs.plugins, false);
+  let guestUrl = viz.src;
   let guestDestroyed = false;
   const guest = new EventEmitter();
   guest.id = 801;
@@ -1308,9 +1309,18 @@ test("copyDashboardChart validates sender, gesture, PNG header/bounds, image emp
   assert.equal(await exposedOwner.desktop.mcpAppSandbox.copyDashboardChart(identity, validPng), false);
   assert.equal(writtenImages.length, 1);
 
-  // 9. Navigated guest origin or destroyed guest fail
+  // 9. Navigated guest origin, empty guestURL, wrong skybridge/hash identity, legacy sandboxId, or destroyed guest fail
   nextImage = { isEmpty: () => false, getSize: () => ({ width: 4, height: 3 }) };
   guestUrl = "https://evil.example/hijacked";
+  guest.emit("before-mouse-event", {}, { type: "mouseDown" });
+  assert.equal(await exposedOwner.desktop.mcpAppSandbox.copyDashboardChart(identity, validPng), false);
+  guestUrl = "";
+  guest.emit("before-mouse-event", {}, { type: "mouseDown" });
+  assert.equal(await exposedOwner.desktop.mcpAppSandbox.copyDashboardChart(identity, validPng), false);
+  guestUrl = viz.src.replace("app=skybridge", "app=other");
+  guest.emit("before-mouse-event", {}, { type: "mouseDown" });
+  assert.equal(await exposedOwner.desktop.mcpAppSandbox.copyDashboardChart(identity, validPng), false);
+  guestUrl = viz.src.replace("initId=init-chart-1", "initId=wrong-init");
   guest.emit("before-mouse-event", {}, { type: "mouseDown" });
   assert.equal(await exposedOwner.desktop.mcpAppSandbox.copyDashboardChart(identity, validPng), false);
   guestUrl = viz.src;
@@ -1318,4 +1328,318 @@ test("copyDashboardChart validates sender, gesture, PNG header/bounds, image emp
   guest.emit("before-mouse-event", {}, { type: "mouseDown" });
   assert.equal(await exposedOwner.desktop.mcpAppSandbox.copyDashboardChart(identity, validPng), false);
   assert.equal(writtenImages.length, 1);
+
+  // 10. ePe rejects codex-inline-visualization-* as sandboxId and accepts local-network-visualization-<16hex>
+  const legacyViz = services.visualizations.prepare(owner.id, {
+    sandboxId: "codex-inline-visualization-0123456789abcdef",
+    initId: "init-chart-legacy",
+    scopeId: "thread-chart-legacy",
+    locale: "en-US",
+  });
+  const legacyPrefs = {};
+  owner.emit("will-attach-webview", { preventDefault() { assert.fail("unexpected preventDefault"); } }, legacyPrefs, {
+    src: legacyViz.src, partition: legacyViz.partition, instanceId: 43,
+  });
+  const legacyGuest = Object.assign(new EventEmitter(), {
+    id: 802, viewInstanceId: 43, session: legacyPrefs.session, getURL: () => legacyViz.src, isDestroyed: () => false, setWindowOpenHandler() {},
+  });
+  owner.emit("did-attach-webview", {}, legacyGuest);
+  legacyGuest.emit("before-mouse-event", {}, { type: "mouseDown" });
+  assert.equal(await exposedOwner.desktop.mcpAppSandbox.copyDashboardChart(
+    { sandboxId: legacyViz.sandboxId, initId: legacyViz.initId },
+    validPng,
+  ), false);
+  assert.equal(writtenImages.length, 1);
+
+  const localViz = services.visualizations.prepare(owner.id, {
+    sandboxId: "local-network-visualization-abcdef0123456789",
+    initId: "init-chart-local",
+    scopeId: "thread-chart-local",
+    locale: "en-US",
+  });
+  const localPrefs = {};
+  owner.emit("will-attach-webview", { preventDefault() { assert.fail("unexpected preventDefault"); } }, localPrefs, {
+    src: localViz.src, partition: localViz.partition, instanceId: 44,
+  });
+  const localGuest = Object.assign(new EventEmitter(), {
+    id: 803, viewInstanceId: 44, session: localPrefs.session, getURL: () => localViz.src, isDestroyed: () => false, setWindowOpenHandler() {},
+  });
+  owner.emit("did-attach-webview", {}, localGuest);
+  localGuest.emit("before-mouse-event", {}, { type: "mouseDown" });
+  assert.equal(await exposedOwner.desktop.mcpAppSandbox.copyDashboardChart(
+    { sandboxId: localViz.sandboxId, initId: localViz.initId },
+    validPng,
+  ), true);
+  assert.equal(writtenImages.length, 2);
+});
+
+test("visualization will-frame-navigate and will-redirect enforce setNetworkPolicy and managed blocked hosts", () => {
+  const { createSandboxServices } = require("./sandbox-services");
+  const byPartition = new Map();
+  const session = {
+    fromPartition(partition) {
+      if (byPartition.has(partition)) return byPartition.get(partition);
+      const s = {
+        partition,
+        on() {},
+        removeListener() {},
+        protocol: { handle() {}, unhandle() {} },
+        webRequest: { onBeforeRequest() {} },
+        setPermissionRequestHandler() {},
+        setPermissionCheckHandler() {},
+        clearStorageData: async () => {},
+        clearCache: async () => {},
+      };
+      byPartition.set(partition, s);
+      return s;
+    },
+  };
+  const services = createSandboxServices({
+    session,
+    ipcMain: { on() {} },
+    logger() {},
+    getManagedBlockedHosts: () => new Set(["blocked.example"]),
+  });
+  const owner = new EventEmitter();
+  owner.id = 710;
+  owner.isDestroyed = () => false;
+  services.attachOwner(owner);
+
+  const viz = services.visualizations.prepare(owner.id, {
+    sandboxId: "visualization-1111222233334444",
+    initId: "init-nav-policy",
+    scopeId: "scope-nav-policy",
+    locale: "en-US",
+    allowedDomains: ["https://allowed.example"],
+  });
+  const prefs = {};
+  owner.emit("will-attach-webview", { preventDefault() { assert.fail("unexpected preventDefault"); } }, prefs, {
+    src: viz.src, partition: viz.partition, instanceId: 9,
+  });
+  assert.equal(prefs.plugins, false);
+  const guest = Object.assign(new EventEmitter(), {
+    id: 901, viewInstanceId: 9, session: prefs.session, getURL: () => viz.src, isDestroyed: () => false, setWindowOpenHandler() {},
+  });
+  owner.emit("did-attach-webview", {}, guest);
+
+  const isPrevented = (eventName, url) => {
+    let prevented = false;
+    guest.emit(eventName, { isMainFrame: false, url, preventDefault() { prevented = true; } }, url);
+    return prevented;
+  };
+  // Allowed origin passes; disallowed, managed-blocked, and loopback are prevented
+  assert.equal(isPrevented("will-frame-navigate", "https://allowed.example/embed"), false);
+  assert.equal(isPrevented("will-redirect", "https://allowed.example/redir"), false);
+  assert.equal(isPrevented("will-frame-navigate", "https://other.example/embed"), true);
+  assert.equal(isPrevented("will-redirect", "https://other.example/redir"), true);
+  assert.equal(isPrevented("will-frame-navigate", "https://blocked.example/embed"), true);
+  assert.equal(isPrevented("will-redirect", "https://blocked.example/redir"), true);
+  assert.equal(isPrevented("will-frame-navigate", "http://127.0.0.1:9000/embed"), true);
+  // Dynamically disabling network blocks even previously allowed origin
+  assert.equal(services.visualizations.setNetworkPolicy(owner.id, viz.id, { disableNetwork: true }), true);
+  assert.equal(isPrevented("will-frame-navigate", "https://allowed.example/embed"), true);
+  assert.equal(isPrevented("will-redirect", "https://allowed.example/redir"), true);
+  // Re-enabling network restores allowed origin
+  assert.equal(services.visualizations.setNetworkPolicy(owner.id, viz.id, { disableNetwork: false }), true);
+  assert.equal(isPrevented("will-frame-navigate", "https://allowed.example/embed"), false);
+});
+
+test("real Electron 43.8.6 nativeImage.createFromBuffer decodes valid PNG and rejects corrupt-IDAT/truncated PNGs in copyDashboardChart", async (t) => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const { spawn } = require("node:child_process");
+  const { once } = require("node:events");
+  const electronPath = require("electron");
+
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "mc-e-png-"));
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+  const reportFile = path.join(tempDir, "report.json");
+  const probeFile = path.join(tempDir, "probe.cjs");
+  fs.writeFileSync(probeFile, `
+const fs = require('node:fs');
+const path = require('node:path');
+const zlib = require('node:zlib');
+const { EventEmitter } = require('node:events');
+const { app, nativeImage } = require('electron');
+const { createSandboxServices } = require(${JSON.stringify(require.resolve("./sandbox-services"))});
+
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    c ^= buf[i];
+    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+function pngChunk(type, data) {
+  const t = Buffer.from(type, 'ascii');
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length, 0);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(Buffer.concat([t, data])), 0);
+  return Buffer.concat([len, t, data, crc]);
+}
+function makeValidPng(width, height) {
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // RGBA
+  const rowSize = 1 + width * 4;
+  const raw = Buffer.alloc(rowSize * height);
+  for (let y = 0; y < height; y++) {
+    raw[y * rowSize] = 0; // filter None
+    for (let x = 0; x < width; x++) {
+      const o = y * rowSize + 1 + x * 4;
+      raw[o] = 0x22; raw[o + 1] = 0x88; raw[o + 2] = 0xee; raw[o + 3] = 0xff;
+    }
+  }
+  return new Uint8Array(Buffer.concat([
+    Buffer.from('89504e470d0a1a0a', 'hex'),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', zlib.deflateSync(raw)),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]));
+}
+function makeCorruptIdatPng(width, height) {
+  const valid = Buffer.from(makeValidPng(width, height));
+  const idatOffset = valid.indexOf(Buffer.from('IDAT', 'ascii'));
+  const idatLen = valid.readUInt32BE(idatOffset - 4);
+  const badPayload = Buffer.from(valid.subarray(idatOffset + 4, idatOffset + 4 + idatLen));
+  for (let i = 0; i < badPayload.length; i++) badPayload[i] ^= 0xff;
+  const ihdrChunk = valid.subarray(8, 8 + 4 + 4 + 13 + 4);
+  return new Uint8Array(Buffer.concat([
+    Buffer.from('89504e470d0a1a0a', 'hex'),
+    ihdrChunk,
+    pngChunk('IDAT', badPayload),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]));
+}
+
+app.setPath('userData', ${JSON.stringify(path.join(tempDir, "profile"))});
+app.whenReady().then(() => {
+  const captured = [];
+  const mockClipboard = {
+    writeImage(img) {
+      captured.push({ isEmpty: img.isEmpty(), size: img.getSize() });
+    },
+  };
+  const byPartition = new Map();
+  const session = {
+    fromPartition(partition) {
+      if (byPartition.has(partition)) return byPartition.get(partition);
+      const s = {
+        partition, on() {}, removeListener() {},
+        protocol: { handle() {}, unhandle() {} },
+        webRequest: { onBeforeRequest() {} },
+        setPermissionRequestHandler() {}, setPermissionCheckHandler() {},
+      };
+      byPartition.set(partition, s);
+      return s;
+    },
+  };
+  let now = 5000;
+  const services = createSandboxServices({
+    session,
+    ipcMain: { on() {} },
+    logger() {},
+    clock: () => now,
+    clipboard: mockClipboard,
+    nativeImage, // REAL Electron 43.8.6 nativeImage
+  });
+  const owner = new EventEmitter();
+  owner.id = 50;
+  owner.isDestroyed = () => false;
+  services.attachOwner(owner);
+
+  const attachViz = (sandboxId, initId, instanceId, guestId) => {
+    const viz = services.visualizations.prepare(owner.id, { sandboxId, initId, scopeId: 's-' + sandboxId, locale: 'en-US' });
+    const prefs = {};
+    owner.emit('will-attach-webview', { preventDefault() { throw new Error('prevented'); } }, prefs, {
+      src: viz.src, partition: viz.partition, instanceId,
+    });
+    const guest = new EventEmitter();
+    guest.id = guestId;
+    guest.viewInstanceId = instanceId;
+    guest.session = prefs.session;
+    guest.getURL = () => viz.src;
+    guest.isDestroyed = () => false;
+    guest.setWindowOpenHandler = () => {};
+    owner.emit('did-attach-webview', {}, guest);
+    return { viz, guest };
+  };
+
+  const primary = attachViz('visualization-0123456789abcdef', 'init-png-1', 11, 211);
+  const localNet = attachViz('local-network-visualization-fedcba9876543210', 'init-png-2', 12, 212);
+  const legacy = attachViz('codex-inline-visualization-0123456789abcdef', 'init-png-3', 13, 213);
+  const emptyUrl = attachViz('visualization-aaaabbbbccccdddd', 'init-png-4', 14, 214);
+  emptyUrl.guest.getURL = () => '';
+
+  const validPng = makeValidPng(2, 3);
+  const corruptIdatPng = makeCorruptIdatPng(2, 3);
+  const truncatedPng = validPng.slice(0, 42); // valid 2x3 IHDR header, truncated IDAT/no IEND
+
+  const results = {};
+  primary.guest.emit('before-mouse-event', {}, { type: 'mouseDown' });
+  results.validPrimary = services.mcpAppSandbox.copyDashboardChart(owner.id, { sandboxId: primary.viz.sandboxId, initId: primary.viz.initId }, validPng);
+
+  primary.guest.emit('before-mouse-event', {}, { type: 'mouseDown' });
+  results.corruptIdat = services.mcpAppSandbox.copyDashboardChart(owner.id, { sandboxId: primary.viz.sandboxId, initId: primary.viz.initId }, corruptIdatPng);
+
+  primary.guest.emit('before-mouse-event', {}, { type: 'mouseDown' });
+  results.truncated = services.mcpAppSandbox.copyDashboardChart(owner.id, { sandboxId: primary.viz.sandboxId, initId: primary.viz.initId }, truncatedPng);
+
+  legacy.guest.emit('before-mouse-event', {}, { type: 'mouseDown' });
+  results.legacySandboxId = services.mcpAppSandbox.copyDashboardChart(owner.id, { sandboxId: legacy.viz.sandboxId, initId: legacy.viz.initId }, validPng);
+
+  emptyUrl.guest.emit('before-mouse-event', {}, { type: 'mouseDown' });
+  results.emptyGuestUrl = services.mcpAppSandbox.copyDashboardChart(owner.id, { sandboxId: emptyUrl.viz.sandboxId, initId: emptyUrl.viz.initId }, validPng);
+
+  localNet.guest.emit('before-mouse-event', {}, { type: 'mouseDown' });
+  results.validLocalNet = services.mcpAppSandbox.copyDashboardChart(owner.id, { sandboxId: localNet.viz.sandboxId, initId: localNet.viz.initId }, validPng);
+
+  const report = {
+    electronVersion: process.versions.electron,
+    results,
+    captured,
+    validByteLength: validPng.byteLength,
+    corruptByteLength: corruptIdatPng.byteLength,
+    truncatedByteLength: truncatedPng.byteLength,
+  };
+  fs.writeFileSync(${JSON.stringify(reportFile)}, JSON.stringify(report, null, 2));
+  app.quit();
+}).catch(err => {
+  fs.writeFileSync(${JSON.stringify(reportFile)}, JSON.stringify({ error: String(err && err.stack || err) }, null, 2));
+  app.exit(1);
+});
+`, "utf8");
+
+  const env = { ...process.env, ELECTRON_ENABLE_LOGGING: "1" };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const electronArgs = ["--disable-gpu"];
+  if (process.platform !== "win32") electronArgs.push("--no-sandbox");
+  electronArgs.push(probeFile);
+  const child = spawn(electronPath, electronArgs, { cwd: __dirname, env, stdio: ["ignore", "pipe", "pipe"] });
+  t.after(() => { if (child.exitCode === null) try { child.kill("SIGKILL"); } catch {} });
+  let stderr = "";
+  child.stderr.on("data", chunk => { stderr += chunk.toString(); });
+  const [code] = await once(child, "close");
+  assert.ok(fs.existsSync(reportFile), `Electron exited ${code} without reportFile; stderr=${stderr}`);
+  const report = JSON.parse(fs.readFileSync(reportFile, "utf8"));
+  assert.equal(code, 0, `Electron exited ${code}: ${JSON.stringify(report)} stderr=${stderr}`);
+  assert.equal(report.error, undefined);
+  assert.equal(report.electronVersion, "43.8.6");
+  assert.deepEqual(report.results, {
+    validPrimary: true,
+    corruptIdat: false,
+    truncated: false,
+    legacySandboxId: false,
+    emptyGuestUrl: false,
+    validLocalNet: true,
+  });
+  assert.deepEqual(report.captured, [
+    { isEmpty: false, size: { width: 2, height: 3 } },
+    { isEmpty: false, size: { width: 2, height: 3 } },
+  ]);
 });

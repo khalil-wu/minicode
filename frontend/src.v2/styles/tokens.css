@@ -321,12 +321,12 @@
   --shadow-popover: 0 0 0 var(--hairline-width) var(--codex-border-default), 0 8px 24px -6px oklch(0 0 0 / 0.38);
   --shadow-composer: 0 1px 2px oklch(0 0 0 / 0.16), 0 4px 12px oklch(0 0 0 / 0.18);
   --shadow-island: 0 0 0 var(--hairline-width) var(--codex-border-default), 0 3px 7.5px oklch(0 0 0 / 0.18), 0 0 20px oklch(0 0 0 / 0.22);
-  /* webview.asar v26.1218.51550: a22ebfba2edf.css@6126 / @52315 / @6204 and c1686baad7bb.css@38076 / @84265 / @38154 (no dark override). */
+  /* webview.asar v26.1218.51550: a22ebfba2edf.css@6126 / @52315 / @6204 / @238060 and c1686baad7bb.css@38076 / @84265 / @38154 / @270010 (no dark override on --shadow-viewer-surface; dark consumers override via .controlSurface-VUAmap). */
   --codex-shadow-md: 0px 2px 4px -1px #00000014;
   --codex-shadow-card: 0px 4px 16px 0px #0000000d;
   --codex-shadow-xl: 0px 8px 16px -4px #0000001f;
   --codex-shadow-xl-spread: 0px 0px 0px var(--hairline-width) var(--codex-border-default), var(--codex-shadow-xl);
-  --codex-shadow-viewer-surface: 0 0 0 var(--hairline-width) var(--codex-border-default), var(--codex-shadow-xl);
+  --codex-shadow-viewer-surface: 0 0 0 var(--hairline-width) var(--codex-border-default), var(--codex-shadow-card);
 
   /* ── Glass effects (精致版毛玻璃) ────────────────────── */
   --glass-backdrop: blur(12px) saturate(150%);

@@ -14,6 +14,7 @@ import type { PreviewVerificationInfo } from "../stores/types";
 import { pushToast } from "../overlays/ToastContainer";
 import { workspaceRootsEqual } from "../lib/workspace-path";
 import { useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { usePanelVisible } from "../shell/panelVisibility";
 import { useCodeWorkbenchPage } from "../shell/workbench-page";
 import "./PreviewServerManager.css";
@@ -96,6 +97,7 @@ export function PreviewServiceCommandDialog({ scope, onClose }: { scope: Preview
     && (state.conversationId || "") === scope.conversation_id && workspaceRootsEqual(state.workingDirectory, scope.workspace_root));
   const active = codePage && current;
   const trap = useFocusTrap(active);
+  useWorkbenchFocusGuard(active);
   useEffect(() => { if (!active) queueMicrotask(onClose); }, [active, onClose]);
   if (!active) return null;
   return <div ref={trap} role="presentation" className="mc-dialog-backdrop mc-service-dialog-backdrop"

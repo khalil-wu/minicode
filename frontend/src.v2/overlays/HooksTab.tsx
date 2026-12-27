@@ -8,6 +8,7 @@ import { openManagedSettingsTarget } from "../desktop/runtime";
 import { SettingsSourceIcon } from "./SettingsSourceIcon";
 import { Tip } from "../components/Tooltip";
 import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { CircleAlert, ChevronDown, ChevronRight, X } from "../lib/icons";
 import { pushToast } from "./ToastContainer";
 import type { TranslationKey } from "../i18n";
@@ -274,6 +275,7 @@ export function HooksTab({ active = true, toolbarHost }: { active?: boolean; too
   const selected = selectedKey ? sources.get(selectedKey) : undefined;
   const dialogOpen = active && selectedKey !== null && (loading || selected !== undefined);
   const dialogRef = useFocusTrap(dialogOpen, sourceTrigger);
+  useWorkbenchFocusGuard(dialogOpen);
   useEscapeKey(() => setSelectedKey(null), dialogOpen, dialogRef);
   useEffect(() => {
     if (selectedKey !== null && !loading && !selected) {

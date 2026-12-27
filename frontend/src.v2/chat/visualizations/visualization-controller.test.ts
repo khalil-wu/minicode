@@ -1079,6 +1079,7 @@ describe("dashboard callback wiring (upstream 881902 parity)", () => {
       );
 
       await expect(callCopy()).resolves.toEqual({ structuredContent: { copied: true }, content: [] });
+      expect(prepared.sandboxId).toMatch(/^(?:local-network-)?visualization-[0-9a-f]{16}$/);
       expect(nativeCopy).toHaveBeenCalledTimes(1);
       expect(nativeCopy).toHaveBeenCalledWith(
         { sandboxId: prepared.sandboxId, initId: prepared.initId },

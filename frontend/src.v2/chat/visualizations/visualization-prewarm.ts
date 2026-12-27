@@ -9,7 +9,7 @@ type Diagnostic = (operation: string, error: unknown) => void;
 /** aICB.v: the prepared guest owns the same element and ports after activation. */
 export class PreparedVisualizationSandbox {
   readonly element = document.createElement("webview") as HTMLElement & { destroy?: () => void };
-  readonly sandboxId = `codex-inline-visualization-${visualizationScopeHash(crypto.randomUUID())}`;
+  readonly sandboxId = `visualization-${visualizationScopeHash(crypto.randomUUID())}`;
   readonly lifetime = new AbortController();
   private identity: RegisteredIdentity | null = null;
   private api: VisualizationSandboxApi | null = null;

@@ -449,6 +449,16 @@ def _is_interactive_thread_source(row: Any) -> bool:
     return src in _INTERACTIVE_THREAD_SOURCES
 
 
+def _paths_match_after_normalization(left: str | Path, right: str | Path) -> bool:
+    """Compare paths after canonicalization (codex-rs path_utils.rs:36-44)."""
+    left_path = Path(left)
+    right_path = Path(right)
+    try:
+        return left_path.resolve(strict=True) == right_path.resolve(strict=True)
+    except OSError:
+        return left_path == right_path
+
+
 def _extract_thread_name(summary_or_record: Any) -> str | None:
     title = str(getattr(summary_or_record, "title", "") or "").strip()
     if title not in _DEFAULT_UNTITLED_THREAD_TITLES:
@@ -7138,6 +7148,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     if record is None:
                         raise JsonRpcError(INVALID_REQUEST, f"no rollout found for thread id {tid}")
                     rejoining = False
+        if bool(getattr(record, "archived", False)):
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                f"session {tid} is archived. Run `codex unarchive {tid}` to unarchive it first.",
+            )
         raw_cwd = "" if rejoining else str(params.get("cwd") or "").strip()
         effective_cwd = Path(raw_cwd or record.execution_cwd or record.workspace_root or self.default_workspace)
         has_sandbox_param = (
@@ -7283,21 +7298,58 @@ class AppServerService(AppServerExtendedHandlersMixin):
             return record, cfg, list(cache.sources)
         return record, cfg, await self._start_thread_instructions(record, cfg, effective_cwd)
 
+    def _validate_resume_source(
+        self,
+        tid: str,
+        summary_or_record: Any,
+        requested_path: str | None,
+        *,
+        is_loaded: bool,
+    ) -> None:
+        """Enforce codex-rs S3 checks (thread_processor.rs:4748-4756, 5095-5126)."""
+        active_path = rollout_path(self._store_id(), tid)
+        if is_loaded:
+            if bool(getattr(summary_or_record, "archived", False)):
+                raise JsonRpcError(
+                    INVALID_REQUEST,
+                    f"session {tid} is archived. Run `codex unarchive {tid}` to unarchive it first.",
+                )
+            if requested_path and not _paths_match_after_normalization(requested_path, active_path):
+                raise JsonRpcError(
+                    INVALID_REQUEST,
+                    f"cannot resume running thread {tid} with stale path: requested `{requested_path}`, active `{active_path}`",
+                )
+            return
+        if requested_path and history_mode(summary_or_record) == "paginated":
+            if not _paths_match_after_normalization(requested_path, active_path):
+                raise JsonRpcError(
+                    INVALID_REQUEST,
+                    f"cannot resume paginated thread {tid} with stale path: requested {requested_path}, current {active_path}; omit path and resume by thread id",
+                )
+        if bool(getattr(summary_or_record, "archived", False)):
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                f"session {tid} is archived. Run `codex unarchive {tid}` to unarchive it first.",
+            )
+
     async def handle_thread_resume(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         self._ensure_not_draining()
         validate_resume_page(params)
         raw_history = params.get("history")
         tid = params["threadId"] if raw_history is not None else str(params.get("threadId") or "").strip()
-        if not tid and raw_history is None:
+        requested_path: str | None = None
+        if raw_history is None:
             raw_path = params.get("path")
             if raw_path is not None:
                 if not isinstance(raw_path, str):
                     raise JsonRpcError(INVALID_PARAMS, "path must be a non-empty string")
-                if raw_path.strip():
-                    # codex-rs thread_processor.rs:4092-4094, 5066-5092 allows empty threadId with valid path.
-                    tid = await to_thread_cancel_safe(resolve_thread_id_by_rollout_path, self.repository, raw_path.strip())
+                requested_path = raw_path.strip() or None
             if not tid:
-                raise JsonRpcError(INVALID_PARAMS, "threadId is required")
+                if requested_path:
+                    # codex-rs thread_processor.rs:4092-4094, 5066-5092 allows empty threadId with valid path.
+                    tid = await to_thread_cancel_safe(resolve_thread_id_by_rollout_path, self.repository, requested_path)
+                if not tid:
+                    raise JsonRpcError(INVALID_PARAMS, "threadId is required")
         exclude_turns = params.get("excludeTurns", False)
         raw_initial_page = params.get("initialTurnsPage")
 
@@ -7330,6 +7382,14 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     params, supplied_history=_decode_resume_history_items(raw_history),
                 )
             else:
+                resume_summary = await to_thread_cancel_safe(self.repository.get_conversation_summary, tid)
+                if resume_summary is not None and not getattr(resume_summary, "ephemeral", False):
+                    self._validate_resume_source(
+                        tid,
+                        resume_summary,
+                        requested_path,
+                        is_loaded=tid in self._loaded_threads,
+                    )
                 await self._recover_thread_journal(tid)
                 record, cfg, instruction_sources = await self._load_thread_for_resume(tid, params)
             cold = record.id not in self._loaded_threads
@@ -8611,12 +8671,26 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     turn["status"] = "interrupted"
         response["thread"]["status"] = resolved_status
         response["thread"]["environments"] = None
+        persisted_effort = str((getattr(record, "model_selection", None) or {}).get("reasoning_effort") or "").strip()
+        response["thread"]["reasoningEffort"] = persisted_effort or None
+        # codex-rs thread_processor.rs:3325, 6808, 6998; thread_input.rs:12-21.
+        # Unloaded threads return None; loaded spawned threads also return None until
+        # multi_agent_version is persisted/tracked on ConversationRecord or ThreadRuntime.
+        if tid in self._loaded_threads and session_source_kind(record) != "subAgentThreadSpawn":
+            response["thread"]["canAcceptDirectInput"] = True
+        else:
+            response["thread"]["canAcceptDirectInput"] = None
         if tid in self._loaded_threads and owner is not None and owner.last_thread_settings is not None:
             response["thread"]["environments"] = copy.deepcopy(owner.last_thread_settings["environments"])
             # codex-rs request_processors.rs:622-635 (apply_live_thread_settings).
             live_model = owner.last_thread_settings.get("model")
             if isinstance(live_model, str) and live_model.strip():
                 response["thread"]["model"] = live_model
+            if "effort" in owner.last_thread_settings:
+                live_effort = owner.last_thread_settings.get("effort")
+                response["thread"]["reasoningEffort"] = (
+                    live_effort.strip() if isinstance(live_effort, str) and live_effort.strip() else None
+                )
         if record.ephemeral:
             # thread_processor.rs::load_live_thread_view has no persisted
             # preview, fork metadata or read receipt to overlay on the config.

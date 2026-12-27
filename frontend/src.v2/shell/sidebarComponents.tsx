@@ -3,6 +3,7 @@ import { Folder } from "../lib/codex-source-icons";
 import React, { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { Tip } from "../components/Tooltip";
 
 // ── Small shared components ────────────────────────────────────────────
@@ -133,6 +134,7 @@ export const ConfirmDialog = ({
   const { t: tr } = useI18n();
   const cancelRef = useRef<HTMLButtonElement | null>(null);
   const dialogRef = useFocusTrap(true);
+  useWorkbenchFocusGuard(true);
   useEscapeKey(onCancel, true, dialogRef);
   useEffect(() => {
     cancelRef.current?.focus();

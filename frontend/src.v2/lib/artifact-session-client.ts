@@ -137,16 +137,18 @@ export function columnLettersToIndex(letters: string): number {
   return index - 1;
 }
 
+const MAX_XLSX_COL = 16_383; // 0-based: A (0) .. XFD (16383), i.e. 16,384 Excel columns
 const MAX_XLSX_ROW = 1_048_576;
 
 export function parseCellRef(ref: string): { col: number; row: number; canonical: string } | null {
   const match = /^\s*\$?([A-Za-z]{1,3})\$?([1-9][0-9]*)\s*$/.exec(ref);
   if (!match) return null;
   const colLetters = match[1].toUpperCase();
+  const col = columnLettersToIndex(colLetters);
   const row = Number.parseInt(match[2], 10);
-  if (!Number.isInteger(row) || row < 1 || row > MAX_XLSX_ROW) return null;
+  if (col < 0 || col > MAX_XLSX_COL || !Number.isInteger(row) || row < 1 || row > MAX_XLSX_ROW) return null;
   return {
-    col: columnLettersToIndex(colLetters),
+    col,
     row: row - 1,
     canonical: `${colLetters}${row}`,
   };
@@ -180,7 +182,10 @@ export function expandCellRange(rangeExpr: string): string[] {
 
 type FormulaValue = string | number | boolean | null;
 
-const FORMULA_ERROR_SET = new Set(["#CYCLE!", "#REF!", "#LIMIT!", "#VALUE!", "#DIV/0!", "#NAME?", "#ERROR!"]);
+// ECMA-376 ST_Error values valid for OOXML t="e" formula error cells.
+// Non-standard internal errors (#CYCLE!, #LIMIT!, #ERROR!) must remain t="str".
+const OOXML_ERROR_VALUES = new Set(["#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#N/A", "#NUM!", "#NULL!"]);
+const FORMULA_ERROR_SET = new Set([...OOXML_ERROR_VALUES, "#CYCLE!", "#LIMIT!", "#ERROR!"]);
 
 function isFormulaErrorValue(raw: unknown): raw is string {
   return typeof raw === "string" && FORMULA_ERROR_SET.has(raw);
@@ -194,6 +199,33 @@ function toNumericValue(raw: unknown): number | null {
     if (Number.isFinite(n)) return n;
   }
   return null;
+}
+
+function compareFormulaValues(left: FormulaValue, op: string, right: FormulaValue): boolean {
+  // Excel/OOXML uncoerced empty-cell equality: a direct empty cell reference (null)
+  // compares equal to "", 0, FALSE, or another empty cell, while standalone =Z99 still yields 0.
+  let lhs = left;
+  let rhs = right;
+  if (lhs === null && rhs === null) {
+    lhs = "";
+    rhs = "";
+  } else if (lhs === null) {
+    lhs = typeof rhs === "string" ? "" : 0;
+  } else if (rhs === null) {
+    rhs = typeof lhs === "string" ? "" : 0;
+  }
+  const ln = toNumericValue(lhs);
+  const rn = toNumericValue(rhs);
+  const cmp = (ln !== null && rn !== null)
+    ? ln - rn
+    : String(lhs ?? "").localeCompare(String(rhs ?? ""));
+  if (op === "=") return cmp === 0;
+  if (op === "<>" || op === "!=") return cmp !== 0;
+  if (op === "<") return cmp < 0;
+  if (op === "<=") return cmp <= 0;
+  if (op === ">") return cmp > 0;
+  if (op === ">=") return cmp >= 0;
+  return false;
 }
 
 function isTruthyFormulaValue(raw: FormulaValue): boolean {
@@ -364,41 +396,52 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
         return refs.map((ref) => resolveCell(sheetForRange, ref, d + 1));
       };
 
-      const parseComparison = (d: number): FormulaValue => {
+      const skipIfBranch = (): void => {
+        let parenDepth = 0;
+        while (pos < tokens.length) {
+          const tok = tokens[pos];
+          if (tok.type === "op") {
+            if (tok.value === "(") {
+              parenDepth += 1;
+            } else if (tok.value === ")") {
+              if (parenDepth === 0) return;
+              parenDepth -= 1;
+            } else if (tok.value === "," && parenDepth === 0) {
+              return;
+            }
+          }
+          pos += 1;
+        }
+        throw new Error("#ERROR!");
+      };
+
+      const parseComparison = (d: number, preserveEmpty = false): FormulaValue => {
         if (d > MAX_FORMULA_DEPTH) throw new Error("#ERROR!");
-        let left = parseAddSub(d + 1);
+        let left = parseAddSub(d + 1, true);
+        let hasComparison = false;
         while (pos < tokens.length) {
           const cur = tokens[pos];
           if (cur.type !== "op" || !["=", "<>", "!=", "<", "<=", ">", ">="].includes(cur.value)) break;
+          hasComparison = true;
           const op = cur.value;
           pos += 1;
-          const right = parseAddSub(d + 1);
+          const right = parseAddSub(d + 1, true);
           if (isFormulaErrorValue(left)) throw new Error(left);
           if (isFormulaErrorValue(right)) throw new Error(right);
-          const ln = toNumericValue(left);
-          const rn = toNumericValue(right);
-          const cmp = (ln !== null && rn !== null)
-            ? ln - rn
-            : String(left ?? "").localeCompare(String(right ?? ""));
-          if (op === "=") left = cmp === 0;
-          else if (op === "<>" || op === "!=") left = cmp !== 0;
-          else if (op === "<") left = cmp < 0;
-          else if (op === "<=") left = cmp <= 0;
-          else if (op === ">") left = cmp > 0;
-          else if (op === ">=") left = cmp >= 0;
+          left = compareFormulaValues(left, op, right);
           lastExact = null;
           computedWithOp = true;
         }
-        return left;
+        return !hasComparison && left === null && !preserveEmpty ? 0 : left;
       };
 
-      const parseAddSub = (d: number): FormulaValue => {
+      const parseAddSub = (d: number, preserveEmpty = false): FormulaValue => {
         if (d > MAX_FORMULA_DEPTH) throw new Error("#ERROR!");
-        let left = parseMulDiv(d + 1);
+        let left = parseMulDiv(d + 1, preserveEmpty);
         while (pos < tokens.length && tokens[pos].type === "op" && (tokens[pos].value === "+" || tokens[pos].value === "-")) {
           const op = tokens[pos].value;
           pos += 1;
-          const right = parseMulDiv(d + 1);
+          const right = parseMulDiv(d + 1, false);
           if (isFormulaErrorValue(left)) throw new Error(left);
           if (isFormulaErrorValue(right)) throw new Error(right);
           const ln = toNumericValue(left) ?? 0;
@@ -410,13 +453,13 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
         return left;
       };
 
-      const parseMulDiv = (d: number): FormulaValue => {
+      const parseMulDiv = (d: number, preserveEmpty = false): FormulaValue => {
         if (d > MAX_FORMULA_DEPTH) throw new Error("#ERROR!");
-        let left = parseUnary(d + 1);
+        let left = parseUnary(d + 1, preserveEmpty);
         while (pos < tokens.length && tokens[pos].type === "op" && (tokens[pos].value === "*" || tokens[pos].value === "/")) {
           const op = tokens[pos].value;
           pos += 1;
-          const right = parseUnary(d + 1);
+          const right = parseUnary(d + 1, false);
           if (isFormulaErrorValue(left)) throw new Error(left);
           if (isFormulaErrorValue(right)) throw new Error(right);
           const ln = toNumericValue(left) ?? 0;
@@ -429,13 +472,13 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
         return left;
       };
 
-      const parseUnary = (d: number): FormulaValue => {
+      const parseUnary = (d: number, preserveEmpty = false): FormulaValue => {
         if (d > MAX_FORMULA_DEPTH) throw new Error("#ERROR!");
         if (pos < tokens.length && tokens[pos].type === "op" && (tokens[pos].value === "+" || tokens[pos].value === "-")) {
           const op = tokens[pos].value;
           pos += 1;
           const rawUnaryStart = pos;
-          const operand = parseUnary(d + 1);
+          const operand = parseUnary(d + 1, false);
           if (isFormulaErrorValue(operand)) throw new Error(operand);
           const val = toNumericValue(operand) ?? 0;
           const nextVal = op === "-" ? -val : val;
@@ -452,7 +495,7 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
           }
           return nextVal;
         }
-        return parsePrimary(d + 1);
+        return parsePrimary(d + 1, preserveEmpty);
       };
 
       const parseFunctionArgList = (fnName: string, d: number): FormulaValue => {
@@ -462,11 +505,24 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
           if (isFormulaErrorValue(cond)) throw new Error(cond);
           if (tokens[pos]?.type !== "op" || tokens[pos].value !== ",") throw new Error("#ERROR!");
           pos += 1;
-          lastExact = null;
-          computedWithOp = false;
-          const trueVal = parseComparison(d + 1);
-          const trueExact = lastExact;
-          const trueWithOp = computedWithOp;
+          const condTruthy = isTruthyFormulaValue(cond);
+          if (condTruthy) {
+            lastExact = null;
+            computedWithOp = false;
+            const trueVal = parseComparison(d + 1);
+            const trueExact = lastExact;
+            const trueWithOp = computedWithOp;
+            if (tokens[pos]?.type === "op" && tokens[pos].value === ",") {
+              pos += 1;
+              skipIfBranch();
+            }
+            if (tokens[pos]?.type !== "op" || tokens[pos].value !== ")") throw new Error("#ERROR!");
+            pos += 1;
+            lastExact = trueExact;
+            computedWithOp = trueWithOp;
+            return trueVal;
+          }
+          skipIfBranch();
           let falseVal: FormulaValue = false;
           let falseExact: string | null = null;
           let falseWithOp = false;
@@ -480,11 +536,6 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
           }
           if (tokens[pos]?.type !== "op" || tokens[pos].value !== ")") throw new Error("#ERROR!");
           pos += 1;
-          if (isTruthyFormulaValue(cond)) {
-            lastExact = trueExact;
-            computedWithOp = trueWithOp;
-            return trueVal;
-          }
           lastExact = falseExact;
           computedWithOp = falseWithOp;
           return falseVal;
@@ -554,7 +605,7 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
         throw new Error("#NAME?");
       };
 
-      const parsePrimary = (d: number): FormulaValue => {
+      const parsePrimary = (d: number, preserveEmpty = false): FormulaValue => {
         if (d > MAX_FORMULA_DEPTH) throw new Error("#ERROR!");
         const tok = tokens[pos];
         if (!tok) throw new Error("#ERROR!");
@@ -572,7 +623,7 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
         }
         if (tok.type === "op" && tok.value === "(") {
           pos += 1;
-          const val = parseComparison(d + 1);
+          const val = parseComparison(d + 1, preserveEmpty);
           if (tokens[pos]?.type !== "op" || tokens[pos].value !== ")") throw new Error("#ERROR!");
           pos += 1;
           return val;
@@ -589,7 +640,7 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
           const value = resolveCell(sheetRef, parsed.canonical, d + 1);
           lastExact = exactCache.get(`${sheetRef.id}!${parsed.canonical}`) ?? null;
           computedWithOp = false;
-          return value === null ? 0 : value;
+          return value === null ? (preserveEmpty ? null : 0) : value;
         }
         if (tok.type === "ident") {
           const upper = tok.value.toUpperCase();
@@ -613,7 +664,7 @@ export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): vo
             const value = resolveCell(targetSheet, parsed.canonical, d + 1);
             lastExact = exactCache.get(`${targetSheet.id}!${parsed.canonical}`) ?? null;
             computedWithOp = false;
-            return value === null ? 0 : value;
+            return value === null ? (preserveEmpty ? null : 0) : value;
           }
           throw new Error("#NAME?");
         }
@@ -1669,7 +1720,11 @@ export function buildXlsxBytesFromState(wb: SpreadsheetArtifactState): Uint8Arra
         }
         if (typeof val === "boolean") return `<c r="${ref}" t="b">${fTag}<v>${val ? 1 : 0}</v></c>`;
         if (val === null || val === undefined) return fTag ? `<c r="${ref}">${fTag}</c>` : "";
-        if (fTag) return `<c r="${ref}" t="str">${fTag}<v>${escapeXmlText(String(val))}</v></c>`;
+        if (fTag) {
+          const strVal = String(val);
+          const cellType = OOXML_ERROR_VALUES.has(strVal) ? "e" : "str";
+          return `<c r="${ref}" t="${cellType}">${fTag}<v>${escapeXmlText(strVal)}</v></c>`;
+        }
         const strVal = String(val);
         return `<c r="${ref}" t="inlineStr"><is>${openTTag(strVal)}${escapeXmlText(strVal)}</t></is></c>`;
       }).join("");

@@ -224,6 +224,10 @@
   box-shadow: var(--codex-shadow-viewer-surface);
   backdrop-filter: blur(24px);
 }
+/* webview.asar v26.1218.51550: 182679.127b0c668f.js@1601541 -> 900f986371e1.css@43535 .controlSurface-VUAmap:where([data-theme=dark]). */
+:where([data-theme="dark"]) .mc-editor-breadcrumb-capsule {
+  box-shadow: 0 0 0 var(--hairline-width) var(--codex-border-default), var(--codex-shadow-xl-spread);
+}
 .mc-editor-breadcrumb-content { display: flex; align-items: center; min-width: 0; overflow: hidden; padding-inline: 8px 4px; }
 .mc-editor-breadcrumbs ol {
   margin: 0;

@@ -192,7 +192,7 @@ export class VisualizationFrameController {
     displayMode: "inline", hovering: false, touch: false, fullscreenHeight: null };
 
   constructor(private options: VisualizationFrameOptions,
-    readonly sandboxId = `codex-inline-visualization-${visualizationScopeHash(crypto.randomUUID())}`,
+    readonly sandboxId = `visualization-${visualizationScopeHash(crypto.randomUUID())}`,
     cachedHeight?: { fragment: string; height: number; width: number | null }) {
     this.container.className = "mc-visualization-document";
     this.container.setAttribute("role", "group");
@@ -890,7 +890,7 @@ export class VisualizationFrameController {
     }
   }
   private retryId(sandboxId: string) {
-    return `codex-inline-visualization-${visualizationScopeHash(`${sandboxId}:retry`)}`;
+    return `visualization-${visualizationScopeHash(`${sandboxId}:retry`)}`;
   }
   private releaseIdentity(desktop: VisualizationDesktopService, id: string) {
     return desktop.release(id).catch(error => this.options.diagnostic("visualization_sandbox.release_failed", error));

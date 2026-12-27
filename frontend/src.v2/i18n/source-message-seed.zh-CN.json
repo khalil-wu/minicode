@@ -1478,5 +1478,8 @@
   "composer.persistentWorking.elapsed": "处理中 {time}",
   "composer.placeholder.persistentSleeping": "发送消息以唤醒 {productName}",
   "settings.dataControls.archivedChats.noMatches": "未找到匹配的归档聊天",
+  "settings.dataControls.archivedChats.deleteAllSuccess": "已删除 {count, plural, one {# 条已归档的聊天} other {# 条已归档的聊天}}",
+  "settings.dataControls.archivedChats.deleteFailureCount": "已删除 {deleted, number} 个聊天，共 {total, plural, one {# 个} other {# 个}}",
+  "settings.dataControls.archivedChats.untitled": "无标题聊天",
   "skills.appsPage.marketplace.pluginCount": "{count, plural, one {# 个插件} other {# 个插件}}"
 }

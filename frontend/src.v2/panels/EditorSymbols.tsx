@@ -12,6 +12,7 @@ import { isDependencyIndexPath } from "./workspaceModelIndex";
 import { documentSymbols } from "./editorNativeServices";
 import { editorLanguageServerFamily, isEditorLanguageServerSupported, requestWorkspaceSymbols } from "./editorLanguageClient";
 import { useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { SymbolKindIcon } from "./EditorBreadcrumbs";
 
 interface SymbolRow {
@@ -49,6 +50,7 @@ export function EditorSymbols({ monaco, workspaceRoot, path, project, sourceFile
   const [workspaceError, setWorkspaceError] = useState<unknown>(null);
   const [selected, setSelected] = useState(0);
   const dialog = useFocusTrap(true);
+  useWorkbenchFocusGuard(true);
   const search = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
   useEffect(() => {

@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "../i18n";
 import { useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { encodingPickItems, type EditorEncodingAction, type EditorEncodingId } from "../lib/editor-encoding";
 import "../overlays/QuickOpen.css";
 import "../overlays/UnifiedSearchDialog.css";
@@ -30,6 +31,7 @@ export function EditorEncodingPicker({ currentEncoding, readOnly, onPick, onClos
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const dialogRef = useFocusTrap(true, inputRef);
+  useWorkbenchFocusGuard(true);
   const listId = useId();
   const catalog = useMemo(() => encodingPickItems(action ?? "save", currentEncoding), [action, currentEncoding]);
   const options = useMemo(() => action ? catalog.items : [

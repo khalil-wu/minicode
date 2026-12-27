@@ -837,4 +837,179 @@ describe("artifact-session-client rollback and whitespace parity", () => {
     expect(pic?.kind).toBe("image");
     expect(pic?.border).toEqual({ style: "solid", color: "#334455", width: 2 });
   });
+
+  it("matches host Batch 15 parity: lazy IF, XFD column cap, empty-cell equality, and OOXML t=\"e\" cells", async () => {
+    expect(parseCellRef("XFD1")).toEqual({ col: 16383, row: 0, canonical: "XFD1" });
+    expect(parseCellRef("$XFD$1048576")).toEqual({ col: 16383, row: 1048575, canonical: "XFD1048576" });
+    expect(parseCellRef("xfd1")).toEqual({ col: 16383, row: 0, canonical: "XFD1" });
+    expect(parseCellRef("XFE1")).toBeNull();
+    expect(parseCellRef("$XFE$1")).toBeNull();
+    expect(parseCellRef("ZZZ1")).toBeNull();
+
+    const wb: SpreadsheetArtifactState = {
+      activeSheetId: "sheet-1",
+      sheets: [
+        {
+          id: "sheet-1",
+          name: "Batch15",
+          cells: {
+            A1: { value: 0, formula: null, computed: 0, style: null },
+            A2: { value: "", formula: null, computed: "", style: null },
+            A3: { value: null, formula: "=Z99", computed: null, style: null },
+            A4: { value: null, formula: "=1/0", computed: null, style: null },
+            A5: { value: null, formula: "=A6", computed: null, style: null },
+            A6: { value: null, formula: "=A5", computed: null, style: null },
+            A7: { value: "#N/A", formula: null, computed: "#N/A", style: null },
+            A8: { value: "#NUM!", formula: null, computed: "#NUM!", style: null },
+            A9: { value: "#NULL!", formula: null, computed: "#NULL!", style: null },
+            A10: { value: null, formula: "=A7", computed: null, style: null },
+            A11: { value: null, formula: "=A8", computed: null, style: null },
+            A12: { value: null, formula: "=A9", computed: null, style: null },
+            A13: { value: null, formula: "=NoSuchSheet!A1", computed: null, style: null },
+            A14: { value: null, formula: "=XFE1", computed: null, style: null },
+            A15: { value: null, formula: "=Sheet2!XFE1", computed: null, style: null },
+            A16: { value: null, formula: "=A7+1", computed: null, style: null },
+            A17: { value: null, formula: "=SUM(A8,1)", computed: null, style: null },
+            A18: { value: null, formula: "=A9>0", computed: null, style: null },
+            // Lazy IF (including nested IF, untaken error/cycle cells, long int preservation, syntax errors)
+            B1: { value: null, formula: "=IF(1=2,1/0,5)", computed: null, style: null },
+            B2: { value: null, formula: "=IF(1=1,5,1/0)", computed: null, style: null },
+            B3: { value: null, formula: "=IF(1=2,IF(1=1,1/0,2),IF(1=2,3/0,9))", computed: null, style: null },
+            B4: { value: null, formula: "=IF(1=1,IF(1=2,1/0,7),1/0)", computed: null, style: null },
+            B5: { value: null, formula: "=IF(1=2,A4,5)", computed: null, style: null },
+            B6: { value: null, formula: "=IF(1=2,A5,5)", computed: null, style: null },
+            B7: { value: null, formula: "=IF(1=2,1/0)", computed: null, style: null },
+            B8: { value: null, formula: '=IF(1=1,5,"a,b)c")', computed: null, style: null },
+            B9: { value: null, formula: "=IF(1=1,1/0,5)", computed: null, style: null },
+            B10: { value: null, formula: "=IF(1=1,9007199254740993,1/0)", computed: null, style: null },
+            B11: { value: null, formula: "=IF(1=1,5,1/0,99)", computed: null, style: null },
+            B12: { value: null, formula: "=IF(1=2,1/0", computed: null, style: null },
+            // Uncoerced empty-cell equality vs standalone coercion
+            C1: { value: null, formula: '=Z99=""', computed: null, style: null },
+            C2: { value: null, formula: "=Z99=0", computed: null, style: null },
+            C3: { value: null, formula: '=Z99<>""', computed: null, style: null },
+            C4: { value: null, formula: "=Z99<>0", computed: null, style: null },
+            C5: { value: null, formula: '=""=Z99', computed: null, style: null },
+            C6: { value: null, formula: "=0=Z99", computed: null, style: null },
+            C7: { value: null, formula: "=Z98=Z99", computed: null, style: null },
+            C8: { value: null, formula: '=Z99="0"', computed: null, style: null },
+            C9: { value: null, formula: '=Z99="a"', computed: null, style: null },
+            C10: { value: null, formula: '=(Z99)=""', computed: null, style: null },
+            C11: { value: null, formula: '=IF(Z99="","empty","full")', computed: null, style: null },
+            C12: { value: null, formula: '=IF(Z99=0,"zero","nonzero")', computed: null, style: null },
+            C13: { value: null, formula: '=IF(Z99<>"","full","empty")', computed: null, style: null },
+            C14: { value: null, formula: "=Z99", computed: null, style: null },
+            C15: { value: null, formula: '=Z99+0=""', computed: null, style: null },
+            C16: { value: null, formula: '=A1=""', computed: null, style: null },
+            C17: { value: null, formula: "=A2=0", computed: null, style: null },
+            C18: { value: null, formula: '=A3=""', computed: null, style: null },
+            C19: { value: null, formula: "=A3=0", computed: null, style: null },
+            C20: { value: null, formula: '=Sheet2!Z99=""', computed: null, style: null },
+            C21: { value: null, formula: "=Sheet2!Z99", computed: null, style: null },
+            XFD1: { value: 777, formula: null, computed: 777, style: null },
+            XFE1: { value: 999, formula: null, computed: 999, style: null },
+          },
+        },
+        {
+          id: "sheet-2",
+          name: "Sheet2",
+          cells: {},
+        },
+      ],
+    };
+
+    evaluateWorkbookFormulas(wb);
+    const cells = wb.sheets[0].cells;
+    expect(cells.A4.computed).toBe("#DIV/0!");
+    expect(cells.A5.computed).toBe("#CYCLE!");
+    expect(cells.A10.computed).toBe("#N/A");
+    expect(cells.A11.computed).toBe("#NUM!");
+    expect(cells.A12.computed).toBe("#NULL!");
+    expect(cells.A13.computed).toBe("#REF!");
+    expect(cells.A14.computed).toBe("#NAME?");
+    expect(cells.A15.computed).toBe("#REF!");
+    expect(cells.A16.computed).toBe("#N/A");
+    expect(cells.A17.computed).toBe("#NUM!");
+    expect(cells.A18.computed).toBe("#NULL!");
+
+    expect(cells.B1.computed).toBe(5);
+    expect(cells.B2.computed).toBe(5);
+    expect(cells.B3.computed).toBe(9);
+    expect(cells.B4.computed).toBe(7);
+    expect(cells.B5.computed).toBe(5);
+    expect(cells.B6.computed).toBe(5);
+    expect(cells.B7.computed).toBe(false);
+    expect(cells.B8.computed).toBe(5);
+    expect(cells.B9.computed).toBe("#DIV/0!");
+    expect(cells.B10.computed).toBe(9007199254740992);
+    expect(cells.B10.computedNumericText).toBe("9007199254740993");
+    expect(cells.B11.computed).toBe("#ERROR!");
+    expect(cells.B12.computed).toBe("#ERROR!");
+
+    expect(cells.C1.computed).toBe(true);
+    expect(cells.C2.computed).toBe(true);
+    expect(cells.C3.computed).toBe(false);
+    expect(cells.C4.computed).toBe(false);
+    expect(cells.C5.computed).toBe(true);
+    expect(cells.C6.computed).toBe(true);
+    expect(cells.C7.computed).toBe(true);
+    expect(cells.C8.computed).toBe(false);
+    expect(cells.C9.computed).toBe(false);
+    expect(cells.C10.computed).toBe(true);
+    expect(cells.C11.computed).toBe("empty");
+    expect(cells.C12.computed).toBe("zero");
+    expect(cells.C13.computed).toBe("empty");
+    expect(cells.C14.computed).toBe(0);
+    expect(cells.C15.computed).toBe(false);
+    expect(cells.C16.computed).toBe(false);
+    expect(cells.C17.computed).toBe(false);
+    expect(cells.C18.computed).toBe(false);
+    expect(cells.C19.computed).toBe(true);
+    expect(cells.C20.computed).toBe(true);
+    expect(cells.C21.computed).toBe(0);
+
+    const xlsxBytes = buildXlsxBytesFromState(wb);
+    const sheetXml = new TextDecoder("utf-8").decode(readStoredZip(xlsxBytes).get("xl/worksheets/sheet1.xml")!);
+    expect(sheetXml).toContain('<c r="A4" t="e"><f>1/0</f><v>#DIV/0!</v></c>');
+    expect(sheetXml).toContain('<c r="A10" t="e"><f>A7</f><v>#N/A</v></c>');
+    expect(sheetXml).toContain('<c r="A11" t="e"><f>A8</f><v>#NUM!</v></c>');
+    expect(sheetXml).toContain('<c r="A12" t="e"><f>A9</f><v>#NULL!</v></c>');
+    expect(sheetXml).toContain('<c r="A13" t="e"><f>NoSuchSheet!A1</f><v>#REF!</v></c>');
+    expect(sheetXml).toContain('<c r="A14" t="e"><f>XFE1</f><v>#NAME?</v></c>');
+    expect(sheetXml).toContain('<c r="A5" t="str"><f>A6</f><v>#CYCLE!</v></c>');
+    expect(sheetXml).toContain('<c r="XFD1"><v>777</v></c>');
+    expect(sheetXml).not.toContain('r="XFE1"');
+
+    // Static literal error cell stays inlineStr (not coerced to t="e" without an explicit error type flag)
+    expect(sheetXml).toContain('<c r="A7" t="inlineStr"><is><t>#N/A</t></is></c>');
+
+    // Import XLSX with t="e" and out-of-bounds XFE1 / ZZZ1
+    const encoder = new TextEncoder();
+    const rawZip = writeStoredZip(new Map([
+      ["xl/workbook.xml", encoder.encode('<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>')],
+      ["xl/_rels/workbook.xml.rels", encoder.encode('<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')],
+      ["xl/worksheets/sheet1.xml", encoder.encode('<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1">' +
+        '<c r="A1" t="e"><v>#N/A</v></c>' +
+        '<c r="A2" t="e"><v>#NUM!</v></c>' +
+        '<c r="A3" t="e"><v>#NULL!</v></c>' +
+        '<c r="B1"><f>A1+1</f><v>#N/A</v></c>' +
+        '<c r="B2"><f>SUM(A2,1)</f><v>#NUM!</v></c>' +
+        '<c r="B3"><f>A3&gt;0</f><v>#NULL!</v></c>' +
+        '<c r="XFD1"><v>42</v></c>' +
+        '<c r="XFE1"><v>99</v></c>' +
+        '<c r="ZZZ1"><v>100</v></c>' +
+      '</row></sheetData></worksheet>')],
+    ]));
+    const parsed = await parseXlsxBytesToState(rawZip);
+    const pCells = parsed.sheets[0].cells;
+    expect(pCells.A1?.value).toBe("#N/A");
+    expect(pCells.A2?.value).toBe("#NUM!");
+    expect(pCells.A3?.value).toBe("#NULL!");
+    expect(pCells.B1?.computed).toBe("#N/A");
+    expect(pCells.B2?.computed).toBe("#NUM!");
+    expect(pCells.B3?.computed).toBe("#NULL!");
+    expect(pCells.XFD1?.value).toBe(42);
+    expect(pCells.XFE1).toBeUndefined();
+    expect(pCells.ZZZ1).toBeUndefined();
+  });
 });

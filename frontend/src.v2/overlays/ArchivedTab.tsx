@@ -134,6 +134,7 @@ export const ArchivedTab = ({ toolbarHost, active = true }: { toolbarHost?: HTML
     } catch (reason) { pushToast(t("恢复任务失败：{v0}", { v0: reason instanceof Error ? reason.message : String(reason) }), "error"); }
     finally { setRestoringIds(current => { const next = { ...current }; delete next[conversation.id]; return next; }); }
   };
+  const untitledLabel = formatMessage({ id: "settings.dataControls.archivedChats.untitled", defaultMessage: "Untitled chat" });
   const deleteConversations = async (items: ConversationMeta[], kind: "single" | "project" | "all", targetProject?: string) => {
     if (!activeRef.current) return;
     const epoch = ++deleteEpochRef.current;
@@ -200,10 +201,14 @@ export const ArchivedTab = ({ toolbarHost, active = true }: { toolbarHost?: HTML
         if (!deleted || isStale()) {
           if (kind !== "single" && !isStale() && deletedCount > 0) {
             pushToast(
-              locale === "en-US"
-                ? `Deleted ${deletedCount} of ${items.length} archived chats.`
-                : `已删除 ${deletedCount} / ${items.length} 个已归档聊天。`,
-              "warning",
+              formatMessage(
+                {
+                  id: "settings.dataControls.archivedChats.deleteFailureCount",
+                  defaultMessage: "Deleted {deleted, number} of {total, plural, one {# chat} other {# chats}}",
+                },
+                { deleted: deletedCount, total: items.length },
+              ),
+              "error",
             );
           }
           return;
@@ -211,9 +216,13 @@ export const ArchivedTab = ({ toolbarHost, active = true }: { toolbarHost?: HTML
       }
       if (kind !== "single" && !isStale() && deletedCount > 0) {
         pushToast(
-          locale === "en-US"
-            ? `Deleted ${deletedCount} archived ${deletedCount === 1 ? "chat" : "chats"}.`
-            : `已删除 ${deletedCount} 个已归档聊天。`,
+          formatMessage(
+            {
+              id: "settings.dataControls.archivedChats.deleteAllSuccess",
+              defaultMessage: "Deleted {count, plural, one {# archived chat} other {# archived chats}}",
+            },
+            { count: deletedCount },
+          ),
           "success",
         );
       }
@@ -284,13 +293,16 @@ export const ArchivedTab = ({ toolbarHost, active = true }: { toolbarHost?: HTML
     </div>}
     <div className="settings-archive-groups">{[...groups].map(([root, entries]) => <section className="settings-group" aria-label={projectName(root)} key={root}>
       {project === null && <div className="settings-group-title settings-archive-project-heading"><Folder size={16} aria-hidden="true" /><h3 title={root}>{projectName(root)}</h3><span>{t("{count} 个聊天", { count: entries.length })}</span><button type="button" className="settings-icon-button settings-archive-icon-action" aria-label={t("项目操作")} aria-haspopup="menu" aria-expanded={menu?.kind === "project" && menu.project === root} disabled={busy} onClick={event => setMenu({ kind: "project", project: root, anchor: event.currentTarget })}><MoreHorizontal size={16} /></button></div>}
-      <div className="settings-card settings-archive-project-chats">{entries.map(conversation => <div className="settings-row" key={conversation.id}>
-        <div className="settings-row-copy"><button type="button" className="settings-archive-open-button" aria-label={locale === "en-US" ? `Preview archived chat: ${conversation.title || t("未命名任务")}` : `预览已归档聊天：${conversation.title || t("未命名任务")}`} onClick={() => void openArchivedConversationPreview(conversation)}><span className="settings-row-title settings-archive-title">{conversation.title || t("未命名任务")}</span></button><time className="settings-row-description settings-archive-date" dateTime={conversation.updatedAt}>{t("{date}，{time}", { date: new Date(conversation.updatedAt).toLocaleDateString(locale, { year: "numeric", month: "short", day: "numeric" }), time: new Date(conversation.updatedAt).toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" }) })}{project !== null && root ? ` • ${projectName(root)}` : ""}</time></div>
+      <div className="settings-card settings-archive-project-chats">{entries.map(conversation => {
+        const displayTitle = conversation.title || untitledLabel;
+        return <div className="settings-row" key={conversation.id}>
+        <div className="settings-row-copy"><button type="button" className="settings-archive-open-button" aria-label={locale === "en-US" ? `Preview archived chat: ${displayTitle}` : `预览已归档聊天：${displayTitle}`} onClick={() => void openArchivedConversationPreview(conversation)}><span className="settings-row-title settings-archive-title">{displayTitle}</span></button><time className="settings-row-description settings-archive-date" dateTime={conversation.updatedAt}>{t("{date}，{time}", { date: new Date(conversation.updatedAt).toLocaleDateString(locale, { year: "numeric", month: "short", day: "numeric" }), time: new Date(conversation.updatedAt).toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" }) })}{project !== null && root ? ` • ${projectName(root)}` : ""}</time></div>
         <div className="settings-row-control">
-          <button type="button" className="settings-action-button" aria-label={t("恢复 {v0}", { v0: conversation.title || t("未命名任务") })} disabled={busy} onClick={() => void restoreConversation(conversation)}>{restoringIds[conversation.id] ? t("正在取消聊天归档…") : t("取消归档")}</button>
-          <button type="button" className="settings-action-button settings-archive-delete-button" data-danger="true" aria-label={t("删除 {v0}", { v0: conversation.title || t("未命名任务") })} disabled={busy} onClick={() => void deleteConversations([conversation], "single")}>{t("删除")}</button>
+          <button type="button" className="settings-action-button" aria-label={t("恢复 {v0}", { v0: displayTitle })} disabled={busy} onClick={() => void restoreConversation(conversation)}>{restoringIds[conversation.id] ? t("正在取消聊天归档…") : t("取消归档")}</button>
+          <button type="button" className="settings-action-button settings-archive-delete-button" data-danger="true" aria-label={t("删除 {v0}", { v0: displayTitle })} disabled={busy} onClick={() => void deleteConversations([conversation], "single")}>{t("删除")}</button>
         </div>
-      </div>)}</div>
+      </div>;
+      })}</div>
     </section>)}</div>
     <div className="settings-archive-search-status">
       {(bodySearch.loading || directory.loading) && !directory.error && !bodySearch.error && <p role="status">{t("正在搜索…")}</p>}
