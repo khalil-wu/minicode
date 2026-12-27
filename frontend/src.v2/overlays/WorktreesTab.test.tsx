@@ -12,7 +12,7 @@ vi.mock("../protocol/api", async load => ({ ...await load<typeof import("../prot
 const preferences = { default_creation_preference: "ask", confirm_before_delete: true, worktree_root: "", default_worktree_root: "C:/worktrees", auto_cleanup_enabled: true, keep_count: 15, upstream_refresh_mode: "never" };
 const response = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 const snapshot = (url: URL) => response(url.pathname.endsWith("/managed") ? { worktrees: [] } : url.pathname.endsWith("/repositories") ? { repositories: [] } : preferences);
-const toggle = () => screen.getByRole("switch", { name: "创建工作树前始终获取上游更新" });
+const toggle = () => screen.getByRole("switch", { name: "创建工作树前获取远程更新" });
 afterEach(() => { cleanup(); mocks.fetch.mockReset(); vi.restoreAllMocks(); });
 
 const ready = () => waitFor(() => expect(screen.getByRole("button", { name: "刷新" })).toHaveProperty("disabled", false));
@@ -189,6 +189,9 @@ it("labels retain count cleanly, saves keep_count updates, and shows snapshot sc
   });
   try {
     const view = render(<WorktreesTab />); await ready();
+    expect(screen.getByText("创建工作树前获取远程更新")).toBeTruthy();
+    expect(screen.getByText("创建工作树前，检查远程仓库是否有更新的提交")).toBeTruthy();
+    expect(screen.getByText("尚无工作树")).toBeTruthy();
     expect(screen.getByText("先保存一份恢复快照")).toBeTruthy();
     expect(screen.getByText("关联到现有聊天的工作树会计入此上限，但 MiniCode 会保留它们。超过上限时，MiniCode 会移除可以安全归档的最旧工作树。")).toBeTruthy();
 
@@ -210,6 +213,9 @@ it("labels retain count cleanly, saves keep_count updates, and shows snapshot sc
     await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
 
     view.rerender(<LanguageProvider locale="en-US"><WorktreesTab /></LanguageProvider>);
+    expect(screen.getByText("Fetch before creating worktrees")).toBeTruthy();
+    expect(screen.getByText("Check the remote for newer commits before creating a worktree")).toBeTruthy();
+    expect(await screen.findByText("No worktrees yet")).toBeTruthy();
     expect(screen.getByText("Saves a recovery snapshot first")).toBeTruthy();
     expect(screen.getByRole("button", { name: "About recovery snapshots" })).toBeTruthy();
     expect(screen.getByRole("spinbutton", { name: "Number of worktrees to keep" })).toBeTruthy();

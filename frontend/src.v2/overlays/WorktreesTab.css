@@ -18,12 +18,12 @@
 .settings-worktrees-empty {
   display: flex;
   align-items: center;
-  justify-content: center;
-  min-height: 64px;
-  padding: 0 16px;
-  font-size: var(--text-xs);
-  line-height: 16px;
-  text-align: center;
+  justify-content: flex-start;
+  min-height: 44px;
+  padding: 12px 16px;
+  font-size: var(--text-chrome);
+  line-height: calc(1.25 / .875);
+  text-align: start;
 }
 
 .settings-worktrees-groups {
@@ -232,7 +232,7 @@
 
 .settings-worktrees-content .settings-row input[type="number"] {
   box-sizing: border-box;
-  width: 72px;
+  width: 96px;
   height: 32px;
   min-height: 32px;
   padding: 0 8px;

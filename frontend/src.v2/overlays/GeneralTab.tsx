@@ -421,7 +421,13 @@ const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean
       </SettingsRow>}
       <SettingsRow title={formatMessage({ id: "settings.general.confirmBeforeClose.label" })} description={confirmCloseFailed
         ? <span className="settings-inline-error" role="alert">{formatMessage({ id: "settings.general.confirmBeforeClose.error" })}</span>
-        : formatMessage({ id: preferences.confirmBeforeClose === "keyboardOnly" ? "settings.general.confirmBeforeClose.shortcutDescription" : "settings.general.confirmBeforeClose.description" })}>
+        : formatMessage({
+            id: preferences.confirmBeforeClose === "keyboardOnly"
+              ? "settings.general.confirmBeforeClose.shortcutDescription"
+              : desktop()!.platformInfo.platform === "win32"
+                ? "settings.general.confirmBeforeClose.description"
+                : "settings.general.confirmBeforeClose.nonWindowsDescription",
+          })}>
         <SelectMenu ariaLabel={formatMessage({ id: "settings.general.confirmBeforeClose.label" })} className="settings-select settings-select-regular" align="end" disabled={!active || confirmClosePending} value={preferences.confirmBeforeClose} onValueChange={async (value) => {
           if (confirmClosePending) return;
           setConfirmCloseFailed(false);

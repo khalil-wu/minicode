@@ -290,6 +290,7 @@ it("scopes hook load warnings and errors into source rows, collapsible detail ba
   fireEvent.click(refresh());
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(await screen.findByText("未找到钩子")).toBeTruthy();
+  expect(screen.getByText("已配置的钩子将显示在此处")).toBeTruthy();
 });
 
 it("clears stale host snapshot on host switch, blocks cross-host late writes, and passes hostId when opening hook config", async () => {

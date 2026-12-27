@@ -318,7 +318,7 @@ export function HooksTab({ active = true, toolbarHost }: { active?: boolean; too
     {!toolbarHost && reload}
     {!dialogOpen && errorMessage}
     {!snapshot && !error && <p className="settings-page-note" role="status">{t("正在加载钩子…")}</p>}
-    {snapshot && sources.size === 0 && <div className="settings-card"><div className="settings-row settings-row-compact"><div className="settings-row-copy"><div className="settings-row-title">{t("未找到钩子")}</div><div className="settings-row-description">{t("已配置的钩子将显示在这里。")}</div></div></div></div>}
+    {snapshot && sources.size === 0 && <div className="settings-card"><div className="settings-row settings-row-compact"><div className="settings-row-copy"><div className="settings-row-title">{t("未找到钩子")}</div><div className="settings-row-description">{formatMessage({ id: "settings.hooks.emptyHooks.description" })}</div></div></div></div>}
     <div className="settings-hooks-sources">{sourceGroups.filter(group => group.entries.length > 0).map(group => <section className="settings-group" key={group.label}><h3 className="settings-group-title">{group.label}</h3><div className="settings-card">{group.entries.map(entry => {
       const reviewCount = entry.hooks.filter(hookNeedsTrust).length;
       const issueCount = entry.warnings.length + entry.errors.length;
