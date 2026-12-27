@@ -85,8 +85,9 @@ describe("ConnectorsTab MCP lifecycle states", () => {
     cleanup();
   });
 
-  it("uses the reported authentication capability and readonly configuration in the server rows", () => {
+  it("uses the reported authentication capability and readonly configuration in the server rows", async () => {
     render(<ConnectorsTab />);
+    await act(async () => {});
     expect(screen.queryByText("Authentication required")).toBeNull();
     expect(screen.getByRole("button", { name: "登录 needs-login" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "登录 down" })).toBeNull();
@@ -98,8 +99,9 @@ describe("ConnectorsTab MCP lifecycle states", () => {
     expect(useAppStore.getState().mcpServers.find(server => server.name === "down")?.lastError).toBe("connection refused");
   });
 
-  it("shows configured MCP services without a static marketplace", () => {
+  it("shows configured MCP services without a static marketplace", async () => {
     render(<ConnectorsTab />);
+    await act(async () => {});
 
     expect(screen.getByRole("region", { name: "MCP 服务" })).toBeTruthy();
     expect(screen.queryByRole("textbox", { name: "服务名称" })).toBeNull();
@@ -107,7 +109,7 @@ describe("ConnectorsTab MCP lifecycle states", () => {
     expect(screen.queryByText(/^市场/)).toBeNull();
   });
 
-  it("groups the backend's actual plugin identities with authentication-only controls", () => {
+  it("groups the backend's actual plugin identities with authentication-only controls", async () => {
     const event = normalizeInboundServerEvent({ type: "mcp_status", servers: [
       { name: "node_repl", status: "connected", source: "user", plugin_id: null, plugin_server_name: null },
       { name: "plugin:review@local:code-review", status: "error", source: "plugin:review@local",
@@ -117,6 +119,7 @@ describe("ConnectorsTab MCP lifecycle states", () => {
     expect(event).toBeTruthy();
     expect(handlePeripheralEvent(event!)).toBe(true);
     render(<ConnectorsTab />);
+    await act(async () => {});
     const servers = screen.getByRole("region", { name: "MCP 服务" });
     const plugins = screen.getByRole("region", { name: "来自插件" });
     expect(within(servers).getByText("node_repl")).toBeTruthy();
@@ -155,8 +158,9 @@ describe("ConnectorsTab MCP lifecycle states", () => {
     expect(pushToastMock).toHaveBeenCalledTimes(1);
   });
 
-  it("does not show an app data action in the browser without a native consumer", () => {
+  it("does not show an app data action in the browser without a native consumer", async () => {
     render(<ConnectorsTab />);
+    await act(async () => {});
     expect(screen.queryByRole("button", { name: "清除所有应用数据" })).toBeNull();
   });
 
@@ -207,10 +211,11 @@ describe("ConnectorsTab MCP lifecycle states", () => {
     expect(screen.getByRole("textbox", { name: "服务名称" })).toHaveProperty("value", "");
   });
 
-  it("opens an independent editor on the parent request and returns without losing its draft", () => {
+  it("opens an independent editor on the parent request and returns without losing its draft", async () => {
     const onEditorChange = vi.fn();
     useAppStore.setState({ mcpServers: [{ name: "docs", status: "offline" }] });
     const { rerender } = render(<ConnectorsTab editorRequest={0} search="docs" onEditorChange={onEditorChange} />);
+    await act(async () => {});
     expect(screen.queryByRole("button", { name: "添加服务" })).toBeNull();
     expect(screen.queryByRole("textbox", { name: "搜索 MCP 服务器" })).toBeNull();
     rerender(<ConnectorsTab editorRequest={1} search="docs" onEditorChange={onEditorChange} />);
@@ -395,10 +400,11 @@ describe("ConnectorsTab MCP lifecycle states", () => {
     expect(pushToastMock.mock.calls.some(([, tone]) => tone === "success")).toBe(false);
   });
 
-  it("does not reopen or notify on unrelated parent renders and preserves the hidden editor draft", () => {
+  it("does not reopen or notify on unrelated parent renders and preserves the hidden editor draft", async () => {
     useAppStore.setState({ mcpServers: [] });
     const changes = vi.fn();
     const { rerender } = render(<div><ConnectorsTab search="" editorRequest={0} onEditorChange={open => changes(open)} /></div>);
+    await act(async () => {});
     expect(screen.queryByRole("textbox", { name: "服务名称" })).toBeNull();
     rerender(<div><ConnectorsTab search="changed" editorRequest={0} onEditorChange={open => changes(open)} /></div>);
     expect(changes.mock.calls).toEqual([[false]]);
@@ -503,9 +509,10 @@ describe("ConnectorsTab MCP lifecycle states", () => {
     }), "mcp.update", { timeoutMs: 300_000 }));
   });
 
-  it("retains each transport draft while switching segments", () => {
+  it("retains each transport draft while switching segments", async () => {
     useAppStore.setState({ mcpServers: [] });
     render(<ConnectorsTab />);
+    await act(async () => {});
     fireEvent.click(screen.getByRole("button", { name: "添加服务" }));
     fireEvent.change(screen.getByRole("textbox", { name: "启动命令" }), { target: { value: "node" } });
     fireEvent.change(screen.getByRole("textbox", { name: "命令参数 1" }), { target: { value: "server.js" } });
@@ -522,9 +529,10 @@ describe("ConnectorsTab MCP lifecycle states", () => {
     expect(screen.getByRole("textbox", { name: "Bearer 令牌环境变量" })).toHaveProperty("value", "MCP_TOKEN");
   });
 
-  it("keeps separate new and existing server drafts when returning to the list", () => {
+  it("keeps separate new and existing server drafts when returning to the list", async () => {
     useAppStore.setState({ mcpServers: [{ name: "docs", status: "offline", transport: "stdio", command: "node", editable: true }] });
     render(<ConnectorsTab />);
+    await act(async () => {});
     fireEvent.click(screen.getByRole("button", { name: "添加服务" }));
     fireEvent.change(screen.getByRole("textbox", { name: "服务名称" }), { target: { value: "new-draft" } });
     fireEvent.click(screen.getByRole("button", { name: "返回" }));
@@ -538,11 +546,12 @@ describe("ConnectorsTab MCP lifecycle states", () => {
     expect(screen.getByRole("textbox", { name: "启动命令" })).toHaveProperty("value", "uvx");
   });
 
-  it("disables Save for original values and restores the same baseline with its workspace draft", () => {
+  it("disables Save for original values and restores the same baseline with its workspace draft", async () => {
     useAppStore.setState({ conversationId: "A", workingDirectory: "C:/A", mcpServers: [
       { name: "docs", status: "offline", command: "node", transport: "stdio", args: ["two words"], editable: true },
     ] });
     render(<ConnectorsTab />);
+    await act(async () => {});
     fireEvent.click(screen.getByRole("button", { name: "编辑 docs" }));
     expect(screen.getByRole("button", { name: "保存" })).toHaveProperty("disabled", true);
     fireEvent.click(screen.getByRole("button", { name: "保存" }));
@@ -579,7 +588,7 @@ describe("ConnectorsTab MCP lifecycle states", () => {
     }, "mcp.toggle", { timeoutMs: 300_000 }));
   });
 
-  it("uses effective managed disablement to block enablement without adding a settings diagnostics row", () => {
+  it("uses effective managed disablement to block enablement without adding a settings diagnostics row", async () => {
     useAppStore.setState({
       marketplaceConnectors: [],
       mcpServers: [{
@@ -594,6 +603,7 @@ describe("ConnectorsTab MCP lifecycle states", () => {
     });
 
     render(<ConnectorsTab />);
+    await act(async () => {});
 
     const toggle = screen.getByRole("switch", { name: "启用 managed-docs" }) as HTMLButtonElement;
     expect(toggle.title).toBe("Disabled by MiniCode MCP requirements (requirements.toml)");
@@ -671,9 +681,10 @@ describe("ConnectorsTab MCP lifecycle states", () => {
     }), "mcp.add", { timeoutMs: 300_000 }));
   });
 
-  it("allows unchanged original duplicate headers and reports them when the user edits those rows", () => {
+  it("allows unchanged original duplicate headers and reports them when the user edits those rows", async () => {
     useAppStore.setState({ mcpServers: [{ name: "existing", status: "offline", transport: "http", url: "https://mcp.example/old", headers: { "X-ID": "one", "x-id": "two" }, editable: true }] });
     render(<ConnectorsTab />);
+    await act(async () => {});
     fireEvent.click(screen.getByRole("button", { name: "编辑 existing" }));
     fireEvent.change(screen.getByRole("textbox", { name: "服务地址" }), { target: { value: "https://mcp.example/new" } });
     expect(screen.queryByRole("alert")).toBeNull();
@@ -719,13 +730,14 @@ describe("ConnectorsTab MCP lifecycle states", () => {
     expect(screen.getByRole("switch", { name: "启用 second" }).getAttribute("aria-checked")).toBe("false");
   });
 
-  it("uses canonical and display names in search and hides the empty standalone section when plugin rows match", () => {
+  it("uses canonical and display names in search and hides the empty standalone section when plugin rows match", async () => {
     useAppStore.setState({ mcpServers: [
       { name: "plugin:review@local:z", pluginId: "review@local", pluginServerName: "Zulu", status: "offline" },
       { name: "plugin:review@local:a", pluginId: "review@local", pluginServerName: "Alpha", status: "offline" },
       { name: "standalone", status: "offline", editable: true },
     ] });
     const { container, rerender } = render(<ConnectorsTab search="review@local" />);
+    await act(async () => {});
     expect(screen.queryByRole("region", { name: "MCP 服务" })).toBeNull();
     expect(Array.from(container.querySelectorAll(".settings-mcp-list-name"), node => node.textContent)).toEqual(["Alpha", "Zulu"]);
     rerender(<ConnectorsTab search="ALPHA" />);
@@ -770,9 +782,10 @@ describe("ConnectorsTab MCP lifecycle states", () => {
     }), "mcp.add", { timeoutMs: 300_000 }));
   });
 
-  it("adds record rows from the displayed placeholder and returns to it after removing the actual last row", () => {
+  it("adds record rows from the displayed placeholder and returns to it after removing the actual last row", async () => {
     useAppStore.setState({ mcpServers: [] });
     render(<ConnectorsTab />);
+    await act(async () => {});
     fireEvent.click(screen.getByRole("button", { name: "添加服务" }));
     expect(screen.getByRole("button", { name: "删除环境变量" })).toHaveProperty("disabled", true);
     fireEvent.click(screen.getByRole("button", { name: "添加环境变量" }));
@@ -895,11 +908,13 @@ describe("ConnectorsTab MCP owner boundary isolation", () => {
 
     // Same-conversation workspace switch (conv-A: ws-A -> ws-C) must also abort remainder
     receipts.length = 0;
-    useAppStore.setState({
-      mcpServers: [
-        { name: "first", status: "error", phase: "failed", enabled: true },
-        { name: "second", status: "error", phase: "failed", enabled: true },
-      ],
+    act(() => {
+      useAppStore.setState({
+        mcpServers: [
+          { name: "first", status: "error", phase: "failed", enabled: true },
+          { name: "second", status: "error", phase: "failed", enabled: true },
+        ],
+      });
     });
     fireEvent.click(screen.getByRole("button", { name: "重启" }));
     await waitFor(() => expect(sendClientCommandAwaitResult).toHaveBeenCalledTimes(2));
@@ -1050,11 +1065,13 @@ it("suspends idle websocket listeners while hidden and retains the editor draft 
   expect(nativeSandbox.listeners.size).toBe(0);
   expect(screen.queryByRole("textbox", {name: "服务名称"})).toBeNull();
   view.rerender(<ConnectorsTab active editorRequest={1} />);
+  await act(async () => {});
   expect(nativeSandbox.listeners.size).toBe(1);
   fireEvent.change(screen.getByRole("textbox", {name: "服务名称"}), {target: {value: "unsaved-server"}});
   view.rerender(<ConnectorsTab active={false} editorRequest={1} />);
   expect(nativeSandbox.listeners.size).toBe(0);
   view.rerender(<ConnectorsTab active editorRequest={1} />);
+  await act(async () => {});
   expect(screen.getByRole("textbox", {name: "服务名称"})).toHaveProperty("value", "unsaved-server");
   expect(nativeSandbox.listeners.size).toBe(1);
 });
