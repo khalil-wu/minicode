@@ -1963,12 +1963,26 @@ html[data-reduced-motion="true"] :is(.composer-model-menu, .composer-model-menu 
 .queued-message-text {
   flex: 1 1 auto;
   min-width: 0;
-  overflow: hidden;
-  color: var(--text-primary);
-  font-size: var(--text-sm);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  align-self: center;
+  text-align: start;
+  user-select: text;
 }
+
+.queued-message-summary {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  max-height: 1lh;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: var(--codex-chat-font-size, var(--text-base));
+  line-height: 20px;
+}
+
+.queued-message-summary :where(p, blockquote, ul, ol, dl) { margin-block: 0; }
+.queued-message-summary :where(blockquote) { padding-block: 0; padding-inline-start: 0; }
+.queued-message-summary :where(a[href]) { color: var(--codex-link-primary-text); }
+.queued-message-summary :where(a[href]:hover) { color: var(--codex-link-primary-text-hover); }
 
 .queued-message-paused { flex: none; color: var(--text-muted); font-size: var(--text-xs); white-space: nowrap; }
 
@@ -2195,94 +2209,39 @@ html[data-reduced-motion="true"] .composer-dictation-meter i { transition: none;
   color: var(--state-danger);
 }
 
-.queued-message-text-trigger {
-  border: 0;
-  padding: 0;
-  background: transparent;
-  text-align: left;
-  font: inherit;
-  color: inherit;
-  cursor: pointer;
-}
-
-.queued-message-text-trigger:hover {
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
-.queued-message-preview-dialog {
-  width: min(560px, 92vw);
-  max-height: 75vh;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 16px;
-}
-
-.queued-message-preview-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.queued-message-preview-header h3 {
-  margin: 0;
-  font-size: var(--text-base);
-  font-weight: var(--fw-semibold);
-}
-
-.queued-message-preview-body {
-  flex: 1;
-  min-height: 0;
+/* Desktop 26.1218.51550 7132d46ae795.css Popover-Tdjgqb and queued preview content. */
+.queued-message-preview {
+  position: fixed;
+  z-index: var(--z-popover);
+  inset: 0 auto auto 0;
+  max-height: var(--queued-message-preview-available-height);
+  border-radius: var(--radius-xl);
+  background: var(--codex-surface-elevated-secondary);
+  box-shadow: var(--codex-shadow-xl-spread);
   overflow: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
+}
+
+:where([data-theme="dark"]) .queued-message-preview {
+  box-shadow: var(--codex-shadow-xl-spread), inset 0 0 0 var(--hairline-width) var(--codex-border-subtle);
 }
 
 .queued-message-preview-content {
-  margin: 0;
-  padding: 10px 12px;
-  border-radius: var(--radius-md);
-  background: var(--surface-soft);
+  box-sizing: border-box;
+  max-height: min(24rem, var(--queued-message-preview-available-height));
+  padding: 16px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   color: var(--text-primary);
-  font-family: var(--font-ui);
-  font-size: var(--text-sm);
-  line-height: 1.5;
+  font-size: var(--codex-chat-font-size, var(--text-base));
+  text-align: start;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  user-select: text;
 }
 
-.queued-message-preview-attachments {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.queued-message-preview-attachment-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 8px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  font-size: var(--text-xs);
-  color: var(--text-secondary);
-}
-
-.queued-message-preview-attachment-chip img {
-  width: 20px;
-  height: 20px;
-  object-fit: cover;
-  border-radius: 4px;
-}
-
-.queued-message-preview-footer {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
+@media (prefers-reduced-motion: no-preference) {
+  .queued-message-preview { transition: opacity .2s var(--ease-out); }
+  @starting-style { .queued-message-preview { opacity: 0; } }
 }
 
 /* W10UX-07: Tri-state composer drop overlay */
