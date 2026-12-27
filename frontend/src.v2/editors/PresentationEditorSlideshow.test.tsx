@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { useFocusTrap } from "../hooks/useFocusTrap";
 import { PresentationEditorSlideshow } from "./PresentationEditorSlideshow";
 import type { PresentationSlideRecord } from "../desktop/runtime";
 
@@ -280,5 +281,142 @@ describe("PresentationEditorSlideshow IME and Escape handling", () => {
     } finally {
       unmount();
     }
+  });
+
+  it("does not close slideshow on Ctrl/Cmd/Alt+Escape and stops immediate propagation on unmodified Escape", () => {
+    const onClose = vi.fn();
+    const siblingAfter = vi.fn();
+
+    const { unmount } = render(
+      <PresentationEditorSlideshow
+        title="Demo"
+        slides={sampleSlides}
+        currentSlideIndex={0}
+        withNotes={false}
+        fullscreen={false}
+        isEn={true}
+        onStep={vi.fn()}
+        onToggleNotes={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+    window.addEventListener("keydown", siblingAfter);
+
+    try {
+      for (const modifier of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }]) {
+        const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, ...modifier });
+        const stopSpy = vi.spyOn(event, "stopPropagation");
+        const stopImmediateSpy = vi.spyOn(event, "stopImmediatePropagation");
+        window.dispatchEvent(event);
+        expect(event.defaultPrevented).toBe(false);
+        expect(stopSpy).not.toHaveBeenCalled();
+        expect(stopImmediateSpy).not.toHaveBeenCalled();
+      }
+      expect(onClose).not.toHaveBeenCalled();
+      expect(siblingAfter).toHaveBeenCalledTimes(3);
+
+      siblingAfter.mockClear();
+      const plainEscape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+      const stopSpy = vi.spyOn(plainEscape, "stopPropagation");
+      const stopImmediateSpy = vi.spyOn(plainEscape, "stopImmediatePropagation");
+      window.dispatchEvent(plainEscape);
+      expect(plainEscape.defaultPrevented).toBe(true);
+      expect(stopSpy).toHaveBeenCalledTimes(1);
+      expect(stopImmediateSpy).toHaveBeenCalledTimes(1);
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(siblingAfter).not.toHaveBeenCalled();
+    } finally {
+      unmount();
+      window.removeEventListener("keydown", siblingAfter);
+    }
+  });
+
+  it("yields to trap-only external overlays without ARIA roles while staying active inside an enclosing editor trap", () => {
+    const onClose = vi.fn();
+    const onStep = vi.fn();
+
+    function EnclosingEditorTrap({ showSlideshow }: { showSlideshow: boolean }) {
+      const dialogRef = useFocusTrap(true);
+      return (
+        <div ref={dialogRef} tabIndex={-1} data-testid="enclosing-editor-trap">
+          {showSlideshow && (
+            <PresentationEditorSlideshow
+              title="Demo"
+              slides={sampleSlides}
+              currentSlideIndex={0}
+              withNotes={false}
+              fullscreen={false}
+              isEn={true}
+              onStep={onStep}
+              onToggleNotes={vi.fn()}
+              onClose={onClose}
+            />
+          )}
+        </div>
+      );
+    }
+
+    function TrapOnlyOverlay() {
+      const ref = useFocusTrap(true);
+      return (
+        <div ref={ref} tabIndex={-1} data-testid="trap-only-overlay">
+          <input aria-label="Trap-only input" />
+        </div>
+      );
+    }
+
+    // 1. Inside an enclosing editor trap (like PresentationEditor's dialogRef), keys still work.
+    const view = render(<EnclosingEditorTrap showSlideshow />);
+    const arrowRight = new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true });
+    window.dispatchEvent(arrowRight);
+    expect(arrowRight.defaultPrevented).toBe(true);
+    expect(onStep).toHaveBeenCalledWith(1);
+
+    // 2. When a trap-only external overlay (no role="dialog" / aria-modal) mounts on top,
+    // composing Escape, normal Escape, and navigation keys must all be yielded to the overlay.
+    onStep.mockClear();
+    const overlay = render(<TrapOnlyOverlay />);
+    const trapInput = overlay.getByLabelText("Trap-only input");
+    const trapComposingSpy = vi.fn();
+    trapInput.addEventListener("keydown", trapComposingSpy);
+    try {
+      trapInput.focus();
+
+      const composingEv = new KeyboardEvent("keydown", {
+        key: "Escape",
+        isComposing: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      trapInput.dispatchEvent(composingEv);
+      expect(trapComposingSpy).toHaveBeenCalledTimes(1);
+      expect(onClose).not.toHaveBeenCalled();
+
+      const normalEscape = new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+      });
+      trapInput.dispatchEvent(normalEscape);
+      expect(normalEscape.defaultPrevented).toBe(false);
+      expect(onClose).not.toHaveBeenCalled();
+
+      for (const key of ["ArrowRight", "ArrowLeft", "PageDown", " ", "Home", "End"]) {
+        const navEv = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+        trapInput.dispatchEvent(navEv);
+        expect(navEv.defaultPrevented).toBe(false);
+      }
+      expect(onStep).not.toHaveBeenCalled();
+    } finally {
+      trapInput.removeEventListener("keydown", trapComposingSpy);
+      overlay.unmount();
+    }
+
+    // 3. Once the trap-only overlay closes, slideshow Escape works again.
+    const exitEv = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    window.dispatchEvent(exitEv);
+    expect(exitEv.defaultPrevented).toBe(true);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    view.unmount();
   });
 });

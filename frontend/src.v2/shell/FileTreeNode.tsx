@@ -104,6 +104,7 @@ export const TreeNode = memo(({
   const [draftName, setDraftName] = useState("");
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   const submittingRenameRef = useRef(false);
+  const renameAttemptRef = useRef(0);
   const hasQuery = query.trim().length > 0;
   const compacted = useMemo(
     () => (compactFolders && node.is_dir && !hasQuery
@@ -124,8 +125,11 @@ export const TreeNode = memo(({
       input.focus();
       input.setSelectionRange(0, renameSelectionEndIndex(targetNode.name, targetNode.is_dir));
     });
-    return () => cancelAnimationFrame(raf);
-  }, [isRenaming, targetNode.is_dir, targetNode.name]);
+    return () => {
+      cancelAnimationFrame(raf);
+      renameAttemptRef.current += 1;
+    };
+  }, [isRenaming, targetNode.is_dir, targetNode.name, targetNode.path]);
   const expanded = compacted.chainPaths.some((p) => expandedPaths.has(p))
     || (hasQuery && nodeMatchesQuery(targetNode, query));
   const hasNestedChildren = Boolean(!targetNode.is_dir && nestedChildren && nestedChildren.length > 0);
@@ -384,16 +388,18 @@ export const TreeNode = memo(({
               if (isImeComposingEvent(e) || e.defaultPrevented) return;
               if (e.key === "Escape") {
                 e.preventDefault();
+                renameAttemptRef.current += 1;
                 const treeRow = e.currentTarget.closest<HTMLElement>('[role="treeitem"]');
                 onCancelInlineRename?.();
                 if (!hasActiveFocusTrap()) {
-                  const prev = submittingRenameRef.current;
                   submittingRenameRef.current = true;
                   try {
                     treeRow?.focus();
                   } finally {
-                    submittingRenameRef.current = prev;
+                    submittingRenameRef.current = false;
                   }
+                } else {
+                  submittingRenameRef.current = false;
                 }
               } else if (e.key === "Enter") {
                 e.preventDefault();
@@ -404,6 +410,7 @@ export const TreeNode = memo(({
                     pushToast(tr("文件名不能包含路径分隔符或遍历模式。"), "warning", 3000);
                     return;
                   }
+                  renameAttemptRef.current += 1;
                   const treeRow = e.currentTarget.closest<HTMLElement>('[role="treeitem"]');
                   onCancelInlineRename?.();
                   if (!hasActiveFocusTrap()) {
@@ -417,13 +424,25 @@ export const TreeNode = memo(({
                   }
                   return;
                 }
+                const attemptId = ++renameAttemptRef.current;
+                const input = e.currentTarget;
                 submittingRenameRef.current = true;
                 void (async () => {
                   try {
                     const renamed = await onCommitInlineRename?.(targetNode.path, result.name);
-                    if (renamed === false && !hasActiveFocusTrap()) renameInputRef.current?.focus();
+                    if (
+                      renamed === false
+                      && renameAttemptRef.current === attemptId
+                      && renameInputRef.current === input
+                      && input.isConnected
+                      && !hasActiveFocusTrap()
+                    ) {
+                      input.focus();
+                    }
                   } finally {
-                    submittingRenameRef.current = false;
+                    if (renameAttemptRef.current === attemptId) {
+                      submittingRenameRef.current = false;
+                    }
                   }
                 })();
               }

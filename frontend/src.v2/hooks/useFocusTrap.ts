@@ -119,9 +119,16 @@ export function useFocusTrap(isActive: boolean, fallbackFocusRef?: RefObject<HTM
     previouslyFocusedRef.current = container.contains(focused) ? focusAtActivation.current.element : focused;
     trapPreviouslyFocused.set(container, previouslyFocusedRef.current);
 
-    // Disable background scrolling
+    // Disable background scrolling. Keep every DOM ancestor below its active
+    // descendants so same-commit nested mounts (where React runs child effects
+    // before parent effects) do not leave the outer trap on top of the stack.
     if (activeFocusTraps.length === 0) bodyOverflowBeforeTraps = document.body.style.overflow;
-    activeFocusTraps.push(container);
+    const descendantIndex = activeFocusTraps.findIndex((trap) => trap !== container && container.contains(trap));
+    if (descendantIndex === -1) {
+      activeFocusTraps.push(container);
+    } else {
+      activeFocusTraps.splice(descendantIndex, 0, container);
+    }
     document.body.style.overflow = 'hidden';
 
     // Prefer the first real control so keyboard users can act immediately.
