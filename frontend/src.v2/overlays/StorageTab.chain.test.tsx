@@ -126,7 +126,7 @@ it("loads a complete inventory before opening, projects real tree bytes, and fil
     expect(trigger.getAttribute("aria-describedby")).toBe(within(dialog).getByText(help).id);
   }
   fireEvent.click(within(dialog).getByRole("checkbox", { name: "Archived parent" }));
-  expect(within(dialog).getByRole("button", { name: "删除所选" })).toHaveProperty("disabled", true);
+  expect(within(dialog).getByRole("button", { name: "删除所选项" })).toHaveProperty("disabled", true);
   fireEvent.click(within(dialog).getByRole("button", { name: /^包含，当前/ }));
   fireEvent.click(screen.getByRole("option", { name: "所有聊天" }));
   expect(within(dialog).getAllByRole("checkbox")).toHaveLength(2);
@@ -152,7 +152,7 @@ it("keeps exclusions across both filters and measures and deletes only matching,
     fireEvent.click(reviewUI.getByRole("button", { name }));
     fireEvent.click(screen.getByRole("option", { name: value }));
   };
-  const remove = reviewUI.getByRole("button", { name: "删除所选" });
+  const remove = reviewUI.getByRole("button", { name: "删除所选项" });
   toggle("Archived parent");
   filter(/^包含，当前/, "所有聊天");
   expect(reviewUI.getByRole("checkbox", { name: "Archived parent" })).toHaveProperty("checked", false);
@@ -171,7 +171,7 @@ it("keeps exclusions across both filters and measures and deletes only matching,
   expect(reviewUI.getByText("已选聊天：1 · 子智能体：1")).toBeTruthy();
   expect(command).not.toHaveBeenCalled();
   fireEvent.click(remove);
-  const confirmation = screen.getByRole("dialog", { name: "删除选中的聊天？" });
+  const confirmation = screen.getByRole("dialog", { name: "要删除所选聊天吗？" });
   expect(confirmation.textContent).toContain("1 个聊天");
   fireEvent.click(within(confirmation).getByRole("button", { name: "删除" }));
   await waitFor(() => expect(vi.mocked(fetch).mock.calls.filter(([input]) => String(input).endsWith("/measure"))).toHaveLength(2));
@@ -246,8 +246,8 @@ it("closes on confirmed deletion, keeps the real snapshot contract, and reports 
   command.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
   render(<StorageTab />);
   const dialog = await readyReview();
-  fireEvent.click(within(dialog).getByRole("button", { name: "删除所选" }));
-  const confirmation = screen.getByRole("dialog", { name: "删除选中的聊天？" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "删除所选项" }));
+  const confirmation = screen.getByRole("dialog", { name: "要删除所选聊天吗？" });
   expect(command).not.toHaveBeenCalled();
   fireEvent.click(within(confirmation).getByRole("button", { name: "删除" }));
   await waitFor(() => expect(command).toHaveBeenCalledTimes(1));
@@ -258,7 +258,7 @@ it("closes on confirmed deletion, keeps the real snapshot contract, and reports 
   await act(async () => finish({ type: "command.result", level: "warning", data: { deleted: false, reason: "storage_review_changed" } }));
   await waitFor(() => expect(screen.getByRole("button", { name: "清理旧聊天" })).toHaveProperty("disabled", false));
   expect(toast.dismiss).not.toHaveBeenCalled();
-  expect(toast.push).toHaveBeenCalledWith("已删除：0。已变化并跳过：1。未完成：0。", "success", undefined, undefined, { id: "storage-pending-toast" });
+  expect(toast.push).toHaveBeenCalledWith("已删除的聊天：0。因发生更改而跳过的聊天：1。未完成删除的聊天：0。", "success", undefined, undefined, { id: "storage-pending-toast" });
 });
 
 it.each(["cancel", "escape", "outside"])("replaces the review with confirmation and restores its exact selection on %s", async dismiss => {
@@ -270,8 +270,8 @@ it.each(["cancel", "escape", "outside"])("replaces the review with confirmation 
   fireEvent.click(screen.getByRole("option", { name: "早于 30 天前" }));
   fireEvent.click(within(reviewDialog).getByRole("checkbox", { name: "Archived parent" }));
   const requests = vi.mocked(fetch).mock.calls.length;
-  fireEvent.click(within(reviewDialog).getByRole("button", { name: "删除所选" }));
-  const confirmation = screen.getByRole("dialog", { name: "删除选中的聊天？" });
+  fireEvent.click(within(reviewDialog).getByRole("button", { name: "删除所选项" }));
+  const confirmation = screen.getByRole("dialog", { name: "要删除所选聊天吗？" });
   expect(screen.getAllByRole("dialog")).toHaveLength(1);
   expect(screen.queryByRole("dialog", { name: "查看旧聊天" })).toBeNull();
   expect(screen.queryByRole("checkbox")).toBeNull();
@@ -298,15 +298,15 @@ it.each(["cancel", "escape", "outside"])("replaces the review with confirmation 
 it("retires both review and confirmation when the settings page is hidden", async () => {
   const view = render(<StorageTab />);
   const dialog = await readyReview();
-  fireEvent.click(within(dialog).getByRole("button", { name: "删除所选" }));
-  expect(screen.getByRole("dialog", { name: "删除选中的聊天？" })).toBeTruthy();
+  fireEvent.click(within(dialog).getByRole("button", { name: "删除所选项" }));
+  expect(screen.getByRole("dialog", { name: "要删除所选聊天吗？" })).toBeTruthy();
   view.rerender(<StorageTab active={false} />);
   expect(screen.queryByRole("dialog")).toBeNull();
   view.rerender(<StorageTab active />);
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(command).not.toHaveBeenCalled();
   expect(await readyReview()).toBeTruthy();
-  expect(screen.queryByRole("dialog", { name: "删除选中的聊天？" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "要删除所选聊天吗？" })).toBeNull();
 });
 
 it("renders workspace_root folder usage when reported, includes light accent blue token, and reports freed bytes", async () => {
@@ -334,9 +334,9 @@ it("renders workspace_root folder usage when reported, includes light accent blu
   expect(screen.getByText("C:/workspace-external")).toBeTruthy();
   const dialog = await readyReview();
   afterDelete = true;
-  fireEvent.click(within(dialog).getByRole("button", { name: "删除所选" }));
-  fireEvent.click(within(screen.getByRole("dialog", { name: "删除选中的聊天？" })).getByRole("button", { name: "删除" }));
-  await waitFor(() => expect(toast.push).toHaveBeenCalledWith(expect.stringContaining("已释放聊天存储空间"), "success", undefined, undefined, { id: "storage-pending-toast" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "删除所选项" }));
+  fireEvent.click(within(screen.getByRole("dialog", { name: "要删除所选聊天吗？" })).getByRole("button", { name: "删除" }));
+  await waitFor(() => expect(toast.push).toHaveBeenCalledWith(expect.stringContaining("已释放的聊天存储空间"), "success", undefined, undefined, { id: "storage-pending-toast" }));
   await waitFor(() => expect(screen.getByRole("button", { name: "清理旧聊天" })).toHaveProperty("disabled", false));
   expect(vi.mocked(fetch).mock.calls.filter(([input]) => new URL(String(input)).pathname === "/api/settings/storage")).toHaveLength(2);
 });
@@ -372,9 +372,9 @@ it("measures cleanup freed bytes strictly from selected conversations and agents
     return { type: "command.result", level: "info", data: { deleted: true } };
   });
   let dialog = await readyReview();
-  fireEvent.click(within(dialog).getByRole("button", { name: "删除所选" }));
-  fireEvent.click(within(screen.getByRole("dialog", { name: "删除选中的聊天？" })).getByRole("button", { name: "删除" }));
-  await waitFor(() => expect(toast.push).toHaveBeenCalledWith(`已删除：1。已变化并跳过：0。未完成：0。已释放聊天存储空间：${formatKb(1234)}。`, "success", undefined, undefined, { id: "storage-pending-toast" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "删除所选项" }));
+  fireEvent.click(within(screen.getByRole("dialog", { name: "要删除所选聊天吗？" })).getByRole("button", { name: "删除" }));
+  await waitFor(() => expect(toast.push).toHaveBeenCalledWith(`已删除的聊天：1。已跳过有变更的聊天：0。未完全删除的聊天：0。已释放的聊天存储空间：${formatKb(1234)}。`, "success", undefined, undefined, { id: "storage-pending-toast" }));
   expect(measureBodies).toHaveLength(2);
   expect(measureBodies[0]).toEqual({ session_id: session.id, conversation_ids: ["Archived parent"] });
   expect(measureBodies[1]).toEqual({ session_id: session.id, conversation_ids: ["Archived parent"], agent_ids: ["run-archived", "sub-archived"] });
@@ -387,9 +387,9 @@ it("measures cleanup freed bytes strictly from selected conversations and agents
     return { type: "command.result", level: "info", data: { deleted: true } };
   });
   dialog = await readyReview();
-  fireEvent.click(within(dialog).getByRole("button", { name: "删除所选" }));
-  fireEvent.click(within(screen.getByRole("dialog", { name: "删除选中的聊天？" })).getByRole("button", { name: "删除" }));
-  await waitFor(() => expect(toast.push).toHaveBeenCalledWith(`已删除：1。已变化并跳过：0。未完成：0。已释放聊天存储空间：${formatKb(2048)}。`, "success", undefined, undefined, { id: "storage-pending-toast" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "删除所选项" }));
+  fireEvent.click(within(screen.getByRole("dialog", { name: "要删除所选聊天吗？" })).getByRole("button", { name: "删除" }));
+  await waitFor(() => expect(toast.push).toHaveBeenCalledWith(`已删除的聊天：1。已跳过有变更的聊天：0。未完全删除的聊天：0。已释放的聊天存储空间：${formatKb(2048)}。`, "success", undefined, undefined, { id: "storage-pending-toast" }));
 
   totalMode = "measure-fail";
   deletedPhase = false;
@@ -399,9 +399,9 @@ it("measures cleanup freed bytes strictly from selected conversations and agents
     return { type: "command.result", level: "info", data: { deleted: true } };
   });
   dialog = await readyReview();
-  fireEvent.click(within(dialog).getByRole("button", { name: "删除所选" }));
-  fireEvent.click(within(screen.getByRole("dialog", { name: "删除选中的聊天？" })).getByRole("button", { name: "删除" }));
-  await waitFor(() => expect(toast.push).toHaveBeenCalledWith("已删除：1。已变化并跳过：0。未完成：0。", "success", undefined, undefined, { id: "storage-pending-toast" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "删除所选项" }));
+  fireEvent.click(within(screen.getByRole("dialog", { name: "要删除所选聊天吗？" })).getByRole("button", { name: "删除" }));
+  await waitFor(() => expect(toast.push).toHaveBeenCalledWith("已删除的聊天：1。因发生更改而跳过的聊天：0。未完成删除的聊天：0。", "success", undefined, undefined, { id: "storage-pending-toast" }));
   view.unmount();
 });
 
@@ -535,8 +535,8 @@ it("FE-STORAGE-CLEANUP-PENDING-NOTICE: keeps non-dismissible loading toast alive
 
   const view = render(<StorageTab />);
   const dialog = await readyReview();
-  fireEvent.click(within(dialog).getByRole("button", { name: "删除所选" }));
-  fireEvent.click(within(screen.getByRole("dialog", { name: "删除选中的聊天？" })).getByRole("button", { name: "删除" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "删除所选项" }));
+  fireEvent.click(within(screen.getByRole("dialog", { name: "要删除所选聊天吗？" })).getByRole("button", { name: "删除" }));
 
   await waitFor(() => {
     expect(toast.push).toHaveBeenCalledWith("正在删除聊天", "info", 0, undefined, { loading: true, dismissible: false });
@@ -554,7 +554,7 @@ it("FE-STORAGE-CLEANUP-PENDING-NOTICE: keeps non-dismissible loading toast alive
 
   await act(async () => resolveDelete({ type: "command.result", level: "error", message: "disconnected" }));
   await waitFor(() => {
-    expect(toast.push).toHaveBeenCalledWith("已删除：0。已变化并跳过：0。未完成：1。", "error", undefined, undefined, { id: "storage-pending-toast" });
+    expect(toast.push).toHaveBeenCalledWith("已删除的聊天：0。因发生更改而跳过的聊天：0。未完成删除的聊天：1。", "error", undefined, undefined, { id: "storage-pending-toast" });
   });
   await waitFor(() => expect(screen.getByRole("button", { name: "清理旧聊天" })).toHaveProperty("disabled", false));
   expect(useAppStore.getState().draft).toBe("Keep this unsent draft");
@@ -594,10 +594,10 @@ it("FE-STORAGE-CLEANUP-SUCCESS-OMITS-COUNTS: includes real deleted, skipped, and
   const zhView = render(<StorageTab />);
   let dialog = await readyReview();
   fireEvent.click(within(dialog).getByRole("checkbox", { name: "Keep Me" }));
-  fireEvent.click(within(dialog).getByRole("button", { name: "删除所选" }));
-  fireEvent.click(within(screen.getByRole("dialog", { name: "删除选中的聊天？" })).getByRole("button", { name: "删除" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "删除所选项" }));
+  fireEvent.click(within(screen.getByRole("dialog", { name: "要删除所选聊天吗？" })).getByRole("button", { name: "删除" }));
   await waitFor(() => expect(toast.push).toHaveBeenCalledWith(
-    `已删除：1。已变化并跳过：0。未完成：0。已释放聊天存储空间：${formatKb(19648, "zh-CN")}。`,
+    `已删除的聊天：1。已跳过有变更的聊天：0。未完全删除的聊天：0。已释放的聊天存储空间：${formatKb(19648, "zh-CN")}。`,
     "success", undefined, undefined, { id: "storage-pending-toast" },
   ));
   expect(command).toHaveBeenCalledTimes(1);
@@ -628,10 +628,10 @@ it("FE-STORAGE-CLEANUP-SUCCESS-OMITS-COUNTS: includes real deleted, skipped, and
     .mockResolvedValueOnce({ type: "command.result", level: "warning", data: { deleted: false, reason: "storage_review_changed" } });
   const partialView = render(<StorageTab />);
   dialog = await readyReview();
-  fireEvent.click(within(dialog).getByRole("button", { name: "删除所选" }));
-  fireEvent.click(within(screen.getByRole("dialog", { name: "删除选中的聊天？" })).getByRole("button", { name: "删除" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "删除所选项" }));
+  fireEvent.click(within(screen.getByRole("dialog", { name: "要删除所选聊天吗？" })).getByRole("button", { name: "删除" }));
   await waitFor(() => expect(toast.push).toHaveBeenCalledWith(
-    `已删除：1。已变化并跳过：1。未完成：0。已释放聊天存储空间：${formatKb(19648, "zh-CN")}。`,
+    `已删除的聊天：1。已跳过有变更的聊天：1。未完全删除的聊天：0。已释放的聊天存储空间：${formatKb(19648, "zh-CN")}。`,
     "success", undefined, undefined, { id: "storage-pending-toast" },
   ));
 
@@ -640,10 +640,10 @@ it("FE-STORAGE-CLEANUP-SUCCESS-OMITS-COUNTS: includes real deleted, skipped, and
     .mockResolvedValueOnce({ type: "command.result", level: "success", data: { deleted: true } })
     .mockResolvedValueOnce({ type: "command.result", level: "error", message: "failed" });
   dialog = await readyReview();
-  fireEvent.click(within(dialog).getByRole("button", { name: "删除所选" }));
-  fireEvent.click(within(screen.getByRole("dialog", { name: "删除选中的聊天？" })).getByRole("button", { name: "删除" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "删除所选项" }));
+  fireEvent.click(within(screen.getByRole("dialog", { name: "要删除所选聊天吗？" })).getByRole("button", { name: "删除" }));
   await waitFor(() => expect(toast.push).toHaveBeenCalledWith(
-    `已删除：1。已变化并跳过：0。未完成：1。已释放聊天存储空间：${formatKb(19648, "zh-CN")}。`,
+    `已删除的聊天：1。已跳过有变更的聊天：0。未完全删除的聊天：1。已释放的聊天存储空间：${formatKb(19648, "zh-CN")}。`,
     "error", undefined, undefined, { id: "storage-pending-toast" },
   ));
 
@@ -653,10 +653,10 @@ it("FE-STORAGE-CLEANUP-SUCCESS-OMITS-COUNTS: includes real deleted, skipped, and
   command.mockResolvedValue({ type: "command.result", level: "success", data: { deleted: true } });
   dialog = await readyReview();
   fireEvent.click(within(dialog).getByRole("checkbox", { name: "Keep Me" }));
-  fireEvent.click(within(dialog).getByRole("button", { name: "删除所选" }));
-  fireEvent.click(within(screen.getByRole("dialog", { name: "删除选中的聊天？" })).getByRole("button", { name: "删除" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "删除所选项" }));
+  fireEvent.click(within(screen.getByRole("dialog", { name: "要删除所选聊天吗？" })).getByRole("button", { name: "删除" }));
   await waitFor(() => expect(toast.push).toHaveBeenCalledWith(
-    "已删除：1。已变化并跳过：0。未完成：0。",
+    "已删除的聊天：1。因发生更改而跳过的聊天：0。未完成删除的聊天：0。",
     "success", undefined, undefined, { id: "storage-pending-toast" },
   ));
   partialView.unmount();

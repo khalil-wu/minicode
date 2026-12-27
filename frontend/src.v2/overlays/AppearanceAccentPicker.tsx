@@ -24,12 +24,15 @@ export function AppearanceAccentPicker({ variant, accentSource, onDefaultSelect,
   onCustomSelect: () => void;
   active?: boolean;
 }) {
-  const { t } = useI18n();
+  const { t, formatMessage } = useI18n();
   const trigger = useRef<HTMLButtonElement>(null);
   const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
   useEffect(() => { if (!active) setPosition(null); }, [active]);
   const variantLabel = t(variant === "light" ? "浅色" : "深色");
-  const ariaLabel = t("{variant}强调色", { variant: variantLabel });
+  const ariaLabel = formatMessage(
+    { id: "settings.general.appearance.chromeTheme.accent", defaultMessage: "{variant} accent color" },
+    { variant: variantLabel },
+  );
   const selectedId = accentSource === "chatgpt" ? "default" : "custom";
   const neutralSwatch = variant === "dark" ? "#ffffff" : "#000000";
   const open = () => {

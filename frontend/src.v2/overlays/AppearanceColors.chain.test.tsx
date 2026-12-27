@@ -36,7 +36,7 @@ it("applies native default colors while preserving typography, commits complete 
   localStorage.setItem(LS.textScale, fontValues.scale);
   const authoredPreferences = localStorage.getItem(LS.textScale);
   render(<AppearanceColors />);
-  expect(screen.getByRole("button", { name: "浅色代码主题" }).textContent).toContain("ChatGPT");
+  expect(screen.getByRole("button", { name: "浅色 代码主题" }).textContent).toContain("ChatGPT");
   expect(document.documentElement.style.getPropertyValue("--surface-base")).toBe("#ffffff");
   expect(useAppStore.getState().appearanceColors).toEqual(emptyAppearanceColors());
   expect(localStorage.getItem(LS.appearanceLight)).toBeNull();
@@ -77,13 +77,13 @@ it("hides color portals on navigation while preserving incomplete authored hex w
 
 it("retires theme and accent menus when the retained appearance page becomes inactive", () => {
   const view = render(<AppearanceColors />);
-  fireEvent.click(screen.getByRole("button", { name: "浅色代码主题" }));
-  expect(screen.getByRole("menu", { name: "浅色代码主题" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "浅色 代码主题" }));
+  expect(screen.getByRole("menu", { name: "浅色 代码主题" })).toBeTruthy();
   view.rerender(<AppearanceColors active={false} />);
   expect(screen.queryByRole("menu")).toBeNull();
   view.rerender(<AppearanceColors />);
-  fireEvent.click(screen.getByRole("button", { name: "浅色强调色" }));
-  expect(screen.getByRole("menu", { name: "浅色强调色" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "浅色 强调色" }));
+  expect(screen.getByRole("menu", { name: "浅色 强调色" })).toBeTruthy();
   view.rerender(<AppearanceColors active={false} />);
   expect(screen.queryByRole("menu")).toBeNull();
   expect(localStorage.getItem(LS.appearanceLight)).toBeNull();
@@ -91,15 +91,15 @@ it("retires theme and accent menus when the retained appearance page becomes ina
 
 it("uses a real accessible react-colorful popover with immediate keyboard edits and Escape focus restoration", () => {
   render(<AppearanceColors />);
-  fireEvent.click(screen.getByRole("button", { name: "浅色强调色" }));
+  fireEvent.click(screen.getByRole("button", { name: "浅色 强调色" }));
   fireEvent.click(screen.getByRole("menuitemradio", { name: "自定义" }));
-  fireEvent.change(screen.getByRole("textbox", { name: "浅色强调色" }), { target: { value: "#2468AC" } });
-  const trigger = screen.getByRole("button", { name: "选择浅色强调色" });
+  fireEvent.change(screen.getByRole("textbox", { name: "浅色 强调色" }), { target: { value: "#2468AC" } });
+  const trigger = screen.getByRole("button", { name: "选择浅色 强调色" });
   fireEvent.click(trigger);
-  expect(screen.getByRole("dialog", { name: "浅色强调色" })).toBeTruthy();
+  expect(screen.getByRole("dialog", { name: "浅色 强调色" })).toBeTruthy();
   expect(document.querySelector('input[type="color"]')).toBeNull();
   const hue = screen.getByRole("slider", { name: "Hue" });
-  const firstSlider = screen.getByRole("dialog", { name: "浅色强调色" }).querySelector<HTMLElement>('[role="slider"]')!;
+  const firstSlider = screen.getByRole("dialog", { name: "浅色 强调色" }).querySelector<HTMLElement>('[role="slider"]')!;
   trigger.focus(); fireEvent.keyDown(trigger, { key: "Tab" });
   expect(document.activeElement).toBe(firstSlider);
   fireEvent.keyDown(firstSlider, { key: "Tab" });
@@ -119,11 +119,11 @@ it("uses a real accessible react-colorful popover with immediate keyboard edits 
 
 it("allows switching between Default and Custom while keeping non-default account accents unavailable", async () => {
   render(<AppearanceColors />);
-  const trigger = screen.getByRole("button", { name: "浅色强调色" });
+  const trigger = screen.getByRole("button", { name: "浅色 强调色" });
   expect(trigger.textContent).toContain("默认");
-  expect(screen.queryByRole("textbox", { name: "浅色强调色" })).toBeNull();
+  expect(screen.queryByRole("textbox", { name: "浅色 强调色" })).toBeNull();
   fireEvent.click(trigger);
-  const menu = screen.getByRole("menu", { name: "浅色强调色" });
+  const menu = screen.getByRole("menu", { name: "浅色 强调色" });
   const accountOptions = [...menu.querySelectorAll<HTMLButtonElement>('button[role="menuitemradio"]')].filter(option => option.textContent !== "自定义");
   expect(accountOptions).toHaveLength(8);
   expect(accountOptions[0].disabled).toBe(false);
@@ -132,13 +132,13 @@ it("allows switching between Default and Custom while keeping non-default accoun
   expect(screen.getByRole("menuitemradio", { name: "自定义" }).getAttribute("aria-checked")).toBe("false");
   fireEvent.click(screen.getByRole("menuitemradio", { name: "自定义" }));
   expect(trigger.textContent).toContain("自定义");
-  fireEvent.change(screen.getByRole("textbox", { name: "浅色强调色" }), { target: { value: "#123ABC" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "浅色 强调色" }), { target: { value: "#123ABC" } });
   expect(initialAppearanceColors()).toMatchObject({ light: { accent: "#123abc" }, dark: null });
   expect(document.documentElement.style.getPropertyValue("--accent-primary")).toBe("#123abc");
   fireEvent.click(trigger);
   fireEvent.click(screen.getByRole("menuitemradio", { name: "默认" }));
   await vi.waitFor(() => expect(trigger.textContent).toContain("默认"));
-  expect(screen.queryByRole("textbox", { name: "浅色强调色" })).toBeNull();
+  expect(screen.queryByRole("textbox", { name: "浅色 强调色" })).toBeNull();
   expect(document.documentElement.style.getPropertyValue("--accent-primary")).toBe("#339cff");
 });
 
@@ -175,9 +175,9 @@ it("copies the actual default, selected and edited accent identities from the ap
   await act(async () => { await useAppStore.getState().setCodeThemeId("light", "codex"); });
   fireEvent.change(screen.getByRole("textbox", { name: "浅色背景颜色" }), { target: { value: "#F3E8D7" } });
   expect(copy().theme.accentSource).toBe("chatgpt");
-  fireEvent.click(screen.getByRole("button", { name: "浅色强调色" }));
+  fireEvent.click(screen.getByRole("button", { name: "浅色 强调色" }));
   fireEvent.click(screen.getByRole("menuitemradio", { name: "自定义" }));
-  fireEvent.change(screen.getByRole("textbox", { name: "浅色强调色" }), { target: { value: "#2468AC" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "浅色 强调色" }), { target: { value: "#2468AC" } });
   const edited = copy();
   expect(edited.theme.accentSource).toBe("custom");
   expect(edited.theme.accent).toBe("#2468ac");

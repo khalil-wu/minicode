@@ -272,9 +272,9 @@ it("W10APP-12: exposes category filters, recentChats, desktop Send, voiceDictati
     expect(localStorage.getItem("minicode.shortcuts.numberPreset")).toBeNull();
     expect(set).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: "发送消息，当前：按 Enter 键" }));
+    fireEvent.click(screen.getByRole("button", { name: "发送消息，当前：按 Enter" }));
     const items = within(screen.getByRole("menu", { name: "发送消息" })).getAllByRole("menuitem");
-    expect(items.map(item => item.textContent)).toEqual(["按 Enter 键", "按 Ctrl + Enter 换行", "始终按 Ctrl + Enter"]);
+    expect(items.map(item => item.textContent)).toEqual(["按 Enter", "按 Ctrl + Enter 换行", "始终按 Ctrl + Enter"]);
     fireEvent.click(items[2]);
     await screen.findByRole("button", { name: "发送消息，当前：始终按 Ctrl + Enter" });
     expect(set).toHaveBeenCalledExactlyOnceWith({ sendShortcut: "mod-enter" });

@@ -667,4 +667,19 @@ it("uses upstream archivedChats untitled and bulk-delete partial failure copy in
   fireEvent.click(screen.getByRole("button", { name: "Delete all" }));
   await waitFor(() => expect(toast).toHaveBeenCalledWith("Deleted 3 archived chats", "success"));
   expect(deleteCommand).toHaveBeenCalledTimes(3);
+
+  toast.mockClear();
+  deleteCommand.mockReset();
+  deleteCommand.mockResolvedValue(false);
+  fireEvent.click(screen.getByRole("button", { name: "Delete all" }));
+  await waitFor(() => expect(toast).toHaveBeenCalledWith("Failed to delete archived chats", "error"));
+  expect(deleteCommand).toHaveBeenCalledTimes(1);
+
+  toast.mockClear();
+  deleteCommand.mockReset();
+  deleteCommand.mockResolvedValue(false);
+  view.rerender(<LanguageProvider locale="zh-CN"><ArchivedTab /></LanguageProvider>);
+  fireEvent.click(screen.getByRole("button", { name: "全部删除" }));
+  await waitFor(() => expect(toast).toHaveBeenCalledWith("无法删除已归档聊天", "error"));
+  expect(deleteCommand).toHaveBeenCalledTimes(1);
 });

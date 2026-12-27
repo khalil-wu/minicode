@@ -655,6 +655,11 @@ describe("ChatPane search shortcuts", () => {
         await useAppStore.getState().requestConversationSwitch("conv-chat-pane");
       });
       expect(screen.queryByTestId("archived-conversation-readonly-banner")).toBeNull();
+
+      act(() => {
+        useArchivedPreviewStore.setState({ conversation: { ...archivedMeta, title: "" }, loading: false, error: "" });
+      });
+      expect(screen.getByTestId("archived-conversation-readonly-banner").textContent).toContain("无标题聊天");
     } finally {
       closeArchivedConversationPreview();
     }

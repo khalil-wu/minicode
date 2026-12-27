@@ -48,7 +48,7 @@ it("uses registered English copy and updates the same import draft when the loca
   fireEvent.change(input, { target: { value: "unfinished share text" } });
   expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
   view.rerender(<LanguageProvider locale="zh-CN"><AppearanceThemeSharing variant="light" snapshot={snapshot} onImport={onImport} /></LanguageProvider>);
-  expect(screen.getByRole("textbox", { name: "浅色主题分享字符串" })).toBe(input);
+  expect(screen.getByRole("textbox", { name: "浅色 主题分享字符串" })).toBe(input);
   expect(input.value).toBe("unfinished share text");
   expect(screen.getByRole("button", { name: "取消" })).toBeTruthy();
 });
@@ -58,7 +58,7 @@ it("imports inside the Settings focus trap, restores its trigger and clears on r
   render(<SettingsTrap><AppearanceThemeSharing variant="light" snapshot={snapshot} onImport={onImport} /></SettingsTrap>);
   const trigger = screen.getByRole("button", { name: "导入浅色主题" });
   trigger.focus(); fireEvent.click(trigger);
-  const input = screen.getByRole("textbox", { name: "浅色主题分享字符串" }) as HTMLInputElement;
+  const input = screen.getByRole("textbox", { name: "浅色 主题分享字符串" }) as HTMLInputElement;
   const submit = screen.getByRole("button", { name: "导入主题" }) as HTMLButtonElement;
   expect(document.activeElement).toBe(input);
   expect(input.placeholder).toBe(exportThemeString(snapshot, "light"));
@@ -73,7 +73,7 @@ it("imports inside the Settings focus trap, restores its trigger and clears on r
   });
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(document.activeElement).toBe(trigger);
-  expect(mocks.toast).toHaveBeenCalledWith("已导入浅色主题", "success");
+  expect(mocks.toast).toHaveBeenCalledWith("已导入 浅色 主题", "success");
   fireEvent.click(trigger);
   expect((screen.getByRole("textbox") as HTMLInputElement).value).toBe("");
   fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
@@ -97,7 +97,7 @@ it("copies and restores all selected font families and local faces after the dis
     ...snapshot, theme: { ...snapshot.theme, fonts: { ui: "Verdana", code: "Monaco" } },
   }} onImport={onImport} />);
   fireEvent.click(screen.getByRole("button", { name: "导入浅色主题" }));
-  fireEvent.change(screen.getByRole("textbox", { name: "浅色主题分享字符串" }), { target: { value: copied } });
+  fireEvent.change(screen.getByRole("textbox", { name: "浅色 主题分享字符串" }), { target: { value: copied } });
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "导入主题" })); });
   expect(onImport).toHaveBeenCalledWith("light", original);
   expect(screen.queryByRole("dialog")).toBeNull();
@@ -115,7 +115,7 @@ it("retains failed imports for correction, reports the actual error and permits 
   expect((screen.getByRole("textbox") as HTMLInputElement).value).toBe(text);
   expect(screen.getByRole("textbox")).toHaveProperty("disabled", false);
   expect(logged).toHaveBeenCalledWith("Theme import failed", error);
-  expect(mocks.toast).toHaveBeenCalledWith("无法导入浅色主题", "error");
+  expect(mocks.toast).toHaveBeenCalledWith("无法导入 浅色 主题", "error");
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "导入主题" })); });
   expect(onImport).toHaveBeenCalledTimes(2);
   expect(screen.queryByRole("dialog")).toBeNull();
@@ -153,7 +153,7 @@ it("keeps an asynchronous import pending until the actual save finishes and prev
   expect(mocks.toast).not.toHaveBeenCalled();
   await act(async () => complete(true));
   expect(screen.queryByRole("dialog")).toBeNull();
-  expect(mocks.toast).toHaveBeenCalledWith("已导入浅色主题", "success");
+  expect(mocks.toast).toHaveBeenCalledWith("已导入 浅色 主题", "success");
 });
 
 it("hides the import portal without clearing its unfinished string and restores it only when reopened", () => {
@@ -191,7 +191,7 @@ it("retains the original pending import owner through hide and reopen without su
   expect(onImport).toHaveBeenCalledOnce();
   await act(async () => complete(true));
   expect(screen.queryByRole("dialog")).toBeNull();
-  expect(mocks.toast).toHaveBeenCalledWith("已导入浅色主题", "success");
+  expect(mocks.toast).toHaveBeenCalledWith("已导入 浅色 主题", "success");
 });
 
 it("retains an import retired by a newer edit and only announces success after a committed retry", async () => {
@@ -204,11 +204,11 @@ it("retains an import retired by a newer edit and only announces success after a
   expect(screen.getByRole("textbox")).toHaveProperty("value", text);
   expect(screen.getByRole("textbox")).toHaveProperty("disabled", false);
   expect(mocks.toast).toHaveBeenCalledWith("主题已更改，未导入浅色主题。", "info");
-  expect(mocks.toast).not.toHaveBeenCalledWith("已导入浅色主题", "success");
+  expect(mocks.toast).not.toHaveBeenCalledWith("已导入 浅色 主题", "success");
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "导入主题" })); });
   expect(onImport).toHaveBeenCalledTimes(2);
   expect(screen.queryByRole("dialog")).toBeNull();
-  expect(mocks.toast).toHaveBeenCalledWith("已导入浅色主题", "success");
+  expect(mocks.toast).toHaveBeenCalledWith("已导入 浅色 主题", "success");
 });
 
 it("FE-APPEARANCE-THEME-IMPORT-PENDING-FEEDBACK: keeps indicator and hidden close button across hide/reopen, restores close button on failure retry, and ships reduced-motion CSS", async () => {
@@ -247,7 +247,7 @@ it("FE-APPEARANCE-THEME-IMPORT-PENDING-FEEDBACK: keeps indicator and hidden clos
   const err = new Error("theme resource blocked");
   await act(async () => rejectFirst(err));
   expect(logged).toHaveBeenCalledWith("Theme import failed", err);
-  expect(mocks.toast).toHaveBeenCalledWith("无法导入浅色主题", "error");
+  expect(mocks.toast).toHaveBeenCalledWith("无法导入 浅色 主题", "error");
   expect(screen.getByRole("textbox")).toHaveProperty("value", text);
   expect(screen.getByRole("textbox")).toHaveProperty("disabled", false);
   expect(screen.getByRole("button", { name: "导入主题" }).querySelector("[data-loading-indicator]")).toBeNull();
@@ -258,5 +258,5 @@ it("FE-APPEARANCE-THEME-IMPORT-PENDING-FEEDBACK: keeps indicator and hidden clos
   expect(onImport).toHaveBeenCalledTimes(2);
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(document.activeElement).toBe(trigger);
-  expect(mocks.toast).toHaveBeenCalledWith("已导入浅色主题", "success");
+  expect(mocks.toast).toHaveBeenCalledWith("已导入 浅色 主题", "success");
 });

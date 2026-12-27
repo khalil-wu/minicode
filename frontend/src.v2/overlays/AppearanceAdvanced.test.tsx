@@ -174,7 +174,7 @@ it("shows stored UI and code sizes and renders the fixed 32% contrast slider tra
   fireEvent.click(screen.getByRole("button", { name: "高级", exact: true }));
   expect(screen.getByRole("spinbutton", { name: "界面字号" })).toHaveProperty("value", "15");
   expect(screen.getByRole("spinbutton", { name: "代码字体大小" })).toHaveProperty("value", "15");
-  const slider = screen.getByRole("slider", { name: "深色对比度" }) as HTMLInputElement;
+  const slider = screen.getByRole("slider", { name: "深色 对比度" }) as HTMLInputElement;
   expect(slider.style.background).toContain("32%");
 });
 
@@ -284,7 +284,7 @@ it("keeps the contrast slider track gradient fixed at the 32% accent stop across
   });
   render(<AppearanceTab />);
   fireEvent.click(screen.getByRole("button", { name: "高级", exact: true }));
-  const slider = screen.getByRole("slider", { name: "浅色对比度" }) as HTMLInputElement;
+  const slider = screen.getByRole("slider", { name: "浅色 对比度" }) as HTMLInputElement;
   const expected = "linear-gradient(90deg, color-mix(in srgb, rgb(55, 106, 224) 35%, rgb(242, 243, 247)) 0%, rgb(55, 106, 224) 32%, rgb(55, 106, 224) 100%)";
 
   for (const value of [0, 25, 75, 100]) {
@@ -324,7 +324,7 @@ it("SETTINGS-06: tracks and resets fullWidthPages and smartPunctuation, and appl
   expect(document.querySelector(".md-body code")?.textContent).toBe('code -> "raw"');
 
   // Toggle fullWidthPages too, then Reset to default restores both without clearing proseSize
-  fireEvent.click(screen.getByRole("switch", { name: "全宽页面" }));
+  fireEvent.click(screen.getByRole("switch", { name: "页面全宽显示" }));
   expect(useAppStore.getState().workbenchPreferences.fullWidthPages).toBe(true);
   await act(async () => {
     fireEvent.click(screen.getByRole("button", { name: "重置为默认设置", exact: true }));
@@ -395,7 +395,7 @@ it("keeps reset available and reports an error when the spell check default cann
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "重置为默认设置", exact: true })));
   expect(useAppStore.getState().workbenchPreferences.composerSpellCheck).toBe(false);
   expect(screen.getByRole("switch", { name: "拼写检查" }).getAttribute("aria-checked")).toBe("false");
-  expect(screen.getByRole("alert").textContent).toBe("部分外观设置未能恢复，请重试。");
+  expect(screen.getByRole("alert").textContent).toBe("部分外观设置无法重置。请重试。");
   expect(screen.getByRole("button", { name: "重置为默认设置", exact: true })).toHaveProperty("disabled", false);
 });
 

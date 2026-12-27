@@ -58,7 +58,7 @@ function AppearanceFontSizeInput({ value, min, max, label, onCommit }: {
 }
 
 function AppearanceSettings({ active }: { active: boolean }) {
-  const { t } = useI18n();
+  const { t, formatMessage } = useI18n();
   const themeMode = useAppStore(state => state.themeMode), resolved = useAppStore(state => state.resolvedTheme);
   const themes = useAppStore(state => state.appearanceThemes);
   const textScale = useAppStore(state => state.textScale), codeScale = useAppStore(state => state.codeTextScale), codeBase = useAppStore(state => state.codeFontBase);
@@ -134,7 +134,7 @@ function AppearanceSettings({ active }: { active: boolean }) {
       if (localFailed || platformFailed) {
         const message = !localFailed && platformFailed
           ? t("部分外观设置未能恢复（平台外观选项未保存），请重试。")
-          : t("部分外观设置未能恢复，请重试。");
+          : formatMessage({ id: "settings.appearance.resetError", defaultMessage: "Some appearance settings could not be reset. Try again." });
         setResetError(message);
         pushToast(message, "error");
       }
@@ -210,8 +210,8 @@ function AppearanceSettings({ active }: { active: boolean }) {
           <button type="button" className="settings-toggle" role="switch" aria-label={t("字体平滑")} aria-checked={preferences.useFontSmoothing} data-active={preferences.useFontSmoothing}
             onClick={() => { void update({ useFontSmoothing: !preferences.useFontSmoothing }); }}><span /></button>
         </div>}
-        <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("全宽页面")}</div><div className="settings-row-description">{t("扩展聊天与内容区域宽度以铺满可用窗口")}</div></div>
-          <button type="button" className="settings-toggle" role="switch" aria-label={t("全宽页面")} aria-checked={workbenchPreferences.fullWidthPages} data-active={workbenchPreferences.fullWidthPages}
+        <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{formatMessage({ id: "codex.space.page.settings.fullWidth.label", defaultMessage: "Full width pages" })}</div><div className="settings-row-description">{t("扩展聊天与内容区域宽度以铺满可用窗口")}</div></div>
+          <button type="button" className="settings-toggle" role="switch" aria-label={formatMessage({ id: "codex.space.page.settings.fullWidth.label", defaultMessage: "Full width pages" })} aria-checked={workbenchPreferences.fullWidthPages} data-active={workbenchPreferences.fullWidthPages}
             onClick={() => setWorkbenchPreferences({ fullWidthPages: !workbenchPreferences.fullWidthPages })}><span /></button>
         </div>
         <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("智能标点")}</div><div className="settings-row-description">{t("在长文本阅读与写作时启用智能标点排版")}</div></div>

@@ -199,15 +199,20 @@ export const ArchivedTab = ({ toolbarHost, active = true }: { toolbarHost?: HTML
           }
         }
         if (!deleted || isStale()) {
-          if (kind !== "single" && !isStale() && deletedCount > 0) {
+          if (kind !== "single" && !isStale()) {
             pushToast(
-              formatMessage(
-                {
-                  id: "settings.dataControls.archivedChats.deleteFailureCount",
-                  defaultMessage: "Deleted {deleted, number} of {total, plural, one {# chat} other {# chats}}",
-                },
-                { deleted: deletedCount, total: items.length },
-              ),
+              deletedCount > 0
+                ? formatMessage(
+                    {
+                      id: "settings.dataControls.archivedChats.deleteFailureCount",
+                      defaultMessage: "Deleted {deleted, number} of {total, plural, one {# chat} other {# chats}}",
+                    },
+                    { deleted: deletedCount, total: items.length },
+                  )
+                : formatMessage({
+                    id: "settings.dataControls.archivedChats.deleteAllError",
+                    defaultMessage: "Failed to delete archived chats",
+                  }),
               "error",
             );
           }

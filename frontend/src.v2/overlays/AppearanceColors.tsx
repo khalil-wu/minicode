@@ -107,7 +107,7 @@ const roles = [
 ] as const satisfies readonly { role: AppearanceColorRole; label: string; description: string; input: string }[];
 
 export function AppearanceColors({ advanced = false, variant: requestedVariant, separateModes = false, active = true }: { advanced?: boolean; variant?: AppearanceVariant; separateModes?: boolean; active?: boolean } = {}) {
-  const { t, locale } = useI18n();
+  const { t, locale, formatMessage } = useI18n();
   const resolved = useAppStore(state => state.resolvedTheme);
   const titleId = useId();
   const variant = requestedVariant || resolved;
@@ -156,16 +156,16 @@ export function AppearanceColors({ advanced = false, variant: requestedVariant, 
   if (advanced) return <section className="settings-group">{separateModes && <h3 className="settings-group-title">{t("{variant}主题", { variant: variantLabel })}</h3>}<div className="settings-card settings-appearance-colors-advanced">
       <AppearanceFonts advanced variant={variant} fonts={fonts} onChange={next => patchPreferences(variant, { fonts: next })} active={active} />
       {supportsTranslucency && <div className="settings-row settings-row-compact">
-        <div className="settings-row-copy"><div className="settings-row-title">{t("半透明侧栏")}</div><div className="settings-row-description">{locale === "en-US" ? "Let the background show through the sidebar" : "让背景透过侧边栏显示"}</div></div>
+        <div className="settings-row-copy"><div className="settings-row-title">{formatMessage({ id: "settings.general.appearance.chromeTheme.translucentSidebar.short", defaultMessage: "Translucent sidebar" })}</div><div className="settings-row-description">{locale === "en-US" ? "Let the background show through the sidebar" : "让背景透过侧边栏显示"}</div></div>
         <div className="settings-row-control"><button type="button" className="settings-toggle" role="switch"
-          aria-label={t("{variant}半透明侧栏", { variant: variantLabel })} aria-checked={!opaqueWindows}
+          aria-label={formatMessage({ id: "settings.general.appearance.chromeTheme.translucentSidebar", defaultMessage: "{variant} translucent sidebar" }, { variant: variantLabel })} aria-checked={!opaqueWindows}
           data-active={String(!opaqueWindows)} onClick={() => patchTheme({ opaqueWindows: !opaqueWindows })}><span /></button></div>
       </div>}
       <div className="settings-row settings-row-compact">
         <div className="settings-row-copy"><div className="settings-row-title">{t("对比度")}</div><div className="settings-row-description">{locale === "en-US" ? "Adjust contrast for text and controls against the background" : "调整文字和控件与背景的对比度"}</div></div>
         <div className="settings-row-control"><div className="appearance-contrast-control">
           <input className="appearance-contrast-slider cursor-pointer" type="range" min={0} max={100} step={1} value={contrast}
-            aria-label={t("{variant}对比度", { variant: variantLabel })}
+            aria-label={formatMessage({ id: "settings.general.appearance.chromeTheme.contrast", defaultMessage: "{variant} contrast" }, { variant: variantLabel })}
             style={{ background: `linear-gradient(90deg, color-mix(in srgb, ${effective.accent} 35%, ${effective.surface}) 0%, ${effective.accent} 32%, ${effective.accent} 100%)` }}
             onChange={event => patchTheme({ contrast: Number(event.target.value) })} />
           <span className="appearance-contrast-value">{contrast}</span>
@@ -181,7 +181,9 @@ export function AppearanceColors({ advanced = false, variant: requestedVariant, 
       <div className="settings-row-copy"><div className="settings-row-title">{t(label)}</div><div className="settings-row-description">{t(description)}</div></div>
       <div className="settings-row-control">
         {role === "accent" && <AppearanceAccentPicker variant={variant} accentSource={accentSource} onDefaultSelect={resetToDefaultAccent} onCustomSelect={() => setColor(variant, "accent", effective.accent)} active={active} />}
-        {(role !== "accent" || accentSource !== "chatgpt") && <ColorControl key={`${variant}:${role}`} label={t(input, { variant: variantLabel })}
+        {(role !== "accent" || accentSource !== "chatgpt") && <ColorControl key={`${variant}:${role}`} label={role === "accent"
+          ? formatMessage({ id: "settings.general.appearance.chromeTheme.accent", defaultMessage: "{variant} accent color" }, { variant: variantLabel })
+          : t(input, { variant: variantLabel })}
           value={effective[role]} onChange={value => setColor(variant, role, value)} active={active} />}
       </div>
     </div>)}

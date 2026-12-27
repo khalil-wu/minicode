@@ -100,7 +100,7 @@ function CustomFontFamily({ label, value, defaultLabel, onChange, active }: { la
 export function AppearanceFonts({ variant, fonts, onChange, advanced = false, active = true }: {
   variant: AppearanceVariant; fonts?: ThemeFonts; onChange: (fonts: ThemeFonts) => Promise<void>; advanced?: boolean; active?: boolean;
 }) {
-  const { t, locale } = useI18n();
+  const { t, locale, formatMessage } = useI18n();
   const { families, loading } = useContext(FontCatalog);
   const variantLabel = t(variant === "light" ? "浅色" : "深色");
   const update = (key: "ui" | "content" | "code", family: string | null, face?: { family: string; fullName: string; postscriptName: string }) => {
@@ -145,7 +145,7 @@ export function AppearanceFonts({ variant, fonts, onChange, advanced = false, ac
               const face = selected!.faces.find(face => face.postscriptName === postscriptName)!;
               update(key, cssFontFamily(selected!.family), face === selected!.faces[0] ? undefined : { family: selected!.family, fullName: face.fullName, postscriptName: face.postscriptName });
             }}>
-            {!selected && <option value="">{t("常规字形")}</option>}
+            {!selected && <option value="">{formatMessage({ id: "settings.general.appearance.chromeTheme.regularFontStyle", defaultMessage: "Regular" })}</option>}
             {selected?.faces.map(face => <option key={face.postscriptName} value={face.postscriptName}>{face.styleName}</option>)}
           </SelectMenu>}
         </>}

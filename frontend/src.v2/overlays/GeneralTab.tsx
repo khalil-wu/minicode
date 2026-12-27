@@ -1332,7 +1332,7 @@ const PluginsFeaturePreference = ({ active }: { active: boolean }) => {
 };
 
 const StartupAppsPreference = ({ active }: { active: boolean }) => {
-  const { t } = useI18n();
+  const { t, formatMessage } = useI18n();
   const [status, setStatus] = useState<boolean | null>();
   const [error, setError] = useState("");
   const [opening, setOpening] = useState(false);
@@ -1354,7 +1354,7 @@ const StartupAppsPreference = ({ active }: { active: boolean }) => {
       try { await desktop()!.preferences.openStartupSettings(); }
       catch (reason) { pushToast(reason instanceof Error ? reason.message : String(reason), "error"); }
       finally { setOpening(false); }
-    }}>{t("打开启动应用")}</button>
+    }}>{formatMessage({ id: "settings.general.openWindowsStartup", defaultMessage: "Open Startup Apps" })}</button>
   </SettingsRow>;
 };
 
