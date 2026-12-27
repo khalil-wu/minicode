@@ -6990,7 +6990,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             # ThreadResumeParams cannot set the origin, history mode, lifetime
             # or dynamic catalog of the new session via thread/start fields.
             params = {k: v for k, v in params.items() if k not in (
-                "threadSource", "historyMode", "ephemeral", "name", "title", "dynamicTools",
+                "threadSource", "historyMode", "ephemeral", "name", "title", "dynamicTools", "daybreakEnabled",
             )}
         thread_source = required_string(params, "threadSource") if params.get("threadSource") is not None else None
         ephemeral = params.get("ephemeral")
@@ -6998,6 +6998,18 @@ class AppServerService(AppServerExtendedHandlersMixin):
             from .thread_items import invalid_type
 
             raise invalid_type(ephemeral, "a boolean")
+        daybreak_enabled: bool | None = None
+        if "daybreakEnabled" in params:
+            raw_daybreak = params.get("daybreakEnabled")
+            if raw_daybreak is not None and not isinstance(raw_daybreak, bool):
+                raise JsonRpcError(INVALID_PARAMS, "daybreakEnabled must be a boolean or null")
+            daybreak_enabled = raw_daybreak
+        # codex-rs thread_processor.rs:1465-1482.
+        if ephemeral is True and daybreak_enabled is not None:
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                "daybreakEnabled is not supported for ephemeral threads",
+            )
         cwd = str(params.get("cwd") or self.default_workspace)
         try:
             mode, approval_policy, sandbox_mode = resolve_thread_policy(params)
@@ -7048,6 +7060,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
         initial_snapshot: dict[str, Any] = {
             "app_server_policy": initial_policy,
         }
+        if daybreak_enabled is not None:
+            initial_snapshot["daybreak_enabled"] = daybreak_enabled
         if params.get("historyMode") == "legacy":
             initial_policy["history_mode"] = "legacy"
         configured_summary = effective.get("model_reasoning_summary")
@@ -7585,6 +7599,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if ephemeral and defer_goal:
             raise JsonRpcError(INVALID_REQUEST, "`deferGoalContinuation` cannot be combined with `ephemeral`")
         paginated = history_mode(source) == "paginated"
+        if attach_to_source and not paginated:
+            # codex-rs thread_processor.rs:5459-5464.
+            raise JsonRpcError(INVALID_REQUEST, "attachToSource requires a paginated parent")
         if paginated and not exclude_turns:
             if ephemeral:
                 raise JsonRpcError(INVALID_REQUEST, "ephemeral paginated thread/fork requires `excludeTurns: true`")
@@ -10273,9 +10290,15 @@ class AppServerService(AppServerExtendedHandlersMixin):
             raise JsonRpcError(INVALID_REQUEST, f"Thread is closing: {tid}")
         cwd = Path(params.get("cwd") or record.execution_cwd or record.workspace_root or self.default_workspace)
         try:
-            resolve_model_override_params(params, cwd=cwd)
-        except ValueError as exc:
+            model_updates = resolve_model_override_params(params, cwd=cwd)
+            compact_cfg = await to_thread_cancel_safe(load_config, cwd=cwd)
+        except (SettingsError, ValueError) as exc:
             raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+        selection = dict(getattr(record, "model_selection", None) or {})
+        selected_provider = model_updates.get("provider") or str(selection.get("provider") or "").strip()
+        # codex-rs thread_processor.rs:2596-2614: enforce check_thread_model_provider
+        # before returning the {} ack.
+        _check_model_provider_requirement(compact_cfg, selected_provider or compact_cfg.llm.provider)
 
         async def _run() -> None:
             active = ActiveTurn(
@@ -10557,11 +10580,17 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     raise JsonRpcError(INVALID_REQUEST, f"Thread cannot compact ({conflict}): {tid}")
                 self._active_turns[tid, compact_turn_id] = active_turn
                 await _start_turn()
-            record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
-            if record is None:
-                raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
-            if getattr(record, "archived", False):
-                raise JsonRpcError(INVALID_PARAMS, f"Thread is archived: {tid}")
+            from backend.conversations.models import CONVERSATION_ID_PATTERN
+
+            record = (
+                await to_thread_cancel_safe(self.repository.get_conversation, tid)
+                if CONVERSATION_ID_PATTERN.fullmatch(tid)
+                else None
+            )
+            if record is None or getattr(record, "archived", False):
+                # Align with _submit_thread_compact_start and codex-rs load_thread
+                # (thread_processor.rs:1109-1112).
+                raise JsonRpcError(INVALID_REQUEST, f"thread not found: {tid}")
             cwd = Path(params.get("cwd") or record.execution_cwd or record.workspace_root or self.default_workspace)
             config = await to_thread_cancel_safe(load_config, cwd=cwd)
             selection = dict(getattr(record, "model_selection", None) or {})
@@ -10915,6 +10944,13 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     except ValueError:
                         pass  # Retain the host cwd for a foreign path convention.
         turn_cwd = Path(params.get("cwd") or record.execution_cwd or record.workspace_root or self.default_workspace)
+        try:
+            turn_cfg = await to_thread_cancel_safe(load_config, cwd=turn_cwd)
+        except SettingsError as exc:
+            raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+        saved_provider = str((getattr(record, "model_selection", None) or {}).get("provider") or "").strip()
+        # codex-rs turn_processor.rs:554-558 (check_thread_model_provider).
+        _check_model_provider_requirement(turn_cfg, saved_provider or turn_cfg.llm.provider)
         has_sandbox_param = (
             ("sandboxPolicy" in params and params["sandboxPolicy"] is not None)
             or ("sandbox" in params and params["sandbox"] is not None and params["sandbox"] != "")
@@ -11092,6 +11128,23 @@ class AppServerService(AppServerExtendedHandlersMixin):
         turns = self._all_active_turns_for(tid)
         if not turns and tid not in self._loaded_threads and _session in self._sessions:
             raise JsonRpcError(INVALID_REQUEST, f"thread not found: {tid}")
+        steer_record = (
+            await to_thread_cancel_safe(self.repository.get_conversation_summary, tid)
+            if tid and is_local_thread(tid)
+            else None
+        )
+        if steer_record is not None:
+            active_cwd = next((item.cwd for item in turns if item.cwd), None)
+            steer_cwd = Path(
+                active_cwd or steer_record.execution_cwd or steer_record.workspace_root or self.default_workspace
+            )
+            try:
+                steer_cfg = await to_thread_cancel_safe(load_config, cwd=steer_cwd)
+            except SettingsError as exc:
+                raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+            saved_provider = str((getattr(steer_record, "model_selection", None) or {}).get("provider") or "").strip()
+            # codex-rs turn_processor.rs:1084-1088 (check_thread_model_provider).
+            _check_model_provider_requirement(steer_cfg, saved_provider or steer_cfg.llm.provider)
         if not turn_id:
             raise JsonRpcError(INVALID_REQUEST, "expectedTurnId must not be empty")
         active = next((item for item in turns if item.turn_id == turn_id), None)
