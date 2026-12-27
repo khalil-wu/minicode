@@ -901,4 +901,140 @@ describe("FileTree directory request ownership", () => {
     await waitFor(() => expect(mocks.writeWorkspaceFile).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(document.activeElement).toBe(createInput));
   });
+
+  it("guards navigateTree, find ArrowDown, scrollToTreePath, and find-in-folder focus against active focus traps", async () => {
+    const rafQueue: FrameRequestCallback[] = [];
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    const cancelRafSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+    const flushRaf = () => {
+      act(() => {
+        for (const cb of rafQueue.splice(0)) cb(0);
+      });
+    };
+
+    mocks.listWorkspaceTree.mockResolvedValue({
+      name: "workspace-a",
+      path: ".",
+      is_dir: true,
+      children: [
+        { name: "alpha.ts", path: "alpha.ts", is_dir: false },
+        { name: "beta.ts", path: "beta.ts", is_dir: false },
+      ],
+    });
+
+    function TrapOverlay() {
+      const ref = useFocusTrap(true);
+      return (
+        <div ref={ref} tabIndex={-1}>
+          <button type="button">Trap action</button>
+        </div>
+      );
+    }
+
+    try {
+      const view = render(<FileTree />);
+      const alpha = await screen.findByRole("treeitem", { name: "alpha.ts" });
+      const beta = await screen.findByRole("treeitem", { name: "beta.ts" });
+
+      // 1. Normal navigateTree works when no trap is active
+      alpha.focus();
+      fireEvent.keyDown(alpha, { key: "ArrowDown" });
+      expect(document.activeElement).toBe(beta);
+      fireEvent.keyDown(beta, { key: "ArrowUp" });
+      expect(document.activeElement).toBe(alpha);
+
+      // 2. Normal find input ArrowDown focuses first treeitem when no trap is active
+      fireEvent.keyDown(alpha, { key: "/" });
+      const findInput = await screen.findByRole("textbox", { name: "搜索工作区文件" });
+      flushRaf();
+      expect(document.activeElement).toBe(findInput);
+      fireEvent.keyDown(findInput, { key: "ArrowDown" });
+      expect(document.activeElement).toBe(alpha);
+
+      // 3. Activate trap (no aria-modal needed): navigateTree, find ArrowDown, and scrollToTreePath must NOT steal focus
+      view.rerender(
+        <>
+          <FileTree />
+          <TrapOverlay />
+        </>,
+      );
+      const trapBtn = screen.getByRole("button", { name: "Trap action" });
+      trapBtn.focus();
+
+      fireEvent.keyDown(alpha, { key: "ArrowDown" });
+      expect(document.activeElement).toBe(trapBtn);
+
+      fireEvent.keyDown(findInput, { key: "ArrowDown" });
+      expect(document.activeElement).toBe(trapBtn);
+
+      act(() => {
+        useAppStore.getState().requestFileTreeReveal("beta.ts", "file");
+      });
+      await waitFor(() => expect(useAppStore.getState().fileTreeRevealRequests).toHaveLength(0));
+      expect(document.activeElement).toBe(trapBtn);
+
+      // 4. scrollToTreePath focuses the revealed row when no trap is active
+      view.rerender(<FileTree />);
+      act(() => {
+        useAppStore.getState().requestFileTreeReveal("beta.ts", "file");
+      });
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("treeitem", { name: "beta.ts" })));
+
+      // 5. filetree:find-in-folder applyInclude rAF respects active focus trap
+      const prevMode = useAppStore.getState().appMode;
+      const prevSearchOpen = useAppStore.getState().workspaceSearchOpen;
+      const prevSidebarView = useCodeSidebarStore.getState().activeView;
+      try {
+        act(() => {
+          useAppStore.setState({ appMode: "code", workspaceSearchOpen: true });
+          useCodeSidebarStore.setState({ activeView: "search" });
+        });
+        view.rerender(
+          <>
+            <FileTree />
+            <TrapOverlay />
+          </>,
+        );
+        const searchTrapBtn = screen.getByRole("button", { name: "Trap action" });
+        searchTrapBtn.focus();
+        const searchQueryInput = view.container.querySelector<HTMLInputElement>(".workspace-search-input input");
+        expect(searchQueryInput).toBeTruthy();
+        const toggleBtn = view.container.querySelector<HTMLButtonElement>('.workspace-search-details-toggle[aria-expanded="false"]');
+        if (toggleBtn) {
+          fireEvent.click(toggleBtn);
+        }
+        rafQueue.length = 0;
+        act(() => {
+          window.dispatchEvent(new CustomEvent("filetree:find-in-folder", {
+            detail: { folderGlob: "src/**", workspaceRoot: useAppStore.getState().workingDirectory },
+          }));
+        });
+        flushRaf();
+        expect(document.activeElement).toBe(searchTrapBtn);
+        expect(document.activeElement).not.toBe(searchQueryInput);
+
+        // Without trap, find-in-folder focuses the search query input
+        view.rerender(<FileTree />);
+        rafQueue.length = 0;
+        act(() => {
+          window.dispatchEvent(new CustomEvent("filetree:find-in-folder", {
+            detail: { folderGlob: "lib/**", workspaceRoot: useAppStore.getState().workingDirectory },
+          }));
+        });
+        flushRaf();
+        expect(document.activeElement).toBe(view.container.querySelector(".workspace-search-input input"));
+      } finally {
+        act(() => {
+          useAppStore.setState({ appMode: prevMode, workspaceSearchOpen: prevSearchOpen });
+          useCodeSidebarStore.setState({ activeView: prevSidebarView });
+        });
+      }
+    } finally {
+      rafSpy.mockRestore();
+      cancelRafSpy.mockRestore();
+    }
+  });
 });

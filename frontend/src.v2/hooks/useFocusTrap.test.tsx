@@ -2,7 +2,7 @@
 
 import { cleanup, fireEvent, render, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { useEscapeKey, useFocusTrap } from "./useFocusTrap";
+import { hasActiveFocusTrap, hasOtherActiveFocusTrap, useEscapeKey, useFocusTrap } from "./useFocusTrap";
 import { createRef, useRef, type ReactNode, type RefObject } from "react";
 
 const Harness = ({ active }: { active: boolean }) => {
@@ -234,5 +234,44 @@ describe("useFocusTrap", () => {
     btn.dispatchEvent(escape);
     expect(closeInner).toHaveBeenCalledTimes(1);
     expect(closeUnscoped).not.toHaveBeenCalled();
+  });
+
+  it("tracks hasOtherActiveFocusTrap from the real active trap stack without aria-modal heuristics", () => {
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { callback(0); return 0; });
+    const otherEl = document.createElement("div");
+    expect(hasActiveFocusTrap()).toBe(false);
+    expect(hasOtherActiveFocusTrap(null)).toBe(false);
+    expect(hasOtherActiveFocusTrap(otherEl)).toBe(false);
+
+    const Trap = ({ testId }: { testId: string }) => {
+      const ref = useFocusTrap(true);
+      return (
+        <div ref={ref} tabIndex={-1} data-testid={testId}>
+          <button type="button">{testId}</button>
+        </div>
+      );
+    };
+
+    const first = render(<Trap testId="first-trap" />);
+    const firstEl = first.getByTestId("first-trap");
+    expect(hasActiveFocusTrap()).toBe(true);
+    expect(hasOtherActiveFocusTrap(firstEl)).toBe(false);
+    expect(hasOtherActiveFocusTrap(otherEl)).toBe(true);
+    expect(hasOtherActiveFocusTrap(null)).toBe(true);
+
+    // Second trap has no role="dialog" or aria-modal attribute, yet must register as another trap.
+    const second = render(<Trap testId="second-trap" />);
+    const secondEl = second.getByTestId("second-trap");
+    expect(hasOtherActiveFocusTrap(firstEl)).toBe(true);
+    expect(hasOtherActiveFocusTrap(secondEl)).toBe(true);
+
+    second.unmount();
+    expect(hasOtherActiveFocusTrap(firstEl)).toBe(false);
+    expect(hasOtherActiveFocusTrap(otherEl)).toBe(true);
+
+    first.unmount();
+    expect(hasActiveFocusTrap()).toBe(false);
+    expect(hasOtherActiveFocusTrap(firstEl)).toBe(false);
+    expect(hasOtherActiveFocusTrap(null)).toBe(false);
   });
 });

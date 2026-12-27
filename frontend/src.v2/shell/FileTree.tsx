@@ -797,7 +797,7 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
         ? rows.find(item => item.tabIndex === 0) ?? rows[0] : undefined);
     if (!row) return;
     row.scrollIntoView({ block: "center" });
-    row.focus({ preventScroll: true });
+    if (!hasActiveFocusTrap()) row.focus({ preventScroll: true });
   }, [workingDirectory]);
 
   const expandFolderChainAndScroll = useCallback(async (
@@ -1066,7 +1066,7 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
           handleMultiSelect(nextPath, { metaKey: false, ctrlKey: false, shiftKey: true });
         }
       }
-      next.focus();
+      if (!hasActiveFocusTrap()) next.focus();
       next.scrollIntoView({ block: "nearest" });
     }
   };
@@ -1107,7 +1107,7 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
       }
       includeInput.dispatchEvent(new Event("input", { bubbles: true }));
       const queryEl = root.querySelector<HTMLInputElement>(".workspace-search-input input");
-      queryEl?.focus();
+      if (!hasActiveFocusTrap()) queryEl?.focus();
     };
     const raf = window.requestAnimationFrame(() => applyInclude(0));
     return () => window.cancelAnimationFrame(raf);
@@ -1695,7 +1695,9 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
                   closeTreeFind(true);
                 } else if (event.key === "ArrowDown") {
                   event.preventDefault();
-                  listRef.current?.querySelector<HTMLElement>('[role="treeitem"]')?.focus();
+                  if (!hasActiveFocusTrap()) {
+                    listRef.current?.querySelector<HTMLElement>('[role="treeitem"]')?.focus();
+                  }
                 }
               }}
               placeholder={tr("筛选文件…")}

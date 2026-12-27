@@ -120,7 +120,7 @@ export const TreeNode = memo(({
     submittingRenameRef.current = false;
     const raf = requestAnimationFrame(() => {
       const input = renameInputRef.current;
-      if (!input) return;
+      if (!input || hasActiveFocusTrap()) return;
       input.focus();
       input.setSelectionRange(0, renameSelectionEndIndex(targetNode.name, targetNode.is_dir));
     });
@@ -398,14 +398,19 @@ export const TreeNode = memo(({
                   }
                   const treeRow = e.currentTarget.closest<HTMLElement>('[role="treeitem"]');
                   onCancelInlineRename?.();
-                  treeRow?.focus();
+                  if (!hasActiveFocusTrap()) {
+                    const prev = submittingRenameRef.current;
+                    submittingRenameRef.current = true;
+                    treeRow?.focus();
+                    submittingRenameRef.current = prev;
+                  }
                   return;
                 }
                 submittingRenameRef.current = true;
                 void (async () => {
                   try {
                     const renamed = await onCommitInlineRename?.(targetNode.path, result.name);
-                    if (renamed === false) renameInputRef.current?.focus();
+                    if (renamed === false && !hasActiveFocusTrap()) renameInputRef.current?.focus();
                   } finally {
                     submittingRenameRef.current = false;
                   }

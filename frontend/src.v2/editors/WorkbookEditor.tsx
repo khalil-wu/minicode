@@ -36,7 +36,7 @@ import {
   SUPPORTED_ARTIFACT_CHART_TYPES,
   type ArtifactSourceFormat,
 } from "../lib/artifact-session-client";
-import { hasActiveFocusTrap, isImeComposingEvent, useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
+import { hasOtherActiveFocusTrap, isImeComposingEvent, useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
 import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { saveBlobFile } from "../lib/save-blob";
 import { showConfirm } from "../overlays/DialogService";
@@ -163,28 +163,24 @@ export function WorkbookEditor({
   // The default title belongs to the document. Translating the UI must not reopen it.
   const [untitledName] = useState(isEn ? "Untitled Workbook" : "未命名工作簿");
   const dialogRef = useFocusTrap(true);
-  // WorkbookEditor owns a modal focus trap itself, so check whether another
-  // focus trap/modal is active or holds focus before reclaiming focus inside rAF.
-  const hasExternalFocusTrap = useCallback((): boolean => {
-    if (!hasActiveFocusTrap()) return false;
-    const dialog = dialogRef.current;
-    if (!dialog) return true;
-    const active = document.activeElement;
-    if (active instanceof HTMLElement && active !== document.body && !dialog.contains(active)) {
-      return true;
+  const inlineFocusRafRef = useRef<number | null>(null);
+  const cancelPendingInlineFocus = useCallback(() => {
+    if (inlineFocusRafRef.current !== null) {
+      cancelAnimationFrame(inlineFocusRafRef.current);
+      inlineFocusRafRef.current = null;
     }
-    const modals = document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]');
-    for (const modal of modals) {
-      if (modal !== dialog && !modal.contains(dialog)) return true;
-    }
-    return false;
-  }, [dialogRef]);
+  }, []);
+  useEffect(() => cancelPendingInlineFocus, [cancelPendingInlineFocus]);
+  // WorkbookEditor owns a modal focus trap itself, so check the real focus trap
+  // stack for any other active trap before reclaiming focus.
   const focusInlineInput = useCallback(() => {
-    requestAnimationFrame(() => {
-      if (hasExternalFocusTrap()) return;
+    cancelPendingInlineFocus();
+    inlineFocusRafRef.current = requestAnimationFrame(() => {
+      inlineFocusRafRef.current = null;
+      if (hasOtherActiveFocusTrap(dialogRef.current)) return;
       inlineInputRef.current?.focus();
     });
-  }, [hasExternalFocusTrap]);
+  }, [cancelPendingInlineFocus, dialogRef]);
   useWorkbenchFocusGuard(true);
   const handleCloseRef = useRef<() => Promise<void>>(async () => {});
   useEscapeKey(() => { void handleCloseRef.current(); }, true, dialogRef);
@@ -492,11 +488,11 @@ export function WorkbookEditor({
         setExpandedRows(Math.min(maxAllowedRows, clamped.row + 15));
       }
       revealCell(clamped);
-      if (focusGrid) {
+      if (focusGrid && !hasOtherActiveFocusTrap(dialogRef.current)) {
         gridWrapRef.current?.focus({ preventScroll: true });
       }
     },
-    [expandedCols, expandedRows, maxAllowedRows, revealCell],
+    [dialogRef, expandedCols, expandedRows, maxAllowedRows, revealCell],
   );
 
   const applyOps = async (ops: Array<Record<string, unknown> & { type: string }>) => {
@@ -1095,7 +1091,9 @@ export function WorkbookEditor({
               event.preventDefault();
               event.stopPropagation();
               setFormulaDraft(null);
-              gridWrapRef.current?.focus({ preventScroll: true });
+              if (!hasOtherActiveFocusTrap(dialogRef.current)) {
+                gridWrapRef.current?.focus({ preventScroll: true });
+              }
             }
           }}
         />
@@ -1212,7 +1210,10 @@ export function WorkbookEditor({
                                   } else if (e.key === "Escape") {
                                     e.preventDefault();
                                     setInlineEdit(null);
-                                    gridWrapRef.current?.focus({ preventScroll: true });
+                                    cancelPendingInlineFocus();
+                                    if (!hasOtherActiveFocusTrap(dialogRef.current)) {
+                                      gridWrapRef.current?.focus({ preventScroll: true });
+                                    }
                                   }
                                 }}
                               />
