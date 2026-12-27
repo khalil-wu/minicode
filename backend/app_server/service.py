@@ -5826,9 +5826,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
         raw_cursor = params.get("cursor")
         if raw_cursor is not None:
-            if not isinstance(raw_cursor, str) or not raw_cursor.strip().isdigit():
+            # codex-rs catalog_processor.rs:451-457 parses cursor as Rust usize (strict ASCII digits).
+            if not isinstance(raw_cursor, str):
+                raise JsonRpcError(INVALID_PARAMS, f"invalid cursor: {raw_cursor!r}")
+            if not raw_cursor or not raw_cursor.isascii() or not raw_cursor.isdigit():
                 raise JsonRpcError(INVALID_REQUEST, f"invalid cursor: {raw_cursor}")
-            start = int(raw_cursor.strip())
+            start = int(raw_cursor)
         else:
             start = 0
 
@@ -5907,9 +5910,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
         raw_cursor = params.get("cursor")
         if raw_cursor is not None:
-            if not isinstance(raw_cursor, str) or not raw_cursor.strip().isdigit():
+            # codex-rs catalog_processor.rs:514-519 parses cursor as Rust usize (strict ASCII digits).
+            if not isinstance(raw_cursor, str):
+                raise JsonRpcError(INVALID_PARAMS, f"invalid cursor: {raw_cursor!r}")
+            if not raw_cursor or not raw_cursor.isascii() or not raw_cursor.isdigit():
                 raise JsonRpcError(INVALID_REQUEST, f"invalid cursor: {raw_cursor}")
-            start = int(raw_cursor.strip())
+            start = int(raw_cursor)
         else:
             start = 0
 
@@ -12213,10 +12219,55 @@ class AppServerService(AppServerExtendedHandlersMixin):
         return {}
 
     async def handle_mcp_resource_read(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
-        if self.mcp_manager is None:
-            raise JsonRpcError(METHOD_NOT_FOUND, "MCP manager is not configured")
+        # codex-rs mcp_processor.rs:630-709, codex-mcp/src/connection_pool.rs:43
+        if not isinstance(params, Mapping):
+            raise JsonRpcError(INVALID_PARAMS, "params must be an object")
         server = str(params.get("server") or "").strip()
         uri = str(params.get("uri") or "").strip()
+        raw_meta = params.get("_meta")
+        if raw_meta is not None and not isinstance(raw_meta, Mapping):
+            raise JsonRpcError(INVALID_PARAMS, "_meta must be an object")
+        is_codex_apps = server == "codex_apps"
+        if isinstance(raw_meta, Mapping):
+            for key, value in raw_meta.items():
+                key_str = str(key)
+                if key_str in {"x-codex-turn-metadata", "threadId", "codex/connectionLease"}:
+                    raise JsonRpcError(INVALID_REQUEST, f"reserved resource read metadata key: {key_str}")
+                if is_codex_apps and key_str in {"connector_id", "link_id"}:
+                    raise JsonRpcError(INVALID_REQUEST, f"reserved resource read metadata key: {key_str}")
+                if is_codex_apps and key_str == "_codex_apps" and isinstance(value, Mapping) and "resource_uri" in value and value["resource_uri"] is not None:
+                    raise JsonRpcError(INVALID_REQUEST, "reserved resource read metadata key: _codex_apps.resource_uri")
+        raw_thread_id = params.get("threadId")
+        if raw_thread_id is not None and not isinstance(raw_thread_id, str):
+            raise JsonRpcError(INVALID_PARAMS, "threadId must be a string")
+        thread_id = raw_thread_id.strip() if isinstance(raw_thread_id, str) and raw_thread_id.strip() else None
+        raw_origin_call_id = params.get("originCallId")
+        if raw_origin_call_id is not None and not isinstance(raw_origin_call_id, str):
+            raise JsonRpcError(INVALID_PARAMS, "originCallId must be a string")
+        origin_call_id = raw_origin_call_id if isinstance(raw_origin_call_id, str) else None
+        if origin_call_id is None and "target" in params and params.get("target") is not None:
+            target = params.get("target")
+            if not isinstance(target, Mapping):
+                raise JsonRpcError(INVALID_PARAMS, "target must be an object")
+            connector_id = target.get("connectorId")
+            link_id = target.get("linkId")
+            if not isinstance(connector_id, str):
+                raise JsonRpcError(INVALID_PARAMS, "target.connectorId must be a string")
+            if link_id is not None and not isinstance(link_id, str):
+                raise JsonRpcError(INVALID_PARAMS, "target.linkId must be a string or null")
+            if (
+                not is_codex_apps
+                or not connector_id.strip()
+                or (isinstance(link_id, str) and (not link_id.strip() or link_id.startswith("synthetic_link::")))
+            ):
+                raise JsonRpcError(
+                    INVALID_REQUEST,
+                    "target requires codex_apps, a connectorId, and a real linkId or null",
+                )
+        if thread_id is None and origin_call_id is not None:
+            raise JsonRpcError(INVALID_REQUEST, "originCallId requires threadId")
+        if self.mcp_manager is None:
+            raise JsonRpcError(METHOD_NOT_FOUND, "MCP manager is not configured")
         client = self.mcp_manager.get_client(server) if hasattr(self.mcp_manager, "get_client") else None
         if client is None:
             raise JsonRpcError(INVALID_PARAMS, f"MCP server is not connected: {server}")
@@ -12236,14 +12287,26 @@ class AppServerService(AppServerExtendedHandlersMixin):
         raw_meta = params.get("_meta")
         if raw_meta is not None and not isinstance(raw_meta, Mapping):
             raise JsonRpcError(INVALID_PARAMS, "_meta must be an object")
-        call_kwargs: dict[str, Any] = {}
+        raw_thread_id = params.get("threadId")
+        if raw_thread_id is not None and not isinstance(raw_thread_id, str):
+            raise JsonRpcError(INVALID_PARAMS, "threadId must be a string")
+        thread_id = raw_thread_id.strip() if isinstance(raw_thread_id, str) and raw_thread_id.strip() else None
+        # codex-rs mcp_processor.rs:831-852 injects threadId into _meta when supplied.
+        effective_meta: dict[str, Any] | None = None
         if raw_meta is not None:
+            effective_meta = dict(raw_meta)
+            if thread_id is not None:
+                effective_meta["threadId"] = thread_id
+        elif thread_id is not None:
+            effective_meta = {"threadId": thread_id}
+        call_kwargs: dict[str, Any] = {}
+        if effective_meta is not None:
             try:
                 sig = inspect.signature(client.call_tool)
                 if "request_meta" in sig.parameters or any(
                     p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
                 ):
-                    call_kwargs["request_meta"] = dict(raw_meta)
+                    call_kwargs["request_meta"] = effective_meta
             except (TypeError, ValueError):
                 pass
         try:
@@ -14838,7 +14901,14 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if not server:
             raise JsonRpcError(INVALID_PARAMS, "name is required")
         raw_thread_id = params.get("threadId")
-        thread_id = str(raw_thread_id).strip() if isinstance(raw_thread_id, str) and raw_thread_id.strip() else None
+        if raw_thread_id is not None:
+            if not isinstance(raw_thread_id, str):
+                raise JsonRpcError(INVALID_PARAMS, "threadId must be a string")
+            if not raw_thread_id.strip():
+                raise JsonRpcError(INVALID_REQUEST, "invalid thread id: threadId must not be empty")
+            thread_id = raw_thread_id.strip()
+        else:
+            thread_id = None
         raw_scopes = params.get("scopes")
         scopes: list[str] | None = None
         if raw_scopes is not None:
@@ -14854,6 +14924,18 @@ class AppServerService(AppServerExtendedHandlersMixin):
         raw_client_reg = params.get("clientRegistration")
         if raw_client_reg is not None and not isinstance(raw_client_reg, Mapping):
             raise JsonRpcError(INVALID_PARAMS, "clientRegistration must be an object")
+        # codex-rs mcp_processor.rs:163-168,190-192 returns INVALID_REQUEST for missing/disabled servers.
+        if hasattr(self.mcp_manager, "get_all_status"):
+            server_status = next(
+                (item for item in self.mcp_manager.get_all_status() if str(item.get("name") or "") == server),
+                None,
+            )
+            if server_status is None:
+                raise JsonRpcError(INVALID_REQUEST, f"No MCP server named '{server}' found.")
+            if server_status.get("enabled") is False:
+                reason = str(server_status.get("disabled_reason") or "").strip()
+                msg = f"MCP server '{server}' is disabled." if not reason else f"MCP server '{server}' is disabled: {reason}"
+                raise JsonRpcError(INVALID_REQUEST, msg)
         try:
             login = await login_mcp_server(
                 self.mcp_manager,

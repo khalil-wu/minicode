@@ -500,8 +500,8 @@ def test_null_config_cwd_reads_and_writes_only_global_settings_even_when_process
     catalog.hook.assert_awaited_once_with(source="user_settings", file_path=str(catalog.user))
 
 
-def test_preserves_extended_codex_keys_granular_approval_and_rejects_invalid_updates(catalog):
-    import asyncio
+@pytest.mark.asyncio
+async def test_preserves_extended_codex_keys_granular_approval_and_rejects_invalid_updates(catalog):
 
     catalog.user.write_text(
         json.dumps(
@@ -577,13 +577,11 @@ def test_preserves_extended_codex_keys_granular_approval_and_rejects_invalid_upd
         {"model_reasoning_summary": "verbose"},
     ):
         with pytest.raises(ValueError):
-            asyncio.run(
-                service.update_agent_config_settings(
-                    bad_updates,
-                    str(catalog.workspace),
-                    scope_id="user",
-                    expected_version=user_scope["version"],
-                )
+            await service.update_agent_config_settings(
+                bad_updates,
+                str(catalog.workspace),
+                scope_id="user",
+                expected_version=user_scope["version"],
             )
 
     corrupted = project_file(catalog.workspace, 'sandbox_workspace_write = "not-a-table"\n')
@@ -591,12 +589,10 @@ def test_preserves_extended_codex_keys_granular_approval_and_rejects_invalid_upd
     assert service._values({"sandbox_workspace_write": "network_access"}) == {}
     assert service._values({"sandbox_workspace_write": None}) == {}
     with pytest.raises(ValueError, match="sandbox_workspace_write must be a table/object"):
-        asyncio.run(
-            service.update_agent_config_settings(
-                {"network_access": True},
-                str(catalog.workspace),
-                scope_id=f"project:{catalog.workspace}",
-            )
+        await service.update_agent_config_settings(
+            {"network_access": True},
+            str(catalog.workspace),
+            scope_id=f"project:{catalog.workspace}",
         )
     assert corrupted.read_bytes() == before_corrupted
 
