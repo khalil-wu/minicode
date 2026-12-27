@@ -648,4 +648,39 @@ describe("WorkbookEditor parity (FE-004, FE-005, FE-006)", () => {
     await waitFor(() => expect(view.container.querySelector('[data-cell-ref="B2"]')?.textContent).toBe("18"));
     expect(view.container.querySelector('[data-cell-ref="A2"]')?.textContent).toBe("latency");
   });
+
+  it("displays exact numericSourceText in grid/formula bar and passes it on commit", async () => {
+    const view = render(
+      <WorkbookEditor
+        sourceFormat="csv"
+        sourceBytesBase64={btoa("9007199254740993,12345678901234567890,00123")}
+        onClose={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(view.container.querySelector('[data-cell-ref="A1"]')?.textContent).toBe("9007199254740993"));
+    expect(view.container.querySelector('[data-cell-ref="B1"]')?.textContent).toBe("12345678901234567890");
+    expect(view.container.querySelector('[data-cell-ref="C1"]')?.textContent).toBe("00123");
+
+    const formulaInput = await screen.findByLabelText<HTMLInputElement>(/公式或单元格内容|Formula or cell value/);
+    expect(formulaInput.value).toBe("9007199254740993");
+
+    const applySpy = vi.spyOn(artifactSessionClient, "applyOps");
+    fireEvent.change(formulaInput, { target: { value: "9007199254740995" } });
+    await act(async () => { fireEvent.submit(formulaInput.form!); });
+    expect(applySpy).toHaveBeenLastCalledWith(expect.any(String), [
+      expect.objectContaining({
+        type: "cell.set",
+        cell: "A1",
+        value: Number("9007199254740995"),
+        numericSourceText: "9007199254740995",
+      }),
+    ]);
+
+    fireEvent.change(formulaInput, { target: { value: "42" } });
+    await act(async () => { fireEvent.submit(formulaInput.form!); });
+    const lastOps = applySpy.mock.calls.at(-1)?.[1] as Array<Record<string, unknown>>;
+    expect(lastOps[0]).toMatchObject({ type: "cell.set", cell: "A1", value: 42 });
+    expect("numericSourceText" in lastOps[0]).toBe(false);
+    applySpy.mockRestore();
+  });
 });

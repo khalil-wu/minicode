@@ -291,6 +291,15 @@ function splitTopLevelArgs(argStr) {
   return args;
 }
 
+function getExactNumericSourceText(rawText, val) {
+  if (typeof rawText !== "string" || typeof val !== "number" || !Number.isFinite(val)) return null;
+  const trimmed = rawText.trim();
+  if (trimmed === "") return null;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed !== val) return null;
+  return rawText;
+}
+
 function evaluateWorkbookFormulas(workbook) {
   const sheetByName = new Map();
   for (const sheet of workbook.sheets) {
@@ -298,7 +307,9 @@ function evaluateWorkbookFormulas(workbook) {
     sheetByName.set(sheet.id, sheet);
   }
   const cache = new Map();
+  const exactCache = new Map();
   const visiting = new Set();
+  let lastExact = null;
 
   const resolveSheetAndRef = (rawToken, currentSheet) => {
     const trimmed = rawToken.trim();
@@ -325,6 +336,7 @@ function evaluateWorkbookFormulas(workbook) {
     if (!cell) return null;
     if (typeof cell.formula !== "string" || !cell.formula.trim().startsWith("=")) {
       cache.set(cacheKey, cell.value ?? null);
+      exactCache.set(cacheKey, getExactNumericSourceText(cell.numericSourceText, cell.value));
       return cell.value ?? null;
     }
     visiting.add(cacheKey);
@@ -332,11 +344,13 @@ function evaluateWorkbookFormulas(workbook) {
       const computed = evaluateFormulaString(cell.formula.trim().slice(1), sheet, depth + 1);
       cell.computed = computed;
       cache.set(cacheKey, computed);
+      exactCache.set(cacheKey, getExactNumericSourceText(lastExact, computed));
       return computed;
     } catch (error) {
       const safeErr = error?.code === "ERR_FORMULA_RANGE_TOO_LARGE" ? "#LIMIT!" : "#ERROR!";
       cell.computed = safeErr;
       cache.set(cacheKey, safeErr);
+      exactCache.set(cacheKey, null);
       return safeErr;
     } finally {
       visiting.delete(cacheKey);
@@ -482,6 +496,7 @@ function evaluateWorkbookFormulas(workbook) {
   };
 
   const evaluateFormulaString = (rawExpr, sheet, depth = 0) => {
+    lastExact = null;
     if (depth > MAX_FORMULA_DEPTH) return "#ERROR!";
     const expr = String(rawExpr || "").trim();
     if (!expr) return "";
@@ -489,12 +504,18 @@ function evaluateWorkbookFormulas(workbook) {
     if ((expr.startsWith('"') && expr.endsWith('"')) || (expr.startsWith("'") && expr.endsWith("'"))) {
       return expr.slice(1, -1);
     }
-    if (/^[+-]?\d+(?:\.\d+)?$/.test(expr)) return Number(expr);
+    if (/^[+-]?\d+(?:\.\d+)?$/.test(expr)) {
+      const num = Number(expr);
+      if (Number.isFinite(num) && String(num) !== expr) lastExact = expr;
+      return num;
+    }
 
     // Balanced function call resolution (handles both single calls and compound expressions)
     const calls = findTopLevelFunctionCalls(expr);
     if (calls.length === 1 && calls[0].start === 0 && calls[0].end === expr.length) {
-      return invokeBuiltinFunction(calls[0].name, calls[0].rawArgs, sheet, depth + 1);
+      const fnResult = invokeBuiltinFunction(calls[0].name, calls[0].rawArgs, sheet, depth + 1);
+      if (calls[0].name !== "IF") lastExact = null;
+      return fnResult;
     }
     let exprWithFunctionsResolved = expr;
     if (calls.length > 0) {
@@ -519,6 +540,8 @@ function evaluateWorkbookFormulas(workbook) {
       const { sheet: refSheet, ref } = resolveSheetAndRef(exprWithFunctionsResolved, sheet);
       if (!refSheet) return "#REF!";
       const value = evaluateCell(refSheet, ref, depth + 1);
+      const refCanonical = parseCellRef(ref)?.canonical || ref.toUpperCase();
+      lastExact = exactCache.get(`${refSheet.id}!${refCanonical}`) || null;
       return value === null ? 0 : value;
     }
 
@@ -545,7 +568,11 @@ function evaluateWorkbookFormulas(workbook) {
         return String(num);
       },
     );
-    if (refError) return refError;
+    if (refError) {
+      lastExact = null;
+      return refError;
+    }
+    lastExact = null;
     const result = parseArithmeticExpression(substituted, MAX_FORMULA_DEPTH);
     return Number.isFinite(result) ? result : "#ERROR!";
   };
@@ -555,8 +582,16 @@ function evaluateWorkbookFormulas(workbook) {
       const cell = sheet.cells[cellId];
       if (typeof cell.formula === "string" && cell.formula.trim().startsWith("=")) {
         cell.computed = evaluateCell(sheet, cellId);
+        const canonical = parseCellRef(cellId)?.canonical || cellId.toUpperCase();
+        const exactText = exactCache.get(`${sheet.id}!${canonical}`) || null;
+        if (exactText !== null && getExactNumericSourceText(exactText, cell.computed) !== null) {
+          cell.computedNumericText = exactText;
+        } else {
+          delete cell.computedNumericText;
+        }
       } else {
         cell.computed = cell.value ?? null;
+        delete cell.computedNumericText;
       }
     }
   }
@@ -700,6 +735,8 @@ function applySpreadsheetOp(session, op, clock, actorId) {
         _actor: actorId,
       };
       if (next.formula && next.value === next.formula) next.value = null;
+      const exactNumeric = !next.formula ? getExactNumericSourceText(op.numericSourceText, next.value) : null;
+      if (exactNumeric !== null) next.numericSourceText = exactNumeric;
       sheet.cells[parsed.canonical] = next;
       evaluateWorkbookFormulas(wb);
       return { applied: true, sheetId: sheet.id, cell: parsed.canonical, computed: sheet.cells[parsed.canonical].computed };
@@ -1486,7 +1523,10 @@ function buildXlsxExportBuffer(session) {
           ? `<f>${escapeXml(cell.formula.slice(1))}</f>`
           : "";
         if (typeof val === "number" && Number.isFinite(val)) {
-          return `<c r="${ref}"${sAttr}>${formulaTag}<v>${val}</v></c>`;
+          const exactNumeric = cell.formula
+            ? getExactNumericSourceText(cell.computedNumericText, val)
+            : getExactNumericSourceText(cell.numericSourceText, val);
+          return `<c r="${ref}"${sAttr}>${formulaTag}<v>${escapeXml(exactNumeric ?? String(val))}</v></c>`;
         }
         if (typeof val === "boolean") {
           return `<c r="${ref}"${sAttr} t="b">${formulaTag}<v>${val ? 1 : 0}</v></c>`;
@@ -2594,6 +2634,7 @@ function parseXlsxBufferToState(buffer) {
           const rawV = vMatch ? decodeXmlEntities(vMatch[1]) : null;
 
           let value = null;
+          let numericSourceText = null;
           if (tAttr === "s" && rawV !== null) {
             const sstIdx = Number(rawV.trim());
             if (!/^\d+$/.test(rawV.trim()) || sstIdx >= sharedStrings.length) {
@@ -2611,12 +2652,19 @@ function parseXlsxBufferToState(buffer) {
           } else if (tAttr === "str" || tAttr === "e") {
             value = rawV ?? "";
           } else if (rawV !== null && rawV !== "") {
-            const asNum = Number(rawV);
-            value = Number.isFinite(asNum) ? asNum : rawV;
+            const trimmedV = rawV.trim();
+            const asNum = trimmedV !== "" ? Number(trimmedV) : Number.NaN;
+            if (Number.isFinite(asNum)) {
+              value = asNum;
+              if (rawV !== String(asNum)) numericSourceText = rawV;
+            } else {
+              value = rawV;
+            }
           }
 
           if (formula || value !== null || style) {
             cells[ref] = {
+              ...(numericSourceText !== null && !formula ? { numericSourceText } : {}),
               value: formula ? null : value,
               formula,
               computed: value,
@@ -3096,8 +3144,10 @@ function buildSpreadsheetStateFromDelimited(content, delimiter = ",", sheetName 
       const trimmed = raw.trim();
       const isFormula = trimmed.startsWith("=");
       const asNum = !isFormula && trimmed !== "" ? Number(trimmed) : Number.NaN;
-      const value = isFormula ? null : (Number.isFinite(asNum) && trimmed === raw.trim() && !/\s/.test(trimmed) ? asNum : raw);
+      const isNumericLiteral = !isFormula && trimmed !== "" && trimmed === raw.trim() && Number.isFinite(asNum) && !/\s/.test(trimmed);
+      const value = isFormula ? null : (isNumericLiteral ? asNum : raw);
       cells[canonical] = {
+        ...(isNumericLiteral && String(asNum) !== trimmed ? { numericSourceText: trimmed } : {}),
         value,
         formula: isFormula ? trimmed : null,
         computed: isFormula ? null : value,
@@ -3145,10 +3195,14 @@ function buildDelimitedExportBuffer(session, delimiter = ",", { sheetId, valuesO
       const ref = `${colIndexToLetters(c)}${r}`;
       const cell = sheet.cells[ref];
       // Export evaluated formulas, but keep their source expressions on save.
-      const numericText = !cell?.formula && typeof cell?.numericSourceText === "string" && Number(cell.numericSourceText) === cell.value
-        ? cell.numericSourceText : undefined;
+      const numericText = !cell?.formula
+        ? getExactNumericSourceText(cell?.numericSourceText, cell?.value)
+        : null;
+      const computedText = cell?.formula
+        ? getExactNumericSourceText(cell?.computedNumericText, cell?.computed)
+        : numericText;
       const original = valuesOnly && cell?.formula ? undefined : row?.fields[c] ?? numericText;
-      const raw = original ?? (!valuesOnly && cell?.formula ? cell.formula : String(cell?.computed ?? cell?.value ?? ""));
+      const raw = original ?? (!valuesOnly && cell?.formula ? cell.formula : computedText ?? String(cell?.computed ?? cell?.value ?? ""));
       const needsQuote = row?.quoted?.has(c) || raw.includes(delimiter) || raw.includes('"') || raw.includes("\n") || raw.includes("\r");
       cols.push(needsQuote ? `"${raw.replace(/"/g, '""')}"` : raw);
     }
