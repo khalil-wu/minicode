@@ -424,7 +424,9 @@ it("lets the title context menu focus unavailable section actions without invoki
 async function saveSectionName(name: string) {
   const input = await screen.findByRole("textbox", { name: "分区名称" });
   fireEvent.change(input, { target: { value: name } });
-  fireEvent.submit(input.closest("form")!);
+  await act(async () => {
+    fireEvent.submit(input.closest("form")!);
+  });
 }
 
 it("keeps a grouped project's real expansion, unique selected row and section-aware numbered navigation", async () => {
@@ -445,7 +447,7 @@ it("keeps a grouped project's real expansion, unique selected row and section-aw
     act(() => window.dispatchEvent(new CustomEvent("select-numbered-chat", { detail: { index: 1, conversationId: "project-0" } })));
     expect(request).toHaveBeenLastCalledWith("project-0");
     expect(useAppStore.getState().draft).toBe("Keep the active draft");
-  } finally { useAppStore.setState({ requestConversationSwitch: original }); }
+  } finally { act(() => { useAppStore.setState({ requestConversationSwitch: original }); }); }
 });
 
 it("marks and archives every real chat in the section and its project, including collapsed project rows", async () => {

@@ -122,13 +122,12 @@ it("guards BookmarkPopover Escape against IME/defaultPrevented/external modal tr
       </>,
     );
     const trapInput = screen.getByLabelText("Trap input");
-    trapInput.focus();
     fireEvent.keyDown(trapInput, { key: "Escape" });
     expect(screen.getByRole("dialog", { name: "Bookmark" })).toBeTruthy();
 
     // Unmounting popover while trap is active must not steal focus back to trigger
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    trapInput.focus();
+    act(() => { trapInput.focus(); });
     await act(async () => { await Promise.resolve(); });
     expect(document.activeElement).toBe(trapInput);
   } finally {
