@@ -22,7 +22,19 @@ from backend.agent.markdown_scopes import get_minicode_config_home_dir
 from backend.plugins.materializer import materialize_source, materialized_tree_revision
 from backend.skills.frontmatter import parse_skill_frontmatter
 
-USER_SKILLS_DIR = get_minicode_config_home_dir() / "skills"
+USER_SKILLS_DIR: Path | None = None
+
+
+def _user_skills_dir() -> Path:
+    """Resolve the user skills directory dynamically at call time.
+
+    ``USER_SKILLS_DIR`` remains as a backwards-compatible monkeypatch seam:
+    when set to a non-``None`` path it takes precedence over
+    ``get_minicode_config_home_dir()``.
+    """
+    if USER_SKILLS_DIR is not None:
+        return Path(USER_SKILLS_DIR)
+    return get_minicode_config_home_dir() / "skills"
 _SKILL_DIRECTORY_NAME = re.compile(r"(?!.*\.\.)[a-z0-9][a-z0-9._-]*")
 
 PUBLIC_SKILLS_CATALOG = Path(__file__).parent / "public-catalog.json"
@@ -80,7 +92,7 @@ def user_skill_uninstall_name(skill_path: str) -> str | None:
     """Return the identity accepted by DELETE for a MiniCode-owned install."""
     skill_file = Path(skill_path).absolute()
     directory = skill_file.parent
-    if (directory.parent.resolve() != USER_SKILLS_DIR.resolve()
+    if (directory.parent.resolve() != _user_skills_dir().resolve()
             or not _SKILL_DIRECTORY_NAME.fullmatch(directory.name)
             or directory.is_symlink() or skill_file.is_symlink()):
         return None
@@ -359,7 +371,7 @@ async def install_marketplace_skill(
         if (candidate / "SKILL.md").is_file():
             local_bundle = candidate
 
-    target_root = skills_dir or USER_SKILLS_DIR
+    target_root = skills_dir or _user_skills_dir()
     skill_dir = target_root / normalized_name
     skill_file = skill_dir / "SKILL.md"
     metadata: dict[str, Any] = {}
@@ -446,7 +458,7 @@ def import_local_skill(
     manifest = skill_file.read_bytes()
     metadata = parse_skill_frontmatter(manifest.decode("utf-8-sig"), source_dir.name)
     normalized_name = _safe_skill_name(metadata.get("name") or source_dir.name)
-    target_root = (skills_dir or USER_SKILLS_DIR).resolve()
+    target_root = (skills_dir or _user_skills_dir()).resolve()
     target_dir = target_root / normalized_name
     if target_root not in target_dir.parents:
         raise ValueError("技能路径不在 MiniCode 技能目录内。")
@@ -501,7 +513,7 @@ def import_local_skill(
 def remove_user_skill(skill_name: str, skills_dir: Path | None = None) -> dict[str, Any]:
     normalized_name = _safe_skill_name(skill_name)
 
-    target_root = (skills_dir or USER_SKILLS_DIR).resolve()
+    target_root = (skills_dir or _user_skills_dir()).resolve()
     # Keep the final path unresolved so a malicious pre-existing symlink can
     # be rejected before any recursive removal follows it.
     skill_dir = target_root / normalized_name

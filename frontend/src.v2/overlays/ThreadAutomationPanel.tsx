@@ -9,6 +9,7 @@ import { SelectMenu } from "../components/SelectMenu";
 import { ContextMenu } from "../components/ContextMenu";
 import { Tip } from "../components/Tooltip";
 import { useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { ChevronDown, FolderOpen } from "../lib/icons";
 import { getDesktopPreferences, isDesktop, pickWorkspaceDirectory } from "../desktop/runtime";
 import { selectableModelsForProvider } from "../lib/provider-models";
@@ -715,6 +716,7 @@ function AutomationDeleteDialog({ name, pending, onClose, onConfirm }: { name: s
   const { t: tr } = useI18n();
   const id = useId();
   const ref = useFocusTrap(true);
+  useWorkbenchFocusGuard(true);
   return createPortal(<div className="mc-dialog-backdrop automation-dialog-backdrop" role="presentation" onClick={onClose}>
     <div ref={ref} className="mc-dialog-panel automation-dialog automation-delete-dialog" role="dialog" aria-modal="true" aria-labelledby={id} aria-describedby={`${id}-description`} tabIndex={-1}
       onClick={event => event.stopPropagation()} onKeyDown={event => {

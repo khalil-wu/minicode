@@ -1794,6 +1794,9 @@ function registerIpcHandlers() {
   ipcMain.handle("minicode:mcpApp:getDiagnostics", withMainSender("minicode:mcpApp:getDiagnostics", (event, id) => {
     return ctx.getMcpAppSandbox().getDiagnostics?.(event.sender.id, id) ?? [];
   }));
+  ipcMain.handle("minicode:mcpApp:copyDashboardChart", withMainSender("minicode:mcpApp:copyDashboardChart", (event, identity, bytes) => {
+    return ctx.getMcpAppSandbox().copyDashboardChart?.(event.sender.id, identity, bytes) ?? false;
+  }));
   ipcMain.handle("minicode:visualization:registration", withMainSender("minicode:visualization:registration", () => ctx.getVisualizationSandbox().registration()));
   ipcMain.handle("minicode:visualization:prepare", withMainSender("minicode:visualization:prepare", (event, request) => ctx.getVisualizationSandbox().prepare(event.sender.id, request)));
   ipcMain.handle("minicode:visualization:release", withMainSender("minicode:visualization:release", (event, id) => ctx.getVisualizationSandbox().release(event.sender.id, id)));

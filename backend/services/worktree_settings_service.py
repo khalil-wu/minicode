@@ -66,8 +66,32 @@ def _run_safe_git_sync(
 
 
 logger = logging.getLogger(__name__)
-WORKTREE_PREFERENCES_FILE = get_minicode_config_home_dir() / "worktree-preferences.json"
-MANAGED_WORKTREES_FILE = get_minicode_config_home_dir() / "managed-worktrees.json"
+WORKTREE_PREFERENCES_FILE: Path | None = None
+MANAGED_WORKTREES_FILE: Path | None = None
+
+
+def _worktree_preferences_file() -> Path:
+    """Resolve the worktree preferences file dynamically at call time.
+
+    ``WORKTREE_PREFERENCES_FILE`` remains as a backwards-compatible monkeypatch
+    seam: when set to a non-``None`` path it takes precedence over
+    ``get_minicode_config_home_dir()``.
+    """
+    if WORKTREE_PREFERENCES_FILE is not None:
+        return Path(WORKTREE_PREFERENCES_FILE)
+    return get_minicode_config_home_dir() / "worktree-preferences.json"
+
+
+def _managed_worktrees_file() -> Path:
+    """Resolve the managed worktrees registry file dynamically at call time.
+
+    ``MANAGED_WORKTREES_FILE`` remains as a backwards-compatible monkeypatch
+    seam: when set to a non-``None`` path it takes precedence over
+    ``get_minicode_config_home_dir()``.
+    """
+    if MANAGED_WORKTREES_FILE is not None:
+        return Path(MANAGED_WORKTREES_FILE)
+    return get_minicode_config_home_dir() / "managed-worktrees.json"
 WorktreeCreationPreference = Literal["ask", "always", "dirty", "never"]
 _PREFERENCE_SUBSCRIPTIONS: set[WorktreePreferenceSubscription] = set()
 _PREFERENCE_SUBSCRIPTIONS_LOCK = Lock()
@@ -112,24 +136,27 @@ class WorktreePreferences(BaseModel):
         return value
 
 
-def _read_preferences() -> WorktreePreferences:
+def _read_preferences(preferences_file: Path | None = None) -> WorktreePreferences:
+    target = preferences_file if preferences_file is not None else _worktree_preferences_file()
     try:
-        source = WORKTREE_PREFERENCES_FILE.read_text(encoding="utf-8")
+        source = target.read_text(encoding="utf-8")
     except FileNotFoundError:
         return WorktreePreferences()
     return WorktreePreferences.model_validate_json(source)
 
 
 def get_worktree_preferences() -> WorktreePreferences:
-    with file_mutation_locks([WORKTREE_PREFERENCES_FILE]):
-        return _read_preferences()
+    target = _worktree_preferences_file()
+    with file_mutation_locks([target]):
+        return _read_preferences(target)
 
 
 def update_worktree_preferences(updates: WorktreePreferences) -> WorktreePreferences:
-    with file_mutation_locks([WORKTREE_PREFERENCES_FILE]):
-        preferences = _read_preferences().model_copy(update=updates.model_dump(exclude_unset=True))
-        atomic_write_text(WORKTREE_PREFERENCES_FILE, json.dumps(preferences.model_dump(), ensure_ascii=False, indent=2) + "\n")
-        _publish_worktree_preferences(preferences)
+    target = _worktree_preferences_file()
+    with file_mutation_locks([target]):
+        preferences = _read_preferences(target).model_copy(update=updates.model_dump(exclude_unset=True))
+        atomic_write_text(target, json.dumps(preferences.model_dump(), ensure_ascii=False, indent=2) + "\n")
+        _publish_worktree_preferences(preferences, path=target)
         return preferences
 
 
@@ -222,8 +249,9 @@ def update_worktree_repository_preference(
     # Re-resolve current project rows before writing, as the folder may now
     # belong to a different Git repository. Saved rules remain resettable
     # after their checkout has been moved or removed.
-    with file_mutation_locks([WORKTREE_PREFERENCES_FILE]):
-        settings = _read_preferences()
+    target = _worktree_preferences_file()
+    with file_mutation_locks([target]):
+        settings = _read_preferences(target)
         known = next((entry for entry in settings.repository_preferences
             if _same_worktree_repository(entry, repository)), None)
         if verified_repository is not None or cwd is not None or known is None:
@@ -237,15 +265,16 @@ def update_worktree_repository_preference(
         if preference is not None:
             entries.append(WorktreeRepositoryPreference(**repository.model_dump(), preference=preference))
         settings.repository_preferences = entries
-        atomic_write_text(WORKTREE_PREFERENCES_FILE, json.dumps(settings.model_dump(), ensure_ascii=False, indent=2) + "\n")
-        _publish_worktree_preferences(settings)
+        atomic_write_text(target, json.dumps(settings.model_dump(), ensure_ascii=False, indent=2) + "\n")
+        _publish_worktree_preferences(settings, path=target)
 
 
-def _publish_worktree_preferences(preferences: WorktreePreferences) -> None:
+def _publish_worktree_preferences(preferences: WorktreePreferences, *, path: Path | None = None) -> None:
+    target = path if path is not None else _worktree_preferences_file()
     with _PREFERENCE_SUBSCRIPTIONS_LOCK:
         subscriptions = tuple(_PREFERENCE_SUBSCRIPTIONS)
     for subscription in subscriptions:
-        if subscription.path == WORKTREE_PREFERENCES_FILE:
+        if subscription.path == target:
             subscription.changed(preferences)
 
 
@@ -254,11 +283,11 @@ class WorktreePreferenceSubscription:
 
     def __init__(self, repository: WorktreeRepository, on_change: Callable[[str], None]):
         self.repository, self.on_change = repository, on_change
-        self.path = WORKTREE_PREFERENCES_FILE
+        self.path = _worktree_preferences_file()
         # Reading and subscribing share the settings mutation lock, so no
         # update can disappear between an initial ask and listener admission.
         with file_mutation_locks([self.path]):
-            self.preference = effective_worktree_creation_preference(repository=repository, preferences=_read_preferences())
+            self.preference = effective_worktree_creation_preference(repository=repository, preferences=_read_preferences(self.path))
             self.initial_preference = self.preference
             self.active = self.preference == "ask"
             if self.active:
@@ -450,16 +479,17 @@ def bind_worktree_thread(checkout: Path, thread_id: str) -> Path:
 
 
 def default_worktree_root() -> Path:
-    return (WORKTREE_PREFERENCES_FILE.parent / "worktrees").resolve()
+    return (_worktree_preferences_file().parent / "worktrees").resolve()
 
 
 def managed_worktree_root() -> Path:
     return Path(get_worktree_preferences().worktree_root or default_worktree_root()).resolve()
 
 
-def _read_registry() -> list[dict]:
+def _read_registry(registry_file: Path | None = None) -> list[dict]:
+    target = registry_file if registry_file is not None else _managed_worktrees_file()
     try:
-        return json.loads(MANAGED_WORKTREES_FILE.read_text(encoding="utf-8"))
+        return json.loads(target.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return []
 
@@ -469,8 +499,9 @@ def register_managed_worktree(path: Path, repo_root: Path, *, branch: str = "") 
     repo_root = repo_root.resolve()
     legacy_root = (repo_root / ".minicode" / "worktrees").resolve()
     current_root = managed_worktree_root()
-    with file_mutation_locks([MANAGED_WORKTREES_FILE]):
-        records = _read_registry()
+    registry_file = _managed_worktrees_file()
+    with file_mutation_locks([registry_file]):
+        records = _read_registry(registry_file)
         owner = next((record for record in records if canonical_file_path_key(record["path"]) == canonical_file_path_key(repo_root)), None)
         if owner is not None:
             repo_root = Path(owner["repo_root"]).resolve()
@@ -485,7 +516,7 @@ def register_managed_worktree(path: Path, repo_root: Path, *, branch: str = "") 
         now = utc_now_iso()
         records.append({"path": str(path), "repo_root": str(repo_root.resolve()), "branch": branch,
             "created_at": now, "last_used_at": now})
-        atomic_write_text(MANAGED_WORKTREES_FILE, json.dumps(records, ensure_ascii=False, indent=2) + "\n")
+        atomic_write_text(registry_file, json.dumps(records, ensure_ascii=False, indent=2) + "\n")
 
 
 def is_managed_worktree_path(path: Path, repo_root: Path) -> bool:
@@ -500,14 +531,16 @@ def is_managed_worktree_path(path: Path, repo_root: Path) -> bool:
                 return True
         except ValueError:
             pass
-    with file_mutation_locks([MANAGED_WORKTREES_FILE]):
+    registry_file = _managed_worktrees_file()
+    with file_mutation_locks([registry_file]):
         return any(canonical_file_path_key(record["path"]) == canonical_file_path_key(path)
-            and canonical_file_path_key(record["repo_root"]) == canonical_file_path_key(repo_root) for record in _read_registry())
+            and canonical_file_path_key(record["repo_root"]) == canonical_file_path_key(repo_root) for record in _read_registry(registry_file))
 
 
 def managed_worktree_record(path: Path) -> dict | None:
-    with file_mutation_locks([MANAGED_WORKTREES_FILE]):
-        return next((record for record in _read_registry()
+    registry_file = _managed_worktrees_file()
+    with file_mutation_locks([registry_file]):
+        return next((record for record in _read_registry(registry_file)
             if canonical_file_path_key(record["path"]) == canonical_file_path_key(path)), None)
 
 
@@ -565,20 +598,22 @@ def resolve_managed_worktree_repo_root(
 
 
 def unregister_managed_worktree(path: Path) -> None:
-    with file_mutation_locks([MANAGED_WORKTREES_FILE]):
-        records = _read_registry()
+    registry_file = _managed_worktrees_file()
+    with file_mutation_locks([registry_file]):
+        records = _read_registry(registry_file)
         record = next((record for record in records if canonical_file_path_key(record["path"]) == canonical_file_path_key(path)), None)
         if record is not None:
             record["removed_at"] = utc_now_iso()
-            atomic_write_text(MANAGED_WORKTREES_FILE, json.dumps(records, ensure_ascii=False, indent=2) + "\n")
+            atomic_write_text(registry_file, json.dumps(records, ensure_ascii=False, indent=2) + "\n")
 
 
 def is_managed_worktree_parent(parent: Path, repo_root: Path) -> bool:
     legacy_root = (repo_root / ".minicode" / "worktrees").resolve()
     if parent == legacy_root or parent.is_relative_to(legacy_root):
         return True
-    with file_mutation_locks([MANAGED_WORKTREES_FILE]):
-        return any(Path(record["path"]).parent == parent and Path(record["repo_root"]) == repo_root for record in _read_registry())
+    registry_file = _managed_worktrees_file()
+    with file_mutation_locks([registry_file]):
+        return any(Path(record["path"]).parent == parent and Path(record["repo_root"]) == repo_root for record in _read_registry(registry_file))
 
 
 def refresh_worktree_upstream(repo_root: Path) -> None:
@@ -611,8 +646,9 @@ def list_managed_worktrees(*, repository=None, ws_manager=None) -> list[dict]:
     sessions = ws_manager.resource_sessions() if ws_manager is not None else ()
     runtime = default_runtime_if_initialized()
     agents = runtime.list_runs(include_subagents=True)["subagents"] if runtime is not None else []
-    with file_mutation_locks([MANAGED_WORKTREES_FILE]):
-        records = _read_registry()
+    registry_file = _managed_worktrees_file()
+    with file_mutation_locks([registry_file]):
+        records = _read_registry(registry_file)
     known_paths = {canonical_file_path_key(record["path"]) for record in records}
     for conversation in conversations:
         if not conversation.worktree_path:

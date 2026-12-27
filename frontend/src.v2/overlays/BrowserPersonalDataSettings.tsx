@@ -5,6 +5,7 @@ import { XmarkCircleFill } from "../lib/codex-source-icons";
 import { desktop, type BrowserContact, type BrowserPersonalDataState, type BrowserSavedPassword } from "../desktop/runtime";
 import { useI18n, type Translate } from "../i18n";
 import { isImeComposingEvent, useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { ContextMenu } from "../components/ContextMenu";
 import { registerActiveSurfaceUndoHandler } from "../composer/composer-edit-history";
 import { BrowserSiteSettings } from "./BrowserSiteSettings";
@@ -732,6 +733,7 @@ function PasswordDetailsDialog({
 }) {
   const { t } = useI18n();
   const trap = useFocusTrap(active, fallbackFocusRef);
+  useWorkbenchFocusGuard(active);
   const [showPassword, setShowPassword] = useState(false);
   const [noteExpanded, setNoteExpanded] = useState(false);
   const [noteOverflows, setNoteOverflows] = useState(false);
@@ -882,6 +884,7 @@ function ContactRemoveConfirmDialog({
 }) {
   const { t } = useI18n();
   const trap = useFocusTrap(active, fallbackFocusRef);
+  useWorkbenchFocusGuard(active);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const titleId = useId();
@@ -972,6 +975,7 @@ function PersonalDataDialog({
 }) {
   const { t } = useI18n();
   const trap = useFocusTrap(active, fallbackFocusRef);
+  useWorkbenchFocusGuard(active);
   const submitButtonRef = useRef<HTMLButtonElement>(null);
   const wasBusyRef = useRef(false);
   const handledErrorVersionRef = useRef(0);

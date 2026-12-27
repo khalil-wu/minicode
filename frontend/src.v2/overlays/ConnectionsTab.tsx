@@ -9,6 +9,7 @@ import { useI18n } from "../i18n";
 import { Tip } from "../components/Tooltip";
 import { ContextMenu } from "../components/ContextMenu";
 import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { copyText } from "../lib/clipboard";
 import { consumePendingSettingsDeepLink, type SettingsDeepLinkIntent } from "../lib/settings-navigation";
 import { pushToast } from "./ToastContainer";
@@ -738,6 +739,7 @@ function ConnectionDetails({ active = true, connection, defaultColor, api, editD
 }) {
   const { t: tr, locale } = useI18n();
   const focus = useFocusTrap(active);
+  useWorkbenchFocusGuard(active);
   useEscapeKey(onClose, active, focus);
   const [remotePathInput, setRemotePathInput] = useState("");
   const [validatingPath, setValidatingPath] = useState(false);
@@ -862,6 +864,7 @@ function RemoteLoginDialog({ active = true, connection, busy, error, onClose, on
 }) {
   const { t: tr, locale } = useI18n();
   const focus = useFocusTrap(active);
+  useWorkbenchFocusGuard(active);
   useEscapeKey(() => { if (!busy) onClose(); }, active, focus);
   if (!active) return null;
   const cmd = remoteLoginCommand(connection);
@@ -921,6 +924,7 @@ function SshDiscovery({ returnFocus, active = true, aliases, selectedAliases, re
 }) {
   const { t: tr } = useI18n();
   const focus = useFocusTrap(active, returnFocus);
+  useWorkbenchFocusGuard(active);
   useEscapeKey(() => { if (!saving) onClose(); }, active, focus);
   if (!active) return null;
   return createPortal(<div ref={focus} className="mc-dialog-backdrop remote-connection-backdrop" data-dialog-variant="default" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
@@ -991,6 +995,7 @@ function ConnectionColorPicker({ color, defaultColor, disabled, onChange }: { co
   const label = formatMessage({ id: "codex.remoteHostColorPicker.pickerAriaLabel" });
   const close = () => setShown(false);
   const popover = useFocusTrap(open, trigger);
+  useWorkbenchFocusGuard(open);
   useEscapeKey(close, open, popover);
   useEffect(() => { if (disabled) setShown(false); }, [disabled]);
   useLayoutEffect(() => {
@@ -1068,6 +1073,7 @@ function ConnectionEditor({ returnFocus, active = true, mode, draft, connections
     if (active && panel.current && body.current) return observeDialogHeight(panel.current, body.current);
   }, [active]);
   const focus = useFocusTrap(active, returnFocus);
+  useWorkbenchFocusGuard(active);
   useEscapeKey(() => { if (!saving) onClose(); }, active, focus);
   if (!active) return null;
 

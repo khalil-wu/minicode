@@ -15,6 +15,7 @@ import { formatScheduledTimestamp, readAutomationSchedule, readCustomSchedule } 
 import { workspaceDisplayName } from "../lib/workspace-display";
 import { ContextMenu } from "../components/ContextMenu";
 import { useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { readAutomationAutoArchive, ThreadAutomationPanel, type AutomationTemplateSeed } from "./ThreadAutomationPanel";
 import { showConfirm } from "./DialogService";
 import { pushToast } from "./ToastContainer";
@@ -683,6 +684,7 @@ function ScheduledTaskCreateDialog({ editor, template, open, onClose, onDiscard,
   const { t: tr } = useI18n();
   const id = useId();
   const ref = useFocusTrap(open);
+  useWorkbenchFocusGuard(open);
   return createPortal(<div className="mc-dialog-backdrop automation-dialog-backdrop scheduled-task-create-backdrop" hidden={!open} style={{ display: open ? undefined : "none" }} onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
     <div ref={ref} className="mc-dialog-panel automation-dialog scheduled-task-create-dialog" role="dialog" aria-modal="true" aria-labelledby={id} tabIndex={-1} onKeyDown={event => {
       if (isImeComposing(event)) {

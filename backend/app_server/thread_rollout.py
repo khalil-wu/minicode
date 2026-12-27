@@ -146,21 +146,39 @@ def _is_materialized(path: Path) -> bool:
     return not path.parent.is_symlink() and not path.is_symlink() and path.is_file()
 
 
+def _lookup_rollout_row_by_path(repository: ConversationRepository, raw_path: str) -> tuple[ConversationSummary, Path] | None:
+    store_id = repository.store_instance_id()
+    root = _journal_root()
+    requested = root.parent.parent / raw_path
+    # Resolve via the store's identities. Never read a client-selected file
+    # or assume the name of a copied JSONL is a conversation identifier.
+    if requested.parent.parent == root and requested.name == "events.jsonl":
+        for row in repository.list_conversations(include_attached=True):
+            if not row.ephemeral and execution_journal_owner("conversation", store_id, row.id) == requested.parent.name:
+                if _is_materialized(requested):
+                    return row, requested
+                break
+    return None
+
+
+def resolve_thread_id_by_rollout_path(repository: ConversationRepository, raw_path: str) -> str:
+    """Resolve a thread id from a materialized rollout path belonging to this repository."""
+    found = _lookup_rollout_row_by_path(repository, raw_path)
+    if found is not None:
+        return found[0].id
+    requested = _journal_root().parent.parent / raw_path
+    raise JsonRpcError(INVALID_REQUEST, f"failed to resolve rollout path `{requested}`: file does not exist")
+
+
 def resolve_summary(repository: ConversationRepository, params: dict[str, Any]) -> tuple[ConversationSummary, Path]:
     """v1::GetConversationSummaryParams is untagged, with RolloutPath first."""
     raw_path = params.get("rolloutPath")
     store_id = repository.store_instance_id()
     if isinstance(raw_path, str):
-        root = _journal_root()
-        requested = root.parent.parent / raw_path
-        # Resolve via the store's identities. Never read a client-selected file
-        # or assume the name of a copied JSONL is a conversation identifier.
-        if requested.parent.parent == root and requested.name == "events.jsonl":
-            for row in repository.list_conversations(include_attached=True):
-                if not row.ephemeral and execution_journal_owner("conversation", store_id, row.id) == requested.parent.name:
-                    if _is_materialized(requested):
-                        return row, requested
-                    break
+        found = _lookup_rollout_row_by_path(repository, raw_path)
+        if found is not None:
+            return found
+        requested = _journal_root().parent.parent / raw_path
         raise JsonRpcError(INVALID_REQUEST, f"failed to resolve rollout path `{requested}`: file does not exist")
 
     tid = params.get("conversationId")

@@ -5532,8 +5532,9 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
       const remoteView = render(<SettingsCenter />);
       await waitFor(() => expect(useAppStore.getState().settingsTab).toBe("archived"));
       expect(screen.queryByTestId("settings-cross-host-guard")).toBeNull();
-      const archivedRegions = screen.getAllByRole("region", { name: "已归档的聊天" });
-      expect(archivedRegions.some(el => el.classList.contains("settings-archived-chats"))).toBe(true);
+      const archivedRegion = screen.getByRole("region", { name: "已归档的聊天" });
+      expect(archivedRegion.classList.contains("settings-center-main")).toBe(true);
+      expect(archivedRegion.querySelector(".settings-archived-chats")).toBeTruthy();
       remoteView.unmount();
     } finally {
       fetchSpy.mockRestore();

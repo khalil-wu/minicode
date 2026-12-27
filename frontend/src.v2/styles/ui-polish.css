@@ -301,15 +301,7 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   height: 16px !important;
 }
 
-.mc-sidebar-mode-icon {
-  border-radius: var(--radius-sm) !important;
-  color: var(--text-secondary);
-  width: 20px !important;
-  height: 20px !important;
-}
-
-.mc-sidebar-action-icon > svg,
-.mc-sidebar-mode-icon > svg {
+.mc-sidebar-action-icon > svg {
   width: 16px !important;
   height: 16px !important;
 }
@@ -1492,10 +1484,6 @@ html[data-reduced-motion="true"] *::after {
 
 html[data-reduced-motion="true"] :where(
   .animate-spin,
-  .animate-pulse,
-  .animate-ping,
-  .animate-bounce,
-  .thinking-mini-dot,
   .mc-loading-indicator,
   .mc-connection-status-spinner,
   .mc-select-trigger-loading,

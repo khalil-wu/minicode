@@ -18,6 +18,7 @@ export interface VisualizationDesktopService {
   prepare(request: { sandboxId: string; initId: string; scopeId: string; locale: string }): Promise<VisualizationSandboxIdentity & { id: string }>;
   release(id: string): Promise<void>;
   consumeUserGesture(identity: { sandboxId: string; initId: string }): Promise<boolean>;
+  copyDashboardChart?(identity: { sandboxId: string; initId: string }, bytes: Uint8Array): Promise<boolean>;
 }
 
 export interface VisualizationFrameOptions {
@@ -799,7 +800,12 @@ export class VisualizationFrameController {
           this.options.onDashboardPainted?.();
           this.completeReadyIfPainted(guest);
         },
-        get copyDashboardChart() { return controller.options.copyDashboardChart; },
+        get copyDashboardChart() {
+          if (controller.options.copyDashboardChart != null) return controller.options.copyDashboardChart;
+          return typeof guest.desktop.copyDashboardChart === "function"
+            ? (bytes: Uint8Array) => guest.desktop.copyDashboardChart!({ sandboxId: identity.sandboxId, initId: identity.initId }, bytes)
+            : undefined;
+        },
         get notifyImageCopied() { return controller.options.notifyImageCopied; },
         get loadDashboardTextAssets() { return controller.options.loadDashboardTextAssets; },
         get onDashboardTextEdits() { return controller.options.onDashboardTextEdits; },

@@ -3,6 +3,7 @@ import { ApiError, apiBase, authHeaders, errorMessageFromResponseText, fetchWith
 import type { ConversationRecordPayload } from "../protocol/conversation-types";
 import { hasValidHistoricalTurnDiffMetadata } from "../protocol/server-event-validation";
 import { getWebSocket } from "../hooks/useWebSocket";
+import { getAppLocale } from "../i18n";
 import { useAppStore } from "../stores";
 import type { ConversationMeta } from "../stores/types";
 import { hydrateMessages } from "./transcriptHydration";
@@ -83,7 +84,9 @@ export async function openArchivedConversationPreview(conversation: Conversation
     useArchivedPreviewStore.setState({
       conversation,
       loading: false,
-      error: "当前未连接到后端会话，无法加载已归档聊天记录。",
+      error: getAppLocale() === "en-US"
+        ? "Not connected to a backend session. Could not load archived chats."
+        : "当前未连接到后端会话，无法加载已归档的聊天。",
     });
     return;
   }

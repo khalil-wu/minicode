@@ -1124,3 +1124,198 @@ test("DESK-007: clearMcpAppData clears pre-restart persisted MCP connector and i
     assert.deepEqual(item.opts, { dataTypes: ["cache", "siteData"] });
   }
 });
+
+test("copyDashboardChart validates sender, gesture, PNG header/bounds, image emptiness, and size via preload -> IPC -> clipboard", async () => {
+  const vm = require("node:vm");
+  const path = require("node:path");
+  const { readFileSync } = require("node:fs");
+  const { EventEmitter } = require("node:events");
+  const { createSandboxServices } = require("./sandbox-services");
+
+  const makePngHeader = (width, height, totalLength = 64) => {
+    const buf = Buffer.alloc(totalLength);
+    Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").copy(buf, 0);
+    buf.writeUInt32BE(width, 16);
+    buf.writeUInt32BE(height, 20);
+    return new Uint8Array(buf);
+  };
+
+  let now = 1000;
+  const writtenImages = [];
+  let nextImage = { isEmpty: () => false, getSize: () => ({ width: 4, height: 3 }) };
+  const clipboard = { writeImage(img) { writtenImages.push(img); } };
+  const nativeImage = { createFromBuffer() { return nextImage; } };
+  const session = {
+    byPartition: new Map(),
+    fromPartition(partition) {
+      if (this.byPartition.has(partition)) return this.byPartition.get(partition);
+      const s = {
+        partition,
+        on() {},
+        protocol: { handle() {} },
+        webRequest: { onBeforeRequest() {} },
+        setPermissionRequestHandler() {},
+        setPermissionCheckHandler() {},
+      };
+      this.byPartition.set(partition, s);
+      return s;
+    },
+  };
+
+  const services = createSandboxServices({
+    session,
+    ipcMain: { on() {} },
+    logger() {},
+    clock: () => now,
+    clipboard,
+    nativeImage,
+  });
+
+  const owner = new EventEmitter();
+  owner.id = 701;
+  owner.mainFrame = { url: "http://127.0.0.1:8799/index.html" };
+  owner.isDestroyed = () => false;
+  const otherOwner = new EventEmitter();
+  otherOwner.id = 702;
+  otherOwner.mainFrame = { url: "http://127.0.0.1:8799/index.html" };
+  otherOwner.isDestroyed = () => false;
+  services.attachOwner(owner);
+  services.attachOwner(otherOwner);
+
+  const viz = services.visualizations.prepare(owner.id, {
+    sandboxId: "codex-inline-visualization-0123456789abcdef",
+    initId: "init-chart-1",
+    scopeId: "thread-chart-1",
+    locale: "en-US",
+  });
+  const prefs = {};
+  owner.emit("will-attach-webview", { preventDefault() { assert.fail("unexpected preventDefault"); } }, prefs, {
+    src: viz.src, partition: viz.partition, instanceId: 42,
+  });
+  let guestUrl = "";
+  let guestDestroyed = false;
+  const guest = new EventEmitter();
+  guest.id = 801;
+  guest.viewInstanceId = 42;
+  guest.session = prefs.session;
+  guest.getURL = () => guestUrl;
+  guest.isDestroyed = () => guestDestroyed;
+  guest.setWindowOpenHandler = () => {};
+  owner.emit("did-attach-webview", {}, guest);
+
+  const ipcHandlersMap = new Map();
+  const moduleBox = { exports: {} };
+  vm.runInNewContext(readFileSync(path.join(__dirname, "ipc-handlers.js"), "utf8"), {
+    module: moduleBox, process, console, __dirname, Buffer, URL, setTimeout, clearTimeout,
+    require: name => name === "electron"
+      ? { ipcMain: { on() {}, handle(ch, fn) { ipcHandlersMap.set(ch, fn); } } }
+      : require(name),
+  });
+  const win1 = { webContents: owner, isDestroyed: () => false };
+  const win2 = { webContents: otherOwner, isDestroyed: () => false };
+  moduleBox.exports.init({
+    getWindowForSender: s => (s === owner ? win1 : s === otherOwner ? win2 : null),
+    getWindowRecord: () => ({ windowInstanceId: "chart-ipc-win" }),
+    getRuntimeConfig: () => ({ apiBaseUrl: "http://127.0.0.1:8799", wsBaseUrl: "ws://127.0.0.1:8799" }),
+    getMcpAppSandbox: () => services.mcpAppSandbox,
+    getVisualizationSandbox: () => services.visualizations,
+  });
+  moduleBox.exports.registerIpcHandlers();
+
+  const makePreload = (sender, senderFrame = sender.mainFrame) => {
+    const preloadIpc = new EventEmitter();
+    preloadIpc.sendSync = () => ({ apiBaseUrl: "http://127.0.0.1:8799", wsBaseUrl: "ws://127.0.0.1:8799" });
+    preloadIpc.invoke = (ch, ...args) => new Promise((resolve, reject) => {
+      try {
+        Promise.resolve(ipcHandlersMap.get(ch)({ sender, senderFrame }, ...args)).then(resolve, reject);
+      } catch (error) {
+        reject(error);
+      }
+    });
+    let exposed;
+    vm.runInNewContext(readFileSync(path.join(__dirname, "preload.js"), "utf8"), {
+      require: () => ({ ipcRenderer: preloadIpc, contextBridge: { exposeInMainWorld(_k, v) { exposed = v; } } }),
+      process: { env: {}, argv: [], contextIsolated: true, platform: process.platform, arch: process.arch },
+      window: { dispatchEvent() {} },
+      Event: class { constructor(type) { this.type = type; } },
+      CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init?.detail; } },
+      console,
+    });
+    return exposed;
+  };
+
+  const exposedOwner = makePreload(owner);
+  const exposedOther = makePreload(otherOwner);
+  const exposedSubframe = makePreload(owner, { url: "https://evil.example/frame" });
+  const exposedUnknown = makePreload({ id: 999, mainFrame: { url: "https://evil.example/" } });
+  const identity = { sandboxId: viz.sandboxId, initId: viz.initId };
+  const validPng = makePngHeader(4, 3);
+
+  // 1. Unauthorized sender (unknown window / subframe) rejected by withMainSender
+  await assert.rejects(
+    () => exposedUnknown.desktop.mcpAppSandbox.copyDashboardChart(identity, validPng),
+    { code: "ERR_UNTRUSTED_IPC_SENDER" },
+  );
+  await assert.rejects(
+    () => exposedSubframe.desktop.mcpAppSandbox.copyDashboardChart(identity, validPng),
+    { code: "ERR_UNTRUSTED_IPC_SENDER" },
+  );
+
+  // 2. Different valid window cannot copy from another window's visualization or consume its gesture
+  guest.emit("before-mouse-event", {}, { type: "mouseDown" });
+  assert.equal(await exposedOther.desktop.mcpAppSandbox.copyDashboardChart(identity, validPng), false);
+  assert.equal(writtenImages.length, 0);
+
+  // 3. Valid sender with fresh gesture succeeds and writes image to clipboard
+  assert.equal(await exposedOwner.desktop.mcpAppSandbox.copyDashboardChart(identity, validPng), true);
+  assert.equal(writtenImages.length, 1);
+  assert.equal(writtenImages[0], nextImage);
+
+  // 4. Single-use gesture: immediate replay without new mouseDown fails
+  assert.equal(await exposedOwner.desktop.mcpAppSandbox.copyDashboardChart(identity, validPng), false);
+  assert.equal(writtenImages.length, 1);
+
+  // 5. Stale gesture (>5000ms) fails
+  guest.emit("before-mouse-event", {}, { type: "mouseDown" });
+  now += 5001;
+  assert.equal(await exposedOwner.desktop.mcpAppSandbox.copyDashboardChart(identity, validPng), false);
+  assert.equal(writtenImages.length, 1);
+
+  // 6. Non-PNG magic bytes, truncated, oversized (>16 MiB), and non-Uint8Array fail
+  guest.emit("before-mouse-event", {}, { type: "mouseDown" });
+  assert.equal(await exposedOwner.desktop.mcpAppSandbox.copyDashboardChart(identity, new Uint8Array(Buffer.from("not a png at all and long enough bytes"))), false);
+  guest.emit("before-mouse-event", {}, { type: "mouseDown" });
+  assert.equal(await exposedOwner.desktop.mcpAppSandbox.copyDashboardChart(identity, validPng.slice(0, 23)), false);
+  guest.emit("before-mouse-event", {}, { type: "mouseDown" });
+  assert.equal(await exposedOwner.desktop.mcpAppSandbox.copyDashboardChart(identity, makePngHeader(4, 3, 0x1000000 + 1)), false);
+  guest.emit("before-mouse-event", {}, { type: "mouseDown" });
+  assert.equal(await exposedOwner.desktop.mcpAppSandbox.copyDashboardChart(identity, "not-uint8array"), false);
+
+  // 7. Invalid IHDR dimensions (0, >8192, product > 16M) fail
+  guest.emit("before-mouse-event", {}, { type: "mouseDown" });
+  assert.equal(await exposedOwner.desktop.mcpAppSandbox.copyDashboardChart(identity, makePngHeader(0, 3)), false);
+  guest.emit("before-mouse-event", {}, { type: "mouseDown" });
+  assert.equal(await exposedOwner.desktop.mcpAppSandbox.copyDashboardChart(identity, makePngHeader(8193, 3)), false);
+  guest.emit("before-mouse-event", {}, { type: "mouseDown" });
+  assert.equal(await exposedOwner.desktop.mcpAppSandbox.copyDashboardChart(identity, makePngHeader(5000, 5000)), false);
+
+  // 8. Empty image or mismatched decoded size fail
+  nextImage = { isEmpty: () => true, getSize: () => ({ width: 0, height: 0 }) };
+  guest.emit("before-mouse-event", {}, { type: "mouseDown" });
+  assert.equal(await exposedOwner.desktop.mcpAppSandbox.copyDashboardChart(identity, validPng), false);
+  nextImage = { isEmpty: () => false, getSize: () => ({ width: 5, height: 3 }) };
+  guest.emit("before-mouse-event", {}, { type: "mouseDown" });
+  assert.equal(await exposedOwner.desktop.mcpAppSandbox.copyDashboardChart(identity, validPng), false);
+  assert.equal(writtenImages.length, 1);
+
+  // 9. Navigated guest origin or destroyed guest fail
+  nextImage = { isEmpty: () => false, getSize: () => ({ width: 4, height: 3 }) };
+  guestUrl = "https://evil.example/hijacked";
+  guest.emit("before-mouse-event", {}, { type: "mouseDown" });
+  assert.equal(await exposedOwner.desktop.mcpAppSandbox.copyDashboardChart(identity, validPng), false);
+  guestUrl = viz.src;
+  guestDestroyed = true;
+  guest.emit("before-mouse-event", {}, { type: "mouseDown" });
+  assert.equal(await exposedOwner.desktop.mcpAppSandbox.copyDashboardChart(identity, validPng), false);
+  assert.equal(writtenImages.length, 1);
+});

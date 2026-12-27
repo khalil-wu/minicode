@@ -167,11 +167,11 @@ def test_list_managed_worktrees_skips_removed_records_and_resolves_alias_paths(t
     except OSError as exc:
         pytest.skip(f"directory symlinks are unavailable: {exc}")
 
-    records = json.loads(wt_service.MANAGED_WORKTREES_FILE.read_text(encoding="utf-8"))
+    records = json.loads(wt_service._managed_worktrees_file().read_text(encoding="utf-8"))
     for record in records:
         if Path(record["path"]).resolve() == active_tree.resolve():
             record["path"] = str(alias_parent / "pinned-via-alias")
-    wt_service.MANAGED_WORKTREES_FILE.write_text(json.dumps(records), encoding="utf-8")
+    wt_service._managed_worktrees_file().write_text(json.dumps(records), encoding="utf-8")
 
     conversations = ConversationRepository(tmp_path / "conversations")
     pinned = conversations.create_conversation(workspace_root=str(active_tree.resolve()), git_isolated=True)

@@ -137,7 +137,16 @@ export function OrdinaryVisualizationProvider({ active = true, children }: { act
     if (service == null) return;
     let attached = true;
     void service.registration().then(registration => {
-      if (attached && registration.messagePorts && registration.ordinaryVisualization) setSandbox(service);
+      if (attached && registration.messagePorts && registration.ordinaryVisualization) {
+        const mcpAppSandbox = nativeDesktop?.mcpAppSandbox;
+        const copyChart = mcpAppSandbox?.copyDashboardChart;
+        setSandbox(typeof copyChart === "function" ? {
+          prepare: request => service.prepare(request),
+          release: id => service.release(id),
+          consumeUserGesture: identity => service.consumeUserGesture(identity),
+          copyDashboardChart: (identity, bytes) => copyChart.call(mcpAppSandbox, identity, bytes),
+        } : service);
+      }
     }, error => diagnostic("visualization_sandbox.registration_failed", error));
     return () => { attached = false; };
   }, [nativeDesktop]);

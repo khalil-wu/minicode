@@ -124,13 +124,10 @@
   }
 
   /* Honor reduced-motion app-wide: stop infinite/decorative animations
-     (.animate-spin/.animate-pulse/.animate-ping/.animate-bounce and any
-     custom infinite animations defined elsewhere) and collapse transitions so
-     the UI doesn't run motion the user asked to reduce. */
-  html:not([data-reduced-motion="false"]) .animate-spin,
-  html:not([data-reduced-motion="false"]) .animate-ping,
-  html:not([data-reduced-motion="false"]) .animate-pulse,
-  html:not([data-reduced-motion="false"]) .animate-bounce {
+     (.animate-spin and any custom infinite animations defined elsewhere)
+     and collapse transitions so the UI doesn't run motion the user asked to
+     reduce. */
+  html:not([data-reduced-motion="false"]) .animate-spin {
     animation: none !important;
   }
 
@@ -146,10 +143,7 @@
 
 html[data-reduced-motion="true"] .rolling-number,
 html[data-reduced-motion="true"] .rolling-number-stack,
-html[data-reduced-motion="true"] .animate-spin,
-html[data-reduced-motion="true"] .animate-ping,
-html[data-reduced-motion="true"] .animate-pulse,
-html[data-reduced-motion="true"] .animate-bounce {
+html[data-reduced-motion="true"] .animate-spin {
   animation: none !important;
   transition: none !important;
 }

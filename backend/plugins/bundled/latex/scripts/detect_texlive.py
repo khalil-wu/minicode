@@ -13,16 +13,38 @@ from typing import Any
 REQUIRED_TOOLS = ("latexmk", "pdflatex", "kpsewhich")
 RECOMMENDED_TOOLS = ("xelatex", "lualatex", "biber")
 ALL_TOOLS = (*REQUIRED_TOOLS, *RECOMMENDED_TOOLS)
-MANAGED_ROOT = Path.home() / ".cache" / "minicode-runtimes" / "minicode-texlive"
-LEGACY_MANAGED_ROOT = Path.home() / ".cache" / "codex-runtimes" / "codex-texlive"
+MANAGED_ROOT: Path | None = None
+LEGACY_MANAGED_ROOT: Path | None = None
+
+
+def managed_root() -> Path:
+    """Resolve the managed TeX Live root dynamically at call time.
+
+    ``MANAGED_ROOT`` remains as a backwards-compatible monkeypatch seam:
+    when set to a non-``None`` path it takes precedence over ``Path.home()``.
+    """
+    if MANAGED_ROOT is not None:
+        return Path(MANAGED_ROOT)
+    return Path.home() / ".cache" / "minicode-runtimes" / "minicode-texlive"
+
+
+def legacy_managed_root() -> Path:
+    """Resolve the legacy managed TeX Live root dynamically at call time.
+
+    ``LEGACY_MANAGED_ROOT`` remains as a backwards-compatible monkeypatch seam:
+    when set to a non-``None`` path it takes precedence over ``Path.home()``.
+    """
+    if LEGACY_MANAGED_ROOT is not None:
+        return Path(LEGACY_MANAGED_ROOT)
+    return Path.home() / ".cache" / "codex-runtimes" / "codex-texlive"
 
 
 def discover_known_bin_dirs() -> list[str]:
     candidates: list[str] = []
     candidates.append("/Library/TeX/texbin")
     candidates.extend(sorted(glob.glob("/usr/local/texlive/*/bin/*"), reverse=True))
-    candidates.extend(sorted(glob.glob(os.fspath(MANAGED_ROOT / "*" / "bin" / "*")), reverse=True))
-    candidates.extend(sorted(glob.glob(os.fspath(LEGACY_MANAGED_ROOT / "*" / "bin" / "*")), reverse=True))
+    candidates.extend(sorted(glob.glob(os.fspath(managed_root() / "*" / "bin" / "*")), reverse=True))
+    candidates.extend(sorted(glob.glob(os.fspath(legacy_managed_root() / "*" / "bin" / "*")), reverse=True))
 
     seen: set[str] = set()
     existing: list[str] = []

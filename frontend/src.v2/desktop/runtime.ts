@@ -1759,6 +1759,7 @@ export interface MiniCodeDesktop {
     prepare(frameUrl: string): Promise<{ id: string; src: string; partition: string }>;
     release(id: string): Promise<void>;
     clearData(): Promise<void>;
+    copyDashboardChart?(identity: { sandboxId: string; initId: string }, bytes: Uint8Array): Promise<boolean>;
   };
   visualizationSandbox?: {
     registration(): Promise<{ messagePorts: boolean; ordinaryVisualization: boolean }>;

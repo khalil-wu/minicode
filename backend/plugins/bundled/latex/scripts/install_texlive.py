@@ -16,11 +16,17 @@ _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
-from detect_texlive import MANAGED_ROOT, detect_texlive
+from detect_texlive import detect_texlive, managed_root
 
 DEFAULT_REPOSITORY = "https://mirror.ctan.org/systems/texlive/tlnet"
 INSTALLER_URL = "https://mirror.ctan.org/systems/texlive/tlnet/install-tl-unx.tar.gz"
-DEFAULT_TARGET_ROOT = MANAGED_ROOT / "full"
+DEFAULT_TARGET_ROOT: Path | None = None
+
+
+def default_target_root() -> Path:
+    if DEFAULT_TARGET_ROOT is not None:
+        return Path(DEFAULT_TARGET_ROOT)
+    return managed_root() / "full"
 
 
 def log(message: str) -> None:
@@ -57,13 +63,14 @@ def download_installer(destination: Path) -> None:
 
 
 def write_profile(profile_path: Path, target_root: Path) -> None:
+    root = managed_root()
     profile = f"""selected_scheme scheme-full
 TEXDIR {target_root}
 TEXMFLOCAL {target_root / "texmf-local"}
 TEXMFSYSVAR {target_root / "texmf-var"}
 TEXMFSYSCONFIG {target_root / "texmf-config"}
-TEXMFCONFIG {MANAGED_ROOT / "texmf-config"}
-TEXMFVAR {MANAGED_ROOT / "texmf-var"}
+TEXMFCONFIG {root / "texmf-config"}
+TEXMFVAR {root / "texmf-var"}
 TEXMFHOME ~/texmf
 option_doc 1
 option_src 1
@@ -133,10 +140,12 @@ def main() -> int:
         "--dry-run", action="store_true", help="Show what would happen without installing."
     )
     parser.add_argument("--repository", default=DEFAULT_REPOSITORY)
-    parser.add_argument("--target-root", type=Path, default=DEFAULT_TARGET_ROOT)
+    parser.add_argument("--target-root", type=Path, default=None)
     args = parser.parse_args()
 
-    target_root = args.target_root.expanduser().resolve()
+    target_root = (
+        args.target_root if args.target_root is not None else default_target_root()
+    ).expanduser().resolve()
     detection = detect_texlive()
     should_install = args.force_managed or detection["status"] == "missing"
     result = {

@@ -20,6 +20,7 @@
 import { type FormEvent, type KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useI18n } from "../i18n";
 import { isImeComposingEvent, useFocusTrap } from "../hooks/useFocusTrap";
+import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { SelectMenu } from "../components/SelectMenu";
 import { ModelBrandIcon } from "../components/ModelBrandIcon";
 import { mountDialog } from "./DialogService";
@@ -337,6 +338,7 @@ export const DefaultProviderDeleteDialog = ({
   const { locale, t, formatMessage } = useI18n();
   const isZh = locale === "zh-CN";
   const dialogRef = useFocusTrap(true);
+  useWorkbenchFocusGuard(true);
   const titleId = useId();
   const descId = useId();
   const selectId = useId();

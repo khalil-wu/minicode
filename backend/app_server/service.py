@@ -49,7 +49,8 @@ logger = logging.getLogger(__name__)
 
 from backend.agent.conversation_query_guard import conversation_query_guards
 from backend.app_server.thread_rollout import (
-    record_session_metadata, rollout_path, session_source, session_source_kind, thread_responses_metadata,
+    record_session_metadata, resolve_thread_id_by_rollout_path, rollout_path,
+    session_source, session_source_kind, thread_responses_metadata,
     thread_source_label, thread_turn_responses_metadata,
 )
 from backend.agent.message import MESSAGE_PHASES, UserCommand
@@ -998,6 +999,22 @@ def _thread_pagination_cursors(
     return turns_cursor, items_cursor
 
 
+def _check_model_provider_requirement(config: Any, provider: str) -> None:
+    """Enforce managed model_provider requirements (codex-rs config_manager.rs::check_thread_model_provider)."""
+    if not provider:
+        return
+    stack = getattr(config, "config_layer_stack", None)
+    requirements = getattr(stack, "requirements", None) if stack is not None else None
+    required = requirements.value_for("model_provider") if requirements is not None else None
+    if required and required != provider:
+        raise JsonRpcError(
+            INVALID_REQUEST,
+            f"This chat uses model provider “{provider}”, but your organization requires “{required}”. "
+            "Contact your administrator or start a new chat using the required provider.",
+            data={"type": "modelProviderPolicyConflict", "modelProvider": provider, "requiredModelProvider": required},
+        )
+
+
 def _resolve_resume_model_overrides(
     params: dict[str, Any], *, saved: str, config: Any, cwd: Path, rejoining: bool,
 ) -> dict[str, str]:
@@ -1030,18 +1047,10 @@ def _resolve_resume_model_overrides(
         if not isinstance(requested, str) or not requested.strip():
             raise ValueError("model_provider must be a non-empty string")
         requested = requested.strip()
-    requirements = getattr(config.config_layer_stack, "requirements", None)
-    required = requirements.value_for("model_provider") if requirements is not None else None
     for provider in dict.fromkeys((saved, requested)):
         if not provider:
             continue
-        if required and required != provider:
-            raise JsonRpcError(
-                INVALID_REQUEST,
-                f"This chat uses model provider “{provider}”, but your organization requires “{required}”. "
-                "Contact your administrator or start a new chat using the required provider.",
-                data={"type": "modelProviderPolicyConflict", "modelProvider": provider, "requiredModelProvider": required},
-            )
+        _check_model_provider_requirement(config, provider)
         if rejoining:
             continue
         try:
@@ -7135,6 +7144,14 @@ class AppServerService(AppServerExtendedHandlersMixin):
             ("sandboxPolicy" in params and params["sandboxPolicy"] is not None)
             or ("sandbox" in params and params["sandbox"] is not None and params["sandbox"] != "")
         )
+        raw_config_overrides = params.get("config")
+        config_overrides = raw_config_overrides if isinstance(raw_config_overrides, Mapping) else {}
+        has_typed_approval_policy = params.get("approvalPolicy") is not None and params.get("approvalPolicy") != ""
+        has_config_approval_policy = (
+            not has_typed_approval_policy
+            and "approval_policy" in config_overrides
+            and config_overrides["approval_policy"] is not None
+        )
         # session/session.rs restores dynamic tools from saved history. Only
         # the host's replace_dynamic_tools operation can update a live catalog.
         try:
@@ -7154,7 +7171,14 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 cwd=effective_cwd,
                 rejoining=rejoining,
             )
-            mode, approval_policy, sandbox_mode = resolve_thread_policy(params, existing_record=record)
+            policy_params = params
+            if has_config_approval_policy:
+                # codex-rs thread_processor.rs:4255-4264 falls back to config.approval_policy.
+                cfg_approval = config_overrides["approval_policy"]
+                if cfg_approval == "":
+                    raise ValueError("invalid `approval_policy` config override: must not be empty")
+                policy_params = {**params, "approvalPolicy": cfg_approval}
+            mode, approval_policy, sandbox_mode = resolve_thread_policy(policy_params, existing_record=record)
             sandbox_policy = resolve_thread_sandbox_policy(params, existing_record=record)
             instruction_overrides = resolve_thread_instruction_overrides(params, existing_record=record)
         except (SettingsError, ValueError) as exc:
@@ -7162,6 +7186,21 @@ class AppServerService(AppServerExtendedHandlersMixin):
             if "cannot both be set" in msg:
                 raise JsonRpcError(INVALID_REQUEST, msg) from exc
             raise JsonRpcError(INVALID_PARAMS, msg) from exc
+        # codex-rs thread_processor.rs:4294-4297, 4334-4336: clear ambient
+        # reasoning_effort when persisted metadata recorded None without an
+        # explicit model/provider/reasoning override on resume.
+        has_explicit_model_resume_override = (
+            any(params.get(key) is not None for key in ("model", "modelProvider", "provider", "effort", "reasoningEffort"))
+            or any(key in config_overrides for key in ("model", "model_provider", "model_reasoning_effort"))
+        )
+        saved_selection = dict(record.model_selection or {})
+        clear_reasoning_effort = (
+            not has_explicit_model_resume_override
+            and bool(saved_selection)
+            and saved_selection.get("reasoning_effort") in (None, "")
+        )
+        if clear_reasoning_effort:
+            cfg = replace(cfg, llm=replace(cfg.llm, reasoning_effort=""))
         changes: dict[str, Any] = {}
         publish_environments = False
         if not rejoining:
@@ -7201,9 +7240,13 @@ class AppServerService(AppServerExtendedHandlersMixin):
             if params.get("developerInstructions") is None:
                 instruction_overrides.pop("developer_instructions", None)
             previous_instructions = resolve_thread_instruction_overrides(existing_record=record)
-            has_policy_change = instruction_overrides != previous_instructions or any(
-                params.get(key) is not None and (key == "personality" or params[key] != "")
-                for key in ("approvalPolicy", "sandbox", "sandboxPolicy", "permissionMode", "personality")
+            has_policy_change = (
+                instruction_overrides != previous_instructions
+                or has_config_approval_policy
+                or any(
+                    params.get(key) is not None and (key == "personality" or params[key] != "")
+                    for key in ("approvalPolicy", "sandbox", "sandboxPolicy", "permissionMode", "personality")
+                )
             )
             if raw_cwd or has_policy_change:
                 resume_policy: dict[str, Any] = {
@@ -7246,15 +7289,35 @@ class AppServerService(AppServerExtendedHandlersMixin):
         raw_history = params.get("history")
         tid = params["threadId"] if raw_history is not None else str(params.get("threadId") or "").strip()
         if not tid and raw_history is None:
-            raise JsonRpcError(INVALID_PARAMS, "threadId is required")
+            raw_path = params.get("path")
+            if raw_path is not None:
+                if not isinstance(raw_path, str):
+                    raise JsonRpcError(INVALID_PARAMS, "path must be a non-empty string")
+                if raw_path.strip():
+                    # codex-rs thread_processor.rs:4092-4094, 5066-5092 allows empty threadId with valid path.
+                    tid = await to_thread_cancel_safe(resolve_thread_id_by_rollout_path, self.repository, raw_path.strip())
+            if not tid:
+                raise JsonRpcError(INVALID_PARAMS, "threadId is required")
         exclude_turns = params.get("excludeTurns", False)
         raw_initial_page = params.get("initialTurnsPage")
 
         if params.get("cwd") is not None and not isinstance(params["cwd"], str):
             raise JsonRpcError(INVALID_PARAMS, "cwd must be a string")
+        store_id = self._store_id()
+        # codex-rs thread_processor.rs:3983-3991, 4114-4122; thread_lifecycle.rs:140-144.
+        if tid and _THREAD_COORDINATOR.closing_operation(store_id, tid) is not None:
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                f"thread {tid} is closing; retry thread/resume after the thread is closed",
+            )
         # thread_processor.rs::lock_goal_resume. Serialise admission through
         # the first subscription, so racing clients join the same session.
         async with self._thread_persistence_lock(tid):
+            if tid and _THREAD_COORDINATOR.closing_operation(store_id, tid) is not None:
+                raise JsonRpcError(
+                    INVALID_REQUEST,
+                    f"thread {tid} is closing; retry thread/resume after the thread is closed",
+                )
             if raw_history is not None:
                 # thread_processor.rs::resume_running_thread and resume_thread_from_history.
                 # A supplied history has no stored source. Do not recover, change
@@ -7822,55 +7885,89 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if isinstance(raw_num, bool) or not isinstance(raw_num, int) or raw_num < 1:
             raise JsonRpcError(INVALID_PARAMS, "numTurns must be a positive integer")
 
-        record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
-        if record is None:
-            raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
-        if bool(getattr(record, "ephemeral", False)):
+        store_id = self._store_id()
+        acquired, existing = _THREAD_COORDINATOR.try_begin_closing(store_id, tid, "rollback")
+        if not acquired:
             raise JsonRpcError(
                 INVALID_REQUEST,
-                f"Cannot rollback an ephemeral thread: {tid}",
+                f"Thread is closing ({existing}): {tid}",
                 data={"codexErrorInfo": "threadRollbackFailed"},
             )
+        claim = None
+        try:
+            record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+            if record is None:
+                raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
+            if bool(getattr(record, "archived", False)):
+                raise JsonRpcError(
+                    INVALID_REQUEST,
+                    f"Thread is archived: {tid}",
+                    data={"codexErrorInfo": "threadRollbackFailed"},
+                )
+            if bool(getattr(record, "ephemeral", False)):
+                raise JsonRpcError(
+                    INVALID_REQUEST,
+                    f"Cannot rollback an ephemeral thread: {tid}",
+                    data={"codexErrorInfo": "threadRollbackFailed"},
+                )
 
-        active_turn_ids = self._active_turn_ids_for(tid)
-        if active_turn_ids:
-            raise JsonRpcError(
-                INVALID_REQUEST,
-                f"Cannot rollback thread while a turn is active: {tid}",
-                data={"codexErrorInfo": "threadRollbackFailed"},
-            )
+            active_turn_ids = self._active_turn_ids_for(tid)
+            if active_turn_ids:
+                raise JsonRpcError(
+                    INVALID_REQUEST,
+                    f"Cannot rollback thread while a turn is active: {tid}",
+                    data={"codexErrorInfo": "threadRollbackFailed"},
+                )
 
-        slices, slice_messages, visible_start = _build_turn_slices(record)
-        available = len(slices) - visible_start
-        if raw_num > available:
-            raise JsonRpcError(
-                INVALID_PARAMS,
-                f"Cannot rollback {raw_num} turn(s); thread only has {available} turn(s)",
-                data={"codexErrorInfo": "threadRollbackFailed"},
-            )
-        if any(turn.get("status") == "inProgress" for turn in slices[len(slices) - raw_num :]):
-            raise JsonRpcError(
-                INVALID_REQUEST,
-                "Cannot rollback an in-progress turn",
-                data={"codexErrorInfo": "threadRollbackFailed"},
-            )
+            deadline = time.monotonic() + self._drain_timeout
+            claim = await self._acquire_query_guard_with_deadline(tid, operation="rollback", deadline=deadline)
+            record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+            if record is None:
+                raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
+            if bool(getattr(record, "archived", False)):
+                raise JsonRpcError(
+                    INVALID_REQUEST,
+                    f"Thread is archived: {tid}",
+                    data={"codexErrorInfo": "threadRollbackFailed"},
+                )
 
-        saved = await self._truncate_thread_at_cut(
-            tid,
-            record=record,
-            slices=slices,
-            slice_messages=slice_messages,
-            cut_idx=len(slices) - raw_num,
-        )
-        return {
-            "thread": self._serialize_thread_for_service(
-                saved,
-                include_turns=True,
-                active_turn_ids=(),
+            slices, slice_messages, visible_start = _build_turn_slices(record)
+            available = len(slices) - visible_start
+            if raw_num > available:
+                raise JsonRpcError(
+                    INVALID_PARAMS,
+                    f"Cannot rollback {raw_num} turn(s); thread only has {available} turn(s)",
+                    data={"codexErrorInfo": "threadRollbackFailed"},
+                )
+            if any(turn.get("status") == "inProgress" for turn in slices[len(slices) - raw_num :]):
+                raise JsonRpcError(
+                    INVALID_REQUEST,
+                    "Cannot rollback an in-progress turn",
+                    data={"codexErrorInfo": "threadRollbackFailed"},
+                )
+
+            saved = await self._truncate_thread_at_cut(
+                tid,
+                record=record,
+                slices=slices,
+                slice_messages=slice_messages,
+                cut_idx=len(slices) - raw_num,
             )
-        }
+            return {
+                "thread": self._serialize_thread_for_service(
+                    saved,
+                    include_turns=True,
+                    active_turn_ids=(),
+                )
+            }
+        finally:
+            if claim is not None:
+                conversation_query_guards().end(claim)
+            _THREAD_COORDINATOR.end_closing(store_id, tid, "rollback")
 
     async def handle_thread_revert(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
+        # codex-rs thread_processor.rs:697-719, 2261-2473.
+        self._ensure_not_draining()
         tid = str(params.get("threadId") or "").strip()
         if not tid:
             raise JsonRpcError(INVALID_PARAMS, "threadId is required")
@@ -7878,43 +7975,70 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if not before_turn_id:
             raise JsonRpcError(INVALID_PARAMS, "beforeTurnId is required")
 
-        record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
-        if record is None:
-            raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
-        if bool(getattr(record, "ephemeral", False)):
-            raise JsonRpcError(INVALID_REQUEST, "ephemeral threads do not support thread/revert")
-        if history_mode(record) != "paginated":
-            raise JsonRpcError(INVALID_REQUEST, "thread/revert only supports paginated threads")
-        if self._active_turn_ids_for(tid):
-            raise JsonRpcError(INVALID_REQUEST, f"Cannot revert thread while a turn is active: {tid}")
+        store_id = self._store_id()
+        acquired, existing = _THREAD_COORDINATOR.try_begin_closing(store_id, tid, "revert")
+        if not acquired:
+            raise JsonRpcError(INVALID_REQUEST, f"Thread is closing ({existing}): {tid}")
+        claim = None
+        try:
+            record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+            if record is None:
+                raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
+            if bool(getattr(record, "archived", False)):
+                raise JsonRpcError(INVALID_REQUEST, f"Thread is archived: {tid}")
+            if bool(getattr(record, "ephemeral", False)):
+                raise JsonRpcError(INVALID_REQUEST, "ephemeral threads do not support thread/revert")
+            if history_mode(record) != "paginated":
+                raise JsonRpcError(INVALID_REQUEST, "thread/revert only supports paginated threads")
 
-        slices, slice_messages, visible_start = _build_turn_slices(record)
-        cut_idx = next((i for i in range(visible_start, len(slices)) if slices[i]["id"] == before_turn_id), None)
-        if cut_idx is None:
-            if visible_start:
-                raise JsonRpcError(INVALID_REQUEST, f"turn not found: {before_turn_id}")
-            raise JsonRpcError(INVALID_PARAMS, f"Turn not found in thread: {before_turn_id}")
-        if any(turn.get("status") == "inProgress" for turn in slices[cut_idx:]):
-            raise JsonRpcError(INVALID_REQUEST, "Cannot revert an in-progress turn")
+            deadline = time.monotonic() + self._drain_timeout
+            await self._drain_active_work_for_mutation(
+                tid,
+                store_id=store_id,
+                operation="revert",
+                termination="reverted",
+                deadline=deadline,
+            )
+            claim = await self._acquire_query_guard_with_deadline(tid, operation="revert", deadline=deadline)
 
-        saved = await self._truncate_thread_at_cut(
-            tid,
-            record=record,
-            slices=slices,
-            slice_messages=slice_messages,
-            cut_idx=cut_idx,
-        )
-        turns, entries = _thread_history_page(saved)
-        start = _thread_history_start(saved)
-        turns_backwards_cursor, items_backwards_cursor = _thread_pagination_cursors(TurnHistory(saved, turns, start), entries, start)
-        await self._broadcast_notification("thread/reverted", {"threadId": tid}, trigger_session=session)
-        thread_payload = self._serialize_thread_for_service(saved, include_turns=False, active_turn_ids=())
-        thread_payload["turns"] = []
-        return {
-            "thread": thread_payload,
-            "turnsBackwardsCursor": turns_backwards_cursor,
-            "itemsBackwardsCursor": items_backwards_cursor,
-        }
+            # Re-read after shutdown/drain so any interrupted turn flushed to disk is visible.
+            record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+            if record is None:
+                raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
+            if bool(getattr(record, "archived", False)):
+                raise JsonRpcError(INVALID_REQUEST, f"Thread is archived: {tid}")
+
+            slices, slice_messages, visible_start = _build_turn_slices(record)
+            cut_idx = next((i for i in range(visible_start, len(slices)) if slices[i]["id"] == before_turn_id), None)
+            if cut_idx is None:
+                if visible_start:
+                    raise JsonRpcError(INVALID_REQUEST, f"turn not found: {before_turn_id}")
+                raise JsonRpcError(INVALID_PARAMS, f"Turn not found in thread: {before_turn_id}")
+            if any(turn.get("status") == "inProgress" for turn in slices[cut_idx:]):
+                raise JsonRpcError(INVALID_REQUEST, "Cannot revert an in-progress turn")
+
+            saved = await self._truncate_thread_at_cut(
+                tid,
+                record=record,
+                slices=slices,
+                slice_messages=slice_messages,
+                cut_idx=cut_idx,
+            )
+            turns, entries = _thread_history_page(saved)
+            start = _thread_history_start(saved)
+            turns_backwards_cursor, items_backwards_cursor = _thread_pagination_cursors(TurnHistory(saved, turns, start), entries, start)
+            thread_payload = self._serialize_thread_for_service(saved, include_turns=False, active_turn_ids=())
+            thread_payload["turns"] = []
+            await self._broadcast_after_response("thread/reverted", {"threadId": tid}, trigger_session=session)
+            return {
+                "thread": thread_payload,
+                "turnsBackwardsCursor": turns_backwards_cursor,
+                "itemsBackwardsCursor": items_backwards_cursor,
+            }
+        finally:
+            if claim is not None:
+                conversation_query_guards().end(claim)
+            _THREAD_COORDINATOR.end_closing(store_id, tid, "revert")
 
     async def handle_thread_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         from backend.conversations.thread_sections import is_builtin_pinned_section_id
@@ -8470,11 +8594,29 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if history_mode(record) == "legacy" and has_materialized_history(record, active):
             response["thread"]["threadSource"] = None
         owner = self._thread_runtimes.get((self._store_id(), tid))
-        response["thread"]["status"] = (copy.deepcopy(self._thread_status_cache.get(tid, {"type": "idle"}))
-                                        if tid in self._loaded_threads else {"type": "notLoaded"})
+        # codex-rs thread_processor.rs:3212-3228, thread_lifecycle.rs:1443-1457, thread_status.rs:287-301.
+        cached_status = (
+            copy.deepcopy(self._thread_status_cache.get(tid, {"type": "idle"}))
+            if tid in self._loaded_threads
+            else {"type": "notLoaded"}
+        )
+        has_live_in_progress = bool(active) and tid in self._loaded_threads
+        if has_live_in_progress and cached_status.get("type") in {"idle", "notLoaded"}:
+            resolved_status: dict[str, Any] = {"type": "active", "activeFlags": []}
+        else:
+            resolved_status = cached_status
+        if resolved_status.get("type") != "active":
+            for turn in response["thread"].get("turns") or ():
+                if turn.get("status") == "inProgress":
+                    turn["status"] = "interrupted"
+        response["thread"]["status"] = resolved_status
         response["thread"]["environments"] = None
         if tid in self._loaded_threads and owner is not None and owner.last_thread_settings is not None:
             response["thread"]["environments"] = copy.deepcopy(owner.last_thread_settings["environments"])
+            # codex-rs request_processors.rs:622-635 (apply_live_thread_settings).
+            live_model = owner.last_thread_settings.get("model")
+            if isinstance(live_model, str) and live_model.strip():
+                response["thread"]["model"] = live_model
         if record.ephemeral:
             # thread_processor.rs::load_live_thread_view has no persisted
             # preview, fork metadata or read receipt to overlay on the config.
@@ -9283,6 +9425,117 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 )
             await asyncio.sleep(0.01)
 
+    async def _acquire_query_guard_with_deadline(self, tid: str, *, operation: str, deadline: float) -> Any:
+        guards = conversation_query_guards()
+        owner_id = f"app-server:{operation}:{uuid.uuid4().hex}"
+        while True:
+            claim = guards.try_start(tid, owner_id=owner_id)
+            if claim is not None:
+                return claim
+            if time.monotonic() >= deadline:
+                raise JsonRpcError(
+                    INTERNAL_ERROR,
+                    f"Thread query execution did not drain before thread/{operation}; thread was kept intact.",
+                )
+            await asyncio.sleep(0.01)
+
+    async def _drain_active_work_for_mutation(
+        self,
+        tid: str,
+        *,
+        store_id: str,
+        operation: str,
+        termination: str,
+        deadline: float,
+    ) -> Any:
+        """Stop and bounded-drain active turns, WS runs, and subagents before mutating a thread."""
+        # 1. Stop and bounded-drain all active app-server turns across every connection.
+        remaining = max(0.05, deadline - time.monotonic())
+        turns_stopped = await stop_app_server_turns_for_conversation(
+            store_id,
+            tid,
+            operation=termination,
+            timeout=remaining,
+        )
+        if not turns_stopped:
+            raise JsonRpcError(
+                INTERNAL_ERROR,
+                f"Active turn did not stop before thread/{operation}; thread was kept intact.",
+            )
+        local_tasks: list[asyncio.Task[Any]] = []
+        for (k_tid, _), active in list(self._active_turns.items()):
+            if k_tid != tid:
+                continue
+            active.termination_reason = termination
+            active.accepting_steer = False
+            active.turn_input_queue.seal_and_drain_commands()
+            if active.run_context is not None and not str(getattr(active.run_context, "cancel_reason", "") or "").strip():
+                active.run_context.cancel_reason = f"conversation_{termination}"
+            active.cancel_event.set()
+            if active.task is not None and not active.task.done():
+                local_tasks.append(active.task)
+        if local_tasks:
+            pending_local = await cancel_and_drain(
+                local_tasks,
+                timeout=max(0.05, deadline - time.monotonic()),
+                label=f"local app-server turns for {termination} thread {tid}",
+            )
+            if pending_local:
+                raise JsonRpcError(
+                    INTERNAL_ERROR,
+                    f"Active turn did not stop before thread/{operation}; thread was kept intact.",
+                )
+
+        # 2. Stop matching WS runs/subagents sharing the same repository store.
+        from backend.api import _state
+        from backend.ws.handlers.conversation import _stop_conversation_run
+
+        ws_manager = getattr(_state, "ws_manager", None)
+        if ws_manager is not None:
+            iter_sessions = getattr(ws_manager, "iter_sessions", None)
+            sessions = (
+                list(iter_sessions())
+                if callable(iter_sessions)
+                else list(getattr(ws_manager, "_sessions", {}).values())
+            )
+            for owner in sessions:
+                owner_repo = getattr(owner, "conversation_repo", None)
+                if owner_repo is None or owner_repo.store_instance_id() != store_id:
+                    continue
+                stopped = await _stop_conversation_run(
+                    owner,
+                    tid,
+                    reason=f"conversation_{termination}",
+                )
+                if not stopped:
+                    raise JsonRpcError(
+                        INTERNAL_ERROR,
+                        f"Active session run did not stop before thread/{operation}; thread was kept intact.",
+                    )
+
+        try:
+            from backend.agent.runtime import default_runtime_if_initialized
+
+            subagent_runtime = default_runtime_if_initialized()
+            if subagent_runtime is not None:
+                subagents_stopped = await subagent_runtime.stop_subagent_tasks_for_conversation(
+                    tid,
+                    reason=f"conversation_{termination}",
+                )
+                if not subagents_stopped:
+                    raise JsonRpcError(
+                        INTERNAL_ERROR,
+                        f"Active subagents did not stop before thread/{operation}; thread was kept intact.",
+                    )
+        except JsonRpcError:
+            raise
+        except Exception as exc:
+            raise JsonRpcError(
+                INTERNAL_ERROR,
+                f"Failed stopping subagents before thread/{operation}: {exc}",
+            ) from exc
+        return ws_manager
+
     async def _fence_and_drain_for_lifecycle(
         self,
         tid: str,
@@ -9308,69 +9561,14 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 # codex-rs thread_processor.rs:1855-1868 (include_archived=false).
                 raise JsonRpcError(INVALID_REQUEST, f"no rollout found for thread id {tid}")
 
-            # 1. Stop and bounded-drain all active app-server turns across every connection.
             termination = "archived" if operation == "archive" else "deleted"
-            remaining = max(0.05, deadline - time.monotonic())
-            turns_stopped = await stop_app_server_turns_for_conversation(
-                store_id,
+            ws_manager = await self._drain_active_work_for_mutation(
                 tid,
-                operation=termination,
-                timeout=remaining,
+                store_id=store_id,
+                operation=operation,
+                termination=termination,
+                deadline=deadline,
             )
-            if not turns_stopped:
-                raise JsonRpcError(
-                    INTERNAL_ERROR,
-                    f"Active turn did not stop before thread/{operation}; thread was kept intact.",
-                )
-
-            # 2. Stop matching WS runs/subagents sharing the same repository store.
-            from backend.api import _state
-            from backend.ws.handlers.conversation import _stop_conversation_run
-
-            ws_manager = getattr(_state, "ws_manager", None)
-            if ws_manager is not None:
-                iter_sessions = getattr(ws_manager, "iter_sessions", None)
-                sessions = (
-                    list(iter_sessions())
-                    if callable(iter_sessions)
-                    else list(getattr(ws_manager, "_sessions", {}).values())
-                )
-                for owner in sessions:
-                    owner_repo = getattr(owner, "conversation_repo", None)
-                    if owner_repo is None or owner_repo.store_instance_id() != store_id:
-                        continue
-                    stopped = await _stop_conversation_run(
-                        owner,
-                        tid,
-                        reason=f"conversation_{termination}",
-                    )
-                    if not stopped:
-                        raise JsonRpcError(
-                            INTERNAL_ERROR,
-                            f"Active session run did not stop before thread/{operation}; thread was kept intact.",
-                        )
-
-            try:
-                from backend.agent.runtime import default_runtime_if_initialized
-
-                subagent_runtime = default_runtime_if_initialized()
-                if subagent_runtime is not None:
-                    subagents_stopped = await subagent_runtime.stop_subagent_tasks_for_conversation(
-                        tid,
-                        reason=f"conversation_{termination}",
-                    )
-                    if not subagents_stopped:
-                        raise JsonRpcError(
-                            INTERNAL_ERROR,
-                            f"Active subagents did not stop before thread/{operation}; thread was kept intact.",
-                        )
-            except JsonRpcError:
-                raise
-            except Exception as exc:
-                raise JsonRpcError(
-                    INTERNAL_ERROR,
-                    f"Failed stopping subagents before thread/{operation}: {exc}",
-                ) from exc
 
             # 3. Stop/suspend matching scheduled tasks before taking the query mutation fence.
             try:
@@ -9406,18 +9604,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 ) from exc
 
             # 4. Acquire the process-wide conversation query guard (allowing tiny tick for sdk cleanup).
-            guards = conversation_query_guards()
-            owner_id = f"app-server:{operation}:{uuid.uuid4().hex}"
-            while True:
-                claim = guards.try_start(tid, owner_id=owner_id)
-                if claim is not None:
-                    break
-                if time.monotonic() >= deadline:
-                    raise JsonRpcError(
-                        INTERNAL_ERROR,
-                        f"Thread query execution did not drain before thread/{operation}; thread was kept intact.",
-                    )
-                await asyncio.sleep(0.01)
+            claim = await self._acquire_query_guard_with_deadline(tid, operation=operation, deadline=deadline)
 
             if operation == "delete" and scheduler is not None:
                 remaining = max(0.05, deadline - time.monotonic())
@@ -10227,6 +10414,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self, params: dict[str, Any], session: JsonRpcSession, *, active_turn: ActiveTurn | None = None,
     ) -> dict[str, Any]:
         """Execute manual compaction. In-process callers await the committed summary."""
+        self._ensure_not_draining()
         from backend.agent.context import CompactionNoopError
         from backend.app_server.turn_bridge import ThreadModelResources, compaction_retry_notification, thread_model_config
         from backend.conversations.public_projection import build_structured_turn_error
@@ -10314,6 +10502,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
             config = thread_model_config(config, record=record, selected_model=selected_model,
                 selected_provider=selected_provider, selected_effort=selected_effort,
                 effective_summary=stored.get("summary"), effective_service_tier=stored.get("service_tier"))
+            # codex-rs thread_processor.rs:2605-2608 (check_thread_model_provider).
+            _check_model_provider_requirement(config, config.llm.provider)
             model_resources = ThreadModelResources()
             compact_artifact_store = None
             compact_run = None

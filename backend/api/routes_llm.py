@@ -51,7 +51,19 @@ from .models import (
 )
 
 router = APIRouter(dependencies=[Depends(bind_request_locale)])
-USER_INSTRUCTIONS_FILE = canonical_user_instructions_path(get_minicode_config_home_dir())
+USER_INSTRUCTIONS_FILE: Path | None = None
+
+
+def _user_instructions_file() -> Path:
+    """Resolve the user instructions file dynamically at call time.
+
+    ``USER_INSTRUCTIONS_FILE`` remains as a backwards-compatible monkeypatch
+    seam: when set to a non-``None`` path it takes precedence over
+    ``get_minicode_config_home_dir()``.
+    """
+    if USER_INSTRUCTIONS_FILE is not None:
+        return Path(USER_INSTRUCTIONS_FILE)
+    return canonical_user_instructions_path(get_minicode_config_home_dir())
 
 
 class MemorySettingsUpdate(BaseModel):
@@ -457,18 +469,19 @@ def _personalization_payload() -> dict[str, Any]:
         override_user_instructions_path,
     )
 
-    override_file = override_user_instructions_path(USER_INSTRUCTIONS_FILE.parent)
-    with file_mutation_locks([USER_INSTRUCTIONS_FILE, override_file, USER_INSTRUCTIONS_FILE.with_name("INSTRUCTIONS.md")]):
+    instructions_file = _user_instructions_file()
+    override_file = override_user_instructions_path(instructions_file.parent)
+    with file_mutation_locks([instructions_file, override_file, instructions_file.with_name("INSTRUCTIONS.md")]):
         try:
-            source = resolve_user_instructions_path(USER_INSTRUCTIONS_FILE)
+            source = resolve_user_instructions_path(instructions_file)
             instructions = source.read_text(encoding="utf-8") if source.is_file() else ""
             exists = source.is_file()
-            has_override = has_active_user_instructions_override(USER_INSTRUCTIONS_FILE.parent)
+            has_override = has_active_user_instructions_override(instructions_file.parent)
         except (OSError, UnicodeDecodeError) as exc:
             raise HTTPException(status_code=500, detail=t_api("settings.personalization_read_failed", error=exc)) from exc
     return {
         "instructions": instructions,
-        "path": str(USER_INSTRUCTIONS_FILE),
+        "path": str(instructions_file),
         "exists": exists,
         "hasOverride": has_override,
         "has_override": has_override,
@@ -491,17 +504,18 @@ def update_personalization_settings_api(
 
     response.headers["Cache-Control"] = "no-store"
     instructions = request.instructions.replace("\r\n", "\n")
-    override_file = override_user_instructions_path(USER_INSTRUCTIONS_FILE.parent)
+    instructions_file = _user_instructions_file()
+    override_file = override_user_instructions_path(instructions_file.parent)
     try:
-        with file_mutation_locks([USER_INSTRUCTIONS_FILE, override_file, USER_INSTRUCTIONS_FILE.with_name("INSTRUCTIONS.md")]):
+        with file_mutation_locks([instructions_file, override_file, instructions_file.with_name("INSTRUCTIONS.md")]):
             if instructions.strip():
-                atomic_write_text(USER_INSTRUCTIONS_FILE, instructions)
-            elif USER_INSTRUCTIONS_FILE.name == "AGENTS.md" and USER_INSTRUCTIONS_FILE.with_name("INSTRUCTIONS.md").exists():
+                atomic_write_text(instructions_file, instructions)
+            elif instructions_file.name == "AGENTS.md" and instructions_file.with_name("INSTRUCTIONS.md").exists():
                 # Keep the legacy document intact, but do not reactivate it
                 # when the user explicitly clears their migrated guidance.
-                atomic_write_text(USER_INSTRUCTIONS_FILE, "")
+                atomic_write_text(instructions_file, "")
             else:
-                USER_INSTRUCTIONS_FILE.unlink(missing_ok=True)
+                instructions_file.unlink(missing_ok=True)
     except OSError as exc:
         raise HTTPException(status_code=500, detail=t_api("settings.personalization_save_failed", error=exc)) from exc
     clear_guideline_cache()

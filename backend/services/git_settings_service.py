@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
@@ -10,7 +11,19 @@ from backend.agent.markdown_scopes import get_minicode_config_home_dir
 from backend.atomic_io import atomic_write_text, file_mutation_locks
 
 
-GIT_PREFERENCES_FILE = get_minicode_config_home_dir() / "git-preferences.json"
+GIT_PREFERENCES_FILE: Path | None = None
+
+
+def _git_preferences_file() -> Path:
+    """Resolve the Git preferences file dynamically at call time.
+
+    ``GIT_PREFERENCES_FILE`` remains as a backwards-compatible monkeypatch
+    seam: when set to a non-``None`` path it takes precedence over
+    ``get_minicode_config_home_dir()``.
+    """
+    if GIT_PREFERENCES_FILE is not None:
+        return Path(GIT_PREFERENCES_FILE)
+    return get_minicode_config_home_dir() / "git-preferences.json"
 _SAMPLE_BRANCH_SUFFIX = "thread"
 _FORBIDDEN_REF_CHARS = frozenset("~^:?*[\\")
 
@@ -63,17 +76,19 @@ class GitPreferences(BaseModel):
     git_based_review: bool = True
 
 
-def _read_preferences() -> GitPreferences:
+def _read_preferences(preferences_file: Path | None = None) -> GitPreferences:
+    target = preferences_file if preferences_file is not None else _git_preferences_file()
     try:
-        contents = GIT_PREFERENCES_FILE.read_text(encoding="utf-8")
+        contents = target.read_text(encoding="utf-8")
     except FileNotFoundError:
         return GitPreferences()
     return GitPreferences.model_validate_json(contents)
 
 
 def get_git_preferences() -> GitPreferences:
-    with file_mutation_locks([GIT_PREFERENCES_FILE]):
-        return _read_preferences()
+    target = _git_preferences_file()
+    with file_mutation_locks([target]):
+        return _read_preferences(target)
 
 
 def update_git_preferences(updates: GitPreferences) -> GitPreferences:
@@ -81,9 +96,10 @@ def update_git_preferences(updates: GitPreferences) -> GitPreferences:
         error = validate_git_branch_prefix(updates.branch_prefix)
         if error:
             raise ValueError(error)
-    with file_mutation_locks([GIT_PREFERENCES_FILE]):
-        preferences = _read_preferences().model_copy(update=updates.model_dump(exclude_unset=True))
-        atomic_write_text(GIT_PREFERENCES_FILE, json.dumps(preferences.model_dump(), ensure_ascii=False, indent=2) + "\n")
+    target = _git_preferences_file()
+    with file_mutation_locks([target]):
+        preferences = _read_preferences(target).model_copy(update=updates.model_dump(exclude_unset=True))
+        atomic_write_text(target, json.dumps(preferences.model_dump(), ensure_ascii=False, indent=2) + "\n")
         return preferences
 
 
