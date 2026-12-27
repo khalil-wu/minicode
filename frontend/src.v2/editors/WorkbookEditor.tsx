@@ -78,6 +78,14 @@ interface SelectionBounds {
   maxRow: number;
 }
 
+interface InlineCellDraft {
+  sessionId: string;
+  sheetId: string;
+  ref: string;
+  originalValue: string;
+  value: string;
+}
+
 function coordToRef(coord: CellCoord): string {
   return `${columnIndexToLetters(Math.max(0, coord.col))}${Math.max(0, coord.row) + 1}`;
 }
@@ -202,7 +210,14 @@ export function WorkbookEditor({
   const [isPointerSelecting, setIsPointerSelecting] = useState<boolean>(false);
   const [addressDraft, setAddressDraft] = useState<string>("A1");
   const [formulaDraft, setFormulaDraft] = useState<string | null>(null);
-  const [inlineEdit, setInlineEdit] = useState<{ ref: string; value: string } | null>(null);
+  const [inlineEdit, setInlineEdit] = useState<InlineCellDraft | null>(null);
+  const inlineEditRef = useRef<InlineCellDraft | null>(null);
+  const updateInlineEdit = useCallback((edit: InlineCellDraft | null) => {
+    // Focus can fire blur synchronously before React renders the cleared draft.
+    inlineEditRef.current = edit;
+    setInlineEdit(edit);
+    if (!edit) cancelPendingInlineFocus();
+  }, [cancelPendingInlineFocus]);
   const [expandedCols, setExpandedCols] = useState<number>(DEFAULT_COLS);
   const [expandedRows, setExpandedRows] = useState<number>(DEFAULT_ROWS);
   const [scrollTop, setScrollTop] = useState<number>(0);
@@ -463,6 +478,13 @@ export function WorkbookEditor({
     setFormulaDraft(null);
   }, [snapshot?.sessionId, activeSheet?.id, selectedCell, cellInput]);
 
+  useLayoutEffect(() => {
+    const edit = inlineEditRef.current;
+    if (edit && (edit.sessionId !== snapshot?.sessionId || edit.sheetId !== activeSheet?.id)) {
+      updateInlineEdit(null);
+    }
+  }, [snapshot?.sessionId, activeSheet?.id, updateInlineEdit]);
+
   const revealCell = useCallback((coord: CellCoord) => {
     const ref = coordToRef(coord);
     const wrap = gridWrapRef.current;
@@ -518,15 +540,15 @@ export function WorkbookEditor({
     }
   };
 
-  const commitCellValue = async (cellRef: string, rawInput: string) => {
-    if (!activeSheet) return;
+  const commitCellValue = async (cellRef: string, rawInput: string, sheetId = activeSheet?.id) => {
+    if (!sheetId) return;
     const trimmed = rawInput.trim();
     if (!trimmed) {
-      await applyOps([{ type: "cell.clear", sheetId: activeSheet.id, cell: cellRef }]);
+      await applyOps([{ type: "cell.clear", sheetId, cell: cellRef }]);
       return;
     }
     if (trimmed.startsWith("=")) {
-      await applyOps([{ type: "cell.set", sheetId: activeSheet.id, cell: cellRef, formula: trimmed }]);
+      await applyOps([{ type: "cell.set", sheetId, cell: cellRef, formula: trimmed }]);
       return;
     }
     const asNumber = Number(trimmed);
@@ -535,18 +557,26 @@ export function WorkbookEditor({
     const numericSourceText = isNumeric && String(asNumber) !== rawInput ? rawInput : undefined;
     await applyOps([{
       type: "cell.set",
-      sheetId: activeSheet.id,
+      sheetId,
       cell: cellRef,
       value,
       ...(numericSourceText !== undefined ? { numericSourceText } : {}),
     }]);
   };
 
+  const startInlineEdit = (ref: string, originalValue: string, value = originalValue) => {
+    if (!snapshot || !activeSheet) return;
+    updateInlineEdit({ sessionId: snapshot.sessionId, sheetId: activeSheet.id, ref, originalValue, value });
+    focusInlineInput();
+  };
+
   const commitInlineEdit = async () => {
-    if (!inlineEdit) return;
-    const { ref, value } = inlineEdit;
-    setInlineEdit(null);
-    await commitCellValue(ref, value);
+    const edit = inlineEditRef.current;
+    if (!edit) return;
+    updateInlineEdit(null);
+    if (edit.value !== edit.originalValue && edit.sessionId === snapshot?.sessionId) {
+      await commitCellValue(edit.ref, edit.value, edit.sheetId);
+    }
   };
 
   const clearSelectedRange = async () => {
@@ -608,7 +638,7 @@ export function WorkbookEditor({
       return;
     }
     if (event.defaultPrevented) return;
-    if (inlineEdit) return;
+    if (inlineEditRef.current) return;
 
     const mod = event.metaKey || event.ctrlKey;
     const shift = event.shiftKey;
@@ -673,15 +703,13 @@ export function WorkbookEditor({
 
     if (event.key === "F2") {
       event.preventDefault();
-      setInlineEdit({ ref: selectedCell, value: cellInput });
-      focusInlineInput();
+      startInlineEdit(selectedCell, cellInput);
       return;
     }
 
     if (!mod && !event.altKey && event.key.length === 1) {
       event.preventDefault();
-      setInlineEdit({ ref: selectedCell, value: event.key });
-      focusInlineInput();
+      startInlineEdit(selectedCell, cellInput, event.key);
     }
   };
 
@@ -753,7 +781,7 @@ export function WorkbookEditor({
 
   const handleSave = async (): Promise<boolean> => {
     if (!snapshot || saving) return false;
-    if (inlineEdit) {
+    if (inlineEditRef.current) {
       await commitInlineEdit();
     }
     setSaving(true);
@@ -1157,7 +1185,8 @@ export function WorkbookEditor({
                           && colIdx <= selectionBounds.maxCol
                           && rowIdx >= selectionBounds.minRow
                           && rowIdx <= selectionBounds.maxRow;
-                        const isEditingThis = inlineEdit?.ref === ref;
+                        const isEditingThis = inlineEdit?.ref === ref
+                          && inlineEdit.sheetId === activeSheet?.id && inlineEdit.sessionId === snapshot?.sessionId;
                         return (
                           <td
                             key={ref}
@@ -1176,7 +1205,7 @@ export function WorkbookEditor({
                             }}
                             onMouseDown={(event) => {
                               if (event.button !== 0) return;
-                              if (inlineEdit && inlineEdit.ref !== ref) {
+                              if (inlineEditRef.current && inlineEditRef.current.ref !== ref) {
                                 void commitInlineEdit();
                               }
                               setIsPointerSelecting(true);
@@ -1190,9 +1219,9 @@ export function WorkbookEditor({
                               selectCoord({ col: colIdx, row: rowIdx }, { extendSelection: event.shiftKey });
                             }}
                             onDoubleClick={() => {
+                              if (isEditingThis) return;
                               const currentRaw = cell?.formula ?? getExactNumericText(cell) ?? (cell?.value != null ? String(cell.value) : "");
-                              setInlineEdit({ ref, value: currentRaw });
-                              focusInlineInput();
+                              startInlineEdit(ref, currentRaw);
                             }}
                           >
                             {isEditingThis ? (
@@ -1202,7 +1231,10 @@ export function WorkbookEditor({
                                 className="mc-wb-inline-input"
                                 aria-label={isEn ? `Edit cell ${ref}` : `编辑单元格 ${ref}`}
                                 value={inlineEdit.value}
-                                onChange={(e) => setInlineEdit({ ref, value: e.target.value })}
+                                onChange={(e) => {
+                                  const edit = inlineEditRef.current;
+                                  if (edit) updateInlineEdit({ ...edit, value: e.target.value });
+                                }}
                                 onBlur={() => void commitInlineEdit()}
                                 onKeyDown={(e) => {
                                   e.stopPropagation();
@@ -1219,8 +1251,7 @@ export function WorkbookEditor({
                                     });
                                   } else if (e.key === "Escape") {
                                     e.preventDefault();
-                                    setInlineEdit(null);
-                                    cancelPendingInlineFocus();
+                                    updateInlineEdit(null);
                                     if (!hasOtherActiveFocusTrap(dialogRef.current)) {
                                       gridWrapRef.current?.focus({ preventScroll: true });
                                     }
@@ -1344,7 +1375,7 @@ export function WorkbookEditor({
                 setActiveSheetId(sheet.id);
                 setActiveCoord({ col: 0, row: 0 });
                 setSelectionAnchor({ col: 0, row: 0 });
-                setInlineEdit(null);
+                updateInlineEdit(null);
               }}
             >
               {sheet.name}
