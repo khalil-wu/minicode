@@ -7087,10 +7087,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
             raw_project_id = params.get("projectId")
             if not isinstance(raw_project_id, str):
                 raise JsonRpcError(INVALID_PARAMS, "projectId must be a non-empty string or null")
-            if not raw_project_id.strip():
-                # codex-rs thread_processor.rs:1315-1316: invalid_request (-32600).
+            if raw_project_id == "":
+                # codex-rs thread_processor.rs:1315-1316: raw .is_empty() -> invalid_request (-32600).
                 raise JsonRpcError(INVALID_REQUEST, "projectId must not be empty")
-            clean_project_id = raw_project_id.strip()
+            clean_project_id = raw_project_id
             # codex-rs thread_processor.rs:1318-1330: invalid_request (-32600) when missing.
             await self._validate_project_id_exists(clean_project_id, not_found_code=INVALID_REQUEST)
         # Persist the resolved route even when both options came from config.
@@ -8250,10 +8250,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if has_project_filter and raw_project_id is not None:
             if not isinstance(raw_project_id, str):
                 raise JsonRpcError(INVALID_PARAMS, "projectId must be a non-empty string or null")
-            if not raw_project_id.strip():
+            if raw_project_id == "":
+                # codex-rs thread_processor.rs:2802-2804: raw .is_empty() -> invalid_params (-32602).
                 raise JsonRpcError(INVALID_PARAMS, "projectId must not be empty")
-            project_filter = raw_project_id.strip()
-            # codex-rs thread_processor.rs:2801-2816: validate projectId existence.
+            project_filter = raw_project_id
+            # codex-rs thread_processor.rs:2805-2816: validate projectId existence.
             resolved_pid, resolved_proj = await self._validate_project_id_exists(project_filter)
             project_filter_values = {
                 v
@@ -13702,17 +13703,41 @@ class AppServerService(AppServerExtendedHandlersMixin):
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
 
         updated = copy.deepcopy(record)
+
+        # codex-rs protocol/v2/thread.rs:1053-1071: projectId, gitInfo, and
+        # daybreakEnabled are all Option<T> (NOT Option<Option<T>>), so omitted
+        # and null both deserialize to None and leave the field unchanged.
+        raw_pid = params.get("projectId")
+        if raw_pid is not None and not isinstance(raw_pid, str):
+            raise JsonRpcError(INVALID_PARAMS, "projectId must be a non-empty string or null")
         git_info = params.get("gitInfo")
+        if git_info is not None and not isinstance(git_info, Mapping):
+            raise JsonRpcError(INVALID_PARAMS, "gitInfo must be an object")
+        daybreak = params.get("daybreakEnabled")
+        if daybreak is not None and not isinstance(daybreak, bool):
+            raise JsonRpcError(INVALID_PARAMS, "daybreakEnabled must be a boolean or null")
+
+        # codex-rs thread_processor.rs:2065-2081: raw !project_id.is_empty() check
+        # (no .trim()) runs before empty-update and gitInfo validation.
+        if isinstance(raw_pid, str) and raw_pid != "":
+            await self._validate_project_id_exists(raw_pid, not_found_code=INVALID_REQUEST)
+
+        # codex-rs thread_processor.rs:2083-2087.
+        if git_info is None and raw_pid is None and daybreak is None:
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                "thread metadata update must include at least one field",
+            )
+
         if git_info is not None:
-            if not isinstance(git_info, Mapping):
-                raise JsonRpcError(INVALID_PARAMS, "gitInfo must be an object")
             git_field_map = (
                 ("branch", "git_branch", False),
                 ("sha", "git_sha", False),
                 ("originUrl", "git_origin_url", True),
             )
             if not any(wire_key in git_info for wire_key, _, _ in git_field_map):
-                raise JsonRpcError(INVALID_PARAMS, "gitInfo must include at least one field")
+                # codex-rs thread_processor.rs:2097: invalid_request (-32600).
+                raise JsonRpcError(INVALID_REQUEST, "gitInfo must include at least one field")
             for wire_key, attr_name, sanitize_url in git_field_map:
                 if wire_key not in git_info:
                     continue
@@ -13724,36 +13749,23 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     raise JsonRpcError(INVALID_PARAMS, f"gitInfo.{wire_key} must be a string or null")
                 cleaned = raw_val.strip()
                 if not cleaned:
-                    raise JsonRpcError(INVALID_PARAMS, f"gitInfo.{wire_key} must be non-empty when provided")
+                    # codex-rs thread_processor.rs:2212: invalid_request (-32600).
+                    raise JsonRpcError(INVALID_REQUEST, f"gitInfo.{wire_key} must not be empty")
                 if sanitize_url:
                     cleaned = _sanitize_git_origin_url(cleaned)
                 setattr(updated, attr_name, cleaned)
 
-        if "daybreakEnabled" in params:
-            daybreak = params.get("daybreakEnabled")
-            if daybreak is not None and not isinstance(daybreak, bool):
-                raise JsonRpcError(INVALID_PARAMS, "daybreakEnabled must be a boolean or null")
+        if daybreak is not None:
             if not isinstance(updated.context_snapshot, dict):
                 updated.context_snapshot = {}
-            if daybreak is None:
-                updated.context_snapshot.pop("daybreak_enabled", None)
-            else:
-                updated.context_snapshot["daybreak_enabled"] = daybreak
+            updated.context_snapshot["daybreak_enabled"] = daybreak
 
         project_updated = False
         new_project_id: str | None = None
-        if "projectId" in params:
-            raw_pid = params.get("projectId")
-            if raw_pid is not None and not isinstance(raw_pid, str):
-                raise JsonRpcError(INVALID_PARAMS, "projectId must be a non-empty string or null")
-            if isinstance(raw_pid, str) and raw_pid != "" and not raw_pid.strip():
-                raise JsonRpcError(INVALID_PARAMS, "projectId must be a non-empty string or null")
-            # codex-rs protocol/v2/thread.rs:1055-1059; thread_processor.rs:2124-2130:
-            # "" explicitly clears the project assignment (Some(None)).
-            clean_pid = raw_pid.strip() if isinstance(raw_pid, str) else ""
-            if clean_pid:
-                # codex-rs thread_processor.rs:2065-2081: invalid_request (-32600) when missing.
-                await self._validate_project_id_exists(clean_pid, not_found_code=INVALID_REQUEST)
+        if raw_pid is not None:
+            # codex-rs thread_processor.rs:2124-2132:
+            # "" clears assignment (Some(None)); non-empty string assigns verbatim.
+            clean_pid = "" if raw_pid == "" else raw_pid
             if clean_pid != str(getattr(updated, "project_id", "") or ""):
                 updated.project_id = clean_pid
                 project_updated = True

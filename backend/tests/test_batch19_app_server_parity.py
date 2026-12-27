@@ -3,12 +3,16 @@
 Cross-checked against /Volumes/D/MiniCode/.tmp/codex-src/codex-rs/:
 1. `projectId` error codes (error_code.rs:3,5):
    - `thread/start` (thread_processor.rs:1315-1316, 1329):
-     empty/whitespace and missing/deleted `projectId` return INVALID_REQUEST (-32600).
-   - `thread/metadata/update` (thread_processor.rs:2079; projects.rs:979):
-     missing/deleted `projectId` returns INVALID_REQUEST (-32600) without mutating
-     adjacent fields (e.g. `gitInfo`) or emitting `thread/project/updated`.
+     empty (`""`) returns INVALID_REQUEST (-32600) "projectId must not be empty";
+     whitespace-only (`"   "`) and missing/deleted return INVALID_REQUEST (-32600)
+     "project not found: <id>" (raw `.is_empty()` aligned in Batch 20 W7).
+   - `thread/metadata/update` (thread_processor.rs:2065-2081; projects.rs:979):
+     whitespace-only/missing/deleted `projectId` returns INVALID_REQUEST (-32600)
+     without mutating adjacent fields (e.g. `gitInfo`) or emitting `thread/project/updated`.
    - `thread/list` (thread_processor.rs:2803, 2808; projects.rs:948):
-     empty/whitespace and missing/deleted `projectId` stay on INVALID_PARAMS (-32602).
+     empty (`""`) returns INVALID_PARAMS (-32602) "projectId must not be empty";
+     whitespace-only (`"   "`) and missing/deleted stay on INVALID_PARAMS (-32602)
+     "project not found: <id>".
 2. `thread/metadata/update` `projectId: ""` clear semantics
    (protocol/v2/thread.rs:1055-1059; thread_processor.rs:2124-2130; projects.rs:362-375):
    - `""` clears an assigned project (`Some(None)`), skips project lookup (even on
@@ -113,12 +117,17 @@ async def test_project_id_error_codes_match_upstream_per_method(
     ws = str(svc.default_workspace)
     rec = _seed_thread(svc)
 
-    # thread/start: empty/whitespace and missing -> INVALID_REQUEST (-32600)
-    for bad in ("", "   "):
-        with pytest.raises(JsonRpcError) as exc:
-            await svc.handle_thread_start({"cwd": ws, "projectId": bad}, sess)
-        assert exc.value.code == INVALID_REQUEST == -32600
-        assert exc.value.message == "projectId must not be empty"
+    # thread/start: empty -> INVALID_REQUEST "projectId must not be empty";
+    # whitespace-only -> INVALID_REQUEST "project not found:    " (raw .is_empty()).
+    with pytest.raises(JsonRpcError) as exc:
+        await svc.handle_thread_start({"cwd": ws, "projectId": ""}, sess)
+    assert exc.value.code == INVALID_REQUEST == -32600
+    assert exc.value.message == "projectId must not be empty"
+
+    with pytest.raises(JsonRpcError) as exc:
+        await svc.handle_thread_start({"cwd": ws, "projectId": "   "}, sess)
+    assert exc.value.code == INVALID_REQUEST == -32600
+    assert exc.value.message == "project not found:    "
 
     with pytest.raises(JsonRpcError) as exc:
         await svc.handle_thread_start({"cwd": ws, "projectId": "proj_missing"}, sess)
@@ -147,12 +156,17 @@ async def test_project_id_error_codes_match_upstream_per_method(
     assert unchanged["thread"]["projectId"] is None
     assert sess.notifications == []
 
-    # thread/list: empty/whitespace and missing stay INVALID_PARAMS (-32602)
-    for bad in ("", "   "):
-        with pytest.raises(JsonRpcError) as exc:
-            await svc.handle_thread_list({"projectId": bad}, sess)
-        assert exc.value.code == INVALID_PARAMS == -32602
-        assert exc.value.message == "projectId must not be empty"
+    # thread/list: empty -> INVALID_PARAMS "projectId must not be empty";
+    # whitespace-only -> INVALID_PARAMS "project not found:    " (raw .is_empty()).
+    with pytest.raises(JsonRpcError) as exc:
+        await svc.handle_thread_list({"projectId": ""}, sess)
+    assert exc.value.code == INVALID_PARAMS == -32602
+    assert exc.value.message == "projectId must not be empty"
+
+    with pytest.raises(JsonRpcError) as exc:
+        await svc.handle_thread_list({"projectId": "   "}, sess)
+    assert exc.value.code == INVALID_PARAMS == -32602
+    assert exc.value.message == "project not found:    "
 
     with pytest.raises(JsonRpcError) as exc:
         await svc.handle_thread_list({"projectId": "proj_missing"}, sess)

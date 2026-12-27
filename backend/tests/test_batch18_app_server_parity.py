@@ -2,21 +2,23 @@
 
 Cross-checked against codex-rs:
 1. `thread/start` `projectId` validation (thread_processor.rs:1314-1335):
-   - Empty/whitespace `projectId` returns INVALID_REQUEST (-32600) "projectId must not be empty".
-   - Missing or deleted `projectId` returns INVALID_REQUEST (-32600) "project not found: <id>"
-     (aligned to upstream `invalid_request` in Batch 19 W7; `thread/list` stays INVALID_PARAMS -32602).
+   - Empty `projectId` (`""`) returns INVALID_REQUEST (-32600) "projectId must not be empty".
+   - Whitespace-only (`"   "`), missing, or deleted `projectId` returns INVALID_REQUEST (-32600)
+     "project not found: <id>" (aligned to upstream raw `.is_empty()` in Batch 20 W7;
+     `thread/list` stays INVALID_PARAMS -32602).
    - Valid `projectId` (by id or path) persists on durable threads and stays in-memory
      on ephemeral threads.
    - Non-project-supporting store returns METHOD_NOT_FOUND "projects is not supported yet".
    - Store read error returns INTERNAL_ERROR "failed to read project: <err>".
-2. `thread/metadata/update` `projectId` validation (thread_processor.rs:2065-2082, 2124-2130;
+2. `thread/metadata/update` `projectId` validation (thread_processor.rs:2065-2087, 2124-2130;
    protocol/v2/thread.rs:1055-1059):
-   - Missing or deleted `projectId` returns INVALID_REQUEST (-32600) "project not found: <id>"
-     without mutating stored metadata or emitting `thread/project/updated`
-     (aligned to upstream `invalid_request` in Batch 19 W7).
+   - Missing, whitespace-only (`"   "`), or deleted `projectId` returns INVALID_REQUEST (-32600)
+     "project not found: <id>" without mutating stored metadata or emitting `thread/project/updated`
+     (aligned to upstream `invalid_request` and raw `.is_empty()` in Batch 19/20 W7).
    - Valid `projectId` updates and notifies only when changed.
    - `projectId: ""` clears assignment (Some(None)) and skips lookup (aligned in Batch 19 W7).
-   - `projectId: null` clears assignment and skips lookup.
+   - `projectId: null` is identical to omitted (`Option<String>`, NOT `Option<Option<String>>`)
+     and leaves assignment unchanged (aligned in Batch 20 W7).
    - Non-project-supporting store returns METHOD_NOT_FOUND "projects is not supported yet".
    - Store read error returns INTERNAL_ERROR "failed to read project: <err>".
 3. `thread/list` `projectId` unsupported store op (thread_processor.rs:2798-2800):
@@ -127,12 +129,18 @@ async def test_thread_start_project_id_validation_and_persistence(
     assert bad_type.value.code == INVALID_PARAMS
     assert bad_type.value.message == "projectId must be a non-empty string or null"
 
-    for bad in ("", "   "):
-        with pytest.raises(JsonRpcError) as empty_exc:
-            await svc.handle_thread_start({"cwd": ws, "projectId": bad}, sess)
-        # codex-rs thread_processor.rs:1315-1316: invalid_request (-32600).
-        assert empty_exc.value.code == INVALID_REQUEST
-        assert empty_exc.value.message == "projectId must not be empty"
+    # Empty projectId rejected before lookup; whitespace-only runs lookup (raw .is_empty()).
+    with pytest.raises(JsonRpcError) as empty_exc:
+        await svc.handle_thread_start({"cwd": ws, "projectId": ""}, sess)
+    # codex-rs thread_processor.rs:1315-1316: invalid_request (-32600).
+    assert empty_exc.value.code == INVALID_REQUEST
+    assert empty_exc.value.message == "projectId must not be empty"
+
+    with pytest.raises(JsonRpcError) as ws_exc:
+        await svc.handle_thread_start({"cwd": ws, "projectId": "   "}, sess)
+    # codex-rs thread_processor.rs:1315-1330: raw .is_empty() passes "   " to read_project.
+    assert ws_exc.value.code == INVALID_REQUEST
+    assert ws_exc.value.message == "project not found:    "
 
     # Missing projectId rejected without creating threads.
     with pytest.raises(JsonRpcError) as missing_exc:
@@ -237,13 +245,20 @@ async def test_thread_metadata_update_project_id_validation(
     rec = _seed_thread(svc, project_id=proj_a["id"])
     sess.notifications.clear()
 
-    # Invalid / whitespace / non-string projectId rejected without mutation
-    # ("" explicitly clears per codex-rs thread_processor.rs:2124-2130).
-    for bad in ("   ", 99):
-        with pytest.raises(JsonRpcError) as bad_exc:
-            await svc.handle_thread_metadata_update({"threadId": rec.id, "projectId": bad}, sess)
-        assert bad_exc.value.code == INVALID_PARAMS
-        assert bad_exc.value.message == "projectId must be a non-empty string or null"
+    # Non-string projectId rejected without mutation.
+    with pytest.raises(JsonRpcError) as bad_exc:
+        await svc.handle_thread_metadata_update({"threadId": rec.id, "projectId": 99}, sess)
+    assert bad_exc.value.code == INVALID_PARAMS
+    assert bad_exc.value.message == "projectId must be a non-empty string or null"
+
+    # Whitespace-only projectId is non-empty under raw !project_id.is_empty() -> project lookup.
+    with pytest.raises(JsonRpcError) as ws_exc:
+        await svc.handle_thread_metadata_update({"threadId": rec.id, "projectId": "   "}, sess)
+    # codex-rs thread_processor.rs:2065-2081: invalid_request (-32600).
+    assert ws_exc.value.code == INVALID_REQUEST
+    assert ws_exc.value.message == "project not found:    "
+    assert svc.repository.get_conversation(rec.id).project_id == proj_a["id"]
+    assert sess.notifications == []
 
     # Missing projectId rejected without mutating existing project_id or notifying.
     with pytest.raises(JsonRpcError) as missing_exc:
@@ -273,8 +288,16 @@ async def test_thread_metadata_update_project_id_validation(
     assert deleted_exc.value.message == f"project not found: {proj_b['id']}"
     assert sess.notifications == []
 
-    # Null clears project_id.
-    await svc.handle_thread_metadata_update({"threadId": rec.id, "projectId": None}, sess)
+    # Null is treated as omitted (Option<String>, not Option<Option<String>>).
+    with pytest.raises(JsonRpcError) as null_exc:
+        await svc.handle_thread_metadata_update({"threadId": rec.id, "projectId": None}, sess)
+    assert null_exc.value.code == INVALID_REQUEST
+    assert null_exc.value.message == "thread metadata update must include at least one field"
+    assert svc.repository.get_conversation(rec.id).project_id == proj_b["id"]
+    assert sess.notifications == []
+
+    # Empty string "" clears project_id.
+    await svc.handle_thread_metadata_update({"threadId": rec.id, "projectId": ""}, sess)
     cleared = svc.repository.get_conversation(rec.id)
     assert cleared is not None and not cleared.project_id
     assert sess.notifications == [("thread/project/updated", {"threadId": rec.id, "projectId": None})]
@@ -295,8 +318,15 @@ async def test_thread_metadata_update_project_id_unsupported_and_read_error(
     assert unsup_exc.value.message == "projects is not supported yet"
     assert svc.repository.get_conversation(rec.id).project_id == "old_proj"
 
-    # Clearing via null skips read_project even when store lacks projects support.
-    await svc.handle_thread_metadata_update({"threadId": rec.id, "projectId": None}, sess)
+    # Clearing via "" skips read_project even when store lacks projects support;
+    # null behaves as omitted and leaves old_proj untouched.
+    with pytest.raises(JsonRpcError) as null_unsup_exc:
+        await svc.handle_thread_metadata_update({"threadId": rec.id, "projectId": None}, sess)
+    assert null_unsup_exc.value.code == INVALID_REQUEST
+    assert null_unsup_exc.value.message == "thread metadata update must include at least one field"
+    assert svc.repository.get_conversation(rec.id).project_id == "old_proj"
+
+    await svc.handle_thread_metadata_update({"threadId": rec.id, "projectId": ""}, sess)
     assert not svc.repository.get_conversation(rec.id).project_id
 
     svc_err = _make_service(tmp_path / "meta_err")
