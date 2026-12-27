@@ -117,7 +117,7 @@ function findSocketFiles(rootDir) {
   return found;
 }
 
-test("real Electron 43.8.6 widget lifecycle: interactive widget runs over MessageChannel, timers/RAF freeze under CDP setLifecycle('frozen'), resume cleanly under setLifecycle('active'), zero leftover sockets", async (t) => {
+async function runWidgetLifecycleProbe(t, { initialVisible, sandboxId, initId, scopeId }) {
   const { rtDir, tmpDir, ownTmpDir, createdParents } = makeRuntimeDir();
   const reportFile = path.join(rtDir, "report.json");
   const probeFile = path.join(rtDir, "probe.cjs");
@@ -290,10 +290,15 @@ window.addEventListener("message", event => {
           timeoutCount,
           freezeEvents,
           resumeEvents,
+          visibilityState: document.visibilityState,
           perfNow: Math.round(performance.now()),
         }, extra || {})).catch(() => {});
       } catch {}
     }
+
+    document.addEventListener("visibilitychange", () => {
+      report("visibilitychange", { event: "visibilitychange" });
+    });
 
     document.getElementById("inc").addEventListener("click", () => {
       clicks += 1;
@@ -336,8 +341,11 @@ window.addEventListener("message", event => {
       }
     });
 
-    // Self-click once on startup to verify DOM handler runs before freeze.
-    queueMicrotask(() => document.getElementById("inc").click());
+    // Self-click once on startup and emit one real console.warn to exercise Electron 43 console-message listener.
+    queueMicrotask(() => {
+      console.warn("w8-console-probe-${initId}");
+      document.getElementById("inc").click();
+    });
   </script>
 </body>
 </html>`;
@@ -350,9 +358,14 @@ const ipcHandlers = require(${JSON.stringify(ipcHandlersPath)});
 
 const reportFile = ${JSON.stringify(reportFile)};
 const widgetHtml = ${JSON.stringify(widgetHtml)};
+const initialVisible = ${JSON.stringify(initialVisible)};
+const sandboxId = ${JSON.stringify(sandboxId)};
+const initId = ${JSON.stringify(initId)};
+const scopeId = ${JSON.stringify(scopeId)};
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const report = {
   electronVersion: process.versions.electron,
+  initialVisible,
   userData: "",
   exceptions: [],
   logs: [],
@@ -425,17 +438,20 @@ app.whenReady().then(async () => {
     });
 
     await win.loadFile(${JSON.stringify(hostHtmlFile)});
+    if (initialVisible) {
+      win.showInactive();
+    }
 
     const viz = await win.webContents.executeJavaScript(\`
       window.__MINICODE_RUNTIME__.desktop.visualizationSandbox.prepare({
-        sandboxId: "visualization-2222333344445555",
-        initId: "init-widget-freeze-1",
-        scopeId: "thread-widget-freeze-1",
+        sandboxId: \${JSON.stringify(sandboxId)},
+        initId: \${JSON.stringify(initId)},
+        scopeId: \${JSON.stringify(scopeId)},
         locale: "en-US",
         disableNetwork: true,
       })
     \`);
-    report.steps.prepared = { id: viz.id, sandboxId: viz.sandboxId, origin: viz.origin };
+    report.steps.prepared = { id: viz.id, sandboxId: viz.sandboxId, origin: viz.origin, initialVisible, windowVisible: win.isVisible() };
 
     await win.webContents.executeJavaScript(\`
       const wv = document.createElement("webview");
@@ -478,11 +494,13 @@ app.whenReady().then(async () => {
     }
 
     // Schedule an 80ms setTimeout right before freezing so we can observe it paused during freeze.
+    const preFreezeLast = preTicks[preTicks.length - 1] || {};
     report.steps.preFreezeWaitCounts = {
       total: preTicks.length,
       maxInterval: preTicks.reduce((m, t) => Math.max(m, t.intervalCount || 0), 0),
       maxRaf: preTicks.reduce((m, t) => Math.max(m, t.rafCount || 0), 0),
       maxClicks: preTicks.reduce((m, t) => Math.max(m, t.clicks || 0), 0),
+      visibilityState: preFreezeLast.visibilityState || null,
     };
     const scheduledTimeout = await guest.executeJavaScript(\`
       (() => {
@@ -533,15 +551,28 @@ app.whenReady().then(async () => {
     }
     const throttledRafCount = postTicks.reduce((m, t) => Math.max(m, t.rafCount || 0), 0);
     const throttledIntervalCount = postTicks.reduce((m, t) => Math.max(m, t.intervalCount || 0), 0);
+    const postActiveLast = postTicks[postTicks.length - 1] || {};
+    const visibilityAfterActive = postActiveLast.visibilityState || null;
 
-    // Electron 43.8.6 transitions a hidden (show:false) <webview>'s sandboxed srcdoc iframe from
-    // "frozen" to visibilityState="hidden" after Page.setWebLifecycleState("active"), pausing rAF
-    // and throttling timers to ~1Hz until the host window becomes visible. Showing the invisible
-    // (opacity:0, focusable:false) window without stealing focus verifies full-rate timer & rAF resume.
+    // Electron 43.8.6 leaves a <webview>'s sandboxed srcdoc iframe in visibilityState="hidden"
+    // (pausing rAF and throttling timers to ~1Hz, resumeEvents=0) after Page.setWebLifecycleState("active")
+    // BOTH when show:false AND when the host window is already visible (opacity:0, focusable:false).
+    // A real host visibility transition (showInactive() from hidden, or hide()->showInactive() from visible)
+    // restores visibilityState="visible" and full-rate timer & rAF delivery.
     let unthrottledAfterActive = false;
+    let recoveryMethod = "none";
+    let visibilityAfterShowInactive = visibilityAfterActive;
     if (throttledRafCount < (lastBeforeFreeze.rafCount || 0) + 3) {
       unthrottledAfterActive = true;
-      win.showInactive();
+      if (initialVisible) {
+        recoveryMethod = "hide-then-showInactive";
+        win.hide();
+        await sleep(50);
+        win.showInactive();
+      } else {
+        recoveryMethod = "showInactive";
+        win.showInactive();
+      }
       const rafResumeDeadline = Date.now() + 3000;
       while (Date.now() < rafResumeDeadline) {
         postTicks = await win.webContents.executeJavaScript("window.__widgetTicks.slice()");
@@ -557,6 +588,8 @@ app.whenReady().then(async () => {
         }
         await sleep(25);
       }
+      const recoveredLast = postTicks[postTicks.length - 1] || {};
+      visibilityAfterShowInactive = recoveredLast.visibilityState || null;
     }
 
     // Trigger an interactive click after resume to confirm DOM event handlers still respond.
@@ -584,6 +617,7 @@ app.whenReady().then(async () => {
       intervalCount: lastBeforeFreeze.intervalCount || 0,
       rafCount: lastBeforeFreeze.rafCount || 0,
       timeoutCount: lastBeforeFreeze.timeoutCount || 0,
+      visibilityState: report.steps.preFreezeWaitCounts.visibilityState,
     };
     report.steps.frozen = {
       freezeRes,
@@ -598,7 +632,12 @@ app.whenReady().then(async () => {
       attachedAfterActive,
       throttledIntervalCount,
       throttledRafCount,
+      visibilityAfterActive,
+      visibilityAfterShowInactive,
       unthrottledAfterActive,
+      recoveryMethod,
+      freezeEventsAfterActive: postActiveLast.freezeEvents || 0,
+      resumeEventsAfterActive: postActiveLast.resumeEvents || 0,
       finalTickCount: finalTicks.length,
       intervalCount: lastFinal.intervalCount || 0,
       rafCount: lastFinal.rafCount || 0,
@@ -606,9 +645,14 @@ app.whenReady().then(async () => {
       clickAfterResumeCount,
       freezeEvents: lastFinal.freezeEvents || 0,
       resumeEvents: lastFinal.resumeEvents || 0,
+      finalVisibilityState: lastFinal.visibilityState || null,
       timeoutArrivedAfterResume: events.some(e => e.event === "timeout" && e.hostTs >= activeAt),
+      eventNames: events.map(e => e && e.event),
       runEventTypes: runEvents.map(e => e && e.type),
     };
+    report.steps.diagnostics = await win.webContents.executeJavaScript(\`
+      window.__MINICODE_RUNTIME__.desktop.visualizationSandbox.getDiagnostics(\${JSON.stringify(viz.id)})
+    \`);
 
     await win.webContents.executeJavaScript(\`
       window.__MINICODE_RUNTIME__.desktop.visualizationSandbox.release(\${JSON.stringify(viz.id)})
@@ -692,13 +736,24 @@ app.whenReady().then(async () => {
   assert.deepEqual(report.exceptions, []);
 
   // Verify real widget mounted and executed before freeze
-  assert.equal(report.steps.initReady.sandboxId, "visualization-2222333344445555");
+  assert.equal(report.steps.initReady.sandboxId, sandboxId);
   assert.equal(report.steps.initReady.portCount, 12);
   assert.equal(report.steps.runComplete.type, "run_complete");
   assert.equal(report.steps.runComplete.wasFatalError, false);
   assert.ok(report.steps.beforeFreeze.clicks >= 1, "widget click handler should run before freeze");
   assert.ok(report.steps.beforeFreeze.intervalCount >= 3, "widget setInterval should run before freeze");
   assert.ok(report.steps.beforeFreeze.rafCount >= 3, "widget requestAnimationFrame should run before freeze");
+
+  // Verify real console.warn was captured via single-arg Electron 43 object listener with NO deprecation warning.
+  assert.equal(
+    /console-message[\s\S]*deprecat/i.test(stderr),
+    false,
+    `Unexpected Electron console-message deprecation warning on stderr:\n${stderr}`,
+  );
+  assert.ok(
+    report.steps.diagnostics.some(d => d.type === "console" && d.level === "warning" && d.message === `w8-console-probe-${initId}`),
+    `Expected console warning in diagnostics: ${JSON.stringify(report.steps.diagnostics)}`,
+  );
 
   // Verify frozen state truly stops timers, timeout, and RAF
   assert.deepEqual(report.steps.frozen.freezeRes, { ok: true, state: "frozen" });
@@ -727,4 +782,47 @@ app.whenReady().then(async () => {
   assert.ok(report.steps.resumed.freezeEvents >= 1, `Expected freeze event to fire inside widget iframe: ${JSON.stringify(report.steps)}`);
   assert.ok(report.steps.resumed.clickAfterResumeCount >= 2, `Expected interactive button click to run after resume: ${JSON.stringify(report.steps)}`);
   assert.equal(report.steps.activeSessionsAfterRelease, 0);
+
+  t.diagnostic(JSON.stringify({
+    mode: initialVisible ? "already-visible-showInactive" : "hidden-show-false",
+    windowVisibleBeforeFreeze: report.steps.prepared.windowVisible,
+    beforeFreeze: report.steps.beforeFreeze,
+    frozen: report.steps.frozen,
+    resumed: {
+      visibilityAfterActive: report.steps.resumed.visibilityAfterActive,
+      visibilityAfterShowInactive: report.steps.resumed.visibilityAfterShowInactive,
+      unthrottledAfterActive: report.steps.resumed.unthrottledAfterActive,
+      recoveryMethod: report.steps.resumed.recoveryMethod,
+      throttledIntervalCount: report.steps.resumed.throttledIntervalCount,
+      throttledRafCount: report.steps.resumed.throttledRafCount,
+      intervalCount: report.steps.resumed.intervalCount,
+      rafCount: report.steps.resumed.rafCount,
+      timeoutCount: report.steps.resumed.timeoutCount,
+      clickAfterResumeCount: report.steps.resumed.clickAfterResumeCount,
+      freezeEvents: report.steps.resumed.freezeEvents,
+      resumeEvents: report.steps.resumed.resumeEvents,
+      finalVisibilityState: report.steps.resumed.finalVisibilityState,
+      eventNames: report.steps.resumed.eventNames,
+    },
+    consoleWarnCaptured: report.steps.diagnostics.some(d => d.type === "console" && d.message === `w8-console-probe-${initId}`),
+    stderrHasConsoleMessageDeprecation: /console-message[\s\S]*deprecat/i.test(stderr),
+  }));
+}
+
+test("real Electron 43.8.6 widget lifecycle (show:false hidden): interactive widget runs over MessageChannel, timers/RAF freeze under CDP setLifecycle('frozen'), resume cleanly under setLifecycle('active'), zero leftover sockets", async (t) => {
+  await runWidgetLifecycleProbe(t, {
+    initialVisible: false,
+    sandboxId: "visualization-2222333344445555",
+    initId: "init-widget-freeze-1",
+    scopeId: "thread-widget-freeze-1",
+  });
+});
+
+test("real Electron 43.8.6 widget lifecycle (already-visible opacity:0 showInactive): frozen->active visibilityState, freeze/resume events, and timer/RAF recovery under Electron 43.8.6", async (t) => {
+  await runWidgetLifecycleProbe(t, {
+    initialVisible: true,
+    sandboxId: "visualization-2222333344446666",
+    initId: "init-widget-freeze-2",
+    scopeId: "thread-widget-freeze-2",
+  });
 });

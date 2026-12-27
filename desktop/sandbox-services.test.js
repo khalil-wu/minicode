@@ -1921,8 +1921,11 @@ test("sandbox-services handles setGuestLifecycle release/destroy/concurrency rac
   assert.deepEqual(await pOldFreeze, { ok: true, state: "active" });
   assert.equal(g3.isAttached(), false, "stale freeze finishing after active must not retain debugger");
 
-  // 4) Diagnostics: Electron 43 console-message object, legacy positional console-message, popup-blocked, download-blocked, navigation-blocked, legacy will-redirect isMainFrame.
+  // 4) Diagnostics: Electron 43 single-arg console-message object, legacy positional args ignored, popup-blocked, download-blocked, navigation-blocked, legacy will-redirect isMainFrame.
   g3.guest.emit("console-message", { level: "warning", message: "modern-msg", lineNumber: 42, sourceId: "widget.js" });
+  g3.guest.emit("console-message", { level: "error", message: "modern-err", lineNumber: 43, sourceId: "widget.js" });
+  g3.guest.emit("console-message", { level: "info", message: "ignored-info", lineNumber: 44, sourceId: "widget.js" });
+  g3.guest.emit("console-message", { level: "debug", message: "ignored-debug", lineNumber: 45, sourceId: "widget.js" });
   g3.guest.emit("console-message", {}, 2, "legacy-msg", 7, "legacy.js");
   assert.deepEqual(g3.getPopupHandler()({ url: "https://popup.example/" }), { action: "deny" });
   let dlPrevented = false, dlCancelled = false;
@@ -1941,10 +1944,245 @@ test("sandbox-services handles setGuestLifecycle release/destroy/concurrency rac
   assert.equal(redirPrevented, true);
 
   const diags = services.visualizations.getDiagnostics(owner.id, g3.viz.id);
-  assert.ok(diags.some(d => d.type === "console" && d.message === "modern-msg" && d.line === 42 && d.sourceId === "widget.js"));
-  assert.ok(diags.some(d => d.type === "console" && d.message === "legacy-msg" && d.line === 7 && d.sourceId === "legacy.js"));
+  assert.ok(diags.some(d => d.type === "console" && d.level === "warning" && d.message === "modern-msg" && d.line === 42 && d.sourceId === "widget.js"));
+  assert.ok(diags.some(d => d.type === "console" && d.level === "error" && d.message === "modern-err" && d.line === 43 && d.sourceId === "widget.js"));
+  assert.equal(diags.some(d => d.message === "ignored-info" || d.message === "ignored-debug"), false);
+  assert.equal(diags.some(d => d.message === "legacy-msg"), false);
   assert.ok(diags.some(d => d.type === "popup-blocked" && d.url === "https://popup.example/"));
   assert.ok(diags.some(d => d.type === "download-blocked" && d.url === "https://evil.example/file.zip"));
   assert.ok(diags.some(d => d.type === "navigation-blocked" && d.isMainFrame === true && d.url === "https://evil.example/nav"));
   assert.ok(diags.some(d => d.type === "redirect-blocked" && d.isMainFrame === true && d.url === "https://evil.example/redir"));
+});
+
+test("sandbox-services separates 50-message console warning/error cap from recordDiagnostic cap and logs console_limit_reached once per webview", () => {
+  const { createSandboxServices } = require("./sandbox-services");
+  const byPartition = new Map();
+  const logs = [];
+  const session = {
+    fromPartition(partition) {
+      if (byPartition.has(partition)) return byPartition.get(partition);
+      const listeners = new Map();
+      const s = {
+        partition,
+        listeners,
+        on(ev, fn) { listeners.set(ev, fn); },
+        removeListener(ev, fn) { if (listeners.get(ev) === fn) listeners.delete(ev); },
+        protocol: { handle() {}, unhandle() {} },
+        webRequest: { onBeforeRequest() {} },
+        setPermissionRequestHandler() {},
+        setPermissionCheckHandler() {},
+        clearStorageData: async () => {},
+        clearCache: async () => {},
+      };
+      byPartition.set(partition, s);
+      return s;
+    },
+  };
+  const services = createSandboxServices({
+    session,
+    ipcMain: { on() {} },
+    logger: msg => logs.push(msg),
+  });
+  const owner = new EventEmitter();
+  owner.id = 930;
+  owner.isDestroyed = () => false;
+  services.attachOwner(owner);
+
+  const viz = services.visualizations.prepare(owner.id, {
+    sandboxId: "visualization-cccc000000000001",
+    initId: "init-cap-1",
+    scopeId: "scope-cap-1",
+    locale: "en-US",
+  });
+  const prefs = {};
+  owner.emit("will-attach-webview", { preventDefault() { assert.fail("unexpected preventDefault"); } }, prefs, {
+    src: viz.src, partition: viz.partition, instanceId: 301,
+  });
+  let popupHandler = null;
+  const guest = Object.assign(new EventEmitter(), {
+    id: 3001,
+    viewInstanceId: 301,
+    session: prefs.session,
+    getURL: () => viz.src,
+    isDestroyed: () => false,
+    setWindowOpenHandler(fn) { popupHandler = fn; },
+  });
+  owner.emit("did-attach-webview", {}, guest);
+
+  // Record a non-console diagnostic before console spam.
+  popupHandler({ url: "https://early-popup.example/" });
+
+  // Info/debug messages must not consume the 50-message warning/error budget.
+  for (let i = 0; i < 20; i += 1) {
+    guest.emit("console-message", { level: "info", message: `info-${i}`, lineNumber: i, sourceId: "w.js" });
+    guest.emit("console-message", { level: "debug", message: `debug-${i}`, lineNumber: i, sourceId: "w.js" });
+  }
+
+  // Emit 65 warning/error messages (message 0 is > 4096 chars to verify truncation).
+  const longMessage = "x".repeat(5000);
+  for (let i = 0; i < 65; i += 1) {
+    guest.emit("console-message", {
+      level: i % 2 === 0 ? "warning" : "error",
+      message: i === 0 ? longMessage : `warn-${i}`,
+      lineNumber: i + 1,
+      sourceId: "widget.js",
+    });
+  }
+
+  // Flood non-console diagnostics beyond MAX_DIAGNOSTIC_ENTRIES (50).
+  for (let i = 0; i < 60; i += 1) {
+    popupHandler({ url: `https://spam-popup-${i}.example/` });
+  }
+
+  const diags = services.visualizations.getDiagnostics(owner.id, viz.id);
+  const consoleDiags = diags.filter(d => d.type === "console");
+  const limitDiags = diags.filter(d => d.type === "console_limit_reached");
+  const popupDiags = diags.filter(d => d.type === "popup-blocked");
+  const limitLogs = logs.filter(line => line.includes("console_limit_reached"));
+
+  // Console cap is strictly 50 (first 50 preserved, not evicted by 60 popup-blocked diagnostics).
+  assert.equal(consoleDiags.length, 50);
+  assert.equal(consoleDiags[0].message.length, 4096);
+  assert.equal(consoleDiags[1].message, "warn-1");
+  assert.equal(consoleDiags[49].message, "warn-49");
+  // Non-console cap is strictly 50 (latest 50 preserved, not evicted by 65 console warnings).
+  assert.equal(popupDiags.length, 50);
+  assert.equal(popupDiags[0].url, "https://spam-popup-10.example/");
+  assert.equal(popupDiags[49].url, "https://spam-popup-59.example/");
+  // console_limit_reached emitted exactly once (at #51) in both logger and diagnostics.
+  assert.equal(limitLogs.length, 1);
+  assert.equal(limitDiags.length, 1);
+  assert.equal(limitDiags[0].messageLimit, 50);
+  assert.match(limitLogs[0], /"messageLimit":50/);
+
+  // Console spam on a second surface does not evict an earlier single non-console diagnostic.
+  const viz2 = services.visualizations.prepare(owner.id, {
+    sandboxId: "visualization-cccc000000000002",
+    initId: "init-cap-2",
+    scopeId: "scope-cap-2",
+    locale: "en-US",
+  });
+  const prefs2 = {};
+  owner.emit("will-attach-webview", { preventDefault() { assert.fail("unexpected preventDefault"); } }, prefs2, {
+    src: viz2.src, partition: viz2.partition, instanceId: 302,
+  });
+  let popupHandler2 = null;
+  const guest2 = Object.assign(new EventEmitter(), {
+    id: 3002,
+    viewInstanceId: 302,
+    session: prefs2.session,
+    getURL: () => viz2.src,
+    isDestroyed: () => false,
+    setWindowOpenHandler(fn) { popupHandler2 = fn; },
+  });
+  owner.emit("did-attach-webview", {}, guest2);
+  popupHandler2({ url: "https://keep-me.example/" });
+  for (let i = 0; i < 70; i += 1) {
+    guest2.emit("console-message", { level: "error", message: `spam-${i}`, lineNumber: i, sourceId: "spam.js" });
+  }
+  const diags2 = services.visualizations.getDiagnostics(owner.id, viz2.id);
+  assert.ok(diags2.some(d => d.type === "popup-blocked" && d.url === "https://keep-me.example/"));
+  assert.equal(diags2.filter(d => d.type === "console").length, 50);
+  assert.equal(diags2.filter(d => d.type === "console_limit_reached").length, 1);
+  assert.equal(logs.filter(line => line.includes("console_limit_reached")).length, 2);
+});
+
+test("visualization local-network permission is strictly opt-in for local-network-visualization-* matching surface.origin", () => {
+  const { createSandboxServices } = require("./sandbox-services");
+  const sessions = new Map();
+  const session = {
+    fromPartition(partition) {
+      if (sessions.has(partition)) return sessions.get(partition);
+      const s = {
+        partition,
+        checkHandler: null,
+        requestHandler: null,
+        on() {},
+        removeListener() {},
+        protocol: { handle() {}, unhandle() {} },
+        webRequest: { onBeforeRequest() {} },
+        setPermissionCheckHandler(fn) { s.checkHandler = fn; },
+        setPermissionRequestHandler(fn) { s.requestHandler = fn; },
+        clearStorageData: async () => {},
+        clearCache: async () => {},
+      };
+      sessions.set(partition, s);
+      return s;
+    },
+  };
+  const services = createSandboxServices({ session, ipcMain: { on() {} }, logger() {} });
+  const owner = new EventEmitter();
+  owner.id = 940;
+  owner.isDestroyed = () => false;
+  services.attachOwner(owner);
+
+  const attachViz = (sandboxId, initId, instanceId, guestId, extra = {}) => {
+    const viz = services.visualizations.prepare(owner.id, {
+      sandboxId,
+      initId,
+      scopeId: `scope-${initId}`,
+      locale: "en-US",
+      ...extra,
+    });
+    const prefs = {};
+    owner.emit("will-attach-webview", { preventDefault() { assert.fail("unexpected preventDefault"); } }, prefs, {
+      src: viz.src, partition: viz.partition, instanceId,
+    });
+    const guest = Object.assign(new EventEmitter(), {
+      id: guestId,
+      viewInstanceId: instanceId,
+      session: prefs.session,
+      getURL: () => viz.src,
+      isDestroyed: () => false,
+      setWindowOpenHandler() {},
+    });
+    owner.emit("did-attach-webview", {}, guest);
+    const req = (contents, permission, requestingUrl) => {
+      let result = null;
+      prefs.session.requestHandler(contents, permission, allowed => { result = allowed; }, { requestingUrl });
+      return result;
+    };
+    const chk = (contents, permission, origin) => prefs.session.checkHandler(contents, permission, origin);
+    return { viz, guest, session: prefs.session, req, chk };
+  };
+
+  const ordinary = attachViz("visualization-dddd000000000001", "init-perm-ord", 401, 4001);
+  const localNet = attachViz("local-network-visualization-dddd000000000002", "init-perm-ln", 402, 4002);
+  const localNetOffline = attachViz("local-network-visualization-dddd000000000003", "init-perm-off", 403, 4003, { disableNetwork: true });
+
+  // Ordinary visualization remains strictly default-deny even for local-network.
+  assert.equal(ordinary.chk(ordinary.guest, "local-network", ordinary.viz.origin), false);
+  assert.equal(ordinary.req(ordinary.guest, "local-network", ordinary.viz.src), false);
+  assert.equal(ordinary.chk(ordinary.guest, "loopback-network", ordinary.viz.origin), false);
+
+  // Opt-in local-network-visualization-* grants ONLY "local-network" on exact surface.origin.
+  assert.equal(localNet.chk(localNet.guest, "local-network", localNet.viz.origin), true);
+  assert.equal(localNet.req(localNet.guest, "local-network", localNet.viz.src), true);
+  assert.equal(localNet.req(localNet.guest, "local-network", `${localNet.viz.origin}/subpath`), true);
+
+  // All other permissions remain denied on local-network-visualization-*.
+  for (const deniedPerm of ["loopback-network", "media", "geolocation", "notifications", "clipboard-sanitized-write", "mediaKeySystem"]) {
+    assert.equal(localNet.chk(localNet.guest, deniedPerm, localNet.viz.origin), false, `check ${deniedPerm}`);
+    assert.equal(localNet.req(localNet.guest, deniedPerm, localNet.viz.src), false, `request ${deniedPerm}`);
+  }
+
+  // Mismatched origins, wrong schemes, ports, userinfo, null/unbound guests are denied.
+  for (const badOrigin of [
+    ordinary.viz.origin,
+    "https://evil.example",
+    "http://127.0.0.1:8080",
+    `${localNet.viz.origin}:443`,
+    localNet.viz.origin.replace("://", "://user@"),
+    "",
+  ]) {
+    assert.equal(localNet.chk(localNet.guest, "local-network", badOrigin), false, `check badOrigin ${badOrigin}`);
+    assert.equal(localNet.req(localNet.guest, "local-network", badOrigin), false, `request badOrigin ${badOrigin}`);
+  }
+  assert.equal(localNet.chk(null, "local-network", localNet.viz.origin), false);
+  assert.equal(localNet.chk({ id: 99999 }, "local-network", localNet.viz.origin), false);
+  assert.equal(localNet.req(ordinary.guest, "local-network", localNet.viz.src), false);
+
+  // Offline (disableNetwork: true) local-network-visualization-* denies local-network permission.
+  assert.equal(localNetOffline.chk(localNetOffline.guest, "local-network", localNetOffline.viz.origin), false);
+  assert.equal(localNetOffline.req(localNetOffline.guest, "local-network", localNetOffline.viz.src), false);
 });
