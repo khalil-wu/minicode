@@ -389,7 +389,7 @@ function evaluateWorkbookFormulas(workbook) {
         : rawSheet
       ).trim();
       const refPart = trimmed.slice(bangIndex + 1).trim();
-      const targetSheet = sheetByName.get(sheetName.toLowerCase()) || null;
+      const targetSheet = sheetName ? (sheetByName.get(sheetName.toLowerCase()) || null) : null;
       return { sheet: targetSheet, ref: refPart };
     }
     return { sheet: currentSheet, ref: trimmed };
@@ -419,24 +419,39 @@ function evaluateWorkbookFormulas(workbook) {
     return null;
   };
 
+  const formulaValueRank = (val) => {
+    if (typeof val === "number") return 0;
+    if (typeof val === "string") return 1;
+    if (typeof val === "boolean") return 2;
+    return 1;
+  };
+
   const compareFormulaValues = (left, op, right) => {
     // Excel/OOXML uncoerced empty-cell equality: a direct empty cell reference (null)
     // compares equal to "", 0, FALSE, or another empty cell, while standalone =Z99 still yields 0.
     let lhs = left;
     let rhs = right;
-    if (lhs === null && rhs === null) {
+    if (lhs == null && rhs == null) {
       lhs = "";
       rhs = "";
-    } else if (lhs === null) {
-      lhs = typeof rhs === "string" ? "" : 0;
-    } else if (rhs === null) {
-      rhs = typeof lhs === "string" ? "" : 0;
+    } else if (lhs == null) {
+      lhs = typeof rhs === "string" ? "" : (typeof rhs === "boolean" ? false : 0);
+    } else if (rhs == null) {
+      rhs = typeof lhs === "string" ? "" : (typeof lhs === "boolean" ? false : 0);
     }
-    const ln = toComparableNumber(lhs);
-    const rn = toComparableNumber(rhs);
-    const cmp = ln !== null && rn !== null
-      ? ln - rn
-      : String(lhs ?? "").localeCompare(String(rhs ?? ""));
+    const leftRank = formulaValueRank(lhs);
+    const rightRank = formulaValueRank(rhs);
+    let cmp;
+    if (leftRank !== rightRank) {
+      // Excel type-rank ordering: number (0) < text (1) < boolean (2).
+      cmp = leftRank - rightRank;
+    } else if (leftRank === 0) {
+      cmp = lhs < rhs ? -1 : (lhs > rhs ? 1 : 0);
+    } else if (leftRank === 2) {
+      cmp = Number(lhs) - Number(rhs);
+    } else {
+      cmp = String(lhs ?? "").localeCompare(String(rhs ?? ""));
+    }
     if (op === "=") return cmp === 0;
     if (op === "<>" || op === "!=") return cmp !== 0;
     if (op === "<") return cmp < 0;
@@ -565,7 +580,7 @@ function evaluateWorkbookFormulas(workbook) {
     }
   };
 
-  const SHEET_PREFIX_SRC = "(?:'(?:[^']|'')+'|[A-Za-z0-9_]+)!";
+  const SHEET_PREFIX_SRC = "(?:'(?:[^']|'')*'|[A-Za-z0-9_]+)!";
   const CELL_REF_SRC = "\\$?[A-Za-z]{1,3}\\$?[1-9][0-9]*";
   const RANGE_ARG_RE = new RegExp(`^(?:${SHEET_PREFIX_SRC})?${CELL_REF_SRC}:${CELL_REF_SRC}$`);
   const SINGLE_REF_ARG_RE = new RegExp(`^(?:${SHEET_PREFIX_SRC})?${CELL_REF_SRC}$`);
@@ -724,7 +739,9 @@ function evaluateWorkbookFormulas(workbook) {
             if (!validateComparison(d + 1)) return false;
             if (!tokens[pos] || tokens[pos].type !== "op" || tokens[pos].value !== ",") return false;
             pos += 1;
-            if (!validateComparison(d + 1)) return false;
+            if (!(tokens[pos]?.type === "op" && (tokens[pos].value === "," || tokens[pos].value === ")"))) {
+              if (!validateComparison(d + 1)) return false;
+            }
             if (tokens[pos]?.type === "op" && tokens[pos].value === ",") {
               pos += 1;
               if (!(tokens[pos]?.type === "op" && tokens[pos].value === ")")) {
@@ -735,7 +752,12 @@ function evaluateWorkbookFormulas(workbook) {
             pos += 1;
             return true;
           }
+          const isAggregateFn = ["SUM", "AVERAGE", "AVG", "MIN", "MAX", "COUNT"].includes(upper);
           while (pos < tokens.length && !(tokens[pos].type === "op" && tokens[pos].value === ")")) {
+            if (isAggregateFn && tokens[pos]?.type === "op" && tokens[pos].value === ",") {
+              pos += 1;
+              continue;
+            }
             const savePos = pos;
             if (tokens[pos]?.type === "sheet") pos += 1;
             const startNode = tokens[pos];
@@ -865,11 +887,11 @@ function evaluateWorkbookFormulas(workbook) {
     const args = splitTopLevelArgs(rawArgs);
     if (fnName === "IF") {
       if (args.length < 2 || args.length > 3) return "#ERROR!";
-      if (!validateFormulaSyntax(args[1], depth + 1)) return "#ERROR!";
+      if (args[1] !== "" && !validateFormulaSyntax(args[1], depth + 1)) return "#ERROR!";
       if (args[2] !== undefined && args[2] !== "" && !validateFormulaSyntax(args[2], depth + 1)) return "#ERROR!";
       const cond = evaluateCondition(args[0], sheet, depth + 1);
       if (isFormulaError(cond)) return cond;
-      if (cond) return evaluateFormulaString(args[1], sheet, depth + 1);
+      if (cond) return args[1] === "" ? 0 : evaluateFormulaString(args[1], sheet, depth + 1);
       if (args[2] === undefined) return false;
       return args[2] === "" ? 0 : evaluateFormulaString(args[2], sheet, depth + 1);
     }
@@ -882,6 +904,59 @@ function evaluateWorkbookFormulas(workbook) {
       if (fnName === "AVERAGE" || fnName === "AVG") return nums.reduce((a, b) => a + b, 0) / nums.length;
       if (fnName === "MIN") return Math.min(...nums);
       if (fnName === "MAX") return Math.max(...nums);
+    }
+    if (fnName === "ABS" || fnName === "ROUND") {
+      const values = [];
+      let firstError = null;
+      for (const arg of args) {
+        const trimmed = arg.trim();
+        if (!trimmed) return "#ERROR!";
+        if (RANGE_ARG_RE.test(trimmed)) {
+          const { sheet: rangeSheet, ref: rangeExpr } = resolveSheetAndRef(trimmed, sheet);
+          if (!rangeSheet) {
+            if (firstError === null) firstError = "#REF!";
+            continue;
+          }
+          const [startRef, endRef] = rangeExpr.split(":");
+          let expanded;
+          try {
+            expanded = expandCellRange(startRef, endRef);
+          } catch (err) {
+            const code = err?.code === "ERR_FORMULA_RANGE_TOO_LARGE" ? "#LIMIT!" : "#REF!";
+            if (firstError === null) firstError = code;
+            continue;
+          }
+          for (const ref of expanded) {
+            const val = evaluateCell(rangeSheet, ref, depth + 1);
+            if (isFormulaError(val)) {
+              if (val === "#ERROR!") return "#ERROR!";
+              if (firstError === null) firstError = val;
+            }
+            values.push(val);
+          }
+        } else {
+          if (!validateFormulaSyntax(trimmed, depth + 1)) return "#ERROR!";
+          const val = evaluateFormulaString(trimmed, sheet, depth + 1, true);
+          if (isFormulaError(val)) {
+            if (val === "#ERROR!") return "#ERROR!";
+            if (firstError === null) firstError = val;
+          }
+          values.push(val);
+        }
+      }
+      if (firstError !== null) return firstError;
+      const nums = values.map(toComparableNumber).filter((v) => v !== null);
+      if (fnName === "ABS") return nums.length ? Math.abs(nums[0]) : 0;
+      const val = nums[0] ?? 0;
+      const digits = Math.max(-10, Math.min(10, Math.trunc(nums[1] ?? 0)));
+      if (digits >= 0) {
+        const factor = 10 ** digits;
+        const out = (Math.sign(val) * Math.round(Math.abs(val) * factor)) / factor;
+        return out === 0 ? 0 : out;
+      }
+      const factor = 10 ** (-digits);
+      const out = (Math.sign(val) * Math.round(Math.abs(val) / factor)) * factor;
+      return out === 0 ? 0 : out;
     }
     return "#ERROR!";
   };
@@ -1272,12 +1347,15 @@ function evaluateWorkbookFormulas(workbook) {
       if (tok.type === "fn") {
         consume();
         const fnVal = invokeBuiltinFunction(tok.name, tok.rawArgs, sheet, depth + 1);
+        lastExact = null;
+        computedWithOp = true;
         if (isFormulaError(fnVal)) throwFormulaErr(fnVal);
         return fnVal;
       }
       if (tok.type === "ref") {
         consume();
-        const refSheet = sheetByName.get(tok.sheetName.trim().toLowerCase()) || null;
+        const trimmedSheet = tok.sheetName.trim();
+        const refSheet = trimmedSheet ? (sheetByName.get(trimmedSheet.toLowerCase()) || null) : null;
         if (!refSheet) throwFormulaErr("#REF!");
         const parsedRef = parseCellRef(tok.refPart);
         if (!parsedRef) throwFormulaErr("#REF!");
@@ -3398,9 +3476,8 @@ function parseXlsxBufferToState(buffer) {
             value = rawV ?? "";
             if (!formula && tAttr === "e" && OOXML_ERROR_VALUES.has(value)) isError = true;
           } else if (rawV !== null && rawV !== "") {
-            const trimmedV = rawV.trim();
-            const asNum = trimmedV !== "" ? Number(trimmedV) : Number.NaN;
-            if (Number.isFinite(asNum)) {
+            const asNum = parseDecimalNumberString(rawV);
+            if (asNum !== null) {
               value = asNum;
               if (rawV !== String(asNum)) numericSourceText = rawV;
             } else {
@@ -3902,8 +3979,8 @@ function buildSpreadsheetStateFromDelimited(content, delimiter = ",", sheetName 
       const canonical = `${colIndexToLetters(c)}${r + 1}`;
       const trimmed = raw.trim();
       const isFormula = trimmed.startsWith("=");
-      const asNum = !isFormula && trimmed !== "" ? Number(trimmed) : Number.NaN;
-      const isNumericLiteral = !isFormula && trimmed !== "" && trimmed === raw.trim() && Number.isFinite(asNum) && !/\s/.test(trimmed);
+      const asNum = !isFormula && trimmed !== "" && trimmed === raw ? parseDecimalNumberString(trimmed) : null;
+      const isNumericLiteral = asNum !== null;
       const value = isFormula ? null : (isNumericLiteral ? asNum : raw);
       cells[canonical] = {
         ...(isNumericLiteral && String(asNum) !== trimmed ? { numericSourceText: trimmed } : {}),

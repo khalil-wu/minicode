@@ -1754,4 +1754,323 @@ describe("artifact-session-client rollback and whitespace parity", () => {
     expect(cells.E10?.computed).toBe(0);
     expect(cells.E11?.computed).toBe(1);
   });
+
+  it("Batch 20 parity: parseDecimalNumberString on CSV/XLSX import, empty IF/SUM/AVERAGE args, ''!A1, Excel type-rank compare, ABS/ROUND, and trimmed quoted sheet names", async () => {
+    const encoder = new TextEncoder();
+
+    // 1. Delimited (CSV & TSV) import rejects hex/bin/oct/Infinity/NaN/padded strings while preserving decimals & long ints
+    for (const [fmt, sep] of [["csv", ","], ["tsv", "\t"]] as const) {
+      const raw = `0x10${sep}0b10${sep}0o10${sep}0XFF${sep}Infinity${sep}NaN${sep}12.5${sep}1.5e2${sep} 42 ${sep}   ${sep}9007199254740993\n`;
+      const { snapshot } = await artifactSessionClient.create<SpreadsheetArtifactState>({
+        artifactType: "spreadsheet",
+        filePath: `/virtual/batch20.${fmt}`,
+        sourceFormat: fmt,
+        sourceBytesBase64: bytesToBase64(encoder.encode(raw)),
+      });
+      try {
+        const c = snapshot.state.sheets[0].cells;
+        expect(c.A1?.value, `${fmt} A1`).toBe("0x10");
+        expect(c.B1?.value, `${fmt} B1`).toBe("0b10");
+        expect(c.C1?.value, `${fmt} C1`).toBe("0o10");
+        expect(c.D1?.value, `${fmt} D1`).toBe("0XFF");
+        expect(c.E1?.value, `${fmt} E1`).toBe("Infinity");
+        expect(c.F1?.value, `${fmt} F1`).toBe("NaN");
+        expect(c.G1?.value, `${fmt} G1`).toBe(12.5);
+        expect(c.H1?.value, `${fmt} H1`).toBe(150);
+        expect(c.I1?.value, `${fmt} I1`).toBe(" 42 ");
+        expect(c.J1?.value, `${fmt} J1`).toBe("   ");
+        expect(c.K1?.value, `${fmt} K1`).toBe(9007199254740992);
+        expect(c.K1?.numericSourceText, `${fmt} K1 exact`).toBe("9007199254740993");
+      } finally {
+        await artifactSessionClient.close(snapshot.sessionId).catch(() => {});
+      }
+    }
+
+    // 2. XLSX <v> numeric import rejects hex/bin/oct/Infinity/NaN while preserving decimals & long ints
+    const xlsxBytes = writeStoredZip(new Map([
+      ["[Content_Types].xml", encoder.encode(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+        '<Default Extension="xml" ContentType="application/xml"/>' +
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+        '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' +
+        "</Types>",
+      )],
+      ["_rels/.rels", encoder.encode(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' +
+        "</Relationships>",
+      )],
+      ["xl/workbook.xml", encoder.encode(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+        '<sheets><sheet name="Num" sheetId="1" r:id="rId1"/></sheets></workbook>',
+      )],
+      ["xl/_rels/workbook.xml.rels", encoder.encode(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>' +
+        "</Relationships>",
+      )],
+      ["xl/worksheets/sheet1.xml", encoder.encode(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1">' +
+        '<c r="A1"><v>0x10</v></c><c r="B1"><v>0b10</v></c><c r="C1"><v>0o10</v></c>' +
+        '<c r="D1"><v>0XFF</v></c><c r="E1"><v>Infinity</v></c><c r="F1"><v>NaN</v></c>' +
+        '<c r="G1"><v>12.5</v></c><c r="H1"><v>9007199254740993</v></c>' +
+        "</row></sheetData></worksheet>",
+      )],
+    ]));
+    const parsedXlsx = await parseXlsxBytesToState(xlsxBytes);
+    const xc = parsedXlsx.sheets[0].cells;
+    expect(xc.A1?.value).toBe("0x10");
+    expect(xc.B1?.value).toBe("0b10");
+    expect(xc.C1?.value).toBe("0o10");
+    expect(xc.D1?.value).toBe("0XFF");
+    expect(xc.E1?.value).toBe("Infinity");
+    expect(xc.F1?.value).toBe("NaN");
+    expect(xc.G1?.value).toBe(12.5);
+    expect(xc.H1?.value).toBe(9007199254740992);
+    expect(xc.H1?.numericSourceText).toBe("9007199254740993");
+
+    // 3. Formula evaluation parity
+    const wb: SpreadsheetArtifactState = {
+      activeSheetId: "sheet-1",
+      sheets: [
+        {
+          id: "sheet-1",
+          name: "Batch20",
+          cells: {
+            A4: { value: "", formula: null, computed: "", style: null },
+            A5: { value: -5, formula: null, computed: -5, style: null },
+            A6: { value: 2, formula: null, computed: 2, style: null },
+            // Empty 2nd IF arg
+            B1: { value: null, formula: "=IF(1=1,,5)", computed: null, style: null },
+            B2: { value: null, formula: "=IF(1=2,,5)", computed: null, style: null },
+            B3: { value: null, formula: "=IF(1=1, ,5)", computed: null, style: null },
+            B4: { value: null, formula: "=IF(1=1,,)", computed: null, style: null },
+            B5: { value: null, formula: "=IF(1=2,,)", computed: null, style: null },
+            B6: { value: null, formula: "=IF(1=1,)", computed: null, style: null },
+            B7: { value: null, formula: "=IF(1=2,)", computed: null, style: null },
+            B8: { value: null, formula: "=IF(1=1,,1/0)", computed: null, style: null },
+            B9: { value: null, formula: "=IF(1=1,,1+)", computed: null, style: null },
+            B10: { value: null, formula: "=IF(1=1,,5)+1", computed: null, style: null },
+            B11: { value: null, formula: "=IF(1/0,,5)", computed: null, style: null },
+            B12: { value: null, formula: "=IF(1=1,,5)=0", computed: null, style: null },
+            B13: { value: null, formula: "=IF(1=1,5,IF(1=1,,9))", computed: null, style: null },
+            B14: { value: null, formula: "=IF(1=2,5,IF(1=1,,9))", computed: null, style: null },
+            B15: { value: null, formula: "=IF(1=1,,1/0,)", computed: null, style: null },
+            // Empty comma args in aggregates
+            C1: { value: null, formula: "=SUM(,)", computed: null, style: null },
+            C2: { value: null, formula: "=SUM(,,)", computed: null, style: null },
+            C3: { value: null, formula: "=SUM(,5)", computed: null, style: null },
+            C4: { value: null, formula: "=SUM(5,)", computed: null, style: null },
+            C5: { value: null, formula: "=SUM(1,,2)", computed: null, style: null },
+            C6: { value: null, formula: "=AVERAGE(,)", computed: null, style: null },
+            C7: { value: null, formula: "=AVG(,)", computed: null, style: null },
+            C8: { value: null, formula: "=AVERAGE(10,,20)", computed: null, style: null },
+            C9: { value: null, formula: "=MIN(,)", computed: null, style: null },
+            C10: { value: null, formula: "=MAX(,)", computed: null, style: null },
+            C11: { value: null, formula: "=COUNT(,)", computed: null, style: null },
+            C12: { value: null, formula: "=COUNT(,10)", computed: null, style: null },
+            C13: { value: null, formula: "=IF(1=1,5,SUM(,))", computed: null, style: null },
+            C14: { value: null, formula: "=IF(1=1,5,SUM(1,,2))", computed: null, style: null },
+            C15: { value: null, formula: "=SUM(,1+)", computed: null, style: null },
+            C16: { value: null, formula: '=SUM(1,"abc",)', computed: null, style: null },
+            C17: { value: null, formula: "=SUM((,))", computed: null, style: null },
+            // Empty quoted sheet name ''!A1 -> #REF!
+            D1: { value: null, formula: "=''!A1", computed: null, style: null },
+            D2: { value: null, formula: "=''!A1+1", computed: null, style: null },
+            D3: { value: null, formula: "=SUM(''!A1:A2)", computed: null, style: null },
+            D4: { value: null, formula: "=SUM(''!A1)", computed: null, style: null },
+            D5: { value: null, formula: "=IF(1=1,''!A1,5)", computed: null, style: null },
+            D6: { value: null, formula: "=IF(1=1,5,''!A1)", computed: null, style: null },
+            D7: { value: null, formula: "='   '!A1", computed: null, style: null },
+            // Excel type-rank ordering: number < text < boolean
+            E1: { value: null, formula: '=100<"2"', computed: null, style: null },
+            E2: { value: null, formula: '="2">100', computed: null, style: null },
+            E3: { value: null, formula: '="2"=2', computed: null, style: null },
+            E4: { value: null, formula: '="2"<>2', computed: null, style: null },
+            E5: { value: null, formula: '="0x10">16', computed: null, style: null },
+            E6: { value: null, formula: '=1<"a"', computed: null, style: null },
+            E7: { value: null, formula: '="a">1', computed: null, style: null },
+            E8: { value: null, formula: '="zzz"<FALSE', computed: null, style: null },
+            E9: { value: null, formula: '=FALSE>"zzz"', computed: null, style: null },
+            E10: { value: null, formula: '="a"<TRUE', computed: null, style: null },
+            E11: { value: null, formula: "=100<FALSE", computed: null, style: null },
+            E12: { value: null, formula: "=TRUE>100", computed: null, style: null },
+            E13: { value: null, formula: "=0=FALSE", computed: null, style: null },
+            E14: { value: null, formula: "=1=TRUE", computed: null, style: null },
+            E15: { value: null, formula: "=0<>FALSE", computed: null, style: null },
+            E16: { value: null, formula: "=FALSE<TRUE", computed: null, style: null },
+            E17: { value: null, formula: "=TRUE>FALSE", computed: null, style: null },
+            E18: { value: null, formula: "=1=1=TRUE", computed: null, style: null },
+            E19: { value: null, formula: "=Z99=0", computed: null, style: null },
+            E20: { value: null, formula: '=Z99=""', computed: null, style: null },
+            E21: { value: null, formula: '=Z99="0"', computed: null, style: null },
+            E22: { value: null, formula: "=Z99=FALSE", computed: null, style: null },
+            E23: { value: null, formula: "=Z99<TRUE", computed: null, style: null },
+            E24: { value: null, formula: "=Z99=TRUE", computed: null, style: null },
+            E25: { value: null, formula: "=A4=0", computed: null, style: null },
+            E26: { value: null, formula: "=A4=Z99", computed: null, style: null },
+            E27: { value: null, formula: '=(1/0)<"a"', computed: null, style: null },
+            E28: { value: null, formula: '="a"<(1/0)', computed: null, style: null },
+            // ABS & ROUND parity
+            F1: { value: null, formula: "=ABS(-5)", computed: null, style: null },
+            F2: { value: null, formula: "=ABS(3.5)", computed: null, style: null },
+            F3: { value: null, formula: '=ABS("-5")', computed: null, style: null },
+            F4: { value: null, formula: '=ABS("0x10")', computed: null, style: null },
+            F5: { value: null, formula: "=ABS(TRUE)", computed: null, style: null },
+            F6: { value: null, formula: "=ABS(FALSE)", computed: null, style: null },
+            F7: { value: null, formula: "=ABS()", computed: null, style: null },
+            F8: { value: null, formula: "=ABS(Z99)", computed: null, style: null },
+            F9: { value: null, formula: "=ABS(A5:A6)", computed: null, style: null },
+            F10: { value: null, formula: "=ABS(-5)*2", computed: null, style: null },
+            F11: { value: null, formula: "=ABS(1/0)", computed: null, style: null },
+            F12: { value: null, formula: "=ABS(,)", computed: null, style: null },
+            F13: { value: null, formula: "=ABS(1+)", computed: null, style: null },
+            F14: { value: null, formula: "=ROUND(3.14159,2)", computed: null, style: null },
+            F15: { value: null, formula: "=ROUND(2.5,0)", computed: null, style: null },
+            F16: { value: null, formula: "=ROUND(-2.5,0)", computed: null, style: null },
+            F17: { value: null, formula: "=ROUND(2.5)", computed: null, style: null },
+            F18: { value: null, formula: "=ROUND(-0.1,0)", computed: null, style: null },
+            F19: { value: null, formula: "=ROUND(1234,-2)", computed: null, style: null },
+            F20: { value: null, formula: "=ROUND(1250,-2)", computed: null, style: null },
+            F21: { value: null, formula: "=ROUND(-1250,-2)", computed: null, style: null },
+            F22: { value: null, formula: "=ROUND(3.14,1.9)", computed: null, style: null },
+            F23: { value: null, formula: '=ROUND("0x10",0)', computed: null, style: null },
+            F24: { value: null, formula: '=ROUND(3.14,"0x10")', computed: null, style: null },
+            F25: { value: null, formula: "=ROUND(1/0,0)", computed: null, style: null },
+            F26: { value: null, formula: "=ROUND(,)", computed: null, style: null },
+            F27: { value: null, formula: "=ROUND(3.14159,2)+1", computed: null, style: null },
+            // Trimmed quoted sheet names
+            G1: { value: null, formula: "=' Sheet''s '!A1", computed: null, style: null },
+            G2: { value: null, formula: "=SUM(' Sheet''s '!A1:A1,5)", computed: null, style: null },
+            G3: { value: null, formula: "=SUM(' Sheet''s '!A1,5)", computed: null, style: null },
+            G4: { value: null, formula: "=' Sheet''s '!A1+1", computed: null, style: null },
+          },
+          charts: [],
+          objects: [],
+        },
+        {
+          id: "sheet-quote",
+          name: "Sheet's",
+          cells: {
+            A1: { value: 11, formula: null, computed: 11, style: null },
+          },
+          charts: [],
+          objects: [],
+        },
+      ],
+    };
+
+    evaluateWorkbookFormulas(wb);
+    const cells = wb.sheets[0].cells;
+
+    expect(cells.B1?.computed).toBe(0);
+    expect(cells.B2?.computed).toBe(5);
+    expect(cells.B3?.computed).toBe(0);
+    expect(cells.B4?.computed).toBe(0);
+    expect(cells.B5?.computed).toBe(0);
+    expect(cells.B6?.computed).toBe(0);
+    expect(cells.B7?.computed).toBe(false);
+    expect(cells.B8?.computed).toBe(0);
+    expect(cells.B9?.computed).toBe("#ERROR!");
+    expect(cells.B10?.computed).toBe(1);
+    expect(cells.B11?.computed).toBe("#DIV/0!");
+    expect(cells.B12?.computed).toBe(true);
+    expect(cells.B13?.computed).toBe(5);
+    expect(cells.B14?.computed).toBe(0);
+    expect(cells.B15?.computed).toBe("#ERROR!");
+
+    expect(cells.C1?.computed).toBe(0);
+    expect(cells.C2?.computed).toBe(0);
+    expect(cells.C3?.computed).toBe(5);
+    expect(cells.C4?.computed).toBe(5);
+    expect(cells.C5?.computed).toBe(3);
+    expect(cells.C6?.computed).toBe("#DIV/0!");
+    expect(cells.C7?.computed).toBe("#DIV/0!");
+    expect(cells.C8?.computed).toBe(15);
+    expect(cells.C9?.computed).toBe(0);
+    expect(cells.C10?.computed).toBe(0);
+    expect(cells.C11?.computed).toBe(0);
+    expect(cells.C12?.computed).toBe(1);
+    expect(cells.C13?.computed).toBe(5);
+    expect(cells.C14?.computed).toBe(5);
+    expect(cells.C15?.computed).toBe("#ERROR!");
+    expect(cells.C16?.computed).toBe("#VALUE!");
+    expect(cells.C17?.computed).toBe("#ERROR!");
+
+    expect(cells.D1?.computed).toBe("#REF!");
+    expect(cells.D2?.computed).toBe("#REF!");
+    expect(cells.D3?.computed).toBe("#REF!");
+    expect(cells.D4?.computed).toBe("#REF!");
+    expect(cells.D5?.computed).toBe("#REF!");
+    expect(cells.D6?.computed).toBe(5);
+    expect(cells.D7?.computed).toBe("#REF!");
+
+    expect(cells.E1?.computed).toBe(true);
+    expect(cells.E2?.computed).toBe(true);
+    expect(cells.E3?.computed).toBe(false);
+    expect(cells.E4?.computed).toBe(true);
+    expect(cells.E5?.computed).toBe(true);
+    expect(cells.E6?.computed).toBe(true);
+    expect(cells.E7?.computed).toBe(true);
+    expect(cells.E8?.computed).toBe(true);
+    expect(cells.E9?.computed).toBe(true);
+    expect(cells.E10?.computed).toBe(true);
+    expect(cells.E11?.computed).toBe(true);
+    expect(cells.E12?.computed).toBe(true);
+    expect(cells.E13?.computed).toBe(false);
+    expect(cells.E14?.computed).toBe(false);
+    expect(cells.E15?.computed).toBe(true);
+    expect(cells.E16?.computed).toBe(true);
+    expect(cells.E17?.computed).toBe(true);
+    expect(cells.E18?.computed).toBe(true);
+    expect(cells.E19?.computed).toBe(true);
+    expect(cells.E20?.computed).toBe(true);
+    expect(cells.E21?.computed).toBe(false);
+    expect(cells.E22?.computed).toBe(true);
+    expect(cells.E23?.computed).toBe(true);
+    expect(cells.E24?.computed).toBe(false);
+    expect(cells.E25?.computed).toBe(false);
+    expect(cells.E26?.computed).toBe(true);
+    expect(cells.E27?.computed).toBe("#DIV/0!");
+    expect(cells.E28?.computed).toBe("#DIV/0!");
+
+    expect(cells.F1?.computed).toBe(5);
+    expect(cells.F2?.computed).toBe(3.5);
+    expect(cells.F3?.computed).toBe(5);
+    expect(cells.F4?.computed).toBe(0);
+    expect(cells.F5?.computed).toBe(1);
+    expect(cells.F6?.computed).toBe(0);
+    expect(cells.F7?.computed).toBe(0);
+    expect(cells.F8?.computed).toBe(0);
+    expect(cells.F9?.computed).toBe(5);
+    expect(cells.F10?.computed).toBe(10);
+    expect(cells.F11?.computed).toBe("#DIV/0!");
+    expect(cells.F12?.computed).toBe("#ERROR!");
+    expect(cells.F13?.computed).toBe("#ERROR!");
+    expect(cells.F14?.computed).toBe(3.14);
+    expect(cells.F15?.computed).toBe(3);
+    expect(cells.F16?.computed).toBe(-3);
+    expect(cells.F17?.computed).toBe(3);
+    expect(cells.F18?.computed).toBe(0);
+    expect(cells.F19?.computed).toBe(1200);
+    expect(cells.F20?.computed).toBe(1300);
+    expect(cells.F21?.computed).toBe(-1300);
+    expect(cells.F22?.computed).toBe(3.1);
+    expect(cells.F23?.computed).toBe(0);
+    expect(cells.F24?.computed).toBe(3);
+    expect(cells.F25?.computed).toBe("#DIV/0!");
+    expect(cells.F26?.computed).toBe("#ERROR!");
+    expect(cells.F27?.computed).toBe(4.14);
+
+    expect(cells.G1?.computed).toBe(11);
+    expect(cells.G2?.computed).toBe(16);
+    expect(cells.G3?.computed).toBe(16);
+    expect(cells.G4?.computed).toBe(12);
+  });
 });
