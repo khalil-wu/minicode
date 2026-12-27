@@ -409,8 +409,11 @@ export const TreeNode = memo(({
                   if (!hasActiveFocusTrap()) {
                     const prev = submittingRenameRef.current;
                     submittingRenameRef.current = true;
-                    treeRow?.focus();
-                    submittingRenameRef.current = prev;
+                    try {
+                      treeRow?.focus();
+                    } finally {
+                      submittingRenameRef.current = prev;
+                    }
                   }
                   return;
                 }

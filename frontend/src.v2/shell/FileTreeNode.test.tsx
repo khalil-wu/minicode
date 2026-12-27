@@ -601,4 +601,71 @@ describe("TreeNode", () => {
     input.blur();
     expect(onCancelInlineRename).toHaveBeenCalledTimes(2);
   });
+
+  it("restores submittingRenameRef when treeRow.focus() throws during empty/unchanged Enter cancel", () => {
+    const onCancelInlineRename = vi.fn();
+    render(
+      <TreeNode
+        node={{ name: "app.ts", path: "src/app.ts", is_dir: false }}
+        depth={0}
+        gitMap={new Map()}
+        loadingPaths={new Set()}
+        expandedPaths={new Set()}
+        query=""
+        workingDirectory="/workspace"
+        activeEditorPath={null}
+        density="compact"
+        renamingPath="src/app.ts"
+        onToggleExpanded={vi.fn()}
+        onContextMenu={vi.fn()}
+        onCancelInlineRename={onCancelInlineRename}
+      />,
+    );
+
+    const row = screen.getByRole("treeitem");
+    const input = screen.getByRole("textbox", { name: "重命名" }) as HTMLInputElement;
+    input.focus();
+
+    // Unchanged Enter without throw does not double-invoke onCancelInlineRename on sync blur
+    fireEvent.change(input, { target: { value: "app.ts" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(document.activeElement).toBe(row);
+    expect(onCancelInlineRename).toHaveBeenCalledTimes(1);
+
+    // Empty Enter when row.focus() throws must still restore submittingRenameRef via finally
+    onCancelInlineRename.mockClear();
+    input.focus();
+    const focusSpy = vi.spyOn(row, "focus").mockImplementationOnce(() => {
+      throw new Error("focus failed");
+    });
+    try {
+      fireEvent.change(input, { target: { value: "   " } });
+      const enterEvent = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+      const uncaughtErrors: unknown[] = [];
+      const onError = (ev: ErrorEvent) => {
+        uncaughtErrors.push(ev.error);
+        ev.preventDefault();
+      };
+      window.addEventListener("error", onError);
+      try {
+        input.dispatchEvent(enterEvent);
+      } finally {
+        window.removeEventListener("error", onError);
+      }
+      expect(focusSpy).toHaveBeenCalledTimes(1);
+      expect(uncaughtErrors.length).toBeGreaterThanOrEqual(1);
+      expect(uncaughtErrors.every((err) => err instanceof Error && err.message === "focus failed")).toBe(true);
+      expect(onCancelInlineRename).toHaveBeenCalledTimes(1);
+
+      // Because finally restored submittingRenameRef to false, subsequent blur and Enter still work
+      input.blur();
+      expect(onCancelInlineRename).toHaveBeenCalledTimes(2);
+      input.focus();
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(onCancelInlineRename).toHaveBeenCalledTimes(3);
+      expect(document.activeElement).toBe(row);
+    } finally {
+      focusSpy.mockRestore();
+    }
+  });
 });

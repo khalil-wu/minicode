@@ -101,6 +101,8 @@ export function PresentationEditorSlideshow({
         event.preventDefault();
         event.stopPropagation();
         onClose();
+      } else if (event.ctrlKey || event.metaKey || event.altKey) {
+        return;
       } else if (
         event.key === "ArrowRight"
         || event.key === "ArrowDown"
