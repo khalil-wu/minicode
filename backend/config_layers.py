@@ -1218,7 +1218,7 @@ def _resolve_active_permission_profile_in_config(merged: dict[str, Any]) -> None
     raw_permissions = merged.get("permissions")
     if isinstance(raw_permissions, dict):
         flat_net = raw_permissions.get("network")
-        if isinstance(flat_net, Mapping) and isinstance(flat_net.get("mitm"), Mapping):
+        if isinstance(flat_net, Mapping):
             try:
                 raw_permissions["network"] = apply_network_toml_mitm(flat_net)
             except PermissionProfileResolutionError as exc:
