@@ -362,7 +362,6 @@
   "搜索下载记录": "settings.browserUse.downloadHistory.search",
   "没有匹配的下载记录": "settings.browserUse.downloadHistory.noResults",
   "删除所有已归档本地聊天？": "settings.dataControls.archivedChats.deleteAllConfirm.title",
-  "删除已归档聊天？": "settings.dataControls.archivedChats.deleteConfirm.title",
   "删除已归档的聊天？": "settings.dataControls.archivedChats.deleteConfirm.title",
   "全部聊天": "settings.dataControls.archivedChats.filter.all",
   "搜索已归档的聊天": "settings.dataControls.archivedChats.search.placeholder",

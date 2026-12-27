@@ -152,7 +152,7 @@ export function DictationSetupWindow({ runtime }: { runtime: DictationSetupRunti
     onSubmit={event => { event.preventDefault(); if (allGranted && !disabled) void request(); }}>
     <div className="dictation-setup-titlebar" aria-hidden="true" />
     <div className="dictation-setup-content">
-      <header><h1 id="dictation-setup-title">{tr("在任何应用中听写")}</h1></header>
+      <header><h1 id="dictation-setup-title">{tr("在任意应用中语音输入")}</h1></header>
       <DictationTrial runtime={runtime} transcript={transcript} error={trialError?.message} retry={trialError?.retry ? retry : undefined}
         phase={recording.phase} microphoneGranted={microphoneGranted} disabled={disabled}
         pressedRef={trialPressedRef} cancelRef={trialCancelRef}

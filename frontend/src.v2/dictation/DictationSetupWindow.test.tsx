@@ -216,7 +216,7 @@ it("updates title, localized enable errors, controls, and document.lang when des
   try {
     render(<DictationSetupApp runtime={runtime} />);
     expect(document.documentElement.lang).toBe("zh-CN");
-    expect(screen.getByRole("heading", { name: "在任何应用中听写" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "在任意应用中语音输入" })).toBeTruthy();
 
     fireEvent.click(await screen.findByRole("button", { name: "完成" }));
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("允许下方三项权限，然后重试。"));
@@ -241,7 +241,7 @@ it("updates title, localized enable errors, controls, and document.lang when des
       pushLocale?.("zh-CN");
     });
     expect(document.documentElement.lang).toBe("zh-CN");
-    expect(screen.getByRole("heading", { name: "在任何应用中听写" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "在任意应用中语音输入" })).toBeTruthy();
     expect(screen.getByRole("alert").textContent).toContain("允许下方三项权限，然后重试。");
     expect(f.runtime.requestPermission).not.toHaveBeenCalled();
     expect(f.runtime.trialPress).not.toHaveBeenCalled();
