@@ -14,7 +14,7 @@ import { ModelsAccountsPage } from "./ModelsAccountsPage";
 vi.mock("./OfficialAgentsSettings", () => ({ OfficialAgentsSettings: () => <div>Official agent settings</div> }));
 const SettingsCenter = (props: Parameters<typeof SettingsCenterComponent>[0]) => <><SettingsCenterComponent {...props} /><ModelsAccountsPage /></>;
 import { SidebarLeft } from "../shell/SidebarLeft";
-import { loadInitialLayout } from "../stores/shared-helpers";
+import { LEFT_SIDEBAR_DEFAULT_WIDTH, loadInitialLayout, visibleLeftSidebarWidth } from "../stores/shared-helpers";
 import type { EmbeddedBrowserSettingsPatch, WindowAppearanceState } from "../desktop/runtime";
 import { browserUseSettings, embeddedBrowserSettings } from "../../test/browser-settings";
 import { SkillsMarketplace } from "./SkillsMarketplace";
@@ -865,8 +865,21 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(shortcutSearch).toHaveProperty("value", "终端");
     expect(useAppStore.getState()).toMatchObject({ leftSidebarWidth: collapsed ? 0 : 345, conversationId: "conv-shared-resize", draft: "未保存的共享拖动草稿" });
     fireEvent.click(handle, { detail: 2 });
-    expect(useAppStore.getState()).toMatchObject({ leftSidebarWidth: collapsed ? 0 : 275, leftSidebarExpandedWidth: 275 });
+    expect(useAppStore.getState()).toMatchObject({ leftSidebarWidth: collapsed ? 0 : LEFT_SIDEBAR_DEFAULT_WIDTH, leftSidebarExpandedWidth: LEFT_SIDEBAR_DEFAULT_WIDTH });
     expect(document.body.classList.contains("layout-dragging")).toBe(false);
+    await flushSettingsAct();
+  });
+
+  it("respects a saved 275px sidebar in settings even when the default changes", async () => {
+    localStorage.setItem("minicode.layout.left-width", "275");
+    localStorage.setItem("minicode.layout.left-expanded-width", "275");
+    const { leftSidebarWidth, leftSidebarExpandedWidth } = loadInitialLayout();
+    useAppStore.setState({ leftSidebarWidth, leftSidebarExpandedWidth });
+    const { container } = render(<SettingsCenter />);
+    const page = container.querySelector<HTMLElement>(".settings-workspace")!;
+    expect(page.style.getPropertyValue("--settings-sidebar-width")).toBe("275px");
+    act(() => useAppStore.getState().setLeftSidebarWidth(0));
+    expect(page.style.getPropertyValue("--settings-sidebar-width")).toBe("275px");
     await flushSettingsAct();
   });
 
@@ -877,6 +890,9 @@ describe("SettingsCenter reasoning effort visibility", () => {
     const page = container.querySelector<HTMLElement>(".settings-workspace")!;
     const aside = container.querySelector<HTMLElement>(".settings-workspace-sidebar")!;
     const handle = within(aside).getByRole("separator");
+    const style = document.createElement("style");
+    style.textContent = fs.readFileSync(path.resolve(__dirname, "SettingsCenter.css"), "utf8");
+    document.head.appendChild(style);
     try {
       settingsSidebarPointer(handle, "pointerdown", 290);
       settingsSidebarPointer(window, "pointermove", 0);
@@ -888,13 +904,20 @@ describe("SettingsCenter reasoning effort visibility", () => {
       settingsSidebarPointer(window, "pointerup", 900);
       Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 600 });
       fireEvent(window, new Event("resize"));
-      expect(page.style.getPropertyValue("--settings-sidebar-width")).toBe("280px");
+      expect(page.style.getPropertyValue("--settings-sidebar-width")).toBe(`${visibleLeftSidebarWidth(520, 600)}px`);
       expect(localStorage.getItem("minicode.layout.left-width")).toBe("520");
       expect(useAppStore.getState().leftSidebarExpandedWidth).toBe(520);
       window.innerWidth = 1280;
       fireEvent(window, new Event("resize"));
       expect(page.style.getPropertyValue("--settings-sidebar-width")).toBe("520px");
-    } finally { window.innerWidth = originalWidth; }
+      // The resize handle lives inside the sidebar, so it must fill the resized track.
+      expect(getComputedStyle(page).gridTemplateColumns).toBe("var(--settings-sidebar-width) minmax(0, 1fr)");
+      expect(getComputedStyle(aside).width).toBe("100%");
+      expect(getComputedStyle(aside).maxWidth || "none").toBe("none");
+    } finally {
+      style.remove();
+      window.innerWidth = originalWidth;
+    }
     await flushSettingsAct();
   });
 

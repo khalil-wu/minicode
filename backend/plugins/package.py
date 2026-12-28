@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import shutil
@@ -16,7 +15,6 @@ from uuid import uuid4
 
 from backend.feature_flags import feature_enabled
 from backend.plugins.layout import (
-    PLUGIN_MANIFEST_DIRECTORIES,
     plugin_install_root,
     find_plugin_manifest_path,
     plugin_manifest_path,
@@ -346,35 +344,6 @@ def _plugin_symlink_paths(plugin_dir: Path, *, limit: int = 20) -> list[str]:
                 return found
     return found
 
-def _read_zip_member_bounded(
-    archive: zipfile.ZipFile,
-    info: zipfile.ZipInfo,
-    *,
-    max_bytes: int,
-    label: str = "",
-) -> bytes:
-    chunks: list[bytes] = []
-    total = 0
-    try:
-        with archive.open(info, "r") as source:
-            while True:
-                chunk = source.read(min(_ZIP_COPY_CHUNK_BYTES, max_bytes + 1 - total))
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > max_bytes:
-                    raise PluginSettingsError(
-                        f"Plugin package file exceeds decompressed size limit: {label or info.filename}",
-                        status_code=400,
-                    )
-                chunks.append(chunk)
-    except (zipfile.BadZipFile, zlib.error) as exc:
-        raise PluginSettingsError(
-            f"Plugin package archive entry is corrupted: {label or info.filename}",
-            status_code=400,
-        ) from exc
-    return b"".join(chunks)
-
 
 def _extract_plugin_package(package_path: Path, destination: Path) -> None:
     try:
@@ -427,77 +396,6 @@ def _extract_plugin_package(package_path: Path, destination: Path) -> None:
                     pass
                 raise
 
-def _plugin_name_from_package(package_path: Path) -> str:
-    try:
-        archive = zipfile.ZipFile(package_path)
-    except zipfile.BadZipFile as exc:
-        raise PluginSettingsError("Plugin package is not a valid zip file", status_code=400) from exc
-    with archive:
-        validated_infos = _validated_plugin_package_infos(archive)
-        candidates = [
-            (info, rel)
-            for info, rel in validated_infos
-            if len(Path(rel).parts) >= 2 and Path(rel).parts[-2] in PLUGIN_MANIFEST_DIRECTORIES and Path(rel).name == "plugin.json"
-        ]
-        candidate_rels = {rel for _info, rel in candidates}
-        from backend.plugins.source_agent_manifest import is_agent_plugin_schema, resolve_agent_manifest
-
-        agent_manifest_error: str | None = None
-        for info, rel in validated_infos:
-            if Path(rel).name != "plugin.json" or rel in candidate_rels:
-                continue
-            try:
-                payload = _read_zip_member_bounded(
-                    archive,
-                    info,
-                    max_bytes=_MAX_PLUGIN_PACKAGE_FILE_BYTES,
-                    label=rel,
-                )
-                raw = json.loads(payload.decode("utf-8"))
-            except PluginSettingsError:
-                raise
-            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-                if not candidates and agent_manifest_error is None:
-                    agent_manifest_error = f"Plugin package manifest is not valid UTF-8 JSON: {rel} ({exc})"
-                continue
-            if isinstance(raw, Mapping) and is_agent_plugin_schema(raw):
-                try:
-                    resolve_agent_manifest(raw, Path(rel).parent)
-                except ValueError as exc:
-                    raise PluginSettingsError(
-                        f"Plugin package manifest is invalid ({rel}): {exc}",
-                        status_code=400,
-                    ) from exc
-                candidates.append((info, rel))
-                candidate_rels.add(rel)
-        if not candidates:
-            raise PluginSettingsError(
-                agent_manifest_error or "Plugin package must contain .minicode-plugin/plugin.json",
-                status_code=400,
-            )
-        candidates.sort(key=lambda item: (len(Path(item[1]).parts), item[1].casefold()))
-        try:
-            payload = _read_zip_member_bounded(
-                archive,
-                candidates[0][0],
-                max_bytes=_MAX_PLUGIN_PACKAGE_FILE_BYTES,
-                label=candidates[0][1],
-            )
-            raw = json.loads(payload.decode("utf-8"))
-        except PluginSettingsError:
-            raise
-        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-            raise PluginSettingsError(
-                "Plugin package manifest is not valid UTF-8 JSON",
-                status_code=400,
-            ) from exc
-        name = str(raw.get("name") or "").strip() if isinstance(raw, Mapping) else ""
-        if not name:
-            raise PluginSettingsError(
-                "Plugin package manifest name is required",
-                status_code=400,
-            )
-        return name
 
 def _validated_plugin_package_infos(
     archive: zipfile.ZipFile,
