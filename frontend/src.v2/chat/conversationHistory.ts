@@ -23,7 +23,7 @@ async function readHistory(url: URL, signal?: AbortSignal) {
 /** Read the captured owner's complete history without changing its live reader. */
 export async function loadCompleteConversationMessages(
   owner: ConversationHistoryOwner,
-  options?: { signal?: AbortSignal },
+  options?: { signal?: AbortSignal; afterMessageIndex?: number },
 ): Promise<ChatMessage[]> {
   const { id, sessionId, messageCount } = owner;
   const signal = options?.signal;
@@ -36,12 +36,26 @@ export async function loadCompleteConversationMessages(
     url.searchParams.set("session_id", sessionId);
     url.searchParams.set("before_message_id", cursor);
     url.searchParams.set("limit", "200");
-    return await readHistory(url, signal) as Required<Pick<ConversationRecordPayload, "transcript" | "transcript_page">>;
+    const data = await readHistory(url, signal);
+    if (data.conversation_id && data.conversation_id !== id) throw new Error("Unexpected conversation history owner");
+    return data as Required<Pick<ConversationRecordPayload, "transcript" | "transcript_page">>;
   };
-  if (!historyPage && (messageCount ?? 0) > messages.length) {
-    const page = await readPage("");
-    messages = hydrateMessages(page.transcript);
-    before = page.transcript_page.has_more ? page.transcript_page.before_message_id : "";
+  if (!historyPage && (options?.afterMessageIndex !== undefined || (messageCount ?? 0) > messages.length)) {
+    let page = await readPage("");
+    if (options?.afterMessageIndex !== undefined) {
+      // Attached forks include the parent's transcript. Slice the raw transcript
+      // before hydration combines adjacent rows or filters internal records.
+      const count = Math.max(0, page.transcript_page.total_messages - options.afterMessageIndex - 1);
+      let rows = page.transcript;
+      while (rows.length < count && page.transcript_page.has_more && page.transcript_page.before_message_id) {
+        page = await readPage(page.transcript_page.before_message_id);
+        rows = [...page.transcript, ...rows];
+      }
+      messages = hydrateMessages(rows.slice(Math.max(0, rows.length - count)));
+    } else {
+      messages = hydrateMessages(page.transcript);
+      before = page.transcript_page.has_more ? page.transcript_page.before_message_id : "";
+    }
   }
   while (before) {
     const page = await readPage(before);

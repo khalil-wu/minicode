@@ -49,6 +49,9 @@ import {
 import { archiveThreadWithConfirmation } from "../lib/archive-confirmation";
 import { SessionArchiveIcon } from "../shell/SessionRowActionIcons";
 import { isSavedSideChat } from "./activeConversation";
+import { archiveScope } from "./archiveScope";
+import { getWebSocket } from "../hooks/useWebSocket";
+import { fetchSavedSideChats, publishDirectoryPage } from "../protocol/conversation-directory";
 import { pushToast } from "../overlays/ToastContainer";
 import { stopBackgroundCommand } from "../protocol/conversation-resources";
 import { fetchWorkspacePullRequests, type WorkspacePullRequestItem } from "../protocol/workspace-prs";
@@ -450,6 +453,27 @@ export const ChatContextCard = ({ displayMode = threadSummaryDisplayMode(window.
     requestPullRequestSelection(String(pr.number));
     setPullRequestsOpen(true);
   };
+  const inventory = useAppStore(state => state.conversationInventoryInstanceId);
+  const [discoveryError, setDiscoveryError] = useState(false);
+  const [discoveryAttempt, retryDiscovery] = useState(0);
+  const discoveryEnabled = Boolean(surface && isConnected && inventory && currentConversationMeta && !currentConversationMeta.ephemeral);
+  useEffect(() => {
+    setDiscoveryError(false);
+    if (!discoveryEnabled || !conversationId) return;
+    const sessionId = getWebSocket()?.sessionId;
+    if (!sessionId) return;
+    const scope = archiveScope();
+    const request = new AbortController();
+    const current = () => !request.signal.aborted && scope === archiveScope()
+      && useAppStore.getState().conversationId === conversationId;
+    void fetchSavedSideChats(conversationId, sessionId, request.signal).then(pages => {
+      if (!current()) return;
+      for (const page of pages) {
+        if (page.data.length && !publishDirectoryPage(page, sessionId)) setDiscoveryError(true);
+      }
+    }).catch(() => { if (current()) setDiscoveryError(true); });
+    return () => request.abort();
+  }, [conversationId, discoveryAttempt, discoveryEnabled, inventory]);
   const ownedSideChats = useMemo(() => {
     if (!conversationId) return [];
     const byId = new Map<string, { id: string; title: string; isStreaming: boolean; unread: boolean; messageCount: number; saved: boolean }>();
@@ -836,7 +860,7 @@ export const ChatContextCard = ({ displayMode = threadSummaryDisplayMode(window.
             />
           </section>
         )}
-        {ownedSideChats.length > 0 && (
+        {(ownedSideChats.length > 0 || discoveryError) && (
           <section
             className="mc-chat-context-card-section"
             data-expanded={sideChatsExpanded}
@@ -860,6 +884,10 @@ export const ChatContextCard = ({ displayMode = threadSummaryDisplayMode(window.
             </header>
             {sideChatsExpanded && (
               <div className="mc-chat-context-section-content">
+                {discoveryError && <button type="button" className="mc-chat-context-section-title"
+                  onClick={() => retryDiscovery(attempt => attempt + 1)}>
+                  {formatMessage({ id: "localConversation.sideChat.retryDiscovery", defaultMessage: "Retry loading side chats" })}
+                </button>}
                 {ownedSideChats.map((sc) => (
                   <div
                     key={sc.id}

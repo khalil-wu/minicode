@@ -7,6 +7,7 @@ import { clearSideChatTabRequests, projectSideChatDirectory } from "../chat/open
 import { useAppStore } from "../stores";
 
 export type DirectoryQuery = { cursor?: string | null; limit?: number; archived?: boolean;
+  conversation_type?: "main" | "side_chat" | null; attached_to_thread_id?: string; parent_thread_id?: string;
   sort_key?: "created_at" | "updated_at"; project_id?: string | null; cwd?: string | string[];
   sidebar_scope?: "recent" | "project"; sidebar_project?: string; use_state_db_only?: boolean };
 export interface DirectoryPage { data: ConversationSummaryPayload[]; next_cursor: string | null;
@@ -47,4 +48,31 @@ export function publishDirectoryPage(page: DirectoryPage, sessionId: string, sco
   for (const item of updated) if (item.agentMode !== undefined)
     useAppStore.getState().syncConversationAgentMode(item.agentMode, item.id, undefined, item.revision);
   return true;
+}
+
+// 509236.9d5822ab29.js, wxT3. Attached threads are paged independently
+// of the main sidebar. Older MiniCode side_chat records store only a parent.
+export async function fetchSavedSideChats(parent: string, sessionId: string, signal: AbortSignal) {
+  const pages: DirectoryPage[] = [];
+  for (const scope of [
+    { conversation_type: null, attached_to_thread_id: parent },
+    { conversation_type: "side_chat" as const, parent_thread_id: parent },
+  ]) {
+    let cursor: string | null = null;
+    const seen = new Set<string>();
+    do {
+      signal.throwIfAborted();
+      const page = await fetchConversationDirectory({ ...scope, archived: false, cursor, limit: 100, use_state_db_only: true }, sessionId, signal);
+      const data = page.data.filter(row => !row.archived && !row.ephemeral && row.id !== parent && (
+        row.attached_to_thread_id ? row.attached_to_thread_id === parent
+          : row.conversation_type === "side_chat" && row.parent_conversation_id === parent
+      ));
+      pages.push({ ...page, data });
+      cursor = page.next_cursor;
+      if (cursor && seen.has(cursor)) throw new Error("Repeated attached thread cursor");
+      if (cursor) seen.add(cursor);
+    } while (cursor);
+  }
+  signal.throwIfAborted();
+  return pages;
 }

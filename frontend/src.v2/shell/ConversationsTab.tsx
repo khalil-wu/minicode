@@ -499,7 +499,7 @@ export const ConversationsTab = memo(function ConversationsTab({
     };
   }, []);
   const inventory = useAppStore((s) => s.conversations);
-  const conversations = useMemo(() => inventory.filter(item => !item.ephemeral), [inventory]);
+  const conversations = useMemo(() => inventory.filter(item => !item.ephemeral && item.conversationType !== "side_chat"), [inventory]);
   const directory = useAppStore(s => s.conversationDirectory);
   const [loadingDirectory, setLoadingDirectory] = useState<string | null>(null);
   const pinnedConversationIds = useAppStore((s) => s.pinnedConversationIds);

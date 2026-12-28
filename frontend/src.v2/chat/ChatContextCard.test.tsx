@@ -80,7 +80,7 @@ describe("ChatContextCard", () => {
     localStorage.removeItem("minicode.thread-summary-panel-section-expanded-background-tasks");
     useAppStore.setState({
       conversations: [{ id: "conv-active", title: "Active", updatedAt: "", executionCwd: "C:\\Desktop\\MiniCode", workspaceRoot: "C:\\Desktop\\MiniCode" }],
-      conversationHistoryPages: {},
+      conversationHistoryPages: {}, conversationInventoryInstanceId: null, conversationInventoryRevision: 0,
       sideChats: {}, activeSideChatId: null, sideChatOpen: false,
       conversationStreaming: {}, pendingConversationSwitchId: null, pendingConversationCreateId: null,
       appMode: "cowork",
@@ -1364,6 +1364,58 @@ describe("ChatContextCard", () => {
     expect(useSideChatMetaStore.getState().unreadIds["side-owned-1"]).toBeUndefined();
   });
 
+  it("retries failed discovery, pages the current parent's saved side chats and keeps the ordinary sidebar cursor", async () => {
+    const queries: Record<string, unknown>[] = [];
+    const page = (data: unknown[], next_cursor: string | null = null) => Response.json({ data, next_cursor,
+      backwards_cursor: null, inventory_instance_id: "original-store", inventory_revision: 5 });
+    vi.spyOn(protocolApi, "fetchWithTimeout").mockImplementation(async (url, options) => {
+      if (!String(url).includes("/api/conversations/list")) return Response.json({});
+      const query = JSON.parse(String(options?.body));
+      queries.push(query);
+      if (queries.length === 1) throw new Error("offline");
+      if (query.attached_to_thread_id) return query.cursor ? page([{ id: "peer", title: "Unrelated", attached_to_thread_id: "other" }])
+        : page([{ id: "attached", title: "Attached history", attached_to_thread_id: "conv-active", revision: 3 },
+          { id: "removed", title: "Archived side", attached_to_thread_id: "conv-active", archived: true }], "next");
+      return page([{ id: "legacy", title: "Legacy history", conversation_type: "side_chat", parent_conversation_id: "conv-active", revision: 4 }]);
+    });
+    useAppStore.setState({ isConnected: true, conversationInventoryInstanceId: "original-store", conversationInventoryRevision: 5,
+      conversationDirectory: { nextCursor: "keep-sidebar", projectCursors: {} }, draft: "Keep parent" });
+    render(<ChatContextCard />);
+    fireEvent.click(await screen.findByRole("button", { name: "重试加载侧边聊天" }));
+    await screen.findByText("Attached history");
+    expect(screen.getByText("Legacy history")).toBeTruthy();
+    expect(screen.queryByText("Unrelated")).toBeNull();
+    expect(screen.queryByText("Archived side")).toBeNull();
+    expect(queries.slice(1)).toEqual([
+      { conversation_type: null, attached_to_thread_id: "conv-active", cursor: null, archived: false, limit: 100, use_state_db_only: true },
+      { conversation_type: null, attached_to_thread_id: "conv-active", cursor: "next", archived: false, limit: 100, use_state_db_only: true },
+      { conversation_type: "side_chat", parent_thread_id: "conv-active", cursor: null, archived: false, limit: 100, use_state_db_only: true },
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "打开侧边聊天：Attached history" }));
+    expect(useAppStore.getState()).toMatchObject({ activeSideChatId: "attached", draft: "Keep parent", conversationId: "conv-active",
+      conversationDirectory: { nextCursor: "keep-sidebar" }, sideChats: { attached: { parentConversationId: "conv-active", revision: 3 } } });
+  });
+
+  it("discards late discovery after switching the parent chat", async () => {
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>(resolve => { finish = resolve; });
+    let signal: AbortSignal | null | undefined;
+    vi.spyOn(protocolApi, "fetchWithTimeout").mockImplementation(async (url, options) => {
+      if (!String(url).includes("/api/conversations/list")) return Response.json({});
+      signal = options?.signal;
+      return pending;
+    });
+    useAppStore.setState({ isConnected: true, conversationInventoryInstanceId: "original-store" });
+    render(<ChatContextCard />);
+    await waitFor(() => expect(signal).toBeDefined());
+    act(() => useAppStore.setState({ conversationId: "other" }));
+    expect(signal?.aborted).toBe(true);
+    await act(async () => finish(Response.json({ data: [{ id: "late", title: "Other history", attached_to_thread_id: "conv-active" }],
+      next_cursor: null, inventory_instance_id: "original-store", inventory_revision: 5 })));
+    expect(useAppStore.getState().conversations.find(row => row.id === "late")).toBeUndefined();
+    expect(screen.queryByText("重试加载侧边聊天")).toBeNull();
+  });
+
   const savedSide = {
     id: "side-saved", parentConversationId: "conv-active", workspaceRoot: "C:\\Desktop\\MiniCode",
     messages: [{ id: "s1", role: "user" as const, content: "Saved history", timestamp: 1 }],
@@ -1380,7 +1432,7 @@ describe("ChatContextCard", () => {
     expect(screen.queryByRole("button", { name: "归档聊天" })).toBeNull();
   });
 
-  it.each(["side-only", "directory-only", "both"])("archives a saved %s side chat, undoes and redoes without navigating the parent", async mode => {
+  it.each(["side-only", "directory-only", "both", "attached"])("archives a saved %s side chat, undoes and redoes without navigating the parent", async mode => {
     const id = savedSide.id;
     const confirm = vi.spyOn(dialogService, "showConfirm").mockResolvedValue(true);
     const commands: string[] = [];
@@ -1403,7 +1455,8 @@ describe("ChatContextCard", () => {
         sibling: { ...savedSide, id: "sibling", draft: "", messages: [] },
       },
       conversations: mode === "side-only" ? state.conversations : [...state.conversations, {
-        id, title: "Saved history", updatedAt: "", revision, parentConversationId: "conv-active", conversationType: "side_chat" as const,
+        id, title: "Saved history", updatedAt: "", revision, parentConversationId: "conv-active",
+        ...(mode === "attached" ? { conversationType: "main" as const, attachedToThreadId: "conv-active" } : { conversationType: "side_chat" as const }),
       }],
     }));
     render(<ChatContextCard />);

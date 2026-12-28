@@ -685,7 +685,7 @@ const fallbackVisibleConversationId = (
     ? conversations.find((conversation) => conversation.id === currentConversationId)
     : undefined;
   if (isVisibleConversationMeta(current)) return currentConversationId || undefined;
-  return conversations.find(item => !item.ephemeral && isVisibleConversationMeta(item))?.id;
+  return conversations.find(item => !item.ephemeral && !item.attachedToThreadId && isVisibleConversationMeta(item))?.id;
 };
 
 const conversationSnapshotIsStale = (conversation: ConversationSummary): boolean => {
