@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { createRequire } from "node:module";
+import type { ArtifactSessionEvent } from "../desktop/runtime";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PresentationEditor } from "./PresentationEditor";
@@ -24,6 +26,77 @@ afterEach(() => {
   cleanup();
   clearPersistedArtifactFilesForTests();
   closeArtifactEditor();
+});
+
+describe("PresentationEditor host reply ordering", () => {
+  it.each(["save reply", "save event", "apply reply", "retry reply"])(
+    "keeps saved slide data and status across delayed responses (%s)",
+    async (source) => {
+      const { createArtifactSessionHost } = createRequire(import.meta.url)("../../../desktop/artifact-session-host.js");
+      const host = createArtifactSessionHost();
+      const { sessionId } = host.createSession({
+        artifactType: "presentation",
+        initialState: { slides: [{ id: "slide-1", speakerNotes: "original", elements: [] }] },
+      });
+      const delayed = source === "retry reply" ? "retrySync" : source === "apply reply" ? "applyOps" : "get";
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      let armed = false;
+      const reply = async (method: string, value: unknown) => {
+        if (armed && method === delayed) {
+          armed = false;
+          await gate;
+        }
+        return value;
+      };
+      vi.stubGlobal("__MINICODE_RUNTIME__", {
+        desktop: {
+          artifactSession: {
+            get: (id: string) => reply("get", host.getSession(id)),
+            applyOps: (payload: unknown) => reply("applyOps", host.applyOps(payload)),
+            retrySync: (id: string) => reply("retrySync", host.retrySync({ sessionId: id })),
+            markSaved: async (id: string, expectedRevision?: number) => host.markSaved({ sessionId: id, expectedRevision }),
+            onEvent: (listener: (event: ArtifactSessionEvent) => void) => host.onEvent((event: ArtifactSessionEvent) => {
+              if (source !== "save reply" || event.event !== "session.saved") listener(event);
+            }),
+          },
+        },
+      });
+      try {
+        render(<PresentationEditor sessionId={sessionId} onClose={vi.fn()} />);
+        const notes = await screen.findByRole("textbox", { name: /演讲者备注|Speaker notes/ });
+        expect(notes).toHaveProperty("value", "original");
+        armed = true;
+        if (delayed === "retrySync") {
+          await act(async () => { fireEvent.click(screen.getByRole("button", { name: /刷新同步|Refresh sync/ })); });
+        }
+        await act(async () => {
+          if (delayed === "applyOps") fireEvent.change(notes, { target: { value: "edited" } });
+          else host.applyOps({ sessionId, ops: [{ type: "slide.setSpeakerNotes", slideId: "slide-1", speakerNotes: "edited" }] });
+        });
+        expect(armed).toBe(false);
+        await act(async () => {
+          if (source === "save event") host.markSaved({ sessionId });
+          else fireEvent.click(screen.getByRole("button", { name: /^保存$|^Save$/ }));
+        });
+        const expectSaved = () => {
+          expect(notes).toHaveProperty("value", "edited");
+          const badge = screen.getByTestId("presentation-sync-state");
+          expect(badge.getAttribute("data-tone")).toBe("synced");
+          expect(badge.textContent).toMatch(/(?:rev|修订) 2$/);
+        };
+        expect(host.getSession(sessionId)).toMatchObject({ revision: 2, dirty: false, lastSavedRevision: 2 });
+        expectSaved();
+        await act(async () => { release(); });
+        expectSaved();
+      } finally {
+        await act(async () => { release(); });
+        cleanup();
+        vi.unstubAllGlobals();
+        await host.dispose();
+      }
+    },
+  );
 });
 
 describe("PresentationEditor parity (FE-004, FE-007)", () => {
