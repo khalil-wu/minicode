@@ -17,7 +17,7 @@ const desktopEntry = path.join(repoRoot, "desktop");
 const desktopMain = path.join(desktopEntry, "main.js");
 const desktopRequire = createRequire(path.join(desktopEntry, "package.json"));
 const electronExecutable = desktopRequire("electron") as string;
-const { externalPeerEnvironment } = desktopRequire("./test-peer-env.js") as {
+const { externalPeerEnvironment } = desktopRequire("./tests/support/test-peer-env.js") as {
   externalPeerEnvironment: () => Promise<ExternalPeer>;
 };
 const frontendPort = Number(process.env.MINICODE_E2E_PORT ?? "43173");
