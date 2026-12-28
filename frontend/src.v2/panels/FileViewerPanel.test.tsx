@@ -567,7 +567,10 @@ it("keeps file options separate from installed targets and retains word wrap thr
   const id = useAppStore.getState().openWorkspaceFileTab(owner, "source.ts");
   const { container } = render(<FileViewerPanel tabId={id} />);
   await findFileText("saved source.ts");
-  fireEvent.click(screen.getByRole("button", { name: "文件查看选项" }));
+  const options = screen.getByRole("button", { name: "文件查看选项" });
+  expect(options.closest(".mc-tip")).toBeNull();
+  expect(options.getAttribute("aria-haspopup")).toBe("menu");
+  fireEvent.click(options);
   expect(screen.getAllByRole("menuitem").map(item => item.textContent?.trim())).toEqual(["复制路径", "复制相对路径", "复制文件内容"]);
   expect(screen.getByRole("menuitemcheckbox", { name: "自动换行", checked: false }).querySelector("[data-source-icon=text-wrap-light-16]")).toBeTruthy();
   fireEvent.click(screen.getByRole("menuitem", { name: "复制相对路径" }));

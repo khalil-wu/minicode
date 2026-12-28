@@ -1021,14 +1021,13 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
   const toggleMenu = (kind: "viewer" | "open", button: HTMLButtonElement, focusFirst = false) => {
     setMenu(value => (value?.kind === kind ? null : { kind, anchor: button, focusFirst }));
   };
-  const viewerOptions = <Tip content={t("文件查看选项")}>
-    <button type="button" data-viewer-action-menu-trigger="true" className={showHtmlMode ? undefined : "mc-file-view-mode"}
-      aria-label={t("文件查看选项")} aria-haspopup="menu" aria-expanded={menu?.kind === "viewer"}
-      // Native Enter/Space button activation emits detail 0; pointer clicks do not.
-      onClick={event => toggleMenu("viewer", event.currentTarget, event.detail === 0)}>
-      <Sliders aria-hidden="true" focusable="false" />
-    </button>
-  </Tip>;
+  const viewerOptions = <button type="button" data-viewer-action-menu-trigger="true"
+    className={showHtmlMode ? undefined : "mc-file-view-mode"}
+    aria-label={t("文件查看选项")} aria-haspopup="menu" aria-expanded={menu?.kind === "viewer"}
+    // Native Enter/Space button activation emits detail 0; pointer clicks do not.
+    onClick={event => toggleMenu("viewer", event.currentTarget, event.detail === 0)}>
+    <Sliders aria-hidden="true" focusable="false" />
+  </button>;
   const action = (label: string, icon: ReactNode, onClick: () => void, pressed?: boolean) => <Tip content={label}><button type="button" aria-label={label} aria-pressed={pressed} onClick={onClick}>{icon}</button></Tip>;
   const artifactKind = detectArtifactTypeForPath(tab.path);
   // Only a current local workspace preview can write back to absolutePath.
