@@ -1170,7 +1170,7 @@ export interface VSCodeWorkbenchChrome {
   sourceMinimumWidth?: number;
   /** Original Sash settings and live presentation of the workbench container. */
   sash?: {
-    size: number; hoverSize: number; modern: boolean; compact: boolean; hidden: boolean; motion: boolean;
+    size: number; hoverSize: number; hoverDelay?: number; modern: boolean; compact: boolean; hidden: boolean; motion: boolean;
   };
   /** Editor card metrics in source CSS pixels and the source WebContents zoom. */
   floatingChat?: {

@@ -227,7 +227,9 @@ async function installSourceChrome(source, initial) {
       const sourceMinimumWidth = readSourceMinimumWidth();
       const floatingChat = readFloatingChat(root, colors);
       // Use the original SashSettingsController sizes and SashGrippersController idle state.
+      const hoverDelay = layoutService?.configurationService?.getValue?.("workbench.sash.hoverDelay");
       const sash = {
+        ...(Number.isFinite(hoverDelay) ? { hoverDelay } : {}),
         size: parseFloat(colors.getPropertyValue("--vscode-sash-size")) || 4,
         hoverSize: parseFloat(colors.getPropertyValue("--vscode-sash-hover-size")) || 4,
         modern: root.classList.contains("modern-ui"), compact: root.classList.contains("modern-ui-compact"),
@@ -286,6 +288,12 @@ async function installSourceChrome(source, initial) {
         themeListener = themeService.onDidColorThemeChange(publish);
         layoutService = accessor.get(source.IWorkbenchLayoutService);
         if (layoutService?.onDidLayoutMainContainer) registrations.push(layoutService.onDidLayoutMainContainer(publish));
+        const configuration = layoutService?.configurationService;
+        if (configuration?.onDidChangeConfiguration) registrations.push(configuration.onDidChangeConfiguration(event => {
+          if (!event.affectsConfiguration("workbench.sash.size") && !event.affectsConfiguration("workbench.sash.hoverDelay")) return;
+          // Let SashSettingsController apply its style sheet before reading the resolved sizes.
+          queueMicrotask(() => { if (window[key] === bridge) publish(); });
+        }));
       }
       if (state.epoch !== value.epoch) chromeDirty = true;
       state = value;

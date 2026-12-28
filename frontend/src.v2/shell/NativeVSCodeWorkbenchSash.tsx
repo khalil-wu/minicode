@@ -20,10 +20,13 @@ export function NativeVSCodeWorkbenchSash({ width, onResize, onReset, appearance
   width: number; onResize: (width: number) => void; onReset: () => void;
 }) {
   const size = appearance?.size ?? 4;
+  const hoverDelay = appearance?.hoverDelay ?? 300;
+  const applySettings = useRef<((size: number, delay: number) => void) | null>(null);
   const container = useRef<HTMLDivElement>(null);
   const [loadError, setLoadError] = useState<Error | null>(null);
-  const current = useRef({ width, onResize, onReset });
-  current.current = { width, onResize, onReset };
+  const current = useRef({ width, onResize, onReset, size, hoverDelay });
+  current.current = { width, onResize, onReset, size, hoverDelay };
+  useLayoutEffect(() => applySettings.current?.(size, hoverDelay), [size, hoverDelay]);
   useLayoutEffect(() => {
     let disposed = false;
     let sash: SourceSash | undefined;
@@ -43,12 +46,19 @@ export function NativeVSCodeWorkbenchSash({ width, onResize, onReset, appearance
     // @ts-expect-error The original source build emits JavaScript without declarations.
     void import("../../../vendor/vscode/out/vs/base/browser/ui/sash/sash.js").then(module => {
       if (disposed) return;
+      // Use the same live settings as SashSettingsController. Keeping this instance
+      // mounted preserves pointer capture when the workbench updates its options.
+      applySettings.current = (size, delay) => {
+        module.setGlobalSashSize(size);
+        module.setGlobalHoverDelay(delay);
+      };
+      applySettings.current(current.current.size, current.current.hoverDelay);
       const source: SourceSash = new module.Sash(element, {
         // Keep the original hit area centered without changing the split width.
         getVerticalSashLeft: () => element.clientWidth / 2,
         getVerticalSashTop: () => 0,
         getVerticalSashHeight: () => element.clientHeight,
-      }, { orientation: 0, size });
+      }, { orientation: 0 });
       sash = source;
       let startWidth = current.current.width;
       subscriptions.push(source.onDidStart(() => { startWidth = current.current.width; }));
@@ -64,12 +74,13 @@ export function NativeVSCodeWorkbenchSash({ width, onResize, onReset, appearance
       element.removeEventListener("pointerdown", capturePointer);
       subscriptions.forEach(subscription => subscription.dispose());
       sash?.dispose();
+      applySettings.current = null;
     };
-  }, [size]);
+  }, []);
   if (loadError) throw loadError;
   const classes = ["mc-native-vscode-chat-sash", appearance?.modern && "modern-ui",
     appearance?.compact && "modern-ui-compact", appearance?.motion && "monaco-enable-motion"];
   return <div ref={container} className={classes.filter(Boolean).join(" ")} aria-hidden="true"
     data-sash-grippers-hidden={appearance?.hidden || undefined}
-    style={appearance && { "--vscode-sash-hover-size": `${appearance.hoverSize}px` } as CSSProperties} />;
+    style={appearance && { "--vscode-sash-size": `${size}px`, "--vscode-sash-hover-size": `${appearance.hoverSize}px` } as CSSProperties} />;
 }

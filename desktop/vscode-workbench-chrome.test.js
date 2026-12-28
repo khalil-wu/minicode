@@ -154,6 +154,40 @@ test("the external chat sash follows the live Code gripper, hover color, sizes a
   assert.equal(bridge.drain().chrome.sash.modern, false);
 });
 
+test("sash configuration changes reach the chat boundary without waiting for a resize", { timeout: 2000 }, async t => {
+  const listeners = new Set();
+  let delay = 0;
+  const { bridge, root } = await sourceFixture(t, { configurationService: {
+    getValue(key) { assert.equal(key, "workbench.sash.hoverDelay"); return delay; },
+    onDidChangeConfiguration(listener) {
+      listeners.add(listener);
+      return { dispose() { listeners.delete(listener); } };
+    },
+  } });
+  const change = key => {
+    for (const listener of listeners) listener({ affectsConfiguration: section => section === key });
+  };
+  assert.equal(bridge.drain().chrome.sash.hoverDelay, 0);
+  const next = bridge.next();
+  delay = 725;
+  change("workbench.sash.hoverDelay");
+  assert.equal((await next).chrome.sash.hoverDelay, 725);
+  const resized = bridge.next();
+  change("workbench.sash.size");
+  // The source contribution may update its style sheet after our listener.
+  root.style.setProperty("--vscode-sash-size", "18px");
+  root.style.setProperty("--vscode-sash-hover-size", "8px");
+  assert.equal((await resized).chrome.sash.size, 18);
+  assert.equal(bridge.drain().chrome.sash.hoverSize, 8);
+  const pending = bridge.next();
+  delay = 500;
+  change("editor.fontSize");
+  await Promise.resolve();
+  bridge.dispose();
+  assert.equal(await pending, null);
+  assert.equal(listeners.size, 0);
+});
+
 test("a pending source grid does not prevent titlebar and theme delivery", async t => {
   const f = await sourceFixture(t, { mainContainerDimension: { width: 740 }, editorPartView: {} });
   const { chrome } = f.bridge.drain();
