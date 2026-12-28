@@ -1,0 +1,94 @@
+/* Scoped layout parity for Code mode's embedded right-hand chat pane.
+ * shell.css:2049 targets .mc-main-slot-frame[data-panel-slot-kind="chat"], which
+ * does not match NativeVSCodeWorkbench's .mc-native-vscode-chat[data-source-code-chat="true"]
+ * host. Keep these rules tightly scoped to CodeWorkspaceFrame without touching
+ * shared shell.css / ui-polish.css / composer.css rules. */
+:root #root .mc-desktop-shell[data-app-mode="code"] .mc-native-vscode-chat[data-source-code-chat="true"] .chat-pane .composer-container {
+  box-sizing: border-box;
+  width: calc(100% - 16px) !important;
+  max-width: calc(100% - 16px) !important;
+  min-width: 0;
+  margin: 0 8px 8px !important;
+}
+
+:root #root .mc-desktop-shell[data-app-mode="code"] .mc-native-vscode-chat[data-source-code-chat="true"] .composer-surface-card {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  border: 1px solid light-dark(#d4d4d8, #3c3c3c) !important;
+  border-radius: 8px !important;
+  background: light-dark(#ffffff, #252526) !important;
+  box-shadow: none !important;
+}
+
+:root #root .mc-desktop-shell[data-app-mode="code"][data-source-code-theme="true"] .mc-native-vscode-chat[data-source-code-chat="true"] .composer-surface-card {
+  border-color: var(--vscode-input-border, var(--vscode-contrastBorder, var(--source-panel-border, light-dark(#d4d4d8, #3c3c3c)))) !important;
+  background: var(--vscode-input-background, var(--vscode-editor-background, light-dark(#ffffff, #252526))) !important;
+}
+
+.mc-native-vscode-chat[data-source-code-chat="true"] .composer-container .composer-footer {
+  box-sizing: border-box;
+  max-width: 100%;
+  min-width: 0;
+  gap: 4px;
+}
+
+.mc-native-vscode-chat[data-source-code-chat="true"] .composer-footer-primary {
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.mc-native-vscode-chat[data-source-code-chat="true"] .composer-footer-spacer {
+  min-width: 0;
+  flex: 1 1 0;
+}
+
+.mc-native-vscode-chat[data-source-code-chat="true"] .composer-model-controls {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.mc-native-vscode-chat[data-source-code-chat="true"] .composer-model-select {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.mc-native-vscode-chat[data-source-code-chat="true"] .composer-model-trigger-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mc-native-vscode-chat[data-source-code-chat="true"] .composer-send-btn {
+  flex: 0 0 auto;
+}
+
+@container composer (max-width: 300px) {
+  .mc-native-vscode-chat[data-source-code-chat="true"] .composer-model-trigger-label {
+    max-width: 68px;
+  }
+
+  .mc-native-vscode-chat[data-source-code-chat="true"] .composer-model-trigger-effort {
+    min-width: 0;
+    flex-shrink: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+/* Keep transient toast notifications inside the right-hand HTML chat pane
+ * whenever it is open in Code mode. A native VS Code WebContentsView renders
+ * above HTML z-index, so top-center toasts either disappear behind the IDE or
+ * force useSourceWorkbenchOcclusion to hide the entire workbench behind a
+ * snapshot (or a blank pane when capturePage() is unavailable/empty). */
+body:has(.mc-native-vscode-frame[data-app-mode="code"] .mc-native-vscode-chat:not([hidden])) .toast-container {
+  left: auto;
+  right: 8px;
+  transform: none;
+  align-items: flex-end;
+  max-width: max(140px, calc(var(--mc-code-chat-pane-width, 300px) - 16px));
+}

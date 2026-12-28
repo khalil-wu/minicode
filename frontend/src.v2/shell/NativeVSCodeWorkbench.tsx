@@ -645,7 +645,7 @@ export function NativeVSCodeWorkbench({ workspaceRoot, visible = true, occluded 
     data-source-status={presentation} data-server-pid={serverPid ?? undefined} aria-label={english ? "VS Code workbench" : "VS Code 工作台"}>
     {visible && occluded && occlusionSnapshot && occlusionSnapshot.presentationId === sourcePresentation.current?.id
       && <img className="mc-native-vscode-occluded-snapshot" src={occlusionSnapshot.dataUrl} alt="" aria-hidden="true" />}
-    {visible && !occluded && presentation !== "ready" && <div className="mc-native-vscode-status" role={presentation === "failed" ? "alert" : "status"}>
+    {visible && presentation !== "ready" && <div className="mc-native-vscode-status" role={presentation === "failed" ? "alert" : "status"}>
       <p>{presentation === "unavailable" ? (english ? "The complete VS Code workbench is not available." : "完整 VS Code 工作台尚未准备就绪。")
         : presentation === "starting" ? (english ? "Switching to Code mode…" : "正在切换到 Code 模式…")
           : error}</p>

@@ -1401,4 +1401,13 @@ describe("complete source workbench presentation", () => {
     expect(fixture.state.editorTabs).toBe(drafts);
     expect(drafts[0].content).toBe("unsaved source");
   });
+
+  it("keeps the unavailable/starting status visible even when occluded so the pane never goes blank white", () => {
+    fixture.available = false;
+    const { container } = render(<NativeVSCodeWorkbench workspaceRoot="/workspace" visible occluded />);
+    const status = container.querySelector(".mc-native-vscode-status");
+    expect(status).not.toBeNull();
+    expect(status?.textContent).toContain("VS Code");
+    expect(status?.querySelector("button")).not.toBeNull();
+  });
 });

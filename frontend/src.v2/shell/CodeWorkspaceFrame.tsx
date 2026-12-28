@@ -15,6 +15,7 @@ import { selectWorkbenchAppMode } from "./SidebarLeft";
 import { useI18n } from "../i18n";
 import { CodeSourceThemeContext, codeSourceThemeStyle } from "./codeSourceTheme";
 import { constrainCodeChatWidth, layoutNativeSourceSplit } from "./sourceWorkbenchGeometry";
+import "./CodeWorkspaceFrame.css";
 
 const noPanelToggle = () => {};
 
@@ -29,7 +30,7 @@ function parentZoomFactor(fallback: number): number {
 // WebContentsView sits above HTML z-index, including DialogService's body root.
 const rendererOverlays = '[role="menu"], [role="listbox"], [role="dialog"], .toast-container, .mc-browser-diagnostic-page, .mc-browser-zoom-banner, .mc-browser-download-peek, .mc-browser-cua-pip-popover';
 
-function useSourceWorkbenchOcclusion(split: RefObject<HTMLDivElement>) {
+function useSourceWorkbenchOcclusion(split: RefObject<HTMLDivElement>, chatOpen: boolean) {
   const [occluded, setOccluded] = useState(false);
   useLayoutEffect(() => {
     const surface = split.current?.querySelector<HTMLElement>('[data-source-workbench="vscode"]');
@@ -97,7 +98,7 @@ function useSourceWorkbenchOcclusion(split: RefObject<HTMLDivElement>) {
       document.removeEventListener("animationend", settle, true);
       document.removeEventListener("transitionend", settle, true);
     };
-  }, [split]);
+  }, [split, chatOpen]);
   return occluded;
 }
 
@@ -168,7 +169,16 @@ export function CodeWorkspaceFrame() {
     });
   }, [chatWidth, chatOpen, integrated, sourceMinimumWidth, sourceChrome?.height, card?.top, card?.bottom, cardScale, cardMinimumWidth]);
   useLayoutEffect(() => { layoutBounds(parentWindow.zoomFactor); }, [layoutBounds, parentWindow.zoomFactor]);
-  const occluded = useSourceWorkbenchOcclusion(split);
+  // Expose the live chat pane width so CodeWorkspaceFrame.css can keep global
+  // body-level toasts strictly inside the HTML chat pane instead of overlapping
+  // the native VS Code WebContentsView.
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    if (chatOpen) root.style.setProperty("--mc-code-chat-pane-width", `${chatWidth}px`);
+    else root.style.removeProperty("--mc-code-chat-pane-width");
+    return () => { root.style.removeProperty("--mc-code-chat-pane-width"); };
+  }, [chatOpen, chatWidth]);
+  const occluded = useSourceWorkbenchOcclusion(split, chatOpen);
   const appOverlayOpen = overlayOpen || spotlightOpen;
   const shellVisible = !headerMenuOpen && !appOverlayOpen;
   // An overlapping chat menu must keep its own consumer active while the

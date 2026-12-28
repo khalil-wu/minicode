@@ -1930,4 +1930,46 @@ describe("production Code entry", () => {
     });
     expect(aside.inert).toBe(false);
   });
+
+  it("tracks --mc-code-chat-pane-width for toast placement and avoids occluding when a toast stays inside the chat pane", () => {
+    const surfaceRect = { left: 0, top: 35, right: 942, bottom: 820, width: 942, height: 785, x: 0, y: 35, toJSON() {} } as DOMRect;
+    const toastInsideChatRect = { left: 954, top: 47, right: 1238, bottom: 83, width: 284, height: 36, x: 954, y: 47, toJSON() {} } as DOMRect;
+    const toastOverWorkbenchRect = { left: 450, top: 47, right: 750, bottom: 83, width: 300, height: 36, x: 450, y: 47, toJSON() {} } as DOMRect;
+
+    const toast = document.createElement("div");
+    toast.className = "toast-container";
+    document.body.appendChild(toast);
+
+    const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.matches('[data-source-workbench="vscode"]')) return surfaceRect;
+      if (this === toast) {
+        const aside = document.querySelector<HTMLElement>("#workbench-main-chat");
+        return aside && !aside.hidden ? toastInsideChatRect : toastOverWorkbenchRect;
+      }
+      return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0, toJSON() {} } as DOMRect;
+    });
+
+    try {
+      const { unmount } = render(<WorkbenchShell />);
+      expect(document.documentElement.style.getPropertyValue("--mc-code-chat-pane-width")).toMatch(/px$/);
+      // Toast sits inside the right-hand chat pane, so the native workbench stays visible.
+      expect(sourceProps).toHaveBeenLastCalledWith({ workspaceRoot: "/workspace/demo", visible: true });
+
+      // Closing the chat pane moves the toast back over the workbench and removes the CSS var.
+      fireEvent.click(screen.getByRole("button", { name: "关闭右侧栏" }));
+      expect(document.documentElement.style.getPropertyValue("--mc-code-chat-pane-width")).toBe("");
+      expect(sourceProps).toHaveBeenLastCalledWith({ workspaceRoot: "/workspace/demo", visible: false });
+
+      // Reopening restores the CSS var and un-occludes the workbench.
+      fireEvent.click(screen.getByRole("button", { name: "打开右侧栏" }));
+      expect(document.documentElement.style.getPropertyValue("--mc-code-chat-pane-width")).toMatch(/px$/);
+      expect(sourceProps).toHaveBeenLastCalledWith({ workspaceRoot: "/workspace/demo", visible: true });
+
+      unmount();
+      expect(document.documentElement.style.getPropertyValue("--mc-code-chat-pane-width")).toBe("");
+    } finally {
+      rectSpy.mockRestore();
+      toast.remove();
+    }
+  });
 });
