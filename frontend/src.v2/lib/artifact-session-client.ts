@@ -1281,6 +1281,24 @@ function makeImportError(message: string, code: "ERR_IMPORT_FAILED" | "ERR_IMPOR
   return err;
 }
 
+function checkDelimitedWidth(detectedCols: number, maxColsLimit = MAX_CSV_IMPORT_COLS): void {
+  if (detectedCols > maxColsLimit) {
+    throw makeImportError(
+      `Delimited file exceeds maximum supported column limit (${detectedCols} > ${maxColsLimit}).`,
+      "ERR_IMPORT_LIMIT_EXCEEDED",
+    );
+  }
+}
+
+function checkDelimitedCellCount(count: number, maxCellsLimit = MAX_CSV_IMPORT_CELLS): void {
+  if (count > maxCellsLimit) {
+    throw makeImportError(
+      `Delimited file exceeds maximum supported cell limit (${maxCellsLimit} cells).`,
+      "ERR_IMPORT_LIMIT_EXCEEDED",
+    );
+  }
+}
+
 export function buildInitialSpreadsheetFromCsv(
   csvText: string,
   sheetName = "Sheet1",
@@ -1305,12 +1323,7 @@ export function buildInitialSpreadsheetFromCsv(
     throw makeImportError(String(err), "ERR_IMPORT_FAILED");
   }
   const detectedCols = records.reduce((max, rec) => Math.max(max, rec.length), 0);
-  if (detectedCols > maxColsLimit) {
-    throw makeImportError(
-      `Delimited file exceeds maximum supported column limit (${detectedCols} > ${maxColsLimit}).`,
-      "ERR_IMPORT_LIMIT_EXCEEDED",
-    );
-  }
+  checkDelimitedWidth(detectedCols, maxColsLimit);
 
   const cells: Record<string, SpreadsheetCellRecord> = {};
   let importedCellCount = 0;
@@ -1320,12 +1333,7 @@ export function buildInitialSpreadsheetFromCsv(
       const raw = row[c];
       if (raw === "") continue;
       importedCellCount += 1;
-      if (importedCellCount > maxCellsLimit) {
-        throw makeImportError(
-          `Delimited file exceeds maximum supported cell limit (${maxCellsLimit} cells).`,
-          "ERR_IMPORT_LIMIT_EXCEEDED",
-        );
-      }
+      checkDelimitedCellCount(importedCellCount, maxCellsLimit);
       const canonical = `${columnIndexToLetters(c)}${r + 1}`;
       const trimmed = raw.trim();
       const isFormula = trimmed.startsWith("=");
@@ -1372,6 +1380,10 @@ export function exportSheetToCsv(sheet: SpreadsheetSheetRecord, delimiter: "," |
     width = Math.max(width, parsed.col + 1);
     if (layout) widths.set(parsed.row, Math.max(widths.get(parsed.row) ?? 0, parsed.col + 1));
   }
+  // A formula-preserving save must reopen in this editor. Value-only exports
+  // are independent downloads and do not acknowledge a saved revision.
+  if (preserveFormulas) checkDelimitedWidth(width);
+  let savedCellCount = 0;
   const rows: string[] = [layout?.bom ? "\uFEFF" : ""];
   for (let r = 0; r < height; r += 1) {
     const record = records[r];
@@ -1389,6 +1401,7 @@ export function exportSheetToCsv(sheet: SpreadsheetSheetRecord, delimiter: "," |
       const raw = preserveFormulas && cell?.formula
         ? record?.formulaSources?.get(c) ?? cell.formula
         : computedText ?? String(cell?.computed ?? cell?.value ?? "");
+      if (preserveFormulas && raw !== "") checkDelimitedCellCount(++savedCellCount);
       const needsQuote = record?.quoted?.has(c) || raw.includes(delimiter) || raw.includes('"') || raw.includes("\n") || raw.includes("\r");
       const escaped = needsQuote ? `"${raw.replace(/"/g, '""')}"` : raw;
       cols.push(escaped);
