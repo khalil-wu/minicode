@@ -3,8 +3,7 @@ import { ContextMenu } from "../components/ContextMenu";
 import { SourceNavigationButton } from "../components/SourceNavigationButton";
 import { Tip } from "../components/Tooltip";
 import { useSidebarModeMenu as useSidebarMenuTrigger } from "./SidebarModeMenu";
-import { FileViewOptionsIcon } from "../panels/FileViewModeButton";
-import { EraserBadge, RotateCounterclockwise } from "../lib/codex-source-icons";
+import { EraserBadge, RotateCounterclockwise, Sliders } from "../lib/codex-source-icons";
 import { readLS, writeLS } from "../stores/shared-helpers";
 
 /** Codex activity view display choices (priority section on; pinned and scheduled off). */
@@ -53,7 +52,7 @@ export function ActivityViewOptions({ options, onChange, onRefresh, hasReadPrior
   };
   return <div className="mc-sidebar-activity-actions">
     <SourceNavigationButton className="mc-sidebar-activity-options" aria-label={label} {...triggerProps}>
-      <FileViewOptionsIcon />
+      <Sliders aria-hidden="true" focusable="false" />
     </SourceNavigationButton>
     {menu && <ContextMenu id={menu.id} position={{ x: 0, y: 0 }} anchor={menu.anchor} align="start" ariaLabel={label}
       compactDropdown={menu.keyboard ? "keyboard" : "pointer"} focusFirst={menu.keyboard} className="mc-sidebar-section-menu mc-activity-options-menu"

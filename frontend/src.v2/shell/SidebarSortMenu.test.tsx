@@ -108,6 +108,9 @@ describe("SidebarSortMenu IME and Escape propagation", () => {
 
     const trigger = screen.getByRole("button", { name: expected });
     expect(trigger.getAttribute("aria-label")).toBe(expected);
+    const icon = trigger.querySelector('svg[data-source-icon="sliders-light-16"]');
+    expect(icon?.getAttribute("viewBox")).toBe("0 0 16 16");
+    expect(icon?.getAttribute("aria-hidden")).toBe("true");
     expect(trigger.getAttribute("aria-label")).not.toBe(obsolete);
     expect(trigger.getAttribute("title")).toBeNull();
     fireEvent.pointerEnter(trigger);

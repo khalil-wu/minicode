@@ -226,6 +226,21 @@ it.each([
   expect(document.activeElement).toBe(trigger);
 });
 
+it("starts an unbound draft in the selected section from its compact new chat button", async () => {
+  useAppStore.setState({ activeConversationDraftId: null, conversationDrafts: {}, homeConversationDraftIds: {} });
+  render(<ConversationsTab conversationId="direct" onSetConfirmDialog={vi.fn()} />);
+  const group = await screen.findByRole("region", { name: "Source section" });
+  const button = within(group).getByRole("button", { name: "在 Source section 中新建聊天" });
+  const icon = button.querySelector('[data-source-icon="square-and-pencil-light-16"]');
+  expect(icon?.getAttribute("width")).toBe("16");
+  expect(icon?.getAttribute("height")).toBe("16");
+  fireEvent.click(button);
+  const state = useAppStore.getState();
+  expect(state.conversationDrafts[state.activeConversationDraftId!]).toMatchObject({
+    bindWorkspace: false, workspaceRoot: "", sidebarSectionId: "source-section",
+  });
+});
+
 it("keeps right-click on the ellipsis anchored, including a second right-click", async () => {
   render(<ConversationsTab conversationId="direct" onSetConfirmDialog={vi.fn()} />);
   const group = await screen.findByRole("region", { name: "Source section" });

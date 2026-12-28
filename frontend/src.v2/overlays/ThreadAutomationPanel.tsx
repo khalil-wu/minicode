@@ -10,7 +10,7 @@ import { ContextMenu } from "../components/ContextMenu";
 import { Tip } from "../components/Tooltip";
 import { isImeComposingEvent, useFocusTrap } from "../hooks/useFocusTrap";
 import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
-import { ChevronDown, FolderOpen } from "../lib/icons";
+import { ChevronDown, FolderOpen, Sliders } from "../lib/icons";
 import { getDesktopPreferences, isDesktop, pickWorkspaceDirectory } from "../desktop/runtime";
 import { selectableModelsForProvider } from "../lib/provider-models";
 import { projectExecutionRoot, projectOwnsConversation, projectOwnsWorkspace } from "../lib/project-registry";
@@ -590,7 +590,7 @@ export function ThreadAutomationPanel({ editor, onClose, onDiscard, initialTempl
       <div className="automation-heading"><input className="automation-title" value={name} aria-label={tr("任务名称")} placeholder={tr("任务名称")}
         onChange={event => { setName(event.target.value); renameThreadAutomationEditor(editor.id, event.target.value); }} />
         {savedTask && <button type="button" className="mc-icon-button" aria-label={tr("定时任务操作")} title={tr("定时任务操作")} aria-haspopup="menu" aria-expanded={Boolean(actionMenu)}
-          disabled={Boolean(pending)} onClick={event => setActionMenu(event.currentTarget)}><span className="automation-source-icon" aria-hidden="true" style={{ maskImage: `url(${import.meta.env.BASE_URL}apps/sidebar-options.svg)` }} /></button>}
+          disabled={Boolean(pending)} onClick={event => setActionMenu(event.currentTarget)}><Sliders aria-hidden="true" /></button>}
       </div>
       <textarea className="automation-prompt" aria-label={tr("提示词")} placeholder={tr("要运行的提示词")} value={prompt} rows={3} onChange={event => setPrompt(event.target.value)} />
       <section className="automation-section"><div className="automation-section-heading"><h3>{tr("详情")}</h3>
