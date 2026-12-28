@@ -28,7 +28,7 @@ drafts, attachments, claimed/admitted identities and all valid assertions.
 AppServerExtendedHandlersMixin retains canonical RPC/shared-durable bridging.
 These different transport spellings do not make their shared services unused.
 
-The RPC test in backend/tests/test_app_server_thread_queue.py exercises
+The RPC test in backend/tests/app_server/test_app_server_thread_queue.py exercises
 all six methods through a bound session, including recovery and the resume
 requirement before starting queued input. It uses a local model fixture.
 Native interactions and matched pixels remain separate acceptance work.

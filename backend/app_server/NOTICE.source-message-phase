@@ -35,12 +35,12 @@ Codex source was read directly from the local source checkout at commit
 - codex-rs/core/src/session/mod.rs:3072-3117, app-server-protocol/src/protocol/
   event_mapping.rs:420-430 and v2/item.rs:1549-1577 place the nullable field
   on the completion notification only. The retry and cold restore fixtures
-  are in backend/tests/test_app_server_message_token_count.py.
+  are in backend/tests/app_server/test_app_server_message_token_count.py.
 
 This MiniCode bridge preserves the provider phase as public v2 item metadata and
 as the persisted message block's providerRaw.message_phase field; it does not
 claim that the Python implementation is a verbatim source transplant. The WS/SSE
-fixtures are in backend/tests/test_app_server_message_phase.py. The timeline is
-in backend/tests/test_app_server_reasoning_chronology.py. The Python bridge's
+fixtures are in backend/tests/app_server/test_app_server_message_phase.py. The timeline is
+in backend/tests/app_server/test_app_server_reasoning_chronology.py. The Python bridge's
 legacy scalar-history repair and adapter reconciliation when a terminal frame
 omits a completed message are MiniCode compatibility paths.
