@@ -2,17 +2,27 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+import re
 from typing import Any
 from uuid import UUID
 
 from backend.agent.agent_identity import AgentPath
-from backend.agent.execution_journal import ExecutionJournal, execution_journal_owner
+from backend.agent.execution_journal import ExecutionJournal, ExecutionJournalError, execution_journal_owner
 from backend.app_server.protocol import INVALID_REQUEST, JsonRpcError
 from backend.app_server.thread_items import history_mode
 from backend.conversations.models import CONVERSATION_ID_PATTERN, ConversationRecord, ConversationSummary
 from backend.conversations.repository import ConversationRepository
+
+
+@dataclass(kw_only=True)
+class SpawnedThreadView(ConversationRecord):
+    """In-memory view of a parent-owned journal. Never a repository row."""
+
+    agent_path: str
+    journal_path: Path
 
 
 def session_source_kind(row: Any) -> str:
@@ -60,7 +70,8 @@ def session_source(
         # codex-rs app-server/src/request_processors/thread_summary.rs:138-163.
         detail = {"thread_spawn": {
             "parent_thread_id": parent, "depth": len(seen) - 1,
-            "agent_path": None, "agent_nickname": agent_nickname, "agent_role": agent_role,
+            "agent_path": row.agent_path if isinstance(row, SpawnedThreadView) else None,
+            "agent_nickname": agent_nickname, "agent_role": agent_role,
         }}
     elif kind == "subAgentOther":
         detail = {"other": row.thread_source}
@@ -149,6 +160,67 @@ def _invalid_summary_params() -> JsonRpcError:
 
 def _is_materialized(path: Path) -> bool:
     return not path.parent.is_symlink() and not path.is_symlink() and path.is_file()
+
+
+def is_subagent_id(tid: str) -> bool:
+    # agent_tools.py::TaskTool allocates a separate identity from conversation IDs.
+    return re.fullmatch(r"subagent-[0-9a-f]{8}", tid) is not None
+
+
+def read_spawned_thread(repository: ConversationRepository, tid: str, *, include_turns: bool) -> SpawnedThreadView | None:
+    """Codex thread_processor.rs::thread_read can inspect a child before its parent loads."""
+    from backend.agent.runtime import SWARM_DIR, default_runtime_if_initialized
+    from backend.agent.runtime_records import _subagent_from_dict
+    from backend.agent.swarm_store import FileSwarmStore
+    from backend.services.subagent_service import build_subagent_transcript_messages
+
+    if not is_subagent_id(tid):
+        return None
+    runtime = default_runtime_if_initialized()
+    database = runtime.swarm_store_path if runtime else SWARM_DIR / "swarm.sqlite3"
+    stored = FileSwarmStore.read_subagent_with_parent(database, tid)
+    if stored is None:
+        return None
+    payload, parent_id = stored
+    child = _subagent_from_dict(payload)
+    if (child.resume_config.get("source_spawn_version") != "v2" or child.session_id != parent_id
+            or not CONVERSATION_ID_PATTERN.fullmatch(parent_id)):
+        return None
+    parent = repository.get_conversation_summary(parent_id)
+    if parent is None or parent.ephemeral or not _is_materialized(rollout_path(repository.store_instance_id(), parent_id)):
+        return None
+    path = _journal_root() / tid / "events.jsonl"
+    if not _is_materialized(path):
+        return None
+    try:
+        identity = AgentPath.parse(child.agent_path)
+    except ValueError:
+        return None
+    if len(identity.segments) != 2 or identity.segments[1] != child.resume_config.get("task_name"):
+        return None
+    messages = []
+    if include_turns:
+        try:
+            journal = ExecutionJournal(tid, base_dir=path.parent.parent, recover_on_open=False)
+            events = journal.read_events()
+        except ExecutionJournalError as exc:
+            raise JsonRpcError(INVALID_REQUEST, f"failed to read thread: {tid}") from exc
+        # thread/read shows the child's assistant/tool items. Delegation messages
+        # are model input from the parent, never direct user submissions.
+        messages = [message for message in build_subagent_transcript_messages(
+            {"events": [event.to_dict() for event in events]}
+        ) if message["role"] != "user"]
+    updated = child.completed_at or child.last_progress_at or child.started_at
+    return SpawnedThreadView(
+        id=tid, title="", thread_source="subagent_thread_spawn", parent_conversation_id=parent_id,
+        agent_path=identity.logical_name, journal_path=path, agent_nickname=child.nickname,
+        agent_role=child.resume_config.get("source_role_name") or "", transcript=messages,
+        created_at=datetime.fromtimestamp(child.started_at / 1000, timezone.utc).isoformat(),
+        updated_at=datetime.fromtimestamp(updated / 1000, timezone.utc).isoformat(),
+        workspace_root=child.workspace_root or parent.execution_cwd or parent.workspace_root,
+        model_selection={"provider": child.provider, "model": child.model, "reasoning_effort": child.reasoning_effort},
+        permission_mode=child.permission_mode, context_snapshot={"multi_agent_version": "v2"},
+    )
 
 
 def _lookup_rollout_row_by_path(repository: ConversationRepository, raw_path: str) -> tuple[ConversationSummary, Path] | None:

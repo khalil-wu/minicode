@@ -795,6 +795,29 @@ class FileSwarmStore:
         payload = json.loads(row["payload_json"])
         return payload if isinstance(payload, dict) else None
 
+    @staticmethod
+    def read_subagent_with_parent(path: Path, subagent_id: str) -> tuple[dict[str, Any], str] | None:
+        """Read a direct child and its parent run's conversation in one snapshot.
+
+        A cold inspector must neither migrate the store nor claim a worker lease.
+        Never substitute the root conversation for a missing intermediate parent.
+        """
+        if path.is_symlink() or not path.is_file():
+            return None
+        with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True)) as connection:
+            row = connection.execute(
+                """SELECT child.payload_json, parent.run_id, parent.conversation_id
+                   FROM subagent_runs AS child JOIN agent_runs AS parent
+                     ON parent.run_id = child.parent_run_id
+                   WHERE child.subagent_id = ?""", (subagent_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        payload = json.loads(row[0])
+        if not isinstance(payload, dict) or payload.get("subagent_id") != subagent_id or payload.get("parent_run_id") != row[1]:
+            return None
+        return payload, row[2]
+
     def upsert_subagent_result(
         self,
         payload: dict[str, Any],
