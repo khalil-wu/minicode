@@ -527,7 +527,7 @@ def test_inspection_refuses_v2_runtime_without_identity_or_setup(tmp_path, monke
 
 
 def test_prepare_status_does_not_claim_legacy_runtime_ready(tmp_path, monkeypatch):
-    spec = importlib.util.spec_from_file_location("native_prepare", Path(__file__).resolve().parents[2] / "scripts/prepare_windows_native_sandbox.py")
+    spec = importlib.util.spec_from_file_location("native_prepare", Path(__file__).resolve().parents[2] / "scripts/platform/prepare_windows_native_sandbox.py")
     prepare = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(prepare)
     home = tmp_path / "home"
@@ -541,7 +541,7 @@ def test_prepare_status_does_not_claim_legacy_runtime_ready(tmp_path, monkeypatc
 
 
 def test_prepare_grants_only_exact_queried_owner_group(tmp_path, monkeypatch):
-    spec = importlib.util.spec_from_file_location("native_prepare_group", Path(__file__).resolve().parents[2] / "scripts/prepare_windows_native_sandbox.py")
+    spec = importlib.util.spec_from_file_location("native_prepare_group", Path(__file__).resolve().parents[2] / "scripts/platform/prepare_windows_native_sandbox.py")
     prepare = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(prepare)
     home = tmp_path / "home"

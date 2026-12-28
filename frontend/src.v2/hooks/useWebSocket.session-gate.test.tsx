@@ -3,7 +3,7 @@
  * Session gate: replay a captured real-backend WebSocket session through the
  * renderer's transport hook and assert the end state.
  *
- * The fixture is produced by scripts/capture_session_gate.py against a live
+ * The fixture is produced by scripts/audit/capture_session_gate.py against a live
  * backend and model. It covers, on one session id:
  *
  *   connection 0  launch -> conversation.create (workspace bound)

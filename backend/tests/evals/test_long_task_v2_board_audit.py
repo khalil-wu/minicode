@@ -11,7 +11,7 @@ import pytest
 
 from backend.config import AppConfig, LLMSettings
 from backend.llm import openai_adapter
-from scripts.audit_long_task_session import (
+from scripts.audit.audit_long_task_session import (
     configure_v2_board_audit, namespace_preflight, provider_identity, v2_board_evidence, v2_board_tool_schemas,
 )
 from backend.tools.toolsets import SOURCE_V2_COORDINATION_TOOLS, SOURCE_MESSAGE_BOARD_TOOLS
@@ -306,7 +306,7 @@ def test_v2_board_without_child_probe_binds_the_initial_transcript_and_latest_po
 
 @pytest.mark.parametrize("explicit_namespace", [None, "agents"])
 def test_cli_preserves_default_or_explicit_namespace_without_loading_real_config(tmp_path, monkeypatch, explicit_namespace):
-    from scripts import audit_long_task_session as audit
+    from scripts.audit import audit_long_task_session as audit
     config = AppConfig(llm=LLMSettings(api_key="fixture-only", model="fixture-model", wire_api="responses"))
     received = []
     async def preflight(settings, probe_root, tool_namespace):

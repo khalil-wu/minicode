@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from scripts.audit_long_task_session import (
+from scripts.audit.audit_long_task_session import (
     CHILD_PROBE, Client, observed_turn_outcomes, successful_file_reads,
     validate_live_roundtrip_reply, validate_queued_batch_reply,
 )
@@ -61,7 +61,7 @@ def test_failure_receipt_keeps_actual_terminal_and_attempts_without_borrowing_an
 
 
 def test_source_snapshot_includes_actual_runtime_resources_and_excludes_python_cache(tmp_path, monkeypatch):
-    import scripts.audit_long_task_session as audit
+    import scripts.audit.audit_long_task_session as audit
     # Only test folders inside the repository are excluded from its snapshot.
     checkout = tmp_path / "tests" / "checkout"
     runtime = checkout / "backend"

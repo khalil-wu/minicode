@@ -52,7 +52,7 @@ python scripts/check-repository.py
 Windows 上的 Python 用例列在 `.github/windows-harness.txt`，每行一个文件。移动测试时，同步更新这份清单或 `desktop/package.json` 中的测试命令。可在本地复验。
 
 ```sh
-python scripts/check-ci-test-paths.py
+python scripts/checks/check-ci-test-paths.py
 python -m pytest "@.github/windows-harness.txt" --collect-only -q
 ```
 

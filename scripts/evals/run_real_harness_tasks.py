@@ -14,7 +14,7 @@ import sys
 import time
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 CASES = ROOT / "backend/evals/cases"
 
 
@@ -62,7 +62,7 @@ def run_case(case: str, output: Path, window: int) -> dict:
     # Exercise the same sandbox before the first provider request.
     with (evidence / "sandbox-preflight.log").open("w", encoding="utf-8") as log:
         preflight = subprocess.run(
-            [sys.executable, str(ROOT / "scripts/check_execution_boundary.py"),
+            [sys.executable, str(ROOT / "scripts/checks/check_execution_boundary.py"),
              "--out", str(evidence / "sandbox-preflight")],
             cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT,
         )

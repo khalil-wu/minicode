@@ -21,12 +21,12 @@ jobs:
       - name: Check package versions
         run: python3 scripts/version_sync.py --check
       - name: Check test paths before installing dependencies
-        run: python3 scripts/check-ci-test-paths.py
+        run: python3 scripts/checks/check-ci-test-paths.py
       - name: Check agent kernel boundaries
-        run: python3 scripts/check-agent-kernel-boundaries.py
+        run: python3 scripts/checks/check-agent-kernel-boundaries.py
       - name: Check protocol sync
-        run: python3 scripts/check-protocol-sync.py
+        run: python3 scripts/checks/check-protocol-sync.py
       - name: Check duplicate tools
-        run: python3 scripts/check-no-duplicate-tools.py
+        run: python3 scripts/checks/check-no-duplicate-tools.py
       - name: Report large modules
-        run: python3 scripts/check-large-files.py
+        run: python3 scripts/checks/check-large-files.py

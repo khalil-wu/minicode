@@ -8,14 +8,17 @@ from pathlib import Path
 import shlex
 import subprocess
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_paths() -> dict[str, list[str]]:
     windows = ".github/windows-harness.txt"
     suites = {windows: (ROOT / windows).read_text(encoding="utf-8").splitlines()}
     desktop = json.loads((ROOT / "desktop/package.json").read_bytes())["scripts"]
-    for name in ("test:unit", "test:e2e", "test:packaged", "test:source-access-inputs:native"):
+    for name in (
+        "test:unit", "test:e2e", "test:packaged",
+        "test:source-access-inputs", "test:source-access-inputs:native",
+    ):
         suites[f"desktop/package.json {name}"] = [
             f"desktop/{arg}" for arg in shlex.split(desktop[name]) if arg.endswith(".test.js")
         ]

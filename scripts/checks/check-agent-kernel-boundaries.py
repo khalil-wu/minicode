@@ -11,7 +11,7 @@ import ast
 from pathlib import Path
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 LOOP = ROOT / "backend" / "agent" / "loop.py"
 TOOL_RUNNER = ROOT / "backend" / "agent" / "tool_batch_runner.py"
 RECOVERY = ROOT / "backend" / "agent" / "recovery_controller.py"

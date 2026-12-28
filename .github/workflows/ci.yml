@@ -42,7 +42,7 @@ jobs:
           test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.31"
       - uses: actions/checkout@v4
       - name: Install the verified portable Python
-        run: bash scripts/prepare-ci-linux-python.sh
+        run: bash scripts/platform/prepare-ci-linux-python.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.95.0"
@@ -60,7 +60,7 @@ jobs:
           --output-directory backend/permissions/resources/execpolicy/x86_64-unknown-linux-gnu
       - name: Verify the actual ELF ABI and Source identity
         run: |
-          python3 scripts/verify-linux-native-runtime.py \
+          python3 scripts/platform/verify-linux-native-runtime.py \
           --runtime-directory backend/permissions/resources/execpolicy/x86_64-unknown-linux-gnu \
           --report-directory "$RUNNER_TEMP/execpolicy-abi"
       - uses: actions/upload-artifact@v4
@@ -99,7 +99,7 @@ jobs:
           path: .tmp/codex-src
           persist-credentials: false
       - name: Install the verified portable Python
-        run: bash scripts/prepare-ci-linux-python.sh
+        run: bash scripts/platform/prepare-ci-linux-python.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.95.0"
@@ -120,7 +120,7 @@ jobs:
           --output-directory backend/network/resources/x86_64-unknown-linux-gnu
       - name: Verify the actual ELF ABI and Source identity
         run: |
-          python3 scripts/verify-linux-native-runtime.py \
+          python3 scripts/platform/verify-linux-native-runtime.py \
           --runtime-directory backend/network/resources/x86_64-unknown-linux-gnu \
           --report-directory "$RUNNER_TEMP/network-abi"
       - uses: actions/upload-artifact@v4
@@ -159,7 +159,7 @@ jobs:
           path: .tmp/codex-src
           persist-credentials: false
       - name: Install verified portable Python
-        run: bash scripts/prepare-ci-linux-python.sh
+        run: bash scripts/platform/prepare-ci-linux-python.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.95.0"
@@ -182,7 +182,7 @@ jobs:
           --output-directory backend/permissions/resources/execpolicy/aarch64-unknown-linux-gnu
       - name: Verify arm64 execpolicy ELF ABI
         run: >-
-          python3 scripts/verify-linux-native-runtime.py
+          python3 scripts/platform/verify-linux-native-runtime.py
           --runtime-directory backend/permissions/resources/execpolicy/aarch64-unknown-linux-gnu
           --report-directory "$RUNNER_TEMP/execpolicy-arm64-abi"
           --target aarch64-unknown-linux-gnu
@@ -195,7 +195,7 @@ jobs:
           --output-directory backend/network/resources/aarch64-unknown-linux-gnu
       - name: Verify arm64 network ELF ABI
         run: >-
-          python3 scripts/verify-linux-native-runtime.py
+          python3 scripts/platform/verify-linux-native-runtime.py
           --runtime-directory backend/network/resources/aarch64-unknown-linux-gnu
           --report-directory "$RUNNER_TEMP/network-arm64-abi"
           --target aarch64-unknown-linux-gnu
@@ -299,7 +299,7 @@ jobs:
           test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.31"
       - uses: actions/checkout@v4
       - name: Install the verified portable Python
-        run: bash scripts/prepare-ci-linux-python.sh
+        run: bash scripts/platform/prepare-ci-linux-python.sh
       - uses: actions/download-artifact@v4
         with:
           name: native-execpolicy-linux-x64
@@ -328,7 +328,7 @@ jobs:
           unset PYTHONPATH PYTHONHOME CARGO_HOME RUSTUP_HOME
           export PATH="$RUNNER_TEMP/linux-wheel-venv/bin:/usr/bin:/bin"
           cd "$RUNNER_TEMP"
-          "$RUNNER_TEMP/linux-wheel-venv/bin/python" -I "$GITHUB_WORKSPACE/scripts/verify-linux-wheel.py" \
+          "$RUNNER_TEMP/linux-wheel-venv/bin/python" -I "$GITHUB_WORKSPACE/scripts/platform/verify-linux-wheel.py" \
             --wheel-directory "$RUNNER_TEMP/linux-wheel" --report-directory "$RUNNER_TEMP/linux-wheel-evidence" 2>&1 | tee "$RUNNER_TEMP/linux-wheel-evidence/cold-check.log"
       - uses: actions/upload-artifact@v4
         with:
@@ -381,7 +381,7 @@ jobs:
       - name: Install native execution, search and editor dependencies
         run: sudo apt-get update && sudo apt-get install -y git build-essential ripgrep clangd bubblewrap
       - name: Verify Linux sandbox namespaces
-        run: bash scripts/prepare-ci-linux-sandbox.sh
+        run: bash scripts/platform/prepare-ci-linux-sandbox.sh
       - name: Install bundled editor language services
         run: npm ci --prefix desktop/language-services --omit=dev --no-audit --no-fund
       - name: Install backend
@@ -504,7 +504,7 @@ jobs:
       - name: Install native execution and language dependencies
         run: sudo apt-get update && sudo apt-get install -y git build-essential ripgrep clangd bubblewrap
       - name: Verify Linux sandbox namespaces
-        run: bash ../scripts/prepare-ci-linux-sandbox.sh
+        run: bash ../scripts/platform/prepare-ci-linux-sandbox.sh
       - name: Install backend for the real FastAPI and native ownership test
         working-directory: ${{ github.workspace }}
         run: python -m pip install -e ".[dev]"

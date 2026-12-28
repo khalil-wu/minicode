@@ -11,7 +11,7 @@ import subprocess
 import sys
 
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SOURCE_COMMIT = "970111f6cb62cc02fe36a82ea7d71b37a2889c97"
 DEFAULT_EXECPOLICY_STARLARK = "0.14.2"
 

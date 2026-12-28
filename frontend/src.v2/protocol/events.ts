@@ -13,7 +13,7 @@
  *   - workspace-types.ts   — workspace, environment, git, file watcher
  *   - common-types.ts      — session, control plane, skills, MCP, scheduler
  *
- * Run `python scripts/check-protocol-sync.py` to verify the two stay aligned.
+ * Run `python scripts/checks/check-protocol-sync.py` to verify the two stay aligned.
  */
 
 // ──────────────────────────────────────────────────────────────────
@@ -1478,5 +1478,5 @@ export const CLIENT_COMMAND_TYPES: ReadonlySet<ClientCommandType> = new Set<Clie
 
 // SERVER_EVENT_TYPES / CLIENT_COMMAND_TYPES have no runtime callers in this
 // file: the sets are consumed by protocol/server-event-validation.ts and are
-// parsed by scripts/check-protocol-sync.py to detect backend/frontend drift.
+// parsed by scripts/checks/check-protocol-sync.py to detect backend/frontend drift.
 // Do not delete them because grep shows no in-app call site.

@@ -11,7 +11,7 @@ import sys
 import psutil
 import pytest
 
-from scripts.audit_long_task_session import (
+from scripts.audit.audit_long_task_session import (
     CHILD_PROBE, VERIFIER, ProbeProcessAudit, original_probe_handle_evidence, successful_file_reads,
 )
 
@@ -30,7 +30,7 @@ def reconcile(rows):
 
 def test_auditor_import_does_not_bind_config_before_the_cli_selects_its_state_root():
     result = subprocess.run([sys.executable, "-X", "utf8", "-c",
-        "import sys; import scripts.audit_long_task_session; assert 'backend.config' not in sys.modules"],
+        "import sys; import scripts.audit.audit_long_task_session; assert 'backend.config' not in sys.modules"],
         cwd=Path(__file__).resolve().parents[3], capture_output=True, text=True, encoding="utf-8")
     assert result.returncode == 0, result.stderr
 

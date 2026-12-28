@@ -11,7 +11,7 @@ import re
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 PY = ROOT / "backend" / "ws" / "events.py"
 TS = ROOT / "frontend" / "src.v2" / "protocol" / "events.ts"
 COMMAND_HANDLERS = ROOT / "backend" / "ws" / "command_handlers.py"

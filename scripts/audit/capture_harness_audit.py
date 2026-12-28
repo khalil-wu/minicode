@@ -21,7 +21,7 @@ import httpx
 import websockets
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 LONG_ANSWER = "AUDIT_BEGIN\n" + "完整长回复 abcdefghijklmnopqrstuvwxyz\n" * 800 + "AUDIT_END"
 
 

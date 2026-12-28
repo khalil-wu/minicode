@@ -36,7 +36,7 @@ def main() -> None:
     backend_root = Path(backend.__file__).resolve().parent
     assert backend_root == installed / "backend", backend_root
     assert PUBLIC_ASSET_ROOT == backend_root / "public", PUBLIC_ASSET_ROOT
-    assert not Path.cwd().is_relative_to(Path(__file__).resolve().parents[1]), "Cold cwd must be outside the checkout"
+    assert not Path.cwd().is_relative_to(Path(__file__).resolve().parents[2]), "Cold cwd must be outside the checkout"
     with zipfile.ZipFile(wheel) as package:
         names = set(package.namelist())
         record, = (name for name in names if name.endswith(".dist-info/RECORD"))

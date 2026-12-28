@@ -883,7 +883,7 @@ const AGENT_PROGRESS_STATUS_SET = new Set<string>(AGENT_PROGRESS_STATUSES);
 const AGENT_PROGRESS_PHASE_SET = new Set<string>(AGENT_PROGRESS_PHASES);
 const AGENT_PROGRESS_PROVIDER_STATE_SET = new Set<string>(AGENT_PROGRESS_PROVIDER_STATES);
 // Mirrors of the backend's authoritative value sets in backend/agent/message.py.
-// scripts/check-protocol-sync.py keeps each pair identical.
+// scripts/checks/check-protocol-sync.py keeps each pair identical.
 const AGENT_MESSAGE_COMPLETION_STATUSES = new Set([
   "completed",
   "partial",

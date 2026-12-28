@@ -118,7 +118,7 @@ def test_anchored_patch_is_idempotent_and_refuses_changed_contract(patched):
 
 
 def test_prepare_uses_queried_group_and_build_never_provisions():
-    prepare = (ROOT / "scripts/prepare_windows_native_sandbox.py").read_text(encoding="utf-8")
+    prepare = (ROOT / "scripts/platform/prepare_windows_native_sandbox.py").read_text(encoding="utf-8")
     build = (ROOT / "desktop/scripts/prepare-windows-sandbox-runtime.ps1").read_text(encoding="utf-8")
     assert "_identity(home, runtime)['group']" in prepare
     assert '"MiniCodeSandboxUsers:(OI)(CI)(RX)"' not in prepare

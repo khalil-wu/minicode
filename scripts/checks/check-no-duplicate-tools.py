@@ -14,7 +14,7 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 TOOLS_DIR = ROOT / "backend" / "tools"
 
 # Match class-level tool name assignments:  name = "tool_name"
