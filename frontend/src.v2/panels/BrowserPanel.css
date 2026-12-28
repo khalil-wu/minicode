@@ -630,13 +630,10 @@
 }
 html[data-reduced-motion="true"] .mc-browser-spin,
 html[data-reduced-motion="true"] .mc-browser-find { animation: none; }
-.mc-browser-viewport-controls, .mc-browser-diagnostic-filters { display: flex; align-items: center; gap: 8px; color: var(--text-secondary); font-size: var(--text-xs); }
-.mc-browser-viewport-controls, .mc-browser-diagnostic-filters { border-bottom: 1px solid var(--border-subtle); }
-.mc-browser-diagnostic-filters { padding: 8px 12px; }
-.mc-browser-viewport-controls small { flex: 1; color: var(--text-muted); }
+.mc-browser-diagnostic-filters { display: flex; align-items: center; gap: 8px; color: var(--text-secondary); font-size: var(--text-xs); border-bottom: 1px solid var(--border-subtle); padding: 8px 12px; }
 .mc-browser-diagnostic-filters input, .mc-browser-diagnostic-filters .mc-select-trigger { border: 1px solid var(--border-subtle); border-radius: 5px; padding: 4px 6px; background: var(--surface-base); color: var(--text-primary); }
 .mc-browser-diagnostic-filters input { flex: 1; min-width: 0; }
-.mc-browser-selected-target button, .mc-browser-viewport-controls button { border: 0; background: transparent; color: var(--text-secondary); cursor: pointer; }
+.mc-browser-selected-target button { border: 0; background: transparent; color: var(--text-secondary); cursor: pointer; }
 .mc-browser-diagnostic-detail { max-width: 100%; }
 .mc-browser-diagnostic-detail summary { cursor: pointer; color: var(--text-muted); }
 .mc-browser-diagnostic-detail pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 10px; border-radius: 5px; background: var(--surface-soft); }
@@ -748,23 +745,26 @@ html[data-reduced-motion="true"] .mc-browser-find { animation: none; }
 .mc-browser-site-permissions > label { padding: 8px 2px; }
 .mc-browser-site-permissions > label > span { flex-basis: auto; }
 .mc-browser-site-permissions > label > .mc-select-menu { width: 200px; max-width: 100%; }
-.mc-browser-viewport-controls { container: browser-device-toolbar / inline-size; gap: 6px; padding: 6px 8px; }
-.mc-browser-device-dimensions-label { flex-shrink: 1; max-width: 112px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--text-sm); font-weight: var(--fw-medium); }
-.mc-browser-viewport-controls > select { flex-shrink: 0; height: 28px; padding: 0 4px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--text-secondary); color-scheme: light; font: inherit; font-size: var(--text-sm); font-weight: var(--fw-medium); outline: none; }
-.mc-browser-viewport-controls > select:hover, .mc-browser-viewport-controls > select:focus, .mc-browser-viewport-controls > button:hover { background: var(--surface-hover); }
+/* webview 175306 JpIy/k uses panel bounds for both breakpoints, before the 8px horizontal padding. */
+.mc-browser-viewport-controls { display: flex; align-items: center; min-width: 0; gap: 4px; padding: 6px 8px; border-bottom: 1px solid var(--border-subtle); font-size: var(--text-sm); line-height: calc(1.25 / .875); color: var(--codex-text-foreground-tertiary); }
+.mc-browser-device-dimensions-label { flex-shrink: 1; min-width: 0; max-width: 112px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--text-sm); font-weight: var(--fw-medium); }
+.mc-browser-viewport-controls > select { flex-shrink: 0; height: 28px; padding: 0 4px; border: 1px solid transparent; border-radius: var(--radius-md); background: transparent; color: inherit; color-scheme: light; cursor: pointer; font: inherit; font-size: var(--text-sm); font-weight: var(--fw-medium); outline: none; }
+.mc-browser-viewport-controls > select:hover, .mc-browser-viewport-controls > select:focus, .mc-browser-viewport-controls > button:is(:hover, :focus) { background: var(--codex-background-secondary-ghost-hover); }
+.mc-browser-viewport-controls > button:is(:hover, :focus) { color: var(--color-text); }
+.mc-browser-viewport-controls option { background: Canvas; color: CanvasText; }
 .mc-browser-viewport-controls > .mc-browser-device-preset { flex-shrink: 1; min-width: 100px; max-width: 176px; text-overflow: ellipsis; }
 .mc-browser-device-dimensions { display: flex; flex-shrink: 0; align-items: center; gap: 4px; }
-.mc-browser-device-dimensions > input { width: 72px; height: 24px; padding: 0 8px; border: 1px solid transparent; border-radius: 8px; background: var(--surface-soft); color: var(--text-primary); font: inherit; font-size: var(--text-sm); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; text-align: center; outline: none; }
-.mc-browser-device-dimensions > input:hover { background: var(--surface-hover); }
-.mc-browser-device-dimensions > input:focus { border-color: var(--border-focus); background: var(--surface-panel); }
-.mc-browser-viewport-controls > button { display: grid; flex-shrink: 0; place-items: center; width: 28px; height: 28px; padding: 4px; border-radius: 6px; }
+.mc-browser-device-dimensions > input { width: 72px; height: 24px; padding: 0 8px; border: 1px solid transparent; border-radius: var(--radius-lg); background: var(--surface-selected); color: var(--color-text); font: inherit; font-size: var(--text-sm); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; text-align: center; outline: none; }
+.mc-browser-device-dimensions > input:hover { background: var(--codex-background-secondary-ghost-hover); }
+.mc-browser-device-dimensions > input:focus { border-color: var(--border-focus); background: var(--codex-surface-secondary); }
+.mc-browser-viewport-controls > button { display: grid; background: transparent; color: inherit; border: 0; cursor: pointer; flex-shrink: 0; place-items: center; width: 28px; height: 28px; padding: 4px; border-radius: var(--radius-md); }
 .mc-browser-viewport-controls > select:focus-visible, .mc-browser-viewport-controls > button:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 0; }
-.mc-browser-viewport-controls > .mc-browser-device-exit { margin-left: auto; }
-@container browser-device-toolbar (width < 600px) {
+.mc-browser-viewport-controls > .mc-browser-device-exit { margin-inline-start: auto; }
+@container mc-browser-panel (width < 600px) {
   .mc-browser-viewport-controls > .mc-browser-device-zoom { display: none; }
   .mc-browser-viewport-controls > .mc-browser-device-preset { width: 100px; max-width: 100px; }
 }
-@container browser-device-toolbar (width < 460px) {
+@container mc-browser-panel (width < 460px) {
   .mc-browser-device-dimensions-label { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 }
 
