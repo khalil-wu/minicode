@@ -34,6 +34,15 @@ Development runtimes retain their measured fallback geometry. The fallback
 header and gaps remain visible during loading. A covering renderer menu still
 reports zero presentation area while preserving the initial source viewport.
 
+The right pane's Sash uses the original MIT style sheet from
+src/vs/workbench/contrib/modernUI/browser/media/sashHandles.css. The scoped
+idle and hover rules in NativeVSCodeWorkbench.css follow the same revision's
+src/vs/workbench/browser/media/style.css and
+src/vs/workbench/contrib/modernUI/browser/media/roundedCorners.css.
+The existing source chrome stream carries the resolved SashSettingsController
+sizes, SashGrippersController idle attribute, motion and density classes,
+sash.hoverBorder and modernSash.gripForeground from the live workbench.
+
 The right pane is the existing MiniCode ChatPane, useAppStore and
 OrdinaryVisualizationProvider, with the same selected conversation, draft,
 execution state and WebSocket consumers. It remains mounted when folded and

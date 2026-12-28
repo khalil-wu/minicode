@@ -1,4 +1,6 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { type CSSProperties, useLayoutEffect, useRef, useState } from "react";
+import type { VSCodeWorkbenchChrome } from "../desktop/runtime";
+import "../../../vendor/vscode/out/vs/workbench/contrib/modernUI/browser/media/sashHandles.css";
 
 type SashEvent = { startX: number; currentX: number };
 type Disposable = { dispose(): void };
@@ -13,9 +15,11 @@ type SourceSash = Disposable & {
 /** The original pinned source Sash owns pointer, hover and reset behavior.
  * This adapter only converts its change event to the outer chat pane width.
  * See NOTICE.source-vscode-workbench. */
-export function NativeVSCodeWorkbenchSash({ width, onResize, onReset }: {
+export function NativeVSCodeWorkbenchSash({ width, onResize, onReset, appearance }: {
+  appearance?: VSCodeWorkbenchChrome["sash"];
   width: number; onResize: (width: number) => void; onReset: () => void;
 }) {
+  const size = appearance?.size ?? 4;
   const container = useRef<HTMLDivElement>(null);
   const [loadError, setLoadError] = useState<Error | null>(null);
   const current = useRef({ width, onResize, onReset });
@@ -40,10 +44,11 @@ export function NativeVSCodeWorkbenchSash({ width, onResize, onReset }: {
     void import("../../../vendor/vscode/out/vs/base/browser/ui/sash/sash.js").then(module => {
       if (disposed) return;
       const source: SourceSash = new module.Sash(element, {
-        getVerticalSashLeft: () => 2,
+        // Keep the original hit area centered without changing the split width.
+        getVerticalSashLeft: () => element.clientWidth / 2,
         getVerticalSashTop: () => 0,
         getVerticalSashHeight: () => element.clientHeight,
-      }, { orientation: 0, size: 4 });
+      }, { orientation: 0, size });
       sash = source;
       let startWidth = current.current.width;
       subscriptions.push(source.onDidStart(() => { startWidth = current.current.width; }));
@@ -60,7 +65,11 @@ export function NativeVSCodeWorkbenchSash({ width, onResize, onReset }: {
       subscriptions.forEach(subscription => subscription.dispose());
       sash?.dispose();
     };
-  }, []);
+  }, [size]);
   if (loadError) throw loadError;
-  return <div ref={container} className="mc-native-vscode-chat-sash" aria-hidden="true" />;
+  const classes = ["mc-native-vscode-chat-sash", appearance?.modern && "modern-ui",
+    appearance?.compact && "modern-ui-compact", appearance?.motion && "monaco-enable-motion"];
+  return <div ref={container} className={classes.filter(Boolean).join(" ")} aria-hidden="true"
+    data-sash-grippers-hidden={appearance?.hidden || undefined}
+    style={appearance && { "--vscode-sash-hover-size": `${appearance.hoverSize}px` } as CSSProperties} />;
 }

@@ -93,7 +93,17 @@
     text-overflow: ellipsis;
   }
 }
-.mc-native-vscode-chat-sash { position: relative; flex: 0 0 4px; width: 4px; min-height: 0; --vscode-sash-hoverBorder: var(--focus-ring, #007fd4); }
+.mc-native-vscode-frame { --vscode-sash-hoverBorder: var(--focus-ring, #007fd4); }
+.mc-native-vscode-chat-sash { position: relative; flex: 0 0 4px; width: 4px; min-height: 0; }
+/* Microsoft, MIT. Scope style.css and roundedCorners.css to the original Sash.
+ * The rest of the grip styling comes directly from sashHandles.css. */
+.mc-native-vscode-chat-sash[data-sash-grippers-hidden] .monaco-sash {
+  --sash-grip-opacity: 0;
+  --sash-grip-transition-duration: 0.3s;
+}
+.mc-native-vscode-chat-sash.modern-ui .monaco-sash::before {
+  border-radius: calc(var(--vscode-sash-hover-size) / 2);
+}
 .mc-native-vscode-status { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 12px; padding: 24px; box-sizing: border-box; color: var(--text-primary); }
 .mc-native-vscode-status p { margin: 0; }
 
