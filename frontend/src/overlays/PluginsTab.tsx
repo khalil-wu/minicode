@@ -40,7 +40,7 @@ import {
   pluginAssetResourceUrlWithToken,
 } from "../protocol/api";
 import { sendClientCommand } from "../protocol/ws-outbox";
-import { fetchJsonWithStartupRetry, formatSettingsLoadError } from "./settingsLoad";
+import { fetchJsonWithStartupRetry, formatSettingsLoadError } from "./settings-load";
 import "../styles/shared-controls.css";
 import "./PluginsTab.css";
 import { consumePendingPluginDeepLink, openSettings, type PluginDeepLinkIntent } from "../lib/settings-navigation";
@@ -48,7 +48,7 @@ import { openPluginEditor } from "../lib/plugin-editor-navigation";
 import { desktop, isDesktop, pickDirectory, runtime } from "../desktop/runtime";
 import { currentSettingsHost } from "../protocol/settings-host";
 import { useSettingsHost } from "../hooks/useSettingsHost";
-import { RemoteHostMismatchCard } from "./settingsShared";
+import { RemoteHostMismatchCard } from "./settings-shared";
 import { normalizeWorkspaceRoot, workspaceRootsEqual } from "../lib/workspace-path";
 import { PluginMarketplaceDialog, type MarketplaceAddParams } from "./PluginMarketplaceDialog";
 import { MarketplaceRemoveDialog, MarketplaceSettings, marketplaceName } from "./MarketplaceSettings";

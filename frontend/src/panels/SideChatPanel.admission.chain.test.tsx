@@ -6,14 +6,14 @@ import { SideChatPanel } from "./SideChatPanel";
 import { useAppStore, waitComposerDraftRecovery } from "../stores";
 import { emptyComposerDraft, flushComposerDrafts, loadComposerDrafts, resetComposerDraftStorageForTests } from "../stores/composer-drafts";
 import { registerWebSocketSender, resetPendingCommandResultsForTests } from "../protocol/ws-outbox";
-import { resetPendingUserMessagesForTests } from "../chat/sendChatMessage";
-import { readLocalUserMessageFormat } from "../chat/localUserMessageFormats";
-import { hydrateMessages } from "../chat/transcriptHydration";
+import { resetPendingUserMessagesForTests } from "../chat/send-chat-message";
+import { readLocalUserMessageFormat } from "../chat/local-user-message-formats";
+import { hydrateMessages } from "../chat/transcript-hydration";
 import { UserMessageCell } from "../chat/cells/UserMessageCell";
 import { currentSettingsHost } from "../protocol/settings-host";
-import { handleCommandResultEvent } from "../chat/commandResultEvents";
-import { handleRuntimeEvent } from "../chat/runtimeEvents";
-import { applyUserMessageQueueUpdate, handleSessionEvent } from "../chat/sessionEvents";
+import { handleCommandResultEvent } from "../chat/command-result-events";
+import { handleRuntimeEvent } from "../chat/runtime-events";
+import { applyUserMessageQueueUpdate, handleSessionEvent } from "../chat/session-events";
 import type { ClientCommand, CommandResultEvent, ServerEvent, UserMessageCommand } from "../protocol/events";
 import type { CodeSelectionContext, ComposerAttachment, MessageContextRef } from "../stores/types";
 
@@ -27,7 +27,7 @@ vi.mock("../hooks/useWebSocket", () => ({ getWebSocket: () => ({ sessionId: "sid
   }, subscribe: () => () => {},
 }) }));
 vi.mock("../composer/RichComposerEditor", async () => ({ RichComposerEditor: (await import("../../tests/support/literal-composer-editor")).LiteralComposerEditor }));
-vi.mock("../composer/contextPayload", () => ({ buildContextPayload: vi.fn(async () => ""),
+vi.mock("../composer/context-payload", () => ({ buildContextPayload: vi.fn(async () => ""),
   buildContextNativeAttachments: vi.fn(async () => ({ attachments: [], attachmentRefs: [], notes: "" })),
 }));
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: wire.toast }));

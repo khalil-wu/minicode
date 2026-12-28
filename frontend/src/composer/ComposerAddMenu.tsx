@@ -1,8 +1,8 @@
 import { useI18n, translateApp } from "../i18n";
 import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
-import { useCodeSourceThemeStyle } from "../shell/codeSourceTheme";
-import { usePanelVisible } from "../shell/panelVisibility";
+import { useCodeSourceThemeStyle } from "../shell/code-source-theme";
+import { usePanelVisible } from "../shell/panel-visibility";
 import { AppWindow, Folder, Globe, Pencil } from "../lib/icons";
 import { PromptSourceIcon } from "../lib/prompt-source-icons";
 import { useAppStore } from "../stores";

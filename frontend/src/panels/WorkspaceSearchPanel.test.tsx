@@ -7,13 +7,13 @@ import { useAppStore } from "../stores";
 import { LanguageProvider } from "../i18n";
 import { WorkspaceSearchPanel } from "./WorkspaceSearchPanel";
 import { searchWorkspaceText } from "../protocol/workspace-search";
-import { applyWorkspaceBufferEdits } from "./applyWorkspaceBufferEdits";
+import { applyWorkspaceBufferEdits } from "./apply-workspace-buffer-edits";
 import { emptyConversationWorkbenchState } from "../stores/ui-slice";
 
 vi.hoisted(() => Object.defineProperty(window, "matchMedia", { configurable: true, value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) }));
 vi.mock("../protocol/workspace-search", async (original) => ({ ...await original<typeof import("../protocol/workspace-search")>(), searchWorkspaceText: vi.fn() }));
-vi.mock("./applyWorkspaceBufferEdits", async (original) => ({ ...await original<typeof import("./applyWorkspaceBufferEdits")>(), applyWorkspaceBufferEdits: vi.fn(async () => {}) }));
-vi.mock("./monacoEditorFeatures", () => ({ loadMiniCodeEditorFeatures: vi.fn(async () => {}) }));
+vi.mock("./apply-workspace-buffer-edits", async (original) => ({ ...await original<typeof import("./apply-workspace-buffer-edits")>(), applyWorkspaceBufferEdits: vi.fn(async () => {}) }));
+vi.mock("./monaco-editor-features", () => ({ loadMiniCodeEditorFeatures: vi.fn(async () => {}) }));
 vi.mock("@monaco-editor/react", () => ({ loader: { config: vi.fn() }, DiffEditor: ({ original, modified }: { original: string; modified: string }) => <div aria-label="只读实际差异"><del>{original}</del><ins>{modified}</ins></div> }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 

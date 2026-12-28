@@ -8,7 +8,7 @@ import { useAppStore } from "../stores";
 import type { ComposerAttachment } from "../stores/types";
 import { AttachmentStrip } from "./AttachmentStrip";
 import { FolderFileCountTip } from "./FolderFileCountTip";
-import { folderFileCountQuery } from "./folderFileCount";
+import { folderFileCountQuery } from "./folder-file-count";
 
 const mocks = vi.hoisted(() => ({ cancelComposerUpload: vi.fn(), retryComposerAttachment: vi.fn(), count: vi.fn(), reveal: vi.fn() }));
 vi.hoisted(() => Object.defineProperty(globalThis, "matchMedia", { configurable: true,

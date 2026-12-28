@@ -3,9 +3,9 @@ import { useState } from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
-import { PanelVisibilityContext } from "../shell/panelVisibility";
+import { PanelVisibilityContext } from "../shell/panel-visibility";
 import { ComposerTextarea } from "./ComposerTextarea";
-import type { ComposerSelection } from "./inputSelection";
+import type { ComposerSelection } from "./input-selection";
 import { inlineComposerReferences, richComposerSchema as schema, richDocumentState, type RichComposerDocument } from "./rich-composer-document";
 import { appendPromptTextToActiveComposer, getActiveComposerPromptInput } from "./composer-prompt-input";
 

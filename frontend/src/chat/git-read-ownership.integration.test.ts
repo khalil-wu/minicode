@@ -4,9 +4,9 @@ import { useAppStore } from "../stores";
 import { commandWithClientCommandId, registerWebSocketSender } from "../protocol/ws-outbox";
 import type { ClientCommand, ServerEvent } from "../protocol/events";
 import type { StreamBuffer } from "../lib/stream-buffer";
-import { handleSessionEvent } from "./sessionEvents";
-import { handleCommandResultEvent } from "./commandResultEvents";
-import { handleDiffEvent } from "./diffEvents";
+import { handleSessionEvent } from "./session-events";
+import { handleCommandResultEvent } from "./command-result-events";
+import { handleDiffEvent } from "./diff-events";
 import { pushToast } from "../overlays/ToastContainer";
 
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn() }));

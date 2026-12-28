@@ -6,7 +6,7 @@ import type { GitBranchSwitcherMode } from "../overlays/GitBranchSwitcherModal";
 const GitBranchSwitcherModal = lazy(() =>
   import("../overlays/GitBranchSwitcherModal").then((m) => ({ default: m.GitBranchSwitcherModal })),
 );
-import { computeGitHistoryGraph, GIT_GRAPH_PALETTE } from "./gitHistoryGraph";
+import { computeGitHistoryGraph, GIT_GRAPH_PALETTE } from "./git-history-graph";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
 import { appendWorkspaceOwner, workspaceFileOwner, workspaceRequestOwner, type WorkspaceRequestOwner } from "../protocol/workspace-owner";
 import { showConfirm } from "../overlays/DialogService";
@@ -22,7 +22,7 @@ import { NativeScmInput } from "./NativeScmInput";
 import { NativeScmActionButton } from "./NativeScmActionButton";
 import { ScmHistoryPane, type ScmHistoryCommit, type ScmHistoryContext, type ScmHistoryAction, type ScmHistoryRef } from "./ScmHistoryPane";
 import { nativeCodeInput, nativeCodePick } from "./NativeCodeQuickInput";
-import { openNativeGitComparison, readNativeGitComparisonFiles, type NativeGitComparison } from "./nativeGitComparison";
+import { openNativeGitComparison, readNativeGitComparisonFiles, type NativeGitComparison } from "./native-git-comparison";
 import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
 import { startCommitEditor } from "../protocol/commit-editor";
 

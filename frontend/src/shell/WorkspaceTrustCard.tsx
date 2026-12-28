@@ -2,7 +2,7 @@ import { useState } from "react";
 import { ShieldAlert } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { isDesktop, trustWorkspace } from "../desktop/runtime";
-import { activateWorkspaceFolder } from "../workspace/openWorkspaceFolder";
+import { activateWorkspaceFolder } from "../workspace/open-workspace-folder";
 import { useAppStore } from "../stores";
 import { pushToast } from "../overlays/ToastContainer";
 

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import { hydrateMessages, normalizeContentBlocks, type BackendTranscriptMessage } from "./transcriptHydration";
-import { projectMessagesToTurns } from "./chatSurfaceState";
+import { hydrateMessages, normalizeContentBlocks, type BackendTranscriptMessage } from "./transcript-hydration";
+import { projectMessagesToTurns } from "./chat-surface-state";
 import { getContentBlocks, getThinkingFromMessage, getToolCallsFromMessage } from "../lib/content-blocks";
 
 describe("canonical transcript schema boundaries", () => {

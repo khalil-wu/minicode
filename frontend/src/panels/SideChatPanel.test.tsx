@@ -4,7 +4,7 @@ import { StrictMode } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessage } from "../stores/types";
-import type { SendChatMessageOptions } from "../chat/sendChatMessage";
+import type { SendChatMessageOptions } from "../chat/send-chat-message";
 import { File as NativeFile } from "node:buffer";
 
 vi.hoisted(() => Object.defineProperty(globalThis, "matchMedia", {
@@ -29,8 +29,8 @@ vi.mock("../protocol/ws-outbox", () => ({
   sendPromptResponseCommand: mocks.promptResponse,
 }));
 
-vi.mock("../chat/sendChatMessage", async (importOriginal) => ({
-  ...await importOriginal<typeof import("../chat/sendChatMessage")>(),
+vi.mock("../chat/send-chat-message", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../chat/send-chat-message")>(),
   sendChatMessage: mocks.sendChatMessage,
 }));
 
@@ -46,7 +46,7 @@ vi.mock("../composer/RichComposerEditor", async () => ({ RichComposerEditor: (aw
 
 import { flushComposerDrafts, loadComposerDrafts, resetComposerDraftStorageForTests } from "../stores/composer-drafts";
 import { SideChatPanel } from "./SideChatPanel";
-import { discardSideChatThread, reopenSideChatThread, markSideChatUnread, openNewSideChat, setSideChatModelSelection, useSideChatMetaStore } from "../chat/openSideChat";
+import { discardSideChatThread, reopenSideChatThread, markSideChatUnread, openNewSideChat, setSideChatModelSelection, useSideChatMetaStore } from "../chat/open-side-chat";
 
 const successfulCreate = {
   type: "command.result",
@@ -115,7 +115,7 @@ describe("SideChatPanel server lifecycle", () => {
   });
 
   it("captures alternate side-chat steering before asynchronous attachment preparation", async () => {
-    const context = await import("../composer/contextPayload");
+    const context = await import("../composer/context-payload");
     let finishContext!: (value: { attachments: []; attachmentRefs: []; notes: string }) => void;
     const preparation = vi.spyOn(context, "buildContextNativeAttachments").mockImplementationOnce(() => new Promise(resolve => { finishContext = resolve; }));
     useAppStore.setState({ isConnected: true, followUpBehavior: "queue", draft: "keep main draft" });
@@ -770,7 +770,7 @@ describe("SideChatPanel server lifecycle", () => {
   });
 
   it("drops discarded side threads and allocates a fresh ephemeral conversation when reopened", async () => {
-    const { discardSideChatThread } = await import("../chat/openSideChat");
+    const { discardSideChatThread } = await import("../chat/open-side-chat");
     let resolveDelete!: (ok: boolean) => void;
     mocks.deleteConversation.mockImplementationOnce(() => new Promise<boolean>((resolve) => { resolveDelete = resolve; }));
 
@@ -847,7 +847,7 @@ describe("SideChatPanel server lifecycle", () => {
     expect(recovered.side?.parentConversationId).toBe("main-cold-completed");
     expect(recovered.side?.hasHistory).toBe(true);
 
-    const { clearSideChatCreatedOnServer } = await import("../chat/openSideChat");
+    const { clearSideChatCreatedOnServer } = await import("../chat/open-side-chat");
     clearSideChatCreatedOnServer(id);
     mocks.awaitResult.mockResolvedValueOnce({
       type: "command.result",
@@ -883,7 +883,7 @@ describe("SideChatPanel server lifecycle", () => {
   });
 
   it("auto-submits initialPrompt passed via openNewSideChat (/side <prompt>)", async () => {
-    const { openNewSideChat: openSide } = await import("../chat/openSideChat");
+    const { openNewSideChat: openSide } = await import("../chat/open-side-chat");
     useAppStore.setState({ isConnected: true, conversationId: "main-conv", workingDirectory: "/repo" });
     const id = openSide({
       conversationId: "main-conv",
@@ -900,7 +900,7 @@ describe("SideChatPanel server lifecycle", () => {
   });
 
   it("FE8-02: supports slash command menu and isolated model, reasoning effort, and permission controls per side chat", async () => {
-    const { handleSessionEvent } = await import("../chat/sessionEvents");
+    const { handleSessionEvent } = await import("../chat/session-events");
     mocks.awaitResult.mockImplementation(async command => {
       if (command.type === "llm.model.set" || command.type === "llm.config.set") {
         handleSessionEvent({ type: "llm.model.updated", conversation_id: command.conversation_id,
@@ -1063,7 +1063,7 @@ describe("SideChatPanel server lifecycle", () => {
   });
 
   it("W10UX-05: shows expired context recovery banner and rebuilds a fresh side chat on click", async () => {
-    const { markSideChatExpired, useSideChatMetaStore } = await import("../chat/openSideChat");
+    const { markSideChatExpired, useSideChatMetaStore } = await import("../chat/open-side-chat");
     useSideChatMetaStore.setState({ unreadIds: {}, expiredReasons: {} });
     useAppStore.setState({ isConnected: true });
     const oldId = openNewSideChat({

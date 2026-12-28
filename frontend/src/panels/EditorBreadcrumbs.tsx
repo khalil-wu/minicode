@@ -8,8 +8,8 @@ import { useAppStore } from "../stores";
 import { fsListTree, isDesktop, registeredSettingsEditorOwner } from "../desktop/runtime";
 import { listWorkspaceTree, type WorkspaceTreeNode } from "../protocol/workspace";
 import { workspaceHasConversation, workspaceRequestOwner, type WorkspaceRequestOwner } from "../protocol/workspace-owner";
-import { joinWorkspacePath, nodesFromEntries, sortNodes } from "../shell/fileTreeHelpers";
-import { usePanelVisible } from "../shell/panelVisibility";
+import { joinWorkspacePath, nodesFromEntries, sortNodes } from "../shell/file-tree-helpers";
+import { usePanelVisible } from "../shell/panel-visibility";
 import { isImeComposingEvent } from "../hooks/useFocusTrap";
 
 export type BreadcrumbSymbol = { name: string; line: number; column: number; kind?: number; depth?: number };

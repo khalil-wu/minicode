@@ -16,7 +16,7 @@ src/vs/workbench/contrib/webview/browser/webviewElement.ts
 src/vs/workbench/contrib/webview/browser/pre/index.html
   applyStyles removes old --vscode-* variables before applying the new snapshot.
 
-Original MIT color roles used by codeSourceTheme.ts and the scoped rules in
+Original MIT color roles used by code-source-theme.ts and the scoped rules in
 NativeVSCodeWorkbench.css:
 src/vs/platform/theme/common/colors/baseColors.ts
   foreground, descriptionForeground, disabledForeground, errorForeground,

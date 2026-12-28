@@ -11,7 +11,7 @@ import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { Tip } from "../components/Tooltip";
 import { workspaceRootsEqual } from "../lib/workspace-path";
 import { threadSummaryDisplayMode, threadSummarySurface } from "../chat/thread-summary-layout";
-import { openNewBrowserTab, returnToBrowserPage } from "../chat/openWebInBrowser";
+import { openNewBrowserTab, returnToBrowserPage } from "../chat/open-web-in-browser";
 import { currentNewConversationOptions } from "../lib/new-conversation";
 import { PanelSkeleton } from "./PanelSkeleton";
 import { ChunkErrorBoundary, SafeBoundary } from "./ChunkErrorBoundary";
@@ -19,7 +19,7 @@ import { PanelErrorFallback } from "../components/PanelErrorFallback";
 import { ChatErrorFallback } from "../components/ChatErrorFallback";
 import { fileWorkspaceScope } from "../protocol/file-workspace";
 import { isCompactWorkbenchViewport } from "../stores/shared-helpers";
-import { PanelVisibilityContext, usePanelVisible } from "./panelVisibility";
+import { PanelVisibilityContext, usePanelVisible } from "./panel-visibility";
 import { setCodeMainChatVisible, type CodeMainChatVisibility } from "./code-main-chat";
 
 const loadEditorPanel = () => import("../panels/EditorPanel").then((module) => ({ default: module.EditorPanel }));

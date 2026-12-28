@@ -15,7 +15,7 @@ import {
   toElectronAccelerator,
 } from "./keyboard-shortcuts";
 import { initialShortcutBindings, LS } from "../stores/shared-helpers";
-import { editorHistoryShortcuts } from "../panels/editorNavigation";
+import { editorHistoryShortcuts } from "../panels/editor-navigation";
 import { resolveShortcutKeymap, type ShortcutKeymap } from "./shortcut-keymap";
 
 const platform = (value: string) => vi.spyOn(navigator, "platform", "get").mockReturnValue(value);

@@ -20,8 +20,8 @@ import { workspaceRootsEqual } from "../lib/workspace-path";
 import type { Translate } from "../i18n";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { isConversationDraftMaterializing } from "../stores/conversation-drafts";
-import { isConversationMessageAwaitingReceipt } from "../chat/sendChatMessage";
-import { buildContextPayload } from "./contextPayload";
+import { isConversationMessageAwaitingReceipt } from "../chat/send-chat-message";
+import { buildContextPayload } from "./context-payload";
 import type { RichComposerDocument } from "./rich-composer-document";
 
 export const GOAL_OBJECTIVE_MAX_CHARS = 4000;

@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { useAppStore } from "../stores";
-import { useLocalUserMessageFormat, type LocalUserMessageFormat } from "./localUserMessageFormats";
+import { useLocalUserMessageFormat, type LocalUserMessageFormat } from "./local-user-message-formats";
 
 const withoutDefault = () => () => {};
 const noDefault = () => null;

@@ -5,12 +5,12 @@ import type { McpAppReceipt } from "../../protocol/mcp-app-types";
 import { useAppStore } from "../../stores";
 import { closeMcpAppPanel, McpAppInlineSlot, McpAppPanelSlot, McpAppSurfaces, useMcpAppSurfaces } from "./app-surfaces";
 import { ChatTurn } from "../components/ChatTurn";
-import { projectMessagesToTurns } from "../chatSurfaceState";
+import { projectMessagesToTurns } from "../chat-surface-state";
 import type { ChatMessage } from "../../stores/types";
-import { conversationReadingState, releaseConversationReadingState } from "../transcriptReadingState";
+import { conversationReadingState, releaseConversationReadingState } from "../transcript-reading-state";
 
 const calls = vi.hoisted(() => ({ mounted: vi.fn(), unmounted: vi.fn(), send: vi.fn(async () => true) }));
-vi.mock("../sendChatMessage", () => ({ sendChatMessage: calls.send }));
+vi.mock("../send-chat-message", () => ({ sendChatMessage: calls.send }));
 vi.mock("./McpAppRenderer", async () => {
   const { useLayoutEffect, useRef, useState } = await import("react");
   return { McpAppRenderer: (props: import("./McpAppRenderer").McpAppRendererProps) => {

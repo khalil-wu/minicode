@@ -1,5 +1,5 @@
 import type { StateCreator } from "zustand";
-import { mergeRetainedComposerMessages, reconcileRetainedInputOutcome } from "../composer/retainedComposerInputs";
+import { mergeRetainedComposerMessages, reconcileRetainedInputOutcome } from "../composer/retained-composer-inputs";
 import { inheritMessageTopology, recordStreamingTextUpdate, recordStreamingThinkingUpdate, recordStreamingProgressUpdate, recordStreamingToolUpdate } from "../lib/message-changes";
 import type {
   AppStore,
@@ -189,7 +189,7 @@ export const cleanupEvictedConversationMaps = (
 };
 import { canonicalWorkspacePath } from "../lib/workspace-display";
 import { workspaceFilePathComparisonKey, workspaceRootsEqual } from "../lib/workspace-path";
-import { promptCacheEffectivePromptTokens, promptCacheOrdinaryInputTokens } from "../chat/cacheUsage";
+import { promptCacheEffectivePromptTokens, promptCacheOrdinaryInputTokens } from "../chat/cache-usage";
 import { desktop } from "../desktop/runtime";
 import { toBackendPermissionMode } from "../protocol/permissions";
 import {

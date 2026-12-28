@@ -14,7 +14,7 @@ import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { CheckmarkBold } from "../lib/icons";
 import { ResourceRawCloseIcon } from "../lib/conversation-resource-icons";
 import { dismissToast, pushToast, ToastLoadingIndicator } from "./ToastContainer";
-import { STORAGE_SETTINGS, translateSettingsOptionDescription, translateSettingsOptionTitle } from "./settingsSearch";
+import { STORAGE_SETTINGS, translateSettingsOptionDescription, translateSettingsOptionTitle } from "./settings-search";
 import "./StorageTab.css";
 
 type CategoryName = "chats" | "archived" | "subagents" | "unclassified" | "worktrees" | "visualizations" | "other";

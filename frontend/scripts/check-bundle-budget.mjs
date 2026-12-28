@@ -31,7 +31,7 @@ const rows = [];
 for (const name of fs.readdirSync(assets)) {
   if (!name.endsWith(".js") && !name.endsWith(".css")) continue;
   const bytes = fs.statSync(path.join(assets, name)).size;
-  const typescriptWorker = /^(?:ts\.worker|workspaceTypeScriptWorker)-.*\.js$/.test(name);
+  const typescriptWorker = /^(?:ts\.worker|workspace-typescript-worker)-.*\.js$/.test(name);
   const limit = name === entryName ? limits.entry : typescriptWorker ? limits.typescriptWorker : name.endsWith(".js") ? limits.javascript : limits.css;
   rows.push({ name, bytes, limit });
   if (bytes > limit) failures.push({ name, bytes, limit });

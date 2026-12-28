@@ -4,7 +4,7 @@ import { useI18n } from "../../i18n";
 import { showConfirm } from "../../overlays/DialogService";
 import { pushToast } from "../../overlays/ToastContainer";
 import { useAppStore } from "../../stores";
-import { usePanelVisible } from "../../shell/panelVisibility";
+import { usePanelVisible } from "../../shell/panel-visibility";
 import { OrdinaryVisualizationRegistry } from "./visualization-registry";
 import { VisualizationSourceCache } from "./visualization-source-cache";
 import { VisualizationThreadFramesHost } from "./VisualizationThreadFramesHost";

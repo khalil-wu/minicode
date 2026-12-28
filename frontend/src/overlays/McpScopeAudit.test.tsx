@@ -3,9 +3,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ConnectorsTab } from "./ConnectorsTab";
 import { useAppStore } from "../stores";
-import { handlePeripheralEvent } from "../chat/peripheralEvents";
-import { handleRuntimeEvent } from "../chat/runtimeEvents";
-import { handleSessionEvent } from "../chat/sessionEvents";
+import { handlePeripheralEvent } from "../chat/peripheral-events";
+import { handleRuntimeEvent } from "../chat/runtime-events";
+import { handleSessionEvent } from "../chat/session-events";
 import { createStreamBuffer } from "../lib/stream-buffer";
 import { sendClientCommand, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 

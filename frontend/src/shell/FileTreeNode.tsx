@@ -14,7 +14,7 @@ import {
   resolveDropOrPasteTarget,
   setActiveTreeDrag,
   type FileTreeDragPayload,
-} from "./fileTreeClipboard";
+} from "./file-tree-clipboard";
 import {
   type GitStatus,
   type ExplorerDensity,
@@ -27,7 +27,7 @@ import {
   gitBadgeStyle,
   folderCountStyle,
   fileMetaStyle,
-} from "./fileTreeTypes";
+} from "./file-tree-types";
 import {
   compactFolderChain,
   nestSiblingFiles,
@@ -41,7 +41,7 @@ import {
   iconColor,
   fileIcon,
   folderIcon,
-} from "./fileTreeHelpers";
+} from "./file-tree-helpers";
 
 export const TreeNode = memo(({
   node,

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { useAppStore } from "../stores";
 import { ConnectorsTab } from "./ConnectorsTab";
-import { handlePeripheralEvent } from "../chat/peripheralEvents";
+import { handlePeripheralEvent } from "../chat/peripheral-events";
 import { normalizeInboundServerEvent } from "../protocol/server-event-validation";
 
 vi.hoisted(() => {

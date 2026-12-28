@@ -6,7 +6,7 @@ import { useAppStore } from "../stores";
 import type { ChatMessage } from "../stores/types";
 import { MessageList } from "./MessageList";
 import { ComposerTextarea } from "../composer/ComposerTextarea";
-import { releaseConversationReadingState } from "./transcriptReadingState";
+import { releaseConversationReadingState } from "./transcript-reading-state";
 
 const owner = "conv-navigation-a";
 const otherOwner = "conv-navigation-b";

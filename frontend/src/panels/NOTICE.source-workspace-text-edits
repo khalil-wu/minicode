@@ -11,7 +11,7 @@ Reference source in vendor/vscode at fd90a6deb021003d28f232fd2199a70348aa3d28
 - src/vs/editor/contrib/rename/browser/rename.ts (RenameController)
 
 MiniCode uses the corresponding monaco-editor 0.56.0 modules in esm/vs/editor.
-workspaceBulkEditUndo.ts binds LSP and TypeScript text edits to the originating
+workspace-bulk-edit-undo.ts binds LSP and TypeScript text edits to the originating
 Monaco model ID because a new model at the same URI can reuse a version number.
 It checks that ID in the existing standalone bulk-edit handler and delegates
 version checks, application and undo history to Monaco. The guard is local to

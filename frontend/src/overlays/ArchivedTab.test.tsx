@@ -136,7 +136,7 @@ it.each(["filter", "project", "project-actions"])("closes the %s portal when its
 });
 
 it("finds archived body-only matches and opens read-only preview without mutating the active conversation", async () => {
-  const { closeArchivedConversationPreview, useArchivedPreviewStore } = await import("../chat/archivedPreviewStore");
+  const { closeArchivedConversationPreview, useArchivedPreviewStore } = await import("../chat/archived-preview-store");
   readSearch.mockResolvedValueOnce({ ok: true, json: async () => ({ data: [{
     conversation: { id: "archive-A", title: "检查项目", archived: true, workspace_root: "C:/alpha", updated_at: "2026-10-01" },
     message_id: "old-body", snippet: "buried body-only phrase",

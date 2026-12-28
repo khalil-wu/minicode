@@ -1,6 +1,6 @@
 import { useAppStore } from "../stores";
 import type { CSSProperties } from "react";
-import { guessEditorLanguage } from "../panels/editorLanguages";
+import { guessEditorLanguage } from "../panels/editor-languages";
 import setiTheme from "./vscode-seti/vs-seti-icon-theme.json";
 import "./native-code-file-icons.css";
 

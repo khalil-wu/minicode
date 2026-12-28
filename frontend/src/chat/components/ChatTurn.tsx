@@ -1,12 +1,12 @@
 import { memo, useCallback, useEffect, useMemo, useRef } from "react";
-import { loadEarlierToolItems } from "../historyPagination";
-import { useLocalInterrupt } from "../localInterruptedTurns";
+import { loadEarlierToolItems } from "../history-pagination";
+import { useLocalInterrupt } from "../local-interrupted-turns";
 import type {
   ChatTurnState,
   ActivityCellState,
   HistoryCellState,
   UserMessageCellState,
-} from "../cells/cellTypes";
+} from "../cells/cell-types";
 import { AgentTurn } from "../../agent-loop/components/AgentTurn";
 import type { RenderAgentCellArgs } from "../../agent-loop/components/AgentTurn";
 import { projectChatTurnToAgentLoop } from "../../agent-loop/projection/project-turn";
@@ -25,8 +25,8 @@ import {
   UserMessageCell,
 } from "../cells";
 import { useAppStore } from "../../stores";
-import { knownFilePathsForCell } from "../cells/activityCellHelpers";
-import { conversationReadingState, createConversationReadingState, TranscriptConversationReadingContext, TranscriptOwnerContext, TranscriptReadingContext, turnReadingState } from "../transcriptReadingState";
+import { knownFilePathsForCell } from "../cells/activity-cell-helpers";
+import { conversationReadingState, createConversationReadingState, TranscriptConversationReadingContext, TranscriptOwnerContext, TranscriptReadingContext, turnReadingState } from "../transcript-reading-state";
 import { McpAppInlineSlot } from "../mcp-apps/app-surfaces";
 import { OrdinaryVisualizationTranscriptScope } from "../visualizations/OrdinaryVisualizationSurface";
 import {
@@ -36,11 +36,11 @@ import {
 } from "../../lib/tool-call-reducer";
 import { activityKindFromToolRecord } from "../../lib/turn-projection";
 import { AsyncUserMessage } from "./AsyncUserMessage";
-import { sendChatMessage } from "../sendChatMessage";
-import { userMessageAttachmentsForTransport } from "../userMessageInput";
+import { sendChatMessage } from "../send-chat-message";
+import { userMessageAttachmentsForTransport } from "../user-message-input";
 import { conversationWorkspacePath } from "../../stores/shared-helpers";
 import { sendClientCommand } from "../../protocol/ws-outbox";
-import { isLiveTurnFailure } from "../turnErrorRegistry";
+import { isLiveTurnFailure } from "../turn-error-registry";
 
 // ── ChatTurn ────────────────────────────────────────────────────────
 

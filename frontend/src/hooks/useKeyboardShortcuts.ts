@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { toggleChangesPanel } from "../lib/changes-panel";
-import { openWorkspaceReviewTab, toggleWorkspaceReviewTab, toggleWorkspaceTabsOverview } from "../desktop/workspaceTabsBridge";
+import { openWorkspaceReviewTab, toggleWorkspaceReviewTab, toggleWorkspaceTabsOverview } from "../desktop/workspace-tabs-bridge";
 import { workspaceRootsEqual } from "../lib/workspace-path";
 import { useAppStore } from "../stores";
 import { sendClientCommand } from "../protocol/ws-outbox";
@@ -17,8 +17,8 @@ import { SHORTCUT_DEFINITIONS } from "../lib/keyboard-shortcuts";
 import { queueHistoryShortcutIsStandard, routeQueuedMessageHistory } from "../composer/queued-message-undo";
 import { canExecuteThreadAction, captureThreadActionOwner, executeThreadAction, THREAD_ACTION_IDS, type ThreadActionId } from "../lib/thread-actions";
 import { canNavigateSidebar, canNavigateSettingsHistory, isEditorTextFocused, isModalTarget, isTerminalClearShortcut, isTopLevelModalOpen, isVisibleTerminalFocused, recordingShortcut, shortcutBindingAllowedInContext } from "../lib/shortcut-context";
-import { cancelPendingCodeCopy } from "../chat/copyLastCodeBlock";
-import { focusBrowserAddressBar } from "../chat/openWebInBrowser";
+import { cancelPendingCodeCopy } from "../chat/copy-last-code-block";
+import { focusBrowserAddressBar } from "../chat/open-web-in-browser";
 import { handoffConversationWorktree } from "../lib/handoff-worktree";
 import { currentNewConversationOptions } from "../lib/new-conversation";
 import { useSpotlightStore } from "../overlays/spotlight-store";
@@ -84,7 +84,7 @@ export function getRecentThreadIds(): string[] {
 
 export function executeExtendedShortcutAction(action: ShortcutActionId): boolean {
   if (!EXTENDED_SHORTCUT_ACTION_IDS.has(action)) return false;
-  void import("./extendedShortcutActions").then(({ runExtendedShortcutAction }) => {
+  void import("./extended-shortcut-actions").then(({ runExtendedShortcutAction }) => {
     runExtendedShortcutAction(action, getRecentThreadIds);
   });
   return true;

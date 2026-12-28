@@ -5,7 +5,7 @@ import { LanguageProvider } from "../i18n";
 import { useAppStore } from "../stores";
 import { cacheEditorStateForWorkspace, clearEditorWorkspaceBufferCacheForTests, editorStateForWorkspace } from "../stores/shared-helpers";
 import { bindWorkspaceOwnerRuntime } from "../protocol/workspace-owner";
-import { useWorkbenchStatusStore } from "../shell/workbenchStatusStore";
+import { useWorkbenchStatusStore } from "../shell/workbench-status-store";
 import { EditorPanel } from "./EditorPanel";
 import type { EditorTab } from "../stores/types";
 

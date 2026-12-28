@@ -8,9 +8,9 @@ import type { ChatMessage, SubagentState } from "../../stores/types";
 import { SubagentsTab } from "./SubagentsTab";
 import { CollaborationCell } from "../../chat/cells/CollaborationCell";
 import { ChatTurn } from "../../chat/components/ChatTurn";
-import { hydrateMessages } from "../../chat/transcriptHydration";
-import { projectMessagesToTurns } from "../../chat/chatSurfaceState";
-import type { CollaborationCellState } from "../../chat/cells/cellTypes";
+import { hydrateMessages } from "../../chat/transcript-hydration";
+import { projectMessagesToTurns } from "../../chat/chat-surface-state";
+import type { CollaborationCellState } from "../../chat/cells/cell-types";
 import * as agentViews from "../../lib/agent-view-model";
 import * as markdown from "../../lib/markdown";
 

@@ -6,9 +6,9 @@ import { useAppStore, waitComposerDraftRecovery } from "../stores";
 import { registerWebSocketSender, resolveClientCommandResult, resetPendingCommandResultsForTests } from "../protocol/ws-outbox";
 import type { ClientCommand, CommandResultEvent } from "../protocol/events";
 import type { ChatMessage } from "../stores/types";
-import { applyUserMessageQueueUpdate } from "../chat/sessionEvents";
-import { sendChatMessage } from "../chat/sendChatMessage";
-import { handleCommandCatalogEvent } from "../chat/commandCatalogEvents";
+import { applyUserMessageQueueUpdate } from "../chat/session-events";
+import { sendChatMessage } from "../chat/send-chat-message";
+import { handleCommandCatalogEvent } from "../chat/command-catalog-events";
 import { beginQueuedMessageEdit, cancelQueuedMessageEdit, deleteQueuedMessage, installQueuedEditRecovery } from "./queued-message-edit";
 import { dispatchQueuedMessageHistory, resetQueuedMessageHistoryForTests, waitForQueuedMessageHistory } from "./queued-message-undo";
 import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts";
@@ -18,9 +18,9 @@ import { CommandPalette } from "../overlays/CommandPalette";
 import { QueuedMessageList } from "./QueuedMessageList";
 import { collectComposerDrafts, emptyComposerDraft, flushComposerDrafts, loadComposerDrafts, persistComposerDrafts } from "../stores/composer-drafts";
 import { clearDiffCommentScope, getDiffCommentScope, readDiffCommentState, setDiffComments } from "../lib/diff-comment-storage";
-import { completeRetainedInputEdit, retainFailedComposerInput, restoreRetainedComposerInput } from "./retainedComposerInputs";
-import { buildContextNativeAttachments, buildContextPayload } from "./contextPayload";
-import { saveLocalUserMessageFormat } from "../chat/localUserMessageFormats";
+import { completeRetainedInputEdit, retainFailedComposerInput, restoreRetainedComposerInput } from "./retained-composer-inputs";
+import { buildContextNativeAttachments, buildContextPayload } from "./context-payload";
+import { saveLocalUserMessageFormat } from "../chat/local-user-message-formats";
 import { richComposerSchema } from "./rich-composer-document";
 import { Composer } from "./Composer";
 import * as websocket from "../hooks/useWebSocket";
@@ -1087,7 +1087,7 @@ it("W10FW3-06: restores a cancelled side-chat edit and carries attachments when 
 });
 
 it("keeps a saved side chat discoverable and reopens its transcript and draft after closing its tab", async () => {
-  const { discardSideChatThread, reopenSideChatThread } = await import("../chat/openSideChat");
+  const { discardSideChatThread, reopenSideChatThread } = await import("../chat/open-side-chat");
   const id = "persisted-side-9";
   const record = { id, title: "Side after reload", updatedAt: "now", workspaceRoot: root,
     conversationType: "side_chat" as const, ephemeral: false, parentConversationId: owner };
@@ -1153,7 +1153,7 @@ it("W7FE2-01: routes Cmd/Ctrl+Z to focused composer undo even when current text 
 
 it("AUDIT261205-FE-029: moving a queued message to side chat preserves selected code ranges, diff comments, quoted message, and attachments through side-chat submission", async () => {
   const { SideChatPanel } = await import("../panels/SideChatPanel");
-  const { handleCommandResultEvent } = await import("../chat/commandResultEvents");
+  const { handleCommandResultEvent } = await import("../chat/command-result-events");
   const wsModule = await import("../hooks/useWebSocket");
   vi.spyOn(wsModule, "getWebSocket").mockReturnValue({
     sessionId: "queue-side-session",

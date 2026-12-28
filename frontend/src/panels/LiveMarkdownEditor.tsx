@@ -15,7 +15,7 @@ import { assignMarkdownHeadingSlug, decodeMarkdownFragment, fromMarkdown, markdo
 import type { EditorTextSurface } from "./editor-text-surface";
 import type { EditorAction } from "./EditorActions";
 import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
-import type { WorkspaceBufferTransaction } from "./applyWorkspaceBufferEdits";
+import type { WorkspaceBufferTransaction } from "./apply-workspace-buffer-edits";
 import { markdownSearchFeedback, markdownSearchPanelState, markdownSearchPhrases, openMarkdownFind, openMarkdownReplace, type MarkdownSearchLanguage } from "./live-markdown-search";
 import { THEME_FONTS_READY, type ThemeFonts } from "../lib/theme-fonts";
 import { defaultWorkbenchPreferences } from "../lib/workbench-preferences";

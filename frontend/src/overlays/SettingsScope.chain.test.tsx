@@ -19,9 +19,9 @@ import { PersonalizationTab } from "./PersonalizationTab";
 import { FooterRow } from "../composer/FooterRow";
 import { useAppStore } from "../stores";
 import { useSettingsHostStore } from "../hooks/useSettingsHost";
-import { handleCommandCatalogEvent } from "../chat/commandCatalogEvents";
-import { handleRuntimeEvent } from "../chat/runtimeEvents";
-import { handleSessionEvent } from "../chat/sessionEvents";
+import { handleCommandCatalogEvent } from "../chat/command-catalog-events";
+import { handleRuntimeEvent } from "../chat/runtime-events";
+import { handleSessionEvent } from "../chat/session-events";
 
 const deferred = <T,>() => {
   let resolve!: (value: T) => void;

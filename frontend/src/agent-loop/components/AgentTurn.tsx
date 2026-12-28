@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef } from "react";
 import type React from "react";
-import type { ErrorCellState, HistoryCellState } from "../../chat/cells/cellTypes";
+import type { ErrorCellState, HistoryCellState } from "../../chat/cells/cell-types";
 import type { AgentLoopProcessCell, AgentLoopTurnProjection } from "../projection/project-turn";
 import { ProcessShimmer } from "../../components/ProcessShimmer";
 import { AgentProcessSummary } from "./AgentProcessSummary";
@@ -9,7 +9,7 @@ import { FinalAnswer } from "./FinalAnswer";
 import { useI18n } from "../../i18n";
 import { useTranscriptSearch } from "../../chat/TranscriptSearchContext";
 import { latestReasoningSummary } from "../../lib/reasoning-summary";
-import { ProcessDetailReadingContext, useProcessDetailReading, useTranscriptReadingPreference } from "../../chat/transcriptReadingState";
+import { ProcessDetailReadingContext, useProcessDetailReading, useTranscriptReadingPreference } from "../../chat/transcript-reading-state";
 import { useProcessDisclosure } from "./useProcessDisclosure";
 
 const isStandaloneErrorCell = (cell: AgentLoopProcessCell): boolean =>

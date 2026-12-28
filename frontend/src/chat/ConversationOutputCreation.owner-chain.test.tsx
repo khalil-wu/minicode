@@ -4,12 +4,12 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LanguageProvider } from "../i18n";
 import { useAppStore } from "../stores";
-import { PanelVisibilityContext } from "../shell/panelVisibility";
+import { PanelVisibilityContext } from "../shell/panel-visibility";
 import { ComposerTextarea } from "../composer/ComposerTextarea";
 import type { ComposerPlugin } from "../composer/useComposerPlugins";
 import { inlineComposerReferences, richComposerSchema as schema, richDocumentState, type RichComposerDocument } from "../composer/rich-composer-document";
 import { ConversationResourcesSection } from "./ConversationResourcesSection";
-import type { ConversationResourceItem } from "./conversationSources";
+import type { ConversationResourceItem } from "./conversation-sources";
 
 interface Catalog { plugins: ComposerPlugin[]; plugins_enabled?: boolean }
 const network = vi.hoisted(() => ({

@@ -11,7 +11,7 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { electronFrontendEnv, hostShellCommand, frontendFile, pickComposerFiles, pythonExecutable, sourceEditor } from "./electron-fixtures";
+import { electronFrontendEnv, hostShellCommand, frontendFile, pickComposerFiles, pythonExecutable, sourceEditor } from "./fixtures/electron";
 
 type WireMessage = { role: string; content: string | Array<{ text?: string }>; tool_call_id?: string };
 type ProviderRequest = { model: string; messages: WireMessage[]; tools?: Array<{ function: { name: string } }> };

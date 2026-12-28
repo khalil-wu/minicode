@@ -3,11 +3,11 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { LanguageProvider } from "../../i18n";
 import { ActivityCell } from "./ActivityCell";
-import type { ActivityCellState } from "./cellTypes";
+import type { ActivityCellState } from "./cell-types";
 import type { ToolCallRecord } from "../../lib/tool-call-reducer";
 
 const open = vi.hoisted(() => vi.fn());
-vi.mock("../openWebTarget", () => ({ openWebTarget: open }));
+vi.mock("../open-web-target", () => ({ openWebTarget: open }));
 afterEach(() => { cleanup(); open.mockClear(); });
 const record = (overrides: Partial<ToolCallRecord> = {}): ToolCallRecord => ({ id: "source-call", name: "web__run", args: {},
   status: "success", startedAt: 1000, summary: "Model-only text https://decoy.test", activityKind: "webSearch",

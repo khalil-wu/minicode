@@ -155,7 +155,7 @@ describe('InspectorTab control-plane refresh', () => {
   });
 
   it('retains the provider request ID through actual imported trace copying', async () => {
-    const { providerTraceExportPackage, providerTracePayloadFromExport } = await import('../../chat/providerTrace');
+    const { providerTraceExportPackage, providerTracePayloadFromExport } = await import('../../chat/provider-trace');
     const exported = providerTraceExportPackage({ provider: 'openai_responses', model: 'exported-model',
       request_id: 'req-imported-copy', usage: { input_tokens: 10, output_tokens: 2 } });
     const state = useAppStore.getState();
@@ -174,7 +174,7 @@ describe('InspectorTab control-plane refresh', () => {
   });
 
   it('reads session usage from the store accumulator instead of the inspector ring buffer', async () => {
-    const { providerTraceExportPackage, providerTracePayloadFromExport } = await import('../../chat/providerTrace');
+    const { providerTraceExportPackage, providerTracePayloadFromExport } = await import('../../chat/provider-trace');
     const exported = providerTraceExportPackage({ provider: 'openai_responses', model: 'traced-model',
       request_id: 'req-ring', usage: { input_tokens: 10, output_tokens: 2 } });
     useAppStore.getState().addInspectorEntry({ targetKind: 'provider', targetId: 'ring-request', conversationId: 'conv-inspector',
@@ -536,7 +536,7 @@ describe('InspectorTab control-plane refresh', () => {
   })
 
   it('preserves owner attribution for late JSONL imports containing malformed lines after conversation switch', async () => {
-    const { providerTraceExportPackage } = await import('../../chat/providerTrace')
+    const { providerTraceExportPackage } = await import('../../chat/provider-trace')
     const validLine = JSON.stringify(providerTraceExportPackage({
       provider: 'custom',
       model: 'late-imported-owner-model',
@@ -578,7 +578,7 @@ describe('InspectorTab control-plane refresh', () => {
   })
 
   it('W4FE2-12 & W4FE2-20: imports offline traces when conversationId is null in one batch >50 without evicting other chats, supports search/pagination/clear', async () => {
-    const { providerTraceExportPackage } = await import('../../chat/providerTrace')
+    const { providerTraceExportPackage } = await import('../../chat/provider-trace')
     // Seed a record owned by another conversation to verify batch import never evicts it.
     useAppStore.setState({
       conversationId: null,

@@ -10,10 +10,10 @@ import { normalizeWorkspacePath, normalizeWorkspaceRoot, workspacePathWithin } f
 import type { EditorTab } from "../stores/types";
 import type { WorkbenchPreferences } from "../lib/workbench-preferences";
 import { isPreviewableMediaPath } from "../lib/media-types";
-import { editorModelUri } from "./monacoLanguageServices";
-import { guessEditorLanguage } from "./editorLanguages";
+import { editorModelUri } from "./monaco-language-services";
+import { guessEditorLanguage } from "./editor-languages";
 import { codeFontFamily } from "../lib/theme-fonts";
-import { miniCodeCodeEditingOptions } from "./monacoEditorFeatures";
+import { miniCodeCodeEditingOptions } from "./monaco-editor-features";
 
 type PreparedMonacoProps = MonacoEditorProps & { fileLoading: boolean };
 

@@ -2,16 +2,16 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FileChangeEvidenceCard } from "./FileChangeEvidenceCard";
-import { ProcessDetailReadingContext } from "../transcriptReadingState";
+import { ProcessDetailReadingContext } from "../transcript-reading-state";
 import { useAppStore } from "../../stores";
-import type { openWorkspaceFileLink } from "../openAttachmentPreview";
+import type { openWorkspaceFileLink } from "../open-attachment-preview";
 
 const { openWorkspacePreview, openWorkspaceLink } = vi.hoisted(() => {
   Object.defineProperty(globalThis, "matchMedia", { configurable: true, writable: true,
     value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) });
   return { openWorkspacePreview: vi.fn(() => true), openWorkspaceLink: vi.fn<typeof openWorkspaceFileLink>(() => true) };
 });
-vi.mock("../openAttachmentPreview", () => ({
+vi.mock("../open-attachment-preview", () => ({
   openWorkspaceFilePreview: openWorkspacePreview, openWorkspaceFileLink: openWorkspaceLink,
 }));
 vi.mock("../../lib/monaco-colorize", () => ({ guessLanguageFromPath: () => "plaintext", useColorizedLines: () => null }));

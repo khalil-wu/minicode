@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { useAppStore } from "../../stores";
-import { __resetOpenWebInBrowserForTests, subscribeBrowserRequests } from "../openWebInBrowser";
+import { __resetOpenWebInBrowserForTests, subscribeBrowserRequests } from "../open-web-in-browser";
 import { openPreferredWebLink } from "../../lib/open-preferred-target";
 
 const mocks = vi.hoisted(() => ({
@@ -23,7 +23,7 @@ vi.mock("../../desktop/runtime", () => ({
   openExternal: mocks.openExternal, openPath: vi.fn(), revealPath: vi.fn(),
   embeddedBrowserNavigate: mocks.navigate, embeddedBrowserClose: mocks.close,
 }));
-vi.mock("../openAttachmentPreview", () => ({
+vi.mock("../open-attachment-preview", () => ({
   openWorkspaceFilePreview: mocks.preview, openArtifactPreview: vi.fn(), openLocalFilePreview: vi.fn(),
 }));
 vi.mock("../../hooks/useWebSocket", () => ({ getWebSocket: () => ({ sessionId: "preferences-owner", send: vi.fn() }) }));

@@ -17,13 +17,13 @@ import { getPreviouslyFocusedElement, useFocusTrap } from "../hooks/useFocusTrap
 import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { useConversationSearch } from "../hooks/useConversationSearch";
 import { currentSearchHost, searchResultCompositeKey, searchResultConversation } from "../protocol/conversation-search";
-import { navigateToHostConversation, resolveCatalogHostDisplayName } from "../desktop/threadCatalogSync";
+import { navigateToHostConversation, resolveCatalogHostDisplayName } from "../desktop/thread-catalog-sync";
 import { currentFileWorkspaceOwner, searchFileWorkspace } from "../protocol/file-workspace";
 import { searchWorkspaceText, type WorkspaceSearchFile } from "../protocol/workspace-search";
-import { openWorkspaceSourceFile } from "../workspace/openWorkspaceFolder";
+import { openWorkspaceSourceFile } from "../workspace/open-workspace-folder";
 import { desktop, fsSearchFiles, isDesktop, pickDirectory } from "../desktop/runtime";
 import { browserOwnerId, readBrowserWorkbench, writeBrowserWorkbench, type BrowserWorkbenchTab } from "../stores/browser-workbench";
-import { openNewBrowserTab, resumeBrowserTab } from "../chat/openWebInBrowser";
+import { openNewBrowserTab, resumeBrowserTab } from "../chat/open-web-in-browser";
 import { openSettings, publishSettingsDeepLink } from "../lib/settings-navigation";
 import { currentNewConversationOptions } from "../lib/new-conversation";
 import {

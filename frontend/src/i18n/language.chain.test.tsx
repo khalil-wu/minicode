@@ -23,8 +23,8 @@ vi.mock("../desktop/runtime", () => {
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn() }));
 
 import { DesktopLanguageProvider, findCatalogKeyCollisions, I18N_CATALOG_MODULES, LanguageProvider, resolveLocale, translate, useI18n, withLocaleHeader, type Locale, type TranslationKey } from "./index";
-import { normalizeAgentErrorMessage } from "../chat/errorMessages";
-import { readableRecordLabel, recordOutcomeMeta } from "../chat/cells/activityCellHelpers";
+import { normalizeAgentErrorMessage } from "../chat/error-messages";
+import { readableRecordLabel, recordOutcomeMeta } from "../chat/cells/activity-cell-helpers";
 import { showPrompt } from "../overlays/DialogService";
 import en from "./en.json";
 import zh from "./zh-CN.json";

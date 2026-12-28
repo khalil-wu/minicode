@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ChatMessage, ContentBlock } from "../stores/types";
 import { projectTurn } from "./turn-projection";
-import { projectMessagesToTurns } from "../chat/chatSurfaceState";
+import { projectMessagesToTurns } from "../chat/chat-surface-state";
 import { projectChatTurnToAgentLoop } from "../agent-loop/projection/project-turn";
 
 const toolBlock = (overrides: Record<string, unknown> = {}): ContentBlock => ({

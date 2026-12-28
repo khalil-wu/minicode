@@ -123,7 +123,7 @@ describe("FeatureFlagsTab loading", () => {
   });
 
   it("W7FE3-05: parses FastAPI JSON error detail, retries transient 503, isolates cacheKey AbortSignals, and guards offline browser annotation capture", async () => {
-    const { fetchJsonWithStartupRetry } = await import("./settingsLoad");
+    const { fetchJsonWithStartupRetry } = await import("./settings-load");
     // 1. JSON detail extraction (never leaks raw '{"detail":...}')
     vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(
       new Response(JSON.stringify({ detail: "Settings backend denied" }), { status: 400, statusText: "Bad Request" }),

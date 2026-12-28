@@ -5,7 +5,7 @@ import { ProviderTab } from "./ProviderTab";
 import { useAppStore } from "../stores";
 import { defaultWorkbenchPreferences } from "../lib/workbench-preferences";
 import { fetchWithTimeout } from "../protocol/api";
-import type { LLMSettingsPayload } from "./settingsShared";
+import type { LLMSettingsPayload } from "./settings-shared";
 vi.mock("../protocol/api", async original => ({ ...await original<typeof import("../protocol/api")>(), fetchWithTimeout: vi.fn() }));
 vi.mock("../protocol/ws-outbox", async original => ({ ...await original<typeof import("../protocol/ws-outbox")>(), sendClientCommandAwaitResult: vi.fn(async () => ({ type: "command.result", level: "success" })) }));
 vi.mock("./ToastContainer", () => ({ pushToast: vi.fn() }));

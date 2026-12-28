@@ -7,8 +7,8 @@ import { useAppStore, waitEditorDraftRecovery } from "../stores";
 import { sendClientCommand, sendClientCommandAwaitResult, sendPromptResponseCommand } from "../protocol/ws-outbox";
 import { showConfirm } from "../overlays/DialogService";
 import { DiffPanel } from "./DiffPanel";
-import { __resetOpenWebInBrowserForTests, subscribeBrowserRequests } from "../chat/openWebInBrowser";
-import * as deferredTurnDiff from "../chat/loadMessageTurnDiff";
+import { __resetOpenWebInBrowserForTests, subscribeBrowserRequests } from "../chat/open-web-in-browser";
+import * as deferredTurnDiff from "../chat/load-message-turn-diff";
 import type { ChatMessage, GitChangeFile, GitChangesState, GitComparisonState, GitDiffSource, GitReviewSelection, TurnDiffState } from "../stores/types";
 import { clearDiffCommentScope, clearDiffReaderDrafts, readComposerDiffCommentState, readDiffCommentState, setComposerDiffComments } from "../lib/diff-comment-storage";
 import { setWordDiffsEnabled } from "../chat/diff/word-diff-preference";
@@ -21,8 +21,8 @@ import * as clipboard from "../lib/clipboard";
 import { publishReviewDeepLink, toggleChangesPanel } from "../lib/changes-panel";
 import * as workspaceProtocol from "../protocol/workspace";
 import * as reviewHistory from "../lib/review-history";
-import * as codeReview from "../chat/codeReview";
-import { PanelVisibilityContext } from "../shell/panelVisibility";
+import * as codeReview from "../chat/code-review";
+import { PanelVisibilityContext } from "../shell/panel-visibility";
 import { FileContentSearch } from "./FileContentSearch";
 import { searchFileContent } from "../protocol/file-content-search";
 import { useFileContentSearchHistory } from "./file-content-search-state";
@@ -1960,7 +1960,7 @@ describe("Source ordinary Diff annotations", () => {
 
   it("W10UX-10: supports batch review (Start/Add/Submit review), Dismiss confirmation, Revert skip preference, and large file Open in editor", async () => {
     const prLinks = await import("../lib/conversation-pr-links");
-    const openWorkspace = await import("../workspace/openWorkspaceFolder");
+    const openWorkspace = await import("../workspace/open-workspace-folder");
     prLinks.resetConversationPrLinksForTests();
     const openFileSpy = vi.spyOn(openWorkspace, "openWorkspaceSourceFile").mockImplementation(() => {});
     const patch = [
@@ -2462,7 +2462,7 @@ describe("Source ordinary Diff annotations", () => {
 
   it("AUDIT261205-FE-008/009/010: DiffPanel routes TS to real LSP, blocks stale async navigation on close/replace/file-switch, and loads cross-file reference previews", async () => {
     const apiMod = await import("../protocol/api");
-    const openWorkspace = await import("../workspace/openWorkspaceFolder");
+    const openWorkspace = await import("../workspace/open-workspace-folder");
     const openSourceSpy = vi.spyOn(openWorkspace, "openWorkspaceSourceFile").mockImplementation(() => {});
 
     const tsPatch = [

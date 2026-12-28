@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
 import { EditorActions } from "./EditorActions";
-import { PanelVisibilityContext } from "../shell/panelVisibility";
+import { PanelVisibilityContext } from "../shell/panel-visibility";
 import { useAppStore } from "../stores";
 
 const initialShortcutBindings = useAppStore.getState().shortcutBindings;

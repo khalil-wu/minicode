@@ -5,7 +5,7 @@ import { useAppStore } from "../stores";
 import { projectExecutionRoot, projectOwnsConversation, projectWorkspaceRoots } from "../lib/project-registry";
 import { workspaceDisplayName } from "../lib/workspace-display";
 import { sendClientCommand } from "../protocol/ws-outbox";
-import { activateWorkspaceFolder } from "../workspace/openWorkspaceFolder";
+import { activateWorkspaceFolder } from "../workspace/open-workspace-folder";
 import { ProjectContextMenu } from "../workspace/ProjectContextMenu";
 import { ProjectDialog } from "../overlays/ProjectDialog";
 import { ProjectMarker } from "../components/ProjectMarker";

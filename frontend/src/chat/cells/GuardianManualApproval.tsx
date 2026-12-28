@@ -1,6 +1,6 @@
 import type { GuardianAssessment } from "../../protocol/guardian-types";
 import { useI18n } from "../../i18n";
-import { approveGuardianDeniedAction, useGuardianApprovalState } from "../guardianApprovalState";
+import { approveGuardianDeniedAction, useGuardianApprovalState } from "../guardian-approval-state";
 import { pushToast } from "../../overlays/ToastContainer";
 
 /** Authorizes one retry; the button itself never executes. */

@@ -4,10 +4,10 @@ import { useAppStore } from "../stores";
 import { ApiError } from "../protocol/api";
 import { readWorkspaceFile, readWorkspaceProjectIndex, type WorkspaceProjectIndexFile } from "../protocol/workspace";
 import { normalizeWorkspaceRoot, workspacePathWithin, workspaceRootsEqual } from "../lib/workspace-path";
-import { editorModelUri, syncWorkspaceTypeScriptModels } from "./monacoLanguageServices";
-import { isDependencyIndexPath, isTypeScriptSourcePath, WorkspaceModelIndex } from "./workspaceModelIndex";
+import { editorModelUri, syncWorkspaceTypeScriptModels } from "./monaco-language-services";
+import { isDependencyIndexPath, isTypeScriptSourcePath, WorkspaceModelIndex } from "./workspace-model-index";
 import { editorPathComparisonKey } from "../stores/shared-helpers";
-import { sharedWorkspaceIndexes as sharedIndexes } from "./workspaceIndexRegistry";
+import { sharedWorkspaceIndexes as sharedIndexes } from "./workspace-index-registry";
 
 export interface WorkspaceIndexStatus {
   phase: "idle" | "loading" | "ready" | "partial" | "error";

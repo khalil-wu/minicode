@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessage } from "../../stores/types";
 import type { ToolCallRecord } from "../../lib/tool-call-reducer";
-import type { DiffCellState, UserMessageCellState } from "../cells/cellTypes";
+import type { DiffCellState, UserMessageCellState } from "../cells/cell-types";
 
 vi.hoisted(() => Object.defineProperty(globalThis, "matchMedia", {
   configurable: true, value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
@@ -20,18 +20,18 @@ vi.mock("../../protocol/ws-outbox", () => ({
 vi.mock("../../overlays/DialogService", () => ({ showConfirm: mocks.showConfirm }));
 vi.mock("../../overlays/ToastContainer", () => ({ pushToast: mocks.pushToast }));
 vi.mock("../../hooks/useWebSocket", () => ({ getWebSocket: () => ({ sessionId: "session-a" }) }));
-vi.mock("../openAttachmentPreview", () => ({
+vi.mock("../open-attachment-preview", () => ({
   openArtifactPreview: vi.fn(), openAttachmentPreview: vi.fn(), openWorkspaceFilePreview: vi.fn(), openLocalFilePreview: vi.fn(),
 }));
 vi.mock("../../lib/file-icons", () => ({ fileIcon: () => null, folderIcon: () => null }));
-vi.mock("../openWebTarget", () => ({ openWebTarget: mocks.openWeb }));
+vi.mock("../open-web-target", () => ({ openWebTarget: mocks.openWeb }));
 vi.mock("../../lib/open-preferred-target", () => ({ openPreferredWebLink: mocks.openWeb }));
 
 import { useAppStore } from "../../stores";
 import { UserMessageCell } from "../cells/UserMessageCell";
 import { DiffCell } from "../cells/DiffCell";
 import { buildRunReplayEvents, buildRunReplaySummary, buildRunTimelineItems } from "../tool-calls/ToolCallTimeline";
-import { submitEditedUserMessage } from "../editUserMessage";
+import { submitEditedUserMessage } from "../edit-user-message";
 
 const deferred = <T,>() => {
   let resolve!: (value: T) => void;

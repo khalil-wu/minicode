@@ -18,13 +18,13 @@ vi.hoisted(() => {
     }),
   });
 });
-import type { ChatTurnState, HistoryCellState } from "../cells/cellTypes";
+import type { ChatTurnState, HistoryCellState } from "../cells/cell-types";
 import { ChatTurn, HistoryCellRenderer } from "./ChatTurn";
 import { useAppStore } from "../../stores";
 import { promptDraftKey } from "../../stores/prompt-drafts";
 import { projectChatTurnToAgentLoop } from "../../agent-loop/projection/project-turn";
-import { clearLocallyInterruptedTurnsForTests } from "../localInterruptedTurns";
-import { projectMessagesToTurns } from "../chatSurfaceState";
+import { clearLocallyInterruptedTurnsForTests } from "../local-interrupted-turns";
+import { projectMessagesToTurns } from "../chat-surface-state";
 import { notifyClientCommandReceived, rejectClientCommandResult, resolveClientCommandResult, sendClientCommand, sendClientCommandAwaitResult } from "../../protocol/ws-outbox";
 
 const previousReducedMotion = useAppStore.getState().reducedMotion;

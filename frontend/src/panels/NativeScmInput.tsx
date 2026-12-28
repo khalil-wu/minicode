@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type * as Monaco from "monaco-editor";
-import { configureMiniCodeMonacoWorkers } from "./monacoLanguageServices";
-import { defineMiniCodeMonacoTheme, miniCodeMonacoThemeName } from "./monacoTheme";
+import { configureMiniCodeMonacoWorkers } from "./monaco-language-services";
+import { defineMiniCodeMonacoTheme, miniCodeMonacoThemeName } from "./monaco-theme";
 import { useAppStore } from "../stores";
 
 /** The installed workbench's SCM input is a simple Monaco editor, 1–10 lines. */
@@ -21,7 +21,7 @@ export function NativeScmInput({ workspaceRoot, value, label, placeholder, disab
     let disposed = false;
     const cleanups: Array<() => void> = [];
     configureMiniCodeMonacoWorkers();
-    void import("./monacoRuntime").then(monaco => {
+    void import("./monaco-runtime").then(monaco => {
       if (disposed || !host.current) return;
       if (!monaco.languages.getLanguages().some(language => language.id === "scminput")) monaco.languages.register({ id: "scminput" });
       defineMiniCodeMonacoTheme(monaco, useAppStore.getState().resolvedTheme);

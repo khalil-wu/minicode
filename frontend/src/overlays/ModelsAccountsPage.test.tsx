@@ -10,7 +10,7 @@ import { openModelsAccounts, openSettings } from "../lib/settings-navigation";
 import { ModelsAccountsPage } from "./ModelsAccountsPage";
 vi.mock("./OfficialAgentsSettings", () => ({ OfficialAgentsSettings: () => <div>Official agent settings</div> }));
 import { useAppStore } from "../stores";
-import type { LLMSettingsPayload } from "./settingsShared";
+import type { LLMSettingsPayload } from "./settings-shared";
 const mocks = vi.hoisted(() => ({ load: vi.fn(), fetch: vi.fn(), command: vi.fn() }));
 vi.mock("../hooks/useWebSocket", () => ({ getWebSocket: () => ({ sessionId: "models-session" }), subscribeWebSocketEvents: () => () => {} }));
 vi.mock("../protocol/api", async original => ({ ...await original<typeof import("../protocol/api")>(), fetchLLMSettings: mocks.load, fetchWithTimeout: mocks.fetch }));

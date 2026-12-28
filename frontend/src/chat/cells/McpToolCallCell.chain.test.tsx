@@ -3,11 +3,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../../stores";
 import type { ToolCallRecord } from "../../lib/tool-call-reducer";
-import type { ActivityCellState } from "./cellTypes";
+import type { ActivityCellState } from "./cell-types";
 import { ActivityCell } from "./ActivityCell";
 import { McpToolCallCell } from "./McpToolCallCell";
 import { McpSourceCallDetails } from "../../shell/tabs/sources/McpSourceCallDetails";
-import { ProcessDetailReadingContext, TranscriptReadingContext } from "../transcriptReadingState";
+import { ProcessDetailReadingContext, TranscriptReadingContext } from "../transcript-reading-state";
 import { CodexMcpCallIcon } from "./CodexMcpCallIcon";
 
 const call = (id = "actual-call", overrides: Partial<ToolCallRecord> = {}): ToolCallRecord => ({ id, name: "transport_alias", args: { title: "Inspecting the actual window", code: "await tab.click(); await tab.evaluate();" },

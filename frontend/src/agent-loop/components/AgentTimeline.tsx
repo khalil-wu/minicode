@@ -4,16 +4,16 @@ import { useShallow } from "zustand/react/shallow";
 import { PencilLine, TerminalSquare } from "../../lib/icons";
 import { AgentAvatar } from "../../components/AgentAvatar";
 import { ProcessDisclosureChevron } from "../../components/ProcessDisclosureChevron";
-import { formatCellDuration } from "../../chat/cells/cellStatus";
+import { formatCellDuration } from "../../chat/cells/cell-status";
 import { agentsForReferences, projectAgentViews } from "../../lib/agent-view-model";
-import { collaborationAgentDisplayName } from "../../chat/cells/collaborationAgentDisplayName";
-import type { CollaborationCellState } from "../../chat/cells/cellTypes";
+import { collaborationAgentDisplayName } from "../../chat/cells/collaboration-agent-display-name";
+import type { CollaborationCellState } from "../../chat/cells/cell-types";
 import { useAppStore } from "../../stores";
 import type { AgentLoopProcessCell } from "../projection/project-turn";
 import type { RenderAgentCell } from "./AgentTurn";
-import { withStableRenderKeys } from "./renderKeys";
+import { withStableRenderKeys } from "./render-keys";
 import { guardianActionSummary, GuardianReviewGlyph } from "../../chat/cells/GuardianReviewCell";
-import { ToolGlyph } from "../../chat/toolUtils";
+import { ToolGlyph } from "../../chat/tool-utils";
 import {
   isWebFetchActivity,
   commandActionKind,
@@ -22,12 +22,12 @@ import {
   readableTimelineTitle,
   recordInputTarget,
   stringArg,
-} from "../../chat/cells/activityCellHelpers";
+} from "../../chat/cells/activity-cell-helpers";
 import { isProviderReasoningSummary } from "../../lib/provider-reasoning";
 import { isProviderStreamError } from "../../lib/provider-progress";
 import { latestReasoningSummary } from "../../lib/reasoning-summary";
 import { useTranscriptSearch } from "../../chat/TranscriptSearchContext";
-import { ProcessDetailReadingContext, TranscriptOwnerContext, useTranscriptReadingPreference } from "../../chat/transcriptReadingState";
+import { ProcessDetailReadingContext, TranscriptOwnerContext, useTranscriptReadingPreference } from "../../chat/transcript-reading-state";
 import { ProcessShimmer, ProcessShimmerContext } from "../../components/ProcessShimmer";
 import { useProcessDisclosure } from "./useProcessDisclosure";
 import { useActivitySummary } from "./useActivitySummary";

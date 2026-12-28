@@ -5,10 +5,10 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useI18n } from '../../i18n'
 import { usePanelMessages } from '../usePanelMessages'
 import { EmptyState } from '../../components/EmptyState'
-import { openArtifactPreview, openAttachmentPreview, openWorkspaceFilePreview } from '../../chat/openAttachmentPreview'
+import { openArtifactPreview, openAttachmentPreview, openWorkspaceFilePreview } from '../../chat/open-attachment-preview'
 import { useAppStore } from '../../stores'
 import { selectActiveConversationPreview } from '../../lib/preview-projection'
-import { revealConversationMessage } from '../../chat/revealConversationMessage'
+import { revealConversationMessage } from '../../chat/reveal-conversation-message'
 import { fetchConversationResources, type ConversationResourcePage } from '../../protocol/conversation-resources'
 import {
   ActivityButtonRow,

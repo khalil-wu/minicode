@@ -4,7 +4,7 @@ import { createServer } from "node:net";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { electronFrontendEnv, pythonExecutable } from "./electron-fixtures";
+import { electronFrontendEnv, pythonExecutable } from "./fixtures/electron";
 
 const root = path.resolve(import.meta.dirname, "../../..");
 const electron = createRequire(path.join(root, "desktop/package.json"))("electron") as string;

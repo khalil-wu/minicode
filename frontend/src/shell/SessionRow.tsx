@@ -12,19 +12,19 @@ import { LoadingIndicator } from "../lib/codex-source-icons";
 import { ProjectMarkerIcon } from "../components/ProjectMarker";
 import type { ProjectAppearance } from "../lib/project-appearance";
 import { ThreadPullRequestBadge, type LinkedPullRequest, type PullRequestProjection } from "./ThreadPullRequestBadge";
-import { IconAction, ConversationMenu } from "./sidebarComponents";
+import { IconAction, ConversationMenu } from "./sidebar-components";
 import type { SelectedChatMenu } from "./ConversationMenu";
-import { canOpenThreadWindow, openThreadWindow, threadWindowModifier } from "./threadWindowActions";
+import { canOpenThreadWindow, openThreadWindow, threadWindowModifier } from "./thread-window-actions";
 import { SidebarMarqueeText } from "./SidebarMarqueeText";
-import { SidebarThreadSelection, writeThreadDragData } from "./sidebarThreadDrag";
-import { canUpdateThreadReadState } from "../chat/threadReadState";
+import { SidebarThreadSelection, writeThreadDragData } from "./sidebar-thread-drag";
+import { canUpdateThreadReadState } from "../chat/thread-read-state";
 import { hasActiveFocusTrap, isImeComposingEvent } from "../hooks/useFocusTrap";
 import {
   sessionRowStyle,
   sessionMainButtonStyle,
   sessionTitleStyle,
   renameInputStyle,
-} from "./sidebarStyles";
+} from "./sidebar-styles";
 
 export type SessionRowWaitingKind = "approval" | "input" | "review";
 

@@ -1,8 +1,8 @@
 import type { ClientCommand, CommandResultEvent } from "./events";
 import { pushToast } from "../overlays/ToastContainer";
 import { desktop, isDesktop, runtime } from "../desktop/runtime";
-import { confirmedConversationDeleteId } from "./conversationDeleteResult";
-import { markTurnLocallyInterrupted } from "../chat/localInterruptedTurns";
+import { confirmedConversationDeleteId } from "./conversation-delete-result";
+import { markTurnLocallyInterrupted } from "../chat/local-interrupted-turns";
 
 type Sender = (command: ClientCommand) => boolean;
 type SendClientCommandOptions = { silent?: boolean; sender?: Sender };

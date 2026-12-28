@@ -15,14 +15,14 @@ import * as workspaceOwnerRuntime from "../protocol/workspace-owner";
 import { agentEditReviewScope, clearEditorWorkspaceBufferCacheForTests, editorStateForWorkspace, loadEditorViewState, loadPersistedEditorTabs, persistEditorTabs, persistEditorViewState } from "../stores/shared-helpers";
 import { EditorPanel } from "./EditorPanel";
 import type { CodeSelectionRange, EditorTab } from "../stores/types";
-import { handleDiffEvent } from "../chat/diffEvents";
+import { handleDiffEvent } from "../chat/diff-events";
 import type { ServerEvent } from "../protocol/events";
-import { defineMiniCodeMonacoTheme } from "./monacoTheme";
-import { cancelInlinePrediction, hasNonEmptyEditorSelection, hasPendingInlinePrediction, registerInlinePrediction, resetInlinePredictionStateForTests, triggerInlinePrediction } from "./editorInlineCompletion";
+import { defineMiniCodeMonacoTheme } from "./monaco-theme";
+import { cancelInlinePrediction, hasNonEmptyEditorSelection, hasPendingInlinePrediction, registerInlinePrediction, resetInlinePredictionStateForTests, triggerInlinePrediction } from "./editor-inline-completion";
 import { applyAppearanceColors, emptyAppearanceColors } from "../lib/appearance-colors";
 import { installAppThemeTokens } from "../../tests/support/app-theme-tokens";
 import { formatShortcutForDisplay, getDefaultShortcutBindings } from "../lib/keyboard-shortcuts";
-import { nativeTextFileWorkingCopies } from "../stores/nativeTextFileWorkingCopies";
+import { nativeTextFileWorkingCopies } from "../stores/native-text-file-working-copies";
 // Preload the actual Markdown fixture with the module graph, outside hook and
 // user-action timers. Packaged lazy-load timing belongs to the renderer audit.
 import "./LiveMarkdownEditor";
@@ -246,11 +246,11 @@ vi.mock("monaco-editor", () => ({
   languages: {},
 }));
 
-vi.mock("./monacoRuntime", async () => {
+vi.mock("./monaco-runtime", async () => {
   const { URI } = await import("monaco-editor/base/common/uri.js");
   return { editor: { getModel: () => null }, languages: {}, Uri: URI, KeyMod: { Alt: 512 }, KeyCode: { Backslash: 88 } };
 });
-vi.mock("./monacoTheme", () => ({ defineMiniCodeMonacoTheme: vi.fn(), miniCodeMonacoThemeName: (theme: string) => `minicode-${theme}` }));
+vi.mock("./monaco-theme", () => ({ defineMiniCodeMonacoTheme: vi.fn(), miniCodeMonacoThemeName: (theme: string) => `minicode-${theme}` }));
 vi.mock("./useWorkspaceModelIndex", () => ({ useWorkspaceModelIndex: () => ({
   initialize: vi.fn(), retainsModel: () => false, ownsModel: () => false,
   refresh: (...args: unknown[]) => editorMocks.indexRefresh(...args),
@@ -266,8 +266,8 @@ vi.mock("monaco-editor/languages/definitions/html/register.js", () => ({}));
 vi.mock("monaco-editor/languages/definitions/markdown/register.js", () => ({}));
 vi.mock("monaco-editor/languages/definitions/python/register.js", () => ({}));
 vi.mock("monaco-editor/languages/definitions/yaml/register.js", () => ({}));
-vi.mock("./monacoLanguageServices", async (importOriginal) => ({
-  ...await importOriginal<typeof import("./monacoLanguageServices")>(),
+vi.mock("./monaco-language-services", async (importOriginal) => ({
+  ...await importOriginal<typeof import("./monaco-language-services")>(),
   configureMiniCodeMonacoWorkers: vi.fn(),
   loadMiniCodeLanguageServices: vi.fn(async () => {}),
   registerMiniCodeEditorOpener: vi.fn(() => ({ dispose: vi.fn() })),
@@ -1034,9 +1034,9 @@ describe("EditorPanel", () => {
   it("reads an HTML script link from its owning directory through the desktop editor", async () => {
     vi.mocked(isDesktop).mockReturnValue(true);
     vi.mocked(fsReadFileInfo).mockResolvedValue({ content: "const game = {};", contentHash: "game-hash" });
-    const { WorkspaceHTMLWorker } = await import("./workspaceHtmlService");
+    const { WorkspaceHTMLWorker } = await import("./workspace-html-service");
     const { URI } = await import("monaco-editor/base/common/uri.js");
-    const { editorModelUri, registerMiniCodeEditorOpener } = await vi.importActual<typeof import("./monacoLanguageServices")>("./monacoLanguageServices");
+    const { editorModelUri, registerMiniCodeEditorOpener } = await vi.importActual<typeof import("./monaco-language-services")>("./monaco-language-services");
     const owner = URI.parse(editorModelUri("mario-game/index.html", useAppStore.getState().workingDirectory));
     const worker = new WorkspaceHTMLWorker({ getMirrorModels: () => [{
       uri: owner, version: 1, getValue: () => '<script src="js/game.js"></script>',

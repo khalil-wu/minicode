@@ -19,7 +19,7 @@ import { ApiError, fetchArtifactOriginal, fetchAttachmentOriginal } from "../pro
 import { pushToast } from "../overlays/ToastContainer";
 import { isTextMediaType, kindForMediaType } from "../lib/media-types";
 import { copyText } from "../lib/clipboard";
-import { openWorkspaceSourceFile } from "../workspace/openWorkspaceFolder";
+import { openWorkspaceSourceFile } from "../workspace/open-workspace-folder";
 import { workspaceRootsEqual } from "../lib/workspace-path";
 import { ImagePreviewWorkspace } from "../components/image-preview/ImagePreviewWorkspace";
 import { openImagePreviewOverlay } from "../components/image-preview/image-preview-state";

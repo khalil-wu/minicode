@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CircleAlert, GitBranch, Lightbulb, RotateCw, ShieldAlert } from "../../lib/icons";
 import { Lexer } from "marked";
-import type { ErrorCellState } from "./cellTypes";
-import { purifyToolErrorText } from "../errorMessages";
+import type { ErrorCellState } from "./cell-types";
+import { purifyToolErrorText } from "../error-messages";
 import { openPreferredWebLink } from "../../lib/open-preferred-target";
 import { useI18n } from "../../i18n";
-import { getTurnError, type StructuredTurnError } from "../turnErrorRegistry";
-import { classifyTurnError } from "../errorDiagnostics";
+import { getTurnError, type StructuredTurnError } from "../turn-error-registry";
+import { classifyTurnError } from "../error-diagnostics";
 import "./cells.css";
 
 function ErrorInlineLinks({ text, conversationId }: { text: string; conversationId?: string }) {

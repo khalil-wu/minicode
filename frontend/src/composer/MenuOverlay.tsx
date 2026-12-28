@@ -10,7 +10,7 @@ import { useAppStore } from "../stores";
 import { listWorkspaceTree, searchWorkspaceFiles } from "../protocol/workspace";
 import { fuzzyFilter } from "../lib/fuzzy-match";
 import { buildRuntimeSlashArgMenuItems, buildRuntimeSlashMenuItems, isRuntimeSlashSkillPicker } from "../lib/runtime-commands";
-import { mentionSearchCache, mentionTreeCache, type MentionFileItem } from "./mentionCache";
+import { mentionSearchCache, mentionTreeCache, type MentionFileItem } from "./mention-cache";
 import { workspaceFilePathComparisonKey } from "../lib/workspace-path";
 import { useComposerPlugins } from "./useComposerPlugins";
 import { useCodeComposerMenuPosition } from "./useCodeComposerMenuPosition";
@@ -30,7 +30,7 @@ import { browserOwnerId, readBrowserWorkbench } from "../stores/browser-workbenc
 import { ContextUsageGlyph, projectContextUsage } from "../shell/UsageRing";
 import { composerSuggestionMatcher, rankComposerSuggestions, type ComposerSuggestionCandidate, type ComposerSuggestionSection } from "./composer-suggestion-match";
 import type { ComposerSuggestionSource } from "./RichComposerEditor";
-import { appendComposerTokenAnchor } from "./inputSelection";
+import { appendComposerTokenAnchor } from "./input-selection";
 
 export type ComposerMenuLeadingItem = {
   key: string;

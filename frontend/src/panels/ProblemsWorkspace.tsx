@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import { useAppStore } from '../stores'
-import { useWorkspaceProblems } from './workspaceProblems'
+import { useWorkspaceProblems } from './workspace-problems'
 import { ProblemsPanel } from './ProblemsPanel'
 
 export const ProblemsWorkspace = ({ visible, onErrorCount }: { visible: boolean; onErrorCount: (count: number | null) => void }) => {

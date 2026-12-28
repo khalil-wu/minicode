@@ -2,11 +2,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ send: vi.fn(async (_options: Parameters<typeof import("../chat/sendChatMessage").sendChatMessage>[0]) => true), native: vi.fn(), toast: vi.fn() }));
+const mocks = vi.hoisted(() => ({ send: vi.fn(async (_options: Parameters<typeof import("../chat/send-chat-message").sendChatMessage>[0]) => true), native: vi.fn(), toast: vi.fn() }));
 vi.hoisted(() => Object.defineProperty(globalThis, "matchMedia", { configurable: true,
   value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) }));
-vi.mock("../chat/sendChatMessage", () => ({ sendChatMessage: mocks.send, isConversationMessageAwaitingReceipt: () => false }));
-vi.mock("./contextPayload", async load => ({ ...await load<typeof import("./contextPayload")>(), buildContextNativeAttachments: mocks.native }));
+vi.mock("../chat/send-chat-message", () => ({ sendChatMessage: mocks.send, isConversationMessageAwaitingReceipt: () => false }));
+vi.mock("./context-payload", async load => ({ ...await load<typeof import("./context-payload")>(), buildContextNativeAttachments: mocks.native }));
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: mocks.toast }));
 vi.mock("../hooks/useWebSocket", () => ({ getWebSocket: () => ({ sessionId: "folder-session" }) }));
 vi.mock("./FooterRow", () => ({ FooterRow: ({ onSend, sendState }: { onSend: () => void; sendState: string }) =>

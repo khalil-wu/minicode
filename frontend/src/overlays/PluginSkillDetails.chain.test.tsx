@@ -6,7 +6,7 @@ import { useAppStore } from "../stores";
 import { useSettingsHostStore } from "../hooks/useSettingsHost";
 import { sendClientCommand } from "../protocol/ws-outbox";
 import { pushToast } from "./ToastContainer";
-import { handleCommandCatalogEvent } from "../chat/commandCatalogEvents";
+import { handleCommandCatalogEvent } from "../chat/command-catalog-events";
 
 vi.mock("../protocol/api", async importOriginal => ({
   ...await importOriginal<typeof import("../protocol/api")>(),

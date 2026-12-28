@@ -5,7 +5,7 @@ import { createServer, type Server } from "node:http";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { electronFrontendEnv } from "./electron-fixtures";
+import { electronFrontendEnv } from "./fixtures/electron";
 import type { Socket } from "node:net";
 
 type JsonRecord = Record<string, unknown>;

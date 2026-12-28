@@ -8,14 +8,14 @@ import {
   GIT_STATUS_LABEL,
   treeIconStyle,
   gitBadgeStyle,
-} from "./fileTreeTypes";
+} from "./file-tree-types";
 import {
   isSameTreePath,
   iconColor,
   fileIcon,
   folderIcon,
   workspaceLabel,
-} from "./fileTreeHelpers";
+} from "./file-tree-helpers";
 
 export const SearchResultRow = ({
   result,

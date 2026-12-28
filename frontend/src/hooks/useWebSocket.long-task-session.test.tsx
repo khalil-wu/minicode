@@ -11,11 +11,11 @@ vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn(), dismissToast:
 
 import { useAppStore } from "../stores";
 import { initialSessionSyncSnapshot } from "../../tests/support/initial-session-sync";
-import { sendChatMessage, resetPendingUserMessagesForTests } from "../chat/sendChatMessage";
+import { sendChatMessage, resetPendingUserMessagesForTests } from "../chat/send-chat-message";
 import { sendClientCommand } from "../protocol/ws-outbox";
-import { projectMessagesToTurns } from "../chat/chatSurfaceState";
+import { projectMessagesToTurns } from "../chat/chat-surface-state";
 import { getToolCallsFromMessage } from "../lib/content-blocks";
-import { buildUpdateActivitySnapshot } from "../desktop/updateActivityMirror";
+import { buildUpdateActivitySnapshot } from "../desktop/update-activity-mirror";
 import { pushToast } from "../overlays/ToastContainer";
 import type { ClientCommand } from "../protocol/events";
 import { getLastReceivedServerSeqForTests, resetPendingClientCommandAcksForTests, resetRecentInboundEventIdsForTests, useWebSocketConnection } from "./useWebSocket";

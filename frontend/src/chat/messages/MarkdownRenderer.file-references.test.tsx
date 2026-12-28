@@ -5,7 +5,7 @@ import { useAppStore } from "../../stores";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 
 const { previewFile } = vi.hoisted(() => ({ previewFile: vi.fn() }));
-vi.mock("../openAttachmentPreview", () => ({
+vi.mock("../open-attachment-preview", () => ({
   openWorkspaceFilePreview: previewFile,
   openLocalFilePreview: vi.fn(),
 }));

@@ -2,8 +2,8 @@ import { ProcessShimmer } from "../../components/ProcessShimmer";
 import { memo, useEffect, useState } from "react";
 import { useI18n } from "../../i18n";
 import { MarkdownRenderer } from "../messages/MarkdownRenderer";
-import { formatCellDuration } from "./cellStatus";
-import type { ThinkingCellState } from "./cellTypes";
+import { formatCellDuration } from "./cell-status";
+import type { ThinkingCellState } from "./cell-types";
 import {
   isProviderReasoningSummary,
   isTransientProviderReasoning,

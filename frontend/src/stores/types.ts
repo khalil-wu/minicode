@@ -16,7 +16,7 @@ import type { AppearanceThemes, AppearanceThemeSelection } from "../lib/appearan
 import type { CodeThemeId } from "../lib/code-themes";
 import type { CodeThemeAppearance } from "../lib/theme-sharing";
 import type { TranslationKey, TranslationValues } from "../i18n";
-import type { StructuredTurnError } from "../chat/turnErrorRegistry";
+import type { StructuredTurnError } from "../chat/turn-error-registry";
 import type {
   PreviewLaunchConfigInfo,
   PreviewLaunchProcessInfo,
@@ -1516,7 +1516,7 @@ export interface ChatMessage {
   /** Exact composer request before backend template or app input projection. */
   submittedContent?: string;
   /** Captured local input format; never part of the server message envelope. */
-  localComposerFormat?: import("../chat/localUserMessageFormats").LocalUserMessageFormat;
+  localComposerFormat?: import("../chat/local-user-message-formats").LocalUserMessageFormat;
   codeReview?: import("../protocol/code-review-types").CodeReviewScope;
   quotedMessage?: ComposerQuote | null;
   messageSource?: ChatMessageSource;
@@ -2506,9 +2506,9 @@ export interface InspectorSlice {
 // ── Editor Slice ─────────────────────────────────────────────────
 
 export interface EditorTab {
-  scmMultiDiffInput?: import("../panels/nativeScmMultiDiffInput").NativeScmMultiDiffInput;
-  gitGraphComparison?: import("../panels/nativeGitComparison").NativeGitComparison;
-  gitResourceInput?: import("../panels/nativeGitComparison").NativeGitResourceInput;
+  scmMultiDiffInput?: import("../panels/native-scm-multi-diff-input").NativeScmMultiDiffInput;
+  gitGraphComparison?: import("../panels/native-git-comparison").NativeGitComparison;
+  gitResourceInput?: import("../panels/native-git-comparison").NativeGitResourceInput;
   workspaceOwner?: import("../protocol/workspace-owner").WorkspaceRequestOwner;
   language?: string;
   pinned?: boolean;
@@ -2539,7 +2539,7 @@ export interface EditorTab {
   recoveryPending?: boolean;
   recoveryPath?: string;
   draftRestored?: boolean;
-  pendingBufferTransactions?: import("../panels/applyWorkspaceBufferEdits").WorkspaceBufferTransaction[];
+  pendingBufferTransactions?: import("../panels/apply-workspace-buffer-edits").WorkspaceBufferTransaction[];
 }
 
 export interface EditorSlice {
@@ -2558,7 +2558,7 @@ export interface EditorSlice {
   workspaceSearchTarget: WorkspaceFileSearchTarget | null;
   openWorkspaceSearch: (target?: WorkspaceFileSearchTarget) => void;
   closeWorkspaceSearch: () => void;
-  queueEditorBufferTransaction: (path: string, transaction: import("../panels/applyWorkspaceBufferEdits").WorkspaceBufferTransaction, original: string, contentHash: string, workspaceRoot: string) => void;
+  queueEditorBufferTransaction: (path: string, transaction: import("../panels/apply-workspace-buffer-edits").WorkspaceBufferTransaction, original: string, contentHash: string, workspaceRoot: string) => void;
   consumeEditorBufferTransactions: (path: string, workspaceRoot: string) => void;
   agentEditReviewKept: Record<string, string[]>;
   keepAgentEditBlocks: (scope: string, blockKeys: string[]) => void;

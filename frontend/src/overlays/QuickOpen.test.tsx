@@ -33,7 +33,7 @@ vi.mock("../hooks/useFocusTrap", async (importOriginal) => {
 import { QuickOpen } from "./QuickOpen";
 import { CommandPalette } from "./CommandPalette";
 import { clearAllOverlayReturnFocus, getOverlayReturnFocus, handoffOverlayReturnFocus } from "./CommandPaletteHandoff";
-import { registerWorkspaceEditorSurface } from "../panels/applyWorkspaceBufferEdits";
+import { registerWorkspaceEditorSurface } from "../panels/apply-workspace-buffer-edits";
 import { useAppStore } from "../stores";
 import { resetEditorDraftStorageForTests } from "../stores/editor-drafts";
 

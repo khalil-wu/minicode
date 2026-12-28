@@ -5,7 +5,7 @@ import { browserOwnerId, currentBrowserOwnerId, draftBrowserOwnerId, getOwnedEls
   reconcilePersistedBrowserWorkbench, restoreBrowserWorkbenchTab, startBrowserTabLifecycleBridge, transferDraftBrowserWorkbench, writeBrowserWorkbench } from "./browser-workbench";
 import { useAppStore } from "./index";
 import { __resetOpenWebInBrowserForTests, acknowledgeBrowserRequest, openNewBrowserTab, subscribeBrowserRequests,
-  transferDraftBrowserRequests } from "../chat/openWebInBrowser";
+  transferDraftBrowserRequests } from "../chat/open-web-in-browser";
 import type { ConversationDraftContext } from "./types";
 
 const native = vi.hoisted(() => ({

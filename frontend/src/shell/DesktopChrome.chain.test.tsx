@@ -43,7 +43,7 @@ vi.mock("../protocol/ws-outbox", () => ({
 }));
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn() }));
 vi.mock("../hooks/useDesktopPreferences", () => ({ useDesktopPreferences: () => ({ preferences: { showBottomPanel: bridge.showBottomPanel } }) }));
-vi.mock("../workspace/openWorkspaceFolder", () => ({ openWorkspaceFolder: openFolder }));
+vi.mock("../workspace/open-workspace-folder", () => ({ openWorkspaceFolder: openFolder }));
 vi.mock("../composer/useComposerPlugins", () => ({ useComposerPlugins: () => ({ plugins: [], loading: false, error: "", refresh: vi.fn() }) }));
 
 import { HeaderBar } from "./HeaderBar";

@@ -10,7 +10,7 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { electronFrontendEnv, pythonExecutable, frontendFile, pickComposerFiles } from "./electron-fixtures";
+import { electronFrontendEnv, pythonExecutable, frontendFile, pickComposerFiles } from "./fixtures/electron";
 
 type Fact = Record<string, any>;
 type WireMessage = { role: string; content: string | Array<{ text?: string }> };

@@ -3,9 +3,9 @@ import { useI18n } from "../i18n";
 import { SelectMenu } from "../components/SelectMenu";
 import { desktop, isDesktop, type DesktopPreferencesPatch, type NotificationSound } from "../desktop/runtime";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
-import { decodeNotificationSound, previewNotificationAudio } from "./notificationSoundImport";
+import { decodeNotificationSound, previewNotificationAudio } from "./notification-sound-import";
 import { pushToast } from "./ToastContainer";
-import { NOTIFICATION_SETTINGS, translateSettingsOptionDescription, translateSettingsOptionTitle } from "./settingsSearch";
+import { NOTIFICATION_SETTINGS, translateSettingsOptionDescription, translateSettingsOptionTitle } from "./settings-search";
 
 type NotificationPermissionState = "enabled" | "disabled" | "not-determined" | null;
 

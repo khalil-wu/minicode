@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 import { describe, expect, it } from "vitest";
-import { hydrateMessages, toToolCallRecord } from "../chat/transcriptHydration";
+import { hydrateMessages, toToolCallRecord } from "../chat/transcript-hydration";
 import { getToolCallsFromMessage } from "../lib/content-blocks";
 import { reduceToolCallResult, reduceToolCallStart, type ToolCallRecord } from "../lib/tool-call-reducer";
 import { activityKindFromToolRecord, projectTurn } from "../lib/turn-projection";
@@ -8,7 +8,7 @@ import { mergeResumeToolCalls } from "../stores/shared-helpers";
 import { normalizeInboundServerEvent } from "./server-event-validation";
 import { getWebMcpCallsForSummaryPanel, mcpBrowserPageUrl, mcpInvocationTitle, mcpToolSurface, mcpWebMcpCalls, type McpToolSource } from "./mcp-tool-source";
 import { mcpCallFaviconPage, mcpCallIconKind, mcpCallLabel, mcpCallWebMcpCalls } from "../chat/cells/mcp-call-presentation";
-import { isBrowserRecord, readableRecordLabel, recordInputTarget } from "../chat/cells/activityCellHelpers";
+import { isBrowserRecord, readableRecordLabel, recordInputTarget } from "../chat/cells/activity-cell-helpers";
 
 const browserMeta = { "codex/toolSurface": { kind: "browserUse", backend: "chrome", browserFamily: "edge", screenshot: { pageUrl: "https://captured.example/page" } },
   browser_use: { url: "https://captured.example/current" } };

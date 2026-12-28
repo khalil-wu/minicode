@@ -7,7 +7,7 @@ import { LanguageProvider } from "../i18n";
 import { useAppStore, waitComposerDraftRecovery } from "../stores";
 import { clearEditorWorkspaceBufferCacheForTests } from "../stores/shared-helpers";
 import { replacementText, selectedReplacementFiles, type WorkspaceSearchFile, type WorkspaceSearchMatch } from "../protocol/workspace-search";
-import { editorModelUri } from "./monacoLanguageServices";
+import { editorModelUri } from "./monaco-language-services";
 import { WorkspaceSearchPanel } from "./WorkspaceSearchPanel";
 
 const leaves = vi.hoisted(() => {
@@ -19,8 +19,8 @@ vi.mock("../protocol/api", async load => ({ ...await load<typeof import("../prot
     available_model_options: [{ model: "fixture", reasoning_effort_levels: ["medium"], default_reasoning_effort: "medium" }], effective_reasoning_effort: "medium", model_selection_mode: "default",
     default_model_selection: { provider: "custom", model: "fixture", reasoning_effort: "medium", conversation_id: "", working_directory: root }, available_permission_modes: ["confirm"], feature_flags: {}, composer_commands: [], config_version: "fixture", config_cwd: root }),
 }));
-vi.mock("./monacoLanguageServices", async load => ({ ...await load<typeof import("./monacoLanguageServices")>(), configureMiniCodeMonacoWorkers: () => {} }));
-vi.mock("./monacoEditorFeatures", () => ({ loadMiniCodeEditorFeatures: async () => {} }));
+vi.mock("./monaco-language-services", async load => ({ ...await load<typeof import("./monaco-language-services")>(), configureMiniCodeMonacoWorkers: () => {} }));
+vi.mock("./monaco-editor-features", () => ({ loadMiniCodeEditorFeatures: async () => {} }));
 vi.mock("@monaco-editor/react", () => ({ loader: { config() {} }, DiffEditor: ({ original, modified }: { original: string; modified: string }) => {
   // JSDOM cannot lay out the native diff widget. Preserve real text models and
   // the production preview props; the native browser checks the actual widget.

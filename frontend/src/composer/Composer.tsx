@@ -13,7 +13,7 @@ import {
   readSelectedIncludeUncommitted,
   recordMaterializedConversationMemoryState,
   syncPendingOptionsIntoDraft,
-} from "./composerDraftOptionsState";
+} from "./composer-draft-options-state";
 import { getToolCallsFromMessage } from "../lib/content-blocks";
 import type {
   ComposerBrowserAccessPrompt,
@@ -26,22 +26,22 @@ import { useAppStore } from "../stores";
 import { pendingPlanImplementation, PlanImplementationPrompt } from "../chat/PlanImplementationPrompt";
 import { promptDraftKey } from "../stores/prompt-drafts";
 import { deriveSendState } from "../lib/send-state";
-import { sendChatMessage } from "../chat/sendChatMessage";
+import { sendChatMessage } from "../chat/send-chat-message";
 import { normalizeSourceImageMetadata } from "../components/image-preview/image-preview-source-metadata";
-import type { LocalUserMessageFormat } from "../chat/localUserMessageFormats";
+import type { LocalUserMessageFormat } from "../chat/local-user-message-formats";
 import { captureSteerTurnId } from "../lib/steer-command";
 import type { AppStore, ChatMessage, ComposerQuote, FollowUpBehavior, MessageAttachmentRef } from "../stores/types";
 import { ContextChipRegion } from "./ActionChipRegion";
 import { AttachmentStrip } from "./AttachmentStrip";
 import { ComposerTextarea } from "./ComposerTextarea";
-import { appendComposerTokenAnchor, composerTokenAtSelection, type ComposerSelection } from "./inputSelection";
+import { appendComposerTokenAnchor, composerTokenAtSelection, type ComposerSelection } from "./input-selection";
 import { FooterRow } from "./FooterRow";
 import { ProjectScopePicker } from "./ProjectScopePicker";
 import { QueuedMessageList } from "./QueuedMessageList";
 import { cancelQueuedMessageEdit, installQueuedEditRecovery } from "./queued-message-edit";
 import { recordAppUndo } from "./queued-message-undo";
-import { focusComposerSurface } from "./focusComposerSurface";
-import { cancelRetainedInputEdit, completeRetainedInputEdit, discardRetainedComposerInput, installRetainedInputEditRecovery, retainFailedComposerInput, retainPendingComposerInput } from "./retainedComposerInputs";
+import { focusComposerSurface } from "./focus-composer-surface";
+import { cancelRetainedInputEdit, completeRetainedInputEdit, discardRetainedComposerInput, installRetainedInputEditRecovery, retainFailedComposerInput, retainPendingComposerInput } from "./retained-composer-inputs";
 import {
   appendPromptHistory,
   clearPromptHistory,
@@ -55,7 +55,7 @@ import {
   parseDraggedThreadPayload,
   parseDraggedWorkspaceFilePayload,
   type ComposerDragKind,
-} from "./pastedText";
+} from "./pasted-text";
 import { PersistentTurnProgress, usePersistentTurn } from "./PersistentTurn";
 import { TurnPlanProgress } from "../chat/components/TurnPlanProgress";
 import { MessageQuote } from "../chat/components/MessageQuote";
@@ -84,16 +84,16 @@ import {
   summarizeSelectionQuotesForDisplay,
   transferSelectionQuotes,
   useSelectionQuoteStore,
-} from "../chat/selectionQuoteStore";
+} from "../chat/selection-quote-store";
 import { commandResultSucceeded, LONG_COMMAND_RESULT_TIMEOUT_MS, sendClientCommand, sendClientCommandAwaitResult, sendPromptResponseCommand } from "../protocol/ws-outbox";
 import { toBackendPermissionMode } from "../protocol/permissions";
 import { fetchWorkspaceGitWorktree, switchWorkspaceGitWorktree } from "../protocol/workspace";
-import * as workspaceFolder from "../workspace/openWorkspaceFolder";
+import * as workspaceFolder from "../workspace/open-workspace-folder";
 import { handoffConversationWorktree } from "../lib/handoff-worktree";
 import { openFeedbackDiagnosticsModal } from "../lib/feedback-diagnostics-navigation";
 import { pushToast } from "../overlays/ToastContainer";
 import { getWebSocket } from "../hooks/useWebSocket";
-import { buildContextNativeAttachments, buildContextPayload } from "./contextPayload";
+import { buildContextNativeAttachments, buildContextPayload } from "./context-payload";
 import {
   executeRuntimeSlashCommand,
   getActiveRuntimeSlashCommand,
@@ -113,14 +113,14 @@ import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import type { CodeReviewOwner } from "./CodeReviewMenu";
 import { createCodeReview } from "../protocol/code-review";
 import type { CodeReviewOptions } from "../protocol/code-review-types";
-import { publishCodeReview } from "../chat/codeReview";
-import { recentGuardianDenials } from "../chat/guardianApprovalState";
+import { publishCodeReview } from "../chat/code-review";
+import { recentGuardianDenials } from "../chat/guardian-approval-state";
 import { cloneDiffComments, formatDiffCommentsPrompt, type DiffComment } from "../lib/diff-comments";
 import { clearSubmittedDiffComments, getDiffCommentScope, readComposerDiffCommentState, removeDiffComment, restoreSubmittedDiffComments,
   subscribeDiffComments } from "../lib/diff-comment-storage";
 import { diffCommentKey } from "../lib/diff-comments";
 import { DiffCommentAttachments } from "./DiffCommentAttachments";
-import { claimSubmittedDraft } from "./submittedDraftClaim";
+import { claimSubmittedDraft } from "./submitted-draft-claim";
 import { emptyConversationWorkbenchState } from "../stores/ui-slice";
 import { emptyComposerDraft } from "../stores/composer-drafts";
 import { GoalBar } from "./GoalBar";

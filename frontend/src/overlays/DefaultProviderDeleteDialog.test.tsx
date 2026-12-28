@@ -31,7 +31,7 @@ vi.mock("./ToastContainer", () => ({
 
 import { LanguageProvider } from "../i18n";
 import { useAppStore } from "../stores";
-import type { LLMSettingsPayload, ProviderId } from "./settingsShared";
+import type { LLMSettingsPayload, ProviderId } from "./settings-shared";
 import {
   collectReplacementProviderCandidates,
   DefaultProviderDeleteDialog,

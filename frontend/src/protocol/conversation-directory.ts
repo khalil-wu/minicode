@@ -1,9 +1,9 @@
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "./api";
 import type { ConversationSummaryPayload } from "./conversation-types";
 import { getWebSocket } from "../hooks/useWebSocket";
-import { toConversationMeta } from "../chat/sessionEvents";
-import { canPublishDirectoryConversation, mergeDirectoryConversation } from "../chat/directoryConversationState";
-import { clearSideChatTabRequests, projectSideChatDirectory } from "../chat/openSideChat";
+import { toConversationMeta } from "../chat/session-events";
+import { canPublishDirectoryConversation, mergeDirectoryConversation } from "../chat/directory-conversation-state";
+import { clearSideChatTabRequests, projectSideChatDirectory } from "../chat/open-side-chat";
 import { useAppStore } from "../stores";
 
 export type DirectoryQuery = { cursor?: string | null; limit?: number; archived?: boolean;

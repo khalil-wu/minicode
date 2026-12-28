@@ -2,8 +2,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
-import { handleSessionEvent } from "../chat/sessionEvents";
-import { markSideChatUnread, useSideChatMetaStore } from "../chat/openSideChat";
+import { handleSessionEvent } from "../chat/session-events";
+import { markSideChatUnread, useSideChatMetaStore } from "../chat/open-side-chat";
 import type { ServerEvent } from "../protocol/events";
 import type { ConversationMeta } from "../stores/types";
 import { ProjectContextMenu } from "./ProjectContextMenu";

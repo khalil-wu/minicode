@@ -57,7 +57,7 @@ vi.mock("../protocol/ws-outbox", () => ({
 
 import { InlineAgentPrompt } from "./InlineAgentPrompt";
 import { LanguageProvider } from "../i18n";
-import { handleControlEvent } from "./controlEvents";
+import { handleControlEvent } from "./control-events";
 import { normalizeInboundServerEvent } from "../protocol/server-event-validation";
 import { useAppStore } from "../stores";
 import { loadPromptDrafts } from "../stores/prompt-drafts";
@@ -1295,7 +1295,7 @@ describe("InlineAgentPrompt control protocol responses", () => {
   });
 
   it("hides session-wide Allow all edits in DiffApprovalCard under strict_auto_review or restricted available_decisions", async () => {
-    const { handleControlEvent } = await import("./controlEvents");
+    const { handleControlEvent } = await import("./control-events");
     useAppStore.setState({ conversationId: "conv-diff-policy", pendingDiffReview: null, diffReviewQueue: [] });
 
     // Strict auto review hides "允许所有编辑"
@@ -1356,7 +1356,7 @@ describe("InlineAgentPrompt control protocol responses", () => {
   });
 
   it("FE-01 & W10UX-11: Allow all edits sends remember_for_session=true, hides under requires_human_approval/is_retry, and focuses queued cards on inline-prompt:focus", async () => {
-    const { handleControlEvent } = await import("./controlEvents");
+    const { handleControlEvent } = await import("./control-events");
     useAppStore.setState({ conversationId: "conv-fe01", pendingDiffReview: null, diffReviewQueue: [], pendingApproval: null, approvalQueue: [] });
 
     // requires_human_approval=true hides session-wide Allow all edits

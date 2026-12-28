@@ -13,11 +13,11 @@ import { formatModelLabel } from "../lib/model-label";
 import { formatQuotaInlineChip, quotaDisplayPercent, quotaWindowLabel, useQuotaDisplayMode } from "../lib/official-quota";
 import type { OfficialAgentConnection } from "../protocol/official-agents";
 import type { EffortLevel } from "../stores/types";
-import { selectedServiceTier, serviceTierDisplayLabel, serviceTierIconKind, serviceTierOptions, type ServiceTierValue } from "./serviceTierState";
+import { selectedServiceTier, serviceTierDisplayLabel, serviceTierIconKind, serviceTierOptions, type ServiceTierValue } from "./service-tier-state";
 import type { ModelServiceTier } from "../protocol/capabilities";
 import { EffortBurst, EffortMaximumFill, EffortTrackParticles } from "./EffortTrackEffects";
-import { usePanelVisible } from "../shell/panelVisibility";
-import { useCodeSourceThemeStyle } from "../shell/codeSourceTheme";
+import { usePanelVisible } from "../shell/panel-visibility";
+import { useCodeSourceThemeStyle } from "../shell/code-source-theme";
 
 const LEGACY_MODEL_RE = /^(?:gpt-3\.5|gpt-4-0|gpt-4-32k|gpt-4-turbo-preview|claude-2|claude-3-opus|claude-3-sonnet|o1-preview|o1-mini)/i;
 

@@ -10,7 +10,7 @@ vi.mock("../composer/RichComposerEditor", async () => ({ RichComposerEditor: (aw
 
 import { fetchWithTimeout } from "../protocol/api";
 import { sendClientCommandAwaitResult } from "../protocol/ws-outbox";
-import type { LLMSettingsPayload } from "./settingsShared";
+import type { LLMSettingsPayload } from "./settings-shared";
 
 vi.mock("../protocol/api", async (importOriginal) => ({
   ...await importOriginal<typeof import("../protocol/api")>(), fetchWithTimeout: vi.fn(),

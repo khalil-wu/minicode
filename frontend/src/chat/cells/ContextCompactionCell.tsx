@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { useAppStore } from "../../stores";
 import { useI18n } from "../../i18n";
 import { contextCompactionIcon } from "../../lib/context-compaction-icon";
-import type { ContextCompactionCellState } from "./cellTypes";
+import type { ContextCompactionCellState } from "./cell-types";
 
 /** Actual sites-end-resource xS/SS: a standalone status, with the 10s notice. */
 export function ContextCompactionCell({ cell }: { cell: ContextCompactionCellState }) {

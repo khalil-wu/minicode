@@ -2,7 +2,7 @@ import type { ClientCommand } from "../protocol/events";
 import type { ChatMessage, FileContextRef, SkillContextRef, SkillInfo, SlashCommand } from "../stores/types";
 import { workspaceFilePathsEqual } from "./workspace-path";
 import type { AgentProviderCapabilities, ModelServiceTier } from "../protocol/capabilities";
-import { applyServiceTierSetting, getComposerServiceTier, resolveModelServiceTiers, selectedServiceTier, serviceTierIconKind } from "../composer/serviceTierState";
+import { applyServiceTierSetting, getComposerServiceTier, resolveModelServiceTiers, selectedServiceTier, serviceTierIconKind } from "../composer/service-tier-state";
 
 type SendClientCommand = (command: ClientCommand) => boolean | void;
 

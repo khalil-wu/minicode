@@ -6,7 +6,7 @@ import { useAppStore } from "../stores";
 import type { ScheduledTaskEntry, ScheduledTaskRunEntry } from "../stores/types";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
 import { commandResultSucceeded, sendClientCommand, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
-import { setThreadReadState } from "../chat/threadReadState";
+import { setThreadReadState } from "../chat/thread-read-state";
 import {
   closeAutomations, consumeAutomationDeepLinkIntent, removeThreadAutomationEditor, saveThreadAutomationEditor, subscribeSchedulerChanges, useAutomationDeepLinkIntent, useAutomationsPageState, useAutomationSettingsIntent, useThreadAutomationEditors,
   type ThreadAutomationEditor, type ThreadAutomationOwner,

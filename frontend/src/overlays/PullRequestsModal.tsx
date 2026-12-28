@@ -24,7 +24,7 @@ import {
 import { showConfirm } from "./DialogService";
 import { pushToast } from "./ToastContainer";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
-import { captureWorkspaceGitRefreshOwner, isWorkspaceGitRefreshCurrent, refreshWorkspaceGitSnapshot } from "../lib/refreshWorkspaceGitSnapshot";
+import { captureWorkspaceGitRefreshOwner, isWorkspaceGitRefreshCurrent, refreshWorkspaceGitSnapshot } from "../lib/refresh-workspace-git-snapshot";
 import { appendWorkspaceOwner, workspaceRequestOwner } from "../protocol/workspace-owner";
 import {
   checkoutWorkspacePullRequest,

@@ -35,7 +35,7 @@ optimizeLegibility overrides. These differences were identified from the
 actual DPR-2 screenshots and replay of their saved DOM with the original CSS;
 the native application was not modified.
 
-monacoTheme.ts uses light_modern.json / dark_modern.json QuickInput and input
+monaco-theme.ts uses light_modern.json / dark_modern.json QuickInput and input
 colors only on the existing Code-default path. Dark Modern does not explicitly
 set quickInputList.focusBackground; the registered quickpickColors default
 resolves via list.activeSelectionBackground to #04395E. Foreground and icon

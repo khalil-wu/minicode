@@ -9,8 +9,8 @@ import type { ChatMessage } from "../stores/types";
 import { ExecCell } from "./cells/ExecCell";
 import { CollaborationCell } from "./cells/CollaborationCell";
 import { TranscriptSearchContext } from "./TranscriptSearchContext";
-import { releaseConversationReadingState } from "./transcriptReadingState";
-import * as historyPagination from "./historyPagination";
+import { releaseConversationReadingState } from "./transcript-reading-state";
+import * as historyPagination from "./history-pagination";
 
 // Keep windowing/projection/search real; isolate the presentational renderer.
 vi.mock("./components/ChatTurn", async () => {
@@ -837,7 +837,7 @@ describe("loaded transcript search", () => {
 
   it("W14B-HOLD-01: queries real HTTP /search-occurrences endpoint, never auto-loads full history on 404/offline, and resolves turnId/itemId hits", async () => {
     const wsModule = await import("../hooks/useWebSocket");
-    const historyModule = await import("./conversationHistory");
+    const historyModule = await import("./conversation-history");
     const completeSpy = vi.spyOn(historyModule, "loadCompleteConversationMessages");
     const wsSpy = vi.spyOn(wsModule, "getWebSocket").mockReturnValue({ sessionId: "sess-occ-1" } as never);
     const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
@@ -892,7 +892,7 @@ describe("loaded transcript search", () => {
     fireEvent.click(hitBtn);
     const revealTarget = useAppStore.getState().messageRevealTarget;
     expect(revealTarget?.conversationId).toBe("A");
-    const { resolveRevealedMessage } = await import("./revealConversationMessage");
+    const { resolveRevealedMessage } = await import("./reveal-conversation-message");
     const assistantWithTool: ChatMessage = {
       id: "assistant-old-9",
       role: "assistant",
@@ -980,7 +980,7 @@ describe("loaded transcript search", () => {
   });
 
   it("AUDIT261205-FE-015: includes all returned history hits (>8) in main count, Enter/Up/Down navigation, and anchors same-item matchIndex across hydration", async () => {
-    const { getRevealMessageLocator } = await import("./revealConversationMessage");
+    const { getRevealMessageLocator } = await import("./reveal-conversation-message");
     const containerRef = createRef<HTMLDivElement>();
     const historyOccurrences = [
       ...Array.from({ length: 8 }, (_, idx) => ({

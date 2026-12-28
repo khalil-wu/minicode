@@ -6,22 +6,22 @@ import { ProcessDisclosureChevron } from "../../components/ProcessDisclosureChev
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { getWebSocket } from "../../hooks/useWebSocket";
 import { fetchArtifactOriginal } from "../../protocol/api";
-import type { ExecCellState } from "./cellTypes";
+import type { ExecCellState } from "./cell-types";
 import { StatusIcon } from "../../components/icons";
 import {
   cellStatusTone,
   execCellStatus,
   formatCellDuration,
   isRunningCellStatus,
-} from "./cellStatus";
+} from "./cell-status";
 import "./cells.css";
 import { useTranscriptSearch } from "../TranscriptSearchContext";
 import { toolCleanupNotice } from "../../lib/tool-call-reducer";
-import { ProcessDetailReadingContext, useTranscriptReadingPreference } from "../transcriptReadingState";
+import { ProcessDetailReadingContext, useTranscriptReadingPreference } from "../transcript-reading-state";
 import { ToolArtifactImage } from "./ActivityCell";
-import { openArtifactPreview } from "../openAttachmentPreview";
-import { commandActionKind, commandActionTarget, workspaceSearchSummary } from "./activityCellHelpers";
-import { ToolGlyph } from "../toolUtils";
+import { openArtifactPreview } from "../open-attachment-preview";
+import { commandActionKind, commandActionTarget, workspaceSearchSummary } from "./activity-cell-helpers";
+import { ToolGlyph } from "../tool-utils";
 import { useProcessDisclosure } from "../../agent-loop/components/useProcessDisclosure";
 import { useI18n, type Translate } from "../../i18n";
 import { useSharedSecondTick } from "../../lib/shared-tick";

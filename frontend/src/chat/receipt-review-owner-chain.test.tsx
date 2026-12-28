@@ -11,10 +11,10 @@ import { recordStreamingToolUpdate, streamingMessageUpdate } from "../lib/messag
 import { buildReviewHistory } from "../lib/review-history";
 import { createStreamBuffer } from "../lib/stream-buffer";
 import { normalizeInboundServerEvent } from "../protocol/server-event-validation";
-import { hydrateMessages } from "./transcriptHydration";
-import { handleChatStreamEvent } from "./chatStreamEvents";
-import { projectMessagesToTurns } from "./chatSurfaceState";
-import { handleDiffEvent } from "./diffEvents";
+import { hydrateMessages } from "./transcript-hydration";
+import { handleChatStreamEvent } from "./chat-stream-events";
+import { projectMessagesToTurns } from "./chat-surface-state";
+import { handleDiffEvent } from "./diff-events";
 import { useTurnChanges } from "./useTurnChanges";
 import { ActivityCell } from "./cells/ActivityCell";
 import { ExecCell } from "./cells/ExecCell";

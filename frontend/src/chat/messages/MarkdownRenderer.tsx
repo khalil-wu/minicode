@@ -13,7 +13,7 @@ import type { ElementContent as MarkdownHtmlContent } from "hast";
 import { unified, type Processor } from "unified";
 import { Lexer, Marked, Tokenizer as MarkedTokenizer, marked, type Links, type Token as MarkedToken, type Tokens } from "marked";
 import { formatHex, formatRgb } from "culori";
-import { StreamingMarkdownPartition, type MarkdownPart } from "./streamingMarkdown";
+import { StreamingMarkdownPartition, type MarkdownPart } from "./streaming-markdown";
 import {
   OrdinaryVisualizationElement,
   OrdinaryVisualizationScope,
@@ -45,12 +45,12 @@ import { useAppStore } from "../../stores";
 import { programmaticScrollBehavior } from "../../stores/shared-helpers";
 import type { Citation } from "../../stores/types";
 import { pushToast } from "../../overlays/ToastContainer";
-import { isPreviewableHttpUrl } from "../openWebInBrowser";
-import { openWebTarget } from "../openWebTarget";
-import { openArtifactPreview, openLocalFilePreview, openWorkspaceFileLink, openWorkspaceFilePreview } from "../openAttachmentPreview";
+import { isPreviewableHttpUrl } from "../open-web-in-browser";
+import { openWebTarget } from "../open-web-target";
+import { openArtifactPreview, openLocalFilePreview, openWorkspaceFileLink, openWorkspaceFilePreview } from "../open-attachment-preview";
 import { artifactIdFromReference, artifactResourceUrl } from "../../lib/artifact-resource";
 import { getWebSocket } from "../../hooks/useWebSocket";
-import { removeCitationMarkers } from "./citationText";
+import { removeCitationMarkers } from "./citation-text";
 import { WebsiteLink } from "./WebsiteLink";
 import { apiBase, authHeaders, fetchWithTimeout, workspaceRawResourceUrlWithToken } from "../../protocol/api";
 import { workspaceRequestOwner } from "../../protocol/workspace-owner";
@@ -86,7 +86,7 @@ import { useWorkbenchFocusGuard } from "../../hooks/useWorkbenchFocusGuard";
 import { Tip } from "../../components/Tooltip";
 import "../../components/image-preview/image-view-dialog.css";
 import { withoutCodeCommentDirectives } from "../../lib/code-comment";
-import { focusQuotedSourceAnchor } from "../selectionQuoteStore";
+import { focusQuotedSourceAnchor } from "../selection-quote-store";
 import {
   isWindowsLikeWorkspacePath,
   normalizeWorkspacePath,

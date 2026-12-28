@@ -4,7 +4,7 @@ import { readWorkspaceFile } from "../protocol/workspace";
 import type { ClientCommand, CommandResultEvent, PreviewLaunchConfigInfo, PreviewLaunchProcessInfo } from "../protocol/events";
 import { commandResultSucceeded, LONG_COMMAND_RESULT_TIMEOUT_MS, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { workspaceFilePathsEqual, workspaceRootsEqual } from "./workspace-path";
-import { refreshWebInBrowser } from "../chat/openWebInBrowser";
+import { refreshWebInBrowser } from "../chat/open-web-in-browser";
 
 export interface PreviewServiceScope {
   conversation_id: string;

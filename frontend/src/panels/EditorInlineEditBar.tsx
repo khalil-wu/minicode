@@ -144,7 +144,7 @@ export function EditorInlineEditBar({
     setError("");
     setProposal(null);
     try {
-      const { generateEditorCode } = await import("./editorInlineCompletion");
+      const { generateEditorCode } = await import("./editor-inline-completion");
       const result = await generateEditorCode(
         workingDirectory,
         {

@@ -5,7 +5,7 @@ import { useAppStore } from "../stores";
 import { ChatActionsButton } from "./ChatActionsButton";
 import { DEFAULT_SHORTCUT_BINDINGS, formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
 import type { ScheduledTaskEntry } from "../stores/types";
-import { handleSessionEvent } from "../chat/sessionEvents";
+import { handleSessionEvent } from "../chat/session-events";
 import type { ServerEvent } from "../protocol/events";
 
 const mocks = vi.hoisted(() => ({ send: vi.fn(), prompt: vi.fn(), confirm: vi.fn(), toast: vi.fn(), copy: vi.fn(), inventory: vi.fn() }));

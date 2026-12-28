@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { closeArchivedConversationPreview, useArchivedPreviewStore } from "../chat/archivedPreviewStore";
+import { closeArchivedConversationPreview, useArchivedPreviewStore } from "../chat/archived-preview-store";
 import { useAppStore } from "../stores";
 import { ConversationsTab } from "./ConversationsTab";
 

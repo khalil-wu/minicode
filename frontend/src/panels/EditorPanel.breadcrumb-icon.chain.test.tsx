@@ -30,7 +30,7 @@ vi.hoisted(() => {
     unobserve() {}
   });
 });
-vi.mock("./monacoTheme", () => ({ defineMiniCodeMonacoTheme() {}, miniCodeMonacoThemeName: () => "vs" }));
+vi.mock("./monaco-theme", () => ({ defineMiniCodeMonacoTheme() {}, miniCodeMonacoThemeName: () => "vs" }));
 vi.mock("../protocol/workspace", async load => ({
   ...await load<typeof import("../protocol/workspace")>(), readWorkspaceFile: fixture.read, listWorkspaceTree: fixture.list,
 }));

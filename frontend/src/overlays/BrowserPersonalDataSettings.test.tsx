@@ -9,7 +9,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BrowserPersonalDataSettings } from "./BrowserPersonalDataSettings";
 import { BrowserBookmarksSettings } from "./BrowserBookmarksSettings";
-import { clearDesktopBrowserBookmarks, importDesktopBrowserBookmarks, syncDesktopBrowserBookmarks } from "../panels/browserBookmarks";
+import { clearDesktopBrowserBookmarks, importDesktopBrowserBookmarks, syncDesktopBrowserBookmarks } from "../panels/browser-bookmarks";
 import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
 import { LanguageProvider } from "../i18n";
 import { clearBrowserData } from "../lib/browser-data";

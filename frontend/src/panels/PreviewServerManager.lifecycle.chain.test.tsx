@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
-import { handlePreviewEvent } from "../chat/previewEvents";
+import { handlePreviewEvent } from "../chat/preview-events";
 import { registerWebSocketSender, resetPendingCommandResultsForTests, resolveClientCommandResult } from "../protocol/ws-outbox";
 import type { ClientCommand, CommandResultEvent, PreviewLaunchProcessInfo, ServerEvent } from "../protocol/events";
 import { PreviewServerManager } from "./PreviewServerManager";

@@ -11,7 +11,7 @@ import { LanguageProvider } from "../i18n";
 import { useAppStore } from "../stores";
 import { createEditorSlice } from "../stores/editor-slice";
 import type { AppStore } from "../stores/types";
-import { registerEditorSnippets } from "../panels/editorSnippets";
+import { registerEditorSnippets } from "../panels/editor-snippets";
 import { defaultWorkbenchPreferences, type CodeSnippet, type WorkbenchPreferences } from "../lib/workbench-preferences";
 
 vi.hoisted(() => Object.defineProperty(window, "matchMedia", { configurable: true,

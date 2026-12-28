@@ -5,10 +5,10 @@ import { LanguageProvider } from "../../i18n";
 import { useAppStore } from "../../stores";
 import type { ServerEvent } from "../../protocol/events";
 import type { StreamBuffer } from "../../lib/stream-buffer";
-import { handleRuntimeEvent } from "../runtimeEvents";
-import { handleChatStreamEvent } from "../chatStreamEvents";
-import { projectMessagesToTurns } from "../chatSurfaceState";
-import { releaseConversationReadingState } from "../transcriptReadingState";
+import { handleRuntimeEvent } from "../runtime-events";
+import { handleChatStreamEvent } from "../chat-stream-events";
+import { projectMessagesToTurns } from "../chat-surface-state";
+import { releaseConversationReadingState } from "../transcript-reading-state";
 import { ChatTurn } from "./ChatTurn";
 
 vi.hoisted(() => Object.defineProperty(globalThis, "matchMedia", {

@@ -1,23 +1,23 @@
 import { useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { DiffFileChevron, DiffResourceIcon, DiffUndoIcon } from "../../lib/output-file-source-icons";
 import { DiffHoverPreview } from "./DiffHoverPreview";
-import type { DiffCellState, DiffFileChange } from "./cellTypes";
-import { diffCellTitle } from "./diffCellLabels";
+import type { DiffCellState, DiffFileChange } from "./cell-types";
+import { diffCellTitle } from "./diff-cell-labels";
 import { useAppStore } from "../../stores";
 import { useI18n } from "../../i18n";
 import { basename } from "../../lib/workspace-display";
-import { workspaceRelativeDiffPath } from "../diffPaths";
-import { initialDiffReviewPatch } from "../diffReviewState";
+import { workspaceRelativeDiffPath } from "../diff-paths";
+import { initialDiffReviewPatch } from "../diff-review-state";
 import { commandResultSucceeded, sendClientCommandAwaitResult } from "../../protocol/ws-outbox";
 import { pushToast } from "../../overlays/ToastContainer";
 import { showConfirm } from "../../overlays/DialogService";
 import { normalizeWorkspaceRoot, workspaceRootsEqual } from "../../lib/workspace-path";
 import "./cells.css";
 import "./DiffCell.css";
-import { TranscriptReadingContext, useTranscriptReadingPreference } from "../transcriptReadingState";
-import { loadMessageTurnDiff } from "../loadMessageTurnDiff";
+import { TranscriptReadingContext, useTranscriptReadingPreference } from "../transcript-reading-state";
+import { loadMessageTurnDiff } from "../load-message-turn-diff";
 import { summarizeTurnDiff } from "../../lib/turn-diff";
-import { openWorkspaceFilePreview } from "../openAttachmentPreview";
+import { openWorkspaceFilePreview } from "../open-attachment-preview";
 import { isImeComposingEvent } from "../../hooks/useFocusTrap";
 
 interface PatchConflictEntry {

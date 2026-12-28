@@ -1,7 +1,7 @@
 import { mcpBrowserPageUrl, mcpInvocationTitle, mcpToolSurface, mcpWebMcpCalls, type WebMcpCall } from "../../protocol/mcp-tool-source";
 import type { ToolCallRecord } from "../../lib/tool-call-reducer";
 import type { McpToolResult } from "../../protocol/mcp-tool-result";
-import { mcpJsonPayload, parseMcpSourceContentBlock, type McpSourceContentBlock } from "../conversationMcpResult";
+import { mcpJsonPayload, parseMcpSourceContentBlock, type McpSourceContentBlock } from "../conversation-mcp-result";
 
 export type McpCallIconKind = "browser" | "computer" | "command" | "mcp";
 

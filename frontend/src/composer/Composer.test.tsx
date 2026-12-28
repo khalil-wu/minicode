@@ -3,13 +3,13 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { Profiler, useLayoutEffect } from "react";
-import type { ComposerSelection } from "./inputSelection";
+import type { ComposerSelection } from "./input-selection";
 import type { RichComposerDocument } from "./rich-composer-document";
 import type { ComposerReferenceInsertion } from "./composer-references";
-import type { SendChatMessageOptions } from "../chat/sendChatMessage";
+import type { SendChatMessageOptions } from "../chat/send-chat-message";
 import { emptyComposerDraft, flushComposerDrafts } from "../stores/composer-drafts";
-import { retainFailedComposerInput, restoreRetainedComposerInput } from "./retainedComposerInputs";
-import { handleCommandResultEvent } from "../chat/commandResultEvents";
+import { retainFailedComposerInput, restoreRetainedComposerInput } from "./retained-composer-inputs";
+import { handleCommandResultEvent } from "../chat/command-result-events";
 import { translate } from "../i18n";
 
 const mocks = vi.hoisted(() => {
@@ -50,8 +50,8 @@ vi.mock("../protocol/ws-outbox", () => ({
   resolveClientCommandResult: vi.fn(() => false),
 }));
 
-vi.mock("../chat/sendChatMessage", async load => ({
-  ...await load<typeof import("../chat/sendChatMessage")>(),
+vi.mock("../chat/send-chat-message", async load => ({
+  ...await load<typeof import("../chat/send-chat-message")>(),
   sendChatMessage: mocks.sendChatMessage,
 }));
 
@@ -59,7 +59,7 @@ vi.mock("../overlays/ToastContainer", () => ({
   pushToast: mocks.pushToast,
 }));
 
-vi.mock("./contextPayload", () => ({
+vi.mock("./context-payload", () => ({
   buildContextPayload: mocks.buildContextPayload,
   buildContextNativeAttachments: mocks.buildContextNativeAttachments,
 }));

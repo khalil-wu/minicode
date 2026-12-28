@@ -6,12 +6,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import { dispatchQueuedMessageHistory, resetQueuedMessageHistoryForTests, waitForQueuedMessageHistory } from "../composer/queued-message-undo";
 import { registerWebSocketSender, resetPendingCommandResultsForTests } from "../protocol/ws-outbox";
-import { handleCommandResultEvent } from "./commandResultEvents";
+import { handleCommandResultEvent } from "./command-result-events";
 import * as dialogService from "../overlays/DialogService";
 import { ChatContextCard, resetSummaryAutoCollapseStateForTests } from "./ChatContextCard";
-import { collectConversationResourceProvenance } from "./conversationSources";
-import * as attachmentPreview from "./openAttachmentPreview";
-import { hydrateMessages } from "./transcriptHydration";
+import { collectConversationResourceProvenance } from "./conversation-sources";
+import * as attachmentPreview from "./open-attachment-preview";
+import { hydrateMessages } from "./transcript-hydration";
 import * as desktopRuntime from "../desktop/runtime";
 import type { EmbeddedBrowserState } from "../desktop/runtime";
 import * as protocolApi from "../protocol/api";
@@ -1302,7 +1302,7 @@ describe("ChatContextCard", () => {
   });
 
   it("W10UX-05: lists owned side chats with unread dot and reopens selected side chat on click", async () => {
-    const { markSideChatUnread, useSideChatMetaStore } = await import("./openSideChat");
+    const { markSideChatUnread, useSideChatMetaStore } = await import("./open-side-chat");
     useSideChatMetaStore.setState({ unreadIds: {}, expiredReasons: {} });
     useAppStore.setState({
       conversationId: "conv-active",

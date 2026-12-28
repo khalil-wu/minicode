@@ -30,7 +30,7 @@ import { applyWorkbenchPreferences, migrateWorkbenchPreferences, persistedWorkbe
 import { translateApp } from "../i18n";
 import { dismissToast, pushToast } from "../overlays/ToastContainer";
 import { editorEncodingId, editorTabHasChanges } from "../lib/editor-encoding";
-import { nativeTextFileWorkingCopies } from "./nativeTextFileWorkingCopies";
+import { nativeTextFileWorkingCopies } from "./native-text-file-working-copies";
 import { getPreviouslyFocusedElement } from "../hooks/useFocusTrap";
 import { isValidSpotlightReturnFocus } from "../overlays/spotlight-store";
 import {

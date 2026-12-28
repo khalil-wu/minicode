@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ChatTurnState } from "../../chat/cells/cellTypes";
+import type { ChatTurnState } from "../../chat/cells/cell-types";
 import { activityKindFromToolRecord } from "../../lib/turn-projection";
 import { projectChatTurnToAgentLoop } from "./project-turn";
 

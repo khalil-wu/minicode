@@ -7,10 +7,10 @@ import { formatShortcutForDisplay, shortcutFromEvent, toElectronAccelerator } fr
 import { computePetLookDirection, PetSprite, type PetAnimation } from "../pets/PetSprite";
 import { useI18n } from "../i18n";
 import { SelectMenu } from "../components/SelectMenu";
-import { companionShortcut } from "../pets/companionShortcut";
+import { companionShortcut } from "../pets/companion-shortcut";
 import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
 import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
-import { PET_SETTINGS } from "./settingsSearch";
+import { PET_SETTINGS } from "./settings-search";
 import "./SourcePetsTab.css";
 
 function petSearchEntry(entry: keyof typeof PET_SETTINGS) {

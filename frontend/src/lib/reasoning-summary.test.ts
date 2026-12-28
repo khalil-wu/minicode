@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { latestReasoningSummary, reasoningSummaryHeading } from "./reasoning-summary";
-import type { ThinkingCellState } from "../chat/cells/cellTypes";
+import type { ThinkingCellState } from "../chat/cells/cell-types";
 
 describe("reasoning summary status", () => {
   it.each([

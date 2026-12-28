@@ -25,7 +25,7 @@ import {
 } from "../lib/plugin-viewer-store";
 import { SettingsHostIcon } from "./SettingsHostIcon";
 import { SettingsSourceIcon } from "./SettingsSourceIcon";
-import { VIEWER_FILES_SETTING } from "./settingsSearch";
+import { VIEWER_FILES_SETTING } from "./settings-search";
 import "./FileTypeHandlersTab.css";
 
 function RetryButton({ pending, onRetry, describedBy }: {

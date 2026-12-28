@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import { getDraftExtendedOptions } from "../stores/conversation-drafts";
-import { handleNoticeEvent } from "../chat/noticeEvents";
+import { handleNoticeEvent } from "../chat/notice-events";
 import type { CommandResultEvent, ServerEvent } from "../protocol/events";
 import { ComposerSlashInlineCard } from "./ComposerExtendedModals";
 

@@ -20,7 +20,7 @@ import {
 import { fileWorkspaceComparisonOwner, readFileWorkspaceBranches, readFileWorkspaceChanges, readFileWorkspaceComparisonOriginal, readFileWorkspaceOriginal, searchFileWorkspace, workspaceFileAbsolutePath, type FileWorkspaceBranches } from "../../protocol/file-workspace";
 import { workspaceRequestPath } from "../../protocol/workspace-request-path";
 import type { GitChangeFile, GitReviewSelection, WorkspaceFileOwner } from "../../stores/types";
-import { openWorkspaceSourceFile } from "../../workspace/openWorkspaceFolder";
+import { openWorkspaceSourceFile } from "../../workspace/open-workspace-folder";
 import { useAppStore } from "../../stores";
 import { collectVisibleTreeKeys, ConversationFilesTreeBody, resolveTreeTabstopKey, useConversationFilesTree } from "./ConversationFilesTreeBody";
 import { useFileBrowserTreeView } from "../../panels/file-browser-state";

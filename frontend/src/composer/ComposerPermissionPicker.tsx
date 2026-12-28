@@ -8,8 +8,8 @@ import { useI18n, type Translate, type TranslationKey } from "../i18n";
 import { Check, Folder, Globe, TerminalSquare } from "../lib/icons";
 import { PromptSourceIcon } from "../lib/prompt-source-icons";
 import { isDesktop, openExternal } from "../desktop/runtime";
-import { useCodeSourceThemeStyle } from "../shell/codeSourceTheme";
-import { usePanelVisible } from "../shell/panelVisibility";
+import { useCodeSourceThemeStyle } from "../shell/code-source-theme";
+import { usePanelVisible } from "../shell/panel-visibility";
 import type { PermissionMode } from "../stores/types";
 
 const PERMISSION_MODES: ReadonlyArray<{

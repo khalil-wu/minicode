@@ -11,9 +11,9 @@ import { AppearanceCodeThemePicker } from "./AppearanceCodeThemePicker";
 import { AppearanceFonts } from "./AppearanceFonts";
 import { AppearanceAccentPicker } from "./AppearanceAccentPicker";
 import { isImeComposingEvent } from "../hooks/useFocusTrap";
-import { isSettingsNavigationTarget } from "./settingsControlOwner";
-import { useAppearanceTranslucency } from "./appearanceWindowCapabilities";
-export { AppearanceWindowCapabilitiesProvider, useAppearanceTranslucency } from "./appearanceWindowCapabilities";
+import { isSettingsNavigationTarget } from "./settings-control-owner";
+import { useAppearanceTranslucency } from "./appearance-window-capabilities";
+export { AppearanceWindowCapabilitiesProvider, useAppearanceTranslucency } from "./appearance-window-capabilities";
 import "./AppearanceColors.css";
 
 // Source: installed Codex LnMb.eY, nzx4 and YLKE. See NOTICE.source-appearance-color-control.

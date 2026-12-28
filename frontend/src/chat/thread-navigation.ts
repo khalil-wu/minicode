@@ -1,6 +1,6 @@
 import type { ChatMessage } from "../stores/types";
 import { messageTopologyKey } from "../lib/message-changes";
-import { projectMessagesToTurns } from "./chatSurfaceState";
+import { projectMessagesToTurns } from "./chat-surface-state";
 
 export interface ThreadNavigationOutput {
   type: "file" | "image";

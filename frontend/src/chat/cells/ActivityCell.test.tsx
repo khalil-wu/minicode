@@ -4,12 +4,12 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ActivityCell } from "./ActivityCell";
-import type { ActivityCellState } from "./cellTypes";
+import type { ActivityCellState } from "./cell-types";
 import { useAppStore } from "../../stores";
 import type { ToolCallRecord } from "../../lib/tool-call-reducer";
-import { ProcessDetailReadingContext, TranscriptReadingContext } from "../transcriptReadingState";
+import { ProcessDetailReadingContext, TranscriptReadingContext } from "../transcript-reading-state";
 import { TranscriptSearchContext } from "../TranscriptSearchContext";
-import * as attachmentPreview from "../openAttachmentPreview";
+import * as attachmentPreview from "../open-attachment-preview";
 
 const { sendMock, socketState } = vi.hoisted(() => {
   Object.defineProperty(globalThis, "matchMedia", {

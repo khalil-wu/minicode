@@ -7,7 +7,7 @@ import { useAppStore } from "../stores";
 import { SelectMenu } from "../components/SelectMenu";
 import { defaultWorkbenchPreferences, type CodeSnippet, type WorkbenchPreferences } from "../lib/workbench-preferences";
 
-// Mirrors all 33 languages registered by editorSnippets.ts (editorLanguages.ts) plus "*" global scope,
+// Mirrors all 33 languages registered by editor-snippets.ts (editor-languages.ts) plus "*" global scope,
 // kept local to avoid pulling Monaco language loaders into settings chunks.
 const SNIPPET_LANGUAGE_OPTIONS = [
   { id: "*", label: "* (All languages)" },

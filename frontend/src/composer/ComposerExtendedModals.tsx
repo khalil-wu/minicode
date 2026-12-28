@@ -26,12 +26,12 @@ import {
   X,
 } from "../lib/icons";
 import type { SubagentState } from "../stores/types";
-import { sendChatMessage } from "../chat/sendChatMessage";
+import { sendChatMessage } from "../chat/send-chat-message";
 import { useAppStore } from "../stores";
 import { getWebSocket } from "../hooks/useWebSocket";
 import { openSettings } from "../lib/settings-navigation";
 import { pushToast } from "../overlays/ToastContainer";
-import { useServiceTier } from "./serviceTierState";
+import { useServiceTier } from "./service-tier-state";
 import { commandResultSucceeded, LONG_COMMAND_RESULT_TIMEOUT_MS, sendClientCommand, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { toBackendPermissionMode } from "../protocol/permissions";
 import { apiBase, authHeaders, fetchWithTimeout } from "../protocol/api";

@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import { GitPanel } from "./GitPanel";
-import { handleDiffEvent } from "../chat/diffEvents";
+import { handleDiffEvent } from "../chat/diff-events";
 
 const mocks = vi.hoisted(() => ({
   status: vi.fn(),

@@ -1,8 +1,8 @@
 import { useState, type ReactNode } from "react";
 import { useProcessDisclosure } from "../../agent-loop/components/useProcessDisclosure";
 import { ConversationResourceRow } from "../../chat/ConversationResourceRow";
-import { conversationSourceCalls, conversationWebSearchDetails, viewedLinksForSources } from "../../chat/conversationSourceDetails";
-import type { ConversationResourceItem } from "../../chat/conversationSources";
+import { conversationSourceCalls, conversationWebSearchDetails, viewedLinksForSources } from "../../chat/conversation-source-details";
+import type { ConversationResourceItem } from "../../chat/conversation-sources";
 import { openWebLinkFromClick } from "../../lib/open-preferred-target";
 import { useConversationResources } from "../../chat/useConversationResources";
 import { ProcessDisclosureChevron } from "../../components/ProcessDisclosureChevron";

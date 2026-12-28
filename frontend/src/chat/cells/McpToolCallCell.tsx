@@ -6,7 +6,7 @@ import { isTerminalToolCallStatus, isToolCallExecuting, type ToolCallRecord } fr
 import type { GuardianAssessment } from "../../protocol/guardian-types";
 import { McpSourceCallDetails } from "../../shell/tabs/sources/McpSourceCallDetails";
 import { useTranscriptSearch } from "../TranscriptSearchContext";
-import { ProcessDetailReadingContext, useTranscriptReadingPreference } from "../transcriptReadingState";
+import { ProcessDetailReadingContext, useTranscriptReadingPreference } from "../transcript-reading-state";
 import { GuardianReviewGlyph, GuardianToolReviews } from "./GuardianReviewCell";
 import { CodexMcpCallIcon } from "./CodexMcpCallIcon";
 import { mcpCallLabel } from "./mcp-call-presentation";

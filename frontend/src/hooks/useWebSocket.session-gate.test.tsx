@@ -44,10 +44,10 @@ import { pushToast } from "../overlays/ToastContainer";
 import { initialSessionSyncSnapshot } from "../../tests/support/initial-session-sync";
 import type { ClientCommand } from "../protocol/events";
 import { sendClientCommand, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
-import { sendChatMessage } from "../chat/sendChatMessage";
+import { sendChatMessage } from "../chat/send-chat-message";
 import { buildInterruptCommand } from "../lib/interrupt-command";
 import { InlineAgentPrompt } from "../chat/InlineAgentPrompt";
-import { projectMessagesToTurns } from "../chat/chatSurfaceState";
+import { projectMessagesToTurns } from "../chat/chat-surface-state";
 import {
   getLastReceivedServerSeqForTests,
   resetPendingClientCommandAcksForTests,

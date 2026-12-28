@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 import { expect, it } from "vitest";
 import fixture from "../../../backend/tests/fixtures/mcp-public-result-chain.json";
-import { hydrateMessages, toToolCallRecord } from "../chat/transcriptHydration";
+import { hydrateMessages, toToolCallRecord } from "../chat/transcript-hydration";
 import { getToolCallsFromMessage } from "../lib/content-blocks";
 import { reduceToolCallResult, reduceToolCallStart, type ToolCallRecord } from "../lib/tool-call-reducer";
 import { mergeResumeToolCalls } from "../stores/shared-helpers";

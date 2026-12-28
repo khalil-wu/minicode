@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
-import { setConversationArchived } from "../chat/archiveConversation";
-import { openArchivedConversationPreview, useArchivedPreviewStore } from "../chat/archivedPreviewStore";
+import { setConversationArchived } from "../chat/archive-conversation";
+import { openArchivedConversationPreview, useArchivedPreviewStore } from "../chat/archived-preview-store";
 import { useConversationDirectory } from "../hooks/useConversationDirectory";
 import { getWebSocket } from "../hooks/useWebSocket";
 import { useI18n } from "../i18n";

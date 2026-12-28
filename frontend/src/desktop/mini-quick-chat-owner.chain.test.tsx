@@ -7,14 +7,14 @@ import { collectComposerDrafts, emptyComposerDraft, flushComposerDrafts, loadCom
   persistComposerDrafts, resetComposerDraftStorageForTests } from "../stores/composer-drafts";
 import { createMiniQuickChatOwner, quickChatThreadTarget } from "./mini-quick-chat-owner";
 import type { AppshotContext, AppshotShortcut, AppshotsComposerApi, MiniCodeDesktop } from "./runtime";
-import type { SendChatMessageOptions } from "../chat/sendChatMessage";
+import type { SendChatMessageOptions } from "../chat/send-chat-message";
 import type { ConversationDraftContext } from "../stores/types";
 import type { UploadResponse } from "../protocol/api";
 
 const mocks = vi.hoisted(() => ({ upload: vi.fn(), send: vi.fn(), materialize: vi.fn(), toast: vi.fn() }));
 vi.mock("../hooks/useWebSocket", () => ({ getWebSocket: () => ({ sessionId: "mini-session" }), useWebSocketConnection() {} }));
 vi.mock("../protocol/api", async load => ({ ...await load<typeof import("../protocol/api")>(), uploadAttachment: mocks.upload }));
-vi.mock("../chat/sendChatMessage", async load => ({ ...await load<typeof import("../chat/sendChatMessage")>(), sendChatMessage: mocks.send }));
+vi.mock("../chat/send-chat-message", async load => ({ ...await load<typeof import("../chat/send-chat-message")>(), sendChatMessage: mocks.send }));
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: mocks.toast, ToastContainer: () => null }));
 const pending = <T,>() => {
   let resolve!: (value: T) => void, reject!: (reason: Error) => void;

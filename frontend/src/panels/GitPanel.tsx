@@ -16,17 +16,17 @@ import { runWithGitBasedReviewBypass } from "../protocol/git-preferences";
 import { pushToast } from "../overlays/ToastContainer";
 import { branchDisplayName, workspaceDisplayName } from "../lib/workspace-display";
 import { isAbsoluteWorkspacePath, normalizeWorkspacePath, normalizeWorkspaceRoot, workspaceFilePathsEqual, workspaceRootsEqual } from "../lib/workspace-path";
-import { activateWorkspaceFolder } from "../workspace/openWorkspaceFolder";
-import { captureWorkspaceGitRefreshOwner, isWorkspaceGitRefreshCurrent, type WorkspaceGitRefreshOwner } from "../lib/refreshWorkspaceGitSnapshot";
+import { activateWorkspaceFolder } from "../workspace/open-workspace-folder";
+import { captureWorkspaceGitRefreshOwner, isWorkspaceGitRefreshCurrent, type WorkspaceGitRefreshOwner } from "../lib/refresh-workspace-git-snapshot";
 import { EmptyState } from "../components/EmptyState";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { desktop, isDesktop, revealPath, runtime } from "../desktop/runtime";
 import { isUntrustedWorkspaceError, WorkspaceTrustCard } from "../shell/WorkspaceTrustCard";
 import "./GitPanel.css";
 import { GitDelivery } from "./GitDelivery";
-import type { EditorScmOpenRequest, EditorScmRequestWindow } from "./editorScmComparison";
-import { resolveSourceScmMenu, sourceScmMenuLabel, type SourceScmContext, type SourceScmMenuAction } from "./sourceScmResourceMenus";
-import { openNativeScmMultiDiff } from "./nativeScmMultiDiffInput";
+import type { EditorScmOpenRequest, EditorScmRequestWindow } from "./editor-scm-comparison";
+import { resolveSourceScmMenu, sourceScmMenuLabel, type SourceScmContext, type SourceScmMenuAction } from "./source-scm-resource-menus";
+import { openNativeScmMultiDiff } from "./native-scm-multi-diff-input";
 
 interface GitStatus {
   is_git_repo?: boolean;

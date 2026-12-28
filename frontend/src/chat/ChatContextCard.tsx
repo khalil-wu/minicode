@@ -32,7 +32,7 @@ import {
 } from "../desktop/runtime";
 import { ResourceSectionChevron } from "../lib/conversation-resource-icons";
 import { agentStatusSummary, projectAgentViews } from "../lib/agent-view-model";
-import { effectiveSubagentStatus } from "../lib/collaborationDisplay";
+import { effectiveSubagentStatus } from "../lib/collaboration-display";
 import { requestPullRequestSelection } from "../lib/changes-panel";
 import {
   attachConversationPr,
@@ -48,8 +48,8 @@ import {
 } from "../lib/conversation-pr-links";
 import { archiveThreadWithConfirmation } from "../lib/archive-confirmation";
 import { SessionArchiveIcon } from "../shell/SessionRowActionIcons";
-import { isSavedSideChat } from "./activeConversation";
-import { archiveScope } from "./archiveScope";
+import { isSavedSideChat } from "./active-conversation";
+import { archiveScope } from "./archive-scope";
 import { getWebSocket } from "../hooks/useWebSocket";
 import { fetchSavedSideChats, publishDirectoryPage } from "../protocol/conversation-directory";
 import { pushToast } from "../overlays/ToastContainer";
@@ -66,7 +66,7 @@ import {
   openNewSideChat,
   reopenSideChatThread,
   useSideChatMetaStore,
-} from "./openSideChat";
+} from "./open-side-chat";
 import "./ChatContextCard.css";
 
 const SUMMARY_MOTION = {

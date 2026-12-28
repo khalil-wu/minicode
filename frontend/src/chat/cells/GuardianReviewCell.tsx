@@ -1,9 +1,9 @@
 import { ChevronRight } from "../../lib/icons";
 import type { GuardianAction, GuardianAssessment } from "../../protocol/guardian-types";
-import type { GuardianReviewCellState, GuardianWarningCellState } from "./cellTypes";
+import type { GuardianReviewCellState, GuardianWarningCellState } from "./cell-types";
 import { guardianReviewIcon } from "../../lib/guardian-review-icon";
 import { useI18n, type Translate } from "../../i18n";
-import { useTranscriptReadingPreference } from "../transcriptReadingState";
+import { useTranscriptReadingPreference } from "../transcript-reading-state";
 import { useTranscriptSearch } from "../TranscriptSearchContext";
 import { useProcessDisclosure } from "../../agent-loop/components/useProcessDisclosure";
 import { mcpToolSentence } from "./mcp-call-presentation";

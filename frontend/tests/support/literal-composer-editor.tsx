@@ -1,5 +1,5 @@
 import { forwardRef, useImperativeHandle, useLayoutEffect, useRef } from "react";
-import type { ComposerSelection } from "../../src/composer/inputSelection";
+import type { ComposerSelection } from "../../src/composer/input-selection";
 import { documentPosition, literalComposerDocument, richComposerSchema, richDocumentState, type RichComposerDocument } from "../../src/composer/rich-composer-document";
 import { composerReferenceMarkdown, type ComposerReferenceInsertion } from "../../src/composer/composer-references";
 import { EditorState } from "prosemirror-state";

@@ -2,8 +2,8 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
-import { openWorkspaceFilePreview } from "../chat/openAttachmentPreview";
-import { resetPreviewRequestScopesForTests } from "../chat/previewRequestScope";
+import { openWorkspaceFilePreview } from "../chat/open-attachment-preview";
+import { resetPreviewRequestScopesForTests } from "../chat/preview-request-scope";
 import { PreviewPanel } from "./PreviewPanel";
 import { sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { emptyConversationWorkbenchState } from "../stores/ui-slice";

@@ -4,7 +4,7 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { ArrowLeft, ArrowRight, ChevronRight, Folder, Globe, MoreHorizontal, X } from "../lib/icons";
 import { useI18n } from "../i18n";
-import { openWebInBrowser } from "../chat/openWebInBrowser";
+import { openWebInBrowser } from "../chat/open-web-in-browser";
 import { openRightPanelFromSettings } from "../lib/settings-navigation";
 import {
   browserBookmarkLibraryAction, browserBookmarkLibraryGet, onDesktopBrowserBookmarkLibraryChanged,

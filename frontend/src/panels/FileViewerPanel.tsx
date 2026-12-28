@@ -20,7 +20,7 @@ import { appendWorkspaceOwner } from "../protocol/workspace-owner";
 import { fileWorkspaceComparisonOwner, fileWorkspaceRequestOwner, readFileWorkspaceBranches, readFileWorkspaceComparisonDiff, readFileWorkspaceComparisonOriginal, readFileWorkspaceComparisonPreview,
   readFileWorkspaceBinarySnapshot, readFileWorkspaceDiff, readFileWorkspaceOriginal, readFileWorkspacePreview, reconcileWorkspaceFileTab, workspaceFileAbsolutePath, type FileWorkspaceBranches } from "../protocol/file-workspace";
 import type { WorkspaceFilePreviewResponse } from "../protocol/workspace";
-import { openWorkspaceSourceFile } from "../workspace/openWorkspaceFolder";
+import { openWorkspaceSourceFile } from "../workspace/open-workspace-folder";
 import { formatRelativeBlameTime, type GitBlameLineEntry } from "./useGitBlameDecoration";
 import { toWorkspaceRelativePath } from "./useGitGutterDecorations";
 import {
@@ -58,7 +58,7 @@ import { FileViewerBreadcrumbs } from "./FileViewerBreadcrumbs";
 import { FileViewModeButton } from "./FileViewModeButton";
 import { FileBrowserFrame } from "./FileBrowserFrame";
 import { useFileBrowserShell } from "./file-browser-state";
-import { PanelVisibilityContext, usePanelVisible } from "../shell/panelVisibility";
+import { PanelVisibilityContext, usePanelVisible } from "../shell/panel-visibility";
 import { ImagePreviewWorkspace } from "../components/image-preview/ImagePreviewWorkspace";
 import { openImagePreviewOverlay } from "../components/image-preview/image-preview-state";
 import { SelectedTextOverlay } from "../chat/SelectedTextOverlay";

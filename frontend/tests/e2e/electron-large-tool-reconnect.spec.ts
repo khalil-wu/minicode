@@ -7,7 +7,7 @@ import { createServer as createPortServer } from "node:net";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { electronFrontendEnv, frontendFile, pythonExecutable } from "./electron-fixtures";
+import { electronFrontendEnv, frontendFile, pythonExecutable } from "./fixtures/electron";
 
 const root = path.resolve(import.meta.dirname, "../../..");
 const model = "large-output-loopback";

@@ -5,10 +5,10 @@ import { useAppStore } from "../../stores";
 import { loadPromptDrafts, promptDraftKey } from "../../stores/prompt-drafts";
 import type { TextContentBlock } from "../../stores/types";
 import { AsyncUserMessage, formatAsyncQuestionReply } from "./AsyncUserMessage";
-import { parseAsyncQuestionReplyFrames } from "../asyncQuestionReplies";
-import { sendChatMessage } from "../sendChatMessage";
+import { parseAsyncQuestionReplyFrames } from "../async-question-replies";
+import { sendChatMessage } from "../send-chat-message";
 
-vi.mock("../sendChatMessage", () => ({ sendChatMessage: vi.fn(async () => false) }));
+vi.mock("../send-chat-message", () => ({ sendChatMessage: vi.fn(async () => false) }));
 
 beforeEach(() => {
   vi.clearAllMocks();

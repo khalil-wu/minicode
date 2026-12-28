@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import { ThinkingCell } from "./ThinkingCell";
-import type { ThinkingCellState } from "./cellTypes";
+import type { ThinkingCellState } from "./cell-types";
 
 vi.hoisted(() => {
   Object.defineProperty(globalThis, "matchMedia", {

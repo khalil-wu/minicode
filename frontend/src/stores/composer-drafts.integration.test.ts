@@ -3,7 +3,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { useAppStore, waitComposerDraftRecovery } from "./index";
 import { deleteConversationComposerDrafts, emptyComposerDraft, flushComposerDrafts, loadComposerDrafts, resetComposerDraftStorageForTests } from "./composer-drafts";
 import { flushEditorDrafts } from "./editor-drafts";
-import { buildUpdateActivitySnapshot } from "../desktop/updateActivityMirror";
+import { buildUpdateActivitySnapshot } from "../desktop/update-activity-mirror";
 
 const close = vi.fn(async () => true);
 let intent: { id: string; action: "close" | "reload"; ignoreCache: boolean; sourceUnloadRequired?: boolean };

@@ -28,7 +28,7 @@ import { workspaceRootsEqual } from "../lib/workspace-path";
 import { dictationController } from "../composer/dictation-controller";
 import { pushToast } from "../overlays/ToastContainer";
 import { emptyConversationWorkbenchState } from "./ui-slice";
-import { mergeRetainedComposerMessages, reconcileRecoveredInputOutcomes, retainedInputMessage } from "../composer/retainedComposerInputs";
+import { mergeRetainedComposerMessages, reconcileRecoveredInputOutcomes, retainedInputMessage } from "../composer/retained-composer-inputs";
 import {
   loadComposerDrafts, collectComposerDrafts, scheduleComposerDraftPersist, watchComposerDraftStorage,
   selectComposerDraftInputs, composerDraftInputsEqual, composerWorkspaceKey,

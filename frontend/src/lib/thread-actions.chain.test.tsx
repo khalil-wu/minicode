@@ -24,7 +24,7 @@ import { archiveSchedules, watchArchiveSchedules } from "./archive-confirmation"
 import { publishSchedulerChange } from "./automations-navigation";
 import { DEFAULT_SHORTCUT_BINDINGS } from "./keyboard-shortcuts";
 import { canExecuteThreadAction, captureThreadActionOwner, executeThreadAction, THREAD_ACTION_EVENTS } from "./thread-actions";
-import { automaticReadHolds } from "../chat/threadReadState";
+import { automaticReadHolds } from "../chat/thread-read-state";
 import { LS } from "../stores/shared-helpers";
 import { dispatchQueuedMessageHistory, resetQueuedMessageHistoryForTests, waitForQueuedMessageHistory } from "../composer/queued-message-undo";
 

@@ -1,6 +1,6 @@
 import type { FileContextRef, PluginContextRef, SkillContextRef, SkillInfo, WorkbenchContextRef } from "../stores/types";
 import type { ComposerPlugin } from "./useComposerPlugins";
-import type { ComposerSelection } from "./inputSelection";
+import type { ComposerSelection } from "./input-selection";
 import { workspaceFilePathComparisonKey } from "../lib/workspace-path";
 
 export type InlineComposerReference = FileContextRef | PluginContextRef | SkillContextRef | WorkbenchContextRef;

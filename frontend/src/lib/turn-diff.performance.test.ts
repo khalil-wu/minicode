@@ -3,9 +3,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { applyAuthoritativeTurnDiff, summarizeTurnDiff } from "./turn-diff";
 import type { ChatMessage, TurnDiffState } from "../stores/types";
 import { useAppStore } from "../stores";
-import { handleDiffEvent } from "../chat/diffEvents";
-import { projectMessagesToTurns } from "../chat/chatSurfaceState";
-import type { ChatTurnState, DiffCellState, StatusNoticeCellState } from "../chat/cells/cellTypes";
+import { handleDiffEvent } from "../chat/diff-events";
+import { projectMessagesToTurns } from "../chat/chat-surface-state";
+import type { ChatTurnState, DiffCellState, StatusNoticeCellState } from "../chat/cells/cell-types";
 import type { ServerEvent } from "../protocol/events";
 
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn() }));

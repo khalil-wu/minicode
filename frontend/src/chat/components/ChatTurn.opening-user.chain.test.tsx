@@ -2,10 +2,10 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ChatTurn } from "./ChatTurn";
-import { handleChatStreamEvent } from "../chatStreamEvents";
-import { projectMessagesToTurns } from "../chatSurfaceState";
-import { hydrateMessages } from "../transcriptHydration";
-import { releaseConversationReadingState } from "../transcriptReadingState";
+import { handleChatStreamEvent } from "../chat-stream-events";
+import { projectMessagesToTurns } from "../chat-surface-state";
+import { hydrateMessages } from "../transcript-hydration";
+import { releaseConversationReadingState } from "../transcript-reading-state";
 import { useAppStore } from "../../stores";
 import type { ServerEvent } from "../../protocol/events";
 import type { StreamBuffer } from "../../lib/stream-buffer";

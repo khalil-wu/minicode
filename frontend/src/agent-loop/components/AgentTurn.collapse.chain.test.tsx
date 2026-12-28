@@ -4,7 +4,7 @@ import { useRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentTurn } from "./AgentTurn";
 import { projectChatTurnToAgentLoop } from "../projection/project-turn";
-import { TranscriptReadingContext, TranscriptConversationReadingContext, createConversationReadingState } from "../../chat/transcriptReadingState";
+import { TranscriptReadingContext, TranscriptConversationReadingContext, createConversationReadingState } from "../../chat/transcript-reading-state";
 import { useAppStore } from "../../stores";
 
 type FixtureMotion = { target: HTMLElement; frames: unknown; options: KeyframeAnimationOptions; onfinish: (() => void) | null;

@@ -3,25 +3,25 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { StrictMode } from "react";
 import { HistoryCellRenderer } from "../components/ChatTurn";
-import type { ErrorCellState } from "./cellTypes";
+import type { ErrorCellState } from "./cell-types";
 import { useAppStore } from "../../stores";
-import { hydrateMessages } from "../transcriptHydration";
-import { projectMessagesToTurns } from "../chatSurfaceState";
-import { clearTurnErrorsForTests } from "../turnErrorRegistry";
+import { hydrateMessages } from "../transcript-hydration";
+import { projectMessagesToTurns } from "../chat-surface-state";
+import { clearTurnErrorsForTests } from "../turn-error-registry";
 
 const targets = vi.hoisted(() => ({ preferences: vi.fn(), external: vi.fn(), inApp: vi.fn(), toast: vi.fn(), command: vi.fn(), message: vi.fn() }));
 vi.mock("../../desktop/runtime", async load => ({
   ...await load<typeof import("../../desktop/runtime")>(), isDesktop: () => true,
   getDesktopPreferences: targets.preferences, openExternal: targets.external,
 }));
-vi.mock("../openWebInBrowser", () => ({ openWebInBrowser: targets.inApp }));
+vi.mock("../open-web-in-browser", () => ({ openWebInBrowser: targets.inApp }));
 vi.mock("../../overlays/ToastContainer", async load => ({
   ...await load<typeof import("../../overlays/ToastContainer")>(), pushToast: targets.toast,
 }));
 vi.mock("../../protocol/ws-outbox", async load => ({
   ...await load<typeof import("../../protocol/ws-outbox")>(), sendClientCommandAwaitResult: targets.command,
 }));
-vi.mock("../sendChatMessage", () => ({ sendChatMessage: targets.message }));
+vi.mock("../send-chat-message", () => ({ sendChatMessage: targets.message }));
 
 const cell: ErrorCellState = {
   kind: "error", id: "terminal-error", title: "Request ended", source: "agent",

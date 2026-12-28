@@ -25,7 +25,7 @@ vi.mock("../lib/file-icons", () => ({ fileIcon: () => null, fileGlyphColor: () =
 vi.mock("../desktop/runtime", () => ({ isDesktop: () => false, desktop: () => null, runtime: () => undefined, fsReadFileInfo: vi.fn(), fsSearchFiles: vi.fn(), registeredSettingsEditorOwner: () => undefined, revealPath: vi.fn() }));
 vi.mock("../protocol/workspace", () => ({ compareWriteWorkspaceFile: seams.write, readWorkspaceFile: vi.fn(), searchWorkspaceFiles: vi.fn() }));
 vi.mock("monaco-editor/editor/editor.worker?worker", () => ({ default: class {} }));
-vi.mock("./monacoRuntime", () => ({
+vi.mock("./monaco-runtime", () => ({
   languages: {
     getLanguages: () => [],
     register: vi.fn(),
@@ -36,8 +36,8 @@ vi.mock("./monacoRuntime", () => ({
 vi.mock("@monaco-editor/react", () => ({ default: () => <div>Editor</div>, loader: { config: vi.fn() } }));
 // These ownership tests replace the editor surface. Keep its native language
 // bootstrap at that same boundary; native registrations have their own suite.
-vi.mock("./monacoLanguageServices", async (original) => ({
-  ...await original<typeof import("./monacoLanguageServices")>(),
+vi.mock("./monaco-language-services", async (original) => ({
+  ...await original<typeof import("./monaco-language-services")>(),
   configureMiniCodeMonacoWorkers: vi.fn(),
   loadMiniCodeLanguageServices: vi.fn(async () => {}),
   registerMiniCodeEditorOpener: vi.fn(() => ({ dispose: vi.fn() })),

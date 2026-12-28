@@ -73,8 +73,8 @@ import {
 } from "../protocol/workspace-prs";
 import { useEscapeKey } from "../hooks/useFocusTrap";
 import { getWebSocket } from "../hooks/useWebSocket";
-import { sendChatMessage } from "../chat/sendChatMessage";
-import { hydrateMessages, type BackendTranscriptMessage } from "../chat/transcriptHydration";
+import { sendChatMessage } from "../chat/send-chat-message";
+import { hydrateMessages, type BackendTranscriptMessage } from "../chat/transcript-hydration";
 import { sendClientCommand } from "../protocol/ws-outbox";
 import { threadMetadataRequest } from "../protocol/thread-metadata";
 import { useAppStore } from "../stores";

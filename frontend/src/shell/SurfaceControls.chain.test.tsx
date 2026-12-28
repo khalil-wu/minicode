@@ -5,9 +5,9 @@ import { loadConversationMenu } from "./ConversationMenu";
 beforeAll(async () => { await loadConversationMenu(); });
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { beforeAll, afterEach, beforeEach, expect, it, vi } from "vitest";
-import { ConversationMenu, ConfirmDialog } from "./sidebarComponents";
+import { ConversationMenu, ConfirmDialog } from "./sidebar-components";
 import { WorkspaceContextMenu } from "../workspace/WorkspaceContextMenu";
-import { activateWorkspaceFolder } from "../workspace/openWorkspaceFolder";
+import { activateWorkspaceFolder } from "../workspace/open-workspace-folder";
 import { useAppStore } from "../stores";
 
 const { send, toast } = vi.hoisted(() => ({ send: vi.fn(), toast: vi.fn() }));

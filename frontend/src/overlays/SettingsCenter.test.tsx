@@ -7,7 +7,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sendClientCommand } from "../protocol/ws-outbox";
 import { useAppStore } from "../stores";
-import type { LLMSettingsPayload } from "./settingsShared";
+import type { LLMSettingsPayload } from "./settings-shared";
 import { ProviderTab } from "./ProviderTab";
 import { SettingsCenter as SettingsCenterComponent } from "./SettingsCenter";
 import { ModelsAccountsPage } from "./ModelsAccountsPage";
@@ -26,7 +26,7 @@ import { useSettingsHostStore } from "../hooks/useSettingsHost";
 import { LanguageProvider } from "../i18n";
 import { canonicalLocale, findLocaleCatalog } from "../i18n/locale";
 import type { ComputerUseSettingsSnapshot } from "../protocol/computer-use-settings";
-import { handleCommandCatalogEvent } from "../chat/commandCatalogEvents";
+import { handleCommandCatalogEvent } from "../chat/command-catalog-events";
 import type { DesktopPetState, AppshotState, AppshotsComposerApi } from "../desktop/runtime";
 import { emptyComposerDraft } from "../stores/composer-drafts";
 
@@ -5189,8 +5189,8 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
 
     const Monaco = await import("monaco-editor/editor/editor.api.js");
     await import("monaco-editor/languages/definitions/python/register.js");
-    const { registerEditorLanguageServices, releaseEditorLanguageClient } = await import("../panels/editorLanguageClient");
-    const { editorModelUri } = await import("../panels/monacoLanguageServices");
+    const { registerEditorLanguageServices, releaseEditorLanguageClient } = await import("../panels/editor-language-client");
+    const { editorModelUri } = await import("../panels/monaco-language-services");
 
     const registration = registerEditorLanguageServices(Monaco);
     const pyModel = Monaco.editor.createModel("x: int = 'bad'", "python", Monaco.Uri.parse(editorModelUri("code.py", "/workspace/alpha")));

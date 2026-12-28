@@ -4,8 +4,8 @@ import { useNativeDictation } from "../hooks/useNativeDictation";
 import { useWorkspaceGit } from "../hooks/useWorkspaceGit";
 import { useEffect } from "react";
 import { startBrowserTabLifecycleBridge } from "../stores/browser-workbench";
-import { startTaskPresenceMirror } from "./taskPresence";
-import { startThreadCatalogSync } from "./threadCatalogSync";
+import { startTaskPresenceMirror } from "./task-presence";
+import { startThreadCatalogSync } from "./thread-catalog-sync";
 
 /** Keep non-critical desktop observers out of the initial workbench module. */
 export function DeferredDesktopEffects() {

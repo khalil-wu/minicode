@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { AlertTriangle, ExternalLink, Globe, X } from "../lib/icons";
 import { useI18n } from "../i18n";
-import { openWebInBrowser, resumeBrowserTab } from "../chat/openWebInBrowser";
+import { openWebInBrowser, resumeBrowserTab } from "../chat/open-web-in-browser";
 import { useStandaloneRouteStore } from "../lib/standalone-routes";
 import { useAppStore } from "../stores";
 

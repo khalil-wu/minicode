@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "./index";
 import { cachedEditorDrafts, cachedEditorWorkspaceIndex, flushEditorDrafts, loadEditorDrafts, persistEditorDrafts, readEditorDraftMigrationReceipt, readEditorDraftMigrationReceipts, reserveEditorDraftMigration, resetEditorDraftStorageForTests, updateEditorDraftMigrationReceipt } from "./editor-drafts";
 import { cacheEditorStateForWorkspace, clearEditorWorkspaceBufferCacheForTests, dirtyEditorFiles, editorStateForWorkspace, loadEditorViewState, loadPersistedEditorTabs, persistEditorTabs, persistEditorViewState, restoreWorkspaceEditorDrafts } from "./shared-helpers";
-import { nativeTextFileWorkingCopies } from "./nativeTextFileWorkingCopies";
+import { nativeTextFileWorkingCopies } from "./native-text-file-working-copies";
 
 const root = "C:/draft-storage";
 const key = root.toLowerCase();

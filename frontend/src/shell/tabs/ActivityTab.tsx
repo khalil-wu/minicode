@@ -4,18 +4,18 @@
 import { ChevronRight, FileCode2, FileText, FileType, Folder, GitBranch, Image, MessageSquare, MonitorPlay, Layers, Paperclip, Square, SquareTerminal, CalendarClock, Activity } from '../../lib/icons'
 import { useEffect, useMemo, useState } from 'react'
 import { useI18n, type Translate } from '../../i18n'
-import { usePanelVisible } from '../panelVisibility'
+import { usePanelVisible } from '../panel-visibility'
 import { BackgroundCommandDetails } from './BackgroundCommandDetails'
 import { EmptyState } from '../../components/EmptyState'
 import { useAppStore } from '../../stores'
 import { stopBackgroundCommand } from '../../protocol/conversation-resources'
 import { commandResultSucceeded, sendClientCommandAwaitResult } from '../../protocol/ws-outbox'
 import { pushToast } from '../../overlays/ToastContainer'
-import { openWebTarget } from '../../chat/openWebTarget'
-import { revealConversationMessage } from '../../chat/revealConversationMessage'
-import { openArtifactPreview, openAttachmentPreview, openWorkspaceFilePreview } from '../../chat/openAttachmentPreview'
-import { hasVisibleActiveConversation } from '../../chat/activeConversation'
-import { chatContextInputsKey } from '../../chat/conversationSources'
+import { openWebTarget } from '../../chat/open-web-target'
+import { revealConversationMessage } from '../../chat/reveal-conversation-message'
+import { openArtifactPreview, openAttachmentPreview, openWorkspaceFilePreview } from '../../chat/open-attachment-preview'
+import { hasVisibleActiveConversation } from '../../chat/active-conversation'
+import { chatContextInputsKey } from '../../chat/conversation-sources'
 import { openAutomations } from '../../lib/automations-navigation'
 import { BrandIcon } from '../../components/BrandIcon'
 import { selectActiveConversationPreview } from '../../lib/preview-projection'
@@ -30,7 +30,7 @@ import {
   type ActivitySummaryItem,
   type ActivitySourceItem,
   type ActivityWorkspaceItem,
-} from '../activitySidebarState'
+} from '../activity-sidebar-state'
 import {
   ActivityButtonRow,
   ActivityIcon,

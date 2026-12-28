@@ -10,7 +10,7 @@ import { InputRule, inputRules, textblockTypeInputRule, undoInputRule, wrappingI
 import { liftListItem, sinkListItem, splitListItem } from "prosemirror-schema-list";
 import { goToNextCell, tableEditing } from "prosemirror-tables";
 import { Bold, Check, ChevronDown, Code2, ExternalLink, Italic, Link as LinkIcon, List, ListOrdered, Search, Unlink, X } from "../lib/icons";
-import type { ComposerSelection } from "./inputSelection";
+import type { ComposerSelection } from "./input-selection";
 import { convertComposerReferenceLinks, documentPosition, literalComposerDocument, markdownOffset, parseComposerMarkdown, restoreComposerDocument,
   richComposerSchema as schema, richDocumentState, serializeComposerDocument, type RichComposerDocument } from "./rich-composer-document";
 import {
@@ -31,7 +31,7 @@ import { currentSettingsHost } from "../protocol/settings-host";
 import { registerComposerEditHistory } from "./composer-edit-history";
 import { composerReferenceKey, composerReferenceLabel, type ComposerReferenceInsertion, type InlineComposerReference } from "./composer-references";
 import { ComposerReferenceIcon } from "./ComposerReferenceIcon";
-import { openContextReference } from "../chat/contextReferenceActions";
+import { openContextReference } from "../chat/context-reference-actions";
 import { useAppStore } from "../stores";
 import { hasActiveFocusTrap, isImeComposingEvent } from "../hooks/useFocusTrap";
 import { useI18n } from "../i18n";

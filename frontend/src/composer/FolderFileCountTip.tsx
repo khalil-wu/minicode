@@ -2,7 +2,7 @@ import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react
 import { Tip } from "../components/Tooltip";
 import { desktop } from "../desktop/runtime";
 import { useI18n } from "../i18n";
-import { FOLDER_FILE_COUNT_LIMIT, folderFileCountQuery } from "./folderFileCount";
+import { FOLDER_FILE_COUNT_LIMIT, folderFileCountQuery } from "./folder-file-count";
 
 export function FolderFileCountTip({ folderPath, children }: { folderPath: string; children: ReactNode }) {
   const { locale, t } = useI18n();

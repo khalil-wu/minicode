@@ -24,12 +24,12 @@ import { clampTextScale } from "../lib/text-scale";
 import { safeJsonParse } from "../lib/safe-parse";
 import { pushToast } from "../overlays/ToastContainer";
 import { cachedEditorDrafts, cachedEditorWorkspaceIndex, loadEditorDrafts, persistEditorDrafts, type EditorWorkspaceIndex } from "./editor-drafts";
-import { nativeTextFileWorkingCopies } from "./nativeTextFileWorkingCopies";
+import { nativeTextFileWorkingCopies } from "./native-text-file-working-copies";
 import { editorTabHasChanges } from "../lib/editor-encoding";
 import { canClaimLegacyEditorDrafts, draftWindowOwnerId, windowDraftWorkspaceKey } from "./draft-window-owner";
 import { getContentBlocks, getThinkingFromMessage, getToolCallsFromMessage } from "../lib/content-blocks";
 import { cacheConversationTranscript } from "./conversation-transcript-cache";
-import { promptCacheEffectivePromptTokens, promptCacheOrdinaryInputTokens } from "../chat/cacheUsage";
+import { promptCacheEffectivePromptTokens, promptCacheOrdinaryInputTokens } from "../chat/cache-usage";
 import {
   isTerminalToolCallStatus,
   type ToolCallRecord,

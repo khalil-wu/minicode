@@ -3,9 +3,9 @@ import { createPortal } from "react-dom";
 import {
   mcpJsonPayload, mcpSourceAnnotationsText, mcpSourceRawPayload, mcpSourceResultDisplay,
   type McpSourceAnnotations, type McpSourceContentBlock,
-} from "../../../chat/conversationMcpResult";
-import { openLocalFilePreview } from "../../../chat/openAttachmentPreview";
-import { mcpSourceAudioBlob } from "../../../chat/mcpSourceAudio";
+} from "../../../chat/conversation-mcp-result";
+import { openLocalFilePreview } from "../../../chat/open-attachment-preview";
+import { mcpSourceAudioBlob } from "../../../chat/mcp-source-audio";
 import { ImageViewContextMenu, getGeneratedImageContextMenuItems } from "../../../components/image-preview/image-view-context-menu";
 import { useEscapeKey, useFocusTrap } from "../../../hooks/useFocusTrap";
 import { useWorkbenchFocusGuard } from "../../../hooks/useWorkbenchFocusGuard";

@@ -24,7 +24,7 @@ import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { SelectMenu } from "../components/SelectMenu";
 import { ModelBrandIcon } from "../components/ModelBrandIcon";
 import { mountDialog } from "./DialogService";
-import type { LLMSettingsPayload, ProviderHistoryEntry, ProviderSection } from "./settingsShared";
+import type { LLMSettingsPayload, ProviderHistoryEntry, ProviderSection } from "./settings-shared";
 import "./DialogService.css";
 import "./DefaultProviderDeleteDialog.css";
 

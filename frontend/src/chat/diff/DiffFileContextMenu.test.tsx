@@ -8,8 +8,8 @@ const opens = vi.hoisted(() => ({ preferred: vi.fn(), web: vi.fn(), internal: vi
 vi.mock("../../lib/open-preferred-target", async original => ({
   ...await original<typeof import("../../lib/open-preferred-target")>(), openPreferredFile: opens.preferred, openPreferredWebLink: opens.web,
 }));
-vi.mock("../../workspace/openWorkspaceFolder", async original => ({
-  ...await original<typeof import("../../workspace/openWorkspaceFolder")>(), openWorkspaceSourceFile: opens.internal,
+vi.mock("../../workspace/open-workspace-folder", async original => ({
+  ...await original<typeof import("../../workspace/open-workspace-folder")>(), openWorkspaceSourceFile: opens.internal,
 }));
 
 const prefs = {

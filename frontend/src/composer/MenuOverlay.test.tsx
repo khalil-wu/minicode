@@ -29,7 +29,7 @@ import { ProjectScopePicker } from "./ProjectScopePicker";
 import { FooterRow } from "./FooterRow";
 import { ComposerAddMenu } from "./ComposerAddMenu";
 import { applyTextScale, applyTheme } from "../stores/shared-helpers";
-import { __clearMentionFileCacheForTests } from "./mentionCache";
+import { __clearMentionFileCacheForTests } from "./mention-cache";
 import { pluginAssetResourceUrlWithToken } from "../protocol/api";
 import { rankComposerSuggestions } from "./composer-suggestion-match";
 import { LanguageProvider } from "../i18n";

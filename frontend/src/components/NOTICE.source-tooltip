@@ -78,5 +78,5 @@ horizontal viewport. In Code, an adjacent native WebContentsView covers the
 renderer beyond the chat's edge. For anchors inside the Code chat, the
 existing body portal measures and observes that pane and limits its width
 before reading the wrapped height. This boundary follows the desktop split
-geometry in shell/sourceWorkbenchGeometry.ts. It is a MiniCode host
+geometry in shell/source-workbench-geometry.ts. It is a MiniCode host
 adaptation. The original archive does not provide this combined split.

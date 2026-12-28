@@ -8,12 +8,12 @@ import { adoptConversationDraftContent, newConversationDraftContext } from "../s
 import { emptyComposerDraft } from "../stores/composer-drafts";
 import { ComposerTextarea } from "./ComposerTextarea";
 import { Composer } from "./Composer";
-import { MINICODE_THREAD_DRAG_MIME } from "./pastedText";
+import { MINICODE_THREAD_DRAG_MIME } from "./pasted-text";
 import { documentPosition, markdownOffset, parseComposerMarkdown, richComposerSchema as schema, richDocumentState, serializeComposerDocument } from "./rich-composer-document";
 import { composerReferenceMarkdown, type InlineComposerReference } from "./composer-references";
 import { pluginAssetResourceUrlWithToken } from "../protocol/api";
 import { EditorView } from "prosemirror-view";
-import * as contextActions from "../chat/contextReferenceActions";
+import * as contextActions from "../chat/context-reference-actions";
 import type { ComposerContextSuggestion, RichComposerInputHandle } from "./RichComposerEditor";
 
 const mocks = vi.hoisted(() => {
@@ -22,9 +22,9 @@ const mocks = vi.hoisted(() => {
   return { send: vi.fn(async (_options: Record<string, unknown>) => true), toast: vi.fn(), upload: vi.fn() };
 });
 
-vi.mock("../chat/sendChatMessage", () => ({ sendChatMessage: mocks.send }));
+vi.mock("../chat/send-chat-message", () => ({ sendChatMessage: mocks.send }));
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: mocks.toast }));
-vi.mock("./contextPayload", async original => ({ ...await original<typeof import("./contextPayload")>(),
+vi.mock("./context-payload", async original => ({ ...await original<typeof import("./context-payload")>(),
   buildContextNativeAttachments: async () => ({ attachments: [], attachmentRefs: [], notes: "" }) }));
 vi.mock("./uploads", () => ({ uploadComposerFiles: mocks.upload, acceptAttachmentConversationOwner: vi.fn(() => true) }));
 vi.mock("./ActionChipRegion", () => ({ ContextChipRegion: () => null }));

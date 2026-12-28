@@ -1,9 +1,9 @@
-import { archiveScope } from "../chat/archiveScope";
-import { isSavedSideChat } from "../chat/activeConversation";
+import { archiveScope } from "../chat/archive-scope";
+import { isSavedSideChat } from "../chat/active-conversation";
 import { formatSourceMessage, formatSourceRichMessage, getAppLocale } from "../i18n";
 import { showConfirm } from "../overlays/DialogService";
 import { commandResultSucceeded, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
-import { isConversationRunning } from "../shell/sessionStatus";
+import { isConversationRunning } from "../shell/session-status";
 import { useAppStore } from "../stores";
 import { subscribeSchedulerChanges } from "./automations-navigation";
 import { executeArchiveWithUndo, isActiveArchiveTarget } from "./thread-undo";

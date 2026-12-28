@@ -7,7 +7,7 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { electronFrontendEnv, frontendFile } from "./electron-fixtures";
+import { electronFrontendEnv, frontendFile } from "./fixtures/electron";
 
 const root = path.resolve(import.meta.dirname, "../../..");
 const enabled = process.env.MINICODE_REAL_IMAGE_AUTONOMY === "1";

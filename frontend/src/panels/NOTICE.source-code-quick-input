@@ -33,7 +33,7 @@ esm/vs/platform/quickinput/browser/quickInputService.js
 esm/vs/platform/quickinput/browser/quickInputActions.js
 
 Host adaptations:
-- nativeCodeCommandsQuickAccess.ts uses the original AbstractEditorCommands-
+- native-code-commands-quick-access.ts uses the original AbstractEditorCommands-
   QuickAccessProvider. The workbench menu-to-pick conversion is transcribed
   from the installed bundle. Prefix parsing, filtering, ranking, MRU, keyboard
   acceptance and command dispatch use the original provider implementations.

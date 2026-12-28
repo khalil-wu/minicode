@@ -4,7 +4,7 @@ import { useAppStore } from "./index";
 import { flushEditorDrafts } from "./editor-drafts";
 import { clearEditorWorkspaceBufferCacheForTests, loadPersistedEditorTabs, persistEditorTabs } from "./shared-helpers";
 import { applyWorkbenchPreferences, defaultWorkbenchPreferences } from "../lib/workbench-preferences";
-import { EditorNavigation } from "../panels/editorNavigation";
+import { EditorNavigation } from "../panels/editor-navigation";
 
 beforeEach(() => {
   localStorage.clear(); clearEditorWorkspaceBufferCacheForTests();

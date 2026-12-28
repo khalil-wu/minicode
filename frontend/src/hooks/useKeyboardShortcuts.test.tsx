@@ -747,7 +747,7 @@ describe("useKeyboardShortcuts modal routing", () => {
   });
 
   it("W14A-HOLD-01/02/03: routes temporaryChat, environmentAction1..9, gitToggleBlame, openSkills, openAvatarOverlay, gitCreateDraftPullRequest, and toggleTraceRecording to real APIs", async () => {
-    const { runExtendedShortcutAction, isTraceRecordingActive } = await import("./extendedShortcutActions");
+    const { runExtendedShortcutAction, isTraceRecordingActive } = await import("./extended-shortcut-actions");
     const { getDraftExtendedOptions } = await import("../stores/conversation-drafts");
     const { consumePendingPullRequestCreate, consumePendingPullRequestCreateDraft } = await import("../lib/changes-panel");
     const wsOutbox = await import("../protocol/ws-outbox");

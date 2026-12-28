@@ -8,7 +8,7 @@ import { useDesktopBehaviorPreferences } from "../hooks/useDesktopBehaviorPrefer
 import { allowsShortcutSequences } from "../lib/keyboard-shortcuts";
 import { resolveShortcutKeymap } from "../lib/shortcut-keymap";
 import { defaultWorkbenchPreferences, dictationPreferencesOf } from "../lib/workbench-preferences";
-import { PanelVisibilityContext } from "../shell/panelVisibility";
+import { PanelVisibilityContext } from "../shell/panel-visibility";
 import { useAppStore } from "../stores";
 import { GeneralTab } from "./GeneralTab";
 import { ShortcutsTab } from "./ShortcutsTab";

@@ -25,7 +25,7 @@ import { useAppStore } from "../../stores";
 import { ConversationFilesTree } from "./ConversationFilesTree";
 import type { ConversationBrowserEntry, ConversationBrowserTree } from "../../protocol/conversation-browser";
 import { sendClientCommand } from "../../protocol/ws-outbox";
-import { handleSessionEvent } from "../../chat/sessionEvents";
+import { handleSessionEvent } from "../../chat/session-events";
 import { emptyConversationWorkbenchState } from "../../stores/ui-slice";
 
 const browserRoot = "C:/Users/ago/Documents";

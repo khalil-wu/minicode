@@ -8,7 +8,7 @@ import type { BrowserBookmarkLibrary } from "../desktop/runtime";
 const bridge = vi.hoisted(() => ({ get: vi.fn(), action: vi.fn(), listener: undefined as undefined | ((value: BrowserBookmarkLibrary | null) => void), open: vi.fn(() => true), leave: vi.fn() }));
 vi.mock("../i18n", () => ({ useI18n: () => ({ locale: "en-US", t: (key: string) => key }) }));
 vi.mock("../desktop/runtime", () => ({ browserBookmarkLibraryGet: bridge.get, browserBookmarkLibraryAction: bridge.action, onDesktopBrowserBookmarkLibraryChanged: (listener: typeof bridge.listener) => { bridge.listener = listener; return () => { bridge.listener = undefined; }; } }));
-vi.mock("../chat/openWebInBrowser", () => ({ openWebInBrowser: bridge.open }));
+vi.mock("../chat/open-web-in-browser", () => ({ openWebInBrowser: bridge.open }));
 vi.mock("../lib/settings-navigation", () => ({ openRightPanelFromSettings: bridge.leave }));
 function library(): BrowserBookmarkLibrary {
   const first = { id: "first", parentId: "bar", title: "Alpha", url: "https://example.test/alpha", dateAdded: 1, editable: true };

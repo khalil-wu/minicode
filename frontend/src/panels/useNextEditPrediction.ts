@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { pushToast } from "../overlays/ToastContainer";
 import { useI18n } from "../i18n";
-import { requestNextEditPrediction, type NextEditPrediction } from "./editorInlineCompletion";
+import { requestNextEditPrediction, type NextEditPrediction } from "./editor-inline-completion";
 
 interface NextEditEditorLike {
   getModel?: () => {

@@ -7,8 +7,8 @@ beforeEach(() => useAppStore.setState({ composerPlainTextMode: true }));
 vi.mock("../composer/RichComposerEditor", async () => ({ RichComposerEditor: (await import("../../tests/support/literal-composer-editor")).LiteralComposerEditor }));
 
 import { persistPromptDrafts, promptDraftKey } from "../stores/prompt-drafts";
-import { resetPendingUserMessagesForTests } from "./sendChatMessage";
-import { handleCommandResultEvent } from "./commandResultEvents";
+import { resetPendingUserMessagesForTests } from "./send-chat-message";
+import { handleCommandResultEvent } from "./command-result-events";
 import { notifyClientCommandReceived, registerWebSocketSender, resetPendingCommandResultsForTests } from "../protocol/ws-outbox";
 import { PlanImplementationPrompt, pendingPlanImplementation } from "./PlanImplementationPrompt";
 import { Composer } from "../composer/Composer";

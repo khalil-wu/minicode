@@ -3,21 +3,21 @@ import { ContextMenu } from "../components/ContextMenu";
 import { useAppStore } from "../stores";
 import { useI18n } from "../i18n";
 import { showConfirm, showPrompt } from "../overlays/DialogService";
-import { setConversationArchived } from "../chat/archiveConversation";
+import { setConversationArchived } from "../chat/archive-conversation";
 import { commandResultSucceeded, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { pushToast } from "../overlays/ToastContainer";
 import { projectSourceFolders, saveProject } from "../lib/project-registry";
 import type { ConversationMeta, SideChatThread } from "../stores/types";
 import { useSidebarSections, type SidebarSection } from "../protocol/thread-metadata";
-import { threadMenuIcon } from "../shell/sidebarComponents";
+import { threadMenuIcon } from "../shell/sidebar-components";
 import { MenuSourceIcon } from "../lib/menu-source-icons";
 import { desktop, isDesktop } from "../desktop/runtime";
-import { canUpdateThreadReadState, formatThreadReadStateError, setThreadReadState } from "../chat/threadReadState";
-import { isConversationRunning } from "../shell/sessionStatus";
-import { markSideChatRead, useSideChatMetaStore } from "../chat/openSideChat";
+import { canUpdateThreadReadState, formatThreadReadStateError, setThreadReadState } from "../chat/thread-read-state";
+import { isConversationRunning } from "../shell/session-status";
+import { markSideChatRead, useSideChatMetaStore } from "../chat/open-side-chat";
 import { workspacePathComparisonKey } from "../lib/workspace-path";
 import { canonicalWorkspacePath } from "../lib/workspace-display";
-import { hasNativeLocalThreadReadState, nativeLocalThreadUnread } from "../desktop/nativeThreadReadState";
+import { hasNativeLocalThreadReadState, nativeLocalThreadUnread } from "../desktop/native-thread-read-state";
 
 // Codex desktop 26.1212.21740, 409195.7621894dd0.js Yc7Y._ / Yc7Y.Y and
 // 785732.4ce485c45f.js Ioto.m. The caller owns named-project and section membership.

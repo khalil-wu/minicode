@@ -10,7 +10,7 @@ import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
 import { openPreferredWebLink } from "../lib/open-preferred-target";
 import { resolveWebLinkClickDisposition } from "../lib/shortcut-navigation";
 import { pushToast } from "../overlays/ToastContainer";
-import { companionShortcut } from "../pets/companionShortcut";
+import { companionShortcut } from "../pets/companion-shortcut";
 import { SourcePetIcon } from "../pets/SourcePetIcon";
 import { useAppStore } from "../stores";
 import "./AccountMenu.css";

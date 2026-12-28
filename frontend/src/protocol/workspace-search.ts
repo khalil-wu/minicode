@@ -1,7 +1,7 @@
 import { appendWorkspaceOwner, workspaceRequestPath } from "./workspace-owner";
 import { apiBase, authHeaders, fetchWithTimeout, errorMessageFromResponseText } from "./api";
-import type { WorkspaceBufferEdit } from "../panels/applyWorkspaceBufferEdits";
-import { applyOffsetEdits } from "../panels/applyWorkspaceBufferEdits";
+import type { WorkspaceBufferEdit } from "../panels/apply-workspace-buffer-edits";
+import { applyOffsetEdits } from "../panels/apply-workspace-buffer-edits";
 import { fileWorkspaceRequestOwner } from "./file-workspace";
 import type { WorkspaceFileOwner } from "../stores/types";
 

@@ -8,7 +8,7 @@ import { startExtendedConversationDraft } from "../stores/conversation-drafts";
 import { ToastContainer } from "../overlays/ToastContainer";
 import { useAppStore, waitComposerDraftRecovery } from "../stores";
 import { emptyComposerDraft, flushComposerDrafts } from "../stores/composer-drafts";
-import { handleSessionEvent } from "../chat/sessionEvents";
+import { handleSessionEvent } from "../chat/session-events";
 import { sendClientCommand, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import type { ServerEvent } from "../protocol/events";
 import { ComposerTextarea } from "../composer/ComposerTextarea";
@@ -16,7 +16,7 @@ import { richComposerSchema as schema, richDocumentState } from "../composer/ric
 import { SidebarLeft } from "./SidebarLeft";
 import { visitNavigationRoot } from "../lib/page-navigation";
 import { closeAutomations } from "../lib/automations-navigation";
-import { publishWorkbenchEditorStatus } from "./workbenchStatusStore";
+import { publishWorkbenchEditorStatus } from "./workbench-status-store";
 vi.mock("../hooks/useDesktopPreferences", () => ({ useDesktopPreferences: () => ({ preferences: null }) }));
 vi.mock("../protocol/api", async load => ({ ...await load<typeof import("../protocol/api")>(), fetchDraftModelSelection: vi.fn(async () => ({
   current_model: "fixture", available_models: ["fixture"], available_permission_modes: ["confirm"], feature_flags: {}, composer_commands: [],

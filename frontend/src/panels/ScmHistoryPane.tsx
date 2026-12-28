@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { copyText } from "../lib/clipboard";
-import { computeGitHistoryGraph, GIT_GRAPH_PALETTE } from "./gitHistoryGraph";
+import { computeGitHistoryGraph, GIT_GRAPH_PALETTE } from "./git-history-graph";
 
 export interface ScmHistoryCommit {
   hash: string;

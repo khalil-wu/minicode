@@ -9,8 +9,8 @@ import { uniqueMessageId } from "./shared-helpers";
 import { activeComposerDraftKey, composerDraftOf, updateComposerDraftAttachment } from "./composer-drafts";
 import { emptyConversationWorkbenchState, liveConversationWorkbenchState } from "./ui-slice";
 import { editConversationDraftModel, isConversationDraftMaterializing } from "./conversation-drafts";
-import { isConversationMessageAwaitingReceipt } from "../chat/sendChatMessage";
-import { cancelPastedTextRestore } from "../composer/pastedText";
+import { isConversationMessageAwaitingReceipt } from "../chat/send-chat-message";
+import { cancelPastedTextRestore } from "../composer/pasted-text";
 
 /**
  * The permission mode and reasoning effort pills only move when the backend

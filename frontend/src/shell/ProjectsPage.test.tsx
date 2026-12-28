@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ pick: vi.fn(), fetch: vi.fn(), activate: vi.fn(), createChat: vi.fn(), send: vi.fn(), sendRecent: vi.fn() }));
 vi.mock("../protocol/api", async load => ({ ...await load<typeof import("../protocol/api")>(), apiBase: () => "http://projects.test", authHeaders: () => ({}), fetchWithTimeout: mocks.fetch }));
 vi.mock("../desktop/runtime", async load => ({ ...await load<typeof import("../desktop/runtime")>(), isDesktop: () => true, pickWorkspaceDirectory: mocks.pick }));
-vi.mock("../workspace/openWorkspaceFolder", () => ({ activateWorkspaceFolder: mocks.activate }));
+vi.mock("../workspace/open-workspace-folder", () => ({ activateWorkspaceFolder: mocks.activate }));
 vi.mock("../protocol/ws-outbox", async load => ({ ...await load<typeof import("../protocol/ws-outbox")>(), sendClientCommand: mocks.sendRecent, sendClientCommandAwaitResult: mocks.send }));
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn() }));
 import { useAppStore } from "../stores";

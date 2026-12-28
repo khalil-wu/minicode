@@ -3,8 +3,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import { registerWebSocketSender } from "../protocol/ws-outbox";
 import type { ClientCommand, ServerEvent } from "../protocol/events";
-import { handleDiffEvent } from "./diffEvents";
-import { handleCommandResultEvent } from "./commandResultEvents";
+import { handleDiffEvent } from "./diff-events";
+import { handleCommandResultEvent } from "./command-result-events";
 
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn() }));
 const initial = useAppStore.getState();

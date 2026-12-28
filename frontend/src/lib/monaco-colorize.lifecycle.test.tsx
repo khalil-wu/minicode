@@ -8,10 +8,10 @@ import { defaultThemePreferences } from "./appearance-themes";
 const themeTokens = readFileSync("src/styles/tokens.css", "utf8");
 
 const native = vi.hoisted(() => ({ colorize: vi.fn(), defineTheme: vi.fn(), setTheme: vi.fn() }));
-vi.mock("../panels/monacoRuntime", () => ({ editor: native }));
+vi.mock("../panels/monaco-runtime", () => ({ editor: native }));
 vi.mock("monaco-editor/languages/definitions/typescript/register.js", () => ({}));
 vi.mock("monaco-editor/languages/definitions/javascript/register.js", () => ({}));
-vi.mock("../panels/monacoTheme", () => ({
+vi.mock("../panels/monaco-theme", () => ({
   defineMiniCodeMonacoTheme: native.defineTheme,
   miniCodeMonacoThemeName: (mode: string) => `minicode-${mode}`,
 }));

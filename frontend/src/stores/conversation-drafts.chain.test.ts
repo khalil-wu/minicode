@@ -4,25 +4,25 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAppStore, waitComposerDraftRecovery } from "./index";
 import { activeDraftStorageKey, discardConversationDraftsForOwner, getDraftExtendedOptions, invalidateConversationDraftSelection,
   startExtendedConversationDraft } from "./conversation-drafts";
-import { applyServiceTierSetting, getComposerServiceTier, getServiceTier, resetServiceTierStateForTests } from "../composer/serviceTierState";
+import { applyServiceTierSetting, getComposerServiceTier, getServiceTier, resetServiceTierStateForTests } from "../composer/service-tier-state";
 import { emptyConversationWorkbenchState } from "./ui-slice";
 import type { AppStore } from "./types";
 import { collectComposerDrafts, deleteConversationComposerDrafts, emptyComposerDraft, flushComposerDrafts,
   loadComposerDrafts, persistComposerDrafts, resetComposerDraftStorageForTests } from "./composer-drafts";
 import { fetchDraftModelSelection, type DraftModelSelection } from "../protocol/api";
 import { sendClientCommand, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
-import { handleSessionEvent } from "../chat/sessionEvents";
-import { handleRuntimeEvent } from "../chat/runtimeEvents";
-import { handleChatStreamEvent } from "../chat/chatStreamEvents";
-import { handleControlPlaneProjectionEvent } from "../chat/controlPlaneEvents";
+import { handleSessionEvent } from "../chat/session-events";
+import { handleRuntimeEvent } from "../chat/runtime-events";
+import { handleChatStreamEvent } from "../chat/chat-stream-events";
+import { handleControlPlaneProjectionEvent } from "../chat/control-plane-events";
 import { enterComposerGoalMode } from "../composer/goal-state";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
-import { handleCommandCatalogEvent } from "../chat/commandCatalogEvents";
+import { handleCommandCatalogEvent } from "../chat/command-catalog-events";
 import { latestProjectionCommandIds, rememberSentCommandProjection } from "../protocol/command-projection";
-import { sendChatMessage, resetPendingUserMessagesForTests } from "../chat/sendChatMessage";
+import { sendChatMessage, resetPendingUserMessagesForTests } from "../chat/send-chat-message";
 import { LS, writeLS } from "./shared-helpers";
 import { getDiffCommentScope, readDiffCommentState, setDiffComments } from "../lib/diff-comment-storage";
-import { handleCommandResultEvent } from "../chat/commandResultEvents";
+import { handleCommandResultEvent } from "../chat/command-result-events";
 import type { ClientCommand, CommandResultEvent, ServerEvent } from "../protocol/events";
 import { draftBrowserOwnerId, readBrowserWorkbench, writeBrowserWorkbench } from "./browser-workbench";
 

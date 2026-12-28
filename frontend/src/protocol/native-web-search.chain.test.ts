@@ -1,10 +1,10 @@
 /* @vitest-environment jsdom */
 import { expect, it } from "vitest";
-import { hydrateMessages, toToolCallRecord } from "../chat/transcriptHydration";
+import { hydrateMessages, toToolCallRecord } from "../chat/transcript-hydration";
 import { getToolCallsFromMessage } from "../lib/content-blocks";
 import { reduceToolCallResult, reduceToolCallStart, type ToolCallRecord } from "../lib/tool-call-reducer";
 import { mergeResumeToolCalls } from "../stores/shared-helpers";
-import { extractWebSearchSources, parseWebSearchAction } from "../chat/cells/activityCellHelpers";
+import { extractWebSearchSources, parseWebSearchAction } from "../chat/cells/activity-cell-helpers";
 import { normalizeInboundServerEvent } from "./server-event-validation";
 import type { ToolResultEvent } from "./streaming-types";
 import { isNativeWebSearchDetails, type NativeWebSearchDetails } from "./native-web-search";

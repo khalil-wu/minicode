@@ -4,7 +4,7 @@ import { useAppStore } from "../../stores";
 import { getPresentedContentBlocks, getToolCallsFromMessage } from "../../lib/content-blocks";
 import type { CSSProperties } from "react";
 import type { AgentProgressEntry, ChatMessage } from "../../stores/types";
-import { readableToolLabel } from "../toolDisplayName";
+import { readableToolLabel } from "../tool-display-name";
 import { isProviderRequestProgress, providerProgressLabel } from "../../lib/provider-progress";
 import { isToolCallAwaitingApproval, isToolCallExecuting, type ToolCallRecord } from "../../lib/tool-call-reducer";
 

@@ -23,7 +23,7 @@ import { focusSplitPane, resolveVisibleSplitPanes } from "./terminal-split";
 import { TerminalCommandTracker, type TerminalShellProfileName } from "../lib/terminal-shell-integration";
 import { TerminalShellProfilePicker } from "./TerminalShellProfilePicker";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
-import { registerTerminalSnapshotReader } from "../composer/workbenchContextSources";
+import { registerTerminalSnapshotReader } from "../composer/workbench-context-sources";
 import { terminalFontFamily as themeTerminalFontFamily, prepareThemeFonts } from "../lib/theme-fonts";
 import { terminalSessionLabel } from "../lib/terminal-session-title";
 import { isTerminalClearShortcut } from "../lib/shortcut-context";

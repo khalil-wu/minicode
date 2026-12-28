@@ -81,7 +81,7 @@ try {
 } catch {
   throw new Error("Run npm run build before checking UI debt budgets.");
 }
-const tsWorker = assets.find((name) => /^(?:ts\.worker|workspaceTypeScriptWorker)-.*\.js$/.test(name));
+const tsWorker = assets.find((name) => /^(?:ts\.worker|workspace-typescript-worker)-.*\.js$/.test(name));
 const entryMatch = html.match(/<script[^>]+type=["']module["'][^>]+src=["']\.\/assets\/([^"']+\.js)["']/i)
   || html.match(/<script[^>]+src=["']\.\/assets\/([^"']+\.js)["'][^>]+type=["']module["']/i);
 const mainJs = entryMatch?.[1] ?? "";

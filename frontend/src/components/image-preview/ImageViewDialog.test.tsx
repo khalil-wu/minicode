@@ -51,8 +51,8 @@ vi.mock("../../protocol/api", async (importOriginal) => ({
   fetchAttachmentOriginal: fetchAttachmentOriginalMock,
   uploadAttachment: uploadAttachmentMock,
 }));
-vi.mock("../../chat/sendChatMessage", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../chat/sendChatMessage")>()),
+vi.mock("../../chat/send-chat-message", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../chat/send-chat-message")>()),
   sendChatMessage: sendChatMessageMock,
 }));
 vi.mock("../../i18n", () => ({

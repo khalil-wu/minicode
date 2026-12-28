@@ -2,9 +2,9 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { LanguageProvider } from "../../i18n";
-import { hydrateMessages } from "../transcriptHydration";
-import { projectMessagesToTurns } from "../chatSurfaceState";
-import type { ActivityCellState } from "./cellTypes";
+import { hydrateMessages } from "../transcript-hydration";
+import { projectMessagesToTurns } from "../chat-surface-state";
+import type { ActivityCellState } from "./cell-types";
 import { StreamErrorCell } from "./StreamErrorCell";
 
 beforeEach(() => vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} })));

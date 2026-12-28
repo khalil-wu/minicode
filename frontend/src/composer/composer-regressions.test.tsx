@@ -15,12 +15,12 @@ import { FooterRow } from "./FooterRow";
 import { AttachmentStrip } from "./AttachmentStrip";
 import { PromptHistoryOverlay } from "./PromptHistoryOverlay";
 import { MenuOverlay } from "./MenuOverlay";
-import { mentionSearchCache, mentionTreeCache } from "./mentionCache";
-import { sendChatMessage } from "../chat/sendChatMessage";
+import { mentionSearchCache, mentionTreeCache } from "./mention-cache";
+import { sendChatMessage } from "../chat/send-chat-message";
 import { sendClientCommand, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
-import { buildContextNativeAttachments } from "./contextPayload";
+import { buildContextNativeAttachments } from "./context-payload";
 import { fsListTree, fsSearchFiles } from "../desktop/runtime";
-import { openAttachmentPreview, openLocalFilePreview } from "../chat/openAttachmentPreview";
+import { openAttachmentPreview, openLocalFilePreview } from "../chat/open-attachment-preview";
 import { retryComposerAttachment } from "./uploads";
 import { showConfirm } from "../overlays/DialogService";
 import { pushToast } from "../overlays/ToastContainer";
@@ -42,9 +42,9 @@ vi.mock("../desktop/runtime", async (load) => {
     fsListTree: vi.fn(async () => []), fsSearchFiles: vi.fn(async () => []) };
 });
 vi.mock("../hooks/useWebSocket", () => ({ getWebSocket: () => ({ sessionId: "session-A" }) }));
-vi.mock("../chat/sendChatMessage", async load => ({ ...await load<typeof import("../chat/sendChatMessage")>(),
+vi.mock("../chat/send-chat-message", async load => ({ ...await load<typeof import("../chat/send-chat-message")>(),
   sendChatMessage: vi.fn(async () => true) }));
-vi.mock("./contextPayload", () => ({
+vi.mock("./context-payload", () => ({
   buildContextPayload: vi.fn(async () => "Directory reference: C:/A/docs"),
   buildContextNativeAttachments: vi.fn(async () => ({ attachments: [], attachmentRefs: [], notes: "" })),
 }));
@@ -52,7 +52,7 @@ vi.mock("./uploads", () => ({
   acceptAttachmentConversationOwner: vi.fn(() => true),
   uploadComposerFiles: vi.fn(), cancelComposerUpload: vi.fn(), retryComposerAttachment: vi.fn(),
 }));
-vi.mock("../chat/openAttachmentPreview", () => ({ openAttachmentPreview: vi.fn(), openLocalFilePreview: vi.fn() }));
+vi.mock("../chat/open-attachment-preview", () => ({ openAttachmentPreview: vi.fn(), openLocalFilePreview: vi.fn() }));
 vi.mock("../overlays/DialogService", () => ({ showConfirm: vi.fn(async () => true) }));
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn() }));
 vi.mock("../chat/InlineAgentPrompt", () => ({ InlineAgentPrompt: () => null }));

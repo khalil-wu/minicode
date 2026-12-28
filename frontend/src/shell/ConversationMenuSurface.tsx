@@ -5,14 +5,14 @@ import { RotateCcw } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { desktop, type DesktopContextMenuItem } from "../desktop/runtime";
-import { canOpenThreadWindow, openThreadWindow } from "./threadWindowActions";
+import { canOpenThreadWindow, openThreadWindow } from "./thread-window-actions";
 import { useAppStore } from "../stores";
 import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
-import { usePanelVisible } from "./panelVisibility";
-import { threadMenuIcon } from "./sidebarComponents";
+import { usePanelVisible } from "./panel-visibility";
+import { threadMenuIcon } from "./sidebar-components";
 import { conversationMenuIcons as icons } from "./ConversationMenuIcons";
 import { watchMenuPreparation, type ConversationMenuProps } from "./ConversationMenu";
-import { isSidebarDeletePending } from "./sidebarThreadDeletion";
+import { isSidebarDeletePending } from "./sidebar-thread-deletion";
 import "./SidebarSectionMenu.css";
 
 interface ConversationMenuItem extends ContextMenuItem {

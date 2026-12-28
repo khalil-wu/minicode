@@ -12,9 +12,9 @@ import { fileWorkspaceOwner, workspaceFileAbsolutePath } from "../protocol/file-
 import { workspaceRequestPath } from "../protocol/workspace-request-path";
 import { isDesktop } from "../desktop/runtime";
 import { useAppStore } from "../stores";
-import type { ConversationResourceItem } from "./conversationSources";
-import { openContextReference } from "./contextReferenceActions";
-import { openArtifactPreview, openAttachmentPreview, openWorkspaceFilePreview } from "./openAttachmentPreview";
+import type { ConversationResourceItem } from "./conversation-sources";
+import { openContextReference } from "./context-reference-actions";
+import { openArtifactPreview, openAttachmentPreview, openWorkspaceFilePreview } from "./open-attachment-preview";
 import { openWebLinkFromClick } from "../lib/open-preferred-target";
 import { openMcpAppPanel, useMcpAppSurfaces } from "./mcp-apps/app-surfaces";
 

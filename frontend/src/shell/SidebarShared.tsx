@@ -4,7 +4,7 @@ import { useI18n, type TranslationKey } from "../i18n";
  */
 import { ChevronDown, ChevronRight } from '../lib/icons'
 import { Children, useState } from 'react'
-import type { ActivityBrowserItem } from './activitySidebarState'
+import type { ActivityBrowserItem } from './activity-sidebar-state'
 import { StatusIcon, statusIconColor, type StatusIconStatus } from '../components/icons'
 
 // ── Status Mark ──────────────────────────────────────────────────

@@ -4,7 +4,7 @@ import { useI18n } from "../i18n";
 import { ResourceSectionChevron } from "../lib/conversation-resource-icons";
 import { ThreadSummarySourceIcon } from "../lib/thread-summary-source-icons";
 import { useAppStore } from "../stores";
-import type { ConversationResourceItem } from "./conversationSources";
+import type { ConversationResourceItem } from "./conversation-sources";
 import { ConversationResourceRow } from "./ConversationResourceRow";
 import { ConversationOutputCreation } from "./ConversationOutputCreation";
 

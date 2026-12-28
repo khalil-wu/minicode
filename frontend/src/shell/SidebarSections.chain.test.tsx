@@ -9,7 +9,7 @@ import { useAppStore } from "../stores";
 import { ConversationsTab } from "./ConversationsTab";
 import { ProjectsPage } from "./ProjectsPage";
 import { SIDEBAR_SECTIONS_EVENT, useSidebarSections, type SidebarSection } from "../protocol/thread-metadata";
-import { handleControlPlaneProjectionEvent } from "../chat/controlPlaneEvents";
+import { handleControlPlaneProjectionEvent } from "../chat/control-plane-events";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -19,7 +19,7 @@ vi.mock("../hooks/useWebSocket", () => ({ getWebSocket: () => ({ sessionId: mock
 vi.mock("../desktop/runtime", () => ({ isDesktop: () => false, desktop: mocks.desktop, runtime: () => undefined, revealPath: vi.fn(), openExternal: vi.fn() }));
 vi.mock("../overlays/DialogService", async importOriginal => ({ ...await importOriginal<object>(), showConfirm: mocks.confirm, showPrompt: mocks.prompt }));
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn() }));
-vi.mock("../chat/archiveConversation", () => ({ setConversationArchived: mocks.archive }));
+vi.mock("../chat/archive-conversation", () => ({ setConversationArchived: mocks.archive }));
 vi.mock("../protocol/api", async importOriginal => ({ ...await importOriginal<object>(),
   apiBase: () => "http://owning-host", fetchWithTimeout: mocks.fetch, authHeaders: (headers: object) => headers }));
 vi.mock("../protocol/ws-outbox", () => ({

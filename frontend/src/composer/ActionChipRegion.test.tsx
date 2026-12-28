@@ -12,7 +12,7 @@ vi.hoisted(() => {
 
 import { useAppStore } from "../stores";
 import { ContextChipRegion } from "./ActionChipRegion";
-import * as contextActions from "../chat/contextReferenceActions";
+import * as contextActions from "../chat/context-reference-actions";
 
 describe("ContextChipRegion", () => {
   afterEach(() => { cleanup(); vi.restoreAllMocks(); });

@@ -38,7 +38,7 @@ import { useAppStore } from "../stores";
 import { setCodeMainChatVisible } from "./code-main-chat";
 import { MainSlots } from "./MainSlots";
 import { SidebarLeft } from "./SidebarLeft";
-import { __resetOpenWebInBrowserForTests, subscribeBrowserRequests } from "../chat/openWebInBrowser";
+import { __resetOpenWebInBrowserForTests, subscribeBrowserRequests } from "../chat/open-web-in-browser";
 
 const chooseMode = (name: "代码" | "协作") => {
   fireEvent.click(screen.getByRole("button", { name: "切换工作模式" }));

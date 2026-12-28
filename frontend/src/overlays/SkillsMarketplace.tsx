@@ -12,7 +12,7 @@ import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { isImeComposingEvent } from "../hooks/useFocusTrap";
 import { userAttachmentFileIcon } from "../chat/components/user-attachment-icons";
 import { isDesktop, pickDirectory, revealRegisteredSkill } from "../desktop/runtime";
-import { openRegisteredSkillPreview } from "../chat/openAttachmentPreview";
+import { openRegisteredSkillPreview } from "../chat/open-attachment-preview";
 import { copyText } from "../lib/clipboard";
 import { safeJsonParse } from "../lib/safe-parse";
 import { clearMarketplaceReturnFocus, consumeMarketplaceReturnFocus, openSettings } from "../lib/settings-navigation";

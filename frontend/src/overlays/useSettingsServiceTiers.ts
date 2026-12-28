@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { resolveModelServiceTiers } from "../composer/serviceTierState";
+import { resolveModelServiceTiers } from "../composer/service-tier-state";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { useAppStore } from "../stores";
 

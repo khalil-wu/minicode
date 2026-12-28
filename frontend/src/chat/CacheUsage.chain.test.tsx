@@ -4,8 +4,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 vi.hoisted(() => Object.defineProperty(globalThis, "matchMedia", { configurable: true, value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) }));
 import { useAppStore } from "../stores";
 import { BottomDock } from "../shell/BottomDock";
-import { handleChatStreamEvent } from "./chatStreamEvents";
-import { hydrateMessages } from "./transcriptHydration";
+import { handleChatStreamEvent } from "./chat-stream-events";
+import { hydrateMessages } from "./transcript-hydration";
 import type { StreamBuffer } from "../lib/stream-buffer";
 import type { ServerEvent } from "../protocol/events";
 

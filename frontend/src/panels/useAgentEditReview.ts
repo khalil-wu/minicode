@@ -23,10 +23,10 @@ import {
 import { summarizeTurnDiff } from "../lib/turn-diff";
 import type { AppStore, TurnDiffState } from "../stores/types";
 import { workspaceFilePathsEqual } from "../lib/workspace-path";
-import { withNativeModelUndoGroup, type NativeEditModel } from "./nativeModelUndoGroup";
+import { withNativeModelUndoGroup, type NativeEditModel } from "./native-model-undo-group";
 import { useAppStore } from "../stores";
 import { agentEditReviewScope } from "../stores/shared-helpers";
-import { sideChatMatchesOwner } from "../chat/openSideChat";
+import { sideChatMatchesOwner } from "../chat/open-side-chat";
 
 const NO_KEPT_BLOCKS: string[] = [];
 

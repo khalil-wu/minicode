@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessage, TurnDiffState } from "../stores/types";
-import type { DiffCellState } from "./cells/cellTypes";
+import type { DiffCellState } from "./cells/cell-types";
 
 const mocks = vi.hoisted(() => ({ fetch: vi.fn(), toast: vi.fn() }));
 vi.mock("../protocol/api", async (importOriginal) => ({
@@ -15,7 +15,7 @@ vi.mock("../overlays/ToastContainer", () => ({ pushToast: mocks.toast }));
 
 import { useAppStore } from "../stores";
 import { DiffCell } from "./cells/DiffCell";
-import { hydrateMessages } from "./transcriptHydration";
+import { hydrateMessages } from "./transcript-hydration";
 import { applyAuthoritativeTurnDiff } from "../lib/turn-diff";
 import { buildReviewHistory } from "../lib/review-history";
 

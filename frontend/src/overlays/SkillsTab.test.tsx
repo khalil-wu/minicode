@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import { SkillsTab } from "./SkillsTab";
 import type { SettingsSkill } from "./SkillDetailsDialog";
-import { handleCommandCatalogEvent } from "../chat/commandCatalogEvents";
+import { handleCommandCatalogEvent } from "../chat/command-catalog-events";
 import type { ClientCommand } from "../protocol/events";
 
 const mocks = vi.hoisted(() => ({ fetch: vi.fn(), toast: vi.fn(), send: vi.fn(), runtime: vi.fn() }));

@@ -15,8 +15,8 @@ vi.mock("../protocol/ws-outbox", async (load) => ({ ...await load<typeof import(
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: mocks.toast }));
 import { useAppStore } from "../stores";
 import { clearEditorWorkspaceBufferCacheForTests } from "../stores/shared-helpers";
-import { handleSessionEvent } from "./sessionEvents";
-import { handleCommandResultEvent } from "./commandResultEvents";
+import { handleSessionEvent } from "./session-events";
+import { handleCommandResultEvent } from "./command-result-events";
 import { registerWebSocketSender } from "../protocol/ws-outbox";
 
 const deferred = <T,>() => {

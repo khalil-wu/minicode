@@ -8,7 +8,7 @@ Existing production chain:
   -> refreshAfterSessionProjection -> existing WebSocket command sender
   -> workspace.recent -> backend/ws/handlers/workspace.py
   -> backend/services/workspace_service.py -> RecentProjectStore
-  -> workspace.recent.list -> chat/controlPlaneEvents.ts
+  -> workspace.recent.list -> chat/control-plane-events.ts
   -> setRecentWorkspaces -> ProjectScopePicker / ConversationsTab.
 
 Before this repair, recentWorkspaces starts empty, Code's WorkbenchShell

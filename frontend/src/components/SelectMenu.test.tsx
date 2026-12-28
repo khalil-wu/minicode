@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { SelectMenu } from "./SelectMenu";
 import { useFocusTrap } from "../hooks/useFocusTrap";
 import { LanguageProvider } from "../i18n";
-import { PanelVisibilityContext } from "../shell/panelVisibility";
+import { PanelVisibilityContext } from "../shell/panel-visibility";
 
 const ControlledSelect = ({ disabled = false }: { disabled?: boolean }) => {
   const [value, setValue] = useState("auto");

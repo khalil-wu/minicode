@@ -15,7 +15,7 @@ import { pushToast } from "../overlays/ToastContainer";
 import { workspaceRootsEqual } from "../lib/workspace-path";
 import { hasActiveFocusTrap, isImeComposingEvent, useFocusTrap } from "../hooks/useFocusTrap";
 import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
-import { usePanelVisible } from "../shell/panelVisibility";
+import { usePanelVisible } from "../shell/panel-visibility";
 import { useCodeWorkbenchPage } from "../shell/workbench-page";
 import "./PreviewServerManager.css";
 

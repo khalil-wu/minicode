@@ -3,7 +3,7 @@ import type { KeyboardEvent, MouseEvent, PointerEvent as ReactPointerEvent, Reac
 import { createPortal } from "react-dom";
 import { InlineDiff } from "../diff/InlineDiff";
 import { RollingNumber } from "../../components/RollingNumber";
-import type { DiffFileChange } from "./cellTypes";
+import type { DiffFileChange } from "./cell-types";
 
 function isNestedControlEvent(event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>) {
   // InlineDiff renders in a shadow root, so event.target can be its host.

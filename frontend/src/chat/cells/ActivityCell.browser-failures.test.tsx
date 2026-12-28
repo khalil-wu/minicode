@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { useAppStore } from "../../stores";
 import { ActivityCell } from "./ActivityCell";
-import type { ActivityCellState } from "./cellTypes";
+import type { ActivityCellState } from "./cell-types";
 import type { ToolCallRecord } from "../../lib/tool-call-reducer";
 
 const target = "http://127.0.0.1:55494/preview-test/index.html";

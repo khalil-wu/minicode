@@ -7,7 +7,7 @@ import { cp, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "no
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { electronFrontendEnv, pythonExecutable, frontendFile } from "./electron-fixtures";
+import { electronFrontendEnv, pythonExecutable, frontendFile } from "./fixtures/electron";
 
 type Fact = Record<string, any>;
 const root = path.resolve(import.meta.dirname, "../../..");

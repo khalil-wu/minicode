@@ -3,7 +3,7 @@ import { cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { useAppStore } from "../../stores";
 import { ActivityCell } from "./ActivityCell";
-import type { ActivityCellState } from "./cellTypes";
+import type { ActivityCellState } from "./cell-types";
 
 const expression = "JSON.stringify({viewport:[innerWidth,innerHeight],buttons:[...document.querySelectorAll('button')].map(button=>button.getBoundingClientRect())})";
 const output = JSON.stringify({ viewport: [1024, 768], buttons: Array.from({ length: 40 }, (_, index) => ({ x: index * 30, y: 700, width: 26, height: 26 })) });

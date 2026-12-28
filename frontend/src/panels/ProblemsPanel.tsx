@@ -2,7 +2,7 @@ import { useI18n } from "../i18n";
 import { ChevronDown, ChevronRight, CircleAlert, CircleX, Info, Lightbulb, RefreshCw } from "../lib/icons";
 import { useEffect, useRef, useState } from 'react'
 import { SelectMenu } from '../components/SelectMenu'
-import type { ProblemQuickFix, WorkspaceProblem, WorkspaceProblemsState } from './workspaceProblems'
+import type { ProblemQuickFix, WorkspaceProblem, WorkspaceProblemsState } from './workspace-problems'
 import './ProblemsPanel.css'
 
 interface ProblemsPanelProps {

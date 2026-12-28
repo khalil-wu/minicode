@@ -7,8 +7,8 @@ import { CheckCircle2, CircleAlert, Info, TriangleAlert } from "../../lib/icons"
 import type { LucideIcon } from "../../lib/icons";
 import { streamErrorIcon } from "../../lib/stream-error-icon";
 import { useTranscriptSearch } from "../TranscriptSearchContext";
-import { ProcessDetailReadingContext, useTranscriptReadingPreference } from "../transcriptReadingState";
-import type { StatusNoticeCellState } from "./cellTypes";
+import { ProcessDetailReadingContext, useTranscriptReadingPreference } from "../transcript-reading-state";
+import type { StatusNoticeCellState } from "./cell-types";
 import "./StatusNoticeCell.css";
 
 const TONE_ICONS: Record<StatusNoticeCellState["tone"], LucideIcon> = {

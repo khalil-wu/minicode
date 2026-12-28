@@ -10,7 +10,7 @@ import {
   resetPendingCommandResultsForTests,
   resolveClientCommandResult,
 } from "../protocol/ws-outbox";
-import { resetPendingUserMessagesForTests } from "../chat/sendChatMessage";
+import { resetPendingUserMessagesForTests } from "../chat/send-chat-message";
 import type { ClientCommand } from "../protocol/events";
 import { CodeReviewPage } from "./CodeReviewPage";
 

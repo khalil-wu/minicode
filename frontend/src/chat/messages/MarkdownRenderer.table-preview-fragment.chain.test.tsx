@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AssistantMarkdownCell } from '../cells/AssistantMarkdownCell'
-import type { AssistantMarkdownCellState } from '../cells/cellTypes'
+import type { AssistantMarkdownCellState } from '../cells/cell-types'
 
 vi.mock('mermaid', () => ({ default: { initialize: vi.fn(), registerLayoutLoaders: vi.fn(), render: vi.fn() } }))
 afterEach(cleanup)

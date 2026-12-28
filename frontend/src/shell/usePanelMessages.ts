@@ -1,6 +1,6 @@
 import { useAppStore } from "../stores";
 import type { ChatMessage } from "../stores/types";
-import { usePanelVisible } from "./panelVisibility";
+import { usePanelVisible } from "./panel-visibility";
 
 const HIDDEN_MESSAGES: ChatMessage[] = [];
 

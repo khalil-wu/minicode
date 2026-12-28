@@ -10,18 +10,18 @@ import { ICommandService } from "monaco-editor/platform/commands/common/commands
 import { IMenuService } from "monaco-editor/platform/actions/common/actions.js";
 import { MenuService } from "monaco-editor/platform/actions/common/menuService.js";
 import { authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
-import { NativeMultiDiffWithFileList, createNativeMultiDiffResourceLabel, nativeMultiDiffStorage } from "./nativeMultiDiffFileList";
+import { NativeMultiDiffWithFileList, createNativeMultiDiffResourceLabel, nativeMultiDiffStorage } from "./native-multi-diff-file-list";
 import { bindNativeMultiDiffController, registerNativeMultiDiffActions, nativeMultiDiffEditorServiceId, type NativeMultiDiffController } from "./NativeGitMultiDiffTitle";
 import { useAppStore } from "../stores";
 import { useI18n } from "../i18n";
-import { configureMiniCodeMonacoWorkers } from "./monacoLanguageServices";
-import { defineMiniCodeMonacoTheme, miniCodeMonacoThemeName } from "./monacoTheme";
-import { NativeMultiDiffViewModel, type NativeDiffDocument } from "./nativeMultiDiffViewModel";
-import { nativeGitComparisonUrl, readNativeGitComparisonFiles, openNativeGitResource, type NativeGitComparison, type NativeGitComparisonFile } from "./nativeGitComparison";
-import { nativeMultiDiffInstantiation, nativeMultiDiffVariantConfiguration } from "./nativeMultiDiffInstantiation";
-import { observeNativeMultiDiffConfiguration } from "./nativeMultiDiffConfiguration";
-import { createNativeMultiDiffSplitRatio } from "./nativeMultiDiffSplitRatio";
-import { NativeConfiguredMultiDiffWidget } from "./nativeConfiguredMultiDiffWidget";
+import { configureMiniCodeMonacoWorkers } from "./monaco-language-services";
+import { defineMiniCodeMonacoTheme, miniCodeMonacoThemeName } from "./monaco-theme";
+import { NativeMultiDiffViewModel, type NativeDiffDocument } from "./native-multi-diff-view-model";
+import { nativeGitComparisonUrl, readNativeGitComparisonFiles, openNativeGitResource, type NativeGitComparison, type NativeGitComparisonFile } from "./native-git-comparison";
+import { nativeMultiDiffInstantiation, nativeMultiDiffVariantConfiguration } from "./native-multi-diff-instantiation";
+import { observeNativeMultiDiffConfiguration } from "./native-multi-diff-configuration";
+import { createNativeMultiDiffSplitRatio } from "./native-multi-diff-split-ratio";
+import { NativeConfiguredMultiDiffWidget } from "./native-configured-multi-diff-widget";
 import { autorun } from "monaco-editor/base/common/observableInternal/reactions/autorun.js";
 import "./NativeGitMultiDiff.css";
 
@@ -53,7 +53,7 @@ export function NativeGitMultiDiff({ comparison }: { comparison: NativeGitCompar
     setError("");
     configureMiniCodeMonacoWorkers();
     void (async () => {
-      const [monaco, files] = await Promise.all([import("./monacoRuntime"), comparison.files ?? readNativeGitComparisonFiles(comparison, controller.signal)]);
+      const [monaco, files] = await Promise.all([import("./monaco-runtime"), comparison.files ?? readNativeGitComparisonFiles(comparison, controller.signal)]);
       if (!current() || !host.current) return;
       defineMiniCodeMonacoTheme(monaco, useAppStore.getState().resolvedTheme);
       registerNativeMultiDiffActions(locale);
@@ -120,7 +120,7 @@ export function NativeGitMultiDiff({ comparison }: { comparison: NativeGitCompar
   }, [comparison, locale]);
   useEffect(() => {
     let disposed = false;
-    void import("./monacoRuntime").then(async monaco => { await defineMiniCodeMonacoTheme(monaco, theme); if (!disposed) monaco.editor.setTheme(miniCodeMonacoThemeName(theme)); });
+    void import("./monaco-runtime").then(async monaco => { await defineMiniCodeMonacoTheme(monaco, theme); if (!disposed) monaco.editor.setTheme(miniCodeMonacoThemeName(theme)); });
     return () => { disposed = true; };
   }, [theme]);
   return <div className="mc-native-git-multidiff" role="region" aria-label={comparison.title}>{error ? <p role="alert">{error}</p> : <div ref={host} className="mc-native-git-multidiff-host" aria-label={t("更改")} />}</div>;

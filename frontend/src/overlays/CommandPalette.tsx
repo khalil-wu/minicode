@@ -4,7 +4,7 @@ import { useShallow } from "zustand/react/shallow";
 import { chatFileIcon } from "../lib/chat-file-icons";
 import { normalizeWorkspacePath, workspacePathWithin, workspaceRootsEqual } from "../lib/workspace-path";
 import { workspaceRequestPath } from "../protocol/workspace-request-path";
-import { selectCommandRecentFiles } from "./commandRecentFiles";
+import { selectCommandRecentFiles } from "./command-recent-files";
 import { dispatchSidebarAction, isSidebarAction } from "../lib/sidebar-navigation";
 import { Check, ChevronRight, Moon, Sun } from "../lib/icons";
 import { projectOwnsConversation } from "../lib/project-registry";
@@ -18,7 +18,7 @@ import { CodeThemePreview } from "./AppearanceCodeThemePicker";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { useAppStore } from "../stores";
 import { sendClientCommand } from "../protocol/ws-outbox";
-import { sendChatMessage } from "../chat/sendChatMessage";
+import { sendChatMessage } from "../chat/send-chat-message";
 import { toBackendPermissionMode } from "../protocol/permissions";
 import { buildRuntimeSlashPaletteItems, executeRuntimeSlashCommand } from "../lib/runtime-commands";
 import { buildInterruptCommand } from "../lib/interrupt-command";
@@ -33,7 +33,7 @@ import {
   openWorkspaceReviewTab,
   toggleWorkspaceReviewTab,
   toggleWorkspaceTabsOverview,
-} from "../desktop/workspaceTabsBridge";
+} from "../desktop/workspace-tabs-bridge";
 import { pushToast } from "./ToastContainer";
 import { desktop } from "../desktop/runtime";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
@@ -42,7 +42,7 @@ import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { openPreviewServiceManager } from "../lib/preview-server-actions";
 import { PreviewServiceCommandDialog } from "../panels/PreviewServerManager";
 import { mountDialog } from "./DialogService";
-import { openNewBrowserTab, resumeBrowserTab } from "../chat/openWebInBrowser";
+import { openNewBrowserTab, resumeBrowserTab } from "../chat/open-web-in-browser";
 import { formatShortcut, formatShortcutForDisplay, matchesShortcut, SHORTCUT_DEFINITIONS, translateShortcutLabel, type ShortcutActionId } from "../lib/keyboard-shortcuts";
 import { executeExtendedShortcutAction } from "../hooks/useKeyboardShortcuts";
 import { NUMBER_SHORTCUT_GROUPS } from "../lib/shortcut-navigation";
@@ -55,11 +55,11 @@ import {
   searchResultConversation,
   type ConversationSearchResult,
 } from "../protocol/conversation-search";
-import { navigateToHostConversation, resolveCatalogHostDisplayName } from "../desktop/threadCatalogSync";
+import { navigateToHostConversation, resolveCatalogHostDisplayName } from "../desktop/thread-catalog-sync";
 import { WorkspaceSearchPanel } from "../panels/WorkspaceSearchPanel";
 import { currentFileWorkspaceOwner, fileWorkspaceScope, searchFileWorkspace, workspaceFileAbsolutePath } from "../protocol/file-workspace";
 import { searchWorkspaceText, type WorkspaceSearchFile } from "../protocol/workspace-search";
-import { openWorkspaceSourceFile } from "../workspace/openWorkspaceFolder";
+import { openWorkspaceSourceFile } from "../workspace/open-workspace-folder";
 import { fsSearchFiles, isDesktop, pickDirectory, subscribeRuntimeUpdates } from "../desktop/runtime";
 import { browserOwnerId, readBrowserWorkbench, writeBrowserWorkbench } from "../stores/browser-workbench";
 import {
@@ -107,9 +107,9 @@ function writeRecentSearches(items: string[]): void {
 import type { WorkspaceFileSearchTarget } from "../stores/types";
 import { currentNewConversationOptions } from "../lib/new-conversation";
 import { setCodeMainChatVisible } from "../shell/code-main-chat";
-import { openWorkspaceGitView } from "../shell/codeSidebarStore";
-import { cancelEditorTextFocus, requestEditorTextFocus } from "../panels/editorTextFocus";
-import { getWorkspaceEditorSurface } from "../panels/applyWorkspaceBufferEdits";
+import { openWorkspaceGitView } from "../shell/code-sidebar-store";
+import { cancelEditorTextFocus, requestEditorTextFocus } from "../panels/editor-text-focus";
+import { getWorkspaceEditorSurface } from "../panels/apply-workspace-buffer-edits";
 import type { EditorTextSurface } from "../panels/editor-text-surface";
 import { editorPathsEqual } from "../stores/shared-helpers";
 import "./CommandPalette.css";

@@ -3,7 +3,7 @@ import type { GuardianAssessment } from "../protocol/guardian-types";
 import { useAppStore } from "../stores";
 import { useI18n } from "../i18n";
 import { guardianActionSummary } from "../chat/cells/GuardianReviewCell";
-import { approveGuardianDeniedAction, recentGuardianDenials, useGuardianApprovalState } from "../chat/guardianApprovalState";
+import { approveGuardianDeniedAction, recentGuardianDenials, useGuardianApprovalState } from "../chat/guardian-approval-state";
 import { pushToast } from "../overlays/ToastContainer";
 import "./GuardianApprovalMenu.css";
 

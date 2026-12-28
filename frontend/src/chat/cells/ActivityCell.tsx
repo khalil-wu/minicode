@@ -4,7 +4,7 @@ import { GuardianPatchCell } from "./GuardianPatchCell";
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type SyntheticEvent } from "react";
 import { Check, Circle, Globe, ImageView, Skills } from "../../lib/icons";
 import { ProcessDisclosureChevron } from "../../components/ProcessDisclosureChevron";
-import type { ActivityCellState } from "./cellTypes";
+import type { ActivityCellState } from "./cell-types";
 import type { ArtifactPreview } from "../../stores/types";
 import { useAppStore } from "../../stores";
 import {
@@ -32,22 +32,22 @@ import {
   recordPresentationStatus,
   isBrowserRecord,
   isCodeModeRecord,
-} from "./activityCellHelpers";
+} from "./activity-cell-helpers";
 import { getToolDiffStats, isToolCallAwaitingApproval, isToolCallExecuting, toolCleanupNotice } from "../../lib/tool-call-reducer";
 import {
   activityCellStatus,
   formatCellDuration,
   isRunningCellStatus,
-} from "./cellStatus";
-import { readableToolLabel } from "../toolDisplayName";
-import { ToolGlyph } from "../toolUtils";
-import { openWebTarget } from "../openWebTarget";
-import { normalizeAgentErrorMessage, normalizeToolErrorMessage, purifyToolErrorText } from "../errorMessages";
+} from "./cell-status";
+import { readableToolLabel } from "../tool-display-name";
+import { ToolGlyph } from "../tool-utils";
+import { openWebTarget } from "../open-web-target";
+import { normalizeAgentErrorMessage, normalizeToolErrorMessage, purifyToolErrorText } from "../error-messages";
 import { extractFilePathFromDiff, parseUnifiedDiffLines } from "../../lib/unified-diff";
 import { FileChangeEvidenceCard, FileChangeRecordEvidence, FileChangeStats, FullOutputEvidenceButton, fileChangeLabels, fileChangeOpenLine } from "./FileChangeEvidenceCard";
-import { diffFileChangeType } from "./diffCellLabels";
+import { diffFileChangeType } from "./diff-cell-labels";
 import { getWebSocket } from "../../hooks/useWebSocket";
-import { openArtifactPreview, openLocalFilePreview, openWorkspaceFileLink, openWorkspaceFilePreview } from "../openAttachmentPreview";
+import { openArtifactPreview, openLocalFilePreview, openWorkspaceFileLink, openWorkspaceFilePreview } from "../open-attachment-preview";
 import { workspaceRootsEqual } from "../../lib/workspace-path";
 import { workspaceRawResourceUrlWithToken } from "../../protocol/api";
 import { workspaceRequestOwner } from "../../protocol/workspace-owner";
@@ -74,7 +74,7 @@ import { StreamErrorCell } from "./StreamErrorCell";
 import "./cells.css";
 import { useTranscriptSearch } from "../TranscriptSearchContext";
 import { isUserQuestionRecord, ToolResultText, UserQuestionResult } from "../tool-calls/renderers/ToolTextRenderer";
-import { ProcessDetailReadingContext, useTranscriptReadingPreference } from "../transcriptReadingState";
+import { ProcessDetailReadingContext, useTranscriptReadingPreference } from "../transcript-reading-state";
 import { useProcessDisclosure } from "../../agent-loop/components/useProcessDisclosure";
 import { useI18n } from "../../i18n";
 import { activityKindFromToolRecord } from "../../lib/turn-projection";

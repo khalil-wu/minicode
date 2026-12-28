@@ -1,5 +1,5 @@
 import { readWorkspaceFile } from "../protocol/workspace";
-import { cleanJsonc } from "../panels/workspaceEditorConfig";
+import { cleanJsonc } from "../panels/workspace-editor-config";
 import { useAppStore } from "../stores";
 
 export type WorkspaceTaskSource = "npm" | "vscode" | "make";

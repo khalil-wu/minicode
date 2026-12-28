@@ -13,21 +13,21 @@ import { ImagePreviewWorkspace } from "../components/image-preview/ImagePreviewW
 import { ChatSearch } from "./ChatSearch";
 import { TranscriptSearchContext } from "./TranscriptSearchContext";
 import { MessageList, type MessageListHandle } from "./MessageList";
-import { resetThreadBookmarksForTests } from "./threadBookmarkStore";
-import { handleDiffEvent } from "./diffEvents";
-import { hydrateMessages } from "./transcriptHydration";
-import { projectMessagesToTurns, projectRecentMessagesToTurns } from "./chatSurfaceState";
-import type { ChatTurnState } from "./cells/cellTypes";
+import { resetThreadBookmarksForTests } from "./thread-bookmark-store";
+import { handleDiffEvent } from "./diff-events";
+import { hydrateMessages } from "./transcript-hydration";
+import { projectMessagesToTurns, projectRecentMessagesToTurns } from "./chat-surface-state";
+import type { ChatTurnState } from "./cells/cell-types";
 import { ChatTurn } from "./components/ChatTurn";
-import { releaseConversationReadingState } from "./transcriptReadingState";
-import { revealConversationMessage } from "./revealConversationMessage";
+import { releaseConversationReadingState } from "./transcript-reading-state";
+import { revealConversationMessage } from "./reveal-conversation-message";
 
 const surfaceProjectionHook = vi.hoisted(() => ({
   transformTurns: null as null | ((turns: ChatTurnState[]) => ChatTurnState[]),
 }));
 
-vi.mock("./chatSurfaceState", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./chatSurfaceState")>();
+vi.mock("./chat-surface-state", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./chat-surface-state")>();
   return {
     ...actual,
     projectMessagesToTurns: (...args: Parameters<typeof projectMessagesToTurns>) => {
@@ -58,7 +58,7 @@ const GitAwareHome = () => {
   return <MessageList />;
 };
 
-vi.mock("../workspace/openWorkspaceFolder", () => ({
+vi.mock("../workspace/open-workspace-folder", () => ({
   openWorkspaceFolder: vi.fn(),
 }));
 

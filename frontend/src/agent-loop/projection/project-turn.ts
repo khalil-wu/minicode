@@ -2,7 +2,7 @@ import type {
   AssistantMarkdownCellState,
   ChatTurnState,
   StreamingAssistantTailCellState,
-} from "../../chat/cells/cellTypes";
+} from "../../chat/cells/cell-types";
 import type { ViewMode } from "../../stores/types";
 import { isExplicitFinalAnswerSource } from "../../lib/content-blocks";
 import { proposedPlanParts } from "../../lib/proposed-plan";

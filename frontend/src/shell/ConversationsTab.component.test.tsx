@@ -17,7 +17,7 @@ const { sendClientCommandMock, openWorkspaceFolderMock, showConfirmMock, showPro
 
 vi.mock('../desktop/runtime', () => ({ isDesktop: () => Boolean(desktopBridgeRef.current), desktop: () => desktopBridgeRef.current, runtime: () => undefined, revealPath: vi.fn() }))
 vi.mock('../overlays/ToastContainer', () => ({ pushToast: vi.fn() }))
-vi.mock('../workspace/openWorkspaceFolder', () => ({ openWorkspaceFolder: openWorkspaceFolderMock }))
+vi.mock('../workspace/open-workspace-folder', () => ({ openWorkspaceFolder: openWorkspaceFolderMock }))
 vi.mock('../overlays/DialogService', () => ({ showConfirm: showConfirmMock, showPrompt: showPromptMock }))
 vi.mock('../protocol/ws-outbox', () => ({
   LONG_COMMAND_RESULT_TIMEOUT_MS: 600_000,
@@ -34,7 +34,7 @@ import type { ConversationWorkbenchState } from '../stores/types'
 import { ConversationsTab } from './ConversationsTab'
 import { sendClientCommandAwaitResult, sendConversationDeleteCommand } from '../protocol/ws-outbox'
 import { pushToast } from '../overlays/ToastContainer'
-import { handleRuntimeEvent } from '../chat/runtimeEvents'
+import { handleRuntimeEvent } from '../chat/runtime-events'
 import { LanguageProvider } from '../i18n'
 
 async function submitConfirm(options: Parameters<typeof showConfirmMock>[0]) {
@@ -2100,7 +2100,7 @@ describe('ConversationsTab project navigation', () => {
   })
 
   it('W9FDR-16 (W10FW9B-01): renders and clears sidebar unread dot on desktop dot notification delivered/cleared events', async () => {
-    const { applyDesktopDotNotificationEvent, resetDotUnreadForTests } = await import('../chat/completionNotifications')
+    const { applyDesktopDotNotificationEvent, resetDotUnreadForTests } = await import('../chat/completion-notifications')
     resetDotUnreadForTests()
     const today = new Date().toISOString()
     useAppStore.setState({

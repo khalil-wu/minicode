@@ -4,8 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import { ChatContextCard } from "../chat/ChatContextCard";
 import { LiveArtifacts } from "../overlays/LiveArtifacts";
-import { handleArtifactEvent } from "../chat/artifactEvents";
-import { resetPreviewRequestScopesForTests } from "../chat/previewRequestScope";
+import { handleArtifactEvent } from "../chat/artifact-events";
+import { resetPreviewRequestScopesForTests } from "../chat/preview-request-scope";
 
 vi.hoisted(() => {
   (globalThis as unknown as { __MINICODE_RUNTIME__: object }).__MINICODE_RUNTIME__ = { runtimeToken: "test-resource-runtime-token" };

@@ -6,8 +6,8 @@ import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } 
 import { sendClientCommand } from "../protocol/ws-outbox";
 import {
   emptyInlineStyle,
-} from "./settingsShared";
-import { fetchJsonWithStartupRetry, formatSettingsLoadError } from "./settingsLoad";
+} from "./settings-shared";
+import { fetchJsonWithStartupRetry, formatSettingsLoadError } from "./settings-load";
 import { SelectMenu } from "../components/SelectMenu";
 
 type FeatureFlagEntry = {

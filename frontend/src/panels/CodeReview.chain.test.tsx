@@ -4,8 +4,8 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import { LanguageProvider } from "../i18n";
-import { codeReviewState, publishCodeReview } from "../chat/codeReview";
-import { hydrateMessages } from "../chat/transcriptHydration";
+import { codeReviewState, publishCodeReview } from "../chat/code-review";
+import { hydrateMessages } from "../chat/transcript-hydration";
 import { DiffPanel } from "./DiffPanel";
 import type { PreparedCodeReview } from "../protocol/code-review-types";
 import {

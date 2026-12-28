@@ -13,7 +13,7 @@ vi.mock("../hooks/useWebSocket", () => ({ getWebSocket: () => ({ sessionId: "bre
 vi.mock("../protocol/ws-outbox", () => ({ sendClientCommand: vi.fn() }));
 import { FileViewerBreadcrumbs } from "./FileViewerBreadcrumbs";
 import { ConversationFilesTree } from "../shell/tabs/ConversationFilesTree";
-import { PanelVisibilityContext } from "../shell/panelVisibility";
+import { PanelVisibilityContext } from "../shell/panel-visibility";
 import { useAppStore } from "../stores";
 import type { ConversationBrowserEntry, ConversationBrowserTree } from "../protocol/conversation-browser";
 

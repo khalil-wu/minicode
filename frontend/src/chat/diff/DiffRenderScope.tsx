@@ -25,7 +25,7 @@ export function DiffRenderScope({ children }: { children: ReactNode }) {
     setMount(container);
     let released = false;
     let dispose: (() => void) | undefined;
-    void import("../../panels/monacoRuntime").then(async () => {
+    void import("../../panels/monaco-runtime").then(async () => {
       const [{ StandaloneServices }, { IStandaloneThemeService }] = await Promise.all([
         import("monaco-editor/editor/standalone/browser/standaloneServices.js"),
         import("monaco-editor/editor/standalone/common/standaloneTheme.js"),

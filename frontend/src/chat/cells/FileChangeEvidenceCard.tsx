@@ -8,14 +8,14 @@ import { parseDiffGitHeader, parseUnifiedDiffLines, unifiedDiffFilePaths } from 
 import { workspaceRootsEqual } from "../../lib/workspace-path";
 import { useAppStore } from "../../stores";
 import { InlineDiff } from "../diff/InlineDiff";
-import { openArtifactPreview, openWorkspaceFileLink, openWorkspaceFilePreview } from "../openAttachmentPreview";
-import { ProcessDetailReadingContext } from "../transcriptReadingState";
+import { openArtifactPreview, openWorkspaceFileLink, openWorkspaceFilePreview } from "../open-attachment-preview";
+import { ProcessDetailReadingContext } from "../transcript-reading-state";
 import { ToolResultText } from "../tool-calls/renderers/ToolTextRenderer";
 import { canonicalArtifactKind } from "../../lib/artifact-projection";
-import { fileLabel, type ActivityToolRecord } from "./activityCellHelpers";
-import { formatCellDuration } from "./cellStatus";
-import type { DiffFileChange } from "./cellTypes";
-import { diffFileChangeType } from "./diffCellLabels";
+import { fileLabel, type ActivityToolRecord } from "./activity-cell-helpers";
+import { formatCellDuration } from "./cell-status";
+import type { DiffFileChange } from "./cell-types";
+import { diffFileChangeType } from "./diff-cell-labels";
 
 export function fileChangeLabels(changeType: DiffFileChange["changeType"], locale: string) {
   return locale === "en-US"

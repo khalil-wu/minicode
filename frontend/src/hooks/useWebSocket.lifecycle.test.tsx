@@ -32,8 +32,8 @@ import { normalizeInboundServerEvent } from "../protocol/server-event-validation
 import { sendClientCommandAwaitResult, sendPromptResponseCommand } from "../protocol/ws-outbox";
 import { InlineAgentPrompt } from "../chat/InlineAgentPrompt";
 import { getToolCallsFromMessage } from "../lib/content-blocks";
-import { projectMessagesToTurns } from "../chat/chatSurfaceState";
-import { sendChatMessage } from "../chat/sendChatMessage";
+import { projectMessagesToTurns } from "../chat/chat-surface-state";
+import { sendChatMessage } from "../chat/send-chat-message";
 import { QueuedMessageList } from "../composer/QueuedMessageList";
 import { latestProjectionCommandIds } from "../protocol/command-projection";
 import {

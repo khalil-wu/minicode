@@ -3,9 +3,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import { normalizeInboundServerEvent } from "../protocol/server-event-validation";
-import { handleRealtimeEvent } from "../chat/realtimeEvents";
-import { hydrateMessages } from "../chat/transcriptHydration";
-import { projectMessagesToTurns } from "../chat/chatSurfaceState";
+import { handleRealtimeEvent } from "../chat/realtime-events";
+import { hydrateMessages } from "../chat/transcript-hydration";
+import { projectMessagesToTurns } from "../chat/chat-surface-state";
 import { RealtimeController, realtimeController } from "./realtime-controller";
 import { RealtimeComposerActions } from "./RealtimeComposerActions";
 import type { RealtimeAudioChunk, RealtimeCapability, RealtimeEvent, RealtimeItem } from "../protocol/realtime-types";
@@ -268,7 +268,7 @@ describe("W5FE1-01: realtime controller resilience and mute sync", () => {
   });
 
   it("W7FE2-08: settles in-flight streaming realtime items when thread/realtime/closed arrives", async () => {
-    const { handleRealtimeEvent } = await import("../chat/realtimeEvents");
+    const { handleRealtimeEvent } = await import("../chat/realtime-events");
     useAppStore.setState({
       conversationId: "rt-close-owner",
       messages: [],

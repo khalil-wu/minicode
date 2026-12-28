@@ -2,7 +2,7 @@
 import { Profiler } from "react";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { handleChatStreamEvent } from "../chat/chatStreamEvents";
+import { handleChatStreamEvent } from "../chat/chat-stream-events";
 import { LanguageProvider } from "../i18n";
 import { normalizeInboundServerEvent } from "../protocol/server-event-validation";
 import { useAppStore } from "../stores";

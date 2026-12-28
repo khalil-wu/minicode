@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useAppStore } from "../stores";
-import { defineMiniCodeMonacoTheme, miniCodeMonacoThemeName } from "../panels/monacoTheme";
+import { defineMiniCodeMonacoTheme, miniCodeMonacoThemeName } from "../panels/monaco-theme";
 export { extractFilePathFromDiff } from "./unified-diff";
 
 type Monaco = typeof import("monaco-editor/editor/editor.api.js");
@@ -45,7 +45,7 @@ const colorizedResults = new WeakMap<ColorizedLines, ColorizedResult>();
 
 async function getMonaco(language: string): Promise<Monaco> {
   if (!monacoLoading) {
-    monacoLoading = import("../panels/monacoRuntime").then((monaco) => {
+    monacoLoading = import("../panels/monaco-runtime").then((monaco) => {
       monacoInstance = monaco;
       return monaco;
     });
