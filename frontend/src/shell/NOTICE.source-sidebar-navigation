@@ -237,9 +237,11 @@ have a 290 CSS px sidebar at 80% zoom. That is a comparison setting, not
 a replacement for the default. The central project prompt uses the normal
 weight even when the application body weight is 430.
 
-Section titles and action visibility, ChatGPT 26.1218.51550 (48034).
-509236.9d5822ab29.js w3cH.R / beOM.v and vIaS.r supply the section heading,
-button and action attribute. 182679.127b0c668f.js Pgyf supplies the existing
+Section titles and action visibility, ChatGPT 26.1218.102019 (49173).
+509236.6d399853fc.js w3cH.R / beOM.v and vIaS.r supply the section heading,
+button and action attribute. The heading uses an 8px inline start inset
+from --padding-row-cell-x and a 6px inline end inset from pe-1.5. The
+insets follow the reading direction. 182679.3d3ec8027c.js Pgyf supplies the
 14px disclosure. c1686baad7bb.css supplies text-base, rounded-md, the 2px
 focus outline with zero offset and sidebar-navigation geometry. beOM.v
 uses the button's aria-expanded to switch the SVG's individual rotate

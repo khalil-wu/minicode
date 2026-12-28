@@ -112,6 +112,25 @@ test("host width survives legacy migration, independent windows, settings and co
     const initial = await snapshot(first);
     expect(initial.width).toBe(260);
     expect(initial.geometry.rail).toBe(0);
+    // Codex w3cH.R aligns the title and actions to the reading direction.
+    const heading = first.locator(".mc-sidebar-left .mc-sidebar-project-heading:has(.mc-sidebar-section-actions)").first();
+    await heading.hover();
+    const insets = await heading.evaluate(row => {
+      const original = row.getAttribute("dir");
+      const measure = (dir: "ltr" | "rtl") => {
+        row.setAttribute("dir", dir);
+        const { left, right } = row.getBoundingClientRect();
+        const title = row.querySelector(".mc-sidebar-project-label")!.getBoundingClientRect();
+        const actions = row.querySelector(".mc-sidebar-section-actions")!.getBoundingClientRect();
+        return dir === "ltr" ? [title.left - left, right - actions.right] : [right - title.right, actions.left - left];
+      };
+      try { return { ltr: measure("ltr"), rtl: measure("rtl") }; }
+      finally {
+        if (original === null) row.removeAttribute("dir");
+        else row.setAttribute("dir", original);
+      }
+    });
+    expect(insets).toEqual({ ltr: [8, 6], rtl: [8, 6] });
     // Seed an existing pre-migration profile; subsequent writes use actual pointer/IPC paths.
     await first.evaluate(() => {
       localStorage.setItem("minicode.layout.left-width", "0");
