@@ -349,6 +349,48 @@ def test_named_project_pages_include_legacy_source_folders_without_reassigning_e
 
 
 @pytest.mark.asyncio
+async def test_saved_side_chat_discovery_is_parent_scoped_paged_and_separate_from_ordinary_forks(tmp_path, monkeypatch):
+    root = tmp_path / "side-directory"
+    repo = ConversationRepository(root)
+    parent = repo.create_conversation(title="Main")
+    peer = repo.create_conversation(title="Peer")
+    fork = repo.clone_conversation(parent.id)
+    attached = repo.clone_conversation(parent.id, attach_to_source=True)
+
+    def side(owner, **kwargs):
+        return repo.create_conversation(title="Side", conversation_type="side_chat", parent_conversation_id=owner.id, **kwargs)
+
+    first, second = side(parent), side(parent)
+    side(peer)
+    side(parent, ephemeral=True)
+    archived = side(parent)
+    repo.set_archived(archived.id, True)
+    cold = ConversationRepository(root)
+    cold.directory.ensure_current()
+    session = SimpleNamespace(conversation_repo=cold, _directory_known_ids=set())
+    monkeypatch.setattr(routes_chat._state, "ws_manager", SimpleNamespace(get_session=lambda name: session if name == "owner" else None))
+    app = FastAPI()
+    app.include_router(routes_chat.router)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://directory") as client:
+        async def read(**query):
+            response = await client.post("/api/conversations/list?session_id=owner", json={"use_state_db_only": True, **query})
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        query = {"parent_thread_id": parent.id, "conversation_type": "side_chat", "limit": 1}
+        head = await read(**query)
+        assert ids(head) == [second.id]
+        tail = await read(cursor=head["next_cursor"], **query)
+        assert ids(tail) == [first.id] and tail["next_cursor"] is None
+        assert ids(await read(attached_to_thread_id=parent.id)) == [attached.id]
+        assert session._directory_known_ids == {attached.id, first.id, second.id}
+        assert ids(await read(archived=True, **query)) == [archived.id]
+        assert ids(await read(parent_thread_id=parent.id)) == [fork.id]
+        assert ids(await read(conversation_type="side_chat")) == []
+        assert set(ids(await read())) == {parent.id, peer.id, fork.id}
+
+
+@pytest.mark.asyncio
 async def test_http_pages_bind_the_original_session_and_preserve_null_filters(directory_case, monkeypatch):
     repo, records = directory_case
     repo.set_conversation_project(records[0].id, "explicit-project")
