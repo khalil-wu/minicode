@@ -1486,12 +1486,16 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
     setRightSidebarWidth(boundWidth(nextWidth), { mainContentWidth });
   };
 
+  const panelSizeStyle = {
+    "--right-sidebar-width": `${sidebarWidth}px`,
+    "--right-panel-pixel": `${1 / pixelScale}px`,
+  } as React.CSSProperties;
   const panelHeader = (
       <div className="mc-sidebar-right-header" data-collapsed={titlebar && !ownerVisible || undefined}
         // Codex lixQ.X also retires the portaled content controls independently
         // of the retained panel body. See NOTICE.source-right-panel-visibility.
         aria-hidden={!ownerVisible || undefined} {...(!ownerVisible ? { inert: "" } : {})}
-        style={titlebar ? { width: ownerVisible ? `calc(${sidebarWidth}px - var(--titlebar-panel-toggle-space))` : 0 } : undefined}>
+        style={titlebar ? panelSizeStyle : undefined}>
         {(expanded || (appMode === "code" && !embedded && initialTab === undefined)) && <button
           type="button"
           className="mc-sidebar-return-chat"
@@ -1635,7 +1639,7 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
       data-titlebar-tabs={titlebar ? "true" : undefined}
       aria-hidden={!ownerVisible}
       style={{
-        "--right-sidebar-width": `${sidebarWidth}px`,
+        ...panelSizeStyle,
         position: "relative",
         alignSelf: "stretch",
         margin: 0,
@@ -1645,7 +1649,7 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
         overflow: "visible",
         width: sidebarWidthStyle,
         minWidth: 0,
-        flex: expanded || embedded ? "1 1 auto" : "0 0 auto",
+        flex: expanded || embedded ? "1 1 auto" : "0 0 var(--right-panel-visible-width, auto)",
         background: "var(--surface-base)",
         border: 0,
         borderRadius: 0,

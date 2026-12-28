@@ -2407,6 +2407,44 @@ describe("SidebarRight activity", () => {
     }
   });
 
+  it("keeps the titlebar and retained panel on the same target through resize, close and reopen", () => {
+    window.__MINICODE_RUNTIME__ = { desktop: { platformInfo: { platform: "darwin" } } } as never;
+    const titlebar = document.createElement("div");
+    titlebar.className = "mc-header-right-tabs";
+    document.body.appendChild(titlebar);
+    const dpr = window.devicePixelRatio;
+    try {
+      vi.stubGlobal("devicePixelRatio", 2);
+      window.innerWidth = 1246;
+      useAppStore.setState({ appMode: "cowork", rightStackTab: "newtab", leftSidebarWidth: 300,
+        rightPanelOpen: true, rightSidebarWidthRatio: 0.6 });
+      const { container } = render(<SidebarRight titlebar={titlebar} />);
+      const pane = container.querySelector("aside")!;
+      const header = titlebar.querySelector<HTMLElement>(".mc-sidebar-right-header")!;
+      const expectTarget = (width: string) => {
+        for (const owner of [pane, header]) {
+          expect(owner.style.getPropertyValue("--right-sidebar-width")).toBe(width);
+          expect(owner.style.getPropertyValue("--right-panel-pixel")).toBe("0.5px");
+        }
+        expect(container.querySelector<HTMLElement>(".mc-sidebar-right-inner")!.style.width).toBe(width);
+      };
+      expectTarget("503.5px");
+      act(() => useAppStore.setState({ leftSidebarWidth: 0 }));
+      expectTarget("683.5px");
+      act(() => useAppStore.setState({ rightPanelOpen: false }));
+      expect(pane.style.width).toBe("0px");
+      expect(header.dataset.collapsed).toBe("true");
+      expectTarget("683.5px");
+      act(() => useAppStore.setState({ rightPanelOpen: true }));
+      expect(pane.style.width).toBe("683.5px");
+      expect(header.dataset.collapsed).toBeUndefined();
+      expectTarget("683.5px");
+    } finally {
+      titlebar.remove();
+      vi.stubGlobal("devicePixelRatio", dpr);
+    }
+  });
+
   it("keeps the desktop tab split on physical pixels and saves ratios against the same workspace bounds", () => {
     window.__MINICODE_RUNTIME__ = { desktop: { platformInfo: { platform: "darwin" } } } as never;
     const dpr = window.devicePixelRatio;

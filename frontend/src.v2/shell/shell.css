@@ -228,19 +228,17 @@ html:not([data-full-width-pages="true"]) .mc-main-surface[data-home="true"] .cha
   border-top: 0.5px solid light-dark(rgba(26, 28, 31, 0.078), rgba(255, 255, 255, 0.08));
   box-sizing: border-box;
 }
-.mc-desktop-shell[data-native-titlebar="true"]:not([data-app-mode="code"]):not(:has(.mc-header-thread-title, .mc-header-right-tabs:not(:empty))) .workbench-stage[data-app-shell-main-divider="true"] {
-  border-top-left-radius: 12px;
-  border-bottom-left-radius: 12px;
-}
 .mc-desktop-shell[data-native-titlebar="true"]:not([data-app-mode="code"]):has(.mc-header-thread-title, .mc-header-right-tabs:not(:empty)) .workbench-stage {
   margin-top: 0;
   padding-top: var(--header-height);
   border-top: .5px solid var(--border-subtle);
   box-sizing: border-box;
 }
-.mc-desktop-shell[data-native-titlebar="true"]:not([data-app-mode="code"]):has(.mc-header-thread-title, .mc-header-right-tabs:not(:empty)) .workbench-stage[data-app-shell-main-divider="true"] {
-  border-top-left-radius: 12px;
-  border-bottom-left-radius: 12px;
+/* The page surface keeps its corners while the navigation slides away.
+   Only the hairline above depends on whether the divider is mounted. */
+.mc-desktop-shell[data-app-shell-page-surface="true"]:not([data-app-mode="code"]) .workbench-stage {
+  border-start-start-radius: var(--radius-xl-base);
+  border-end-start-radius: var(--radius-xl-base);
 }
 .mc-desktop-shell[data-native-titlebar="true"][data-app-mode="code"] .workbench-stage {
   margin-top: var(--header-height);
@@ -320,6 +318,11 @@ html:not([data-full-width-pages="true"]) .mc-main-surface[data-home="true"] .cha
 .mc-header-right-tabs {
   --titlebar-panel-toggle-space: calc(30px + 8px - var(--shell-page-inset-end));
   min-width: 0;
+}
+/* The native standalone toggle uses the full 32px hit area with zero
+   margins. Include the 2px flex gap and the header's trailing inset. */
+.mc-header-right-tabs:has(+ .mc-header-right-toggle[data-standalone]) {
+  --titlebar-panel-toggle-space: calc(32px + 2px + 8px - var(--shell-page-inset-end));
 }
 .mc-header-right-tabs:empty { display: none; }
 .mc-header-chat-actions .mc-icon-button,
@@ -1375,12 +1378,38 @@ html[data-theme="dark"] .mc-sidebar-right {
   -webkit-app-region: no-drag;
 }
 
-/* The viewport moves while the retained content keeps its target width. */
-.mc-sidebar-right:where([data-embedded="false"][data-expanded="false"]) {
-  transition: width var(--transition-panel), visibility 0s linear;
+/* Animate openness independently of the resizable stage. Transitioning
+   the width itself restarts the spring at every left-sidebar resize. */
+@property --right-panel-progress {
+  syntax: "<number>";
+  initial-value: 0;
+  inherits: false;
 }
 
-.mc-sidebar-right:where([data-embedded="false"][data-open="false"]) {
+/* Neither frame value needs to cascade into the mounted panel subtree. */
+@property --right-panel-visible-width {
+  syntax: "<length>";
+  initial-value: 0px;
+  inherits: false;
+}
+
+.mc-sidebar-right:where([data-embedded="false"][data-expanded="false"]),
+.mc-header-right-tabs > .mc-sidebar-right-header {
+  --right-panel-progress: 1;
+  --right-panel-visible-width: calc(var(--right-sidebar-width) * var(--right-panel-progress));
+  transition: --right-panel-progress var(--transition-panel), visibility 0s linear;
+}
+
+@supports (width: round(nearest, 1px, 1px)) {
+  .mc-sidebar-right:where([data-embedded="false"][data-expanded="false"]),
+  .mc-header-right-tabs > .mc-sidebar-right-header {
+    --right-panel-visible-width: round(nearest, calc(var(--right-sidebar-width) * var(--right-panel-progress)), var(--right-panel-pixel));
+  }
+}
+
+.mc-sidebar-right:where([data-embedded="false"][data-open="false"]),
+.mc-header-right-tabs > .mc-sidebar-right-header:where([data-collapsed]) {
+  --right-panel-progress: 0;
   transition-delay: 0s, var(--duration-panel);
 }
 
@@ -1400,11 +1429,7 @@ html[data-theme="dark"] .mc-sidebar-right {
   flex: 1 1 0;
   flex-direction: column;
   min-height: 0;
-}
-
-.mc-sidebar-right[data-embedded="false"][data-expanded="false"] > .mc-sidebar-right-content > .mc-sidebar-right-inner {
   box-sizing: border-box;
-  border-left: 0;
 }
 
 .mc-sidebar-right-resize-handle:focus {
