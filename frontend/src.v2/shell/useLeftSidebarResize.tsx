@@ -111,13 +111,13 @@ export function useLeftSidebarResize({ embedded = false, collapsible = true }: {
       const previous = drag.nextWidth;
       update(event, drag);
       if (previous === drag.nextWidth || drag.frame !== null) return;
-      // Show the first movement immediately. Further pointer samples before
-      // a paint only replace the pending width, never the persisted size.
+      // Settings tracks every pointer sample (QtZX.S → rero.b). Only the
+      // collapsible workspace batches subsequent previews until the next paint.
       const preview = () => {
         drag.frame = null;
         setLeftSidebarWidth(drag.nextWidth, { persist: false, preserveCollapsed: !collapsible });
       };
-      if (first) preview();
+      if (first || !collapsible) preview();
       else drag.frame = requestAnimationFrame(preview);
     };
     const up = (event: globalThis.PointerEvent) => {
