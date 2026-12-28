@@ -198,7 +198,7 @@ function FileContentSearchScope({ target, projectName, onNavigate }: { target: W
     const root = nearestProjectRoot(match.path, projectRoots, match.root);
     const fileOwner = workspacePathWithin(match.path, owner.browserRoot) ? owner : { ...owner, browserRoot: root };
     useAppStore.getState().openWorkspaceFileTab(fileOwner, match.path, basename(match.relativePath), match.line,
-      { workspaceRoot: root, column: match.column, transient: true });
+      { workspaceRoot: root, column: match.column, transient: false, isPreview: false });
   };
 
   const pickDirectory = async () => {

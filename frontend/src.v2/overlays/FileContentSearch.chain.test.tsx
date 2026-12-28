@@ -45,7 +45,7 @@ describe("Files controls to command menu to captured file tab", () => {
     fireEvent.keyDown(screen.getByRole("combobox", { name: "在文件中查找" }), { key: "Enter" });
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "在文件中查找" })).toBeNull());
     expect(useAppStore.getState().workspaceFileTabs[0]).toMatchObject({ owner, path: "selected/src/result.ts", workspaceRoot: target.root,
-      line: 2, column: 3, transient: true });
+      line: 2, column: 3, transient: false, isPreview: false });
     expect(useAppStore.getState().workspaceFileTabs[0].endLine).toBeUndefined();
     expect(useAppStore.getState().workspaceFileTabs[0].endColumn).toBeUndefined();
     expect(useAppStore.getState()).toMatchObject({ workingDirectory: owner.executionCwd, draft: "keep draft", workspaceSearchTarget: null, commandPaletteOpen: false });
@@ -132,7 +132,8 @@ describe("Files controls to command menu to captured file tab", () => {
       workspaceRoot: target.root,
       line: 4,
       column: 5,
-      transient: true,
+      transient: false,
+      isPreview: false,
     });
     expect(useAppStore.getState().draft).toBe("keep draft");
     expect(useAppStore.getState().editorTabs[0].content).toBe("unsaved");

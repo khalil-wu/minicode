@@ -221,7 +221,10 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
   const connected = useAppStore(state => state.isConnected);
   const treeVersion = useAppStore(state => state.fileTreeVersion);
   const absolutePath = workspaceFileAbsolutePath(tab.owner, tab.path);
-  const comparisonRoot = tab.workspaceRoot ?? tab.owner.executionCwd;
+  const showChanges = tab.showChanges ?? true;
+  const setShowChanges = (value: boolean) => useAppStore.getState().setWorkspaceFileTabShowChanges(tabId, value);
+  const selectedVersion = showChanges ? tab.comparisonTarget : undefined;
+  const comparisonRoot = tab.comparisonRoot ?? tab.workspaceRoot ?? tab.owner.executionCwd;
   const comparisonOwner = useMemo(() => fileWorkspaceComparisonOwner(tab.owner, comparisonRoot), [tab.owner, comparisonRoot]);
   const fileRevision = useFileChangeRevision(tab.owner.executionCwd, absolutePath);
   const version = `${treeVersion}:${fileRevision}`;
@@ -230,7 +233,8 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
   const ownerKey = JSON.stringify([tab.owner.scopeId, tab.owner.conversationId, tab.owner.executionCwd, tab.owner.browserRoot, tab.owner.environmentId]);
   const gitOwnerKey = JSON.stringify([comparisonOwner.scopeId, comparisonOwner.conversationId,
     comparisonOwner.environmentId, comparisonOwner.executionCwd, comparisonRoot]);
-  const fileKey = JSON.stringify([ownerKey, tab.path, comparisonRoot, tab.comparisonTarget, tab.isDeleted]);
+  const comparisonKey = JSON.stringify([ownerKey, tab.path, comparisonRoot, tab.comparisonTarget, tab.isDeleted]);
+  const fileKey = selectedVersion ? comparisonKey : JSON.stringify([ownerKey, tab.path]);
   const refreshKey = JSON.stringify([fileKey, version]);
   const [previewState, setPreview] = useState<{ key: string; version: string; loadedAt: number; value: WorkspaceFilePreviewResponse }>();
   const previewCheckedAfterConnection = useRef(false);
@@ -243,7 +247,7 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
   const [baseSelection, setBaseSelection] = useState<{ key: string; value: string }>();
   const base = baseSelection?.key === gitOwnerKey ? baseSelection.value : "";
   const [patchState, setPatch] = useState<{ key: string; base: string; value: string }>();
-  const patch = patchState?.key === fileKey && patchState.base === base ? patchState.value : "";
+  const patch = patchState?.key === comparisonKey && patchState.base === base ? patchState.value : "";
   const [comparisonLoading, setComparisonLoading] = useState(false);
   const [comparisonFailure, setComparisonError] = useState<{ key: string; base: string; message: string }>();
   const [wordWrap, setWordWrap] = useDiffViewPreference("wrap");
@@ -314,7 +318,6 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
     character: number;
     symbolName: string;
   } | null>(null);
-  const [showChanges, setShowChanges] = useState(true);
   const [activeHunkIndex, setActiveHunkIndex] = useState(0);
   const [goToLineOpen, setGoToLineOpen] = useState(false);
   const [goToLineInput, setGoToLineInput] = useState("");
@@ -435,11 +438,13 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
     if (clearPanel) setLspPanel(null);
   };
   useEffect(() => {
+    setJumpLine(null);
+    setActiveHunkIndex(0);
+  }, [comparisonKey, tab.locationRequestId]);
+  useEffect(() => {
     setMenu(null);
     setLineContextMenu(null);
     setGoToLineOpen(false);
-    setJumpLine(null);
-    setActiveHunkIndex(0);
     invalidateLspNavigation(true);
     setRenderCsvTable(Boolean(isDelimitedTableFile(tab.path)));
     setPdfFindState({ current: 0, total: 0, pending: false, query: "" });
@@ -496,12 +501,12 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
   const branches = withinComparisonRoot && branchState?.key === gitOwnerKey ? branchState.value : undefined;
   const isGitRepo = Boolean(branches?.is_git_repo);
   const comparisonError = (withinComparisonRoot && branchState?.key === gitOwnerKey ? branchState.error : undefined)
-    || (comparisonFailure?.key === refreshKey && comparisonFailure.base === base ? comparisonFailure.message : "");
+    || (comparisonFailure?.key === comparisonKey && comparisonFailure.base === base ? comparisonFailure.message : "");
   const treeOwner = useMemo(() => fileWorkspaceComparisonOwner(tab.owner, treeRoot), [tab.owner, treeRoot]);
-  const readOriginal = useCallback((signal?: AbortSignal) => tab.comparisonTarget
-    ? readFileWorkspaceComparisonOriginal(tab.owner, tab.path, tab.comparisonTarget, tab.isDeleted ? "old" : "new", signal, comparisonRoot)
+  const readOriginal = useCallback((signal?: AbortSignal) => selectedVersion
+    ? readFileWorkspaceComparisonOriginal(tab.owner, tab.path, selectedVersion, tab.isDeleted ? "old" : "new", signal, comparisonRoot)
     : readFileWorkspaceOriginal(tab.owner, tab.path, signal),
-    [tab.owner, tab.path, tab.comparisonTarget, tab.isDeleted, comparisonRoot]);
+    [tab.owner, tab.path, selectedVersion, tab.isDeleted, comparisonRoot]);
 
   useEffect(() => { useAppStore.getState().reconcileWorkspaceFileTabs(); }, [storedTab, conversation]);
 
@@ -515,8 +520,8 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
     // retired lease must not send a workspace read before its cleanup runs.
     const pending = Promise.resolve().then(() => {
       if (operation.signal.aborted) return;
-      return tab.comparisonTarget
-        ? readFileWorkspaceComparisonPreview(tab.owner, tab.path, tab.comparisonTarget, tab.isDeleted ? "old" : "new", operation.signal, comparisonRoot)
+      return selectedVersion
+        ? readFileWorkspaceComparisonPreview(tab.owner, tab.path, selectedVersion, tab.isDeleted ? "old" : "new", operation.signal, comparisonRoot)
         : readFileWorkspacePreview(tab.owner, tab.path, operation.signal);
     });
     void pending.then(value => {
@@ -546,16 +551,16 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
   useEffect(() => {
     if (!active || !connected || !isGitRepo || !base && !tab.comparisonTarget) return;
     const operation = new AbortController();
-    setComparisonError({ key: refreshKey, base, message: "" }); setPatch(undefined); setComparisonLoading(true);
+    setComparisonError({ key: comparisonKey, base, message: "" }); setPatch(undefined); setComparisonLoading(true);
     const pending = tab.comparisonTarget
       ? readFileWorkspaceComparisonDiff(tab.owner, tab.path, tab.comparisonTarget, operation.signal, comparisonRoot)
       : readFileWorkspaceDiff(comparisonOwner, absolutePath, base, operation.signal, comparisonRoot).then(value => value.diff);
     void pending.then(value => {
-      if (!operation.signal.aborted) setPatch({ key: fileKey, base, value });
-    }).catch(reason => { if (!operation.signal.aborted) setComparisonError({ key: refreshKey, base, message: reason instanceof Error ? reason.message : String(reason) }); })
+      if (!operation.signal.aborted) setPatch({ key: comparisonKey, base, value });
+    }).catch(reason => { if (!operation.signal.aborted) setComparisonError({ key: comparisonKey, base, message: reason instanceof Error ? reason.message : String(reason) }); })
       .finally(() => { if (!operation.signal.aborted) setComparisonLoading(false); });
     return () => { operation.abort(); setComparisonLoading(false); };
-  }, [fileKey, active, connected, isGitRepo, base, version]);
+  }, [comparisonKey, active, connected, isGitRepo, base, version]);
 
   const media = preview?.media_type ?? "";
   const isPdfFile = media === "application/pdf";
@@ -958,7 +963,7 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
   const action = (label: string, icon: ReactNode, onClick: () => void, pressed?: boolean) => <Tip content={label}><button type="button" aria-label={label} aria-pressed={pressed} onClick={onClick}>{icon}</button></Tip>;
   const artifactKind = detectArtifactTypeForPath(tab.path);
   // Only a current local workspace preview can write back to absolutePath.
-  const canEditOriginal = previewCurrent && !tab.comparisonTarget && !tab.isDeleted
+  const canEditOriginal = previewCurrent && !selectedVersion && !(showChanges && tab.isDeleted)
     && !runtime()?.remoteHost && (!tab.owner.environmentId || tab.owner.environmentId === "local");
   const editorRead = useRef<AbortController | null>(null);
   useEffect(() => {
@@ -1051,29 +1056,31 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
           <span>{`${language} · ${lspStatusLabel}`}</span>
         </span>
       )}
-      {changeHunks.length > 0 && (
+      {(changeHunks.length > 0 || tab.comparisonTarget) && (
         <div className="mc-file-viewer-change-nav" data-testid="file-viewer-change-stepper">
           <Tip content={showChanges ? (isEn ? "Hide changes" : "隐藏变更") : (isEn ? "Show changes" : "显示变更")}>
             <button
               type="button"
               aria-label={showChanges ? (isEn ? "Hide changes" : "隐藏变更") : (isEn ? "Show changes" : "显示变更")}
               aria-pressed={showChanges}
-              onClick={() => setShowChanges((value) => !value)}
+              onClick={() => setShowChanges(!showChanges)}
             >
               <FileDiff size={15} aria-hidden="true" />
             </button>
           </Tip>
-          <span className="mc-file-viewer-change-count">{`${Math.min(activeHunkIndex + 1, changeHunks.length)}/${changeHunks.length}`}</span>
-          <Tip content={isEn ? "Previous change" : "上一处变更"}>
-            <button type="button" aria-label={isEn ? "Previous change" : "上一处变更"} onClick={() => stepChangeHunk(-1)}>
-              <ChevronUp size={14} aria-hidden="true" />
-            </button>
-          </Tip>
-          <Tip content={isEn ? "Next change" : "下一处变更"}>
-            <button type="button" aria-label={isEn ? "Next change" : "下一处变更"} onClick={() => stepChangeHunk(1)}>
-              <ChevronDown size={14} aria-hidden="true" />
-            </button>
-          </Tip>
+          {changeHunks.length > 0 && <>
+            <span className="mc-file-viewer-change-count">{`${Math.min(activeHunkIndex + 1, changeHunks.length)}/${changeHunks.length}`}</span>
+            <Tip content={isEn ? "Previous change" : "上一处变更"}>
+              <button type="button" aria-label={isEn ? "Previous change" : "上一处变更"} onClick={() => stepChangeHunk(-1)}>
+                <ChevronUp size={14} aria-hidden="true" />
+              </button>
+            </Tip>
+            <Tip content={isEn ? "Next change" : "下一处变更"}>
+              <button type="button" aria-label={isEn ? "Next change" : "下一处变更"} onClick={() => stepChangeHunk(1)}>
+                <ChevronDown size={14} aria-hidden="true" />
+              </button>
+            </Tip>
+          </>}
         </div>
       )}
       {!nativeMedia && preview?.kind !== "binary" && action(isEn ? "Go to line (Ctrl+G)" : "转到行 (Ctrl+G)", <Code2 size={15} />, () => { if (goToLineOpen) closeGoToLine(true); else openGoToLine(); }, goToLineOpen)}
@@ -1254,7 +1261,7 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
                 )}
                 <Suspense fallback={<div className="mc-file-viewer-message" role="status"><LoaderCircle size={18} className="animate-spin" aria-label={t("正在加载文件…")} /></div>}>
                   <LazyHexBinaryViewer key={refreshKey} path={absolutePath} workingDirectory={tab.owner.executionCwd}
-                    owner={binaryOwner} readComparison={tab.comparisonTarget ? readOriginal : undefined} />
+                    owner={binaryOwner} readComparison={selectedVersion ? readOriginal : undefined} />
                 </Suspense>
               </div>
             ) : (

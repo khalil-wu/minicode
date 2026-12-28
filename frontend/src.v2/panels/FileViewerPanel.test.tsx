@@ -433,6 +433,40 @@ it.each([
   expect(useAppStore.getState().draft).toBe("unsent");
 });
 
+it("keeps the comparison repository while a search opens, copies and saves the working file", async () => {
+  const owner = { scopeId: "home:/project", conversationId: null, executionCwd: "/project", browserRoot: "/project" };
+  const root = "/project/nested";
+  const selection = { source: "commit" as const, commitSha: "historical" };
+  const path = "nested/file.txt";
+  mocks.branches.mockResolvedValue(gitBranches());
+  mocks.comparisonPreview.mockResolvedValue({ path, file_name: "file.txt", content: "old version", media_type: "text/plain", kind: "text" });
+  mocks.original.mockResolvedValue(new Blob(["disk contents"]));
+  const id = useAppStore.getState().openWorkspaceFileTab(owner, path, undefined, undefined,
+    { workspaceRoot: root, comparisonTarget: selection, isDeleted: true });
+  render(<FileViewerPanel tabId={id} />);
+  await findFileText("old version");
+  await waitFor(() => expect(mocks.comparisonDiff).toHaveBeenCalledTimes(1));
+  act(() => { useAppStore.getState().openWorkspaceFileTab(owner, path, undefined, 1, { workspaceRoot: owner.browserRoot, column: 3 }); });
+  await findFileText("saved nested/file.txt");
+  expect(mocks.treeOwner).toHaveBeenLastCalledWith(owner, owner.browserRoot);
+  expect(mocks.preview).toHaveBeenCalledWith(owner, path, expect.any(AbortSignal));
+  fireEvent.click(screen.getByRole("button", { name: "文件查看选项" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "复制文件内容" }));
+  await waitFor(() => expect(mocks.copy).toHaveBeenCalledWith("disk contents", "文件内容", "文件内容已复制。"));
+  fireEvent.click(screen.getByRole("button", { name: "打开选项菜单" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "另存为…" }));
+  await waitFor(() => expect(mocks.save).toHaveBeenCalledTimes(1));
+  expect(mocks.original).toHaveBeenCalledTimes(2);
+  expect(mocks.comparisonOriginal).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "显示变更" }));
+  await findFileText("old version");
+  expect(mocks.comparisonPreview).toHaveBeenLastCalledWith(owner, path, selection, "old", expect.any(AbortSignal), root);
+  expect(mocks.comparisonDiff).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("button", { name: "下一处变更" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "隐藏变更" }));
+  await findFileText("saved nested/file.txt");
+});
+
 it("revalidates a retained same-path tab when its selected comparison changes", async () => {
   const owner = { scopeId: "home:/comparison-revalidation", conversationId: null, executionCwd: "/comparison-revalidation", browserRoot: "/comparison-revalidation" };
   mocks.comparisonPreview.mockImplementation(async (_owner, _path, selection) => ({ path: "file.txt", file_name: "file.txt", content: selection.source, media_type: "text/plain", kind: "text", truncated: false }));
