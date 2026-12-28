@@ -6,7 +6,7 @@ vi.mock("./api", () => ({ apiBase: () => "http://127.0.0.1:8000", authHeaders: (
   ApiError: class extends Error { constructor(public status: number, message: string) { super(message); } }, errorMessageFromResponseText: (body: string) => JSON.parse(body).detail }));
 import { fileWorkspaceOwner, readFileWorkspaceApplyPatch, readFileWorkspaceBranches, readFileWorkspaceChanges, readFileWorkspaceDiff,
   readFileWorkspaceComparisonDiff, readFileWorkspaceComparisonOriginal, readFileWorkspaceComparisonPreview,
-  readFileWorkspaceOriginal, readFileWorkspacePreview, readFileWorkspaceTree, reconcileWorkspaceFileTab, searchFileWorkspace, workspaceFileAbsolutePath, workspaceFileSystemRoot } from "./file-workspace";
+  readFileWorkspaceBinarySnapshot, readFileWorkspaceOriginal, readFileWorkspacePreview, readFileWorkspaceTree, reconcileWorkspaceFileTab, searchFileWorkspace, workspaceFileAbsolutePath, workspaceFileSystemRoot } from "./file-workspace";
 import type { WorkspaceFileOwner, WorkspaceFileTab } from "../stores/types";
 
 const home: WorkspaceFileOwner = { scopeId: "home:C:/home", conversationId: null, executionCwd: "C:/home", browserRoot: "C:/home" };
@@ -175,6 +175,23 @@ describe("captured file workspace HTTP ownership", () => {
     }
     expect(urlAt(1).searchParams.get("path")).toBe("a # %.md");
     expect(workspaceFileAbsolutePath(owner, tab.path)).toBe("file:///outside%20%23%25/a%20%23%20%25.md");
+  });
+
+  it("bounds a raw browser snapshot before consuming an oversized body or an unbounded stream", async () => {
+    const signal = new AbortController().signal;
+    const cancel = vi.fn();
+    const bytes = new Uint8Array(1024 * 1024);
+    const stream = () => new ReadableStream({ pull(controller) { controller.enqueue(bytes); }, cancel });
+    mocks.fetch.mockResolvedValueOnce(new Response(stream(), { headers: { "content-length": String(51 * bytes.length) } }))
+      .mockResolvedValueOnce(new Response(stream()))
+      .mockResolvedValueOnce(new Response(new Uint8Array([0, 255, 65])));
+    for (let i = 0; i < 2; i++) await expect(readFileWorkspaceBinarySnapshot(chat, "a.bin", signal)).rejects.toMatchObject({ status: 413 });
+    expect(cancel).toHaveBeenCalledTimes(2);
+    const blob = await readFileWorkspaceBinarySnapshot(chat, "a.bin", signal);
+    expect(Array.from(new Uint8Array(await blob.arrayBuffer()))).toEqual([0, 255, 65]);
+    expect(urlAt(2).pathname).toBe("/api/workspace/browser-raw");
+    expect(Object.fromEntries(urlAt(2).searchParams)).toMatchObject({ browser_root: chat.browserRoot, execution_cwd: chat.executionCwd,
+      path: "a.bin", session_id: "session-a", conversation_id: "a", environment_id: chat.environmentId });
   });
 
   it("shows the native static filesystem root for a null Files path", () => {

@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => {
   Object.defineProperty(window, "matchMedia", { configurable: true, value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) });
-  return { preview: vi.fn(), branches: vi.fn(), diff: vi.fn(), original: vi.fn(), comparisonPreview: vi.fn(), comparisonOriginal: vi.fn(), comparisonDiff: vi.fn(), external: vi.fn(), save: vi.fn(), copy: vi.fn(),
+  return { preview: vi.fn(), branches: vi.fn(), diff: vi.fn(), original: vi.fn(), binarySnapshot: vi.fn(), comparisonPreview: vi.fn(), comparisonOriginal: vi.fn(), comparisonDiff: vi.fn(), external: vi.fn(), save: vi.fn(), copy: vi.fn(),
     colorize: vi.fn((_lines: unknown[], _language: string): string[] | null => null), guessLanguage: vi.fn((_path: string) => "plaintext"), treeOwner: vi.fn(),
     createUrl: vi.fn((_blob: Blob) => ""), revokeUrl: vi.fn((_url: string) => {}),
     monacoGate: null as Promise<void> | null, monacoImport: vi.fn(), themeServiceGet: vi.fn(),
@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => {
 vi.mock("../protocol/ws-outbox", () => ({ sendClientCommand: vi.fn() }));
 vi.mock("../hooks/useWebSocket", () => ({ getWebSocket: () => ({ sessionId: "file-viewer-session" }) }));
 vi.mock("../protocol/file-workspace", async importOriginal => ({ ...await importOriginal<typeof import("../protocol/file-workspace")>(),
-  readFileWorkspacePreview: mocks.preview, readFileWorkspaceBranches: mocks.branches, readFileWorkspaceDiff: mocks.diff, readFileWorkspaceOriginal: mocks.original,
+  readFileWorkspacePreview: mocks.preview, readFileWorkspaceBranches: mocks.branches, readFileWorkspaceDiff: mocks.diff, readFileWorkspaceOriginal: mocks.original, readFileWorkspaceBinarySnapshot: mocks.binarySnapshot,
   readFileWorkspaceComparisonPreview: mocks.comparisonPreview, readFileWorkspaceComparisonOriginal: mocks.comparisonOriginal, readFileWorkspaceComparisonDiff: mocks.comparisonDiff }));
 vi.mock("../hooks/useDesktopPreferences", () => ({ useDesktopPreferences: () => ({ preferences: { fileOpenTarget: "cursor", fileOpenTargetPerPath: {} } }) }));
 vi.mock("../hooks/useDesktopPreferenceTargets", () => ({ useDesktopPreferenceTargets: () => ({ targets: { fileOpenTargets: [
@@ -54,6 +54,7 @@ beforeEach(() => {
   mocks.branches.mockReset().mockResolvedValue({ is_git_repo: false, current_branch: null, default_base_branch: null, branches: [], commits: [] });
   mocks.diff.mockReset().mockResolvedValue({ diff: "" }); mocks.external.mockReset(); mocks.save.mockReset();
   mocks.original.mockReset().mockResolvedValue(new Blob(["original bytes"])); mocks.copy.mockReset();
+  mocks.binarySnapshot.mockReset();
   mocks.comparisonPreview.mockReset(); mocks.comparisonOriginal.mockReset().mockResolvedValue(new Blob(["selected original\r\n"]));
   mocks.comparisonDiff.mockReset().mockResolvedValue("");
   mocks.treeOwner.mockClear();
@@ -2083,6 +2084,32 @@ it.each([
     expect(mocks.comparisonOriginal).toHaveBeenCalledTimes(1);
     expect(fetchSpy.mock.calls.some(([url]) => String(url).includes("/api/workspace/hex"))).toBe(false);
   } finally { fetchSpy.mockRestore(); }
+});
+
+it.each([
+  { browserRoot: "/outside", environmentId: "local" },
+  { browserRoot: "/project", environmentId: "source" },
+])("switches a binary comparison to the matching $environmentId browser snapshot at $browserRoot", async ({ browserRoot, environmentId }) => {
+  const owner = { scopeId: "conversation:binary", conversationId: "binary", executionCwd: "/project", browserRoot, environmentId };
+  useAppStore.setState({ conversationId: "binary" });
+  const preview = { path: "a.bin", file_name: "a.bin", content: "", media_type: "application/octet-stream", kind: "binary", truncated: false };
+  mocks.preview.mockResolvedValue(preview);
+  mocks.comparisonPreview.mockResolvedValue(preview);
+  mocks.comparisonOriginal.mockResolvedValue(new Blob(["HISTORY"]));
+  mocks.binarySnapshot.mockResolvedValue(new Blob(["CURRENT".padEnd(4096, "."), "END"]));
+  const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}"));
+  const id = useAppStore.getState().openWorkspaceFileTab(owner, "a.bin", undefined, undefined,
+    { workspaceRoot: browserRoot, comparisonTarget: { source: "staged" } });
+  render(<FileViewerPanel tabId={id} />);
+  await screen.findByText("HISTORY");
+  fireEvent.click(screen.getByRole("button", { name: "隐藏变更" }));
+  await screen.findByText(/^CURRENT/);
+  fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+  await screen.findByText("END");
+  expect(mocks.binarySnapshot).toHaveBeenCalledExactlyOnceWith(owner, "a.bin", expect.any(AbortSignal));
+  expect(fetchSpy.mock.calls.some(([url]) => String(url).includes("/api/workspace/hex"))).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "显示变更" }));
+  await screen.findByText("HISTORY");
 });
 
 it("applies the dark controlSurface override only to .mc-file-view-mode and keeps .mc-file-view-mode-group::before on --codex-shadow-viewer-surface", async () => {
