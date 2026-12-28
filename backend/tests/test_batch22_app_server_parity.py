@@ -251,7 +251,8 @@ async def test_thread_endpoints_emit_all_upstream_thread_fields(
     )
     assert not (UPSTREAM_THREAD_FIELDS - set(updated["thread"].keys()))
 
-    # Spawned child thread keeps canAcceptDirectInput=None in lifecycle response.
+    # codex-rs thread_processor.rs:6995-6998 & thread_input.rs:12-21: non-V2 spawned
+    # subagents (multi_agent_version != Some(V2)) accept direct input (True).
     child = _seed_thread(
         svc,
         title="spawned-child",
@@ -260,7 +261,7 @@ async def test_thread_endpoints_emit_all_upstream_thread_fields(
     )
     child_resumed = await svc.handle_thread_resume({"threadId": child.id}, sess)
     assert not (UPSTREAM_THREAD_FIELDS - set(child_resumed["thread"].keys()))
-    assert child_resumed["thread"]["canAcceptDirectInput"] is None
+    assert child_resumed["thread"]["canAcceptDirectInput"] is True
 
 
 # ---------------------------------------------------------------------------
