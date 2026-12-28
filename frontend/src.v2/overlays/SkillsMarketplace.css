@@ -188,6 +188,7 @@
   .skills-catalog-page-header { flex-wrap: wrap; gap: 16px; }
   .skills-catalog-actions { width: 100%; }
   .skills-catalog-actions .skills-search { flex: 1; width: auto; }
+  .skills-catalog-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
 .skills-page-heading {

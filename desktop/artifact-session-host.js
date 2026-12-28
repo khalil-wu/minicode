@@ -1794,11 +1794,12 @@ function applySpreadsheetOp(session, op, clock, actorId) {
       if (existing && !compareClock(clock, actorId, existing._clock || 0, existing._actor || "")) {
         return { applied: false, reason: "lww_stale" };
       }
+      const formula = typeof op.formula === "string" && op.formula.trim()
+        ? op.formula.trim()
+        : (typeof op.value === "string" && op.value.trim().startsWith("=") ? op.value.trim() : null);
       const next = {
-        value: op.formula ? null : (op.value ?? null),
-        formula: typeof op.formula === "string" && op.formula.trim()
-          ? op.formula.trim()
-          : (typeof op.value === "string" && op.value.trim().startsWith("=") ? op.value.trim() : null),
+        value: formula ? null : (op.value ?? null),
+        formula,
         style: op.style && typeof op.style === "object"
           ? { ...(existing?.style || {}), ...op.style }
           : (existing?.style || null),
@@ -1806,7 +1807,6 @@ function applySpreadsheetOp(session, op, clock, actorId) {
         _clock: clock,
         _actor: actorId,
       };
-      if (next.formula && next.value === next.formula) next.value = null;
       const exactNumeric = !next.formula ? getExactNumericSourceText(op.numericSourceText, next.value) : null;
       if (exactNumeric !== null) next.numericSourceText = exactNumeric;
       sheet.cells[parsed.canonical] = next;

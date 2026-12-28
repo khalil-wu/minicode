@@ -200,6 +200,10 @@ export function ProjectsPage() {
           const isExpanded = searchForcedExpanded ? !searchCollapsed.has(project.path) : expanded.has(project.path);
           const visibleChats = searchForcedExpanded ? project.matchingChats : project.chats;
           const chatsRegionId = `project-chats-${encodeURIComponent(project.path)}`;
+          const updatedDate = Number.isFinite(project.lastOpened) && project.lastOpened > 0
+            ? new Date(project.lastOpened * 1000)
+            : null;
+          const validUpdatedDate = updatedDate && !Number.isNaN(updatedDate.getTime()) ? updatedDate : null;
           return (
             <section className="mc-project-row" key={project.path}>
               <div className="mc-project-heading">
@@ -218,7 +222,9 @@ export function ProjectsPage() {
                 >
                   {isExpanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
                 </button>
-                <time dateTime={new Date(project.lastOpened * 1000).toISOString()}>{new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(project.lastOpened * 1000)}</time>
+                {validUpdatedDate
+                  ? <time dateTime={validUpdatedDate.toISOString()}>{new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(validUpdatedDate)}</time>
+                  : <time aria-label={locale === "en-US" ? "Unknown updated time" : "未知更新时间"}>—</time>}
                 <button type="button" className="mc-project-icon" aria-label={t("项目操作")} aria-haspopup="menu" aria-expanded={menu?.path === project.path} onClick={event => setMenu({ path: project.path, anchor: event.currentTarget })}><MoreHorizontal size={17} /></button>
                 <button type="button" className="mc-project-icon" aria-label={t(project.pinned !== false ? "取消置顶项目" : "置顶项目")} aria-pressed={project.pinned !== false} onClick={() => { void saveProject({ path: project.path, pinned: project.pinned === false }).catch(reason => pushToast(String(reason), "error")); }}><Pin size={16} fill={project.pinned !== false ? "currentColor" : "none"} /></button>
                 <button type="button" className="mc-project-icon" aria-label={t("在项目中开始新聊天")} onClick={() => { useAppStore.getState().startConversationDraft({ bindWorkspace: true, workspaceRoot: projectExecutionRoot(project), appMode: "cowork" }); close(); }}><SquarePen size={17} /></button>

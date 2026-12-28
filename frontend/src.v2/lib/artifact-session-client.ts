@@ -2581,10 +2581,28 @@ export function getDelimitedLayoutRowsForTests(
   return delimitedLayouts.get(sheet)?.rows;
 }
 
+const DEFAULT_MAX_OPS = 50_000;
+const DEFAULT_MAX_BYTES = 16 * 1024 * 1024;
+
+function utf8ByteLength(value: string): number {
+  return new TextEncoder().encode(value).byteLength;
+}
+
+function randomHex8(): string {
+  const bytes = new Uint8Array(4);
+  if (typeof globalThis.crypto?.getRandomValues === "function") {
+    globalThis.crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  return Math.floor(Math.random() * 0xffffffff).toString(16).padStart(8, "0");
+}
+
 export type ArtifactSessionCreateOptions = ArtifactSessionCreatePayload & {
   sourceBytesBase64?: string;
   sourceFormat?: ArtifactSourceFormat;
   delimiter?: "," | "\t";
+  maxOps?: number;
+  maxBytes?: number;
 };
 
 function inferClientSourceFormat(
@@ -2740,7 +2758,12 @@ function createInitialPresentationState(initialState: unknown): PresentationArti
 
 function makeArtifactOpError(
   message: string,
-  code: "ERR_INVALID_OP" | "ERR_SHEET_NOT_FOUND" | "ERR_SLIDE_NOT_FOUND" | "ERR_UNSUPPORTED_FORMAT" = "ERR_INVALID_OP",
+  code:
+    | "ERR_INVALID_OP"
+    | "ERR_SHEET_NOT_FOUND"
+    | "ERR_SLIDE_NOT_FOUND"
+    | "ERR_UNSUPPORTED_FORMAT"
+    | "ERR_WRITE_LIMIT_EXCEEDED" = "ERR_INVALID_OP",
 ): Error & { code: string } {
   const err = new Error(message) as Error & { code: string };
   err.code = code;
@@ -2760,12 +2783,43 @@ function resolveCellSheet(
   return sheet;
 }
 
+function applySharedAnnotationOp(
+  session: ArtifactSessionSnapshot,
+  op: Record<string, unknown> & { type: string },
+  effectiveClock: number,
+  effectiveActor: string,
+): Record<string, unknown> | null {
+  if (op.type === "annotation.add") {
+    const id = typeof op.id === "string" && op.id.trim() ? op.id.trim() : `ann-${randomHex8()}`;
+    const annotation = {
+      id,
+      target: typeof op.target === "string" ? op.target : "",
+      comment: typeof op.comment === "string" ? op.comment : "",
+      author: typeof op.author === "string" ? op.author : effectiveActor,
+      resolved: false,
+      createdAt: Date.now(),
+      _clock: effectiveClock,
+    };
+    session.annotations.push(annotation);
+    return { applied: true, annotationId: id };
+  }
+  if (op.type === "annotation.resolve") {
+    const found = session.annotations.find((a) => a.id === op.id);
+    if (!found) return { applied: false };
+    found.resolved = op.resolved !== false;
+    return { applied: true, annotationId: found.id };
+  }
+  return null;
+}
+
 function applyLocalOp(
   session: ArtifactSessionSnapshot,
   op: Record<string, unknown> & { type: string },
   effectiveClock = 0,
   effectiveActor = "anonymous",
 ): Record<string, unknown> {
+  const sharedRes = applySharedAnnotationOp(session, op, effectiveClock, effectiveActor);
+  if (sharedRes !== null) return sharedRes;
   if (session.artifactType === "spreadsheet") {
     const wb = session.state as SpreadsheetArtifactState;
     const findSheet = (id?: unknown) => wb.sheets.find((s) => s.id === id || s.name === id) || wb.sheets[0];
@@ -2824,8 +2878,7 @@ function applyLocalOp(
           ? op.formula.trim()
           : (typeof op.value === "string" && op.value.trim().startsWith("=") ? op.value.trim() : null);
         delimitedLayouts.get(s)?.rows[parsed.row]?.formulaSources?.delete(parsed.col);
-        let nextValue = op.formula ? null : ((op.value as string | number | boolean | null) ?? null);
-        if (formula && nextValue === formula) nextValue = null;
+        const nextValue = formula ? null : ((op.value as string | number | boolean | null) ?? null);
         const exactNumeric = !formula ? getExactNumericSourceText(op.numericSourceText, nextValue) : null;
         s.cells[parsed.canonical] = {
           ...(exactNumeric !== null ? { numericSourceText: exactNumeric } : {}),
@@ -3208,7 +3261,12 @@ export const artifactSessionClient = {
       pauseReason: null,
       syncState: "synced",
       lastSavedRevision: 0,
-      limits: { maxOps: 2000, maxBytes: 4 * 1024 * 1024, opCount: 0, estimatedBytes: 0 },
+      limits: {
+        maxOps: Math.max(1, Math.floor(Number(payload.maxOps) || DEFAULT_MAX_OPS)),
+        maxBytes: Math.max(1024, Math.floor(Number(payload.maxBytes) || DEFAULT_MAX_BYTES)),
+        opCount: 0,
+        estimatedBytes: utf8ByteLength(JSON.stringify(clonedState)),
+      },
       annotations: [],
       createdAt: now,
       updatedAt: now,
@@ -3242,8 +3300,23 @@ export const artifactSessionClient = {
     }
     const session = localSessions.get(sessionId);
     if (!session) throw new Error(`Artifact session not found: ${sessionId}`);
+    if (session.paused) {
+      throw makeArtifactOpError(
+        session.pauseReason || "Editing is paused because session write limits were exceeded.",
+        "ERR_WRITE_LIMIT_EXCEEDED",
+      );
+    }
     if (!Array.isArray(ops) || ops.length === 0) {
       throw makeArtifactOpError("applyOps requires a non-empty ops array.", "ERR_INVALID_OP");
+    }
+    if (session.limits.opCount + ops.length > session.limits.maxOps) {
+      session.paused = true;
+      session.pauseReason = `Session exceeded maximum operation budget (${session.limits.maxOps}).`;
+      session.syncState = "paused";
+      for (const listener of localEventListeners) {
+        listener({ event: "session.paused", sessionId, reason: session.pauseReason, revision: session.revision });
+      }
+      throw makeArtifactOpError(session.pauseReason, "ERR_WRITE_LIMIT_EXCEEDED");
     }
     // Snapshot all mutable per-session fields and spreadsheet delimited layout metadata
     // so a mid-batch throw leaves zero partial mutation (matching host restoreSnapshot).
@@ -3329,11 +3402,23 @@ export const artifactSessionClient = {
       restoreSnapshot();
       throw err;
     }
+    const estimatedBytes = utf8ByteLength(JSON.stringify(session.state));
+    if (estimatedBytes > session.limits.maxBytes) {
+      restoreSnapshot();
+      session.paused = true;
+      session.pauseReason = `Session exceeded maximum byte budget (${session.limits.maxBytes} bytes).`;
+      session.syncState = "paused";
+      for (const listener of localEventListeners) {
+        listener({ event: "session.paused", sessionId, reason: session.pauseReason, revision: session.revision });
+      }
+      throw makeArtifactOpError(session.pauseReason, "ERR_WRITE_LIMIT_EXCEEDED");
+    }
+    session.limits.opCount += ops.length;
+    session.limits.estimatedBytes = estimatedBytes;
     session.revision += 1;
     session.dirty = true;
     session.syncState = "dirty";
     session.updatedAt = Date.now();
-    session.limits.opCount += ops.length;
     const snapshot = JSON.parse(JSON.stringify(session)) as ArtifactSessionSnapshot<TState>;
     for (const listener of localEventListeners) {
       listener({ event: "session.patched", sessionId, revision: session.revision, dirty: true, snapshot });
@@ -3407,7 +3492,7 @@ export const artifactSessionClient = {
 
     session.dirty = false;
     session.lastSavedRevision = session.revision;
-    session.syncState = "synced";
+    if (!session.paused) session.syncState = "synced";
     session.updatedAt = Date.now();
     const savedSnapshot = JSON.parse(JSON.stringify(session)) as ArtifactSessionSnapshot;
     for (const listener of localEventListeners) {
@@ -3423,7 +3508,9 @@ export const artifactSessionClient = {
     }
     const session = localSessions.get(sessionId);
     if (!session) throw new Error(`Artifact session not found: ${sessionId}`);
-    session.syncState = session.dirty ? "dirty" : "synced";
+    if (!session.paused) {
+      session.syncState = session.dirty ? "dirty" : "synced";
+    }
     return JSON.parse(JSON.stringify(session)) as ArtifactSessionSnapshot<TState>;
   },
 

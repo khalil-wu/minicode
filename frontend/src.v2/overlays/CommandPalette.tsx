@@ -1461,7 +1461,7 @@ const CommandPaletteActions = ({
     selectScope(COMMAND_PALETTE_SCOPES[next]);
   };
   const handleSurfaceKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (e.defaultPrevented || e.nativeEvent.isComposing || e.keyCode === 229 || e.repeat) return;
+    if (e.defaultPrevented || isImeComposing(e) || e.repeat) return;
     if (e.key === "Tab") {
       if (desktopSearch && (e.target !== inputRef.current || e.ctrlKey || e.metaKey || e.altKey)) return;
       e.preventDefault();
@@ -1578,7 +1578,7 @@ const CommandPaletteActions = ({
             setActiveIdx(0);
           }}
           onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+            if (isImeComposing(e)) return;
             if (e.key === "ArrowDown") {
               e.preventDefault();
               selectionSourceRef.current = "keyboard";

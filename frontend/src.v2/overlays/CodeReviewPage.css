@@ -739,3 +739,14 @@
     max-height: 360px;
   }
 }
+
+@media (max-width: 680px) {
+  .mc-cr-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .mc-cr-list-pane {
+    border-right: 0;
+    border-bottom: 1px solid var(--border-subtle);
+    max-height: 240px;
+  }
+}

@@ -3906,7 +3906,7 @@ test("Batch 34 W6: applyOps input guards, cell.set whitespace/padded formula edg
   const cells = edgeRes.snapshot.state.sheets[0].cells;
   assert.deepEqual(
     { value: cells.A1.value, formula: cells.A1.formula, computed: cells.A1.computed },
-    { value: null, formula: null, computed: null },
+    { value: "hello", formula: null, computed: "hello" },
   );
   assert.deepEqual(
     { value: cells.A2.value, formula: cells.A2.formula, computed: cells.A2.computed },
@@ -3914,7 +3914,7 @@ test("Batch 34 W6: applyOps input guards, cell.set whitespace/padded formula edg
   );
   assert.deepEqual(
     { value: cells.A3.value, formula: cells.A3.formula, computed: cells.A3.computed },
-    { value: " =1+2 ", formula: "=1+2", computed: 3 },
+    { value: null, formula: "=1+2", computed: 3 },
   );
 
   // 3. Presentation initial state normalization
@@ -4081,4 +4081,122 @@ test("Batch 34 W6: applyOps input guards, cell.set whitespace/padded formula edg
   });
   assert.equal(elDelRes.results[0].applied, false);
   assert.equal(elDelRes.results[1].applied, true);
+});
+
+test("annotation.* ops and write-limit budgets work with atomic rollback and paused syncState", () => {
+  const pausedEvents = [];
+  const host = createArtifactSessionHost();
+  const unsubscribe = host.onEvent((evt) => {
+    if (evt.event === "session.paused") pausedEvents.push(evt);
+  });
+
+  // 1. Default limits match client defaults
+  const defaultSession = host.createSession({ artifactType: "spreadsheet" });
+  assert.equal(defaultSession.limits.maxOps, 50_000);
+  assert.equal(defaultSession.limits.maxBytes, 16 * 1024 * 1024);
+  assert.ok(defaultSession.limits.estimatedBytes > 0);
+
+  // 2. annotation.add / annotation.resolve + rollback
+  const annRes = host.applyOps({
+    sessionId: defaultSession.sessionId,
+    actorId: "reviewer",
+    ops: [
+      { type: "annotation.add", id: "ann-1", target: "sheet-1!A1", comment: "Check total", author: "alice", clock: 10 },
+      { type: "annotation.add", id: "   ", target: 42, comment: null, clock: 11 },
+      { type: "annotation.resolve", id: "missing-ann", clock: 12 },
+      { type: "annotation.resolve", id: "ann-1", clock: 13 },
+      { type: "annotation.resolve", id: "ann-1", resolved: false, clock: 14 },
+    ],
+  });
+  assert.equal(annRes.results[0].applied, true);
+  assert.equal(annRes.results[0].annotationId, "ann-1");
+  assert.match(annRes.results[1].annotationId, /^ann-[0-9a-f]{8}$/);
+  assert.equal(annRes.results[2].applied, false);
+  assert.equal(annRes.results[3].applied, true);
+  assert.equal(annRes.results[4].applied, true);
+  assert.equal(annRes.snapshot.annotations.length, 2);
+  assert.deepEqual(
+    {
+      id: annRes.snapshot.annotations[0].id,
+      target: annRes.snapshot.annotations[0].target,
+      comment: annRes.snapshot.annotations[0].comment,
+      author: annRes.snapshot.annotations[0].author,
+      resolved: annRes.snapshot.annotations[0].resolved,
+      _clock: annRes.snapshot.annotations[0]._clock,
+    },
+    { id: "ann-1", target: "sheet-1!A1", comment: "Check total", author: "alice", resolved: false, _clock: 10 },
+  );
+  assert.deepEqual(
+    {
+      target: annRes.snapshot.annotations[1].target,
+      comment: annRes.snapshot.annotations[1].comment,
+      author: annRes.snapshot.annotations[1].author,
+      resolved: annRes.snapshot.annotations[1].resolved,
+      _clock: annRes.snapshot.annotations[1]._clock,
+    },
+    { target: "", comment: "", author: "reviewer", resolved: false, _clock: 11 },
+  );
+
+  // Mid-batch invalid op rolls back annotations
+  assert.throws(
+    () => host.applyOps({
+      sessionId: defaultSession.sessionId,
+      ops: [
+        { type: "annotation.add", id: "ann-rollback", target: "A2", comment: "Should vanish" },
+        { type: "unknown.op" },
+      ],
+    }),
+    (err) => err && err.code === "ERR_INVALID_OP",
+  );
+  assert.equal(host.getSession(defaultSession.sessionId).annotations.length, 2);
+
+  // 3. maxOps budget pauses session and rejects subsequent edits
+  const opLimited = host.createSession({ artifactType: "spreadsheet", sessionMaxOps: 2 });
+  host.applyOps({
+    sessionId: opLimited.sessionId,
+    ops: [
+      { type: "cell.set", sheetId: "sheet-1", cell: "A1", value: 1 },
+      { type: "cell.set", sheetId: "sheet-1", cell: "A2", value: 2 },
+    ],
+  });
+  assert.throws(
+    () => host.applyOps({
+      sessionId: opLimited.sessionId,
+      ops: [{ type: "cell.set", sheetId: "sheet-1", cell: "A3", value: 3 }],
+    }),
+    (err) => err && err.code === "ERR_WRITE_LIMIT_EXCEEDED" && err.message === "Session exceeded maximum operation budget (2).",
+  );
+  const pausedOpSnap = host.getSession(opLimited.sessionId);
+  assert.equal(pausedOpSnap.paused, true);
+  assert.equal(pausedOpSnap.syncState, "paused");
+  assert.equal(pausedOpSnap.state.sheets[0].cells.A3, undefined);
+  assert.equal(pausedEvents.length, 1);
+  assert.equal(pausedEvents[0].sessionId, opLimited.sessionId);
+  // retrySync and markSaved preserve paused syncState
+  assert.equal(host.retrySync({ sessionId: opLimited.sessionId }).syncState, "paused");
+  assert.equal(host.markSaved({ sessionId: opLimited.sessionId }).syncState, "paused");
+  assert.throws(
+    () => host.applyOps({
+      sessionId: opLimited.sessionId,
+      ops: [{ type: "cell.set", sheetId: "sheet-1", cell: "A4", value: 4 }],
+    }),
+    (err) => err && err.code === "ERR_WRITE_LIMIT_EXCEEDED",
+  );
+
+  // 4. maxBytes budget rolls back state, pauses session, and emits session.paused
+  const byteLimited = host.createSession({ artifactType: "spreadsheet", sessionMaxBytes: 1024 });
+  assert.throws(
+    () => host.applyOps({
+      sessionId: byteLimited.sessionId,
+      ops: [{ type: "cell.set", sheetId: "sheet-1", cell: "A1", value: "x".repeat(1200) }],
+    }),
+    (err) => err && err.code === "ERR_WRITE_LIMIT_EXCEEDED" && err.message === "Session exceeded maximum byte budget (1024 bytes).",
+  );
+  const pausedByteSnap = host.getSession(byteLimited.sessionId);
+  assert.equal(pausedByteSnap.paused, true);
+  assert.equal(pausedByteSnap.syncState, "paused");
+  assert.equal(pausedByteSnap.state.sheets[0].cells.A1, undefined);
+  assert.equal(pausedByteSnap.limits.opCount, 0);
+  assert.equal(pausedEvents.length, 2);
+  unsubscribe();
 });
