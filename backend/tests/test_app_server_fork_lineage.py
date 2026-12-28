@@ -456,6 +456,103 @@ async def test_revert_first_turn_keeps_model_selected_agent_tools(tmp_path, monk
 
 
 @pytest.mark.asyncio
+async def test_read_real_v2_child_after_restart_without_loading_owner(tmp_path, monkeypatch):
+    """Codex 37103d7f multi_agent_v2_developer_instructions.rs:534–858."""
+    from backend.agent import runtime as agents
+    from backend.tests.test_app_server_dynamic_rpc import _provider_tool_item
+
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+    monkeypatch.setattr(agents, "_DEFAULT_RUNTIME", None)
+    delegation = "Private task for the child only."
+
+    async def respond(request, _, writer):
+        if request.index == 1:
+            frames = _provider_tool_item(1, {
+                "type": "function_call", "id": "spawn", "call_id": "call_spawn", "status": "completed",
+                "namespace": "collaboration", "name": "spawn_agent",
+                "arguments": json.dumps({"task_name": "worker", "message": delegation, "fork_turns": "none"}),
+            })
+        else:
+            frames = _responses([(f"answer-{request.index}", "final_answer", "Task finished.")])
+        await send_sse(writer, frames)
+
+    async with http_endpoint(respond) as endpoint:
+        _write_phase_settings(settings, workspace, endpoint)
+        config = json.loads(settings.read_text())
+        config["model"] = "gpt-5.6-terra"
+        settings.write_text(json.dumps(config))
+        server = AppServerService(repository=ConversationRepository(store), default_workspace=workspace)
+        try:
+            async with _server(tmp_path, service=server) as rpc:
+                parent = (await rpc.rpc(2, "thread/start", {
+                    "cwd": str(workspace), "modelProvider": "phase_fixture", "historyMode": "legacy",
+                }))["thread"]["id"]
+                await _turn(rpc, 3, parent, "Delegate one task.")
+                runtime = agents.default_runtime_if_initialized()
+                [row] = runtime.list_runs(conversation_id=parent, include_subagents=True)["subagents"]
+                tid = row["subagent_id"]
+                await runtime.wait_for_subagent_execution(tid)
+                child = runtime.get_subagent(tid)
+                assert child.status == "completed" and child.resume_config["source_spawn_version"] == "v2"
+        finally:
+            if runtime := agents.default_runtime_if_initialized():
+                await runtime.aclose(release_lease=True)
+        assert agents.default_runtime_if_initialized() is None
+        path = agents.SWARM_DIR.parent / "sidechains" / tid / "events.jsonl"
+        before = path.read_bytes()
+        async with _server(tmp_path) as rpc:
+            response = await rpc.rpc(4, "thread/read", {"threadId": tid, "includeTurns": True})
+            thread = response["thread"]
+            assert thread["id"] == tid and thread["path"] == str(path)
+            assert thread["source"] == {"subAgent": {"thread_spawn": {
+                "parent_thread_id": parent, "depth": 1, "agent_path": "/root/worker",
+                "agent_nickname": child.nickname, "agent_role": None,
+            }}}
+            assert thread["parentThreadId"] == parent and thread["forkedFromId"] is None
+            assert thread["canAcceptDirectInput"] is None and thread["status"] == {"type": "notLoaded"}
+            assert thread["historyMode"] == "paginated" and thread["cwd"] == str(workspace)
+            assert delegation not in json.dumps(response)
+            [turn] = thread["turns"]
+            assert turn["status"] == "completed"
+            assert [(item["type"], item["text"]) for item in turn["items"]] == [("agentMessage", "Task finished.")]
+            assert not (await rpc.rpc(5, "thread/read", {"threadId": tid}))["thread"]["turns"]
+            assert not (await rpc.rpc(6, "thread/loaded/list", {}))["data"]
+            page = await rpc.rpc(7, "thread/turns/list", {"threadId": tid, "itemsView": "full"})
+            assert page["data"] == [turn]
+            lookup = {"threadId": tid, "turnId": turn["id"]}
+            items = (await rpc.rpc(8, "thread/items/list", lookup))["data"]
+            assert [entry["item"] for entry in items] == turn["items"]
+            exact = await rpc.rpc(9, "thread/items/read", {**lookup, "itemIds": [items[0]["item"]["id"]]})
+            assert exact["data"] == items
+            assert agents.default_runtime_if_initialized() is None
+            assert [row.id for row in ConversationRepository(store).list_conversations()] == [parent]
+            with pytest.raises(ValueError):
+                ConversationRepository(store).get_conversation(tid)
+        assert before == path.read_bytes()
+        async with _server(tmp_path / "other") as rpc:
+            foreign = await rpc.rpc_raw(10, "thread/read", {"threadId": tid, "includeTurns": True})
+            assert foreign["error"] == {"code": INVALID_REQUEST, "message": f"thread not loaded: {tid}"}
+        async with _server(tmp_path) as rpc:
+            original = path.with_suffix(".saved")
+            path.rename(original)
+            try:
+                path.symlink_to(original)
+                link = await rpc.rpc_raw(11, "thread/read", {"threadId": tid, "includeTurns": True})
+                assert link["error"]["code"] == INVALID_REQUEST
+                path.unlink()
+                # Reading must not repair a crashed writer's uncommitted tail.
+                path.write_bytes(before + b'{"seq":')
+                incomplete = await rpc.rpc_raw(12, "thread/read", {"threadId": tid, "includeTurns": True})
+                assert incomplete["error"]["code"] == INVALID_REQUEST
+                assert path.read_bytes() == before + b'{"seq":'
+                assert not list(path.parent.glob("*.incomplete-*"))
+            finally:
+                original.replace(path)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("loaded", [False, True], ids=["stored-context", "live-override"])
 async def test_revert_resolves_version_before_discarding_its_only_context(tmp_path, monkeypatch, loaded):
     _isolate_settings_env(monkeypatch, tmp_path)

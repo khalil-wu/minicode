@@ -414,12 +414,13 @@ class JournalEvent:
 class ExecutionJournal:
     """Per-agent append-only JSONL journal."""
 
-    def __init__(self, agent_id: str, *, base_dir: Path | None = None,
+    def __init__(self, agent_id: str, *, base_dir: Path | None = None, recover_on_open: bool = True,
                  terminal_record_reader: Callable[[str], dict[str, Any] | None] | None = None) -> None:
         self.agent_id = validate_storage_id(agent_id, field_name="agent_id")
         self.base_dir = base_dir
         self._terminal_record_reader = terminal_record_reader
-        self.path = get_journal_path(self.agent_id, base_dir=base_dir)
+        self.path = (get_journal_path(self.agent_id, base_dir=base_dir) if recover_on_open
+                     else (base_dir or JOURNAL_ROOT) / self.agent_id / "events.jsonl")
         self._thread_lock = _lock_for(self.path)
         self._process_lock = _process_lock_for(self.path)
         self._path_key = canonical_file_path_key(self.path)
@@ -434,6 +435,11 @@ class ExecutionJournal:
         self._appends_since_compaction = 0
         key = self._path_key
         with self._locked():
+            if not recover_on_open:
+                # Inspection of another owner's transcript must never compact or
+                # repair its evidence. Validate it under the same reader lock.
+                self._seq = len(self._validated_events_unlocked())
+                return
             self._isolate_incomplete_tail_unlocked()
             compact_journal_file(self.path)
             current = self._load_last_seq()

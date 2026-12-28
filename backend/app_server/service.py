@@ -50,6 +50,7 @@ logger = logging.getLogger(__name__)
 
 from backend.agent.conversation_query_guard import conversation_query_guards
 from backend.app_server.thread_rollout import (
+    SpawnedThreadView, is_subagent_id, read_spawned_thread,
     record_session_metadata, resolve_thread_id_by_rollout_path, rollout_path,
     session_source, session_source_kind, thread_responses_metadata,
     thread_source_label, thread_turn_responses_metadata,
@@ -5601,6 +5602,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
             section=section,
             section_entered_at=section_entered_at,
         )
+        if isinstance(summary_or_record, SpawnedThreadView):
+            thread["path"] = str(summary_or_record.journal_path)
+            return thread
         thread["source"] = session_source(summary_or_record, summary_lookup or self.repository.get_conversation_summary)
         thread["path"] = None if thread["ephemeral"] else str(rollout_path(store_id or self._store_id(), thread["id"]))
         return thread
@@ -9367,22 +9371,25 @@ class AppServerService(AppServerExtendedHandlersMixin):
             include_turns = raw_include_turns
         else:
             raise JsonRpcError(INVALID_PARAMS, "includeTurns must be a boolean")
-        _ensure_valid_relation_thread_id_format(tid, label="thread id")
-        from backend.conversations.models import CONVERSATION_ID_PATTERN
+        if is_subagent_id(tid):
+            record = await to_thread_cancel_safe(read_spawned_thread, self.repository, tid, include_turns=include_turns)
+        else:
+            _ensure_valid_relation_thread_id_format(tid, label="thread id")
+            from backend.conversations.models import CONVERSATION_ID_PATTERN
 
-        if not CONVERSATION_ID_PATTERN.fullmatch(tid):
-            raise JsonRpcError(INVALID_REQUEST, f"thread not loaded: {tid}")
-        if include_turns:
-            await self._recover_thread_journal(tid)
-        try:
-            record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
-        except ValueError as exc:
-            raise JsonRpcError(INVALID_REQUEST, f"invalid thread id: {exc}") from exc
+            if not CONVERSATION_ID_PATTERN.fullmatch(tid):
+                raise JsonRpcError(INVALID_REQUEST, f"thread not loaded: {tid}")
+            if include_turns:
+                await self._recover_thread_journal(tid)
+            try:
+                record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
+            except ValueError as exc:
+                raise JsonRpcError(INVALID_REQUEST, f"invalid thread id: {exc}") from exc
         if record is None or (record.ephemeral and tid not in self._loaded_threads):
             raise JsonRpcError(INVALID_REQUEST, f"thread not loaded: {tid}")
         if record.ephemeral and include_turns:
             raise JsonRpcError(INVALID_REQUEST, "ephemeral threads do not support includeTurns")
-        if include_turns:
+        if include_turns and not isinstance(record, SpawnedThreadView):
             record = await self._reconcile_thread_command_executions(record) or record
         active = self._active_turn_ids_for(record.id)
         response: dict[str, Any] = {
@@ -9448,7 +9455,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
         tid = validate_turn_list(params)
         record = None
-        if is_local_thread(tid):
+        if is_subagent_id(tid):
+            record = await to_thread_cancel_safe(read_spawned_thread, self.repository, tid, include_turns=True)
+        elif is_local_thread(tid):
             await self._recover_thread_journal(tid)
             record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
         active = self._active_turn_ids_for(tid)
@@ -10184,7 +10193,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
         elif isinstance(params.get("cursor"), Mapping) and not params.get("turnId"):
             raise JsonRpcError(INVALID_PARAMS, "turnId is required when cursor is an item anchor")
         tid = params["threadId"]
-        record = await to_thread_cancel_safe(self.repository.get_conversation, tid) if is_local_thread(tid) else None
+        if is_subagent_id(tid):
+            record = await to_thread_cancel_safe(read_spawned_thread, self.repository, tid, include_turns=True)
+        else:
+            record = await to_thread_cancel_safe(self.repository.get_conversation, tid) if is_local_thread(tid) else None
         active = self._active_turn_ids_for(tid)
         if not has_paginated_history(record, active):
             raise JsonRpcError(METHOD_NOT_FOUND, f"{method} is not supported yet")
