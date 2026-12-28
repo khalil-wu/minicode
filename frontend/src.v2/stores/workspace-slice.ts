@@ -22,10 +22,10 @@ import {
   uniqueMessageId,
   isCompactWorkbenchViewport,
 } from "./shared-helpers";
-import { isWindowsLikeWorkspacePath, normalizeWorkspacePath, workspaceRootsEqual } from "../lib/workspace-path";
+import { isWindowsLikeWorkspacePath, normalizeWorkspacePath, workspacePathsEqual, workspacePathWithin, workspaceRootsEqual } from "../lib/workspace-path";
 import { workspaceRequestPath } from "../protocol/workspace-request-path";
 import { safeJsonParse } from "../lib/safe-parse";
-import { reconcileWorkspaceFileReference, reconcileWorkspaceFileTab } from "../protocol/file-workspace";
+import { reconcileWorkspaceFileReference, reconcileWorkspaceFileTab, workspaceFileAbsolutePath } from "../protocol/file-workspace";
 import { draftWindowOwnerId } from "./draft-window-owner";
 import type { WorkspaceFileTab } from "./types";
 import { emptyConversationWorkbenchState } from "./ui-slice";
@@ -465,16 +465,20 @@ export const createWorkspaceSlice: StateCreator<AppStore, [], [], WorkspaceSlice
       owner = reference.owner;
       path = reference.path;
       const relativePath = workspaceRequestPath(path, owner.browserRoot).replaceAll("\\", "/");
-      const current = get().workspaceFileTabs.find(tab => tab.owner.scopeId === owner.scopeId
+      const absolutePath = workspaceFileAbsolutePath(owner, path);
+      const sameExecutionOwner = (tab: WorkspaceFileTab) => tab.owner.scopeId === owner.scopeId
         && tab.owner.conversationId === owner.conversationId && tab.owner.environmentId === owner.environmentId
-        && workspaceRootsEqual(tab.owner.executionCwd, owner.executionCwd)
-        && workspaceRootsEqual(tab.owner.browserRoot, owner.browserRoot) && tab.path === relativePath);
+        && workspaceRootsEqual(tab.owner.executionCwd, owner.executionCwd);
+      const current = get().workspaceFileTabs.find(tab => sameExecutionOwner(tab)
+        && workspacePathsEqual(workspaceFileAbsolutePath(tab.owner, tab.path), absolutePath));
+      const adoptBrowserRoot = current && !workspacePathWithin(absolutePath, current.owner.browserRoot)
+        && workspacePathWithin(absolutePath, owner.browserRoot);
       // A single click while browsing reuses the scope's open transient tab in
       // place: the id is kept, so the right stack switches the viewer's file
       // instead of mounting a new viewer and tree for every file.
       const transientHost = !current && options?.transient
         ? get().workspaceFileTabs.find(tab => tab.open && tab.transient && !tab.pinned && tab.pane === "right"
-          && tab.owner.scopeId === owner.scopeId && tab.owner.environmentId === owner.environmentId)
+          && sameExecutionOwner(tab))
         : undefined;
       const id = current?.id ?? transientHost?.id ?? uniqueMessageId("file");
       const resolvedTitle = title ?? relativePath.split("/").at(-1)!;
@@ -482,11 +486,20 @@ export const createWorkspaceSlice: StateCreator<AppStore, [], [], WorkspaceSlice
         endColumn: options?.endColumn, locationRequestId: uniqueMessageId("file-location") } : {};
       const previewMode = options?.isPreview === undefined ? {} : { isPreview: current?.isPreview === false || current?.pinned ? false : options.isPreview };
       const transientMode = options?.transient === undefined ? {} : { transient: current ? current.transient === true && options.transient : options.transient };
-      const navigation = { workspaceRoot: options?.workspaceRoot ?? current?.workspaceRoot,
-        comparisonTarget: options?.comparisonTarget ?? current?.comparisonTarget,
-        isDeleted: options?.isDeleted ?? current?.isDeleted };
+      const workspaceRoot = options?.workspaceRoot ?? current?.workspaceRoot;
+      const comparisonTarget = options?.comparisonTarget ?? current?.comparisonTarget;
+      const priorComparisonRoot = current?.comparisonRoot
+        ?? (current?.comparisonTarget ? current.workspaceRoot ?? current.owner.executionCwd : undefined);
+      // Opening a search hit can move the file tree without changing the repository of an existing comparison.
+      const comparisonRoot = options?.comparisonTarget ? options.workspaceRoot ?? priorComparisonRoot ?? workspaceRoot ?? owner.executionCwd : priorComparisonRoot;
+      const navigation = { workspaceRoot, comparisonRoot, comparisonTarget,
+        isDeleted: options?.comparisonTarget ? options.isDeleted : options?.isDeleted ?? current?.isDeleted,
+        // Codex 509236.es retains the comparison when a line is opened from the working tree.
+        showChanges: options?.comparisonTarget ? true : line !== undefined ? false : current?.showChanges };
       set(state => ({ workspaceFileTabs: saveFiles(current
-        ? state.workspaceFileTabs.map(tab => tab.id === id ? { ...tab, open: true, ...location, ...previewMode, ...transientMode, ...navigation } : tab)
+        ? state.workspaceFileTabs.map(tab => tab.id === id
+          ? { ...tab, ...(adoptBrowserRoot ? { owner, path: relativePath } : {}), open: true, ...location, ...previewMode, ...transientMode, ...navigation }
+          : tab)
         : transientHost
           ? state.workspaceFileTabs.map(tab => tab.id === id ? { ...tab, owner, path: relativePath, title: resolvedTitle, open: true,
             line: undefined, column: undefined, endLine: undefined, endColumn: undefined, locationRequestId: undefined, ...location, ...previewMode, ...navigation, transient: true } : tab)
@@ -518,6 +531,8 @@ export const createWorkspaceSlice: StateCreator<AppStore, [], [], WorkspaceSlice
       if (wasFocused && next) get().activateWorkspaceFileTab(next.id);
     },
     pinWorkspaceFileTab: (id, pinned) => set(state => ({ workspaceFileTabs: saveFiles(state.workspaceFileTabs.map(tab => tab.id === id ? { ...tab, pinned, ...(pinned ? { isPreview: false, ...(tab.transient ? { transient: false } : {}) } : {}) } : tab)) })),
+    setWorkspaceFileTabShowChanges: (id, showChanges) => set(state => ({ workspaceFileTabs: saveFiles(
+      state.workspaceFileTabs.map(tab => tab.id === id ? { ...tab, showChanges } : tab)) })),
     moveWorkspaceFileTab: (id, pane) => {
       const tab = get().workspaceFileTabs.find(tab => tab.id === id)!;
       set(state => ({ workspaceFileTabs: saveFiles(state.workspaceFileTabs.map(value => value.id === id ? { ...value, pane, open: true } : value)) }));

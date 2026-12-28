@@ -917,8 +917,10 @@ export interface WorkspaceFileTab {
   // same scope replaces it in place. A double click or pin keeps the tab.
   transient?: boolean;
   workspaceRoot?: string;
+  comparisonRoot?: string;
   comparisonTarget?: GitReviewSelection;
   isDeleted?: boolean;
+  showChanges?: boolean;
   locationRequestId?: string;
 }
 
@@ -943,6 +945,7 @@ export interface WorkspaceSlice {
   activateWorkspaceFileTab: (id: string) => void;
   closeWorkspaceFileTab: (id: string) => void;
   pinWorkspaceFileTab: (id: string, pinned: boolean) => void;
+  setWorkspaceFileTabShowChanges: (id: string, showChanges: boolean) => void;
   moveWorkspaceFileTab: (id: string, pane: "left" | "right") => void;
   setFileBrowserRoot: (scopeId: string, path: string) => void;
   leftSidebarWidth: number;

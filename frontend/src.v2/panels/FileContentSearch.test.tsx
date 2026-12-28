@@ -60,12 +60,68 @@ describe("Files line search and location navigation", () => {
     fireEvent.click(result);
     const state = useAppStore.getState();
     expect(state.workspaceFileTabs[0]).toMatchObject({ owner, path: "selected/src/main.ts", workspaceRoot: target.root,
-      line: 3, column: 4, transient: true });
+      line: 3, column: 4, transient: false, isPreview: false });
     expect(state.workspaceFileTabs[0].endLine).toBeUndefined(); expect(state.workspaceFileTabs[0].endColumn).toBeUndefined();
     expect(onNavigate).toHaveBeenCalledOnce();
     expect(state.editorTabs).toBe(before.editorTabs); expect(state.conversationWorkbenchStates).toBe(before.conversationWorkbenchStates);
     expect(state.attachments).toBe(before.attachments); expect(state.workspaceComposerDrafts).toBe(before.workspaceComposerDrafts);
     expect(state).toMatchObject({ workingDirectory: owner.executionCwd, draft: "authored draft", editorOpenRequests: [] });
+  });
+
+  it("reuses the pinned comparison across browsing roots and keeps the exact execution owner", async () => {
+    const original = { ...owner, browserRoot: target.root };
+    const selection = { source: "commit" as const, commitSha: "previous" };
+    const store = useAppStore.getState();
+    const other = store.openWorkspaceFileTab({ ...owner, environmentId: "other" }, line.path);
+    const id = store.openWorkspaceFileTab(original, "src/main.ts", undefined, undefined,
+      { workspaceRoot: original.browserRoot, comparisonTarget: selection, isDeleted: true, transient: true });
+    store.pinWorkspaceFileTab(id, true);
+    store.moveWorkspaceFileTab(id, "left");
+    const match = { ...line, root: owner.browserRoot, relativePath: "selected/src/main.ts" };
+    mocks.search.mockImplementation(() => events({ type: "match", match }, done));
+    render(<FileContentSearch target={{ ...target, root: match.root }} />);
+    const option = await screen.findByRole("option", { name: line.path + ":3" });
+    fireEvent.click(option);
+    const tabs = useAppStore.getState().workspaceFileTabs;
+    expect(tabs).toHaveLength(2);
+    expect(tabs[0].id).toBe(other);
+    expect(tabs[0].line).toBeUndefined();
+    expect(tabs[1]).toMatchObject({ id, owner: original, path: "src/main.ts", pane: "left", pinned: true,
+      workspaceRoot: owner.browserRoot, comparisonRoot: target.root, comparisonTarget: selection,
+      isDeleted: true, showChanges: false, line: 3, column: 4, transient: false, isPreview: false });
+    fireEvent.click(option);
+    expect(useAppStore.getState().workspaceFileTabs[1].locationRequestId).not.toBe(tabs[1].locationRequestId);
+    expect(useAppStore.getState().draft).toBe("authored draft");
+  });
+
+  it("opens a new kept tab at a same-root match", async () => {
+    const sameRoot = { ...line, root: owner.browserRoot, path: owner.browserRoot + "/src/main.ts" };
+    mocks.search.mockImplementation(() => events({ type: "match", match: sameRoot }, done));
+    render(<FileContentSearch target={{ ...target, root: owner.browserRoot }} />);
+    fireEvent.click(await screen.findByRole("option", { name: sameRoot.path + ":3" }));
+    const tabs = useAppStore.getState().workspaceFileTabs;
+    expect(tabs).toHaveLength(1);
+    expect(tabs[0]).toMatchObject({ owner, path: "src/main.ts", workspaceRoot: owner.browserRoot,
+      pane: "right", transient: false, isPreview: false, line: 3, column: 4, locationRequestId: expect.any(String) });
+    expect(useAppStore.getState().draft).toBe("authored draft");
+  });
+
+  it("keeps an unrelated transient tab when a Source search goes outside its browsing root", async () => {
+    const sourceOwner = { ...owner, executionCwd: "file:///source/original", browserRoot: "file:///source/original", environmentId: "original-source" };
+    const root = "file:///outside%20%23%25";
+    const outside = { ...line, root, path: root + "/main.ts", relativePath: "main.ts" };
+    const id = useAppStore.getState().openWorkspaceFileTab(sourceOwner, "existing.ts", undefined, undefined, { transient: true });
+    const previous = useAppStore.getState().workspaceFileTabs[0];
+    mocks.search.mockImplementation(() => events({ type: "match", match: outside }, done));
+    render(<FileContentSearch target={{ owner: sourceOwner, root, initialQuery: "needle" }} />);
+    fireEvent.click(await screen.findByRole("option", { name: "/outside #%/main.ts:3" }));
+    expect(mocks.search).toHaveBeenCalledWith(sourceOwner, expect.objectContaining({ hostId: "original-source", roots: [root] }), expect.any(AbortSignal));
+    const tabs = useAppStore.getState().workspaceFileTabs;
+    expect(tabs).toHaveLength(2);
+    expect(tabs[0]).toBe(previous);
+    expect(tabs[1].id).not.toBe(id);
+    expect(tabs[1]).toMatchObject({ owner: { ...sourceOwner, browserRoot: root }, path: "main.ts", workspaceRoot: root,
+      pane: "right", transient: false, isPreview: false, line: 3, column: 4 });
   });
 
   it("disambiguates duplicate filenames and reports the native global matching-line limit", async () => {
