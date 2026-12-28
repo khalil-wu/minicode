@@ -9,8 +9,15 @@ type SidebarDrag = {
   x: number;
   width: number;
   nextWidth: number;
+  frame: number | null;
   didMove: boolean;
 };
+
+function releaseDrag(drag: SidebarDrag) {
+  if (drag.frame !== null) cancelAnimationFrame(drag.frame);
+  if (drag.captureTarget.hasPointerCapture?.(drag.pointerId)) drag.captureTarget.releasePointerCapture(drag.pointerId);
+  document.body.classList.remove("layout-dragging");
+}
 
 export function leftSidebarDualMaxWidth(
   shellWidth: number,
@@ -85,23 +92,33 @@ export function useLeftSidebarResize({ embedded = false, collapsible = true }: {
       const width = drag.width + event.clientX - drag.x;
       const effectiveMin = Math.min(minimumWidth, dualSidebarMaxWidth);
       drag.nextWidth = collapsible && width < effectiveMin / 2 ? 0 : Math.max(effectiveMin, Math.min(width, dualSidebarMaxWidth));
-      setLeftSidebarWidth(drag.nextWidth, { persist: false, preserveCollapsed: !collapsible });
     };
     const finish = () => {
       const drag = resizeRef.current;
       if (!drag) return;
       resizeRef.current = null;
       if (drag.didMove) setLeftSidebarWidth(drag.nextWidth, { preserveCollapsed: !collapsible });
-      if (drag.captureTarget.hasPointerCapture?.(drag.pointerId)) drag.captureTarget.releasePointerCapture(drag.pointerId);
-      document.body.classList.remove("layout-dragging");
+      releaseDrag(drag);
       setIsResizing(false);
     };
     const move = (event: globalThis.PointerEvent) => {
       const drag = resizeRef.current;
       if (!drag || drag.pointerId !== event.pointerId) return;
       event.preventDefault();
-      drag.didMove ||= event.clientX !== drag.x;
+      if (!drag.didMove && event.clientX === drag.x) return;
+      const first = !drag.didMove;
+      drag.didMove = true;
+      const previous = drag.nextWidth;
       update(event, drag);
+      if (previous === drag.nextWidth || drag.frame !== null) return;
+      // Show the first movement immediately. Further pointer samples before
+      // a paint only replace the pending width, never the persisted size.
+      const preview = () => {
+        drag.frame = null;
+        setLeftSidebarWidth(drag.nextWidth, { persist: false, preserveCollapsed: !collapsible });
+      };
+      if (first) preview();
+      else drag.frame = requestAnimationFrame(preview);
     };
     const up = (event: globalThis.PointerEvent) => {
       const drag = resizeRef.current;
@@ -128,23 +145,22 @@ export function useLeftSidebarResize({ embedded = false, collapsible = true }: {
     const drag = resizeRef.current;
     if (!drag) return;
     resizeRef.current = null;
-    if (drag.captureTarget.hasPointerCapture?.(drag.pointerId)) drag.captureTarget.releasePointerCapture(drag.pointerId);
-    document.body.classList.remove("layout-dragging");
+    releaseDrag(drag);
   }, []);
 
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || resizeRef.current) return;
     event.preventDefault();
     event.currentTarget.setPointerCapture?.(event.pointerId);
-    resizeRef.current = { pointerId: event.pointerId, captureTarget: event.currentTarget, x: event.clientX, width: contentTotalWidth, nextWidth: contentTotalWidth, didMove: false };
+    resizeRef.current = { pointerId: event.pointerId, captureTarget: event.currentTarget, x: event.clientX, width: contentTotalWidth, nextWidth: contentTotalWidth, didMove: false, frame: null };
     document.body.classList.add("layout-dragging");
     setIsResizing(true);
   };
   const onClick = (event: MouseEvent<HTMLDivElement>) => {
     if (event.detail !== 2) return;
     event.preventDefault();
+    if (resizeRef.current) releaseDrag(resizeRef.current);
     resizeRef.current = null;
-    document.body.classList.remove("layout-dragging");
     setIsResizing(false);
     setLeftSidebarWidth(LEFT_SIDEBAR_DEFAULT_WIDTH, { preserveCollapsed: !collapsible });
   };

@@ -167,6 +167,23 @@ describe("WorkbenchShell narrow navigation", () => {
     vi.unstubAllGlobals();
   });
 
+  it("retains the inline panel's layout during exit but hides an inactive workspace", () => {
+    useMiniCodeShell();
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+    render(<WorkbenchShell />);
+    const sidebar = screen.getByTestId("right-sidebar");
+    const wrapper = sidebar.closest<HTMLElement>("[data-side=right]")!.parentElement!;
+    act(() => useAppStore.getState().setRightPanelOpen(false));
+    expect(sidebar.dataset.visible).toBe("false");
+    expect(wrapper.style.display).toBe("contents");
+    expect(wrapper.style.pointerEvents).toBe("none");
+    act(() => useAppStore.setState({ projectsOpen: true }));
+    expect(wrapper.style.display).toBe("none");
+    act(() => useAppStore.setState({ projectsOpen: false, rightPanelOpen: true }));
+    expect(screen.getByTestId("right-sidebar")).toBe(sidebar);
+    expect(sidebar.dataset.visible).toBe("true");
+  });
+
   it("keeps native window controls live while Settings hides the mounted workspace and sidebar", () => {
     useMiniCodeShell();
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });

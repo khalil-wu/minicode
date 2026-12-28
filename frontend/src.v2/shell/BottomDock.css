@@ -3,8 +3,8 @@
 .mc-bottom-drawer {
   position: relative;
   z-index: 1;
-  flex: 0 0 var(--mc-bottom-drawer-height, 240px);
-  height: var(--mc-bottom-drawer-height, 240px);
+  flex: 0 0 auto;
+  height: var(--mc-dock-drag-height, var(--mc-bottom-drawer-height, 240px));
   width: 100%;
   min-width: 0;
   min-height: 0;
@@ -16,20 +16,22 @@
   opacity: 1;
   visibility: visible;
   transition:
-    flex-basis var(--transition-panel),
     height var(--transition-panel),
     opacity var(--transition-fast),
     visibility 0s linear;
 }
 
+.mc-bottom-drawer[data-resizing] {
+  transition: none;
+}
+
 .mc-bottom-drawer[data-open="false"] {
-  flex-basis: 0;
   height: 0;
   border-top: 0;
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transition-delay: 0s, 0s, 0s, var(--duration-panel);
+  transition-delay: 0s, 0s, var(--duration-panel);
 }
 
 .mc-bottom-drawer-resize {

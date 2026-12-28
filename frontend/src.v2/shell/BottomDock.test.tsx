@@ -94,6 +94,65 @@ describe("BottomDock", () => {
 
   afterEach(() => {
     cleanup();
+    vi.restoreAllMocks();
+  });
+
+  const resizeHandle = () => {
+    const handle = screen.getByRole("separator", { name: "调整底部工具高度" });
+    handle.setPointerCapture = vi.fn();
+    handle.hasPointerCapture = vi.fn(() => true);
+    handle.releasePointerCapture = vi.fn();
+    return handle;
+  };
+
+  it.each(["pointerup", "pointercancel", "lostpointercapture"])("previews the latest height once per frame and commits on %s", end => {
+    const { container } = render(<BottomDock />);
+    const dock = container.querySelector<HTMLElement>(".mc-bottom-drawer")!;
+    const handle = resizeHandle();
+    const write = vi.spyOn(Storage.prototype, "setItem");
+    const writes = () => write.mock.calls.filter(([key]) => key === "minicode.layout.dock-height");
+    let tick: FrameRequestCallback | undefined;
+    const request = vi.spyOn(window, "requestAnimationFrame").mockImplementation(callback => { tick = callback; return 42; });
+    const cancel = vi.spyOn(window, "cancelAnimationFrame");
+    fireEvent.pointerDown(handle, { pointerId: 8, clientY: 500 });
+    for (const clientY of [460, 430, 390]) fireEvent.pointerMove(window, { pointerId: 8, clientY });
+    fireEvent.pointerMove(window, { pointerId: 4, clientY: 0 });
+    fireEvent.pointerUp(window, { pointerId: 4, clientY: 0 });
+    expect(request).toHaveBeenCalledTimes(1);
+    act(() => tick!(16));
+    expect(dock.dataset.resizing).toBe("true");
+    expect(dock.style.getPropertyValue("--mc-dock-drag-height")).toBe("330px");
+    expect(handle.getAttribute("aria-valuenow")).toBe("330");
+    expect(useAppStore.getState().dockHeight).toBe(220);
+    fireEvent.pointerMove(window, { pointerId: 8, clientY: 365 });
+    expect(writes()).toHaveLength(0);
+    fireEvent(end === "lostpointercapture" ? handle : window, new PointerEvent(end, { pointerId: 8, clientY: 150 }));
+    const expected = end === "pointerup" ? 520 : 355;
+    expect(cancel).toHaveBeenCalledWith(42);
+    expect(handle.releasePointerCapture).toHaveBeenCalledWith(8);
+    expect(writes()).toEqual([["minicode.layout.dock-height", String(expected)]]);
+    expect(useAppStore.getState().dockHeight).toBe(expected);
+    expect(handle.getAttribute("aria-valuenow")).toBe(String(expected));
+    expect(dock.style.getPropertyValue("--mc-dock-drag-height")).toBe("");
+    expect(dock.dataset.resizing).toBeUndefined();
+  });
+
+  it("cancels a pending preview when the dock closes and ignores clicks without movement", () => {
+    const { container } = render(<BottomDock />);
+    const handle = resizeHandle();
+    const write = vi.spyOn(Storage.prototype, "setItem");
+    vi.spyOn(window, "requestAnimationFrame").mockReturnValue(0);
+    const cancel = vi.spyOn(window, "cancelAnimationFrame");
+    fireEvent.pointerDown(handle, { pointerId: 5, clientY: 450 });
+    fireEvent.pointerUp(window, { pointerId: 5, clientY: 0 });
+    fireEvent.pointerDown(handle, { pointerId: 6, clientY: 450 });
+    fireEvent.pointerMove(window, { pointerId: 6, clientY: 325 });
+    act(() => useAppStore.setState({ dockCollapsed: true }));
+    fireEvent.pointerUp(window, { pointerId: 6, clientY: 310 });
+    expect(cancel).toHaveBeenCalledWith(0);
+    expect(container.querySelector("[data-resizing]")).toBeNull();
+    expect(useAppStore.getState().dockHeight).toBe(220);
+    expect(write.mock.calls.some(([k]) => k === "minicode.layout.dock-height")).toBe(false);
   });
 
   it("shows provider prompt-cache stats in the budget tab", () => {

@@ -100,6 +100,7 @@ const NarrowSidebarDrawer = ({
   side,
   modal = true,
   open = true,
+  retainInline = false,
 }: {
   children: ReactNode;
   id: string;
@@ -108,6 +109,7 @@ const NarrowSidebarDrawer = ({
   side: "left" | "right";
   modal?: boolean;
   open?: boolean;
+  retainInline?: boolean;
 }) => {
   const { t: tr } = useI18n();
   const dialogRef = useFocusTrap(modal && open);
@@ -127,7 +129,7 @@ const NarrowSidebarDrawer = ({
         justifyContent: side === "left" ? "flex-start" : "flex-end",
         background: "var(--backdrop-subtle)",
         padding: 8,
-      } : { display: open ? "contents" : "none", pointerEvents: open ? undefined : "none" }}
+      } : { display: open || retainInline ? "contents" : "none", pointerEvents: open ? undefined : "none" }}
     >
       <div
         className={modal && open ? "mc-narrow-drawer-surface" : undefined}
@@ -465,6 +467,9 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
             </div>
             <NarrowSidebarDrawer
               id="right-panel-drawer" label={tr("右侧面板")} side="right"
+              // The inline aside owns its exit animation and inert state. A
+              // display:none ancestor would also skip the next enter transition.
+              retainInline={!compact && rightPanelAvailable && !settingsOpen}
               modal={compact && !expandedRight} open={!settingsOpen && rightPanelAvailable && (expandedRight || (!compact && rightPanelOpen) || compactPanel === "right")}
               onClose={() => setCompactPanel(null)}
             >

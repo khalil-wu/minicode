@@ -197,6 +197,7 @@ export const SidebarLeft = ({
         opacity: isOpen ? 1 : 0,
       }}
     >
+      <div className="mc-sidebar-left-viewport">
       <div className="mc-sidebar-left-inner" style={{ width: embedded ? "100%" : navigationWidth }}>
       <div className="mc-sidebar-heading">
       <span className="mc-sidebar-brand">{skillsMarketplaceOpen ? tr("sidebar.customize") : (
@@ -360,6 +361,7 @@ export const SidebarLeft = ({
         onOpenSettings={() => navigate(() => { useAppStore.getState().setSettingsTab("general"); toggleSettings(); })}
         onClose={() => setProfileMenu(null)}
       />}
+      </div>
       </div>
       {isOpen && !skillsMarketplaceOpen && modeMenu && <SidebarModeMenu menu={modeMenu} mode={appMode === "code" ? "code" : "cowork"} onClose={closeModeMenu} onRestoreFocus={() => {
         const stillOpen = embedded || useAppStore.getState().leftSidebarWidth > 0;

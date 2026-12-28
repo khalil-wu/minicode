@@ -440,7 +440,7 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   overflow: hidden;
   border: 0 !important;
   background: var(--surface-base) !important;
-  transition: width var(--transition-panel);
+  transition: width var(--transition-panel), visibility 0s linear;
 }
 
 .mc-header-right-tabs > .mc-sidebar-right-header::before {
@@ -451,9 +451,10 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   border-inline-start: 0.5px solid var(--color-border, var(--border-subtle));
 }
 
-.mc-header-right-tabs > .mc-sidebar-right-header[data-collapsed] {
+.mc-header-right-tabs > .mc-sidebar-right-header:where([data-collapsed]) {
   padding-inline: 0 !important;
   visibility: hidden;
+  transition-delay: 0s, var(--duration-panel);
 }
 .mc-header-right-tabs .mc-sidebar-right-action {
   --mc-icon-button-size: 28px;

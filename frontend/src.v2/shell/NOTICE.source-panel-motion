@@ -1,0 +1,22 @@
+Panel motion and resize handling
+
+Adapted from Codex Desktop 26.1218.51550 (48034), local ChatGPT.app,
+Contents/Resources/webview.asar, webview/assets/async/. No separate
+copyright or license declaration appears in the referenced factories.
+
+509236.9d5822ab29.js
+  e6h3.I, e6h3.m, CDmn.en and e6h3.Y define the spring, the 300 ms
+  navigation override, 500 ms panel timing and clamped layout progress.
+  rero.b separates live pointer size from the saved width at resize end.
+  mhJm.j retains a closing viewport while the animation is running.
+  The right panel render near offset 4172374 drives the aside's width and
+  contains layout and paint within its clipped content.
+
+946952.edf0b1fbea.js
+  na near offset 569722 nests the fixed-width navigation content inside
+  the animated viewport. The resizer is a sibling of the clipping layer.
+
+MiniCode uses the existing CSS timing tokens and layout store. The
+normalized curve uses motion.spring({ keyframes: [0, 1], duration: 500,
+bounce: 0.1 }) at t = 500 * i / 60 ms, clamped to [0, 1]. The last
+constant segment is represented with a single two-position stop.
