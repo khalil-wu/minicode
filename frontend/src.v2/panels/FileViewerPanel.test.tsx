@@ -904,6 +904,8 @@ it("FE-FILE-VIEWER-WRAP-PREFERENCE-SCOPE: shares and persists word wrap across f
   view.rerender(<FileViewerPanel tabId={idA} />);
   expect(view.container.querySelector(".mc-file-viewer")?.hasAttribute("data-word-wrap")).toBe(false);
 
+  // Source actions return after the document finishes loading.
+  await findFileText(`alpha ${"x".repeat(2800)}`, view.container);
   // Re-enable in A, unmount completely, and remount to verify reload persistence.
   fireEvent.click(screen.getByRole("button", { name: "文件查看选项" }));
   fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "自动换行", checked: false }));
@@ -1479,7 +1481,7 @@ it("opens and reopens ordinary HTML tabs rendered even with rich Markdown disabl
     expect(options.getAttribute("aria-expanded")).toBe("true");
     expect(screen.queryByRole("menuitemcheckbox", { name: "渲染预览" })).toBeNull();
     expect(screen.queryAllByRole("menuitemcheckbox", { name: "自动换行" })).toHaveLength(mode === "preview" ? 0 : 1);
-    expect(screen.queryAllByRole("menuitem", { name: /Git Blame/ })).toHaveLength(mode === "preview" ? 0 : 1);
+    expect(screen.queryAllByRole("menuitemcheckbox", { name: "Git 逐行追溯" })).toHaveLength(mode === "preview" ? 0 : 1);
     fireEvent.click(screen.getByRole("menuitem", { name: "复制文件内容" }));
     expect(options.getAttribute("aria-expanded")).toBe("false");
     await waitFor(() => expect(mocks.copy).toHaveBeenCalledTimes(mode === "preview" ? 1 : 2));
@@ -1537,6 +1539,30 @@ it("keeps a line reveal in HTML source mode and never renders the document in pl
   expect(screen.queryByTitle("HTML 预览")).toBeNull();
   expect(screen.queryByRole("button", { name: /查看源代码|查看预览/ })).toBeNull();
   expect(await findFileText("<p>target</p>")).toBeTruthy();
+});
+
+it("inherits active-line blame across source tabs until the viewer stores its own value", async () => {
+  const owner = { scopeId: "home:/repo", conversationId: null, executionCwd: "/repo", browserRoot: "/repo" };
+  mocks.branches.mockResolvedValue(gitBranches());
+  localStorage.setItem("git-active-line-blame-enabled", "true");
+  const api = await import("../protocol/api");
+  const requests = vi.spyOn(api, "fetchWithTimeout").mockImplementation(async () => new Response(JSON.stringify({ available: false, lines: [] })));
+  for (const file of ["one.ts", "two.ts"]) {
+    const id = useAppStore.getState().openWorkspaceFileTab(owner, file);
+    const view = render(<FileViewerPanel tabId={id} />);
+    await findFileText('saved ' + file, view.container);
+    fireEvent.click(screen.getByRole("button", { name: "文件查看选项" }));
+    const toggle = await screen.findByRole("menuitemcheckbox", { name: "Git 逐行追溯", checked: file === "one.ts" });
+    if (file === "one.ts") {
+      expect(localStorage.getItem("fileSourceGitBlame")).toBeNull();
+      fireEvent.click(toggle);
+      expect(localStorage.getItem("fileSourceGitBlame")).toBe("false");
+      expect(localStorage.getItem("git-active-line-blame-enabled")).toBe("true");
+    }
+    view.unmount();
+  }
+  const reads = requests.mock.calls.map(([url]) => new URL(String(url))).filter(url => url.pathname.endsWith("/git/blame"));
+  expect(reads.map(url => url.searchParams.get("file"))).toEqual(["one.ts"]);
 });
 
 it("FE8-07: supports sandboxed HTML preview, persisted rich-view preference, Git Blame annotations, and HexBinaryViewer reuse", async () => {
@@ -1617,9 +1643,18 @@ it("FE8-07: supports sandboxed HTML preview, persisted rich-view preference, Git
     const blameView = render(<FileViewerPanel tabId={blameTab} />);
     await findFileText("const a = 1;", blameView.container);
     fireEvent.click(screen.getByRole("button", { name: "文件查看选项" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "显示 Git Blame" }));
+    const toggle = screen.getByRole("menuitemcheckbox", { name: "Git 逐行追溯", checked: false });
+    expect(screen.getAllByRole("menuitemcheckbox").at(-1)).toBe(toggle);
+    expect(toggle.querySelector('[data-source-icon="clock-arrow-rotate-counterclockwise-light-16"]')).toBeTruthy();
+    fireEvent.click(toggle);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(localStorage.getItem("fileSourceGitBlame")).toBe("true");
     await waitFor(() => expect(fileBody(blameView.container).querySelectorAll('[data-file-blame="true"]')).toHaveLength(2));
     expect(fileBody(blameView.container).textContent).toContain("Ada · abcdef1");
+    fireEvent.click(screen.getByRole("button", { name: "文件查看选项" }));
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Git 逐行追溯", checked: true }));
+    expect(fileBody(blameView.container).querySelectorAll('[data-file-blame="true"]')).toHaveLength(0);
+    expect(localStorage.getItem("fileSourceGitBlame")).toBe("false");
     blameView.unmount();
 
     // 3. Binary file reuses HexBinaryViewer

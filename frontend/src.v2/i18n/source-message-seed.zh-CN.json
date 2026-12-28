@@ -672,6 +672,7 @@
   "review.fileSource.browser.chooseFileTreeRoot": "选择文件树根目录",
   "review.fileSource.browser.description": "从工作区目录树中选择文件",
   "review.fileSource.filesUnavailable": "文件不可用",
+  "review.fileSource.gitBlame.label": "Git 逐行追溯",
   "review.fileSource.loading": "正在加载文件…",
   "review.fileSource.options": "文件预览选项",
   "review.fileSource.richPreview.enable": "启用增强视图",

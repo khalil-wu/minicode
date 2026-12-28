@@ -5,7 +5,7 @@ import { _electron as electron, expect, test, type Dialog, type ElectronApplicat
 import { createServer } from "node:http";
 import { createServer as createPortServer } from "node:net";
 import { createRequire } from "node:module";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1328,6 +1328,15 @@ test("CONTROLLED: workspace Markdown stays usable in the narrow drawer without s
   const providerUrl = await provider.start();
   let app: ElectronApplication | undefined;
   try {
+    // A real commit makes the workspace API and rendered line provenance observable.
+    const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Preview Author", "-c", "user.email=preview@example.invalid",
+      "-c", "commit.gpgSign=false", "-c", "core.hooksPath=.git/no-hooks", ...args],
+      { cwd: workspace, env: { ...gitEnv, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: path.join(testRoot, "empty-gitconfig") }, encoding: "utf8" }).trim();
+    git("init", "-q", "-b", "main");
+    git("add", "--", "controlled-workspace.md");
+    git("commit", "-qm", "Add preview document");
+    const revision = git("rev-parse", "HEAD");
     app = await launch(profile, providerUrl, true);
     const page = await app.firstWindow();
     await app.evaluate(({ BrowserWindow }) => {
@@ -1384,6 +1393,8 @@ test("CONTROLLED: workspace Markdown stays usable in the narrow drawer without s
     const wrapToggle = page.getByRole("menuitemcheckbox", { name: "自动换行", exact: true });
     await expect(previewToggle).toBeChecked();
     await expect(wrapToggle).toHaveCount(0);
+    const blameToggle = page.getByRole("menuitemcheckbox", { name: "Git 逐行追溯", exact: true });
+    await expect(blameToggle).toHaveCount(0);
     await expect(optionsButton.locator('[data-source-icon="sliders-light-16"]')).toBeVisible();
     const control = await optionsButton.boundingBox();
     expect(control!.width).toBeCloseTo(32, 1);
@@ -1507,6 +1518,28 @@ test("CONTROLLED: workspace Markdown stays usable in the narrow drawer without s
     await wrapToggle.click();
     await optionsButton.click();
     await expect(wrapToggle).toHaveAttribute("aria-checked", String(wrapped));
+    await expect(blameToggle).toHaveAttribute("aria-checked", "false");
+    const [response] = await Promise.all([
+      page.waitForResponse(res => new URL(res.url()).pathname === "/api/workspace/git/blame"),
+      blameToggle.click(),
+    ]);
+    await expect(optionsButton).toHaveAttribute("aria-expanded", "false");
+    expect(response.status()).toBe(200);
+    expect(new URL(response.url()).searchParams.get("file")).toBe("controlled-workspace.md");
+    const payload = await response.json();
+    expect(payload.available).toBe(true);
+    expect(payload.lines[0]).toMatchObject({ line: 1, author: "Preview Author", sha: revision, uncommitted: false });
+    const annotations = viewer.locator('[data-file-blame="true"]');
+    await expect(annotations.first()).toContainText("Preview Author · " + revision.slice(0, 7));
+    await optionsButton.click();
+    await expect(blameToggle).toBeChecked();
+    await capture(app, page, "workspace-markdown-narrow/source-options");
+    observations.push({ phase: "file-blame", status: response.status(), file: "controlled-workspace.md",
+      revision, lines: payload.lines.length, label: await annotations.first().textContent() });
+    await blameToggle.click();
+    await expect(annotations).toHaveCount(0);
+    await optionsButton.click();
+    await expect(blameToggle).toHaveAttribute("aria-checked", "false");
     await previewToggle.click();
     await expect(viewer.getByRole("heading", { name: heading, exact: true })).toBeVisible();
     await viewer.getByRole("button", { name: "显示文件", exact: true }).click();
