@@ -1908,7 +1908,7 @@ def _validate_content_parts_image_urls(parts: Any, *, reject_audio_file: bool = 
             url = _extract_image_url_from_mapping(part)
             if url is not None and is_remote_http_image_url(url):
                 raise ValueError(
-                    "Remote image URLs are not supported in response items; use a data URL instead"
+                    "remote image URLs are not supported; use an inline data URL instead"
                 )
         if reject_audio_file and ptype == "input_audio":
             audio = part.get("audio")

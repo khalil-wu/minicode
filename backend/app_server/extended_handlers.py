@@ -832,7 +832,8 @@ class AppServerExtendedHandlersMixin:
         queue = self._queued_messages.get(tid, [])
         target = next((item for item in queue if item.get("id") == qid), None)
         if target is None:
-            raise JsonRpcError(INVALID_PARAMS, f"Queued submission not found: {qid}")
+            # codex-rs thread_queue_processor.rs:150-154.
+            raise JsonRpcError(INVALID_REQUEST, f"queued submission not found: {qid}")
         target["input"] = parts
         target["text"] = text_val
         if isinstance(metadata, Mapping) and len(metadata) > 0:
@@ -880,7 +881,10 @@ class AppServerExtendedHandlersMixin:
         return {"threadId": tid, "queuedSubmissionId": reordered[0]["id"] if reordered else None}
 
     async def handle_thread_queue_start(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
-        """Pop the specified (or head) queued submission and start a turn immediately."""
+        """Pop the specified (or head) queued submission and start a turn if idle."""
+        from backend.agent.conversation_query_guard import conversation_query_guards
+        from backend.app_server.service import _THREAD_COORDINATOR
+
         tid = await self._require_existing_thread(params, persisted_for="queued submissions")
         queue_record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
         if queue_record is not None:
@@ -889,7 +893,8 @@ class AppServerExtendedHandlersMixin:
         await self._merge_shared_durable_queue_for_thread_async(tid)
         queue = self._queued_messages.get(tid, [])
         if not queue:
-            raise JsonRpcError(INVALID_PARAMS, "Queue is empty")
+            # codex-rs ext/queue/src/service.rs:413-418 -> queue_error invalid_request.
+            raise JsonRpcError(INVALID_REQUEST, "queue is empty")
         raw_qid = params.get("queuedSubmissionId")
         if raw_qid is None:
             idx = 0
@@ -897,7 +902,18 @@ class AppServerExtendedHandlersMixin:
             qid = _non_empty_str(raw_qid, "queuedSubmissionId")
             idx = next((i for i, item in enumerate(queue) if item.get("id") == qid), -1)
             if idx < 0:
-                raise JsonRpcError(INVALID_PARAMS, f"Queued submission not found: {qid}")
+                raise JsonRpcError(INVALID_REQUEST, f"queued submission not found: {qid}")
+        # codex-rs thread_queue_processor.rs:212-227: reject draining/non-idle threads
+        # before popping so start_or_steer_turn inside handle_turn_start cannot steer
+        # an active turn and drop the queued submission.
+        self._ensure_not_draining()
+        store_id = self._store_id()
+        if (
+            self._active_turn_for_thread(tid) is not None
+            or _THREAD_COORDINATOR.closing_operation(store_id, tid) is not None
+            or conversation_query_guards().active_claim(tid) is not None
+        ):
+            raise JsonRpcError(INVALID_REQUEST, "thread already has an active or pending turn")
         removed = queue.pop(idx)
         if not queue:
             self._queued_messages.pop(tid, None)

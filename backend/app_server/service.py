@@ -9698,6 +9698,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
         }
 
     async def handle_thread_goal_get(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
+        # codex-rs thread_goal_processor.rs:258-260: Feature::Goals check runs
+        # before thread_id parsing and state_db/persistence lookup.
+        default_workspace = Path(self.default_workspace)
+        default_cfg = await to_thread_cancel_safe(load_config, cwd=default_workspace, resolve_credentials=False)
+        if not default_cfg.feature_flags.enabled("goals"):
+            raise JsonRpcError(INVALID_REQUEST, "goals feature is disabled")
         tid = str(params.get("threadId") or "").strip()
         if not tid:
             raise JsonRpcError(INVALID_PARAMS, "threadId is required")
@@ -9705,6 +9711,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if record is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
         self._require_thread_persistence(tid, "goals")
+        workspace = Path(record.execution_cwd or record.workspace_root or self.default_workspace)
+        if workspace.resolve() != default_workspace.resolve():
+            cfg = await to_thread_cancel_safe(load_config, cwd=workspace, resolve_credentials=False)
+            if not cfg.feature_flags.enabled("goals"):
+                raise JsonRpcError(INVALID_REQUEST, "goals feature is disabled")
         return {"goal": self._serialize_thread_goal(getattr(record, "goal", None), thread_id=tid)}
 
     def _active_turn_for_thread(self, tid: str) -> ActiveTurn | None:
@@ -9982,6 +9993,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
         return {"goal": serialized}
 
     async def handle_thread_goal_clear(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
+        # codex-rs thread_goal_processor.rs:280-282: Feature::Goals check runs
+        # before thread_id parsing, state_db/persistence lookup, and archived check.
+        default_workspace = Path(self.default_workspace)
+        default_cfg = await to_thread_cancel_safe(load_config, cwd=default_workspace, resolve_credentials=False)
+        if not default_cfg.feature_flags.enabled("goals"):
+            raise JsonRpcError(INVALID_REQUEST, "goals feature is disabled")
         tid = str(params.get("threadId") or "").strip()
         if not tid:
             raise JsonRpcError(INVALID_PARAMS, "threadId is required")
@@ -9996,6 +10013,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 INVALID_REQUEST,
                 "Archived conversations cannot update or resume goals; unarchive the conversation first.",
             )
+        workspace = Path(record.execution_cwd or record.workspace_root or self.default_workspace)
+        if workspace.resolve() != default_workspace.resolve():
+            cfg = await to_thread_cancel_safe(load_config, cwd=workspace, resolve_credentials=False)
+            if not cfg.feature_flags.enabled("goals"):
+                raise JsonRpcError(INVALID_REQUEST, "goals feature is disabled")
         previous_goal = dict(getattr(record, "goal", None) or {})
         had_goal = self._serialize_thread_goal(previous_goal, thread_id=tid) is not None
         if not had_goal:
@@ -11789,7 +11811,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
             if msg == "toolOutput.name must be a non-empty string":
                 raise JsonRpcError(INVALID_REQUEST, "`toolOutput.name` must not be empty") from exc
             if (
-                "Remote image URLs" in msg
+                "remote image urls" in msg.lower()
                 or "cannot both be set" in msg
                 or "cannot be combined with nonempty `input`" in msg
             ):
@@ -12006,7 +12028,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 normalize_collaboration_mode(params["collaborationMode"])
         except ValueError as exc:
             msg = str(exc)
-            if "Remote image URLs" in msg:
+            if "remote image urls" in msg.lower():
                 raise JsonRpcError(INVALID_REQUEST, msg) from exc
             raise JsonRpcError(INVALID_PARAMS, msg) from exc
         if not steer_text.strip() and not steer_attachments and not steer_skills:

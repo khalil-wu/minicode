@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from backend.app_server.protocol import INVALID_PARAMS, JsonRpcSession
+from backend.app_server.protocol import INVALID_PARAMS, INVALID_REQUEST, JsonRpcSession
 from backend.app_server.service import AppServerService
 from backend.conversations.repository import ConversationRepository
 from backend.llm.base import LLMAdapter, StreamEvent, StreamEventType, ToolCallEvent, UsageInfo
@@ -416,6 +416,11 @@ async def test_goal_ordinary_turn_accounting_budget_and_isolation(
         await rpc.rpc("turn/start", {"threadId": tid_unbounded, "input": [{"type": "text", "text": "No charge"}]})
         await rpc.wait_for_notification("turn/completed", after_index=before)
         assert rpc.notifications("thread/goal/updated", after_index=before) == []
+        # codex-rs thread_goal_processor.rs:258-260: thread/goal/get rejects while goals feature is disabled.
+        disabled_get = await rpc.rpc_raw("thread/goal/get", {"threadId": tid_unbounded})
+        assert disabled_get["error"]["code"] == INVALID_REQUEST
+        assert disabled_get["error"]["message"] == "goals feature is disabled"
+        monkeypatch.setenv("MINICODE_FEATURE_GOALS", "true")
         assert (await rpc.rpc("thread/goal/get", {"threadId": tid_unbounded}))["goal"]["tokensUsed"] == 360
     finally:
         await rpc.close()
