@@ -1,10 +1,12 @@
-/* Codex Desktop 40556, Y3Vu.DW / Pyoj.button and controlSurface. See NOTICE.source-file-view-mode. */
+/* Codex Desktop 48034, J69L.D / fsTz, c1686baad7bb.css and 900f986371e1.css. */
+.mc-file-view-mode,
+.mc-file-view-mode-group {
+  --viewer-control-bg: var(--color-background-viewer-control, light-dark(
+    var(--codex-surface-elevated, var(--codex-background-control)), var(--codex-surface-elevated-secondary)
+  ));
+}
 .mc-file-view-mode,
 .mc-file-view-mode-group button {
-  --viewer-control-bg: var(--color-background-viewer-control, light-dark(
-    color-mix(in oklab, var(--codex-background-control), oklab(from var(--wallpaper-average-color, var(--codex-background-control)) none a b / none) 1.25%),
-    color-mix(in oklab, var(--codex-surface-elevated-secondary), oklab(from var(--wallpaper-average-color, var(--codex-surface-elevated-secondary)) none a b / none) 2%)
-  ));
   -webkit-app-region: no-drag;
   position: relative;
   isolation: isolate;
@@ -86,8 +88,6 @@
   color: var(--text-primary);
 }
 .mc-file-view-mode-group::before {
-  /* a22ebfba2edf.css --color-background-viewer-control + 900f986371e1.css .group-lJOwIE:before. */
-  --viewer-control-bg: var(--color-background-viewer-control, light-dark(var(--codex-background-control), var(--codex-surface-elevated-secondary)));
   content: "";
   position: absolute;
   inset: 0;
