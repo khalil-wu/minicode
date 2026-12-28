@@ -50,7 +50,7 @@ logger = logging.getLogger(__name__)
 
 from backend.agent.conversation_query_guard import conversation_query_guards
 from backend.app_server.thread_rollout import (
-    SpawnedThreadView, is_subagent_id, read_spawned_thread,
+    SpawnedThreadView, is_subagent_id, read_spawned_thread, spawned_thread_id_from_path,
     record_session_metadata, resolve_thread_id_by_rollout_path, rollout_path,
     session_source, session_source_kind, thread_responses_metadata,
     thread_source_label, thread_turn_responses_metadata,
@@ -5619,7 +5619,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
     ) -> None:
         """Run Codex-aligned SessionEnd hooks (1s default / 3s cap) once per thread lifecycle."""
         clean_tid = str(tid or "").strip()
-        if not clean_tid or clean_tid in self._session_end_fired:
+        # A child subscription does not own the worker's hooks or lifetime.
+        if not clean_tid or clean_tid in self._session_end_fired or is_subagent_id(clean_tid):
             return
         self._session_end_fired.add(clean_tid)
         try:
@@ -7275,7 +7276,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
         # notifications carry the user's selected tier, even if unsupported.
         if owner.last_thread_settings is None:
             owner.last_thread_settings = settings
-            if (not callable(self.llm_factory) and cfg.llm.wire_api == "responses"
+            if (not isinstance(record, SpawnedThreadView)
+                    and not callable(self.llm_factory) and cfg.llm.wire_api == "responses"
                     and cfg.llm.responses_websocket and settings["model"]
                     and settings["modelProvider"] == cfg.llm.provider
                     and not self._active_turn_ids_for(record.id)):
@@ -7707,7 +7709,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
         is_loaded: bool,
     ) -> None:
         """Enforce codex-rs S3 checks (thread_processor.rs:4748-4756, 5095-5126)."""
-        active_path = rollout_path(self._store_id(), tid)
+        active_path = (summary_or_record.journal_path if isinstance(summary_or_record, SpawnedThreadView)
+                       else rollout_path(self._store_id(), tid))
         if is_loaded:
             if bool(getattr(summary_or_record, "archived", False)):
                 raise JsonRpcError(
@@ -7744,6 +7747,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 if not isinstance(raw_path, str):
                     raise JsonRpcError(INVALID_PARAMS, "path must be a non-empty string")
                 requested_path = raw_path.strip() or None
+                # thread_processor.rs:5066–5092 reads a stored rollout by path
+                # even if the caller supplied a placeholder wire UUID.
+                if requested_path and tid not in self._loaded_threads:
+                    tid = spawned_thread_id_from_path(requested_path) or tid
             if not tid:
                 if requested_path:
                     # codex-rs thread_processor.rs:4092-4094, 5066-5092 allows empty threadId with valid path.
@@ -7781,6 +7788,23 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 record, cfg, instruction_sources = await self._create_thread_session(
                     params, supplied_history=_decode_resume_history_items(raw_history),
                 )
+            elif is_subagent_id(tid):
+                # thread_processor.rs:4140–4179. Only the parent can start its
+                # worker. Rejoin its existing journal, retaining paging alone.
+                record = await to_thread_cancel_safe(read_spawned_thread, self.repository, tid, include_turns=True)
+                if record is None:
+                    raise JsonRpcError(INVALID_REQUEST, f"thread not loaded: {tid}")
+                self._validate_resume_source(tid, record, requested_path, is_loaded=tid in self._loaded_threads)
+                parent_id = record.parent_conversation_id
+                if tid not in self._loaded_threads and (
+                    parent_id not in self._loaded_threads or _THREAD_COORDINATOR.closing_operation(store_id, parent_id)
+                ):
+                    raise JsonRpcError(INVALID_REQUEST, (
+                        "cannot resume an unloaded multi-agent v2 sub-agent through its parent; "
+                        "resume the parent first, or use thread/read to inspect it"
+                    ))
+                cfg = await to_thread_cancel_safe(load_config, cwd=Path(record.workspace_root), resolve_credentials=False)
+                instruction_sources = []
             else:
                 resume_summary = await to_thread_cancel_safe(self.repository.get_conversation_summary, tid)
                 if resume_summary is not None and not getattr(resume_summary, "ephemeral", False):
@@ -7793,6 +7817,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 await self._recover_thread_journal(tid)
                 record, cfg, instruction_sources = await self._load_thread_for_resume(tid, params)
             cold = record.id not in self._loaded_threads
+            child_view = isinstance(record, SpawnedThreadView)
             if cold:
                 owner = self.thread_runtime(self._store_id(), record.id)
                 owner.history_initialization = (
@@ -7800,7 +7825,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 )
                 restored_mav = resolve_history_multi_agent_version(
                     record.context_snapshot,
-                    override=source_multi_agent_version_override(cfg) or self._requested_multi_agent_version(params),
+                    override=None if child_view else (
+                        source_multi_agent_version_override(cfg) or self._requested_multi_agent_version(params)
+                    ),
                     inherited=self._resolve_thread_multi_agent_version(record.id, owner),
                 )
                 self._set_thread_multi_agent_version(record.id, restored_mav, owner=owner)
@@ -7814,9 +7841,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
             await self._notify_full_history(session)
         if cold:
             await self._notify_thread_status_changed(record.id, {"type": "idle"}, trigger_session=session)
-        record = await self._reconcile_thread_command_executions(record) or record
+        if not child_view:
+            record = await self._reconcile_thread_command_executions(record) or record
         recovered_turn_payload: dict[str, Any] | None = None
-        if params.get("recoverTurn") is True and not self._active_turn_ids_for(record.id):
+        if not child_view and params.get("recoverTurn") is True and not self._active_turn_ids_for(record.id):
             recovery_result = await self.recover_turn(record.id, session=session)
             if recovery_result.get("status") == "started":
                 recovered_turn_payload = copy.deepcopy(recovery_result.get("turn"))
@@ -11001,7 +11029,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         from .thread_items import is_local_thread, required_string
 
         tid = required_string(params, "threadId")
-        if not is_local_thread(tid):
+        if not is_subagent_id(tid) and not is_local_thread(tid):
             return {"status": "notLoaded"}
         async with self._thread_persistence_lock(tid):
             subscribed = session in self._thread_subscribers.get(tid, ())
@@ -11020,7 +11048,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         start = 0
         if ids and cursor is not None:
             try:
-                if not is_local_thread(cursor):
+                if not is_subagent_id(cursor) and not is_local_thread(cursor):
                     cursor = str(uuid.UUID(cursor))
             except (JsonRpcError, ValueError) as exc:
                 raise JsonRpcError(INVALID_REQUEST, f"invalid cursor: {cursor}") from exc
@@ -11032,12 +11060,16 @@ class AppServerService(AppServerExtendedHandlersMixin):
     async def _submit_thread_compact_start(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         """Codex thread_compact_start_inner acknowledges Op::Compact before the model responds."""
         self._ensure_not_draining()
-        tid = _ensure_valid_relation_thread_id_format(str(params.get("threadId") or "").strip(), label="thread id")
+        tid = str(params.get("threadId") or "").strip()
+        if not is_subagent_id(tid):
+            _ensure_valid_relation_thread_id_format(tid, label="thread id")
         # A valid wire UUID may still be unknown to the local store.
         from backend.conversations.models import CONVERSATION_ID_PATTERN
 
         record = (await to_thread_cancel_safe(self.repository.get_conversation_summary, tid)
                   if CONVERSATION_ID_PATTERN.fullmatch(tid) else None)
+        if is_subagent_id(tid) and tid in self._loaded_threads:
+            record = await to_thread_cancel_safe(read_spawned_thread, self.repository, tid, include_turns=False)
         if record is None or getattr(record, "archived", False):
             raise JsonRpcError(INVALID_REQUEST, f"thread not found: {tid}")
         if _THREAD_COORDINATOR.closing_operation(self._store_id(), tid) is not None:
@@ -11345,6 +11377,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 if CONVERSATION_ID_PATTERN.fullmatch(tid)
                 else None
             )
+            if is_subagent_id(tid) and tid in self._loaded_threads:
+                record = await to_thread_cancel_safe(read_spawned_thread, self.repository, tid, include_turns=False)
             if record is None or getattr(record, "archived", False):
                 # Align with _submit_thread_compact_start and codex-rs load_thread
                 # (thread_processor.rs:1109-1112).
@@ -11689,7 +11723,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
         closing = _THREAD_COORDINATOR.closing_operation(store_id, tid)
         if closing is not None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread is closing ({closing}): {tid}")
-        record = await to_thread_cancel_safe(self.repository.get_conversation, tid) if is_local_thread(tid) else None
+        if is_subagent_id(tid):
+            record = await to_thread_cancel_safe(read_spawned_thread, self.repository, tid, include_turns=False)
+        else:
+            record = await to_thread_cancel_safe(self.repository.get_conversation, tid) if is_local_thread(tid) else None
         if record is None or (tid not in self._loaded_threads and (record.ephemeral or session in self._sessions)):
             raise JsonRpcError(INVALID_REQUEST, f"thread not found: {tid}")
         if getattr(record, "archived", False):

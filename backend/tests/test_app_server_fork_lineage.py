@@ -455,9 +455,8 @@ async def test_revert_first_turn_keeps_model_selected_agent_tools(tmp_path, monk
     assert "Original question" not in json.dumps(endpoint.requests[-1].body["input"])
 
 
-@pytest.mark.asyncio
-async def test_read_real_v2_child_after_restart_without_loading_owner(tmp_path, monkeypatch):
-    """Codex 37103d7f multi_agent_v2_developer_instructions.rs:534–858."""
+@asynccontextmanager
+async def _completed_v2_child(tmp_path, monkeypatch):
     from backend.agent import runtime as agents
     from backend.tests.test_app_server_dynamic_rpc import _provider_tool_item
 
@@ -466,16 +465,25 @@ async def test_read_real_v2_child_after_restart_without_loading_owner(tmp_path, 
     workspace.mkdir()
     monkeypatch.setattr(agents, "_DEFAULT_RUNTIME", None)
     delegation = "Private task for the child only."
+    followup = "Continue the worker."
 
     async def respond(request, _, writer):
         if request.index == 1:
             frames = _provider_tool_item(1, {
                 "type": "function_call", "id": "spawn", "call_id": "call_spawn", "status": "completed",
                 "namespace": "collaboration", "name": "spawn_agent",
-                "arguments": json.dumps({"task_name": "worker", "message": delegation, "fork_turns": "none"}),
+                "arguments": json.dumps({"task_name": "worker", "message": delegation, "fork_turns": "none",
+                                         "reasoning_effort": "low"}),
+            })
+        elif followup in json.dumps(request.body["input"]) and "call_continue" not in json.dumps(request.body["input"]):
+            frames = _provider_tool_item(request.index, {
+                "type": "function_call", "id": "continue", "call_id": "call_continue", "status": "completed",
+                "namespace": "collaboration", "name": "followup_task",
+                "arguments": json.dumps({"target": "worker", "message": "Private continuation."}),
             })
         else:
-            frames = _responses([(f"answer-{request.index}", "final_answer", "Task finished.")])
+            reply = "Continuation finished." if "Private continuation." in json.dumps(request.body["input"]) else "Task finished."
+            frames = _responses([(f"answer-{request.index}", "final_answer", reply)])
         await send_sse(writer, frames)
 
     async with http_endpoint(respond) as endpoint:
@@ -488,6 +496,7 @@ async def test_read_real_v2_child_after_restart_without_loading_owner(tmp_path, 
             async with _server(tmp_path, service=server) as rpc:
                 parent = (await rpc.rpc(2, "thread/start", {
                     "cwd": str(workspace), "modelProvider": "phase_fixture", "historyMode": "legacy",
+                    "sandbox": "read-only", "approvalPolicy": "never",
                 }))["thread"]["id"]
                 await _turn(rpc, 3, parent, "Delegate one task.")
                 runtime = agents.default_runtime_if_initialized()
@@ -501,6 +510,21 @@ async def test_read_real_v2_child_after_restart_without_loading_owner(tmp_path, 
                 await runtime.aclose(release_lease=True)
         assert agents.default_runtime_if_initialized() is None
         path = agents.SWARM_DIR.parent / "sidechains" / tid / "events.jsonl"
+        try:
+            yield parent, child, path, endpoint, delegation, followup
+        finally:
+            if runtime := agents.default_runtime_if_initialized():
+                await runtime.aclose(release_lease=True)
+
+
+@pytest.mark.asyncio
+async def test_read_real_v2_child_after_restart_without_loading_owner(tmp_path, monkeypatch):
+    """Codex 37103d7f multi_agent_v2_developer_instructions.rs:534–858."""
+    from backend.agent import runtime as agents
+
+    async with _completed_v2_child(tmp_path, monkeypatch) as (parent, child, path, _, delegation, _):
+        tid = child.subagent_id
+        workspace, store = tmp_path / "workspace", tmp_path / "store"
         before = path.read_bytes()
         async with _server(tmp_path) as rpc:
             response = await rpc.rpc(4, "thread/read", {"threadId": tid, "includeTurns": True})
@@ -550,6 +574,66 @@ async def test_read_real_v2_child_after_restart_without_loading_owner(tmp_path, 
                 assert not list(path.parent.glob("*.incomplete-*"))
             finally:
                 original.replace(path)
+
+
+@pytest.mark.asyncio
+async def test_resume_real_v2_child_through_parent_then_follow_up(tmp_path, monkeypatch):
+    """Codex 37103d7f multi_agent_v2_developer_instructions.rs:692–929."""
+    from backend.agent import runtime as agents
+
+    async with _completed_v2_child(tmp_path, monkeypatch) as (parent, child, path, endpoint, _, followup):
+        tid = child.subagent_id
+        workspace, store = tmp_path / "workspace", tmp_path / "store"
+        before = path.read_bytes()
+        requests_before = len(endpoint.requests)
+        ignore = {"sandbox": "danger-full-access", "approvalPolicy": "on-request", "multiAgentVersion": "v1",
+                  "developerInstructions": "Do not use these instructions.", "modelProvider": "another_provider",
+                  "model": "unavailable", "reasoningEffort": "high", "cwd": str(tmp_path), "recoverTurn": True,
+                  "excludeTurns": True, "initialTurnsPage": {"limit": 1}}
+        server = AppServerService(repository=ConversationRepository(store), default_workspace=workspace)
+        async with _server(tmp_path, service=server) as rpc:
+            by_path = {"threadId": "00000000-0000-0000-0000-000000000000", "path": str(path)}
+            for request, lookup in enumerate(({"threadId": tid}, by_path, {"threadId": "", "path": str(path)}), 10):
+                reply = await rpc.rpc_raw(request, "thread/resume", {**lookup, **ignore})
+                assert reply["error"] == {"code": INVALID_REQUEST, "message": (
+                    "cannot resume an unloaded multi-agent v2 sub-agent through its parent; "
+                    "resume the parent first, or use thread/read to inspect it"
+                )}
+            assert not (await rpc.rpc(13, "thread/loaded/list", {}))["data"]
+            await rpc.rpc(14, "thread/resume", {"threadId": parent, "excludeTurns": True})
+            assert (await rpc.rpc(15, "thread/loaded/list", {}))["data"] == [parent]
+            stale = await rpc.rpc_raw(24, "thread/resume", {"threadId": tid, "path": str(path.with_suffix(".old"))})
+            assert stale["error"]["code"] == INVALID_REQUEST and "stale path" in stale["error"]["message"]
+            resumed = await rpc.rpc(16, "thread/resume", {**by_path, **ignore})
+            thread = resumed["thread"]
+            assert thread["id"] == tid and thread["parentThreadId"] == parent and thread["path"] == str(path)
+            assert thread["status"] == {"type": "idle"} and thread["canAcceptDirectInput"] is False
+            assert thread["turns"] == [] and len(resumed["initialTurnsPage"]["data"]) == 1
+            assert resumed["modelProvider"] == "phase_fixture" and resumed["model"] == "gpt-5.6-terra"
+            assert resumed["reasoningEffort"] == "low" and resumed["cwd"] == str(workspace)
+            assert resumed["approvalPolicy"] == "never" and resumed["sandbox"]["type"] == "readOnly"
+            assert (await rpc.rpc(17, "thread/unsubscribe", {"threadId": tid}))["status"] == "unsubscribed"
+            assert tid in (await rpc.rpc(18, "thread/loaded/list", {}))["data"]
+            assert (await rpc.rpc(25, "thread/loaded/list", {"cursor": tid}))["data"] == []
+            assert await rpc.rpc(19, "thread/resume", {"threadId": tid, **ignore}) == resumed
+            for request, method in enumerate(("turn/start", "thread/compact/start"), 20):
+                params = {"threadId": tid}
+                if method == "turn/start":
+                    params["input"] = [{"type": "text", "text": "Forbidden direct child input"}]
+                reply = await rpc.rpc_raw(request, method, params)
+                assert reply["error"] == {"code": INVALID_REQUEST, "message": (
+                    "direct app-server input is not allowed for multi-agent v2 sub-agents"
+                )}
+            assert path.read_bytes() == before and len(endpoint.requests) == requests_before
+            assert agents.default_runtime_if_initialized() is None
+            await _turn(rpc, 22, parent, followup)
+            runtime = agents.default_runtime_if_initialized()
+            await runtime.wait_for_subagent_execution(tid)
+            record = (await rpc.rpc(23, "thread/read", {"threadId": tid, "includeTurns": True}))["thread"]
+            assert record["status"] == {"type": "idle"} and record["canAcceptDirectInput"] is False
+            assert [turn["items"][0]["text"] for turn in record["turns"]] == ["Task finished.", "Continuation finished."]
+            assert "Private continuation." not in json.dumps(record)
+            assert ignore["developerInstructions"] not in json.dumps([req.body for req in endpoint.requests])
 
 
 @pytest.mark.asyncio
