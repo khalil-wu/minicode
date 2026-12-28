@@ -135,7 +135,8 @@ html #root .mc-native-vscode-frame[data-source-chrome="integrated"] .mc-native-v
 }
 .mc-native-vscode-frame[data-source-chrome="integrated"] .mc-native-vscode-chat-sash {
   position: absolute;
-  inset-block: calc(var(--source-titlebar-height) + var(--source-chat-top, 0px)) var(--source-chat-bottom, 0px);
+  inset-block: calc(var(--source-titlebar-height) + var(--source-chat-top, 0px))
+    calc(var(--source-chat-bottom, 0px) - var(--source-chat-outer, 0px));
   inset-inline-end: var(--source-chat-width);
   z-index: 1;
   transform: translateX(2px);
@@ -187,7 +188,19 @@ html #root .mc-native-vscode-frame[data-source-chrome="integrated"] .mc-native-v
   top: var(--source-layout-sash-y);
   width: 4px;
   height: var(--source-layout-sash-height);
-  transform: translateX(calc(var(--source-chat-gap, 0px) / 2));
+  transform: none;
+}
+
+/* VS Code floatingPanels.css (MIT). The grid's full height remains draggable.
+ * Only the highlight stops at the card edge, above the bottom gutter. */
+.mc-native-vscode-frame[data-source-floating-chat] .mc-native-vscode-split[data-native-split-layout] > .mc-native-vscode-chat-sash {
+  /* Composite the grip separately to match SplitView's rounded ends at fractional zoom. */
+  transform: translate3d(calc(var(--source-chat-gap) / 2), 0, 0);
+}
+.mc-native-vscode-frame[data-source-floating-chat] .mc-native-vscode-chat-sash .monaco-sash.vertical::before {
+  top: 0;
+  bottom: var(--source-chat-outer);
+  height: auto;
 }
 
 /* Current live VS Code registry roles, projected only into this Code frame and
