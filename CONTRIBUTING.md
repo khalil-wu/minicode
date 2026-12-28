@@ -87,3 +87,30 @@ python -m pytest "@.github/windows-harness.txt" --collect-only -q
 - `git cherry desktop-updates <分支名>` 可辅助判断补丁是否等价。合并或删除前，还需确认实际功能和独有数据。
 - 本地已归档的任务分支可用 `git for-each-ref --format='%(refname:strip=3) %(objectname:short)' refs/archive/merged/` 查看。要恢复一个分支，用 `git branch codex/<任务名> refs/archive/merged/codex/<任务名>`，将两处占位符替换成同一个任务名。原归档继续保留。
 - 普通推送不会包含本地归档。私有备份将 `refs/archive/merged/*` 保存为 `refs/tags/archive/merged/*`。恢复时用 `refs/tags/archive/merged/*:refs/archive/merged/*` 还原原名。不要把备份标签推到发布仓库。检查远端时可用 `git ls-remote origin refs/heads/desktop-updates` 核对远端实际提交号。
+
+### 私有增量备份
+
+在 macOS 上，先用已登录的 GitHub CLI 核实自己的 `minicode-backup` 仓库名和数字 ID。仓库须已完成首次备份、仅所有者可访问、关闭 Actions，默认分支为 `desktop-updates`。以下命令从 D 盘主仓库的共享 Git 数据读取所有工作树的分支。将 `OWNER` 和 `REPO_ID` 替换为已核对的值。
+
+```sh
+/usr/bin/python3 -I -B scripts/backup_git.py --owner OWNER --repository-id REPO_ID
+```
+
+默认只预览。检查 `updates` 并确认已获推送授权后，在同一条命令末尾加 `--apply`。脚本会重新检查新增对象、分支和目标权限，再一次性推送并回读远端逐项比对。只允许新增引用和快进分支。分叉、标签冲突、可疑凭据或过大文件会中止操作。`remote_only` 中的远端历史会保留。若 `changed_during_run` 为真，先重新预览本地新增的提交。
+
+范围包括本地分支、`codex/` 已合并归档和版本标签。未提交文件、stash、救援标签、子模块源码及本地配置需另行保管。远端引用一致只说明指向相同提交，恢复演练还要检查实际对象。
+
+恢复时，先进入 D 盘独立运行目录中新建的空目录，确认当前目录不在任何 Git 工作树内。初始化时使用临时分支名，避免覆盖当前分支。
+
+```sh
+git init -b restore-check
+git fetch --atomic --no-tags --no-recurse-submodules https://github.com/OWNER/minicode-backup.git \
+  'refs/heads/*:refs/heads/*' 'refs/tags/v*:refs/tags/v*' \
+  'refs/tags/archive/merged/*:refs/archive/merged/*'
+git fsck --full
+git switch desktop-updates
+git status --short --branch
+/usr/bin/python3 -I -B scripts/check-repository.py
+```
+
+核对分支、归档和版本标签的完整对象 ID，确认需要的提交和文件都已取回。演练完成后，按项目约定清理演练副本。
