@@ -699,7 +699,11 @@ test.describe("MiniCode New Cell UI & Interactive Flow E2E Tests", () => {
       return stats.left - path.right;
     });
     expect(gap).toBeLessThan(24);
-    await editRows.first().getByRole("button", { name: "展开活动详情" }).click();
+    const expandEdit = editRows.first().getByRole("button", { name: "展开 src/chart.ts 的修改", exact: true });
+    await expect(expandEdit).toHaveAttribute("aria-expanded", "false");
+    await expandEdit.click();
+    await expect(editRows.first().getByRole("button", { name: "收起 src/chart.ts 的修改", exact: true })).toHaveAttribute("aria-expanded", "true");
+    await expect(editRows.last().getByRole("button", { name: "展开 src/chart.ts 的修改", exact: true })).toHaveAttribute("aria-expanded", "false");
     await expect(editRows.first().locator(".inline-diff")).toBeVisible();
     const patchHeader = editRows.first().locator(".activity-cell-change-card-header");
     await expect(patchHeader.getByRole("button", { name: "复制", exact: true })).toBeVisible();
@@ -787,25 +791,36 @@ test.describe("MiniCode New Cell UI & Interactive Flow E2E Tests", () => {
       const readOutput = document.querySelector('.activity-cell-inline-output')!;
       return { border: style.borderWidth, radius: style.borderRadius, padding: style.paddingTop, rail: getComputedStyle(readOutput, '::-webkit-scrollbar').width };
     });
-    expect(panelMetrics).toEqual({ border: "1px", radius: "16px", padding: "0px", rail: "8px" });
+    // Codex 509236.9d5822ab29.js wraps command output in rounded-lg (0.625rem).
+    expect(panelMetrics).toEqual({ border: "1px", radius: "10px", padding: "0px", rail: "8px" });
     await expect(page.locator('.activity-cell-inline-output')).not.toContainText("→");
     await page.locator('[data-activity-kind="fileRead"] .activity-cell-expanded').screenshot({ path: test.info().outputPath("chat-read-panel.png") });
     await page.locator('[data-activity-kind="fileRead"]').getByRole("button", { name: "收起活动详情" }).click();
     await page.locator('.exec-cell-expanded').screenshot({ path: test.info().outputPath("chat-command-panel.png") });
-    const row = await page.locator('[data-zone="diff"] .diff-file-section').elementHandle();
-    const count = page.locator('[data-zone="diff"] .diff-file-section .diff-cell-added');
-    await expect(count).toHaveText("+3");
-    const countElement = await count.elementHandle();
-    expect(await count.evaluate(element => element.getAnimations({ subtree: true }).some(animation => animation.playState === "running"))).toBe(false);
-    await page.evaluate(() => (window as any).__mockWs._receive({
+    const appPatch = "diff --git a/src/app.ts b/src/app.ts\n--- a/src/app.ts\n+++ b/src/app.ts\n";
+    const otherPatch = "diff --git a/notes.txt b/notes.txt\n--- a/notes.txt\n+++ b/notes.txt\n@@ -1 +1 @@\n-before\n+after\n";
+    const updateDiff = (revision: number, diff: string) => page.evaluate(({ revision, diff }) => (window as any).__mockWs._receive({
       type: "turn.diff.updated", conversation_id: "conv-cells", thread_id: "conv-cells",
-      turn_id: "surface-turn", message_id: "surface-answer", revision: 2,
-      diff: "diff --git a/src/app.ts b/src/app.ts\n--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1 +1,2 @@\n-old\n+one\n+two\n",
-    }));
-    await expect(count).toHaveText("+2");
-    expect(await row!.evaluate((element) => element === document.querySelector('[data-zone="diff"] .diff-file-section'))).toBe(true);
-    expect(await countElement!.evaluate(element => element === document.querySelector('[data-zone="diff"] .diff-file-section .diff-cell-added'))).toBe(true);
-    expect(await count.evaluate(element => element.getAnimations({ subtree: true }).some(animation => animation.playState === "running"))).toBe(false);
+      turn_id: "surface-turn", message_id: "surface-answer", revision, diff,
+    }), { revision, diff });
+    // A single file owns the header. Only multi-file cards render per-file rows.
+    for (const multiple of [false, true]) {
+      if (multiple) await updateDiff(3, appPatch + "@@ -1 +1,3 @@\n-old\n+one\n+two\n+three\n" + otherPatch);
+      await expect(page.locator('[data-zone="diff"] .diff-file-section')).toHaveCount(multiple ? 2 : 0);
+      const selector = multiple ? '[data-zone="diff"] .diff-file-section:has([title="src/app.ts"])' : '[data-zone="diff"] .diff-cell-header-row';
+      const row = page.locator(selector);
+      const count = row.locator(".diff-cell-added");
+      await expect(count).toHaveText("+3");
+      const rowElement = await row.elementHandle();
+      const countElement = await count.elementHandle();
+      const animating = () => count.evaluate(element => element.getAnimations({ subtree: true }).some(animation => animation.playState === "running"));
+      expect(await animating()).toBe(false);
+      await updateDiff(multiple ? 4 : 2, appPatch + "@@ -1 +1,2 @@\n-old\n+one\n+two\n" + (multiple ? otherPatch : ""));
+      await expect(count).toHaveText("+2");
+      expect(await row.evaluate((current, previous) => current === previous, rowElement)).toBe(true);
+      expect(await count.evaluate((current, previous) => current === previous, countElement)).toBe(true);
+      expect(await animating()).toBe(false);
+    }
     await page.getByText("已核对 README 和技术栈，正在检查文件修改。").click();
     await page.screenshot({ path: test.info().outputPath("chat-detail-light.png"), fullPage: true });
     await page.evaluate(() => (window as any).__zustandStore.getState().setThemeMode("dark"));
@@ -872,7 +887,7 @@ test.describe("MiniCode New Cell UI & Interactive Flow E2E Tests", () => {
     });
     expect(readPanelStyle.borderLeftWidth).toBe("1px");
     expect(readPanelStyle.borderTopWidth).toBe("1px");
-    expect(readPanelStyle.borderRadius).toBe("16px");
+    expect(readPanelStyle.borderRadius).toBe("10px");
     expect(readPanelStyle.boxShadow).toBe("none");
     expect(readPanelStyle.copyFontSize).toBe(14);
     expect(readPanelStyle.rowFontSize).toBeGreaterThanOrEqual(14);
@@ -908,7 +923,7 @@ test.describe("MiniCode New Cell UI & Interactive Flow E2E Tests", () => {
     expect(darkReadPanelStyle.outputBackground).toBe("rgba(0, 0, 0, 0)");
 
     const firstEdit = page.locator('.activity-cell[data-activity-kind="fileChange"]').first();
-    await firstEdit.getByRole("button", { name: "展开活动详情" }).click();
+    await firstEdit.getByRole("button", { name: "展开 src.v2/App.tsx 的修改", exact: true }).click();
     await expect(firstEdit.locator(".activity-cell-change-card")).toHaveCount(1);
     await expect(firstEdit.locator(".inline-diff")).toBeVisible();
     await collapseActivity.click();
@@ -922,7 +937,8 @@ test.describe("MiniCode New Cell UI & Interactive Flow E2E Tests", () => {
       workspacePreviewRequests.push(requestedPath);
       await route.fulfill({ json: {
         path: requestedPath, file_name: requestedPath.split(/[\\/]/).pop(), kind: "code", media_type: "text/plain",
-        content: `// workspace diff preview: ${requestedPath}`, content_hash: `preview-${requestedPath}`, has_native: false,
+        content: requestedPath.endsWith("index.html") ? "<p>workspace diff preview: index.html</p>" : `// workspace diff preview: ${requestedPath}`,
+        content_hash: `preview-${requestedPath}`, has_native: false,
       } });
     });
     const composer = page.locator('textarea, input[placeholder*="message" i], [contenteditable="true"]').first();
@@ -1033,7 +1049,15 @@ test.describe("MiniCode New Cell UI & Interactive Flow E2E Tests", () => {
       cwd: "C:/Desktop/MiniCode", open: true, preview: false, active: true });
     await expect(preview).toHaveCount(0);
     await expect.poll(() => workspacePreviewRequests.some(path => path.replaceAll("\\", "/").endsWith("index.html"))).toBe(true);
-    await expect(page.getByRole("tabpanel").filter({ hasText: "workspace diff preview: index.html" })).toBeVisible();
+    // An unpositioned HTML tab starts in a sandboxed preview. Check the actual
+    // document, then use its own source toggle to inspect the fetched markup.
+    const htmlFrame = page.getByTestId("file-viewer-html-preview");
+    await expect(htmlFrame).toBeVisible();
+    await expect(htmlFrame).toHaveAttribute("sandbox", "");
+    await expect(htmlFrame.contentFrame().locator("p")).toHaveText("workspace diff preview: index.html");
+    await page.getByRole("group", { name: "预览控件" }).getByRole("button", { name: "查看源代码" }).click();
+    await expect(htmlFrame).toHaveCount(0);
+    await expect(page.getByRole("tabpanel").locator(".mc-file-viewer-code")).toContainText("<p>workspace diff preview: index.html</p>");
 
     const isMac = await page.evaluate(() => navigator.platform.includes("Mac"));
     const beforeControl = await page.evaluate(() => {
@@ -1130,7 +1154,7 @@ test.describe("MiniCode New Cell UI & Interactive Flow E2E Tests", () => {
     await searchCell.getByRole("button", { name: "展开活动详情" }).click();
     await expect(searchCell.locator(".activity-cell-tool-detail-card")).toHaveCount(1);
     await expect(page.locator('.activity-cell[data-activity-kind="fileRead"]')).toHaveCount(2);
-    await expect(searchCell.locator(".activity-cell-name")).toHaveText("已搜索");
+    await expect(searchCell.locator(".activity-cell-name")).toHaveText("已在 frontend/src.v2 中搜索“ActivityCell”");
     await expect(searchCell).toContainText("ActivityCell");
 
     const fetchCell = page.locator('.activity-cell[data-activity-kind="webSearch"]');

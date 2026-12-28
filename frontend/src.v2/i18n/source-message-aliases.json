@@ -924,7 +924,6 @@
   "准备中": "meetings.sidebar.preparing",
   "超时": "codex.mcpTool.timedOutStatus",
   "运行命令": "avatarOverlay.waitingRequest.runCommand",
-  "已搜索": "tabThumbnail.localSources.searched",
   "操作结果": "chatgpt.pythonExecution.resultLabel",
   "页面正文": "codex.page.preview.content",
   "已编辑的文件": "codex.patch.change.edited-file",
