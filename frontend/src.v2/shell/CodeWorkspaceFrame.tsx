@@ -336,7 +336,7 @@ export function CodeWorkspaceFrame() {
     <div ref={split} className="mc-native-vscode-split workbench-stage">
       <NativeVSCodeWorkbench workspaceRoot={workspaceRoot} visible={shellVisible} occluded={occluded} chatInputEpoch={chatInputEpoch}
         layoutBounds={layoutBounds} onChromeChange={onChromeChange} onShellAction={onShellAction} />
-      {chatOpen && <NativeVSCodeWorkbenchSash width={chatWidth} onResize={resizeChat}
+      {chatOpen && <NativeVSCodeWorkbenchSash appearance={sourceChrome?.sash} width={chatWidth} onResize={resizeChat}
         onReset={() => resizeChat(Math.min(300, (split.current?.clientWidth ?? window.innerWidth) / 4))} />}
       <aside ref={chatRegion} id="workbench-main-chat" className="mc-native-vscode-chat" data-source-code-chat="true" aria-label="MiniCode"
         aria-hidden={!chatVisible || undefined} hidden={!chatOpen} style={{ width: chatWidth }}

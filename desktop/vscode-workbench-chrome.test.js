@@ -127,6 +127,33 @@ test("floating chat follows editor edges and surrounding rows across density and
   assert.equal((await bridge.update(state)).floatingChat, undefined);
 });
 
+test("the external chat sash follows the live Code gripper, hover color, sizes and motion", { timeout: 2500 }, async t => {
+  const { root, bridge, theme } = await sourceFixture(t);
+  root.ownerDocument.head.insertAdjacentHTML("beforeend",
+    "<style>.monaco-workbench { --vscode-sash-size: 12px; --vscode-sash-hover-size: 8px; }</style>");
+  root.classList.add("modern-ui", "monaco-enable-motion");
+  theme("dark", { focusBorder: "#ffaa00", "sash-hoverBorder": "#00ccff", "modernSash-gripForeground": "#ccffaa" });
+  const { chrome } = bridge.drain();
+  assert.equal(chrome.theme.colors["--vscode-sash-hoverBorder"], "#00ccff");
+  assert.equal(chrome.theme.colors["--vscode-modernSash-gripForeground"], "#ccffaa");
+  assert.deepEqual({ ...chrome.sash }, { size: 12, hoverSize: 8, modern: true, compact: false, hidden: false, motion: true });
+  const idle = bridge.next();
+  root.setAttribute("data-sash-grippers-hidden", "");
+  assert.equal((await idle).chrome.sash.hidden, true);
+  const active = bridge.next();
+  root.removeAttribute("data-sash-grippers-hidden");
+  assert.equal((await active).chrome.sash.hidden, false);
+  root.classList.add("modern-ui-compact");
+  root.classList.remove("monaco-enable-motion");
+  theme("light", { focusBorder: "#335577" });
+  const next = bridge.drain().chrome;
+  assert.equal(next.sash.compact, true);
+  assert.equal(next.sash.motion, false);
+  assert.equal(next.theme.colors["--vscode-sash-hoverBorder"], undefined);
+  root.classList.remove("modern-ui");
+  assert.equal(bridge.drain().chrome.sash.modern, false);
+});
+
 test("a pending source grid does not prevent titlebar and theme delivery", async t => {
   const f = await sourceFixture(t, { mainContainerDimension: { width: 740 }, editorPartView: {} });
   const { chrome } = f.bridge.drain();

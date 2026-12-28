@@ -42,6 +42,7 @@ async function installSourceChrome(source, initial) {
     const colorKeys = [
       "foreground", "descriptionForeground", "disabledForeground", "errorForeground", "focusBorder", "contrastBorder", "contrastActiveBorder",
       "textLink-foreground", "textLink-activeForeground", "editor-background", "editor-foreground",
+      "sash-hoverBorder", "modernSash-gripForeground",
       "sideBar-background", "sideBar-foreground", "sideBar-border",
       "menu-background", "menu-foreground", "menu-border", "menu-selectionBackground", "menu-selectionForeground", "menu-selectionBorder", "menu-separatorBackground",
       "dropdown-background", "dropdown-foreground", "dropdown-border", "input-background", "input-foreground", "input-border", "input-placeholderForeground",
@@ -212,7 +213,7 @@ async function installSourceChrome(source, initial) {
       syncTitleActions();
       if (!chatObserver) {
         chatObserver = new MutationObserver(publish);
-        chatObserver.observe(root, { attributes: true, attributeFilter: ["class"] });
+        chatObserver.observe(root, { attributes: true, attributeFilter: ["class", "data-sash-grippers-hidden"] });
       }
       const colors = getComputedStyle(root);
       const titleStyle = getComputedStyle(titlebar);
@@ -225,7 +226,14 @@ async function installSourceChrome(source, initial) {
       }
       const sourceMinimumWidth = readSourceMinimumWidth();
       const floatingChat = readFloatingChat(root, colors);
-      const nextChrome = { height, ...(sourceMinimumWidth > 0 ? { sourceMinimumWidth } : {}), title: document.title, titleBackground: titleStyle.backgroundColor, titleForeground: titleStyle.color,
+      // Use the original SashSettingsController sizes and SashGrippersController idle state.
+      const sash = {
+        size: parseFloat(colors.getPropertyValue("--vscode-sash-size")) || 4,
+        hoverSize: parseFloat(colors.getPropertyValue("--vscode-sash-hover-size")) || 4,
+        modern: root.classList.contains("modern-ui"), compact: root.classList.contains("modern-ui-compact"),
+        hidden: root.hasAttribute("data-sash-grippers-hidden"), motion: root.classList.contains("monaco-enable-motion"),
+      };
+      const nextChrome = { height, sash, ...(sourceMinimumWidth > 0 ? { sourceMinimumWidth } : {}), title: document.title, titleBackground: titleStyle.backgroundColor, titleForeground: titleStyle.color,
         ...(floatingChat ? { floatingChat } : {}),
         panelBackground: colors.getPropertyValue("--vscode-sideBar-background").trim(),
         foreground: colors.getPropertyValue("--vscode-sideBar-foreground").trim()

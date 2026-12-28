@@ -1168,6 +1168,10 @@ export interface VSCodeWorkbenchChrome {
   height: number;
   /** Live main workbench minimum, in DIP before the parent chat is allocated. */
   sourceMinimumWidth?: number;
+  /** Original Sash settings and live presentation of the workbench container. */
+  sash?: {
+    size: number; hoverSize: number; modern: boolean; compact: boolean; hidden: boolean; motion: boolean;
+  };
   /** Editor card metrics in source CSS pixels and the source WebContents zoom. */
   floatingChat?: {
     gap: number; outer: number; top: number; bottom: number;
