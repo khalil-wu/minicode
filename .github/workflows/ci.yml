@@ -12,19 +12,20 @@ on:
 permissions:
   contents: read
 
+# Supersede obsolete branch and PR runs without cancelling release validation.
+concurrency:
+  group: minicode-ci-${{ github.event_name }}-${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch')) && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 env:
   LINUX_NATIVE_BASELINE: linux-x64-glibc231-ubuntu20-c664f8f86ed5-v1
 
 jobs:
   repository:
-    name: Check tracked files and VS Code submodule
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Check repository contents
-        run: python3 scripts/check-repository.py
+    uses: ./.github/workflows/checks.yml
 
   native-execpolicy:
+    needs: repository
     name: Build pinned Source execution policy (Linux x64)
     runs-on: ubuntu-24.04
     container:
@@ -75,6 +76,7 @@ jobs:
           if-no-files-found: ignore
 
   native-network:
+    needs: repository
     name: Build pinned Source network runtime (Linux x64)
     runs-on: ubuntu-24.04
     container:
@@ -134,6 +136,7 @@ jobs:
           if-no-files-found: ignore
 
   native-linux-arm64:
+    needs: repository
     name: Build pinned Source runtimes (Linux arm64)
     runs-on: ubuntu-24.04-arm
     container:
@@ -216,6 +219,7 @@ jobs:
           if-no-files-found: ignore
 
   native-macos:
+    needs: repository
     name: Build pinned Source runtimes (macOS arm64 + x64)
     runs-on: macos-15
     timeout-minutes: 45
@@ -386,14 +390,6 @@ jobs:
         run: python -m compileall -q backend scripts
       - name: Collect backend and root tests
         run: python -m pytest "${{ matrix.test_path }}" --collect-only -q
-      - name: Check agent kernel boundaries
-        run: python scripts/check-agent-kernel-boundaries.py
-      - name: Check protocol sync
-        run: python scripts/check-protocol-sync.py
-      - name: Check duplicate tools
-        run: python scripts/check-no-duplicate-tools.py
-      - name: Check module size limits
-        run: python scripts/check-large-files.py
       - name: Lint backend for undefined names and syntax errors
         run: python -m ruff check backend scripts --exclude backend/tests --select E9,F63,F7,F82
       - name: Run backend and root tests
@@ -428,6 +424,7 @@ jobs:
           if-no-files-found: ignore
 
   windows-harness:
+    needs: repository
     name: Windows harness and process contracts
     runs-on: windows-latest
     timeout-minutes: 15
@@ -443,40 +440,10 @@ jobs:
       - name: Install backend
         run: python -m pip install -e ".[dev]"
       - name: Check Windows execution, storage, and cancellation
-        run: >-
-          python -m pytest
-          backend/tests/regressions/test_architecture_review_repairs.py
-          backend/tests/protocol/test_projection_log.py
-          backend/tests/compaction/test_native_compaction.py
-          backend/tests/code_execution/test_code_execution.py
-          backend/tests/models/test_model_execution_ownership.py
-          backend/tests/models/test_model_control_ownership.py
-          backend/tests/extensions/test_extension_model_ownership.py
-          backend/tests/extensions/test_extension_execution_actions.py
-          backend/tests/extensions/test_extension_state_deltas.py
-          backend/tests/checkpoint/test_journal_context_deltas.py
-          backend/tests/extensions/test_extension_history_boundaries.py
-          backend/tests/turns/test_step_capability_snapshot.py
-          backend/tests/models/test_model_execution_snapshot.py
-          backend/tests/providers/test_auth_request_ownership.py
-          backend/tests/providers/test_step_auth_refresh.py
-          backend/tests/code_execution/test_code_audio.py
-          backend/tests/turns/test_user_request_boundary.py
-          backend/tests/checkpoint/test_canonical_context_checkpoint.py
-          backend/tests/compaction/test_compaction_user_fidelity.py
-          backend/tests/tools/test_tool_history_pagination.py
-          backend/tests/commands/test_yielding_commands.py
-          backend/tests/commands/test_command_output_fidelity.py
-          backend/tests/commands/test_terminal_service_canonical_exec.py
-          backend/tests/commands/test_background_command_lifecycle.py
-          backend/tests/browser/test_native_cua_runtime.py
-          backend/tests/plugins/test_plugin_cua_companion.py
-          backend/tests/files/test_apply_patch.py
-          backend/tests/workspace/test_projectless_execution_cwd_chain.py
-          tests/permissions/test_windows_low_integrity_sandbox.py
-          --maxfail=1 --tb=short
+        run: python -m pytest "@.github/windows-harness.txt" --maxfail=1 --tb=short
 
   frontend:
+    needs: repository
     name: Frontend tests and budgets
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -630,6 +597,7 @@ jobs:
           if-no-files-found: error
 
   electron-frontend:
+    needs: repository
     name: Electron Playwright integration
     runs-on: ubuntu-latest
     timeout-minutes: 35

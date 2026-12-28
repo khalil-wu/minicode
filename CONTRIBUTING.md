@@ -45,6 +45,19 @@ python scripts/check-repository.py
 
 通过相关测试后，在任务分支提交。在 `git worktree list` 标明的集成工作树中核对变更范围并合入 `desktop-updates`，随后在合入后的同一份代码上重新构建、验证。记录提交号、已验证的结果和未覆盖的范围。只有明确要求时才推送或创建 PR。
 
+## 持续集成与 Windows 发布
+
+在 GitHub Actions 手动运行 **MiniCode quick checks**，可以先检查仓库内容、版本、测试路径、协议、工具注册与后端模块边界。它只读仓库，无需安装项目依赖。完整 CI 会先调用同一组检查，通过后再启动跨平台构建和测试。同一分支或 PR 有新提交时，旧的普通 CI 会取消，发布验证独立运行。
+
+Windows 上的 Python 用例列在 `.github/windows-harness.txt`，每行一个文件。移动测试时，同步更新这份清单或 `desktop/package.json` 中的测试命令。可在本地复验。
+
+```sh
+python scripts/check-ci-test-paths.py
+python -m pytest "@.github/windows-harness.txt" --collect-only -q
+```
+
+**MiniCode Windows unsigned test build** 只生成测试安装包。正式发布工作流要求版本标签严格等于 `v` 加 `desktop/package.json` 的版本号。推送该标签会自动启动发布流程。手动运行还需选择对应标签并勾选 `publish`。只有完整验证、打包、安装包冒烟测试和校验都通过后，独立发布任务才获得写入权限。
+
 ## 清理 Python 缓存
 
 运行 `bash scripts/clean.sh` 预览候选文件。确认这些缓存归本次任务所有、相关进程已退出后，用 `bash scripts/clean.sh --apply` 移除预览范围内的缓存。执行时会重新扫描工作树。
@@ -56,4 +69,4 @@ python scripts/check-repository.py
 - 清理前检查 `git branch --no-merged desktop-updates`、`git stash list` 和各工作树的已修改、未跟踪及忽略文件。分支已经合入也要核对共享依赖、子模块和运行进程。
 - `git cherry desktop-updates <分支名>` 可辅助判断补丁是否等价。合并或删除前，还需确认实际功能和独有数据。
 - 本地已归档的任务分支可用 `git for-each-ref --format='%(refname:strip=3) %(objectname:short)' refs/archive/merged/` 查看。要恢复一个分支，用 `git branch codex/<任务名> refs/archive/merged/codex/<任务名>`，将两处占位符替换成同一个任务名。原归档继续保留。
-- 归档引用仅存在于本机。检查远端时可用 `git ls-remote origin refs/heads/desktop-updates` 核对远端实际提交号。
+- 普通推送不会包含本地归档。私有备份将 `refs/archive/merged/*` 保存为 `refs/tags/archive/merged/*`。恢复时用 `refs/tags/archive/merged/*:refs/archive/merged/*` 还原原名。不要把备份标签推到发布仓库。检查远端时可用 `git ls-remote origin refs/heads/desktop-updates` 核对远端实际提交号。
