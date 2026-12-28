@@ -1029,6 +1029,59 @@ describe("BrowserPanel", () => {
     expect(runtimeMocks.navigate).not.toHaveBeenCalled();
   });
 
+  it("tracks composer resizes only while the draft can overlap the native page", async () => {
+    const observed = new Map<Element, ResizeObserverCallback>();
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(target: Element) { observed.set(target, this.callback); }
+      unobserve(target: Element) { observed.delete(target); }
+      disconnect() {
+        for (const [target, callback] of observed) if (this.callback === callback) observed.delete(target);
+      }
+    });
+    let surfaceX = 700;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("chat-pane-composer-region")
+        ? new DOMRect(900, 630, 90, 100) : new DOMRect(surfaceX, 150, 300, 600);
+    });
+    useAppStore.setState({ rightPanelOpen: true, rightPanelExpanded: false });
+    runtimeMocks.list.mockResolvedValueOnce([page("split", "Split", "https://example.com/", true)]);
+    const { container } = render(<>
+      <div className="workbench-primary" data-floating="false"><div className="chat-pane-composer-region" /></div>
+      <div className="mc-sidebar-right-content"><BrowserPanel /></div>
+    </>);
+    const full = expect.objectContaining({ id: "split", width: 300, height: 600 });
+    const clipped = expect.objectContaining({ id: "split", width: 300, height: 472 });
+    await waitFor(() => expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(full));
+    const primary = container.querySelector<HTMLElement>(".workbench-primary")!;
+    const composer = primary.firstElementChild!;
+    const surface = container.querySelector(".mc-browser-surface")!;
+    expect(observed.has(surface)).toBe(true);
+    expect(observed.has(composer)).toBe(false);
+    // The content stays full width while the clip reveals it from the right.
+    const clip = container.querySelector(".mc-sidebar-right-content")!;
+    expect(observed.has(clip)).toBe(true);
+    surfaceX = 720;
+    act(() => observed.get(clip)!([{ target: clip } as ResizeObserverEntry], {} as ResizeObserver));
+    expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(expect.objectContaining({ x: 720, width: 300 }));
+    primary.dataset.floating = "true";
+    act(() => useAppStore.getState().setRightPanelExpanded(true));
+    await waitFor(() => expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(clipped));
+    expect(observed.has(composer)).toBe(true);
+    composer.remove();
+    await waitFor(() => expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(full));
+    expect(observed.has(composer)).toBe(false);
+    primary.append(composer);
+    await waitFor(() => expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(clipped));
+    expect(observed.has(composer)).toBe(true);
+    primary.dataset.floating = "false";
+    act(() => useAppStore.getState().setRightPanelExpanded(false));
+    await waitFor(() => expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(full));
+    expect(observed.has(composer)).toBe(false);
+    expect(observed.has(surface)).toBe(true);
+    expect(runtimeMocks.navigate).not.toHaveBeenCalled();
+  });
+
   it("reserves the floating composer strip and updates it as the draft grows without navigating again", async () => {
     let composerTop = 630;
     let resize!: ResizeObserverCallback;

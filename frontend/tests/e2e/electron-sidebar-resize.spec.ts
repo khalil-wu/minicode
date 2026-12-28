@@ -14,6 +14,7 @@ const electron = createRequire(path.join(desktop, "package.json"))("electron") a
 type NativeSidebarBounds = {
   x: number; y: number; width: number; height: number; zoom: number;
   content: { width: number; height: number };
+  webContentsId: number; url: string;
 };
 
 async function sidebarLayoutSample(page: Page) {
@@ -194,7 +195,7 @@ test("native browser leaves the entire sidebar separator draggable and restores 
         };
       });
       expect(layout.toolbar).toBeCloseTo(46, 1);
-      // Codex 26.1218.51550 uses full-width rows with 8px insets and a 1px gap.
+      // Codex 26.1218.102019 uses full-width rows with 8px insets and a 1px gap.
       expect(layout.nav.map(Math.round)).toEqual([16, 0, 30, 1]);
       for (const delta of layout.alignment) expect(Math.abs(delta)).toBeLessThan(0.1);
       expect(layout.composer.map(Math.round)).toEqual([736, 8, 28, 28, 0]);
@@ -225,7 +226,7 @@ test("native browser leaves the entire sidebar separator draggable and restores 
       await expect(page.locator(".mc-sidebar-right .mc-sidebar-right-header")).toHaveCount(0);
       await page.screenshot({ path: testInfo.outputPath("browser-split.png"), animations: "disabled" });
 
-      // Codex 48034, e6h3.Y: at 31/60 the spring reaches 0.96871528.
+      // Codex 49173, e6h3.Y: at 31/60 the spring reaches 0.96871528.
       // Rounding that to .96872 moves a 1007-device-pixel split by one pixel.
       const spring = await page.evaluate(async () => {
         const right = document.querySelector<HTMLElement>(".mc-sidebar-right")!;
@@ -307,15 +308,38 @@ test("native browser leaves the entire sidebar separator draggable and restores 
     await address.fill(url);
     await address.press("Enter");
     const nativeBounds = async () => owner.evaluate(window => {
-      const child = window.contentView.children.find(view => "webContents" in view
+      const child = window.contentView.children.find((view): view is Electron.WebContentsView => "webContents" in view
         && (view as Electron.WebContentsView).webContents.getTitle() === "Sidebar resize fixture");
       const content = window.getContentBounds();
       return child ? { ...child.getBounds(), zoom: window.webContents.getZoomFactor(),
-        content: { width: content.width, height: content.height } } : null;
+        content: { width: content.width, height: content.height },
+        webContentsId: child.webContents.id, url: child.webContents.getURL() } : null;
     });
     await expect.poll(nativeBounds).not.toBeNull();
     await expect(browserAddress).toBeVisible();
     const handle = page.getByRole("separator", { name: "调整右侧栏宽度", exact: true });
+    if (process.platform === "darwin") {
+      await finishLayout(page, nativeBounds, layoutSamples, "before-hide");
+      const beforeHide = (await nativeBounds())!;
+      expect(beforeHide.width).toBeGreaterThan(0);
+      expect(beforeHide.height).toBeGreaterThan(0);
+      expect(beforeHide.url).toBe(url);
+
+      const header = page.locator(".mc-header");
+      await header.getByRole("button", { name: "关闭右侧栏", exact: true }).click();
+      await expect(handle).toHaveCount(0);
+      await expect.poll(nativeBounds).toMatchObject({
+        webContentsId: beforeHide.webContentsId, url, width: 0, height: 0,
+      });
+      layoutSamples.push({ reason: "hidden-native-browser", native: await nativeBounds() });
+      await expect(composer).toHaveText("Unsent draft must survive every sidebar resize");
+
+      await header.getByRole("button", { name: "打开右侧栏", exact: true }).click();
+      await expect(handle).toBeVisible();
+      await finishLayout(page, nativeBounds, layoutSamples, "reopened-native-browser");
+      expect(await nativeBounds()).toEqual(beforeHide);
+      await expect(composer).toHaveText("Unsent draft must survive every sidebar resize");
+    }
     await page.evaluate(() => {
       (window as any).__sidebarResizeEvents = [];
       for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel", "gotpointercapture", "lostpointercapture"]) {

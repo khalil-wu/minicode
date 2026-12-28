@@ -202,7 +202,8 @@ function formatBrowserAnnotationCaptureError(error: unknown): string {
 }
 
 const RENDERER_OVERLAYS = '[role="menu"], [role="listbox"], [role="dialog"], .toast-container, .mc-browser-diagnostic-page, .mc-browser-zoom-banner, .mc-browser-download-peek, .mc-browser-cua-pip-popover';
-const COMPOSER_REGION = ".workbench-primary .chat-pane-composer-region";
+const COMPOSER_REGION = ".chat-pane-composer-region";
+const FLOATING_COMPOSER = `.workbench-primary[data-floating="true"] ${COMPOSER_REGION}`;
 const SIDEBAR_RESIZE_TARGET = ".mc-sidebar-right-resize-target";
 const RENDERER_BOUNDS_ELEMENTS = `${RENDERER_OVERLAYS}, ${COMPOSER_REGION}, ${SIDEBAR_RESIZE_TARGET}`;
 const DISMISSED_SITES_STORAGE_KEY = "minicode.browserDismissedSites";
@@ -535,7 +536,6 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   const browserVisible = usePanelVisible();
   const browserVisibleRef = useRef(browserVisible);
   browserVisibleRef.current = browserVisible;
-  const floatingComposerVisible = useAppStore((state) => state.rightPanelExpanded && state.rightPanelOpen);
   const addBrowserAnnotation = useAppStore((state) => state.addBrowserAnnotation);
   const addSelectedMention = useAppStore((state) => state.addSelectedMention);
   // Feedback controls only need the live stream state while this panel is the
@@ -1133,7 +1133,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     }
     const rect = element.getBoundingClientRect();
     const trackedElements = Array.from(overlaysRef.current);
-    const composer = trackedElements.find((item) => item.matches('.workbench-primary[data-floating="true"] .chat-pane-composer-region'));
+    const composer = trackedElements.find((item) => item.matches(FLOATING_COMPOSER));
     const composerRect = composer?.getBoundingClientRect();
     // A native WebContentsView cannot be covered by an HTML composer. Reserve
     // its bottom strip while keeping the same page, tab, and browser viewport.
@@ -1259,7 +1259,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       viewport: viewportRef.current && device ? { ...viewportRef.current, scale: device.scale } : null,
     })?.catch(() => {});
   }, []);
-  useEffect(() => { syncBounds(); }, [viewport, floatingComposerVisible, syncBounds]);
+  useEffect(() => { syncBounds(); }, [viewport, syncBounds]);
   // The popovers observe this callback in an effect. A new callback on address
   // blur would queue redundant layout IPC as the owner window is being destroyed.
   const schedulePopoverBounds = useCallback(() => { window.requestAnimationFrame(syncBounds); }, [syncBounds]);
@@ -1358,12 +1358,22 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     if (!element) return;
     const observer = new ResizeObserver(syncBounds);
     observer.observe(element);
-    const trackOverlays = (node: Node, added: boolean) => {
+    // The surface keeps its full width while the sidebar slides into view.
+    // Only its clipping viewport changes size during that transition.
+    const clip = element.closest(".mc-sidebar-right-content");
+    if (clip) observer.observe(clip);
+    const trackOverlays = (node: Node, added: boolean, selector = RENDERER_BOUNDS_ELEMENTS) => {
       if (!(node instanceof HTMLElement)) return false;
-      const overlays = [...node.querySelectorAll<HTMLElement>(RENDERER_BOUNDS_ELEMENTS)];
-      if (node.matches(RENDERER_BOUNDS_ELEMENTS)) overlays.push(node);
+      const overlays = [...node.querySelectorAll<HTMLElement>(selector)];
+      if (node.matches(selector)) overlays.push(node);
+      let changed = false;
       for (const overlay of overlays) {
-        if (added) {
+        // A docked composer resizes alongside the browser during panel motion,
+        // but only a floating one can change the native page's bottom edge.
+        const track = added && (!overlay.matches(COMPOSER_REGION) || overlay.matches(FLOATING_COMPOSER));
+        if (track === overlaysRef.current.has(overlay)) continue;
+        changed = true;
+        if (track) {
           overlaysRef.current.add(overlay);
           observer.observe(overlay);
         } else {
@@ -1371,7 +1381,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
           observer.unobserve(overlay);
         }
       }
-      return overlays.length > 0;
+      return changed;
     };
     // Reopening must account for menus mounted while the panel was hidden
     // before allowing a WebContentsView to cover any renderer pixels.
@@ -1380,7 +1390,11 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     const overlayObserver = new MutationObserver((mutations) => {
       let changed = false;
       for (const mutation of mutations) {
-        if (mutation.type === "attributes" && mutation.target instanceof HTMLElement && mutation.target.matches(SIDEBAR_RESIZE_TARGET)) changed = true;
+        if (mutation.type === "attributes" && mutation.target instanceof HTMLElement) {
+          if (mutation.attributeName === "data-floating" && mutation.target.matches(".workbench-primary")) {
+            changed = trackOverlays(mutation.target, true, COMPOSER_REGION) || changed;
+          } else if (mutation.target.matches(SIDEBAR_RESIZE_TARGET)) changed = true;
+        }
         for (const node of mutation.addedNodes) changed = trackOverlays(node, true) || changed;
         for (const node of mutation.removedNodes) changed = trackOverlays(node, false) || changed;
       }
@@ -1388,7 +1402,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     });
     // Overlay mount/unmount and actual resize lifecycle trigger IPC. Text updates do not
     // scan the document or resize the native browser.
-    overlayObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-resizing"] });
+    overlayObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-resizing", "data-floating"] });
     const onScroll = (event: Event) => {
       const scroller = event.target;
       // A sibling transcript cannot move the browser or its hit targets.

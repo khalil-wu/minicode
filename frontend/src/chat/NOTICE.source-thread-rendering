@@ -1,8 +1,9 @@
 Thread navigation and composer measurement
 
-Adapted from Codex Desktop 26.1218.51550 (48034), local ChatGPT.app,
-Contents/Resources/webview.asar, webview/assets/async/. No separate license
-or copyright declaration appears in the referenced factories.
+Adapted from Codex Desktop 26.1218.51550 (48034) using
+Contents/Resources/webview.asar, webview/assets/async/. The referenced
+assets are byte-identical in stable build 26.1218.102019 (49173).
+No separate license or copyright declaration appears in the factories.
 
 949519.513f6129d0.js near offsets 20753 and 22253 and the parallel render
 in 142398.211ca9dc27.js near 55267 and 56767 locate the current marker,
