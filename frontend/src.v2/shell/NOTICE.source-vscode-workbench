@@ -270,6 +270,17 @@ chain checks are in output/ui-code-split-dip-07; actual source Sash pointer,
 Electron zoom/resize/capture interaction and paired original pixels remain
 OPEN. Earlier build28/r8 artifacts do not contain this later geometry patch.
 
+Floating chat sash (Microsoft, MIT, same fd90a6de revision)
+- src/vs/base/browser/ui/splitview/splitview.css gives the sash container the
+  full content height. src/vs/workbench/browser/media/floatingPanels.css
+  shifts the boundary to the gutter center and insets only the vertical
+  highlight. Both bottom margins resolve to spacing.size40, or zero in
+  compact mode. The bridge includes that margin in floatingChat.bottom.
+- NativeVSCodeWorkbench.css subtracts the margin when measuring the drag
+  target and keeps it on the highlight and chat card. The status bar stays
+  outside the drag target. The renderer composites the floating sash
+  separately to preserve rounded ends at fractional zoom.
+
 Parent zoom during Code split layout (VS Code MIT source at the same pinned
 fd90a6deb021003d28f232fd2199a70348aa3d28 revision):
 - src/vs/platform/window/electron-browser/window.ts, applyZoom, changes the
