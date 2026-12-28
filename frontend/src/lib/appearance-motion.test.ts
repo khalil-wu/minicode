@@ -17,7 +17,14 @@ it("uses actual disclosure and session spinner rules when explicit motion prefer
   // real reduced-motion selectors and declarations are used without edits.
   sidebar.walkAtRules("media", media => { if (media.params.includes("prefers-reduced-motion")) media.replaceWith(...media.nodes!); });
   const style = document.createElement("style"); style.dataset.motionFixture = "true"; style.textContent = motionTokens.toString() + sidebar.toString(); document.head.appendChild(style);
-  const disclosure = document.createElement("span"); disclosure.dataset.motionFixture = "true"; disclosure.className = "mc-sidebar-section-disclosure"; document.body.appendChild(disclosure);
+  const toggle = document.createElement("button");
+  toggle.dataset.motionFixture = "true";
+  toggle.className = "mc-sidebar-section-toggle";
+  toggle.setAttribute("aria-expanded", "true");
+  const disclosure = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  disclosure.setAttribute("class", "mc-sidebar-section-disclosure");
+  toggle.append(disclosure);
+  document.body.append(toggle);
   const spinner = document.createElement("span"); spinner.dataset.motionFixture = "true"; spinner.className = "session-status-spinner"; document.body.appendChild(spinner);
   useAppStore.getState().setReducedMotionPreference("off");
   expect(document.documentElement.dataset.reducedMotion).toBe("false");
@@ -25,7 +32,17 @@ it("uses actual disclosure and session spinner rules when explicit motion prefer
   expect(rootStyle.getPropertyValue("--duration-fast").trim()).toBe("150ms");
   expect(rootStyle.getPropertyValue("--easing-in-out").replace(/\s+/g, "")).toBe("cubic-bezier(.4,0,.2,1)");
   expect(rootStyle.getPropertyValue("--duration-spin").trim()).toBe("1s");
-  expect(getComputedStyle(disclosure).transition).toBe("transform var(--duration-fast) var(--easing-in-out)");
+  const expanded = getComputedStyle(disclosure);
+  expect(expanded.transitionProperty).toBe("transform, translate, scale, rotate");
+  expect(expanded.transitionDuration).toBe("var(--duration-fast)");
+  expect(expanded.transitionTimingFunction).toBe("var(--easing-in-out)");
+  expect(expanded.rotate).toBe("0deg");
+  expect(expanded.opacity).toBe("0");
+  toggle.setAttribute("aria-expanded", "false");
+  expect(getComputedStyle(disclosure).rotate).toBe("-90deg");
+  expect(getComputedStyle(disclosure).opacity).toBe("1");
+  toggle.setAttribute("aria-expanded", "true");
+  expect(getComputedStyle(disclosure).rotate).toBe("0deg");
   expect(getComputedStyle(spinner).animation).toBe("spin var(--duration-spin) linear infinite");
   useAppStore.getState().setReducedMotionPreference("on");
   expect(document.documentElement.dataset.reducedMotion).toBe("true");
