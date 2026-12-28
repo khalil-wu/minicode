@@ -2739,7 +2739,7 @@ function createInitialPresentationState(initialState: unknown): PresentationArti
 
 function makeArtifactOpError(
   message: string,
-  code: "ERR_INVALID_OP" | "ERR_SHEET_NOT_FOUND" | "ERR_SLIDE_NOT_FOUND" = "ERR_INVALID_OP",
+  code: "ERR_INVALID_OP" | "ERR_SHEET_NOT_FOUND" | "ERR_SLIDE_NOT_FOUND" | "ERR_UNSUPPORTED_FORMAT" = "ERR_INVALID_OP",
 ): Error & { code: string } {
   const err = new Error(message) as Error & { code: string };
   err.code = code;
@@ -3379,6 +3379,9 @@ export const artifactSessionClient = {
       if (session.artifactType === "spreadsheet") {
         const wb = session.state as SpreadsheetArtifactState;
         if (fmt === "csv" || fmt === "tsv") {
+          if (wb.sheets.length > 1) {
+            throw makeArtifactOpError("CSV and TSV can only store one sheet. Export as XLSX to keep all sheets.", "ERR_UNSUPPORTED_FORMAT");
+          }
           const sheet = wb.sheets.find((s) => s.id === wb.activeSheetId) || wb.sheets[0];
           const text = sheet ? exportSheetToCsv(sheet, fmt === "tsv" ? "\t" : ",", true) : "";
           bytes = new TextEncoder().encode(text);

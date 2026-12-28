@@ -1836,6 +1836,32 @@ test("FE-004 Save As cannot acknowledge changes after export", (t) => {
 });
 
 for (const [format, sep] of [["csv", ","], ["tsv", "\t"]]) {
+  test("FE-006 keeps all sheets unsaved when a workbook cannot fit in " + format, (t) => {
+    const { dir, host, saved, open } = createCsvSaveFixture(t);
+    const filePath = path.join(dir, "data." + format);
+    fs.writeFileSync(filePath, "original");
+    const { sessionId } = open(filePath);
+    host.applyOps({ sessionId, ops: [
+      { type: "cell.set", cell: "A1", value: "first" },
+      { type: "sheet.add", sheetId: "second", name: "Budget" },
+      { type: "cell.set", sheetId: "second", cell: "A1", value: "second" },
+    ] });
+    const before = host.getSession(sessionId);
+    const copy = path.join(dir, "copy." + format.toUpperCase());
+    for (const options of [{}, { filePath: copy, force: true }]) {
+      assert.throws(() => host.markSaved({ sessionId, ...options }), { code: "ERR_UNSUPPORTED_FORMAT" });
+    }
+    assert.equal(fs.readFileSync(filePath, "utf8"), "original");
+    assert.equal(fs.existsSync(copy), false);
+    assert.deepEqual(host.getSession(sessionId), before);
+    assert.deepEqual(saved, []);
+
+    const workbookPath = path.join(dir, "both.xlsx");
+    assert.equal(host.markSaved({ sessionId, filePath: workbookPath }).dirty, false);
+    assert.deepEqual(open(workbookPath).state.sheets.map(sheet => sheet.cells.A1.value), ["first", "second"]);
+    assert.deepEqual(saved, [sessionId]);
+  });
+
   test("FE-006 saves edited formulas and exports their computed values in " + format, (t) => {
     const host = require("./artifact-session-host").createArtifactSessionHost();
     t.after(() => host.dispose());
