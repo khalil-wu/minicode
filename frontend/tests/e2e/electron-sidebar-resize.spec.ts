@@ -1,11 +1,10 @@
 import { _electron, expect, test, type ElectronApplication, type Page } from "@playwright/test";
 import { createRequire } from "node:module";
-import { createServer } from "node:http";
 import { createServer as createPortServer } from "node:net";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { electronFrontendEnv, pythonExecutable } from "./electron-fixtures";
 
 const root = path.resolve(import.meta.dirname, "../../..");
@@ -123,12 +122,11 @@ test("native browser leaves the entire sidebar separator draggable and restores 
   await writeFile(path.join(profile, "desktop-preferences.json"), JSON.stringify({
     localeOverride: "zh-CN", defaultTaskDirectory: workspace, confirmBeforeClose: "never",
   }));
-  const server = createServer((_request, response) => {
-    response.setHeader("content-type", "text/html; charset=utf-8");
-    response.end("<!doctype html><title>Sidebar resize fixture</title><h1>Native browser content</h1>");
-  });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/`;
+  // Exercise the native view with a workspace document. An unapproved
+  // loopback server is blocked when the native network proxy is installed.
+  const documentPath = path.join(workspace, "sidebar-resize.html");
+  await writeFile(documentPath, "<!doctype html><title>Sidebar resize fixture</title><h1>Native browser content</h1>");
+  const url = pathToFileURL(documentPath).href;
   const portServer = createPortServer();
   await new Promise<void>(resolve => portServer.listen(0, "127.0.0.1", resolve));
   const port = (portServer.address() as { port: number }).port;
@@ -161,7 +159,11 @@ test("native browser leaves the entire sidebar separator draggable and restores 
       window.webContents.focus();
     });
     await page.waitForFunction(() => (window as any).__zustandStore?.getState().isConnected);
-    await page.evaluate(() => (window as any).__zustandStore.getState().setThemeMode("dark"));
+    await page.evaluate(() => {
+      const state = (window as any).__zustandStore.getState();
+      state.setThemeMode("dark");
+      state.setReducedMotionPreference("off");
+    });
     if (process.env.MINICODE_FRONTEND_DIST_FILE) {
       expect(await realpath(fileURLToPath(page.url()))).toBe(await realpath(process.env.MINICODE_FRONTEND_DIST_FILE));
     }
@@ -222,6 +224,47 @@ test("native browser leaves the entire sidebar separator draggable and restores 
       await expect(tabs).toHaveAttribute("aria-selected", "true");
       await expect(page.locator(".mc-sidebar-right .mc-sidebar-right-header")).toHaveCount(0);
       await page.screenshot({ path: testInfo.outputPath("browser-split.png"), animations: "disabled" });
+
+      // Codex 48034, e6h3.Y: at 31/60 the spring reaches 0.96871528.
+      // Rounding that to .96872 moves a 1007-device-pixel split by one pixel.
+      const spring = await page.evaluate(async () => {
+        const right = document.querySelector<HTMLElement>(".mc-sidebar-right")!;
+        const tabs = document.querySelector<HTMLElement>(".mc-header-right-tabs .mc-sidebar-right-header")!;
+        const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+        const mainContentWidth = document.querySelector(".workbench-stage")!.getBoundingClientRect().width;
+        (window as any).__zustandStore.getState().setRightSidebarWidth(1007 / devicePixelRatio,
+          { mainContentWidth, persist: false });
+        await frame();
+        const width = right.getBoundingClientRect().width;
+        const samples = [];
+        for (const label of ["关闭右侧栏", "打开右侧栏"]) {
+          document.querySelector<HTMLButtonElement>(`.mc-header button[aria-label="${label}"]`)!.click();
+          await frame();
+          const transitions = [right, tabs].flatMap(node => node.getAnimations()).filter(animation =>
+            animation instanceof CSSTransition && animation.transitionProperty === "--right-panel-progress");
+          if (transitions.length !== 2) throw new Error(`Missing sidebar or titlebar transition for ${label}`);
+          for (const transition of transitions) {
+            transition.pause();
+            transition.currentTime = 500 * 31 / 60;
+          }
+          samples.push({ duration: transitions[0].effect!.getComputedTiming().duration,
+            progress: Number(getComputedStyle(right).getPropertyValue("--right-panel-progress")),
+            tabsProgress: Number(getComputedStyle(tabs).getPropertyValue("--right-panel-progress")),
+            width: right.getBoundingClientRect().width });
+          for (const transition of transitions) transition.finish();
+          await frame();
+        }
+        return { width, samples, scale: devicePixelRatio };
+      });
+      layoutSamples.push({ reason: "right-spring", spring });
+      for (const [index, sample] of spring.samples.entries()) {
+        const progress = index === 0 ? 1 - 0.96871528 : 0.96871528;
+        expect(sample.duration).toBe(500);
+        expect(sample.progress).toBeCloseTo(progress, 6);
+        expect(sample.tabsProgress).toBe(sample.progress);
+        const expected = Math.round(spring.width * progress * spring.scale) / spring.scale;
+        expect(Math.abs(sample.width - expected)).toBeLessThan(0.05);
+      }
 
       // An already open split follows the available width. Only toggling
       // the right panel itself should start another opening transition.
@@ -423,7 +466,6 @@ test("native browser leaves the entire sidebar separator draggable and restores 
     if (observedPage && !observedPage.isClosed()) await writeFile(testInfo.outputPath("pointer-events.json"),
       JSON.stringify(await observedPage.evaluate(() => (window as any).__sidebarResizeEvents ?? []), null, 2));
     if (app) await app.close();
-    await new Promise<void>(resolve => server.close(() => resolve()));
     await rm(profile, { recursive: true, force: true });
   }
 });
