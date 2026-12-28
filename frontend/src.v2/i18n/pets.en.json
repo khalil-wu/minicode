@@ -1,21 +1,12 @@
 {
   "Mini 与宠物": "Mini & Pets",
-  "显示虚拟宠物": "Show Pet",
-  "隐藏虚拟宠物": "Hide Pet",
-  "取消静音聊天": "Unmute chat",
   "审阅": "Review",
   "Mini 拒绝": "Deny",
-  "选择宠物": "Pick a pet",
   "Mini 管理聊天并显示需要关注的事项": "Mini manages chats and surfaces what needs attention",
-  "创建宠物": "Create pet",
   "正在创建…": "Creating…",
   "唤醒 Mini": "Wake Mini",
   "收起 Mini": "Tuck Away Mini",
-  "自定义宠物": "Custom pets",
-  "宠物大小": "Pet size",
-  "调整宠物的大小": "Adjust the size of your pet",
   "选择 {v0}": "Select {v0}",
   "Mini 仅可在桌面端使用。": "Mini is only available in the desktop app.",
-  "无法更新宠物状态：{v0}": "Unable to update pet state: {v0}",
-  "无法保存虚拟宠物大小，请重试。": "Could not save pet size. Try again."
+  "无法更新宠物状态：{v0}": "Unable to update pet state: {v0}"
 }

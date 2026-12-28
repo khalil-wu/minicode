@@ -1,7 +1,6 @@
 {
   "智能体配置": "Agent configuration",
   "智能体默认设置": "Agent defaults",
-  "配置作用域": "Configuration scope",
   "配置范围": "Configuration scope",
   "配置文件": "Config file",
   "查看当前所选配置对应的 {fileName} 文件": "View the {fileName} file for the selected configuration",
