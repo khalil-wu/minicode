@@ -313,6 +313,63 @@ describe("artifact-session-client rollback and whitespace parity", () => {
     clearPersistedArtifactFilesForTests();
   });
 
+  it.each(["csv", "tsv"] as const)("rejects a %s save that cannot reopen, then saves at the import limit", async (format) => {
+    const csv = format === "csv";
+    const seed = csv ? (Array(500).fill("x").join(",") + "\n").repeat(200) : "first\n";
+    const filePath = "/virtual/save-limit." + format;
+    const open = async (sourceBytesBase64: string) => {
+      const { snapshot } = await artifactSessionClient.create<SpreadsheetArtifactState>({
+        artifactType: "spreadsheet", filePath, sourceFormat: format, sourceBytesBase64,
+      });
+      createdSessionIds.push(snapshot.sessionId);
+      return snapshot;
+    };
+    const { sessionId } = await open(bytesToBase64(new TextEncoder().encode(seed)));
+    const persistLocalBytes = vi.fn(async (_file: { bytesBase64: string }) => {});
+    const saved: Array<number | undefined> = [];
+    const unsubscribe = artifactSessionClient.onEvent(event => {
+      if (event.sessionId === sessionId && event.event === "session.saved") saved.push(event.revision);
+    });
+    try {
+      // A formula that produces an empty string still takes one field on disk.
+      const cell = csv ? "A201" : "SG1";
+      const edit = await artifactSessionClient.applyOps(sessionId, [
+        { type: "cell.set", cell, value: csv ? '=""' : "overflow" },
+      ]);
+      const save = (expectedRevision: number) => artifactSessionClient.markSaved(sessionId, {
+        expectedRevision, requireFileWrite: true, persistLocalBytes,
+      });
+      await expect(save(edit.revision)).rejects.toMatchObject({ code: "ERR_IMPORT_LIMIT_EXCEEDED" });
+      expect(persistLocalBytes).not.toHaveBeenCalled();
+      expect(saved).toEqual([]);
+      const current = await artifactSessionClient.get<SpreadsheetArtifactState>(sessionId);
+      expect(current?.dirty).toBe(true);
+      expect(current?.lastSavedRevision).toBe(0);
+      expect(current?.state.sheets[0].cells[cell]).toBeDefined();
+      if (!csv) {
+        const exported = await artifactSessionClient.exportSession(sessionId, format);
+        expect(new TextDecoder().decode(base64ToBytes(exported.dataBase64))).toMatch(/\toverflow\n$/);
+      }
+      const repair = await artifactSessionClient.applyOps(sessionId, csv
+        ? [{ type: "cell.set", cell: "A1", value: "" }]
+        : [{ type: "cell.clear", cell }, { type: "cell.set", cell: "SF1", value: "edge" }]);
+      expect((await save(repair.revision)).dirty).toBe(false);
+      expect(saved).toEqual([repair.revision]);
+      expect(persistLocalBytes).toHaveBeenCalledTimes(1);
+      const reopened = await open(persistLocalBytes.mock.calls[0][0].bytesBase64);
+      const cells = reopened.state.sheets[0].cells;
+      if (csv) {
+        expect(Object.keys(cells)).toHaveLength(100_000);
+        expect(cells.A201.formula).toBe('=""');
+      } else {
+        expect(cells.SF1.value).toBe("edge");
+        expect(cells.SG1).toBeUndefined();
+      }
+    } finally {
+      unsubscribe();
+    }
+  }, 20_000);
+
   it("deletes newly created record.formulaSources on rollback when it was originally undefined", async () => {
     const csvSeed = "=1+2,plain\n\" =3+4 \",keep\nplain2,row3\n";
     const created = await artifactSessionClient.create<SpreadsheetArtifactState>({
