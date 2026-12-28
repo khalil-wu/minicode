@@ -519,7 +519,7 @@ class ConversationDirectory:
             if sources:
                 clauses.append("source_kind IN (" + ",".join("?" for _ in sources) + ")")
                 params.extend(sources)
-            elif attached_to is None:
+            elif attached_to is None and not (query.get("conversation_type") == "side_chat" and query.get("parent_thread_id")):
                 clauses.append("conversation_type='main'")
                 if query.get("conversation_type") is None and not (query.get("parent_thread_id") or query.get("ancestor_thread_id")):
                     clauses.append("source_kind IN ('user','cli','vscode','appServer','exec')")
