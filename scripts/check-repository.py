@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -27,16 +28,23 @@ def main() -> int:
     # A clean checkout may not have downloaded the VS Code sources yet.
     # Verify the staged gitlink and declaration, not the local directory.
     entry = git("ls-files", "--stage", "-z", "--", "vendor/vscode")
-    if not re.fullmatch(rb"160000 [0-9a-f]+ 0\tvendor/vscode\0", entry):
+    link = re.fullmatch(rb"160000 ([0-9a-f]+) 0\tvendor/vscode\0", entry)
+    if not link:
         errors.append("Keep vendor/vscode as a pinned Git submodule.")
     try:
+        source = json.loads(git("show", ":desktop/vscode-workbench-source.json"))
         config = ("config", "--blob", ":.gitmodules", "--get")
         path = git(*config, "submodule.vendor/vscode.path").strip()
         url = git(*config, "submodule.vendor/vscode.url").strip()
-        if path != b"vendor/vscode" or not url:
-            errors.append("Check the VS Code path and URL in the staged .gitmodules.")
-    except subprocess.CalledProcessError:
-        errors.append("Missing VS Code submodule configuration in the staged .gitmodules.")
+        if not isinstance(source, dict):
+            errors.append("Expected a JSON object in desktop/vscode-workbench-source.json.")
+        else:
+            if path != b"vendor/vscode" or not url or url.decode() != source.get("repository"):
+                errors.append("Match .gitmodules to the VS Code source path and repository.")
+            if link and link[1].decode() != source.get("commit"):
+                errors.append("Match vendor/vscode to the commit in desktop/vscode-workbench-source.json.")
+    except (subprocess.CalledProcessError, ValueError):
+        errors.append("Missing or invalid staged VS Code source manifest or .gitmodules configuration.")
 
     if errors:
         for error in errors:
