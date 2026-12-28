@@ -380,6 +380,8 @@
   --duration-base:  200ms;
   --duration-discard-dialog: 250ms;
   --duration-slow:  300ms;
+  /* Codex 48034, 037e91cff484.css, rotateDevice-dsUvza. */
+  --duration-browser-device-rotate: 360ms;
   /* Native model picker view travel, max fill reveal and particle burst. */
   --duration-model-picker-view: 320ms;
   --duration-effort-max-reveal: 2000ms;

@@ -765,7 +765,7 @@ html[data-reduced-motion="true"] .mc-browser-find { animation: none; }
 .mc-browser-viewport-controls > select:focus-visible, .mc-browser-viewport-controls > button:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 0; }
 .mc-browser-device-rotate { display: inline-flex; align-items: center; justify-content: center; }
 @media (prefers-reduced-motion: no-preference) {
-  .mc-browser-device-rotate[data-animating="true"] { transform-origin: 50%; will-change: transform; animation: .36s ease-out both mc-browser-device-rotate; }
+  .mc-browser-device-rotate[data-animating="true"] { transform-origin: 50%; will-change: transform; animation: var(--duration-browser-device-rotate) var(--easing-standard-out) both mc-browser-device-rotate; }
 }
 /* 037e91cff484.css, Rotate-uxgImw. */
 @keyframes mc-browser-device-rotate {

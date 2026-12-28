@@ -278,12 +278,12 @@
 }
 
 html[data-reduced-motion="false"] .settings-storage-review {
-  transition: height .15s cubic-bezier(.4, 0, .2, 1);
+  transition: height var(--duration-fast) var(--easing-in-out);
 }
 
 @media (prefers-reduced-motion: no-preference) {
   html:not([data-reduced-motion="true"]) .settings-storage-review {
-    transition: height .15s cubic-bezier(.4, 0, .2, 1);
+    transition: height var(--duration-fast) var(--easing-in-out);
   }
 }
 
