@@ -470,14 +470,15 @@ function tokenizeFormula(body: string): FormulaToken[] {
 }
 
 export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): void {
+  // Codex 906573.57e7fbe8f9.js, resolveFormulaSheetName: first name in workbook order, never a sheet ID.
   const sheetsByName = new Map<string, SpreadsheetSheetRecord>();
   for (const s of workbook.sheets) {
-    sheetsByName.set(s.name.toLowerCase(), s);
-    sheetsByName.set(s.id.toLowerCase(), s);
+    const name = s.name.toUpperCase();
+    if (!sheetsByName.has(name)) sheetsByName.set(name, s);
   }
   const lookupSheet = (rawName: string): SpreadsheetSheetRecord | undefined => {
     const trimmed = rawName.trim();
-    return trimmed ? sheetsByName.get(trimmed.toLowerCase()) : undefined;
+    return trimmed ? sheetsByName.get(trimmed.toUpperCase()) : undefined;
   };
   const visiting = new Set<string>();
   const cache = new Map<string, FormulaValue>();
@@ -2806,6 +2807,7 @@ function applyLocalOp(
         }
         for (const remaining of byId.values()) reordered.push(remaining);
         wb.sheets = reordered;
+        evaluateWorkbookFormulas(wb);
         return { applied: true };
       }
       case "cell.set": {

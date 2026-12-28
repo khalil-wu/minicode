@@ -110,6 +110,46 @@ test("host cell edits distinguish IDs from names and use the active sheet at exe
   assert.equal(replacement.cells.B1.computed, 77);
 });
 
+for (const { first, second, ref, reordered } of [
+  { first: "sheet-2", second: "Budget", ref: "SHEET-2", reordered: [11, 15] },
+  { first: "Orders", second: "ORDERS", ref: "orders", reordered: [24, 32] },
+  { first: "Straße", second: "STRASSE", ref: "strasse", reordered: [24, 32] },
+]) {
+  test(`host formula references use the first matching worksheet name for ${first} and ${second}`, (t) => {
+    const host = createArtifactSessionHost();
+    t.after(() => host.dispose());
+    const { sessionId, state } = host.createSession({
+      artifactType: "spreadsheet",
+      initialState: {
+        sheets: [
+          { id: "sheet-1", name: first, cells: { A1: { value: 11 }, A2: { value: 4 } } },
+          { id: "sheet-2", name: second, cells: { A1: { value: 22 }, A2: { value: 8 } } },
+          { id: "sheet-3", name: "Summary", cells: {
+            A1: { formula: `='${ref}'!A1` },
+            B1: { formula: `=SUM('${ref}'!A1:A2)` },
+            C1: { formula: "='sheet-1'!A1" },
+          } },
+        ],
+      },
+    });
+    const values = (wb) => ["A1", "B1", "C1"].map((cell) => wb.sheets[2].cells[cell].computed);
+    assert.deepEqual(values(state), [11, 15, "#REF!"]);
+    const { snapshot } = host.applyOps({ sessionId, ops: [
+      { type: "cell.set", sheetId: "sheet-2", cell: "A1", value: 24 },
+      { type: "sheet.reorder", order: ["sheet-2", "sheet-1", "sheet-3"] },
+    ] });
+    assert.deepEqual(snapshot.state.sheets.slice(0, 2).map((s) => s.cells.A1.value), [24, 11]);
+    const expected = [...reordered, "#REF!"];
+    assert.deepEqual(values(snapshot.state), expected);
+    const csv = () => host.exportSession({ sessionId, format: "csv", sheetId: "sheet-3" });
+    const before = csv();
+    const xlsx = host.exportSession({ sessionId, format: "xlsx" });
+    assert.equal(Buffer.from(before.dataBase64, "base64").toString(), expected.join(",") + "\n");
+    assert.deepEqual(csv(), before);
+    assert.deepEqual(values(parseXlsxBufferToState(Buffer.from(xlsx.dataBase64, "base64"))), expected);
+  });
+}
+
 async function startWorkbookRepl(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "workbook-repl-"));
   const host = createArtifactSessionHost({ socketDir: dir, logger: (line) => t.diagnostic(line) });
