@@ -13,7 +13,8 @@ from backend.ws.manager import WebSocketManager
 
 
 @pytest.mark.parametrize("blocked_stage", ["summary", "delete"])
-def test_delete_disk_io_keeps_event_loop_and_new_conversation_owner_available(monkeypatch, tmp_path, blocked_stage):
+@pytest.mark.parametrize("shutdown", [False, True])
+def test_delete_disk_io_keeps_event_loop_and_new_conversation_owner_available(monkeypatch, tmp_path, blocked_stage, shutdown):
     async def run() -> None:
         repository = ConversationRepository(tmp_path / "conversations")
         target = repository.create_conversation(title="Delete this chat")
@@ -60,14 +61,31 @@ def test_delete_disk_io_keeps_event_loop_and_new_conversation_owner_available(mo
             session.active_conversation_id = other.id
             await asyncio.sleep(0)
             assert all(not task.done() for task in tasks)
+            if shutdown:
+                # Exercise the actual manager shutdown cancellation before
+                # and during disk mutation, then let the worker settle.
+                draining = asyncio.create_task(manager._drain_conversation_delete_tasks())
+                await asyncio.sleep(0)
+                assert tasks[0].cancelling()
+                assert manager.conversation_delete_fence(target.id)
         finally:
             release.set()
-            await asyncio.gather(*tasks)
+            await asyncio.gather(*tasks, return_exceptions=True)
+        if shutdown:
+            await draining
         assert session.active_conversation_id == other.id
         activate.assert_not_awaited()
-        assert session.emit_command_result.await_args.kwargs["level"] == "success"
+        if shutdown and blocked_stage == "summary":
+            assert tasks[0].cancelled()
+            session.emit_command_result.assert_not_awaited()
+            assert repository.get_conversation(target.id) is not None
+        else:
+            assert tasks[0].result() is None
+            session.emit_command_result.assert_awaited_once()
+            assert session.emit_command_result.await_args.kwargs["level"] == "success"
+            assert session.emit_command_result.await_args.kwargs["data"]["deleted"] is True
+            assert repository.get_conversation(target.id) is None
         assert manager.conversation_delete_fence(target.id) is None
-        assert repository.get_conversation(target.id) is None
         assert repository.get_conversation(other.id).context_snapshot["scratch"] == "Unchanged other conversation"
 
     asyncio.run(run())
@@ -122,3 +140,32 @@ def test_delete_hands_cleanup_to_runtime_published_after_cold_probe(monkeypatch,
             runtime.close(release_lease=True)
 
     asyncio.run(run())
+
+
+@pytest.mark.asyncio
+async def test_delete_restores_removed_checkout_when_the_manifest_fails(tmp_path, monkeypatch):
+    from backend.services.conversation_payload_service import parse_conversation_delete_request
+
+    repo = ConversationRepository(tmp_path / "conversations")
+    target = repo.create_conversation(title="Keep workspace")
+    owner = SimpleNamespace(active_conversation_id=target.id, session_lifecycle=SimpleNamespace(
+        clear_workspace_runtime=lambda: None), switch_workspace_for_conversation=AsyncMock())
+    session = SimpleNamespace(ws_manager=None, cleanup_tasks=set(), conversation_repo=repo, emit_command_result=AsyncMock())
+    cleanup = {"removed": True, "head": "old-head", "snapshot_id": "saved-checkout", "path": str(tmp_path / "workspace")}
+    restore = AsyncMock(return_value={"restored": True, "errors": []})
+    monkeypatch.setattr(conversation_handlers, "_cleanup_conversation_worktree", AsyncMock(return_value=cleanup))
+    monkeypatch.setattr(conversation_handlers, "_restore_removed_conversation_worktree", restore)
+
+    def fail_delete(*args, **kwargs):
+        raise OSError("disk unavailable")
+
+    monkeypatch.setattr(repo, "delete_conversation", fail_delete)
+    request = parse_conversation_delete_request({"conversation_id": target.id, "cleanup_worktree": True})
+    with repo.conversation_lifecycle(target.id) as lock:
+        await conversation_handlers._commit_conversation_delete(session, request, target, [owner], lock, None, None)
+    restore.assert_awaited_once_with(session, target, cleanup)
+    owner.switch_workspace_for_conversation.assert_awaited_once_with(target, announce=False)
+    receipt = session.emit_command_result.await_args.kwargs
+    assert receipt["level"] == "error" and receipt["data"]["deleted"] is False
+    assert receipt["data"]["rollback_completed"] and receipt["data"]["snapshot_id"] == "saved-checkout"
+    assert ConversationRepository(tmp_path / "conversations").get_conversation(target.id).title == "Keep workspace"

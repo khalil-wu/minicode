@@ -402,7 +402,7 @@ def parse_conversation_delete_request(data: dict[str, Any]) -> ConversationDelet
     if storage_review is not None and not isinstance(storage_review, dict):
         raise ValueError("storage_review must be an object")
     return ConversationDeleteRequest(
-        conversation_id=str(data.get("conversation_id", "")),
+        conversation_id=str(data.get("conversation_id") or "").strip(),
         cleanup_worktree=parse_request_flag(data, "cleanup_worktree"),
         force_cleanup=parse_request_flag(data, "force"),
         client_resource_cleanup=parse_request_flag(data, "client_resource_cleanup"),

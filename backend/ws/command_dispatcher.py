@@ -129,6 +129,9 @@ def _normalize_command_owner(command: UserCommand) -> None:
     # in the explicit resource-owner field throughout admission and replay.
     if owner and not command.type.startswith("scheduler."):
         command.data["conversation_id"] = str(owner).strip()
+    if command.type == "conversation.delete":
+        # Manifest ownership is checked before the request parser runs.
+        command.data["conversation_id"] = str(command.data.get("conversation_id") or "").strip()
     if (command.type.startswith("thread/realtime/") or command.type in {"thread/memory/read", "thread/readState/update", "thread/sample", "thread/backgroundTerminals/clean"}) and "conversation_id" not in command.data:
         command.data["conversation_id"] = command.data.get("threadId", "")
 
@@ -764,7 +767,10 @@ class SessionCommandDispatcher:
                 lifecycle.finish_foreground_navigation()
 
         task.add_done_callback(_release_active)
-        if command_type == "user_message":
+        if command_type in {"user_message", "conversation.delete"}:
+            # Keep the origin and queue lease through transport retirement.
+            # The delete must not join the target's execution context,
+            # which it unloads before it can complete.
             self.track_execution_command_task(task)
         else:
             self.track_command_task(task)
@@ -858,7 +864,21 @@ class SessionCommandDispatcher:
                 await to_thread_cancel_safe(durable_queue.release_client_command, client_command_id)
                 return
             with capture_durable_results(client_command_id) as capture:
-                handled = await self._dispatch_client_command(command, connection_generation)
+                try:
+                    handled = await self._dispatch_client_command(command, connection_generation)
+                    if capture.completion_task is not None:
+                        # The handler and its command locks have been released.
+                        # Keep collecting receipts while the worker settles.
+                        await asyncio.shield(capture.completion_task)
+                        handled = True
+                except asyncio.CancelledError:
+                    completion = capture.completion_task
+                    if completion is None:
+                        raise
+                    if not completion.done() and not completion.cancelling():
+                        completion.cancel()
+                    await await_task_despite_cancellation(completion)
+                    handled = True
             if handled is False:
                 # The handler reported a failure; retain the original command
                 # until its delivery and replay semantics can be resolved.
@@ -866,7 +886,9 @@ class SessionCommandDispatcher:
                 return
         except asyncio.CancelledError:
             try:
-                await to_thread_cancel_safe(durable_queue.release_client_command, client_command_id)
+                await await_task_despite_cancellation(asyncio.create_task(
+                    asyncio.to_thread(durable_queue.release_client_command, client_command_id),
+                ))
             except Exception:
                 logger.exception("Failed to release cancelled client command %s", client_command_id)
             raise
@@ -996,6 +1018,8 @@ class SessionCommandDispatcher:
             conversation_id = str(command.data.get("owner_conversation_id")
                 or command.data.get("ownerConversationId") or command.data.get("conversation_id")
                 or self._session.active_conversation_id or "")
+            if command.type == "conversation.delete":
+                conversation_id = command.data["conversation_id"]
             try:
                 if "workspace_root" in command.data:
                     workspace_root = command.data["workspace_root"]
@@ -1018,6 +1042,10 @@ class SessionCommandDispatcher:
                     self._client_command_id(command), command.type,
                     owner=(conversation_id, ""),
                 ):
+                    if command.type == "conversation.delete":
+                        await emit_command_error(self._session, command.type, exc,
+                            data={"conversation_id": conversation_id, "deleted": False, "reason": "owner_unavailable"})
+                        return True
                     await emit_command_error(self._session, command.type, exc)
                 return False
             owner = (conversation_id, str(workspace_root or ""))
