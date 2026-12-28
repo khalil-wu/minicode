@@ -28,6 +28,7 @@ import { cancelQueuedMessageEdit } from "../composer/queued-message-edit";
 import { uploadComposerFiles } from "../composer/uploads";
 import { buildContextNativeAttachments, buildContextPayload } from "../composer/contextPayload";
 import { getWebSocket } from "../hooks/useWebSocket";
+import { loadCompleteConversationMessages } from "../chat/conversationHistory";
 import { pushToast } from "../overlays/ToastContainer";
 import { formatModelLabel } from "../lib/model-label";
 import { effortOption } from "../composer/model-effort-options";
@@ -282,24 +283,39 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
     let create!: Promise<void>;
     create = (async () => {
       try {
-        const result = await sendClientCommandAwaitResult({
-          type: "conversation.create",
-          conversation_id: id,
-          title: tr("侧边对话"),
-          conversation_type: "side_chat",
-          ...(owner.parentConversationId ? { source_conversation_id: owner.parentConversationId } : {}),
-          workspace_root: workingDirectory || undefined,
-          permission_mode: toBackendPermissionMode(permissionMode),
-          activate: false,
-        }, "conversation.create");
-        if (!commandResultSucceeded(result)) throw new Error(result.message || tr("无法创建侧边对话。"));
-        if (result.data?.conversation_id !== id) throw new Error(tr("服务器没有确认当前侧边对话的标识。"));
-        if (archiveScope() !== scope) return;
-        const data = result.data;
-        if (typeof data.parent_conversation_id === "string" && data.parent_conversation_id !== owner.parentConversationId) {
-          throw new Error(tr("服务器没有确认当前侧边对话的标识。"));
+        const attached = useAppStore.getState().conversations.find(row => row.id === id && row.attachedToThreadId);
+        let data: Record<string, unknown>;
+        let restored: ReturnType<typeof hydrateMessages>;
+        if (attached) {
+          const sessionId = getWebSocket()?.sessionId;
+          if (!sessionId || attached.attachedToThreadId !== owner.parentConversationId || attached.archived) {
+            throw new Error(tr("服务器没有确认当前侧边对话的标识。"));
+          }
+          restored = await loadCompleteConversationMessages({ id, sessionId, messages: [] }, {
+            afterMessageIndex: attached.parentMessageIndex ?? -1,
+          });
+          if (archiveScope() !== scope) return;
+          data = { revision: attached.revision, ephemeral: false };
+        } else {
+          const result = await sendClientCommandAwaitResult({
+            type: "conversation.create",
+            conversation_id: id,
+            title: tr("侧边对话"),
+            conversation_type: "side_chat",
+            ...(owner.parentConversationId ? { source_conversation_id: owner.parentConversationId } : {}),
+            workspace_root: workingDirectory || undefined,
+            permission_mode: toBackendPermissionMode(permissionMode),
+            activate: false,
+          }, "conversation.create");
+          if (!commandResultSucceeded(result)) throw new Error(result.message || tr("无法创建侧边对话。"));
+          if (result.data?.conversation_id !== id) throw new Error(tr("服务器没有确认当前侧边对话的标识。"));
+          if (archiveScope() !== scope) return;
+          data = result.data;
+          if (typeof data.parent_conversation_id === "string" && data.parent_conversation_id !== owner.parentConversationId) {
+            throw new Error(tr("服务器没有确认当前侧边对话的标识。"));
+          }
+          restored = Array.isArray(data.side_chat_transcript) ? hydrateMessages(data.side_chat_transcript) : [];
         }
-        const restored = Array.isArray(data.side_chat_transcript) ? hydrateMessages(data.side_chat_transcript) : [];
         const revision = normalizedConversationRevision(data.revision);
         let applied = false;
         useAppStore.setState(state => {

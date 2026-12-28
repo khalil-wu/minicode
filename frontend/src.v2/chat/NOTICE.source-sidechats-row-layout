@@ -39,3 +39,11 @@ worktree cleanup. 509236.9d5822ab29.js at 10386854, 10380178, 3490582,
 and thread/archive at 1878477. Undo at 10380770 uses thread/unarchive.
 The existing archive confirmation, command and history owners handle that
 intent here. Permanent deletion and closing a right panel tab are separate.
+
+Saved discovery follows pNrO in 230553.c7abf727db.js at 66005 and
+302767.e3213eb01e.js at 303204. 509236.9d5822ab29.js listAttachedThreads
+at 3544653 uses wxT3 at 1914678 to page by attachedToThreadId, archived
+false, limit 100 and useStateDbOnly. Legacy MiniCode side_chat rows with
+only parent_conversation_id use the same directory's parent filter.
+The retry label is localConversation.sideChat.retryDiscovery in 302767 and
+the matching zh-CN entry in webview/assets/locales/zh-CN.keys.*.codex-gzip.

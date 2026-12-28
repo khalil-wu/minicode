@@ -538,6 +538,7 @@
   "localConversation.planSummary.viewPlan": "展开计划",
   "localConversation.serverOverloaded.retryCountdown": "{seconds} 秒后重试",
   "localConversation.settingsToolCall.write.waitingForApproval": "等待批准",
+  "localConversation.sideChat.retryDiscovery": "重试加载侧边聊天",
   "localConversation.streamError.serverOverloadedReconnecting": "服务器繁忙，正在重新连接",
   "localConversation.syncSetup.noBranches": "找不到分支",
   "localConversation.userInputRequest.noAnswer": "未提供答案",

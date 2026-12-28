@@ -538,6 +538,7 @@
   "localConversation.planSummary.viewPlan": "Expand plan",
   "localConversation.serverOverloaded.retryCountdown": "Retry in {seconds}s",
   "localConversation.settingsToolCall.write.waitingForApproval": "Waiting for approval",
+  "localConversation.sideChat.retryDiscovery": "Retry loading side chats",
   "localConversation.streamError.serverOverloadedReconnecting": "Server is busy, reconnecting",
   "localConversation.syncSetup.noBranches": "No branches found",
   "localConversation.userInputRequest.noAnswer": "No answer provided",

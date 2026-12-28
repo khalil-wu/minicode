@@ -45,7 +45,7 @@ vi.mock("../composer/RichComposerEditor", async () => ({ RichComposerEditor: (aw
 
 import { flushComposerDrafts, loadComposerDrafts, resetComposerDraftStorageForTests } from "../stores/composer-drafts";
 import { SideChatPanel } from "./SideChatPanel";
-import { markSideChatUnread, openNewSideChat, setSideChatModelSelection, useSideChatMetaStore } from "../chat/openSideChat";
+import { discardSideChatThread, reopenSideChatThread, markSideChatUnread, openNewSideChat, setSideChatModelSelection, useSideChatMetaStore } from "../chat/openSideChat";
 
 const successfulCreate = {
   type: "command.result",
@@ -162,7 +162,7 @@ describe("SideChatPanel server lifecycle", () => {
     });
     mocks.awaitResult.mockImplementation(async (command) => ({ ...successfulCreate, data: { conversation_id: command.conversation_id, side_chat_transcript: [] } }));
     useAppStore.setState({
-      sideChats: {},
+      sideChats: {}, conversations: [],
       activeSideChatId: null,
       sideChatPendingContext: null,
       isConnected: false,
@@ -203,6 +203,46 @@ describe("SideChatPanel server lifecycle", () => {
     expect(useAppStore.getState().messages).toBe(mainMessages);
     expect(useAppStore.getState().isStreaming).toBe(true);
     expect(useAppStore.getState().draft).toBe("Main draft");
+  });
+
+  it("opens an attached main fork via its paged history and closes its tab without create or delete", async () => {
+    const api = await import("../protocol/api");
+    const socket = await import("../hooks/useWebSocket");
+    const session = vi.spyOn(socket, "getWebSocket").mockReturnValue({ sessionId: "original-session" } as ReturnType<typeof socket.getWebSocket>);
+    const id = "side-attached-cold";
+    const read = vi.spyOn(api, "fetchWithTimeout").mockImplementation(async input => {
+      const url = new URL(String(input));
+      expect(url.pathname).toBe("/api/conversations/side-attached-cold/messages");
+      expect(url.searchParams.get("session_id")).toBe("original-session");
+      const previous = url.searchParams.get("before_message_id") === "side-answer";
+      return Response.json({ conversation_id: id, transcript: previous ? [
+        { id: "main-user", role: "user", content: "Parent only", timestamp: 1 },
+        { id: "side-user", role: "user", content: "Actual side question", timestamp: 2 },
+      ] : [{ id: "side-answer", role: "assistant", content: "Attached answer", timestamp: 3 }],
+      transcript_page: { total_messages: 3, has_more: !previous, before_message_id: previous ? "" : "side-answer" } });
+    });
+    try {
+      useAppStore.setState({ isConnected: true, conversations: [{ id, title: "Attached", updatedAt: "", conversationType: "main",
+        revision: 7, attachedToThreadId: "main-conversation", parentMessageIndex: 0, workspaceRoot: "C:/workspace/primary" }],
+        draft: "Keep main draft" });
+      reopenSideChatThread(id);
+      const view = render(<SideChatPanel />);
+      await screen.findByText("Attached answer");
+      expect(useAppStore.getState().sideChats[id].messages.map(message => message.id)).toEqual(["side-user", "side-answer"]);
+      expect(screen.queryByText("Parent only")).toBeNull();
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(mocks.awaitResult).not.toHaveBeenCalled();
+      view.rerender(<SideChatPanel active={false} />);
+      await act(async () => { expect(await discardSideChatThread(id, { closingTab: true })).toBe(true); });
+      view.unmount();
+      expect(useAppStore.getState().sideChats[id]).toMatchObject({ tabClosed: true, hasHistory: true });
+      expect(useAppStore.getState().draft).toBe("Keep main draft");
+      expect(mocks.awaitResult).not.toHaveBeenCalled();
+      expect(mocks.deleteConversation).not.toHaveBeenCalled();
+    } finally {
+      read.mockRestore();
+      session.mockRestore();
+    }
   });
 
   it.each([undefined, 5])("restores only the side history after cold reuse with receipt revision %s", async (revision) => {
