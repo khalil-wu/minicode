@@ -405,14 +405,15 @@
      sidebar settles in 300ms, the right panel and bottom dock in 500ms. */
   --duration-panel-sidebar: 300ms;
   --duration-panel: 500ms;
-  /* Motion spring sampled in 60 equal steps (120 Hz at 500ms). Codex
-     e6h3.Y clamps the layout progress before mapping it to pixels. */
+  /* Motion spring sampled in 60 equal steps (120 Hz at 500ms). Preserve
+     precision through interpolation. e6h3.Y snaps only the final width. */
   --easing-panel: linear(
-    0, .00918, .03374, .06981, .11415, .16413, .21761, .27285, .32849, .38345,
-    .43693, .48831, .53716, .58318, .62621, .66615, .703, .73681, .76765, .79566,
-    .82097, .84375, .86417, .88239, .89859, .91294, .92559, .93672, .94646, .95495,
-    .96233, .96872, .97422, .97894, .98297, .98639, .98929, .99172, .99375, .99544,
-    .99683, .99796, .99887, .9996, 1 73.33333% 100%
+    0, .00917857, .03374434, .06980812, .11415192, .16413481, .2176098, .27285071,
+    .328488, .38345282, .43692828, .48830719, .5371557, .58318198, .62620946, .66615404,
+    .70300481, .73680777, .76765231, .79565978, .82097429, .84375495, .8641698, .88239076,
+    .89858977, .91293578, .92559239, .93671621, .94645566, .95495022, .96232994, .96871528,
+    .97421718, .9789372, .98296785, .98639301, .98928838, .99172197, .99375467, .99544074,
+    .99682834, .99796009, .99887353, .99960161, 1 73.33333333% 100%
   );
   --easing-panel-sidebar: var(--easing-panel);
   --transition-panel-sidebar: var(--duration-panel-sidebar) var(--easing-panel-sidebar);
