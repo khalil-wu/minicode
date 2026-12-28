@@ -2,7 +2,9 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight, LoaderCircle } from "../lib/icons";
 import { ContextMenu } from "../components/ContextMenu";
 import { useI18n } from "../i18n";
+import { normalizeWorkspacePath } from "../lib/workspace-path";
 import { workspaceFileAbsolutePath } from "../protocol/file-workspace";
+import { workspaceRequestPath } from "../protocol/workspace-request-path";
 import { useAppStore } from "../stores";
 import type { WorkspaceFileOwner } from "../stores/types";
 import { usePanelVisible } from "../shell/panelVisibility";
@@ -15,10 +17,11 @@ export function FileViewerBreadcrumbs({ owner, path, connected, version }: {
   const visible = usePanelVisible();
   const nav = useRef<HTMLElement>(null);
   const segments = useMemo(() => {
-    const rootLabel = owner.browserRoot.split(/[\\/]/).filter(Boolean).at(-1) || "/";
-    const normalized = path.replace(/\\/g, "/").replace(/^\/+/, "");
-    const relativeParts = normalized ? normalized.split("/").filter(Boolean) : [];
-    return [rootLabel, ...relativeParts];
+    // WIJX.m uses native path segments. Keep the captured root URI for directory requests.
+    const root = normalizeWorkspacePath(owner.browserRoot);
+    const rootLabel = root.split("/").filter(Boolean).at(-1) || "/";
+    const relative = path.startsWith("file:") ? workspaceRequestPath(normalizeWorkspacePath(path), root) : path;
+    return [rootLabel, ...relative.split(/[\\/]/).filter(Boolean)];
   }, [owner.browserRoot, path]);
   const [picker, setPicker] = useState<{ index: number; trigger: HTMLButtonElement } | null>(null);
   const fileKey = JSON.stringify([owner.scopeId, owner.conversationId, owner.executionCwd, owner.browserRoot, owner.environmentId, path]);
@@ -59,7 +62,7 @@ export function FileViewerBreadcrumbs({ owner, path, connected, version }: {
   const closePicker = () => setPicker(null);
 
   return <>
-    <nav ref={nav} className="mc-file-viewer-path" title={workspaceFileAbsolutePath(owner, path)} aria-label={t("文件路径")}>
+    <nav ref={nav} className="mc-file-viewer-path" title={normalizeWorkspacePath(workspaceFileAbsolutePath(owner, path))} aria-label={t("文件路径")}>
       <ol>{segments.map((segment, index) => {
         const filename = index === segments.length - 1;
         return <li key={`${index}:${segment}`} className="mc-file-viewer-path-segment" data-file-ancestor={filename ? undefined : index}>

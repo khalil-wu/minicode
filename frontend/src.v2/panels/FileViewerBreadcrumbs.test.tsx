@@ -56,6 +56,20 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 it.each([
+  ["file:///outside%20Git%20%E7%94%A8%E6%88%B7%20%23%25%2520", "src/100%20 #.txt"],
+  ["/outside Git 用户 #%%20", "file:///outside%20Git%20%E7%94%A8%E6%88%B7%20%23%25%2520/src/100%2520%20%23.txt"],
+] as const)("displays native labels once while keeping the picker bound to %s", async (browserRoot, path) => {
+  const captured = { ...owner, browserRoot };
+  render(<FileViewerBreadcrumbs owner={captured} path={path} connected version={1} />);
+  const nav = screen.getByRole("navigation", { name: "文件路径" });
+  expect(within(nav).getAllByRole("button").map(item => item.textContent)).toEqual(["outside Git 用户 #%%20", "src", "100%20 #.txt"]);
+  expect(nav.title).toBe("/outside Git 用户 #%%20/src/100%20 #.txt");
+  fireEvent.click(trigger("outside Git 用户 #%%20"));
+  await popupRow("src");
+  expect(mocks.tree).toHaveBeenCalledExactlyOnceWith(captured, ".", expect.any(AbortSignal));
+});
+
+it.each([
   ["workspace", ["."], null],
   ["src", [".", "src"], "src"],
   ["styles", ["src", "src/styles"], "src/styles"],
