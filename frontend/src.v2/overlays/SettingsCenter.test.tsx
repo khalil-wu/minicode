@@ -851,6 +851,10 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(page.style.getPropertyValue("--settings-sidebar-width")).toBe("330px");
     expect(mainAside.style.width).toBe(collapsed ? "0px" : "330px");
     expect(localStorage.getItem("minicode.layout.left-width")).toBe(collapsed ? "0" : "290");
+    settingsSidebarPointer(window, "pointermove", 340, 21);
+    expect(page.style.getPropertyValue("--settings-sidebar-width")).toBe("340px");
+    expect(mainAside.style.width).toBe(collapsed ? "0px" : "340px");
+    expect(localStorage.getItem("minicode.layout.left-expanded-width")).toBe("290");
     settingsSidebarPointer(window, "pointerup", 345, 21);
     expect(localStorage.getItem("minicode.layout.left-width")).toBe(collapsed ? "0" : "345");
     expect(localStorage.getItem("minicode.layout.left-expanded-width")).toBe("345");

@@ -113,6 +113,9 @@ Full-page resizable navigation, ChatGPT 26.1218.51550
   at 4206125 uses that visible width for both width and minWidth.
   SettingsCenter uses the same resizing owner as the main sidebar. Its
   grid column sets the width for navigation and the resize handle together.
+  In the same build, QtZX.S sends each matching pointermove to setSize.
+  For noncollapsible navigation, rero.b immediately updates the live width
+  and writes the saved width via egNv.f at the end of a moved gesture.
 
 Full-page settings panel and navigation groups, ChatGPT 26.1218.51550 (48034)
   webview.asar/webview/assets/async/, UTF-16 offsets. 946952.edf0b1fbea.js
