@@ -107,7 +107,7 @@ def truncate_output_to_token_budget(
     prefix + marker + suffix with no surrounding newlines.
     """
     original_tokens = approx_token_count(text)
-    budget_tokens = max(1, int(max_output_tokens))
+    budget_tokens = max(0, int(max_output_tokens))
     if original_tokens <= budget_tokens:
         return text, original_tokens, False
     budget_bytes = budget_tokens * 4

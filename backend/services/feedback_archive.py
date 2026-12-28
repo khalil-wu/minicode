@@ -30,7 +30,24 @@ import zipfile
 
 from backend.atomic_io import atomic_write_text
 from backend.config import DATA_ROOT
+from backend.network.credential_broker import (
+    AWS_CA_BUNDLE_ENV_KEY,
+    BROKERED_CREDENTIALS_ENV_KEY,
+    CUSTOM_CA_ENV_KEYS,
+    PROXY_ATTRIBUTION_TOKEN_ENV_KEY,
+    PROXY_ENV_KEYS,
+)
 from backend.secret_redaction import redact_json_secrets, redact_secrets
+
+_SENSITIVE_PROXY_MARKER_KEYS: frozenset[str] = frozenset({
+    BROKERED_CREDENTIALS_ENV_KEY,
+    PROXY_ATTRIBUTION_TOKEN_ENV_KEY,
+})
+_CONNECTIVITY_CA_ENV_KEYS: tuple[str, ...] = (
+    *CUSTOM_CA_ENV_KEYS,
+    AWS_CA_BUNDLE_ENV_KEY,
+    "SSL_CERT_DIR",
+)
 
 logger = logging.getLogger(__name__)
 
@@ -356,29 +373,19 @@ def collect_connectivity_diagnostics() -> bytes:
         "",
         "[proxy_environment]",
     ]
-    proxy_keys = (
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
-        "NO_PROXY",
-        "http_proxy",
-        "https_proxy",
-        "all_proxy",
-        "no_proxy",
-    )
     any_proxy = False
-    for key in proxy_keys:
+    for key in PROXY_ENV_KEYS:
         val = os.environ.get(key)
         if val is not None and val.strip():
             any_proxy = True
-            lines.append(f"{key}={_redact_url_credentials(val)}")
+            display = "[REDACTED]" if key in _SENSITIVE_PROXY_MARKER_KEYS else _redact_url_credentials(val)
+            lines.append(f"{key}={display}")
     if not any_proxy:
         lines.append("(none configured)")
 
     lines.extend(["", "[tls_certificates]"])
-    ca_keys = ("SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS")
     any_ca = False
-    for key in ca_keys:
+    for key in _CONNECTIVITY_CA_ENV_KEYS:
         val = (os.environ.get(key) or "").strip()
         if val:
             any_ca = True
