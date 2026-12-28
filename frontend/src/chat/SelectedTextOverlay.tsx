@@ -4,7 +4,7 @@ import { Copy, MessageCirclePlus, MessageSquare, Pencil, Quote, X } from "../lib
 import { useI18n } from "../i18n";
 import { copyText } from "../lib/clipboard";
 import { useAppStore } from "../stores";
-import { useCodeSourceThemeStyle } from "../shell/codeSourceTheme";
+import { useCodeSourceThemeStyle } from "../shell/code-source-theme";
 import {
   addSelectionQuote,
   focusQuotedSourceAnchor,
@@ -15,7 +15,7 @@ import {
   type PdfAnnotationGeometry,
   type SelectionQuoteItem,
   type SelectionQuoteKind,
-} from "./selectionQuoteStore";
+} from "./selection-quote-store";
 import "./SelectedTextOverlay.css";
 
 export interface ResolvedSelectionAnchor {

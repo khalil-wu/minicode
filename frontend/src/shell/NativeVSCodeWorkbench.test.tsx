@@ -45,7 +45,7 @@ vi.mock("../stores/editor-drafts", () => ({ flushEditorDrafts: fixture.flush, re
   cachedEditorDrafts: () => fixture.drafts, readEditorDraftMigrationReceipts: fixture.readReceipts,
   reserveEditorDraftMigration: fixture.reserve, updateEditorDraftMigrationReceipt: fixture.updateReceipt }));
 vi.mock("../stores/draft-window-owner", () => ({ draftWindowOwnerId: () => "owned-window" }));
-vi.mock("../workspace/openWorkspaceFolder", () => ({ openWorkspaceFolder: fixture.openFolder,
+vi.mock("../workspace/open-workspace-folder", () => ({ openWorkspaceFolder: fixture.openFolder,
   activateWorkspaceFolder: fixture.activateFolder, activateEmptyWorkspace: fixture.activateEmpty }));
 vi.mock("../i18n", () => ({ useI18n: () => ({ t: (text: string) => text, locale: "en-US" }) }));
 

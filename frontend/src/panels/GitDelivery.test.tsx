@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { GitDelivery } from "./GitDelivery";
 import { GitPanel } from "./GitPanel";
-import { handleDiffEvent } from "../chat/diffEvents";
+import { handleDiffEvent } from "../chat/diff-events";
 import { useAppStore } from "../stores";
 import { showConfirm } from "../overlays/DialogService";
 import { bindWorkspaceOwnerRuntime } from "../protocol/workspace-owner";

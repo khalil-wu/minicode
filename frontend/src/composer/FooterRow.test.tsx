@@ -12,12 +12,12 @@ beforeAll(async () => {
 import { ComposerTextarea } from "./ComposerTextarea";
 import { uploadComposerFiles } from "./uploads";
 import { showChoice, showConfirm } from "../overlays/DialogService";
-import { handleSessionEvent } from "../chat/sessionEvents";
-import { handleRuntimeEvent } from "../chat/runtimeEvents";
+import { handleSessionEvent } from "../chat/session-events";
+import { handleRuntimeEvent } from "../chat/runtime-events";
 import { normalizeInboundServerEvent } from "../protocol/server-event-validation";
 import { LanguageProvider } from "../i18n";
-import { CodeSourceThemeContext } from "../shell/codeSourceTheme";
-import { PanelVisibilityContext } from "../shell/panelVisibility";
+import { CodeSourceThemeContext } from "../shell/code-source-theme";
+import { PanelVisibilityContext } from "../shell/panel-visibility";
 import { pushToast } from "../overlays/ToastContainer";
 import { getDraftExtendedOptions, setDraftExtendedOptions } from "../stores/conversation-drafts";
 import type { ModelServiceTier } from "../protocol/capabilities";
@@ -30,7 +30,7 @@ import {
   resolveModelServiceTiers,
   selectedServiceTier,
   serviceTierOptions,
-} from "./serviceTierState";
+} from "./service-tier-state";
 
 const reasoningPreference = vi.hoisted(() => ({ enabled: ["low", "medium", "high", "xhigh", "max", "ultra"] as string[] | null }));
 vi.mock("../hooks/useDesktopPreferences", () => ({ useDesktopPreferences: () => ({

@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { electronFrontendEnv } from "./electron-fixtures";
+import { electronFrontendEnv } from "./fixtures/electron";
 
 const desktop = path.resolve(import.meta.dirname, "../../../desktop");
 const electron = createRequire(path.join(desktop, "package.json"))("electron") as string;

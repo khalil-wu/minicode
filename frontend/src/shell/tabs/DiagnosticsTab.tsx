@@ -10,7 +10,7 @@ import {
   fetchWithTimeout,
 } from '../../protocol/api'
 import { isDesktop, runtime } from '../../desktop/runtime'
-import { getConnectionPresentation } from '../connectionPresentation'
+import { getConnectionPresentation } from '../connection-presentation'
 import { mcpServerNeedsAttention } from '../../lib/mcp-status'
 import { sendClientCommand } from '../../protocol/ws-outbox'
 import { useAppStore } from '../../stores'

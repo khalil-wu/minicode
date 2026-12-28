@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../../stores";
 import { notifyClientCommandReceived, registerWebSocketSender, resetPendingCommandResultsForTests } from "../../protocol/ws-outbox";
-import { handleCommandResultEvent } from "../commandResultEvents";
+import { handleCommandResultEvent } from "../command-result-events";
 import type { ClientCommand } from "../../protocol/events";
 import { AssistantMarkdownCell } from "./AssistantMarkdownCell";
 

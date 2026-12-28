@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import type { UserMessageCellState } from "../cells/cellTypes";
+import type { UserMessageCellState } from "../cells/cell-types";
 import { useI18n } from "../../i18n";
 import { UserAttachmentLoading } from "./user-attachment-icons";
 import { artifactResourceUrl } from "../../lib/artifact-resource";

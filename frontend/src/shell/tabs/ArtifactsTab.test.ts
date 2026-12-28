@@ -5,11 +5,11 @@ import { createElement } from "react";
 import type { ChatMessage } from "../../stores/types";
 import { useAppStore } from "../../stores";
 import { ArtifactsTab, collectArtifacts, mergeResourceInventory } from "./ArtifactsTab";
-import { collectConversationResourceProvenance } from "../../chat/conversationSources";
-import { handleArtifactEvent } from "../../chat/artifactEvents";
+import { collectConversationResourceProvenance } from "../../chat/conversation-sources";
+import { handleArtifactEvent } from "../../chat/artifact-events";
 import { normalizeInboundServerEvent } from "../../protocol/server-event-validation";
 import { reduceToolCallResult, reduceToolCallStart } from "../../lib/tool-call-reducer";
-import { hydrateMessages } from "../../chat/transcriptHydration";
+import { hydrateMessages } from "../../chat/transcript-hydration";
 import { collectLiveArtifacts } from "../../overlays/LiveArtifacts";
 
 afterEach(cleanup);

@@ -30,7 +30,7 @@ embedded/floating layouts, home placement and remaining composer contents
 still require their own interaction and pixel acceptance.
 
 Surface focus behavior: original module eFJR.Y is ported verbatim in control
-flow to focusComposerSurface.ts (descriptive names and React/DOM types only).
+flow to focus-composer-surface.ts (descriptive names and React/DOM types only).
 The original Root calls this onMouseDown handler. Left-clicking noninteractive
 space focuses its ProseMirror input and prevents the browser from clearing
 focus. Input descendants, links, buttons, editable/draggable/focusable nodes,

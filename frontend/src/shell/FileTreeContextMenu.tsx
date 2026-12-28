@@ -23,13 +23,13 @@ import {
   resolveDropOrPasteTarget,
   setFileTreeClipboard,
   useFileTreeClipboard,
-} from "./fileTreeClipboard";
+} from "./file-tree-clipboard";
 import { isDesktop, desktop, revealPath } from "../desktop/runtime";
 import { normalizeWorkspacePath, workspacePathWithin, workspaceRootsEqual } from "../lib/workspace-path";
 import { isTextMediaType } from "../lib/media-types";
 import { pushToast } from "../overlays/ToastContainer";
 import { copyText } from "../lib/clipboard";
-import { openWorkspaceFilePreview } from "../chat/openAttachmentPreview";
+import { openWorkspaceFilePreview } from "../chat/open-attachment-preview";
 import {
   createWorkspaceDirectory,
   deleteWorkspacePath,
@@ -37,7 +37,7 @@ import {
 } from "../protocol/workspace";
 import {
   type ContextMenuState,
-} from "./fileTreeTypes";
+} from "./file-tree-types";
 import {
   mediaTypeForPath,
   isPreviewableFile,
@@ -45,7 +45,7 @@ import {
   parentTreePath,
   normalizeChangePath,
   shouldOpenCreatedFileInEditor,
-} from "./fileTreeHelpers";
+} from "./file-tree-helpers";
 
 export const FileContextMenu = ({
   menu,

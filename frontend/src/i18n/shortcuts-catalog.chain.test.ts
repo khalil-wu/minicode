@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
 import { SHORTCUT_DEFINITIONS } from "../lib/keyboard-shortcuts";
-import { SETTINGS_OPTIONS } from "../overlays/settingsSearch";
+import { SETTINGS_OPTIONS } from "../overlays/settings-search";
 import { translate, type TranslationKey } from "./index";
 import shortcutsEn from "./shortcuts.en.json";
 import shortcutsZh from "./shortcuts.zh-CN.json";

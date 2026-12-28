@@ -60,9 +60,9 @@ vi.mock("../overlays/ToastContainer", () => ({
 import { useAppStore } from "../stores";
 import { emptyComposerDraft, flushComposerDrafts, loadComposerDrafts } from "../stores/composer-drafts";
 import { richComposerSchema, richDocumentState } from "./rich-composer-document";
-import { handleCommandResultEvent } from "../chat/commandResultEvents";
-import { handleSessionEvent } from "../chat/sessionEvents";
-import { retainFailedComposerInput, restoreRetainedComposerInput, cancelRetainedInputEdit } from "./retainedComposerInputs";
+import { handleCommandResultEvent } from "../chat/command-result-events";
+import { handleSessionEvent } from "../chat/session-events";
+import { retainFailedComposerInput, restoreRetainedComposerInput, cancelRetainedInputEdit } from "./retained-composer-inputs";
 const buffers = { textStreamBuffer: { destroy: vi.fn() }, thinkingStreamBuffer: { destroy: vi.fn() } } as never;
 const switchProjection = (command: { type: string; conversation_id: string; client_command_id?: string }, hydrating: boolean) => {
   const event = { type: "conversation.switched", conversation_id: command.conversation_id, is_hydrating: hydrating, context_pending: hydrating,
@@ -72,7 +72,7 @@ const switchProjection = (command: { type: string; conversation_id: string; clie
 };
 afterEach(() => { useAppStore.setState({ isConnected: false }); });
 afterEach(() => { delete window.__MINICODE_RUNTIME__; vi.unstubAllGlobals(); });
-import { buildPastedTextFile } from "./pastedText";
+import { buildPastedTextFile } from "./pasted-text";
 import { addPickedComposerAttachments, applyComposerAppshotEvent, cancelComposerUpload, captureComposerOwner, completeComposerAppshot,
   failComposerAppshot, reserveComposerAppshot, retryComposerAttachment, uploadComposerFiles, uploadComposerRemoteFiles, uploadIsolatedFiles } from "./uploads";
 import { discardConversationDraftsForOwner } from "../stores/conversation-drafts";

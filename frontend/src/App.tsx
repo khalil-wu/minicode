@@ -20,9 +20,9 @@ import { closePluginEditor, openPluginEditor, parsePluginEditorRoute, usePluginE
 import { closeCodeReview, openCodeReview, parseCodeReviewRoute, useCodeReviewRoute } from "./lib/code-review-navigation";
 import { closeFeedbackDiagnosticsModal, useFeedbackDiagnosticsState } from "./lib/feedback-diagnostics-navigation";
 import { closeArtifactEditor, useArtifactEditorRoute } from "./lib/artifact-editor-navigation";
-import { attachWorkspaceTabsBridge, closeWorkspaceTabsOverview, useWorkspaceTabsOverviewOpen } from "./desktop/workspaceTabsBridge";
-import { attachAppToolsRelay } from "./desktop/appToolsRelay";
-import { attachUnsentReviewComments } from "./desktop/unsentReviewComments";
+import { attachWorkspaceTabsBridge, closeWorkspaceTabsOverview, useWorkspaceTabsOverviewOpen } from "./desktop/workspace-tabs-bridge";
+import { attachAppToolsRelay } from "./desktop/app-tools-relay";
+import { attachUnsentReviewComments } from "./desktop/unsent-review-comments";
 import { registerHandoffStoreSnapshotGetter } from "./lib/thread-handoff-state";
 import { bindGitPreferencesEventListener, refreshGitBasedReviewPreference } from "./protocol/git-preferences";
 import {

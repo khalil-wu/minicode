@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ErrorCell } from "./ErrorCell";
-import type { ErrorCellState } from "./cellTypes";
+import type { ErrorCellState } from "./cell-types";
 
 const links = vi.hoisted(() => ({ open: vi.fn(), copy: vi.fn(async () => true) }));
 vi.mock("../../lib/open-preferred-target", () => ({ openPreferredWebLink: links.open }));
@@ -207,7 +207,7 @@ describe("ErrorCell", () => {
   });
 
   it("W10FW3-03: resolves error-prefixed cell IDs from turnErrorRegistry without turnError prop, does not invent diagnostics, and blocks auto-retry on historical turns", async () => {
-    const { recordTurnError, clearTurnErrorsForTests } = await import("../turnErrorRegistry");
+    const { recordTurnError, clearTurnErrorsForTests } = await import("../turn-error-registry");
     vi.useFakeTimers();
     const onRetry = vi.fn();
     recordTurnError("a_lookup_1", {

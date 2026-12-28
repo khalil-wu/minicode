@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
-import { handleControlEvent } from "./controlEvents";
+import { handleControlEvent } from "./control-events";
 import { InlineAgentPrompt } from "./InlineAgentPrompt";
 import { normalizeInboundServerEvent } from "../protocol/server-event-validation";
 

@@ -3,7 +3,7 @@ import type { AsyncUserQuestion, ChatMessage, TextContentBlock, UserInputQuestio
 import { useAppStore } from "../../stores";
 import { promptDraftKey } from "../../stores/prompt-drafts";
 import { isImeComposingEvent } from "../../hooks/useFocusTrap";
-import { sendChatMessage } from "../sendChatMessage";
+import { sendChatMessage } from "../send-chat-message";
 import { useI18n } from "../../i18n";
 import { File, Folder, LoaderCircle, Mic, StopFill } from "../../lib/icons";
 import { fsSearchFiles, isDesktop } from "../../desktop/runtime";
@@ -16,7 +16,7 @@ import {
   hydrateQuestionDraftFromAnswer,
   resolveAsyncQuestionState,
   type AsyncUserInputDraftWithSkips,
-} from "../asyncQuestionReplies";
+} from "../async-question-replies";
 import "./AsyncUserMessage.css";
 
 interface MentionCandidate {

@@ -99,7 +99,7 @@ vi.mock("../../overlays/DialogService", () => ({
   showConfirm: vi.fn(async () => true),
 }));
 
-vi.mock("../openAttachmentPreview", () => ({
+vi.mock("../open-attachment-preview", () => ({
   openAttachmentPreview: openAttachmentPreviewMock,
   openLocalFilePreview: openLocalFilePreviewMock,
 }));

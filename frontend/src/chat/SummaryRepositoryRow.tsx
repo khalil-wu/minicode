@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useI18n } from "../i18n";
 import { SummaryRepositoryBranchIcon, SummaryDetachedWorktreeIcon } from "../lib/thread-summary-source-icons";
 import { SidebarMarqueeText } from "../shell/SidebarMarqueeText";
-import { captureWorkspaceGitRefreshOwner, isWorkspaceGitRefreshCurrent, type WorkspaceGitRefreshOwner } from "../lib/refreshWorkspaceGitSnapshot";
+import { captureWorkspaceGitRefreshOwner, isWorkspaceGitRefreshCurrent, type WorkspaceGitRefreshOwner } from "../lib/refresh-workspace-git-snapshot";
 import { normalizeWorkspacePath } from "../lib/workspace-path";
 import { useFileChangeRevision } from "../hooks/useFileChangeRevision";
 import { currentFileWorkspaceOwner, readFileWorkspaceChanges } from "../protocol/file-workspace";

@@ -6,14 +6,14 @@ import { commandResultSucceeded, sendClientCommand, sendClientCommandAwaitResult
 import { captureSteerTurnId } from "../lib/steer-command";
 import type { UserMessageQueueAddCommand } from "../protocol/conversation-types";
 import type { ChatMessage, ComposerAttachment } from "../stores/types";
-import type { SendChatMessageOptions } from "../chat/sendChatMessage";
-import { userMessageAttachmentsForTransport as transportAttachments } from "../chat/userMessageInput";
+import type { SendChatMessageOptions } from "../chat/send-chat-message";
+import { userMessageAttachmentsForTransport as transportAttachments } from "../chat/user-message-input";
 import { pushToast } from "../overlays/ToastContainer";
 import { getDiffCommentScope, readComposerDiffCommentState, setComposerDiffComments, subscribeDiffComments } from "../lib/diff-comment-storage";
 import { recordQueuedMessageUndo } from "./queued-message-undo";
 import { deleteDraftUploadedAttachment } from "./uploads";
 import { currentSettingsHost } from "../protocol/settings-host";
-import { saveLocalUserMessageFormat } from "../chat/localUserMessageFormats";
+import { saveLocalUserMessageFormat } from "../chat/local-user-message-formats";
 import { restoreComposerDocument, richDocumentState } from "./rich-composer-document";
 
 // The captured original stays stable while uploads replace the mutable backup.

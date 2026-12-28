@@ -8,7 +8,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@t
 import { beforeAll, afterEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
 import type { DragMoveEvent, DragStartEvent } from "@dnd-kit/core";
-import { useSidebarThreadDrag } from "./sidebarThreadDrag";
+import { useSidebarThreadDrag } from "./sidebar-thread-drag";
 import { showPrompt } from "../overlays/DialogService";
 import { useFocusTrap } from "../hooks/useFocusTrap";
 import { ArchivedSessionRow, SessionRow } from "./SessionRow";
@@ -917,7 +917,7 @@ describe("SessionRow hydration status", () => {
   });
 
   it("W10FW11A-02: keeps HTML5 and sortable drags separate and delivers the same thread MIME to the composer", async () => {
-    const { MINICODE_THREAD_DRAG_MIME } = await import("../composer/pastedText");
+    const { MINICODE_THREAD_DRAG_MIME } = await import("../composer/pasted-text");
     const { addThreadReference, clearThreadReferences, getThreadReferences } = await import("../lib/thread-references");
     const { useAppStore } = await import("../stores");
 

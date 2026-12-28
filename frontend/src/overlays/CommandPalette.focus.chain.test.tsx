@@ -2,8 +2,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useEffect, useRef, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import * as monaco from "../panels/monacoRuntime";
-import { registerWorkspaceEditorSurface } from "../panels/applyWorkspaceBufferEdits";
+import * as monaco from "../panels/monaco-runtime";
+import { registerWorkspaceEditorSurface } from "../panels/apply-workspace-buffer-edits";
 import type { EditorTextSurface } from "../panels/editor-text-surface";
 import { ComposerTextarea } from "../composer/ComposerTextarea";
 import { useAppStore } from "../stores";
@@ -30,7 +30,7 @@ vi.mock("../shell/ChatActionsButton", () => ({ ChatActionsButton: () => null }))
 vi.mock("../shell/LocalEnvironmentActions", () => ({ LocalEnvironmentActions: () => null }));
 vi.mock("../protocol/ws-outbox", () => ({ sendClientCommand: vi.fn(() => true) }));
 vi.mock("../hooks/useWebSocket", () => ({ getWebSocket: () => null }));
-vi.mock("../chat/sendChatMessage", () => ({ sendChatMessage: vi.fn() }));
+vi.mock("../chat/send-chat-message", () => ({ sendChatMessage: vi.fn() }));
 
 let width = 1200;
 let delaySurface = false;

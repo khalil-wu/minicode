@@ -11,7 +11,7 @@ import { SettingsSourceIcon } from "./SettingsSourceIcon";
 import type { SettingsDeepLinkIntent } from "../lib/settings-navigation";
 import { currentSettingsHost } from "../protocol/settings-host";
 import { useSettingsHost } from "../hooks/useSettingsHost";
-import { RemoteHostMismatchCard } from "./settingsShared";
+import { RemoteHostMismatchCard } from "./settings-shared";
 import "./SourceEnvironmentsTab.css";
 
 type Project = { path: string; name: string; owner?: string | null };

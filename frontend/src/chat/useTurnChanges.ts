@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef } from "react";
 import { summarizeTurnDiff } from "../lib/turn-diff";
 import { useAppStore } from "../stores";
-import { initialDiffReviewPatch } from "./diffReviewState";
-import { loadMessageTurnDiff } from "./loadMessageTurnDiff";
+import { initialDiffReviewPatch } from "./diff-review-state";
+import { loadMessageTurnDiff } from "./load-message-turn-diff";
 import { pushToast } from "../overlays/ToastContainer";
 import type { AppStore, DiffReviewState, TurnDiffState } from "../stores/types";
 import type { TurnDiffSummary } from "../lib/turn-diff";

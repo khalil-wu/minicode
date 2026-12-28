@@ -17,10 +17,10 @@ import { closeAutomations } from "../lib/automations-navigation";
 import { pushToast } from "../overlays/ToastContainer";
 import { normalizeSlashCommands } from "../lib/catalog-normalizers";
 import { clearDiffCommentScope, getDiffCommentScope, transferDiffComments } from "../lib/diff-comment-storage";
-import { selectionQuoteOwnerKey, transferSelectionQuotes } from "../chat/selectionQuoteStore";
+import { selectionQuoteOwnerKey, transferSelectionQuotes } from "../chat/selection-quote-store";
 import { draftBrowserOwnerId, readBrowserWorkbench, transferDraftBrowserWorkbench } from "./browser-workbench";
-import { transferDraftBrowserRequests } from "../chat/openWebInBrowser";
-import { releaseRetainedInputPreviews } from "../composer/retainedComposerInputs";
+import { transferDraftBrowserRequests } from "../chat/open-web-in-browser";
+import { releaseRetainedInputPreviews } from "../composer/retained-composer-inputs";
 
 const selectionRequests = new Map<string, { key: string; controller: AbortController; promise: Promise<boolean>;
   followInvalidation: (fresh: Promise<boolean>) => void }>();
@@ -725,7 +725,7 @@ export const materializeConversationDraft = (id: string): Promise<string | null>
         const configured = await sendClientCommandAwaitResult({ type: "llm.config.set", conversation_id: owner,
           service_tier: serviceTier || null }, "llm.config.set");
         if (!commandResultSucceeded(configured)) throw new Error(configured.message);
-        const { setProjectedServiceTier } = await import("../composer/serviceTierState");
+        const { setProjectedServiceTier } = await import("../composer/service-tier-state");
         setProjectedServiceTier(owner, configured.data?.service_tier ?? serviceTier);
       }
     }

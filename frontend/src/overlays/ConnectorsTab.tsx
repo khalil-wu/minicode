@@ -18,7 +18,7 @@ import type {
 import type { CommandResultEvent } from "../protocol/events";
 import { pushToast } from "./ToastContainer";
 import { desktop, openExternal } from "../desktop/runtime";
-import { reportCommandFailure } from "./commandFeedback";
+import { reportCommandFailure } from "./command-feedback";
 import { normalizeWorkspaceRoot } from "../lib/workspace-path";
 import { SettingsSourceIcon } from "./SettingsSourceIcon";
 import { subscribeWebSocketEvents } from "../hooks/useWebSocket";
@@ -31,7 +31,7 @@ import {
 import type { McpOAuthLoginCompletedEvent } from "../protocol/events";
 import { currentSettingsHost } from "../protocol/settings-host";
 import { useSettingsHost } from "../hooks/useSettingsHost";
-import { RemoteHostMismatchCard } from "./settingsShared";
+import { RemoteHostMismatchCard } from "./settings-shared";
 import "./ConnectorsTab.css";
 
 function McpAppDataSettings() {

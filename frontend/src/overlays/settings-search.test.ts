@@ -1,0 +1,241 @@
+import { describe, expect, it } from "vitest";
+import { AVAILABLE_REASONING_SETTING_ID, NOTIFICATION_SETTINGS, PERSONALIZATION_SETTING_IDS, SETTINGS_OPTIONS, isPersonalizationMemorySetting, isPersonalizationMemorySearchSettingAvailable, rankSettingsSearchResults, translateSettingsOptionDescription, type SearchableSettingsOption, type SettingsSearchPanel } from "./settings-search";
+import { formatSourceMessage, formatSourceRichMessage, translate } from "../i18n";
+
+const catalog = SETTINGS_OPTIONS.map(option => ({ ...option, sourceTitle: option.title }));
+const panels: SettingsSearchPanel[] = [
+  { tab: "general", label: "常规" }, { tab: "appearance", label: "外观" },
+  { tab: "provider", label: "模型与 API" }, { tab: "plugins", label: "插件" },
+  { tab: "skills", label: "技能" }, { tab: "connectors", label: "MCP 服务器" },
+  { tab: "marketplace", label: "插件市场" }, { tab: "advanced", label: "环境" },
+  { tab: "worktrees", label: "Worktrees" },
+];
+const option = (tab: SearchableSettingsOption["tab"], title: string, description = "", keywords = ""): SearchableSettingsOption => ({ tab, title, sourceTitle: title, description, keywords });
+
+describe("Native Settings search destinations", () => {
+  it("places the page destination first when its title matches exactly", () => {
+    const results = rankSettingsSearchResults(panels, catalog, " 外观 ");
+    expect(results[0]).toEqual({ tab: "appearance", panelTab: "appearance", panelLabel: "外观", label: "外观", target: null });
+  });
+
+  it("distinguishes an exact Archived chats page from the same label under Device storage", () => {
+    const sections: SettingsSearchPanel[] = [{ tab: "storage", label: "设备存储" }, { tab: "archived", label: "已归档的聊天" }];
+    expect(rankSettingsSearchResults(sections, catalog, "已归档的聊天")).toMatchObject([
+      { tab: "archived", target: null },
+      { tab: "storage", target: { settingId: "storage-archived-chats" } },
+    ]);
+    expect(rankSettingsSearchResults(sections, catalog, "归档").map(result => result.tab)).toEqual(["storage", "archived"]);
+    expect(rankSettingsSearchResults(sections, catalog, "存储")).toMatchObject([{ tab: "storage", target: null }]);
+    expect(rankSettingsSearchResults(sections, catalog, "搜索已归档任务")).toEqual([]);
+    expect(rankSettingsSearchResults(sections, catalog, "搜索已归档的聊天")).toEqual([]);
+    expect(rankSettingsSearchResults(sections, catalog, "子智能体")).toMatchObject([{ target: { settingId: "storage-clean-up-old-chats" } }]);
+  });
+
+  it("replaces a duplicate row with its exact page while retaining a partial row's target", () => {
+    const sections: SettingsSearchPanel[] = [{ tab: "browser", label: "Browser" }];
+    const entries = [option("browser", "Browser"), option("browser", "Browser data")];
+    expect(rankSettingsSearchResults(sections, entries, " browser ")).toMatchObject([
+      { label: "Browser", target: null }, { label: "Browser data", target: { sourceTitle: "Browser data" } },
+    ]);
+    expect(rankSettingsSearchResults(sections, entries, "Brow").map(item => item.target?.title)).toEqual(["Browser", "Browser data"]);
+  });
+
+  it("folds en dashes in labels and keywords and matches descriptions using the selected locale", () => {
+    const entries = [option("general", "A–B"), option("general", "Other", "", "A–B"), option("general", "Third", "A–B ISI")];
+    expect(rankSettingsSearchResults(panels, entries, "A-B").map(result => result.label)).toEqual(["A–B", "Other"]);
+    expect(rankSettingsSearchResults(panels, entries, "ısı", "tr-TR").map(result => result.label)).toEqual(["Third"]);
+  });
+
+  it("keeps each matching font control with its actual title and destination", () => {
+    const broad = rankSettingsSearchResults(panels, catalog, "字号");
+    expect(broad.map(result => result.label)).toEqual(["界面字号", "代码字体大小"]);
+    expect(broad.map(result => result.target?.sourceTitle)).toEqual(["界面字号", "代码字体大小"]);
+    expect(rankSettingsSearchResults(panels, catalog, "代码字体大小")).toEqual([
+      { tab: "appearance", panelTab: "appearance", panelLabel: "外观", label: "代码字体大小", target: { title: "代码字体大小", sourceTitle: "代码字体大小" } },
+    ]);
+  });
+
+  it("carries the original stable reasoning setting ID through the catalog result", () => {
+    for (const query of ["可用推理级别", "可用推理强度", "推理 强度"]) {
+      const result = rankSettingsSearchResults(panels, catalog, query).find(item => item.target?.sourceTitle === "可用推理级别");
+      expect(result?.target).toEqual({ title: "可用推理级别", sourceTitle: "可用推理级别", settingId: AVAILABLE_REASONING_SETTING_ID });
+    }
+    const entry = catalog.find(item => item.settingId === AVAILABLE_REASONING_SETTING_ID);
+    expect(entry?.description).toBe("选择要在模型选择器中显示的推理级别。可用级别因模型而异。");
+    expect(entry?.enTitle).toBe("Available reasoning levels");
+    expect(entry?.enDescription).toBe("Choose which reasoning levels appear in the model picker. Availability varies by model.");
+    expect(entry?.titleId).toBe("settings.agent.modelFeatures.reasoningEfforts.label");
+    expect(entry?.descriptionId).toBe("settings.agent.modelFeatures.reasoningEfforts.description");
+  });
+
+  it.each([
+    ["跟进行为", "后续消息处理方式"], ["纯文本输入", "纯文本编辑器"], ["任务运行时防止睡眠", "运行时防止系统休眠"], ["发送快捷键", "发送消息"],
+  ])("keeps the old General label %s as a search alias for %s", (query, title) => {
+    expect(rankSettingsSearchResults(panels, catalog, query)).toContainEqual({
+      tab: "general", panelTab: "general", panelLabel: "常规", label: title,
+      target: { title, sourceTitle: title },
+    });
+  });
+
+  it("marks only registered memory controls as dependent on the selected host memory state", () => {
+    expect(isPersonalizationMemorySetting(PERSONALIZATION_SETTING_IDS.enable)).toBe(true);
+    expect(isPersonalizationMemorySetting(PERSONALIZATION_SETTING_IDS.toolAssisted)).toBe(true);
+    expect(isPersonalizationMemorySetting(PERSONALIZATION_SETTING_IDS.reset)).toBe(true);
+    expect(isPersonalizationMemorySetting(PERSONALIZATION_SETTING_IDS.localInstructions)).toBe(false);
+    expect(isPersonalizationMemorySetting(undefined)).toBe(false);
+    expect(isPersonalizationMemorySearchSettingAvailable(PERSONALIZATION_SETTING_IDS.enable, false)).toBe(false);
+    expect(isPersonalizationMemorySearchSettingAvailable(PERSONALIZATION_SETTING_IDS.enable, true)).toBe(true);
+    expect(isPersonalizationMemorySearchSettingAvailable(PERSONALIZATION_SETTING_IDS.localInstructions, false)).toBe(true);
+  });
+
+  it("keeps personalization search terms on the native descriptions", () => {
+    const personalization = [{ tab: "personalization" as const, label: "个性化" }];
+    const result = (query: string) => rankSettingsSearchResults(personalization, SETTINGS_OPTIONS.map(option => ({ ...option, sourceTitle: option.title })), query);
+    expect(result("所选计算机").map(item => item.target?.sourceTitle)).toEqual(["MiniCode 指令"]);
+    expect(result("AGENTS.md").map(item => item.target?.sourceTitle)).toEqual(["MiniCode 指令"]);
+    for (const query of ["自定义指令", "INSTRUCTIONS.md", "prompt", "规则", "重置"]) expect(result(query)).toEqual([]);
+    expect(result("MCP").map(item => item.target?.sourceTitle)).toEqual(["允许从使用工具的聊天中生成记忆"]);
+    expect(result("删除").map(item => item.target?.sourceTitle)).toEqual(["删除 MiniCode 记忆"]);
+    expect(result("所选主机")).toEqual([]);
+    expect(result("记忆").map(item => item.target?.sourceTitle)).toEqual([
+      "删除 MiniCode 记忆", "允许从使用工具的聊天中生成记忆", "启用 MiniCode 记忆功能",
+    ]);
+    expect(SETTINGS_OPTIONS.find(option => option.settingId === PERSONALIZATION_SETTING_IDS.enable)?.keywordsId).toBe("MiniCode memory");
+  });
+
+  it("matches a whole description query without combining unrelated entries", () => {
+    const groups = [option("general", "Alpha", "Beta gamma"), option("general", "Delta", "Epsilon")];
+    expect(rankSettingsSearchResults([{ tab: "general", label: "General" }], groups, "beta gamma"))
+      .toMatchObject([{ label: "Alpha", target: { sourceTitle: "Alpha" } }]);
+    expect(rankSettingsSearchResults([{ tab: "general", label: "General" }], groups, "gamma epsilon")).toEqual([]);
+  });
+
+  it.each(["拼写检查", "Spell check"])("finds the localized Appearance spell check control for %s", title => {
+    const localizedCatalog = catalog.map(option => option.sourceTitle === "拼写检查" ? { ...option, title } : option);
+    expect(rankSettingsSearchResults(panels, localizedCatalog, title)).toContainEqual({
+      tab: "appearance", panelTab: "appearance", panelLabel: "外观", label: title,
+      target: { title, sourceTitle: "拼写检查", settingId: "general-composer-spell-check" },
+    });
+  });
+
+  it.each(["强调色", "背景", "前景", "半透明侧边栏"])("finds the existing appearance color destination %s", title => {
+    expect(rankSettingsSearchResults(panels, catalog, title)).toContainEqual({
+      tab: "appearance", panelTab: "appearance", panelLabel: "外观", label: title,
+      target: { title, sourceTitle: title },
+    });
+    expect(catalog.find(option => option.title === title)?.requiresTranslucency).toBe(title === "半透明侧边栏" ? true : undefined);
+  });
+
+  it("matches catalog titles by native camel initials", () => {
+    expect(rankSettingsSearchResults([{ tab: "general", label: "General" }], [option("general", "FooBar")], "FB"))
+      .toMatchObject([{ label: "FooBar", target: { sourceTitle: "FooBar" } }]);
+    expect(rankSettingsSearchResults([{ tab: "general", label: "FooBar" }], [], "FB")).toMatchObject([{ label: "FooBar", target: null }]);
+  });
+
+  it("ranks title matches ahead of keyword matches and displays catalog titles", () => {
+    const ordered: SettingsSearchPanel[] = [{ tab: "appearance", label: "Appearance" }, { tab: "general", label: "General" }];
+    const entries = [option("appearance", "needle"), option("general", "Control", "", "needle")];
+    expect(rankSettingsSearchResults(ordered, entries, "needle").map(result => result.label)).toEqual(["needle", "Control"]);
+  });
+
+  it("does not invent catalog entries from page-only keywords", () => {
+    expect(rankSettingsSearchResults([{ tab: "general", label: "General", terms: ["permissions"] }], [], "permissions")).toEqual([]);
+  });
+
+  it("treats exact provider aliases as a single page destination without changing field ranking", () => {
+    const pages: SettingsSearchPanel[] = [{ tab: "provider", label: "Models and accounts", terms: ["Add account", "API services"] }];
+    const entries = [option("provider", "API key")];
+    expect(rankSettingsSearchResults(pages, entries, " ADD ACCOUNT ", "en-US")).toEqual([
+      { tab: "provider", panelTab: "provider", panelLabel: "Models and accounts", label: "Models and accounts", target: null },
+    ]);
+    expect(rankSettingsSearchResults(pages, entries, "API")).toMatchObject([{ target: { title: "API key" } }]);
+    expect(rankSettingsSearchResults([], entries, "API services")).toEqual([]);
+  });
+
+  it("keeps distinct MCP controls and child destinations within the same containing page", () => {
+    const matched = rankSettingsSearchResults(panels, catalog, "MCP");
+    expect(matched.filter(result => result.panelTab === "plugins").map(result => [result.tab, result.label]))
+      .toEqual([["connectors", "MCP 服务"], ["connectors", "服务名称"], ["connectors", "MCP 服务器"]]);
+  });
+
+  it("deduplicates repeated catalog identities, while retaining same labels in distinct sections", () => {
+    const entries = [option("general", "Control"), option("general", "Control"), option("appearance", "Control")];
+    expect(rankSettingsSearchResults(panels, entries, "Control").map(result => result.tab)).toEqual(["general", "appearance"]);
+  });
+
+  it("prioritizes local environments among page matches and treats whitespace as inactive search", () => {
+    expect(rankSettingsSearchResults(panels, [], "环")[0].tab).toBe("advanced");
+    expect(rankSettingsSearchResults(panels, catalog, " \t\n ")).toEqual([]);
+    expect(rankSettingsSearchResults(panels, catalog, "no-setting-matches-987654")).toEqual([]);
+  });
+
+  it("matches aligned BrowserUse, Voice, and sandbox_mode descriptions from webview.asar", () => {
+    const sandbox = catalog.find(entry => entry.tab === "config" && entry.title === "沙箱模式");
+    expect(sandbox?.description).toBe("选择 MiniCode 运行命令时的权限范围");
+
+    const browser = catalog.filter(entry => entry.tab === "browser");
+    expect(browser.find(entry => entry.title === "浏览器")?.description).toBe("允许 MiniCode 控制内置浏览器");
+    expect(browser.find(entry => entry.title === "本地 URL 打开位置")?.description).toBe("本地开发站点默认打开位置");
+    expect(browser.find(entry => entry.title === "显示完整 URL")?.description).toBe("在地址栏中显示路径、查询参数和片段");
+    expect(browser.find(entry => entry.title === "浏览数据")?.description).toBe("清除应用内浏览器中的浏览历史记录、网站数据、缓存和下载历史记录");
+    expect(browser.find(entry => entry.title === "浏览历史记录")?.description).toBe("查看和管理在内置浏览器中访问过的页面");
+    expect(browser.find(entry => entry.title === "批注截图")?.description).toBe("截图可帮助 MiniCode 更好地理解和处理批注，但会增加套餐用量");
+
+    const voice = catalog.filter(entry => entry.tab === "voice");
+    expect(voice.find(entry => entry.title === "听写快捷键")?.description).toBe("按住即可进行语音输入，或连按两次启用免提模式");
+    expect(voice.find(entry => entry.title === "单击听写快捷键")?.description).toBe("按一次开始，再按一次结束");
+    expect(voice.find(entry => entry.title === "听写词典")?.description).toBe("听写应能识别的词语或短语");
+
+    const appshots = catalog.filter(entry => entry.tab === "appshots");
+    expect(appshots.find(entry => entry.title === "播放音效")?.description).toBe("截取窗口时播放提示音");
+
+    const worktreeRoot = catalog.find(entry => entry.tab === "worktrees" && entry.title === "工作树根目录");
+    expect(worktreeRoot?.description).toBe("留空以使用默认位置");
+  });
+
+  it("matches aligned General licenses, context usage, plain text, and Personalization memory copy from webview.asar", () => {
+    const licenses = catalog.find(entry => entry.tab === "general" && entry.title === "打开源许可证");
+    expect(licenses).toMatchObject({
+      titleId: "settings.openSourceLicenses.rowLabel",
+      descriptionId: "settings.openSourceLicenses.rowDescription",
+      description: "捆绑依赖项的第三方声明",
+      enTitle: "Open source licenses",
+      enDescription: "Third-party notices for bundled dependencies",
+    });
+    expect(rankSettingsSearchResults(panels, catalog, "开源许可证").map(item => item.target?.sourceTitle)).toContain("打开源许可证");
+
+    const contextUsage = catalog.find(entry => entry.tab === "general" && entry.title === "显示上下文使用情况");
+    expect(contextUsage).toMatchObject({
+      titleId: "settings.general.contextUsageIndicator.label",
+      descriptionId: "settings.composer.contextUsage.help",
+      description: "查看当前聊天距离上下文上限还有多少空间",
+      enTitle: "Show context usage",
+      enDescription: "See how close the current chat is to its context limit",
+    });
+    expect(rankSettingsSearchResults(panels, catalog, "显示上下文窗口使用情况").map(item => item.target?.sourceTitle)).toContain("显示上下文使用情况");
+
+    const plainText = catalog.find(entry => entry.tab === "general" && entry.title === "纯文本编辑器");
+    expect(plainText).toMatchObject({
+      titleId: "settings.general.composer.plainTextMode.label",
+      descriptionId: "settings.general.composer.plainTextMode.messageFormattingDescription",
+      description: "撰写消息和查看 MiniCode 提示词时，将代码、Markdown 和链接保留为纯文本",
+      enTitle: "Plain text composer",
+      enDescription: "Keep code, Markdown, and links as literal text when writing messages and viewing your MiniCode prompts",
+    });
+    const makeLanguage = (locale: "zh-CN" | "en-US") => ({
+      locale,
+      t: ((key: string, values?: Record<string, string | number>) => translate(locale, key as Parameters<typeof translate>[1], values)) as never,
+      formatMessage: (descriptor: Parameters<typeof formatSourceMessage>[1], values?: Parameters<typeof formatSourceMessage>[2]) => formatSourceMessage(locale, descriptor, values),
+      formatRichMessage: (descriptor: Parameters<typeof formatSourceRichMessage>[1], values?: Parameters<typeof formatSourceRichMessage>[2]) => formatSourceRichMessage(locale, descriptor, values),
+    });
+    expect(translateSettingsOptionDescription(plainText!, makeLanguage("zh-CN"))).toBe("撰写消息和查看 MiniCode 提示词时，将代码、Markdown 和链接保留为纯文本");
+    expect(translateSettingsOptionDescription(plainText!, makeLanguage("en-US"))).toBe("Keep code, Markdown, and links as literal text when writing messages and viewing your MiniCode prompts");
+    expect(translateSettingsOptionDescription(NOTIFICATION_SETTINGS.turnMode, makeLanguage("zh-CN"))).toBe("设置 MiniCode 完成后何时提醒你");
+    expect(translateSettingsOptionDescription(NOTIFICATION_SETTINGS.turnMode, makeLanguage("en-US"))).toBe("Set when MiniCode alerts you that it's finished");
+    expect(translate("zh-CN", "录音已中断")).toBe("录音已中断");
+    expect(translate("en-US", "录音已中断")).toBe("Recording interrupted");
+
+    const enableMemory = catalog.find(entry => entry.settingId === PERSONALIZATION_SETTING_IDS.enable);
+    expect(enableMemory?.description).toBe("根据 {v0} 上的聊天创建记忆，并使用这些记忆为今后在 {v0} 上的聊天提供个性化体验");
+  });
+});

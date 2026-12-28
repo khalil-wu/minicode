@@ -3,10 +3,10 @@ import { composerDraftOf, type ComposerDraft } from "../stores/composer-drafts";
 import { newConversationDraftContext } from "../stores/conversation-drafts";
 import { conversationWorkspacePath, uniqueMessageId } from "../stores/shared-helpers";
 import type { ChatMessage, ComposerAttachment } from "../stores/types";
-import { attachmentRefFromPayload, sendChatMessage } from "../chat/sendChatMessage";
-import { claimSubmittedDraft } from "../composer/submittedDraftClaim";
+import { attachmentRefFromPayload, sendChatMessage } from "../chat/send-chat-message";
+import { claimSubmittedDraft } from "../composer/submitted-draft-claim";
 import { completeRetainedInputEdit, discardRetainedComposerInput, retainFailedComposerInput,
-  retainPendingComposerInput } from "../composer/retainedComposerInputs";
+  retainPendingComposerInput } from "../composer/retained-composer-inputs";
 import { attachComposerAppshotContext, cancelComposerUpload, captureComposerOwner, failComposerAppshot,
   findComposerAttachment, reserveComposerAppshot, uploadComposerAttachmentToOwner,
   uploadComposerFiles, type CapturedComposerOwner } from "../composer/uploads";

@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { BedrockSetup, type BedrockGuidance } from "./BedrockSetup";
 import { ProviderTab } from "./ProviderTab";
-import type { LLMSettingsPayload } from "./settingsShared";
+import type { LLMSettingsPayload } from "./settings-shared";
 import { useAppStore } from "../stores";
 import { resolveModelBrand } from "../components/ModelBrandIcon";
 

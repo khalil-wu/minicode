@@ -8,7 +8,7 @@ import { sendClientCommand } from "../protocol/ws-outbox";
 import { pushToast } from "./ToastContainer";
 import { showConfirm } from "./DialogService";
 import { useSkillSettings } from "./useSkillSettings";
-import { handleCommandCatalogEvent } from "../chat/commandCatalogEvents";
+import { handleCommandCatalogEvent } from "../chat/command-catalog-events";
 
 vi.hoisted(() => Object.defineProperty(globalThis, "matchMedia", { writable: true, value: vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })) }));
 vi.mock("../protocol/ws-outbox", () => ({ sendClientCommand: vi.fn() }));

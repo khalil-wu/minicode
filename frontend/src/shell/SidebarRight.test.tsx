@@ -6,7 +6,7 @@ import { forwardRef, Profiler, useEffect, useImperativeHandle, useState } from "
 import type { TerminalPanelHandle, TerminalPanelProps } from "../panels/TerminalPanel";
 import type { BrowserPanelHandle, BrowserPanelProps } from "../panels/BrowserPanel";
 import { createPortal } from "react-dom";
-import { openNewSideChat, reopenSideChatThread, setSkipSideChatCloseConfirm } from "../chat/openSideChat";
+import { openNewSideChat, reopenSideChatThread, setSkipSideChatCloseConfirm } from "../chat/open-side-chat";
 import { registerComposerPromptInput } from "../composer/composer-prompt-input";
 
 const {
@@ -162,12 +162,12 @@ import type { ChatMessage } from "../stores/types";
 import { openMcpFileViewer, useMcpAppSurfaces } from "../chat/mcp-apps/app-surfaces";
 import { getAutomationsPageState, openThreadAutomationEditor } from "../lib/automations-navigation";
 import { readGoalEditor } from "../composer/goal-state";
-import { PanelVisibilityContext } from "./panelVisibility";
+import { PanelVisibilityContext } from "./panel-visibility";
 import { ActivityTab } from "./tabs/ActivityTab";
 import { ArtifactsTab } from "./tabs/ArtifactsTab";
 import { InspectorTab } from "./tabs/InspectorTab";
-import { handleArtifactEvent } from "../chat/artifactEvents";
-import { handleChatStreamEvent } from "../chat/chatStreamEvents";
+import { handleArtifactEvent } from "../chat/artifact-events";
+import { handleChatStreamEvent } from "../chat/chat-stream-events";
 
 const chatMessage = (patch: Partial<ChatMessage> & Pick<ChatMessage, "id" | "role">): ChatMessage => ({
   content: "",
@@ -720,7 +720,7 @@ describe("SidebarRight activity", () => {
   });
 
   it.each([2, 10])("selects the trailing tab of %i from either direction and never activates an unrelated overview card", async count => {
-    const { selectNumberedTab, attachWorkspaceTabsBridge } = await import("../desktop/workspaceTabsBridge");
+    const { selectNumberedTab, attachWorkspaceTabsBridge } = await import("../desktop/workspace-tabs-bridge");
     browserFixtureCount = count;
     const open = vi.fn();
     const original = useAppStore.getState().requestConversationSwitch;

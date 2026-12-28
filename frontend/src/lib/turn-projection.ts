@@ -1,6 +1,6 @@
 import type { ContentBlock } from "../stores/types";
 import type { GuardianAssessment } from "../protocol/guardian-types";
-import type { StructuredTurnError } from "../chat/turnErrorRegistry";
+import type { StructuredTurnError } from "../chat/turn-error-registry";
 import { projectSourceAssistantOutput, type HeartbeatStructuredOutput } from "./source-assistant-text";
 import {
   isCompletedAgentMessageBlock,
@@ -12,7 +12,7 @@ import {
 import { codeModeToolKind, isImageViewToolRecord, isTerminalToolCallStatus, isToolCallExecuting, type ToolCallRecord } from "./tool-call-reducer";
 import { isBrowserScreenshotRecord } from "./artifact-projection";
 import { isProviderRequestProgress, isProviderStreamError, providerProgressLabel, providerRetryCounter } from "./provider-progress";
-import { commandActionKind, isAgentWaitRecord, isHiddenAgentWaitRecord, readableRecordLabel, taskResultAgentIds } from "../chat/cells/activityCellHelpers";
+import { commandActionKind, isAgentWaitRecord, isHiddenAgentWaitRecord, readableRecordLabel, taskResultAgentIds } from "../chat/cells/activity-cell-helpers";
 import {
   isProviderReasoning,
   isProviderReasoningSummary,

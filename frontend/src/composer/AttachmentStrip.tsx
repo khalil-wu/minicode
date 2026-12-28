@@ -14,13 +14,13 @@ import {
   isPastedTextAttachment,
   isPastedTextRestoreCancelled,
   readPastedTextContent,
-} from "./pastedText";
-import { isSideChatClosing } from "../chat/openSideChat";
-import { openAttachmentPreview, openLocalFilePreview } from "../chat/openAttachmentPreview";
+} from "./pasted-text";
+import { isSideChatClosing } from "../chat/open-side-chat";
+import { openAttachmentPreview, openLocalFilePreview } from "../chat/open-attachment-preview";
 import { attachmentRawResourceUrlWithToken } from "../protocol/api";
 import { getWebSocket } from "../hooks/useWebSocket";
 import { desktop } from "../desktop/runtime";
-import { openContextReference } from "../chat/contextReferenceActions";
+import { openContextReference } from "../chat/context-reference-actions";
 import { FolderFileCountTip } from "./FolderFileCountTip";
 
 const NO_ATTACHMENTS: ComposerAttachment[] = [];

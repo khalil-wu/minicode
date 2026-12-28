@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { getServiceTier, resetServiceTierStateForTests, setProjectedServiceTier } from "../composer/serviceTierState";
+import { getServiceTier, resetServiceTierStateForTests, setProjectedServiceTier } from "../composer/service-tier-state";
 import { useAppStore } from "../stores";
 import { GeneralTab } from "./GeneralTab";
 import { pushToast } from "./ToastContainer";

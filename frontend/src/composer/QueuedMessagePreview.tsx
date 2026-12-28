@@ -6,7 +6,7 @@ import remarkGfm from "remark-gfm";
 import { pointInTooltipCorridor, tooltipHoverCorridor } from "../components/tooltip-hover";
 import { useI18n } from "../i18n";
 import { openWebLinkFromClick } from "../lib/open-preferred-target";
-import { useCodeSourceThemeStyle } from "../shell/codeSourceTheme";
+import { useCodeSourceThemeStyle } from "../shell/code-source-theme";
 
 const hoverDelay = 700;
 const transitDelay = 500;

@@ -1,6 +1,6 @@
 import { SkillDetailsDialog, type SettingsSkill } from "./SkillDetailsDialog";
 import { isDesktop, revealRegisteredSkill } from "../desktop/runtime";
-import { openRegisteredSkillPreview } from "../chat/openAttachmentPreview";
+import { openRegisteredSkillPreview } from "../chat/open-attachment-preview";
 import { selectSkillForComposer } from "../lib/select-skill-for-composer";
 import { useAppStore } from "../stores";
 import { pushToast } from "./ToastContainer";

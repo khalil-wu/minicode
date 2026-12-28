@@ -22,12 +22,12 @@ const mocks = vi.hoisted(() => {
 });
 vi.hoisted(() => Object.defineProperty(globalThis, "matchMedia", { configurable: true, writable: true,
   value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) }));
-vi.mock("../chat/conversationMarkdown", async () => {
+vi.mock("../chat/conversation-markdown", async () => {
   mocks.started(); await mocks.ready;
   return { loadConversationMarkdown: mocks.load };
 });
 vi.mock("../desktop/runtime", () => ({ isDesktop: () => false, runtime: () => undefined, desktop: () => undefined, revealPath: vi.fn() }));
-vi.mock("../workspace/openWorkspaceFolder", () => ({ openWorkspaceFolder: vi.fn() }));
+vi.mock("../workspace/open-workspace-folder", () => ({ openWorkspaceFolder: vi.fn() }));
 vi.mock("../protocol/api", async original => ({ ...await original<typeof import("../protocol/api")>(), fetchDraftModelSelection: mocks.selection }));
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: mocks.toast }));
 vi.mock("../lib/clipboard", () => ({ copyText: mocks.copy }));

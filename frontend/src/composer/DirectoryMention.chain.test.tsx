@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Composer } from "./Composer";
-import { __clearMentionFileCacheForTests } from "./mentionCache";
+import { __clearMentionFileCacheForTests } from "./mention-cache";
 import { useAppStore } from "../stores";
 import { UserMessageEditor, type UserMessageEditDraft } from "../chat/cells/UserMessageEditor";
 import { SideChatPanel } from "../panels/SideChatPanel";
@@ -13,7 +13,7 @@ const { search, send } = vi.hoisted(() => {
     value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) });
   return { search: vi.fn(), send: vi.fn() };
 });
-vi.mock("../chat/sendChatMessage", async load => ({ ...await load<typeof import("../chat/sendChatMessage")>(), sendChatMessage: send }));
+vi.mock("../chat/send-chat-message", async load => ({ ...await load<typeof import("../chat/send-chat-message")>(), sendChatMessage: send }));
 vi.mock("../protocol/ws-outbox", async load => ({ ...await load<typeof import("../protocol/ws-outbox")>(),
   sendClientCommandAwaitResult: vi.fn(async () => ({ level: "success", data: {} })), sendClientCommand: vi.fn(() => true) }));
 vi.mock("../protocol/workspace", () => ({ searchWorkspaceFiles: search, listWorkspaceTree: vi.fn(async () => ({ children: [] })) }));

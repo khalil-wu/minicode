@@ -7,7 +7,7 @@ import { workspaceFileAbsolutePath } from "../protocol/file-workspace";
 import { workspaceRequestPath } from "../protocol/workspace-request-path";
 import { useAppStore } from "../stores";
 import type { WorkspaceFileOwner } from "../stores/types";
-import { usePanelVisible } from "../shell/panelVisibility";
+import { usePanelVisible } from "../shell/panel-visibility";
 import { ConversationFilesTreeBody, useConversationFilesTree } from "../shell/tabs/ConversationFilesTreeBody";
 
 export function FileViewerBreadcrumbs({ owner, path, connected, version }: {

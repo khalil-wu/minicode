@@ -10,8 +10,8 @@ import type { DiffReviewState, GitComparisonState, GitReviewRequest, GitReviewSe
 import { buildReviewHistory, createReviewTranscriptSelector, type HistoryDiffTurn } from "../../lib/review-history";
 import { extractFilePathFromDiff, parseUnifiedDiffLines } from "../../lib/unified-diff";
 import { workspaceRootsEqual } from "../../lib/workspace-path";
-import { diffFilePathsEqual } from "../diffReviewState";
-import { codeReviewComments } from "../codeReview";
+import { diffFilePathsEqual } from "../diff-review-state";
+import { codeReviewComments } from "../code-review";
 import { fileWorkspaceComparisonOwner, fileWorkspaceOwner, workspaceFileAbsolutePath } from "../../protocol/file-workspace";
 import { fileContentSearchHostId, fileSearchNativePath } from "../../protocol/file-content-search";
 import { activeFileWorkspaceChangesRequest, changesWorkbenchOwner, standaloneChangesRequestPending, standaloneChangesRoute } from "../../lib/changes-panel";

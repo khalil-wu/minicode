@@ -6,7 +6,7 @@ import { useI18n } from "../../i18n";
 import { OpenLink } from "../../lib/website-source-icons";
 import { openPreferredWebLink } from "../../lib/open-preferred-target";
 import { resolveWebLinkClickDisposition } from "../../lib/shortcut-navigation";
-import { openWebTarget } from "../openWebTarget";
+import { openWebTarget } from "../open-web-target";
 import "./website-link.css";
 
 function previewSide(target: DOMRect): TipSide {

@@ -13,7 +13,7 @@ vi.hoisted(() => {
 });
 vi.mock("../protocol/workspace", async load => ({ ...await load<typeof import("../protocol/workspace")>(), listWorkspaceTree: io.list, searchWorkspaceFiles: io.search, readWorkspaceFile: io.read }));
 vi.mock("../protocol/ws-outbox", async load => ({ ...await load<typeof import("../protocol/ws-outbox")>(), sendClientCommand: io.send }));
-vi.mock("../panels/monacoTheme", () => ({ defineMiniCodeMonacoTheme() {}, miniCodeMonacoThemeName: () => "vs" }));
+vi.mock("../panels/monaco-theme", () => ({ defineMiniCodeMonacoTheme() {}, miniCodeMonacoThemeName: () => "vs" }));
 // JSDOM supplies no editor layout. Only the Monaco DOM wrapper is replaced;
 // FileTree/menu/store/request consumption and file loading are real. The
 // Chromium companion mounts the unmodified Monaco and Markdown editors.

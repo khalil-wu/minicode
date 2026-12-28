@@ -8,7 +8,7 @@ import { pushToast } from "./ToastContainer";
 import { useAppStore } from "../stores";
 import { SelectMenu } from "../components/SelectMenu";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
-import { openWebInBrowser } from "../chat/openWebInBrowser";
+import { openWebInBrowser } from "../chat/open-web-in-browser";
 import { ContextMenu } from "../components/ContextMenu";
 import { clearBrowserData } from "../lib/browser-data";
 import {
@@ -17,7 +17,7 @@ import {
   notifyBrowserBookmarksUpdated,
   saveBookmarksBarVisibility,
   type BookmarksBarVisibility,
-} from "../panels/browserBookmarks";
+} from "../panels/browser-bookmarks";
 import { isImeComposingEvent, useFocusTrap } from "../hooks/useFocusTrap";
 import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import "./BrowserIntegrationTab.css";

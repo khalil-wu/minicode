@@ -2,7 +2,7 @@ import { useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { SplitView } from "monaco-editor/base/browser/ui/splitview/splitview.js";
 import { Event } from "monaco-editor/base/common/event.js";
-import type { GroupLayout } from "./editorGroupModel";
+import type { GroupLayout } from "./editor-group-model";
 
 /** Native SplitView/Sash instances render the official Grid's recursive branches.
  * Stable leaf hosts keep React editors and canonical models alive on re-layout. */

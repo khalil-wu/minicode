@@ -1,4 +1,4 @@
-import { effectiveSubagentStatus } from "./collaborationDisplay";
+import { effectiveSubagentStatus } from "./collaboration-display";
 import { fromMarkdown, markdownNodeText } from "./markdown";
 import { isProviderReasoningSummary } from "./provider-reasoning";
 import type { SubagentState } from "../stores/types";

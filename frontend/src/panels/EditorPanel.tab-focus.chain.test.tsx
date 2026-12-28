@@ -10,7 +10,7 @@ vi.hoisted(() => {
   document.queryCommandSupported = () => false;
   Object.defineProperty(globalThis, "CSS", { configurable: true, value: { escape: (value: string) => value.replace(/[^\w-]/g, character => `\\${character}`) } });
 });
-vi.mock("./monacoTheme", () => ({ defineMiniCodeMonacoTheme() {}, miniCodeMonacoThemeName: () => "vs" }));
+vi.mock("./monaco-theme", () => ({ defineMiniCodeMonacoTheme() {}, miniCodeMonacoThemeName: () => "vs" }));
 vi.mock("../protocol/workspace", async load => ({
   ...await load<typeof import("../protocol/workspace")>(),
   readWorkspaceFile: files.read, listWorkspaceTree: files.list, searchWorkspaceFiles: files.search,

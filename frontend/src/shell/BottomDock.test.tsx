@@ -7,7 +7,7 @@ import { createPortal } from "react-dom";
 import type { TerminalPanelHandle, TerminalPanelProps } from "../panels/TerminalPanel";
 import { useAppStore } from "../stores";
 import { BottomDock } from "./BottomDock";
-import { selectVisiblePanelComposites } from "./bottomDockCompositeOverflow";
+import { selectVisiblePanelComposites } from "./bottom-dock-composite-overflow";
 import { LanguageProvider } from "../i18n";
 
 vi.hoisted(() => {

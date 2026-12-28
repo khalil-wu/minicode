@@ -7,14 +7,14 @@ import { NativeVSCodeWorkbench } from "./NativeVSCodeWorkbench";
 import { NativeVSCodeWorkbenchSash } from "./NativeVSCodeWorkbenchSash";
 import { ChatPane } from "../chat/ChatPane";
 import { OrdinaryVisualizationProvider } from "../chat/visualizations/OrdinaryVisualizationSurface";
-import { PanelVisibilityContext } from "./panelVisibility";
+import { PanelVisibilityContext } from "./panel-visibility";
 import { SafeBoundary } from "./ChunkErrorBoundary";
 import { ChatErrorFallback } from "../components/ChatErrorFallback";
 import { useSpotlightStore } from "../overlays/spotlight-store";
 import { selectWorkbenchAppMode } from "./SidebarLeft";
 import { useI18n } from "../i18n";
-import { CodeSourceThemeContext, codeSourceThemeStyle } from "./codeSourceTheme";
-import { constrainCodeChatWidth, layoutNativeSourceSplit } from "./sourceWorkbenchGeometry";
+import { CodeSourceThemeContext, codeSourceThemeStyle } from "./code-source-theme";
+import { constrainCodeChatWidth, layoutNativeSourceSplit } from "./source-workbench-geometry";
 import "./CodeWorkspaceFrame.css";
 
 const noPanelToggle = () => {};

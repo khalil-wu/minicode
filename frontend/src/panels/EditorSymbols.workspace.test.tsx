@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as Monaco from "monaco-editor/editor/editor.api.js";
 import { EditorSymbols } from "./EditorSymbols";
-import { registerEditorLanguageServices, releaseEditorLanguageClient } from "./editorLanguageClient";
+import { registerEditorLanguageServices, releaseEditorLanguageClient } from "./editor-language-client";
 import { LanguageProvider } from "../i18n";
 import { bindWorkspaceOwnerRuntime } from "../protocol/workspace-owner";
 import { useAppStore } from "../stores";

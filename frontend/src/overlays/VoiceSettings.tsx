@@ -18,7 +18,7 @@ import { SettingsSourceIcon } from "./SettingsSourceIcon";
 import { SettingsHotkeySourceIcon } from "./SettingsHotkeySourceIcon";
 import { currentSettingsHost } from "../protocol/settings-host";
 import { useSettingsHost } from "../hooks/useSettingsHost";
-import { RemoteHostMismatchCard } from "./settingsShared";
+import { RemoteHostMismatchCard } from "./settings-shared";
 import "./VoiceSettings.css";
 
 const dictionaryPlaceholders = ["Jane Doe", "Acme Widget", "checkout-form.tsx", "useCartState"];

@@ -6,7 +6,7 @@ import { MessageList, type MessageListHandle } from "./MessageList";
 import { OrdinaryVisualizationSurface } from "./visualizations/OrdinaryVisualizationSurface";
 import { Composer } from "../composer/Composer";
 import type { ChatSearchHandle } from "./ChatSearch";
-import { usePanelVisible } from "../shell/panelVisibility";
+import { usePanelVisible } from "../shell/panel-visibility";
 import { SafeBoundary } from "../shell/ChunkErrorBoundary";
 import { ComposerErrorFallback } from "../components/ComposerErrorFallback";
 import { ChatErrorFallback } from "../components/ChatErrorFallback";
@@ -14,7 +14,7 @@ import { ChatContextCard } from "./ChatContextCard";
 import { TurnChangeSummary } from "./TurnChangeSummary";
 import { WorktreeRestoreBanner } from "./WorktreeRestoreBanner";
 import { SelectedTextOverlay } from "./SelectedTextOverlay";
-import { buildParentDiffContextSnippet, openOrReuseSideChatWithPrompt } from "./openSideChat";
+import { buildParentDiffContextSnippet, openOrReuseSideChatWithPrompt } from "./open-side-chat";
 import { consumePendingThreadAccessDeepLink, type ThreadAccessDeepLinkIntent } from "../lib/settings-navigation";
 import { useAppStore } from "../stores";
 import { hasActiveFocusTrap } from "../hooks/useFocusTrap";
@@ -26,8 +26,8 @@ import {
   closeArchivedConversationPreview,
   retryArchivedConversationPreview,
   useArchivedPreviewStore,
-} from "./archivedPreviewStore";
-import { setConversationArchived } from "./archiveConversation";
+} from "./archived-preview-store";
+import { setConversationArchived } from "./archive-conversation";
 import { commandResultSucceeded, sendConversationDeleteCommand } from "../protocol/ws-outbox";
 import { showConfirm } from "../overlays/DialogService";
 import { pushToast } from "../overlays/ToastContainer";

@@ -6,10 +6,10 @@ import { pushToast } from "../../overlays/ToastContainer";
 import { formatSourceMessage, getAppLocale, useI18n } from "../../i18n";
 import { useAppStore } from "../../stores";
 import type { McpAppReceipt } from "../../protocol/mcp-app-types";
-import { sendChatMessage } from "../sendChatMessage";
+import { sendChatMessage } from "../send-chat-message";
 import { McpFileViewerApproval, McpFileViewerStatus, type ViewerApproval } from "./McpFileViewerStatus";
 import { moveAppContainer } from "./app-container";
-import { ProcessDetailReadingContext, TranscriptConversationReadingContext, TranscriptReadingContext } from "../transcriptReadingState";
+import { ProcessDetailReadingContext, TranscriptConversationReadingContext, TranscriptReadingContext } from "../transcript-reading-state";
 
 const LazyMcpAppRenderer = lazy(() => import("./McpAppRenderer").then(module => ({ default: module.McpAppRenderer })));
 

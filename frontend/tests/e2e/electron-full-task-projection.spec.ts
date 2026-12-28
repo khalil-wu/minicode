@@ -7,7 +7,7 @@ import { createRequire } from "node:module";
 import { createHash, randomBytes } from "node:crypto";
 import { promisify } from "node:util";
 import path from "node:path";
-import { frontendFile, pythonExecutable } from "./electron-fixtures";
+import { frontendFile, pythonExecutable } from "./fixtures/electron";
 import { pathToFileURL } from "node:url";
 
 const root = path.resolve(import.meta.dirname, "../../..");

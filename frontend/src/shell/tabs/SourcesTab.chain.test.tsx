@@ -6,14 +6,14 @@ import type { McpToolResult } from "../../protocol/mcp-tool-result";
 import { useAppStore } from "../../stores";
 import type { ChatMessage } from "../../stores/types";
 import * as clipboard from "../../lib/clipboard";
-import * as preview from "../../chat/openAttachmentPreview";
+import * as preview from "../../chat/open-attachment-preview";
 import { ConversationResourceRow } from "../../chat/ConversationResourceRow";
 import { ConversationResourcesSection } from "../../chat/ConversationResourcesSection";
-import { collectConversationResourceProvenance, type ConversationResourceItem } from "../../chat/conversationSources";
+import { collectConversationResourceProvenance, type ConversationResourceItem } from "../../chat/conversation-sources";
 import { applyTextScale, applyTheme } from "../../stores/shared-helpers";
 import { SourcesTab } from "./SourcesTab";
 import { McpSourceCallDetails } from "./sources/McpSourceCallDetails";
-import { __resetOpenWebInBrowserForTests, projectBrowserRequestEvent, subscribeBrowserRequests } from "../../chat/openWebInBrowser";
+import { __resetOpenWebInBrowserForTests, projectBrowserRequestEvent, subscribeBrowserRequests } from "../../chat/open-web-in-browser";
 import { readBrowserWorkbench } from "../../stores/browser-workbench";
 import * as toastModule from "../../overlays/ToastContainer";
 

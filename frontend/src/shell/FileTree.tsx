@@ -1,5 +1,5 @@
 import { useI18n } from "../i18n";
-import { captureWorkspaceGitRefreshOwner, isWorkspaceGitRefreshCurrent } from "../lib/refreshWorkspaceGitSnapshot";
+import { captureWorkspaceGitRefreshOwner, isWorkspaceGitRefreshCurrent } from "../lib/refresh-workspace-git-snapshot";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useState, useCallback, useRef } from "react";
 import {
   Bug,
@@ -33,7 +33,7 @@ import {
 } from "../protocol/workspace";
 import { SymbolKindIcon } from "../panels/EditorBreadcrumbs";
 import { useAppStore } from "../stores";
-import { useWorkbenchStatusStore } from "./workbenchStatusStore";
+import { useWorkbenchStatusStore } from "./workbench-status-store";
 import { apiBase, authHeaders, fetchWithTimeout } from "../protocol/api";
 import { appendWorkspaceOwner, workspaceHasConversation, workspaceRequestOwner, workspaceRequestPath } from "../protocol/workspace-owner";
 import { formatBytes } from "../lib/format-bytes";
@@ -43,7 +43,7 @@ import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { WorkspaceSearchPanel } from "../panels/WorkspaceSearchPanel";
 import type { FileTreeRevealRequest } from "../stores/types";
 import { desktop, isDesktop, fsListTree, fsSearchFiles, trustWorkspace } from "../desktop/runtime";
-import { openWorkspaceFolder } from "../workspace/openWorkspaceFolder";
+import { openWorkspaceFolder } from "../workspace/open-workspace-folder";
 import { requestCloseEditorTab } from "../lib/editor-tab-close";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import {
@@ -56,7 +56,7 @@ import {
   fileTreeEmptyStyle,
   openWorkspaceButtonStyle,
   refreshBtn,
-} from "./fileTreeTypes";
+} from "./file-tree-types";
 import {
   isMissingWorkspaceError,
   isHiddenSearchResult,
@@ -87,7 +87,7 @@ import {
   shouldOpenCreatedFileInEditor,
   iconColor,
   fileIcon,
-} from "./fileTreeHelpers";
+} from "./file-tree-helpers";
 import { TreeNode } from "./FileTreeNode";
 import { FileContextMenu } from "./FileTreeContextMenu";
 import {
@@ -98,7 +98,7 @@ import {
   readTreeDragPayload,
   resolveDropOrPasteTarget,
   useFileTreeClipboard,
-} from "./fileTreeClipboard";
+} from "./file-tree-clipboard";
 import { WorkspaceContextMenu } from "../workspace/WorkspaceContextMenu";
 import { pushToast } from "../overlays/ToastContainer";
 import { SearchResultRow } from "./FileTreeSearchResult";
@@ -107,11 +107,11 @@ import {
   workspaceFilePathComparisonKey,
   workspaceRootsEqual,
 } from "../lib/workspace-path";
-import { useCodeSidebarStore, setCodeSidebarView } from "./codeSidebarStore";
+import { useCodeSidebarStore, setCodeSidebarView } from "./code-sidebar-store";
 import { CodeActivityBar } from "./CodeActivityBar";
 import { PanelSkeleton } from "./PanelSkeleton";
 import { isUntrustedWorkspaceError, WorkspaceTrustCard } from "./WorkspaceTrustCard";
-import * as workspaceProblemsModule from "../panels/workspaceProblems";
+import * as workspaceProblemsModule from "../panels/workspace-problems";
 
 type DiagnosticCountEntry = { errors: number; warnings: number };
 const EMPTY_DIAGNOSTIC_MAP: ReadonlyMap<string, DiagnosticCountEntry> = new Map();

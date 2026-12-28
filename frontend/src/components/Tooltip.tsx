@@ -1,7 +1,7 @@
 import { cloneElement, createContext, isValidElement, useCallback, useContext, useId, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { pointInTooltipCorridor, tooltipHoverCorridor } from "./tooltip-hover";
-import { useCodeSourceThemeStyle } from "../shell/codeSourceTheme";
+import { useCodeSourceThemeStyle } from "../shell/code-source-theme";
 
 export type TipSide = "top" | "bottom";
 

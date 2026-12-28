@@ -34,7 +34,7 @@ import {
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { ContextMenu } from "../components/ContextMenu";
-import { usePanelVisible } from "../shell/panelVisibility";
+import { usePanelVisible } from "../shell/panel-visibility";
 import {
   browserHistorySearch,
   desktop,
@@ -68,17 +68,17 @@ import { BrandIcon } from "../components/BrandIcon";
 import { SelectMenu } from "../components/SelectMenu";
 import { useAppStore } from "../stores";
 import { useTurnChanges } from "../chat/useTurnChanges";
-import { openArtifactPreview, openAttachmentPreview, openWorkspaceFilePreview } from "../chat/openAttachmentPreview";
-import { openNewSideChat } from "../chat/openSideChat";
+import { openArtifactPreview, openAttachmentPreview, openWorkspaceFilePreview } from "../chat/open-attachment-preview";
+import { openNewSideChat } from "../chat/open-side-chat";
 import { NewTabRecents, type NewTabRecentArtifact } from "./NewTabRecents";
-import { sendChatMessage } from "../chat/sendChatMessage";
+import { sendChatMessage } from "../chat/send-chat-message";
 import { captureSteerTurnId } from "../lib/steer-command";
 import {
   acknowledgeBrowserRequest,
   discardClosedBrowserPresentation,
   isBackgroundBrowserPage,
   subscribeBrowserRequests,
-} from "../chat/openWebInBrowser";
+} from "../chat/open-web-in-browser";
 import "./BrowserPanel.css";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { useBrowserPageZoom } from "./browser-zoom";
@@ -131,7 +131,7 @@ import {
   toggleBrowserBookmark,
   type BrowserAutocompleteItem,
   type BrowserBookmark,
-} from "./browserBookmarks";
+} from "./browser-bookmarks";
 
 
 interface BrowserTab {

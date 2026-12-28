@@ -1,5 +1,5 @@
 import { useAppStore } from "../stores";
-import type { Tab } from "../overlays/settingsShared";
+import type { Tab } from "../overlays/settings-shared";
 import type { RightStackTab } from "../stores/types";
 import { isCompactWorkbenchViewport } from "../stores/shared-helpers";
 

@@ -4,9 +4,9 @@ import { ProcessDisclosureChevron } from "../../components/ProcessDisclosureChev
 import { RollingNumber } from "../../components/RollingNumber";
 import { useI18n } from "../../i18n";
 import { useTranscriptSearch } from "../TranscriptSearchContext";
-import { useTranscriptReadingPreference } from "../transcriptReadingState";
+import { useTranscriptReadingPreference } from "../transcript-reading-state";
 import { useProcessDisclosure } from "../../agent-loop/components/useProcessDisclosure";
-import type { ActivityCellState } from "./cellTypes";
+import type { ActivityCellState } from "./cell-types";
 import "./StreamErrorCell.css";
 
 /** Muted Wi-Fi row; only the latest failure detail is rendered on disclosure. */

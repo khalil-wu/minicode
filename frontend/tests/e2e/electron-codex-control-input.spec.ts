@@ -9,7 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { lstat, mkdir, mkdtemp, open, realpath, rm, writeFile } from "node:fs/promises";
 import { devNull, tmpdir } from "node:os";
 import path from "node:path";
-import { electronFrontendEnv, frontendFile } from "./electron-fixtures";
+import { electronFrontendEnv, frontendFile } from "./fixtures/electron";
 import { pathToFileURL } from "node:url";
 
 type Fact = Record<string, any>;

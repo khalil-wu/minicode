@@ -335,7 +335,7 @@ it("opens updated chats independently of visits, including project and pinned ch
     expect(fireEvent.keyDown(window, { key: "U", code: "KeyU", shiftKey: true, altKey: true })).toBe(false);
     expect(number("6")).toBe(false);
     await waitFor(() => expect(open.mock.calls.slice(5)).toEqual([["new"], ["no-time"]]));
-    const { runExtendedShortcutAction } = await import("../hooks/extendedShortcutActions");
+    const { runExtendedShortcutAction } = await import("../hooks/extended-shortcut-actions");
     const visits = vi.fn(() => [second.id, older.id]);
     useAppStore.setState({ conversations: [] });
     runExtendedShortcutAction("recentThread1", visits);

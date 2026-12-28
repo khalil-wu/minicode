@@ -2,8 +2,8 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { useAppStore } from "../../stores";
-import { hydrateMessages } from "../transcriptHydration";
-import { projectMessagesToTurns } from "../chatSurfaceState";
+import { hydrateMessages } from "../transcript-hydration";
+import { projectMessagesToTurns } from "../chat-surface-state";
 import { ActivityCell } from "./ActivityCell";
 import { HistoryCellRenderer } from "../components/ChatTurn";
 

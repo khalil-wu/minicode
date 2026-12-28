@@ -3,7 +3,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AssistantMarkdownCell } from "./AssistantMarkdownCell";
-import type { AssistantMarkdownCellState } from "./cellTypes";
+import type { AssistantMarkdownCellState } from "./cell-types";
 import { useAppStore, waitComposerDraftRecovery } from "../../stores";
 
 const { sendMock, openPathMock, revealPathMock, openArtifactPreviewMock, openWorkspaceFilePreviewMock, transport } = vi.hoisted(() => {
@@ -55,7 +55,7 @@ vi.mock("../../desktop/runtime", () => ({
   runtime: () => undefined,
 }));
 
-vi.mock("../openAttachmentPreview", () => ({
+vi.mock("../open-attachment-preview", () => ({
   openArtifactPreview: openArtifactPreviewMock,
   openWorkspaceFilePreview: openWorkspaceFilePreviewMock,
 }));
@@ -1075,7 +1075,7 @@ describe("AssistantMarkdownCell semantic selection copy", () => {
   });
 
   it("keeps the native work actions concise and renders clickable annotation badges", async () => {
-    const { addSelectionQuote, clearSelectionQuotes, formatSelectionQuotesForBackend, selectionQuoteOwnerKey } = await import("../selectionQuoteStore");
+    const { addSelectionQuote, clearSelectionQuotes, formatSelectionQuotesForBackend, selectionQuoteOwnerKey } = await import("../selection-quote-store");
     for (const mode of ["code", "cowork"] as const) {
       useAppStore.setState({
         appMode: mode,
@@ -1118,7 +1118,7 @@ describe("AssistantMarkdownCell semantic selection copy", () => {
     clearSelectionQuotes(ownerKey);
     addSelectionQuote(ownerKey, { kind: "chat_quote", text: "first excerpt", sourceLabel: "助手回复", messageId: "a1" });
     addSelectionQuote(ownerKey, { kind: "file_comment", text: "const x = 1;", comment: "rename x", sourceLabel: "app.ts:L10", filePath: "app.ts", startLine: 10, endLine: 10 });
-    const serialized = formatSelectionQuotesForBackend(useAppStore.getState ? (await import("../selectionQuoteStore")).useSelectionQuoteStore.getState().byOwner[ownerKey] : []);
+    const serialized = formatSelectionQuotesForBackend(useAppStore.getState ? (await import("../selection-quote-store")).useSelectionQuoteStore.getState().byOwner[ownerKey] : []);
     expect(serialized).toContain("responseTextAnnotations");
     expect(serialized).toContain(':codex-annotation{index="N" id="ID"}');
     expect(serialized).toContain("first excerpt");
@@ -1191,7 +1191,7 @@ describe("AssistantMarkdownCell semantic selection copy", () => {
   });
 
   it("W10FW3-05: transfers __draft__ quotes across startConversationDraft, builds visible quote summary, supports file/PDF anchors and caps anchor registry LRU", async () => {
-    const quoteStore = await import("../selectionQuoteStore");
+    const quoteStore = await import("../selection-quote-store");
     quoteStore.clearSelectionQuotes("__draft__");
     useAppStore.setState({
       conversationId: null,

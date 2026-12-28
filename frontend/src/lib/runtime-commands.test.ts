@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { SlashCommand } from "../stores/types";
 import { useAppStore } from "../stores";
 import { getDraftExtendedOptions } from "../stores/conversation-drafts";
-import { getServiceTier, resetServiceTierStateForTests, setProjectedServiceTier } from "../composer/serviceTierState";
+import { getServiceTier, resetServiceTierStateForTests, setProjectedServiceTier } from "../composer/service-tier-state";
 
 const tierWire = vi.hoisted(() => ({ apply: vi.fn(), toast: vi.fn() }));
 vi.mock("../protocol/ws-outbox", async load => ({ ...await load<typeof import("../protocol/ws-outbox")>(), sendClientCommandAwaitResult: tierWire.apply }));

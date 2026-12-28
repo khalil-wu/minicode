@@ -182,7 +182,7 @@ describe("PDF viewer integration", () => {
   });
 
   it("W10UX-02: captures PDF text selection with exact page anchor and adds quote to composer store", async () => {
-    const { useSelectionQuoteStore, selectionQuoteOwnerKey } = await import("../chat/selectionQuoteStore");
+    const { useSelectionQuoteStore, selectionQuoteOwnerKey } = await import("../chat/selection-quote-store");
     const { useAppStore } = await import("../stores");
     useAppStore.setState({ conversationId: "pdf-conv" });
     useSelectionQuoteStore.getState().clearOwner(selectionQuoteOwnerKey("pdf-conv", null));
@@ -346,7 +346,7 @@ describe("PDF viewer integration", () => {
       useSelectionQuoteStore,
       selectionQuoteOwnerKey,
       formatSelectionQuotesForBackend,
-    } = await import("../chat/selectionQuoteStore");
+    } = await import("../chat/selection-quote-store");
     const { SelectionQuoteStrip } = await import("../chat/SelectedTextOverlay");
     const { useAppStore } = await import("../stores");
 

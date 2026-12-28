@@ -36,8 +36,8 @@ def test_bundled_resource_notices_exclude_typescript_source_files(tmp_path, monk
     spec.loader.exec_module(collector)
     resources = {
         "frontend/public/fonts/NOTICE.txt": "Complete original bundled font notice.",
-        "frontend/src/chat/noticeEvents.ts": "export const sourceOnly = 'TS_NOTICE_SOURCE_SENTINEL';",
-        "frontend/src/chat/noticeEvents.test.ts": "export const sourceOnly = 'TS_NOTICE_SOURCE_SENTINEL';",
+        "frontend/src/chat/notice-events.ts": "export const sourceOnly = 'TS_NOTICE_SOURCE_SENTINEL';",
+        "frontend/src/chat/notice-events.test.ts": "export const sourceOnly = 'TS_NOTICE_SOURCE_SENTINEL';",
         "frontend/src/chat/noticeBanner.tsx": "export const sourceOnly = 'TS_NOTICE_SOURCE_SENTINEL';",
     }
     for relative, contents in resources.items():

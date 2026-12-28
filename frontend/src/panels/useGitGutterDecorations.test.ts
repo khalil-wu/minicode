@@ -8,7 +8,7 @@ import {
   useGitGutterDecorations,
 } from "./useGitGutterDecorations";
 import { useNextEditPrediction } from "./useNextEditPrediction";
-import * as inlineCompletion from "./editorInlineCompletion";
+import * as inlineCompletion from "./editor-inline-completion";
 
 describe("fetchWorkspaceGitHeadFile", () => {
   afterEach(() => {

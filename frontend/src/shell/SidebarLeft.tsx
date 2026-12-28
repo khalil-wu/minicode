@@ -9,7 +9,7 @@ import { useAppStore } from "../stores";
 import { readLS, writeLS } from "../stores/shared-helpers";
 import { setCodeMainChatVisible } from "./code-main-chat";
 import { LeftSidebarResizeHandle, useLeftSidebarResize } from "./useLeftSidebarResize";
-import { ConfirmDialog, type ConfirmDialogState } from "./sidebarComponents";
+import { ConfirmDialog, type ConfirmDialogState } from "./sidebar-components";
 import { ConversationsTab } from "./ConversationsTab";
 import { SourceNavigationButton } from "../components/SourceNavigationButton";
 import { ContextMenu } from "../components/ContextMenu";

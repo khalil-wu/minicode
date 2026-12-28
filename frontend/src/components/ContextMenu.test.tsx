@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ContextMenu } from "./ContextMenu";
 import { useRef, useState } from "react";
-import { PanelVisibilityContext } from "../shell/panelVisibility";
+import { PanelVisibilityContext } from "../shell/panel-visibility";
 import { useEscapeKey } from "../hooks/useFocusTrap";
 
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });

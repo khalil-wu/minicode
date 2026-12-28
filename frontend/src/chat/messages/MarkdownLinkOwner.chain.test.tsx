@@ -8,7 +8,7 @@ import { pushToast } from "../../overlays/ToastContainer";
 const native = vi.hoisted(() => ({ get: vi.fn(), external: vi.fn(), inApp: vi.fn() }));
 vi.mock("../../desktop/runtime", async load => ({ ...await load<typeof import("../../desktop/runtime")>(), isDesktop: () => true,
   getDesktopPreferences: native.get, openExternal: native.external }));
-vi.mock("../openWebInBrowser", async load => ({ ...await load<typeof import("../openWebInBrowser")>(), openWebInBrowser: native.inApp }));
+vi.mock("../open-web-in-browser", async load => ({ ...await load<typeof import("../open-web-in-browser")>(), openWebInBrowser: native.inApp }));
 vi.mock("../../overlays/ToastContainer", () => ({ pushToast: vi.fn() }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 

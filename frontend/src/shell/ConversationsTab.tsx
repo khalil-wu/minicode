@@ -41,26 +41,26 @@ import { PinnedConversationList } from "./PinnedConversationList";
 import { PinnedWorkspaceFiles } from "./WorkspaceFileTabs";
 import { SidebarSortableList, type SidebarDragBinding } from "./SidebarSortableList";
 import { SidebarThreadDragPreview } from "./SidebarDragOverlay";
-import { SidebarThreadSelection, useSidebarThreadSelection } from "./sidebarThreadDrag";
+import { SidebarThreadSelection, useSidebarThreadSelection } from "./sidebar-thread-drag";
 import { SourceNavigationAddProject } from "../components/SourceNavigationButton";
 import { SidebarNewChatIcon } from "./SidebarNewChatIcon";
 import { SidebarSortMenu, type SidebarOrganizeMode, type SidebarSortMode } from "./SidebarSortMenu";
-import { orderSidebarItems } from "./sidebarOrder";
+import { orderSidebarItems } from "./sidebar-order";
 import {
   sessionListWrapStyle,
-} from "./sidebarStyles";
-import { isConversationRunning } from "./sessionStatus";
-import { readableToolLabel } from "../chat/toolDisplayName";
+} from "./sidebar-styles";
+import { isConversationRunning } from "./session-status";
+import { readableToolLabel } from "../chat/tool-display-name";
 import { pushToast } from "../overlays/ToastContainer";
 import { safeJsonParse } from "../lib/safe-parse";
 import { ProjectContextMenu } from "../workspace/ProjectContextMenu";
 import { projectExecutionRoot, projectOwnsWorkspace } from "../lib/project-registry";
 import { ProjectMarkerIcon } from "../components/ProjectMarker";
 import { fromMarkdown, markdownNodeText } from "../lib/markdown";
-import { setConversationArchived } from "../chat/archiveConversation";
-import { useArchivedPreviewStore } from "../chat/archivedPreviewStore";
+import { setConversationArchived } from "../chat/archive-conversation";
+import { useArchivedPreviewStore } from "../chat/archived-preview-store";
 import { SidebarArchivedChats } from "./SidebarArchivedChats";
-import { useDotUnreadConversationIds } from "../chat/completionNotifications";
+import { useDotUnreadConversationIds } from "../chat/completion-notifications";
 import { dispatchQueuedMessageHistory, recordAppUndo } from "../composer/queued-message-undo";
 import { executePinWithUndo } from "../lib/thread-undo";
 import { archiveSchedules, archiveScope, archiveThreadWithConfirmation, watchArchiveSchedules } from "../lib/archive-confirmation";
@@ -71,10 +71,10 @@ import { SidebarSectionFrame, SidebarSectionToggle, SidebarSections } from "./Si
 import { SidebarMarqueeText } from "./SidebarMarqueeText";
 import { handoffConversationWorktree } from "../lib/handoff-worktree";
 import { fetchConversationDirectory, publishDirectoryPage } from "../protocol/conversation-directory";
-import { canUpdateThreadReadState, formatThreadReadStateError, setThreadReadState } from "../chat/threadReadState";
-import { toConversationMeta } from "../chat/sessionEvents";
+import { canUpdateThreadReadState, formatThreadReadStateError, setThreadReadState } from "../chat/thread-read-state";
+import { toConversationMeta } from "../chat/session-events";
 import { currentSettingsHost } from "../protocol/settings-host";
-import { deleteDialogOptions, isSidebarDeletePending, selectedChatDeletion } from "./sidebarThreadDeletion";
+import { deleteDialogOptions, isSidebarDeletePending, selectedChatDeletion } from "./sidebar-thread-deletion";
 
 // The menu invocation owns its reply even after the reader changes chats.
 const runMenuCommand = async (command: ClientCommand): Promise<CommandResultEvent | undefined> => {
@@ -1750,7 +1750,7 @@ export const ConversationsTab = memo(function ConversationsTab({
       messages: state.getVisibleMessages(owner.id), historyPage: state.conversationHistoryPages[owner.id],
       sessionId: getWebSocket()?.sessionId ?? "", messageCount: owner.messageCount };
     try {
-      const { loadConversationMarkdown } = await import("../chat/conversationMarkdown");
+      const { loadConversationMarkdown } = await import("../chat/conversation-markdown");
       const markdown = await loadConversationMarkdown(captured);
       if (markdown !== null) await copyText(markdown, tr("复制为 Markdown"));
     } catch (error) {

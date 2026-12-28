@@ -5,8 +5,8 @@ import { isToolCallExecuting, type ToolCallRecord } from "../../lib/tool-call-re
 import { ProcessShimmer } from "../../components/ProcessShimmer";
 import { ProcessDisclosureChevron } from "../../components/ProcessDisclosureChevron";
 import { useProcessDisclosure } from "../../agent-loop/components/useProcessDisclosure";
-import { openWebTarget } from "../openWebTarget";
-import { extractWebSearchSources, parseWebSearchAction } from "./activityCellHelpers";
+import { openWebTarget } from "../open-web-target";
+import { extractWebSearchSources, parseWebSearchAction } from "./activity-cell-helpers";
 import "./NativeWebSearchCell.css";
 
 const WITH_DETAIL = "{status, select, completed {<label>Searched the web</label> <detailText>for {detail}</detailText>} other {<label>Searching the web</label> <detailText>for {detail}</detailText>}}";

@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { LanguageProvider } from "../i18n";
-import { __resetOpenWebInBrowserForTests, focusBrowserAddressBar, subscribeBrowserRequests } from "../chat/openWebInBrowser";
+import { __resetOpenWebInBrowserForTests, focusBrowserAddressBar, subscribeBrowserRequests } from "../chat/open-web-in-browser";
 import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts";
 import { DEFAULT_SHORTCUT_BINDINGS } from "../lib/keyboard-shortcuts";
 import { useAppStore } from "../stores";

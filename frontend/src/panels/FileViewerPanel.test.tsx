@@ -31,7 +31,7 @@ vi.mock("../shell/tabs/ConversationFilesTree", () => ({ ConversationFilesTree: (
 vi.mock("../lib/monaco-colorize", () => ({ guessLanguageFromPath: mocks.guessLanguage, useColorizedLines: mocks.colorize }));
 vi.mock("../lib/save-blob", () => ({ saveBlobFile: mocks.save }));
 vi.mock("../lib/clipboard", () => ({ copyText: mocks.copy }));
-vi.mock("./monacoRuntime", async () => { mocks.monacoImport(); await mocks.monacoGate; return {}; });
+vi.mock("./monaco-runtime", async () => { mocks.monacoImport(); await mocks.monacoGate; return {}; });
 vi.mock("monaco-editor/editor/standalone/browser/standaloneServices.js", () => ({ StandaloneServices: {
   get: () => { mocks.themeServiceGet(); return { registerEditorContainer: mocks.registerTheme }; },
 } }));
@@ -40,7 +40,7 @@ import { useAppStore } from "../stores";
 import { FileViewerPanel } from "./FileViewerPanel";
 import { FileViewerRenderScope } from "./FileViewerRenderScope";
 import { workspaceFileAbsolutePath } from "../protocol/file-workspace";
-import { PanelVisibilityContext } from "../shell/panelVisibility";
+import { PanelVisibilityContext } from "../shell/panel-visibility";
 import { defaultThemePreferences } from "../lib/appearance-themes";
 import { useFileBrowserShell } from "./file-browser-state";
 
@@ -1187,7 +1187,7 @@ it("FE-FILE-VIEWER-FIND-OCCURRENCE-COUNT & FE-FILE-VIEWER-FIND-REFOCUS: counts e
 });
 
 it("W10UX-02: resolves exact filePath + startLine..endLine from shadow DOM selection and adds quote/edit to composer store", async () => {
-  const { useSelectionQuoteStore, selectionQuoteOwnerKey } = await import("../chat/selectionQuoteStore");
+  const { useSelectionQuoteStore, selectionQuoteOwnerKey } = await import("../chat/selection-quote-store");
   const owner = { scopeId: "conversation:file-sel", conversationId: "file-sel", executionCwd: "/proj", browserRoot: "/proj" };
   useAppStore.setState({ conversationId: "file-sel" });
   useSelectionQuoteStore.getState().clearOwner(selectionQuoteOwnerKey("file-sel", null));
@@ -1721,7 +1721,7 @@ it("W14B-HOLD-02: integrates FileViewerPanel Shadow DOM search with unified Chat
 
 it("AUDIT261205-FE-008: reflects real TS/JS language server status and surfaces unavailable/typeDefinition/implementation without text-search fallback", async () => {
   const apiMod = await import("../protocol/api");
-  const openWorkspace = await import("../workspace/openWorkspaceFolder");
+  const openWorkspace = await import("../workspace/open-workspace-folder");
   const openSourceSpy = vi.spyOn(openWorkspace, "openWorkspaceSourceFile").mockImplementation(() => {});
   const owner = { scopeId: "conversation:fe008", conversationId: "fe008", executionCwd: "/proj", browserRoot: "/proj" };
   useAppStore.setState({ conversationId: "fe008", draft: "" });
@@ -1812,7 +1812,7 @@ it("AUDIT261205-FE-008: reflects real TS/JS language server status and surfaces 
 
 it("AUDIT261205-FE-009: invalidates late navigation responses on close, newer query B, and file switch without reopening panel or triggering stale jumps", async () => {
   const apiMod = await import("../protocol/api");
-  const openWorkspace = await import("../workspace/openWorkspaceFolder");
+  const openWorkspace = await import("../workspace/open-workspace-folder");
   const openSourceSpy = vi.spyOn(openWorkspace, "openWorkspaceSourceFile").mockImplementation(() => {});
   const owner = { scopeId: "conversation:fe009", conversationId: "fe009", executionCwd: "/proj", browserRoot: "/proj" };
   useAppStore.setState({ conversationId: "fe009", draft: "" });

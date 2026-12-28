@@ -564,7 +564,7 @@ it("W10APP-03: renders ::created-thread card navigation, cross-thread picker/blo
     resetThreadReferencesForTests,
     validateThreadReferencesAvailability,
   } = await import("../../lib/thread-references");
-  const { openNewSideChat } = await import("../openSideChat");
+  const { openNewSideChat } = await import("../open-side-chat");
   const { useAppStore } = await import("../../stores");
 
   resetThreadReferencesForTests();

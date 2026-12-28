@@ -3,7 +3,7 @@ import { useI18n } from "../i18n";
 import { Search, Globe2, LoaderCircle } from "../lib/icons";
 import { FileTreeIcon } from "../lib/file-tree-icons";
 import { classifyBrowserInput, parseHttpUrl, parseLocalFileUrl } from "../lib/network-target";
-import { registerAddressBarFocusHandler } from "../chat/openWebInBrowser";
+import { registerAddressBarFocusHandler } from "../chat/open-web-in-browser";
 import { workspaceRootsEqual } from "../lib/workspace-path";
 import { useAppStore } from "../stores";
 import { fsSearchFiles, isDesktop } from "../desktop/runtime";

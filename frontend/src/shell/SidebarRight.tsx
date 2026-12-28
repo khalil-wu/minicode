@@ -24,7 +24,7 @@ import { lazy, memo, Suspense, useCallback, useEffect, useId, useImperativeHandl
 import { createPortal, flushSync } from "react-dom";
 import { useAppStore } from "../stores";
 import { hasFocusedInspectorRecord } from "../stores/inspector-slice";
-import { openLocalFileInBrowser, openNewBrowserTab, openWebInBrowser } from "../chat/openWebInBrowser";
+import { openLocalFileInBrowser, openNewBrowserTab, openWebInBrowser } from "../chat/open-web-in-browser";
 import { getWebSocket } from "../hooks/useWebSocket";
 import { artifactResourceUrl } from "../lib/artifact-resource";
 import { parseLocalFileUrl } from "../lib/network-target";
@@ -44,8 +44,8 @@ import { pickFilesBrowserDirectory, reuseCodeExplorerForFiles, shouldReuseCodeEx
 import { getActiveComposerPromptInput } from "../composer/composer-prompt-input";
 import { pushToast } from "../overlays/ToastContainer";
 import type { NewTabAction, NewTabArtifact } from "./NewTabPage";
-import { openArtifactPreview } from "../chat/openAttachmentPreview";
-import { previewRequestGeneration, releasePreviewScope } from "../chat/previewRequestScope";
+import { openArtifactPreview } from "../chat/open-attachment-preview";
+import { previewRequestGeneration, releasePreviewScope } from "../chat/preview-request-scope";
 import { BrowserTab } from "../panels/BrowserTab";
 import { TerminalTab } from "../panels/TerminalTab";
 import type { BrowserPanelHandle, BrowserTabSummary } from "../panels/BrowserPanel";
@@ -70,7 +70,7 @@ import {
   sideChatIsEphemeral,
   sideChatNeedsCloseConfirmation,
   sideChatTabKey,
-} from "../chat/openSideChat";
+} from "../chat/open-side-chat";
 import { showConfirm } from "../overlays/DialogService";
 import { showTabCloseConfirmation } from "./TabCloseConfirmationDialog";
 import { openExternal, type DesktopCloseTabDetail } from "../desktop/runtime";
@@ -82,7 +82,7 @@ import { PanelSkeleton } from "./PanelSkeleton";
 import { ChunkErrorBoundary, SafeBoundary } from "./ChunkErrorBoundary";
 import { PanelErrorFallback } from "../components/PanelErrorFallback";
 import { ScrollablePanel } from "./SidebarShared";
-import { PanelVisibilityContext, usePanelVisible } from "./panelVisibility";
+import { PanelVisibilityContext, usePanelVisible } from "./panel-visibility";
 import { closeMcpAppPanel, McpAppPanelSlot, mcpAppTabId, useMcpAppPanels } from "../chat/mcp-apps/app-surfaces";
 import {
   selectActiveConversationPreview,

@@ -3,7 +3,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { Profiler, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { applyRuntimeSessionSnapshot } from "../chat/sessionEvents";
+import { applyRuntimeSessionSnapshot } from "../chat/session-events";
 
 const { sessionRowRenderMock } = vi.hoisted(() => ({
   sessionRowRenderMock: vi.fn(),

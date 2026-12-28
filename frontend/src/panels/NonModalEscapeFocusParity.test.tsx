@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { useState } from "react";
 import { useFocusTrap } from "../hooks/useFocusTrap";
 import { useAppStore } from "../stores";
-import { useSelectionQuoteStore, selectionQuoteOwnerKey, addSelectionQuote } from "../chat/selectionQuoteStore";
+import { useSelectionQuoteStore, selectionQuoteOwnerKey, addSelectionQuote } from "../chat/selection-quote-store";
 
 const runtimeMocks = vi.hoisted(() => ({
   cachedDesktopApi: null as Record<string, unknown> | null,
@@ -135,11 +135,11 @@ vi.mock("../lib/monaco-colorize", () => ({
 }));
 
 vi.mock("monaco-editor", () => ({ editor: {}, languages: {} }));
-vi.mock("./monacoRuntime", async () => {
+vi.mock("./monaco-runtime", async () => {
   const { URI } = await import("monaco-editor/base/common/uri.js");
   return { editor: { getModel: () => null }, languages: {}, Uri: URI, KeyMod: { Alt: 512 }, KeyCode: { Backslash: 88 } };
 });
-vi.mock("./monacoTheme", () => ({ defineMiniCodeMonacoTheme: vi.fn(), miniCodeMonacoThemeName: (theme: string) => `minicode-${theme}` }));
+vi.mock("./monaco-theme", () => ({ defineMiniCodeMonacoTheme: vi.fn(), miniCodeMonacoThemeName: (theme: string) => `minicode-${theme}` }));
 vi.mock("./useWorkspaceModelIndex", () => ({
   useWorkspaceModelIndex: () => ({
     initialize: vi.fn(),
@@ -150,8 +150,8 @@ vi.mock("./useWorkspaceModelIndex", () => ({
     status: { phase: "idle", sourceCount: 0, issues: [] },
   }),
 }));
-vi.mock("./monacoLanguageServices", async (importOriginal) => ({
-  ...await importOriginal<typeof import("./monacoLanguageServices")>(),
+vi.mock("./monaco-language-services", async (importOriginal) => ({
+  ...await importOriginal<typeof import("./monaco-language-services")>(),
   configureMiniCodeMonacoWorkers: vi.fn(),
   loadMiniCodeLanguageServices: vi.fn(async () => {}),
   registerMiniCodeEditorOpener: vi.fn(() => ({ dispose: vi.fn() })),

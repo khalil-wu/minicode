@@ -5,7 +5,7 @@ import { LanguageProvider } from "../i18n";
 import { useAppStore } from "../stores";
 import type { ScheduledTaskEntry, ScheduledTaskRunEntry } from "../stores/types";
 import { closeAutomations, getAutomationsPageState, openAutomations, toggleAutomationsSidebar } from "../lib/automations-navigation";
-import { handlePeripheralEvent } from "../chat/peripheralEvents";
+import { handlePeripheralEvent } from "../chat/peripheral-events";
 import type { ServerEvent } from "../protocol/events";
 import { ScheduledTasksPage } from "./ScheduledTasksPage";
 

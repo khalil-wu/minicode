@@ -116,7 +116,7 @@ export default defineConfig(async ({ command, mode }): Promise<UserConfig> => {
     // import graph in the initial scan so opening the editor cannot replace
     // optimized React dependencies while a lazy panel is being loaded.
     optimizeDeps: {
-      entries: ["index.html", "dictation-setup.html", "mini-quick-chat.html", "src/panels/workspaceTypeScriptWorker.ts"],
+      entries: ["index.html", "dictation-setup.html", "mini-quick-chat.html", "src/panels/workspace-typescript-worker.ts"],
     },
     test: {
       setupFiles: [path.resolve(import.meta.dirname, "tests/support/setup-browser.ts")],

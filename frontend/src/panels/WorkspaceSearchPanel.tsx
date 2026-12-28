@@ -11,10 +11,10 @@ import { normalizeWorkspacePath, workspacePathWithin, workspaceRootsEqual } from
 import { isImeComposingEvent, useFocusTrap } from "../hooks/useFocusTrap";
 import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { searchWorkspaceText, selectedReplacementFiles, type WorkspaceSearchMatch, type WorkspaceSearchOptions, type WorkspaceSearchResult } from "../protocol/workspace-search";
-import { applyWorkspaceBufferEdits } from "./applyWorkspaceBufferEdits";
-import { configureMiniCodeMonacoWorkers } from "./monacoLanguageServices";
-import { loadMiniCodeEditorFeatures } from "./monacoEditorFeatures";
-import { defineMiniCodeMonacoTheme, miniCodeMonacoThemeName } from "./monacoTheme";
+import { applyWorkspaceBufferEdits } from "./apply-workspace-buffer-edits";
+import { configureMiniCodeMonacoWorkers } from "./monaco-language-services";
+import { loadMiniCodeEditorFeatures } from "./monaco-editor-features";
+import { defineMiniCodeMonacoTheme, miniCodeMonacoThemeName } from "./monaco-theme";
 import { guessLanguageFromPath } from "../lib/monaco-colorize";
 import { useOwnedDiffModelCleanup } from "../components/useOwnedDiffModelCleanup";
 import type { WorkspaceFileSearchTarget } from "../stores/types";
@@ -24,7 +24,7 @@ import "./WorkspaceSearchPanel.css";
 
 const NativeDiff = lazy(async () => {
   configureMiniCodeMonacoWorkers();
-  const monaco = await import("./monacoRuntime");
+  const monaco = await import("./monaco-runtime");
   const [reactMonaco] = await Promise.all([
     import("@monaco-editor/react"),
     loadMiniCodeEditorFeatures(),

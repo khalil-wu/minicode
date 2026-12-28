@@ -7,7 +7,7 @@ import { copyText } from "../../lib/clipboard";
 import type { DiffLineLocation } from "../../lib/diff-comment-lines";
 import { openPreferredFile, openPreferredWebLink, preferredFileTargetForWorkspace } from "../../lib/open-preferred-target";
 import { isWindowsLikeWorkspacePath, normalizeWorkspacePath } from "../../lib/workspace-path";
-import { openWorkspaceSourceFile } from "../../workspace/openWorkspaceFolder";
+import { openWorkspaceSourceFile } from "../../workspace/open-workspace-folder";
 import { useDiffViewPreference } from "./diff-view-preferences";
 import { useDesktopPreferenceTargets } from "../../hooks/useDesktopPreferenceTargets";
 

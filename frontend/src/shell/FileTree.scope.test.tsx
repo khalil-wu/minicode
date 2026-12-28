@@ -11,7 +11,7 @@ import { isDesktop, desktop } from "../desktop/runtime";
 import { showAlert, showConfirm, showPrompt } from "../overlays/DialogService";
 import { pushToast } from "../overlays/ToastContainer";
 import { sendClientCommand } from "../protocol/ws-outbox";
-import { handleDiffEvent } from "../chat/diffEvents";
+import { handleDiffEvent } from "../chat/diff-events";
 
 vi.mock("../protocol/ws-outbox", async (load) => ({ ...await load<typeof import("../protocol/ws-outbox")>(), sendClientCommand: vi.fn(() => true) }));
 vi.mock("../protocol/api", async (load) => ({ ...await load<typeof import("../protocol/api")>(), fetchWithTimeout: vi.fn() }));

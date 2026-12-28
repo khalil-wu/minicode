@@ -4,9 +4,9 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../../stores";
 import { DiffCell } from "./DiffCell";
-import type { DiffCellState } from "./cellTypes";
-import { TranscriptReadingContext } from "../transcriptReadingState";
-import * as attachmentPreview from "../openAttachmentPreview";
+import type { DiffCellState } from "./cell-types";
+import { TranscriptReadingContext } from "../transcript-reading-state";
+import * as attachmentPreview from "../open-attachment-preview";
 import * as wsOutbox from "../../protocol/ws-outbox";
 import * as dialogService from "../../overlays/DialogService";
 import { LanguageProvider } from "../../i18n";

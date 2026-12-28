@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { embeddedBrowserSettings } from '../../tests/support/browser-settings';
 import { sidebarWidthHost } from '../../tests/support/sidebar-width-host';
 import type { BrowserSitePolicy, EmbeddedBrowserState } from '../desktop/runtime';
-import { __resetOpenWebInBrowserForTests } from '../chat/openWebInBrowser';
+import { __resetOpenWebInBrowserForTests } from '../chat/open-web-in-browser';
 import { useAppStore } from '../stores';
 import { BrowserPanel } from './BrowserPanel';
 import { BrowserSiteInfo } from './BrowserPageActions';

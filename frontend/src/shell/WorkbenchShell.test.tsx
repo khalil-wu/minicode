@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useLayoutEffect } from "react";
 import type { CodeMainChatVisibility } from "./code-main-chat";
-import { __resetOpenWebInBrowserForTests, subscribeBrowserRequests } from "../chat/openWebInBrowser";
+import { __resetOpenWebInBrowserForTests, subscribeBrowserRequests } from "../chat/open-web-in-browser";
 import { FileOpenTargetIcon } from "../components/FileOpenTargetIcon";
 
 vi.hoisted(() => {
@@ -68,7 +68,7 @@ import { useAppStore } from "../stores";
 import { HeaderBar } from "./HeaderBar";
 import { ChatActionsButton } from "./ChatActionsButton";
 import { WorkbenchShell } from "./WorkbenchShell";
-import { publishWorkbenchEditorStatus } from "./workbenchStatusStore";
+import { publishWorkbenchEditorStatus } from "./workbench-status-store";
 import { SettingsCenter } from "../overlays/SettingsCenter";
 import { closeAutomations, getAutomationsPageState, openAutomations } from "../lib/automations-navigation";
 

@@ -3,12 +3,12 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { Profiler } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatTurn } from "./ChatTurn";
-import { handleChatStreamEvent } from "../chatStreamEvents";
-import { handleRuntimeEvent } from "../runtimeEvents";
-import { projectMessagesToTurns } from "../chatSurfaceState";
-import { clearLocallyInterruptedTurnsForTests, markTurnLocallyInterrupted } from "../localInterruptedTurns";
-import { hydrateMessages } from "../transcriptHydration";
-import { releaseConversationReadingState } from "../transcriptReadingState";
+import { handleChatStreamEvent } from "../chat-stream-events";
+import { handleRuntimeEvent } from "../runtime-events";
+import { projectMessagesToTurns } from "../chat-surface-state";
+import { clearLocallyInterruptedTurnsForTests, markTurnLocallyInterrupted } from "../local-interrupted-turns";
+import { hydrateMessages } from "../transcript-hydration";
+import { releaseConversationReadingState } from "../transcript-reading-state";
 import { TranscriptSearchContext } from "../TranscriptSearchContext";
 import { useAppStore } from "../../stores";
 import type { ServerEvent } from "../../protocol/events";

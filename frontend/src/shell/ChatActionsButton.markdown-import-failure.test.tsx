@@ -17,7 +17,7 @@ const mocks = vi.hoisted(() => {
 });
 vi.hoisted(() => Object.defineProperty(globalThis, "matchMedia", { configurable: true, writable: true,
   value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) }));
-vi.mock("../chat/conversationMarkdown", async () => { mocks.started(); await mocks.pending; return { loadConversationMarkdown: vi.fn() }; });
+vi.mock("../chat/conversation-markdown", async () => { mocks.started(); await mocks.pending; return { loadConversationMarkdown: vi.fn() }; });
 vi.mock("../protocol/api", async original => ({ ...await original<typeof import("../protocol/api")>(), fetchDraftModelSelection: mocks.selection }));
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: mocks.toast }));
 vi.mock("../lib/clipboard", () => ({ copyText: mocks.copy }));
@@ -39,7 +39,7 @@ it("uses the original copy error feedback when the Markdown operation chunk cann
   await waitFor(() => expect(mocks.started).toHaveBeenCalledTimes(1));
   await act(async () => mocks.fail());
   await waitFor(() => expect(mocks.toast).toHaveBeenCalledTimes(1));
-  const error = await import("../chat/conversationMarkdown").then(() => { throw new Error("Expected operation import failure"); }, cause => cause as Error);
+  const error = await import("../chat/conversation-markdown").then(() => { throw new Error("Expected operation import failure"); }, cause => cause as Error);
   expect(mocks.toast).toHaveBeenCalledExactlyOnceWith(error.message, "error");
   expect(mocks.copy).not.toHaveBeenCalled();
   expect(useAppStore.getState()).toMatchObject({ conversationId: "A", workingDirectory: "C:/A", draft: "Keep original draft" });

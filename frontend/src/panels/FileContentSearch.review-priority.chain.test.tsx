@@ -16,7 +16,7 @@ import type { GitDiffWorkingTreeEvent } from "../protocol/events";
 import type { FileContentSearchRequest } from "../protocol/file-content-search";
 import { clearGitReviewSelection } from "../chat/diff/git-review-selection";
 import { useConversationReviewProjection } from "../chat/diff/review-file-projection";
-import { handleDiffEvent } from "../chat/diffEvents";
+import { handleDiffEvent } from "../chat/diff-events";
 import { emptyConversationWorkbenchState } from "../stores/ui-slice";
 import { FileContentSearch } from "./FileContentSearch";
 import { useFileContentSearchHistory } from "./file-content-search-state";

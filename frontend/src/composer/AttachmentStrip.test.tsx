@@ -15,7 +15,7 @@ const uploadMocks = vi.hoisted(() => ({
 }));
 
 vi.mock("./uploads", () => uploadMocks);
-vi.mock("../chat/openAttachmentPreview", () => ({
+vi.mock("../chat/open-attachment-preview", () => ({
   openAttachmentPreview: uploadMocks.openAttachmentPreview,
   openLocalFilePreview: uploadMocks.openLocalFilePreview,
 }));
@@ -247,7 +247,7 @@ describe("AttachmentStrip", () => {
   });
 
   it("W10ICO-12 & W10UX-07: renders monochrome Codex file/folder icons and expands pasted_text chip back into composer text field", async () => {
-    const { buildPastedTextFile } = await import("./pastedText");
+    const { buildPastedTextFile } = await import("./pasted-text");
     const longPastedText = "Alpha line\n".repeat(2500);
     const pastedFile = buildPastedTextFile(longPastedText);
     useAppStore.setState({

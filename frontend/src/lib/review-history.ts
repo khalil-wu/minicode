@@ -2,7 +2,7 @@ import type { ChatMessage, TurnDiffState } from "../stores/types";
 import { getToolCallsFromMessage } from "./content-blocks";
 import { summarizeTurnDiff } from "./turn-diff";
 import { extractFilePathFromDiff, parseUnifiedDiffLines } from "./unified-diff";
-import type { DeferredTurnDiffOwner } from "../chat/loadMessageTurnDiff";
+import type { DeferredTurnDiffOwner } from "../chat/load-message-turn-diff";
 import type { ToolCallRecord } from "./tool-call-reducer";
 
 export interface HistoryDiffFile {

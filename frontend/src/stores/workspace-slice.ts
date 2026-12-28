@@ -30,7 +30,7 @@ import { reconcileWorkspaceFileReference, reconcileWorkspaceFileTab, workspaceFi
 import { draftWindowOwnerId } from "./draft-window-owner";
 import type { WorkspaceFileTab } from "./types";
 import { emptyConversationWorkbenchState } from "./ui-slice";
-import { findOwnedSideChatId } from "../chat/openSideChat";
+import { findOwnedSideChatId } from "../chat/open-side-chat";
 import { conversationTranscriptMembership } from "./conversation-transcript-cache";
 
 const normalizeEditorOpenPath = (path: string, workingDirectory = ""): string =>

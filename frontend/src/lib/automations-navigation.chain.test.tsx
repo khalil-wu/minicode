@@ -5,7 +5,7 @@ import { useAppStore } from "../stores";
 import type { ScheduledTaskEntry } from "../stores/types";
 import type { ClientCommand, CommandResultEvent, ServerEvent } from "../protocol/events";
 import { registerWebSocketSender, resolveClientCommandResult, rejectAllPendingCommandResults } from "../protocol/ws-outbox";
-import { handlePeripheralEvent } from "../chat/peripheralEvents";
+import { handlePeripheralEvent } from "../chat/peripheral-events";
 import { ChatActionsButton } from "../shell/ChatActionsButton";
 import { closeThreadAutomationEditor, loadThreadAutomations, openThreadAutomationEditor, renameThreadAutomationEditor,
   removeThreadAutomationEditor, saveThreadAutomationEditor, useThreadAutomationEditors } from "./automations-navigation";

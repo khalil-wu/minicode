@@ -5,7 +5,7 @@ import { App } from "@modelcontextprotocol/ext-apps";
 import { InMemoryTransport } from "@modelcontextprotocol/client";
 import { z } from "zod/v4";
 import { reduceToolCallResult, reduceToolCallStart } from "../../lib/tool-call-reducer";
-import { toToolCallRecord } from "../transcriptHydration";
+import { toToolCallRecord } from "../transcript-hydration";
 import { mergeResumeToolCalls } from "../../stores/shared-helpers";
 import type { McpAppReceipt } from "../../protocol/mcp-app-types";
 

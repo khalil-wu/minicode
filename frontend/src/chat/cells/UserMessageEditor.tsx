@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { RichComposerEditor, type ComposerContextSuggestion, type RichComposerInputHandle } from "../../composer/RichComposerEditor";
 import { MenuOverlay } from "../../composer/MenuOverlay";
 import { composerSkillReference, type ComposerReferenceInsertion, type InlineComposerReference } from "../../composer/composer-references";
-import { composerTokenAtSelection, type ComposerSelection } from "../../composer/inputSelection";
+import { composerTokenAtSelection, type ComposerSelection } from "../../composer/input-selection";
 import type { RichComposerDocument } from "../../composer/rich-composer-document";
 import { cancelIsolatedUpload, uploadIsolatedFiles } from "../../composer/uploads";
 import { useI18n } from "../../i18n";
@@ -13,8 +13,8 @@ import { pushToast } from "../../overlays/ToastContainer";
 import { useAppStore } from "../../stores";
 import type { ComposerAttachment } from "../../stores/types";
 import { userAttachmentFileIcon } from "../components/user-attachment-icons";
-import { useUserMessageEditPending } from "../editUserMessage";
-import type { LocalUserMessageFormat } from "../localUserMessageFormats";
+import { useUserMessageEditPending } from "../edit-user-message";
+import type { LocalUserMessageFormat } from "../local-user-message-formats";
 import "./user-message-editor.css";
 
 export type UserMessageEditDraft = {

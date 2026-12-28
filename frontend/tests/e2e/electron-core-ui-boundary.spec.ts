@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { electronFrontendEnv, frontendFile, hostShellCommand, pickComposerFiles } from "./electron-fixtures";
+import { electronFrontendEnv, frontendFile, hostShellCommand, pickComposerFiles } from "./fixtures/electron";
 import { pathToFileURL } from "node:url";
 
 type Fact = Record<string, any>;

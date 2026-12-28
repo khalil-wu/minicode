@@ -15,10 +15,10 @@ import { useAppStore } from "../stores";
 import { useI18n } from "../i18n";
 import { authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
 import { nativeCodePick } from "./NativeCodeQuickInput";
-import { nativeGitComparisonUrl, type NativeGitResourceInput } from "./nativeGitComparison";
-import { configureMiniCodeMonacoWorkers } from "./monacoLanguageServices";
-import { defineMiniCodeMonacoTheme, miniCodeMonacoThemeName } from "./monacoTheme";
-import { bindNativeWorkbenchHoverDelegateFactory } from "./nativeMultiDiffInstantiation";
+import { nativeGitComparisonUrl, type NativeGitResourceInput } from "./native-git-comparison";
+import { configureMiniCodeMonacoWorkers } from "./monaco-language-services";
+import { defineMiniCodeMonacoTheme, miniCodeMonacoThemeName } from "./monaco-theme";
+import { bindNativeWorkbenchHoverDelegateFactory } from "./native-multi-diff-instantiation";
 import "./NativeGitResourceEditor.css";
 
 type Disposable = { dispose(): void };
@@ -100,7 +100,7 @@ export function NativeGitResourceEditor({ input }: { input: NativeGitResourceInp
     };
     const clear = () => { resize?.disconnect(); bindNativeWorkbenchHoverDelegateFactory(); native?.dispose(); native = undefined; models.splice(0).forEach(model => model.dispose()); split?.dispose(); split = undefined; disposables.splice(0).forEach(disposable => disposable.dispose()); host.current?.replaceChildren(); };
     const showText = async () => {
-      const data = await Promise.all(sides.map(read)); const monaco = await import("./monacoRuntime");
+      const data = await Promise.all(sides.map(read)); const monaco = await import("./monaco-runtime");
       if (!current() || !host.current) return;
       clear(); defineMiniCodeMonacoTheme(monaco, useAppStore.getState().resolvedTheme);
       const resolved = data.map((value, index) => {
@@ -128,7 +128,7 @@ export function NativeGitResourceEditor({ input }: { input: NativeGitResourceInp
     };
     const start = async () => {
       try {
-        const monaco = await import("./monacoRuntime"); if (!current() || !host.current) return;
+        const monaco = await import("./monaco-runtime"); if (!current() || !host.current) return;
         defineMiniCodeMonacoTheme(monaco, useAppStore.getState().resolvedTheme);
         if (!input.file.is_binary) { await showText(); return; }
         clear(); const label = english ? "The file is not displayed in the text editor because it is either binary or uses an unsupported text encoding." : "此文件未在文本编辑器中显示，因为它是二进制文件或使用了不受支持的文本编码。";
@@ -152,7 +152,7 @@ export function NativeGitResourceEditor({ input }: { input: NativeGitResourceInp
   }, [input, locale]);
   useEffect(() => {
     let disposed = false;
-    void import("./monacoRuntime").then(async monaco => { await defineMiniCodeMonacoTheme(monaco, theme); if (!disposed) monaco.editor.setTheme(miniCodeMonacoThemeName(theme)); });
+    void import("./monaco-runtime").then(async monaco => { await defineMiniCodeMonacoTheme(monaco, theme); if (!disposed) monaco.editor.setTheme(miniCodeMonacoThemeName(theme)); });
     return () => { disposed = true; };
   }, [theme]);
   return <div ref={host} className="monaco-component mc-native-git-resource-editor side-by-side-editor horizontal" role="region" aria-label={input.title} />;

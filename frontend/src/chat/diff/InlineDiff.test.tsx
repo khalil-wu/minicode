@@ -3,7 +3,7 @@
 import { cleanup, fireEvent, render, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { InlineDiff } from "./InlineDiff";
-import { TranscriptReadingContext } from "../transcriptReadingState";
+import { TranscriptReadingContext } from "../transcript-reading-state";
 import { TranscriptSearchContext } from "../TranscriptSearchContext";
 import { useColorizedLines } from "../../lib/monaco-colorize";
 

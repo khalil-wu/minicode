@@ -1,9 +1,9 @@
 /* @vitest-environment jsdom */
 import { beforeEach, expect, it, vi } from "vitest";
 import { latestProjectionCommandIds, rememberSentCommandProjection, isSupersededCommandProjection } from "./command-projection";
-import { handleSessionEvent } from "../chat/sessionEvents";
+import { handleSessionEvent } from "../chat/session-events";
 import { useAppStore } from "../stores";
-import { handleCommandResultEvent } from "../chat/commandResultEvents";
+import { handleCommandResultEvent } from "../chat/command-result-events";
 import { sendClientCommand } from "./ws-outbox";
 import type { ClientCommand, ServerEvent } from "./events";
 vi.mock("./ws-outbox",()=>({sendClientCommand:vi.fn(()=>true),sendClientCommandAwaitResult:vi.fn(),commandResultSucceeded:()=>true,sendConversationDeleteCommand:vi.fn(),resolveClientCommandResult:vi.fn(()=>false)}));

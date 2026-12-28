@@ -1,4 +1,4 @@
-import type { SendChatMessageOptions } from "../sendChatMessage";
+import type { SendChatMessageOptions } from "../send-chat-message";
 import type { VisualizationReadOwner } from "./visualization-service";
 import type { VisualizationHostContext } from "./visualization-host-handlers";
 

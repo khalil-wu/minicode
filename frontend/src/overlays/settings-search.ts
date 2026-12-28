@@ -1,0 +1,482 @@
+import type { Tab } from "./settings-shared";
+import type { TranslationKey, useI18n } from "../i18n";
+import { createNativeTextMatcher } from "../lib/native-text-matcher";
+import { notificationSoundOptions } from "../desktop/notification-sounds";
+
+export type SettingsSearchPlatform = "darwin" | "win32" | "linux";
+export type SettingsOptionMeta = {
+  settingId?: string;
+  platforms?: readonly SettingsSearchPlatform[];
+  requiresBottomPanel?: boolean;
+  requiresTranslucency?: boolean;
+  featureFlag?: "agent_editor";
+  enTitle?: string;
+  enDescription?: string;
+  titleId?: string;
+  descriptionId?: string;
+  keywordsId?: TranslationKey;
+  choices?: (platform?: string) => readonly { value: string; labelId: string }[];
+};
+type SettingsOption = {
+  tab: Tab;
+  title: string;
+  description: string;
+  keywords: string;
+} & SettingsOptionMeta;
+type OptionEntry =
+  | [TranslationKey, TranslationKey, string]
+  | [TranslationKey, TranslationKey, string, SettingsOptionMeta]
+  | [string, string, string, SettingsOptionMeta & { enTitle: string; enDescription: string }];
+const options = (tab: Tab, entries: OptionEntry[]): SettingsOption[] =>
+  entries.map(([title, description, keywords, meta]) => ({ tab, title, description, keywords, ...meta }));
+
+// 139892.6783df5362.js, VqFf.z is shared by the catalog and sPQ7.F's group heading.
+export const VIEWER_FILES_SETTING = {
+  tab: "fileTypeHandlers", settingId: "file-handlers-files", titleId: "settings.viewers.files",
+  descriptionId: "settings.viewers.filesDescription", title: "文件", enTitle: "Files",
+  description: "选择一个插件，用于打开特定扩展名的文件。", enDescription: "Choose a plugin to open files with a particular extension.",
+  keywords: "viewers file type handlers extensions plugin 查看器 文件类型 扩展名 插件 处理程序",
+} as const satisfies SettingsOption;
+
+// 323384.df36200833.js, GocZ.GI and GocZ.k8. Search includes every choice,
+// while the filter in fwVb only matches the currently selected shortcut.
+export const EXTERNAL_BROWSER_SHORTCUT_SETTING = {
+  tab: "shortcuts", settingId: "keyboard-shortcut-external-browser-link",
+  titleId: "settings.keyboardShortcuts.externalBrowserLinkShortcut.title",
+  descriptionId: "settings.keyboardShortcuts.externalBrowserLinkShortcut.description",
+  title: "在默认浏览器中打开网页链接", description: "按住指定按键并点击网页链接，即可在系统默认浏览器中打开该链接",
+  keywords: "external browser link modifier click Ctrl Alt Shift 修饰键 单击",
+  choices: () => (["unassigned", "primary", "alt", "primaryShift"] as const).map(value => ({
+    value, labelId: "settings.keyboardShortcuts.externalBrowserLinkShortcut." + value,
+  })),
+} as const satisfies SettingsOption;
+
+// Source ID from SN7i.b -> pO0d.GC -> AWNZ.ic; never derive this from a title.
+// T2DM.w, 950469.a065d71f99.js. The same entry anchors the row and search.
+export const SPEED_SETTING = {
+  tab: "general", settingId: "general-speed", titleId: "settings.agent.speed.label", title: "速度", enTitle: "Speed",
+  descriptionId: "settings.agent.speed.description", description: "选择 MiniCode 在聊天、子智能体和压缩中的运行速度",
+  enDescription: "Choose how quickly MiniCode runs across chats, subagents, and compaction", keywords: "",
+} as const satisfies SettingsOption;
+
+// 950469.01942da596.js shares these IDs between the catalog and the row.
+export const APPEARANCE_SETTING_IDS = {
+  spellCheck: "general-composer-spell-check",
+  diffMarkers: "appearance-diff-markers",
+  separateModes: "appearance-separate-modes",
+} as const;
+
+// 193643.a83ed1265d.js, Hu5Z.B / Hu5Z.f. Mini mode registers the
+// collection, creator, shortcut, visibility choices and selected pet size.
+export const PET_SETTINGS = {
+  collection: { tab: "pets", settingId: "pets-collection", titleId: "settings.mini.pets.title",
+    title: "我的智能伙伴", enTitle: "My pets", description: "", enDescription: "", keywords: "" },
+  create: { tab: "pets", settingId: "pets-create-mini", titleId: "settings.mini.pets.create.accessibleLabel",
+    title: "创建智能伙伴", enTitle: "Create pet", description: "", enDescription: "", keywords: "" },
+  // openAvatarOverlay in 182679.594c9523ce.js uses the command title from 210604.3d30f3a878.js.
+  shortcut: { tab: "pets", settingId: "pets-mini-shortcut", titleId: "codex.command.showMiniOverlay",
+    title: "显示迷你界面", enTitle: "Show Mini", description: "", enDescription: "", keywords: "" },
+  visibility: { tab: "pets", settingId: "pets-visibility", titleId: "settings.pets.visibility",
+    title: "可见性", enTitle: "Visibility", descriptionId: "settings.pets.visibility.description",
+    description: "选择让 Mini 常驻桌面还是按需显示", enDescription: "Choose whether your Mini stays on your desktop or appears on demand", keywords: "",
+    choices: () => [{ value: "on-demand", labelId: "settings.pets.visibility.onDemand" },
+      { value: "always-visible", labelId: "settings.pets.visibility.alwaysVisible" }] },
+  size: { tab: "pets", settingId: "pets-size", titleId: "settings.pets.size", title: "智能伙伴大小", enTitle: "Pet size",
+    descriptionId: "settings.pets.size.description", description: "调整智能伙伴大小", enDescription: "Adjust the size of your pet", keywords: "" },
+} as const satisfies Record<string, SettingsOption>;
+
+export const AVAILABLE_REASONING_SETTING_ID = "general-available-reasoning-efforts";
+// iV9M.cp and iV9M.dT identify the rows rendered by ZjnI via pO0d.GC.
+export const NOTIFICATION_SETTINGS = {
+  turnMode: {
+    tab: "notifications", settingId: "notifications-turn-completion-notifications",
+    titleId: "notifications.turnMode.label", title: "轮次完成通知", enTitle: "Turn completion notifications",
+    choices: () => [
+      { value: "never", labelId: "notifications.turnMode.off" },
+      { value: "onlyWhenUnfocused", labelId: "notifications.turnMode.unfocused" },
+      { value: "always", labelId: "notifications.turnMode.always" },
+    ],
+    description: "设置 MiniCode 完成后何时提醒你", keywords: "notifications turn completion finish alert 轮次 完成 通知 提醒",
+  },
+  permissions: {
+    tab: "notifications", settingId: "notifications-permission-notifications",
+    titleId: "notifications.permissions.label", title: "启用权限通知", enTitle: "Enable permission notifications",
+    descriptionId: "notifications.permissions.threadDescription", description: "当对话串需要你批准时显示提醒",
+    enDescription: "Show alerts when a thread needs your approval", keywords: "notifications permission approval alert 启用 权限 通知 提醒",
+  },
+  questions: {
+    tab: "notifications", settingId: "notifications-question-notifications",
+    titleId: "notifications.questions.label", title: "启用问题通知", enTitle: "Enable question notifications",
+    descriptionId: "notifications.questions.threadDescription", description: "当对话串中有人提问时显示提醒",
+    enDescription: "Show alerts when a thread asks a question", keywords: "notifications question prompt alert 启用 问题 通知 提醒",
+  },
+  dot: {
+    tab: "notifications", settingId: "notifications-dot-notifications",
+    titleId: "notifications.dot.label", title: "启用 dot 通知", enTitle: "Enable dot notifications",
+    descriptionId: "notifications.dot.messagesAndRequestsDescription", description: "当 dot 向你发送消息或需要你提供意见时显示提醒",
+    enDescription: "Show alerts when a dot messages you or needs your input", keywords: "notifications dot alert message input 启用 dot 通知 提醒",
+  },
+  sound: {
+    tab: "notifications", settingId: "notifications-notification-sound",
+    titleId: "notifications.sound.label", title: "通知提示音", enTitle: "Notification sound",
+    choices: notificationSoundOptions,
+    descriptionId: "notifications.sound.description", description: "任务完成、请求权限和提问时的提示音",
+    enDescription: "Sound for task completion, permission requests, and questions", keywords: "notifications sound audio custom wav chime 通知 提示音 声音",
+  },
+} as const satisfies Record<string, SettingsOption>;
+
+// 26.1212.21740, 751531.405da9ab0e.js FMyD.e and EYQD.$. IgyW.eN
+// registers the local-only row separately from the account and AGENTS.md rows.
+export const PERSONALIZATION_SETTING_IDS = {
+  enable: "personalization-enable-codex-memories",
+  toolAssisted: "personalization-tool-assisted-codex-memories",
+  reset: "personalization-reset-codex-memories",
+  localInstructions: "personalization-codex-local-instructions",
+} as const;
+
+export function isPersonalizationMemorySetting(settingId?: string): boolean {
+  return settingId === PERSONALIZATION_SETTING_IDS.enable
+    || settingId === PERSONALIZATION_SETTING_IDS.toolAssisted
+    || settingId === PERSONALIZATION_SETTING_IDS.reset;
+}
+
+export function isPersonalizationMemorySearchSettingAvailable(settingId: string | undefined, hostMemoryReady: boolean): boolean {
+  return !isPersonalizationMemorySetting(settingId) || hostMemoryReady;
+}
+
+// Codex 26.1209.41427, 736060.734847ecf3.js: wX1B.wY / Yf. The search
+// catalog and pO0d.GC rows use the same IDs, titles and descriptions.
+export const STORAGE_SETTINGS = {
+  cleanup: {
+    tab: "storage", settingId: "storage-clean-up-old-chats", keywords: "",
+    titleId: "settings.storage.cleanup.title", title: "清理旧聊天", enTitle: "Clean up old chats",
+    descriptionId: "settings.storage.cleanup.description", description: "永久删除前，请先查看聊天及其子智能体",
+    enDescription: "Review chats and their subagents before permanently deleting them",
+  },
+  worktrees: {
+    tab: "storage", settingId: "storage-manage-worktrees", keywords: "",
+    titleId: "settings.storage.worktreeManagement", title: "管理工作树", enTitle: "Manage worktrees",
+    descriptionId: "settings.storage.worktreeDescription", description: "查看工作副本，并选择要保留的旧工作树数量",
+    enDescription: "Review working copies and choose how many old worktrees to keep",
+  },
+  archivedChats: {
+    tab: "storage", settingId: "storage-archived-chats", keywords: "",
+    titleId: "settings.storage.archiveManagement", title: "已归档的聊天", enTitle: "Archived chats",
+    descriptionId: "settings.storage.archiveDescription", description: "恢复或删除单个已归档的聊天",
+    enDescription: "Restore or delete individual archived chats",
+  },
+} as const satisfies Record<string, SettingsOption>;
+
+type SettingsLanguage = ReturnType<typeof useI18n>;
+
+export function translateSettingsOptionTitle(option: SettingsOption, { t, locale, formatMessage }: SettingsLanguage) {
+  if (option.titleId) return formatMessage({ id: option.titleId, defaultMessage: locale === "zh-CN" ? option.title : option.enTitle });
+  return option.enTitle !== undefined ? (locale === "en-US" ? option.enTitle : option.title) : t(option.title as TranslationKey);
+}
+
+export function translateSettingsOptionDescription(option: SettingsOption, { t, locale, formatMessage }: SettingsLanguage) {
+  if (option.descriptionId) {
+    const text = formatMessage({ id: option.descriptionId, defaultMessage: locale === "zh-CN" ? option.description : option.enDescription });
+    if (option.settingId === SPEED_SETTING.settingId) return text.replaceAll("ChatGPT", "MiniCode");
+    if (option.descriptionId === "settings.general.composer.plainTextMode.messageFormattingDescription") return text.replaceAll("Codex", "MiniCode");
+    return text;
+  }
+  return option.enDescription !== undefined ? (locale === "en-US" ? option.enDescription : option.description) : t(option.description as TranslationKey);
+}
+
+export function translateSettingsOptionKeywords(option: SettingsOption, { t }: SettingsLanguage) {
+  return option.keywordsId ? t(option.keywordsId) : option.keywords;
+}
+
+export const SETTINGS_OPTIONS: SettingsOption[] = [
+  SPEED_SETTING,
+  ...options("appearance", [["编辑器", "配置编辑器与预览标签。", "workbench.editor workbench.editor.enablePreview editor preview tabs", { enTitle: "Editor", enDescription: "Configure editors and preview tabs." }]]),
+  ...options("general", [
+    ["默认权限", "默认情况下，MiniCode 可以读取和编辑其工作空间中的文件。需要时，它可以请求额外访问权限。", "default permissions workspace read edit 权限 默认"],
+    ["完整访问权限", "当 MiniCode 以完整访问权限运行时，它无需你的批准即可编辑你电脑上的任何文件，并运行可访问网络的命令。这会显著增加数据丢失、泄露或意外行为的风险。", "full access danger bypass 完整 访问 权限"],
+    ["项目外聊天文件夹", "在项目外发起的聊天，其数据的默认存储位置。", "projectless task folder directory 文件夹 项目外 聊天"],
+    ["默认文件打开位置", "默认打开文件和文件夹的位置。", "default file open target editor finder 位置"],
+    ["集成终端 Shell", "选择要在集成终端中打开的 Shell。", "integrated terminal shell powershell cmd wsl 集成终端", { platforms: ["win32"] }],
+    ["应用语言", "选择菜单和控件的显示语言", "language app language locale 语言 English 简体中文 自动检测 auto detect", { enTitle: "App language", enDescription: "Choose the display language for menus and controls" }],
+    ["在菜单栏中显示", "主窗口关闭后，仍在 macOS 菜单栏中保留 MiniCode。", "macOS tray menu bar 菜单栏 常驻", { platforms: ["darwin"] }],
+    ["关闭窗口前确认", "选择何时在关闭窗口前提醒；Alt+F4 和关闭按钮仅在始终确认时提醒。", "confirm before close quit exit shortcut window 确认 关闭 窗口", { platforms: ["win32"] }],
+    ["关闭窗口前确认", "选择何时在关闭窗口前提醒；关闭按钮仅在始终确认时提醒。", "confirm before close quit exit shortcut window 确认 关闭 窗口", { platforms: ["darwin", "linux"] }],
+    ["默认使用完整视图", "在新聊天中以完整视图打开内容标签页。", "full view content tabs 完整视图 内容 标签页"],
+    ["登录时启动", "登录系统时启动 MiniCode。", "startup launch login auto start 启动 登录", { platforms: ["win32"] }],
+    ["底部面板", "在应用顶部显示底部面板入口。", "bottom panel toggle header 底部 面板"],
+    ["默认终端位置", "选择终端快捷键和环境动作打开终端标签页的位置。", "terminal location bottom right 终端 底部 右侧 快捷键", { requiresBottomPanel: true }],
+    ["运行时防止系统休眠", "MiniCode 执行任务时保持电脑唤醒。", "prevent sleep awake power 任务运行时防止睡眠 保持唤醒 电源 睡眠 休眠 运行", { platforms: ["darwin", "linux"] }],
+    ["自动归档不活跃的聊天", "将一段时间未活动的本地聊天归档", "auto archive inactive chats days 自动 归档 聊天 不活跃"],
+    ["压缩本地保存的聊天历史记录", "压缩较早的本地聊天历史以节省磁盘空间。重启 MiniCode 后生效。", "compress local history storage 压缩 历史 记录"],
+    ["可用推理级别", "选择要在模型选择器中显示的推理级别。可用级别因模型而异。", "reasoning effort levels low medium high xhigh 可用推理强度 推理 强度 级别", {
+      settingId: AVAILABLE_REASONING_SETTING_ID,
+      titleId: "settings.agent.modelFeatures.reasoningEfforts.label",
+      descriptionId: "settings.agent.modelFeatures.reasoningEfforts.description",
+      enTitle: "Available reasoning levels",
+      enDescription: "Choose which reasoning levels appear in the model picker. Availability varies by model.",
+    }],
+    ["打开源许可证", "捆绑依赖项的第三方声明", "open source licenses third party notices 开源 许可证 声明", {
+      titleId: "settings.openSourceLicenses.rowLabel",
+      descriptionId: "settings.openSourceLicenses.rowDescription",
+      enTitle: "Open source licenses",
+      enDescription: "Third-party notices for bundled dependencies",
+    }],
+    ["插件", "允许 MiniCode 使用已安装的插件。", "plugins enable feature 启用 插件"],
+    ["显示上下文使用情况", "查看当前聊天距离上下文上限还有多少空间", "context window usage composer token 上下文 窗口 使用情况 显示上下文窗口使用情况", {
+      titleId: "settings.general.contextUsageIndicator.label",
+      descriptionId: "settings.composer.contextUsage.help",
+      enTitle: "Show context usage",
+      enDescription: "See how close the current chat is to its context limit",
+    }],
+    ["纯文本编辑器", "撰写消息和查看 MiniCode 提示词时，将代码、Markdown 和链接保留为纯文本", "plain text rich composer 纯文本输入 富文本 输入 代码 列表 链接", {
+      titleId: "settings.general.composer.plainTextMode.label",
+      descriptionId: "settings.general.composer.plainTextMode.messageFormattingDescription",
+      enTitle: "Plain text composer",
+      enDescription: "Keep code, Markdown, and links as literal text when writing messages and viewing your MiniCode prompts",
+    }],
+    ["发送消息", "选择按 Enter 时是发送提示词还是换行", "send enter shortcut 换行 输入 发送快捷键"],
+    ["后续消息处理方式", "任务运行时发送新消息的方式。", "follow-up queue steer 跟进行为 队列 排队 引导 补充 消息"],
+    ["弹出窗口快捷键", "为弹出窗口设置全局快捷键。不设置则保持关闭。", "popout window hotkey global shortcut 弹出 窗口 快捷键"],
+    ["默认使用独立聊天", "在任何项目外开始新聊天", "popout standalone projectless chat 独立 聊天 弹出窗口"],
+    ["彩纸礼炮", "按你的要求，在应用内展示彩纸特效！", "confetti cannon toys 趣味 彩纸 特效"],
+  ]),
+  ...Object.values(NOTIFICATION_SETTINGS),
+  ...options("appearance", [
+    ["编辑器", "配置缩进、保存时格式化、标签及代码模板。", "大纲 符号 缩略图 自动换行 模板 代码补全"],
+    ["AI 代码预测", "配置行内预测的模型和输出上限。", "inline 灰字 补全 tokens 模型"],
+    ["主题", "使用系统、浅色或深色主题。", "暗色 外观"],
+    ["字体", "选择应用界面的字体。", "界面 字体 font family 特殊 字体"],
+    ["界面字体样式", "选择当前界面字体的实际字形。", "font style weight 字重 粗体 斜体"],
+    ["内容字体", "选择对话正文的字体与实际字形。", "content font family style 阅读 Markdown"],
+    ["代码字体", "选择等宽代码字体与实际字形。", "code font family style monospace 等宽 编辑器 终端"],
+    ["界面字号", "调整 MiniCode 的基础字号", "字号 字体 px"],
+    ["代码字体大小", "调整聊天和差异视图中代码使用的基础字号", "字号 代码 字体 px diff"],
+    ["减少动态效果", "减少动画效果或匹配系统设置", "减少动画 动效 无动画 system on off"],
+    ["分别设置浅色和深色模式", "分别选择各自的主题、颜色和字体", "light dark separate 浅色 深色", { settingId: APPEARANCE_SETTING_IDS.separateModes }],
+    // Installed LEaj.vx/L2: these entries target the existing AppearanceColors rows.
+    ["强调色", "设置高亮显示和选中控件的颜色", ""],
+    ["背景", "设置应用内容的背景颜色", ""],
+    ["前景", "选择主要文本颜色", ""],
+    ["对比度", "调整浅色或深色主题的对比度。", "contrast 主题 背景 前景"],
+    ["半透明侧边栏", "让背景透过侧边栏显示", "", { requiresTranslucency: true, enTitle: "Translucent sidebar", enDescription: "Let the background show through the sidebar" }],
+    ["差异标记", "使用颜色或 +/- 标记显示更改", "diff markers symbols 颜色 符号 更改", { settingId: APPEARANCE_SETTING_IDS.diffMarkers }],
+    ["使用指针光标", "悬停交互元素时切换为指针光标", "pointer cursor mouse 鼠标 光标 手形"],
+    ["拼写检查", "输入时自动为拼写错误的单词添加下划线", "spell check spelling 拼写 单词 下划线", { settingId: APPEARANCE_SETTING_IDS.spellCheck }],
+    ["Dock 图标", "选择应用在 Dock 中使用的图标", "dock icon macOS 图标"],
+    ["字体平滑", "使用 macOS 原生字体抗锯齿", "font smoothing antialiasing 字体 平滑"],
+  ]),
+  ...options("voice", [
+    ["麦克风", "选择用于听写的输入设备。", "语音 设备"],
+    ["听写语言", "按录音语言识别，也可以指定常用语言。", "language speech recognition dictation 语言 听写 语音 中文 English"],
+    ["最近录音", "下载、重试转录或删除最近 20 段本机录音。", "语音 转录 history recordings"],
+    ["听写词典", "听写应能识别的词语或短语", "语音 dictionary 词汇"],
+    ["听写快捷键", "按住即可进行语音输入，或连按两次启用免提模式", "dictation hold double tap global 免提"],
+    ["单击听写快捷键", "按一次开始，再按一次结束", "dictation single tap toggle shortcut 快捷键 高级"],
+  ]),
+  ...options("computerUse", [
+    ["始终允许的应用", "管理 MiniCode 如何使用电脑上的其他应用。", "computer use apps approvals always allow 电脑 应用 授权 始终允许"],
+  ]),
+  ...options("personalization", [
+    // FMyD.e / EYQD.$: memory rows expose their localized title and
+    // description only. Do not add aliases that the native catalog does not
+    // register (for example "重置" or "INSTRUCTIONS.md").
+    ["启用 MiniCode 记忆功能", "根据 {v0} 上的聊天创建记忆，并使用这些记忆为今后在 {v0} 上的聊天提供个性化体验", "", { settingId: PERSONALIZATION_SETTING_IDS.enable, keywordsId: "MiniCode memory" }],
+    ["允许从使用工具的聊天中生成记忆", "从使用过 MCP 工具或网页搜索的聊天生成记忆", "", { settingId: PERSONALIZATION_SETTING_IDS.toolAssisted }],
+    ["删除 MiniCode 记忆", "删除 {v0} 上的全部 MiniCode 记忆", "", { settingId: PERSONALIZATION_SETTING_IDS.reset }],
+    // 26.1212.21740, settings.personalization.agents.fileDescription.
+    // Keep the MiniCode product name while retaining the source description's
+    // searchable "所选计算机" and AGENTS.md text.
+    ["MiniCode 指令", "适用于所选计算机。编辑其 AGENTS.md 文件，为 MiniCode 设置指令。代码仓库的指令也可能适用。了解更多", "", { settingId: PERSONALIZATION_SETTING_IDS.localInstructions, enTitle: "MiniCode instructions", enDescription: "Applies on the selected computer. Edit its AGENTS.md file to set instructions for MiniCode. Repository instructions may also apply. Learn more" }],
+  ]),
+  ...options("provider", [
+    ["听写模型", "配置服务商提供的音频转录模型。", "语音 转录 transcription dictation provider"],
+    ["显示名称", "设置提供商在模型菜单中的名称。", "名称 提供商"],
+    ["提供商类型", "选择接口提供商。", "OpenAI Anthropic 自定义"],
+    ["接口地址", "配置模型接口的 Base URL。", "api url 服务"],
+    ["API 密钥", "配置模型请求的认证凭据。", "api key token 密钥 认证"],
+    ["API 格式", "选择 Responses、Chat 或 Anthropic 协议。", "协议 接口"],
+    ["模型", "管理模型映射、默认模型和上下文窗口。", "模型 id 上下文"],
+    ["OAuth 登录", "管理提供商的 OAuth 认证。", "登录 授权"],
+    ["网络连接", "配置代理连接方式。", "代理 网络 proxy"],
+    ["当前模型行为", "配置模型的推理和工具行为。", "工具 推理 instructions"],
+    ["Responses 提示词缓存", "设置 Responses API 提示词缓存。", "缓存 cache retention"],
+    ["Responses 推理摘要", "设置模型返回的可见推理摘要。", "reasoning 思考"],
+    ["扩展思考 Token 预算", "设置 Anthropic 扩展思考预算。", "思考 预算 thinking"],
+    ["请求最大输出 Token", "设置单次输出上限。", "token 输出 长度"],
+    ["辅助模型", "选择轻量辅助任务的模型。", "small fast model"],
+  ]),
+  ...options("browser", [
+    ["浏览器", "允许 MiniCode 控制内置浏览器", "网页 预览 控制"],
+    ["网页 URL 和链接打开位置", "网页链接默认打开的位置。", "url link external browser open destination 网页 链接 打开位置"],
+    ["本地 URL 打开位置", "本地开发站点默认打开位置", "local url localhost dev server open 站点 打开位置"],
+    ["显示完整 URL", "在地址栏中显示路径、查询参数和片段", "full url address bar query fragment 完整 网址"],
+    ["浏览数据", "清除应用内浏览器中的浏览历史记录、网站数据、缓存和下载历史记录", "下载 文件 网站 cookie 清理"],
+    ["浏览历史记录", "查看和管理在内置浏览器中访问过的页面", "history 历史 网站"],
+    ["批注截图", "截图可帮助 MiniCode 更好地理解和处理批注，但会增加套餐用量", "annotation screenshot browser 批注 截图"],
+    ["密码管理器", "添加、删除和编辑已保存的密码", "passwords autofill 密码 管理器"],
+    ["联系信息", "添加、删除和编辑已保存的地址、电话号码及电子邮箱", "contacts autofill address email 联系 信息"],
+    ["下载前询问保存位置", "对在内置浏览器中发起的下载显示保存对话框", "download prompt save dialog 下载 询问"],
+    ["下载历史记录", "查看和管理从内置浏览器下载的文件", "downloads history files 下载 历史"],
+    ["网站设置", "管理内置浏览器中的摄像头和麦克风权限", "site settings permissions camera microphone popups pdf 网站 设置"],
+    ["默认使用网站工具", "允许 MiniCode 发现并调用网站提供的工具（包括 WebMCP），除非你为某个站点设置了其他权限", "site tools browser extension 网站 工具"],
+    ["网站权限", "设置默认权限，并为特定网站单独配置例外", "site permissions defaults exceptions 网站 权限"],
+    ["启用完整 CDP 访问权限", "允许 MiniCode 在已连接的 Browser Use 会话中使用完整的 Chrome DevTools Protocol（CDP）访问权限。完整 CDP 访问权限可让 MiniCode 检查并控制敏感的浏览器内部功能，可能使你的数据面临风险。", "cdp devtools developer mode 开发者 调试"],
+  ]),
+  ...options("workspaceGit", [
+    ["分支前缀", "MiniCode 创建新分支时使用的前缀", "git branch prefix"],
+    ["Pull Request 合并方式", "选择 MiniCode 合并 Pull Request 的方式", "git merge squash"],
+    ["始终强制推送", "从 MiniCode 推送时使用 --force-with-lease", "git push force"],
+    ["创建草稿 Pull Request", "从 MiniCode 创建 PR 时默认使用草稿", "git draft pr"],
+    ["提交指令", "添加到提交说明生成提示词中", "git commit instructions"],
+    ["Pull Request 指令", "添加到 PR 标题和说明生成提示词中", "git pr instructions"],
+    ["审查结果呈现方式", "尽可能在当前聊天中启动 /review，或启动单独的审查聊天", "review inline detached 审阅 独立"],
+  ]),
+  ...options("connectors", [
+    ["MCP 服务", "管理服务连接、登录和能力目录。", "mcp 工具 服务 资源"],
+    ["服务名称", "创建或编辑 MCP 服务配置。", "添加 命令 参数 地址"],
+  ]),
+  ...options("skills", [["技能", "查看技能来源、可调用性和当前选择。", "SKILL.md 工作流 技能 安装 目录"]]),
+  ...options("shortcuts", [
+    ["数字快捷键", "选择数字快捷键优先切换聊天或标签页。", "number shortcuts Ctrl Alt Command tabs chats 数字 标签 聊天"],
+  ]),
+  EXTERNAL_BROWSER_SHORTCUT_SETTING,
+  ...options("plugins", [
+    ["已安装插件", "查看能力包并管理启用状态。", "插件 安装 卸载"],
+    ["插件来源", "添加或移除插件市场来源。", "github git 来源"],
+  ]),
+  VIEWER_FILES_SETTING,
+  ...options("fileTypeHandlers", [
+    ["URL", "选择用于打开特定来源链接的插件。", "viewers url origin deep link plugin 查看器 链接 来源 插件"],
+  ]),
+  ...options("advanced", [
+    ["本地环境", "本地环境用于配置项目工作树的设置脚本和操作。", "environment setup cleanup actions 平台 工作树 设置脚本 清理脚本 操作"],
+  ]),
+  ...Object.values(PET_SETTINGS),
+  ...options("import", [
+    ["从其他 AI 应用导入", "将其他 AI 应用的设置、项目和聊天导入 MiniCode", "Claude Code Cursor 聊天 指令 设置 技能 插件 MCP agents hooks commands 记忆"],
+    ["自动同步", "自动同步已连接来源中新增和更新的内容", "同步 导入 sync"],
+  ]),
+  ...options("config", [
+    ["审批策略", "选择 MiniCode 何时请求批准", "approval policy 权限"],
+    ["沙箱模式", "选择 MiniCode 运行命令时的权限范围", "sandbox mode 沙箱设置 权限 只读"],
+    ["允许网络访问", "当沙盒设为工作空间写入时允许网络访问", "network sandbox 网络"],
+    ["网页搜索", "选择 MiniCode 访问网络的方式", "web search internet live cached indexed 网页 搜索 联网"],
+    ["回复详细程度", "选择 MiniCode 回复包含细节的详细程度", "verbosity low medium high"],
+    ["推理摘要", "选择 MiniCode 总结其推理的方式", "reasoning summary"],
+  ]),
+  ...options("codeReview", [
+    ["启用代码导航", "在编辑器中启用跳转到定义、查找引用、悬停提示与语言服务器诊断。", "code navigation review lsp language server definition references 代码导航 代码审查 语言 定义 引用"],
+    ["项目", "管理已保存项目与支持语言的代码导航范围。", "code navigation projects workspace 项目 代码导航"],
+    ["settings.codeNavigation.languages", "管理已保存项目与支持语言的代码导航范围。", "code navigation languages python yaml c cpp 语言 代码导航"],
+    ["已安装的服务器", "查看并控制内置或系统安装的语言服务器状态。", "installed language servers pyright clangd yaml 已安装 服务器 语言服务器"],
+  ]),
+  ...options("hooks", [["钩子", "管理来自配置和已启用插件的生命周期钩子。", "hooks lifecycle trusted command"]]),
+  ...Object.values(STORAGE_SETTINGS),
+  ...options("worktrees", [
+    ["工作树根目录", "留空以使用默认位置", "worktree root 文件夹"],
+    ["自动删除旧工作树", "先保存一份恢复快照", "worktree cleanup prune snapshot"],
+    ["保留的工作树数量", "较旧的工作树会自动删除。已置顶或进行中的聊天所用的工作树会保留。", "worktree keep count retention cleanup"],
+  ]),
+  ...options("appshots", [
+    ["快捷键", "同时按下两个 ⌘ 键", "appshot hotkey screenshot 快照 截图 Command Option Shift"],
+    ["应用快照目标位置", "选择使用快捷键时将应用快照发送到哪里", "appshot destination automatic current new 快照 目标 当前 新聊天 自动"],
+    ["可见时使用 Mini", "Mini 未显示时，应用快照会使用你选择的目标位置", "appshot mini visible 快照 Mini 可见"],
+    ["播放音效", "截取窗口时播放提示音", "appshot sound audio 快照 音效 声音"],
+  ]),
+  ...options("scheduler", [["任务名称", "创建或编辑任务时间、提示词和工作区。", "定时 计划 cron 时区 自动"]]),
+  // 905476.cfff78f9ec.js IgyW: "archived-chats" has no catalog entries.
+  // Its own filter stays inside ArchivedTab, distinct from the storage row.
+];
+
+export type SearchableSettingsOption = {
+  tab: Tab; title: string; sourceTitle: string; description: string; keywords: string; settingId?: string;
+  optionLabels?: readonly string[];
+};
+export type SettingsSearchPanel = { tab: Tab; label: string; terms?: readonly string[] };
+export type SettingsSearchResult = {
+  tab: Tab;
+  panelTab: Tab;
+  panelLabel: string;
+  label: string;
+  target: { title: string; sourceTitle: string; settingId?: string } | null;
+};
+
+export function settingsPanelTab(tab: Tab): Tab {
+  return ["plugins", "skills", "connectors", "marketplace"].includes(tab) ? "plugins"
+    : tab === "features" ? "config" : tab;
+}
+
+/** 103493.DDOY.aM normalizes en dashes in the query and in each candidate. */
+export function settingsEntryMatcher(query: string) {
+  const match = createNativeTextMatcher(query.replaceAll("–", "-"));
+  return (text: string) => match(text.replaceAll("–", "-"));
+}
+
+/** 610328.151e4d736b.js E0CP.e6: exact sections, DDOY.s9 entries, then partial sections. */
+export function rankSettingsSearchResults(panels: readonly SettingsSearchPanel[], options: readonly SearchableSettingsOption[], query: string, locale?: string): SettingsSearchResult[] {
+  const trimmed = query.trim();
+  if (trimmed.length === 0) return [];
+  const normalized = trimmed.toLocaleLowerCase(locale);
+  const pageScore = createNativeTextMatcher(trimmed);
+  const queryScore = settingsEntryMatcher(trimmed);
+  const panelByTab = new Map(panels.map(panel => [panel.tab, panel]));
+  const destination = (tab: Tab) => {
+    const panelTab = settingsPanelTab(tab);
+    return { panelTab, panelLabel: (panelByTab.get(panelTab) ?? panelByTab.get(tab))!.label };
+  };
+  const seenEntries = new Set<string>();
+  const entries = options.flatMap(option => {
+    if (!panelByTab.has(option.tab)) return [];
+    const score = queryScore(option.title);
+    const descriptionMatches = option.description.toLocaleLowerCase(locale).includes(normalized);
+    const keywordMatches = option.keywords.split(/\s+/).some(keyword => queryScore(keyword) > 0);
+    // DDOY.s9 matches each localized choice in full and ranks by title only.
+    if (score === 0 && !descriptionMatches && !keywordMatches && !option.optionLabels?.some(label => queryScore(label) > 0)) return [];
+    const identity = JSON.stringify([option.tab, option.sourceTitle, option.settingId]);
+    if (seenEntries.has(identity)) return [];
+    seenEntries.add(identity);
+    return [{
+      tab: option.tab, ...destination(option.tab), label: option.title,
+      target: { title: option.title, sourceTitle: option.sourceTitle, ...(option.settingId ? { settingId: option.settingId } : {}) }, score,
+    }];
+  }).sort((left, right) => right.score - left.score)
+    .map(({ score: _score, ...entry }) => entry);
+
+  const tokenScores = trimmed.split(/\s+/u).map(createNativeTextMatcher);
+  const environmentPrefix = panels.some(panel => panel.tab === "advanced" && panel.label.toLocaleLowerCase(locale).startsWith(normalized));
+  const environmentOrder = (tab: Tab) => tab === "advanced" || tab === "worktrees" ? 1 : 2;
+  const pages = panels.flatMap(panel => {
+    // Only the local models page has alternate entry labels. They name the
+    // page itself, so keep the canonical display label and a null field target.
+    const matchLabel = panel.tab === "provider"
+      ? panel.terms?.find(term => term.toLocaleLowerCase(locale) === normalized) ?? panel.label
+      : panel.label;
+    const exact = matchLabel.toLocaleLowerCase(locale) === normalized;
+    const sameEntry = entries.some(entry => entry.tab === panel.tab && entry.label === panel.label);
+    if (sameEntry && (!exact || settingsPanelTab(panel.tab) !== panel.tab)) return [];
+    const score = pageScore(matchLabel);
+    const scores = tokenScores.map(match => match(matchLabel));
+    if (score === 0 && scores.some(value => value <= 0)) return [];
+    return [{
+      tab: panel.tab, ...destination(panel.tab), label: panel.label, target: null, exact,
+      score: score || scores.reduce((sum, value) => sum + value, 0), matchesWholeQuery: score > 0,
+    }];
+  }).sort((left, right) => {
+    if (environmentPrefix) {
+      const order = environmentOrder(left.tab) - environmentOrder(right.tab);
+      if (order !== 0) return order;
+    }
+    return Number(right.exact) - Number(left.exact)
+      || Number(right.matchesWholeQuery) - Number(left.matchesWholeQuery) || right.score - left.score;
+  });
+  const seenPages = new Set<Tab>();
+  const exactPages: SettingsSearchResult[] = [];
+  const partialPages: SettingsSearchResult[] = [];
+  for (const { score: _score, matchesWholeQuery: _matchesWholeQuery, exact, ...page } of pages) {
+    if (seenPages.has(page.panelTab)) continue;
+    seenPages.add(page.panelTab);
+    (exact ? exactPages : partialPages).push(page);
+  }
+  const controls = entries.filter(entry => !exactPages.some(page => page.tab === entry.tab && page.label === entry.label));
+  return [...exactPages, ...controls, ...partialPages];
+}

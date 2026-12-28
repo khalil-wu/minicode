@@ -17,12 +17,12 @@ vi.hoisted(() => {
   Object.defineProperty(globalThis, "matchMedia", { configurable: true, value: () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }) });
 });
 vi.mock("../protocol/workspace", () => ({ readWorkspaceProjectIndex: vi.fn(), readWorkspaceFile: vi.fn() }));
-vi.mock("./monacoLanguageServices", async (original) => ({
-  ...await original<typeof import("./monacoLanguageServices")>(),
+vi.mock("./monaco-language-services", async (original) => ({
+  ...await original<typeof import("./monaco-language-services")>(),
   syncWorkspaceTypeScriptModels: vi.fn(async () => ({ configurationRequests: runtime.configurationRequests, dependencyRequests: runtime.dependencyRequests, configurationDiagnostics: runtime.configurationDiagnostics, addConfigurationFiles: runtime.addConfigurationFiles })),
 }));
-vi.mock("./workspaceModelIndex", async (original) => ({
-  ...await original<typeof import("./workspaceModelIndex")>(),
+vi.mock("./workspace-model-index", async (original) => ({
+  ...await original<typeof import("./workspace-model-index")>(),
   WorkspaceModelIndex: class {
     owner;
     count = 0;

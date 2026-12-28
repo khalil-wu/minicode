@@ -6,7 +6,7 @@ import { loadConversationMenu } from "./ConversationMenu";
 beforeAll(async () => { await loadConversationMenu(); });
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeAll, afterEach, beforeEach, expect, it, vi } from "vitest";
-import { ConversationMenu } from "./sidebarComponents";
+import { ConversationMenu } from "./sidebar-components";
 import { SessionRow } from "./SessionRow";
 import { useAppStore } from "../stores";
 

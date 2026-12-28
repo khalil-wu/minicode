@@ -7,7 +7,7 @@ import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { electronFrontendEnv, frontendFile, pickComposerFiles } from "./electron-fixtures";
+import { electronFrontendEnv, frontendFile, pickComposerFiles } from "./fixtures/electron";
 
 type Fact = Record<string, any>;
 const root = path.resolve(import.meta.dirname, "../../..");

@@ -1,5 +1,5 @@
-import { isSavedSideChat } from "../chat/activeConversation";
-import { setConversationArchived } from "../chat/archiveConversation";
+import { isSavedSideChat } from "../chat/active-conversation";
+import { setConversationArchived } from "../chat/archive-conversation";
 import { recordQueuedMessageUndo } from "../composer/queued-message-undo";
 import { translateApp as tr } from "../i18n";
 import type { ConversationPinSetCommand } from "../protocol/conversation-types";

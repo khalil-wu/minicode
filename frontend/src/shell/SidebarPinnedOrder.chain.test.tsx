@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
-import { handleSessionEvent } from "../chat/sessionEvents";
+import { handleSessionEvent } from "../chat/session-events";
 import type { ServerEvent } from "../protocol/events";
 import { ConversationsTab } from "./ConversationsTab";
 import { pushToast } from "../overlays/ToastContainer";
@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({ send: vi.fn(), switch: vi.fn(async () => true)
 vi.mock("../protocol/ws-outbox", () => ({ sendClientCommand: vi.fn(() => true), sendClientCommandAwaitResult: mocks.send,
   commandResultSucceeded: (event: { level: string }) => !["error", "failed"].includes(event.level) }));
 vi.mock("../desktop/runtime", () => ({ desktop: () => undefined, isDesktop: () => false, revealPath: vi.fn() }));
-vi.mock("../workspace/openWorkspaceFolder", () => ({ openWorkspaceFolder: vi.fn() }));
+vi.mock("../workspace/open-workspace-folder", () => ({ openWorkspaceFolder: vi.fn() }));
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn() }));
 
 const records = ["Alpha", "Bravo", "Charlie"].map((title, index) => ({ id: title.toLowerCase(), title, pinned: true,

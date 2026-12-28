@@ -52,12 +52,12 @@ export class NativeCodeQuickInputService extends QuickInputService {
 
 async function nativeService() {
   // Register the editor services before resolving native QuickInput dependencies.
-  await import("./monacoRuntime");
+  await import("./monaco-runtime");
   // StandaloneCodeEditor replaces the process-wide hover factory with its
   // scoped instantiation service. QuickInput's keybinding rows use the global
   // lazy delegate, so restore the Workbench root owner before creating them.
   // A closed single-file Diff must not leave the picker using a disposed scope.
-  const { bindNativeWorkbenchHoverDelegateFactory } = await import("./nativeMultiDiffInstantiation");
+  const { bindNativeWorkbenchHoverDelegateFactory } = await import("./native-multi-diff-instantiation");
   bindNativeWorkbenchHoverDelegateFactory();
   if (!service) {
     const host = document.createElement("div");
@@ -125,7 +125,7 @@ export function nativeCodePick<T extends { label: string; description?: string; 
  * QuickInput service. Do not replace Monaco's global standalone `>` registration. */
 export async function nativeCodeCommandsQuickAccess(editor: editor.ICodeEditor | undefined, locale: string, query = "") {
   const native = await nativeService();
-  const { NativeCodeCommandsQuickAccessProvider } = await import("./nativeCodeCommandsQuickAccess");
+  const { NativeCodeCommandsQuickAccessProvider } = await import("./native-code-commands-quick-access");
   // Restore the canonical active editor before the picker takes focus. Its scoped
   // commands and cancellation return to this same editor, including split groups.
   editor?.focus();
@@ -150,9 +150,9 @@ export async function nativeCodeCommandsQuickAccess(editor: editor.ICodeEditor |
   picker.show();
 }
 
-export async function nativeCodeEditorsQuickAccess(groups: import("./nativeCodeEditorGroupsService").NativeCodeEditorGroupsService) {
+export async function nativeCodeEditorsQuickAccess(groups: import("./native-code-editor-groups-service").NativeCodeEditorGroupsService) {
   const native = await nativeService();
-  const [{ nativeCodeEditorGroupsServiceId }, { registerNativeCodeEditorsQuickAccess, ActiveGroupEditorsQuickAccessProvider }] = await Promise.all([import("./nativeCodeEditorGroupsService"), import("./nativeCodeEditorsQuickAccess")]);
+  const [{ nativeCodeEditorGroupsServiceId }, { registerNativeCodeEditorsQuickAccess, ActiveGroupEditorsQuickAccessProvider }] = await Promise.all([import("./native-code-editor-groups-service"), import("./native-code-editors-quick-access")]);
   serviceCollection!.set(nativeCodeEditorGroupsServiceId, groups);
   registerNativeCodeEditorsQuickAccess(groups.owner.locale());
   previousFocus = document.activeElement as HTMLElement | null;

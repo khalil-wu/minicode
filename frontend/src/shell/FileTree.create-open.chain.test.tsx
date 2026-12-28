@@ -44,7 +44,7 @@ vi.mock("../overlays/DialogService", () => ({
   showConfirm: vi.fn(),
   showChoice: vi.fn(),
 }));
-vi.mock("../panels/monacoTheme", () => ({
+vi.mock("../panels/monaco-theme", () => ({
   defineMiniCodeMonacoTheme() {},
   miniCodeMonacoThemeName: () => "vs",
 }));

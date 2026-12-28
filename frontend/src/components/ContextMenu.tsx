@@ -5,9 +5,9 @@ import { ChevronRightCompact } from "../lib/codex-source-icons";
 import { MenuSourceIcon } from "../lib/menu-source-icons";
 import { SidebarSortSourceIcon } from "../lib/sidebar-sort-icons";
 import { Tip } from "./Tooltip";
-import { usePanelVisible } from "../shell/panelVisibility";
+import { usePanelVisible } from "../shell/panel-visibility";
 import { isImeComposingEvent } from "../hooks/useFocusTrap";
-import { useCodeSourceThemeStyle } from "../shell/codeSourceTheme";
+import { useCodeSourceThemeStyle } from "../shell/code-source-theme";
 
 export interface ContextMenuItem {
   id?: string;

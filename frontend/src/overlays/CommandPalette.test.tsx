@@ -23,10 +23,10 @@ vi.hoisted(() => {
 import { CommandPalette } from "./CommandPalette";
 import { resolveShortcutKeymap } from "../lib/shortcut-keymap";
 import { useAppStore } from "../stores";
-import { sendChatMessage } from "../chat/sendChatMessage";
+import { sendChatMessage } from "../chat/send-chat-message";
 import { sendClientCommand } from "../protocol/ws-outbox";
 import { showConfirm } from "./DialogService";
-import { __resetOpenWebInBrowserForTests, subscribeBrowserRequests } from "../chat/openWebInBrowser";
+import { __resetOpenWebInBrowserForTests, subscribeBrowserRequests } from "../chat/open-web-in-browser";
 
 const { bodySearchRequest } = vi.hoisted(() => ({ bodySearchRequest: vi.fn() }));
 vi.mock("../hooks/useWebSocket", () => ({ getWebSocket: () => ({ sessionId: "palette-search-owner" }) }));
@@ -38,7 +38,7 @@ vi.mock("../protocol/ws-outbox", () => ({
   sendClientCommand: vi.fn(() => true),
 }));
 
-vi.mock("../chat/sendChatMessage", () => ({
+vi.mock("../chat/send-chat-message", () => ({
   sendChatMessage: vi.fn(),
 }));
 
@@ -1359,7 +1359,7 @@ describe("CommandPalette pending user action guard", () => {
     expect(document.activeElement).toBe(maskInput);
 
     // Switch to Browser tabs & Skills scopes — clicking an open browser tab dispatches kind="resume" (never kind="open")
-    const { subscribeBrowserRequests, acknowledgeBrowserRequest, __resetOpenWebInBrowserForTests } = await import("../chat/openWebInBrowser");
+    const { subscribeBrowserRequests, acknowledgeBrowserRequest, __resetOpenWebInBrowserForTests } = await import("../chat/open-web-in-browser");
     __resetOpenWebInBrowserForTests();
     const browserEvents: Array<{ kind: string; targetId?: string; url: string }> = [];
     const unsubscribe = subscribeBrowserRequests((req) => {
@@ -1522,7 +1522,7 @@ describe("CommandPalette pending user action guard", () => {
 
   it("W11DESK-10 + W11SET-03: exposes non-codeOnly workspace review/tabs/focusTab1..9 and rich artifact editor commands in cowork mode", async () => {
     const { closeArtifactEditor, getArtifactEditorRoute } = await import("../lib/artifact-editor-navigation");
-    const { closeWorkspaceTabsOverview, getWorkspaceTabsOverviewState } = await import("../desktop/workspaceTabsBridge");
+    const { closeWorkspaceTabsOverview, getWorkspaceTabsOverviewState } = await import("../desktop/workspace-tabs-bridge");
     closeArtifactEditor();
     closeWorkspaceTabsOverview();
 

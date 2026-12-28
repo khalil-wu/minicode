@@ -14,12 +14,12 @@ import { composerDraftOf, composerWorkspaceKey, emptyComposerDraft, flushCompose
 import type { ComposerQuote, MessageContextRef } from "../../stores/types";
 import { parseComposerMarkdown, richDocumentState } from "../../composer/rich-composer-document";
 import { formatDiffCommentsPrompt, type DiffComment } from "../../lib/diff-comments";
-import { handleUserMessageAdmission, resetPendingUserMessagesForTests } from "../sendChatMessage";
-import { resetPendingUserMessageEditsForTests } from "../editUserMessage";
-import { hydrateMessages, type BackendTranscriptMessage } from "../transcriptHydration";
-import { projectMessagesToTurns } from "../chatSurfaceState";
-import { readLocalUserMessageFormat, saveLocalUserMessageFormat, type LocalUserMessageFormat } from "../localUserMessageFormats";
-import { releaseConversationReadingState, TranscriptReadingContext, turnReadingState } from "../transcriptReadingState";
+import { handleUserMessageAdmission, resetPendingUserMessagesForTests } from "../send-chat-message";
+import { resetPendingUserMessageEditsForTests } from "../edit-user-message";
+import { hydrateMessages, type BackendTranscriptMessage } from "../transcript-hydration";
+import { projectMessagesToTurns } from "../chat-surface-state";
+import { readLocalUserMessageFormat, saveLocalUserMessageFormat, type LocalUserMessageFormat } from "../local-user-message-formats";
+import { releaseConversationReadingState, TranscriptReadingContext, turnReadingState } from "../transcript-reading-state";
 import { UserMessageCell } from "./UserMessageCell";
 import type { UserMessageEditDraft } from "./UserMessageEditor";
 

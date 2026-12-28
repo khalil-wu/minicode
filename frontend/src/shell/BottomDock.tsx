@@ -11,12 +11,12 @@ import {
   promptCacheEffectivePromptTokens,
   promptCacheHitRate,
   promptCacheOrdinaryInputTokens,
-} from "../chat/cacheUsage";
+} from "../chat/cache-usage";
 import { ChunkErrorBoundary, SafeBoundary } from "./ChunkErrorBoundary";
 import { PanelErrorFallback } from "../components/PanelErrorFallback";
 import { PanelSkeleton } from "./PanelSkeleton";
 import { ContextMenu } from "../components/ContextMenu";
-import { selectVisiblePanelComposites, type PanelCompositeSize } from "./bottomDockCompositeOverflow";
+import { selectVisiblePanelComposites, type PanelCompositeSize } from "./bottom-dock-composite-overflow";
 import "./BottomDock.css";
 
 const TABS = [

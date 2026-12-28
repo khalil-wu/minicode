@@ -10,7 +10,7 @@ import { emptyComposerDraft } from "../stores/composer-drafts";
 import reasoningEffortOptions from "../../../desktop/reasoning-effort-options.json";
 import { pushToast } from "./ToastContainer";
 import { GeneralTab } from "./GeneralTab";
-import { AVAILABLE_REASONING_SETTING_ID } from "./settingsSearch";
+import { AVAILABLE_REASONING_SETTING_ID } from "./settings-search";
 import fs from "node:fs";
 import path from "node:path";
 

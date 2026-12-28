@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 import { expect, it } from "vitest";
 import { reduceToolCallResult, reduceToolCallStart } from "../lib/tool-call-reducer";
-import { toToolCallRecord } from "../chat/transcriptHydration";
+import { toToolCallRecord } from "../chat/transcript-hydration";
 import { mergeResumeToolCalls } from "../stores/shared-helpers";
 import { normalizeInboundServerEvent } from "./server-event-validation";
 import { isMcpToolSource, type McpToolSource } from "./mcp-tool-source";

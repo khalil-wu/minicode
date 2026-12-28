@@ -5,14 +5,14 @@ import * as monaco from "monaco-editor/editor/editor.api.js";
 import { useAppStore } from "../stores";
 import { clearEditorWorkspaceBufferCacheForTests } from "../stores/shared-helpers";
 import { readWorkspaceProjectIndex, type WorkspaceProjectIndex } from "../protocol/workspace";
-import { editorModelUri } from "./monacoLanguageServices";
+import { editorModelUri } from "./monaco-language-services";
 import { useWorkspaceModelIndex } from "./useWorkspaceModelIndex";
 
 vi.hoisted(() => Object.defineProperty(window, "matchMedia", { configurable: true,
   value: () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }) }));
 vi.mock("../protocol/workspace", () => ({ readWorkspaceProjectIndex: vi.fn(), readWorkspaceFile: vi.fn() }));
-vi.mock("./monacoLanguageServices", async (original) => ({
-  ...await original<typeof import("./monacoLanguageServices")>(),
+vi.mock("./monaco-language-services", async (original) => ({
+  ...await original<typeof import("./monaco-language-services")>(),
   setWorkspaceTypeScriptFiles: vi.fn(),
   syncWorkspaceTypeScriptModels: vi.fn(async () => ({ configurationRequests: async () => [], dependencyRequests: async () => [], configurationDiagnostics: async () => [], addConfigurationFiles: async () => {} })),
 }));

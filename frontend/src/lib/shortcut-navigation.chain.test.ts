@@ -7,7 +7,7 @@ import { useAppStore } from "../stores";
 const native = vi.hoisted(() => ({ preferences: vi.fn(), external: vi.fn(), inApp: vi.fn() }));
 vi.mock("../desktop/runtime", async load => ({ ...await load<typeof import("../desktop/runtime")>(), isDesktop: () => true,
   getDesktopPreferences: native.preferences, openExternal: native.external }));
-vi.mock("../chat/openWebInBrowser", () => ({ openWebInBrowser: native.inApp }));
+vi.mock("../chat/open-web-in-browser", () => ({ openWebInBrowser: native.inApp }));
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn() }));
 const modifiers = { ctrlKey: false, metaKey: false, altKey: false, shiftKey: false };
 

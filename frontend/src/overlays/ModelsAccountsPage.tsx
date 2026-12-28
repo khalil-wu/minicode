@@ -10,8 +10,8 @@ import { desktop, type DesktopWindowState } from "../desktop/runtime";
 import { SettingsSourceIcon } from "./SettingsSourceIcon";
 import { isImeComposingEvent, useEscapeKey } from "../hooks/useFocusTrap";
 import { officialAgentUnavailableMessage, useOfficialAgentSelection } from "../hooks/useOfficialAgentSelection";
-import { type LLMSettingsPayload, type ProviderId, providerDisplayName, toUiProvider } from "./settingsShared";
-import { formatSettingsLoadError } from "./settingsLoad";
+import { type LLMSettingsPayload, type ProviderId, providerDisplayName, toUiProvider } from "./settings-shared";
+import { formatSettingsLoadError } from "./settings-load";
 import "./SettingsCenter.css";
 import "./ModelsAccountsPage.css";
 

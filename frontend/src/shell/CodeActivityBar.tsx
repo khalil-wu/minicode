@@ -3,7 +3,7 @@ import "../../node_modules/monaco-editor/esm/vs/base/browser/ui/codicons/codicon
 import { useAppStore } from "../stores";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
-import { useCodeSidebarStore, setCodeSidebarView, type CodeSidebarView } from "./codeSidebarStore";
+import { useCodeSidebarStore, setCodeSidebarView, type CodeSidebarView } from "./code-sidebar-store";
 
 export const CodeActivityBar = ({ className }: { className?: string }) => {
   const { t: tr, locale } = useI18n();

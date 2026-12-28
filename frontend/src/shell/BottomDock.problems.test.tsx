@@ -8,7 +8,7 @@ const diagnostics = vi.hoisted(() => {
   Object.defineProperty(globalThis, 'matchMedia', { configurable: true, value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) })
   return { hook: vi.fn() }
 })
-vi.mock('../panels/workspaceProblems', () => ({ useWorkspaceProblems: diagnostics.hook }))
+vi.mock('../panels/workspace-problems', () => ({ useWorkspaceProblems: diagnostics.hook }))
 vi.mock('../panels/GitPanel', () => ({ GitPanel: () => <div>Git</div> }))
 afterEach(cleanup)
 

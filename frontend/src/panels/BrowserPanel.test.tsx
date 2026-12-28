@@ -6,7 +6,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRef } from "react";
 import { useAppStore } from "../stores";
-import { handlePreviewEvent } from "../chat/previewEvents";
+import { handlePreviewEvent } from "../chat/preview-events";
 import type { ServerEvent } from "../protocol/events";
 import { embeddedBrowserSettings } from "../../tests/support/browser-settings";
 import type { EmbeddedBrowserState, EmbeddedBrowserSettingsSnapshot, EmbeddedBrowserSettingsPatch } from "../desktop/runtime";
@@ -14,19 +14,19 @@ import { BrowserPanel, formatUnfocusedBrowserAddress, normalizeBrowserInput, typ
 import { BrowserDownloadsControl } from "./BrowserDownloadsPopover";
 import { useDesktopEvents } from "../hooks/useDesktopEvents";
 import { ContextMenu } from "../components/ContextMenu";
-import { PanelVisibilityContext } from "../shell/panelVisibility";
-import { hydrateMessages } from "../chat/transcriptHydration";
-import { __resetOpenWebInBrowserForTests, focusBrowserAddressBar, isBackgroundBrowserPage, openLocalFileInBrowser, openWebInBrowser, projectBrowserRequestEvent, refreshWebInBrowser, returnToBrowserPage, subscribeBrowserRequests } from "../chat/openWebInBrowser";
+import { PanelVisibilityContext } from "../shell/panel-visibility";
+import { hydrateMessages } from "../chat/transcript-hydration";
+import { __resetOpenWebInBrowserForTests, focusBrowserAddressBar, isBackgroundBrowserPage, openLocalFileInBrowser, openWebInBrowser, projectBrowserRequestEvent, refreshWebInBrowser, returnToBrowserPage, subscribeBrowserRequests } from "../chat/open-web-in-browser";
 import { readBrowserWorkbench, writeBrowserWorkbench } from "../stores/browser-workbench";
 import * as toastModule from "../overlays/ToastContainer";
 const preferencesMock = vi.hoisted(() => ({ current: null as { showFullUrl: boolean; localUrlOpenTarget?: string; urlOpenTarget?: string; annotationScreenshotsMode?: string } | null }));
 vi.mock("../hooks/useDesktopPreferences", () => ({ useDesktopPreferences: () => ({ preferences: preferencesMock.current, error: "", update: vi.fn() }) }));
 vi.mock("./browser-annotation-capture", () => ({ captureBrowserAnnotationAttachments: vi.fn(async () => ({ attachments: [], attachmentRefs: [], composerAttachments: [] })) }));
 const recentOpen = vi.hoisted(() => ({ artifact: vi.fn(), attachment: vi.fn(), workspace: vi.fn(), resources: vi.fn() }));
-vi.mock("../chat/openAttachmentPreview", async load => {
-  const actual = await load<typeof import("../chat/openAttachmentPreview")>();
+vi.mock("../chat/open-attachment-preview", async load => {
+  const actual = await load<typeof import("../chat/open-attachment-preview")>();
   return { ...actual, openArtifactPreview: recentOpen.artifact, openAttachmentPreview: recentOpen.attachment,
-    openWorkspaceFilePreview: (target: import("../chat/openAttachmentPreview").WorkspaceFilePreviewTarget) => {
+    openWorkspaceFilePreview: (target: import("../chat/open-attachment-preview").WorkspaceFilePreviewTarget) => {
       recentOpen.workspace(target); return actual.openWorkspaceFilePreview(target);
     } };
 });
@@ -163,7 +163,7 @@ const emitDownloadsChanged = (records: Array<Record<string, unknown>>) => { for 
 const emitDownloadPeek = (record: Record<string, unknown>) => { for (const listener of [...downloadPeekListeners]) listener(record); };
 const emitCursorState = (state: Record<string, unknown>) => { for (const listener of [...cursorStateListeners]) listener(state); };
 const feedbackMocks = vi.hoisted(() => ({ send: vi.fn(async (_options: Record<string, unknown>) => true) }));
-vi.mock("../chat/sendChatMessage", () => ({ sendChatMessage: feedbackMocks.send }));
+vi.mock("../chat/send-chat-message", () => ({ sendChatMessage: feedbackMocks.send }));
 
 vi.mock("../desktop/runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../desktop/runtime")>();
@@ -3160,7 +3160,7 @@ describe("BrowserPanel", () => {
   });
 
   it("W10SF2-03: syncs imported Desktop browser-bookmarks.json into the bookmarks bar and persists add/remove via Desktop IPC", async () => {
-    const { notifyBrowserBookmarksUpdated } = await import("./browserBookmarks");
+    const { notifyBrowserBookmarksUpdated } = await import("./browser-bookmarks");
     runtimeMocks.bookmarks.mockResolvedValue([
       { id: "bm-imported-1", title: "Imported Docs", url: "https://docs.example.com/", folder: "Imported", addedAt: 1700000000000 },
     ]);

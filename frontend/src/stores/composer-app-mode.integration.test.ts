@@ -14,7 +14,7 @@ type Boot = {
   storage: Storage;
   outbox: typeof import("../protocol/ws-outbox");
   projection: typeof import("../protocol/command-projection");
-  events: typeof import("../chat/sessionEvents");
+  events: typeof import("../chat/session-events");
   sent: ClientCommand[];
   release: () => void;
   listeners: [string, EventListenerOrEventListenerObject, boolean | AddEventListenerOptions | undefined][];
@@ -80,7 +80,7 @@ const bootstrap = async (options: { seed?: (storage: Storage) => Promise<void>; 
   add.mockRestore();
   const outbox = await import("../protocol/ws-outbox");
   const projection = await import("../protocol/command-projection");
-  const events = await import("../chat/sessionEvents");
+  const events = await import("../chat/session-events");
   const sent: ClientCommand[] = [];
   outbox.registerWebSocketSender(command => {
     sent.push(command);

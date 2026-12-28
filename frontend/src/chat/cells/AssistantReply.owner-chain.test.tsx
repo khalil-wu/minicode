@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AssistantMarkdownCell } from "./AssistantMarkdownCell";
-import type { AssistantMarkdownCellState } from "./cellTypes";
+import type { AssistantMarkdownCellState } from "./cell-types";
 import { useAppStore } from "../../stores";
 
 const mocks = vi.hoisted(() => ({ send: vi.fn(() => true), chat: vi.fn(() => true), confirm: vi.fn() }));
@@ -13,7 +13,7 @@ vi.mock("../../protocol/ws-outbox", async (importOriginal) => ({
     return { type: "command.result", command: command.type, level: "success", message: "", data: {} };
   },
 }));
-vi.mock("../sendChatMessage", () => ({ sendChatMessage: mocks.chat }));
+vi.mock("../send-chat-message", () => ({ sendChatMessage: mocks.chat }));
 vi.mock("../../overlays/DialogService", () => ({ showConfirm: mocks.confirm }));
 vi.mock("../messages/MarkdownRenderer", async (importOriginal) => ({
   ...await importOriginal<typeof import("../messages/MarkdownRenderer")>(),

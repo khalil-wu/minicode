@@ -12,7 +12,7 @@ import { defaultThemePreferences } from "../lib/appearance-themes";
 import { pushToast } from "./ToastContainer";
 import { desktop, type DesktopPreferencesPatch, type DockIconPreviews } from "../desktop/runtime";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
-import { APPEARANCE_SETTING_IDS } from "./settingsSearch";
+import { APPEARANCE_SETTING_IDS } from "./settings-search";
 import "./AppearancePlatform.css";
 
 const searchAnchor = (id: string) => ({ id, "data-settings-search-entry": id, tabIndex: -1 });

@@ -8,7 +8,7 @@ import { SETTINGS_SHORTCUT_DEFINITIONS, shortcutSettingsCopy, SHORTCUT_SECTIONS,
 import { shortcutDefaultsForTarget, allowsShortcutSequences, canShortcutsCoexist, findShortcutConflicts, formatShortcutForDisplay, isCodeShortcut, isDesktopOnlyShortcut, shortcutFromEvent, shortcutsEqual, toElectronAccelerator, translateShortcutLabel, type ShortcutActionId } from "../lib/keyboard-shortcuts";
 import { useAppStore } from "../stores";
 import { composerSubmitDisabled, composerSubmitUsesShiftEnter, shortcutKeymapActions, type ShortcutBindingUpdate } from "../lib/shortcut-keymap";
-import { EXTERNAL_BROWSER_SHORTCUT_SETTING as externalSetting, settingsEntryMatcher } from "./settingsSearch";
+import { EXTERNAL_BROWSER_SHORTCUT_SETTING as externalSetting, settingsEntryMatcher } from "./settings-search";
 import { showConfirm } from "./DialogService";
 import { pushToast } from "./ToastContainer";
 import { SelectMenu } from "../components/SelectMenu";

@@ -16,7 +16,7 @@ import { ShieldAlert, X } from "../lib/icons";
 import { SettingsHotkeySourceIcon } from "./SettingsHotkeySourceIcon";
 import { formatShortcutForDisplay, SHORTCUT_DEFINITIONS, shortcutFromEvent, shortcutsEqual, toElectronAccelerator, translateShortcutLabel } from "../lib/keyboard-shortcuts";
 import { composerSubmitDisabled, composerSubmitUsesShiftEnter } from "../lib/shortcut-keymap";
-import { normalizeServiceTier, selectedServiceTier, serviceTierOptions } from "../composer/serviceTierState";
+import { normalizeServiceTier, selectedServiceTier, serviceTierOptions } from "../composer/service-tier-state";
 import { ServiceTierIcon } from "../composer/ServiceTierIcon";
 import { managedSources, readSettingsAgentConfig, updateSettingsAgentConfig, type AgentConfigSnapshot } from "../protocol/agent-config-settings";
 import { currentSettingsHost } from "../protocol/settings-host";
@@ -28,7 +28,7 @@ import { orderReasoningEfforts, reasoningEffortEnabled, reasoningEffortLabel } f
 import "./GeneralTab.css";
 import { setPluginsFeatureEnabled, usePluginsFeature } from "../hooks/usePluginsFeature";
 import { openFeedbackDiagnosticsModal } from "../lib/feedback-diagnostics-navigation";
-import { AVAILABLE_REASONING_SETTING_ID, SPEED_SETTING, translateSettingsOptionDescription } from "./settingsSearch";
+import { AVAILABLE_REASONING_SETTING_ID, SPEED_SETTING, translateSettingsOptionDescription } from "./settings-search";
 
 // These source permission descriptions name the current app literally. Keep
 // their original catalogs and rich links; adapt only this consumer's app name.

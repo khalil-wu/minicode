@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { useAppStore } from ".";
 import { emptyConversationWorkbenchState } from "./ui-slice";
-import { __resetOpenWebInBrowserForTests, openNewBrowserTab } from "../chat/openWebInBrowser";
+import { __resetOpenWebInBrowserForTests, openNewBrowserTab } from "../chat/open-web-in-browser";
 import { threadSummarySurface } from "../chat/thread-summary-layout";
 
 beforeEach(() => {

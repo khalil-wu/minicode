@@ -3,7 +3,7 @@ import { desktop, isDesktop } from "../desktop/runtime";
 import { useAppStore } from "../stores";
 import { pushToast } from "../overlays/ToastContainer";
 import { useI18n } from "../i18n";
-import { desktopPetActivity, petTaskActions, submitPetFollowup, selectPetActivityInputs, petActivityInputsEqual } from "../pets/petActivities";
+import { desktopPetActivity, petTaskActions, submitPetFollowup, selectPetActivityInputs, petActivityInputsEqual } from "../pets/pet-activities";
 
 export function useDesktopPets() {
   const { t } = useI18n();

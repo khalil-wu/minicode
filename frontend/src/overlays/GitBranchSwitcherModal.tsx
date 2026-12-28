@@ -8,14 +8,14 @@ import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { pushToast } from "./ToastContainer";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
 import { appendWorkspaceOwner } from "../protocol/workspace-owner";
-import { captureWorkspaceGitRefreshOwner, isWorkspaceGitRefreshCurrent, refreshWorkspaceGitSnapshot } from "../lib/refreshWorkspaceGitSnapshot";
+import { captureWorkspaceGitRefreshOwner, isWorkspaceGitRefreshCurrent, refreshWorkspaceGitSnapshot } from "../lib/refresh-workspace-git-snapshot";
 import {
   fetchWorkspaceGitStatus,
   fetchWorkspaceGitWorktree,
   switchWorkspaceGitWorktree,
 } from "../protocol/workspace";
 import { sendClientCommandAwaitResult } from "../protocol/ws-outbox";
-import { activateWorkspaceFolder } from "../workspace/openWorkspaceFolder";
+import { activateWorkspaceFolder } from "../workspace/open-workspace-folder";
 
 export type GitBranchSwitcherMode = "switch" | "create" | "work-here";
 

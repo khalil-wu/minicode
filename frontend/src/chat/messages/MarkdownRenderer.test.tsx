@@ -8,10 +8,10 @@ import { registerWebSocketSender } from "../../protocol/ws-outbox";
 import {
   __resetOpenWebInBrowserForTests,
   subscribeBrowserRequests,
-} from "../openWebInBrowser";
+} from "../open-web-in-browser";
 import { workspaceRawResourceUrlWithToken } from "../../protocol/api";
 import mermaid from "mermaid";
-import { openWebInBrowser } from "../openWebInBrowser";
+import { openWebInBrowser } from "../open-web-in-browser";
 import { FileViewerPanel } from "../../panels/FileViewerPanel";
 import { readFileWorkspacePreview, workspaceFileAbsolutePath } from "../../protocol/file-workspace";
 import * as protocolApi from "../../protocol/api";
@@ -1302,9 +1302,9 @@ describe("MarkdownRenderer", () => {
   });
 
   it("preserves inline code appearance while keeping known file targets actionable", () => {
-    render(<MarkdownRenderer content={"Open `frontend/src/chat/noticeEvents.ts` and `README.md`."} knownFilePaths={["frontend/src/chat/noticeEvents.ts", "README.md"]} />);
+    render(<MarkdownRenderer content={"Open `frontend/src/chat/notice-events.ts` and `README.md`."} knownFilePaths={["frontend/src/chat/notice-events.ts", "README.md"]} />);
 
-    const tsChip = screen.getByRole("button", { name: "frontend/src/chat/noticeEvents.ts" });
+    const tsChip = screen.getByRole("button", { name: "frontend/src/chat/notice-events.ts" });
     const mdChip = screen.getByRole("button", { name: "README.md" });
     expect(tsChip.getAttribute("data-ext")).toBe("ts");
     expect(mdChip.getAttribute("data-ext")).toBe("md");
@@ -1312,16 +1312,16 @@ describe("MarkdownRenderer", () => {
     expect(tsChip.querySelector('svg.md-file-link-icon[data-file-kind="code"]')).toBeTruthy();
     expect(mdChip.getAttribute("data-presentation")).toBe("code");
     expect(mdChip.querySelector('svg.md-file-link-icon[data-file-kind="document"]')).toBeTruthy();
-    expect(tsChip.querySelector(".md-file-chip-name")?.textContent).toBe("noticeEvents.ts");
+    expect(tsChip.querySelector(".md-file-chip-name")?.textContent).toBe("notice-events.ts");
   });
 
   it("keeps file line labels in the same inline reference", () => {
-    render(<MarkdownRenderer content={"[noticeEvents.ts (line 35)](frontend/src/chat/noticeEvents.ts)"} />);
+    render(<MarkdownRenderer content={"[notice-events.ts (line 35)](frontend/src/chat/notice-events.ts)"} />);
 
-    const chip = screen.getByRole("button", { name: "noticeEvents.ts (line 35)" });
-    expect(chip.querySelector(".md-file-chip-name")?.textContent).toBe("noticeEvents.ts");
+    const chip = screen.getByRole("button", { name: "notice-events.ts (line 35)" });
+    expect(chip.querySelector(".md-file-chip-name")?.textContent).toBe("notice-events.ts");
     expect(chip.querySelector(".md-file-chip-meta")?.textContent).toBe("(line 35)");
-    expect(chip.querySelector(".md-file-chip-label")?.textContent).toBe("noticeEvents.ts (line 35)");
+    expect(chip.querySelector(".md-file-chip-label")?.textContent).toBe("notice-events.ts (line 35)");
   });
 
   it("renders localhost workspace file markdown links as editor chips", () => {
@@ -2793,7 +2793,7 @@ describe("MarkdownRenderer", () => {
           "",
           "...[内容截断]...",
           "",
-          "继续看 `frontend/src/chat/messages/citationText.ts`。",
+          "继续看 `frontend/src/chat/messages/citation-text.ts`。",
         ].join("\n")}
       />,
     );

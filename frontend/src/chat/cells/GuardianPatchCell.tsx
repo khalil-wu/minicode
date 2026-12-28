@@ -1,16 +1,16 @@
 import { useContext } from "react";
 import { ProcessDisclosureChevron } from "../../components/ProcessDisclosureChevron";
-import type { ActivityCellState } from "./cellTypes";
+import type { ActivityCellState } from "./cell-types";
 import { GuardianReviewGlyph, GuardianToolReviews } from "./GuardianReviewCell";
-import { fileLabel, type ActivityToolRecord } from "./activityCellHelpers";
+import { fileLabel, type ActivityToolRecord } from "./activity-cell-helpers";
 import { useI18n } from "../../i18n";
-import { ProcessDetailReadingContext, useTranscriptReadingPreference } from "../transcriptReadingState";
+import { ProcessDetailReadingContext, useTranscriptReadingPreference } from "../transcript-reading-state";
 import { useTranscriptSearch } from "../TranscriptSearchContext";
 import { useProcessDisclosure } from "../../agent-loop/components/useProcessDisclosure";
 import { getToolDiffStats, isToolCallExecuting, toolCleanupNotice } from "../../lib/tool-call-reducer";
 import { workspaceFilePathsEqual } from "../../lib/workspace-path";
 import { FileChangeEvidenceCard, FileChangeRecordEvidence, FileChangeStats, fileChangeLabels } from "./FileChangeEvidenceCard";
-import { diffFileChangeType } from "./diffCellLabels";
+import { diffFileChangeType } from "./diff-cell-labels";
 import "./guardian-review.css";
 
 /** Pending review: the real file plus the review accessory; unexecuted diffs never count. */

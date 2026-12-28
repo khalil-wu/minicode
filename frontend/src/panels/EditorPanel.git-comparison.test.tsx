@@ -6,12 +6,12 @@ import { useAppStore } from "../stores";
 import type { EditorTab } from "../stores/types";
 import { clearEditorWorkspaceBufferCacheForTests } from "../stores/shared-helpers";
 import { bindWorkspaceOwnerRuntime } from "../protocol/workspace-owner";
-import { useWorkbenchStatusStore } from "../shell/workbenchStatusStore";
+import { useWorkbenchStatusStore } from "../shell/workbench-status-store";
 import { ApiError } from "../protocol/api";
 import { EditorPanel } from "./EditorPanel";
-import { editorModelUri } from "./monacoLanguageServices";
-import { captureWorkspaceGitRefreshOwner } from "../lib/refreshWorkspaceGitSnapshot";
-import type { EditorScmOpenRequest, EditorScmRequestWindow } from "./editorScmComparison";
+import { editorModelUri } from "./monaco-language-services";
+import { captureWorkspaceGitRefreshOwner } from "../lib/refresh-workspace-git-snapshot";
+import type { EditorScmOpenRequest, EditorScmRequestWindow } from "./editor-scm-comparison";
 
 const mocks = vi.hoisted(() => ({ read: vi.fn(), fileRead: vi.fn(), toast: vi.fn(), callbacks: [] as Array<((value: string) => void) | undefined> }));
 vi.mock("@monaco-editor/react", () => ({ default: ({ value, onChange }: { value: string; onChange?: (value: string) => void }) =>

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { GeneralTab } from "./GeneralTab";
 import { useAppStore } from "../stores";
 import type { DesktopPreferences, DesktopPreferencesPatch } from "../desktop/runtime";
-import { handleSessionEvent } from "../chat/sessionEvents";
+import { handleSessionEvent } from "../chat/session-events";
 
 const mocks = vi.hoisted(() => ({ toast: vi.fn(), command: vi.fn(), send: vi.fn(), listeners: new Set<(data: unknown) => void>() }));
 vi.mock("./ToastContainer", () => ({ pushToast: mocks.toast }));

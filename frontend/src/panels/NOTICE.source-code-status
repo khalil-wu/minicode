@@ -2,7 +2,7 @@ Copyright (c) Microsoft Corporation. All rights reserved.
 Licensed under the MIT License. The project includes Microsoft's MIT license
 notice in NOTICE.source-code-quick-input.
 
-nativeCodeEditorStatus.ts adapts ChangeEOLAction (xji) from the installed
+native-code-editor-status.ts adapts ChangeEOLAction (xji) from the installed
 Visual Studio Code 1.149.0, commit fd90a6deb021003d28f232fd2199a70348aa3d28:
 out/vs/workbench/workbench.desktop.main.js, character offset 7259504.
 The original action uses IQuickInputService.pick with LF/CRLF, the model's active
@@ -14,7 +14,7 @@ EditorChrome.css restores the installed findWidget.css shadow-lg token
 (0 0 12px rgba(0, 0, 0, 0.14)), and keeps the native textarea focus outline on
 its parent inputbox. The app-wide input radius and extra focus shadow are
 excluded only inside the Code Find widget. The original widget border is
-resolved by monacoTheme.ts from theme-defaults/themes/light_modern.json and
+resolved by monaco-theme.ts from theme-defaults/themes/light_modern.json and
 dark_modern.json, using the existing Code-default theme condition.
 
 NativeCodeQuickInput.ts restores the already-ported root hover factory before

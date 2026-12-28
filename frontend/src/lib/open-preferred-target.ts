@@ -1,8 +1,8 @@
 import { desktop, getDesktopPreferences, isDesktop, openExternal, type DesktopPreferences, type FileOpenTargetId, type OpenPreferredPathOptions } from "../desktop/runtime";
-import { openWebInBrowser, type BrowserOpenDisposition } from "../chat/openWebInBrowser";
-import { openWebTarget } from "../chat/openWebTarget";
+import { openWebInBrowser, type BrowserOpenDisposition } from "../chat/open-web-in-browser";
+import { openWebTarget } from "../chat/open-web-target";
 import { browserOwnerId } from "../stores/browser-workbench";
-import { openWorkspaceSourceFile } from "../workspace/openWorkspaceFolder";
+import { openWorkspaceSourceFile } from "../workspace/open-workspace-folder";
 import { normalizeWorkspacePath, workspaceRootsEqual } from "./workspace-path";
 import { pushToast } from "../overlays/ToastContainer";
 import { useAppStore } from "../stores";

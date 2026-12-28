@@ -2,9 +2,9 @@
 
 import { act, cleanup, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { handleArtifactEvent } from "../chat/artifactEvents";
-import { openArtifactPreview, openLocalFilePreview } from "../chat/openAttachmentPreview";
-import { resetPreviewRequestScopesForTests } from "../chat/previewRequestScope";
+import { handleArtifactEvent } from "../chat/artifact-events";
+import { openArtifactPreview, openLocalFilePreview } from "../chat/open-attachment-preview";
+import { resetPreviewRequestScopesForTests } from "../chat/preview-request-scope";
 import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts";
 import { useAppStore } from "../stores";
 import { SidebarRight } from "./SidebarRight";

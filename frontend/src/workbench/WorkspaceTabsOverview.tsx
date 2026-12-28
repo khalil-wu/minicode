@@ -18,7 +18,7 @@ import {
   buildWorkspaceTabDescriptors,
   closeWorkspaceTabsOverview,
   type WorkspaceTabKind,
-} from "../desktop/workspaceTabsBridge";
+} from "../desktop/workspace-tabs-bridge";
 import "./WorkspaceTabsOverview.css";
 
 export type ReviewScopeTag =

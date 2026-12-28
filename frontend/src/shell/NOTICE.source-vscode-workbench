@@ -108,7 +108,7 @@ widget/chatContentParts/chatInlineAnchorWidget.ts, lines 316–350. The source
 click handler passes the resource URI and its full range to IOpenerService.
 MiniCode's AssistantMarkdownCell supplies side-panel links, but the source
 Code frame mounts the original workbench and chat without SidebarRight.
-After the saved viewer lookup, chat/openAttachmentPreview.ts sends text files
+After the saved viewer lookup, chat/open-attachment-preview.ts sends text files
 from the active local conversation and workspace through openEditorFile above,
 including HTML source. This uses editorCommands.ts lines 460–503 with the
 original selection and preview options. Other owners keep their file route.
@@ -196,7 +196,7 @@ request, NativeVSCodeWorkbench flushes the old editor writer. The main claim
 invokes the existing original hasShutdownVeto consumer and rechecks the exact
 pending sequence and task after its result. A veto keeps the old source and
 renderer owner; a current allowed result selects the existing projectless
-conversation draft through activateEmptyWorkspace in workspace/openWorkspaceFolder.ts.
+conversation draft through activateEmptyWorkspace in workspace/open-workspace-folder.ts.
 startConversationDraft and selectConversationDraft in stores/conversation-drafts.ts
 snapshot the prior agent/workbench/input and preserve any saved projectless
 draft. The normal setAppMode consumer restores Code mode on a reused draft.
@@ -242,7 +242,7 @@ This correction does not establish full native interaction or pixel parity.
 The r6 evidence in output/continuation-20261212/code-source-bounds-rounding-r6-01
 records 835.5 CSS pixels for the source host but 836 native DIP, causing its
 1672px occlusion capture to fill 1671 physical pixels at zoom=1/DPR=2.
-sourceWorkbenchGeometry.ts is a cross-surface adapter owned by the existing
+source-workbench-geometry.ts is a cross-surface adapter owned by the existing
 CodeWorkspaceFrame. It measures the existing raw flex layout synchronously,
 including fallback padding/gaps, and rounds absolute left/top/right/bottom
 endpoints once to native DIP. NativeVSCodeWorkbench show/resize consume those

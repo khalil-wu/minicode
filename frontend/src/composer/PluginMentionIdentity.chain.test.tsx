@@ -21,8 +21,8 @@ vi.mock("../protocol/ws-outbox", async (load) => ({ ...await load<typeof import(
   }),
   sendConversationDeleteCommand: vi.fn(async () => true),
 }));
-vi.mock("../chat/sendChatMessage", async (load) => {
-  const actual = await load<typeof import("../chat/sendChatMessage")>();
+vi.mock("../chat/send-chat-message", async (load) => {
+  const actual = await load<typeof import("../chat/send-chat-message")>();
   mocks.send.mockImplementation(actual.sendChatMessage);
   return { ...actual, sendChatMessage: mocks.send };
 });

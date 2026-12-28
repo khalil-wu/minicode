@@ -9,7 +9,7 @@ import { workspaceRequestOwner, workspaceSessionId, workspaceViewRoot } from "..
 import type { EditorOpenRequest, FileTreeRevealRequest } from "../stores/types";
 import { workspaceRootsEqual } from "../lib/workspace-path";
 import { pushToast } from "../overlays/ToastContainer";
-import { activateEmptyWorkspace, activateWorkspaceFolder } from "../workspace/openWorkspaceFolder";
+import { activateEmptyWorkspace, activateWorkspaceFolder } from "../workspace/open-workspace-folder";
 import "./NativeVSCodeWorkbench.css";
 
 type Presentation = "starting" | "ready" | "unavailable" | "failed";

@@ -7,7 +7,7 @@ import { useI18n } from "../i18n";
 import { pushToast } from "./ToastContainer";
 import type { AppearanceVariant } from "../lib/appearance-colors";
 import { cssFontFamily, firstFontFamily, type SystemFontFamily, type ThemeFonts } from "../lib/theme-fonts";
-import { isSettingsNavigationTarget } from "./settingsControlOwner";
+import { isSettingsNavigationTarget } from "./settings-control-owner";
 import { MenuControlSourceIcon } from "../lib/menu-control-source-icons";
 
 const FontCatalog = createContext<{ families: SystemFontFamily[] | null; loading: boolean }>({ families: null, loading: false });

@@ -612,7 +612,7 @@ describe("ChatPane search shortcuts", () => {
     const {
       closeArchivedConversationPreview,
       useArchivedPreviewStore,
-    } = await import("./archivedPreviewStore");
+    } = await import("./archived-preview-store");
     const archivedMeta = {
       id: "conv-archived-preview",
       title: "Archived architecture note",

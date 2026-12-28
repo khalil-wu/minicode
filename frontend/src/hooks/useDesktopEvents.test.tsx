@@ -5,8 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import { useDesktopEvents } from "./useDesktopEvents";
 import { getDraftExtendedOptions } from "../stores/conversation-drafts";
-import { activateEmptyWorkspace, activateWorkspaceFolder, openWorkspaceFolder } from "../workspace/openWorkspaceFolder";
-import { __resetOpenWebInBrowserForTests, isBackgroundBrowserPage, openWebInBrowser, subscribeBrowserRequests } from "../chat/openWebInBrowser";
+import { activateEmptyWorkspace, activateWorkspaceFolder, openWorkspaceFolder } from "../workspace/open-workspace-folder";
+import { __resetOpenWebInBrowserForTests, isBackgroundBrowserPage, openWebInBrowser, subscribeBrowserRequests } from "../chat/open-web-in-browser";
 import { readBrowserWorkbench, writeBrowserWorkbench } from "../stores/browser-workbench";
 import type { EmbeddedBrowserState } from "../desktop/runtime";
 import { DEFAULT_SHORTCUT_BINDINGS } from "../lib/keyboard-shortcuts";
@@ -51,7 +51,7 @@ vi.mock("../desktop/runtime", async load => ({
   },
 }));
 
-vi.mock("../workspace/openWorkspaceFolder", () => ({
+vi.mock("../workspace/open-workspace-folder", () => ({
   activateEmptyWorkspace: vi.fn(),
   activateWorkspaceFolder: vi.fn(async () => null),
   openWorkspaceFolder: vi.fn(async () => null),
@@ -1841,7 +1841,7 @@ describe("useDesktopEvents open actions", () => {
     const {
       hasDotUnreadForConversation,
       resetDotUnreadForTests,
-    } = await import("../chat/completionNotifications");
+    } = await import("../chat/completion-notifications");
     const { openAutomations, useAutomationsPageState } = await import("../lib/automations-navigation");
     resetDotUnreadForTests();
     let emitDeepLink: ((payload: { id: string; target: Record<string, unknown> }) => void) | null = null;

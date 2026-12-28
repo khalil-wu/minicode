@@ -4,7 +4,7 @@ import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
 import { runtime } from "../desktop/runtime";
 import type { DiffLineComment } from "../stores/types";
-import { diffFilePathsEqual } from "../chat/diffReviewState";
+import { diffFilePathsEqual } from "../chat/diff-review-state";
 import { commentWorkspaceKey, diffCommentKey, diffCommentText, mergeDiffComments, type DiffComment, type DiffCommentDraft, type DiffCommentPosition } from "../lib/diff-comments";
 import {
   getDiffCommentScope, readDiffCommentState, subscribeDiffComments,

@@ -2,8 +2,8 @@ import { useEffect, useRef } from "react";
 import { useAppStore } from "../stores";
 import { desktop, desktopNotificationConversationVisible, isDesktop, onEmbeddedBrowserEvent, openManagedSettingsTarget, runtime, type BrowserAttachImagePayload, type DesktopHelpTraceState, type ManagedSettingsTarget, type RegionScreenshotSelectionPayload } from "../desktop/runtime";
 import { uploadComposerFiles } from "../composer/uploads";
-import { discardClosedBrowserPresentation, discardInactiveBrowserPresentation, focusBrowserAddressBar, openNewBrowserTab, openWebInBrowser, presentExistingBrowserPage, projectBrowserRequestEvent } from "../chat/openWebInBrowser";
-import { activateEmptyWorkspace, activateWorkspaceFolder, openWorkspaceFolder } from "../workspace/openWorkspaceFolder";
+import { discardClosedBrowserPresentation, discardInactiveBrowserPresentation, focusBrowserAddressBar, openNewBrowserTab, openWebInBrowser, presentExistingBrowserPage, projectBrowserRequestEvent } from "../chat/open-web-in-browser";
+import { activateEmptyWorkspace, activateWorkspaceFolder, openWorkspaceFolder } from "../workspace/open-workspace-folder";
 import { openSettings, publishConnectorOAuthCallback, publishMcpAppDeepLink, publishPluginDeepLink, publishSettingsDeepLink, publishThreadAccessDeepLink } from "../lib/settings-navigation";
 import { openFeedbackDiagnosticsModal, type FeedbackCategory } from "../lib/feedback-diagnostics-navigation";
 import { openMcpAppPanel, useMcpAppSurfaces } from "../chat/mcp-apps/app-surfaces";
@@ -24,12 +24,12 @@ import { pushToast } from "../overlays/ToastContainer";
 import { routeQueuedMessageHistory } from "../composer/queued-message-undo";
 import { getDesktopVoiceControlState, installDesktopVoiceControl, subscribeDesktopVoiceControlState } from "../desktop/voice-control";
 import { captureThreadActionOwner, COPY_SESSION_ID_EVENT, copyConversationSessionId, executeThreadAction, THREAD_ACTION_EVENTS, THREAD_ACTION_IDS } from "../lib/thread-actions";
-import { applyDesktopDotNotificationEvent, clearDotUnreadForConversation, type DesktopDotNotificationEvent } from "../chat/completionNotifications";
-import { latestConversationAttentionTarget } from "../chat/controlEvents";
+import { applyDesktopDotNotificationEvent, clearDotUnreadForConversation, type DesktopDotNotificationEvent } from "../chat/completion-notifications";
+import { latestConversationAttentionTarget } from "../chat/control-events";
 import { bindingMatchesTerminalClear, canNavigateSidebar, isEditableElementFocused, isEditorTextFocused, isModalTarget, isTextInputFocused, isTopLevelModalOpen, isVisibleTerminalFocused, recordingShortcut } from "../lib/shortcut-context";
 import { browserOwnerId, readBrowserWorkbench, saveBrowserWorkbenchLayout } from "../stores/browser-workbench";
-import { automaticReadHolds, setThreadReadState } from "../chat/threadReadState";
-import { hasNativeLocalThreadReadState, startNativeThreadReadState } from "../desktop/nativeThreadReadState";
+import { automaticReadHolds, setThreadReadState } from "../chat/thread-read-state";
+import { hasNativeLocalThreadReadState, startNativeThreadReadState } from "../desktop/native-thread-read-state";
 import { commandResultSucceeded } from "../protocol/ws-outbox";
 import { dispatchImagePreviewZoomCommand, imagePreviewIsOpen, subscribeImagePreviewContext, type ImagePreviewZoomCommand } from "../lib/image-preview-zoom";
 import { currentNewConversationOptions } from "../lib/new-conversation";
@@ -273,7 +273,7 @@ export const useDesktopEvents = () => {
       "undo-app-action": () => {
         const focused = document.activeElement;
         if (focused?.closest('.mc-editor-panel[data-workbench="code"] .monaco-editor')) {
-          void import("../panels/nativeCodeEditHistory").then(({ runNativeCodeEditHistory }) => runNativeCodeEditHistory("undo", focused));
+          void import("../panels/native-code-edit-history").then(({ runNativeCodeEditHistory }) => runNativeCodeEditHistory("undo", focused));
           return;
         }
         if (routeQueuedMessageHistory("undo") === "native") void window.__MINICODE_RUNTIME__!.desktop!.menu.execute("nativeTextUndo");
@@ -281,7 +281,7 @@ export const useDesktopEvents = () => {
       "redo-app-action": () => {
         const focused = document.activeElement;
         if (focused?.closest('.mc-editor-panel[data-workbench="code"] .monaco-editor')) {
-          void import("../panels/nativeCodeEditHistory").then(({ runNativeCodeEditHistory }) => runNativeCodeEditHistory("redo", focused));
+          void import("../panels/native-code-edit-history").then(({ runNativeCodeEditHistory }) => runNativeCodeEditHistory("redo", focused));
           return;
         }
         if (routeQueuedMessageHistory("redo") === "native") void window.__MINICODE_RUNTIME__!.desktop!.menu.execute("nativeTextRedo");

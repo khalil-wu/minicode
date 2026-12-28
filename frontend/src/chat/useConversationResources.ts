@@ -5,9 +5,9 @@ import { pushToast } from "../overlays/ToastContainer";
 import { useAppStore } from "../stores";
 import { conversationWorkspacePath } from "../stores/shared-helpers";
 import type { ChatMessage } from "../stores/types";
-import { chatContextInputsKey, collectConversationResourceProvenance } from "./conversationSources";
-import { loadCompleteConversationMessages } from "./conversationHistory";
-import { conversationSourcesPresentation } from "./conversationSourceDetails";
+import { chatContextInputsKey, collectConversationResourceProvenance } from "./conversation-sources";
+import { loadCompleteConversationMessages } from "./conversation-history";
+import { conversationSourcesPresentation } from "./conversation-source-details";
 
 /** Full history stays in this read projection; live message/tool owners win. */
 export function resourceMessagesWithHistory(history: ChatMessage[], live: ChatMessage[]): ChatMessage[] {

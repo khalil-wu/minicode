@@ -1,7 +1,7 @@
 import type { GitChangeFile, TurnDiffState } from "../stores/types";
 import { countUnifiedDiffLines, parseDiffGitHeader, parseUnifiedDiffLines, unifiedDiffFilePaths } from "./unified-diff";
-import type { ChatTurnState, DiffCellState } from "../chat/cells/cellTypes";
-import { diffFileChangeType } from "../chat/cells/diffCellLabels";
+import type { ChatTurnState, DiffCellState } from "../chat/cells/cell-types";
+import { diffFileChangeType } from "../chat/cells/diff-cell-labels";
 
 export interface TurnDiffSummary {
   files: GitChangeFile[];

@@ -51,15 +51,15 @@ vi.mock("../desktop/runtime", () => ({
   trustWorkspace: mocks.trustWorkspace,
 }));
 
-vi.mock("../workspace/openWorkspaceFolder", () => ({
+vi.mock("../workspace/open-workspace-folder", () => ({
   openWorkspaceFolder: vi.fn(),
 }));
 
 import { useAppStore } from "../stores";
 import { FileTree } from "./FileTree";
 import { CodeActivityBar } from "./CodeActivityBar";
-import { useCodeSidebarStore, type CodeSidebarView } from "./codeSidebarStore";
-import { readExpandedPaths, writeExpandedPaths } from "./fileTreeHelpers";
+import { useCodeSidebarStore, type CodeSidebarView } from "./code-sidebar-store";
+import { readExpandedPaths, writeExpandedPaths } from "./file-tree-helpers";
 
 const deferred = <T,>() => {
   let resolve!: (value: T) => void;
@@ -688,7 +688,7 @@ describe("FileTree directory request ownership", () => {
   });
 
   it("W8ED-02: mounts collapsible OUTLINE and TIMELINE ViewPanes at Explorer bottom and jumps to symbols", async () => {
-    const { publishWorkbenchEditorStatus } = await import("./workbenchStatusStore");
+    const { publishWorkbenchEditorStatus } = await import("./workbench-status-store");
     useAppStore.setState({
       appMode: "code",
       workingDirectory: "workspace-a",

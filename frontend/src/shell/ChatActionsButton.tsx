@@ -10,12 +10,12 @@ import { commandResultSucceeded, sendClientCommandAwaitResult } from "../protoco
 import { pushToast } from "../overlays/ToastContainer";
 import { copyText } from "../lib/clipboard";
 import { handoffConversationWorktree } from "../lib/handoff-worktree";
-import { canOpenThreadWindow, openThreadWindow } from "./threadWindowActions";
+import { canOpenThreadWindow, openThreadWindow } from "./thread-window-actions";
 import { useWorkspaceOpenMenu } from "./useWorkspaceOpenMenu";
 import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
 import { captureThreadActionOwner, copyConversationSessionId, executeThreadAction, type ThreadActionId, type ThreadActionOwner } from "../lib/thread-actions";
 import { loadThreadAutomations, openThreadAutomationEditor } from "../lib/automations-navigation";
-import { heartbeatRendererFactsForConversation, projectHeartbeatRendererEligibility } from "../chat/heartbeatRendererState";
+import { heartbeatRendererFactsForConversation, projectHeartbeatRendererEligibility } from "../chat/heartbeat-renderer-state";
 import type { ScheduledTaskEntry } from "../stores/types";
 import "./ShellMenus.css";
 
@@ -54,7 +54,7 @@ export function ChatActionsButton({ title, projectName }: { title?: string; proj
   const copyMarkdown = async (owner: MenuOwner) => {
     const captured = { ...owner };
     try {
-      const { loadConversationMarkdown } = await import("../chat/conversationMarkdown");
+      const { loadConversationMarkdown } = await import("../chat/conversation-markdown");
       const markdown = await loadConversationMarkdown(captured);
       if (markdown !== null) await copyText(markdown, tr("复制为 Markdown"));
     }

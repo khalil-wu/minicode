@@ -36,7 +36,7 @@ vi.hoisted(() => {
   });
 });
 
-vi.mock("./monacoTheme", () => ({ defineMiniCodeMonacoTheme() {}, miniCodeMonacoThemeName: () => "vs" }));
+vi.mock("./monaco-theme", () => ({ defineMiniCodeMonacoTheme() {}, miniCodeMonacoThemeName: () => "vs" }));
 vi.mock("../protocol/workspace", async (load) => ({
   ...await load<typeof import("../protocol/workspace")>(),
   readWorkspaceFile: fixture.read,
@@ -616,7 +616,7 @@ describe("EditorPanel indentation override and tab context menu enablement", () 
       matchEditorConfigGlob,
       parseEditorConfig,
       parseVsCodeSnippetsJsonc,
-    } = await import("./workspaceEditorConfig");
+    } = await import("./workspace-editor-config");
 
     // W5FE2-04: character classes, brace DoS cap, unset override, EOL/trim/final-newline application, JSONC trailing comma + comments
     expect(matchEditorConfigGlob("*.[ch]", "main.c")).toBe(true);

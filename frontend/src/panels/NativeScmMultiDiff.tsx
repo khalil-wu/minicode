@@ -21,20 +21,20 @@ import { readWorkspaceFile } from "../protocol/workspace";
 import { workspaceFileOwner } from "../protocol/workspace-owner";
 import { useAppStore } from "../stores";
 import type { EditorTab } from "../stores/types";
-import { nativeTextFileWorkingCopies, type NativeTextFileWorkingCopy } from "../stores/nativeTextFileWorkingCopies";
+import { nativeTextFileWorkingCopies, type NativeTextFileWorkingCopy } from "../stores/native-text-file-working-copies";
 import { useI18n } from "../i18n";
-import { configureMiniCodeMonacoWorkers, editorModelUri, loadMiniCodeLanguageServices } from "./monacoLanguageServices";
-import { guessEditorLanguage, loadEditorLanguages } from "./editorLanguages";
-import { defineMiniCodeMonacoTheme, miniCodeMonacoThemeName } from "./monacoTheme";
-import { NativeMultiDiffWithFileList, createNativeMultiDiffResourceLabel, nativeMultiDiffStorage } from "./nativeMultiDiffFileList";
+import { configureMiniCodeMonacoWorkers, editorModelUri, loadMiniCodeLanguageServices } from "./monaco-language-services";
+import { guessEditorLanguage, loadEditorLanguages } from "./editor-languages";
+import { defineMiniCodeMonacoTheme, miniCodeMonacoThemeName } from "./monaco-theme";
+import { NativeMultiDiffWithFileList, createNativeMultiDiffResourceLabel, nativeMultiDiffStorage } from "./native-multi-diff-file-list";
 import { bindNativeMultiDiffController, registerNativeMultiDiffActions, nativeMultiDiffEditorServiceId, type NativeMultiDiffController } from "./NativeGitMultiDiffTitle";
-import { NativeMultiDiffViewModel, NativeDocumentDiffItemViewModel, type NativeDiffDocument } from "./nativeMultiDiffViewModel";
-import { nativeMultiDiffInstantiation, nativeMultiDiffVariantConfiguration } from "./nativeMultiDiffInstantiation";
-import { observeNativeMultiDiffConfiguration } from "./nativeMultiDiffConfiguration";
-import { createNativeMultiDiffSplitRatio } from "./nativeMultiDiffSplitRatio";
-import { NativeConfiguredMultiDiffWidget } from "./nativeConfiguredMultiDiffWidget";
+import { NativeMultiDiffViewModel, NativeDocumentDiffItemViewModel, type NativeDiffDocument } from "./native-multi-diff-view-model";
+import { nativeMultiDiffInstantiation, nativeMultiDiffVariantConfiguration } from "./native-multi-diff-instantiation";
+import { observeNativeMultiDiffConfiguration } from "./native-multi-diff-configuration";
+import { createNativeMultiDiffSplitRatio } from "./native-multi-diff-split-ratio";
+import { NativeConfiguredMultiDiffWidget } from "./native-configured-multi-diff-widget";
 import { bindNativeScmWorkingCopies, isNativeScmInputCurrent, nativeScmComparisonUrl, nativeScmResourceUris,
-  nativeScmWorkingCopies, openNativeScmResource, readNativeScmResources, type NativeScmMultiDiffInput, type NativeScmResource } from "./nativeScmMultiDiffInput";
+  nativeScmWorkingCopies, openNativeScmResource, readNativeScmResources, type NativeScmMultiDiffInput, type NativeScmResource } from "./native-scm-multi-diff-input";
 import "./NativeGitMultiDiff.css";
 
 type Disposable = { dispose(): void };
@@ -43,7 +43,7 @@ type ResourceEntry = { resource: NativeScmResource; item: NativeDocumentDiffItem
 // Git models, like TextModelResolverService references, are shared by URI.
 const gitReferences = new Map<string, { model: Monaco.editor.ITextModel; count: number }>();
 
-export function NativeScmMultiDiff({ input, beforeMount }: { input: NativeScmMultiDiffInput; beforeMount?: (monaco: typeof import("./monacoRuntime")) => void }) {
+export function NativeScmMultiDiff({ input, beforeMount }: { input: NativeScmMultiDiffInput; beforeMount?: (monaco: typeof import("./monaco-runtime")) => void }) {
   const host = useRef<HTMLDivElement>(null);
   const beforeMountRef = useRef(beforeMount); beforeMountRef.current = beforeMount;
   const { t, locale } = useI18n();
@@ -79,7 +79,7 @@ export function NativeScmMultiDiff({ input, beforeMount }: { input: NativeScmMul
     };
     setError(""); configureMiniCodeMonacoWorkers();
     void (async () => {
-      const monaco = await import("./monacoRuntime");
+      const monaco = await import("./monaco-runtime");
       await Promise.all([loadMiniCodeLanguageServices(), loadEditorLanguages()]);
       if (!current() || !host.current) return;
       beforeMountRef.current?.(monaco);
@@ -206,7 +206,7 @@ export function NativeScmMultiDiff({ input, beforeMount }: { input: NativeScmMul
   }, [input, locale]);
   useEffect(() => {
     let disposed = false;
-    void import("./monacoRuntime").then(async monaco => { await defineMiniCodeMonacoTheme(monaco, theme); if (!disposed) monaco.editor.setTheme(miniCodeMonacoThemeName(theme)); });
+    void import("./monaco-runtime").then(async monaco => { await defineMiniCodeMonacoTheme(monaco, theme); if (!disposed) monaco.editor.setTheme(miniCodeMonacoThemeName(theme)); });
     return () => { disposed = true; };
   }, [theme]);
   return <div className="mc-native-git-multidiff" role="region" aria-label={input.title}>{error ? <p role="alert">{error}</p> : <div ref={host} className="mc-native-git-multidiff-host" aria-label={t("更改")} />}</div>;

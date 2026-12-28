@@ -1,4 +1,4 @@
-import { mockWorkspaceEnvironment } from "./http-fixtures";
+import { mockWorkspaceEnvironment } from "./fixtures/http";
 import { test, expect, Page } from "@playwright/test";
 
 async function mockWebSocket(page: Page) {

@@ -5,7 +5,7 @@ import { pushToast } from "../overlays/ToastContainer";
 import { useAppStore } from "../stores";
 import { promptDraftKey } from "../stores/prompt-drafts";
 import type { AgentMode, ChatMessage, UserInputQuestionDraft } from "../stores/types";
-import { sendChatMessage } from "./sendChatMessage";
+import { sendChatMessage } from "./send-chat-message";
 import { RequestInputPanel } from "./RequestInputPanel";
 
 export const PLAN_IMPLEMENTATION_PREFIX = "PLEASE IMPLEMENT THIS PLAN:";

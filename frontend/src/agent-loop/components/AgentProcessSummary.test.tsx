@@ -4,8 +4,8 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentProcessSummary } from "./AgentProcessSummary";
 import { projectChatTurnToAgentLoop } from "../projection/project-turn";
-import { projectMessagesToTurns } from "../../chat/chatSurfaceState";
-import { clearLocallyInterruptedTurnsForTests, markTurnLocallyInterrupted } from "../../chat/localInterruptedTurns";
+import { projectMessagesToTurns } from "../../chat/chat-surface-state";
+import { clearLocallyInterruptedTurnsForTests, markTurnLocallyInterrupted } from "../../chat/local-interrupted-turns";
 import type { ChatMessage } from "../../stores/types";
 import { LanguageProvider } from "../../i18n";
 

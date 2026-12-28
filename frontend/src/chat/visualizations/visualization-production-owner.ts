@@ -1,7 +1,7 @@
 import { getWebSocket } from "../../hooks/useWebSocket";
 import { runtime } from "../../desktop/runtime";
 import { useAppStore } from "../../stores";
-import { sendChatMessage } from "../sendChatMessage";
+import { sendChatMessage } from "../send-chat-message";
 import { createVisualizationOwnedSenders } from "./visualization-owned-sender";
 import type { VisualizationReadOwner } from "./visualization-service";
 import type { NativeVisualizationThreadStatusBinding } from "./VisualizationThreadFrames";

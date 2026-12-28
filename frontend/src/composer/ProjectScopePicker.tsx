@@ -4,16 +4,16 @@ import { WorkLocationMenu } from "./WorkLocationMenu";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Check, Folder, FolderPlus, GitBranch, Laptop, LoaderCircle, Search, X } from "../lib/icons";
-import { openWorkspaceGitView } from "../shell/codeSidebarStore";
+import { openWorkspaceGitView } from "../shell/code-sidebar-store";
 import { Tip } from "../components/Tooltip";
 import { useAppStore } from "../stores";
-import * as workspaceFolder from "../workspace/openWorkspaceFolder";
+import * as workspaceFolder from "../workspace/open-workspace-folder";
 import { projectExecutionRoot, projectOwnsWorkspace, selectedWorkspaceProject, projectWorkspaceRoots } from "../lib/project-registry";
 import { canonicalWorkspacePath, workspaceDisplayName } from "../lib/workspace-display";
 import { workspaceRootsEqual } from "../lib/workspace-path";
 import { isDesktop } from "../desktop/runtime";
-import { usePanelVisible } from "../shell/panelVisibility";
-import { useCodeSourceThemeStyle } from "../shell/codeSourceTheme";
+import { usePanelVisible } from "../shell/panel-visibility";
+import { useCodeSourceThemeStyle } from "../shell/code-source-theme";
 import { handoffConversationWorktree } from "../lib/handoff-worktree";
 import { commandResultSucceeded, LONG_COMMAND_RESULT_TIMEOUT_MS, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { toBackendPermissionMode } from "../protocol/permissions";
@@ -27,7 +27,7 @@ import {
   readSelectedIncludeUncommitted,
   recordMaterializedConversationMemoryState,
   writeSelectedIncludeUncommitted,
-} from "./composerDraftOptionsState";
+} from "./composer-draft-options-state";
 
 const projectName = (root: string) => workspaceDisplayName(canonicalWorkspacePath(root));
 type ProjectMenuPosition = { left: number; top: number; minWidth: number; maxWidth: number; maxHeight: number; side: "top" | "bottom" };

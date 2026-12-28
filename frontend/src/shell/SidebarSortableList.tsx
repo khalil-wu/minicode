@@ -3,7 +3,7 @@ import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import { DndContext, PointerSensor, closestCenter, useSensor, useSensors, type DraggableAttributes, type DragEndEvent, type DragOverEvent } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { useSidebarThreadDrag } from "./sidebarThreadDrag";
+import { useSidebarThreadDrag } from "./sidebar-thread-drag";
 import { SidebarDragOverlay } from "./SidebarDragOverlay";
 import "./PinnedConversationList.css";
 

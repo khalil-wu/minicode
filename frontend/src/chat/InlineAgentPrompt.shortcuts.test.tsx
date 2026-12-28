@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { InlineAgentPrompt } from "./InlineAgentPrompt";
 import { SideChatPanel } from "../panels/SideChatPanel";
 import { useAppStore } from "../stores";
-import { handleControlEvent } from "./controlEvents";
+import { handleControlEvent } from "./control-events";
 import { normalizeInboundServerEvent } from "../protocol/server-event-validation";
 import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts";
 

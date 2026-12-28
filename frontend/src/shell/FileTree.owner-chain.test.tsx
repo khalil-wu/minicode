@@ -22,7 +22,7 @@ vi.mock("../protocol/workspace", () => ({
 }));
 vi.mock("../overlays/DialogService", () => ({ showPrompt: mocks.showPrompt, showAlert: mocks.showAlert }));
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: mocks.pushToast }));
-vi.mock("../workspace/openWorkspaceFolder", () => ({ openWorkspaceFolder: vi.fn() }));
+vi.mock("../workspace/open-workspace-folder", () => ({ openWorkspaceFolder: vi.fn() }));
 vi.mock("../lib/file-icons", () => ({
   fileGlyphColor: () => "gray", fileGlyphKind: () => "file", fileIcon: () => null, folderIcon: () => null,
 }));
@@ -30,7 +30,7 @@ vi.mock("../lib/file-icons", () => ({
 import { useAppStore } from "../stores";
 import { FileTree } from "./FileTree";
 import { SearchResultRow } from "./FileTreeSearchResult";
-import { expandedStorageKey, normalizeChangePath, parentTreePath, readExpandedPaths } from "./fileTreeHelpers";
+import { expandedStorageKey, normalizeChangePath, parentTreePath, readExpandedPaths } from "./file-tree-helpers";
 
 const deferred = <T,>() => {
   let resolve!: (value: T) => void;

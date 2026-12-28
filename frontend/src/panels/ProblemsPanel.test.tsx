@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ProblemsPanel } from './ProblemsPanel'
-import type { WorkspaceProblem } from './workspaceProblems'
+import type { WorkspaceProblem } from './workspace-problems'
 
 afterEach(cleanup)
 const problem = (patch: Partial<WorkspaceProblem> = {}): WorkspaceProblem => ({ id: 'error', path: '/project/a.ts', uri: 'file:///project/a.ts', severity: 'error', source: 'TypeScript', message: 'Real compiler error', code: 2322, range: { startLineNumber: 2, startColumn: 8, endLineNumber: 2, endColumn: 13 }, modelVersion: 1, workerDiagnostic: true, start: 20, length: 5, ...patch })

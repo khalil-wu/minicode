@@ -379,7 +379,7 @@ it("W11SET-10 + W10FW9A-02: renders lazy FeedbackDiagnosticsModal via navigation
 });
 
 it("W11DESK-10 + W10FW9A-07: deduplicates focus-tab/focus-tab-N, aligns 1..9 overview order with focusTab, uses honest PR/gitChanges/automations", async () => {
-  const { closeWorkspaceTabsOverview, listFocusableWorkspaceTabs } = await import("./desktop/workspaceTabsBridge");
+  const { closeWorkspaceTabsOverview, listFocusableWorkspaceTabs } = await import("./desktop/workspace-tabs-bridge");
   const { closeAutomations, getAutomationsPageState } = await import("./lib/automations-navigation");
   closeWorkspaceTabsOverview();
   closeAutomations();
@@ -468,7 +468,7 @@ it("W11DESK-10 + W10FW9A-07: deduplicates focus-tab/focus-tab-N, aligns 1..9 ove
 
 it("W10APP-01: attaches desktop appTools renderer relay, validates args, guards unknown tools and re-entrancy", async () => {
   const { closeArtifactEditor, getArtifactEditorRoute } = await import("./lib/artifact-editor-navigation");
-  const { dispatchAppToolRelayRequest } = await import("./desktop/appToolsRelay");
+  const { dispatchAppToolRelayRequest } = await import("./desktop/app-tools-relay");
   closeArtifactEditor();
 
   const requestSwitch = vi.fn();

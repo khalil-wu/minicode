@@ -10,7 +10,7 @@ import { fetchVoiceService, listDictationRecordings, saveDictationRecording, tra
 import { ProviderTab } from "../overlays/ProviderTab";
 import { fetchWithTimeout } from "./api";
 import type { DesktopPreferences } from "../desktop/runtime";
-import type { LLMSettingsPayload } from "../overlays/settingsShared";
+import type { LLMSettingsPayload } from "../overlays/settings-shared";
 
 const remoteBase = "http://remote-owner.invalid:19100";
 let localRuntime = { apiBaseUrl: "http://127.0.0.1:19200", runtimeToken: "fixture-local-token", revision: 1 };

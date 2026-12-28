@@ -7,8 +7,8 @@ import type { MessageAttachmentRef } from "../../stores/types";
 import { conversationWorkspacePath } from "../../stores/shared-helpers";
 import { emptyConversationWorkbenchState } from "../../stores/ui-slice";
 import { uploadComposerFiles, type CapturedComposerOwner } from "../../composer/uploads";
-import { sendChatMessage } from "../../chat/sendChatMessage";
-import { openLocalFilePreview, openArtifactPreview, openWorkspaceFilePreview } from "../../chat/openAttachmentPreview";
+import { sendChatMessage } from "../../chat/send-chat-message";
+import { openLocalFilePreview, openArtifactPreview, openWorkspaceFilePreview } from "../../chat/open-attachment-preview";
 import type { ImagePreviewItem } from "./image-preview-state";
 
 export interface ImageCommentEntry {

@@ -30,11 +30,11 @@ import { Composer } from "./Composer";
 import { EditorView } from "prosemirror-view";
 import { TextSelection } from "prosemirror-state";
 import { documentPosition } from "./rich-composer-document";
-import { __clearMentionFileCacheForTests } from "./mentionCache";
+import { __clearMentionFileCacheForTests } from "./mention-cache";
 import { composerSuggestionMatcher, rankComposerSuggestions } from "./composer-suggestion-match";
 import { LanguageProvider } from "../i18n";
-import { CodeSourceThemeContext } from "../shell/codeSourceTheme";
-import { PanelVisibilityContext } from "../shell/panelVisibility";
+import { CodeSourceThemeContext } from "../shell/code-source-theme";
+import { PanelVisibilityContext } from "../shell/panel-visibility";
 const remote = vi.hoisted(() => ({ pick: vi.fn(), upload: vi.fn(), list: vi.fn(), desktop: false, nativePick: vi.fn(), addPicked: vi.fn(),
   actualEditor: false, tree: vi.fn(), search: vi.fn(), audioUpload: vi.fn() }));
 

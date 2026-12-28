@@ -22,7 +22,7 @@ import type { SidebarSection } from "../protocol/thread-metadata";
 import { useI18n } from "../i18n";
 import { moveSidebarBefore, type SidebarDragBinding } from "./SidebarSortableList";
 import { useProcessDisclosure } from "../agent-loop/components/useProcessDisclosure";
-import { useSidebarThreadDrag } from "./sidebarThreadDrag";
+import { useSidebarThreadDrag } from "./sidebar-thread-drag";
 import { SidebarDragOverlay } from "./SidebarDragOverlay";
 import "./PinnedConversationList.css";
 import "./SidebarSectionMenu.css";

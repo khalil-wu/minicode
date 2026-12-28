@@ -6,7 +6,7 @@ import { useAppStore } from "../stores";
 import type { SettingsSkill } from "./SkillDetailsDialog";
 import { captureExtensionSettingsOwner, publishExtensionSettingsChange } from "../lib/extension-settings-events";
 import * as draftSelections from "../stores/conversation-drafts";
-import { handleCommandCatalogEvent } from "../chat/commandCatalogEvents";
+import { handleCommandCatalogEvent } from "../chat/command-catalog-events";
 import type { ClientCommand } from "../protocol/events";
 import { SkillsTab } from "./SkillsTab";
 

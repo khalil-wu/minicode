@@ -5,7 +5,7 @@ import { registerWebSocketSender, resetPendingCommandResultsForTests, resolveCli
 import { compareWriteWorkspaceFile, readWorkspaceFile } from "../protocol/workspace";
 import { useAppStore } from "../stores";
 import { openPreviewLaunchConfiguration, openPreviewServiceManager, restartPreviewService } from "./preview-server-actions";
-import { __resetOpenWebInBrowserForTests, subscribeBrowserRequests } from "../chat/openWebInBrowser";
+import { __resetOpenWebInBrowserForTests, subscribeBrowserRequests } from "../chat/open-web-in-browser";
 
 vi.hoisted(() => Object.defineProperty(globalThis, "matchMedia", { configurable: true, value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) }));
 vi.mock("../protocol/api", async (load) => ({ ...await load<typeof import("../protocol/api")>(), apiBase: () => "http://test.local", authHeaders: () => ({}), fetchWithTimeout: (input: RequestInfo | URL, init?: RequestInit) => fetch(input, init) }));

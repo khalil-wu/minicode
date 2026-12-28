@@ -20,19 +20,19 @@ import { IKeybindingService } from "monaco-editor/platform/keybinding/common/key
 import { autorun } from "monaco-editor/base/common/observableInternal/reactions/autorun.js";
 import { IConfigurationService } from "monaco-editor/platform/configuration/common/configuration.js";
 import type { MultiDiffEditorWidget } from "monaco-editor/editor/browser/widget/multiDiffEditor/multiDiffEditorWidget.js";
-import { nativeMultiDiffStorage, nativeMultiDiffStorageKeys, type NativeMultiDiffWithFileList } from "./nativeMultiDiffFileList";
-import type { NativeMultiDiffViewModel } from "./nativeMultiDiffViewModel";
+import { nativeMultiDiffStorage, nativeMultiDiffStorageKeys, type NativeMultiDiffWithFileList } from "./native-multi-diff-file-list";
+import type { NativeMultiDiffViewModel } from "./native-multi-diff-view-model";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
 import { openSettings } from "../lib/settings-navigation";
 import { nativeCodeEditorsQuickAccess } from "./NativeCodeQuickInput";
-import { nativeCodeEditorGroupsServiceId, nativeCodePreferencesServiceId, nativeEditorCommandContext, type NativeCodeEditorGroupsService } from "./nativeCodeEditorGroupsService";
+import { nativeCodeEditorGroupsServiceId, nativeCodePreferencesServiceId, nativeEditorCommandContext, type NativeCodeEditorGroupsService } from "./native-code-editor-groups-service";
 import type * as Monaco from "monaco-editor";
-import { bindNativeWorkbenchHoverDelegateFactory } from "./nativeMultiDiffInstantiation";
-import { nativeMultiDiffEditorServiceId, bindNativeMultiDiffEditorPane } from "./nativeMultiDiffEditorService";
-import { observeNativeMultiDiffConfiguration, nativeMultiDiffConfigurationService, nativeMultiDiffConfigurationKeys, setNativeMultiDiffViewMode } from "./nativeMultiDiffConfiguration";
+import { bindNativeWorkbenchHoverDelegateFactory } from "./native-multi-diff-instantiation";
+import { nativeMultiDiffEditorServiceId, bindNativeMultiDiffEditorPane } from "./native-multi-diff-editor-service";
+import { observeNativeMultiDiffConfiguration, nativeMultiDiffConfigurationService, nativeMultiDiffConfigurationKeys, setNativeMultiDiffViewMode } from "./native-multi-diff-configuration";
 
-export { nativeMultiDiffEditorServiceId } from "./nativeMultiDiffEditorService";
+export { nativeMultiDiffEditorServiceId } from "./native-multi-diff-editor-service";
 const IEditorService = nativeMultiDiffEditorServiceId, IStorageService = createDecorator("storageService");
 class NativeMultiDiffContextMenuService extends ContextMenuService {
   override showContextMenu(delegate: Parameters<ContextMenuService["showContextMenu"]>[0]) {
@@ -189,7 +189,7 @@ export function NativeGitMultiDiffTitle({ comparison, onSplit, editorGroups }: {
         collapsed.set(Boolean(items && items.items.read(reader).length && items.items.read(reader).every((item: any) => item.collapsed.read(reader))));
       }));
     };
-    void import("./monacoRuntime").then(() => { if (cancelled) return; registerNativeMultiDiffActions(locale); listener = changed.event(value => { if (value === comparison) mount(); }); mount(); });
+    void import("./monaco-runtime").then(() => { if (cancelled) return; registerNativeMultiDiffActions(locale); listener = changed.event(value => { if (value === comparison) mount(); }); mount(); });
     return () => { cancelled = true; listener?.dispose(); installed.forEach(disposable => disposable.dispose()); };
   }, [comparison, locale, editorGroups]);
   return <div ref={element} className="monaco-component mc-native-multidiff-title-actions" />;

@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import { __resetOpenWebInBrowserForTests, createManualBrowserTabId, openWebInBrowser, isPreviewableHttpUrl, isBackgroundBrowserPage,
-  projectBrowserRequestEvent, subscribeBrowserRequests, transferDraftBrowserRequests } from "./openWebInBrowser";
+  projectBrowserRequestEvent, subscribeBrowserRequests, transferDraftBrowserRequests } from "./open-web-in-browser";
 import { readBrowserWorkbench, writeBrowserWorkbench } from "../stores/browser-workbench";
 import type { EmbeddedBrowserState } from "../desktop/runtime";
 

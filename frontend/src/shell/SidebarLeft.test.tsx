@@ -31,7 +31,7 @@ import { HeaderBar } from "./HeaderBar";
 import { LanguageProvider } from "../i18n";
 import { useAppStore, waitEditorDraftRecovery } from "../stores";
 import { sendClientCommand, sendClientCommandAwaitResult, sendConversationDeleteCommand } from "../protocol/ws-outbox";
-import { openWorkspaceFolder } from "../workspace/openWorkspaceFolder";
+import { openWorkspaceFolder } from "../workspace/open-workspace-folder";
 import type { ChatMessage } from "../stores/types";
 import { LEFT_SIDEBAR_MIN_WIDTH, LEFT_SIDEBAR_DEFAULT_WIDTH } from "../stores/shared-helpers";
 import { closeAutomations, getAutomationsPageState, setAutomationsUnreadCount } from "../lib/automations-navigation";
@@ -80,7 +80,7 @@ vi.mock("../desktop/runtime", () => ({
   revealPath: vi.fn(),
 }));
 
-vi.mock("../workspace/openWorkspaceFolder", () => ({
+vi.mock("../workspace/open-workspace-folder", () => ({
   openWorkspaceFolder: vi.fn(),
 }));
 

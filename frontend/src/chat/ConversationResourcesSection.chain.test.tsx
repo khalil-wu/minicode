@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { useAppStore } from "../stores";
-import type { ConversationResourceItem } from "./conversationSources";
+import type { ConversationResourceItem } from "./conversation-sources";
 import { ConversationResourcesSection } from "./ConversationResourcesSection";
 
 const outputs = (count: number, conversationId = "owner"): ConversationResourceItem[] => Array.from({ length: count }, (_, index) => ({

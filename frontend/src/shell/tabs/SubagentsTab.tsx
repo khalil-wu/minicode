@@ -4,17 +4,17 @@ import { useI18n, type Locale, type Translate, type TranslationKey } from "../..
 import { PromptSourceIcon } from "../../lib/prompt-source-icons";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isImeComposingEvent } from "../../hooks/useFocusTrap";
-import { projectMessagesToTurns } from "../../chat/chatSurfaceState";
+import { projectMessagesToTurns } from "../../chat/chat-surface-state";
 import { ChatTurn } from "../../chat/components/ChatTurn";
 import { ChatSearch, type ChatSearchHandle } from "../../chat/ChatSearch";
 import { TranscriptSearchContext } from "../../chat/TranscriptSearchContext";
 import { Search } from "../../lib/icons";
-import type { ChatTurnState } from "../../chat/cells/cellTypes";
+import type { ChatTurnState } from "../../chat/cells/cell-types";
 import { projectChatTurnToAgentLoop } from "../../agent-loop/projection/project-turn";
 import {
   hydrateMessages,
   type BackendTranscriptMessage,
-} from "../../chat/transcriptHydration";
+} from "../../chat/transcript-hydration";
 import { AgentAvatar } from "../../components/AgentAvatar";
 import { subagentModelPatch } from "../../lib/subagent-model";
 import { formatModelLabel } from "../../lib/model-label";

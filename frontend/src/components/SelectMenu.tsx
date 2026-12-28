@@ -5,7 +5,7 @@ import { Check, ChevronDown, Search } from "../lib/icons";
 import { MenuControlSourceIcon } from "../lib/menu-control-source-icons";
 import { synchronizeVisibleSpin } from "./loading-animation";
 import { GoalLoadingIcon } from "../composer/goal-source-icons";
-import { usePanelVisible } from "../shell/panelVisibility";
+import { usePanelVisible } from "../shell/panel-visibility";
 import { useI18n } from "../i18n";
 import "./select-menu.css";
 

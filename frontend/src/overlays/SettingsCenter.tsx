@@ -22,18 +22,18 @@ import "./SettingsCenter.css";
 import {
   RemoteHostMismatchCard,
   type Tab,
-} from "./settingsShared";
+} from "./settings-shared";
 import { GeneralTab as GeneralTabComponent } from "./GeneralTab";
 import { FeatureFlagsTab as FeatureFlagsTabComponent } from "./FeatureFlagsTab";
 import { PluginsTab as PluginsTabComponent, PluginSettingsToolbar } from "./PluginsTab";
 import { useSettingsServiceTiers } from "./useSettingsServiceTiers";
-import { SPEED_SETTING, PET_SETTINGS, AVAILABLE_REASONING_SETTING_ID, EXTERNAL_BROWSER_SHORTCUT_SETTING, SETTINGS_OPTIONS, STORAGE_SETTINGS, isPersonalizationMemorySearchSettingAvailable, rankSettingsSearchResults, settingsPanelTab, translateSettingsOptionDescription, translateSettingsOptionKeywords, translateSettingsOptionTitle } from "./settingsSearch";
+import { SPEED_SETTING, PET_SETTINGS, AVAILABLE_REASONING_SETTING_ID, EXTERNAL_BROWSER_SHORTCUT_SETTING, SETTINGS_OPTIONS, STORAGE_SETTINGS, isPersonalizationMemorySearchSettingAvailable, rankSettingsSearchResults, settingsPanelTab, translateSettingsOptionDescription, translateSettingsOptionKeywords, translateSettingsOptionTitle } from "./settings-search";
 import { orderReasoningEfforts } from "../lib/reasoning-effort-label";
 import { SETTINGS_SHORTCUT_DEFINITIONS, shortcutSettingsCopy } from "../lib/shortcut-sections";
 import { NUMBER_SHORTCUT_GROUPS, numberGroupSettingId } from "../lib/shortcut-navigation";
 import { formatShortcut, isCodeShortcut, isDesktopOnlyShortcut } from "../lib/keyboard-shortcuts";
 import { ImportSettingsTab as ImportSettingsTabComponent } from "./ImportSettingsTab";
-import { createPetChat } from "../pets/createPetChat";
+import { createPetChat } from "../pets/create-pet-chat";
 import { SourcePetIcon } from "../pets/SourcePetIcon";
 import { usePluginsFeature } from "../hooks/usePluginsFeature";
 import { useComputerUseSettings } from "../hooks/useComputerUseSettings";
@@ -46,7 +46,7 @@ import { useSettingsHost } from "../hooks/useSettingsHost";
 import { currentSettingsHost } from "../protocol/settings-host";
 import { SelectMenu } from "../components/SelectMenu";
 import { SettingsHostIcon } from "./SettingsHostIcon";
-import { AppearanceWindowCapabilitiesProvider, useAppearanceTranslucency } from "./appearanceWindowCapabilities";
+import { AppearanceWindowCapabilitiesProvider, useAppearanceTranslucency } from "./appearance-window-capabilities";
 
 const OpenSourceLicenses = lazy(() => import("./OpenSourceLicenses").then(m => ({ default: memo(m.OpenSourceLicenses) })));
 const NotificationsTab = lazy(() => import("./NotificationsTab").then(m => ({ default: memo(m.NotificationsTab) })));

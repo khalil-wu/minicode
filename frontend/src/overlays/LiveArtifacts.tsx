@@ -6,12 +6,12 @@ import { useAppStore } from "../stores";
 import { SelectMenu } from "../components/SelectMenu";
 import type { ArtifactPreview, ChatMessage } from "../stores/types";
 import type { ToolCallRecord } from "../lib/tool-call-reducer";
-import { openArtifactPreview } from "../chat/openAttachmentPreview";
+import { openArtifactPreview } from "../chat/open-attachment-preview";
 import { getWebSocket } from "../hooks/useWebSocket";
 import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
 import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { getToolCallsFromMessage } from "../lib/content-blocks";
-import { revealConversationMessage } from "../chat/revealConversationMessage";
+import { revealConversationMessage } from "../chat/reveal-conversation-message";
 import { fetchConversationResources, type ConversationResource, type ConversationResourcePage } from "../protocol/conversation-resources";
 import {
   artifactMediaTypeForProjection,

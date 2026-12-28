@@ -4,11 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import { ConversationResourceRow } from "./ConversationResourceRow";
 import { ConversationResourcesSection } from "./ConversationResourcesSection";
-import { collectConversationResourceProvenance, type ConversationResourceItem } from "./conversationSources";
-import { __resetOpenWebInBrowserForTests, projectBrowserRequestEvent, subscribeBrowserRequests } from "./openWebInBrowser";
+import { collectConversationResourceProvenance, type ConversationResourceItem } from "./conversation-sources";
+import { __resetOpenWebInBrowserForTests, projectBrowserRequestEvent, subscribeBrowserRequests } from "./open-web-in-browser";
 import { readBrowserWorkbench } from "../stores/browser-workbench";
 import { useMcpAppSurfaces } from "./mcp-apps/app-surfaces";
-import * as preview from "./openAttachmentPreview";
+import * as preview from "./open-attachment-preview";
 import * as toastModule from "../overlays/ToastContainer";
 
 beforeEach(() => {

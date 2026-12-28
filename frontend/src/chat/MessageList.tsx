@@ -16,29 +16,29 @@ import {
   createRecentTurnProjectionCache,
   projectMessagesToTurns,
   projectRecentMessagesToTurns,
-} from "./chatSurfaceState";
+} from "./chat-surface-state";
 import { LoaderCircle } from "../lib/icons";
 import { SafeBoundary } from "../shell/ChunkErrorBoundary";
 import {
   clearHistoryPaginationError,
   loadEarlierConversationMessages,
   useHistoryPaginationError,
-} from "./historyPagination";
-import { hasVisibleActiveConversation } from "./activeConversation";
+} from "./history-pagination";
+import { hasVisibleActiveConversation } from "./active-conversation";
 import { applyAuthoritativeTurnDiff } from "../lib/turn-diff";
-import type { ChatTurnState } from "./cells/cellTypes";
-import { clearRevealMessageLocator, loadRevealMessage, resolveRevealedMessage } from "./revealConversationMessage";
+import type { ChatTurnState } from "./cells/cell-types";
+import { clearRevealMessageLocator, loadRevealMessage, resolveRevealedMessage } from "./reveal-conversation-message";
 import { useReplyViewport } from "./useReplyViewport";
-import { conversationReadingState } from "./transcriptReadingState";
+import { conversationReadingState } from "./transcript-reading-state";
 import { ProjectScopePicker } from "../composer/ProjectScopePicker";
 import { selectPendingDraftUserMessage } from "../stores/conversation-drafts";
 import { useShallow } from "zustand/react/shallow";
-import { visibleRetainedComposerInputs } from "../composer/retainedComposerInputs";
+import { visibleRetainedComposerInputs } from "../composer/retained-composer-inputs";
 import { conversationWorkspacePath } from "../stores/shared-helpers";
 import { workspacePathWithin } from "../lib/workspace-path";
 import type { ChatMessage } from "../stores/types";
 import { createNavigationUserSelector, findNavigationMessage, threadNavigationItems, type ThreadNavigationItem } from "./thread-navigation";
-import { toggleThreadBookmark, useThreadBookmarkStore } from "./threadBookmarkStore";
+import { toggleThreadBookmark, useThreadBookmarkStore } from "./thread-bookmark-store";
 
 const EMPTY_MESSAGES: ChatMessage[] = [];
 const ChatTurn = lazy(() => import("./components/ChatTurn").then(module => ({ default: module.ChatTurn })));

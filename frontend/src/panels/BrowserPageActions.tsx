@@ -17,7 +17,7 @@ import {
   loadBookmarksBarVisibility,
   saveBookmarksBarVisibility,
   type BookmarksBarVisibility,
-} from "./browserBookmarks";
+} from "./browser-bookmarks";
 
 export type BrowserDeviceViewport = { width: number; height: number; mobile: boolean; presetId?: string };
 export const DEFAULT_DEVICE_VIEWPORT: BrowserDeviceViewport = { width: 390, height: 844, mobile: false, presetId: "responsive" };

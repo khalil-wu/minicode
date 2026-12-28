@@ -1,6 +1,6 @@
 import { fromMarkdown, markdownNodeText } from "./markdown";
 import { isProviderReasoningSummary } from "./provider-reasoning";
-import type { HistoryCellState } from "../chat/cells/cellTypes";
+import type { HistoryCellState } from "../chat/cells/cell-types";
 
 const COMMENT_START = "<!--";
 

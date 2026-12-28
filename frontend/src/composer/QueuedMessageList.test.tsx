@@ -31,7 +31,7 @@ import type { ChatMessage, DiffCommentContextRef } from "../stores/types";
 import { pushToast } from "../overlays/ToastContainer";
 import type { ClientCommand } from "../protocol/events";
 import { resetQueuedMessageHistoryForTests } from "./queued-message-undo";
-import { openAttachmentPreview, openLocalFilePreview } from "../chat/openAttachmentPreview";
+import { openAttachmentPreview, openLocalFilePreview } from "../chat/open-attachment-preview";
 import { openWebLinkFromClick } from "../lib/open-preferred-target";
 
 vi.mock("../protocol/ws-outbox", async load => {
@@ -43,7 +43,7 @@ vi.mock("../protocol/ws-outbox", async load => {
   }) };
 });
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn() }));
-vi.mock("../chat/openAttachmentPreview", () => ({ openAttachmentPreview: vi.fn(), openLocalFilePreview: vi.fn() }));
+vi.mock("../chat/open-attachment-preview", () => ({ openAttachmentPreview: vi.fn(), openLocalFilePreview: vi.fn() }));
 vi.mock("../lib/open-preferred-target", async load => ({
   ...await load<typeof import("../lib/open-preferred-target")>(),
   openWebLinkFromClick: vi.fn((_, event) => { event?.preventDefault?.(); return true; }),

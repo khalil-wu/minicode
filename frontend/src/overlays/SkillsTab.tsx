@@ -5,7 +5,7 @@ import { useSkillSettings } from "./useSkillSettings";
 import { InstalledSkillDetailsDialog } from "./InstalledSkillDetailsDialog";
 import { currentSettingsHost } from "../protocol/settings-host";
 import { useSettingsHost } from "../hooks/useSettingsHost";
-import { RemoteHostMismatchCard } from "./settingsShared";
+import { RemoteHostMismatchCard } from "./settings-shared";
 
 export function SkillsTab({ active = true, loadInventory = active, search = "", onSkillsChange }: {
   active?: boolean; loadInventory?: boolean; search?: string; onSkillsChange?: (count: number) => void;

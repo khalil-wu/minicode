@@ -1,7 +1,7 @@
 import type { AgentMode, AppMode, AppStore, ChatMessage, ComposerAttachment, ComposerQuote, ComposerSlice, ConversationDraftContext, SkillContextRef } from "./types";
 import { normalizeWorkspaceRoot } from "../lib/workspace-path";
 import { draftWindowOwnerId } from "./draft-window-owner";
-import { committed, result } from "./indexedDB";
+import { committed, result } from "./indexed-db";
 import type { RichComposerDocument } from "../composer/rich-composer-document";
 
 export interface ComposerDraft {

@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 import { beforeEach, expect, it, vi } from "vitest";
 import { sidebarWidthHost } from "../../tests/support/sidebar-width-host";
-import { projectBrowserRequestEvent } from "../chat/openWebInBrowser";
+import { projectBrowserRequestEvent } from "../chat/open-web-in-browser";
 import { readBrowserWorkbench, reconcilePersistedBrowserWorkbench, writeBrowserWorkbench } from "./browser-workbench";
 
 const native = vi.hoisted(() => ({ getPageRestoreResults: vi.fn() }));

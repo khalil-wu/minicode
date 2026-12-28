@@ -48,7 +48,7 @@ import {
   formatProviderError,
   inputStyle,
   statusStyle,
-} from "./settingsShared";
+} from "./settings-shared";
 import "./ProviderTab.css";
 
 const credentialEndpointIdentity = (value: string): string => {

@@ -3,7 +3,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ComposerTextarea } from "./ComposerTextarea";
-import { MAX_EDITABLE_PASTE_CHARS } from "./pastedText";
+import { MAX_EDITABLE_PASTE_CHARS } from "./pasted-text";
 import { useAppStore } from "../stores";
 import { useState } from "react";
 import { readFileSync } from "node:fs";

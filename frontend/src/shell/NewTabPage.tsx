@@ -10,7 +10,7 @@ import { isInlineImageResourceUrl, withPreviewCacheBust } from "../lib/artifact-
 import { ContextMenu } from "../components/ContextMenu";
 import { MoreHorizontal, ShortcutChecked, ShortcutUnchecked, Sliders } from "../lib/codex-source-icons";
 import { GripVertical } from "../lib/icons";
-import { threadMenuIcon } from "./sidebarComponents";
+import { threadMenuIcon } from "./sidebar-components";
 import { FileTreeIcon } from "../lib/file-tree-icons";
 import { NewTabSearch, type NewTabSearchFile } from "./NewTabSearch";
 import "./NewTabPage.css";

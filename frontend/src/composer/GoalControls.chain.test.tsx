@@ -14,7 +14,7 @@ import { clearGoalEditorCacheForTests, enterComposerGoalMode, prepareGoalEditor,
 import { translate } from "../i18n";
 import { emptyConversationWorkbenchState } from "../stores/ui-slice";
 import type { CommandResultEvent, ServerEvent } from "../protocol/events";
-import { handleSessionEvent } from "../chat/sessionEvents";
+import { handleSessionEvent } from "../chat/session-events";
 const goalStyles = readFileSync(resolve(process.cwd(), "src/composer/goal.css"), "utf8");
 
 const wsState = vi.hoisted(() => ({ current: null as { sessionId: string } | null }));
@@ -788,7 +788,7 @@ it("FE8-08: renders GoalPanel loadError with working Retry button and prompts be
   panelView.unmount();
 
   // Resumable goal confirmation when sending an ordinary user message via sendChatMessage.
-  const { sendChatMessage } = await import("../chat/sendChatMessage");
+  const { sendChatMessage } = await import("../chat/send-chat-message");
   const sendSpy = vi.fn(() => true);
   vi.mocked(showConfirm).mockResolvedValueOnce(false);
   await sendChatMessage({

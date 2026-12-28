@@ -4,11 +4,11 @@ import { CalendarClock, History, MessageSquareText, Play, Plus, RotateCcw, Squar
 import { useAppStore } from "../stores";
 import { commandResultSucceeded, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import type { ClientCommand } from "../protocol/events";
-import { Section, inputStyle, secondaryActionStyle } from "./settingsShared";
+import { Section, inputStyle, secondaryActionStyle } from "./settings-shared";
 import { pushToast } from "./ToastContainer";
 import { showConfirm } from "./DialogService";
 import { SelectMenu } from "../components/SelectMenu";
-import { reportCommandFailure } from "./commandFeedback";
+import { reportCommandFailure } from "./command-feedback";
 import { workspaceRootsEqual } from "../lib/workspace-path";
 import { openAutomations, removeThreadAutomationEditor, subscribeSchedulerChanges, useAutomationSettingsIntent, useThreadAutomationEditors, type ThreadAutomationEditor } from "../lib/automations-navigation";
 import type { ScheduledTaskEntry, ScheduledTaskRunEntry } from "../stores/types";

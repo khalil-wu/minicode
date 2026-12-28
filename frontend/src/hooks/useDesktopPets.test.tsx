@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import { useDesktopPets } from "./useDesktopPets";
 import { LS } from "../stores/shared-helpers";
-import * as petActivities from "../pets/petActivities";
+import * as petActivities from "../pets/pet-activities";
 
 const mocks = vi.hoisted(() => ({
   publish: vi.fn(), update: vi.fn(async () => {}), toast: vi.fn(),

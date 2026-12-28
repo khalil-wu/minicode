@@ -1,21 +1,21 @@
 import { useI18n } from "../../i18n";
 import { Clock3, Folder, ShieldAlert, X } from "../../lib/icons";
 import { useCallback, useContext, useMemo, useRef, useState } from "react";
-import type { UserMessageCellState } from "./cellTypes";
+import type { UserMessageCellState } from "./cell-types";
 import {
   commandResultSucceeded,
   sendClientCommandAwaitResult,
 } from "../../protocol/ws-outbox";
 import { useAppStore } from "../../stores";
 import { getWebSocket } from "../../hooks/useWebSocket";
-import { openAttachmentPreview, openLocalFilePreview } from "../openAttachmentPreview";
+import { openAttachmentPreview, openLocalFilePreview } from "../open-attachment-preview";
 import { pushToast } from "../../overlays/ToastContainer";
 import { MessageQuote } from "../components/MessageQuote";
-import { contextReferenceLabel, openContextReference } from "../contextReferenceActions";
+import { contextReferenceLabel, openContextReference } from "../context-reference-actions";
 import "./cells.css";
 import { useTranscriptSearch } from "../TranscriptSearchContext";
 import { DiffCommentAttachments } from "../../composer/DiffCommentAttachments";
-import { restoreRetainedComposerInput } from "../../composer/retainedComposerInputs";
+import { restoreRetainedComposerInput } from "../../composer/retained-composer-inputs";
 import { composerReferenceTextParts, type InlineComposerReference } from "../../composer/composer-references";
 import { UserImageAttachments } from "../components/UserImageAttachments";
 import { userAttachmentFileIcon } from "../components/user-attachment-icons";
@@ -25,9 +25,9 @@ import { ReplyActionIcon } from "../../components/ReplyActionIcon";
 import { copyContent } from "../../lib/clipboard";
 import { normalizePromptClipboardText } from "../../lib/markdown-clipboard";
 import { openSettings } from "../../lib/settings-navigation";
-import { editableUserMessage, submitEditedUserMessage } from "../editUserMessage";
+import { editableUserMessage, submitEditedUserMessage } from "../edit-user-message";
 import { isPlanImplementationMessage } from "../PlanImplementationPrompt";
-import { TranscriptReadingContext, useTranscriptReadingPreference } from "../transcriptReadingState";
+import { TranscriptReadingContext, useTranscriptReadingPreference } from "../transcript-reading-state";
 import { UserMessageEditor, type UserMessageEditDraft } from "./UserMessageEditor";
 import { currentSettingsHost } from "../../protocol/settings-host";
 import { useUserMessageFormat } from "../useUserMessageFormat";

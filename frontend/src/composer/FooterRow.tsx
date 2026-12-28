@@ -53,7 +53,7 @@ function LazyComposerAddMenu(props: ComposerAddMenuProps) {
 const APPSHOT_CONSENT_KEY = "minicode:appshot-consent:v1";
 const NON_VISION_MODEL_RE = /^(?:deepseek-reasoner|o1-mini|o3-mini|codex-mini|gpt-3\.5)/i;
 
-import { applyServiceTierSetting, resolveModelServiceTiers, selectedServiceTier, serviceTierDisplayLabel, serviceTierIconKind, useServiceTier, type ServiceTierValue } from "./serviceTierState";
+import { applyServiceTierSetting, resolveModelServiceTiers, selectedServiceTier, serviceTierDisplayLabel, serviceTierIconKind, useServiceTier, type ServiceTierValue } from "./service-tier-state";
 import type { SendButtonState } from "../lib/send-state";
 import { useAppStore } from "../stores";
 import { RealtimeComposerActions } from "./RealtimeComposerActions";
@@ -80,7 +80,7 @@ import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { Target } from "../lib/icons";
 import { enterComposerGoalMode, updateThreadGoal } from "./goal-state";
 import { editConversationDraftOfficialAccount, isConversationDraftMaterializing } from "../stores/conversation-drafts";
-import { isConversationMessageAwaitingReceipt } from "../chat/sendChatMessage";
+import { isConversationMessageAwaitingReceipt } from "../chat/send-chat-message";
 import type { ComposerContextSuggestion, ComposerSuggestionSource } from "./RichComposerEditor";
 import type { InlineComposerReference } from "./composer-references";
 import "./goal.css";

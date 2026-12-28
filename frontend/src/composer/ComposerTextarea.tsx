@@ -2,16 +2,16 @@ import { useI18n } from "../i18n";
 import { X } from "../lib/icons";
 import { BrandIcon } from "../components/BrandIcon";
 import { useEffect, useLayoutEffect, useRef, type MutableRefObject } from "react";
-import { buildPastedTextFile, shouldAttachPastedText } from "./pastedText";
+import { buildPastedTextFile, shouldAttachPastedText } from "./pasted-text";
 import { useAppStore } from "../stores";
 import { composerSubmitShortcutOverride } from "../lib/shortcut-keymap";
 import { matchesShortcut } from "../lib/keyboard-shortcuts";
 import { isTopLevelModalOpen, recordingShortcut, shortcutBindingAllowedInContext } from "../lib/shortcut-context";
-import type { ComposerSelection } from "./inputSelection";
+import type { ComposerSelection } from "./input-selection";
 import { RichComposerEditor, type ComposerContextSuggestion, type ComposerInputHandle, type RichComposerInputHandle } from "./RichComposerEditor";
 import type { RichComposerDocument } from "./rich-composer-document";
 import type { ComposerReferenceInsertion, InlineComposerReference } from "./composer-references";
-import { usePanelVisible } from "../shell/panelVisibility";
+import { usePanelVisible } from "../shell/panel-visibility";
 import { notifyComposerPromptInputActivity, registerComposerPromptInput } from "./composer-prompt-input";
 
 interface Props {

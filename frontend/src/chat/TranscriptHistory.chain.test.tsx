@@ -4,9 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import type { ChatMessage, ContentBlock } from "../stores/types";
 import { MessageList } from "./MessageList";
-import { loadEarlierConversationMessages, loadEarlierToolItems, resetHistoryPaginationErrorsForTests } from "./historyPagination";
-import { handleSessionEvent } from "./sessionEvents";
-import { hydrateMessages } from "./transcriptHydration";
+import { loadEarlierConversationMessages, loadEarlierToolItems, resetHistoryPaginationErrorsForTests } from "./history-pagination";
+import { handleSessionEvent } from "./session-events";
+import { hydrateMessages } from "./transcript-hydration";
 import type { ServerEvent } from "../protocol/events";
 import type { StreamBuffer } from "../lib/stream-buffer";
 

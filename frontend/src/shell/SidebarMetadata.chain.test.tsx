@@ -7,7 +7,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { beforeAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import { ConversationsTab } from "./ConversationsTab";
-import { handleSessionEvent } from "../chat/sessionEvents";
+import { handleSessionEvent } from "../chat/session-events";
 import type { ServerEvent } from "../protocol/events";
 import { dispatchQueuedMessageHistory, resetQueuedMessageHistoryForTests, waitForQueuedMessageHistory } from "../composer/queued-message-undo";
 
@@ -17,7 +17,7 @@ const { send } = vi.hoisted(() => ({ send: vi.fn(async (command: { type: string 
 vi.mock("../protocol/ws-outbox", () => ({ sendClientCommand: vi.fn(() => true), sendClientCommandAwaitResult: send,
   commandResultSucceeded: (event: { level: string }) => event.level !== "error" }));
 vi.mock("../desktop/runtime", async load => ({ ...await load<typeof import("../desktop/runtime")>(), isDesktop: () => false, revealPath: vi.fn() }));
-vi.mock("../workspace/openWorkspaceFolder", () => ({ openWorkspaceFolder: vi.fn() }));
+vi.mock("../workspace/open-workspace-folder", () => ({ openWorkspaceFolder: vi.fn() }));
 
 const record = (extra = {}) => ({ id: "task", title: "Actual task", updated_at: "2026-10-14T01:00:00Z", revision: 1,
   workspace_root: "C:/A", execution_cwd: "C:/A", pinned: false, has_unread_turn: false, project_id: null, ...extra });

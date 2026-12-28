@@ -35,7 +35,7 @@ vi.mock("../protocol/workspace", async (original) => ({
   fetchWorkspaceGitWorktree: mocks.fetchWorktree,
   switchWorkspaceGitWorktree: mocks.switchWorktree,
 }));
-vi.mock("../workspace/openWorkspaceFolder", () => ({
+vi.mock("../workspace/open-workspace-folder", () => ({
   activateWorkspaceFolder: mocks.activateWorkspaceFolder,
 }));
 vi.mock("./uploads", () => ({
@@ -56,7 +56,7 @@ beforeEach(() => useAppStore.setState({ composerPlainTextMode: true }));
 vi.mock("./RichComposerEditor", async () => ({ RichComposerEditor: (await import("../../tests/support/literal-composer-editor")).LiteralComposerEditor }));
 
 import { Composer } from "./Composer";
-import { MINICODE_THREAD_DRAG_MIME } from "./pastedText";
+import { MINICODE_THREAD_DRAG_MIME } from "./pasted-text";
 import { dispatchQueuedMessageHistory, resetQueuedMessageHistoryForTests, waitForQueuedMessageHistory } from "./queued-message-undo";
 import { addThreadReference, getThreadReferences, removeSubmittedThreadReferences, removeThreadReference, resetThreadReferencesForTests, subscribeThreadReferences } from "../lib/thread-references";
 
@@ -308,7 +308,7 @@ describe("composer drag lifecycle", () => {
   });
 
   it("lets the sidebar pointer sensor cancel a pending thread drop on Escape", async () => {
-    const { MINICODE_THREAD_DRAG_MIME } = await import("./pastedText");
+    const { MINICODE_THREAD_DRAG_MIME } = await import("./pasted-text");
     const { composer } = renderComposer();
     const row = document.createElement("div");
     row.dataset.sidebarSortDragging = "true";
@@ -328,7 +328,7 @@ describe("composer drag lifecycle", () => {
   });
 
   it("W10UX-07: distinguishes dragged thread and workspace file references with tri-state drop overlay and executes /chat /ide commands", async () => {
-    const { MINICODE_THREAD_DRAG_MIME, MINICODE_WORKSPACE_FILE_DRAG_MIME } = await import("./pastedText");
+    const { MINICODE_THREAD_DRAG_MIME, MINICODE_WORKSPACE_FILE_DRAG_MIME } = await import("./pasted-text");
     const { executeRuntimeSlashCommand } = await import("../lib/runtime-commands");
     const { clearThreadReferences, getThreadReferences } = await import("../lib/thread-references");
     clearThreadReferences("drop-owner");

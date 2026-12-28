@@ -5,7 +5,7 @@ const mocks = vi.hoisted(() => ({ response: vi.fn() }));
 vi.mock("../protocol/ws-outbox", async original => ({ ...(await original<Record<string, unknown>>()), sendPromptResponseCommand: mocks.response }));
 import { useAppStore } from "../stores";
 import { LanguageProvider } from "../i18n";
-import { handleControlEvent } from "./controlEvents";
+import { handleControlEvent } from "./control-events";
 import { InlineAgentPrompt } from "./InlineAgentPrompt";
 import { normalizeInboundServerEvent } from "../protocol/server-event-validation";
 

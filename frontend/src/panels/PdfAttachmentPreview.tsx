@@ -43,7 +43,7 @@ import {
   useSelectionQuoteStore,
   type PdfAnnotationGeometry,
   type SelectionQuoteItem,
-} from "../chat/selectionQuoteStore";
+} from "../chat/selection-quote-store";
 import { useAppStore } from "../stores";
 
 pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;

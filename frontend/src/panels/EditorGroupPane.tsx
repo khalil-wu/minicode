@@ -2,22 +2,22 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type Comp
 import type { EditorProps } from "@monaco-editor/react";
 import type * as Monaco from "monaco-editor";
 import type { EditorTab } from "../stores/types";
-import type { EditorGroup } from "./editorGroupModel";
-import { editorModelUri } from "./monacoLanguageServices";
-import { guessEditorLanguage } from "./editorLanguages";
+import type { EditorGroup } from "./editor-group-model";
+import { editorModelUri } from "./monaco-language-services";
+import { guessEditorLanguage } from "./editor-languages";
 import { editorEncodingLabel, editorTabHasChanges } from "../lib/editor-encoding";
 import { fileGlyphColor, fileIcon } from "../lib/file-icons";
 import { basename } from "../lib/workspace-display";
 import { codeFontFamily } from "../lib/theme-fonts";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
-import { publishWorkbenchEditorStatus } from "../shell/workbenchStatusStore";
-import { miniCodeCodeEditingOptions } from "./monacoEditorFeatures";
+import { publishWorkbenchEditorStatus } from "../shell/workbench-status-store";
+import { miniCodeCodeEditingOptions } from "./monaco-editor-features";
 import { EditorBreadcrumbs } from "./EditorBreadcrumbs";
 const NativeGitMultiDiffTitle = lazy(() => import("./NativeGitMultiDiffTitle").then(module => ({ default: module.NativeGitMultiDiffTitle })));
 import { EditorActions, type EditorAction } from "./EditorActions";
 import type { WorkbenchPreferences } from "../lib/workbench-preferences";
-import type { NativeCodeEditorGroupsService } from "./nativeCodeEditorGroupsService";
+import type { NativeCodeEditorGroupsService } from "./native-code-editor-groups-service";
 import { X, Circle, Pin } from "../lib/icons";
 import { pushToast } from "../overlays/ToastContainer";
 
@@ -70,7 +70,7 @@ export function EditorGroupPane({ group, tabs, workspace, active, theme, fontSiz
       onToggleEol: current.readOnly || special !== undefined ? undefined : () => {
         statusPickerRequest.current?.abort();
         const controller = statusPickerRequest.current = new AbortController();
-        void import("./nativeCodeEditorStatus").then(({ nativeCodeChangeEol }) =>
+        void import("./native-code-editor-status").then(({ nativeCodeChangeEol }) =>
           nativeCodeChangeEol(editorRef.current ?? undefined, isEn, controller.signal,
             () => useAppStore.getState().editorTabs.some(tab => tab.id === current.id && !tab.readOnly)))
           .catch(reason => { if (!controller.signal.aborted) pushToast(reason instanceof Error ? reason.message : String(reason), "error"); })

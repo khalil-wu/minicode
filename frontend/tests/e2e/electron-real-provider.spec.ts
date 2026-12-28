@@ -7,7 +7,7 @@ import { existsSync } from "node:fs";
 import { copyFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { electronFrontendEnv } from "./electron-fixtures";
+import { electronFrontendEnv } from "./fixtures/electron";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);

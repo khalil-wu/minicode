@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentTurn, type RenderAgentCell } from "./AgentTurn";
 import { projectChatTurnToAgentLoop } from "../projection/project-turn";
-import { projectMessagesToTurns } from "../../chat/chatSurfaceState";
+import { projectMessagesToTurns } from "../../chat/chat-surface-state";
 import { ThinkingCell } from "../../chat/cells/ThinkingCell";
 import { useAppStore } from "../../stores";
 import type { ChatMessage } from "../../stores/types";

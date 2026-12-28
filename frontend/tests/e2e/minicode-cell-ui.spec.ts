@@ -1,4 +1,4 @@
-import { mockWorkspaceEnvironment } from "./http-fixtures";
+import { mockWorkspaceEnvironment } from "./fixtures/http";
 import { expect, Page, test } from "@playwright/test";
 
 // The composer draft on Home owns its model selection and reads it over HTTP;

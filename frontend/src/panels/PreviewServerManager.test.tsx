@@ -3,11 +3,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import type { ClientCommand, CommandResultEvent, PreviewLaunchProcessInfo, ServerEvent } from "../protocol/events";
-import { handlePreviewEvent } from "../chat/previewEvents";
+import { handlePreviewEvent } from "../chat/preview-events";
 import { registerWebSocketSender, resetPendingCommandResultsForTests, resolveClientCommandResult } from "../protocol/ws-outbox";
 import { openPreviewServiceManager } from "../lib/preview-server-actions";
 import { CommandPalette } from "../overlays/CommandPalette";
-import { PanelVisibilityContext } from "../shell/panelVisibility";
+import { PanelVisibilityContext } from "../shell/panel-visibility";
 import { PreviewServerManager } from "./PreviewServerManager";
 import { BrowserPanel } from "./BrowserPanel";
 

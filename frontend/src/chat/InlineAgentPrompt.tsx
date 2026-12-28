@@ -1,7 +1,7 @@
 import { useI18n, type Translate } from "../i18n";
 import { isPluginInstallRequest, PluginInstallRequestCard } from "./PluginInstallRequestCard";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { elicitationChoices, elicitationContent, elicitationDefaults, type ElicitationField } from "./elicitationForm";
+import { elicitationChoices, elicitationContent, elicitationDefaults, type ElicitationField } from "./elicitation-form";
 import {
   Check,
   ExternalLink,
@@ -32,22 +32,22 @@ import type {
 } from "../stores/types";
 import { pendingPromptKey, pendingPromptMatchesOwner, pendingPromptTargetsConversation } from "../lib/pending-prompts";
 import { promptDraftKey } from "../stores/prompt-drafts";
-import { summarizeArgs, humanizeKey } from "./toolUtils";
-import { readableToolLabel } from "./toolDisplayName";
+import { summarizeArgs, humanizeKey } from "./tool-utils";
+import { readableToolLabel } from "./tool-display-name";
 import { SelectMenu } from "../components/SelectMenu";
 import { ContextMenu } from "../components/ContextMenu";
 import { PromptSourceIcon } from "../lib/prompt-source-icons";
-import { openWorkspaceFilePreview } from "./openAttachmentPreview";
+import { openWorkspaceFilePreview } from "./open-attachment-preview";
 import { MarkdownRenderer } from "./messages/MarkdownRenderer";
 import { Button } from "../components/Button";
 import { parseUnifiedDiffLines, type UnifiedDiffLine } from "../lib/unified-diff";
 import { safeJsonParse } from "../lib/safe-parse";
-import { clearConversationAttentionTarget, clearDiffReviewApprovalPolicy, getDiffReviewApprovalPolicy } from "./controlEvents";
+import { clearConversationAttentionTarget, clearDiffReviewApprovalPolicy, getDiffReviewApprovalPolicy } from "./control-events";
 import "./InlineAgentPrompt.css";
 import { RequestUserInputCard } from "./RequestUserInputCard";
 import { McpUrlElicitationCard } from "./McpUrlElicitationCard";
 import { ComputerUseApprovalCard, isComputerUseApproval } from "./ComputerUseApprovalCard";
-import { permissionRequestDetails } from "./permissionRequest";
+import { permissionRequestDetails } from "./permission-request";
 import { useApprovalShortcuts } from "./useApprovalShortcuts";
 
 export interface InlinePromptFocusDetail {

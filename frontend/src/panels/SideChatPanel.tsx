@@ -9,25 +9,25 @@ import {
   useComposerOverlayHeight,
 } from "../chat/ScrollToBottomButton";
 import type { CommandResultEvent } from "../protocol/events";
-import { attachmentRefFromPayload, sendChatMessage } from "../chat/sendChatMessage";
-import type { LocalUserMessageFormat } from "../chat/localUserMessageFormats";
+import { attachmentRefFromPayload, sendChatMessage } from "../chat/send-chat-message";
+import type { LocalUserMessageFormat } from "../chat/local-user-message-formats";
 import { captureSteerTurnId } from "../lib/steer-command";
 import type { CodeSelectionContext, ComposerQuote, EffortLevel, FollowUpBehavior, MessageContextRef, PermissionMode, SideChatThread } from "../stores/types";
 import { formatDiffCommentsPrompt } from "../lib/diff-comments";
-import { contextReferenceLabel, openContextReference } from "../chat/contextReferenceActions";
+import { contextReferenceLabel, openContextReference } from "../chat/context-reference-actions";
 import { AttachmentStrip } from "../composer/AttachmentStrip";
 import { ComposerTextarea } from "../composer/ComposerTextarea";
 import type { ComposerContextSuggestion, ComposerInputHandle, RichComposerInputHandle } from "../composer/RichComposerEditor";
 import { hasRichComposerContent, inlineComposerReferences, type RichComposerDocument } from "../composer/rich-composer-document";
-import { appendComposerTokenAnchor, composerTokenAtSelection, type ComposerSelection } from "../composer/inputSelection";
+import { appendComposerTokenAnchor, composerTokenAtSelection, type ComposerSelection } from "../composer/input-selection";
 import { composerSkillReference, type ComposerReferenceInsertion, type InlineComposerReference } from "../composer/composer-references";
 import { MenuOverlay } from "../composer/MenuOverlay";
 import { QueuedMessageList } from "../composer/QueuedMessageList";
 import { cancelQueuedMessageEdit } from "../composer/queued-message-edit";
 import { uploadComposerFiles } from "../composer/uploads";
-import { buildContextNativeAttachments, buildContextPayload } from "../composer/contextPayload";
+import { buildContextNativeAttachments, buildContextPayload } from "../composer/context-payload";
 import { getWebSocket } from "../hooks/useWebSocket";
-import { loadCompleteConversationMessages } from "../chat/conversationHistory";
+import { loadCompleteConversationMessages } from "../chat/conversation-history";
 import { pushToast } from "../overlays/ToastContainer";
 import { formatModelLabel } from "../lib/model-label";
 import { effortOption } from "../composer/model-effort-options";
@@ -45,7 +45,7 @@ import { ChatTurn } from "../chat/components/ChatTurn";
 import { ChatSearch, type ChatSearchHandle } from "../chat/ChatSearch";
 import { TranscriptSearchContext } from "../chat/TranscriptSearchContext";
 import { OrdinaryVisualizationSurface } from "../chat/visualizations/OrdinaryVisualizationSurface";
-import { projectMessagesToTurns } from "../chat/chatSurfaceState";
+import { projectMessagesToTurns } from "../chat/chat-surface-state";
 import { applyAuthoritativeTurnDiff } from "../lib/turn-diff";
 import { InlineAgentPrompt } from "../chat/InlineAgentPrompt";
 import { isComputerUseApproval } from "../chat/ComputerUseApprovalCard";
@@ -56,7 +56,7 @@ import {
   sendClientCommandAwaitResult,
 } from "../protocol/ws-outbox";
 import { archiveScope } from "../lib/archive-confirmation";
-import { normalizedConversationRevision } from "../chat/activeConversation";
+import { normalizedConversationRevision } from "../chat/active-conversation";
 import { buildInterruptCommand } from "../lib/interrupt-command";
 import { hasLocalPendingPromptForConversation } from "../lib/pending-prompts";
 import { workspaceFilePathsEqual, workspaceRootsEqual } from "../lib/workspace-path";
@@ -84,8 +84,8 @@ import {
   registerSideChatCreatePromise,
   sideChatMatchesOwner,
   useSideChatMetaStore,
-} from "../chat/openSideChat";
-import { hydrateMessages } from "../chat/transcriptHydration";
+} from "../chat/open-side-chat";
+import { hydrateMessages } from "../chat/transcript-hydration";
 import { SideChatEmptyState } from "./SideChatEmptyState";
 import "./SideChatPanel.css";
 

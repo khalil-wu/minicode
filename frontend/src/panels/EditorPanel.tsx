@@ -7,14 +7,14 @@ import { fileGlyphColor, fileIcon } from "../lib/file-icons";
 import { defaultUrlTransform } from "react-markdown";
 import { useAppStore, waitEditorDraftRecovery } from "../stores";
 import type { CodeSelectionRange, EditorOpenRequest, EditorTab } from "../stores/types";
-import { nativeTextFileWorkingCopies, hasNativeShortAutoSaveDelay, type NativeTextFileRevertResult } from "../stores/nativeTextFileWorkingCopies";
+import { nativeTextFileWorkingCopies, hasNativeShortAutoSaveDelay, type NativeTextFileRevertResult } from "../stores/native-text-file-working-copies";
 import { editorEncodingLabel, editorTabHasChanges, type EditorEncodingAction, type EditorEncodingId } from "../lib/editor-encoding";
 import { EditorEncodingPicker } from "./EditorEncodingPicker";
 import { hasActiveFocusTrap, isImeComposingEvent } from "../hooks/useFocusTrap";
 const NativeGitMultiDiffTitle = lazy(() => import("./NativeGitMultiDiffTitle").then(module => ({ default: module.NativeGitMultiDiffTitle })));
 const NativeGitMultiDiff = lazy(() => import("./NativeGitMultiDiff").then(module => ({ default: module.NativeGitMultiDiff })));
 const NativeScmMultiDiff = lazy(() => import("./NativeScmMultiDiff").then(module => ({ default: module.NativeScmMultiDiff })));
-import { isNativeScmInputCurrent, nativeScmSaveOrRevert, nativeScmWorkingCopies } from "./nativeScmMultiDiffInput";
+import { isNativeScmInputCurrent, nativeScmSaveOrRevert, nativeScmWorkingCopies } from "./native-scm-multi-diff-input";
 const NativeGitResourceEditor = lazy(() => import("./NativeGitResourceEditor").then(module => ({ default: module.NativeGitResourceEditor })));
 import { editorPathComparisonKey, editorPathsEqual, editorStateForWorkspace, editorWorkspaceKey, loadEditorViewState, persistEditorViewState, persistEditorTabs, programmaticScrollBehavior, restoreWorkspaceEditorDrafts, mergeRestoredEditorTabs, registerTrackedEditModelRenameListener, normalizeEditorPath, notifyTrackedEditModelBaseline } from "../stores/shared-helpers";
 import { cachedEditorDrafts } from "../stores/editor-drafts";
@@ -39,7 +39,7 @@ import {
   publishWorkspaceDiagnosticCounts,
   useWorkspaceDiagnosticCounts,
   type WorkspaceProblem,
-} from "./workspaceProblems";
+} from "./workspace-problems";
 import { fsReadFileInfo, fsSearchFiles, isDesktop, registeredSettingsEditorOwner, revealPath } from "../desktop/runtime";
 import { pushToast } from "../overlays/ToastContainer";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
@@ -63,7 +63,7 @@ import {
 } from "../lib/markdown";
 import { editorTurnDiff, useAgentEditReview } from "./useAgentEditReview";
 import { fetchWorkspaceGitHeadFile, toWorkspaceRelativePath, useGitGutterDecorations } from "./useGitGutterDecorations";
-import { editorScmOwnerKey, readEditorScmComparison, type EditorScmOpenRequest, type EditorScmRequestWindow } from "./editorScmComparison";
+import { editorScmOwnerKey, readEditorScmComparison, type EditorScmOpenRequest, type EditorScmRequestWindow } from "./editor-scm-comparison";
 import { useGitBlameDecoration } from "./useGitBlameDecoration";
 import { useTestGutterDecorations } from "./useTestGutterDecorations";
 import { useDebugGutterDecorations } from "./useDebugGutterDecorations";
@@ -78,13 +78,13 @@ import {
   type InlineEditRange,
 } from "./EditorInlineEditBar";
 import { EditorInlineZone } from "./EditorInlineZone";
-import { captureWorkspaceGitRefreshOwner, isWorkspaceGitRefreshCurrent } from "../lib/refreshWorkspaceGitSnapshot";
+import { captureWorkspaceGitRefreshOwner, isWorkspaceGitRefreshCurrent } from "../lib/refresh-workspace-git-snapshot";
 import { closeCommitEditor, commitEditorSession, readCommitEditorFile, saveCommitEditorFile } from "../protocol/commit-editor";
 import { NativeEditorGroupGrid } from "./NativeEditorGroupGrid";
 import { EditorGroupPane } from "./EditorGroupPane";
-import { activateEditorGroup, closeGroupInput, inputGroupCount, lockEditorGroup, moveGroupInput, pinGroupInput, pinPreviewGroupInputs, reconcileEditorGroups, resizeEditorGroupLayout, resolveGroupForOpen, selectGroupInput, splitEditorGroup } from "./editorGroupModel";
-import { bindNativeCodeEditorGroupsService, NativeCodeEditorGroupsService, nativeCodeEditorGroupsServiceId, type NativeEditorCloseFilter, type NativeEditorCloseOptions } from "./nativeCodeEditorGroupsService";
-import { loadEditorGroups, persistEditorGroups } from "./editorGroupPersistence";
+import { activateEditorGroup, closeGroupInput, inputGroupCount, lockEditorGroup, moveGroupInput, pinGroupInput, pinPreviewGroupInputs, reconcileEditorGroups, resizeEditorGroupLayout, resolveGroupForOpen, selectGroupInput, splitEditorGroup } from "./editor-group-model";
+import { bindNativeCodeEditorGroupsService, NativeCodeEditorGroupsService, nativeCodeEditorGroupsServiceId, type NativeEditorCloseFilter, type NativeEditorCloseOptions } from "./native-code-editor-groups-service";
+import { loadEditorGroups, persistEditorGroups } from "./editor-group-persistence";
 import {
   applyConflictResolution,
   mergeConflictMonacoEdit,
@@ -92,13 +92,13 @@ import {
   resolveAllMergeConflicts,
   type MergeConflictBlock,
   type MergeConflictChoice,
-} from "./editorMergeConflict";
+} from "./editor-merge-conflict";
 import {
   applyEditorConfigToContent,
   getCachedEditorConfigForFile,
   invalidateWorkspaceEditorConfigCache,
   resolveEditorConfigForFile,
-} from "./workspaceEditorConfig";
+} from "./workspace-editor-config";
 import { AgentEditReviewBar } from "../components/AgentEditReviewBar";
 import { ImagePreviewWorkspace } from "../components/image-preview/ImagePreviewWorkspace";
 import { openImagePreviewOverlay } from "../components/image-preview/image-preview-state";
@@ -107,33 +107,33 @@ import type { MarkdownEditorSession } from "./LiveMarkdownEditor";
 import { EditorActions, type EditorAction } from "./EditorActions";
 import { EditorBreadcrumbs, type BreadcrumbSymbol } from "./EditorBreadcrumbs";
 import { FileTree } from "../shell/FileTree";
-import { openWorkspaceGitView } from "../shell/codeSidebarStore";
-import { publishWorkbenchEditorStatus, useWorkbenchStatusStore, type WorkbenchOutlineSymbol } from "../shell/workbenchStatusStore";
-import { defineMiniCodeMonacoTheme, miniCodeMonacoThemeName } from "./monacoTheme";
-import { configureMiniCodeMonacoWorkers, editorModelUri, loadMiniCodeLanguageServices, registerMiniCodeEditorOpener } from "./monacoLanguageServices";
+import { openWorkspaceGitView } from "../shell/code-sidebar-store";
+import { publishWorkbenchEditorStatus, useWorkbenchStatusStore, type WorkbenchOutlineSymbol } from "../shell/workbench-status-store";
+import { defineMiniCodeMonacoTheme, miniCodeMonacoThemeName } from "./monaco-theme";
+import { configureMiniCodeMonacoWorkers, editorModelUri, loadMiniCodeLanguageServices, registerMiniCodeEditorOpener } from "./monaco-language-services";
 import {
   captureMonacoUndoService,
   rebindMonacoModelUndoStack,
   renameDisposedMonacoModelHistory,
   renameMonacoModel,
   type MonacoUndoService,
-} from "./monacoModelRename";
+} from "./monaco-model-rename";
 import { useWorkspaceModelIndex } from "./useWorkspaceModelIndex";
-import { isDependencyIndexPath } from "./workspaceModelIndex";
-import { registerWorkspaceEditorSurface, retainsWorkspaceBufferEditModel } from "./applyWorkspaceBufferEdits";
-import { miniCodeCodeEditingOptions } from "./monacoEditorFeatures";
+import { isDependencyIndexPath } from "./workspace-model-index";
+import { registerWorkspaceEditorSurface, retainsWorkspaceBufferEditModel } from "./apply-workspace-buffer-edits";
+import { miniCodeCodeEditingOptions } from "./monaco-editor-features";
 import { codeFontFamily, THEME_FONTS_READY } from "../lib/theme-fonts";
 import "./EditorChrome.css";
 import { shortcutBindingAllowedInContext } from "../lib/shortcut-context";
-import { EditorNavigation, editorHistoryShortcuts } from "./editorNavigation";
-import { formatEditorModel } from "./editorNativeServices";
+import { EditorNavigation, editorHistoryShortcuts } from "./editor-navigation";
+import { formatEditorModel } from "./editor-native-services";
 import {
   compileWorkspaceLatex,
   resolveLatexSourceLocation,
   type LatexSourceMap,
 } from "../protocol/workspace-latex";
-import { cancelInlinePrediction, hasNonEmptyEditorSelection, hasPendingInlinePrediction, registerInlinePredictionTabAcceptance, triggerInlinePrediction } from "./editorInlineCompletion";
-import { editorLanguages, guessEditorLanguage as guessLanguage, loadEditorLanguages } from "./editorLanguages";
+import { cancelInlinePrediction, hasNonEmptyEditorSelection, hasPendingInlinePrediction, registerInlinePredictionTabAcceptance, triggerInlinePrediction } from "./editor-inline-completion";
+import { editorLanguages, guessEditorLanguage as guessLanguage, loadEditorLanguages } from "./editor-languages";
 import { parseDelimitedTable } from "./file-viewer-extras";
 import {
   closeSecondaryGroup,
@@ -144,14 +144,14 @@ import {
   swapSplitGroups,
   syncSplitStateWithTabs,
   type EditorSplitState,
-} from "./editorSplitGroups";
+} from "./editor-split-groups";
 const LazyEditorSymbols = lazy(() => import("./EditorSymbols").then((module) => ({ default: module.EditorSymbols })));
 const LazyFileTimelineModal = lazy(() => import("./FileTimelineModal").then((module) => ({ default: module.FileTimelineModal })));
 const LazyEditorSplitPane = lazy(() => import("./EditorSplitPane").then((module) => ({ default: module.EditorSplitPane })));
 
 const LazyMonacoEditor = lazy(async () => {
   configureMiniCodeMonacoWorkers();
-  const monaco = await import("./monacoRuntime");
+  const monaco = await import("./monaco-runtime");
   const [reactMonaco] = await Promise.all([
     import("@monaco-editor/react"),
     import("monaco-editor/features/colorPicker/register.js"),
@@ -1878,7 +1878,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     let cancelled = false;
     let cts: import("monaco-editor").CancellationTokenSource | null = null;
     const timer = window.setTimeout(() => {
-      void import("./editorNativeServices").then(async ({ documentSymbols }) => {
+      void import("./editor-native-services").then(async ({ documentSymbols }) => {
         if (cancelled || model.isDisposed?.()) return;
         cts = new monacoApi.CancellationTokenSource();
         const symbols = await documentSymbols(model, cts.token);
@@ -3843,7 +3843,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
   useEffect(() => {
     if (!isCodeWorkbench) return;
     let cancelled = false;
-    void import("./monacoRuntime").then(() => import("./NativeGitMultiDiffTitle")).then(module => {
+    void import("./monaco-runtime").then(() => import("./NativeGitMultiDiffTitle")).then(module => {
       if (!cancelled) module.registerNativeEditorGroupCloseActions(locale);
     });
     return () => { cancelled = true; };
@@ -3866,7 +3866,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
   useEffect(() => {
     if (!isCodeWorkbench) return;
     let cancelled = false, registration: { dispose(): void } | undefined;
-    void import("./monacoRuntime").then(() => import("monaco-editor/platform/actions/common/actions.js")).then(({ Action2, registerAction2 }) => {
+    void import("./monaco-runtime").then(() => import("monaco-editor/platform/actions/common/actions.js")).then(({ Action2, registerAction2 }) => {
       if (cancelled) return;
       registration = registerAction2(class extends Action2 {
         constructor() { super({ id: "workbench.action.files.revert", title: { value: isEn ? "Revert File" : "还原文件", original: "Revert File" },
@@ -4567,7 +4567,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
         statusPickerRequest.current?.abort();
         const controller = statusPickerRequest.current = new AbortController();
         const targetId = activeTab.id;
-        void import("./nativeCodeEditorStatus").then(({ nativeCodeChangeEol }) =>
+        void import("./native-code-editor-status").then(({ nativeCodeChangeEol }) =>
           nativeCodeChangeEol(editorRef.current ?? undefined, isEn, controller.signal,
             () => useAppStore.getState().editorTabs.some(tab => tab.id === targetId && !tab.readOnly)))
           .catch(reason => { if (!controller.signal.aborted) pushToast(errorMessage(tr, reason), "error"); })

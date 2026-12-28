@@ -52,7 +52,7 @@ it.each([false, true])("cold restores an input (unconfirmed=%s) and the current 
   expect(retained.draft.richDraft).toEqual(original.richDraft);
   expect(retained.comments).toEqual([comment]);
   expect(new Uint8Array(await retained.draft.attachments[0].localFile!.arrayBuffer())).toEqual(new Uint8Array([0, 128, 255]));
-  const recovery = await import("../composer/retainedComposerInputs");
+  const recovery = await import("../composer/retained-composer-inputs");
   recovery.restoreRetainedComposerInput(message.id);
   const current = await import("./composer-drafts");
   await current.flushComposerDrafts();
@@ -92,7 +92,7 @@ it.each(["history-before-recovery", "queue-before-recovery", "steer-before-recov
   const canonical = { ...message, deliveryStatus: "sent" as const };
   if (outcome === "history-before-recovery" || draftOwned) useAppStore.getState().hydrateConversationMessages("pending-owner", [canonical], { activate: false });
   if (outcome === "queue-before-recovery" || outcome === "steer-before-recovery") {
-    const { applyQueuedUserMessageSnapshot, applyPendingTurnInputSnapshot } = await import("../chat/sessionEvents");
+    const { applyQueuedUserMessageSnapshot, applyPendingTurnInputSnapshot } = await import("../chat/session-events");
     const entry = { conversation_id: "pending-owner", message_id: "queued-answer", user_message_id: message.id, content: original.draft };
     if (outcome === "queue-before-recovery") applyQueuedUserMessageSnapshot([entry]);
     else applyPendingTurnInputSnapshot([{ ...entry, mode: "steer", target_message_id: "running-answer" }]);
@@ -103,11 +103,11 @@ it.each(["history-before-recovery", "queue-before-recovery", "steer-before-recov
   if (outcome.startsWith("late-")) {
     useAppStore.getState().hydrateConversationMessages("pending-owner", [], { confirmedUserMessageIds: [] });
     if (outcome === "late-queue") {
-      const { applyUserMessageQueueUpdate } = await import("../chat/sessionEvents");
+      const { applyUserMessageQueueUpdate } = await import("../chat/session-events");
       applyUserMessageQueueUpdate({ type: "user_message.queue.updated", conversation_id: "pending-owner", message_id: "queued-answer",
         user_message_id: message.id, status: "queued", position: 1 });
     } else {
-      const { handleCommandResultEvent } = await import("../chat/commandResultEvents");
+      const { handleCommandResultEvent } = await import("../chat/command-result-events");
       handleCommandResultEvent({ type: "command.result", command: "user_message", client_command_id: "old-process-command",
         level: outcome === "late-rejection" ? "error" : "success", message: "actual recovered outcome",
         data: { conversation_id: "pending-owner", user_message_id: message.id, admitted: outcome !== "late-rejection" } });

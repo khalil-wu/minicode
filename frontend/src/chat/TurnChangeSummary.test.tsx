@@ -3,8 +3,8 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import { TurnChangeSummary } from "./TurnChangeSummary";
-import { handleDiffEvent } from "./diffEvents";
-import { handleControlEvent } from "./controlEvents";
+import { handleDiffEvent } from "./diff-events";
+import { handleControlEvent } from "./control-events";
 import { LanguageProvider } from "../i18n";
 
 vi.hoisted(() => {

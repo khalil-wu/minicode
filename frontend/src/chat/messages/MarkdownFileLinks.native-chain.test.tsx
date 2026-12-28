@@ -7,8 +7,8 @@ import { MarkdownRenderer } from "./MarkdownRenderer";
 import { useAppStore } from "../../stores";
 import * as workspaceOwner from "../../protocol/workspace-owner";
 import { workspaceFileAbsolutePath } from "../../protocol/file-workspace";
-import { openWorkspaceFilePreview } from "../openAttachmentPreview";
-import { __resetOpenWebInBrowserForTests, subscribeBrowserRequests } from "../openWebInBrowser";
+import { openWorkspaceFilePreview } from "../open-attachment-preview";
+import { __resetOpenWebInBrowserForTests, subscribeBrowserRequests } from "../open-web-in-browser";
 
 const mocks = vi.hoisted(() => ({
   fileUrl: vi.fn(), settings: vi.fn(), preferences: vi.fn(), preferred: vi.fn(), toast: vi.fn(),

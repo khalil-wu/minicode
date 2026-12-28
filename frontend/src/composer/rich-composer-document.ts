@@ -2,7 +2,7 @@ import { Fragment, Schema, type Mark, type Node } from "prosemirror-model";
 import { defaultMarkdownParser, defaultMarkdownSerializer, MarkdownParser, MarkdownSerializer, schema as markdownSchema, type MarkdownSerializerState } from "prosemirror-markdown";
 import { tableNodes } from "prosemirror-tables";
 import { composerReferenceFromLink, composerReferenceKey, composerReferenceLabel, composerReferenceMarkdown, type InlineComposerReference } from "./composer-references";
-import type { ComposerSelection } from "./inputSelection";
+import type { ComposerSelection } from "./input-selection";
 
 export interface RichComposerDocument {
   markdown: string;

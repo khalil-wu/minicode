@@ -63,7 +63,7 @@ import { TestExplorerModal } from "../overlays/TestExplorerModal";
 import { PullRequestsModal } from "../overlays/PullRequestsModal";
 import { clearAllOverlayReturnFocus, getOverlayReturnFocus, handoffOverlayReturnFocus, type OverlayFocusHandoffKey } from "../overlays/CommandPaletteHandoff";
 import { useSpotlightStore } from "../overlays/spotlight-store";
-import { useCodeSourceThemeStyle } from "./codeSourceTheme";
+import { useCodeSourceThemeStyle } from "./code-source-theme";
 import { LS } from "../stores/shared-helpers";
 
 const rectangle = (x: number, y: number, width: number, height: number): DOMRect =>

@@ -9,25 +9,25 @@ vi.mock("./RichComposerEditor", async () => ({ RichComposerEditor: (await import
 
 import { emptyComposerDraft, flushComposerDrafts, loadComposerDrafts, resetComposerDraftStorageForTests } from "../stores/composer-drafts";
 import { registerWebSocketSender, resetPendingCommandResultsForTests } from "../protocol/ws-outbox";
-import { resetPendingUserMessagesForTests, sendChatMessage } from "../chat/sendChatMessage";
-import { handleCommandResultEvent } from "../chat/commandResultEvents";
-import { applyUserMessageQueueUpdate, handleSessionEvent } from "../chat/sessionEvents";
-import { handleChatStreamEvent } from "../chat/chatStreamEvents";
-import { handleRuntimeEvent } from "../chat/runtimeEvents";
-import { handleNoticeEvent } from "../chat/noticeEvents";
+import { resetPendingUserMessagesForTests, sendChatMessage } from "../chat/send-chat-message";
+import { handleCommandResultEvent } from "../chat/command-result-events";
+import { applyUserMessageQueueUpdate, handleSessionEvent } from "../chat/session-events";
+import { handleChatStreamEvent } from "../chat/chat-stream-events";
+import { handleRuntimeEvent } from "../chat/runtime-events";
+import { handleNoticeEvent } from "../chat/notice-events";
 import { Composer } from "./Composer";
 import { loadComposerAddMenu, loadModelPickerMenu } from "./FooterRow";
 import { MessageList } from "../chat/MessageList";
 import { SideChatPanel } from "../panels/SideChatPanel";
-import { buildContextNativeAttachments, buildContextPayload } from "./contextPayload";
+import { buildContextNativeAttachments, buildContextPayload } from "./context-payload";
 import type { ClientCommand, CommandResultEvent, InterruptCommand, ServerEvent, UserMessageCommand, UserMessageQueueUpdatedEvent } from "../protocol/events";
 import type { StreamBuffer } from "../lib/stream-buffer";
 import { formatDiffCommentsPrompt, type DiffComment } from "../lib/diff-comments";
 import { clearDiffCommentScope, getDiffCommentScope, readDiffCommentState, setDiffComments } from "../lib/diff-comment-storage";
-import { hydrateMessages } from "../chat/transcriptHydration";
+import { hydrateMessages } from "../chat/transcript-hydration";
 import { createCodeReview } from "../protocol/code-review";
 import { enterComposerGoalMode } from "./goal-state";
-import { restoreRetainedComposerInput } from "./retainedComposerInputs";
+import { restoreRetainedComposerInput } from "./retained-composer-inputs";
 
 const wire = vi.hoisted(() => ({ commands: [] as UserMessageCommand[], interrupts: [] as InterruptCommand[], resources: [] as ClientCommand[], heldSwitchOwner: null as string | null, holdCreation: false, accepted: true, toast: vi.fn(), listeners: new Set<(data: unknown) => void>() }));
 vi.hoisted(() => Object.defineProperty(window, "matchMedia", { configurable: true,
@@ -49,7 +49,7 @@ beforeAll(async () => {
   ({ acknowledgeClientCommand } = await vi.importActual<typeof import("../hooks/useWebSocket")>("../hooks/useWebSocket"));
   await Promise.all([loadComposerAddMenu(), loadModelPickerMenu()]);
 });
-vi.mock("./contextPayload", () => ({
+vi.mock("./context-payload", () => ({
   buildContextPayload: vi.fn(async () => ""),
   buildContextNativeAttachments: vi.fn(async () => ({ attachments: [], attachmentRefs: [], notes: "" })),
 }));

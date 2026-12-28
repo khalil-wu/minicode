@@ -333,7 +333,7 @@ def _generated_image_rejection_notice(
 
 
 def _should_persist_progress_block(data: dict[str, Any]) -> bool:
-    """Mirror live frontend `runtimeEvents.ts` filtering so reload never invents extra cards."""
+    """Mirror live frontend `runtime-events.ts` filtering so reload never invents extra cards."""
     if str(data.get("visibility") or "").strip().lower() == "debug":
         return False
     stage = str(data.get("stage") or "").strip().lower()

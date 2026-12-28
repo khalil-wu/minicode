@@ -7,7 +7,7 @@ import { Profiler } from "react";
 import { CollaborationCell } from "./CollaborationCell";
 import { TranscriptSearchContext } from "../TranscriptSearchContext";
 import { useAppStore } from "../../stores";
-import type { CollaborationCellState } from "./cellTypes";
+import type { CollaborationCellState } from "./cell-types";
 
 describe("CollaborationCell agent navigation", () => {
   beforeEach(() => useAppStore.setState({
