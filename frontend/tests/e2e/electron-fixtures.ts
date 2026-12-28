@@ -68,3 +68,30 @@ export async function pickComposerFiles(app: ElectronApplication, page: Page, se
     }, null, 2));
   }
 }
+
+/** Code runs in a child WebContentsView. Read the active source tab and its
+ * rendered lines from that window, including while the host switches modes. */
+export async function sourceEditor(app: ElectronApplication, page: Page, file: string) {
+  const owner = await app.browserWindow(page);
+  const view = await owner.evaluateHandle(window => window.contentView.children.find(child =>
+    "webContents" in child && /^http:\/\/127\.0\.0\.1:\d+\//.test((child as Electron.WebContentsView).webContents.getURL()),
+  ) as Electron.WebContentsView | undefined);
+  await owner.dispose();
+  const read = () => view.evaluate(async (child, name) => {
+    if (!child || child.webContents.isDestroyed()) throw new Error("Code view closed");
+    return child.webContents.executeJavaScript('(' + ((filename: string) => {
+      const tab = document.querySelector(".part.editor .editor-group-container.active .tab.active");
+      const editor = [...document.querySelectorAll<HTMLElement>(".part.editor .monaco-editor[data-uri]")]
+        .find(element => decodeURIComponent(element.dataset.uri!).endsWith("/" + filename) && element.clientWidth);
+      if (!editor || !tab?.textContent?.includes(filename)) return null;
+      return { text: [...editor.querySelectorAll(".view-lines .view-line")]
+        .map(line => line.textContent?.replace(/\u00a0/g, " ").trimEnd()).join("\n").trimEnd(),
+        dirty: tab.classList.contains("dirty") };
+    }).toString() + ')(' + JSON.stringify(name) + ')') as Promise<{ text: string; dirty: boolean } | null>;
+  }, path.basename(file));
+  return { read, dispose: () => view.dispose(), insert: (text: string) => view.evaluate(async (child, value) => {
+    const contents = child!.webContents;
+    contents.focus();
+    await contents.insertText(value);
+  }, text) };
+}

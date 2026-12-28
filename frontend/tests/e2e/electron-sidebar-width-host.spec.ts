@@ -4,21 +4,21 @@ import { createServer } from "node:net";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { electronFrontendEnv, pythonExecutable } from "./electron-fixtures";
+import { electronFrontendEnv, pythonExecutable, sourceEditor } from "./electron-fixtures";
 
 const root = path.resolve(import.meta.dirname, "../../..");
 const electron = createRequire(path.join(root, "desktop/package.json"))("electron") as string;
 const input = (page: Page) => page.getByRole("textbox", { name: "消息输入", exact: true });
 const snapshot = (page: Page) => page.evaluate(() => {
   const state = (window as any).__zustandStore.getState();
-  const sidebar = document.querySelector(".mc-sidebar-left")!;
-  const rail = document.querySelector(".mc-navigation-rail")!;
+  const sidebar = document.querySelector(state.settingsOpen ? ".settings-workspace-sidebar" : ".mc-sidebar-left");
+  if (!sidebar) throw new Error(`Missing desktop sidebar (mode=${state.appMode}, settings=${state.settingsOpen}, viewport=${innerWidth})`);
+  const rail = document.querySelector(".mc-navigation-rail");
   return { width: state.leftSidebarWidth, expanded: state.leftSidebarExpandedWidth,
     conversationId: state.conversationId, draft: state.draft,
     attachments: state.attachments.map((item: any) => ({ id: item.id, name: item.name, status: item.status })),
     owner: window.__MINICODE_RUNTIME__!.windowOwnerId,
-    editorDrafts: state.editorTabs.map((tab: any) => ({ path: tab.path, content: tab.content, dirty: tab.dirty })),
-    geometry: { sidebar: sidebar.getBoundingClientRect().width, rail: rail.getBoundingClientRect().width,
+    geometry: { sidebar: sidebar.getBoundingClientRect().width, rail: rail?.getBoundingClientRect().width ?? 0,
       viewport: innerWidth, dpr: devicePixelRatio, uiFont: getComputedStyle(sidebar).fontFamily },
     legacy: localStorage.getItem("minicode.layout.left-expanded-width") };
 });
@@ -36,8 +36,11 @@ test("host width survives legacy migration, independent windows, settings and co
   const profile = await realpath(await mkdtemp(path.join(tmpdir(), "minicode-sidebar-host-e2e-")));
   const workspace = path.join(profile, "workspace");
   const preferenceFile = path.join(profile, "desktop-preferences.json");
-  await mkdir(workspace); await mkdir(path.join(profile, "data"));
+  await mkdir(path.join(workspace, ".vscode"), { recursive: true });
+  await writeFile(path.join(workspace, ".vscode/settings.json"), JSON.stringify({ "files.autoSave": "off" }));
+  await mkdir(path.join(profile, "data"));
   await writeFile(path.join(profile, "data/trusted_workspaces.json"), JSON.stringify({ version: 1, roots: [workspace] }));
+  await writeFile(path.join(profile, "settings.json"), JSON.stringify({ agent: { code_mode_only: false } }));
   await writeFile(preferenceFile, JSON.stringify({ localeOverride: "zh-CN", defaultTaskDirectory: workspace, confirmBeforeClose: "never" }));
   await writeFile(path.join(workspace, "sidebar-draft.ts"), "export const saved = true;\n");
   const evidence: Record<string, any> = { pageErrors: [], snapshots: {}, hostWrites: [] };
@@ -55,6 +58,7 @@ test("host width survives legacy migration, independent windows, settings and co
     // Electron's will-prevent-unload owner already handles this after committing drafts.
     page.on("dialog", dialog => { if (dialog.type() !== "beforeunload") void dialog.dismiss(); });
     await page.waitForFunction(() => (window as any).__zustandStore?.getState().isConnected);
+    await expect(page.locator(".mc-sidebar-left")).toBeVisible();
     await settle(page);
   };
   const start = async () => {
@@ -92,7 +96,9 @@ test("host width survives legacy migration, independent windows, settings and co
     const box = (await handle.boundingBox())!;
     const before = await preferences();
     await page.mouse.move(box.x + box.width - 2, box.y + box.height / 2);
+    await expect(handle.locator('[data-panel-resizer="vertical"]')).toHaveCSS("cursor", "col-resize");
     await page.mouse.down();
+    await expect(handle).toHaveAttribute("data-resizing", "true");
     await page.mouse.move(box.x + box.width - 2 + delta, box.y + box.height / 2, { steps: 5 });
     expect((await preferences()).sidebarWidth).toBe(before.sidebarWidth);
     await page.mouse.up(); await settle(page);
@@ -103,7 +109,9 @@ test("host width survives legacy migration, independent windows, settings and co
   };
   try {
     const first = await start();
-    expect((await snapshot(first)).width).toBe(340);
+    const initial = await snapshot(first);
+    expect(initial.width).toBe(260);
+    expect(initial.geometry.rail).toBe(0);
     // Seed an existing pre-migration profile; subsequent writes use actual pointer/IPC paths.
     await first.evaluate(() => {
       localStorage.setItem("minicode.layout.left-width", "0");
@@ -116,16 +124,17 @@ test("host width survives legacy migration, independent windows, settings and co
       bindWorkspace: true, workspaceRoot: workspace, appMode: "cowork",
     }), workspace);
     await expect.poll(() => snapshot(first).then(value => Boolean(value.conversationId))).toBe(true);
-    await first.evaluate(() => {
-      const state = (window as any).__zustandStore.getState();
-      state.setAppMode("code"); state.openEditorFile("sidebar-draft.ts");
-    });
-    await first.waitForFunction(() => (window as any).__zustandStore.getState().editorTabs.some((tab: any) => tab.content === "export const saved = true;\n" && !tab.loading));
-    await first.evaluate(() => {
-      const state = (window as any).__zustandStore.getState();
-      state.updateTabContent("sidebar-draft.ts", "export const unsaved = '保留编辑器草稿';\n");
-      state.setAppMode("cowork");
-    });
+    const file = path.join(workspace, "sidebar-draft.ts");
+    const workbench = (page: Page) => expect(page.locator('[data-source-workbench="vscode"]'))
+      .toHaveAttribute("data-source-status", "ready", { timeout: 45_000 });
+    await first.evaluate(file => (window as any).__zustandStore.getState().openEditorFile(file), file);
+    await workbench(first);
+    const editor = await sourceEditor(app!, first, file);
+    await expect.poll(editor.read, { timeout: 15_000 }).toEqual({ text: "export const saved = true;", dirty: false });
+    await editor.insert("/* 保留编辑器草稿 */ ");
+    const unsaved = { text: "/* 保留编辑器草稿 */ export const saved = true;", dirty: true };
+    await expect.poll(editor.read).toEqual(unsaved);
+    await first.evaluate(() => (window as any).__zustandStore.getState().setAppMode("cowork"));
     await input(first).fill("主窗口未发送草稿 — R01 012345");
     const transfer = await first.evaluateHandle(() => {
       const data = new DataTransfer(); data.items.add(new File(["Sidebar draft attachment"], "sidebar-draft.txt", { type: "text/plain" })); return data;
@@ -155,7 +164,8 @@ test("host width survives legacy migration, independent windows, settings and co
     await first.waitForFunction(() => !(window as any).__zustandStore.getState().settingsOpen);
     await expect(input(first)).toHaveText(authored.draft);
     expect((await snapshot(first)).attachments).toEqual(authored.attachments);
-    expect((await snapshot(first)).editorDrafts).toEqual(authored.editorDrafts);
+    await expect.poll(editor.read).toEqual(unsaved);
+    await editor.dispose();
     await reload(second);
     expect((await snapshot(second)).width).toBe(settingsWidth);
     await expect(input(second)).toHaveText("第二窗口的独立草稿");
@@ -171,7 +181,13 @@ test("host width survives legacy migration, independent windows, settings and co
     expect((await snapshot(restarted)).width).toBe(secondWidth);
     await expect(input(restarted)).toHaveText(authored.draft);
     expect((await snapshot(restarted)).attachments).toEqual(authored.attachments);
-    await expect.poll(() => snapshot(restarted).then(value => value.editorDrafts)).toEqual(authored.editorDrafts);
+    await restarted.evaluate(() => (window as any).__zustandStore.getState().setAppMode("code"));
+    await workbench(restarted);
+    const restored = await sourceEditor(app!, restarted, file);
+    await expect.poll(restored.read, { timeout: 15_000 }).toEqual(unsaved);
+    await restored.dispose();
+    await restarted.evaluate(() => (window as any).__zustandStore.getState().setAppMode("cowork"));
+    await expect(input(restarted)).toHaveText(authored.draft);
     expect(await readFile(path.join(workspace, "sidebar-draft.ts"), "utf8")).toBe("export const saved = true;\n");
     expect((await snapshot(restarted)).legacy).toBe("373.75");
     await capture(restarted, "cold-restart-draft-and-attachment");
@@ -185,7 +201,9 @@ test("host width survives legacy migration, independent windows, settings and co
     try {
       evidence.preferences = await preferences();
       await writeFile(testInfo.outputPath("evidence.json"), JSON.stringify(evidence, null, 2));
-      if (!evidence.passed && primary && !primary.isClosed()) await capture(primary, "failure");
+      if (!evidence.passed && primary && !primary.isClosed()) {
+        await primary.screenshot({ path: testInfo.outputPath("failure.png") }).catch(() => {});
+      }
     } finally {
       try { await app?.close(); }
       finally { await rm(profile, { recursive: true, force: true }); }
