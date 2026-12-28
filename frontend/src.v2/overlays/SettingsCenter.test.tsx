@@ -870,6 +870,57 @@ describe("SettingsCenter reasoning effort visibility", () => {
     await flushSettingsAct();
   });
 
+  it.each([false, true])("keeps the hidden workbench's right panel out of settings width and drag limits (collapsed %s)", async collapsed => {
+    const originalWidth = window.innerWidth;
+    const { rightPanelOpen, rightPanelExpanded, leftSidebarWidth, leftSidebarExpandedWidth } = useAppStore.getState();
+    try {
+      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 900 });
+      useAppStore.setState({ rightPanelOpen: true, rightPanelExpanded: false, leftSidebarWidth: collapsed ? 0 : 345, leftSidebarExpandedWidth: 345 });
+      const { container } = render(<SettingsCenter />);
+      const page = container.querySelector<HTMLElement>(".settings-workspace")!;
+      const handle = within(container.querySelector<HTMLElement>(".settings-workspace-sidebar")!).getByRole("separator");
+      expect(page.style.getPropertyValue("--settings-sidebar-width")).toBe("345px");
+      settingsSidebarPointer(handle, "pointerdown", 345);
+      settingsSidebarPointer(window, "pointermove", 510);
+      settingsSidebarPointer(window, "pointerup", 510);
+      expect(page.style.getPropertyValue("--settings-sidebar-width")).toBe("510px");
+      expect(useAppStore.getState()).toMatchObject({ rightPanelOpen: true, leftSidebarWidth: collapsed ? 0 : 510, leftSidebarExpandedWidth: 510 });
+      window.innerWidth = 600;
+      fireEvent(window, new Event("resize"));
+      expect(page.style.getPropertyValue("--settings-sidebar-width")).toBe("360px");
+      expect(useAppStore.getState().leftSidebarExpandedWidth).toBe(510);
+    } finally {
+      window.innerWidth = originalWidth;
+      act(() => useAppStore.setState({ rightPanelOpen, rightPanelExpanded, leftSidebarWidth, leftSidebarExpandedWidth }));
+    }
+    await flushSettingsAct();
+  });
+
+  it("only moves settings navigation above the panel on narrow web pages", () => {
+    const root = document.documentElement;
+    const windowType = root.dataset.minicodeWindowType;
+    const style = document.createElement("style");
+    style.textContent = fs.readFileSync(path.resolve(__dirname, "SettingsCenter.css"), "utf8");
+    document.head.appendChild(style);
+    try {
+      const { container } = render(<SettingsCenter />);
+      const page = container.querySelector<HTMLElement>(".settings-workspace")!;
+      // JSDOM does not evaluate width media queries. Resolve their selectors against the mounted page.
+      const narrow = Array.from(style.sheet!.cssRules)
+        .filter((rule): rule is CSSMediaRule => "conditionText" in rule && rule.conditionText === "(max-width: 760px)")
+        .flatMap(rule => Array.from(rule.cssRules))
+        .filter((rule): rule is CSSStyleRule => "selectorText" in rule && !!rule.style.getPropertyValue("grid-template-rows"));
+      root.dataset.minicodeWindowType = "web";
+      expect(narrow.some(rule => page.matches(rule.selectorText))).toBe(true);
+      root.dataset.minicodeWindowType = "electron";
+      expect(narrow.some(rule => page.matches(rule.selectorText))).toBe(false);
+    } finally {
+      style.remove();
+      if (windowType === undefined) delete root.dataset.minicodeWindowType;
+      else root.dataset.minicodeWindowType = windowType;
+    }
+  });
+
   it("respects a saved 275px sidebar in settings even when the default changes", async () => {
     localStorage.setItem("minicode.layout.left-width", "275");
     localStorage.setItem("minicode.layout.left-expanded-width", "275");
@@ -3918,6 +3969,7 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
     fireEvent.change(search, { target: { value: title } });
     const buttons = within(nav).getAllByRole("button");
     expect(buttons.slice(0, 2).map(button => button.getAttribute("aria-label"))).toEqual([title, row]);
+    expect(within(nav).queryAllByRole("heading", { level: 2 })).toHaveLength(0);
     fireEvent.keyDown(search, { key: "ArrowDown" });
     expect(search.getAttribute("aria-activedescendant")).toBe(buttons[0].id);
     fireEvent.keyDown(search, { key: "Enter" });
@@ -3933,6 +3985,9 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
     fireEvent.click(screen.getByRole("button", { name: clear }));
     expect(document.activeElement).toBe(search);
     expect(within(nav).getByRole("button", { name: title }).getAttribute("aria-current")).toBe("page");
+    expect(within(nav).getAllByRole("heading", { level: 2 }).map(heading => heading.textContent)).toEqual(
+      locale === "zh-CN" ? ["应用", "数据与隐私", "集成", "编码"] : ["App", "Data & Privacy", "Integrations", "Coding"],
+    );
     expect(useAppStore.getState().draft).toBe("Keep settings parity draft");
   });
 

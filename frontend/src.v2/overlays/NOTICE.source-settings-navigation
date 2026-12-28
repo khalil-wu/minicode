@@ -113,3 +113,18 @@ Full-page resizable navigation, ChatGPT 26.1218.51550
   at 4206125 uses that visible width for both width and minWidth.
   SettingsCenter uses the same resizing owner as the main sidebar. Its
   grid column sets the width for navigation and the resize handle together.
+
+Full-page settings panel and navigation groups, ChatGPT 26.1218.51550 (48034)
+  webview.asar/webview/assets/async/, UTF-16 offsets. 946952.edf0b1fbea.js
+  pnwJ.L at 1359796 and the shell at 574200, 577910 and 582913 measure
+  the sidebar against the shell width. 509236.9d5822ab29.js egNv.I at
+  4353874 reserves 240px for the page. In rero.b at 4203903 the width is
+  taken from that result and the max-[768px]:hidden condition is false.
+  The workbench is hidden when settings is open. Its right panel does
+  not reserve space on this page. The web-only horizontal layout remains
+  separate from the Electron full-page layout.
+  133961.20573d6ada.js e6 at 30042 groups by section slug and uses the
+  settings.nav.heading messages. At 49000 it renders the visible headings
+  as h2 inside w3cH.R (509236.9d5822ab29.js at 14263845). SettingsCenter
+  uses the corresponding four groups and maps the existing MiniCode tab
+  names, including deep links and entries subject to availability checks.
