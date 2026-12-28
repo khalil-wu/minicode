@@ -28,7 +28,7 @@ from backend.agent.context import ContextBuilder
 from backend.async_cleanup import to_thread_cancel_safe
 from backend.artifact.store import ArtifactStore
 from backend.artifact.media import AUDIO_MEDIA_EXTENSIONS
-from backend.attachments.references import attachment_ids_from_records
+from backend.attachments.references import QueueUploadReferenceError, attachment_ids_from_records
 from backend.config import load_config
 from backend.documents.service import ingest_uploaded_document
 from backend.permissions.context import PermissionContext
@@ -872,7 +872,11 @@ def cleanup_unreferenced_attachments(
 
 def _cleanup_unreferenced_attachments(session: Any, conversation_id: str, clean_ids: set[str],
                                        workspace_root: str, attachment_store: Any) -> int:
-    protected = queued_attachment_ids(session, conversation_id)
+    try:
+        protected = queued_attachment_ids(session, conversation_id)
+    except QueueUploadReferenceError as exc:
+        logger.warning("Skipping attachment cleanup: %s", exc)
+        return 0
     repo = getattr(session, "conversation_repo", None)
     if repo is not None:
         conversation = repo.get_conversation(conversation_id)
@@ -926,25 +930,31 @@ def delete_uploaded_attachment_payload(
     clean_artifact_id = str(artifact_id or "").strip()
     if not clean_artifact_id:
         raise ChatApiServiceError(400, "artifact_id is required.")
-    conversation = session.conversation_repo.get_conversation(fixed_conversation_id)
-    if conversation is None or bool(getattr(conversation, "archived", False)):
-        raise ChatApiServiceError(404, "The attachment conversation is not available.")
-    owner_workspace_root = str(
-        session.session_lifecycle.workspace_root_for_conversation(conversation) or ""
-    )
-    if workspace_root and canonical_workspace_root(workspace_root) != canonical_workspace_root(owner_workspace_root):
-        raise ChatApiServiceError(409, "The target conversation belongs to another workspace.")
-    if clean_artifact_id in transcript_attachment_ids(getattr(conversation, "transcript", [])):
-        return {
-            "deleted": False,
-            "artifact_id": clean_artifact_id,
-            "conversation_id": fixed_conversation_id,
-            "reason": "referenced_in_transcript",
-        }
     guard = getattr(getattr(session, "run_manager", None), "attachment_guard", nullcontext)
     with guard():
-        if clean_artifact_id in queued_attachment_ids(session, fixed_conversation_id,
-                release_message_id=queued_message_id, artifact_id=clean_artifact_id):
+        # An inflight input can finish and move into history while DELETE waits.
+        # Read the transcript only after excluding any such handoff.
+        conversation = session.conversation_repo.get_conversation(fixed_conversation_id)
+        if conversation is None or bool(getattr(conversation, "archived", False)):
+            raise ChatApiServiceError(404, "The attachment conversation is not available.")
+        owner_workspace_root = str(
+            session.session_lifecycle.workspace_root_for_conversation(conversation) or ""
+        )
+        if workspace_root and canonical_workspace_root(workspace_root) != canonical_workspace_root(owner_workspace_root):
+            raise ChatApiServiceError(409, "The target conversation belongs to another workspace.")
+        if clean_artifact_id in transcript_attachment_ids(getattr(conversation, "transcript", [])):
+            return {
+                "deleted": False,
+                "artifact_id": clean_artifact_id,
+                "conversation_id": fixed_conversation_id,
+                "reason": "referenced_in_transcript",
+            }
+        try:
+            protected = queued_attachment_ids(session, fixed_conversation_id,
+                release_message_id=queued_message_id, artifact_id=clean_artifact_id)
+        except QueueUploadReferenceError as exc:
+            raise ChatApiServiceError(503, str(exc)) from exc
+        if clean_artifact_id in protected:
             return {
                 "deleted": False,
                 "artifact_id": clean_artifact_id,
