@@ -1052,7 +1052,7 @@ describe("SubagentsTab", () => {
     container.querySelectorAll<HTMLButtonElement>("button.agent-loop-timeline-group-title[aria-expanded=\"false\"]").forEach((button) => fireEvent.click(button));
 
     const readCell = screen.getAllByText("已读取", { selector: ".activity-cell-name" })[0]?.closest(".activity-cell");
-    const searchCell = screen.getAllByText("已搜索", { selector: ".activity-cell-name" })[0]?.closest(".activity-cell");
+    const searchCell = screen.getAllByText("已在 src 中搜索“app”", { selector: ".activity-cell-name" })[0]?.closest(".activity-cell");
     expect(readCell).toBeTruthy();
     expect(searchCell).toBeTruthy();
     fireEvent.click(within(readCell as HTMLElement).getByRole("button", { name: "展开活动详情" }));
