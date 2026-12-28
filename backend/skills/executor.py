@@ -12,13 +12,6 @@ from backend.skills.loader import SkillMeta
 logger = logging.getLogger(__name__)
 _SOURCE_MESSAGES = json.loads(Path(__file__).with_name("source-catalog-instructions.json").read_text(encoding="utf-8"))["messages"]
 
-# MiniCode uses one provider-neutral discovery contract. Provider wire formats
-# must not change harness instructions or Skill visibility.
-MINICODE_SKILL_BUDGET_CONTEXT_PERCENT = 0.02
-CHARS_PER_TOKEN = 4
-MINICODE_LAYER1_SUMMARY_MAX_CHARS = 8_000
-MINICODE_MAX_LISTING_DESC_CHARS = 1_024
-
 
 def utf8_prefix(value: str, maximum: int) -> str:
     encoded = value.encode("utf-8")
@@ -226,89 +219,6 @@ class SkillExecutor:
             )
         return _render_source_host_catalog(metas, limit=limit, token_budget=token_budget,
                                            include_usage=include_skills_usage_instructions)
-
-
-
-def _minicode_skill_char_budget(
-    *,
-    max_chars: int | None,
-    context_window_tokens: int | None,
-) -> int:
-    if max_chars is not None:
-        return max(0, int(max_chars))
-    if context_window_tokens:
-        return max(
-            1,
-            int(
-                context_window_tokens
-                * CHARS_PER_TOKEN
-                * MINICODE_SKILL_BUDGET_CONTEXT_PERCENT
-            ),
-        )
-    return MINICODE_LAYER1_SUMMARY_MAX_CHARS
-
-
-def _format_minicode_skills_within_budget(
-    metas: list[SkillMeta],
-    *,
-    max_chars: int,
-) -> str:
-    """Render MiniCode's locator catalog with a hard metadata budget."""
-    entries: list[tuple[str, str, str]] = []
-    for meta in metas:
-        name = meta.name
-        path = str(meta.source_path).replace("\\", "/")
-        description = meta.description
-        if len(description) > MINICODE_MAX_LISTING_DESC_CHARS:
-            description = (
-                description[: MINICODE_MAX_LISTING_DESC_CHARS - 3] + "..."
-            )
-        entries.append((name, description, path))
-
-    full_lines = [
-        f"- {name}: {description} (file: {path})"
-        if description
-        else f"- {name}: (file: {path})"
-        for name, description, path in entries
-    ]
-    full = "\n".join(full_lines)
-    if not entries or len(full) <= max_chars:
-        return full
-    if max_chars <= 0:
-        return ""
-
-    minimum_lines = [f"- {name}: (file: {path})" for name, _description, path in entries]
-    minimum = "\n".join(minimum_lines)
-    if len(minimum) > max_chars:
-        return _whole_entries_with_omission_notice(minimum_lines, max_chars=max_chars)
-
-    # Share the remaining description budget fairly so short descriptions
-    # release their unused allocation to longer entries.
-    remaining = max_chars - len(minimum)
-    allocations = [0] * len(entries)
-    while remaining > 0:
-        changed = False
-        for index, (_name, description, _path) in enumerate(entries):
-            if allocations[index] >= len(description):
-                continue
-            cost = 2 if allocations[index] == 0 else 1
-            if cost > remaining:
-                continue
-            allocations[index] += 1
-            remaining -= cost
-            changed = True
-        if not changed:
-            break
-
-    rendered: list[str] = []
-    for (name, description, path), count in zip(entries, allocations, strict=True):
-        shown = description[:count]
-        rendered.append(
-            f"- {name}: {shown} (file: {path})"
-            if shown
-            else f"- {name}: (file: {path})"
-        )
-    return "\n".join(rendered)
 
 
 def _whole_entries_with_omission_notice(lines: list[str], *, max_chars: int) -> str:
