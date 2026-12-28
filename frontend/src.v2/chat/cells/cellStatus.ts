@@ -1,12 +1,3 @@
-/**
- * One status vocabulary and one metadata format for every transcript cell.
- *
- * Commands, file changes, browser actions and generic tools all report the
- * same lifecycle, so they must read the same. Each cell maps its local status
- * union onto `CellStatus` once and renders from these helpers instead of
- * inventing its own labels, tones or duration formatting.
- */
-
 export type CellStatus =
   | "pending"
   | "running"
@@ -20,17 +11,6 @@ export type CellStatus =
 /** Visual tone. Fewer tones than statuses: several failures share one look. */
 export type CellTone = "pending" | "running" | "success" | "partial" | "failed" | "cancelled";
 
-const STATUS_LABELS = {
-  pending: "准备中",
-  running: "运行中",
-  success: "成功",
-  partial: "未完整结束",
-  failed: "失败",
-  blocked: "已阻止",
-  timeout: "超时",
-  cancelled: "已取消",
-} as const satisfies Record<CellStatus, string>;
-
 const STATUS_TONES: Record<CellStatus, CellTone> = {
   pending: "pending",
   running: "running",
@@ -41,8 +21,6 @@ const STATUS_TONES: Record<CellStatus, CellTone> = {
   timeout: "failed",
   cancelled: "cancelled",
 };
-
-export const cellStatusLabel = (status: CellStatus) => STATUS_LABELS[status];
 
 export const cellStatusTone = (status: CellStatus): CellTone => STATUS_TONES[status];
 

@@ -134,13 +134,6 @@ export function pruneViewedMap(
   return next;
 }
 
-export function countViewedFiles(
-  viewed: ReadonlyMap<string, string>,
-  files: ReadonlyArray<ReviewViewedFile>,
-): number {
-  return pruneViewedMap(viewed, files).size;
-}
-
 export function useReviewViewed(scopeKey: string, files: ReadonlyArray<ReviewViewedFile>) {
   const [scopes, setScopes] = useState<Map<string, Map<string, string>>>(() => readPersistedScopes());
 

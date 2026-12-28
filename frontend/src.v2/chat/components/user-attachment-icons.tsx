@@ -7,7 +7,7 @@ import inferredMimeKinds from "./user-attachment-mime-extensions.json";
 const sourceIcon = createSourceIconFactory(artwork);
 const icons = Object.fromEntries(Object.keys(artwork).map(key => [key, sourceIcon([key as keyof typeof artwork])])) as Record<keyof typeof artwork, ReturnType<typeof sourceIcon>>;
 
-type FileIconKind = Exclude<keyof typeof artwork, "loading" | "download" | "zoomOut" | "zoomIn" | "previous" | "close"> | "folder";
+type FileIconKind = Exclude<keyof typeof artwork, "loading"> | "folder";
 
 // OGl1.re checks exact names, extensions, then the native MIME prefix table.
 const specialNames: Readonly<Record<string, FileIconKind>> = { "skill.md": "skill" };
@@ -78,9 +78,3 @@ export function userAttachmentFileIcon(name: string, props: LucideProps, mediaTy
 }
 
 export const UserAttachmentLoading = icons.loading;
-export const UserImageDownload = icons.download;
-export const UserImageZoomOut = icons.zoomOut;
-export const UserImageZoomIn = icons.zoomIn;
-export const UserImagePrevious = icons.previous;
-export const UserImageNext = sourceIcon(["previous"], true, true);
-export const UserImageClose = icons.close;

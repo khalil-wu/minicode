@@ -214,22 +214,6 @@ export function planUpdateSteps(record: ActivityToolRecord): PlanUpdateStep[] {
   });
 }
 
-export function shortTarget(value: string): string {
-  const text = String(value).replace(/\\/g, "/").trim();
-  if (!text) return "";
-  const fileName = text.split("/").pop() ?? text;
-  return fileName.length > 50 ? `${fileName.slice(0, 47)}...` : fileName;
-}
-
-export function shortCommand(command: string): string {
-  const text = command.trim();
-  return text.length > 60 ? `${text.slice(0, 57)}...` : text;
-}
-
-export function readableFallback(value: string | undefined): string {
-  return String(value || "").trim();
-}
-
 export function readableTimelineTitle(cell: ActivityCellState, t: Translate = translateApp, _locale: Locale = "zh-CN"): string {
   const records = cell.toolCallRecords ?? [];
   if (records.length > 0 && records.every(record => record.mcpSource && !record.streamingAnnouncement)) {
@@ -434,10 +418,6 @@ export function isHttpUrl(value: string): boolean {
   } catch {
     return false;
   }
-}
-
-export function firstHttpUrl(value?: string): string {
-  return value?.match(/https?:\/\/[^\s)]+/i)?.[0] ?? "";
 }
 
 export function stringArg(value: unknown): string {
@@ -930,8 +910,4 @@ export function getRecordOutputPreview(record: ActivityToolRecord): string {
   // must not silently discard its first lines or a useful failure context.
   recordOutputPreviewCache.set(record, output);
   return output;
-}
-
-export function isLongRunning(startedAt: number | undefined): boolean {
-  return startedAt != null && Date.now() - startedAt > 10_000;
 }

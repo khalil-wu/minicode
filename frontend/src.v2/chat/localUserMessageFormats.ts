@@ -86,13 +86,6 @@ class LocalUserMessageFormatQuery {
 
   get hasError() { return this.snapshot.error !== null; }
 
-  retry(): Promise<LocalUserMessageFormatSnapshot> {
-    if (this.snapshot.error !== null) {
-      this.snapshot = { data: undefined, isPending: true, error: null };
-    }
-    return this.load();
-  }
-
   async read(): Promise<LocalUserMessageFormat | null> {
     const snapshot = await this.load();
     if (snapshot.error !== null) throw snapshot.error;
@@ -130,10 +123,6 @@ function formatQuery(hostId: string, clientUserMessageId: string): LocalUserMess
   queries.set(key, query);
   evictIdleQueries();
   return query;
-}
-
-export function retryLocalUserMessageFormat(hostId: string, clientUserMessageId: string): Promise<LocalUserMessageFormatSnapshot> {
-  return formatQuery(hostId, clientUserMessageId).retry();
 }
 
 export function readLocalUserMessageFormat(hostId: string, clientUserMessageId: string): Promise<LocalUserMessageFormat | null> {

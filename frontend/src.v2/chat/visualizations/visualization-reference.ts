@@ -379,10 +379,6 @@ function parseMarker(marker: string): z.infer<typeof markerSchema> | null {
   return result.success ? result.data : null;
 }
 
-export function isInlineVisualizationToken(token: Token): token is Token & VisualizationDirectiveToken {
-  return token.type === "codexDirective" && "name" in token && token.name === INLINE_VISUALIZATION;
-}
-
 export function hideIncompleteVisualizationTail(content: string, isStreaming: boolean): string {
   const lineStart = content.lastIndexOf("\n") + 1;
   const tail = content.slice(lineStart).trimStart();
