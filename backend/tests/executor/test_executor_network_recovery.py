@@ -15,7 +15,7 @@ from backend.environments.manager import Environment
 from backend.environments.transport import TransportCloseReceipt
 from backend.terminal import task_persistence
 from backend.terminal.manager import BackgroundCommandManager
-from backend.tests.network.test_network_runner_review import owner_fixture
+from backend.tests.network.test_network_runner_cleanup_and_error_delivery import owner_fixture
 
 
 @pytest.mark.asyncio

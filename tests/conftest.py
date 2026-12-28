@@ -24,7 +24,7 @@ def provide_websocket_regression_model(monkeypatch: pytest.MonkeyPatch, request,
     """Give hand-built websocket sessions the same explicit model on CI."""
 
     if request.path.name in {
-        "test_regressions_websocket.py",
+        "test_websocket_sessions_and_message_routing.py",
         "test_smoke_api.py",
         "test_smoke_websocket.py",
         "test_conversations.py",

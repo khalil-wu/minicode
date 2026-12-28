@@ -15,7 +15,7 @@ from backend.llm.base import LLMMessage
 from backend.llm.anthropic_adapter import AnthropicAdapter
 from backend.llm.native_compaction import NativeContextCompatibilityError, native_compaction_windows
 from backend.llm.openai_adapter import OpenAIAdapter
-from backend.tests.models.test_core_model_audit_closure import Turn, seed
+from backend.tests.models.test_model_metadata_and_context_compaction import Turn, seed
 
 
 def responses_answer(text):

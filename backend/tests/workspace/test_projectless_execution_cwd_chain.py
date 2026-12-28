@@ -378,7 +378,7 @@ async def test_real_rest_admission_uses_fixed_cwd_and_preserves_legacy_resource_
     from backend.agent.runtime import AgentRuntime
     from backend.config import AppConfig, AgentSettings, LLMSettings, TokenBudget
     from backend.services import chat_api_service as rest
-    from backend.tests.models.test_core_model_audit_closure import Model
+    from backend.tests.models.test_model_metadata_and_context_compaction import Model
     from backend.tools.registry import ToolRegistry
 
     root = tmp_path / "actual-rest-operation"

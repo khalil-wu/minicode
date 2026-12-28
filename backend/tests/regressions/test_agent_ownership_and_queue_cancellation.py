@@ -27,7 +27,7 @@ from backend.ws.durable_user_queue import DurableUserMessageQueue
 from backend.ws.handler import WebSocketSession
 from backend.ws.handlers.misc import handle_interrupt_command
 from backend.ws.turn_wait_state import TurnWaitState
-from backend.tests.turns.test_stop_queue_chain_audit import session
+from backend.tests.turns.test_turn_interruption_and_queue_pausing import session
 
 
 @pytest.fixture
