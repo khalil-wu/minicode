@@ -965,7 +965,6 @@ export const ConversationsTab = memo(function ConversationsTab({
   }, [projectConversations, sidebarProjects, sectionByThread]);
   const allProjectGroups = useMemo(() => groupByWorkspace(workspaceConversations, sidebarProjects.map((workspace) => workspace.path),
     new Map(recentWorkspaces.filter(project => project.named).map(project => [workspaceGroupIdentity(project.path), project.name]))), [workspaceConversations, sidebarProjects, recentWorkspaces]);
-  const projectGroups = useMemo(() => new Map([...allProjectGroups].filter(([, group]) => !sectionProjectKeys.has(workspaceGroupIdentity(group.path)))), [allProjectGroups, sectionProjectKeys]);
   const compareConversationsBySortMode = useCallback((left: ConversationMeta, right: ConversationMeta) => {
     return (right.updatedAt || "").localeCompare(left.updatedAt || "");
   }, []);

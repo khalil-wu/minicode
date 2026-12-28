@@ -6,7 +6,6 @@ import { MenuControlSourceIcon } from "../lib/menu-control-source-icons";
 import { Tip } from "../components/Tooltip";
 import { ContextMenu } from "../components/ContextMenu";
 import { useAppStore } from "../stores";
-import type { ClientCommand } from "../protocol/events";
 import { commandResultSucceeded, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { pushToast } from "../overlays/ToastContainer";
 import { copyText } from "../lib/clipboard";
@@ -43,15 +42,6 @@ export function ChatActionsButton({ title, projectName }: { title?: string; proj
   const closeMenu = useCallback(() => setMenu(null), []);
   useEffect(closeMenu, [conversationId, pendingOwner, workspaceRoot, appMode, closeMenu]);
 
-  const runCommand = async (command: ClientCommand) => {
-    setBusy(true);
-    try {
-      const result = await sendClientCommandAwaitResult(command, command.type);
-      if (!commandResultSucceeded(result)) pushToast(result.message || tr("聊天操作未完成，请重试。"), "error");
-    } catch (error) {
-      pushToast(error instanceof Error ? error.message : String(error), "error");
-    } finally { setBusy(false); }
-  };
   const runThreadAction = async (action: ThreadActionId, owner: MenuOwner) => {
     if (action === "copyDeeplink" || action === "copyWorkingDirectory" || action === "openSideChat") {
       await executeThreadAction(action, owner);
