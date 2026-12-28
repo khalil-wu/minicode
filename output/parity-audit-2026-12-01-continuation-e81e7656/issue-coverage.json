@@ -1,8 +1,0 @@
-{
-  "baseline": "e81e7656dd31b7b6743d4e1726c33ece2b733c9a",
-  "original_issue_count": 78,
-  "unique_issue_count": 78,
-  "reviewed_id_count": 78,
-  "missing_ids": [],
-  "boundary": "ID reconciliation only; does not prove implementation or dynamic/visual acceptance"
-}
