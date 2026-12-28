@@ -826,24 +826,20 @@ html[data-theme="dark"] .workbench-empty-state {
 }
 
 /* Workspace / project tree (shell-only) */
-.mc-sidebar-project-heading {
-  position: relative;
-  min-height: 28px;
-}
-
 .mc-sidebar-section {
   display: flex;
   flex-direction: column;
   min-width: 0;
 }
 
-.mc-sidebar-section > .mc-sidebar-project-heading {
+.mc-sidebar-project-heading {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   min-height: 30px;
-  padding: 0 6px 0 8px;
+  padding-inline: 8px 6px;
 }
 
 .mc-sidebar-section-toggle {
