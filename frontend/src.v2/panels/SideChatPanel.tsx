@@ -86,7 +86,6 @@ import {
   useSideChatMetaStore,
 } from "../chat/openSideChat";
 import { hydrateMessages } from "../chat/transcriptHydration";
-import type { ConversationTranscriptMessage } from "../protocol/conversation-types";
 import { SideChatEmptyState } from "./SideChatEmptyState";
 import "./SideChatPanel.css";
 
@@ -300,26 +299,38 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
         if (typeof data.parent_conversation_id === "string" && data.parent_conversation_id !== owner.parentConversationId) {
           throw new Error(tr("服务器没有确认当前侧边对话的标识。"));
         }
-        const restored = data.side_chat_transcript === undefined
-          ? null : hydrateMessages(data.side_chat_transcript as ConversationTranscriptMessage[]);
+        const restored = Array.isArray(data.side_chat_transcript) ? hydrateMessages(data.side_chat_transcript) : [];
         const revision = normalizedConversationRevision(data.revision);
         let applied = false;
         useAppStore.setState(state => {
           const saved = state.sideChats[id];
           if (!saved || !sideChatMatchesOwner(saved, workingDirectory, owner.parentConversationId)) return state;
           applied = true;
-          const live = new Map(saved.messages.map(message => [message.id, message]));
-          const restoredIds = new Set(restored?.map(message => message.id));
-          const messages = restored ? [
-            ...restored.map(message => live.get(message.id)?.isStreaming ? live.get(message.id)! : message),
-            ...saved.messages.filter(message => !restoredIds.has(message.id)),
-          ] : saved.messages;
-          const newer = saved.revision !== undefined && (revision === undefined || saved.revision > revision);
-          return { sideChats: { ...state.sideChats, [id]: { ...saved, messages,
-            hasHistory: Boolean(saved.hasHistory || messages.length > 0) || undefined,
-            ...(typeof data.ephemeral === "boolean" ? { ephemeral: data.ephemeral } : {}),
-            ...(!newer && revision !== undefined ? { revision } : {}),
-            ...(!newer && typeof data.archived === "boolean" ? { archived: data.archived } : {}),
+          const currentRevision = normalizedConversationRevision(saved.revision);
+          const older = currentRevision !== undefined && (revision === undefined || revision < currentRevision);
+          const newer = revision !== undefined && (currentRevision === undefined || revision > currentRevision);
+          // The receipt can fill cold history. Messages already projected by
+          // the renderer may have changed or completed since it was captured.
+          let messages = saved.messages;
+          if (restored.length > 0 && !messages.length) {
+            messages = restored;
+          } else if (restored.length > 0 && !older) {
+            const live = new Map(messages.map(message => [message.id, message]));
+            if (restored.some(message => !live.has(message.id))) {
+              const restoredIds = new Set(restored.map(message => message.id));
+              messages = [...restored.map(message => live.get(message.id) ?? message),
+                ...messages.filter(message => !restoredIds.has(message.id))];
+            }
+          }
+          const ephemeral = !older && (newer || saved.ephemeral === undefined) && typeof data.ephemeral === "boolean"
+            ? data.ephemeral : saved.ephemeral;
+          const archived = !older && (newer || saved.archived === undefined) && typeof data.archived === "boolean"
+            ? data.archived : saved.archived;
+          const hasHistory = messages.length > 0 || saved.hasHistory;
+          if (messages === saved.messages && !newer && ephemeral === saved.ephemeral
+            && archived === saved.archived && hasHistory === saved.hasHistory) return state;
+          return { sideChats: { ...state.sideChats, [id]: { ...saved, messages, hasHistory, ephemeral, archived,
+            ...(newer ? { revision } : {}),
           } } };
         });
         if (!applied) return;

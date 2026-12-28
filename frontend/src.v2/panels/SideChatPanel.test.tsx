@@ -205,21 +205,59 @@ describe("SideChatPanel server lifecycle", () => {
     expect(useAppStore.getState().draft).toBe("Main draft");
   });
 
-  it("restores only the server-projected side history and keeps its current draft after cold reuse", async () => {
-    const id = "side-recovered";
+  it.each([undefined, 5])("restores only the side history after cold reuse with receipt revision %s", async (revision) => {
+    const id = `side-recovered-${revision}`;
     useAppStore.setState({ isConnected: true, activeSideChatId: id, sideChats: { [id]: {
       id, workspaceRoot: "C:/workspace/primary", permissionMode: "confirm", parentConversationId: "main-conversation",
       messages: [], isStreaming: false, draft: "Keep my new side draft", attachments: [], contextRefs: [],
+      revision: 8, ephemeral: false, archived: false,
     } } });
-    mocks.awaitResult.mockResolvedValue({ ...successfulCreate, data: { conversation_id: id, parent_message_index: 0, side_chat_transcript: [
+    mocks.awaitResult.mockResolvedValue({ ...successfulCreate, data: { conversation_id: id, parent_message_index: 0, revision, side_chat_transcript: [
       { id: "side-user", role: "user", content: "Real earlier side question", timestamp: 1 },
       { id: "side-answer", role: "assistant", content: "Real earlier side answer", timestamp: 2 },
     ] } });
     render(<SideChatPanel />);
     await screen.findByText("Real earlier side answer");
     expect(useAppStore.getState().sideChats[id].messages.map(message => message.id)).toEqual(["side-user", "side-answer"]);
+    expect(useAppStore.getState().sideChats[id]).toMatchObject({ revision: 8, ephemeral: false, archived: false, hasHistory: true });
     expect((screen.getByRole("textbox", { name: "侧边对话消息" }) as HTMLTextAreaElement).value).toBe("Keep my new side draft");
     expect(useAppStore.getState().conversationId).toBe("main-conversation");
+  });
+
+  it.each([undefined, 5, 8, 9])("keeps finished live messages when create receipt revision %s arrives", async (revision) => {
+    let resolveCreate!: (value: typeof successfulCreate) => void;
+    mocks.awaitResult.mockImplementationOnce(() => new Promise(resolve => { resolveCreate = resolve; }));
+    useAppStore.setState({ isConnected: true });
+    render(<SideChatPanel />);
+    await waitFor(() => expect(mocks.awaitResult).toHaveBeenCalledOnce());
+    const id = useAppStore.getState().activeSideChatId!;
+    const messages: ChatMessage[] = [
+      { id: "question", role: "user", content: "Question from this window", timestamp: 2, artifacts: [] },
+      { id: "answer", role: "assistant", content: "Final streamed reply", timestamp: 3, artifacts: [] },
+    ];
+    act(() => useAppStore.setState(state => ({ sideChats: { ...state.sideChats, [id]: { ...state.sideChats[id],
+      messages, draft: "My next side message", revision: 8, ephemeral: false, archived: false,
+    } } })));
+
+    await act(async () => resolveCreate({ ...successfulCreate, data: {
+      conversation_id: id, revision,
+      ...(revision !== 9 ? { ephemeral: true, archived: true } : {}),
+      side_chat_transcript: [
+        { id: "earlier", role: "user", content: "Earlier saved question", timestamp: 1 },
+        { id: "question", role: "user", content: "Question from this window", timestamp: 2 },
+        { id: "answer", role: "assistant", content: "Partial reply in the snapshot", timestamp: 3 },
+      ],
+    } }));
+
+    const thread = useAppStore.getState().sideChats[id];
+    expect(thread).toMatchObject({ draft: "My next side message", revision: revision === 9 ? 9 : 8,
+      ephemeral: false, archived: false, hasHistory: true });
+    expect(thread.messages.at(-2)).toBe(messages[0]);
+    expect(thread.messages.at(-1)).toBe(messages[1]);
+    expect(thread.messages.map(message => message.id)).toEqual(revision === 8 || revision === 9
+      ? ["earlier", "question", "answer"] : ["question", "answer"]);
+    expect(screen.getByText("Final streamed reply")).toBeTruthy();
+    expect(screen.queryByText("Partial reply in the snapshot")).toBeNull();
   });
 
   it("keeps each earlier side draft while a new header side chat is selected in the same workspace", async () => {

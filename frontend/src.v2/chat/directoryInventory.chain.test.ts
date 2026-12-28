@@ -2,14 +2,20 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import { LS, readLS, writeLS } from "../stores/shared-helpers";
+import { flushComposerDrafts } from "../stores/composer-drafts";
 import { sendClientCommand } from "../protocol/ws-outbox";
 import { handleSessionEvent, toConversationMeta } from "./sessionEvents";
+import { handleCommandResultEvent } from "./commandResultEvents";
+import { knownDirectoryConversationIds } from "./directoryConversationState";
 import { publishDirectoryPage } from "../protocol/conversation-directory";
 import { normalizeInboundServerEvent } from "../protocol/server-event-validation";
+import type { ConversationSummaryPayload } from "../protocol/conversation-types";
 import type { StreamBuffer } from "../lib/stream-buffer";
 
 vi.mock("../hooks/useWebSocket", () => ({ getWebSocket: () => ({ sessionId: "original-session" }) }));
-vi.mock("../protocol/ws-outbox", () => ({ sendClientCommand: vi.fn(() => true) }));
+vi.mock("../protocol/ws-outbox", async importOriginal => ({
+  ...await importOriginal<typeof import("../protocol/ws-outbox")>(), sendClientCommand: vi.fn(() => true),
+}));
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn() }));
 
 const buffers = { textStreamBuffer: { flush: vi.fn(), destroy: vi.fn(), push: vi.fn() } as unknown as StreamBuffer,
@@ -19,14 +25,164 @@ beforeEach(() => {
   useAppStore.setState({ conversationId: "visible", conversations: [
     { id: "visible", title: "Visible", updatedAt: "2026-11-07", revision: 2 },
     { id: "hidden", title: "Hidden", updatedAt: "2026-11-06", revision: 4 },
-  ], conversationInventoryInstanceId: "original-store", conversationInventoryRevision: 5,
+  ], conversationInventoryInstanceId: "original-store", conversationInventoryRevision: 5, conversationInventoryRemovedAt: new Map(),
   conversationDirectory: { nextCursor: "already-paged", projectCursors: {} }, sidebarOrder: null,
   pendingConversationSwitchId: null, pendingConversationCreateId: null, activeConversationDraftId: null,
+  sideChats: {}, activeSideChatId: null, sideChatOpen: false, workingDirectory: "/workspace",
   conversationMessages: { hidden: [{ id: "saved", role: "user", content: "Hidden message", timestamp: 1 }] },
   conversationStreaming: { hidden: true }, conversationWorkbenchStates: {}, pendingApproval: null, approvalQueue: [],
   pendingDiffReview: null, diffReviewQueue: [], pendingAskUser: null, askUserQueue: [],
   draft: "Unsent visible draft", runtimeSession: null, isStreaming: false,
   });
+});
+
+function setLocalSideChat(id = "side-durable") {
+  const state = useAppStore.getState();
+  state.ensureSideChat(id, { workspaceRoot: "/workspace", parentConversationId: "visible", permissionMode: "confirm" });
+  useAppStore.setState(current => ({ activeSideChatId: id, sideChatOpen: true,
+    sideChats: { ...current.sideChats, [id]: { ...current.sideChats[id], draft: "Unsent side draft",
+      messages: current.conversationMessages.hidden, isStreaming: true, revision: 4, archived: false } },
+    conversationMessages: { ...current.conversationMessages, [id]: current.conversationMessages.hidden },
+    conversationStreaming: { ...current.conversationStreaming, [id]: true },
+    pendingApproval: { requestId: "side-approval", conversationId: id, toolName: "Read", args: {} },
+  }));
+  return id;
+}
+
+const sideRow = (id: string, archived: boolean, revision: number) => ({ id, title: "Side chat",
+  conversation_type: "side_chat" as const, parent_conversation_id: "visible", archived, revision });
+const visibleRow = { id: "visible", title: "Visible", updated_at: "2026-11-07", revision: 2 };
+const pushList = (revision: number, rows: ConversationSummaryPayload[] = [visibleRow], removed: string[] = []) => handleSessionEvent({
+  type: "conversation.list", partial_inventory: true, inventory_instance_id: "original-store", inventory_revision: revision,
+  active_conversation_id: "visible", conversations: rows, removed_conversation_ids: removed,
+}, buffers);
+const pushPage = (id: string, archived: boolean, revision: number, inventoryRevision: number) => publishDirectoryPage({
+  data: [sideRow(id, archived, revision)], next_cursor: null, backwards_cursor: null,
+  inventory_instance_id: "original-store", inventory_revision: inventoryRevision,
+}, "original-session");
+
+it("keeps a side chat's cached history, run, and prompt until the directory explicitly removes it", () => {
+  const id = setLocalSideChat("side-removal");
+  const cached = useAppStore.getState().conversationMessages[id];
+  pushList(6);
+  const retained = useAppStore.getState();
+  expect(retained.conversationMessages[id]).toBe(cached);
+  expect(retained.conversationStreaming[id]).toBe(true);
+  expect(retained.pendingApproval?.conversationId).toBe(id);
+  expect(retained.sideChats[id].draft).toBe("Unsent side draft");
+  expect(retained.conversations.some(item => item.id === id)).toBe(false);
+
+  pushList(7, undefined, [id]);
+  const removed = useAppStore.getState();
+  expect(removed.conversationMessages[id]).toBeUndefined();
+  expect(removed.conversationStreaming[id]).toBeUndefined();
+  expect(removed.pendingApproval).toBeNull();
+  expect(removed.sideChats[id]).toBeUndefined();
+  expect(removed.activeSideChatId).toBeNull();
+  expect(removed.draft).toBe("Unsent visible draft");
+});
+
+it("omits local drafts and temporary owners from the known directory IDs and keeps their composers", () => {
+  const saved = setLocalSideChat("side-saved");
+  const local = setLocalSideChat("side-local");
+  const temporary = setLocalSideChat("side-private");
+  useAppStore.setState(state => ({ sideChats: { ...state.sideChats,
+    [local]: { ...state.sideChats[local], revision: undefined },
+    [temporary]: { ...state.sideChats[temporary], ephemeral: true },
+  } }));
+  const before = useAppStore.getState().sideChats;
+  expect(knownDirectoryConversationIds(useAppStore.getState())).toEqual(["visible", "hidden", saved]);
+  pushList(6, [visibleRow], [local, temporary]);
+  expect(useAppStore.getState().sideChats[local]).toBe(before[local]);
+  expect(useAppStore.getState().sideChats[temporary]).toBe(before[temporary]);
+  expect(useAppStore.getState().pendingApproval?.conversationId).toBe(temporary);
+  expect(useAppStore.getState().activeSideChatId).toBe(temporary);
+});
+
+it("blocks obsolete rows using only the local side revision and resets it on an inventory change", () => {
+  const id = setLocalSideChat("side-local-newer");
+  pushList(6, [visibleRow, sideRow(id, true, 3)]);
+  expect(pushPage(id, true, 2, 7)).toBe(true);
+  expect(useAppStore.getState().conversations.some(item => item.id === id)).toBe(false);
+  expect(useAppStore.getState().sideChats[id]).toMatchObject({ archived: false, revision: 4 });
+  handleSessionEvent({ type: "conversation.list", partial_inventory: true, inventory_instance_id: "replacement-store", inventory_revision: 1,
+    active_conversation_id: "visible", conversations: [visibleRow] }, buffers);
+  expect(useAppStore.getState().sideChats[id].revision).toBeUndefined();
+  const page = { data: [sideRow(id, true, 1)], next_cursor: null, backwards_cursor: null,
+    inventory_instance_id: "replacement-store", inventory_revision: 1 };
+  expect(publishDirectoryPage(page, "original-session")).toBe(true);
+  expect(useAppStore.getState().sideChats[id]).toMatchObject({ archived: true, revision: 1, draft: "Unsent side draft" });
+});
+
+it("closes an archived or removed tab and selects its next sibling", () => {
+  const left = setLocalSideChat("side-left");
+  const center = setLocalSideChat("side-center");
+  const right = setLocalSideChat("side-right");
+  useAppStore.setState({ activeSideChatId: center });
+  expect(pushPage(center, true, 5, 6)).toBe(true);
+  expect(useAppStore.getState()).toMatchObject({ sideChatOpen: true, activeSideChatId: right });
+  pushList(6, [visibleRow], [right]);
+  expect(useAppStore.getState()).toMatchObject({ sideChatOpen: true, activeSideChatId: left });
+});
+
+it("drops stale runs and queued inputs carried by the same removal snapshot", () => {
+  const id = setLocalSideChat("side-removed-with-runtime");
+  const event = normalizeInboundServerEvent({ type: "conversation.list", partial_inventory: true,
+    inventory_instance_id: "original-store", inventory_revision: 6, active_conversation_id: "visible",
+    conversations: [visibleRow], removed_conversation_ids: [id], session: { active_conversation_id: "visible",
+      active_stream_conversation_ids: [id, "hidden"],
+      queued_user_messages: [{ conversation_id: id, message_id: "stale-queued", content: "already removed" }],
+      pending_turn_inputs: [{ conversation_id: id, message_id: "stale-steer", content: "already removed" }],
+    } });
+  expect(event).not.toBeNull();
+  handleSessionEvent(event!, buffers);
+  const state = useAppStore.getState();
+  expect(state.runtimeSession?.active_stream_conversation_ids).toEqual(["hidden"]);
+  expect(state.runtimeSession?.queued_user_messages).toEqual([]);
+  expect(state.runtimeSession?.pending_turn_inputs).toEqual([]);
+  expect(state.conversationStreaming[id]).toBeUndefined();
+  expect(state.conversationMessages[id]).toBeUndefined();
+  expect(state.conversationStreaming.hidden).toBe(true);
+});
+
+it.each(["list", "page"])("projects cross-window archiving from the %s and rejects older open rows", source => {
+  const id = setLocalSideChat();
+  const local = useAppStore.getState().sideChats[id];
+  if (source === "list") pushList(6, [sideRow(id, true, 5), visibleRow]);
+  else expect(pushPage(id, true, 5, 6)).toBe(true);
+  pushList(6, [sideRow(id, false, 4), visibleRow]);
+  expect(pushPage(id, false, 4, 6)).toBe(true);
+  const archived = useAppStore.getState();
+  expect(archived.conversations.find(item => item.id === id)).toMatchObject({ archived: true, revision: 5 });
+  expect(archived.sideChats[id]).toMatchObject({ archived: true, tabClosed: true, revision: 5, draft: local.draft });
+  expect(archived.sideChats[id].messages).toBe(local.messages);
+  expect(archived.activeSideChatId).toBeNull();
+  expect(archived.sideChatOpen).toBe(false);
+  expect(archived.draft).toBe("Unsent visible draft");
+
+  pushList(7, [sideRow(id, false, 6), visibleRow]);
+  expect(useAppStore.getState().sideChats[id]).toMatchObject({ archived: false, tabClosed: true, revision: 6 });
+  expect(useAppStore.getState().activeSideChatId).toBeNull();
+});
+
+it.each([false, true])("never re-adds an explicitly removed side chat from a late page or list (receipt first: %s)", async receiptFirst => {
+  const id = setLocalSideChat(receiptFirst ? "side-removed-by-receipt" : "side-removed-by-inventory");
+  if (receiptFirst) {
+    handleCommandResultEvent({ type: "command.result", command: "conversation.delete", level: "warning",
+      message: "Thread deleted; some recovery notices could not be published.", data: { conversation_id: id, deleted: true } });
+    await flushComposerDrafts();
+  }
+  else pushList(5, undefined, [id]);
+  expect(pushPage(id, false, 4, 5)).toBe(true);
+  pushList(5, [sideRow(id, false, 4), visibleRow]);
+  const state = useAppStore.getState();
+  expect(state.conversationInventoryRevision).toBe(5);
+  expect(state.conversations.some(item => item.id === id)).toBe(false);
+  expect(state.sideChats[id]).toBeUndefined();
+  expect(state.activeSideChatId).toBeNull();
+  expect(state.conversationMessages[id]).toBeUndefined();
+  expect(state.conversationId).toBe("visible");
+  expect(state.draft).toBe("Unsent visible draft");
 });
 
 it("a partial refresh keeps unloaded messages and running work, and only explicit deletions retire them", () => {

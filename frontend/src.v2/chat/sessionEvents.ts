@@ -1,4 +1,4 @@
-import { setSideChatModelSelection } from "./openSideChat";
+import { clearSideChatTabRequests, projectSideChatDirectory, releaseRemovedSideChatResources, resetSideChatDirectoryRevisions, setSideChatModelSelection } from "./openSideChat";
 import { useAppStore } from "../stores";
 import { getAppLocale } from "../i18n";
 import { uniqueMessageId, updateMessagesForConversation } from "../stores/shared-helpers";
@@ -80,6 +80,7 @@ import { releasePreviewScope } from "./previewRequestScope";
 import { clearPlanSidePanelsForConversation, resetPlanSidePanels } from "../lib/plan-side-panel";
 import { providerTracePayloadFromDone } from "./providerTrace";
 import { incomingConversationMetaIsStale, isVisibleConversationMeta, normalizedConversationRevision } from "./activeConversation";
+import { canPublishDirectoryConversation, mergeDirectoryConversation } from "./directoryConversationState";
 import { modelSelectionPatch, runtimeModelSelectionPatch } from "../lib/model-selection";
 import { releaseConversationReadingState } from "./transcriptReadingState";
 import { forgetProviderRateLimits } from "./providerRateLimitState";
@@ -296,7 +297,7 @@ export const applyUserMessageQueueUpdate = (event: UserMessageQueueUpdatedEvent)
 
 export const toConversationMeta = (conversation: ConversationSummary) => ({
   id: conversation.id,
-  ...(conversation.ephemeral ? { ephemeral: true } : {}),
+  ...(typeof conversation.ephemeral === "boolean" ? { ephemeral: conversation.ephemeral } : {}),
   title: maybeString(conversation.title) ?? "未命名",
   updatedAt: maybeString(conversation.updated_at) ?? new Date().toISOString(),
   createdAt: maybeString(conversation.created_at),
@@ -1334,27 +1335,34 @@ export const applyRuntimeSessionSnapshot = (session: RuntimeSessionSnapshot | un
   const state = useAppStore.getState();
   const permissionOwner = session.active_conversation_id === undefined
     ? (partial ? state.runtimeSession?.active_conversation_id : eventOwner) : session.active_conversation_id;
-  if (permissionOwner && isComposerConversationDeleted(permissionOwner)) return;
+  const mayPublish = (id: string) => canPublishDirectoryConversation(id, state.conversationInventoryRevision, state.conversationInventoryRemovedAt);
+  if (permissionOwner && !mayPublish(permissionOwner)) return;
   // A delayed navigation snapshot still hydrates its conversation above; it
   // cannot replace a different reader's current session or global run set.
   const restoresPendingOwner = event?.type === "session.restored" && Boolean(state.pendingConversationSwitchId)
     && state.pendingConversationSwitchId === permissionOwner
     && !isSupersededCommandProjection(event);
   if (state.conversationId && permissionOwner !== state.conversationId && !restoresPendingOwner) return;
-  const runtimeSession = partial ? { ...state.runtimeSession, ...session } : session;
-  state.setRuntimeSession({ ...runtimeSession,
-    ...(runtimeSession.active_stream_conversation_ids ? { active_stream_conversation_ids: runtimeSession.active_stream_conversation_ids.filter(id => !isComposerConversationDeleted(id)) } : {}),
-    ...(runtimeSession.queued_user_messages ? { queued_user_messages: runtimeSession.queued_user_messages.filter(input => !isComposerConversationDeleted(input.conversation_id)) } : {}),
-    ...(runtimeSession.pending_turn_inputs ? { pending_turn_inputs: runtimeSession.pending_turn_inputs.filter(input => !isComposerConversationDeleted(input.conversation_id)) } : {}),
-  });
+  const filterRemovedOwners = (snapshot: RuntimeSessionSnapshot): RuntimeSessionSnapshot => {
+    const active = (snapshot.active_conversation as { id?: unknown } | null | undefined)?.id;
+    return { ...snapshot,
+      ...(snapshot.active_stream_conversation_ids ? { active_stream_conversation_ids: snapshot.active_stream_conversation_ids.filter(mayPublish) } : {}),
+      ...(snapshot.queued_user_messages ? { queued_user_messages: snapshot.queued_user_messages.filter(input => mayPublish(input.conversation_id)) } : {}),
+      ...(snapshot.pending_turn_inputs ? { pending_turn_inputs: snapshot.pending_turn_inputs.filter(input => mayPublish(input.conversation_id)) } : {}),
+      ...(typeof active === "string" && !mayPublish(active) ? { active_conversation: null } : {}),
+    };
+  };
+  const runtimeSession = filterRemovedOwners(partial ? { ...state.runtimeSession, ...session } : session);
+  state.setRuntimeSession(runtimeSession);
   const projectsCurrentOwner = !state.activeConversationDraftId;
   if (projectsCurrentOwner && session.active_conversation_id === state.conversationId && session.workspace_root !== undefined) {
     state.setWorkingDirectory(session.workspace_root ?? "");
   }
   if (projectsCurrentOwner) useAppStore.setState(runtimeModelSelectionPatch(session, useAppStore.getState()));
-  applyQueuedUserMessageSnapshot(session.queued_user_messages);
-  applyPendingTurnInputSnapshot(session.pending_turn_inputs);
-  applyActiveStreamSnapshot(session);
+  const incoming = partial ? filterRemovedOwners(session) : runtimeSession;
+  applyQueuedUserMessageSnapshot(incoming.queued_user_messages);
+  applyPendingTurnInputSnapshot(incoming.pending_turn_inputs);
+  applyActiveStreamSnapshot(incoming);
   if (session.agent_mode && permissionOwner && permissionOwner === state.conversationId) {
     state.syncConversationAgentMode(session.agent_mode, permissionOwner,
       event?.client_command_type === "conversation.agent_mode.set" ? event.client_command_id : undefined,
@@ -1520,6 +1528,8 @@ export const handleSessionEvent = (
         useAppStore.setState({
           conversationInventoryInstanceId: null,
           conversationInventoryRevision: 0,
+          conversationInventoryRemovedAt: new Map(),
+          sideChats: resetSideChatDirectoryRevisions(s.sideChats),
           pinnedConversationIds: [],
           pinnedConversationSortMode: "manual",
         });
@@ -1692,26 +1702,38 @@ export const handleSessionEvent = (
           return true;
         }
         const existingById = new Map(storeState.conversations.map((conversation) => [conversation.id, conversation]));
+        const removedByDirectory = new Set((ev.removed_conversation_ids ?? []).filter(id => {
+          const side = storeState.sideChats[id];
+          // The server's directory cannot tell a local shell from a deleted
+          // row. Keep local and temporary composers outside that decision.
+          return id !== storeState.pendingConversationCreateId && !existingById.get(id)?.ephemeral
+            && (!side || (side.ephemeral !== true && (existingById.has(id) || side.ephemeral === false || side.revision !== undefined)));
+        }));
+        const inventoryRevision = incomingInventoryRevision ?? storeState.conversationInventoryRevision;
+        const removedAt = new Map(inventoryEpochChanged ? [] : [...storeState.conversationInventoryRemovedAt]
+          .filter(([, revision]) => revision >= inventoryRevision));
+        for (const id of removedByDirectory) removedAt.set(id, inventoryRevision);
+        const mayPublish = (id: string) => canPublishDirectoryConversation(id, inventoryRevision, removedAt);
+        const resetSideChatRevisions = Boolean(currentInventoryInstanceId && inventoryEpochChanged);
         if (ev.sidebar_sections) window.dispatchEvent(new CustomEvent("minicode-sidebar-sections", { detail: ev.sidebar_sections }));
         const snapshotAt = Date.parse(String(ev.snapshot_at || e.timestamp || ""));
-        const mergedIncomingMetas = incomingConversationMetas.map((incoming) => {
-          const existing = existingById.get(incoming.id);
-          if (!existing || inventoryEpochChanged) return incoming;
-          return incomingConversationMetaIsStale(incoming, existing) ? existing : incoming;
+        const mergedIncomingMetas = incomingConversationMetas.filter(item => mayPublish(item.id)).flatMap(incoming => {
+          const merged = mergeDirectoryConversation(incoming, inventoryEpochChanged ? undefined : existingById.get(incoming.id),
+            resetSideChatRevisions ? undefined : storeState.sideChats[incoming.id]);
+          return merged ? [merged] : [];
         });
         const incomingIds = new Set(incomingConversationMetas.map((conversation) => conversation.id));
         const newerThanSnapshot = !incomingInventoryInstanceId
           && incomingInventoryRevision === undefined
           && Number.isFinite(snapshotAt)
           ? storeState.conversations.filter((conversation) => {
-              if (incomingIds.has(conversation.id)) return false;
+              if (incomingIds.has(conversation.id) || !mayPublish(conversation.id)) return false;
               const updatedAt = Date.parse(String(conversation.updatedAt || ""));
               return Number.isFinite(updatedAt) && updatedAt > snapshotAt;
             })
           : [];
-        const removedByDirectory = new Set(ev.removed_conversation_ids ?? []);
         const retainedPageMetas = ev.partial_inventory && !inventoryEpochChanged
-          ? storeState.conversations.filter(item => !incomingIds.has(item.id) && !removedByDirectory.has(item.id)) : [];
+          ? storeState.conversations.filter(item => !incomingIds.has(item.id) && mayPublish(item.id)) : [];
         const conversationMetas = [...mergedIncomingMetas, ...(ev.partial_inventory ? retainedPageMetas : newerThanSnapshot)];
         const currentEffectiveActiveConversationId = visibleActiveConversationId(
           storeState.conversationId ?? undefined,
@@ -1740,14 +1762,20 @@ export const handleSessionEvent = (
         const effectiveActiveConversationId = currentEffectiveActiveConversationId
           ?? (storeState.activeConversationDraftId ? undefined : requestedEffectiveActiveConversationId);
         const nextConversationMetas = conversationMetas;
-        const knownConversationIds = new Set(nextConversationMetas.map((conversation) => conversation.id));
-        const removedConversationIds = storeState.conversations
-          .map((conversation) => conversation.id)
-          .filter((id) => !knownConversationIds.has(id));
+        const knownConversationIds = new Set([
+          ...nextConversationMetas.map(conversation => conversation.id),
+          ...Object.keys(storeState.sideChats).filter(mayPublish),
+        ]);
+        const removedConversationIds = new Set([...removedByDirectory,
+          ...storeState.conversations.map(item => item.id).filter(id => !knownConversationIds.has(id)),
+          ...Object.keys(storeState.sideChats).filter(id => !knownConversationIds.has(id)),
+          ...(storeState.activeSideChatId && !mayPublish(storeState.activeSideChatId) ? [storeState.activeSideChatId] : []),
+        ]);
         if (inventoryEpochChanged) {
           resetPlanSidePanels();
         }
         for (const removedId of removedConversationIds) {
+          if (storeState.sideChats[removedId]) releaseRemovedSideChatResources(removedId);
           releaseConversationReadingState(removedId);
           forgetProviderRateLimits(removedId);
           releasePreviewScope(removedId);
@@ -1757,6 +1785,10 @@ export const handleSessionEvent = (
           if (isDesktop()) {
             void ptyKillConversation(removedId);
           }
+        }
+        for (const meta of mergedIncomingMetas) if (meta.archived && storeState.sideChats[meta.id]
+          && (resetSideChatRevisions || !incomingConversationMetaIsStale(meta, storeState.sideChats[meta.id]))) {
+          clearSideChatTabRequests(meta.id);
         }
         useAppStore.setState((state) => {
           let pendingApproval = state.pendingApproval;
@@ -1780,7 +1812,9 @@ export const handleSessionEvent = (
             pendingAskUser = questions.pending;
             askUserQueue = questions.queue;
           }
+          const sideChatTabs = projectSideChatDirectory(state, mergedIncomingMetas, removedConversationIds, resetSideChatRevisions);
           return {
+            ...sideChatTabs,
             conversations: nextConversationMetas,
             conversationDirectory: ev.directory_page ? (ev.directory_page.append
               ? { nextCursor: ev.directory_page.project_key === undefined ? ev.directory_page.next_cursor : state.conversationDirectory?.nextCursor ?? null,
@@ -1794,6 +1828,7 @@ export const handleSessionEvent = (
               ?? state.conversationInventoryInstanceId,
             conversationInventoryRevision: incomingInventoryRevision
               ?? (inventoryEpochChanged ? 0 : state.conversationInventoryRevision),
+            conversationInventoryRemovedAt: removedAt,
             pinnedConversationIds: ev.pinned_conversation_ids
               ?? (inventoryEpochChanged ? [] : state.pinnedConversationIds),
             pinnedConversationSortMode: ev.pinned_sort_mode
@@ -1842,7 +1877,7 @@ export const handleSessionEvent = (
               Object.entries(state.providerOAuthFlowsByConversation ?? {}).filter(([id]) => knownConversationIds.has(id)),
             ),
             turnDiffs: Object.fromEntries(
-              Object.entries(state.turnDiffs).filter(([id]) => knownConversationIds.has(id) || Boolean(state.sideChats[id])),
+              Object.entries(state.turnDiffs).filter(([id]) => knownConversationIds.has(id)),
             ),
             pendingApproval,
             approvalQueue,
@@ -1869,12 +1904,12 @@ export const handleSessionEvent = (
         // received during that request may refresh the sidebar, but must not
         // restore an older owner or send a competing fallback switch.
         if (storeState.activeConversationDraftId || storeState.pendingConversationSwitchId || storeState.pendingConversationCreateId) {
-          if (ev.active_conversation) hydrateActiveConversation(ev.active_conversation, ev.active_conversation.id, undefined,
+          if (ev.active_conversation && mayPublish(ev.active_conversation.id)) hydrateActiveConversation(ev.active_conversation, ev.active_conversation.id, undefined,
             { upsertMeta: false, activate: false, preserveStreamingAssistant: true });
           applyRuntimeSessionSnapshot(ev.session, requestedActiveConversationId ?? null, e);
           return true;
         }
-        const eventActiveConversation = ev.active_conversation ?? null;
+        const eventActiveConversation = ev.active_conversation && mayPublish(ev.active_conversation.id) ? ev.active_conversation : null;
         const activeConversation = eventActiveConversation
           && eventActiveConversation.id === effectiveActiveConversationId
           && !eventActiveConversation.archived

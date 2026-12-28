@@ -2,7 +2,8 @@ import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } 
 import type { ConversationSummaryPayload } from "./conversation-types";
 import { getWebSocket } from "../hooks/useWebSocket";
 import { toConversationMeta } from "../chat/sessionEvents";
-import { incomingConversationMetaIsStale } from "../chat/activeConversation";
+import { canPublishDirectoryConversation, mergeDirectoryConversation } from "../chat/directoryConversationState";
+import { clearSideChatTabRequests, projectSideChatDirectory } from "../chat/openSideChat";
 import { useAppStore } from "../stores";
 
 export type DirectoryQuery = { cursor?: string | null; limit?: number; archived?: boolean;
@@ -26,18 +27,24 @@ export function publishDirectoryPage(page: DirectoryPage, sessionId: string, sco
   if (state.conversationInventoryInstanceId && (state.conversationInventoryInstanceId !== page.inventory_instance_id
     || page.inventory_revision < state.conversationInventoryRevision)) return false;
   const existing = new Map(state.conversations.map(item => [item.id, item]));
+  const updated: ReturnType<typeof toConversationMeta>[] = [];
   for (const payload of page.data) {
     const incoming = toConversationMeta(payload);
+    if (!canPublishDirectoryConversation(incoming.id, page.inventory_revision, state.conversationInventoryRemovedAt)) continue;
     const current = existing.get(incoming.id);
-    if (!current || !incomingConversationMetaIsStale(incoming, current)) existing.set(incoming.id, incoming);
+    if (mergeDirectoryConversation(incoming, current, state.sideChats[incoming.id]) !== incoming) continue;
+    existing.set(incoming.id, incoming);
+    updated.push(incoming);
+    if (incoming.archived && state.sideChats[incoming.id]) clearSideChatTabRequests(incoming.id);
   }
-  useAppStore.setState({ conversations: [...existing.values()], conversationInventoryInstanceId: page.inventory_instance_id,
+  useAppStore.setState({ ...projectSideChatDirectory(state, updated), conversations: [...existing.values()],
+    conversationInventoryInstanceId: page.inventory_instance_id,
     ...(scope ? { conversationDirectory: {
       nextCursor: scope.projectKey === undefined ? page.next_cursor : state.conversationDirectory?.nextCursor ?? null,
       projectCursors: { ...state.conversationDirectory?.projectCursors,
         ...(scope.projectKey !== undefined ? { [scope.projectKey]: page.next_cursor } : {}) },
     } } : {}) });
-  for (const item of page.data) if (item.agent_mode !== undefined)
-    useAppStore.getState().syncConversationAgentMode(item.agent_mode, item.id, undefined, item.revision);
+  for (const item of updated) if (item.agentMode !== undefined)
+    useAppStore.getState().syncConversationAgentMode(item.agentMode, item.id, undefined, item.revision);
   return true;
 }
