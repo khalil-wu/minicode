@@ -81,6 +81,7 @@ import {
 } from "../chat/openWebInBrowser";
 import "./BrowserPanel.css";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
+import { useBrowserPageZoom } from "./browser-zoom";
 import { BrowserDeviceToolbar, BrowserDeviceResizeHandles, browserDeviceLayout, BrowserFindBar, BrowserPageActions, BrowserSiteInfo, DEFAULT_DEVICE_VIEWPORT, type BrowserDeviceLayout, type BrowserDeviceViewport } from "./BrowserPageActions";
 import { BrowserDesignPanel } from "./BrowserDesignPanel";
 import { BrowserCommentOverlay } from "./BrowserCommentOverlay";
@@ -601,14 +602,11 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   const [settingsPage, setSettingsPage] = useState<string | null>(null);
   const [designModePage, setDesignModePage] = useState<string | null>(null);
   const [commentBubblePage, setCommentBubblePage] = useState<string | null>(null);
-  const [zoomBanner, setZoomBanner] = useState<{ tabId: string; percent: number } | null>(null);
   const [aiViewportByTab, setAiViewportByTab] = useState<Record<string, BrowserAgentViewportLock | null>>({});
   const [agentControlByTab, setAgentControlByTab] = useState<Record<string, boolean>>({});
   const [sitePermissionPrompt, setSitePermissionPrompt] = useState<PendingSitePermissionPrompt | null>(null);
   const [agentCursorVisible, setAgentCursorVisible] = useState(false);
   const [agentCursorResetSeq, setAgentCursorResetSeq] = useState(0);
-  const zoomBannerTimerRef = useRef<number | null>(null);
-  const zoomBannerHoveredRef = useRef(false);
   const [tabMenu, setTabMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   const surfaceRef = useRef<HTMLDivElement>(null);
   const deviceResizeActive = useRef(false);
@@ -945,31 +943,10 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   const designModeOpen = designModePage === pageKey;
   const commentBubbleOpen = commentBubblePage === pageKey;
 
-  const scheduleZoomBannerHide = useCallback(() => {
-    if (zoomBannerTimerRef.current !== null) {
-      window.clearTimeout(zoomBannerTimerRef.current);
-      zoomBannerTimerRef.current = null;
-    }
-    zoomBannerTimerRef.current = window.setTimeout(() => {
-      if (!zoomBannerHoveredRef.current) setZoomBanner(null);
-    }, 2500);
-  }, []);
-
-  const applyBrowserZoom = useCallback((percent: number) => {
-    const clamped = Math.max(25, Math.min(500, Math.round(percent)));
-    const api = desktop()?.embeddedBrowser;
-    if (!api?.pageCommand || !activeIdRef.current || !ownerRef.current) return;
-    void api.pageCommand({
-      id: activeIdRef.current,
-      conversationId: ownerRef.current,
-      action: "zoom",
-      zoomFactor: clamped / 100,
-    }).then((res) => {
-      const nextPercent = res?.zoomPercent ?? Math.round((res?.zoomFactor ?? clamped / 100) * 100);
-      setZoomBanner({ tabId: activeIdRef.current, percent: nextPercent });
-      scheduleZoomBannerHide();
-    }).catch((err) => pushToast(err instanceof Error ? err.message : String(err), "error"));
-  }, [scheduleZoomBannerHide]);
+  const [resizeScale, setResizeScale] = useState<number | null>(null);
+  const viewportScale = viewport ? activeDeviceLayout?.scale ?? 1 : 1;
+  const zoom = useBrowserPageZoom(conversationId, activeId, activeTab.url, resizeScale ?? viewportScale, Boolean(viewport || moreMenuPosition));
+  const zoomBanner = zoom.banner;
 
   useLayoutEffect(() => {
     setAiViewportByTab({});
@@ -988,11 +965,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     setInspectorPage(null);
     setDesignModePage(null);
     setCommentBubblePage(null);
-    setZoomBanner(null);
-    if (zoomBannerTimerRef.current !== null) {
-      window.clearTimeout(zoomBannerTimerRef.current);
-      zoomBannerTimerRef.current = null;
-    }
+    setResizeScale(null);
     setInspectorLoading(false);
     setInspectorError("");
     setDiagnostics([]);
@@ -1291,7 +1264,12 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   // The popovers observe this callback in an effect. A new callback on address
   // blur would queue redundant layout IPC as the owner window is being destroyed.
   const schedulePopoverBounds = useCallback(() => { window.requestAnimationFrame(syncBounds); }, [syncBounds]);
-  const setDeviceResizeActive = useCallback((active: boolean) => { if (active) setDeviceDimensionsRevision(revision => revision + 1); deviceResizeActive.current = active; syncBounds(); }, [syncBounds]);
+  const setDeviceResizeActive = useCallback((active: boolean) => {
+    if (active) setDeviceDimensionsRevision(revision => revision + 1);
+    setResizeScale(active ? viewportScale : null);
+    deviceResizeActive.current = active;
+    syncBounds();
+  }, [syncBounds, viewportScale]);
 
   const reconcileNativeTab = useCallback(async (tabId: string): Promise<boolean> => {
     const owner = ownerRef.current;
@@ -1657,18 +1635,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         }
         return;
       }
-      if (event.type === "zoom-changed") {
-        if (event.id === activeIdRef.current) {
-          const percent = typeof event.zoomPercent === "number"
-            ? Math.round(event.zoomPercent)
-            : typeof event.zoomFactor === "number"
-              ? Math.round(event.zoomFactor * 100)
-              : 100;
-          setZoomBanner({ tabId: event.id, percent });
-          scheduleZoomBannerHide();
-        }
-        return;
-      }
+      if (event.type === "zoom-changed") return;
       const permissionEvent = event as EmbeddedBrowserState & {
         permission?: string;
         categories?: import("../desktop/runtime").BrowserSiteCategory[];
@@ -2919,6 +2886,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
 
       {moreMenuPosition && (
         <BrowserPageActions
+          zoom={zoom}
           position={moreMenuPosition}
           anchor={moreMenuButtonRef.current ?? undefined}
           onClose={() => setMoreMenuPosition(null)}
@@ -3028,7 +2996,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         </section>
       )}
 
-      {viewport && activeTab.url && <BrowserDeviceToolbar key={`device:${pageKey}`} conversationId={conversationId} tabId={activeTab.id} viewport={viewport} onChange={setViewport} dimensionsRevision={deviceDimensionsRevision} />}
+      {viewport && activeTab.url && <BrowserDeviceToolbar key={`device:${pageKey}`} zoom={zoom} viewportScale={viewportScale} tabId={activeTab.id} viewport={viewport} onChange={setViewport} dimensionsRevision={deviceDimensionsRevision} />}
       {annotationOpen && activeTab.url && (
         <div className="mc-browser-annotation" role="region" aria-label={t("页面批注")}>
           <div className="mc-browser-annotation-heading">
@@ -3128,31 +3096,22 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         />
       )}
 
-      {zoomBanner && zoomBanner.tabId === activeTab.id && activeTab.url && (
+      {zoomBanner !== null && activeTab.url && (
         <div
           className="mc-browser-zoom-banner"
           role="status"
           data-browser-zoom-banner="true"
-          onMouseEnter={() => {
-            zoomBannerHoveredRef.current = true;
-            if (zoomBannerTimerRef.current !== null) {
-              window.clearTimeout(zoomBannerTimerRef.current);
-              zoomBannerTimerRef.current = null;
-            }
-          }}
-          onMouseLeave={() => {
-            zoomBannerHoveredRef.current = false;
-            scheduleZoomBannerHide();
-          }}
+          onMouseEnter={() => zoom.hoverBanner(true)}
+          onMouseLeave={() => zoom.hoverBanner(false)}
         >
-          <button type="button" aria-label={t("缩小")} onClick={() => applyBrowserZoom(zoomBanner.percent - 10)}>
+          <button type="button" aria-label={t("缩小")} onClick={() => zoom.stepZoom(-1)}>
             <Minus size={13} />
           </button>
-          <span className="mc-browser-zoom-banner-value">{zoomBanner.percent}%</span>
-          <button type="button" aria-label={t("放大")} onClick={() => applyBrowserZoom(zoomBanner.percent + 10)}>
+          <span className="mc-browser-zoom-banner-value">{zoomBanner}%</span>
+          <button type="button" aria-label={t("放大")} onClick={() => zoom.stepZoom(1)}>
             <Plus size={13} />
           </button>
-          <button type="button" className="mc-browser-zoom-banner-reset" onClick={() => applyBrowserZoom(100)}>
+          <button type="button" className="mc-browser-zoom-banner-reset" disabled={zoomBanner === 100} onClick={zoom.resetZoom}>
             <RotateCcw size={12} />
             <span>{locale === "en-US" ? "Reset" : "重置"}</span>
           </button>

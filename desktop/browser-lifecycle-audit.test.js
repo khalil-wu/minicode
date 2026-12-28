@@ -765,6 +765,11 @@ test("page menu commands preserve native target ownership, find results and keyb
   await manager.create({ ...target, url: "https://example.com/" });
   const contents = views[0].webContents;
   assert.equal((await manager.runPageCommand({ ...target, action: "zoom", zoomFactor: 1.25 })).zoomFactor, 1.25);
+  assert.equal(events.at(-1).showBanner, undefined);
+  await manager.runPageCommand({ ...target, action: "zoom", zoomFactor: 3.75, showBanner: false });
+  assert.equal(events.at(-1).type, "zoom-changed");
+  assert.equal(events.at(-1).zoomPercent, 375);
+  assert.equal(events.at(-1).showBanner, false);
   const found = await manager.runPageCommand({ ...target, action: "find", text: "example", forward: false, findNext: true });
   assert.equal(found.requestId, 1);
   assert.deepEqual(structuredClone(contents.findRequests[0]), { text: "example", options: { forward: false, findNext: true } });
