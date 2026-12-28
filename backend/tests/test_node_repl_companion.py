@@ -229,14 +229,24 @@ async def test_builtin_catalog_does_not_wait_for_node_startup_and_calls_still_wa
         await thread.aclose()
         await environments.close()
 
+
+@pytest.fixture(params=["system", "desktop-bundled"])
+def node_repl_runtime(request, monkeypatch):
+    if request.param == "system":
+        return
+    executable = {
+        "darwin": "Electron.app/Contents/MacOS/Electron",
+        "win32": "electron.exe",
+    }.get(sys.platform, "electron")
+    binary = Path(__file__).resolve().parents[2] / "desktop/node_modules/electron/dist" / executable
+    if not binary.is_file() or not os.access(binary, os.X_OK):
+        pytest.skip("desktop-bundled Node binary is unavailable on this host")
+    monkeypatch.setenv("MINICODE_EDITOR_NODE", str(binary))
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("runtime", ["system", "desktop-bundled"])
-async def test_real_node_mcp_catalog_persistent_redeclaration_imports_and_metadata(tmp_path, monkeypatch, runtime, request):
-    if runtime == "desktop-bundled":
-        binary = Path(__file__).resolve().parents[2] / "desktop/node_modules/electron/dist/electron.exe"
-        if not binary.is_file():
-            pytest.skip("desktop-bundled Node binary is unavailable on this host")
-        monkeypatch.setenv("MINICODE_EDITOR_NODE", str(binary))
+@pytest.mark.usefixtures("node_repl_runtime")
+async def test_real_node_mcp_catalog_persistent_redeclaration_imports_and_metadata(tmp_path, request):
     package = tmp_path / "node_modules/ordinary-node-package"
     package.mkdir(parents=True)
     (package / "package.json").write_text('{"type":"module","main":"index.js"}')
@@ -327,13 +337,8 @@ async def test_modules_survive_reset_while_bindings_are_cleared(tmp_path):
         assert json.loads(body(restored)) == {"saved": "undefined", "value": "ACTUAL_PACKAGE"}
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("runtime", ["system", "desktop-bundled"])
-async def test_timeout_and_cancel_really_reset_worker_and_next_execution_works(tmp_path, monkeypatch, runtime, request):
-    if runtime == "desktop-bundled":
-        binary = Path(__file__).resolve().parents[2] / "desktop/node_modules/electron/dist/electron.exe"
-        if not binary.is_file():
-            pytest.skip("desktop-bundled Node binary is unavailable on this host")
-        monkeypatch.setenv("MINICODE_EDITOR_NODE", str(binary))
+@pytest.mark.usefixtures("node_repl_runtime")
+async def test_timeout_and_cancel_really_reset_worker_and_next_execution_works(tmp_path, request):
     async with companion(tmp_path) as fixture:
         timed = await fixture.client.call_tool("js", {"code": "const lost=1; while(true){}", "timeout_ms": 100})
         assert timed.is_error and "kernel was reset" in body(timed), body(timed)
@@ -354,13 +359,8 @@ async def test_timeout_and_cancel_really_reset_worker_and_next_execution_works(t
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("runtime", ["system", "desktop-bundled"])
-async def test_explicit_reset_interrupts_active_code_and_does_not_run_stale_queue(tmp_path, monkeypatch, runtime, request):
-    if runtime == "desktop-bundled":
-        binary = Path(__file__).resolve().parents[2] / "desktop/node_modules/electron/dist/electron.exe"
-        if not binary.is_file():
-            pytest.skip("desktop-bundled Node binary is unavailable on this host")
-        monkeypatch.setenv("MINICODE_EDITOR_NODE", str(binary))
+@pytest.mark.usefixtures("node_repl_runtime")
+async def test_explicit_reset_interrupts_active_code_and_does_not_run_stale_queue(tmp_path, request):
     async with companion(tmp_path) as fixture:
         active = asyncio.create_task(fixture.client.call_tool("js", {"code": "const fs=await import('node:fs'); const lost=12; nodeRepl.write('before reset'); fs.writeFileSync('reset-ready','started'); while(true){}"}))
         async with asyncio.timeout(3):
@@ -384,13 +384,8 @@ async def test_explicit_reset_interrupts_active_code_and_does_not_run_stale_queu
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("runtime", ["system", "desktop-bundled"])
-async def test_delayed_outputs_keep_original_request_and_do_not_kill_the_kernel(tmp_path, caplog, request, monkeypatch, runtime):
-    if runtime == "desktop-bundled":
-        binary = Path(__file__).resolve().parents[2] / "desktop/node_modules/electron/dist/electron.exe"
-        if not binary.is_file():
-            pytest.skip("desktop-bundled Node binary is unavailable on this host")
-        monkeypatch.setenv("MINICODE_EDITOR_NODE", str(binary))
+@pytest.mark.usefixtures("node_repl_runtime")
+async def test_delayed_outputs_keep_original_request_and_do_not_kill_the_kernel(tmp_path, caplog, request):
     caplog.set_level("INFO", logger="backend.mcp.client")
     async with companion(tmp_path) as fixture:
         first = await fixture.client.call_tool("js", {"code": "const retained=8;setTimeout(()=>console.log('LATE='+nodeRepl.requestMeta.owner),30);nodeRepl.write('FIRST')"}, request_meta={"owner": "first"})
