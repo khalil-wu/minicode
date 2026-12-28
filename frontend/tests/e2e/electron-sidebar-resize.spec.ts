@@ -152,8 +152,8 @@ test("native browser leaves the entire sidebar separator draggable and restores 
     observedPage = page;
     const errors: string[] = [];
     page.on("pageerror", error => errors.push(error.message));
-    await app.evaluate(({ BrowserWindow }) => {
-      const window = BrowserWindow.getAllWindows()[0];
+    const owner = await app.browserWindow(page);
+    await owner.evaluate(window => {
       window.webContents.setBackgroundThrottling(false);
       window.setContentSize(1920, 1080);
       window.show();
@@ -197,7 +197,7 @@ test("native browser leaves the entire sidebar separator draggable and restores 
       for (const delta of layout.alignment) expect(Math.abs(delta)).toBeLessThan(0.1);
       expect(layout.composer.map(Math.round)).toEqual([736, 8, 28, 28, 0]);
       const leftToggle = header.getByRole("button", { name: "收起左侧栏", exact: true });
-      expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getWindowButtonPosition()))
+      expect(await owner.evaluate(window => window.getWindowButtonPosition()))
         .toEqual({ x: 16, y: 16 });
       await expect(workspace).toHaveCSS("border-top-left-radius", "12px");
       await leftToggle.click();
@@ -231,21 +231,28 @@ test("native browser leaves the entire sidebar separator draggable and restores 
         const tabs = document.querySelector<HTMLElement>(".mc-header-right-tabs .mc-sidebar-right-header")!;
         const left = document.querySelector<HTMLElement>(".mc-sidebar-left")!;
         const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
-        const stage = document.querySelector(".workbench-stage")!.getBoundingClientRect().width;
-        state.setRightSidebarWidth(stage / 2, { mainContentWidth: stage, persist: false });
+        const stage = document.querySelector(".workbench-stage")!;
+        const initial = stage.getBoundingClientRect().width;
+        state.setRightSidebarWidth(initial / 2, { mainContentWidth: initial, persist: false });
         await frame();
         await Promise.allSettled(right.getAnimations().map(animation => animation.finished));
-        const samples = [];
+        // rAF runs before layout. Check the half split after the stage's
+        // own observer has run and before the frame reaches the compositor.
+        const samples: { width: number; target: number; alignment: number }[] = [];
+        const observer = new ResizeObserver(([entry]) => {
+          const box = right.getBoundingClientRect();
+          const target = Math.round(entry.borderBoxSize[0].inlineSize / 2 * devicePixelRatio) / devicePixelRatio;
+          samples.push({ width: box.width, target, alignment: tabs.getBoundingClientRect().left - box.left });
+        });
+        observer.observe(stage, { box: "border-box" });
+        await frame();
         for (const label of ["收起左侧栏", "打开左侧栏"]) {
           document.querySelector<HTMLButtonElement>(`.mc-header button[aria-label="${label}"]`)!.click();
-          do {
-            await frame();
-            const box = right.getBoundingClientRect();
-            samples.push({ width: box.width, target: parseFloat(right.style.width),
-              alignment: tabs.getBoundingClientRect().left - box.left });
-          } while (left.getAnimations().some(animation => animation.pending || animation.playState === "running"));
+          await frame();
+          await Promise.allSettled(left.getAnimations().map(animation => animation.finished));
           await frame();
         }
+        observer.disconnect();
         return samples;
       });
       layoutSamples.push({ reason: "both-sidebars", split });
@@ -256,8 +263,7 @@ test("native browser leaves the entire sidebar separator draggable and restores 
     }
     await address.fill(url);
     await address.press("Enter");
-    const nativeBounds = async () => app!.evaluate(({ BrowserWindow }) => {
-      const window = BrowserWindow.getAllWindows()[0];
+    const nativeBounds = async () => owner.evaluate(window => {
       const child = window.contentView.children.find(view => "webContents" in view
         && (view as Electron.WebContentsView).webContents.getTitle() === "Sidebar resize fixture");
       const content = window.getContentBounds();
@@ -289,7 +295,7 @@ test("native browser leaves the entire sidebar separator draggable and restores 
         lineOpacity: geometry.indicatorCss.opacity, hitX: geometry.target.x + geometry.target.width / 2 };
     };
     for (const zoom of [1, 1.1]) {
-      await app.evaluate(({ BrowserWindow }, value) => BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(value), zoom);
+      await owner.evaluate((window, value) => window.webContents.setZoomFactor(value), zoom);
       if (zoom === 1.1) await page.locator(".mc-header").getByRole("button", { name: "收起左侧栏", exact: true }).click();
       await handle.press("End");
       await finishLayout(page, nativeBounds, layoutSamples, `zoom-${zoom}-End`);
