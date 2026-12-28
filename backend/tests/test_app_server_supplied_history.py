@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
@@ -244,3 +245,29 @@ async def test_history_retention_charges_native_items_once_and_bounds_compacted_
         assert adapter._build_responses_input(messages) == [image, rich]
     finally:
         await adapter.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("config, requested, expected", [
+    ({}, None, "v1"),
+    ({}, "v2", "v2"),
+    ({"agents": {"enabled": False}}, "v2", "disabled"),
+    ({"features": {"multi_agent_v2": True}}, "v1", "v2"),
+], ids=["unversioned-history", "explicit", "disabled", "v2-feature"])
+async def test_supplied_history_selects_version_before_its_first_turn(tmp_path, monkeypatch, config, requested, expected):
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    settings.write_text(json.dumps(config))
+    repo = ConversationRepository(tmp_path / "store")
+    source = repo.create_conversation(workspace_root=str(tmp_path), context_snapshot={"multi_agent_version": "v2"})
+    params = {"threadId": source.id, "history": _history()}
+    if requested is not None:
+        params["multiAgentVersion"] = requested
+    async with _server(tmp_path) as rpc:
+        tid = (await rpc.rpc(2, "thread/resume", params))["thread"]["id"]
+        assert tid != source.id and repo.get_conversation(tid).context_snapshot["multi_agent_version"] == expected
+        assert source.id not in (await rpc.rpc(3, "thread/loaded/list", {}))["data"]
+    settings.write_text("{}")
+    async with _server(tmp_path) as rpc:
+        await rpc.rpc(2, "thread/resume", {"threadId": tid})
+        await _turn(rpc, 3, tid, "Continue imported history.")
+    assert repo.get_conversation(tid).context_snapshot["reference_context_item"]["multi_agent_version"] == expected
