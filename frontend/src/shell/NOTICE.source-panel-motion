@@ -1,10 +1,11 @@
 Panel motion and resize handling
 
-Adapted from Codex Desktop 26.1218.51550 (48034), local ChatGPT.app,
-Contents/Resources/webview.asar, webview/assets/async/. No separate
-copyright or license declaration appears in the referenced factories.
+Adapted from Codex Desktop 26.1218.51550 (48034) and checked against the
+stable build 26.1218.102019 (49173) using Contents/Resources/webview.asar,
+webview/assets/async/. The asset names and offsets below refer to 49173.
+No separate copyright or license declaration appears in the factories.
 
-509236.9d5822ab29.js
+509236.6d399853fc.js
   e6h3.I, e6h3.m, CDmn.en and e6h3.Y define the spring, the 300 ms
   navigation override, 500 ms panel timing and clamped layout progress.
   rero.b separates live pointer size from the saved width at resize end.
@@ -25,7 +26,7 @@ copyright or license declaration appears in the referenced factories.
   macPane-G9W9ek uses --radius-xl-base for clipping. The default radius
   is .75rem. Unified navigation rows are 30px with a 1px row gap.
 
-182679.127b0c668f.js
+182679.3d3ec8027c.js
   wTZc.K rounds the interpolated width to the nearest device pixel.
 
 946952.edf0b1fbea.js
@@ -38,18 +39,19 @@ bounce: 0.1 }) from 270627.66703f211d.js at t = 500 * i / 60 ms, clamped
 to [0, 1]. Samples retain eight decimal places before device pixel rounding.
 The last constant segment is represented with a single two-position stop.
 
-Left navigation resize target (same build).
+Left navigation resize target
 946952.edf0b1fbea.js sets resizeIndicator to never and passes it through
-na and rero.b. In 509236.9d5822ab29.js, rero.b chooses the trailing edge,
+na and rero.b. In 509236.6d399853fc.js, rero.b chooses the trailing edge,
 uses an outside target and waits 150 ms for mouse pointers. QtZX.S / V and
 jckw.$ provide pointer capture, direction and the outer half of a 16px box.
 With a page surface, the wrapper uses --radius-xl-base (12px) at both ends.
 The desktop shell does not request a gradient or an inset resize line.
 
-Native browser layout (same build).
+Native browser layout
 853387.958d54e856.js, zAo5 near 166450–167700 measures visible browser
-and clip bounds in a layout effect. ResizeObserver, window size, display
-scale and panel motion own geometry updates. AJsX.z in 182679.127b0c668f.js
-at 1574874 disconnects motion updates on teardown. MiniCode retains its
-WebContentsView IPC and additionally follows scrolling ancestors of the
-surface and renderer overlays for native hit testing and occlusion.
+and clip bounds in a layout effect and observes both elements.
+ResizeObserver, window size, display scale and panel motion own geometry
+updates. AJsX.z in 182679.3d3ec8027c.js at 1574863 disconnects motion updates
+on teardown. MiniCode retains its WebContentsView IPC and also observes
+the floating composer as it can cover the native page. Scrolling ancestors
+of the surface and renderer overlays are tracked for hit testing and occlusion.
