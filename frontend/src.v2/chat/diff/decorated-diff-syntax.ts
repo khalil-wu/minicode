@@ -3,7 +3,7 @@ import type { DiffWordSpan } from "./diff-word-spans";
 
 /** Monaco colorize renders spaces as NBSP and expands tabs. Match its emitted
  * text back to source UTF-16 offsets before decorating the existing token tree. */
-function renderedOffsets(text: string, rendered: string): number[] {
+export function renderedOffsets(text: string, rendered: string): number[] {
   if (text === rendered) return Array.from({ length: text.length + 1 }, (_, index) => index);
   const offsets = [0];
   let sourceOffset = 0, renderedOffset = 0;

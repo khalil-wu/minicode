@@ -626,6 +626,74 @@ it.each(["active", "ancestor"])("respects %s file visibility when revealing a re
   expect(scroll.mock.instances[0].getAttribute("data-file-row")).toBe("69");
 });
 
+it("replays each search request once over an older jump and find without taking focus", async () => {
+  const owner = { scopeId: "home:/project", conversationId: null, executionCwd: "/project", browserRoot: "/project" };
+  mocks.preview.mockResolvedValue({ kind: "text", content: "old match\n😀 needle needle\nlast line", media_type: "text/plain" });
+  const reveal = (column: number) => useAppStore.getState().openWorkspaceFileTab(owner, "source.txt", undefined, 2, { column });
+  const id = useAppStore.getState().openWorkspaceFileTab(owner, "source.txt");
+  const view = render(<FileViewerPanel tabId={id} />);
+  await findFileText("old match");
+  const scroll = vi.mocked(HTMLElement.prototype.scrollIntoView);
+  const selection = vi.spyOn(document.getSelection()!, "collapse");
+  fireEvent.click(screen.getByRole("button", { name: "转到行 (Ctrl+G)" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "行号" }), { target: { value: "3" } });
+  fireEvent.click(screen.getByRole("button", { name: "跳转" }));
+  await waitFor(() => expect(scroll.mock.instances.at(-1)?.getAttribute("data-file-row")).toBe("2"));
+  openFind(view.container.querySelector<HTMLElement>(".mc-file-viewer")!);
+  const find = screen.getByRole("textbox", { name: "在文件中搜索" });
+  fireEvent.change(find, { target: { value: "old" } });
+  expect(scroll.mock.instances.at(-1)?.getAttribute("data-file-row")).toBe("0");
+  scroll.mockClear();
+  const line = fileBody().querySelector('[data-line-number="2"] code')!;
+  for (const column of [4, 11, 11]) {
+    act(() => { reveal(column); });
+    expect(scroll.mock.instances.at(-1)?.getAttribute("data-file-row")).toBe("1");
+    expect(selection).toHaveBeenLastCalledWith(line.firstChild, column - 1);
+    expect(document.activeElement).toBe(find);
+  }
+  expect(scroll).toHaveBeenCalledTimes(3);
+  view.rerender(<FileViewerPanel tabId={id} active={false} />);
+  view.rerender(<FileViewerPanel tabId={id} />);
+  expect(scroll).toHaveBeenCalledTimes(3);
+  fireEvent.change(find, { target: { value: "last" } });
+  expect(scroll.mock.instances.at(-1)?.getAttribute("data-file-row")).toBe("2");
+});
+
+it("restores a collapsed UTF-16 caret after syntax highlighting expands tabs across tokens", async () => {
+  const owner = { scopeId: "home:/project", conversationId: null, executionCwd: "/project", browserRoot: "/project" };
+  mocks.preview.mockResolvedValue({ kind: "text", content: "first\n\t😀 needle", media_type: "text/plain" });
+  const id = useAppStore.getState().openWorkspaceFileTab(owner, "source.ts", undefined, 2, { column: 6 });
+  const selection = vi.spyOn(document.getSelection()!, "collapse");
+  const view = render(<FileViewerPanel tabId={id} />);
+  await findFileText("first");
+  const line = fileBody().querySelector('[data-line-number="2"] code')!;
+  expect(selection).toHaveBeenLastCalledWith(line.firstChild, 5);
+  mocks.colorize.mockReturnValue(["first", "<span>&nbsp;&nbsp;😀&nbsp;</span><span>needle</span>"]);
+  view.rerender(<FileViewerPanel tabId={id} />);
+  expect(selection).toHaveBeenLastCalledWith(line.lastChild!.firstChild, 1);
+  expect(HTMLElement.prototype.scrollIntoView).toHaveBeenCalledTimes(1);
+});
+
+it.each(["report.md", "rows.csv"])("opens %s search locations as source without changing the rich preference", async path => {
+  localStorage.setItem("fileViewerRichPreview.1", "true");
+  const owner = { scopeId: "home:/project", conversationId: null, executionCwd: "/project", browserRoot: "/project" };
+  mocks.preview.mockResolvedValue({ kind: "text", content: "heading,value\nneedle,1", media_type: path.endsWith("md") ? "text/markdown" : "text/csv" });
+  const id = useAppStore.getState().openWorkspaceFileTab(owner, path, undefined, 2, { column: 1, isPreview: false });
+  render(<FileViewerPanel tabId={id} />);
+  expect(await findFileText("needle,1")).toBeTruthy();
+  expect(localStorage.getItem("fileViewerRichPreview.1")).toBe("true");
+  if (path.endsWith("md")) {
+    toggleRichView(true);
+    expect(document.querySelector(".mc-file-viewer-markdown")).toBeTruthy();
+  } else {
+    fireEvent.click(screen.getByRole("button", { name: "文件查看选项" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "启用表格预览" }));
+    expect(screen.getByTestId("file-viewer-csv-preview")).toBeTruthy();
+  }
+  act(() => { useAppStore.getState().openWorkspaceFileTab(owner, path, undefined, 2, { column: 1 }); });
+  expect(await findFileText("needle,1")).toBeTruthy();
+});
+
 it.each(["ctrl", "meta"])("searches complete shadow source with the %s file shortcut and reveals each match", async modifier => {
   const owner = { scopeId: "home:/project", conversationId: null, executionCwd: "/project", browserRoot: "/project" };
   mocks.preview.mockResolvedValue({ path: "source.ts", file_name: "source.ts", content: "first\nneedle one\nlast needle\nfourth\n", media_type: "text/plain", kind: "text", truncated: false });
