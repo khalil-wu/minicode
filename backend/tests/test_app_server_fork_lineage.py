@@ -12,6 +12,8 @@ from backend.app_server.service import AppServerService
 from backend.app_server.turn_bridge import ThreadModelResources
 from backend.conversations.repository import ConversationRepository
 from backend.services.codex_app_tools_service import execute_codex_app_tool
+from backend.tests.guardian_http_fixture import http_endpoint, send_sse
+from backend.tests.test_app_server_message_phase import _desktop_socket, _responses, _write_phase_settings
 from backend.tests.test_app_server_prompt_and_shell_lifecycle import _PromptCapturingLLM, _RpcHarness, _isolate_settings_env
 
 
@@ -400,3 +402,78 @@ def test_plain_copy_does_not_assign_a_version_to_unversioned_history(tmp_path):
     repo = ConversationRepository(tmp_path / "store")
     source = repo.create_conversation(workspace_root=str(tmp_path), context_snapshot={"marker": 42})
     assert repo.clone_conversation(source.id).context_snapshot == {"marker": 42}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("restart", [False, True], ids=["live", "cold-resume"])
+async def test_revert_first_turn_keeps_model_selected_agent_tools(tmp_path, monkeypatch, restart):
+    """Codex 37103d7f app-server/tests/suite/v2/thread_revert.rs:145–235."""
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    workspace, store = tmp_path / "workspace", tmp_path / "store"
+    workspace.mkdir()
+
+    async def respond(request, _, writer):
+        await send_sse(writer, _responses([(f"answer-{request.index}", "final_answer", "Done.")]))
+
+    async def turn(client, tid, message):
+        rpc, receive, _ = client
+        await rpc("turn/start", threadId=tid, input=[{"type": "text", "text": message}])
+        while (event := await receive()).get("method") != "turn/completed":
+            pass
+        result = event["params"]["turn"]
+        assert result["status"] == "completed", result
+        return result["id"]
+
+    async with http_endpoint(respond) as endpoint:
+        _write_phase_settings(settings, workspace, endpoint)
+        config = json.loads(settings.read_text())
+        config["model"] = "gpt-5.6-terra"
+        config["features"]["multi_agent_v2"] = False
+        settings.write_text(json.dumps(config))
+        async with _desktop_socket(workspace, store) as client:
+            tid = (await client[0]("thread/start", cwd=str(workspace), modelProvider="phase_fixture"))["thread"]["id"]
+            first = await turn(client, tid, "Original question")
+            await client[0]("thread/revert", threadId=tid, beforeTurnId=first)
+            reverted = ConversationRepository(store).get_conversation(tid)
+            assert not reverted.transcript and not reverted.context_snapshot.get("history")
+            if not restart:
+                await turn(client, tid, "Edited question")
+        if restart:
+            async with _desktop_socket(workspace, store) as client:
+                await client[0]("thread/resume", threadId=tid, excludeTurns=True)
+                await turn(client, tid, "Edited question")
+
+    def namespaces(body):
+        tools = list(body.get("tools", []))
+        for item in body["input"]:
+            if item.get("type") == "additional_tools":
+                tools.extend(item["tools"])
+        return [t["name"] for t in tools if t.get("name") in ("collaboration", "multi_agent_v1")]
+
+    assert [namespaces(req.body) for req in endpoint.requests] == [["collaboration"], ["collaboration"]]
+    assert reverted.context_snapshot["multi_agent_version"] == "v2"
+    assert "Original question" not in json.dumps(endpoint.requests[-1].body["input"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("loaded", [False, True], ids=["stored-context", "live-override"])
+async def test_revert_resolves_version_before_discarding_its_only_context(tmp_path, monkeypatch, loaded):
+    _isolate_settings_env(monkeypatch, tmp_path)
+    repo = ConversationRepository(tmp_path / "store")
+    source = repo.create_conversation(
+        workspace_root=str(tmp_path),
+        transcript=[{"id": "q", "turn_id": "first", "role": "user", "content": "Original"},
+                    {"id": "a", "turn_id": "first", "role": "assistant", "content": "Done", "terminal_status": "completed"}],
+        context_snapshot={"turn_context_items": [{"history_end": 2, "context": {"multi_agent_version": "v2"}}]},
+    )
+    service = AppServerService(repository=repo, default_workspace=tmp_path)
+    async with _server(tmp_path, service=service) as rpc:
+        if loaded:
+            await rpc.rpc(2, "thread/resume", {"threadId": source.id, "multiAgentVersion": "v1"})
+        await rpc.rpc(3, "thread/revert", {"threadId": source.id, "beforeTurnId": "first"})
+        snapshot = repo.get_conversation(source.id).context_snapshot
+        assert not snapshot.get("turn_context_items")
+        assert snapshot["multi_agent_version"] == ("v1" if loaded else "v2")
+        assert (source.id in (await rpc.rpc(4, "thread/loaded/list", {}))["data"]) is loaded
+        if loaded:
+            assert service.thread_runtime(service._store_id(), source.id).multi_agent_version == "v1"
