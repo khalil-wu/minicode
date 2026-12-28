@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 from types import SimpleNamespace
 
+from backend.agent.provider_stream_wait import wait_for_next_provider_event
 from backend.agent.provider_stream_control import (
     ProviderRetryReset,
     reset_for_provider_retry,
@@ -975,3 +977,48 @@ def test_provider_retry_uses_stream_budget_instead_of_turn_recovery_budget() -> 
     assert isinstance(updates[-1], ProviderErrorEventResult)
     assert updates[-1].action == "retry"
     assert updates[-1].retry_budget_boundary is None
+
+
+def test_first_rate_limit_header_honors_pending_steer_only_after_http_opens() -> None:
+    async def acquire(transport: str, committed: bool = False):
+        steer = asyncio.Event()
+        llm = SimpleNamespace(responses_stream_transport="websocket")
+        state = StreamAttemptState()
+        if committed:
+            state.committed_tool_ids.add("running-tool")
+        active = []
+
+        @contextmanager
+        def wake():
+            active.append(steer)
+            try:
+                yield steer
+            finally:
+                active.pop()
+
+        async def events():
+            assert not active
+            # A rejected WebSocket handshake can switch to HTTP during this read.
+            llm.responses_stream_transport = transport
+            steer.set()
+            yield StreamEvent(StreamEventType.RATE_LIMITS)
+
+        stream = events()
+        try:
+            result = await wait_for_next_provider_event(
+                stream_iter=stream, first_event=True, settings=AgentSettings(),
+                budget_runtime=SimpleNamespace(bounded_provider_timeout=lambda timeout: (timeout, False)),
+                tool_context=SimpleNamespace(cancel_event=None, pending_provider_tasks=set()),
+                stream_state=state, pending_tool_calls=[], awaiting_trailing_tool_done=False,
+                llm=llm, turn_kernel=SimpleNamespace(steer_wake_event=wake),
+            )
+            assert state.responses_transport == transport
+            assert not active
+            return result
+        finally:
+            await stream.aclose()
+
+    assert asyncio.run(acquire("http")).action == "steer"
+    for result in (asyncio.run(acquire("websocket")), asyncio.run(acquire("http", committed=True))):
+        assert result.action == "event"
+        assert result.event.type == StreamEventType.RATE_LIMITS

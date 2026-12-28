@@ -4,22 +4,25 @@ from __future__ import annotations
 
 import asyncio
 from contextvars import copy_context
-from dataclasses import replace
 from functools import partial
 from time import monotonic
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
-from backend.agent.provider_stream_control import ProviderSteerResult, handle_provider_wait_finish, handle_provider_wait_steer, intercept_response_capture, steer_wait_context
+from backend.agent.provider_stream_control import ProviderSteerResult, handle_provider_wait_finish, handle_provider_wait_steer, intercept_response_capture
 from backend.agent.first_byte_waiter import ProviderStreamFailure
 from backend.agent.loop_preflight import PhaseDeadlineExceeded
 from backend.agent.model_execution import refresh_request_auth, provider_auth_refresh_allowed
 from backend.agent.loop_runtime_helpers import epoch_ms
 from backend.agent.message import AgentEvent
 from backend.agent.model_request_hooks import ModelRequestHooks
-from backend.agent.provider_stream_event_dispatch import ProviderDispatchResult, dispatch_provider_event
+from backend.agent.provider_stream_event_dispatch import (
+    ProviderDispatchResult,
+    dispatch_provider_event,
+    resolve_event_tool_calls,
+)
 from backend.agent.provider_stream_error_event import ProviderErrorBranchResult, desktop_response_failure, run_provider_error_branch
-from backend.agent.provider_stream_wait import ProviderWaitResult, wait_for_next_provider_event
+from backend.agent.provider_stream_wait import wait_for_next_provider_event
 from backend.agent.provider_stream_settlement import ProviderStreamResult, record_provider_attempt_usage, settle_provider_eof, complete_provider_response
 from backend.agent.provider_stream_failures import ProviderExceptionBranchResult, run_stream_exception_branch, close_provider_stream, finalize_provider_stream_attempt, build_timeout_recovery_error
 from backend.agent.provider_attempt import provider_progress_id
@@ -31,8 +34,7 @@ from backend.agent.stream_sanitizer import ThinkingStreamSanitizer
 from backend.agent.terminal_projection import TurnTerminalProjection
 from backend.agent.turn_trace import turn_trace_shared
 from backend.agent.tool_stream_tracker import StreamingToolTracker
-from backend.llm.base import StreamEvent, StreamEventType, UsageInfo, safe_stream_chat_with_request_metadata
-from backend.tools.catalog import resolve_dynamic_tool_call
+from backend.llm.base import StreamEventType, UsageInfo, safe_stream_chat_with_request_metadata
 from backend.tools.toolsets import ACTIVE_TOOLSET_POLICY_METADATA_KEY
 
 
@@ -71,7 +73,6 @@ async def stream_provider_response(
     provider_stream_steered = False
     awaiting_trailing_tool_done = False
     tool_tracker = StreamingToolTracker()
-    thinking_chars = 0
     provider_attempt = None
     stream_iter: Any | None = None
     stream_read_context = None
@@ -125,26 +126,14 @@ async def stream_provider_response(
             stream_read_context = copy_context()
             await intercept_response_capture(tool_context.run_context.response_capture, stream_iter, stream_read_context)
             first_event = True
-            stream_first_event_seen = False
             while True:
-                wait_result = None
-                # A rejected WebSocket handshake may switch the same attempt to SSE.
-                stream_state.responses_transport = getattr(llm, "responses_stream_transport", None)
                 try:
-                    with steer_wait_context(turn_kernel, stream_state, pending_tool_calls, awaiting_trailing_tool_done,
-                                            first_event=first_event) as wait_steer_event:
-                        async for wait_update in wait_for_next_provider_event(
-                            stream_iter=stream_iter, first_event=first_event, settings=settings, budget_runtime=budget_runtime, tool_context=tool_context,
-                            stream_state=stream_state, pending_tool_calls=pending_tool_calls, awaiting_trailing_tool_done=awaiting_trailing_tool_done,
-                            read_context=stream_read_context, **({"steer_event": wait_steer_event} if wait_steer_event is not None else {}),
-                        ):
-                            if isinstance(wait_update, ProviderWaitResult):
-                                wait_result = wait_update
-                            else:
-                                if not stream_first_event_seen:
-                                    stream_first_event_seen = True
-                                    trace.mark("provider.first_event")
-                                yield wait_update
+                    wait_result = await wait_for_next_provider_event(
+                        stream_iter=stream_iter, first_event=first_event, settings=settings,
+                        budget_runtime=budget_runtime, tool_context=tool_context, llm=llm,
+                        turn_kernel=turn_kernel, stream_state=stream_state, pending_tool_calls=pending_tool_calls,
+                        awaiting_trailing_tool_done=awaiting_trailing_tool_done, read_context=stream_read_context,
+                    )
                 except PhaseDeadlineExceeded:
                     raise
                 except (asyncio.TimeoutError, ProviderStreamFailure) as failure:
@@ -177,21 +166,6 @@ async def stream_provider_response(
                     elif transport_result.action == "rebuild_context":
                         rebuild_context_and_retry = True
                     break
-                if wait_result is None:
-                    if should_retry or retry_budget_boundary is not None or state.stopped_reason: break
-                    raise RuntimeError("provider wait returned without a result")
-                if first_event and wait_result.event is not None and wait_result.event.type == StreamEventType.RATE_LIMITS:
-                    # The HTTP producer is now open. A steer queued during the
-                    # handshake wins before even the first header event is
-                    # consumed (session/turn.rs:3382–3453), including WS fallback.
-                    stream_state.responses_transport = getattr(llm, "responses_stream_transport", None)
-                    if stream_state.responses_transport == "http":
-                        with steer_wait_context(turn_kernel, stream_state, pending_tool_calls,
-                                                awaiting_trailing_tool_done, first_event=False) as steer:
-                            if steer is not None and steer.is_set():
-                                wait_result = ProviderWaitResult(action="steer")
-                if wait_result.finish_reason: finish_reason = wait_result.finish_reason
-                if wait_result.response_phase: provider_response_phase = wait_result.response_phase
                 if wait_result.action == "steer":
                     steer_result = None
                     async for steer_update in handle_provider_wait_steer(
@@ -214,12 +188,7 @@ async def stream_provider_response(
                     break
                 event = wait_result.event
                 if event is None: raise RuntimeError("provider wait produced an empty event")
-                if event.tool_call_start is not None:
-                    event = replace(event, tool_call_start=resolve_dynamic_tool_call(
-                        event.tool_call_start, tool_registry, inactive_keys=inactive_keys))
-                if event.tool_calls:
-                    event = replace(event, tool_calls=[resolve_dynamic_tool_call(
-                        call, tool_registry, inactive_keys=inactive_keys) for call in event.tool_calls])
+                event = resolve_event_tool_calls(event, tool_registry, inactive_keys)
                 if event.usage is not None:
                     usage = event.usage
                     stream_state.usage = usage

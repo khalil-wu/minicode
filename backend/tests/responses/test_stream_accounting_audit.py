@@ -269,9 +269,9 @@ def provider_run(monkeypatch, batches):
         return generate()
     async def wait(**kwargs):
         try:
-            yield ProviderWaitResult("event", await anext(kwargs["stream_iter"]))
+            return ProviderWaitResult("event", await anext(kwargs["stream_iter"]))
         except StopAsyncIteration:
-            yield ProviderWaitResult("finish")
+            return ProviderWaitResult("finish")
     async def retry(event, **kwargs):
         yield ProviderErrorEventResult("retry", kwargs["stream_attempt"] + 1, None, False)
     async def exception(exc, **kwargs):

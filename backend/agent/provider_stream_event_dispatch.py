@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 from backend.agent.loop_process_events import model_process_text_event
@@ -26,9 +26,21 @@ from backend.agent.provider_text_projection import (
 )
 from backend.agent.run_events import public_provider_trace
 from backend.agent.stream_attempt import ProviderTextItem
-from backend.llm.base import StreamEventType
+from backend.llm.base import StreamEvent, StreamEventType
+from backend.tools.catalog import resolve_dynamic_tool_call
 
 logger = logging.getLogger(__name__)
+
+
+def resolve_event_tool_calls(event: StreamEvent, registry: Any, inactive_keys: frozenset[str]) -> StreamEvent:
+    """Use the same tool identities for event projection and live execution."""
+    if event.tool_call_start is not None:
+        start = resolve_dynamic_tool_call(event.tool_call_start, registry, inactive_keys=inactive_keys)
+        event = replace(event, tool_call_start=start)
+    if event.tool_calls:
+        calls = [resolve_dynamic_tool_call(call, registry, inactive_keys=inactive_keys) for call in event.tool_calls]
+        event = replace(event, tool_calls=calls)
+    return event
 
 
 def _completed_empty_assistant_item(event: Any) -> dict[str, Any] | None:
