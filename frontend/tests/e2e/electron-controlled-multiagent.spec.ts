@@ -6,12 +6,12 @@ import { createServer } from "node:http";
 import { createServer as createPortServer } from "node:net";
 import { createRequire } from "node:module";
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { electronFrontendEnv, hostShellCommand, frontendFile, pickComposerFiles, pythonExecutable } from "./electron-fixtures";
+import { electronFrontendEnv, hostShellCommand, frontendFile, pickComposerFiles, pythonExecutable, sourceEditor } from "./electron-fixtures";
 
 type WireMessage = { role: string; content: string | Array<{ text?: string }>; tool_call_id?: string };
 type ProviderRequest = { model: string; messages: WireMessage[]; tools?: Array<{ function: { name: string } }> };
@@ -212,10 +212,13 @@ async function availablePort() {
 
 async function launch(profile: string, providerUrl: string, offscreen = false) {
   const { ELECTRON_RUN_AS_NODE: _nodeMode, ...environment } = process.env;
-  const sandboxTemp = path.join(profile, "sandbox-temp");
+  // Keep the caller's short IPC directory and verified Chromium paths in isolated runs.
+  const isolated = offscreen && Boolean(process.env.MINICODE_E2E_ISOLATION_ROOT);
+  const sandboxTemp = isolated ? tmpdir() : path.join(profile, "sandbox-temp");
   await mkdir(sandboxTemp, { recursive: true });
-  const entry = offscreen ? path.join(profile, "offscreen-entry.cjs") : path.join(desktopRoot, "main.js");
-  if (offscreen) await writeFile(entry, `const { app } = require('electron');\napp.on('browser-window-created', (_, win) => { win.setPosition(-16000, -16000); win.show = win.showInactive.bind(win); });\nrequire(${JSON.stringify(path.join(desktopRoot, "main.js"))});\n`);
+  const entry = isolated ? path.join(import.meta.dirname, "fixtures/offscreen-desktop.cjs")
+    : offscreen ? path.join(profile, "offscreen-entry.cjs") : path.join(desktopRoot, "main.js");
+  if (offscreen && !isolated) await writeFile(entry, `const { app } = require('electron');\napp.on('browser-window-created', (_, win) => { win.setPosition(-16000, -16000); win.show = win.showInactive.bind(win); });\nrequire(${JSON.stringify(path.join(desktopRoot, "main.js"))});\n`);
   const app = await electron.launch({ executablePath: electronExecutable, args: [entry], cwd: desktopRoot,
     env: { ...environment, TEMP: sandboxTemp, TMP: sandboxTemp, TMPDIR: sandboxTemp,
       MINICODE_USER_DATA_DIR: profile, MINICODE_BACKEND_PORT: String(await availablePort()),
@@ -1312,6 +1315,8 @@ test("CONTROLLED: workspace Markdown stays usable in the narrow drawer without s
   await mkdir(evidence, { recursive: true });
   await writeFile(path.join(fixtureRoot, name), markdown, "utf8");
   await writeFile(path.join(workspace, "controlled-workspace.md"), markdown, "utf8");
+  await mkdir(path.join(workspace, ".vscode"));
+  await writeFile(path.join(workspace, ".vscode/settings.json"), JSON.stringify({ "files.autoSave": "off" }));
   await writeFile(path.join(workspace, "draft-source.ts"), "export const base = 42;\n", "utf8");
   await writeFile(path.join(data, "active_workspace.json"), JSON.stringify({ root: workspace }));
   await writeFile(path.join(data, "trusted_workspaces.json"), JSON.stringify({ version: 1, roots: [workspace] }));
@@ -1343,22 +1348,26 @@ test("CONTROLLED: workspace Markdown stays usable in the narrow drawer without s
     await sendPrompt(page, "CONTROLLED_QUEUE_FIRST: Review the attached report and include the workspace reference.", "CONTROLLED_QUEUE_FIRST_FINAL");
     const editorPath = path.join(workspace, "draft-source.ts");
     await page.evaluate(file => (window as any).__zustandStore.getState().openEditorFile(file), editorPath);
-    await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().editorTabs.find((tab: any) => tab.path.endsWith("draft-source.ts"))?.content), { timeout: 30000 }).toContain("export const base = 42;");
-    await page.locator(".monaco-editor").first().click({ position: { x: 100, y: 25 } });
-    await page.keyboard.press("Control+End");
-    await page.keyboard.type("UNSAVED_EDITOR_CHANGE");
-    await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().editorTabs.find((tab: any) => tab.path.endsWith("draft-source.ts"))?.content)).toContain("UNSAVED_EDITOR_CHANGE");
+    await expect(page.locator('[data-source-workbench="vscode"]')).toHaveAttribute("data-source-status", "ready", { timeout: 45_000 });
+    const editor = await sourceEditor(app, page, editorPath);
+    await expect.poll(editor.read, { timeout: 15_000 }).toEqual({ text: "export const base = 42;", dirty: false });
+    await editor.insert("/* UNSAVED_EDITOR_CHANGE */ ");
+    const unsaved = { text: "/* UNSAVED_EDITOR_CHANGE */ export const base = 42;", dirty: true };
+    await expect.poll(editor.read).toEqual(unsaved);
     await page.evaluate(() => (window as any).__zustandStore.getState().setAppMode("cowork"));
     await expect.poll(() => page.evaluate(() => innerWidth)).toBeGreaterThan(840);
     const left = page.locator(".mc-sidebar-left-resize-handle");
     await expect(left).toBeVisible();
     const leftBefore = await page.evaluate(() => (window as any).__zustandStore.getState().leftSidebarWidth);
     const leftBox = (await left.boundingBox())!;
-    await page.mouse.move(leftBox.x + leftBox.width / 2, leftBox.y + leftBox.height / 2);
+    const leftX = leftBox.x + leftBox.width - 2;
+    await page.mouse.move(leftX, leftBox.y + leftBox.height / 2);
+    await expect(left.locator('[data-panel-resizer="vertical"]')).toHaveCSS("cursor", "col-resize");
     await page.mouse.down();
-    await page.mouse.move(leftBox.x + leftBox.width / 2 - 80, leftBox.y + leftBox.height / 2, { steps: 8 });
+    await expect(left).toHaveAttribute("data-resizing", "true");
+    await page.mouse.move(leftX - 80, leftBox.y + leftBox.height / 2, { steps: 8 });
     await page.mouse.up();
-    await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().leftSidebarWidth)).toBeCloseTo(Math.max(290, leftBefore - 80), 0);
+    await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().leftSidebarWidth)).toBeCloseTo(Math.max(240, leftBefore - 80), 0);
     observations.push({ phase: "wide-left-resized", ...await page.evaluate(() => ({
       width: innerWidth, dpr: devicePixelRatio,
       leftSidebarWidth: (window as any).__zustandStore.getState().leftSidebarWidth,
@@ -1368,7 +1377,8 @@ test("CONTROLLED: workspace Markdown stays usable in the narrow drawer without s
     await fileLink.click();
     const viewer = page.getByRole("region", { name: "文件查看器：工作区文件", exact: true });
     await expect(viewer.getByRole("heading", { name: heading, exact: true })).toBeVisible();
-    await viewer.getByRole("button", { name: "文件查看选项", exact: true }).click();
+    const optionsButton = viewer.getByRole("button", { name: "文件预览选项", exact: true });
+    await optionsButton.click();
     await expect(page.getByRole("menuitem", { name: "复制文件内容", exact: true })).toBeVisible();
     await expect(page.getByRole("menuitem", { name: "禁用富文本视图", exact: true })).toBeVisible();
     await page.keyboard.press("Escape");
@@ -1404,8 +1414,10 @@ test("CONTROLLED: workspace Markdown stays usable in the narrow drawer without s
           const line = { ...indicatorBox, centerX: indicatorBox.x + indicatorBox.width / 2 };
           const declaredWidth = parseFloat(sidebar.style.width);
           const ariaWidth = Number(handle.getAttribute("aria-valuenow"));
-          const synchronized = ariaWidth === Math.round(declaredWidth)
-            && Math.abs(right.width - Math.floor(declaredWidth * scale) / scale) < 1 / scale;
+          // Chromium serializes style.width at a different precision from the
+          // numeric ARIA value. Compare both against one layout unit at this zoom.
+          const synchronized = Math.abs(ariaWidth - declaredWidth) < 1 / scale
+            && Math.abs(right.width - declaredWidth) < 1 / scale;
           return { viewport: { width: innerWidth, height: innerHeight }, sidebars: owners.map(rect),
             stage: rect(sidebar.closest(".workbench-stage")!), root, right, target: targetBox, line,
             hitAnchor, overlay: rect(overlay), anchorName: handle.style.anchorName,
@@ -1431,10 +1443,10 @@ test("CONTROLLED: workspace Markdown stays usable in the narrow drawer without s
     const afterHome = await waitForSidebarLayout("keyboard-Home");
     const rightMinimum = Number(await resize.getAttribute("aria-valuemin"));
     const keyboardMaximum = Number(await resize.getAttribute("aria-valuemax"));
-    expect(afterHome.ariaWidth).toBe(Math.round(rightMinimum));
+    expect(afterHome.ariaWidth).toBeCloseTo(rightMinimum, 3);
     for (let i = 0; i < 7; i++) await resize.press("ArrowLeft");
     await expect.poll(async () => Number(await resize.getAttribute("aria-valuenow")))
-      .toBe(Math.round(Math.min(keyboardMaximum, rightMinimum + 7 * 10)));
+      .toBeCloseTo(Math.min(keyboardMaximum, rightMinimum + 7 * 10), 3);
     await waitForSidebarLayout("keyboard-seven-ArrowLeft");
     const beforeRightDrag = await waitForSidebarLayout("before-right-drag");
     expect(beforeRightDrag.anchorName).toBe(beforeRightDrag.positionAnchor);
@@ -1465,18 +1477,18 @@ test("CONTROLLED: workspace Markdown stays usable in the narrow drawer without s
     await page.mouse.move(resizeBox.x + resizeBox.width / 2 - 70, resizeBox.y + resizeBox.height / 2, { steps: 7 });
     await page.mouse.up();
     await waitForSidebarLayout("after-right-drag");
-    await expect.poll(async () => Number(await resize.getAttribute("aria-valuenow"))).toBe(Math.round(Math.min(rightMaximum, rightBefore + 70)));
+    await expect.poll(async () => Number(await resize.getAttribute("aria-valuenow"))).toBeCloseTo(Math.min(rightMaximum, rightBefore + 70), 3);
     observations.push({ phase: "wide-markdown-resized", ...await page.evaluate(() => ({
       width: innerWidth, dpr: devicePixelRatio,
       leftSidebarWidth: (window as any).__zustandStore.getState().leftSidebarWidth,
       rightSidebarWidth: (window as any).__zustandStore.getState().rightSidebarWidth,
       rightSidebarWidthRatio: (window as any).__zustandStore.getState().rightSidebarWidthRatio,
     })) });
-    await viewer.getByRole("button", { name: "文件查看选项", exact: true }).click();
+    await optionsButton.click();
     await page.getByRole("menuitem", { name: "禁用富文本视图", exact: true }).click();
     await expect(viewer.locator(".mc-file-viewer-code")).toContainText(`# ${heading}`);
-    await viewer.getByRole("button", { name: "文件查看选项", exact: true }).click();
-    await page.getByRole("menuitem", { name: "启用富文本视图", exact: true }).click();
+    await optionsButton.click();
+    await page.getByRole("menuitem", { name: "启用增强视图", exact: true }).click();
     await expect(viewer.getByRole("heading", { name: heading, exact: true })).toBeVisible();
     await viewer.getByRole("button", { name: "显示文件", exact: true }).click();
     await expect(page.getByRole("treeitem", { name: /controlled-workspace.md/ })).toBeVisible();
@@ -1485,12 +1497,17 @@ test("CONTROLLED: workspace Markdown stays usable in the narrow drawer without s
     await expect(page.getByRole("menuitem", { name: "另存为…" })).toBeVisible();
     await page.keyboard.press("Escape");
     await capture(app, page, "workspace-markdown-narrow/wide-workspace-markdown");
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(440, 850));
+    await app.evaluate(({ BrowserWindow }) => {
+      const window = BrowserWindow.getAllWindows()[0];
+      // Keep the real desktop minimum (480 DIP) and exercise a 400 CSS px drawer.
+      window.webContents.setZoomFactor(1.2);
+      window.setContentSize(480, 850);
+    });
     await expect.poll(() => page.evaluate(() => innerWidth)).toBeLessThanOrEqual(420);
     await fileLink.click();
     await expect(page.getByRole("dialog", { name: "右侧面板" })).toBeVisible();
     await expect(viewer.locator(".mc-file-browser-header")).toBeVisible();
-    for (const name of ["复制路径", "文件查看选项", "打开选项菜单", "显示文件"]) {
+    for (const name of ["复制路径", "文件预览选项", "打开选项菜单", "显示文件"]) {
       await expect(viewer.getByRole("button", { name, exact: true })).toBeVisible();
     }
     await capture(app, page, "workspace-markdown-narrow/narrow-workspace-markdown");
@@ -1520,15 +1537,17 @@ test("CONTROLLED: workspace Markdown stays usable in the narrow drawer without s
       expect(control.left).toBeGreaterThanOrEqual(boxes.header.left);
       expect(control.right).toBeLessThanOrEqual(boxes.header.right);
     }
-    const tab = await page.evaluate(() => (window as any).__zustandStore.getState().editorTabs.find((item: any) => item.path.endsWith("draft-source.ts")));
-    expect(tab.content).toContain("UNSAVED_EDITOR_CHANGE");
-    expect(tab.original).not.toContain("UNSAVED_EDITOR_CHANGE");
-    expect(await (await import("node:fs/promises")).readFile(editorPath, "utf8")).toBe("export const base = 42;\n");
+    await expect.poll(editor.read).toEqual(unsaved);
+    await editor.dispose();
+    expect(await readFile(editorPath, "utf8")).toBe("export const base = 42;\n");
   } finally {
-    if (app) await app.close();
-    await provider.close();
-    await writeFile(path.join(evidence, "controlled-evidence.json"), JSON.stringify({ testRoot, observations,
-      providerRequests: provider.requests, incomingEvents: incoming, outgoingCommands: outgoing }, null, 2));
+    try {
+      try { await app?.close(); } finally { await provider.close(); }
+      await writeFile(path.join(evidence, "controlled-evidence.json"), JSON.stringify({ testRoot, observations,
+        providerRequests: provider.requests, incomingEvents: incoming, outgoingCommands: outgoing }, null, 2));
+    } finally {
+      await Promise.all([testRoot, fixtureRoot].map(root => rm(root, { recursive: true, force: true })));
+    }
   }
 });
 
