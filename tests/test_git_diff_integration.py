@@ -34,7 +34,7 @@ def run_real_git_without_platform_sandbox(monkeypatch, tmp_path):
         )
 
     monkeypatch.setattr("backend.tools.git_support._run_git", run)
-    monkeypatch.setattr("backend.tools.git_tools._run_git", run)
+    return run
 
 
 def test_git_diff_uses_supported_safety_flags_and_returns_changes(tmp_path) -> None:
@@ -71,7 +71,9 @@ def _init_repo(tmp_path) -> None:
     subprocess.run(["git", "config", "user.name", "MiniCode test"], cwd=tmp_path, check=True)
 
 
-def test_git_diff_tool_hides_denied_files_but_keeps_renegated_ones(tmp_path) -> None:
+def test_git_diff_tool_hides_denied_files_but_keeps_renegated_ones(
+    tmp_path, monkeypatch, run_real_git_without_platform_sandbox,
+) -> None:
     """A denylist negation must not be swallowed by a broader deny pattern.
 
     The default denylist denies ``.env.*`` and then re-allows ``.env.example``.
@@ -85,6 +87,7 @@ def test_git_diff_tool_hides_denied_files_but_keeps_renegated_ones(tmp_path) -> 
     from backend.tools.git_tools import GitDiffTool
     from backend.sandbox import SandboxPolicy
 
+    monkeypatch.setattr("backend.tools.git_tools._run_git", run_real_git_without_platform_sandbox)
     _init_repo(tmp_path)
     for name in (".env", ".env.example", "keep.txt"):
         (tmp_path / name).write_text("before\n", encoding="utf-8")

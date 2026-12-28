@@ -35,7 +35,7 @@ from backend.llm.base import ToolCallEvent
 from backend.permissions.checker import PermissionChecker
 from backend.permissions.context import PermissionContext, ToolExecutionContext
 from backend.tools.base import BaseTool, PermissionLevel, ToolResult, ToolSchema
-from backend.tools.file_tools import ReadFileTool
+from backend.tools.read_file import ReadFileTool
 from backend.tools.agent_tools import TaskTool
 from backend.tools.registry import ToolRegistry
 

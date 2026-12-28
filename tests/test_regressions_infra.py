@@ -444,7 +444,7 @@ def test_workspace_overview_uses_list_files_through_agent_loop(tmp_path: Path) -
             return "README.md\nbackend/"
 
     registry = ToolRegistry()
-    from backend.tools.file_tools import ListFilesTool
+    from backend.tools.list_files import ListFilesTool
 
     registry.register(ListFilesTool())
 

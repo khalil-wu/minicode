@@ -668,7 +668,7 @@ def test_generate_diff_returns_structured_payload_for_write_file(tmp_path) -> No
 
 def test_write_file_requires_canonical_file_path(tmp_path) -> None:
     from backend.permissions.context import PermissionContext, ToolExecutionContext
-    from backend.tools.file_tools import WriteFileTool
+    from backend.tools.write_file import WriteFileTool
 
     alias_result = asyncio.run(
         WriteFileTool().execute(

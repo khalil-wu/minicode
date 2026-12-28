@@ -25,13 +25,10 @@ from backend.sandbox import SandboxPolicy
 from backend.tools.command_tool import RunCommandTool
 from backend.tools.base import BaseTool, PermissionLevel, ToolResult, ToolSchema
 from backend.tools.file_tools_common import content_hash
-from backend.tools.file_tools import (
-    EditFileTool,
-    ListFilesTool,
-    ReadFileTool,
-    WriteFileTool,
-)
-from backend.tools.git_tools import GitDiffTool, GitLogTool, GitStatusTool
+from backend.tools.edit_file import EditFileTool
+from backend.tools.list_files import ListFilesTool
+from backend.tools.read_file import ReadFileTool
+from backend.tools.write_file import WriteFileTool
 from backend.tools.search_tools import GlobFilesTool, GrepFilesTool
 from backend.tools.web_tools import WebFetchTool
 from backend.tools.registry import CapabilityRegistry
@@ -607,6 +604,8 @@ def test_run_command_tool_executes_powershell_cmdlets_on_windows(tmp_path: Path)
 def test_legacy_search_and_git_tools_return_current_tool_result_shape(
     tmp_path: Path,
 ) -> None:
+    from backend.tools.git_tools import GitDiffTool, GitLogTool, GitStatusTool
+
     (tmp_path / "sample.py").write_text(
         "def hello():\n    return 'world'\n", encoding="utf-8"
     )
@@ -628,6 +627,8 @@ def test_legacy_search_and_git_tools_return_current_tool_result_shape(
 
 
 def test_git_status_uses_execution_context_workspace_root(tmp_path: Path) -> None:
+    from backend.tools.git_tools import GitStatusTool
+
     repo = tmp_path / "repo"
     repo.mkdir()
     src = repo / "src"
@@ -1019,7 +1020,9 @@ def test_write_tools_emit_file_changed_without_waiting_for_watcher(
 ) -> None:
     from backend.agent.tool_execution import run_tool
     from backend.llm.base import ToolCallEvent
-    from backend.tools.file_tools import EditFileTool, ReadFileTool, WriteFileTool
+    from backend.tools.edit_file import EditFileTool
+    from backend.tools.read_file import ReadFileTool
+    from backend.tools.write_file import WriteFileTool
     from backend.tools.registry import ToolRegistry
 
     events: list[tuple[str, dict[str, object]]] = []
