@@ -24,6 +24,8 @@ vi.hoisted(() => {
   });
 });
 
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { SidebarLeft } from "./SidebarLeft";
 import { HeaderBar } from "./HeaderBar";
 import { LanguageProvider } from "../i18n";
@@ -1660,5 +1662,27 @@ describe("SidebarLeft session status", () => {
     const backBtn = within(screen.getByRole("navigation", { name: "自定义导航" })).getByRole("button", { name: "返回应用" });
     fireEvent.click(backBtn);
     expect(useAppStore.getState()).toMatchObject({ skillsMarketplaceOpen: false, draft: "Keep catalog draft" });
+  });
+
+  it("matches the Codex 26.1218 sidebar footer button structure, label, and CSS contract", () => {
+    const { rerender } = render(<SidebarLeft />);
+    const profile = screen.getByRole("button", { name: "打开个人资料菜单" });
+    expect(profile.closest(".mc-sidebar-footer")).toBeTruthy();
+    expect(profile.querySelector('[data-menu-source-icon="settings"]')).toBeTruthy();
+    expect(profile.querySelector(".mc-sidebar-profile-label")?.textContent).toBe("设置");
+
+    rerender(<LanguageProvider locale="en-US"><SidebarLeft /></LanguageProvider>);
+    expect(screen.getByRole("button", { name: "Open profile menu" }).querySelector(".mc-sidebar-profile-label")?.textContent).toBe("Settings");
+    rerender(<LanguageProvider locale="zh-CN"><SidebarLeft /></LanguageProvider>);
+
+    const shellCss = readFileSync(resolve(process.cwd(), "src.v2/shell/shell.css"), "utf8");
+    const uiPolishCss = readFileSync(resolve(process.cwd(), "src.v2/styles/ui-polish.css"), "utf8");
+    expect(shellCss).not.toContain(".mc-sidebar-profile-button > span");
+    const footerRule = shellCss.match(/\.mc-sidebar-footer\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(footerRule).toContain("height: 46px;");
+    expect(footerRule).toContain("border-top: 0;");
+    expect(footerRule).toContain("padding: 0;");
+    expect(footerRule).not.toContain("border-top: 0.5px");
+    expect(uiPolishCss).not.toMatch(/\.mc-sidebar-footer\s*\{[^}]*padding:\s*6px 8px 8px\s*!important/);
   });
 });
