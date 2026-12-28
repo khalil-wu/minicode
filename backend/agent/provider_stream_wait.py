@@ -4,20 +4,19 @@ from __future__ import annotations
 
 import asyncio
 from contextvars import Context
-from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any, Literal
 
 from backend.agent.first_byte_waiter import ProviderSteerWake, wait_for_provider_event
 from backend.agent.loop_preflight import PhaseDeadlineExceeded
+from backend.agent.provider_stream_control import steer_wait_context
+from backend.llm.base import StreamEventType
 
 
 @dataclass(frozen=True, slots=True)
 class ProviderWaitResult:
     action: Literal["event", "finish", "steer"]
     event: Any | None = None
-    finish_reason: str = ""
-    response_phase: str = ""
 
 
 async def wait_for_next_provider_event(
@@ -30,13 +29,14 @@ async def wait_for_next_provider_event(
     stream_state: Any,
     pending_tool_calls: list[Any],
     awaiting_trailing_tool_done: bool,
+    llm: Any,
+    turn_kernel: Any,
     read_context: Context | None = None,
-    steer_event: asyncio.Event | None = None,
-) -> AsyncIterator[ProviderWaitResult]:
+) -> ProviderWaitResult:
     """Finish with one bounded provider-stream acquisition result."""
 
     provider_wait_capped_by_phase_deadline = False
-    del pending_tool_calls, stream_state, awaiting_trailing_tool_done
+    stream_state.responses_transport = getattr(llm, "responses_stream_transport", None)
 
     configured_stream_timeout = getattr(settings, "stream_timeout_seconds", 0.0)
     timeout = (
@@ -61,25 +61,37 @@ async def wait_for_next_provider_event(
         timeout, provider_wait_capped_by_phase_deadline = (
             budget_runtime.bounded_provider_timeout(timeout)
         )
-        event = await wait_for_provider_event(
-            stream_iter,
-            timeout_seconds=timeout,
-            cancel_event=tool_context.cancel_event,
-            owner=tool_context.pending_provider_tasks,
-            read_context=read_context,
-            **({"steer_event": steer_event} if steer_event is not None else {}),
-        )
+        with steer_wait_context(
+            turn_kernel, stream_state, pending_tool_calls, awaiting_trailing_tool_done, first_event=first_event,
+        ) as steer_event:
+            event = await wait_for_provider_event(
+                stream_iter,
+                timeout_seconds=timeout,
+                cancel_event=tool_context.cancel_event,
+                owner=tool_context.pending_provider_tasks,
+                read_context=read_context,
+                steer_event=steer_event,
+            )
     except PhaseDeadlineExceeded:
         raise
     except ProviderSteerWake:
-        yield ProviderWaitResult(action="steer")
-        return
+        return ProviderWaitResult(action="steer")
     except StopAsyncIteration:
-        yield ProviderWaitResult(action="finish")
-        return
+        return ProviderWaitResult(action="finish")
     except asyncio.TimeoutError:
         if provider_wait_capped_by_phase_deadline:
             raise PhaseDeadlineExceeded
         raise
 
-    yield ProviderWaitResult(action="event", event=event)
+    # A rejected WebSocket handshake may have fallen back to HTTP. A steer
+    # queued during that handshake takes priority over the first header event
+    # once the HTTP producer is open (Codex session/turn.rs:3382–3453).
+    if first_event and event is not None and event.type == StreamEventType.RATE_LIMITS:
+        stream_state.responses_transport = getattr(llm, "responses_stream_transport", None)
+        if stream_state.responses_transport == "http":
+            with steer_wait_context(
+                turn_kernel, stream_state, pending_tool_calls, awaiting_trailing_tool_done, first_event=False,
+            ) as steer:
+                if steer is not None and steer.is_set():
+                    return ProviderWaitResult(action="steer")
+    return ProviderWaitResult(action="event", event=event)
