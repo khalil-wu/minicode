@@ -46,7 +46,7 @@ describe("live launch replay", () => {
     const fmt = (args: unknown[]) => args.map((x) => (typeof x === "object" ? JSON.stringify(x) : String(x))).join(" ");
     vi.spyOn(console, "error").mockImplementation((...args) => { logs.push("ERR " + fmt(args)); });
     vi.spyOn(console, "warn").mockImplementation((...args) => { logs.push("WARN " + fmt(args)); });
-    const events = JSON.parse(fs.readFileSync(path.join(__dirname, "__fixtures__launch.json"), "utf8")) as Array<Record<string, unknown>>;
+    const events = JSON.parse(fs.readFileSync(path.join(__dirname, "../../tests/fixtures/launch.json"), "utf8")) as Array<Record<string, unknown>>;
     // This captured launch restores an existing original owner and high cursor.
     const initialRestore = events.find(event => event.type === "session.restored")!;
     useAppStore.setState({ conversationId: String(initialRestore.active_conversation_id) });

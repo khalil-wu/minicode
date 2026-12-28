@@ -4,7 +4,7 @@
  * renderer's transport hook and assert the end state.
  *
  * The fixture is produced by scripts/capture_session_gate.py against a live
- * backend + model (see docs/session-gate.md). It covers, on one session id:
+ * backend and model. It covers, on one session id:
  *
  *   connection 0  launch -> conversation.create (workspace bound)
  *                 -> user_message (six tool calls, one failing pytest, an edit)
@@ -106,10 +106,13 @@ const Harness = () => { useWebSocketConnection(); return <InlineAgentPrompt />; 
 // a large capture invents minutes of idle time and trips the heartbeat timeout.
 const FLUSH_MS = 60;
 
+const approvalGateFixture = "../../tests/fixtures/approval-gate.json";
+const legacyFixtures = ["../../tests/fixtures/session-gate.json", approvalGateFixture];
+
 const loadFixture = (name: string): Fixture => {
   const fixture = JSON.parse(fs.readFileSync(path.resolve(__dirname, name), "utf8")) as Fixture;
   if (!process.env.MINICODE_SESSION_GATE_FIXTURE
-    && ["__fixtures__session_gate.json", "__fixtures__approval_gate.json"].includes(name)) {
+    && legacyFixtures.includes(name)) {
     // These two captures predate durable user-input presentation metadata.
     // Supply only its canonical empty defaults at the legacy fixture boundary;
     // existing values and live captures still participate in exact wire equality.
@@ -298,7 +301,7 @@ describe("session gate replay", () => {
 
   it.each(process.env.MINICODE_SESSION_GATE_FIXTURE
     ? [process.env.MINICODE_SESSION_GATE_FIXTURE]
-    : ["__fixtures__session_gate.json", "__fixtures__approval_gate.json"])("replays captured session behavior (legacy receipt adaptation): %s", async (name) => {
+    : legacyFixtures)("replays captured session behavior (legacy receipt adaptation): %s", async (name) => {
     const fixture = loadFixture(name);
     const [c0, c1, c2, c3] = fixture.connections;
     const logs: string[] = [];
@@ -310,7 +313,7 @@ describe("session gate replay", () => {
     let interruptCommand: ClientCommand | null = null;
 
     const usesLegacyPermissionOverride = !process.env.MINICODE_SESSION_GATE_FIXTURE
-      && ["__fixtures__session_gate.json", "__fixtures__approval_gate.json"].includes(name);
+      && legacyFixtures.includes(name);
 
     const drive = async (captured: CapturedCommand): Promise<void> => {
       const command = captured.command;
@@ -412,7 +415,7 @@ describe("session gate replay", () => {
         // unlike its admission ACK. Adapt only that legacy fixture's missing
         // receipt; live captures supplied through MINICODE_SESSION_GATE_FIXTURE
         // must carry their own real backend receipts and are not enriched.
-        if (name === "__fixtures__approval_gate.json" && event.type === "tool_result") {
+        if (name === approvalGateFixture && event.type === "tool_result") {
           const response = captured.commands.find((entry) => entry.sent_after_events <= index
             && entry.command.type === "control_response" && entry.command.request_id === event.id);
           if (response) {
@@ -559,7 +562,7 @@ describe("session gate replay", () => {
     responses.forEach((response, index) => {
       const { client_command_id: _sent, ...sent } = response;
       const { client_command_id: _captured, ...captured } = expected[index].command;
-      if (name === "__fixtures__approval_gate.json") {
+      if (name === approvalGateFixture) {
         // These responses predate digest-bound decisions. Preserve the actual
         // captured request authority while removing the retired feedback field.
         const envelope = captured.response as { subtype: string; response: { action: string; feedback?: string } };

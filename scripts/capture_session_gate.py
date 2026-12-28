@@ -20,11 +20,11 @@ connection, into a JSON fixture that
 ``frontend/src.v2/hooks/useWebSocket.session-gate.test.tsx`` feeds back to the
 real renderer transport hook.
 
-Usage (backend already listening; see docs/session-gate.md):
+Usage with the backend already running:
 
     python scripts/capture_session_gate.py --port 8123 \
         --workspace C:/path/to/workspace \
-        --out frontend/src.v2/hooks/__fixtures__session_gate.json
+        --out frontend/tests/fixtures/session-gate.json
 """
 
 from __future__ import annotations

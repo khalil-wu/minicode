@@ -21,7 +21,7 @@ import { ExecCell } from "./cells/ExecCell";
 import { InlineDiff } from "./diff/InlineDiff";
 import { useWorkspaceGit } from "../hooks/useWorkspaceGit";
 import { fetchWorkspaceGitWorktree } from "../protocol/workspace";
-import receiptCapture from "./fixtures/tool-cleanup-pending.json";
+import receiptCapture from "../../tests/fixtures/tool-cleanup-pending.json";
 
 vi.mock("../protocol/workspace", async (original) => ({ ...await original<typeof import("../protocol/workspace")>(), fetchWorkspaceGitWorktree: vi.fn() }));
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn() }));

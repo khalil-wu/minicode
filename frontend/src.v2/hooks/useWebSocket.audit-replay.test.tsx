@@ -51,7 +51,7 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 it.each(["connected", "reconnect"])("replays the real backend tool stress session: %s", async (mode) => {
-  const fixturePath = process.env.MINICODE_AUDIT_WIRE || path.join(__dirname, "__fixtures__harness_audit.json.gz");
+  const fixturePath = process.env.MINICODE_AUDIT_WIRE || path.join(__dirname, "../../tests/fixtures/harness-audit.json.gz");
   const raw = fs.readFileSync(fixturePath);
   const fixture = JSON.parse((fixturePath.endsWith(".gz") ? gunzipSync(raw) : raw).toString("utf8"));
   const errors: string[] = [];

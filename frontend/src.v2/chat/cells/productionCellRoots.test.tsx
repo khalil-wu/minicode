@@ -17,7 +17,7 @@ import { AssistantMarkdownCell } from "./AssistantMarkdownCell";
 import { ActivityCell } from "./ActivityCell";
 
 // Unmodified frames emitted by the real PresentFileTool/store_result replay.
-const capture = JSON.parse(readFileSync(resolve(process.cwd(), "src.v2/chat/cells/fixtures/present-file-large-result.json"), "utf8")) as {
+const capture = JSON.parse(readFileSync(resolve(process.cwd(), "tests/fixtures/present-file-large-result.json"), "utf8")) as {
   call: ToolCallEvent;
   result: ToolResultEvent;
 };
