@@ -38,4 +38,38 @@ describe('Problems interactions', () => {
     expect(screen.getByText('正在建立项目索引并读取诊断…')).toBeTruthy()
     expect(screen.queryByText(/当前支持的项目代码没有报告问题/)).toBeNull()
   })
+  it('switches quick-fix requests cleanly between problems', async () => {
+    let resolveFirst!: (items: Array<{ id: string; description: string; changes: [] }>) => void
+    let resolveSecond!: (items: Array<{ id: string; description: string; changes: [] }>) => void
+    const first = new Promise<Array<{ id: string; description: string; changes: [] }>>((resolve) => { resolveFirst = resolve })
+    const second = new Promise<Array<{ id: string; description: string; changes: [] }>>((resolve) => { resolveSecond = resolve })
+    const onQuickFixes = vi.fn((p: WorkspaceProblem) => (p.id === 'p1' ? first : second))
+    render(<ProblemsPanel state={{ phase: 'ready', issues: [], items: [
+      problem({ id: 'p1', message: 'First error' }),
+      problem({ id: 'p2', message: 'Second error' }),
+    ] }} onRefresh={() => {}} onNavigate={() => {}} onQuickFixes={onQuickFixes} onApplyFix={async () => {}} />)
+    fireEvent.click(screen.getByRole('button', { name: '查看修复 First error' }))
+    resolveFirst([{ id: 'fix-1', description: 'Fix 1', changes: [] }])
+    expect(await screen.findByRole('button', { name: 'Fix 1' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '查看修复 Second error' }))
+    resolveSecond([{ id: 'fix-2', description: 'Fix 2', changes: [] }])
+    expect(await screen.findByRole('button', { name: 'Fix 2' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Fix 1' })).toBeNull()
+  })
+  it('does not update state after unmounting while quick fixes are pending', async () => {
+    let resolveFixes!: (items: Array<{ id: string; description: string; changes: [] }>) => void
+    const pending = new Promise<Array<{ id: string; description: string; changes: [] }>>((resolve) => { resolveFixes = resolve })
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const view = render(<ProblemsPanel state={{ phase: 'ready', issues: [], items: [problem({ id: 'p1', message: 'Pending error' })] }} onRefresh={() => {}} onNavigate={() => {}} onQuickFixes={() => pending} onApplyFix={async () => {}} />)
+      fireEvent.click(screen.getByRole('button', { name: '查看修复 Pending error' }))
+      view.unmount()
+      resolveFixes([{ id: 'fix-late', description: 'Late fix', changes: [] }])
+      await pending
+      await Promise.resolve()
+      expect(errorSpy).not.toHaveBeenCalled()
+    } finally {
+      errorSpy.mockRestore()
+    }
+  })
 })

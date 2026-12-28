@@ -2071,6 +2071,84 @@ describe("ActivityCell", () => {
       expect(prevSecondImg.getAttribute("data-loaded")).toBe("true");
     });
 
+    it("disambiguates cross-branch entry.id collisions without changing uncollided data-image-view-occurrence values", async () => {
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const uncollided = makeImageRecord("first", { sourceUrl: imageSourceA });
+        const artifactRec = makeImageRecord("shared", {
+          artifactId: "art-1",
+          sourceUrl: imageSourceA,
+          args: { path: "/workspace/screenshots/artifact.png" },
+        });
+        const inlineCollidingWithArtifact = makeImageRecord("shared:art-1", {
+          sourceUrl: imageSourceB,
+          args: { path: "/workspace/screenshots/inline-vs-artifact.png" },
+        });
+        const inlineCollidingWithWorkspace = makeImageRecord("ws:0:pic.png", {
+          sourceUrl: imageSourceA,
+          args: { path: "/workspace/screenshots/inline-vs-workspace.png" },
+        });
+        const workspaceRec = makeImageRecord("ws", {
+          sourceUrl: undefined,
+          args: { path: "pic.png" },
+        });
+        const artifactCollidingWithWorkspace = makeImageRecord("ws", {
+          artifactId: "0:pic.png",
+          sourceUrl: imageSourceB,
+          args: { path: "/workspace/screenshots/artifact-vs-workspace.png" },
+        });
+        const { container } = render(
+          <ActivityCell
+            conversationId="conv-image-view"
+            workspaceRoot="/workspace"
+            cell={makeImageCell([
+              uncollided,
+              artifactRec,
+              inlineCollidingWithArtifact,
+              inlineCollidingWithWorkspace,
+              workspaceRec,
+              artifactCollidingWithWorkspace,
+            ])}
+          />,
+        );
+        await loadGallery(container);
+        const duplicateKeyWarnings = errorSpy.mock.calls.filter((args) =>
+          args.some((arg) => typeof arg === "string" && arg.includes("same key")),
+        );
+        expect(duplicateKeyWarnings).toHaveLength(0);
+
+        const buttons = [...container.querySelectorAll<HTMLButtonElement>("button.activity-cell-image-view-button")];
+        expect(buttons).toHaveLength(6);
+
+        const seenOccurrences = new Set<string>();
+        const occurrences: string[] = [];
+        for (const button of buttons) {
+          fireEvent.click(button);
+          const dialog = await screen.findByRole("dialog", { name: "图片预览" });
+          const occ = dialog.getAttribute("data-image-view-occurrence") ?? "";
+          occurrences.push(occ);
+          expect(seenOccurrences.has(occ)).toBe(false);
+          seenOccurrences.add(occ);
+          fireEvent.keyDown(dialog, { key: "Escape" });
+          await waitFor(() => expect(screen.queryByRole("dialog", { name: "图片预览" })).toBeNull());
+        }
+        // Non-colliding and first occurrence keep exact raw IDs; colliding siblings are branch-qualified.
+        expect(occurrences[0]).toBe("first");
+        expect(occurrences[1]).toBe("shared:art-1");
+        expect(occurrences[2]).toBe("shared:art-1#inline");
+        expect(occurrences[3]).toBe("ws:0:pic.png");
+        expect(occurrences[4]).toBe("ws:0:pic.png#workspace");
+        expect(occurrences[5]).toBe("ws:0:pic.png#artifact");
+
+        // Failing the colliding inline sibling must not hide the artifact sibling sharing base ID "shared:art-1".
+        fireEvent.error(buttons[2].querySelector("img") as HTMLImageElement);
+        await waitFor(() => expect(galleryImages(container)).toHaveLength(5));
+        expect(buttons[1].isConnected).toBe(true);
+      } finally {
+        errorSpy.mockRestore();
+      }
+    });
+
     it("keeps a user's closed choice across source changes, a late running record, its completion, and a remount", async () => {
       const readingPreferences = new Map<string, unknown>();
       const first = makeImageRecord("first");
