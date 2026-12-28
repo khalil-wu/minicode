@@ -237,14 +237,6 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   background: var(--native-sidebar-background, var(--desktop-shell-background)) !important;
 }
 
-.mc-sidebar-project-label {
-  font-family: var(--font-ui);
-  font-size: var(--text-base) !important;
-  line-height: 1.35;
-  color: var(--text-muted);
-  font-weight: var(--fw-medium);
-}
-
 .mc-sidebar-mode-content {
   display: flex;
   min-width: 0;

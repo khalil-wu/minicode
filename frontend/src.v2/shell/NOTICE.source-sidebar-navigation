@@ -236,3 +236,13 @@ The local 26.1201 desktop samples 01–03 in ui-full-audit-20261208/codex
 have a 290 CSS px sidebar at 80% zoom. That is a comparison setting, not
 a replacement for the default. The central project prompt uses the normal
 weight even when the application body weight is 430.
+
+Section titles and action visibility, ChatGPT 26.1218.51550 (48034).
+509236.9d5822ab29.js w3cH.R / beOM.v and vIaS.r supply the section heading,
+button and action attribute. 182679.127b0c668f.js Pgyf supplies the existing
+14px disclosure. c1686baad7bb.css supplies text-base, rounded-md, the 2px
+focus outline with zero offset and sidebar-navigation geometry.
+7132d46ae795.css heading-_Dd3gC and hoverActions-JZ2s9O reveal actions on
+hover, visible keyboard focus or an open menu. The local menu exposes its
+open state via aria-expanded. No separate declaration appears in these
+factories. The original application resources remain unchanged.
