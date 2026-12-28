@@ -20,3 +20,11 @@ MiniCode uses the existing CSS timing tokens and layout store. The
 normalized curve uses motion.spring({ keyframes: [0, 1], duration: 500,
 bounce: 0.1 }) at t = 500 * i / 60 ms, clamped to [0, 1]. The last
 constant segment is represented with a single two-position stop.
+
+Left navigation resize target (same build).
+946952.edf0b1fbea.js sets resizeIndicator to never and passes it through
+na and rero.b. In 509236.9d5822ab29.js, rero.b chooses the trailing edge,
+uses an outside target and waits 150 ms for mouse pointers. QtZX.S / V and
+jckw.$ provide pointer capture, direction and the outer half of a 16px box.
+With a page surface, the wrapper uses --radius-xl-base (12px) at both ends.
+The desktop shell does not request a gradient or an inset resize line.

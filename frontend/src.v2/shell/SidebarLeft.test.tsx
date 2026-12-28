@@ -318,7 +318,7 @@ describe("SidebarLeft session status", () => {
     expect(screen.queryByText("No sessions yet.")).toBeNull();
   });
 
-  it("keeps the native sidebar keyboard gate closed and resets only on a second click", () => {
+  it("keeps the native sidebar keyboard gate closed and resets only on a second click", async () => {
     useAppStore.getState().setLeftSidebarWidth(320);
     const { container } = render(<SidebarLeft />);
     const handle = screen.getByRole("separator");
@@ -326,6 +326,10 @@ describe("SidebarLeft session status", () => {
     expect(handle.getAttribute("aria-orientation")).toBe("vertical");
     for (const name of ["tabindex", "aria-label", "aria-valuemin", "aria-valuemax", "aria-valuenow"]) expect(handle.hasAttribute(name)).toBe(false);
     for (const key of ["ArrowLeft", "ArrowRight", "Home", "End"]) fireEvent.keyDown(handle, { key });
+    fireEvent.click(handle, { detail: 2 });
+    expect(aside.style.width).toBe("320px");
+    fireEvent(handle, Object.assign(new MouseEvent("pointerover", { bubbles: true }), { pointerType: "mouse" }));
+    await waitFor(() => expect(handle.dataset.mouseReady).toBe("true"));
     fireEvent.click(handle, { detail: 1 });
     fireEvent.doubleClick(handle);
     expect(aside.style.width).toBe("320px");
@@ -355,10 +359,11 @@ describe("SidebarLeft session status", () => {
     expect(localStorage.getItem("minicode.layout.left-expanded-width")).toBe("348");
     act(() => useAppStore.getState().setLeftSidebarWidth(0));
     expect(content!.isConnected).toBe(true);
+    expect(handle.isConnected).toBe(false);
     expect(useAppStore.getState().leftSidebarExpandedWidth).toBe(348);
   });
 
-  it("keeps pointer sizes and persistence in total panel units without an external rail", () => {
+  it("keeps pointer sizes and persistence in total panel units without an external rail", async () => {
     useAppStore.getState().setLeftSidebarWidth(340);
     const { container } = render(<SidebarLeft />);
     const aside = container.querySelector<HTMLElement>(".mc-sidebar-left")!;
@@ -380,6 +385,8 @@ describe("SidebarLeft session status", () => {
     expect(useAppStore.getState().leftSidebarWidth).toBe(520);
     fireEvent.keyDown(handle, { key: "ArrowRight" });
     expect(useAppStore.getState().leftSidebarWidth).toBe(520);
+    fireEvent(handle, Object.assign(new MouseEvent("pointerover", { bubbles: true }), { pointerType: "mouse" }));
+    await waitFor(() => expect(handle.dataset.mouseReady).toBe("true"));
     fireEvent.click(handle, { detail: 2 });
     expect(useAppStore.getState().leftSidebarExpandedWidth).toBe(260);
   });
@@ -413,6 +420,55 @@ describe("SidebarLeft session status", () => {
     expect(localStorage.getItem("minicode.layout.left-width")).toBe("330");
     expect(handle.releasePointerCapture).toHaveBeenCalledWith(11);
     expect(document.body.classList.contains("layout-dragging")).toBe(false);
+  });
+
+  it("delays mouse resizing for 150ms, cancels on leave and lets a pen drag immediately", () => {
+    useAppStore.getState().setLeftSidebarWidth(290);
+    render(<SidebarLeft />);
+    const handle = screen.getByRole("separator");
+    const target = handle.querySelector<HTMLElement>('[data-panel-resizer="vertical"]')!;
+    const pointer = (type: string, pointerType = "mouse", clientX = 293) => {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX });
+      fireEvent(target, Object.assign(event, { pointerId: 9, pointerType }));
+    };
+    vi.useFakeTimers();
+    try {
+      pointer("pointerover");
+      act(() => { vi.advanceTimersByTime(149); });
+      pointer("pointerdown");
+      expect(handle.dataset.resizing).toBeUndefined();
+      pointer("pointerout");
+      act(() => { vi.advanceTimersByTime(150); });
+      expect(handle.dataset.mouseReady).toBeUndefined();
+      pointer("pointerover");
+      act(() => { vi.advanceTimersByTime(150); });
+      pointer("pointerdown");
+      expect(handle.dataset.resizing).toBe("true");
+      pointer("pointerup");
+      pointer("pointerout");
+      expect(handle.dataset.mouseReady).toBeUndefined();
+      pointer("pointerdown", "pen");
+      pointer("pointermove", "pen", 333);
+      expect(useAppStore.getState().leftSidebarWidth).toBe(330);
+      expect(localStorage.getItem("minicode.layout.left-width")).toBe("290");
+      pointer("pointerup", "pen", 333);
+      expect(localStorage.getItem("minicode.layout.left-width")).toBe("330");
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("grows the trailing resizer toward the left in RTL and keeps the final pointer position", () => {
+    const root = document.documentElement;
+    const direction = root.dir;
+    try {
+      useAppStore.getState().setLeftSidebarWidth(290);
+      render(<SidebarLeft />);
+      root.dir = "rtl";
+      sidebarPointer(screen.getByRole("separator"), "pointerdown", 690);
+      sidebarPointer(window, "pointermove", 650);
+      expect(useAppStore.getState().leftSidebarWidth).toBe(330);
+      sidebarPointer(window, "pointerup", 640);
+      expect(localStorage.getItem("minicode.layout.left-width")).toBe("340");
+    } finally { root.dir = direction; }
   });
 
   it("coalesces a burst after the initial move and cancels the last preview on release", () => {

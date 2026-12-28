@@ -372,7 +372,7 @@ export const SidebarLeft = ({
           toggle?.focus();
         }
       }} onSelect={mode => navigate(() => selectWorkbenchAppMode(mode))} />}
-      {!embedded && <LeftSidebarResizeHandle {...resizeHandleProps} insetIndicator={!skillsMarketplaceOpen} />}
+      {!embedded && (isOpen || resizeHandleProps.isResizing) && <LeftSidebarResizeHandle {...resizeHandleProps} />}
 
       {confirmDialog && (
         <ConfirmDialog

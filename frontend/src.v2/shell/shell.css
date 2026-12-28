@@ -720,22 +720,24 @@ html[data-theme="dark"] .workbench-empty-state {
   padding: 0 8px 8px;
 }
 
+/* QtZX.V uses the outside half of a 16px box. The shell requests no indicator. */
 .mc-sidebar-left-resize-handle {
   position: absolute;
-  z-index: var(--z-content);
-  inset: 0 0 0 auto;
-  width: 8px;
+  z-index: 20;
+  inset-block: 0;
+  inset-inline-end: -8px;
+  width: 16px;
   touch-action: none;
   user-select: none;
   pointer-events: none;
 }
-.mc-sidebar-left-resize-target { position: absolute; inset: 0; display: flex; cursor: col-resize; pointer-events: none; }
-.mc-sidebar-left-resize-target::after { content: ""; position: absolute; inset: 0; pointer-events: auto; }
+[data-app-shell-page-surface="true"] .mc-sidebar-left-resize-handle,
+.settings-workspace-sidebar .mc-sidebar-left-resize-handle { margin-block: var(--radius-xl-base); }
+.mc-sidebar-left-resize-handle:dir(rtl) { z-index: 40; }
+.mc-sidebar-left-resize-target { position: absolute; inset: 0; -webkit-app-region: no-drag; }
+.mc-sidebar-left-resize-target::after { content: ""; position: absolute; inset: 0; inset-inline-start: 50%; pointer-events: auto; }
+.mc-sidebar-left-resize-handle:is([data-mouse-ready], [data-resizing]) .mc-sidebar-left-resize-target { cursor: col-resize; }
 .mc-sidebar-left-resize-handle[data-resizing] .mc-sidebar-left-resize-target { pointer-events: auto; }
-.mc-sidebar-left-resize-line { width: 1px; height: 100%; margin: 0 0 0 auto; pointer-events: none; opacity: 0; background: linear-gradient(to bottom, transparent, color-mix(in oklab, var(--text-primary) 25%, transparent), transparent); }
-.mc-sidebar-left-resize-handle[data-indicator="inset-solid"] .mc-sidebar-left-resize-line { height: auto; align-self: stretch; margin-block: 1rem; background: var(--border-strong); }
-.mc-sidebar-left-resize-handle:hover .mc-sidebar-left-resize-line,
-.mc-sidebar-left-resize-handle[data-resizing] .mc-sidebar-left-resize-line { opacity: 1; }
 
 /* Full workspace view retains the same main transcript and composer tree.
    The transparent layer exposes only the floating composer to input. */
