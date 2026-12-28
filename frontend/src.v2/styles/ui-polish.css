@@ -499,7 +499,7 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   gap: 5px;
 }
 
-.mc-sidebar-right .mc-file-viewer-toolbar > .mc-tip > button,
+.mc-sidebar-right .mc-file-viewer-toolbar > .mc-tip > button:where(:not([data-viewer-action-menu-trigger])),
 .mc-sidebar-right .mc-file-browser-toolbar > .mc-tip > button {
   min-width: 28px;
   height: 28px;
@@ -510,7 +510,7 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   color: var(--text-secondary);
 }
 
-.mc-sidebar-right .mc-file-viewer-toolbar > .mc-tip > button:hover,
+.mc-sidebar-right .mc-file-viewer-toolbar > .mc-tip > button:where(:not([data-viewer-action-menu-trigger])):hover,
 .mc-sidebar-right .mc-file-browser-toolbar > .mc-tip > button:hover {
   background: var(--surface-hover);
   color: var(--text-primary);

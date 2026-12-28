@@ -1,6 +1,6 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type MutableRefObject, type ReactNode } from "react";
-import { ClipboardCopy, Code2, DisableRichView, DisableWordWrap, EnableRichView, EnableWordWrap, ExternalLink, FileDiff, GitBranch, Github, Table2 } from "../lib/icons";
-import { ChevronDown, ChevronUp, LoaderCircle, MoreHorizontal, Search, Sliders, X } from "../lib/icons";
+import { ClipboardCopy, Code2, ExternalLink, FileDiff, GitBranch, Github, Table2 } from "../lib/icons";
+import { ChevronDown, ChevronUp, LoaderCircle, RichPreview, Search, Sliders, WordWrap, X } from "../lib/icons";
 import { useAppStore } from "../stores";
 import { useI18n } from "../i18n";
 import { Tip } from "../components/Tooltip";
@@ -1004,17 +1004,26 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
     ...(isGitRepo && !previewingHtml && !nativeMedia && preview?.kind !== "binary" ? [{ label: t(showGitBlame ? "隐藏 Git Blame" : "显示 Git Blame"), icon: <GitBranch size={16} />, onClick: () => setShowGitBlame(value => !value) }] : []),
     ...(!nativeMedia && preview?.kind !== "binary" ? [{ label: t("复制文件内容"), icon: <ClipboardCopy size={16} />, onClick: () => { void copy(); } }] : []),
     ...(delimitedType ? [{ label: renderCsvTable ? (isEn ? "View raw text" : "查看源码原文") : (isEn ? "View structured table" : "启用表格预览"), icon: <Table2 size={16} />, onClick: () => setRenderCsvTable(value => !value) }] : []),
-    ...(media === "text/markdown" && !isHtmlFile ? [{ label: t(renderRich ? "禁用富文本视图" : "启用富文本视图"), icon: renderRich ? <DisableRichView size={16} /> : <EnableRichView size={16} />, onClick: () => setRenderRich(!renderRich) }] : []),
-    ...(!previewingHtml && !nativeMedia && preview?.kind !== "binary" ? [{ label: t(wordWrap ? "禁用自动换行" : "启用自动换行"), icon: wordWrap ? <DisableWordWrap size={16} /> : <EnableWordWrap size={16} />, onClick: () => setWordWrap(!wordWrap) }] : []),
   ];
+  // 417083.ty renders persistent checkbox labels. The rendered document
+  // has no source lines to wrap, so its wrap control returns in source mode.
+  if (media === "text/markdown" && !isHtmlFile) viewerItems.push({
+    label: t("渲染预览"), icon: <RichPreview aria-hidden="true" />,
+    checkType: "checkbox", checked: renderRich, onClick: () => setRenderRich(!renderRich),
+  });
+  if (!previewingMarkdown && !previewingHtml && !nativeMedia && preview?.kind !== "binary") viewerItems.push({
+    label: t("自动换行"), icon: <WordWrap aria-hidden="true" />,
+    checkType: "checkbox", checked: wordWrap, onClick: () => setWordWrap(!wordWrap),
+  });
   const toggleMenu = (kind: "viewer" | "open", button: HTMLButtonElement, focusFirst = false) => {
     setMenu(value => (value?.kind === kind ? null : { kind, anchor: button, focusFirst }));
   };
   const viewerOptions = <Tip content={t("文件查看选项")}>
-    <button type="button" aria-label={t("文件查看选项")} aria-haspopup="menu" aria-expanded={menu?.kind === "viewer"}
+    <button type="button" data-viewer-action-menu-trigger="true" className={showHtmlMode ? undefined : "mc-file-view-mode"}
+      aria-label={t("文件查看选项")} aria-haspopup="menu" aria-expanded={menu?.kind === "viewer"}
       // Native Enter/Space button activation emits detail 0; pointer clicks do not.
       onClick={event => toggleMenu("viewer", event.currentTarget, event.detail === 0)}>
-      {showHtmlMode ? <Sliders aria-hidden="true" focusable="false" /> : <MoreHorizontal size={17} />}
+      <Sliders aria-hidden="true" focusable="false" />
     </button>
   </Tip>;
   const action = (label: string, icon: ReactNode, onClick: () => void, pressed?: boolean) => <Tip content={label}><button type="button" aria-label={label} aria-pressed={pressed} onClick={onClick}>{icon}</button></Tip>;

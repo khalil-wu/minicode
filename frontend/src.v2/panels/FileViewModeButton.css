@@ -53,6 +53,7 @@
   border-radius: inherit;
   corner-shape: inherit;
 }
+.mc-file-view-mode[aria-expanded="true"]::after,
 .mc-file-view-mode:not(:where(.mc-file-view-mode-group *)):hover::after { background-color: var(--codex-background-secondary-ghost-hover); }
 :where([data-minicode-window-type="browser"]) .mc-file-view-mode-group button:hover::after,
 .mc-file-view-mode-group button[aria-expanded="true"]::after {
@@ -101,6 +102,7 @@
   box-shadow: none;
   background: transparent;
 }
+.mc-file-view-mode[data-viewer-action-menu-trigger],
 .mc-file-view-mode-group button[aria-haspopup] {
   aspect-ratio: 1;
   flex-shrink: 0;

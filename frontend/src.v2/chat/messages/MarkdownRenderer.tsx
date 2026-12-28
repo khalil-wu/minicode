@@ -71,7 +71,7 @@ import { useI18n } from "../../i18n";
 import { copyContent } from "../../lib/clipboard";
 import { readMarkdownClipboard } from "../../lib/markdown-clipboard";
 import { ResourceCodeIcon, ResourceCopyIcon, ResourceCopiedIcon } from "../../lib/conversation-resource-icons";
-import { DisableWordWrap } from "../../lib/file-viewer-source-icons";
+import { WordWrap } from "../../lib/file-viewer-source-icons";
 import { VisualizationExpandIcon } from "../visualizations/VisualizationSourceIcons";
 import { resolveOrdinaryVisualizationAppearance } from "../visualizations/visualization-appearance-owner";
 import { nativeVisualizationStyleVariables } from "../visualizations/visualization-theme";
@@ -1217,7 +1217,7 @@ const CodeBlockFrame = ({ text, language, children, allowPreview = false, showCo
         </button></Tip>}
         <Tip content={title} delayDuration={250}><button type="button" className="code-action-btn"
           aria-label={title} aria-pressed={wordWrap} onClick={() => setWordWrap(previous => !previous)}>
-          {wordWrap ? <DisableWordWrap size={16} aria-hidden="true" /> : <EnableMarkdownWordWrapIcon size={16} aria-hidden="true" />}
+          {wordWrap ? <WordWrap size={16} aria-hidden="true" /> : <EnableMarkdownWordWrapIcon size={16} aria-hidden="true" />}
         </button></Tip>
         {showCopyButton && <CopyButton text={text} />}
       </div>
