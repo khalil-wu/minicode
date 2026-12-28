@@ -40,6 +40,7 @@ beforeEach(() => {
   fixture.getOpenSourceLicenses.mockReset().mockResolvedValue("");
   fixture.targets = { fileOpenTargets: [{ id: "minicode", label: "MiniCode", kind: "editor" }], terminalShellTargets: [] };
   fixture.targetsError = "";
+  fixture.preferences.showFullAccess = true;
   fixture.preferences.popoutWindowShortcut = null;
   fixture.preferences.autoInstallUpdatesWhenIdle = false;
   fixture.platform = "linux";
@@ -182,4 +183,16 @@ it("adapts Codex product wording to MiniCode in plainTextMode description for zh
   view.rerender(<LanguageProvider locale="en-US"><GeneralTab /></LanguageProvider>);
   expect(screen.getByText("Keep code, Markdown, and links as literal text when writing messages and viewing your MiniCode prompts")).toBeTruthy();
   expect(screen.queryByText(/your Codex prompts/)).toBeNull();
+});
+
+it("keeps the full-access confirmation dialog open on IME-composing Escape and closes on normal Escape", async () => {
+  fixture.preferences.showFullAccess = false;
+  render(<LanguageProvider locale="zh-CN"><GeneralTab /></LanguageProvider>);
+  const toggle = await screen.findByRole("switch", { name: "在编写器中显示完整访问权限" });
+  fireEvent.click(toggle);
+  const dialog = await screen.findByRole("dialog", { name: "要启用完整访问权限吗？" });
+  fireEvent.keyDown(dialog, { key: "Escape", isComposing: true, keyCode: 229 });
+  expect(screen.getByRole("dialog", { name: "要启用完整访问权限吗？" })).toBeTruthy();
+  fireEvent.keyDown(dialog, { key: "Escape" });
+  expect(screen.queryByRole("dialog", { name: "要启用完整访问权限吗？" })).toBeNull();
 });

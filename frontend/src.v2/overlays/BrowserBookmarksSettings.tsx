@@ -1,5 +1,5 @@
-// Port of Codex Desktop 26.1201.41126, webview/assets/async/140694.a3a96fcec0.js:
-// gPzM (manager), AWNZ (rows), okCa (search), UtcH/Oo0n (breadcrumbs), FkTw (empty state).
+// Port aligned to Codex Desktop 26.1218.51550, webview/assets/async/175306.92d5634262.js
+// (bookmark-manager / bookmarks.empty; originally ported from 26.1201 gPzM/AWNZ/okCa/UtcH/Oo0n/FkTw).
 // RFUB/Nb8b are adapted to the existing authenticated desktop bridge.
 import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { ArrowLeft, ArrowRight, ChevronRight, Folder, Globe, MoreHorizontal, X } from "../lib/icons";

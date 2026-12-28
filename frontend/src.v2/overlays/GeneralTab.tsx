@@ -10,7 +10,7 @@ import { SelectMenu } from "../components/SelectMenu";
 import { FileOpenTargetIcon } from "../components/FileOpenTargetIcon";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { useDesktopPreferenceTargets } from "../hooks/useDesktopPreferenceTargets";
-import { useFocusTrap } from "../hooks/useFocusTrap";
+import { isImeComposingEvent, useFocusTrap } from "../hooks/useFocusTrap";
 import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { ShieldAlert, X } from "../lib/icons";
 import { SettingsHotkeySourceIcon } from "./SettingsHotkeySourceIcon";
@@ -856,7 +856,7 @@ const PopoutWindowPreferences = ({ active }: { active: boolean }) => {
   useEffect(() => {
     if (!capturing || !active) return;
     const capture = (event: KeyboardEvent) => {
-      if (event.isComposing) return;
+      if (event.isComposing || event.keyCode === 229) return;
       event.preventDefault(); event.stopPropagation();
       if (event.key === "Escape") { setCapturing(false); return; }
       const binding = shortcutFromEvent(event);
@@ -934,7 +934,7 @@ const QuickChatHotkeyPreferences = ({ active }: { active: boolean }) => {
   useEffect(() => {
     if (!capturing || !active) return;
     const capture = (event: KeyboardEvent) => {
-      if (event.isComposing) return;
+      if (event.isComposing || event.keyCode === 229) return;
       event.preventDefault();
       event.stopPropagation();
       if (event.key === "Escape") { setCapturing(false); return; }
@@ -1075,7 +1075,7 @@ const RegionScreenshotHotkeyPreferences = ({ active }: { active: boolean }) => {
   useEffect(() => {
     if (!capturingKey || !active) return;
     const capture = (event: KeyboardEvent) => {
-      if (event.isComposing) return;
+      if (event.isComposing || event.keyCode === 229) return;
       event.preventDefault();
       event.stopPropagation();
       if (event.key === "Escape") { setCapturingKey(null); return; }
@@ -1370,7 +1370,8 @@ const FullAccessAvailabilityDialog = ({ onClose, onConfirm }: { onClose: () => v
   return createPortal(<div className="settings-full-access-backdrop" onClick={onClose}>
     <div ref={dialogRef} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}
       className="settings-full-access-dialog" onClick={event => event.stopPropagation()} onKeyDown={event => {
-        if (event.key !== "Escape") return;
+        if (event.key !== "Escape" || event.defaultPrevented) return;
+        if (isImeComposingEvent(event)) { event.stopPropagation(); return; }
         event.preventDefault(); event.stopPropagation(); onClose();
       }}>
       <form onSubmit={event => { event.preventDefault(); onConfirm(); }}>

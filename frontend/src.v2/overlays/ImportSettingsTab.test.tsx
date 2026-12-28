@@ -840,6 +840,12 @@ it("FE-IMPORT-SYNC-VISIBLE-CATEGORIES: scopes SyncSelectionDialog to connected c
   fireEvent.click(within(reopened).getByRole("checkbox", { name: "指令" }));
   expect((within(reopened).getByRole("button", { name: "保存" }) as HTMLButtonElement).disabled).toBe(true);
   expect(within(reopened).getByRole("alert").textContent).toContain("请至少选择一个类别");
+
+  // IME-composing Escape must not close the sync dialog; normal Escape closes it.
+  fireEvent.keyDown(reopened, { key: "Escape", isComposing: true, keyCode: 229 });
+  expect(screen.getByRole("dialog", { name: "要同步的内容" })).toBeTruthy();
+  fireEvent.keyDown(reopened, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "要同步的内容" })).toBeNull());
 });
 
 it("SETTINGS-08 & W11SET-07: detects claude_cowork, renders Needs attention with direct settings jumps, and surfaces unsupported projects", async () => {

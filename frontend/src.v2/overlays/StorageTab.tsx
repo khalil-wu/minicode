@@ -77,7 +77,7 @@ async function measureCleanupBytes(
   }
 }
 
-// 736060.734847ecf3.js pO0d.GC → AWNZ.ic: the search entry receives focus,
+// Codex 26.1218.51550: webview/assets/async/516752.a883d7a4a1.js (settings.storage.*): the search entry receives focus,
 // while its control is labelled and described by the visible row copy.
 function StorageActionRow({ entry, description, control }: {
   entry: (typeof STORAGE_SETTINGS)[keyof typeof STORAGE_SETTINGS];
@@ -409,7 +409,7 @@ export function StorageTab({ active = true }: { active?: boolean }) {
   </>;
 }
 
-// webview/assets/async/736060.734847ecf3.js, tysq.H / Z / et. Keep manual
+// Codex 26.1218.51550: webview/assets/async/516752.a883d7a4a1.js (settings.storage.cleanup.*). Keep manual
 // exclusions for this review, even while a filter hides those conversations.
 function StorageReviewDialog({ review, trigger, onClose, onConfirm }: {
   review: Review;
@@ -437,8 +437,9 @@ function StorageReviewDialog({ review, trigger, onClose, onConfirm }: {
   const ageLabel = formatMessage({ id: "settings.storage.cleanup.age" });
   const includeLabel = formatMessage({ id: "settings.storage.cleanup.include" });
 
-  // fUne.lG (897228.632c8444fa.js) measures the inner content at integer
-  // layout pixels. The ring is outside the box and contributes no height.
+  // Measures the inner content at integer layout pixels (adapted from legacy fUne.lG;
+  // review dialog lives in Codex 26.1218.51550 webview/assets/async/516752.a883d7a4a1.js).
+  // The ring is outside the box and contributes no height.
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
     const form = formRef.current;
@@ -538,7 +539,7 @@ function StorageReviewDialog({ review, trigger, onClose, onConfirm }: {
                     <span className="settings-storage-review-size">{formatMessage({ id: "settings.storage.cleanup.transcriptSize" }, { size: bytes(chat.bytes, locale) })}</span>
                     <span className="settings-storage-review-checkbox">
                       <input type="checkbox" checked={!excluded.has(chat.id)} aria-label={title} onChange={event => setChecked(chat.id, event.currentTarget.checked)} />
-                      {/* 897228.632c8444fa.js NXhR.S, checkmark-lg-bold-12 */}
+                      {/* Codex 26.1218.51550: webview/assets/async/182679.127b0c668f.js HWHJ, checkmark-lg-bold-12 */}
                       <CheckmarkBold size={12} aria-hidden="true" />
                     </span>
                   </span>

@@ -761,6 +761,7 @@ function DictationShortcut({ mode, active, state, onState }: { mode: "hold" | "t
       else if (result.value !== undefined) void save(result.value);
     }) : undefined;
     const capture = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
       event.preventDefault(); event.stopPropagation();
       if (event.key === "Escape") { cancelCapture(true); return; }
       if (mac) return;

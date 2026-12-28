@@ -905,7 +905,7 @@ function SyncSelectionDialog({ text, itemTypes, selected, initialAllCategories, 
   useWorkbenchFocusGuard(true);
   const visibleTypes = showAll ? allTypes : (itemTypes.length > 0 ? itemTypes : allTypes);
   const hasSelection = allCategories || types.size > 0;
-  return createPortal(<div ref={dialog} className="mc-project-dialog-backdrop"><form role="dialog" aria-modal="true" aria-label={text.content} className="mc-project-dialog settings-import-dialog settings-import-sync-dialog" tabIndex={-1} onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (!busy) onClose(); } }} onSubmit={event => { event.preventDefault(); if (hasSelection && !busy) onSave(allCategories ? allTypes : Array.from(types), allCategories); }}>
+  return createPortal(<div ref={dialog} className="mc-project-dialog-backdrop"><form role="dialog" aria-modal="true" aria-label={text.content} className="mc-project-dialog settings-import-dialog settings-import-sync-dialog" tabIndex={-1} onKeyDown={event => { if (event.key !== "Escape" || event.defaultPrevented) return; if (isImeComposingEvent(event)) { event.stopPropagation(); return; } event.preventDefault(); event.stopPropagation(); if (!busy) onClose(); }} onSubmit={event => { event.preventDefault(); if (hasSelection && !busy) onSave(allCategories ? allTypes : Array.from(types), allCategories); }}>
     <header><h2>{text.content}</h2><p>{text.syncDescription}</p></header>
     <div className="settings-import-content settings-import-sync-categories">
       {visibleTypes.map(type => {

@@ -21,7 +21,8 @@ import { NUMBER_SHORTCUT_GROUPS, numberShortcutBinding, numberShortcutGroup, num
 type ShortcutGroupFilter = "all" | ShortcutSection;
 type VoiceDictationMode = "hold" | "tap";
 
-// Codex 26.1209.32027, webview/assets/async/323384.df36200833.js (law0, fwVb).
+// Codex 26.1218.51550: webview/assets/async/700306.b90d6ee388.js (settings.general.enterBehavior.*);
+// keyboard shortcuts page lives in webview/assets/async/305503.9e54f4191a.js.
 // cmdAlways is stored as mod-enter by MiniCode's existing desktop preference owner.
 const SEND_SHORTCUT_CHOICES = [
   { id: "enter", messageId: "settings.general.enterBehavior.enter", keys: ["Enter"] },
@@ -753,7 +754,7 @@ export const ShortcutsTab = ({ searchTarget, targetId, active = true, toolbarHos
               : formatMessage({ id: "settings.keyboardShortcuts.search.ariaLabel", defaultMessage: locale === "zh-CN" ? "搜索键盘快捷键" : "Search keyboard shortcuts" })}
             onKeyDown={event => {
               if (!byKeystrokes) {
-                if (event.key === "Escape" && query && !isImeComposingEvent(event)) {
+                if (event.key === "Escape" && !event.defaultPrevented && query && !isImeComposingEvent(event)) {
                   event.preventDefault();
                   event.stopPropagation();
                   setQuery("");
