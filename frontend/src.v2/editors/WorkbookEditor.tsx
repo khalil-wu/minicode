@@ -234,6 +234,12 @@ export function WorkbookEditor({
   const [isPointerSelecting, setIsPointerSelecting] = useState<boolean>(false);
   const [addressDraft, setAddressDraft] = useState<string>("A1");
   const [formulaDraft, setFormulaDraft] = useState<string | null>(null);
+  const formulaEditRef = useRef<{ value: string; pending?: Promise<boolean> } | null>(null);
+  const updateFormulaDraft = useCallback((value: string | null) => {
+    // Escape can move focus and fire blur before the cleared value renders.
+    formulaEditRef.current = value === null ? null : { value };
+    setFormulaDraft(value);
+  }, []);
   const [inlineEdit, setInlineEdit] = useState<InlineCellDraft | null>(null);
   const inlineEditRef = useRef<InlineCellDraft | null>(null);
   const updateInlineEdit = useCallback((edit: InlineCellDraft | null) => {
@@ -423,6 +429,7 @@ export function WorkbookEditor({
   const selectedCellRecord = activeSheet?.cells?.[selectedCell];
   const cellInput = selectedCellRecord?.formula ?? getExactNumericText(selectedCellRecord) ?? String(selectedCellRecord?.value ?? "");
   const formulaInput = formulaDraft ?? cellInput;
+  const dirty = snapshot?.dirty || formulaDraft !== null;
 
   // Compute true usedRange across all populated cells in the active sheet (FE-005)
   const usedRange = useMemo(() => {
@@ -489,8 +496,13 @@ export function WorkbookEditor({
 
   // Show the imported value on first render. A later passive effect can overwrite the first keystroke.
   useLayoutEffect(() => {
-    setFormulaDraft(null);
-  }, [snapshot?.sessionId, activeSheet?.id, selectedCell, cellInput]);
+    updateFormulaDraft(null);
+  }, [snapshot?.sessionId, activeSheet?.id, selectedCell, updateFormulaDraft]);
+
+  // A session patch can acknowledge this input before the apply reply arrives.
+  useLayoutEffect(() => {
+    if (formulaEditRef.current?.value === cellInput) updateFormulaDraft(null);
+  }, [cellInput, updateFormulaDraft]);
 
   useLayoutEffect(() => {
     const edit = inlineEditRef.current;
@@ -542,42 +554,55 @@ export function WorkbookEditor({
   );
 
   const applyOps = async (ops: Array<Record<string, unknown> & { type: string }>) => {
-    if (!snapshot) return;
+    if (!snapshot) return false;
     const { sessionId } = snapshot;
     try {
       const res = await artifactSessionClient.applyOps<SpreadsheetArtifactState>(sessionId, ops);
       acceptSnapshot(res.snapshot);
       if (snapshotRef.current?.sessionId === sessionId) setStatusMessage("");
+      return !res.results.some(result => result.applied === false);
     } catch (err) {
-      if (snapshotRef.current?.sessionId !== sessionId) return;
+      if (snapshotRef.current?.sessionId !== sessionId) return false;
       const msg = err instanceof Error ? err.message : String(err);
       setStatusMessage(msg);
       pushToast(msg, "error");
+      return false;
     }
   };
 
   const commitCellValue = async (cellRef: string, rawInput: string, sheetId = activeSheet?.id) => {
-    if (!sheetId) return;
+    if (!sheetId) return false;
     const trimmed = rawInput.trim();
     if (!trimmed) {
-      await applyOps([{ type: "cell.clear", sheetId, cell: cellRef }]);
-      return;
+      return applyOps([{ type: "cell.clear", sheetId, cell: cellRef }]);
     }
     if (trimmed.startsWith("=")) {
-      await applyOps([{ type: "cell.set", sheetId, cell: cellRef, formula: trimmed }]);
-      return;
+      return applyOps([{ type: "cell.set", sheetId, cell: cellRef, formula: trimmed }]);
     }
     const asNumber = Number(trimmed);
     const isNumeric = Number.isFinite(asNumber) && trimmed !== "" && trimmed === rawInput;
     const value = isNumeric ? asNumber : rawInput;
     const numericSourceText = isNumeric && String(asNumber) !== rawInput ? rawInput : undefined;
-    await applyOps([{
+    return applyOps([{
       type: "cell.set",
       sheetId,
       cell: cellRef,
       value,
       ...(numericSourceText !== undefined ? { numericSourceText } : {}),
     }]);
+  };
+
+  // Codex 664628.5d9ad824e4.js, commitPendingCellEdit and exportFile.
+  // Blur, Apply and the following file action must share a single submission.
+  const commitFormulaDraft = () => {
+    const edit = formulaEditRef.current;
+    if (!edit) return null;
+    edit.pending ??= commitCellValue(selectedCell, edit.value).then(applied => {
+      edit.pending = undefined;
+      if (applied && edit === formulaEditRef.current) updateFormulaDraft(null);
+      return applied && !formulaEditRef.current && snapshotRef.current?.sessionId === snapshot?.sessionId;
+    });
+    return edit.pending;
   };
 
   const startInlineEdit = (ref: string, originalValue: string, value = originalValue) => {
@@ -804,6 +829,8 @@ export function WorkbookEditor({
     setSaveError("");
     const run = (async (): Promise<boolean> => {
       try {
+        const pending = commitFormulaDraft();
+        if (pending && !await pending) return false;
         const targetPath = snapshotRef.current?.filePath || filePath || null;
         let expectedRevision: number | undefined;
         if (!targetPath && isDesktop() && typeof desktop()?.saveFile === "function") {
@@ -879,6 +906,8 @@ export function WorkbookEditor({
   const handleExportXlsx = async () => {
     if (!snapshot) return;
     try {
+      const pending = commitFormulaDraft();
+      if (pending && !await pending) return;
       const exported = await artifactSessionClient.exportSession(snapshot.sessionId, "xlsx");
       const blob = base64ToBlob(exported.dataBase64, exported.mimeType);
       const ext = exported.format === "xlsx" ? "xlsx" : "json";
@@ -895,6 +924,8 @@ export function WorkbookEditor({
   const handleExportDelimited = async () => {
     if (!activeSheet || !snapshot) return;
     try {
+      const pending = commitFormulaDraft();
+      if (pending && !await pending) return;
       const ext = effectiveDelimiter === "\t" ? "tsv" : "csv";
       const exported = await artifactSessionClient.exportSession(snapshot.sessionId, ext, activeSheet.id);
       const blob = base64ToBlob(exported.dataBase64, exported.mimeType);
@@ -912,7 +943,9 @@ export function WorkbookEditor({
     if (savePromiseRef.current) {
       await savePromiseRef.current;
     }
-    if (snapshotRef.current?.dirty) {
+    const pending = commitFormulaDraft();
+    if (pending) await pending;
+    if (pending || formulaEditRef.current || snapshotRef.current?.dirty) {
       const confirmed = await showConfirm({
         title: isEn ? "Unsaved workbook changes" : "工作簿存在未保存更改",
         message: isEn
@@ -982,12 +1015,12 @@ export function WorkbookEditor({
           <h2 className="mc-art-editor-title">{snapshot?.title || title || (isEn ? "Workbook" : "电子表格")}</h2>
           <span
             className="mc-art-editor-badge"
-            data-tone={snapshot?.paused ? "paused" : snapshot?.dirty ? "dirty" : "synced"}
+            data-tone={snapshot?.paused ? "paused" : dirty ? "dirty" : "synced"}
             data-testid="workbook-sync-state"
           >
             {snapshot?.paused
               ? (isEn ? "Paused" : "同步暂停")
-              : snapshot?.dirty
+              : dirty && snapshot
                 ? (isEn ? `Unsaved · rev ${snapshot.revision}` : `未保存 · 修订 ${snapshot.revision}`)
                 : (isEn ? `Synced · rev ${snapshot?.revision ?? 0}` : `已同步 · 修订 ${snapshot?.revision ?? 0}`)}
           </span>
@@ -1112,7 +1145,7 @@ export function WorkbookEditor({
         className="mc-wb-formula-bar"
         onSubmit={(event) => {
           event.preventDefault();
-          void commitCellValue(selectedCell, formulaInput);
+          void commitFormulaDraft();
         }}
       >
         <input
@@ -1146,7 +1179,11 @@ export function WorkbookEditor({
           aria-label={isEn ? "Formula or cell value" : "公式或单元格内容"}
           placeholder={isEn ? "Enter value or formula, e.g. =SUM(A1:A5)" : "输入数值或公式，例如 =SUM(A1:A5)"}
           value={formulaInput}
-          onChange={(event) => setFormulaDraft(event.target.value)}
+          onChange={(event) => updateFormulaDraft(event.target.value === cellInput ? null : event.target.value)}
+          onBlur={(event) => {
+            if (event.relatedTarget && event.relatedTarget === inlineInputRef.current) return;
+            void commitFormulaDraft();
+          }}
           onKeyDown={(event) => {
             if (isImeComposingEvent(event)) {
               if (event.key === "Escape") event.stopPropagation();
@@ -1156,7 +1193,7 @@ export function WorkbookEditor({
             if (event.key === "Escape") {
               event.preventDefault();
               event.stopPropagation();
-              setFormulaDraft(null);
+              updateFormulaDraft(null);
               if (!hasOtherActiveFocusTrap(dialogRef.current)) {
                 gridWrapRef.current?.focus({ preventScroll: true });
               }
