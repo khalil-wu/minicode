@@ -180,16 +180,20 @@ async def _actual_scene(tmp_path, monkeypatch, reply, text, surface):
                 await service.shutdown()
                 service = AppServerService(repository=ConversationRepository(base_dir=tmp_path / "repository"),
                     default_workspace=workspace, llm_factory=lambda *args, **kwargs: adapter)
-                # Match the native unloaded view before comparing two loaded
-                # histories, including every dynamic tool and its result.
+                # codex-rs protocol/v2/thread_data.rs: a stored, unloaded thread
+                # has no direct-input capability until it is resumed.
                 before_resume = await service.handle_thread_read({"threadId": thread, "includeTurns": True}, RPC())
                 warm = receipt["warmHistory"]["read"]
+                assert warm["thread"]["canAcceptDirectInput"] is True
                 assert before_resume == {**warm, "thread": {
                     **warm["thread"], "status": {"type": "notLoaded"}, "environments": None,
+                    "canAcceptDirectInput": None,
                 }}
                 receipt["beforeResume"] = before_resume
-                await service.handle_thread_resume({"threadId": thread}, RPC())
+                resumed = await service.handle_thread_resume({"threadId": thread}, RPC())
+                assert resumed["thread"]["canAcceptDirectInput"] is True
                 receipt["coldHistory"] = await history(service, thread)
+                assert receipt["coldHistory"]["read"]["thread"]["canAcceptDirectInput"] is True
                 await service.shutdown()
                 service = None
                 builder = ContextBuilder(llm=adapter, conversation_id=thread,
