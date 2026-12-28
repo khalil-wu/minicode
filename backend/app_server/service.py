@@ -8295,6 +8295,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
         updated.transcript = kept_transcript
         if snapshot_override is not None:
             updated.context_snapshot = snapshot_override
+        # thread_processor.rs:2422–2426 and local/revert_thread.rs:124 keep
+        # the session version even when the first TurnContext is removed.
+        version = self._selected_multi_agent_version(tid, record)
+        if version is not None:
+            updated.context_snapshot["multi_agent_version"] = version
         if dropped_transcript:
             record_turn_cut(updated.context_snapshot, slices[:cut_idx])
         if dropped_transcript and not kept_transcript:
@@ -8374,6 +8379,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
         except Exception:
             logger.debug("Failed to prune rolled-back checkpoints for thread %s", tid, exc_info=True)
         await self._close_and_drop_thread_runtime(tid)
+        if version is not None and tid in self._loaded_threads:
+            self._set_thread_multi_agent_version(tid, version, owner=self.thread_runtime(self._store_id(), tid))
         return saved
 
     async def handle_thread_rollback(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
@@ -9156,15 +9163,18 @@ class AppServerService(AppServerExtendedHandlersMixin):
             return {"type": "active", "activeFlags": []}
         return cached
 
+    def _selected_multi_agent_version(self, tid: str, record: Any) -> str | None:
+        owner = self._thread_runtimes.get((self._store_id(), tid))
+        return (
+            self._resolve_thread_multi_agent_version(tid, owner)
+            or multi_agent_version_from_snapshot(getattr(record, "context_snapshot", None))
+        )
+
     def _ensure_direct_input_allowed(self, tid: str, record: Any) -> None:
         """Mirror ``codex-rs/app-server/src/request_processors/thread_input.rs:23-36``."""
         if session_source_kind(record) != "subAgentThreadSpawn":
             return
-        owner = self._thread_runtimes.get((self._store_id(), tid))
-        mav = (
-            self._resolve_thread_multi_agent_version(tid, owner)
-            or multi_agent_version_from_snapshot(getattr(record, "context_snapshot", None))
-        )
+        mav = self._selected_multi_agent_version(tid, record)
         if not _can_accept_direct_input(mav, is_thread_spawn=True):
             raise JsonRpcError(
                 INVALID_REQUEST,
@@ -11353,9 +11363,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 llm_adapter = execution.llm
                 compact_memory_manager = None
                 thread_rt_for_compact = self.thread_runtime(store_id, tid)
-                compact_mav = self._resolve_thread_multi_agent_version(tid, thread_rt_for_compact) or (
-                    multi_agent_version_from_snapshot(record.context_snapshot)
-                )
+                compact_mav = self._selected_multi_agent_version(tid, record)
                 await model_resources.bind_transport(thread_rt_for_compact)
                 compact_mem_settings = thread_rt_for_compact.capture_memory_settings(config.memories)
                 config = replace(config, memories=compact_mem_settings)
