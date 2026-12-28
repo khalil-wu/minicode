@@ -883,10 +883,13 @@ html[data-theme="dark"] .workbench-empty-state {
 .mc-sidebar-section-disclosure {
   flex-shrink: 0;
   opacity: 0;
-  transition: transform var(--duration-fast) var(--easing-in-out);
+  rotate: 0deg;
+  transition-property: transform, translate, scale, rotate;
+  transition-duration: var(--duration-fast);
+  transition-timing-function: var(--easing-in-out);
 }
 
-.mc-sidebar-section-disclosure[data-collapsed] { opacity: 1; transform: rotate(-90deg); }
+.mc-sidebar-section-toggle[aria-expanded="false"] > .mc-sidebar-section-disclosure { opacity: 1; rotate: -90deg; }
 .mc-sidebar-activity-heading:hover .mc-sidebar-section-disclosure,
 .mc-sidebar-section:hover .mc-sidebar-section-disclosure,
 .mc-sidebar-section-toggle:focus-visible .mc-sidebar-section-disclosure { opacity: 1; }
