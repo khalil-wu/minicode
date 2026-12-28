@@ -34,7 +34,6 @@ test("actual main drain retains a failed closed-window operation and retries it 
     remoteDesktop: null,
     dockIcon: { dispose() { events.push("dock-icon-stopped"); } },
     popoutWindow: { dispose() { events.push("popout-stopped"); } },
-    dockIcon: { dispose() { events.push("dock-icon-disposed"); } },
     appshots: { async dispose() { events.push("appshots-disposed"); } },
     miniQuickChat: { async dispose() { events.push("mini-disposed"); } },
     taskPresence: { dispose() { events.push("task-presence-stopped"); } },
@@ -66,13 +65,14 @@ test("actual main drain retains a failed closed-window operation and retries it 
   assert.equal(events.filter(event => event === "popout-stopped").length, 2, "the explicit retry also disposes Popout ownership");
   assert.equal(attempts, 2);
   assert.equal(lifecycle.windowCleanupTasks.size, 0);
-  assert.ok(events.indexOf("window-pty-exited") < events.indexOf("backend-exited"));
-  assert.ok(events.indexOf("source-workbenches-exited") < events.indexOf("backend-exited"));
-  assert.ok(events.indexOf("dictation-stopped") < events.indexOf("backend-exited"));
-  assert.ok(events.indexOf("mini-disposed") < events.indexOf("appshots-disposed"));
-  assert.ok(events.indexOf("task-presence-stopped") < events.indexOf("backend-exited"));
-  assert.ok(events.indexOf("dock-icon-stopped") < events.indexOf("backend-exited"));
-  assert.ok(events.indexOf("backend-exited") < events.indexOf("orphan-ledger-cleared"), "orphan active-exec ledger clears only after backend and PTY shutdown");
+  assert.ok(events.includes("dock-icon-stopped"), "dockIcon.dispose() must actually execute during drain");
+  assert.ok(events.indexOf("window-pty-exited") >= 0 && events.indexOf("window-pty-exited") < events.indexOf("backend-exited"));
+  assert.ok(events.indexOf("source-workbenches-exited") >= 0 && events.indexOf("source-workbenches-exited") < events.indexOf("backend-exited"));
+  assert.ok(events.indexOf("dictation-stopped") >= 0 && events.indexOf("dictation-stopped") < events.indexOf("backend-exited"));
+  assert.ok(events.indexOf("mini-disposed") >= 0 && events.indexOf("mini-disposed") < events.indexOf("appshots-disposed"));
+  assert.ok(events.indexOf("task-presence-stopped") >= 0 && events.indexOf("task-presence-stopped") < events.indexOf("backend-exited"));
+  assert.ok(events.indexOf("dock-icon-stopped") >= 0 && events.indexOf("dock-icon-stopped") < events.indexOf("backend-exited"));
+  assert.ok(events.indexOf("backend-exited") >= 0 && events.indexOf("backend-exited") < events.indexOf("orphan-ledger-cleared"), "orphan active-exec ledger clears only after backend and PTY shutdown");
 });
 
 test("actual rollback preparation orders committed closes, backend exit and trusted compatibility CLI", async () => {

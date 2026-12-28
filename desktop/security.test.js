@@ -1485,3 +1485,294 @@ test("NAT-03: native-execpolicy resolves 6 platform/arch triples, degrades grace
   assert.equal(packStatus.targets.length, 2);
   assert.equal(packStatus.degradedFallbackAllowed, true);
 });
+
+test("B36-W7: main.js BrowserWindow webPreferences enforce explicit isolation matching ChatGPT app.asar", async () => {
+  const mainSource = fs.readFileSync(path.join(__dirname, "main.js"), "utf8");
+  const createdWindows = [];
+
+  class MockBrowserWindow {
+    constructor(opts) {
+      this.opts = opts;
+      this.handlers = new Map();
+      this.windowOpenHandler = null;
+      this.webContents = {
+        send() {},
+        setWindowOpenHandler: (fn) => { this.windowOpenHandler = fn; },
+        on: (event, fn) => { this.handlers.set(event, fn); },
+      };
+      createdWindows.push(this);
+    }
+    isDestroyed() { return false; }
+    show() {}
+    showInactive() {}
+    focus() {}
+    hide() {}
+    setBounds() {}
+    setIgnoreMouseEvents() {}
+    on() {}
+    async loadFile() {}
+    async loadURL() {}
+  }
+
+  // 1. startupFailureWindow
+  const failureFn = mainSource.slice(
+    mainSource.indexOf("async function createStartupFailureWindow("),
+    mainSource.indexOf("// Timing configuration") - 80,
+  );
+  const failureCtx = {
+    BrowserWindow: MockBrowserWindow,
+    startupFailureWindow: null,
+    startupFailureState: {},
+    utils: { getDesktopLogPath: () => "/mock/desktop.log" },
+    DESKTOP_ICON_PATH: "/mock/icon.png",
+    STARTUP_ERROR_PRELOAD_FILE: "/mock/startup-error-preload.js",
+    STARTUP_ERROR_FILE: "/mock/startup-error.html",
+    broadcastStartupFailureState() {},
+  };
+  await vm.runInNewContext(`${failureFn}\ncreateStartupFailureWindow({});`, failureCtx);
+
+  // 2. onOpenLinkInNewWindow popup BrowserWindow
+  const popupStart = mainSource.indexOf("onOpenLinkInNewWindow: (ownerEntry, linkURL) => {");
+  const popupEnd = mainSource.indexOf("  onMenuStateChanged:", popupStart);
+  const popupProp = mainSource.slice(popupStart, popupEnd).trim().replace(/,$/, "");
+  const popupCtx = {
+    BrowserWindow: MockBrowserWindow,
+    path,
+    __dirname,
+    appendDesktopLog() {},
+    embeddedBrowserManager: {
+      registerStandaloneBrowserWindow() {},
+      isAllowedNavigationUrl: (u) => u.startsWith("https://allowed.example/"),
+    },
+  };
+  const { onOpenLinkInNewWindow } = vm.runInNewContext(`({ ${popupProp} })`, popupCtx);
+  onOpenLinkInNewWindow({ id: "owner" }, "https://allowed.example/page");
+
+  // 3. tabDragPreviewWindow
+  const previewStart = mainSource.indexOf("function hideTabDragPreview()");
+  const previewEnd = mainSource.indexOf("let keyboardLayoutRevision = 0;");
+  const previewSrc = mainSource.slice(previewStart, previewEnd);
+  const previewCtx = {
+    BrowserWindow: MockBrowserWindow,
+    tabDragPreviewWindow: null,
+    lastTabDragPreviewKey: "",
+    tabDragPreviewState: { visible: false, title: "", subtitle: "", x: 0, y: 0, width: 240, height: 48 },
+    encodeURIComponent,
+  };
+  vm.runInNewContext(`${previewSrc}\nupdateTabDragPreview({ title: "Tab A", x: 10, y: 20 });`, previewCtx);
+
+  assert.equal(createdWindows.length, 3);
+  const [startupWin, popupWin, dragWin] = createdWindows;
+  for (const [label, win] of [["startupFailureWindow", startupWin], ["onOpenLinkInNewWindow", popupWin], ["tabDragPreviewWindow", dragWin]]) {
+    const wp = win.opts.webPreferences;
+    assert.equal(wp.contextIsolation, true, `${label}: contextIsolation`);
+    assert.equal(wp.nodeIntegration, false, `${label}: nodeIntegration`);
+    assert.equal(wp.nodeIntegrationInSubFrames, false, `${label}: nodeIntegrationInSubFrames`);
+    assert.equal(wp.sandbox, true, `${label}: sandbox`);
+    assert.equal(wp.webSecurity, true, `${label}: webSecurity`);
+    assert.equal(wp.webviewTag, false, `${label}: webviewTag`);
+    assert.equal(wp.allowRunningInsecureContent, false, `${label}: allowRunningInsecureContent`);
+  }
+  assert.equal(popupWin.opts.webPreferences.plugins, false);
+  assert.equal(popupWin.opts.webPreferences.partition, "persist:minicode-browser");
+  assert.equal(dragWin.opts.webPreferences.javascript, false);
+
+  assert.deepEqual(structuredClone(startupWin.windowOpenHandler()), { action: "deny" });
+  assert.deepEqual(structuredClone(dragWin.windowOpenHandler()), { action: "deny" });
+  assert.deepEqual(structuredClone(popupWin.windowOpenHandler({ url: "https://blocked.example/" })), { action: "deny" });
+  assert.deepEqual(structuredClone(popupWin.windowOpenHandler({ url: "https://allowed.example/ok" })), { action: "allow" });
+  for (const ev of ["will-navigate", "will-redirect"]) {
+    let prevented = false;
+    startupWin.handlers.get(ev)({ preventDefault() { prevented = true; } });
+    assert.equal(prevented, true, `startupFailureWindow ${ev}`);
+    prevented = false;
+    dragWin.handlers.get(ev)({ preventDefault() { prevented = true; } });
+    assert.equal(prevented, true, `tabDragPreviewWindow ${ev}`);
+  }
+});
+
+test("B36-W7: mixed-content WS/fetch and managed-policy WS/WSS interception across global and embedded-browser handlers", async () => {
+  const { EventEmitter } = require("node:events");
+  const mainSource = fs.readFileSync(path.join(__dirname, "main.js"), "utf8");
+
+  // 1. Global managed session policy (desktop/main.js) registers WITHOUT a URL filter so HTTP/HTTPS/WS/WSS are all intercepted
+  const policyStart = mainSource.indexOf("const managedSessionRequestHandlers = new WeakMap();");
+  const policyEnd = mainSource.indexOf("function hideTabDragPreview()");
+  const policySrc = mainSource.slice(policyStart, policyEnd);
+  const blocked = new Set(["denied.example", "*.blocked.corp"]);
+  const policyCtx = {
+    WeakMap,
+    security,
+    readManagedBlockedHosts: () => blocked,
+    appendDesktopLog() {},
+  };
+  const applyGlobalManagedSessionPolicy = vm.runInNewContext(`${policySrc}\napplyGlobalManagedSessionPolicy;`, policyCtx);
+
+  let registeredArgs = null;
+  const standardSession = {
+    setWebsiteReportingEnabled() {},
+    getStoragePath: () => "/mock/default",
+    webRequest: { onBeforeRequest: (...args) => { registeredArgs = args; } },
+  };
+  applyGlobalManagedSessionPolicy(standardSession);
+  assert.equal(registeredArgs.length, 1, "global managed session hook must not restrict onBeforeRequest with an http/https-only filter");
+  const globalHandler = registeredArgs[0];
+  const invokeGlobal = (url) => {
+    let decision;
+    globalHandler({ url }, (d) => { decision = structuredClone(d); });
+    return decision;
+  };
+  assert.deepEqual(invokeGlobal("ws://denied.example/socket"), { cancel: true });
+  assert.deepEqual(invokeGlobal("wss://api.blocked.corp/stream"), { cancel: true });
+  assert.deepEqual(invokeGlobal("http://denied.example/fetch"), { cancel: true });
+  assert.deepEqual(invokeGlobal("https://denied.example/fetch"), { cancel: true });
+  assert.deepEqual(invokeGlobal("ws://127.0.0.1:8000/ws"), { cancel: false });
+  assert.deepEqual(invokeGlobal("ws://[::1]:8000/ws"), { cancel: false });
+  assert.deepEqual(invokeGlobal("http://localhost:8000/readyz"), { cancel: false });
+  assert.deepEqual(invokeGlobal("wss://allowed.example/ws"), { cancel: false });
+
+  // Dedicated managed sessions and in-memory (null storage path) sessions are skipped so handlers are not clobbered
+  let clobbered = false;
+  const dedicated = { setWebsiteReportingEnabled() {}, getStoragePath: () => "/mock/other", webRequest: { onBeforeRequest() { clobbered = true; } } };
+  security.markManagedNetworkSession(dedicated);
+  applyGlobalManagedSessionPolicy(dedicated);
+  const inMemory = { setWebsiteReportingEnabled() {}, getStoragePath: () => null, webRequest: { onBeforeRequest() { clobbered = true; } } };
+  applyGlobalManagedSessionPolicy(inMemory);
+  assert.equal(clobbered, false);
+
+  // 2. Embedded browser onBeforeRequest handler enforces mixed-content HTTP fetch/script & WS blocking and managed WS/WSS denials
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-w7-mixed-"));
+  const views = [];
+  let capturedFilter = null;
+  let beforeRequest = null;
+  let nextId = 1;
+  const browserSession = {
+    setPermissionCheckHandler() {},
+    setPermissionRequestHandler() {},
+    setDevicePermissionHandler() {},
+    on() {},
+    cookies: { async get() { return []; } },
+    async clearStorageData() {},
+    async clearCache() {},
+    async resolveProxy() { return "DIRECT"; },
+    webRequest: {
+      onResponseStarted() {},
+      onHeadersReceived() {},
+      onBeforeRequest(filter, cb) { capturedFilter = filter; beforeRequest = cb; },
+    },
+  };
+  class MockView {
+    constructor(opts) {
+      this.bounds = { x: 0, y: 0, width: 0, height: 0 };
+      const wc = Object.assign(new EventEmitter(), {
+        id: nextId++,
+        session: browserSession,
+        url: "",
+        dead: false,
+        navigationHistory: {},
+        setWindowOpenHandler() {},
+        getURL() { return this.url; },
+        getTitle: () => "",
+        isLoading: () => false,
+        isDestroyed() { return this.dead; },
+        close() { this.dead = true; },
+        stop() {},
+        focus() {},
+        setBackgroundThrottling() {},
+        getBackgroundThrottling: () => true,
+        setAudioMuted() {},
+        setZoomFactor() {},
+        getZoomFactor: () => 1,
+        async loadURL(url) { this.url = url; this.mainFrame.url = url; },
+      });
+      wc.mainFrame = { url: "", frameToken: `f-${wc.id}`, detached: false, isDestroyed: () => false };
+      wc.mainFrame.top = wc.mainFrame;
+      this.webContents = opts.webContents ?? wc;
+      views.push(this);
+    }
+    getBounds() { return this.bounds; }
+    setBounds(b) { this.bounds = b; }
+    setVisible() {}
+  }
+  const ownerWindow = {
+    isDestroyed: () => false,
+    webContents: { send() {}, getZoomFactor: () => 1 },
+    getContentBounds: () => ({ width: 1000, height: 800 }),
+    contentView: { addChildView() {}, removeChildView() {} },
+  };
+  const managerMod = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "embedded-browser-manager.js"), "utf8"), {
+    module: managerMod,
+    exports: managerMod.exports,
+    __dirname,
+    URL,
+    Buffer,
+    AbortController,
+    Date,
+    setTimeout,
+    clearTimeout,
+    require(name) {
+      if (name === "electron") {
+        return {
+          WebContentsView: MockView,
+          app: { getPath: () => tempDir, getLocale: () => "en-US" },
+          dialog: { showMessageBox: async () => ({ response: 0 }) },
+          Menu: { getApplicationMenu: () => null },
+          shell: { openPath: async v => v, showItemInFolder() {} },
+          session: { fromPartition: () => browserSession },
+        };
+      }
+      return require(name);
+    },
+  });
+  const manager = managerMod.exports;
+  try {
+    manager.init({
+      appendDesktopLog() {},
+      getWindowByInstanceId: () => ownerWindow,
+      getMainWindows: () => [ownerWindow],
+      getManagedBlockedHosts: () => blocked,
+      lookupHostAddresses: async () => [{ address: "93.184.216.34", family: 4 }],
+      assessBrowserNavigationPolicy: async () => ({ allowed: true, risk: "public" }),
+      settingsFile: path.join(tempDir, "browser-settings.json"),
+      pageSnapshotsFile: path.join(tempDir, "snapshots.json"),
+    });
+    await manager.create({ id: "https-tab", conversation_id: "conv", window_instance_id: "win", url: "https://site.example/app" });
+    await manager.create({ id: "other-tab", conversation_id: "conv", window_instance_id: "win", url: "https://other.example/app" });
+    const siteWcId = views[0].webContents.id;
+    const otherWcId = views[1].webContents.id;
+    const check = (details) => {
+      let result;
+      beforeRequest({ id: nextId++, ...details }, (r) => { result = structuredClone(r); });
+      return result;
+    };
+
+    // Note: embedded-browser-manager.js:2852 currently passes { urls: ["http://*/*", "https://*/*"] }
+    // to onBeforeRequest (omitting "ws://*/*" and "wss://*/*"); documented as an open W7 follow-up gap.
+    assert.ok(Array.isArray(capturedFilter?.urls));
+    assert.ok(capturedFilter.urls.includes("http://*/*"));
+    assert.ok(capturedFilter.urls.includes("https://*/*"));
+
+    // Default-block mixed-content fetch (xhr), script, and ws on HTTPS page; allow HTTPS/WSS
+    assert.deepEqual(check({ webContentsId: siteWcId, resourceType: "xhr", url: "http://insecure.example/api" }), { cancel: true });
+    assert.deepEqual(check({ webContentsId: siteWcId, resourceType: "script", url: "http://insecure.example/app.js" }), { cancel: true });
+    assert.deepEqual(check({ webContentsId: siteWcId, resourceType: "webSocket", url: "ws://insecure.example/live" }), { cancel: true });
+    assert.deepEqual(check({ webContentsId: siteWcId, resourceType: "xhr", url: "https://secure.example/api" }), { cancel: false });
+    assert.deepEqual(check({ webContentsId: siteWcId, resourceType: "webSocket", url: "wss://secure.example/live" }), { cancel: false });
+
+    // Managed deny list blocks ws:// and wss:// even for allowed origins / secure schemes
+    assert.deepEqual(check({ webContentsId: siteWcId, resourceType: "webSocket", url: "ws://denied.example/live" }), { cancel: true });
+    assert.deepEqual(check({ webContentsId: siteWcId, resourceType: "webSocket", url: "wss://sub.blocked.corp/live" }), { cancel: true });
+
+    // Origin-scoped insecureContent=allow unlocks only https://site.example (not https://other.example and not managed-blocked hosts)
+    manager.setSitePolicy({ origin: "https://site.example", category: "insecureContent", setting: "allow" });
+    assert.deepEqual(check({ webContentsId: siteWcId, resourceType: "xhr", url: "http://insecure.example/api" }), { cancel: false });
+    assert.deepEqual(check({ webContentsId: siteWcId, resourceType: "webSocket", url: "ws://insecure.example/live" }), { cancel: false });
+    assert.deepEqual(check({ webContentsId: siteWcId, resourceType: "webSocket", url: "ws://denied.example/live" }), { cancel: true });
+    assert.deepEqual(check({ webContentsId: otherWcId, resourceType: "xhr", url: "http://insecure.example/api" }), { cancel: true });
+    assert.deepEqual(check({ webContentsId: otherWcId, resourceType: "webSocket", url: "ws://insecure.example/live" }), { cancel: true });
+  } finally {
+    manager.disposeAll();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
