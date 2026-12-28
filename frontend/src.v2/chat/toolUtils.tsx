@@ -62,9 +62,3 @@ export const summarizeArgs = (args?: Record<string, unknown> | null): { label: s
 };
 
 export const humanizeKey = (key: string) => key.replace(/_/g, " ");
-
-export function extractToolFilePath(args?: Record<string, unknown> | null): string | null {
-  if (!args || typeof args !== "object" || Array.isArray(args)) return null;
-  const path = args.file_path ?? args.path ?? args.target ?? args.filename;
-  return typeof path === "string" ? path : null;
-}

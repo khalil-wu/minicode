@@ -47,12 +47,13 @@ export function classifyTurnError(options: {
   source?: string;
   turnError?: StructuredTurnError | null;
 }): ErrorDiagnosticAttribution {
-  const codeText = stringifyErrorField(options.turnError?.codexErrorInfo);
-  const detailsText = stringifyErrorField(options.turnError?.additionalDetails);
+  const { turnError } = options;
+  const codeText = stringifyErrorField(turnError?.codexErrorInfo);
+  const detailsText = stringifyErrorField(turnError?.additionalDetails);
   const parts = [
     options.message || "",
     options.rawError || "",
-    options.turnError?.message || "",
+    turnError?.message || "",
     codeText,
     detailsText,
   ].filter(Boolean);
@@ -60,8 +61,7 @@ export function classifyTurnError(options: {
   const lower = combined.toLowerCase();
   const code = codeText.toLowerCase();
 
-  const turnErrorExtra = options.turnError as (StructuredTurnError & { writerConflict?: boolean; retryAfterMs?: number }) | null | undefined;
-  const isWriterConflict = Boolean(turnErrorExtra?.writerConflict)
+  const isWriterConflict = Boolean(turnError?.writerConflict)
     || /writer[_\s-]?conflict|concurrent[_\s-]?writer|(?:already\s+)?open\s+in\s+another\s+app|locked\s+by\s+another\s+(?:window|app|process)|已在另一个应用中打开/.test(lower)
     || code.includes("writerconflict");
 
@@ -73,8 +73,8 @@ export function classifyTurnError(options: {
     || code.includes("modelunavailable")
     || code.includes("model_not_found");
 
-  const explicitRetrySeconds = typeof turnErrorExtra?.retryAfterMs === "number" && turnErrorExtra.retryAfterMs > 0
-    ? Math.max(1, Math.min(120, Math.ceil(turnErrorExtra.retryAfterMs / 1000)))
+  const explicitRetrySeconds = typeof turnError?.retryAfterMs === "number" && turnError.retryAfterMs > 0
+    ? Math.max(1, Math.min(120, Math.ceil(turnError.retryAfterMs / 1000)))
     : undefined;
   const retryAfterSeconds = isServerOverloaded ? (explicitRetrySeconds ?? extractRetryAfterSeconds(combined) ?? 5) : undefined;
 

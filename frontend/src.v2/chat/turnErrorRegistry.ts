@@ -43,30 +43,6 @@ export function normalizeStructuredTurnError(raw: unknown): StructuredTurnError 
   };
 }
 
-export function formatTurnErrorDetails(error: StructuredTurnError | undefined): string {
-  if (!error) return "";
-  const parts: string[] = [];
-  if (typeof error.codexErrorInfo === "string" && error.codexErrorInfo.trim()) {
-    parts.push(`kind=${error.codexErrorInfo.trim()}`);
-  } else if (error.codexErrorInfo && typeof error.codexErrorInfo === "object") {
-    try {
-      parts.push(JSON.stringify(error.codexErrorInfo));
-    } catch {
-      // ignore
-    }
-  }
-  if (typeof error.additionalDetails === "string" && error.additionalDetails.trim()) {
-    parts.push(error.additionalDetails.trim());
-  } else if (error.additionalDetails && typeof error.additionalDetails === "object") {
-    try {
-      parts.push(JSON.stringify(error.additionalDetails));
-    } catch {
-      // ignore
-    }
-  }
-  return parts.join(" · ");
-}
-
 export function markLiveTurnFailure(messageId: string | undefined): void {
   const id = normalizeTurnErrorLookupKey(messageId);
   if (!id) return;

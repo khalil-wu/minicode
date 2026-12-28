@@ -19,8 +19,6 @@ export const SIDE_CHAT_TAB_PREFIX = "sidechat:";
 export const SIDE_CHAT_SKIP_CLOSE_CONFIRM_KEY = "minicode.sideChat.skipCloseConfirm";
 
 export const sideChatTabKey = (id: string): string => `${SIDE_CHAT_TAB_PREFIX}${id}`;
-export const sideChatIdFromTabKey = (key: string): string | null =>
-  key.startsWith(SIDE_CHAT_TAB_PREFIX) ? key.slice(SIDE_CHAT_TAB_PREFIX.length) : null;
 
 const createPromises = new Map<string, Promise<void>>();
 const createdOnServerScopes = new Map<string, string>();
@@ -187,14 +185,6 @@ export function clearSideChatQuotedMessage(id: string, expected?: ComposerQuote)
 
 export function getSideChatEffort(id: string): EffortLevel | undefined {
   return useSideChatMetaStore.getState().efforts[id];
-}
-
-export function setSideChatEffort(id: string, effort: EffortLevel | undefined): void {
-  useSideChatMetaStore.setState(state => {
-    if (state.efforts[id] === effort) return state;
-    const { [id]: _, ...efforts } = state.efforts;
-    return { efforts: effort ? { ...efforts, [id]: effort } : efforts };
-  });
 }
 
 /** Preserve the side owner's authoritative model projection independently of the main composer. */
