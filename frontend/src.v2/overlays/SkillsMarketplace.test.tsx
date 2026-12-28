@@ -746,4 +746,34 @@ describe("Plugins and skills workspace", () => {
     }));
     expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
   });
+
+  it("keeps the return-to-settings button visible when left sidebar is open and returns to the original settings tab without losing draft state", () => {
+    useAppStore.setState({
+      leftSidebarWidth: 275,
+      skillsMarketplaceOpen: true,
+      skillsMarketplaceTab: "plugins",
+      skillsMarketplaceReturnTarget: "settings",
+      skillsMarketplaceReturnSettingsTab: "skills",
+      settingsOpen: false,
+      draft: "Keep settings draft",
+    });
+    render(<SkillsMarketplace />);
+    const main = screen.getByRole("main", { name: "插件与技能" });
+    const header = main.querySelector("header.skills-workspace-toolbar") as HTMLElement;
+    const returnButton = screen.getByTestId("skills-return-to-settings");
+    expect(main.getAttribute("data-sidebar-visible")).toBe("true");
+    expect(main.getAttribute("data-return-to-settings")).toBe("true");
+    expect(header.hidden).toBe(false);
+    expect(returnButton.hidden).toBe(false);
+    expect(returnButton.getAttribute("aria-label")).toBe("返回技能设置");
+    expect(returnButton.textContent).toContain("返回技能设置");
+
+    fireEvent.click(returnButton);
+    expect(useAppStore.getState()).toMatchObject({
+      skillsMarketplaceOpen: false,
+      settingsOpen: true,
+      settingsTab: "skills",
+      draft: "Keep settings draft",
+    });
+  });
 });

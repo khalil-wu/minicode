@@ -84,14 +84,34 @@ export const SkillsMarketplace = () => {
     };
   }, [open]);
   const selectTab = (next: "plugins" | "skills") => useAppStore.setState({ skillsMarketplaceTab: next });
-  return <main ref={pageRef} className="skills-workspace" data-sidebar-visible={leftSidebarVisible} aria-label={t("插件与技能")} tabIndex={-1} hidden={!open}
+  const showReturnToSettings = returnTarget === "settings";
+  const showToolbar = !leftSidebarVisible || showReturnToSettings;
+  const returnLabel = showReturnToSettings
+    ? returnSettingsTab === "computerUse"
+      ? t("返回电脑操控设置")
+      : returnSettingsTab === "skills"
+        ? t("返回技能设置")
+        : returnSettingsTab === "plugins"
+          ? t("返回插件设置")
+          : tab === "plugins" ? t("返回插件设置") : t("返回技能设置")
+    : t("返回应用");
+  return <main ref={pageRef} className="skills-workspace" data-sidebar-visible={leftSidebarVisible} data-return-to-settings={showReturnToSettings ? "true" : undefined} aria-label={t("插件与技能")} tabIndex={-1} hidden={!open}
     onKeyDown={(event) => {
       if (event.defaultPrevented || event.key !== "Escape" || event.nativeEvent.isComposing || event.keyCode === 229) return;
       event.preventDefault(); event.stopPropagation(); close();
     }}>
-    <header className="skills-workspace-toolbar" hidden={leftSidebarVisible}>
-      <button type="button" className="skills-icon-button" hidden={leftSidebarVisible && returnTarget !== "settings"} onClick={close} aria-label={returnTarget === "settings" ? returnSettingsTab === "computerUse" ? t("返回电脑操控设置") : tab === "plugins" ? t("返回插件设置") : t("返回技能设置") : t("返回应用")}><ArrowLeft /></button>
-      <div className="skills-product-tabs" role="tablist" aria-label={t("扩展")} onKeyDown={(event) => {
+    <header className="skills-workspace-toolbar" data-sidebar-visible={leftSidebarVisible} data-return-to-settings={showReturnToSettings ? "true" : undefined} hidden={!showToolbar}>
+      <button
+        type="button"
+        className={showReturnToSettings && leftSidebarVisible ? "skills-return-button" : "skills-icon-button"}
+        data-testid={showReturnToSettings ? "skills-return-to-settings" : undefined}
+        onClick={close}
+        aria-label={returnLabel}
+      >
+        <ArrowLeft />
+        {showReturnToSettings && leftSidebarVisible && <span>{returnLabel}</span>}
+      </button>
+      <div className="skills-product-tabs" role="tablist" aria-label={t("扩展")} hidden={leftSidebarVisible} onKeyDown={(event) => {
         if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
         event.preventDefault();
         const next = event.key === "Home" ? "plugins" : event.key === "End" ? "skills" : tab === "plugins" ? "skills" : "plugins";

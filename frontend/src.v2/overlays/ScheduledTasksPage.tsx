@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, MoreHorizontal, Plus, Search, Sparkles, X } from "../lib/icons";
+import { AlertTriangle, ArrowLeft, MoreHorizontal, Plus, Search, Sparkles, X } from "../lib/icons";
 import { useI18n, type Translate } from "../i18n";
 import { useAppStore } from "../stores";
 import type { ScheduledTaskEntry, ScheduledTaskRunEntry } from "../stores/types";
@@ -241,7 +241,6 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
   const workingDirectory = useAppStore(state => state.workingDirectory);
   const permissionMode = useAppStore(state => state.permissionMode);
   const isConnected = useAppStore(state => state.isConnected);
-  const sidebarWidth = useAppStore(state => state.leftSidebarExpandedWidth);
   const threadEditors = useThreadAutomationEditors();
   const currentOwner = useMemo<ThreadAutomationOwner | null>(() => {
     const conversation = conversations.find(item => item.id === conversationId);
@@ -479,14 +478,19 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
     .sort((left, right) => Number(scheduledTaskStatus(right.task) === "active") - Number(scheduledTaskStatus(left.task) === "active")
       || (left.task.next_run_at ?? "9999").localeCompare(right.task.next_run_at ?? "9999") || left.task.name.localeCompare(right.task.name));
   const canCreate = Boolean(isConnected && currentOwner);
+  const isTrulyEmpty = !loading && !listError && isConnected && loaded && visibleRows.length === 0 && !query.trim() && filter === "all";
+  const showTaskGroupHeading = visibleRows.length > 0 || loading || Boolean(listError) || Boolean(query.trim()) || filter !== "all" || !isConnected;
 
-  return <div className="scheduled-tasks-page">
-    <nav className="scheduled-tasks-sidebar" data-sidebar-navigation-root="automations" aria-label={tr("已安排任务文件夹")} hidden={!sidebarOpen} style={{ width: sidebarWidth }}>
-      <div className="scheduled-sidebar-heading"><h1>{tr("定时任务")}</h1>
-        <div className="scheduled-heading-actions">
-          <button type="button" className="mc-icon-button" aria-label={tr("筛选任务")} title={tr("筛选任务")} aria-haspopup="menu" aria-expanded={Boolean(filterAnchor)} data-active={filter !== "all"} onClick={event => setFilterAnchor(event.currentTarget)}><ScheduledFilterSourceIcon /></button>
-          <button ref={searchTriggerRef} type="button" className="mc-icon-button" aria-label={tr("搜索定时任务")} title={tr("搜索定时任务")} aria-expanded={searchOpen} onClick={() => setSearchOpen(open => !open)}><Search size={16} /></button>
+  return <div className="scheduled-tasks-page" data-layout="single-surface" data-has-selection={selectedId ? "true" : undefined} data-empty={isTrulyEmpty ? "true" : undefined}>
+    <nav className="scheduled-tasks-sidebar" data-sidebar-navigation-root="automations" data-layout="single-surface" data-empty={isTrulyEmpty ? "true" : undefined} data-has-selection={selectedId ? "true" : undefined} aria-label={tr("已安排任务文件夹")} hidden={!sidebarOpen}>
+      <div className="scheduled-toolbar-row">
+        <div className="scheduled-sidebar-heading"><h1>{tr("定时任务")}</h1>
+          <div className="scheduled-heading-actions">
+            <button type="button" className="mc-icon-button" aria-label={tr("筛选任务")} title={tr("筛选任务")} aria-haspopup="menu" aria-expanded={Boolean(filterAnchor)} data-active={filter !== "all"} onClick={event => setFilterAnchor(event.currentTarget)}><ScheduledFilterSourceIcon /></button>
+            <button ref={searchTriggerRef} type="button" className="mc-icon-button" aria-label={tr("搜索定时任务")} title={tr("搜索定时任务")} aria-expanded={searchOpen} onClick={() => setSearchOpen(open => !open)}><Search size={16} /></button>
+          </div>
         </div>
+        <button type="button" className="scheduled-sidebar-create" title={canCreate ? tr("新建任务") : tr("请先打开项目任务。")} disabled={!canCreate} onClick={() => createTask()}><Plus size={16} />{tr("新建任务")}</button>
       </div>
       {searchOpen && <label className="scheduled-task-search"><Search size={15} /><input ref={searchRef} value={query} aria-label={tr("搜索定时任务")} placeholder={tr("搜索定时任务")} onChange={event => setQuery(event.target.value)} onKeyDown={event => {
         if (isImeComposing(event)) {
@@ -500,33 +504,34 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
           searchTriggerRef.current?.focus();
         }
       }} /></label>}
-      <button type="button" className="scheduled-sidebar-create" title={canCreate ? tr("新建任务") : tr("请先打开项目任务。")} disabled={!canCreate} onClick={() => createTask()}><Plus size={17} />{tr("新建任务")}</button>
-      <div className="scheduled-task-group-heading"><span>{filter === "paused" || filter === "completed" ? labels(tr)[filter] : tr("已开启")}</span></div>
-      <div className="scheduled-task-list" role="list">
-        {visibleRows.map(row => {
-          const status = scheduledTaskStatus(row.task);
-          return <div className="scheduled-task-row" role="listitem" key={row.task.id} data-selected={selectedId === row.task.id}>
-            <button type="button" className="scheduled-task-select" data-sidebar-cycle-item="" aria-current={selectedId === row.task.id ? "page" : undefined} onClick={() => openTask(row)}>
-              <span className="scheduled-task-name">{row.task.name}</span><span className="scheduled-task-summary">{status === "completed" ? <span>{tr("已完成")}</span> : status === "paused" ? <span>{tr("已暂停")}</span> : null}{scheduleLabel(tr, row.task.schedule)}</span>
-            </button>
-            <button type="button" className="mc-icon-button scheduled-task-actions" aria-label={tr("已安排任务操作")} title={tr("已安排任务操作")} aria-haspopup="menu" aria-expanded={taskMenu?.row.task.id === row.task.id} disabled={Boolean(pendingTaskId)} onClick={event => setTaskMenu({ row, anchor: event.currentTarget })}><MoreHorizontal size={16} /></button>
-          </div>;
-        })}
-        {!loading && !listError && isConnected && loaded && visibleRows.length === 0 && (
-          <p className="scheduled-task-note" role="status">{query.trim() || filter !== "all" ? tr("没有匹配的定时任务") : tr("暂无定时任务")}</p>
-        )}
-        {loading && (
-          <div className="scheduled-task-skeleton-list" role="status" aria-busy="true" aria-label={tr("正在读取定时任务…")} data-testid="scheduled-task-loading-skeleton">
-            {SKELETON_ROW_WIDTHS.map((width, index) => (
-              <div className="scheduled-task-skeleton-row" key={index} aria-hidden="true">
-                <span className="scheduled-task-skeleton-dot" />
-                <span className="scheduled-task-skeleton-bar" style={{ width }} />
-              </div>
-            ))}
-          </div>
-        )}
-        {listError && <div className="scheduled-task-note" role="alert">{listError}<button type="button" onClick={() => setReload(version => version + 1)}>{tr("重试")}</button></div>}
-        {!isConnected && <p className="scheduled-task-note" role="status">{tr("后端连接尚未就绪，恢复连接后将重新加载。")}</p>}
+      <div className="scheduled-task-section">
+        {showTaskGroupHeading && <div className="scheduled-task-group-heading"><span>{filter === "paused" || filter === "completed" ? labels(tr)[filter] : tr("已开启")}</span></div>}
+        <div className="scheduled-task-list" role="list">
+          {visibleRows.map(row => {
+            const status = scheduledTaskStatus(row.task);
+            return <div className="scheduled-task-row" role="listitem" key={row.task.id} data-selected={selectedId === row.task.id}>
+              <button type="button" className="scheduled-task-select" data-sidebar-cycle-item="" aria-current={selectedId === row.task.id ? "page" : undefined} onClick={() => openTask(row)}>
+                <span className="scheduled-task-name">{row.task.name}</span><span className="scheduled-task-summary">{status === "completed" ? <span>{tr("已完成")}</span> : status === "paused" ? <span>{tr("已暂停")}</span> : null}{scheduleLabel(tr, row.task.schedule)}</span>
+              </button>
+              <button type="button" className="mc-icon-button scheduled-task-actions" aria-label={tr("已安排任务操作")} title={tr("已安排任务操作")} aria-haspopup="menu" aria-expanded={taskMenu?.row.task.id === row.task.id} disabled={Boolean(pendingTaskId)} onClick={event => setTaskMenu({ row, anchor: event.currentTarget })}><MoreHorizontal size={16} /></button>
+            </div>;
+          })}
+          {!loading && !listError && isConnected && loaded && visibleRows.length === 0 && (
+            <p className="scheduled-task-note" role="status">{query.trim() || filter !== "all" ? tr("没有匹配的定时任务") : tr("暂无定时任务")}</p>
+          )}
+          {loading && (
+            <div className="scheduled-task-skeleton-list" role="status" aria-busy="true" aria-label={tr("正在读取定时任务…")} data-testid="scheduled-task-loading-skeleton">
+              {SKELETON_ROW_WIDTHS.map((width, index) => (
+                <div className="scheduled-task-skeleton-row" key={index} aria-hidden="true">
+                  <span className="scheduled-task-skeleton-dot" />
+                  <span className="scheduled-task-skeleton-bar" style={{ width }} />
+                </div>
+              ))}
+            </div>
+          )}
+          {listError && <div className="scheduled-task-note" role="alert">{listError}<button type="button" onClick={() => setReload(version => version + 1)}>{tr("重试")}</button></div>}
+          {!isConnected && <p className="scheduled-task-note" role="status">{tr("后端连接尚未就绪，恢复连接后将重新加载。")}</p>}
+        </div>
       </div>
     </nav>
     <main className="scheduled-tasks-main" aria-label={tr("定时任务")}>
@@ -603,7 +608,17 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
           ?? editor.task!;
         const disabledPlugin = findDisabledSourcePlugin(currentTask, installedPlugins);
         return <div className="scheduled-task-detail" key={editor.id} hidden={selectedId !== editor.task?.id}>
-          <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 8 }}>
+          <div className="scheduled-task-detail-header">
+            <button
+              type="button"
+              className="settings-action-button scheduled-detail-back-button"
+              data-testid="scheduled-close-detail"
+              aria-label={isEn ? "Close task details" : "关闭任务详情"}
+              onClick={() => setSelectedId(null)}
+            >
+              <ArrowLeft size={14} aria-hidden="true" />
+              <span>{isEn ? "Close task details" : "关闭任务详情"}</span>
+            </button>
             <button
               type="button"
               className="settings-action-button"
