@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from types import SimpleNamespace
 
 import pytest
-from fastapi import UploadFile
+from fastapi import HTTPException, UploadFile
 
 from backend.agent.message import AgentEvent, UserCommand
 from backend.api import _state
@@ -388,6 +390,115 @@ def test_cancel_must_remove_the_same_pending_input_and_publish_its_retained_file
         assert second.durable_queue.referenced_attachment_ids(owner) == {"doc"}
         first.finish_user_message_dispatch(owner, original, succeeded=True)
         assert second.durable_queue.referenced_attachment_ids(owner) == set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lane, invalid", [
+    ("queues", [{"type": "user_message", "data": None}]),
+    ("turn_inputs", [{"type": "bad-command", "data": {}}]),
+    ("inflight", {"type": "user_message", "data": {"attachments": [None]}}),
+    ("inflight", {"type": "user_message", "data": {"attachments": [{"artifact_id": ["bad-id"]}]}}),
+    ("queues", [{"type": "user_message", "data": {}, "host_scheduled_input": "invalid"}]),
+    ("retained_uploads", {"removed-answer": {"ids": ["lost"], "removed_at": False}}),
+    ("retained_uploads", {"removed-answer": {"ids": None, "removed_at": 1}}),
+])
+async def test_partial_queue_corruption_preserves_good_inputs_and_blocks_deletion(windows, monkeypatch, lane, invalid):
+    manager, owner, follower, conversation, other, _, _ = windows
+    monkeypatch.setattr(_state, "ws_manager", manager)
+    scope = {"conversation_id": conversation.id, "workspace_root": conversation.workspace_root}
+
+    async def connected():
+        return False
+
+    upload = await upload_document(SimpleNamespace(is_disconnected=connected), follower.session_id, **scope,
+        file=UploadFile(file=BytesIO(b"protected"), filename="protected.txt"))
+    good = _message("healthy")
+    good.data.update(conversation_id=other.id)
+    owner.run_manager.enqueue_user_message(other.id, good)
+    path = owner.run_manager.durable_queue.path
+    state = json.loads(path.read_text())
+    state.setdefault(lane, {})[conversation.id] = invalid
+    path.write_text(json.dumps(state))
+
+    assert [row["content"] for row in follower.run_manager.queued_user_message_snapshot(other.id)] == ["healthy"]
+    assert path.is_file() and not list(path.parent.glob("shared.json.corrupt-*"))
+    assert follower.run_manager.durable_queue.load_error["reason"] == "invalid_input_records"
+    next_good = _message("also-healthy")
+    next_good.data.update(conversation_id=other.id)
+    owner.run_manager.enqueue_user_message(other.id, next_good)
+    assert [item.data["content"] for item in follower.run_manager.queued_user_messages(other.id)] == ["healthy", "also-healthy"]
+    assert json.loads(path.read_text())["unreadable_inputs"] == [{lane: {conversation.id: invalid}}]
+    future = (datetime.now(UTC) + timedelta(hours=25)).timestamp()
+    with pytest.raises(ValueError, match="upload references"):
+        owner.attachment_store.prune_unreferenced_drafts(now=future)
+    with pytest.raises(ValueError, match="upload references"):
+        owner.artifact_store.cleanup_expired(now=future)
+    with pytest.raises(HTTPException) as error:
+        await delete_uploaded_attachment(upload.artifact_id, follower.session_id, **scope)
+    assert error.value.status_code == 503
+    for store in (owner.attachment_store, owner.artifact_store):
+        assert store.get(upload.artifact_id, **scope) == "protected"
+
+
+@pytest.mark.asyncio
+async def test_quarantined_shared_queue_is_not_an_empty_upload_reference_set(windows, monkeypatch):
+    manager, owner, follower, conversation, _, _, _ = windows
+    monkeypatch.setattr(_state, "ws_manager", manager)
+    scope = {"conversation_id": conversation.id, "workspace_root": conversation.workspace_root}
+
+    async def connected():
+        return False
+
+    upload = await upload_document(SimpleNamespace(is_disconnected=connected), follower.session_id, **scope,
+        file=UploadFile(file=BytesIO(b"recoverable"), filename="recoverable.txt"))
+    path = owner.run_manager.durable_queue.path
+    path.write_text("{broken")
+    future = (datetime.now(UTC) + timedelta(hours=25)).timestamp()
+    with pytest.raises(json.JSONDecodeError):
+        owner.attachment_store.prune_unreferenced_drafts(now=future)
+    assert path.read_text() == "{broken"
+    with pytest.raises(HTTPException) as error:
+        await delete_uploaded_attachment(upload.artifact_id, follower.session_id, **scope)
+    assert error.value.status_code == 503
+    assert next(path.parent.glob("shared.json.corrupt-*")).read_text() == "{broken"
+    with pytest.raises(ValueError, match="upload references"):
+        owner.artifact_store.cleanup_expired(now=future)
+    for store in (owner.attachment_store, owner.artifact_store):
+        assert store.get(upload.artifact_id, **scope) == "recoverable"
+
+
+@pytest.mark.asyncio
+async def test_upload_delete_rechecks_transcript_at_queue_handoff(windows, monkeypatch):
+    manager, owner, follower, conversation, _, _, _ = windows
+    monkeypatch.setattr(_state, "ws_manager", manager)
+    scope = {"conversation_id": conversation.id, "workspace_root": conversation.workspace_root}
+
+    async def connected():
+        return False
+
+    upload = await upload_document(SimpleNamespace(is_disconnected=connected), follower.session_id, **scope,
+        file=UploadFile(file=BytesIO(b"handoff"), filename="handoff.txt"))
+    command = _message("original")
+    command.data.update(attachments=[upload.attachment], conversation_id=conversation.id)
+    owner.run_manager.enqueue_user_message(conversation.id, command)
+    assert owner.run_manager.dequeue_user_message(conversation.id) is command
+    guard = follower.run_manager.attachment_guard
+
+    @contextmanager
+    def finish_while_delete_is_waiting():
+        owner.conversation_repo.append_transcript_message(conversation.id, {
+            "id": "delivered", "role": "user", "content": "delivered",
+            "attachmentRefs": [{"artifactId": upload.artifact_id}],
+        })
+        owner.run_manager.finish_user_message_dispatch(conversation.id, command, succeeded=True)
+        with guard():
+            yield
+
+    monkeypatch.setattr(follower.run_manager, "attachment_guard", finish_while_delete_is_waiting)
+    result = await delete_uploaded_attachment(upload.artifact_id, follower.session_id, **scope)
+    assert result.get("reason") == "referenced_in_transcript"
+    for store in (owner.attachment_store, owner.artifact_store):
+        assert store.get(upload.artifact_id, **scope) == "handoff"
 
 
 @pytest.mark.asyncio
