@@ -103,3 +103,13 @@ Full-page settings search spacing, ChatGPT 26.1218.51550
   controls. When MiniCode places a separate host picker below search,
   that picker already provides the bottom inset. The standalone shortcuts
   dialog does not use this navigation header.
+
+Full-page resizable navigation, ChatGPT 26.1218.51550
+  webview.asar/webview/assets/async/946952.edf0b1fbea.js, pnwJ.L at
+  1359796 passes the sidebar to RSO8.L as contextualNavigation. The shell
+  derives the visible width from the stored width and current shell size
+  and passes it to rero.b at 577910. In 509236.9d5822ab29.js, egNv.I at
+  4353874 clamps the drag to 240–520px within the available width. rero.b
+  at 4206125 uses that visible width for both width and minWidth.
+  SettingsCenter uses the same resizing owner as the main sidebar. Its
+  grid column sets the width for navigation and the resize handle together.
