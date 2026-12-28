@@ -16,6 +16,7 @@ import uuid
 if TYPE_CHECKING:
     from backend.agent.model_execution import ModelExecutionSnapshot
     from backend.agent.review_task import ReviewRequest
+    from backend.app_server.service import AppServerService
     from backend.config import AppConfig
     from backend.llm.base import LLMAdapter
     from backend.llm.model_runtime import ModelRuntime
@@ -138,6 +139,8 @@ class ActiveTurn:
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
     auxiliary_shell_tasks: set[asyncio.Task[None]] = field(default_factory=set)
     aborted_shell_items: list[dict[str, Any]] = field(default_factory=list)
+
+    app_server: AppServerService | None = field(default=None, repr=False, compare=False)
 
     def include_live_tool_items(self, items: list[dict[str, Any]]) -> None:
         """Merge pending tools by creation order only into a running resume reply."""
@@ -4375,6 +4378,7 @@ async def run_thread_turn(
     latest_turn_count: dict[str, Any] | None = None
     turn_step_usage_emitted = False
     active_turn.session = session
+    active_turn.app_server = service
 
     started_messages: set[str] = set()
     completed_messages: set[str] = set()

@@ -18,6 +18,13 @@ from backend.services.codex_app_tools_service import (
 router = APIRouter()
 
 
+def _failed_json(name: str, result: dict[str, Any]) -> bool:
+    if name not in {"attach_worktree", "get_worktree_creation_status"}:
+        return False
+    item = result.get("result") if name == "get_worktree_creation_status" else result
+    return bool(item and (item.get("type") == "error" or item.get("registrationError") is not None))
+
+
 def _require_auth(request: Request) -> None:
     from backend.api.auth import _is_runtime_authorized
 
@@ -64,6 +71,8 @@ async def invoke_codex_app_tool_api(request: Request) -> dict[str, Any]:
             ws_manager=getattr(_state, "ws_manager", None),
             bootstrap=getattr(_state, "bootstrap", None),
         )
+        if _failed_json(tool_name, result):
+            return {"ok": True, "result": result, "isError": True}
         return {"ok": True, "result": result}
     except AppToolError as exc:
         return {"ok": False, "error": {"code": exc.code, "message": str(exc)}}
@@ -126,7 +135,7 @@ async def streamable_http_codex_app_mcp(request: Request) -> dict[str, Any]:
                 "result": {
                     "content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}],
                     "structuredContent": res,
-                    "isError": False,
+                    "isError": _failed_json(name, res),
                 },
             }
         except AppToolError as exc:
