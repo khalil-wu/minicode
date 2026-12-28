@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextvars import copy_context
 import json
 import json as json_module
 import typing
@@ -9,6 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from backend.agent.stream_attempt import StreamAttemptState
+from backend.agent.turn_input import TurnInputQueue
 from backend.config import LLMSettings
 from backend.llm.base import (
     LLMAdapter,
@@ -2133,19 +2136,25 @@ def test_ignored_responses_frames_keep_the_provider_wait_alive_without_public_co
         events = []
         tool_context = SimpleNamespace(cancel_event=asyncio.Event(), pending_provider_tasks=set())
         budget = SimpleNamespace(bounded_provider_timeout=lambda seconds: (seconds, False))
+        state = StreamAttemptState()
+        kernel = SimpleNamespace(steer_wake_event=TurnInputQueue().steer_wake_event)
+        read_context = copy_context()
         try:
             while True:
-                results = [item async for item in wait_for_next_provider_event(
+                result = await wait_for_next_provider_event(
                     stream_iter=stream, first_event=not events, settings=AgentSettings(stream_timeout_seconds=0.15),
-                    budget_runtime=budget, tool_context=tool_context, stream_state=None,
+                    budget_runtime=budget, tool_context=tool_context, stream_state=state,
+                    llm=adapter, turn_kernel=kernel, read_context=read_context,
                     pending_tool_calls=[], awaiting_trailing_tool_done=False,
-                )]
-                result = results[-1]
+                )
                 if result.action == "finish":
                     break
+                assert result.action == "event" and result.event is not None
                 events.append(result.event)
         finally:
             await stream.aclose()
+        assert not tool_context.pending_provider_tasks
+        assert state.responses_transport == "http"
         return events
 
     events = asyncio.run(collect_with_real_wait())
@@ -2205,15 +2214,20 @@ def test_transport_activity_does_not_bypass_silence_cancellation_or_turn_deadlin
 
         cancellation = asyncio.create_task(cancel()) if boundary == "cancel" else None
         stream = activity()
+        state = StreamAttemptState()
+        kernel = SimpleNamespace(steer_wake_event=TurnInputQueue().steer_wake_event)
+        llm = SimpleNamespace(responses_stream_transport="http")
+        read_context = copy_context()
         try:
             while True:
-                async for _ in wait_for_next_provider_event(
+                result = await wait_for_next_provider_event(
                     stream_iter=stream, first_event=False,
                     settings=AgentSettings(stream_timeout_seconds=0.06), budget_runtime=budget,
-                    tool_context=tool_context, stream_state=None, pending_tool_calls=[],
+                    tool_context=tool_context, stream_state=state, pending_tool_calls=[],
+                    llm=llm, turn_kernel=kernel, read_context=read_context,
                     awaiting_trailing_tool_done=False,
-                ):
-                    pass
+                )
+                assert result.action == "event" and result.event.type == StreamEventType.TRANSPORT_ACTIVITY
         finally:
             await stream.aclose()
             if cancellation is not None:

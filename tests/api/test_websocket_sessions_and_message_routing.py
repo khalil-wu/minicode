@@ -2533,7 +2533,9 @@ def test_conversation_delete_keeps_record_and_worktree_when_run_ignores_cancella
     assert len(emitted) == 1
     args, kwargs = emitted[0]
     assert args[0] == "conversation.delete"
+    assert kwargs["level"] == "error"
     assert kwargs["data"] == {
         "conversation_id": "conv-resistant-delete",
+        "deleted": False,
         "reason": "run_still_active",
     }
