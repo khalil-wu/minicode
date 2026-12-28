@@ -15,8 +15,8 @@ Captured 0.174.0-alpha.17 and installed 0.177.1 experimental schemas and
 actual initialized app-server requests independently confirm this admission
 boundary. Binary build identities and the fixed source revision are separate.
 
-Only the three additional public dispatch bindings are removed. Their class
-handlers remain, as do all six original public requests and the original
+The three additional dispatch bindings and their unused class handlers
+are removed. This retains all six original public requests and the original
 thread/queue/changed notification. No replacement RPC or global filter is
 introduced. The actual queue owner, durable synchronization, dispatch locks,
 input identity, update/delete/reorder/start and recovery remain consumers.
@@ -28,7 +28,7 @@ drafts, attachments, claimed/admitted identities and all valid assertions.
 AppServerExtendedHandlersMixin retains canonical RPC/shared-durable bridging.
 These different transport spellings do not make their shared services unused.
 
-This corrects public method admission only. Generic unknown-method error
-serialization, canonical queue wire shapes, actual successful queue/turn and
-cold recovery, native interactions and original matched pixels remain
-separate acceptance work. No functional or cleanup percentage is inferred.
+The RPC test in backend/tests/test_app_server_thread_queue.py exercises
+all six methods through a bound session, including recovery and the resume
+requirement before starting queued input. It uses a local model fixture.
+Native interactions and matched pixels remain separate acceptance work.

@@ -890,13 +890,14 @@ class AppServerExtendedHandlersMixin:
         if queue_record is not None:
             # codex-rs thread_queue_processor.rs:193-194, 298-315.
             self._ensure_queue_direct_input_allowed(tid, queue_record)
+        if tid not in self._loaded_threads:
+            raise JsonRpcError(INVALID_REQUEST, "resume the thread before starting a queued message")
         await self._merge_shared_durable_queue_for_thread_async(tid)
         queue = self._queued_messages.get(tid, [])
-        if not queue:
-            # codex-rs ext/queue/src/service.rs:413-418 -> queue_error invalid_request.
-            raise JsonRpcError(INVALID_REQUEST, "queue is empty")
         raw_qid = params.get("queuedSubmissionId")
         if raw_qid is None:
+            if not queue:
+                raise JsonRpcError(INVALID_REQUEST, "queue is empty")
             idx = 0
         else:
             qid = _non_empty_str(raw_qid, "queuedSubmissionId")
