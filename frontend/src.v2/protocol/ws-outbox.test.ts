@@ -21,6 +21,7 @@ import {
   desktop,
   isDesktop,
   ptyKillConversation,
+  runtime,
 } from "../desktop/runtime";
 
 vi.mock("../overlays/ToastContainer", () => ({
@@ -32,6 +33,7 @@ vi.mock("../desktop/runtime", () => ({
   embeddedBrowserCloseConversation: vi.fn(),
   isDesktop: vi.fn(),
   ptyKillConversation: vi.fn(),
+  runtime: vi.fn(),
 }));
 
 describe("ws-outbox", () => {
@@ -345,7 +347,7 @@ describe("ws-outbox", () => {
         command: "conversation.delete",
         level: "success",
         message: "",
-        data: { client_command_id: command.client_command_id },
+        data: { client_command_id: command.client_command_id, conversation_id: "conv_delete_owner", deleted: true },
       }));
       return true;
     });
@@ -360,6 +362,43 @@ describe("ws-outbox", () => {
 
     expect(ptyKillConversation).not.toHaveBeenCalled();
     expect(embeddedBrowserCloseConversation).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["success", { conversation_id: "owner" }], ["success", { deleted: true }],
+    ["error", { deleted: true, conversation_id: "owner" }], ["warning", { deleted: false, conversation_id: "owner" }],
+    ["info", { conversation_id: "owner", deleted: true }],
+  ] as const)("rejects an unconfirmed %s deletion with payload %o", async (level, data) => {
+    registerWebSocketSender(() => true);
+    const deletion = sendConversationDeleteCommand({ type: "conversation.delete", conversation_id: "owner", client_command_id: "request" });
+    expect(resolveClientCommandResult({ type: "command.result", command: "conversation.delete", client_command_id: "request",
+      level, message: "incomplete", data })).toBe(true);
+    await expect(deletion).resolves.toBe(false);
+    expect(pushToast).toHaveBeenCalledWith("incomplete", "error", 6000);
+  });
+
+  it("waits for the requested target and final deletion even through replayed checkpoint warnings", async () => {
+    registerWebSocketSender(() => true);
+    const deletion = sendConversationDeleteCommand({ type: "conversation.delete", conversation_id: "owner", client_command_id: "request" });
+    const result = { type: "command.result" as const, command: "conversation.delete", client_command_id: "request",
+      level: "warning", message: "cleanup", data: { conversation_id: "owner", deleted: true } };
+    expect(resolveClientCommandResult({ ...result, conversation_id: "other" })).toBe(false);
+    expect(resolveClientCommandResult({ ...result, data: { ...result.data, conversation_id: "other" } })).toBe(false);
+    expect(resolveClientCommandResult({ ...result, data: { ...result.data, client_command_id: "other" } })).toBe(false);
+    expect(resolveClientCommandResult({ ...result, data: { conversation_id: "owner", cleanup_errors: ["run_checkpoints"] } })).toBe(false);
+    expect(resolveClientCommandResult(result)).toBe(true);
+    expect(resolveClientCommandResult(result)).toBe(false);
+    await expect(deletion).resolves.toBe(true);
+    expect(pushToast).not.toHaveBeenCalled();
+  });
+
+  it("rejects a late receipt when the host generation has changed", async () => {
+    registerWebSocketSender(() => true);
+    const deletion = sendConversationDeleteCommand({ type: "conversation.delete", conversation_id: "owner", client_command_id: "request" });
+    vi.mocked(runtime).mockReturnValueOnce({ remoteHost: { id: "remote", generation: 2 } } as ReturnType<typeof runtime>);
+    expect(resolveClientCommandResult({ type: "command.result", command: "conversation.delete", client_command_id: "request",
+      level: "success", message: "", data: { conversation_id: "owner", deleted: true } })).toBe(false);
+    await expect(deletion).resolves.toBe(false);
   });
 
   it("uses the long-operation deadline for authoritative conversation deletion", async () => {

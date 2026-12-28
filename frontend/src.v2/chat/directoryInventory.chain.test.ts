@@ -3,7 +3,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import { LS, readLS, writeLS } from "../stores/shared-helpers";
 import { flushComposerDrafts } from "../stores/composer-drafts";
-import { sendClientCommand } from "../protocol/ws-outbox";
+import { registerWebSocketSender, resetPendingCommandResultsForTests, sendClientCommand, sendConversationDeleteCommand } from "../protocol/ws-outbox";
 import { handleSessionEvent, toConversationMeta } from "./sessionEvents";
 import { handleCommandResultEvent } from "./commandResultEvents";
 import { knownDirectoryConversationIds } from "./directoryConversationState";
@@ -163,6 +163,54 @@ it.each(["list", "page"])("projects cross-window archiving from the %s and rejec
   pushList(7, [sideRow(id, false, 6), visibleRow]);
   expect(useAppStore.getState().sideChats[id]).toMatchObject({ archived: false, tabClosed: true, revision: 6 });
   expect(useAppStore.getState().activeSideChatId).toBeNull();
+});
+
+it.each(["broadcast", "request"])("applies only the matching committed deletion %s and selects the next open side tab", async mode => {
+  const id = setLocalSideChat("side-delete-" + mode);
+  const sibling = id + "-sibling";
+  const state = useAppStore.getState();
+  state.ensureSideChat(sibling, { workspaceRoot: "/workspace", parentConversationId: "visible" });
+  useAppStore.setState({ activeSideChatId: id, conversationHistoryPages: {
+    [id]: { beforeMessageId: "before", hasMore: true, loading: false },
+  } });
+  pushList(6, [visibleRow, sideRow(id, false, 4)]);
+  const event = { type: "command.result" as const, command: "conversation.delete", level: "success", message: "deleted",
+    conversation_id: id, data: { conversation_id: id, deleted: true } };
+  const request = "delete-" + id;
+  registerWebSocketSender(() => true);
+  try {
+    const deletion = mode === "request" ? sendConversationDeleteCommand({ type: "conversation.delete", conversation_id: id,
+      client_command_id: request }) : undefined;
+    handleCommandResultEvent({ ...event, level: "error" });
+    handleCommandResultEvent({ ...event, conversation_id: sibling });
+    handleCommandResultEvent({ ...event, client_command_id: "expired" });
+    handleCommandResultEvent({ ...event, client_command_id: request, data: { ...event.data, conversation_id: sibling } });
+    handleCommandResultEvent({ ...event, client_command_id: request, data: { ...event.data, client_command_id: "expired" } });
+    handleCommandResultEvent({ ...event, client_command_id: request, level: "warning",
+      data: { conversation_id: id, cleanup_errors: ["run_checkpoints"] } });
+    expect(useAppStore.getState().activeSideChatId).toBe(id);
+    expect(useAppStore.getState().sideChats[id].draft).toBe("Unsent side draft");
+    expect(useAppStore.getState().pendingApproval?.conversationId).toBe(id);
+    expect(useAppStore.getState().sideChats[sibling]).toBeDefined();
+    handleCommandResultEvent({ ...event, ...(deletion && { client_command_id: request, level: "warning" }) });
+    if (deletion) await expect(deletion).resolves.toBe(true);
+    await flushComposerDrafts();
+    const after = useAppStore.getState();
+    expect(after.sideChats[id]).toBeUndefined();
+    expect(after.activeSideChatId).toBe(sibling);
+    expect(after.sideChatOpen).toBe(true);
+    expect(after.pendingApproval).toBeNull();
+    expect(after.conversationMessages[id]).toBeUndefined();
+    expect(after.conversationHistoryPages[id]).toBeUndefined();
+    expect(after.conversationStreaming[id]).toBeUndefined();
+    expect(after.conversations.find(item => item.id === id)).toBeUndefined();
+    expect(after.conversationStreaming.hidden).toBe(true);
+    expect(after.draft).toBe("Unsent visible draft");
+    expect(after.conversationId).toBe("visible");
+  } finally {
+    registerWebSocketSender(null);
+    resetPendingCommandResultsForTests();
+  }
 });
 
 it.each([false, true])("never re-adds an explicitly removed side chat from a late page or list (receipt first: %s)", async receiptFirst => {

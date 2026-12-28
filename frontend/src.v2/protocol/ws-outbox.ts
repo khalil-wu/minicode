@@ -1,6 +1,7 @@
 import type { ClientCommand, CommandResultEvent } from "./events";
 import { pushToast } from "../overlays/ToastContainer";
-import { desktop, isDesktop } from "../desktop/runtime";
+import { desktop, isDesktop, runtime } from "../desktop/runtime";
+import { confirmedConversationDeleteId } from "./conversationDeleteResult";
 import { markTurnLocallyInterrupted } from "../chat/localInterruptedTurns";
 
 type Sender = (command: ClientCommand) => boolean;
@@ -28,8 +29,15 @@ export class CommandRejectedError extends Error {}
 
 let sender: Sender | null = null;
 let senderFailureReason: (() => string) | null = null;
+function deletionHost() {
+  const config = runtime();
+  return JSON.stringify([config?.windowInstanceId, config?.remoteHost?.id, config?.remoteHost?.generation]);
+}
+
 const pendingCommandResults = new Map<string, {
   expectedCommand: string;
+  conversationId?: string;
+  deletionHost?: string;
   resolve: (event: CommandResultEvent) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
@@ -115,7 +123,7 @@ export const sendConversationDeleteCommand = async (
   );
   try {
     const result = await resultPromise;
-    if (commandResultSucceeded(result) && result.data?.deleted !== false) return true;
+    if (confirmedConversationDeleteId(result) === command.conversation_id) return true;
     pushToast(result.message || "会话删除失败，请稍后重试。", "error", 6000);
     return false;
   } catch (error) {
@@ -155,6 +163,9 @@ export const sendClientCommandAwaitResult = (
     }, timeoutMs);
     pendingCommandResults.set(clientCommandId, {
       expectedCommand,
+      ...(commandWithId.type === "conversation.delete" || commandWithId.type === "conversation.archive"
+        || commandWithId.type === "conversation.unarchive" ? { conversationId: commandWithId.conversation_id } : {}),
+      ...(commandWithId.type === "conversation.delete" ? { deletionHost: deletionHost() } : {}),
       resolve: commandWithId.type !== "interrupt" ? resolve : result => {
         if (commandResultSucceeded(result)) {
           markTurnLocallyInterrupted(commandWithId.turn_id, commandWithId.message_id, commandWithId.conversation_id);
@@ -222,6 +233,18 @@ export const resolveClientCommandResult = (event: CommandResultEvent & { client_
   if (!clientCommandId) return false;
   const pending = pendingCommandResults.get(clientCommandId);
   if (!pending || pending.expectedCommand !== event.command) return false;
+  if (pending.conversationId !== undefined) {
+    if ((event.data?.client_command_id && event.data.client_command_id !== clientCommandId)
+      || (event.conversation_id && event.conversation_id !== pending.conversationId)
+      || (event.data?.conversation_id && event.data.conversation_id !== pending.conversationId)) return false;
+    if (pending.deletionHost !== undefined && pending.deletionHost !== deletionHost()) {
+      rejectClientCommandResult(clientCommandId, "会话所属主机已更改。");
+      return false;
+    }
+    // A previous host may replay a pre-commit checkpoint warning before the final result.
+    if (event.command === "conversation.delete" && event.level === "warning" && event.data?.deleted === undefined
+      && Array.isArray(event.data?.cleanup_errors) && event.data.cleanup_errors.includes("run_checkpoints")) return false;
+  }
   pendingCommandResults.delete(clientCommandId);
   clearTimeout(pending.timer);
   pending.resolve(event);
