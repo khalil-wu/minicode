@@ -109,6 +109,33 @@ export async function readFileWorkspacePreview(owner: WorkspaceFileOwner, path: 
 export async function readFileWorkspaceOriginal(owner: WorkspaceFileOwner, path: string, signal?: AbortSignal): Promise<Blob> {
   return (await response(owner, "raw", path, signal)).blob();
 }
+// The local /hex endpoint cannot address another browser root or a remote executor.
+// Bound the browser snapshot even if the file grew since the 50 MiB preview check.
+export async function readFileWorkspaceBinarySnapshot(owner: WorkspaceFileOwner, path: string, signal: AbortSignal): Promise<Blob> {
+  const result = await response(owner, "raw", path, signal);
+  const limit = 50 * 1024 * 1024;
+  const tooLarge = () => new ApiError(413, "File exceeds the 50 MB preview limit.");
+  if (Number(result.headers.get("Content-Length")) > limit) {
+    await result.body?.cancel();
+    throw tooLarge();
+  }
+  if (!result.body) return new Blob();
+  const reader = result.body.getReader();
+  const chunks: BlobPart[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return new Blob(chunks);
+      total += value.byteLength;
+      if (total > limit) {
+        await reader.cancel();
+        throw tooLarge();
+      }
+      chunks.push(value);
+    }
+  } finally { reader.releaseLock(); }
+}
 export type FileWorkspaceBranches = GitReviewOptions;
 export async function readFileWorkspaceBranches(owner: WorkspaceFileOwner, signal?: AbortSignal, baseBranch?: string, comparisonRoot = owner.executionCwd): Promise<FileWorkspaceBranches> {
   const params: Record<string, string> = {};

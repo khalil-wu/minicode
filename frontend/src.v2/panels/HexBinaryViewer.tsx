@@ -96,12 +96,12 @@ export function HexBinaryViewer({
   path,
   workingDirectory,
   owner,
-  readComparison,
+  readSnapshot,
 }: {
   path: string;
   workingDirectory: string;
   owner?: WorkspaceRequestOwner;
-  readComparison?: (signal: AbortSignal) => Promise<Blob>;
+  readSnapshot?: (signal: AbortSignal) => Promise<Blob>;
 }) {
   const { t: tr } = useI18n();
   const [offset, setOffset] = useState(0);
@@ -112,8 +112,8 @@ export function HexBinaryViewer({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const comparison = useRef<Blob | null>(null);
-  useEffect(() => { comparison.current = null; }, [readComparison]);
+  const snapshot = useRef<Blob | null>(null);
+  useEffect(() => { snapshot.current = null; }, [readSnapshot]);
   const ownerKey = `${owner?.session_id ?? ""}\0${owner?.conversation_id ?? ""}\0${owner?.environment_id ?? ""}`;
 
   useEffect(() => {
@@ -131,11 +131,11 @@ export function HexBinaryViewer({
     setLoading(true);
     setError(null);
     async function loadPage() {
-      // The workspace hex endpoint reads the live file. Page through one Git snapshot instead.
-      if (readComparison) {
-        const blob = comparison.current ?? await readComparison(controller.signal);
+      // Page one snapshot captured from Git or the owning file browser.
+      if (readSnapshot) {
+        const blob = snapshot.current ?? await readSnapshot(controller.signal);
         if (controller.signal.aborted) return;
-        comparison.current = blob;
+        snapshot.current = blob;
         const page = await blob.slice(offset, offset + PAGE_SIZE).arrayBuffer();
         return { size: blob.size, data: new Uint8Array(page) };
       }
@@ -173,7 +173,7 @@ export function HexBinaryViewer({
     });
 
     return () => controller.abort();
-  }, [path, workingDirectory, offset, ownerKey, tr, readComparison]);
+  }, [path, workingDirectory, offset, ownerKey, tr, readSnapshot]);
 
   const rows = useMemo(() => formatHexRows(bytes, offset), [bytes, offset]);
   const match = useMemo(() => findByteSequence(bytes, searchQuery), [bytes, searchQuery]);

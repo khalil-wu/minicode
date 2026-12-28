@@ -18,7 +18,7 @@ import { guessLanguageFromPath, useColorizedLines } from "../lib/monaco-colorize
 import { apiBase, authHeaders, fetchWithTimeout } from "../protocol/api";
 import { appendWorkspaceOwner } from "../protocol/workspace-owner";
 import { fileWorkspaceComparisonOwner, fileWorkspaceRequestOwner, readFileWorkspaceBranches, readFileWorkspaceComparisonDiff, readFileWorkspaceComparisonOriginal, readFileWorkspaceComparisonPreview,
-  readFileWorkspaceDiff, readFileWorkspaceOriginal, readFileWorkspacePreview, reconcileWorkspaceFileTab, workspaceFileAbsolutePath, type FileWorkspaceBranches } from "../protocol/file-workspace";
+  readFileWorkspaceBinarySnapshot, readFileWorkspaceDiff, readFileWorkspaceOriginal, readFileWorkspacePreview, reconcileWorkspaceFileTab, workspaceFileAbsolutePath, type FileWorkspaceBranches } from "../protocol/file-workspace";
 import type { WorkspaceFilePreviewResponse } from "../protocol/workspace";
 import { openWorkspaceSourceFile } from "../workspace/openWorkspaceFolder";
 import { formatRelativeBlameTime, type GitBlameLineEntry } from "./useGitBlameDecoration";
@@ -561,6 +561,8 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
     ? readFileWorkspaceComparisonOriginal(tab.owner, tab.path, selectedVersion, tab.isDeleted ? "old" : "new", signal, comparisonRoot)
     : readFileWorkspaceOriginal(tab.owner, tab.path, signal),
     [tab.owner, tab.path, selectedVersion, tab.isDeleted, comparisonRoot]);
+  const readBinarySnapshot = useCallback((signal: AbortSignal) => readFileWorkspaceBinarySnapshot(tab.owner, tab.path, signal),
+    [tab.owner, tab.path]);
 
   useEffect(() => { useAppStore.getState().reconcileWorkspaceFileTabs(); }, [storedTab, conversation]);
 
@@ -1292,6 +1294,9 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
           : preview?.kind === "binary" ? (() => {
             const sessionId = getWebSocket()?.sessionId?.trim() || "";
             const ownerConversationId = tab.owner.conversationId?.trim() || "";
+            const needsBrowserRead = !workspacePathWithin(absolutePath, tab.owner.executionCwd)
+              || Boolean(tab.owner.environmentId && tab.owner.environmentId !== "local")
+              || Boolean(ownerConversationId && !sessionId);
             const binaryOwner = sessionId && ownerConversationId
               ? {
                   session_id: sessionId,
@@ -1315,7 +1320,7 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
                 )}
                 <Suspense fallback={<div className="mc-file-viewer-message" role="status"><LoaderCircle size={18} className="animate-spin" aria-label={t("正在加载文件…")} /></div>}>
                   <LazyHexBinaryViewer key={refreshKey} path={absolutePath} workingDirectory={tab.owner.executionCwd}
-                    owner={binaryOwner} readComparison={selectedVersion ? readOriginal : undefined} />
+                    owner={binaryOwner} readSnapshot={selectedVersion ? readOriginal : needsBrowserRead ? readBinarySnapshot : undefined} />
                 </Suspense>
               </div>
             ) : (
