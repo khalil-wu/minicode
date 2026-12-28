@@ -421,6 +421,14 @@ def _is_expired(created_at: float, now: float, ttl_seconds: int) -> bool:
 
 def _scan_expired(storage_dir: Path, ttl_seconds: int, now: float,
                   read_errors: list[tuple[str, Exception]] | None = None) -> list[str]:
+    from backend.ws.durable_user_queue import DurableUserMessageQueue
+
+    with DurableUserMessageQueue.protect_uploads(storage_dir.parent, now=now) as protected:
+        return _remove_expired(storage_dir, ttl_seconds, now, read_errors, protected)
+
+
+def _remove_expired(storage_dir: Path, ttl_seconds: int, now: float,
+                    read_errors: list[tuple[str, Exception]] | None, protected: set[tuple[str, str]]) -> list[str]:
     """Enumerate expired artifacts under ``storage_dir`` and unlink their files.
 
     Returns the list of ``artifact_id`` strings whose files were successfully
@@ -458,6 +466,10 @@ def _scan_expired(storage_dir: Path, ttl_seconds: int, now: float,
                 # Parse helper already logged when applicable; skip the artifact.
                 continue
             if not _is_expired(sidecar.created_at, now, ttl_seconds):
+                continue
+            if sidecar.source.startswith("upload:") and any(
+                (scope.conversation_id, artifact_id) in protected for scope in sidecar.owner_scopes
+            ):
                 continue
             try:
                 # The content unit may legitimately be missing if the prior write

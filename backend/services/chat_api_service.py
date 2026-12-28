@@ -5,7 +5,7 @@ import asyncio
 import binascii
 import logging
 import mimetypes
-from contextlib import aclosing, suppress
+from contextlib import aclosing, nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Mapping
 from uuid import uuid4
@@ -28,6 +28,7 @@ from backend.agent.context import ContextBuilder
 from backend.async_cleanup import to_thread_cancel_safe
 from backend.artifact.store import ArtifactStore
 from backend.artifact.media import AUDIO_MEDIA_EXTENSIONS
+from backend.attachments.references import attachment_ids_from_records
 from backend.config import load_config
 from backend.documents.service import ingest_uploaded_document
 from backend.permissions.context import PermissionContext
@@ -808,27 +809,6 @@ def upload_document_payload(
     }
 
 
-def attachment_ids_from_records(records: Any) -> set[str]:
-    """Extract normalized attachment artifact IDs from a sequence of attachment dicts."""
-    ids: set[str] = set()
-    if not isinstance(records, (list, tuple)):
-        return ids
-    for record in records:
-        if not isinstance(record, dict):
-            continue
-        aid = str(
-            record.get("artifactId")
-            or record.get("artifact_id")
-            or record.get("docId")
-            or record.get("doc_id")
-            or record.get("id")
-            or ""
-        ).strip()
-        if aid:
-            ids.add(aid)
-    return ids
-
-
 def transcript_attachment_ids(transcript: Any) -> set[str]:
     """Collect every attachment artifact_id referenced in a conversation transcript."""
     referenced: set[str] = set()
@@ -842,11 +822,14 @@ def transcript_attachment_ids(transcript: Any) -> set[str]:
     return referenced
 
 
-def queued_attachment_ids(session: Any, conversation_id: str) -> set[str]:
-    """Collect every attachment artifact_id still referenced by queued user messages."""
+def queued_attachment_ids(session: Any, conversation_id: str, *, release_message_id: str = "", artifact_id: str = "") -> set[str]:
+    """Include pending, claimed, steering, and temporarily removed queued inputs."""
     referenced: set[str] = set()
     if not conversation_id:
         return referenced
+    queue = getattr(getattr(session, "run_manager", None), "durable_queue", None)
+    if queue is not None:
+        return queue.referenced_attachment_ids(conversation_id, release_message_id=release_message_id, artifact_id=artifact_id)
     sessions: list[Any] = [session] if session is not None else []
     ws_manager = getattr(session, "ws_manager", None) if session is not None else None
     if ws_manager is not None and callable(getattr(ws_manager, "resource_sessions", None)):
@@ -882,7 +865,14 @@ def cleanup_unreferenced_attachments(
     attachment_store = getattr(session, "attachment_store", None)
     if attachment_store is None or not callable(getattr(attachment_store, "delete_one", None)):
         return 0
-    protected = set(queued_attachment_ids(session, conversation_id))
+    guard = getattr(getattr(session, "run_manager", None), "attachment_guard", nullcontext)
+    with guard():
+        return _cleanup_unreferenced_attachments(session, conversation_id, clean_ids, workspace_root, attachment_store)
+
+
+def _cleanup_unreferenced_attachments(session: Any, conversation_id: str, clean_ids: set[str],
+                                       workspace_root: str, attachment_store: Any) -> int:
+    protected = queued_attachment_ids(session, conversation_id)
     repo = getattr(session, "conversation_repo", None)
     if repo is not None:
         conversation = repo.get_conversation(conversation_id)
@@ -922,6 +912,7 @@ def delete_uploaded_attachment_payload(
     conversation_id: str,
     artifact_id: str,
     workspace_root: str = "",
+    queued_message_id: str = "",
     ws_manager: Any,
     attachment_store: Any,
 ) -> dict[str, Any]:
@@ -950,26 +941,29 @@ def delete_uploaded_attachment_payload(
             "conversation_id": fixed_conversation_id,
             "reason": "referenced_in_transcript",
         }
-    if clean_artifact_id in queued_attachment_ids(session, fixed_conversation_id):
-        return {
-            "deleted": False,
-            "artifact_id": clean_artifact_id,
-            "conversation_id": fixed_conversation_id,
-            "reason": "referenced_in_queue",
-        }
-    deleted = attachment_store.delete_one(
-        clean_artifact_id,
-        conversation_id=fixed_conversation_id,
-        workspace_root=owner_workspace_root,
-    )
-    artifact_store = getattr(session, "artifact_store", None)
-    if artifact_store is not None and callable(getattr(artifact_store, "delete_one", None)):
-        with suppress(Exception):
-            artifact_store.delete_one(
-                clean_artifact_id,
-                conversation_id=fixed_conversation_id,
-                workspace_root=owner_workspace_root,
-            )
+    guard = getattr(getattr(session, "run_manager", None), "attachment_guard", nullcontext)
+    with guard():
+        if clean_artifact_id in queued_attachment_ids(session, fixed_conversation_id,
+                release_message_id=queued_message_id, artifact_id=clean_artifact_id):
+            return {
+                "deleted": False,
+                "artifact_id": clean_artifact_id,
+                "conversation_id": fixed_conversation_id,
+                "reason": "referenced_in_queue",
+            }
+        deleted = attachment_store.delete_one(
+            clean_artifact_id,
+            conversation_id=fixed_conversation_id,
+            workspace_root=owner_workspace_root,
+        )
+        artifact_store = getattr(session, "artifact_store", None)
+        if artifact_store is not None and callable(getattr(artifact_store, "delete_one", None)):
+            with suppress(Exception):
+                artifact_store.delete_one(
+                    clean_artifact_id,
+                    conversation_id=fixed_conversation_id,
+                    workspace_root=owner_workspace_root,
+                )
     return {
         "deleted": bool(deleted),
         "artifact_id": clean_artifact_id,

@@ -196,6 +196,7 @@ export const deleteQueuedMessage = async (
               artifactId: ref.artifactId,
               conversationId: ownerId,
               workspaceRoot: edit.workspaceRoot,
+              queuedMessageId: message.queueMessageId,
             });
           }
         }
@@ -355,6 +356,7 @@ export const submitQueuedMessageEdit = async (options: SendChatMessageOptions): 
   }
   try {
     const result = await sendClientCommandAwaitResult({ type: "user_message.queue.add", conversation_id: edit.ownerId,
+      replaces_message_id: edit.original.queueMessageId,
       message_id: messageId, user_message_id: userMessageId, content: options.backendContent ?? options.displayContent ?? "",
       display_content: options.displayContent, attachments: options.attachments ?? [], context_refs: options.contextRefs ?? [],
       quoted_message: options.quotedMessage ?? null,

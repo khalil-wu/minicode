@@ -74,12 +74,14 @@ async def handle_queue_add(session, data: dict[str, Any]) -> bool:
         for key in ("message_id", "user_message_id", "client_command_id"):
             if not isinstance(data.get(key), str) or not data[key]:
                 raise ValueError(f"{key} is required")
-        payload = {**_queue_payload(session, conversation_id, data), "conversation_id": conversation_id,
-            "assistant_message_id": data["message_id"], "user_message_id": data["user_message_id"],
-            "client_command_id": data["client_command_id"],
-            "_client_queue_key": DurableUserMessageQueue.queue_key_for_session(response_origin(data["client_command_id"]) or session.session_id),
-            "_submitted_content": data["content"]}
-        session.run_manager.add_queued_user_message(conversation_id, UserCommand(type="user_message", data=payload))
+        with session.run_manager.attachment_guard():
+            payload = {**_queue_payload(session, conversation_id, data), "conversation_id": conversation_id,
+                "assistant_message_id": data["message_id"], "user_message_id": data["user_message_id"],
+                "client_command_id": data["client_command_id"],
+                "_client_queue_key": DurableUserMessageQueue.queue_key_for_session(response_origin(data["client_command_id"]) or session.session_id),
+                "_submitted_content": data["content"]}
+            session.run_manager.add_queued_user_message(conversation_id, UserCommand(type="user_message", data=payload),
+                replaces_message_id=str(data.get("replaces_message_id") or ""))
     except ValueError as exc:
         await emit_command_error(session, command, exc)
         return True
@@ -103,13 +105,12 @@ async def handle_queue_update(session, data: dict[str, Any]) -> bool:
         message_id = data.get("message_id")
         if not isinstance(message_id, str) or not message_id:
             raise ValueError("message_id is required")
-        snapshot_fn = getattr(session.run_manager, "queued_user_message_snapshot", None)
-        if callable(snapshot_fn):
-            for row in snapshot_fn(conversation_id) or ():
-                if isinstance(row, dict) and str(row.get("message_id") or "").strip() == message_id:
+        with session.run_manager.attachment_guard():
+            for row in session.run_manager.queued_user_message_snapshot(conversation_id):
+                if row["message_id"] == message_id:
                     previous_attachment_ids.update(attachment_ids_from_records(row.get("attachments")))
-        payload = _queue_payload(session, conversation_id, data)
-        updated = session.run_manager.update_queued_user_message(conversation_id, message_id, payload)
+            payload = _queue_payload(session, conversation_id, data)
+            updated = session.run_manager.update_queued_user_message(conversation_id, message_id, payload)
         if updated is None:
             raise ValueError("Queued message is no longer available")
     except ValueError as exc:

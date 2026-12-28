@@ -19,25 +19,27 @@ import threading
 import time
 from contextlib import ExitStack, contextmanager
 from copy import deepcopy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import wraps
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, TypedDict
 from uuid import uuid4
 
 from filelock import FileLock, Timeout
 
 from backend.agent.message import UserCommand
 from backend.agent.turn_input import RealtimeDelegationCommand, ScheduledInputCommand
+from backend.attachments.references import attachment_ids_from_records
 from backend.atomic_io import atomic_write_text, canonical_file_path_key, file_mutation_locks
 from backend.ws.client_command_log import CLIENT_COMMAND_DEDUP_MAX_AGE_SECONDS, RECENT_CLIENT_COMMAND_IDS_MAX, _clean_command_id
+from backend.ws.event_log import WS_REPLAY_RETENTION_SECONDS
 from backend.ws.session_key import is_valid_session_storage_key, session_storage_key
 
 logger = logging.getLogger(__name__)
 
 _SCHEMA_VERSION = 8
 _OWNER_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
-_CONVERSATION_LANES = ("queues", "inflight", "turn_inputs", "inflight_owners", "turn_input_owners", "paused_conversations")
+_CONVERSATION_LANES = ("queues", "inflight", "turn_inputs", "inflight_owners", "turn_input_owners", "paused_conversations", "retained_uploads")
 _CLIENT_LANES = ("client_inflight", "client_inflight_owners", "client_completed")
 
 
@@ -56,6 +58,11 @@ def _queue_locked(method):
     return wrapped
 
 
+class _RetainedUploads(TypedDict):
+    ids: list[str]
+    removed_at: float
+
+
 @dataclass
 class _DurableQueueState:
     queues: dict[str, list[UserCommand]]
@@ -70,10 +77,23 @@ class _DurableQueueState:
     paused_conversations: dict[str, str]
     client_cancelled: dict[str, dict[str, Any]]
     client_completed: dict[str, float]
+    # Removed from the queue while editing or undoable. Never replay these as input.
+    retained_uploads: dict[str, dict[str, _RetainedUploads]] = field(default_factory=dict)
 
     @classmethod
     def empty(cls) -> "_DurableQueueState":
         return cls({}, {}, {}, [], {}, {}, {}, {}, set(), {}, {}, {})
+
+    def attachment_ids(self, owner: str) -> set[str]:
+        ids: set[str] = set()
+        for lane in (self.queues, self.turn_inputs):
+            for command in lane.get(owner, ()):
+                ids.update(attachment_ids_from_records(command.data.get("attachments")))
+        if owner in self.inflight:
+            ids.update(attachment_ids_from_records(self.inflight[owner].data.get("attachments")))
+        for record in self.retained_uploads.get(owner, {}).values():
+            ids.update(record["ids"])
+        return ids
 
     def partition(self, owners: set[str], commands: set[str]) -> tuple["_DurableQueueState", "_DurableQueueState"]:
         """Split at the storage boundary, after admission and conflict resolution."""
@@ -143,6 +163,7 @@ class DurableUserMessageQueue:
         self._queues: dict[str, list[UserCommand]] = {}
         self._inflight: dict[str, UserCommand] = {}
         self._turn_inputs: dict[str, list[UserCommand]] = {}
+        self._retained_uploads: dict[str, dict[str, _RetainedUploads]] = {}
         self._client_pending: list[UserCommand] = []
         self._client_inflight: dict[str, UserCommand] = {}
         self._client_cancelled: dict[str, dict[str, Any]] = {}
@@ -635,34 +656,12 @@ class DurableUserMessageQueue:
             ((command_id, completed_at) for command_id, completed_at in completed.items() if completed_at >= cutoff),
             key=lambda item: item[1],
         )[-RECENT_CLIENT_COMMAND_IDS_MAX:])
-        queues: dict[str, list[UserCommand]] = {}
-        raw_queues = payload.get("queues")
-        if not isinstance(raw_queues, dict):
-            raw_queues = {}
-        for conversation_id, entries in raw_queues.items():
-            if not isinstance(conversation_id, str) or not isinstance(entries, list):
-                continue
-            commands = [self._dict_to_command(item) for item in entries]
-            queues[conversation_id] = [item for item in commands if item is not None]
-        inflight: dict[str, UserCommand] = {}
-        raw_inflight = payload.get("inflight")
-        if not isinstance(raw_inflight, dict):
-            raw_inflight = {}
-        for conversation_id, item in raw_inflight.items():
-            command = self._dict_to_command(item)
-            if isinstance(conversation_id, str) and command is not None:
-                inflight[conversation_id] = command
-        turn_inputs: dict[str, list[UserCommand]] = {}
-        raw_turn_inputs = payload.get("turn_inputs")
-        if not isinstance(raw_turn_inputs, dict):
-            raw_turn_inputs = {}
-        for conversation_id, entries in raw_turn_inputs.items():
-            if not isinstance(conversation_id, str) or not isinstance(entries, list):
-                continue
-            commands = [self._dict_to_command(item) for item in entries]
-            commands = [item for item in commands if item is not None]
-            if commands:
-                turn_inputs[conversation_id] = commands
+        try:
+            state = self._decode_inputs(payload, now=time.time())
+        except (TypeError, ValueError) as exc:
+            self._quarantine_corrupt_file_unlocked("unexpected_payload", str(exc))
+            return _DurableQueueState.empty()
+        inflight, turn_inputs = state.inflight, state.turn_inputs
 
         raw_client_pending = payload.get("client_pending")
         if not isinstance(raw_client_pending, list):
@@ -705,10 +704,8 @@ class DurableUserMessageQueue:
                 and _OWNER_ID_PATTERN.fullmatch(owner)
             }
 
-        return _DurableQueueState(
-            queues=queues,
-            inflight=inflight,
-            turn_inputs=turn_inputs,
+        return replace(
+            state,
             client_pending=client_pending,
             client_inflight=client_inflight,
             inflight_owners=owner_map("inflight", set(inflight)),
@@ -723,10 +720,70 @@ class DurableUserMessageQueue:
             client_completed=completed,
         )
 
+    @classmethod
+    def _decode_inputs(cls, payload: dict[str, Any], *, now: float) -> _DurableQueueState:
+        """Read user input references without claiming work or opening an owner lease."""
+        state = _DurableQueueState.empty()
+        for name, destination in (("queues", state.queues), ("turn_inputs", state.turn_inputs)):
+            raw = payload.get(name, {})
+            if not isinstance(raw, dict):
+                continue
+            for owner, entries in raw.items():
+                if not isinstance(owner, str) or not isinstance(entries, list):
+                    continue
+                commands = [command for item in entries if (command := cls._dict_to_command(item)) is not None]
+                if commands or name == "queues":
+                    destination[owner] = commands
+        raw_inflight = payload.get("inflight", {})
+        if isinstance(raw_inflight, dict):
+            for owner, item in raw_inflight.items():
+                command = cls._dict_to_command(item)
+                if isinstance(owner, str) and command is not None:
+                    state.inflight[owner] = command
+
+        # A crashed renderer cannot finalize its undo actions. Bound abandoned
+        # records by the existing reconnect/replay window, never by upload age.
+        retained = payload.get("retained_uploads", {})
+        if not isinstance(retained, dict):
+            raise ValueError("Invalid queued upload owners")
+        for owner, records in retained.items():
+            if not isinstance(records, dict):
+                raise ValueError("Invalid queued upload records")
+            for message_id, record in records.items():
+                if (not isinstance(record, dict) or not isinstance(record.get("ids"), list)
+                        or not all(isinstance(aid, str) and aid for aid in record["ids"])
+                        or not isinstance(record.get("removed_at"), (int, float)) or not math.isfinite(record["removed_at"])):
+                    raise ValueError("Invalid queued upload reference")
+                if record["removed_at"] >= now - WS_REPLAY_RETENTION_SECONDS:
+                    state.retained_uploads.setdefault(owner, {})[message_id] = record
+        return state
+
+    @classmethod
+    @contextmanager
+    def protect_uploads(cls, data_root: Path, *, now: float):
+        """Keep a cold cleanup from racing a queue mutation, including at startup."""
+        path = data_root / "user-message-queue" / "conversations" / "shared.json"
+        with file_mutation_locks([path]):
+            try:
+                raw = path.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                yield set()
+                return
+            # Never recover, replay or quarantine input during a storage sweep.
+            # A failed read must stop cleanup rather than authorize deletion.
+            payload = json.loads(raw)
+            if not isinstance(payload, dict) or not all(isinstance(payload.get(name, {}), dict)
+                                                       for name in ("queues", "inflight", "turn_inputs")):
+                raise ValueError("Invalid user message queue during upload cleanup")
+            state = cls._decode_inputs(payload, now=now)
+            owners = set(state.queues) | set(state.turn_inputs) | set(state.inflight) | set(state.retained_uploads)
+            yield {(owner, aid) for owner in owners for aid in state.attachment_ids(owner)}
+
     def _adopt_state_unlocked(self, state: _DurableQueueState) -> None:
         self._queues = state.queues
         self._inflight = state.inflight
         self._turn_inputs = state.turn_inputs
+        self._retained_uploads = state.retained_uploads
         self._client_pending = state.client_pending
         self._client_inflight = state.client_inflight
         self._client_cancelled = state.client_cancelled
@@ -1112,7 +1169,7 @@ class DurableUserMessageQueue:
         return _DurableQueueState(self._queues, self._inflight, self._turn_inputs, self._client_pending,
             self._client_inflight, self._inflight_owners, self._turn_input_owners,
             self._client_inflight_owners, self._migrated_sources, self._paused_conversations,
-            self._client_cancelled, self._client_completed)
+            self._client_cancelled, self._client_completed, self._retained_uploads)
 
     @classmethod
     def _user_command_identity(cls, command: UserCommand) -> str:
@@ -1391,6 +1448,7 @@ class DurableUserMessageQueue:
                     "queues": serialized_queues,
                     "inflight": serialized_inflight,
                     "turn_inputs": serialized_turn_inputs,
+                    **({"retained_uploads": state.retained_uploads} if state.retained_uploads else {}),
                     "client_pending": [
                         item
                         for command in state.client_pending
@@ -1461,7 +1519,8 @@ class DurableUserMessageQueue:
         return {owner: list(commands) for owner, commands in self._queues.items()}
 
     @_queue_locked
-    def add_queued_user_message(self, conversation_id: str, command: UserCommand, validate_admission) -> int:
+    def add_queued_user_message(self, conversation_id: str, command: UserCommand, validate_admission,
+                                *, replaces_message_id: str = "") -> int:
         self._refresh_from_disk_unlocked()
         message_id = command.data["assistant_message_id"]
         user_id = command.data["user_message_id"]
@@ -1471,9 +1530,60 @@ class DurableUserMessageQueue:
             raise ValueError("This queued input is already pending or has been claimed")
         validate_admission()
         self._queues.setdefault(conversation_id, []).append(command)
+        self._release_uploads(conversation_id, replaces_message_id or message_id)
         self._write_current_unlocked()
         self._update_owner_queue_baseline_unlocked(conversation_id)
         return len(self._queues[conversation_id])
+
+    def _release_uploads(self, owner: str, message_id: str, artifact_id: str = "") -> bool:
+        retained = self._retained_uploads.get(owner, {})
+        record = retained.get(message_id)
+        if not record or (artifact_id and artifact_id not in record["ids"]):
+            return False
+        if artifact_id:
+            record["ids"].remove(artifact_id)
+        if not artifact_id or not record["ids"]:
+            del retained[message_id]
+        if not retained:
+            self._retained_uploads.pop(owner, None)
+        return True
+
+    @_queue_locked
+    def remove_queued_user_message(self, conversation_id: str, message_id: str, *,
+                                   preserve_attachments: bool = False, user_message_id: str = "") -> UserCommand | None:
+        """Only cancel an input that is still pending in this exact queue revision."""
+        self._refresh_from_disk_unlocked()
+        queue = self._queues.get(conversation_id, [])
+        for index, item in enumerate(queue):
+            if item.data.get("assistant_message_id") != message_id:
+                continue
+            if user_message_id and item.data.get("user_message_id") != user_message_id:
+                return None
+            queue.pop(index)
+            if not queue:
+                self._queues.pop(conversation_id)
+            ids = attachment_ids_from_records(item.data.get("attachments"))
+            if preserve_attachments and ids:
+                self._retained_uploads.setdefault(conversation_id, {})[message_id] = {
+                    "ids": sorted(ids), "removed_at": time.time(),
+                }
+            self._write_current_unlocked()
+            self._update_owner_queue_baseline_unlocked(conversation_id)
+            return item
+        return None
+
+    @_queue_locked
+    def referenced_attachment_ids(self, conversation_id: str, *, release_message_id: str = "", artifact_id: str = "") -> set[str]:
+        self._refresh_from_disk_unlocked()
+        if release_message_id and artifact_id and self._release_uploads(conversation_id, release_message_id, artifact_id):
+            self._write_current_unlocked()
+        return self._current_state().attachment_ids(conversation_id)
+
+    @_queue_locked
+    def forget_retained_uploads(self, conversation_id: str) -> None:
+        self._refresh_from_disk_unlocked()
+        if self._retained_uploads.pop(conversation_id, None):
+            self._write_current_unlocked()
 
     @_queue_locked
     def promote_queued_user_message(

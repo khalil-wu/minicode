@@ -863,6 +863,7 @@ export const uploadAttachment = async (
 
 export interface DeleteUploadOptions {
   workspaceRoot?: string;
+  queuedMessageId?: string;
 }
 
 export const deleteUploadedAttachment = async (
@@ -880,6 +881,7 @@ export const deleteUploadedAttachment = async (
   url.searchParams.set("session_id", cleanSession);
   url.searchParams.set("conversation_id", cleanConversation);
   if (options.workspaceRoot?.trim()) url.searchParams.set("workspace_root", options.workspaceRoot.trim());
+  if (options.queuedMessageId) url.searchParams.set("queued_message_id", options.queuedMessageId);
   const res = await fetchWithTimeout(
     url.toString(),
     { method: "DELETE", headers: authHeaders() },
