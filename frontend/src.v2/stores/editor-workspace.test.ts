@@ -395,7 +395,7 @@ describe("editor workspace isolation", () => {
   });
 
   it("restores fractional sidebar widths after restart and collapse", () => {
-    expect(loadInitialLayout()).toMatchObject({ leftSidebarWidth: 275, leftSidebarExpandedWidth: 275 });
+    expect(loadInitialLayout()).toMatchObject({ leftSidebarWidth: 260, leftSidebarExpandedWidth: 260 });
 
     useAppStore.getState().setLeftSidebarWidth(333.75);
     expect(storage.get("minicode.layout.left-width")).toBe("333.75");
@@ -485,7 +485,7 @@ describe("editor workspace isolation", () => {
       storage.set("minicode.layout.right-width", "370");
       expect(loadInitialLayout()).toMatchObject({
         rightSidebarWidth: 370,
-        rightSidebarWidthRatio: (370 - 320) / (1114 - 275 - 352 - 320),
+        rightSidebarWidthRatio: (370 - 320) / (1114 - 260 - 352 - 320),
       });
 
       storage.set("minicode.layout.right-width-ratio:v3", "0.25");

@@ -214,11 +214,16 @@ R9U2.l and xqfF.c
 Desktop home geometry and activity icons
 
 The installed 26.1218.51550 webview/assets/c1686baad7bb.css declares
---height-toolbar (46px) and --spacing-token-sidebar (275px before clamping).
-946952.edf0b1fbea.js, RSO8, chooses the toolbar height on the page surface.
-The rail buttons use size-9 with a 20px icon. The toolbar and sidebar now
-both consume the size from the existing resize owner. A saved width takes
-precedence over the default. No secondary width is applied at first launch.
+--height-toolbar (46px) and a static --spacing-token-sidebar (275px).
+The mounted panel gets its width from 509236.9d5822ab29.js, egNv at
+4353874 and CDmn at 4350005. An unset preference starts at 260 CSS px.
+946952.edf0b1fbea.js at 574300 feeds the saved width and shell width to
+np at 582913, which calls egNv.I. The expanded panel stays within 240–520
+CSS px and reserves 240 CSS px for content where possible. The temporary
+viewport constraint leaves the persisted preference unchanged.
+MiniCode reads the same default through preferences.initializeSidebarWidth
+and the renderer fallback in stores/shared-helpers.ts. Both the main shell
+and SettingsCenter use the shared resize calculation.
 
 In 946952.edf0b1fbea.js lv, the filter presentation uses zeOu.M6 or the
 attention variant. filter-light-16 (x6VS) and filter-badge-light-16 (eSAQ)

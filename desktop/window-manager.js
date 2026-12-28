@@ -30,9 +30,9 @@ const WINDOW_GEOMETRY_TOKENS = Object.freeze({
   windowsTitleBarHeight: 36,
   trafficLightX: 16,
   trafficLightHeight: 14,
-  defaultSidebarWidth: desktopPreferences.DEFAULT_SIDEBAR_WIDTH ?? 275,
-  minSidebarWidth: desktopPreferences.MIN_SIDEBAR_WIDTH ?? 240,
-  maxSidebarWidth: desktopPreferences.MAX_SIDEBAR_WIDTH ?? 520,
+  defaultSidebarWidth: desktopPreferences.DEFAULT_SIDEBAR_WIDTH,
+  minSidebarWidth: desktopPreferences.MIN_SIDEBAR_WIDTH,
+  maxSidebarWidth: desktopPreferences.MAX_SIDEBAR_WIDTH,
 });
 
 function windowButtonPosition(zoomFactor) {

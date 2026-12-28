@@ -17,7 +17,7 @@ function profile(t) {
 
 test("sidebar width imports legacy once, preserves fractions and shares the durable host value", t => {
   const file = profile(t);
-  assert.equal(preferences.initializeSidebarWidth().width, 275);
+  assert.equal(preferences.initializeSidebarWidth().width, 260);
   assert.equal(fs.existsSync(file), false);
   assert.equal(preferences.initializeSidebarWidth(373.75).width, 373.75);
   assert.equal(preferences.initializeSidebarWidth(315).width, 373.75);
@@ -30,8 +30,8 @@ test("sidebar width imports legacy once, preserves fractions and shares the dura
 
 test("sidebar geometry accepts only expanded finite widths and normalizes legacy bounds", t => {
   const file = profile(t);
-  assert.equal(preferences.initializeSidebarWidth(0).width, 275);
-  assert.equal(preferences.initializeSidebarWidth(NaN).width, 275);
+  assert.equal(preferences.initializeSidebarWidth(0).width, 260);
+  assert.equal(preferences.initializeSidebarWidth(NaN).width, 260);
   assert.equal(fs.existsSync(file), false);
   assert.equal(preferences.initializeSidebarWidth(190).width, 240);
   const before = fs.readFileSync(file, "utf8");
@@ -39,6 +39,13 @@ test("sidebar geometry accepts only expanded finite widths and normalizes legacy
     assert.throws(() => preferences.setPreferences({ sidebarWidth: value }), /Unsupported desktop preference/);
   }
   assert.equal(fs.readFileSync(file, "utf8"), before);
+});
+
+test("a saved 275px preference survives the new default and a restart", t => {
+  const file = profile(t);
+  preferences.setPreferences({ sidebarWidth: 275 });
+  preferences.init(file);
+  assert.equal(preferences.initializeSidebarWidth(260).width, 275);
 });
 
 test("the real preload and IPC initialize width before rendering and report failed migration", t => {

@@ -8,7 +8,7 @@ const { FILE_OPEN_TARGET_IDS, fileOpenTarget, fileOpenTargets } = require("./ope
 const { availableSounds, isNotificationSound } = require("./notification-sounds");
 const reasoningEffortOptions = require("./reasoning-effort-options.json");
 
-const DEFAULT_SIDEBAR_WIDTH = 275;
+const DEFAULT_SIDEBAR_WIDTH = 260;
 const MIN_SIDEBAR_WIDTH = 240;
 const MAX_SIDEBAR_WIDTH = 520;
 

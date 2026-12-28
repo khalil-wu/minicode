@@ -331,7 +331,7 @@ describe("SidebarLeft session status", () => {
     expect(aside.style.width).toBe("320px");
     fireEvent.click(handle, { detail: 2 });
     expect(useAppStore.getState().leftSidebarWidth).toBe(LEFT_SIDEBAR_DEFAULT_WIDTH);
-    expect(localStorage.getItem("minicode.layout.left-expanded-width")).toBe("275");
+    expect(localStorage.getItem("minicode.layout.left-expanded-width")).toBe("260");
   });
 
   it("drags without transition lag and retains folder content when collapsed", async () => {
@@ -381,7 +381,7 @@ describe("SidebarLeft session status", () => {
     fireEvent.keyDown(handle, { key: "ArrowRight" });
     expect(useAppStore.getState().leftSidebarWidth).toBe(520);
     fireEvent.click(handle, { detail: 2 });
-    expect(useAppStore.getState().leftSidebarExpandedWidth).toBe(275);
+    expect(useAppStore.getState().leftSidebarExpandedWidth).toBe(260);
   });
 
   it.each(["pointercancel", "lostpointercapture"])("isolates a drag pointer and saves the last moved width on %s", endType => {
@@ -510,13 +510,16 @@ describe("SidebarLeft session status", () => {
     expect(document.body.classList.contains("layout-dragging")).toBe(false);
   });
 
-  it("limits the rendered width to leave 320 for the main content without overwriting the saved width", () => {
+  it("reserves 240px for content and restores the saved width after a narrow viewport", () => {
     useAppStore.getState().setLeftSidebarWidth(520);
     const { container } = render(<SidebarLeft />);
     const aside = container.querySelector<HTMLElement>(".mc-sidebar-left")!;
     window.innerWidth = 600;
     fireEvent(window, new Event("resize"));
-    expect(aside.style.width).toBe("280px");
+    expect(aside.style.width).toBe("360px");
+    window.innerWidth = 479;
+    fireEvent(window, new Event("resize"));
+    expect(aside.style.width).toBe("240px");
     expect(useAppStore.getState()).toMatchObject({ leftSidebarWidth: 520, leftSidebarExpandedWidth: 520 });
     expect(localStorage.getItem("minicode.layout.left-width")).toBe("520");
     window.innerWidth = 1280;
@@ -537,11 +540,11 @@ describe("SidebarLeft session status", () => {
     const workspace = container.querySelector(".mc-desktop-workspace")!;
     expect(observe).toHaveBeenCalledWith(workspace);
     act(() => measured([{ target: workspace, contentRect: { width: 580 } } as ResizeObserverEntry], {} as ResizeObserver));
-    expect(container.querySelector<HTMLElement>(".mc-sidebar-left")!.style.width).toBe("260px");
+    expect(container.querySelector<HTMLElement>(".mc-sidebar-left")!.style.width).toBe("340px");
     expect(localStorage.getItem("minicode.layout.left-width")).toBe("520");
   });
 
-  it("uses the shell width including the global rail while retaining the requested total", () => {
+  it("uses the measured shell width while retaining the requested total", () => {
     let measured: ResizeObserverCallback;
     const observe = vi.fn();
     vi.stubGlobal("ResizeObserver", class {
@@ -555,7 +558,7 @@ describe("SidebarLeft session status", () => {
     expect(observe).toHaveBeenCalledWith(workspace);
     act(() => measured([{ target: workspace, contentRect: { width: 600 } } as ResizeObserverEntry], {} as ResizeObserver));
     expect(screen.getByRole("separator").hasAttribute("aria-valuenow")).toBe(false);
-    expect(container.querySelector<HTMLElement>(".mc-sidebar-left")!.style.width).toBe("280px");
+    expect(container.querySelector<HTMLElement>(".mc-sidebar-left")!.style.width).toBe("360px");
     expect(localStorage.getItem("minicode.layout.left-width")).toBe("520");
     expect(useAppStore.getState().leftSidebarExpandedWidth).toBe(520);
     vi.unstubAllGlobals();
