@@ -7,6 +7,9 @@ const preferences = {
   hideWhitespace: { key: "hideDiffWhitespace", initial: false },
   hideImports: { key: "hideDiffImports", initial: false },
   filterGeneratedFiles: { key: "filterGeneratedDiffFiles", initial: false },
+  // Pwsp reads the legacy setting only until the viewer has its own choice.
+  gitActiveLineBlame: { key: "git-active-line-blame-enabled", initial: false },
+  fileSourceGitBlame: { key: "fileSourceGitBlame", get initial(): boolean { return readDiffViewPreference("gitActiveLineBlame"); } },
   wrap: { key: "wrapCodeDiff.2", initial: false },
   filesVisible: { key: "app-shell-file-tree-open", initial: false },
 } as const;

@@ -237,7 +237,7 @@ export { Activity, Ban, Bold, CheckCheck, CircleDot, ClipboardPaste, Cookie, Cro
 
 export type { LucideIcon, LucideProps } from "lucide-react";
 
-export { RichPreview, WordWrap } from "./file-viewer-source-icons";
+export { GitBlameIcon, RichPreview, WordWrap } from "./file-viewer-source-icons";
 export { OpenFile } from "./file-source-icons";
 
 import { createElement, type CSSProperties } from "react";

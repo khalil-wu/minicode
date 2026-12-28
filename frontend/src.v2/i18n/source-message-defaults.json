@@ -672,6 +672,7 @@
   "review.fileSource.browser.chooseFileTreeRoot": "Choose file tree root",
   "review.fileSource.browser.description": "Select a file from the workspace tree",
   "review.fileSource.filesUnavailable": "Files unavailable",
+  "review.fileSource.gitBlame.label": "Git blame",
   "review.fileSource.loading": "Loading file…",
   "review.fileSource.options": "File viewer options",
   "review.fileSource.richPreview.enable": "Enable rich view",

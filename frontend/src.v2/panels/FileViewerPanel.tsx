@@ -1,5 +1,5 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type MutableRefObject, type ReactNode } from "react";
-import { ClipboardCopy, Code2, ExternalLink, FileDiff, GitBranch, Github, Table2 } from "../lib/icons";
+import { ClipboardCopy, Code2, ExternalLink, FileDiff, GitBlameIcon, Github, Table2 } from "../lib/icons";
 import { ChevronDown, ChevronUp, LoaderCircle, RichPreview, Search, Sliders, WordWrap, X } from "../lib/icons";
 import { useAppStore } from "../stores";
 import { useI18n } from "../i18n";
@@ -261,7 +261,7 @@ export function FileViewerPanel({ tabId, active = true }: FileViewerPanelProps) 
 }
 
 function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
-  const { t, locale } = useI18n();
+  const { t, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   const storedTab = useAppStore(state => state.workspaceFileTabs.find(value => value.id === tabId)!);
   const conversation = useAppStore(state => state.conversations.find(value => value.id === storedTab.owner.conversationId));
@@ -544,7 +544,7 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
       window.removeEventListener("storage", onStorage);
     };
   }, []);
-  const [showGitBlame, setShowGitBlame] = useState(false);
+  const [showGitBlame, setShowGitBlame] = useDiffViewPreference("fileSourceGitBlame");
   const [blameState, setBlameState] = useState<{ key: string; lines: ReadonlyMap<number, GitBlameLineEntry> }>();
   const [showHexBinary, setShowHexBinary] = useState(false);
   useEffect(() => {
@@ -1001,7 +1001,6 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
     { label: t("复制路径"), icon: <ClipboardCopy size={16} />, onClick: () => { void copyPath(); } },
     { label: t("复制相对路径"), icon: <ClipboardCopy size={16} />, onClick: () => { void copyPath(true); } },
     ...(isGitRepo ? [{ label: isEn ? "Open on GitHub" : "在 GitHub 上打开", icon: <Github size={16} />, onClick: () => { void openOnGitHub(); } }] : []),
-    ...(isGitRepo && !previewingHtml && !nativeMedia && preview?.kind !== "binary" ? [{ label: t(showGitBlame ? "隐藏 Git Blame" : "显示 Git Blame"), icon: <GitBranch size={16} />, onClick: () => setShowGitBlame(value => !value) }] : []),
     ...(!nativeMedia && preview?.kind !== "binary" ? [{ label: t("复制文件内容"), icon: <ClipboardCopy size={16} />, onClick: () => { void copy(); } }] : []),
     ...(delimitedType ? [{ label: renderCsvTable ? (isEn ? "View raw text" : "查看源码原文") : (isEn ? "View structured table" : "启用表格预览"), icon: <Table2 size={16} />, onClick: () => setRenderCsvTable(value => !value) }] : []),
   ];
@@ -1011,9 +1010,13 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
     label: t("渲染预览"), icon: <RichPreview aria-hidden="true" />,
     checkType: "checkbox", checked: renderRich, onClick: () => setRenderRich(!renderRich),
   });
-  if (!previewingMarkdown && !previewingHtml && !nativeMedia && preview?.kind !== "binary") viewerItems.push({
+  if (showSource) viewerItems.push({
     label: t("自动换行"), icon: <WordWrap aria-hidden="true" />,
     checkType: "checkbox", checked: wordWrap, onClick: () => setWordWrap(!wordWrap),
+  });
+  if (showSource && isGitRepo) viewerItems.push({
+    label: formatMessage({ id: "review.fileSource.gitBlame.label" }), icon: <GitBlameIcon aria-hidden="true" />,
+    checkType: "checkbox", checked: showGitBlame, onClick: () => setShowGitBlame(!showGitBlame),
   });
   const toggleMenu = (kind: "viewer" | "open", button: HTMLButtonElement, focusFirst = false) => {
     setMenu(value => (value?.kind === kind ? null : { kind, anchor: button, focusFirst }));
