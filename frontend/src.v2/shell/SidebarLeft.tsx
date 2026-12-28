@@ -447,7 +447,7 @@ const SidebarAction = ({
 }) => (
   <button
     type="button"
-    className="btn-ghost mc-sidebar-action"
+    className="mc-sidebar-action"
     data-testid={testId}
     data-sidebar-cycle-item={excludeFromNavigation ? undefined : ""}
     data-unread={unread ? "true" : undefined}

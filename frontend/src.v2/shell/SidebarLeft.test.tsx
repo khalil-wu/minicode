@@ -1245,6 +1245,35 @@ describe("SidebarLeft session status", () => {
     expect(state.conversationDrafts[state.activeConversationDraftId!]).toMatchObject({ bindWorkspace: true, workspaceRoot: "C:/project-source" });
   });
 
+  it("keeps one 1px gap and transfers foreground emphasis with the current workspace destination", () => {
+    const style = document.createElement("style");
+    const sources = ["styles/components.css", "shell/shell.css", "styles/ui-polish.css"]
+      .map(file => readFileSync(resolve(process.cwd(), "src.v2", file), "utf8"));
+    style.textContent = sources.join("\n");
+    document.head.append(style);
+    try {
+      useAppStore.setState({ conversationId: null, activeConversationDraftId: null, projectsOpen: false });
+      render(<SidebarLeft />);
+      const nav = screen.getByRole("navigation", { name: "工作区导航" });
+      const chat = within(nav).getByRole("button", { name: "新聊天" });
+      const schedule = within(nav).getByRole("button", { name: "定时任务" });
+      expect(getComputedStyle(nav).gap).toBe("1px");
+      expect(sources.join("\n").match(/\.mc-sidebar-nav\s*\{/g)).toHaveLength(1);
+      expect(getComputedStyle(chat).color).toBe("var(--text-primary)");
+      const inactive = getComputedStyle(schedule).color;
+      expect(inactive).not.toBe(getComputedStyle(chat).color);
+      fireEvent.click(schedule);
+      expect(schedule.getAttribute("aria-current")).toBe("page");
+      expect(getComputedStyle(schedule).color).toBe("var(--text-primary)");
+      expect(getComputedStyle(chat).color).toBe(inactive);
+      fireEvent.click(chat);
+      expect(getComputedStyle(chat).color).toBe("var(--text-primary)");
+    } finally {
+      style.remove();
+      act(() => closeAutomations());
+    }
+  });
+
   it("tracks the ordinary empty home separately from a section draft or pending thread", () => {
     useAppStore.setState({ conversationId: null, activeConversationDraftId: null, conversationDrafts: {},
       homeConversationDraftIds: {}, workspaceComposerDrafts: {}, workingDirectory: "" });

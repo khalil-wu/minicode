@@ -760,15 +760,6 @@ html[data-theme="dark"] .workbench-empty-state {
 }
 .workbench-primary[data-floating="true"] .chat-turn-change-summary { display: none; }
 
-.mc-sidebar-nav {
-  gap: 2px;
-  padding: 8px 2px 12px;
-}
-
-.mc-sidebar-action {
-  letter-spacing: 0;
-}
-
 .mc-sidebar-footer {
   flex: 0 0 auto;
   display: flex;
@@ -779,10 +770,6 @@ html[data-theme="dark"] .workbench-empty-state {
   margin-bottom: -8px;
   padding: 0;
   border-top: 0;
-}
-
-.mc-sidebar-footer .mc-sidebar-action {
-  width: 100%;
 }
 
 .mc-sidebar-profile-button {

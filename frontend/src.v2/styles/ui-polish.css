@@ -254,28 +254,33 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   overflow: hidden;
 }
 
+/* 26.1218.51550 w3cH.c → mnoz.E: gap-nav-row-gap is 1px at every desktop width. */
 .mc-sidebar-nav {
-  gap: 0;
+  gap: 1px;
   padding: 0 0 4px;
 }
 
 /* w3cH.j and mnoz.P use the navigation row height and inset focus ring. */
 .mc-sidebar-action {
-  --mc-sidebar-row-height: 30px;
-  min-height: var(--mc-sidebar-row-height) !important;
-  height: var(--mc-sidebar-row-height) !important;
-  gap: 8px !important;
-  padding: 5px 8px !important;
-  border: 0 !important;
-  border-radius: var(--radius-lg) !important;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: var(--mc-sidebar-row-height);
+  height: var(--mc-sidebar-row-height);
+  gap: 8px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: var(--radius-lg);
   corner-shape: var(--codex-corner-shape);
   overflow: hidden;
-  background: transparent !important;
-  color: color-mix(in oklab, var(--text-primary) 80%, transparent) !important;
-  font-size: calc(13px * var(--app-text-scale)) !important;
+  background: transparent;
+  color: var(--mc-sidebar-nav-text);
+  font-size: calc(13px * var(--app-text-scale));
   line-height: 1.5;
-  font-weight: inherit !important;
-  box-shadow: none !important;
+  font-weight: inherit;
+  letter-spacing: 0;
+  text-align: start;
+  touch-action: manipulation;
 }
 
 .mc-sidebar-action > .mc-sidebar-marquee {
@@ -283,10 +288,14 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   line-height: 1.5;
 }
 
-.mc-sidebar-action[data-active="true"],
+.mc-sidebar-action[aria-current="page"] {
+  color: var(--text-primary);
+}
+
+.mc-sidebar-action[aria-current="page"],
 .mc-sidebar-catalog .mc-sidebar-action:hover,
 .mc-sidebar-nav > .mc-sidebar-action:hover {
-  background: var(--codex-background-secondary-ghost-hover) !important;
+  background: var(--codex-background-secondary-ghost-hover);
 }
 
 #root .mc-sidebar-action:focus-visible {
