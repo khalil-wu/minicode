@@ -87,36 +87,26 @@ const settingsPetEgg = (
   </svg>
 );
 
-const VALID_SETTINGS_TABS = new Set<Tab>([
-  "general",
-  "appearance",
-  "notifications",
-  "voice",
-  "config",
-  "personalization",
-  "pets",
-  "shortcuts",
-  "provider",
-  "import",
-  "archived",
-  "storage",
-  "plugins",
-  "fileTypeHandlers",
-  "marketplace",
-  "skills",
-  "connectors",
-  "computerUse",
-  "appshots",
-  "browser",
-  "scheduler",
-  "hooks",
-  "connections",
-  "codeReview",
-  "workspaceGit",
-  "features",
-  "advanced",
-  "worktrees",
-]);
+// Full-page sidebar sections in 133961.20573d6ada.js, e6. Keep local tab IDs and capability filtering.
+const SETTINGS_NAV_GROUPS: { key: string; heading: { id: string }; slugs: Tab[] }[] = [
+  {
+    key: "app", heading: { id: "settings.nav.heading.app" },
+    slugs: ["general", "appearance", "notifications", "voice", "config", "personalization", "pets", "shortcuts", "provider"],
+  },
+  {
+    key: "data-privacy", heading: { id: "settings.nav.heading.dataPrivacy" },
+    slugs: ["import", "archived", "storage"],
+  },
+  {
+    key: "integrations", heading: { id: "settings.nav.heading.integrations" },
+    slugs: ["plugins", "fileTypeHandlers", "marketplace", "skills", "connectors", "computerUse", "appshots", "browser", "scheduler"],
+  },
+  {
+    key: "coding", heading: { id: "settings.nav.heading.coding" },
+    slugs: ["hooks", "connections", "codeReview", "workspaceGit", "features", "advanced", "worktrees"],
+  },
+];
+const VALID_SETTINGS_TABS = new Set<Tab>(SETTINGS_NAV_GROUPS.flatMap(group => group.slugs));
 
 const LEGACY_SETTINGS_TAB_ALIASES: Record<string, Tab> = {
   mcp: "connectors",
@@ -194,7 +184,8 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
   const { t: tr, locale, formatMessage } = language;
   const supportsTranslucency = useAppearanceTranslucency();
   const settingsOpen = useAppStore((s) => s.settingsOpen);
-  const { sidebarRef, contentTotalWidth: sidebarTotalWidth, resizeHandleProps } = useLeftSidebarResize({ collapsible: false });
+  // The full-page settings sidebar shares the saved width, but its shell has no workbench right panel.
+  const { sidebarRef, contentTotalWidth: sidebarTotalWidth, resizeHandleProps } = useLeftSidebarResize({ embedded: true, collapsible: false });
   const toggleSettings = useAppStore((s) => s.toggleSettings);
   const pageRef = useRef<HTMLDivElement>(null);
   const rawActiveTab = useAppStore((s) => s.settingsTab);
@@ -687,15 +678,15 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
   // Codex 26.1218.51550: webview/assets/async/950469.01942da596.js (settings.overview.*; originally Y6nA.G)
   // supplies section titles to both the page and the navigation sidebar (133961.20573d6ada.js).
   const tabs = useMemo(() => [
-    { id: "general" as const, group: tr("settings.nav.group.app"), label: tr("常规"), description: formatMessage({ id: "settings.overview.general-settings" }), keywords: "permissions composer terminal updates", icon: <SettingsSourceIcon icon="general" /> },
-    { id: "appearance" as const, group: tr("settings.nav.group.app"), label: tr("外观"), description: formatMessage({ id: "settings.overview.appearance" }), keywords: tr("系统 浅色 深色 紧凑 字号"), icon: <SettingsSourceIcon icon="appearance" /> },
-    { id: "notifications" as const, group: tr("settings.nav.group.app"), label: tr("通知"), description: formatMessage({ id: "settings.overview.notifications" }), keywords: "notifications alert sound turn completion permission question dot 通知 提示音", icon: <Bell size={16} /> },
-    { id: "voice" as const, group: tr("settings.nav.group.app"), label: tr("语音"), description: formatMessage({ id: "settings.overview.voice" }), keywords: tr("听写 录音 转录 麦克风 词汇"), icon: <SettingsSourceIcon icon="voice" /> },
-    { id: "config" as const, group: tr("settings.nav.group.app"), label: formatMessage({ id: "settings.nav.agent" }), description: tr("配置新聊天的权限、网页访问和智能体回复"), keywords: "config model permissions web search agent", icon: <SettingsSourceIcon icon="config" /> },
-    { id: "personalization" as const, group: tr("settings.nav.group.app"), label: tr("个性化"), description: formatMessage({ id: "settings.overview.personalization" }), keywords: tr("INSTRUCTIONS.md AGENTS.md 摘要 偏好 规则"), icon: <SettingsSourceIcon icon="personalization" /> },
-    { id: "pets" as const, group: tr("settings.nav.group.app"), label: tr("Mini 与虚拟宠物"), description: tr("Mini 管理聊天并显示需要关注的事项"), keywords: "mini pets avatar sprite hatch companion 迷你界面 智能伙伴", icon: settingsPetEgg },
-    { id: "shortcuts" as const, group: tr("settings.nav.group.app"), label: tr("键盘快捷键"), description: formatMessage({ id: "settings.overview.keyboard-shortcuts" }), keywords: tr("命令面板 终端 侧栏 发送 换行"), icon: <SettingsSourceIcon icon="shortcuts" /> },
-    { id: "provider" as const, group: tr("settings.nav.group.app"), label: tr("模型与账号"),
+    { id: "general" as const, label: tr("常规"), description: formatMessage({ id: "settings.overview.general-settings" }), keywords: "permissions composer terminal updates", icon: <SettingsSourceIcon icon="general" /> },
+    { id: "appearance" as const, label: tr("外观"), description: formatMessage({ id: "settings.overview.appearance" }), keywords: tr("系统 浅色 深色 紧凑 字号"), icon: <SettingsSourceIcon icon="appearance" /> },
+    { id: "notifications" as const, label: tr("通知"), description: formatMessage({ id: "settings.overview.notifications" }), keywords: "notifications alert sound turn completion permission question dot 通知 提示音", icon: <Bell size={16} /> },
+    { id: "voice" as const, label: tr("语音"), description: formatMessage({ id: "settings.overview.voice" }), keywords: tr("听写 录音 转录 麦克风 词汇"), icon: <SettingsSourceIcon icon="voice" /> },
+    { id: "config" as const, label: formatMessage({ id: "settings.nav.agent" }), description: tr("配置新聊天的权限、网页访问和智能体回复"), keywords: "config model permissions web search agent", icon: <SettingsSourceIcon icon="config" /> },
+    { id: "personalization" as const, label: tr("个性化"), description: formatMessage({ id: "settings.overview.personalization" }), keywords: tr("INSTRUCTIONS.md AGENTS.md 摘要 偏好 规则"), icon: <SettingsSourceIcon icon="personalization" /> },
+    { id: "pets" as const, label: tr("Mini 与虚拟宠物"), description: tr("Mini 管理聊天并显示需要关注的事项"), keywords: "mini pets avatar sprite hatch companion 迷你界面 智能伙伴", icon: settingsPetEgg },
+    { id: "shortcuts" as const, label: tr("键盘快捷键"), description: formatMessage({ id: "settings.overview.keyboard-shortcuts" }), keywords: tr("命令面板 终端 侧栏 发送 换行"), icon: <SettingsSourceIcon icon="shortcuts" /> },
+    { id: "provider" as const, label: tr("模型与账号"),
       description: tr("配置提供商、接口、认证与默认模型。"), keywords: tr("API 密钥 Base URL 推理 供应商"), icon: <SettingsSourceIcon icon="provider" />,
       terms: [
         tr("添加账号"), tr("添加官方智能体账号"), tr("官方智能体"), tr("ACP 目录"), tr("API 服务"),
@@ -703,28 +694,28 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
         "模型和账号", "模型与账户", "模型和账户", "账户", "添加账号", "添加账户", "添加官方智能体账户",
         "ACP目录", "API服务", "Models & accounts", "Official agent", "API service",
       ] },
-    { id: "import" as const, group: tr("settings.nav.group.dataPrivacy"), label: tr("导入"), description: tr("将其他 AI 应用的设置、项目和聊天导入 MiniCode"), keywords: "Claude Code Cursor", icon: <SettingsSourceIcon icon="import" /> },
-    { id: "archived" as const, group: tr("settings.nav.group.dataPrivacy"), label: formatMessage({ id: "settings.nav.archived-chats" }), description: formatMessage({ id: "settings.overview.archived-chats" }), keywords: tr("会话 消息 恢复 隐藏"), icon: <SettingsSourceIcon icon="archived" /> },
-    { id: "storage" as const, group: tr("settings.nav.group.dataPrivacy"),
+    { id: "import" as const, label: tr("导入"), description: tr("将其他 AI 应用的设置、项目和聊天导入 MiniCode"), keywords: "Claude Code Cursor", icon: <SettingsSourceIcon icon="import" /> },
+    { id: "archived" as const, label: formatMessage({ id: "settings.nav.archived-chats" }), description: formatMessage({ id: "settings.overview.archived-chats" }), keywords: tr("会话 消息 恢复 隐藏"), icon: <SettingsSourceIcon icon="archived" /> },
+    { id: "storage" as const,
       label: formatMessage({ id: "settings.nav.deviceStorage" }),
       description: formatMessage({ id: "settings.overview.device-storage" }),
       keywords: "disk storage cleanup device storage 设备存储 存储", icon: <SettingsSourceIcon icon="storage" /> },
-    { id: "plugins" as const, group: tr("集成"), label: tr("插件"), description: tr("管理插件、技能和 MCP"), keywords: tr("导入 Zip 验证 打包 Hook App MCP 技能 服务"), icon: <SettingsSourceIcon icon="plugins" /> },
-    { id: "fileTypeHandlers" as const, group: tr("集成"), label: formatMessage({ id: "settings.nav.viewers" }), description: tr("选择用于打开特定文件扩展名和 URL 来源的插件查看器。"), keywords: "viewers file type handlers extensions url origin plugin 查看器 文件类型 扩展名 插件 处理程序", icon: <SettingsSourceIcon icon="fileTypeHandlers" /> },
-    { id: "marketplace" as const, group: tr("集成"), label: tr("插件市场"), description: tr("管理插件市场"), keywords: "marketplace git source upgrade", icon: <SettingsSourceIcon icon="plugins" /> },
-    { id: "skills" as const, group: tr("集成"), label: tr("技能"), description: tr("查看任务工作流，并选择用于下一条消息。"), keywords: tr("SKILL.md 工作流 市场 安装"), icon: <SettingsSourceIcon icon="skills" /> },
-    { id: "connectors" as const, group: tr("集成"), label: formatMessage({ id: "settings.nav.mcp-settings" }), description: tr("安装和管理外部工具服务、连接与认证状态。"), keywords: tr("stdio HTTP 服务 工具 市场"), icon: <SettingsSourceIcon icon="mcp" /> },
-    { id: "computerUse" as const, group: tr("集成"), label: formatMessage({ id: "settings.nav.computer-use" }), description: tr("管理 MiniCode 如何使用你电脑上的其他应用程序"), keywords: "computer use apps approvals permissions 电脑 应用 授权", icon: <ComputerUseSourceIcon /> },
-    { id: "appshots" as const, group: tr("集成"), label: formatMessage({ id: "settings.nav.appshots" }), description: formatMessage({ id: "settings.overview.appshots" }), keywords: "appshot screenshot snapshot application 应用 截图 快照", icon: <AppshotsSourceIcon /> },
-    { id: "browser" as const, group: tr("集成"), label: tr("浏览器"), description: tr("管理内置浏览器页面、下载与站点权限。"), keywords: tr("控制台 网络 下载 数据 网站"), icon: <SettingsSourceIcon icon="browser" /> },
-    { id: "scheduler" as const, group: tr("集成"), label: tr("已安排"), description: tr("管理自动运行的任务与最近记录。"), keywords: tr("计划 Cron 时区 Worktree 自动"), icon: <CalendarCheck size={16} /> },
-    { id: "hooks" as const, group: tr("编码"), label: tr("钩子"), description: tr("通过配置和已启用的插件管理生命周期钩子。"), keywords: "hooks lifecycle command", icon: <SettingsSourceIcon icon="hooks" /> },
-    { id: "connections" as const, group: tr("编码"), label: tr("连接"), description: tr("连接到远程设备。"), keywords: tr("SSH WSL 远程 设备"), icon: <SettingsSourceIcon icon="connections" /> },
-    { id: "codeReview" as const, group: tr("编码"), label: formatMessage({ id: "settings.nav.codeReview" }), description: tr("选择 MiniCode 如何审查你的代码仓库中的变更"), keywords: "code review navigation lsp pyright clangd yaml definition references 代码审查 代码导航", icon: <SettingsSourceIcon icon="codeReview" /> },
-    { id: "workspaceGit" as const, group: tr("编码"), label: "Git", description: formatMessage({ id: "settings.overview.git-settings" }), keywords: tr("diff 状态 文件 提交"), icon: <SettingsSourceIcon icon="workspaceGit" /> },
-    { id: "features" as const, group: tr("编码"), label: tr("实验功能"), description: tr("启用或停用当前运行时支持的实验能力。"), keywords: tr("开关 运行时 SDK 预览"), icon: <SettingsSourceIcon icon="features" /> },
-    { id: "advanced" as const, group: tr("编码"), label: formatMessage({ id: "settings.nav.local-environments" }), description: tr("本地环境用于指导 MiniCode 如何为项目设置工作树。"), keywords: "environment setup cleanup actions worktree", icon: <SettingsSourceIcon icon="advanced" /> },
-    { id: "worktrees" as const, group: tr("编码"), label: formatMessage({ id: "settings.nav.worktrees.v2", defaultMessage: "Worktrees" }), description: formatMessage({ id: "settings.overview.worktrees" }), keywords: "worktree root upstream cleanup", icon: <SettingsSourceIcon icon="worktrees" /> },
+    { id: "plugins" as const, label: tr("插件"), description: tr("管理插件、技能和 MCP"), keywords: tr("导入 Zip 验证 打包 Hook App MCP 技能 服务"), icon: <SettingsSourceIcon icon="plugins" /> },
+    { id: "fileTypeHandlers" as const, label: formatMessage({ id: "settings.nav.viewers" }), description: tr("选择用于打开特定文件扩展名和 URL 来源的插件查看器。"), keywords: "viewers file type handlers extensions url origin plugin 查看器 文件类型 扩展名 插件 处理程序", icon: <SettingsSourceIcon icon="fileTypeHandlers" /> },
+    { id: "marketplace" as const, label: tr("插件市场"), description: tr("管理插件市场"), keywords: "marketplace git source upgrade", icon: <SettingsSourceIcon icon="plugins" /> },
+    { id: "skills" as const, label: tr("技能"), description: tr("查看任务工作流，并选择用于下一条消息。"), keywords: tr("SKILL.md 工作流 市场 安装"), icon: <SettingsSourceIcon icon="skills" /> },
+    { id: "connectors" as const, label: formatMessage({ id: "settings.nav.mcp-settings" }), description: tr("安装和管理外部工具服务、连接与认证状态。"), keywords: tr("stdio HTTP 服务 工具 市场"), icon: <SettingsSourceIcon icon="mcp" /> },
+    { id: "computerUse" as const, label: formatMessage({ id: "settings.nav.computer-use" }), description: tr("管理 MiniCode 如何使用你电脑上的其他应用程序"), keywords: "computer use apps approvals permissions 电脑 应用 授权", icon: <ComputerUseSourceIcon /> },
+    { id: "appshots" as const, label: formatMessage({ id: "settings.nav.appshots" }), description: formatMessage({ id: "settings.overview.appshots" }), keywords: "appshot screenshot snapshot application 应用 截图 快照", icon: <AppshotsSourceIcon /> },
+    { id: "browser" as const, label: tr("浏览器"), description: tr("管理内置浏览器页面、下载与站点权限。"), keywords: tr("控制台 网络 下载 数据 网站"), icon: <SettingsSourceIcon icon="browser" /> },
+    { id: "scheduler" as const, label: tr("已安排"), description: tr("管理自动运行的任务与最近记录。"), keywords: tr("计划 Cron 时区 Worktree 自动"), icon: <CalendarCheck size={16} /> },
+    { id: "hooks" as const, label: tr("钩子"), description: tr("通过配置和已启用的插件管理生命周期钩子。"), keywords: "hooks lifecycle command", icon: <SettingsSourceIcon icon="hooks" /> },
+    { id: "connections" as const, label: tr("连接"), description: tr("连接到远程设备。"), keywords: tr("SSH WSL 远程 设备"), icon: <SettingsSourceIcon icon="connections" /> },
+    { id: "codeReview" as const, label: formatMessage({ id: "settings.nav.codeReview" }), description: tr("选择 MiniCode 如何审查你的代码仓库中的变更"), keywords: "code review navigation lsp pyright clangd yaml definition references 代码审查 代码导航", icon: <SettingsSourceIcon icon="codeReview" /> },
+    { id: "workspaceGit" as const, label: "Git", description: formatMessage({ id: "settings.overview.git-settings" }), keywords: tr("diff 状态 文件 提交"), icon: <SettingsSourceIcon icon="workspaceGit" /> },
+    { id: "features" as const, label: tr("实验功能"), description: tr("启用或停用当前运行时支持的实验能力。"), keywords: tr("开关 运行时 SDK 预览"), icon: <SettingsSourceIcon icon="features" /> },
+    { id: "advanced" as const, label: formatMessage({ id: "settings.nav.local-environments" }), description: tr("本地环境用于指导 MiniCode 如何为项目设置工作树。"), keywords: "environment setup cleanup actions worktree", icon: <SettingsSourceIcon icon="advanced" /> },
+    { id: "worktrees" as const, label: formatMessage({ id: "settings.nav.worktrees.v2", defaultMessage: "Worktrees" }), description: formatMessage({ id: "settings.overview.worktrees" }), keywords: "worktree root upstream cleanup", icon: <SettingsSourceIcon icon="worktrees" /> },
   ], [tr, formatMessage]);
   useLayoutEffect(() => {
     if (!settingsOpen || !integrationOpen) return;
@@ -818,7 +809,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
   useLayoutEffect(() => {
     const button = activeTabButtonRef.current;
     if (!settingsOpen || !visibleSelection || !button) return;
-    if (window.matchMedia?.("(max-width: 760px)").matches) {
+    if (!isDesktop() && window.matchMedia?.("(max-width: 760px)").matches) {
       button.scrollIntoView?.({ behavior: reducedMotion ? "auto" : "smooth", block: "nearest", inline: "center" });
       return;
     }
@@ -1083,12 +1074,12 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
                 </span>
               </button>)}
             </div>}
-            {[tr("settings.nav.group.app"), tr("settings.nav.group.dataPrivacy"), tr("集成"), tr("编码")].map((group) => {
-              const groupTabs = visibleTabs.filter((tab) => tab.group === group);
+            {SETTINGS_NAV_GROUPS.map(({ key, heading, slugs }) => {
+              const groupTabs = visibleTabs.filter(tab => slugs.includes(tab.id));
               if (groupTabs.length === 0) return null;
               return (
-                <div className="settings-nav-group" key={group}>
-                  <div className="settings-nav-group-label">{group}</div>
+                <div className="settings-nav-group" key={key}>
+                  <h2 className="settings-nav-group-label">{formatMessage(heading)}</h2>
                   <div className="settings-nav-group-items">
                     {groupTabs.map((tab) => (
                       <button

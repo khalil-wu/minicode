@@ -224,6 +224,7 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
 
 .settings-nav-group-label {
   display: flex;
+  margin: 0;
   align-items: center;
   min-height: 30px;
   padding-inline: 8px 6px;
@@ -1451,13 +1452,13 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
 /* ── 响应式 ───────────────────────────────────────────────────────────── */
 
 @media (max-width: 760px) {
-  /* 侧栏收成顶部横向导航条。 */
-  .settings-workspace.settings-center {
+  /* 仅浏览器窄屏改为横向导航。Electron 全页设置始终保留左侧栏和顶部工具栏。 */
+  :where([data-minicode-window-type="web"]) .settings-workspace.settings-center {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
   }
 
-  .settings-workspace-sidebar {
+  :where([data-minicode-window-type="web"]) .settings-workspace-sidebar {
     grid-column: 1;
     grid-row: 1;
     width: 100%;
@@ -1466,7 +1467,7 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
     border-bottom: 1px solid var(--border-subtle);
   }
 
-  .settings-center-tabs {
+  :where([data-minicode-window-type="web"]) .settings-center-tabs {
     flex-direction: row;
     overflow-x: auto;
     overscroll-behavior-inline: contain;
@@ -1475,7 +1476,7 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
     touch-action: pan-x;
   }
 
-  .settings-center-tabs[data-search-active="true"] {
+  :where([data-minicode-window-type="web"]) .settings-center-tabs[data-search-active="true"] {
     flex-direction: column;
     align-items: stretch;
     overflow-x: hidden;
@@ -1486,21 +1487,21 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
     touch-action: pan-y;
   }
 
-  .settings-center-tabs[data-search-active="true"] .settings-search-results {
+  :where([data-minicode-window-type="web"]) .settings-center-tabs[data-search-active="true"] .settings-search-results {
     width: 100%;
     flex: 0 0 auto;
   }
 
-  .settings-nav-group,
-  .settings-nav-group-items {
+  :where([data-minicode-window-type="web"]) .settings-nav-group,
+  :where([data-minicode-window-type="web"]) .settings-nav-group-items {
     display: contents;
   }
 
-  .settings-nav-group-label {
+  :where([data-minicode-window-type="web"]) .settings-nav-group-label {
     display: none;
   }
 
-  .settings-center-tab:not(.settings-search-result) {
+  :where([data-minicode-window-type="web"]) .settings-center-tab:not(.settings-search-result) {
     width: auto;
     flex: 0 0 auto;
     justify-content: center;
@@ -1508,20 +1509,20 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
     scroll-snap-align: center;
   }
 
-  .settings-center .settings-center-tabs[data-search-active="true"] .settings-search-result-detailed {
+  :where([data-minicode-window-type="web"]) .settings-center .settings-center-tabs[data-search-active="true"] .settings-search-result-detailed {
     height: auto;
     min-height: 44px;
     padding: 4px 8px;
   }
 
-  .settings-panel-frame {
+  :where([data-minicode-window-type="web"]) .settings-panel-frame {
     grid-column: 1;
     grid-row: 2;
     border-radius: 0;
   }
-  .settings-panel-toolbar { display: none; }
+  :where([data-minicode-window-type="web"]) .settings-panel-toolbar { display: none; }
 
-  .settings-center-main {
+  :where([data-minicode-window-type="web"]) .settings-center-main {
     grid-column: 1;
     grid-row: 2;
     width: 100%;
@@ -1529,7 +1530,7 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
     border-top-left-radius: 0;
   }
 
-  .settings-center-content {
+  :where([data-minicode-window-type="web"]) .settings-center-content {
     width: 100%;
     padding: 20px;
   }
