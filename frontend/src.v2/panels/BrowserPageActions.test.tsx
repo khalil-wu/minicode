@@ -3,6 +3,7 @@ import { sidebarWidthHost } from "../../test/sidebar-width-host";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
+import { useAppStore } from "../stores";
 import { embeddedBrowserSettings } from "../../test/browser-settings";
 
 type MenuPageEvent = { id: string; conversationId: string; type: string; findDirection?: "next" | "previous"; zoomFactor?: number };
@@ -201,6 +202,27 @@ describe("observed Codex browser menu", () => {
     fireEvent.change(width, { target: { value: "100" } });
     view.rerender(<BrowserDeviceToolbar {...props} viewport={{ ...phone, width: 852, height: 393 }} dimensionsRevision={1} />);
     expect(width.value).toBe("852");
+  });
+
+  it("restarts rotation feedback on a repeated press and clears it when the animation ends", ({ onTestFinished }) => {
+    const { reducedMotion } = useAppStore.getState();
+    onTestFinished(() => useAppStore.setState({ reducedMotion }));
+    useAppStore.setState({ reducedMotion: false });
+    render(<BrowserDeviceToolbar conversationId="owner" tabId="native-page" viewport={DEFAULT_DEVICE_VIEWPORT} onChange={vi.fn()} />);
+    const rotate = screen.getByRole("button", { name: "旋转视口" });
+    const icon = () => rotate.querySelector("[data-animating]")!;
+    expect(icon().getAttribute("data-animating")).toBe("false");
+    fireEvent.click(rotate);
+    const first = icon();
+    expect(first.getAttribute("data-animating")).toBe("true");
+    fireEvent.click(rotate);
+    expect(icon()).not.toBe(first);
+    // React 18 uses the WebKit event in jsdom when AnimationEvent is absent.
+    fireEvent(icon(), new Event("AnimationEvent" in window ? "animationend" : "webkitAnimationEnd", { bubbles: true }));
+    expect(icon().getAttribute("data-animating")).toBe("false");
+    useAppStore.setState({ reducedMotion: true });
+    fireEvent.click(rotate);
+    expect(icon().getAttribute("data-animating")).toBe("false");
   });
 
   it("retains a matching rotated preset and returns changed dimensions to responsive with source limits", () => {
