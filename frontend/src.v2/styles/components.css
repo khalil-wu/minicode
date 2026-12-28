@@ -329,7 +329,7 @@
 }
 
 .app-route-loading[data-scope="settings"] {
-  inset: var(--header-height) var(--shell-page-inset-end) var(--shell-page-inset-bottom) var(--desktop-rail-width);
+  inset: var(--header-height) var(--shell-page-inset-end) var(--shell-page-inset-bottom) 0;
   border: 0;
   border-radius: var(--shell-page-radius);
   box-shadow: var(--shell-page-shadow);

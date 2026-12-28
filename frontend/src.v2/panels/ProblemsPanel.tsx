@@ -1,6 +1,6 @@
 import { useI18n } from "../i18n";
 import { ChevronDown, ChevronRight, CircleAlert, CircleX, Info, Lightbulb, RefreshCw } from "../lib/icons";
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { SelectMenu } from '../components/SelectMenu'
 import type { ProblemQuickFix, WorkspaceProblem, WorkspaceProblemsState } from './workspaceProblems'
 import './ProblemsPanel.css'
@@ -28,6 +28,15 @@ export const ProblemsPanel = ({ state, onRefresh, onNavigate, onQuickFixes, onAp
   const [busyProblem, setBusyProblem] = useState('')
   const [result, setResult] = useState('')
   const [error, setError] = useState('')
+  const mountedRef = useRef(true)
+  const requestSeqRef = useRef(0)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      requestSeqRef.current += 1
+    }
+  }, [])
   const filtered = state.items.filter((problem) => problem.path.toLocaleLowerCase().includes(file.trim().toLocaleLowerCase())
     && (severity === 'all' || problem.severity === severity) && (source === 'all' || problem.source === source))
   const groups = new Map<string, WorkspaceProblem[]>()
@@ -35,21 +44,34 @@ export const ProblemsPanel = ({ state, onRefresh, onNavigate, onQuickFixes, onAp
   const errors = state.items.filter((problem) => problem.severity === 'error').length
   const warnings = state.items.filter((problem) => problem.severity === 'warning').length
   const readFixes = async (problem: WorkspaceProblem) => {
+    const seq = ++requestSeqRef.current
     setBusyProblem(problem.id); setError(''); setResult(''); setFixes(null)
     try {
       const items = await onQuickFixes(problem)
+      if (!mountedRef.current || requestSeqRef.current !== seq) return
       setFixes({ problemId: problem.id, items })
-    } catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)) }
-    finally { setBusyProblem('') }
+    } catch (failure) {
+      if (!mountedRef.current || requestSeqRef.current !== seq) return
+      setError(failure instanceof Error ? failure.message : String(failure))
+    } finally {
+      if (mountedRef.current && requestSeqRef.current === seq) setBusyProblem('')
+    }
   }
   const apply = async (fix: ProblemQuickFix) => {
-    setBusyProblem(fixes!.problemId); setError(''); setResult('')
+    if (!fixes) return
+    const seq = ++requestSeqRef.current
+    setBusyProblem(fixes.problemId); setError(''); setResult('')
     try {
       await onApplyFix(fix)
+      if (!mountedRef.current || requestSeqRef.current !== seq) return
       setResult(tr("已修改 {v0}；请检查编辑器中的更改并保存。", { v0: fix.changes.map((change) => change.path).join('、') }))
       setFixes(null)
-    } catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)) }
-    finally { setBusyProblem('') }
+    } catch (failure) {
+      if (!mountedRef.current || requestSeqRef.current !== seq) return
+      setError(failure instanceof Error ? failure.message : String(failure))
+    } finally {
+      if (mountedRef.current && requestSeqRef.current === seq) setBusyProblem('')
+    }
   }
   return <section className="mc-problems-panel" aria-label={tr("代码问题")}>
     <div className="mc-problems-toolbar">

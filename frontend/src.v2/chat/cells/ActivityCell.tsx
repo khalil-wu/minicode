@@ -303,7 +303,7 @@ const GenericActivityCell = memo(function GenericActivityCell({
   const sessionId = isConnected ? getWebSocket()?.sessionId?.trim() || "" : "";
   const imageViewEntries = useMemo<ImageViewGalleryEntry[]>(() => {
     if (!isImageView || records.some(record => recordPresentationStatus(record) !== "success")) return [];
-    const entries: ImageViewGalleryEntry[] = [];
+    const candidates: Array<{ branch: "artifact" | "inline" | "workspace"; baseId: string; entry: Omit<ImageViewGalleryEntry, "id"> }> = [];
     const defaultAlt = locale === "en-US" ? "Inspected image" : "已检查的图像";
     const owner = workspaceRequestOwner();
     for (const record of records) {
@@ -319,29 +319,35 @@ const GenericActivityCell = memo(function GenericActivityCell({
           originalUrl: inlineUrl,
           isConnected,
         });
-        entries.push({
-          id: `${record.id}:${record.artifactId}`,
-          artifactId: record.artifactId,
-          src: url,
-          alt: targets[0] ? fileLabel(targets[0]) : defaultAlt,
-          title: targets[0] || record.displaySummary || defaultAlt,
-          mediaType,
-          source: "artifact",
-          localPath: absoluteImagePath(targets[0]),
-          originalUrl: isHttpUrl(targets[0]) ? targets[0] : undefined,
+        candidates.push({
+          branch: "artifact",
+          baseId: `${record.id}:${record.artifactId}`,
+          entry: {
+            artifactId: record.artifactId,
+            src: url,
+            alt: targets[0] ? fileLabel(targets[0]) : defaultAlt,
+            title: targets[0] || record.displaySummary || defaultAlt,
+            mediaType,
+            source: "artifact",
+            localPath: absoluteImagePath(targets[0]),
+            originalUrl: isHttpUrl(targets[0]) ? targets[0] : undefined,
+          },
         });
         continue;
       }
       if (inlineUrl) {
-        entries.push({
-          id: record.id,
-          src: inlineUrl,
-          alt: targets[0] ? fileLabel(targets[0]) : defaultAlt,
-          title: targets[0] || record.displaySummary || defaultAlt,
-          mediaType,
-          source: "local",
-          localPath: absoluteImagePath(targets[0]),
-          originalUrl: isHttpUrl(targets[0]) ? targets[0] : undefined,
+        candidates.push({
+          branch: "inline",
+          baseId: record.id,
+          entry: {
+            src: inlineUrl,
+            alt: targets[0] ? fileLabel(targets[0]) : defaultAlt,
+            title: targets[0] || record.displaySummary || defaultAlt,
+            mediaType,
+            source: "local",
+            localPath: absoluteImagePath(targets[0]),
+            originalUrl: isHttpUrl(targets[0]) ? targets[0] : undefined,
+          },
         });
         continue;
       }
@@ -354,18 +360,38 @@ const GenericActivityCell = memo(function GenericActivityCell({
           undefined,
           owner ? { ...owner, conversation_id: ownerConversationId || owner.conversation_id } : undefined,
         );
-        entries.push({
-          id: `${record.id}:${i}:${targetPath}`,
-          src: rawUrl,
-          alt: fileLabel(targetPath) || defaultAlt,
-          title: targetPath,
-          mediaType,
-          source: "workspace",
-          localPath: absoluteImagePath(targetPath),
+        candidates.push({
+          branch: "workspace",
+          baseId: `${record.id}:${i}:${targetPath}`,
+          entry: {
+            src: rawUrl,
+            alt: fileLabel(targetPath) || defaultAlt,
+            title: targetPath,
+            mediaType,
+            source: "workspace",
+            localPath: absoluteImagePath(targetPath),
+          },
         });
       }
     }
-    return entries;
+    const reservedIds = new Set(candidates.map((candidate) => candidate.baseId));
+    const seenIds = new Set<string>();
+    return candidates.map(({ branch, baseId, entry }) => {
+      let id = baseId;
+      if (seenIds.has(id)) {
+        // Keep uncollided IDs (and the first occurrence in a collision) intact so
+        // data-image-view-occurrence stays unchanged while cross-branch collisions
+        // receive a unique branch-qualified ID that cannot shadow any raw base ID.
+        id = `${baseId}#${branch}`;
+        let suffix = 2;
+        while (seenIds.has(id) || reservedIds.has(id)) {
+          id = `${baseId}#${branch}:${suffix}`;
+          suffix += 1;
+        }
+      }
+      seenIds.add(id);
+      return { id, ...entry };
+    });
   }, [isImageView, isConnected, locale, ownerConversationId, records, sessionId, workingDirectory]);
 
   const hasImageViewGallery = isImageView && imageViewEntries.length > 0;

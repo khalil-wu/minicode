@@ -24,6 +24,17 @@ from urllib.parse import urlsplit
 
 from backend.async_cleanup import to_thread_cancel_safe
 from backend import config as _backend_config
+from backend.network.credential_broker import (
+    AWS_CA_BUNDLE_ENV_KEY,
+    BROKERED_CREDENTIALS_ENV_KEY,
+    CUSTOM_CA_ENV_KEYS,
+    PROXY_ACTIVE_ENV_KEY,
+    PROXY_ATTRIBUTION_TOKEN_ENV_KEY,
+    PROXY_ENV_KEYS,
+    is_managed_proxy_env_var,
+    marked_credential_dummy_env_keys,
+    strip_managed_proxy_env,
+)
 from backend.secret_redaction import redact_json_secrets, redact_secrets
 from backend.sqlite_recovery import quick_check_sqlite_readonly, recent_sqlite_recoveries
 
@@ -51,16 +62,19 @@ DOCTOR_REPORT_ATTACHMENT_FILENAME = "codex-doctor-report.json"
 DOCTOR_FEEDBACK_REPORT_TIMEOUT = 35.0
 MAX_DOCTOR_TAG_VALUE_LEN = 256
 
-_PROXY_ENV_KEYS = (
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "ALL_PROXY",
-    "NO_PROXY",
-    "http_proxy",
-    "https_proxy",
-    "all_proxy",
-    "no_proxy",
+# Align with codex-rs/network-proxy/src/proxy.rs:639-680 (superset of
+# codex-rs/cli/src/doctor.rs:119-127 PROXY_ENV_VARS).
+_PROXY_ENV_KEYS: tuple[str, ...] = PROXY_ENV_KEYS
+_LEGACY_PROXY_ACTIVE_ENV_KEYS: tuple[str, ...] = (
+    "CODEX_PROXY_ACTIVE",
+    "MINICODE_PROXY_ACTIVE",
 )
+_SENSITIVE_PROXY_MARKER_KEYS: frozenset[str] = frozenset({
+    BROKERED_CREDENTIALS_ENV_KEY,
+    PROXY_ATTRIBUTION_TOKEN_ENV_KEY,
+})
+# Align with codex-rs/network-proxy/src/certs.rs:274-286 plus aws_sigv4.rs:236.
+_CA_BUNDLE_ENV_KEYS: tuple[str, ...] = (*CUSTOM_CA_ENV_KEYS, AWS_CA_BUNDLE_ENV_KEY)
 
 
 @dataclass(frozen=True)
@@ -198,22 +212,52 @@ def _check_sandbox(workspace_root: Path | None) -> dict[str, Any]:
 
 def _check_network_proxy() -> dict[str, Any]:
     configured: dict[str, str] = {}
+    env_snapshot = dict(os.environ)
     for key in _PROXY_ENV_KEYS:
-        val = os.environ.get(key)
+        val = env_snapshot.get(key)
         if val is not None and val.strip():
-            configured[key] = _redact_proxy_url(val)
+            configured[key] = (
+                "[REDACTED]"
+                if key in _SENSITIVE_PROXY_MARKER_KEYS
+                else _redact_proxy_url(val)
+            )
+    managed_active = bool(
+        env_snapshot.get(PROXY_ACTIVE_ENV_KEY, "").strip()
+        or any(env_snapshot.get(k, "").strip() for k in _LEGACY_PROXY_ACTIVE_ENV_KEYS)
+    )
+    brokered_dummy_keys = sorted(marked_credential_dummy_env_keys(env_snapshot))
+    unmanaged_env = dict(env_snapshot)
+    strip_managed_proxy_env(unmanaged_env)
+    managed_env_var_count = len(env_snapshot) - len(unmanaged_env)
     ca_vars = {
         key: os.path.isfile(val)
-        for key in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS")
-        if (val := (os.environ.get(key) or "").strip())
+        for key in _CA_BUNDLE_ENV_KEYS
+        if (val := (env_snapshot.get(key) or "").strip())
     }
+    ssl_cert_dir = (env_snapshot.get("SSL_CERT_DIR") or "").strip()
+    if ssl_cert_dir:
+        ca_vars["SSL_CERT_DIR"] = os.path.isdir(ssl_cert_dir)
+    managed_ca_keys = sorted(
+        key
+        for key in _CA_BUNDLE_ENV_KEYS
+        if (val := (env_snapshot.get(key) or "").strip())
+        and is_managed_proxy_env_var(key, val)
+    )
     missing_ca = [key for key, exists in ca_vars.items() if not exists]
+    details: dict[str, Any] = {"proxyEnv": configured, "caBundles": ca_vars}
+    if managed_active or brokered_dummy_keys or managed_ca_keys or managed_env_var_count:
+        details["managedProxyActive"] = managed_active
+        details["managedProxyVarCount"] = managed_env_var_count
+    if brokered_dummy_keys:
+        details["brokeredDummyEnvKeys"] = brokered_dummy_keys
+    if managed_ca_keys:
+        details["managedCaEnvKeys"] = managed_ca_keys
     if missing_ca:
         return {
             "id": "network_proxy",
             "status": "warning",
             "summary": f"Custom CA bundle path missing for: {', '.join(missing_ca)}",
-            "details": {"proxyEnv": configured, "caBundles": ca_vars},
+            "details": details,
         }
     return {
         "id": "network_proxy",
@@ -223,7 +267,7 @@ def _check_network_proxy() -> dict[str, Any]:
             if configured
             else "Direct network configuration (no proxy env vars)"
         ),
-        "details": {"proxyEnv": configured, "caBundles": ca_vars},
+        "details": details,
     }
 
 

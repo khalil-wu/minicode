@@ -275,7 +275,19 @@
 /* xupO uses the compact width when editing an existing host. */
 .remote-connection-color-menu,
 .mc-dialog-panel.remote-connection-discovery,
-.mc-dialog-panel.remote-connection-editor { --connection-tertiary: rgb(from var(--codex-base-ink) r g b / .498); --connection-outline: rgb(from var(--codex-base-ink) r g b / .157); }
+.mc-dialog-panel.remote-connection-editor {
+  /* webview.asar v26.1218.51550: 953835.37b8cf3858.js@30293 emits --app-color-border globally and
+   * a22ebfba2edf.css@228195,@233923 alias --color-border; light-dark() tracks nearest color-scheme
+   * across nested light/dark containers without ancestor-selector leakage. */
+  --connection-tertiary: light-dark(
+    rgb(from var(--codex-base-ink) r g b / .494),
+    rgb(from var(--codex-base-ink) r g b / .498)
+  );
+  --connection-outline: light-dark(
+    rgb(from var(--codex-base-ink) r g b / .118),
+    rgb(from var(--codex-base-ink) r g b / .157)
+  );
+}
 .mc-dialog-panel.remote-connection-editor {
   position: fixed;
   top: 50%;
@@ -288,16 +300,6 @@
   font-size: var(--text-base);
   line-height: var(--leading-normal);
   font-weight: var(--fw-regular);
-}
-/* webview.asar v26.1218.51550: 953835.37b8cf3858.js@30293 emits --app-color-border globally and
- * a22ebfba2edf.css@228195,@233923 alias --color-border; no remote-connection-local dark override exists upstream.
- * Inheriting from tokens.css (:root / [data-theme="dark"]) lets custom contrast themes propagate
- * while nested light -> dark containers still receive dark border alpha. */
-[data-theme="light"] .remote-connection-color-menu,
-[data-theme="light"] .remote-connection-discovery,
-[data-theme="light"] .remote-connection-editor {
-  --connection-tertiary: rgb(from var(--codex-base-ink) r g b / .494);
-  --connection-outline: rgb(from var(--codex-base-ink) r g b / .118);
 }
 .mc-dialog-panel.remote-connection-editor[data-mode="edit"] { width: min(420px, 92vw); }
 /* R9U2 measures the form before applying the outer panel height. */
@@ -327,7 +329,7 @@
   line-height: 1.42857;
   color: var(--color-text-danger);
 }
-[data-theme="dark"] .remote-connection-validation > div { color: var(--text-primary); }
+.remote-connection-validation > div { color: light-dark(inherit, var(--text-primary)); }
 .remote-connection-editor-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 .remote-connection-editor label { gap: 4px; }
 .remote-connection-editor label > span,

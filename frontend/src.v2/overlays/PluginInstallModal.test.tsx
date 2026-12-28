@@ -641,4 +641,73 @@ describe("PluginInstallModal", () => {
     expect(tokensCss).toMatch(/:root\s*\{[^}]*--codex-background-secondary-ghost-hover:\s*var\(--codex-background-secondary-soft-alpha\);/s);
     expect(tokensCss).toMatch(/\[data-theme="light"\]\s*\{[^}]*--codex-background-secondary-ghost-hover:\s*var\(--codex-background-secondary-soft-alpha\);/s);
   });
+
+  it("passes through preview icon assets across themes and scopes connect outline button bordered-feedback to :active in Electron", () => {
+    const prevTheme = useAppStore.getState().resolvedTheme;
+    useAppStore.setState({ resolvedTheme: "dark" });
+    try {
+      const { rerender } = render(
+        <PluginInstallModal
+          mode="install"
+          plugin={{
+            ...catalogPlugin,
+            iconAsset: "assets/acme-light.png",
+            iconDarkAsset: "assets/acme-dark.png",
+          }}
+          source={source}
+          workspaceRoot="/workspace/demo"
+          installing={false}
+          onConfirmInstall={vi.fn().mockResolvedValue(null)}
+          onOpenConnectors={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+      const darkImg = screen.getByTestId("plugin-install-modal").querySelector(".plugin-install-preview-icon img.plugin-catalog-asset") as HTMLImageElement | null;
+      expect(darkImg?.getAttribute("src")).toContain("assets/acme-dark.png");
+
+      act(() => { useAppStore.setState({ resolvedTheme: "light" }); });
+      rerender(
+        <PluginInstallModal
+          mode="install"
+          plugin={{
+            ...catalogPlugin,
+            iconAsset: "assets/acme-light.png",
+            iconDarkAsset: "assets/acme-dark.png",
+          }}
+          source={source}
+          workspaceRoot="/workspace/demo"
+          installing={false}
+          onConfirmInstall={vi.fn().mockResolvedValue(null)}
+          onOpenConnectors={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+      const lightImg = screen.getByTestId("plugin-install-modal").querySelector(".plugin-install-preview-icon img.plugin-catalog-asset") as HTMLImageElement | null;
+      expect(lightImg?.getAttribute("src")).toContain("assets/acme-light.png");
+
+      rerender(
+        <PluginInstallModal
+          mode="install"
+          plugin={{
+            ...catalogPlugin,
+            iconUrl: "https://example.test/acme.png",
+          }}
+          source={source}
+          workspaceRoot="/workspace/demo"
+          installing={false}
+          onConfirmInstall={vi.fn().mockResolvedValue(null)}
+          onOpenConnectors={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+      expect(screen.getByTestId("plugin-install-modal").querySelector(".plugin-install-preview-icon .brand-icon")).not.toBeNull();
+    } finally {
+      useAppStore.setState({ resolvedTheme: prevTheme });
+    }
+
+    const css = readFileSync(resolve(__dirname, "./PluginsTab.css"), "utf8");
+    expect(css).toContain(':root[data-minicode-window-type="electron"] .plugin-marketplace-dialog.plugin-install-dialog.plugin-install-dialog-connect footer .settings-action-button:hover:not(:active):not(:disabled)');
+    expect(css).toContain(':root:not([data-minicode-window-type="electron"]) .plugin-marketplace-dialog.plugin-install-dialog.plugin-install-dialog-connect footer .settings-action-button:hover:not(:disabled)');
+    expect(css).toContain('.plugin-marketplace-dialog.plugin-install-dialog.plugin-install-dialog-connect footer .settings-action-button:active:not(:disabled)');
+  });
 });

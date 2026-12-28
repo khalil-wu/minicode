@@ -86,7 +86,7 @@ export const SkillsMarketplace = () => {
   const selectTab = (next: "plugins" | "skills") => useAppStore.setState({ skillsMarketplaceTab: next });
   return <main ref={pageRef} className="skills-workspace" data-sidebar-visible={leftSidebarVisible} aria-label={t("插件与技能")} tabIndex={-1} hidden={!open}
     onKeyDown={(event) => {
-      if (event.key !== "Escape" || event.nativeEvent.isComposing || event.keyCode === 229) return;
+      if (event.defaultPrevented || event.key !== "Escape" || event.nativeEvent.isComposing || event.keyCode === 229) return;
       event.preventDefault(); event.stopPropagation(); close();
     }}>
     <header className="skills-workspace-toolbar" hidden={leftSidebarVisible}>

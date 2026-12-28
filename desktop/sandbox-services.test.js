@@ -3008,11 +3008,16 @@ test("3-way IPv4/IPv6 parity matrix aligns sandbox-services, widget-runtime, and
     const dedupSrc = fs.readFileSync(path.join(__dirname, dedupFile), "utf8");
     assert.equal(dedupSrc.includes("parseIpv4Host"), false, `${dedupFile} must not define/reference local parseIpv4Host`);
     assert.equal(/^(?:const\s+parseIpv6Hextets\s*=|function\s+parseIpv6Hextets\s*\()/m.test(dedupSrc), false, `${dedupFile} must import parseIpv6Hextets from managed-network-policy`);
-    assert.equal(dedupSrc.includes("parseStrictIpv4Octets"), true, `${dedupFile} must use shared parseStrictIpv4Octets`);
+    assert.equal(/^(?:const\s+(?:isAlwaysBlockedNonLoopbackHost|isAlwaysBlockedHost|isPrivateNetworkHost|extractIpv4FromMappedIpv6)\s*=|function\s+(?:isAlwaysBlockedNonLoopbackHost|isAlwaysBlockedHost|isPrivateNetworkHost|extractIpv4FromMappedIpv6)\s*\()/m.test(dedupSrc), false, `${dedupFile} must use shared private/always-blocked host helpers from managed-network-policy`);
+    assert.equal(dedupSrc.includes("isLocalOrUnspecifiedLoopbackHost"), true, `${dedupFile} must reuse isLocalOrUnspecifiedLoopbackHost`);
+    assert.equal(dedupSrc.includes("isAlwaysBlockedNonLoopbackHost"), true, `${dedupFile} must reuse isAlwaysBlockedNonLoopbackHost`);
+    assert.equal(dedupSrc.includes("isPrivateNetworkHost"), true, `${dedupFile} must reuse isPrivateNetworkHost`);
     assert.equal(dedupSrc.includes("normalizeHostnameForPolicy"), true, `${dedupFile} must reuse normalizeHostnameForPolicy`);
     assert.equal(/^(?:const\s+normalize(?:Hostname|NetworkHost)\s*=|function\s+normalize(?:Hostname|NetworkHost)\s*\()/m.test(dedupSrc), false, `${dedupFile} must not define local normalizeHostname/normalizeNetworkHost`);
     assert.equal(dedupSrc.includes('require("./managed-network-policy")'), true, `${dedupFile} must import managed-network-policy`);
   }
+  const sharedPolicySrc = fs.readFileSync(path.join(__dirname, "managed-network-policy.js"), "utf8");
+  assert.equal(sharedPolicySrc.includes("parseStrictIpv4Octets"), true, "managed-network-policy.js must use shared parseStrictIpv4Octets");
   // Batch 34: intentional isLoopbackHost policy divergence (block/approval vs deny-rule exemption)
   for (const blockOnlyHost of [
     "0.0.0.0",
@@ -3039,10 +3044,11 @@ test("3-way IPv4/IPv6 parity matrix aligns sandbox-services, widget-runtime, and
   const widgetRuntimeSrc = fs.readFileSync(path.join(__dirname, "visualization-sandbox/widget-runtime.js"), "utf8");
   assert.equal(/\brequire\s*\(/.test(widgetRuntimeSrc), false, "widget-runtime.js must remain strictly zero-require");
   const extractors = [
-    ["sandbox-services.js", extractFnFromFile("sandbox-services.js", true, { useSharedParsers: true })],
+    ["managed-network-policy.js", extractFnFromFile("managed-network-policy.js", false, { useSharedParsers: true })],
     ["widget-runtime.js", extractFnFromFile("visualization-sandbox/widget-runtime.js", false)],
-    ["embedded-browser-manager.js", extractFnFromFile("embedded-browser-manager.js", false, { useSharedParsers: true })],
   ];
+  assert.equal(sandboxIsLoopbackHost, sharedNetworkPolicy.isLocalOrUnspecifiedLoopbackHost);
+  assert.equal(browser.isLoopbackHost, sharedNetworkPolicy.isLocalOrUnspecifiedLoopbackHost);
   // Strict IPv4/IPv6 parser parity between managed-network-policy.js and zero-require widget-runtime.js
   const widgetParsersCtx = { result: null };
   vm.runInNewContext(

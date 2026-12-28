@@ -590,12 +590,13 @@ describe("WorkbenchShell narrow navigation", () => {
     expect(useAppStore.getState().editorTabs[0].content).toBe("unsaved");
   });
 
-  it("opens Settings through the persistent global rail profile while retaining the workspace", () => {
+  it("opens Settings through the unified sidebar footer profile while retaining the workspace", () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1600 });
     useAppStore.setState({ appMode: "cowork" });
     render(<><WorkbenchShell /><SettingsCenter /></>);
-    expect(screen.getAllByRole("navigation", { name: "应用导航" })).toHaveLength(1);
-    expect(screen.getByRole("button", { name: "打开个人资料菜单", exact: true })).toBeTruthy();
+    expect(document.querySelector(".mc-navigation-rail")).toBeNull();
+    expect(screen.queryByRole("navigation", { name: "应用导航" })).toBeNull();
+    expect(screen.getByRole("button", { name: "打开个人资料菜单", exact: true }).closest(".mc-sidebar-footer")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Git 与工作树" })).toBeNull();
     const workspace = screen.getByText("Chat");
     const sidebar = leftSidebar()!;
@@ -608,7 +609,9 @@ describe("WorkbenchShell narrow navigation", () => {
     expect(screen.getByText("Chat")).toBe(workspace);
     expect(leftSidebar()!).toBe(sidebar);
     expect(screen.queryByRole("textbox", { name: "主对话输入" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "首页" }));
+    const settingsWorkspace = document.querySelector<HTMLElement>(".settings-workspace")!;
+    expect(settingsWorkspace.getAttribute("data-settings-layout")).toBe("classic");
+    fireEvent.click(screen.getByRole("link", { name: "返回应用" }));
     expect(screen.getByRole("textbox", { name: "主对话输入" })).toBe(input);
     expect(input.value).toBe("Unsent settings round-trip draft");
     expect(leftSidebar()).toBe(sidebar);
@@ -626,25 +629,21 @@ describe("WorkbenchShell narrow navigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "打开左侧栏" }));
     expect(leftSidebar()!).toBe(sidebar);
     expect(useAppStore.getState().leftSidebarWidth).toBe(336);
-    expect(sidebar.style.width).toBe("calc(336px - var(--desktop-rail-width))");
+    expect(sidebar.style.width).toBe("336px");
   });
 
-  it.each([390, 1600])("opens only the closed sidebar from empty rail space at %s px", width => {
-    Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
-    useAppStore.setState({ appMode: "cowork", leftSidebarWidth: 0, leftSidebarExpandedWidth: 336.25 });
+  it("never renders the retired global navigation rail", () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1600 });
+    useAppStore.setState({ appMode: "cowork" });
     render(<WorkbenchShell />);
-    const rail = screen.getByRole("navigation", { name: "应用导航" });
-    const input = screen.getByRole("textbox", { name: "主对话输入" }) as HTMLTextAreaElement;
-    fireEvent.change(input, { target: { value: "Unsent rail expansion draft" } });
-    fireEvent.doubleClick(within(rail).getByRole("button", { name: "首页" }));
-    expect(screen.getByRole("button", { name: "打开左侧栏" })).toBeTruthy();
-    fireEvent.doubleClick(rail);
-    expect(screen.getByRole("button", { name: "收起左侧栏" })).toBeTruthy();
-    expect(width < 1024 ? useAppStore.getState().compactPanel : useAppStore.getState().leftSidebarWidth).toBe(width < 1024 ? "left" : 336.25);
-    fireEvent.doubleClick(rail);
-    expect(screen.getByRole("button", { name: "收起左侧栏" })).toBeTruthy();
-    expect(screen.getByRole("textbox", { name: "主对话输入" })).toBe(input);
-    expect(input.value).toBe("Unsent rail expansion draft");
+    expect(document.querySelector(".mc-navigation-rail")).toBeNull();
+    expect(screen.queryByRole("navigation", { name: "应用导航" })).toBeNull();
+    const nav = screen.getByRole("navigation", { name: "工作区导航" });
+    expect(within(nav).getByRole("button", { name: "新聊天" })).toBeTruthy();
+    expect(within(nav).getByRole("button", { name: "定时任务" })).toBeTruthy();
+    expect(within(nav).getByRole("button", { name: "插件" })).toBeTruthy();
+    expect(within(nav).getByRole("button", { name: "项目" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "打开个人资料菜单" }).closest(".mc-sidebar-footer")).toBeTruthy();
   });
 
   it("closes a narrow drawer after its content completes navigation", () => {
@@ -743,14 +742,15 @@ describe("WorkbenchShell narrow navigation", () => {
     expect(screen.queryByRole("textbox", { name: "主对话输入" })).toBeNull();
     expect(input.isConnected).toBe(true);
     expect(sidebar.isConnected).toBe(true);
-    expect(sidebar.closest("[hidden]")).toBeTruthy();
+    expect(sidebar.closest("[hidden]")).toBeNull();
+    expect(screen.getByText("Projects page").closest(".workbench-stage")).toBeTruthy();
     expect(screen.getByTestId("right-sidebar").dataset.visible).toBe("false");
     act(() => useAppStore.setState({ projectsOpen: false }));
     expect(screen.getByRole("textbox", { name: "主对话输入" })).toBe(input);
     expect(input.value).toBe("preserved project-switch draft");
   });
 
-  it("opens Scheduled beside the rail while keeping the hidden workspace and task draft mounted", async () => {
+  it("opens Scheduled beside the unified sidebar while keeping the hidden workspace and task draft mounted", async () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
     useAppStore.setState({ appMode: "cowork" });
     render(<WorkbenchShell />);
@@ -760,18 +760,20 @@ describe("WorkbenchShell narrow navigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "定时任务", exact: true }));
     expect(await screen.findByText("Scheduled page")).toBeTruthy();
     expect(screen.queryByRole("textbox", { name: "主对话输入" })).toBeNull();
-    expect(input.isConnected).toBe(true); expect(sidebar.isConnected).toBe(true); expect(sidebar.closest("[hidden]")).toBeTruthy();
+    expect(input.isConnected).toBe(true);
+    expect(sidebar.isConnected).toBe(true);
+    expect(sidebar.closest("[hidden]")).toBeNull();
+    expect(sidebar.closest(".workbench-mode-body")).toBeTruthy();
+    expect(screen.getByText("Scheduled page").closest(".workbench-stage")).toBeTruthy();
     expect(screen.getByTestId("right-sidebar").dataset.visible).toBe("false");
     expect(useAppStore.getState().settingsOpen).toBe(false);
     const scheduledInput = screen.getByRole("textbox", { name: "Scheduled task draft" }) as HTMLTextAreaElement;
     fireEvent.change(scheduledInput, { target: { value: "unsubmitted Scheduled task" } });
     fireEvent.click(screen.getByRole("button", { name: "收起左侧栏" }));
-    expect(getAutomationsPageState().sidebarOpen).toBe(false);
-    fireEvent.doubleClick(screen.getByRole("navigation", { name: "应用导航" }));
-    expect(getAutomationsPageState().sidebarOpen).toBe(true);
-    fireEvent.doubleClick(screen.getByRole("navigation", { name: "应用导航" }));
-    expect(getAutomationsPageState().sidebarOpen).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "首页", exact: true }));
+    expect(useAppStore.getState().leftSidebarWidth).toBe(0);
+    fireEvent.click(screen.getByRole("button", { name: "打开左侧栏" }));
+    expect(useAppStore.getState().leftSidebarWidth).toBeGreaterThan(0);
+    fireEvent.click(within(screen.getByRole("navigation", { name: "工作区导航" })).getByRole("button", { name: "新聊天", exact: true }));
     expect(screen.getByRole("textbox", { name: "主对话输入" })).toBe(input); expect(input.value).toBe("preserved Scheduled navigation draft");
     expect(scheduledInput.isConnected).toBe(true); expect(scheduledInput.closest("[hidden]")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "定时任务", exact: true }));
@@ -814,7 +816,8 @@ describe("WorkbenchShell narrow navigation", () => {
     act(() => useAppStore.setState({ leftSidebarWidth: 0 }));
     expect(workspace().getAttribute("data-app-shell-compact-page-gutter")).toBeNull();
     act(() => useAppStore.setState({ leftSidebarWidth: 320, projectsOpen: true }));
-    expect(workspace().getAttribute("data-app-shell-compact-page-gutter")).toBeNull();
+    expect(workspace().getAttribute("data-app-shell-compact-page-gutter")).toBe("true");
+    expect(leftSidebar()!.closest("[hidden]")).toBeNull();
     act(() => useAppStore.setState({ projectsOpen: false }));
     expect(workspace().getAttribute("data-app-shell-compact-page-gutter")).toBe("true");
   });
@@ -824,7 +827,7 @@ describe("WorkbenchShell narrow navigation", () => {
     useAppStore.setState({ appMode: "cowork", leftSidebarWidth: 412, leftSidebarExpandedWidth: 412,
       codeModeAutoCollapsedLeftSidebar: false, editorExplorerOpen: true, draft: "Keep code sidebar draft" });
     render(<WorkbenchShell />);
-    expect(leftSidebar()!.style.width).toBe("calc(412px - var(--desktop-rail-width))");
+    expect(leftSidebar()!.style.width).toBe("412px");
     chooseMode("代码");
     expect(useAppStore.getState()).toMatchObject({ appMode: "code", leftSidebarWidth: 0, leftSidebarExpandedWidth: 412,
       codeModeAutoCollapsedLeftSidebar: true, editorExplorerOpen: true, draft: "Keep code sidebar draft" });
@@ -833,7 +836,7 @@ describe("WorkbenchShell narrow navigation", () => {
     expect(screen.queryByRole("button", { name: "收起左侧栏" })).toBeNull();
     chooseMode("协作");
     expect(useAppStore.getState().leftSidebarWidth).toBe(412);
-    expect(leftSidebar()!.style.width).toBe("calc(412px - var(--desktop-rail-width))");
+    expect(leftSidebar()!.style.width).toBe("412px");
     chooseMode("代码");
     expect(useAppStore.getState().leftSidebarWidth).toBe(0);
     chooseMode("协作");

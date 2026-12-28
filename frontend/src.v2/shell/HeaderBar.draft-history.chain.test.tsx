@@ -13,7 +13,8 @@ import { sendClientCommand, sendClientCommandAwaitResult } from "../protocol/ws-
 import type { ServerEvent } from "../protocol/events";
 import { ComposerTextarea } from "../composer/ComposerTextarea";
 import { richComposerSchema as schema, richDocumentState } from "../composer/rich-composer-document";
-import { NavigationRail } from "./NavigationRail";
+import { SidebarLeft } from "./SidebarLeft";
+import { visitNavigationRoot } from "../lib/page-navigation";
 import { closeAutomations } from "../lib/automations-navigation";
 import { publishWorkbenchEditorStatus } from "./workbenchStatusStore";
 vi.mock("../hooks/useDesktopPreferences", () => ({ useDesktopPreferences: () => ({ preferences: null }) }));
@@ -26,7 +27,7 @@ const buffers = { textStreamBuffer: { destroy: vi.fn() }, thinkingStreamBuffer: 
 beforeEach(async () => {
   closeAutomations();
   await waitComposerDraftRecovery(); vi.clearAllMocks(); localStorage.clear();
-  useAppStore.setState({ pageNavigation: { activeRoot: "home", roots: {}, pending: null }, ...emptyComposerDraft(), conversationId: "A", activeConversationDraftId: null, conversationDrafts: {},
+  useAppStore.setState({ leftSidebarWidth: 280, leftSidebarExpandedWidth: 280, pageNavigation: { activeRoot: "home", roots: {}, pending: null }, ...emptyComposerDraft(), conversationId: "A", activeConversationDraftId: null, conversationDrafts: {},
     homeConversationDraftIds: {}, conversations: [{ id: "A", title: "A", workspaceRoot: "C:/project" }, { id: "B", title: "B", workspaceRoot: "C:/project" }],
     messages: [], conversationMessages: {}, conversationStreaming: {}, conversationWorkbenchStates: {}, workspaceComposerDrafts: {},
     conversationAgentStates: {}, pendingConversationSwitchId: null, pendingConversationCreateId: null, workingDirectory: "C:/project",
@@ -49,7 +50,7 @@ it("uses plugin page history from buttons and navigation shortcuts while editor 
     encoding: "UTF-8", eol: "LF", languageLabel: "TypeScript", saveStatus: "idle", errorCount: 0, warningCount: 0,
     predictionLabel: "", predictionPending: false, predictionError: false }));
   try {
-    fireEvent.click(screen.getByRole("button", { name: "插件", exact: true }));
+    act(() => visitNavigationRoot("plugins"));
     act(() => useAppStore.setState({ skillsMarketplaceSelectedPluginId: "real-plugin" }));
     fireEvent.click(screen.getByRole("button", { name: "后退" }));
     expect(useAppStore.getState().skillsMarketplaceSelectedPluginId).toBeNull();
@@ -145,7 +146,7 @@ it("keeps the title static and opens the separate conversation menu with keyboar
 
 function navigation() {
   render(<><HeaderBar leftPanelAvailable leftPanelOpen rightPanelAvailable={false} rightPanelOpen={false}
-    onToggleLeftPanel={() => {}} onToggleRightPanel={() => {}} /><NavigationRail /></>);
+    onToggleLeftPanel={() => {}} onToggleRightPanel={() => {}} /><SidebarLeft /></>);
   return { back: screen.getByRole("button", { name: "后退" }), forward: screen.getByRole("button", { name: "前进" }) };
 }
 
@@ -192,7 +193,7 @@ it("visits settings and catalog pages in the active root and preserves the chat 
   expect(useAppStore.getState()).toMatchObject({ settingsOpen: true, settingsTab: "general" });
   act(() => useAppStore.getState().setSettingsTab("skills"));
   act(() => useAppStore.getState().toggleSkillsMarketplace("settings", "plugins"));
-  expect(screen.getByRole("button", { name: "首页", exact: true }).getAttribute("aria-current")).toBe("page");
+  expect(useAppStore.getState().pageNavigation.activeRoot).toBe("home");
   fireEvent.click(back);
   expect(useAppStore.getState()).toMatchObject({ settingsOpen: true, settingsTab: "skills", skillsMarketplaceOpen: false });
   fireEvent.click(forward);
@@ -200,20 +201,20 @@ it("visits settings and catalog pages in the active root and preserves the chat 
   expect(sendClientCommand).not.toHaveBeenCalledWith(expect.objectContaining({ type: "conversation.switch" }));
 });
 
-it("resumes independent Rail histories including settings and plugin detail routes", () => {
+it("resumes independent root histories including settings and plugin detail routes", () => {
   const { back, forward } = navigation();
   act(() => useAppStore.getState().toggleSettings());
-  fireEvent.click(screen.getByRole("button", { name: "插件", exact: true }));
+  act(() => visitNavigationRoot("plugins"));
   expect(back.hasAttribute("disabled")).toBe(true);
   act(() => useAppStore.setState({ skillsMarketplaceSelectedPluginId: "real-plugin" }));
   expect(back.hasAttribute("disabled")).toBe(false);
   fireEvent.click(back);
   expect(useAppStore.getState().skillsMarketplaceSelectedPluginId).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "首页", exact: true }));
+  act(() => visitNavigationRoot("home"));
   expect(useAppStore.getState()).toMatchObject({ settingsOpen: true, skillsMarketplaceOpen: false });
   fireEvent.click(back);
   expect(useAppStore.getState()).toMatchObject({ settingsOpen: false, conversationId: "A" });
-  fireEvent.click(screen.getByRole("button", { name: "插件", exact: true }));
+  act(() => visitNavigationRoot("plugins"));
   expect(useAppStore.getState()).toMatchObject({ settingsOpen: false, skillsMarketplaceOpen: true, skillsMarketplaceSelectedPluginId: null });
   expect(back.hasAttribute("disabled")).toBe(true);
   fireEvent.click(forward);
@@ -244,17 +245,17 @@ it("waits for a real conversation ACK and retains history after a rejected switc
   expect(forward.hasAttribute("disabled")).toBe(false);
 });
 
-it("keeps a normal conversation visit inside its active Rail root", () => {
+it("keeps a normal conversation visit inside its active root", () => {
   const { back } = navigation();
   fireEvent.click(screen.getByRole("button", { name: "插件", exact: true }));
   act(() => {
     useAppStore.setState({ skillsMarketplaceOpen: false });
     useAppStore.getState().applyConversationSwitched({ conversationId: "B" });
   });
-  expect(screen.getByRole("button", { name: "插件", exact: true }).getAttribute("aria-current")).toBe("page");
+  expect(useAppStore.getState().pageNavigation.activeRoot).toBe("plugins");
   fireEvent.click(back);
   expect(useAppStore.getState()).toMatchObject({ skillsMarketplaceOpen: true, conversationId: "B" });
-  fireEvent.click(screen.getByRole("button", { name: "首页", exact: true }));
+  act(() => visitNavigationRoot("home"));
   expect(useAppStore.getState().pendingConversationSwitchId).toBe("A");
 });
 
@@ -262,14 +263,14 @@ it("reselects Home from settings by restoring the recent Home target, then opens
   const { back, forward } = navigation();
   act(() => useAppStore.getState().setDraft("original A draft"));
   act(() => useAppStore.getState().toggleSettings());
-  fireEvent.click(screen.getByRole("button", { name: "首页", exact: true }));
+  act(() => visitNavigationRoot("home"));
   expect(useAppStore.getState()).toMatchObject({ settingsOpen: false, conversationId: "A", draft: "original A draft" });
   expect(back).toHaveProperty("disabled", true);
   expect(forward).toHaveProperty("disabled", false);
   fireEvent.click(forward);
   expect(useAppStore.getState().settingsOpen).toBe(true);
-  fireEvent.click(screen.getByRole("button", { name: "首页", exact: true }));
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "首页", exact: true })); });
+  act(() => visitNavigationRoot("home"));
+  await act(async () => { visitNavigationRoot("home"); });
   expect(useAppStore.getState().activeConversationDraftId).toBeTruthy();
   expect(useAppStore.getState().conversationWorkbenchStates.A.draft).toBe("original A draft");
 });
@@ -281,10 +282,10 @@ it("records first root departure and expires the separate area target after eigh
     fireEvent.click(screen.getByRole("button", { name: "插件", exact: true }));
     expect(useAppStore.getState().pageNavigation.areas?.home?.departedAt).toBe(1_000);
     expect(useAppStore.getState().pageNavigation.areas?.plugins?.departedAt).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "首页", exact: true }));
+    act(() => visitNavigationRoot("home"));
     act(() => useAppStore.getState().toggleSettings());
     clock.mockReturnValue(481_000);
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "首页", exact: true })); });
+    await act(async () => { visitNavigationRoot("home"); });
     expect(useAppStore.getState().activeConversationDraftId).toBeTruthy();
     expect(useAppStore.getState().settingsOpen).toBe(false);
   } finally { clock.mockRestore(); }
@@ -300,7 +301,7 @@ it("restores an initially empty Home as a local draft after another root visits 
     useAppStore.getState().applyConversationSwitched({ conversationId: "B" });
     useAppStore.setState({ workingDirectory: "C:/other-project" });
   });
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "首页", exact: true })); });
+  await act(async () => { visitNavigationRoot("home"); });
   expect(useAppStore.getState()).toMatchObject({ conversationId: null, pageNavigation: { activeRoot: "home", pending: null } });
   expect(useAppStore.getState().activeConversationDraftId).toBeTruthy();
   const state = useAppStore.getState();

@@ -114,7 +114,7 @@ it("guards BookmarkPopover Escape against IME/defaultPrevented/external modal tr
     act(() => { input.dispatchEvent(prevented); });
     expect(screen.getByRole("dialog", { name: "Bookmark" })).toBeTruthy();
 
-    // External modal focus trap suppresses popover capture Escape and prevents microtask focus steal
+    // External modal focus trap suppresses popover capture Escape, focusin dismissal, and microtask focus steal
     view.rerender(
       <>
         <BrowserBookmarksSettings />
@@ -122,6 +122,8 @@ it("guards BookmarkPopover Escape against IME/defaultPrevented/external modal tr
       </>,
     );
     const trapInput = screen.getByLabelText("Trap input");
+    fireEvent.focusIn(trapInput);
+    expect(screen.getByRole("dialog", { name: "Bookmark" })).toBeTruthy();
     fireEvent.keyDown(trapInput, { key: "Escape" });
     expect(screen.getByRole("dialog", { name: "Bookmark" })).toBeTruthy();
 

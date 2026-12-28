@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type React
 import { createPortal } from "react-dom";
 import { ArrowDown, AtSign, BookOpen, Bot, Braces, ChevronDown, FolderClosed, Info, Layers, LoaderCircle, MessageCircle, Settings, Terminal, Workflow, X } from "../lib/icons";
 import { useI18n } from "../i18n";
-import { useFocusTrap } from "../hooks/useFocusTrap";
+import { isImeComposingEvent, useFocusTrap } from "../hooks/useFocusTrap";
 import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { Tip } from "../components/Tooltip";
 import { useAppStore } from "../stores";
@@ -765,7 +765,11 @@ function ImportSelectionDialog({ text, providers, preselectedProvider, detection
   };
   return createPortal(<div ref={dialog} className="mc-project-dialog-backdrop" onClick={() => { if (!busy) onClose(); }}>
     <form role="dialog" aria-modal="true" aria-label={title} className="mc-project-dialog settings-import-dialog" tabIndex={-1} onClick={event => event.stopPropagation()}
-      onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (!busy) onClose(); } }}
+      onKeyDown={event => {
+        if (event.key !== "Escape" || event.defaultPrevented) return;
+        if (isImeComposingEvent(event)) { event.stopPropagation(); return; }
+        event.preventDefault(); event.stopPropagation(); if (!busy) onClose();
+      }}
       onSubmit={event => { event.preventDefault(); void submit(); }}>
       <header><h2>{title}</h2><button type="button" className="settings-import-close" aria-label={text.close} disabled={busy} onClick={onClose}><X size={17} /></button></header>
       {step === "items" && <p className="settings-import-subtitle">{text.reviewDetail}</p>}
@@ -839,7 +843,9 @@ function ImportedFilesDialog({ text, progress, onClose, onConsumeResult }: { tex
   return createPortal(<div className="mc-project-dialog-backdrop" onClick={() => { if (!running) onClose(); }}>
     <div ref={dialog} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}
       className="mc-project-dialog settings-import-files-dialog" onClick={event => event.stopPropagation()} onKeyDown={event => {
-        if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (!running) onClose(); }
+        if (event.key !== "Escape" || event.defaultPrevented) return;
+        if (isImeComposingEvent(event)) { event.stopPropagation(); return; }
+        event.preventDefault(); event.stopPropagation(); if (!running) onClose();
       }}>
       <div className="settings-import-files-scroll"><div ref={content} className="settings-import-files-content" onScroll={updateScroll}>
         <header className="settings-import-files-heading">

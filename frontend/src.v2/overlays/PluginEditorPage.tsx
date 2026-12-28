@@ -1163,7 +1163,17 @@ export function PluginEditorPage({
             </div>
 
             {createKind && !readOnlyFsFallback && (
-              <form className="mc-plugin-editor-inline-form" onSubmit={(event) => { void handleCreateSubmit(event); }}>
+              <form
+                className="mc-plugin-editor-inline-form"
+                onSubmit={(event) => { void handleCreateSubmit(event); }}
+                onKeyDown={(event) => {
+                  if (event.key !== "Escape" || event.nativeEvent.isComposing || event.keyCode === 229) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setCreateKind(null);
+                  setCreateError("");
+                }}
+              >
                 <input
                   type="text"
                   autoFocus
@@ -1181,7 +1191,17 @@ export function PluginEditorPage({
             )}
 
             {renamingPath && !readOnlyFsFallback && (
-              <form className="mc-plugin-editor-inline-form" onSubmit={(event) => { void handleRenameSubmit(event); }}>
+              <form
+                className="mc-plugin-editor-inline-form"
+                onSubmit={(event) => { void handleRenameSubmit(event); }}
+                onKeyDown={(event) => {
+                  if (event.key !== "Escape" || event.nativeEvent.isComposing || event.keyCode === 229) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setRenamingPath(null);
+                  setRenameError("");
+                }}
+              >
                 <input
                   type="text"
                   autoFocus

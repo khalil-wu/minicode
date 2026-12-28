@@ -351,6 +351,12 @@
   color: var(--text-primary);
   box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05);
 }
+.plugin-install-preview-icon > .plugin-catalog-asset,
+.plugin-install-preview-icon > .brand-icon {
+  width: 48px;
+  height: 48px;
+  object-fit: contain;
+}
 .plugin-install-preview-heading {
   display: flex;
   width: 100%;
@@ -501,6 +507,22 @@
   padding: 6px 12px;
   font-size: var(--text-sm);
   font-weight: var(--fw-medium);
+}
+/* Upstream 270627.66703f211d.js outline button: bg-background-neutral-soft-alpha with bordered-feedback
+ * (:active-only in Electron, :hover in browser) transitioning to --codex-background-secondary-ghost-hover. */
+.plugin-marketplace-dialog.plugin-install-dialog.plugin-install-dialog-connect footer .settings-action-button {
+  border-color: var(--codex-border-default, var(--border-subtle));
+  background: var(--codex-background-neutral-soft-alpha, light-dark(color-mix(in oklab, var(--text-primary) 2%, transparent), rgb(255 255 255 / 3%)));
+  color: var(--text-primary);
+}
+:root[data-minicode-window-type="electron"] .plugin-marketplace-dialog.plugin-install-dialog.plugin-install-dialog-connect footer .settings-action-button:hover:not(:active):not(:disabled) {
+  background: var(--codex-background-neutral-soft-alpha, light-dark(color-mix(in oklab, var(--text-primary) 2%, transparent), rgb(255 255 255 / 3%)));
+  color: var(--text-primary);
+}
+:root:not([data-minicode-window-type="electron"]) .plugin-marketplace-dialog.plugin-install-dialog.plugin-install-dialog-connect footer .settings-action-button:hover:not(:disabled),
+.plugin-marketplace-dialog.plugin-install-dialog.plugin-install-dialog-connect footer .settings-action-button:active:not(:disabled) {
+  background: var(--codex-background-secondary-ghost-hover);
+  color: var(--text-primary);
 }
 .plugin-marketplace-submit-error { color: var(--state-danger); font-size: var(--mc-font-secondary); overflow-wrap: anywhere; }
 .plugin-marketplace-settings { display: grid; gap: 8px; }

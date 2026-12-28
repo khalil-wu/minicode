@@ -1371,4 +1371,64 @@ describe("FileTree directory request ownership", () => {
     trap.unmount();
     view.unmount();
   });
+
+  it("preserves external input focus on nested folder reveal and cancels the pending reveal scroll timer on unmount", async () => {
+    mocks.listWorkspaceTree.mockImplementation(async (_root: string, path = ".") => {
+      if (path === ".") {
+        return {
+          name: "workspace-a",
+          path: ".",
+          is_dir: true,
+          children: [
+            { name: "src", path: "src", is_dir: true, children: [] },
+            { name: "root.ts", path: "root.ts", is_dir: false },
+          ],
+        };
+      }
+      return {
+        name: "src",
+        path: "src",
+        is_dir: true,
+        children: [{ name: "deep.ts", path: "src/deep.ts", is_dir: false }],
+      };
+    });
+
+    const composer = document.createElement("textarea");
+    composer.setAttribute("data-composer-input", "true");
+    document.body.appendChild(composer);
+    try {
+      const view = render(<FileTree />);
+      await screen.findByRole("treeitem", { name: "src" });
+      composer.focus();
+
+      // Root-level reveal preserves external input focus.
+      act(() => {
+        useAppStore.getState().requestFileTreeReveal("root.ts", "file");
+      });
+      await waitFor(() => expect(useAppStore.getState().fileTreeRevealRequests).toHaveLength(0));
+      expect(document.activeElement).toBe(composer);
+
+      // Nested reveal preserves external input focus after the 80ms scroll timer fires.
+      act(() => {
+        useAppStore.getState().requestFileTreeReveal("src/deep.ts", "file");
+      });
+      await screen.findByRole("treeitem", { name: "deep.ts" });
+      await act(async () => {
+        await new Promise((resolve) => window.setTimeout(resolve, 120));
+      });
+      expect(document.activeElement).toBe(composer);
+
+      // Unmounting while the nested reveal's 80ms scroll timer is pending clears it via clearTimeout.
+      const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+      act(() => {
+        useAppStore.getState().requestFileTreeReveal("src/deep.ts", "file");
+      });
+      await waitFor(() => expect(useAppStore.getState().fileTreeRevealRequests).toHaveLength(0));
+      view.unmount();
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+      clearTimeoutSpy.mockRestore();
+    } finally {
+      composer.remove();
+    }
+  });
 });

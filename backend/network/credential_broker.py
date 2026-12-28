@@ -1747,6 +1747,30 @@ PROXY_ENV_KEYS: tuple[str, ...] = (
     *_ALL_PROXY_ENV_KEYS,
     *_FTP_PROXY_ENV_KEYS,
 )
+# Public aliases so downstream callers (doctor_service, official_agents_service)
+# reuse the single source of truth from codex-rs/network-proxy/src/{proxy.rs,certs.rs}.
+HTTP_PROXY_ENV_KEYS: tuple[str, ...] = _HTTP_PROXY_ENV_KEYS
+WEBSOCKET_PROXY_ENV_KEYS: tuple[str, ...] = _WEBSOCKET_PROXY_ENV_KEYS
+ALL_PROXY_ENV_KEYS: tuple[str, ...] = _ALL_PROXY_ENV_KEYS
+FTP_PROXY_ENV_KEYS: tuple[str, ...] = _FTP_PROXY_ENV_KEYS
+NO_PROXY_ENV_KEYS: tuple[str, ...] = _NO_PROXY_ENV_KEYS
+CUSTOM_CA_ENV_KEYS: tuple[str, ...] = _CUSTOM_CA_ENV_KEYS
+PROXY_URL_ENV_KEYS: tuple[str, ...] = (
+    *_HTTP_PROXY_ENV_KEYS,
+    *_WEBSOCKET_PROXY_ENV_KEYS,
+    *_ALL_PROXY_ENV_KEYS,
+    *_FTP_PROXY_ENV_KEYS,
+)
+MANAGED_PROXY_CONTROL_ENV_KEYS: tuple[str, ...] = (
+    PROXY_ACTIVE_ENV_KEY,
+    CREDENTIAL_BROKER_ACTIVE_ENV_KEY,
+    BROKERED_CREDENTIALS_ENV_KEY,
+    ALLOW_LOCAL_BINDING_ENV_KEY,
+    *((WINDOWS_SANDBOX_PROXY_PORTS_ENV_KEY,) if sys.platform == "win32" else ()),
+    PROXY_ATTRIBUTION_TOKEN_ENV_KEY,
+    ELECTRON_GET_USE_PROXY_ENV_KEY,
+    NODE_USE_ENV_PROXY_ENV_KEY,
+)
 _PROXY_ENV_KEY_SET: frozenset[str] = frozenset(PROXY_ENV_KEYS)
 
 

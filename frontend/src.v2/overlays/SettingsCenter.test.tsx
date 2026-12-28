@@ -14,7 +14,6 @@ import { ModelsAccountsPage } from "./ModelsAccountsPage";
 vi.mock("./OfficialAgentsSettings", () => ({ OfficialAgentsSettings: () => <div>Official agent settings</div> }));
 const SettingsCenter = (props: Parameters<typeof SettingsCenterComponent>[0]) => <><SettingsCenterComponent {...props} /><ModelsAccountsPage /></>;
 import { SidebarLeft } from "../shell/SidebarLeft";
-import { NavigationRail } from "../shell/NavigationRail";
 import { loadInitialLayout } from "../stores/shared-helpers";
 import type { EmbeddedBrowserSettingsPatch, WindowAppearanceState } from "../desktop/runtime";
 import { browserUseSettings, embeddedBrowserSettings } from "../../test/browser-settings";
@@ -150,13 +149,13 @@ vi.mock("../desktop/runtime", async importOriginal => ({
   runtime: () => (runtimeHostOverride.value ? { remoteHost: runtimeHostOverride.value } : undefined),
   desktop: () => {
     const base = appshotsNative.api
-      ? { platformInfo: { platform: "darwin" }, preferences: { getOpenSourceLicenses: licensesRequest, previewNotificationSound: notificationSoundPreview }, windowControls: windowControlsMock, appshots: appshotsNative.api, connections: { open: connectionsOpenMock, onChanged: () => () => {} } }
-      : desktopModeMock() ? { platformInfo: { platform: "linux" }, preferences: { getOpenSourceLicenses: licensesRequest, previewNotificationSound: notificationSoundPreview }, windowControls: windowControlsMock, connections: { open: connectionsOpenMock, onChanged: () => () => {} } } : null;
+      ? { platformInfo: { platform: "darwin" }, preferences: { getOpenSourceLicenses: licensesRequest, previewNotificationSound: notificationSoundPreview }, windowControls: windowControlsMock, appshots: appshotsNative.api, connections: { list: async () => [], open: connectionsOpenMock, onChanged: () => () => {} } }
+      : desktopModeMock() ? { platformInfo: { platform: "linux" }, preferences: { getOpenSourceLicenses: licensesRequest, previewNotificationSound: notificationSoundPreview }, windowControls: windowControlsMock, connections: { list: async () => [], open: connectionsOpenMock, onChanged: () => () => {} } } : null;
     const notificationHost = notificationPermissionFixture.status && base ? { ...base, platformInfo: { platform: "darwin" },
       notificationPermissionsSupported: true, getNotificationPermissionStatus: notificationPermissionFixture.query } : base;
     if (companionNative.api) return { ...notificationHost, pets: companionNative.api };
     if (!settingsNativeOverride.api) return notificationHost;
-    return { ...(notificationHost ?? { platformInfo: { platform: "linux" }, preferences: { getOpenSourceLicenses: licensesRequest }, windowControls: windowControlsMock, connections: { open: connectionsOpenMock, onChanged: () => () => {} } }), settings: settingsNativeOverride.api };
+    return { ...(notificationHost ?? { platformInfo: { platform: "linux" }, preferences: { getOpenSourceLicenses: licensesRequest }, windowControls: windowControlsMock, connections: { list: async () => [], open: connectionsOpenMock, onChanged: () => () => {} } }), settings: settingsNativeOverride.api };
   },
   embeddedBrowserGetSettings: vi.fn(async () => embeddedBrowserSettings()),
   browserHistorySearch: vi.fn(async () => []),
@@ -783,7 +782,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     try {
       const { container } = render(<>
         <div className="mc-desktop-shell" data-native-titlebar="true" data-app-shell-page-surface="true" />
-        <SettingsCenter withGlobalRail />
+        <SettingsCenter />
       </>);
       const shell = container.querySelector<HTMLElement>(".mc-desktop-shell")!;
       const sidebar = container.querySelector<HTMLElement>(".settings-workspace-sidebar")!;
@@ -803,21 +802,21 @@ describe("SettingsCenter reasoning effort visibility", () => {
     await flushSettingsAct();
   });
 
-  it.each([false, true])("keeps the shell layout across settings pages with external rail=%s", async (withGlobalRail) => {
+  it("keeps the classic full-width shell layout across settings pages", async () => {
     useAppStore.setState({ settingsTab: "general" });
-    const { container } = render(<SettingsCenter withGlobalRail={withGlobalRail} />);
+    const { container } = render(<SettingsCenter />);
     const workspace = container.querySelector(".settings-workspace")!;
     for (const tab of ["general", "notifications", "personalization", "storage"]) {
       fireEvent.click(workspace.querySelector('button[data-settings-panel="' + tab + '"]')!);
       expect(workspace.querySelector(".settings-center-main")?.getAttribute("data-settings-panel")).toBe(tab);
-      expect(workspace.getAttribute("data-settings-layout")).toBe(withGlobalRail ? "slate" : "classic");
+      expect(workspace.getAttribute("data-settings-layout")).toBe("classic");
     }
     await flushSettingsAct();
   });
 
-  it.each([false, true])("keeps settings navigation at the saved total with external rail=%s through collapse and page search", async (withGlobalRail) => {
+  it("keeps settings navigation at the saved total through collapse and page search", async () => {
     useAppStore.setState({ settingsTab: "shortcuts", leftSidebarWidth: 340, leftSidebarExpandedWidth: 340 });
-    const { container } = render(<SettingsCenter withGlobalRail={withGlobalRail} />);
+    const { container } = render(<SettingsCenter />);
     fireEvent.change(await screen.findByPlaceholderText("搜索快捷键"), { target: { value: "终端" } });
     fireEvent.click(screen.getByRole("button", { name: "导入", exact: true }));
     expect(screen.getByRole("heading", { name: "导入", exact: true })).toBeTruthy();
@@ -825,8 +824,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(screen.getByPlaceholderText("搜索快捷键")).toHaveProperty("value", "终端");
     act(() => useAppStore.getState().setLeftSidebarWidth(0));
     expect(container.querySelector(".settings-workspace-sidebar")).toHaveProperty("hidden", false);
-    expect(container.querySelector(".settings-workspace")?.getAttribute("style")).toContain(withGlobalRail
-      ? "--settings-sidebar-width: calc(340px - var(--desktop-rail-width))" : "--settings-sidebar-width: 340px");
+    expect(container.querySelector(".settings-workspace")?.getAttribute("style")).toContain("--settings-sidebar-width: 340px");
     expect(screen.getByRole("navigation", { name: "设置" })).toBeTruthy();
     expect(screen.getByPlaceholderText("搜索快捷键")).toHaveProperty("value", "终端");
     act(() => useAppStore.getState().setLeftSidebarWidth(340));
@@ -838,7 +836,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     useAppStore.getState().setLeftSidebarWidth(290);
     if (collapsed) useAppStore.getState().setLeftSidebarWidth(0);
     useAppStore.setState({ settingsTab: "shortcuts", conversationId: "conv-shared-resize", draft: "未保存的共享拖动草稿" });
-    const { container } = render(<><div className="mc-desktop-body"><div className="mc-desktop-workspace" hidden><SidebarLeft withGlobalRail /></div></div><SettingsCenter withGlobalRail /></>);
+    const { container } = render(<><div className="mc-desktop-body"><div className="mc-desktop-workspace" hidden><SidebarLeft /></div></div><SettingsCenter /></>);
     const page = container.querySelector<HTMLElement>(".settings-workspace")!;
     const settingsAside = container.querySelector<HTMLElement>(".settings-workspace-sidebar")!;
     const mainAside = container.querySelector<HTMLElement>(".mc-sidebar-left")!;
@@ -850,19 +848,19 @@ describe("SettingsCenter reasoning effort visibility", () => {
     for (const name of ["tabindex", "aria-label", "aria-valuemin", "aria-valuemax", "aria-valuenow"]) expect(handle.hasAttribute(name)).toBe(false);
     settingsSidebarPointer(handle, "pointerdown", 290, 21);
     settingsSidebarPointer(window, "pointermove", 330, 21);
-    expect(page.style.getPropertyValue("--settings-sidebar-width")).toBe("calc(330px - var(--desktop-rail-width))");
-    expect(mainAside.style.width).toBe(collapsed ? "0px" : "calc(330px - var(--desktop-rail-width))");
+    expect(page.style.getPropertyValue("--settings-sidebar-width")).toBe("330px");
+    expect(mainAside.style.width).toBe(collapsed ? "0px" : "330px");
     expect(localStorage.getItem("minicode.layout.left-width")).toBe(collapsed ? "0" : "290");
     settingsSidebarPointer(window, "pointerup", 345, 21);
     expect(localStorage.getItem("minicode.layout.left-width")).toBe(collapsed ? "0" : "345");
     expect(localStorage.getItem("minicode.layout.left-expanded-width")).toBe("345");
     expect(loadInitialLayout()).toMatchObject({ leftSidebarWidth: collapsed ? 0 : 345, leftSidebarExpandedWidth: 345 });
-    expect(page.style.getPropertyValue("--settings-sidebar-width")).toBe("calc(345px - var(--desktop-rail-width))");
+    expect(page.style.getPropertyValue("--settings-sidebar-width")).toBe("345px");
     fireEvent.keyDown(handle, { key: "Home" });
     expect(useAppStore.getState().leftSidebarExpandedWidth).toBe(345);
     act(() => useAppStore.setState({ settingsOpen: false }));
     act(() => useAppStore.setState({ settingsOpen: true }));
-    expect(page.style.getPropertyValue("--settings-sidebar-width")).toBe("calc(345px - var(--desktop-rail-width))");
+    expect(page.style.getPropertyValue("--settings-sidebar-width")).toBe("345px");
     expect(search).toHaveProperty("value", "字号");
     expect(shortcutSearch).toHaveProperty("value", "终端");
     expect(useAppStore.getState()).toMatchObject({ leftSidebarWidth: collapsed ? 0 : 345, conversationId: "conv-shared-resize", draft: "未保存的共享拖动草稿" });
@@ -875,7 +873,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
   it("clamps the noncollapsible settings drag and preserves its saved width during viewport changes", async () => {
     const originalWidth = window.innerWidth;
     useAppStore.getState().setLeftSidebarWidth(290);
-    const { container } = render(<SettingsCenter withGlobalRail />);
+    const { container } = render(<SettingsCenter />);
     const page = container.querySelector<HTMLElement>(".settings-workspace")!;
     const aside = container.querySelector<HTMLElement>(".settings-workspace-sidebar")!;
     const handle = within(aside).getByRole("separator");
@@ -890,12 +888,12 @@ describe("SettingsCenter reasoning effort visibility", () => {
       settingsSidebarPointer(window, "pointerup", 900);
       Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 600 });
       fireEvent(window, new Event("resize"));
-      expect(page.style.getPropertyValue("--settings-sidebar-width")).toBe("calc(280px - var(--desktop-rail-width))");
+      expect(page.style.getPropertyValue("--settings-sidebar-width")).toBe("280px");
       expect(localStorage.getItem("minicode.layout.left-width")).toBe("520");
       expect(useAppStore.getState().leftSidebarExpandedWidth).toBe(520);
       window.innerWidth = 1280;
       fireEvent(window, new Event("resize"));
-      expect(page.style.getPropertyValue("--settings-sidebar-width")).toBe("calc(520px - var(--desktop-rail-width))");
+      expect(page.style.getPropertyValue("--settings-sidebar-width")).toBe("520px");
     } finally { window.innerWidth = originalWidth; }
     await flushSettingsAct();
   });
@@ -908,7 +906,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     const windowType = root.dataset.minicodeWindowType;
     try {
       root.dataset.minicodeWindowType = "electron";
-      const { container } = render(<SettingsCenter withGlobalRail />);
+      const { container } = render(<SettingsCenter />);
       const back = screen.getByRole("link", { name: "返回应用" });
       const search = screen.getByRole("searchbox", { name: "搜索设置" }).parentElement!;
       const list = container.querySelector<HTMLElement>("[data-settings-nav-scroll-container]")!;
@@ -928,9 +926,9 @@ describe("SettingsCenter reasoning effort visibility", () => {
     await flushSettingsAct();
   });
 
-  it.each([false, true])("offers the full-page Back to app link outside the settings category list with rail=%s", async withGlobalRail => {
+  it("offers the full-page Back to app link outside the settings category list", async () => {
     useAppStore.setState({ settingsOpen: true, settingsTab: "general", draft: "Unsent chat" });
-    const { container } = render(<SettingsCenter withGlobalRail={withGlobalRail} />);
+    const { container } = render(<SettingsCenter />);
     const nav = screen.getByRole("navigation", { name: "设置" });
     const back = within(nav).getByRole("link", { name: "返回应用" });
     expect(back.tabIndex).toBe(0);
@@ -940,6 +938,23 @@ describe("SettingsCenter reasoning effort visibility", () => {
     fireEvent.change(within(nav).getByRole("searchbox"), { target: { value: "通知" } });
     fireEvent.click(back);
     expect(useAppStore.getState()).toMatchObject({ settingsOpen: false, draft: "Unsent chat" });
+    await flushSettingsAct();
+  });
+
+  it("positions the settings overlay full-width from left edge (left: 0) with no retired rail offset", async () => {
+    const style = document.createElement("style");
+    style.textContent = fs.readFileSync(path.resolve(__dirname, "../styles/ui-polish.css"), "utf8");
+    document.head.appendChild(style);
+    try {
+      const rules = Array.from(style.sheet!.cssRules).filter((rule): rule is CSSStyleRule => "selectorText" in rule);
+      const settingsRule = rules.find(rule => rule.selectorText === ".settings-workspace.settings-center");
+      expect(settingsRule?.style.getPropertyValue("inset")).toContain("0");
+      expect(settingsRule?.style.getPropertyValue("inset")).not.toContain("--desktop-rail-width");
+      const nativeRule = rules.find(rule => rule.selectorText.includes('data-native-titlebar="true"]') && rule.selectorText.includes(".settings-workspace.settings-center"));
+      expect(nativeRule?.style.getPropertyValue("inset")).toBe("0px");
+    } finally {
+      style.remove();
+    }
     await flushSettingsAct();
   });
 
@@ -1267,7 +1282,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
 
   it("resets the shortcuts scroller only when the section or trimmed query changes", async () => {
     useAppStore.setState({ settingsTab: "shortcuts" });
-    const { container } = render(<SettingsCenter withGlobalRail />);
+    const { container } = render(<SettingsCenter />);
     const panel = container.querySelector<HTMLElement>(".settings-center-main")!;
     const search = await screen.findByPlaceholderText("搜索快捷键");
     const section = screen.getByTestId("shortcuts-group-tab-navigation");
@@ -5304,6 +5319,8 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
       skillsMarketplaceSelectedCategoryId: null,
       skillsMarketplaceReturnTarget: "app",
       skillsMarketplaceReturnSettingsTab: null,
+      leftSidebarWidth: 280,
+      leftSidebarExpandedWidth: 280,
       pageNavigation: { activeRoot: "home", roots: {}, areas: {}, pending: null },
     });
   });
@@ -5323,7 +5340,7 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
   it("restores the plugins catalog on Escape after entering General from profile menu and returns cleanly from Projects", async () => {
     render(<>
       <SettingsPageHistoryBridge />
-      <NavigationRail />
+      <SidebarLeft />
       <SettingsCenter />
     </>);
 
@@ -5386,10 +5403,10 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
     });
     expect(pluginsHistory?.entries.some(entry => entry.kind === "conversation")).toBe(false);
 
-    // Navigate away to Projects and back to Plugins with a single rail click
+    // Navigate away to Projects and back to Plugins with a single sidebar click
     act(() => visitNavigationRoot("projects"));
     expect(useAppStore.getState()).toMatchObject({ projectsOpen: true, skillsMarketplaceOpen: false });
-    fireEvent.click(within(screen.getByRole("navigation", { name: "应用导航" })).getByRole("button", { name: "插件" }));
+    fireEvent.click(within(screen.getByRole("navigation", { name: "工作区导航" })).getByRole("button", { name: "插件" }));
 
     const backToPlugins = useAppStore.getState();
     expect(backToPlugins.projectsOpen).toBe(false);
@@ -5407,10 +5424,10 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
     await flushSettingsAct();
   });
 
-  it("restores skills tab origin on toggleSettings close, while Home rail click from Settings navigates home instead of plugins", async () => {
+  it("restores skills tab origin on toggleSettings close, while Home navigation from Settings navigates home instead of plugins", async () => {
     render(<>
       <SettingsPageHistoryBridge />
-      <NavigationRail />
+      <SidebarLeft />
       <SettingsCenter />
     </>);
 
@@ -5434,7 +5451,7 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
     fireEvent.click(screen.getByRole("menuitem", { name: /^设置/ }));
     expect(useAppStore.getState().settingsOpen).toBe(true);
 
-    fireEvent.click(within(screen.getByRole("navigation", { name: "应用导航" })).getByRole("button", { name: "首页" }));
+    act(() => visitNavigationRoot("home"));
     expect(useAppStore.getState()).toMatchObject({
       settingsOpen: false,
       settingsReturnPlugins: null,

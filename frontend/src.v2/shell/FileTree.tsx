@@ -876,11 +876,9 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
         return next;
       });
     }
-    window.setTimeout(() => {
-      if (workspaceRootsEqual(workingDirectory, useAppStore.getState().workingDirectory)) scrollToTreePath(scrollTarget);
-    }, 80);
+    scheduleScrollToTreePath(scrollTarget, workingDirectory);
     return true;
-  }, [folderRevealChain, loadDirectory, normalizeRevealFolderPath, scrollToTreePath, workingDirectory]);
+  }, [folderRevealChain, loadDirectory, normalizeRevealFolderPath, scheduleScrollToTreePath, workingDirectory]);
 
   const revealFolderRequest = useCallback(async (request: FileTreeRevealRequest): Promise<boolean> => {
     if (!workspaceRootsEqual(request.workspaceRoot, workingDirectory)) return true;
@@ -895,13 +893,13 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
       const parent = parentTreePath(normalized, workingDirectory);
       if (!parent || parent === ".") {
         setQuery("");
-        scrollToTreePath(request.path);
+        scrollToTreePath(request.path, { preserveFocus: shouldPreserveFocusOnReveal() });
         return true;
       }
       return expandFolderChainAndScroll(parent, request.path, isCurrent);
     }
     return expandFolderChainAndScroll(request.path, request.path, isCurrent);
-  }, [expandFolderChainAndScroll, normalizeRevealFolderPath, scrollToTreePath, workingDirectory]);
+  }, [expandFolderChainAndScroll, normalizeRevealFolderPath, scrollToTreePath, shouldPreserveFocusOnReveal, workingDirectory]);
 
   const treeReady = Boolean(tree);
 

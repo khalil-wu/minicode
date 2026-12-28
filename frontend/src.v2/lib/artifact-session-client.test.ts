@@ -3922,13 +3922,13 @@ describe("artifact-session-client rollback and whitespace parity", () => {
       ]);
       const cells = edgeRes.snapshot.state.sheets[0].cells;
       expect({ value: cells.A1.value, formula: cells.A1.formula, computed: cells.A1.computed }).toEqual({
-        value: null, formula: null, computed: null,
+        value: "hello", formula: null, computed: "hello",
       });
       expect({ value: cells.A2.value, formula: cells.A2.formula, computed: cells.A2.computed }).toEqual({
         value: null, formula: "=1+2", computed: 3,
       });
       expect({ value: cells.A3.value, formula: cells.A3.formula, computed: cells.A3.computed }).toEqual({
-        value: " =1+2 ", formula: "=1+2", computed: 3,
+        value: null, formula: "=1+2", computed: 3,
       });
 
       // 3. Presentation initial state normalization
@@ -4076,6 +4076,121 @@ describe("artifact-session-client rollback and whitespace parity", () => {
       await artifactSessionClient.close(emptyPres.snapshot.sessionId);
       await artifactSessionClient.close(partialPres.snapshot.sessionId);
       await artifactSessionClient.close(oneSlide.snapshot.sessionId);
+    }
+  });
+
+  it("matches host annotation.* ops and write-limit budgets with atomic rollback and paused syncState", async () => {
+    const pausedEvents: Array<Record<string, unknown>> = [];
+    const unsubscribe = artifactSessionClient.onEvent((evt) => {
+      if (evt.event === "session.paused") pausedEvents.push(evt as unknown as Record<string, unknown>);
+    });
+    const defaultSession = await artifactSessionClient.create<SpreadsheetArtifactState>({
+      artifactType: "spreadsheet",
+    });
+    const opLimited = await artifactSessionClient.create<SpreadsheetArtifactState>({
+      artifactType: "spreadsheet",
+      maxOps: 2,
+    });
+    const byteLimited = await artifactSessionClient.create<SpreadsheetArtifactState>({
+      artifactType: "spreadsheet",
+      maxBytes: 1024,
+    });
+    try {
+      // 1. Default limits match desktop/artifact-session-host.js
+      expect(defaultSession.snapshot.limits.maxOps).toBe(50_000);
+      expect(defaultSession.snapshot.limits.maxBytes).toBe(16 * 1024 * 1024);
+      expect(defaultSession.snapshot.limits.estimatedBytes).toBeGreaterThan(0);
+
+      // 2. annotation.add / annotation.resolve + rollback
+      const annRes = await artifactSessionClient.applyOps<SpreadsheetArtifactState>(
+        defaultSession.snapshot.sessionId,
+        [
+          { type: "annotation.add", id: "ann-1", target: "sheet-1!A1", comment: "Check total", author: "alice", clock: 10 },
+          { type: "annotation.add", id: "   ", target: 42, comment: null, clock: 11 },
+          { type: "annotation.resolve", id: "missing-ann", clock: 12 },
+          { type: "annotation.resolve", id: "ann-1", clock: 13 },
+          { type: "annotation.resolve", id: "ann-1", resolved: false, clock: 14 },
+        ],
+        "reviewer",
+      );
+      expect(annRes.results[0].applied).toBe(true);
+      expect(annRes.results[0].annotationId).toBe("ann-1");
+      expect(String(annRes.results[1].annotationId)).toMatch(/^ann-[0-9a-f]{8}$/);
+      expect(annRes.results[2].applied).toBe(false);
+      expect(annRes.results[3].applied).toBe(true);
+      expect(annRes.results[4].applied).toBe(true);
+      expect(annRes.snapshot.annotations).toHaveLength(2);
+      expect(annRes.snapshot.annotations[0]).toMatchObject({
+        id: "ann-1",
+        target: "sheet-1!A1",
+        comment: "Check total",
+        author: "alice",
+        resolved: false,
+        _clock: 10,
+      });
+      expect(annRes.snapshot.annotations[1]).toMatchObject({
+        target: "",
+        comment: "",
+        author: "reviewer",
+        resolved: false,
+        _clock: 11,
+      });
+
+      await expect(
+        artifactSessionClient.applyOps(defaultSession.snapshot.sessionId, [
+          { type: "annotation.add", id: "ann-rollback", target: "A2", comment: "Should vanish" },
+          { type: "unknown.op" },
+        ]),
+      ).rejects.toMatchObject({ code: "ERR_INVALID_OP" });
+      expect((await artifactSessionClient.get(defaultSession.snapshot.sessionId))?.annotations).toHaveLength(2);
+
+      // 3. maxOps budget pauses session and rejects subsequent edits
+      await artifactSessionClient.applyOps(opLimited.snapshot.sessionId, [
+        { type: "cell.set", sheetId: "sheet-1", cell: "A1", value: 1 },
+        { type: "cell.set", sheetId: "sheet-1", cell: "A2", value: 2 },
+      ]);
+      await expect(
+        artifactSessionClient.applyOps(opLimited.snapshot.sessionId, [
+          { type: "cell.set", sheetId: "sheet-1", cell: "A3", value: 3 },
+        ]),
+      ).rejects.toMatchObject({
+        code: "ERR_WRITE_LIMIT_EXCEEDED",
+        message: "Session exceeded maximum operation budget (2).",
+      });
+      const pausedOpSnap = await artifactSessionClient.get<SpreadsheetArtifactState>(opLimited.snapshot.sessionId);
+      expect(pausedOpSnap?.paused).toBe(true);
+      expect(pausedOpSnap?.syncState).toBe("paused");
+      expect(pausedOpSnap?.state?.sheets[0].cells.A3).toBeUndefined();
+      expect(pausedEvents).toHaveLength(1);
+      expect(pausedEvents[0].sessionId).toBe(opLimited.snapshot.sessionId);
+      expect((await artifactSessionClient.retrySync(opLimited.snapshot.sessionId)).syncState).toBe("paused");
+      expect((await artifactSessionClient.markSaved(opLimited.snapshot.sessionId)).syncState).toBe("paused");
+      await expect(
+        artifactSessionClient.applyOps(opLimited.snapshot.sessionId, [
+          { type: "cell.set", sheetId: "sheet-1", cell: "A4", value: 4 },
+        ]),
+      ).rejects.toMatchObject({ code: "ERR_WRITE_LIMIT_EXCEEDED" });
+
+      // 4. maxBytes budget rolls back state, pauses session, and emits session.paused
+      await expect(
+        artifactSessionClient.applyOps(byteLimited.snapshot.sessionId, [
+          { type: "cell.set", sheetId: "sheet-1", cell: "A1", value: "x".repeat(1200) },
+        ]),
+      ).rejects.toMatchObject({
+        code: "ERR_WRITE_LIMIT_EXCEEDED",
+        message: "Session exceeded maximum byte budget (1024 bytes).",
+      });
+      const pausedByteSnap = await artifactSessionClient.get<SpreadsheetArtifactState>(byteLimited.snapshot.sessionId);
+      expect(pausedByteSnap?.paused).toBe(true);
+      expect(pausedByteSnap?.syncState).toBe("paused");
+      expect(pausedByteSnap?.state?.sheets[0].cells.A1).toBeUndefined();
+      expect(pausedByteSnap?.limits.opCount).toBe(0);
+      expect(pausedEvents).toHaveLength(2);
+    } finally {
+      unsubscribe();
+      await artifactSessionClient.close(defaultSession.snapshot.sessionId);
+      await artifactSessionClient.close(opLimited.snapshot.sessionId);
+      await artifactSessionClient.close(byteLimited.snapshot.sessionId);
     }
   });
 });

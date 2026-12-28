@@ -1510,6 +1510,12 @@ describe("desktop remote connection controls", () => {
     expect(scrollbarColors.get(".remote-connection-discovery-list:is(:hover, :active)")).toBe(
       "var(--codex-border-strong) transparent",
     );
+    // Avoid ancestor-selector leakage in nested light/dark containers
+    expect(connectionsCss).not.toMatch(/\[data-theme="light"\]\s+\.remote-connection-(?:color-menu|discovery|editor)/);
+    expect(connectionsCss).not.toMatch(/\[data-theme="dark"\]\s+\.remote-connection-validation\s*>\s*div/);
+    expect(connectionsCss).toContain("--connection-tertiary: light-dark(");
+    expect(connectionsCss).toContain("--connection-outline: light-dark(");
+    expect(connectionsCss).toContain(".remote-connection-validation > div { color: light-dark(inherit, var(--text-primary)); }");
 
     const styleEl = document.createElement("style");
     styleEl.textContent = `${tokensCss}\n${connectionsCss}`;

@@ -38,6 +38,7 @@ test("actual main drain retains a failed closed-window operation and retries it 
     appshots: { async dispose() { events.push("appshots-disposed"); } },
     miniQuickChat: { async dispose() { events.push("mini-disposed"); } },
     taskPresence: { dispose() { events.push("task-presence-stopped"); } },
+    orphanExecReaper: { clearOwnedExecs() { events.push("orphan-ledger-cleared"); } },
     dictationHotkeys: { async dispose() { events.push("dictation-stopped"); } },
     generalMaintenance: null, petManager: null, petInitialization: null,
     EMBEDDED_BROWSER_TOKEN: "owned-fixture-token",
@@ -59,6 +60,7 @@ test("actual main drain retains a failed closed-window operation and retries it 
   await assert.rejects(lifecycle.drainDesktopResources(), /has not reported exit/);
   assert.equal(events.filter(event => event === "popout-stopped").length, 1, "Popout shortcuts stop before a failed owned release aborts the drain");
   assert.equal(events.includes("backend-exited"), false);
+  assert.equal(events.includes("orphan-ledger-cleared"), false, "failed drain must preserve active-exec ledger for orphan reclamation");
   assert.equal(events.includes("source-workbenches-exited"), false, "failed owned release retains the source workbenches until explicit retry");
   await lifecycle.drainDesktopResources();
   assert.equal(events.filter(event => event === "popout-stopped").length, 2, "the explicit retry also disposes Popout ownership");
@@ -70,6 +72,7 @@ test("actual main drain retains a failed closed-window operation and retries it 
   assert.ok(events.indexOf("mini-disposed") < events.indexOf("appshots-disposed"));
   assert.ok(events.indexOf("task-presence-stopped") < events.indexOf("backend-exited"));
   assert.ok(events.indexOf("dock-icon-stopped") < events.indexOf("backend-exited"));
+  assert.ok(events.indexOf("backend-exited") < events.indexOf("orphan-ledger-cleared"), "orphan active-exec ledger clears only after backend and PTY shutdown");
 });
 
 test("actual rollback preparation orders committed closes, backend exit and trusted compatibility CLI", async () => {

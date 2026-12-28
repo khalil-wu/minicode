@@ -282,7 +282,7 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
   const [createId, setCreateId] = useState<string | null>(null);
   const [installedPlugins, setInstalledPlugins] = useState<InstalledPluginSummary[]>([]);
   const [enablingPluginId, setEnablingPluginId] = useState("");
-  useEffect(() => { if (searchOpen && active) searchRef.current!.focus(); }, [searchOpen, active]);
+  useEffect(() => { if (searchOpen && active) searchRef.current?.focus(); }, [searchOpen, active]);
 
   useEffect(() => {
     if (!active || !isConnected || typeof fetch !== "function") return;
@@ -625,6 +625,7 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "space-between",
+                flexWrap: "wrap",
                 gap: 10,
                 padding: "10px 12px",
                 marginBottom: 10,
@@ -715,7 +716,7 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
   const [error, setError] = useState("");
   const [inboxState, setInboxState] = useState<RunInboxState>(() => readRunInboxState());
   const [showArchived, setShowArchived] = useState(false);
-  const [runMenu, setRunMenu] = useState<{ run: ScheduledTaskRunEntry; position: { x: number; y: number } } | null>(null);
+  const [runMenu, setRunMenu] = useState<{ run: ScheduledTaskRunEntry; position: { x: number; y: number }; anchor?: HTMLButtonElement } | null>(null);
   const mountedRef = useRef(true);
   const requestSeqRef = useRef(0);
   useEffect(() => {
@@ -901,10 +902,10 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
     {groupedRuns.map((group) => (
       <div key={group.key} data-testid={`scheduled-history-date-group-${group.key}`} style={{ display: "grid", gap: 4, marginBottom: 10 }}>
         <div style={{ fontSize: 11, fontWeight: 600, color: "var(--text-muted)", padding: "2px 4px" }}>{group.label}</div>
-        {group.items.map(({ run, timestamp, formatted, archived, unread }) => (
+        {group.items.map(({ run, timestamp, formatted, unread }) => (
           <div
             key={run.id}
-            style={{ display: "flex", alignItems: "center", gap: 4 }}
+            className="scheduled-history-run-row"
             onContextMenu={(event) => {
               event.preventDefault();
               setRunMenu({ run, position: { x: event.clientX, y: event.clientY } });
@@ -912,6 +913,7 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
           >
             <button
               type="button"
+              className="scheduled-history-run-button"
               style={{ flex: 1, fontWeight: unread ? 600 : undefined }}
               data-run-status={run.status}
               data-unread={unread ? "true" : undefined}
@@ -932,8 +934,9 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
               aria-label={isEn ? "Run actions" : "运行记录操作"}
               aria-haspopup="menu"
               onClick={(event) => {
-                const rect = event.currentTarget.getBoundingClientRect();
-                setRunMenu({ run, position: { x: rect.right, y: rect.bottom } });
+                const anchor = event.currentTarget;
+                const rect = anchor.getBoundingClientRect();
+                setRunMenu({ run, anchor, position: { x: rect.right, y: rect.bottom } });
               }}
             >
               <MoreHorizontal size={14} />
@@ -946,6 +949,7 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
     {error && <p role="alert">{error}</p>}
     {runMenu && (
       <ContextMenu
+        anchor={runMenu.anchor}
         position={runMenu.position}
         ariaLabel={isEn ? "Run actions" : "运行记录操作"}
         onClose={() => setRunMenu(null)}

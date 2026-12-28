@@ -215,7 +215,19 @@
 .provider-settings .provider-card-actions { padding: 0; gap: 8px; flex-shrink: 0; white-space: nowrap; }
 .provider-settings .provider-icon-action { width: 28px; padding: 0; background: transparent; }
 .provider-settings .provider-actions-trigger { width: 28px; height: 28px; min-height: 28px; padding: 0; background: transparent; }
-.provider-settings .provider-actions-trigger:hover:not(:disabled) { background: color-mix(in oklab, var(--text-primary) 8%, transparent); }
+.provider-settings .provider-actions-trigger:hover:not(:disabled),
+.provider-settings .provider-actions-trigger[aria-expanded="true"] {
+  background: light-dark(
+    color-mix(in oklab, var(--text-primary) 8%, transparent),
+    color-mix(in oklab, var(--text-primary) 12%, transparent)
+  );
+}
+.provider-settings .provider-actions-trigger:active:not(:disabled) {
+  background: light-dark(
+    color-mix(in oklab, var(--text-primary) 12%, transparent),
+    color-mix(in oklab, var(--text-primary) 16%, transparent)
+  );
+}
 .provider-settings .provider-card-actions .provider-actions-trigger > svg { width: 16px; height: 16px; }
 
 /* Codex 26.1218.51550: 999019.448739ec49.js (eu) + 509236.9d5822ab29.js (EYq1.m). */

@@ -24,6 +24,21 @@ from urllib.parse import parse_qs, urlsplit
 import uuid
 
 from backend.atomic_io import atomic_write_text, file_mutation_locks
+from backend.network.credential_broker import (
+    AWS_CA_BUNDLE_ENV_KEY,
+    CODEX_PROXY_GIT_SSH_COMMAND_MARKER,
+    CUSTOM_CA_ENV_KEYS,
+    GIT_SSH_COMMAND_ENV_KEY,
+    MANAGED_PROXY_CONTROL_ENV_KEYS,
+    NO_PROXY_ENV_KEYS,
+    PROXY_ACTIVE_ENV_KEY,
+    PROXY_ENV_KEYS,
+    PROXY_URL_ENV_KEYS,
+    WINDOWS_SANDBOX_PROXY_PORTS_ENV_KEY,
+    is_managed_mitm_ca_trust_bundle_path,
+    marked_credential_dummy_env_keys,
+    strip_managed_proxy_env,
+)
 from backend.config import STATE_ROOT
 from backend.runtime_env import _NON_INHERITABLE_ENV_NAMES
 from backend.secret_redaction import redact_secrets
@@ -66,11 +81,21 @@ PROVIDERS = {
 }
 
 
+_LEGACY_PROXY_ACTIVE_ENV_KEYS: tuple[str, ...] = (
+    "CODEX_PROXY_ACTIVE",
+    "MINICODE_PROXY_ACTIVE",
+)
+_LEGACY_WINDOWS_SANDBOX_PROXY_PORTS_ENV_KEY = "MINICODE_WINDOWS_SANDBOX_PROXY_PORTS"
+
 _BLOCKED_SECRET_ENV_NAMES = {
     "PATH", "HOME", "SHELL", "USER", "BROWSER", "NODE_OPTIONS",
     "PYTHONPATH", "PYTHONSTARTUP", "CODEX_HOME", "GEMINI_HOME",
-    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
     "LLM_PROXY_URL", "MINICODE_LLM_PROXY_URL",
+    AWS_CA_BUNDLE_ENV_KEY,
+    WINDOWS_SANDBOX_PROXY_PORTS_ENV_KEY,
+    _LEGACY_WINDOWS_SANDBOX_PROXY_PORTS_ENV_KEY,
+    *_LEGACY_PROXY_ACTIVE_ENV_KEYS,
+    *(key.upper() for key in PROXY_ENV_KEYS),
     *_NON_INHERITABLE_ENV_NAMES,
 }
 _BLOCKED_SECRET_ENV_PREFIXES = ("LD_", "DYLD_")
@@ -124,8 +149,31 @@ _REMOVED_ENV = {
     "GCLOUD_PROJECT", "CLOUDSDK_CORE_PROJECT", "AGY_ACP_CCPA_PROJECT", "AGY_ACP_ENABLE_OAUTH",
     "GEMINI_HOME", "AGY_ACP_FORCE_FILE_STORAGE", "AGY_CLI_DISABLE_AUTO_UPDATE", "BROWSER",
 }
-_PROXY_ENV_KEYS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
+# Align with codex-rs/network-proxy/src/proxy.rs:639-705 (URL keys only for forwarding;
+# control/marker keys are stripped via strip_managed_proxy_env and never populated with URLs).
+_PROXY_ENV_KEYS: tuple[str, ...] = PROXY_URL_ENV_KEYS
 _NO_PROXY_LOOPBACK = ("127.0.0.1", "localhost", "::1")
+
+
+def _strip_internal_proxy_markers(environment: dict[str, str]) -> None:
+    """Strip MiniCode/Codex managed proxy state while keeping user proxies intact."""
+    for dummy_key in marked_credential_dummy_env_keys(environment):
+        environment.pop(dummy_key, None)
+    for control_key in (
+        *MANAGED_PROXY_CONTROL_ENV_KEYS,
+        *_LEGACY_PROXY_ACTIVE_ENV_KEYS,
+        WINDOWS_SANDBOX_PROXY_PORTS_ENV_KEY,
+        _LEGACY_WINDOWS_SANDBOX_PROXY_PORTS_ENV_KEY,
+    ):
+        environment.pop(control_key, None)
+    for ca_key in (*CUSTOM_CA_ENV_KEYS, AWS_CA_BUNDLE_ENV_KEY):
+        ca_val = environment.get(ca_key)
+        if ca_val is not None and is_managed_mitm_ca_trust_bundle_path(ca_val):
+            del environment[ca_key]
+    if sys.platform == "darwin":
+        git_ssh = environment.get(GIT_SSH_COMMAND_ENV_KEY)
+        if git_ssh is not None and git_ssh.startswith(CODEX_PROXY_GIT_SSH_COMMAND_MARKER):
+            del environment[GIT_SSH_COMMAND_ENV_KEY]
 
 
 def _apply_official_agent_proxy_env(environment: dict[str, str]) -> None:
@@ -134,13 +182,35 @@ def _apply_official_agent_proxy_env(environment: dict[str, str]) -> None:
         environment.get("LLM_PROXY_URL", "").strip()
         or environment.get("MINICODE_LLM_PROXY_URL", "").strip()
     )
+    managed_proxy_active = PROXY_ACTIVE_ENV_KEY in environment or any(
+        legacy_key in environment for legacy_key in _LEGACY_PROXY_ACTIVE_ENV_KEYS
+    )
+    if managed_proxy_active:
+        strip_managed_proxy_env(environment)
+        for legacy_key in (
+            *_LEGACY_PROXY_ACTIVE_ENV_KEYS,
+            WINDOWS_SANDBOX_PROXY_PORTS_ENV_KEY,
+            _LEGACY_WINDOWS_SANDBOX_PROXY_PORTS_ENV_KEY,
+        ):
+            environment.pop(legacy_key, None)
+    else:
+        _strip_internal_proxy_markers(environment)
     if explicit_proxy:
         for key in _PROXY_ENV_KEYS:
             environment[key] = explicit_proxy
     has_proxy = any(environment.get(key, "").strip() for key in _PROXY_ENV_KEYS)
     if not has_proxy:
         return
-    for key in ("NO_PROXY", "no_proxy"):
+    no_proxy_targets = (
+        NO_PROXY_ENV_KEYS
+        if explicit_proxy
+        else tuple(
+            key
+            for key in NO_PROXY_ENV_KEYS
+            if key in ("NO_PROXY", "no_proxy") or environment.get(key, "").strip()
+        )
+    )
+    for key in no_proxy_targets:
         existing = [entry.strip() for entry in environment.get(key, "").split(",") if entry.strip()]
         for host in _NO_PROXY_LOOPBACK:
             if host not in existing:
