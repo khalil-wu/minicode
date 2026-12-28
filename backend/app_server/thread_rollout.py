@@ -167,6 +167,16 @@ def is_subagent_id(tid: str) -> bool:
     return re.fullmatch(r"subagent-[0-9a-f]{8}", tid) is not None
 
 
+def spawned_thread_id_from_path(raw_path: str) -> str | None:
+    """Resolve only the journal name. The caller must still verify the owning run."""
+    root = _journal_root()
+    requested = root.parent.parent / raw_path
+    tid = requested.parent.name
+    if is_subagent_id(tid) and requested == root / tid / "events.jsonl":
+        return tid
+    return None
+
+
 def read_spawned_thread(repository: ConversationRepository, tid: str, *, include_turns: bool) -> SpawnedThreadView | None:
     """Codex thread_processor.rs::thread_read can inspect a child before its parent loads."""
     from backend.agent.runtime import SWARM_DIR, default_runtime_if_initialized
@@ -211,6 +221,10 @@ def read_spawned_thread(repository: ConversationRepository, tid: str, *, include
             {"events": [event.to_dict() for event in events]}
         ) if message["role"] != "user"]
     updated = child.completed_at or child.last_progress_at or child.started_at
+    # agent_tools.py stores the effective child policy with its worker. Never
+    # reapply parent's current settings or take overrides from resume callers.
+    permission = child.resume_config.get("permission_context") or {}
+    policy = {key: permission[key] for key in ("approval_policy", "sandbox_mode") if key in permission}
     return SpawnedThreadView(
         id=tid, title="", thread_source="subagent_thread_spawn", parent_conversation_id=parent_id,
         agent_path=identity.logical_name, journal_path=path, agent_nickname=child.nickname,
@@ -219,7 +233,7 @@ def read_spawned_thread(repository: ConversationRepository, tid: str, *, include
         updated_at=datetime.fromtimestamp(updated / 1000, timezone.utc).isoformat(),
         workspace_root=child.workspace_root or parent.execution_cwd or parent.workspace_root,
         model_selection={"provider": child.provider, "model": child.model, "reasoning_effort": child.reasoning_effort},
-        permission_mode=child.permission_mode, context_snapshot={"multi_agent_version": "v2"},
+        permission_mode=child.permission_mode, context_snapshot={"multi_agent_version": "v2", "app_server_policy": policy},
     )
 
 
