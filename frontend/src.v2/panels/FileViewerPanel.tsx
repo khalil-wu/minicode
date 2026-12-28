@@ -180,7 +180,8 @@ const FileViewerCode = memo(function FileViewerCode({ rows, syntax, query, activ
     const index = Math.min(rows.length, Math.max(1, location.line)) - 1;
     const row = codeRoot.current?.children[index];
     const code = row?.querySelector("code");
-    if (!row || !code) return;
+    // StrictMode can replay the portal with a detached container before the live shadow tree mounts.
+    if (!row?.isConnected || !code) return;
     if (location.id !== revealed.current) {
       row.scrollIntoView({ block: "center" });
       revealed.current = location.id;

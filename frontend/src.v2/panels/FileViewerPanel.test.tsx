@@ -585,7 +585,7 @@ it("keeps file options separate from installed targets and retains word wrap thr
   expect(useAppStore.getState().draft).toBe("unsent");
 });
 
-it("reveals an initial file location after its real shadow rows mount", async () => {
+it.each([false, true])("reveals an initial file location after its real shadow rows mount (StrictMode %s)", async strict => {
   const owner = { scopeId: "home:/project", conversationId: null, executionCwd: "/project", browserRoot: "/project" };
   const source = Array.from({ length: 80 }, (_, index) => `source line ${index + 1}`).join("\n") + "\n";
   let complete!: (value: Awaited<ReturnType<typeof mocks.preview>>) => void;
@@ -595,14 +595,17 @@ it("reveals an initial file location after its real shadow rows mount", async ()
     observations.push({ row: this.dataset.fileRow, connected: this.isConnected, inShadow: this.getRootNode() instanceof ShadowRoot,
       block: typeof options === "object" ? options.block : undefined });
   });
-  const id = useAppStore.getState().openWorkspaceFileTab(owner, "source.ts", "source.ts", 60);
-  const view = render(<FileViewerPanel tabId={id} />);
+  const selection = vi.spyOn(document.getSelection()!, "collapse");
+  const id = useAppStore.getState().openWorkspaceFileTab(owner, "source.ts", "source.ts", 60, { column: 8 });
+  const panel = <FileViewerPanel tabId={id} />;
+  const view = render(strict ? <StrictMode>{panel}</StrictMode> : panel);
   expect(observations).toEqual([]);
   await waitFor(() => expect(mocks.preview).toHaveBeenCalledTimes(1));
   await act(async () => complete({ path: "source.ts", file_name: "source.ts", content: source, media_type: "text/plain", kind: "text", truncated: false }));
   await findFileText("source line 60", view.container);
   expect(fileBody(view.container).querySelectorAll(".mc-file-viewer-line")).toHaveLength(80);
   expect(observations).toEqual([{ row: "59", connected: true, inShadow: true, block: "center" }]);
+  expect(selection).toHaveBeenCalledExactlyOnceWith(fileBody(view.container).querySelector('[data-file-row="59"] code')!.firstChild, 7);
 });
 
 it.each(["active", "ancestor"])("respects %s file visibility when revealing a retained source location", async visibility => {
