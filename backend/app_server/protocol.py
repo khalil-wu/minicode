@@ -62,7 +62,15 @@ MAX_DECOMPRESSED_MESSAGE_SIZE = 64 << 20
 ZSTD_COMPRESSION_LEVEL = -7
 ZSTD_WINDOW_LOG = 20
 
+# codex-rs app-server-protocol/src/protocol/common.rs:666-701. Queue
+# reads and writes share one exclusive serialization scope per thread.
+_THREAD_QUEUE_METHODS = frozenset({
+    "thread/queue/add", "thread/queue/list", "thread/queue/update",
+    "thread/queue/delete", "thread/queue/reorder", "thread/queue/start",
+})
+
 EXPERIMENTAL_RPC_METHODS: frozenset[str] = frozenset({
+    *_THREAD_QUEUE_METHODS,
     "server/diagnostics",
     "thread/sample",
     "thread/sample/cancel",
@@ -1130,11 +1138,16 @@ class JsonRpcSession:
             return
 
         serialization_lease = None
-        if self._request_serialization_queues is not None and method in REMOTE_SERIALIZATION_SCOPES:
+        scope = REMOTE_SERIALIZATION_SCOPES.get(method)
+        if method in _THREAD_QUEUE_METHODS:
+            thread_id = str(params.get("threadId") or "").strip()
+            if thread_id:
+                scope = (f"thread:{thread_id}", False)
+        if self._request_serialization_queues is not None and scope is not None:
             try:
-                if self._remote_params_validator is not None:
+                if method in REMOTE_SERIALIZATION_SCOPES and self._remote_params_validator is not None:
                     self._remote_params_validator(method.removeprefix("remoteControl/"), params)
-                key, shared_read = REMOTE_SERIALIZATION_SCOPES[method]
+                key, shared_read = scope
                 serialization_lease = await self._request_serialization_queues.acquire(self, key, shared_read)
             except RequestSerializationClosed:
                 return
