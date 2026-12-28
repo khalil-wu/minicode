@@ -10,6 +10,7 @@ import {
   LEFT_SIDEBAR_DEFAULT_WIDTH,
   LEFT_SIDEBAR_MAX_WIDTH,
   LEFT_SIDEBAR_MIN_WIDTH,
+  clampDockHeight,
   RIGHT_SIDEBAR_DEFAULT_WIDTH,
   writeLS,
   readLS,
@@ -578,7 +579,11 @@ export const createWorkspaceSlice: StateCreator<AppStore, [], [], WorkspaceSlice
           if (v > 0) writeLS(LS.layout.leftExpandedWidth, String(v));
         }
       }
-      set({ leftSidebarWidth, codeModeAutoCollapsedLeftSidebar: false, ...((persist || preserveCollapsed) && v > 0 ? { leftSidebarExpandedWidth: v } : {}) });
+      const current = get();
+      const leftSidebarExpandedWidth = (persist || preserveCollapsed) && v > 0 ? v : current.leftSidebarExpandedWidth;
+      if (leftSidebarWidth !== current.leftSidebarWidth || leftSidebarExpandedWidth !== current.leftSidebarExpandedWidth || current.codeModeAutoCollapsedLeftSidebar) {
+        set({ leftSidebarWidth, leftSidebarExpandedWidth, codeModeAutoCollapsedLeftSidebar: false });
+      }
     },
     setRightSidebarWidth: (w, options) => {
       const mainContentWidth = options?.mainContentWidth ?? window.innerWidth - get().leftSidebarWidth;
@@ -589,7 +594,9 @@ export const createWorkspaceSlice: StateCreator<AppStore, [], [], WorkspaceSlice
         writeLS(LS.layout.rightWidth, String(v));
         writeLS(LS.layout.rightWidthRatio, String(ratio));
       }
-      set({ rightSidebarWidth: v, rightSidebarWidthRatio: ratio });
+      if (v !== get().rightSidebarWidth || ratio !== get().rightSidebarWidthRatio) {
+        set({ rightSidebarWidth: v, rightSidebarWidthRatio: ratio });
+      }
     },
     setRightPanelOpen: (rightPanelOpen) =>
       set(() => {
@@ -622,7 +629,7 @@ export const createWorkspaceSlice: StateCreator<AppStore, [], [], WorkspaceSlice
       get().setRightStackTab("diff");
     },
     setDockHeight: (h) => {
-      const v = clamp(180, 520, h);
+      const v = clampDockHeight(h);
       writeLS(LS.layout.dockHeight, String(v));
       set({ dockHeight: v });
     },

@@ -281,7 +281,7 @@ function completedSideChatAssistantCount(thread: SideChatThread): number {
   return count;
 }
 
-export const SidebarRight = ({ embedded = false, visible = true, initialTab, closeInTitlebar = false, titlebar, retainedTabRef }: SidebarRightProps) => {
+export const SidebarRight = memo(function SidebarRight({ embedded = false, visible = true, initialTab, closeInTitlebar = false, titlebar, retainedTabRef }: SidebarRightProps) {
   const { t: tr, locale } = useI18n();
   const isEn = locale === "en-US";
   const mainConversationTitle = useAppStore((s) => s.conversations.find((item) => item.id === s.conversationId)?.title || tr("主聊天"));
@@ -315,7 +315,6 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
   const setRightPanelExpanded = useAppStore((s) => s.setRightPanelExpanded);
   const rightSidebarWidth = useAppStore((s) => s.rightSidebarWidth);
   const rightSidebarWidthRatio = useAppStore((s) => s.rightSidebarWidthRatio);
-  const leftSidebarWidth = useAppStore((s) => s.leftSidebarWidth);
   const codeChatSplitShare = useAppStore((s) => {
     if (s.appMode !== "code") return null;
     const chat = s.panelSlots.find((slot) => slot.kind === "chat");
@@ -408,6 +407,8 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
   const reducedMotion = useAppStore(s => s.reducedMotion);
   const [viewport, setViewport] = useState({ width: window.innerWidth, height: window.innerHeight });
   const [measuredMainContentWidth, setMeasuredMainContentWidth] = useState<number | null>(null);
+  const leftSidebarWidth = useAppStore(s => measuredMainContentWidth === null ? s.leftSidebarWidth : 0);
+  const ownerVisible = usePanelVisible() && visible && (embedded || rightPanelOpen);
   const unified = usesUnifiedTabSplit(appMode);
   useEffect(() => {
     const resized = () => setViewport({ width: window.innerWidth, height: window.innerHeight });
@@ -416,6 +417,9 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
   }, []);
   const sidebarRef = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
+    // A retained, closed panel has no layout to update. Measure the current
+    // stage before its first visible paint, then follow only that boundary.
+    if (!ownerVisible) return;
     const stage = sidebarRef.current!.closest<HTMLElement>(".workbench-stage");
     if (!stage) return;
     // WindowShell subtracts the navigation width once. The stage's hairline
@@ -428,7 +432,7 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
     });
     observer.observe(stage, { box: unified ? "border-box" : "content-box" });
     return () => observer.disconnect();
-  }, [unified]);
+  }, [ownerVisible, unified]);
   const rawResizeId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const resizeAnchorName = `--sidebar-right-resizer-${rawResizeId || "default"}`;
   const [isResizing, setIsResizing] = useState(false);
@@ -444,7 +448,6 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
   const requestedActiveTab = initialTab === undefined ? rightStackTab : localTab;
   const normalizedRequestedTab = requestedActiveTab === "plan" ? "tasks" : requestedActiveTab;
   const activeTab = normalizedRequestedTab;
-  const ownerVisible = usePanelVisible() && visible && (embedded || rightPanelOpen);
   tabFocusOwnerVisibleRef.current = ownerVisible;
   const expanded = initialTab === undefined && rightPanelExpanded;
   const canExpand = initialTab === undefined && (activeTab !== "goal" || goalsEnabled) && (["newtab", "browser", "preview", "diff", "artifacts", "terminal", "sidechat", "files", "subagents", "goal"].includes(activeTab) || activeTab.startsWith("sources:") || activeTab.startsWith("mcp-app:") || activeTab.startsWith("automation:") || activeTab.startsWith("file:") || activeTab.startsWith("plan:"));
@@ -1647,11 +1650,8 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
         border: 0,
         borderRadius: 0,
         boxShadow: "none",
-        opacity: embedded || rightPanelOpen ? 1 : 0,
-        transform: embedded || rightPanelOpen ? "none" : "translateX(8px)",
         visibility: embedded || rightPanelOpen ? "visible" : "hidden",
         pointerEvents: embedded || rightPanelOpen ? "auto" : "none",
-        transition: `width var(--transition-panel), opacity var(--transition-panel), transform var(--transition-panel), visibility 0s linear ${embedded || rightPanelOpen ? "0ms" : "var(--duration-panel)"}`,
       } as React.CSSProperties}
     >
       {!embedded && !expanded && (ownerVisible || isResizing) && (
@@ -1941,7 +1941,7 @@ export const SidebarRight = ({ embedded = false, visible = true, initialTab, clo
       </div>
     </aside>
   );
-};
+});
 
 // ── Styles ─────────────────────────────────────────────────────
 

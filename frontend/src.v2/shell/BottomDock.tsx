@@ -2,6 +2,7 @@ import { useI18n } from "../i18n";
 import { Bug, ChevronDown, ChevronUp, CircleAlert, Columns2, FileText, MoreHorizontal, Plus, TerminalSquare, Trash2, X } from "../lib/icons";
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useAppStore } from "../stores";
+import { clampDockHeight } from "../stores/shared-helpers";
 import { desktop, isDesktop, type DesktopCloseTabDetail } from "../desktop/runtime";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import type { TerminalPanelHandle, TerminalTabSummary } from "../panels/TerminalPanel";
@@ -256,43 +257,69 @@ export const BottomDock = ({ visible = true }: { visible?: boolean } = {}) => {
     return () => { for (const name of ["close-tab", "previous-tab", "next-tab"]) window.removeEventListener(name, route, true); };
   }, [isOpen, terminalVisible, closeBottomDock, tabs, visibleTab, focusHeaderTab]);
   const resizeCleanupRef = useRef<(() => void) | null>(null);
-  useEffect(() => () => resizeCleanupRef.current?.(), []);
+  useLayoutEffect(() => () => resizeCleanupRef.current?.(), [isOpen, maximized]);
 
   const startResize = (event: React.PointerEvent<HTMLDivElement>) => {
+    const dock = dockRef.current;
+    if (!dock || event.button !== 0 || resizeCleanupRef.current) return;
     event.preventDefault();
-    resizeCleanupRef.current?.();
     const handle = event.currentTarget;
     const pointerId = event.pointerId;
     const previousCursor = document.body.style.cursor;
     const previousUserSelect = document.body.style.userSelect;
     const startY = event.clientY;
-    const startHeight = dockHeight;
+    const startHeight = dock.getBoundingClientRect().height || dockHeight;
+    let frame: number | null = null;
+    let nextHeight = dockHeight;
+    let moved = false;
+    const heightAt = (y: number) => clampDockHeight(startHeight + startY - y);
+    // Only the drawer consumes the live height. Keep both the terminal and
+    // the separator current without persisting every raw pointer sample.
+    const preview = () => {
+      frame = null;
+      dock.style.setProperty("--mc-dock-drag-height", nextHeight + "px");
+      handle.setAttribute("aria-valuenow", String(Math.round(nextHeight)));
+    };
     const onMove = (moveEvent: PointerEvent) => {
-      if (moveEvent.pointerId !== pointerId) return;
-      setDockHeight(startHeight + startY - moveEvent.clientY);
+      if (moveEvent.pointerId !== pointerId || (!moved && moveEvent.clientY === startY)) return;
+      moved = true;
+      const height = heightAt(moveEvent.clientY);
+      if (height === nextHeight) return;
+      nextHeight = height;
+      if (frame === null) frame = requestAnimationFrame(preview);
     };
     const cleanup = () => {
+      if (frame !== null) cancelAnimationFrame(frame);
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
-      handle.removeEventListener("lostpointercapture", cleanup);
+      handle.removeEventListener("lostpointercapture", onUp);
       if (handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId);
+      dock.style.removeProperty("--mc-dock-drag-height");
+      delete dock.dataset.resizing;
+      handle.setAttribute("aria-valuenow", String(Math.round(useAppStore.getState().dockHeight)));
       document.body.style.cursor = previousCursor;
       document.body.style.userSelect = previousUserSelect;
       resizeCleanupRef.current = null;
     };
     const onUp = (upEvent: PointerEvent) => {
-      if (upEvent.pointerId !== pointerId) return;
+      if (upEvent.pointerId != null && upEvent.pointerId !== pointerId) return;
+      if (moved) {
+        if (upEvent.type === "pointerup") nextHeight = heightAt(upEvent.clientY);
+        if (nextHeight !== dockHeight) setDockHeight(nextHeight);
+        if (maximized) setMaximized(false);
+      }
       cleanup();
     };
     resizeCleanupRef.current = cleanup;
     document.body.style.cursor = "row-resize";
     document.body.style.userSelect = "none";
+    dock.dataset.resizing = "true";
     handle.setPointerCapture(pointerId);
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onUp);
-    handle.addEventListener("lostpointercapture", cleanup);
+    handle.addEventListener("lostpointercapture", onUp);
   };
 
   const handleResizeKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {

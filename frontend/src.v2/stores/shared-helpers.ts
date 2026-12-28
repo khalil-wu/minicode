@@ -96,6 +96,7 @@ export const LEFT_SIDEBAR_DEFAULT_WIDTH = 260;
 export const LEFT_SIDEBAR_MIN_WIDTH = 240;
 export const LEFT_SIDEBAR_RAIL_MIN_WIDTH = 240;
 export const LEFT_SIDEBAR_MAX_WIDTH = 520;
+export const clampDockHeight = (height: number) => clamp(180, 520, height);
 // The desktop shell reserves 240px for content. A collapsed panel keeps its saved width.
 export const visibleLeftSidebarWidth = (width: number, shellWidth: number, minimumWidth = LEFT_SIDEBAR_MIN_WIDTH) => width === 0 ? 0
   : Math.max(minimumWidth, Math.min(width, LEFT_SIDEBAR_MAX_WIDTH, shellWidth - 240));
@@ -392,7 +393,7 @@ export const loadInitialLayout = () => {
     rightSidebarWidth,
     rightSidebarWidthRatio,
     rightPanelOpen: rightOpen,
-    dockHeight: clamp(180, 520, Number.isFinite(dock) ? dock : 240),
+    dockHeight: clampDockHeight(Number.isFinite(dock) ? dock : 240),
     dockCollapsed: collapsed,
     activeBottomTab: tab,
     panelSlots: normalizePanelSlots(slots),

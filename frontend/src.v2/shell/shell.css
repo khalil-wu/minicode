@@ -272,6 +272,9 @@ html:not([data-full-width-pages="true"]) .mc-main-surface[data-home="true"] .cha
   padding-inline-end: 8px;
   gap: 6px;
 }
+:where(.mc-desktop-shell[data-native-titlebar="true"]) .mc-header-start[data-sidebar-controls] {
+  transition: min-width var(--transition-panel-sidebar);
+}
 .mc-desktop-shell[data-native-titlebar="true"] .mc-header-center:has(.mc-header-thread-title) {
   min-width: 0;
   padding-inline-start: 8px;
@@ -698,12 +701,21 @@ html[data-theme="dark"] .workbench-empty-state {
     border-color var(--transition-fast);
 }
 
-.mc-sidebar-left-inner {
+/* Clip the moving viewport. The navigation rows keep their expanded
+   measure, including when the sidebar is collapsed and still mounted. */
+.mc-sidebar-left-viewport {
   display: flex;
   flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.mc-sidebar-left-inner {
+  display: flex;
+  flex: none;
   flex-direction: column;
   min-height: 0;
-  max-width: 100%;
   overflow: hidden;
   padding: 0 8px 8px;
 }
@@ -1371,8 +1383,18 @@ html[data-theme="dark"] .mc-sidebar-right {
   -webkit-app-region: no-drag;
 }
 
+/* The viewport moves while the retained content keeps its target width. */
+.mc-sidebar-right:where([data-embedded="false"][data-expanded="false"]) {
+  transition: width var(--transition-panel), visibility 0s linear;
+}
+
+.mc-sidebar-right:where([data-embedded="false"][data-open="false"]) {
+  transition-delay: 0s, var(--duration-panel);
+}
+
 /* Resizer and bordered content share the aside boundary; only content clips. */
 .mc-sidebar-right-content {
+  contain: layout paint;
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
@@ -1474,6 +1496,7 @@ body.layout-dragging * {
 }
 
 body.layout-dragging .mc-sidebar-left,
+body.layout-dragging .mc-header-start[data-sidebar-controls],
 body.layout-dragging .mc-sidebar-right,
 body.layout-dragging .mc-header-right-tabs > .mc-sidebar-right-header {
   transition: none !important;
@@ -1633,6 +1656,8 @@ html[data-theme="dark"] [aria-label="Agent is waiting for input"] section {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  html:not([data-reduced-motion="false"]) .mc-header-start[data-sidebar-controls],
+  html:not([data-reduced-motion="false"]) .mc-header-right-tabs > .mc-sidebar-right-header,
   html:not([data-reduced-motion="false"]) .mc-sidebar-left,
   html:not([data-reduced-motion="false"]) .mc-sidebar-right,
   html:not([data-reduced-motion="false"]) .mc-sidebar-right-tab-frame,
@@ -1655,6 +1680,8 @@ html[data-theme="dark"] [aria-label="Agent is waiting for input"] section {
   }
 }
 
+html[data-reduced-motion="true"] .mc-header-start[data-sidebar-controls],
+html[data-reduced-motion="true"] .mc-header-right-tabs > .mc-sidebar-right-header,
 html[data-reduced-motion="true"] .mc-sidebar-left,
 html[data-reduced-motion="true"] .mc-sidebar-right,
 html[data-reduced-motion="true"] .mc-sidebar-right-tab-frame,

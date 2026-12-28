@@ -405,8 +405,16 @@
      sidebar settles in 300ms, the right panel and bottom dock in 500ms. */
   --duration-panel-sidebar: 300ms;
   --duration-panel: 500ms;
-  --easing-panel-sidebar: linear(0, 0.2543, 0.5979, 0.821, 0.9332, 0.9804, 0.9968, 1.0011, 1.0015, 1);
-  --easing-panel: linear(0, 0.1024, 0.3007, 0.5008, 0.6662, 0.7889, 0.8735, 0.9285, 0.9623, 0.982, 0.9928, 0.9982, 1.0006, 1.0014, 1.0015, 1.0013, 1);
+  /* Motion spring sampled in 60 equal steps (120 Hz at 500ms). Codex
+     e6h3.Y clamps the layout progress before mapping it to pixels. */
+  --easing-panel: linear(
+    0, .00918, .03374, .06981, .11415, .16413, .21761, .27285, .32849, .38345,
+    .43693, .48831, .53716, .58318, .62621, .66615, .703, .73681, .76765, .79566,
+    .82097, .84375, .86417, .88239, .89859, .91294, .92559, .93672, .94646, .95495,
+    .96233, .96872, .97422, .97894, .98297, .98639, .98929, .99172, .99375, .99544,
+    .99683, .99796, .99887, .9996, 1 73.33333% 100%
+  );
+  --easing-panel-sidebar: var(--easing-panel);
   --transition-panel-sidebar: var(--duration-panel-sidebar) var(--easing-panel-sidebar);
   --transition-panel: var(--duration-panel) var(--easing-panel);
   /* Codex summary panels: duration 0.3s, bounce 0.01. */

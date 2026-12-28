@@ -415,6 +415,29 @@ describe("SidebarLeft session status", () => {
     expect(document.body.classList.contains("layout-dragging")).toBe(false);
   });
 
+  it("coalesces a burst after the initial move and cancels the last preview on release", () => {
+    useAppStore.getState().setLeftSidebarWidth(290);
+    render(<SidebarLeft />);
+    const handle = screen.getByRole("separator");
+    const frames = new Map<number, FrameRequestCallback>();
+    const request = vi.spyOn(window, "requestAnimationFrame").mockImplementation(fn => { frames.set(0, fn); return 0; });
+    const cancel = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(id => { frames.delete(id); });
+    try {
+      sidebarPointer(handle, "pointerdown", 290);
+      for (const x of [310, 321, 324, 340]) sidebarPointer(window, "pointermove", x);
+      expect(useAppStore.getState().leftSidebarWidth).toBe(310);
+      expect(request).toHaveBeenCalledTimes(1);
+      act(() => frames.get(0)!(16));
+      expect(useAppStore.getState().leftSidebarWidth).toBe(340);
+      expect(localStorage.getItem("minicode.layout.left-width")).toBe("290");
+      sidebarPointer(window, "pointermove", 369);
+      sidebarPointer(window, "pointerup", 376);
+      expect(frames.size).toBe(0);
+      expect(useAppStore.getState().leftSidebarWidth).toBe(376);
+      expect(localStorage.getItem("minicode.layout.left-width")).toBe("376");
+    } finally { request.mockRestore(); cancel.mockRestore(); }
+  });
+
   it("ends a stationary pointer gesture without a persistence rewrite", () => {
     useAppStore.getState().setLeftSidebarWidth(290);
     const write = vi.spyOn(Storage.prototype, "setItem");
