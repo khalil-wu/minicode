@@ -748,7 +748,11 @@ html[data-reduced-motion="true"] .mc-browser-find { animation: none; }
 /* webview 175306 JpIy/k uses panel bounds for both breakpoints, before the 8px horizontal padding. */
 .mc-browser-viewport-controls { display: flex; align-items: center; min-width: 0; gap: 4px; padding: 6px 8px; border-bottom: 1px solid var(--border-subtle); font-size: var(--text-sm); line-height: calc(1.25 / .875); color: var(--codex-text-foreground-tertiary); }
 .mc-browser-device-dimensions-label { flex-shrink: 1; min-width: 0; max-width: 112px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--text-sm); font-weight: var(--fw-medium); }
-.mc-browser-viewport-controls > select { flex-shrink: 0; height: 28px; padding: 0 4px; border: 1px solid transparent; border-radius: var(--radius-md); background: transparent; color: inherit; color-scheme: light; cursor: pointer; font: inherit; font-size: var(--text-sm); font-weight: var(--fw-medium); outline: none; }
+/* c1686baad7bb.css, desktop form reset. Keep native picker behavior without the system arrow or its gutter. */
+.mc-browser-viewport-controls :is(select, input) { appearance: none; box-shadow: none; filter: none; }
+#root .mc-browser-viewport-controls > select { color-scheme: light; }
+#root .mc-browser-viewport-controls > select:hover:not(:disabled) { border-color: transparent; background-color: var(--codex-background-secondary-ghost-hover); }
+.mc-browser-viewport-controls > select { flex-shrink: 0; height: 28px; padding: 0 4px; border: 1px solid transparent; border-radius: var(--radius-md); background: transparent; color: inherit; cursor: pointer; font: inherit; font-size: var(--text-sm); font-weight: var(--fw-medium); outline: none; }
 .mc-browser-viewport-controls > select:hover, .mc-browser-viewport-controls > select:focus, .mc-browser-viewport-controls > button:is(:hover, :focus) { background: var(--codex-background-secondary-ghost-hover); }
 .mc-browser-viewport-controls > button:is(:hover, :focus) { color: var(--color-text); }
 .mc-browser-viewport-controls option { background: Canvas; color: CanvasText; }
@@ -759,6 +763,19 @@ html[data-reduced-motion="true"] .mc-browser-find { animation: none; }
 .mc-browser-device-dimensions > input:focus { border-color: var(--border-focus); background: var(--codex-surface-secondary); }
 .mc-browser-viewport-controls > button { display: grid; background: transparent; color: inherit; border: 0; cursor: pointer; flex-shrink: 0; place-items: center; width: 28px; height: 28px; padding: 4px; border-radius: var(--radius-md); }
 .mc-browser-viewport-controls > select:focus-visible, .mc-browser-viewport-controls > button:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 0; }
+.mc-browser-device-rotate { display: inline-flex; align-items: center; justify-content: center; }
+@media (prefers-reduced-motion: no-preference) {
+  .mc-browser-device-rotate[data-animating="true"] { transform-origin: 50%; will-change: transform; animation: .36s ease-out both mc-browser-device-rotate; }
+}
+/* 037e91cff484.css, Rotate-uxgImw. */
+@keyframes mc-browser-device-rotate {
+  0% { transform: rotate(0) scale(1); }
+  22% { transform: rotate(44deg) scale(.96); }
+  42% { transform: rotate(108deg) scale(.98); }
+  64% { transform: rotate(158deg) scale(1.06); }
+  84% { transform: rotate(176deg) scale(1.02); }
+  to { transform: rotate(180deg) scale(1); }
+}
 .mc-browser-viewport-controls > .mc-browser-device-exit { margin-inline-start: auto; }
 @container mc-browser-panel (width < 600px) {
   .mc-browser-viewport-controls > .mc-browser-device-zoom { display: none; }

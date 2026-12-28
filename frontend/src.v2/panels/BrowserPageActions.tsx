@@ -10,7 +10,7 @@ import { useI18n } from "../i18n";
 import { pushToast } from "../overlays/ToastContainer";
 import { clearBrowserData } from "../lib/browser-data";
 import { SelectMenu } from "../components/SelectMenu";
-import { BrowserDeviceRotateIcon } from "./browser-device-icons";
+import { BrowserDeviceExitIcon, BrowserDeviceRotateIcon } from "./browser-device-icons";
 import {
   BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT,
   loadBookmarksBarVisibility,
@@ -112,6 +112,7 @@ export function BrowserDeviceToolbar({ conversationId, tabId, viewport, onChange
   conversationId: string; tabId: string; viewport: BrowserDeviceViewport; onChange: (viewport: BrowserDeviceViewport | null) => void; dimensionsRevision?: number;
 }) {
   const { t } = useI18n();
+  const [rotation, setRotation] = useState<number | null>(null);
   const [widthDraft, setWidthDraft] = useState<string | null>(null);
   const [heightDraft, setHeightDraft] = useState<string | null>(null);
   const clearDimensions = () => { setWidthDraft(null); setHeightDraft(null); };
@@ -173,11 +174,16 @@ export function BrowserDeviceToolbar({ conversationId, tabId, viewport, onChange
       const preset = DEVICE_PRESETS.find(item => item[0] === viewport.presetId);
       const matchesPreset = preset !== undefined && ((preset[2] === viewport.width && preset[3] === viewport.height) || (preset[2] === viewport.height && preset[3] === viewport.width));
       clearDimensions();
+      if (!useAppStore.getState().reducedMotion) setRotation(current => (current ?? 0) + 1);
       onChange({ ...viewport, presetId: matchesPreset ? viewport.presetId : "responsive", width: Math.min(4096, Math.max(240, Math.round(viewport.height))), height: Math.min(4096, Math.max(160, Math.round(viewport.width))) });
       event.currentTarget.blur();
-    }}><BrowserDeviceRotateIcon size={16} /></button>
+    }}>
+      <span key={rotation ?? 0} className="mc-browser-device-rotate" data-animating={rotation !== null} onAnimationEnd={() => setRotation(null)}>
+        <BrowserDeviceRotateIcon size={16} />
+      </span>
+    </button>
     <select className="mc-browser-device-zoom" aria-label={t("浏览器缩放")} value={String(zoom)} onChange={event => { applyZoom(Number(event.currentTarget.value)); event.currentTarget.blur(); }}>{zoomLevels.sort((a, b) => a - b).map(value => <option key={value} value={value}>{value}%</option>)}</select>
-    <button type="button" className="mc-browser-device-exit" aria-label={t("退出设备工具栏模式")} onClick={() => onChange(null)}><X size={16} /></button>
+    <button type="button" className="mc-browser-device-exit" aria-label={t("退出设备工具栏模式")} onClick={event => { onChange(null); event.currentTarget.blur(); }}><BrowserDeviceExitIcon size={16} /></button>
   </div>;
 }
 
