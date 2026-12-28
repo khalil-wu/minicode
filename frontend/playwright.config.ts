@@ -37,7 +37,9 @@ export default defineConfig({
     // This host has an ambient proxy and unreliable dual-stack readiness
     // probes. Vite's own authoritative startup line avoids mistaking a proxy
     // response or a half-open local socket for readiness.
-    wait: { stdout: /Local:\s+http:\/\// },
+    // Playwright matches raw stdout. Vite can wrap both Local and the URL
+    // in ANSI color codes, so match the loopback URL on that same line.
+    wait: { stdout: /Local.*http:\/\/127\.0\.0\.1:/ },
     stdout: "pipe",
     timeout: 30000,
   } }),
