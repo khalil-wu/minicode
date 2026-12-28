@@ -17,6 +17,21 @@ git rev-list --left-right --count HEAD...desktop-updates
 
 从最新本地 `desktop-updates` 创建 `codex/<任务名>` 分支。使用隔离工作树时，把它建在 `/Volumes/D/MiniCode-worktrees/` 下。一次提交只解决一个可以独立验证的问题。集成前再次核对分支头，避免覆盖并行开发的成果。
 
+## 新文件放在哪里
+
+新增测试时，先在对应套件里找同一功能的用例。测试数据放在 `fixtures/`，共用的辅助代码放在 `support/`。只供单个测试使用的辅助函数可以留在该测试文件里。
+
+| 内容 | 目录与约定 |
+| --- | --- |
+| Python 集成、打包和跨模块测试 | [tests/](tests/) 下按功能放置 `test_*.py`。需单独运行的验收脚本放在 `tests/acceptance/`。 |
+| 后端模块测试 | 在 [backend/tests/](backend/tests/) 选择对应功能目录，例如 `tools/`、`ws/`。套件级 pytest 配置留在各自的 `conftest.py`。 |
+| 前端测试 | 组件测试与 `frontend/src.v2/` 中的源码同目录。独立单测放在 [frontend/tests/unit/](frontend/tests/unit/)，Playwright 用例放在 [frontend/tests/e2e/](frontend/tests/e2e/)。 |
+| 桌面端测试 | [desktop/tests/](desktop/tests/) 按浏览器、窗口、工作区等功能分组。Electron 端到端用例放在 `e2e/`，安装包冒烟测试放在 `packaged/`。更新 `desktop/package.json` 中对应的测试命令。 |
+
+[项目脚本](scripts/) 按用途分为 `checks/`（检查）、`platform/`（平台准备与验证）、`audit/`（审计与录制）、`evals/`（评测）和 `catalogs/`（插件与技能目录更新）。仓库检查、版本同步和缓存清理的入口保留在 `scripts/` 根目录。
+
+安装、构建和发布说明放在 [docs/platform/](docs/platform/)，功能说明放在 [docs/features/](docs/features/)，文档配图放在 [docs/assets/](docs/assets/)。移动文件时一并更新导入、命令、工作流和文档链接。
+
 ## 从入口追到实际结果
 
 | 改动范围 | 源码入口 | 复验重点 |

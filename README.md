@@ -11,7 +11,7 @@ MiniCode 是一个本地运行的 AI 编程桌面应用，目标是逐项对齐 
 ### 1. 准备环境
 
 - Python 3.11 或更高版本、Git 2.36 或更高版本，以及 Node.js 和 npm。常规前端和桌面测试使用 Node.js 22。
-- Linux 后端或 SSH 宿主需要对应平台的原生组件。安装方法和系统要求见 [Linux 后端安装](docs/linux-backend-install.md)。
+- Linux 后端或 SSH 宿主需要对应平台的原生组件。安装方法和系统要求见 [Linux 后端安装](docs/platform/linux-backend-install.md)。
 - 模型服务和运行参数可通过环境变量或本地配置设置。敏感值保存在本地 `.env` 或 `config.local.toml`，可用 [环境变量示例](.env.example) 核对配置项。
 
 创建 Python 虚拟环境。Windows 可用 `py` 代替 `python`，macOS 和 Linux 可用 `python3`。
@@ -67,8 +67,8 @@ npm --prefix desktop run runtime:vscode-workbench:development
 | 构建前端 | `npm --prefix frontend run build` |
 | 构建 Windows x64 桌面目录 | `npm --prefix desktop run pack:dir` |
 | 生成 Windows 安装包 | `npm --prefix desktop run dist:win` |
-| 测试安装包与原生构建依赖 | [Windows 测试构建](docs/unsigned-windows-build.md) |
-| 正式发布与签名 | [Windows 发布说明](docs/windows-release-signing.md) |
+| 测试安装包与原生构建依赖 | [Windows 测试构建](docs/platform/unsigned-windows-build.md) |
+| 正式发布与签名 | [Windows 发布说明](docs/platform/windows-release-signing.md) |
 
 Windows 打包需要先准备工作台和原生构建工具。Linux 后端可从对应 CI 构建下载 wheel，远端安装和升级由宿主单独管理。
 
