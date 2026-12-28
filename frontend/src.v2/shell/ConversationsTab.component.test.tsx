@@ -1168,6 +1168,24 @@ describe('ConversationsTab project navigation', () => {
     } finally { localStorage.removeItem('minicode.sidebar.activityOptions') }
   })
 
+  it('starts a projectless draft in Recents even while a project chat owns the window', async () => {
+    const onNavigate = vi.fn()
+    useAppStore.setState({ workingDirectory: 'C:/Represented', activeConversationDraftId: null,
+      conversationDrafts: {}, homeConversationDraftIds: {} })
+    render(<ConversationsTab conversationId="conv-represented" onNavigate={onNavigate} onSetConfirmDialog={vi.fn()} />)
+    const project = screen.getByRole('button', { name: '添加新项目' })
+    expect(project.getAttribute('aria-haspopup')).toBe('dialog')
+    expect(project.querySelector('[data-source-icon="plus-md-light-16"]')).toBeTruthy()
+    const recent = within(screen.getByRole('region', { name: '最近' }))
+    const button = recent.getByRole('button', { name: '在项目外开启新聊天' })
+    expect(button.querySelector('[data-source-icon="square-and-pencil-light-16"]')).toBeTruthy()
+    await act(async () => { fireEvent.click(button) })
+    const state = useAppStore.getState()
+    expect(state.conversationDrafts[state.activeConversationDraftId!]).toMatchObject({ bindWorkspace: false, workspaceRoot: '' })
+    expect(onNavigate).toHaveBeenCalledTimes(1)
+    expect(openWorkspaceFolderMock).not.toHaveBeenCalled()
+  })
+
   it('opens actual named project creation on an empty sidebar and closes compact navigation without selecting a folder', async () => {
     useAppStore.setState({ conversations: [], recentWorkspaces: [] })
     const onNavigate = vi.fn()
@@ -1177,14 +1195,14 @@ describe('ConversationsTab project navigation', () => {
     expect(within(screen.getByRole('region', { name: '最近' })).getByText('暂无聊天')).toBeTruthy()
     expect(screen.queryByText('开始你的第一个任务')).toBeNull()
     expect(screen.queryByRole('button', { name: '新建任务', exact: true })).toBeNull()
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '添加项目' })) })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '添加新项目' })) })
     expect(openWorkspaceFolderMock).not.toHaveBeenCalled()
     expect(useAppStore.getState().projectEditTarget).toBe('create')
     expect(onNavigate).toHaveBeenCalledTimes(1)
     expect(screen.queryByRole('region', { name: '工作区 OpenedProject' })).toBeNull()
 
     onNavigate.mockClear()
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '添加项目' })) })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '添加新项目' })) })
     expect(onNavigate).toHaveBeenCalledTimes(1)
     expect(openWorkspaceFolderMock).not.toHaveBeenCalled()
   })

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { SourceNavigationNewChat } from "../components/SourceNavigationButton";
 import { useAppStore } from "../stores";
 
 // xDDm, 40 frames at 60 fps. Positions include the parent translation.
@@ -33,7 +34,7 @@ function motionFill(icon: SVGSVGElement) {
 }
 
 // QrQM.r and xDDm, sidebar-new-chat. See NOTICE.source-sidebar-navigation.
-export function SidebarNewChatIcon() {
+export function SidebarNewChatIcon({ compact = false }: { compact?: boolean }) {
   const icon = useRef<SVGSVGElement>(null);
   const reducedMotion = useAppStore(state => state.reducedMotion);
   const movement = useRef<SVGAnimateTransformElement>(null);
@@ -76,6 +77,8 @@ export function SidebarNewChatIcon() {
       animation.removeEventListener("endEvent", stop);
     };
   }, [playing]);
+
+  if (compact && !playing) return <SourceNavigationNewChat ref={icon} size={16} aria-hidden="true" />;
 
   // Each play gets a new SVG timeline.
   return <svg key={playing ? "motion" : "static"} ref={icon}

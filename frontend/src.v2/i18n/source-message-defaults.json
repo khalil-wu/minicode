@@ -1223,6 +1223,8 @@
   "sidebarElectron.editAutomation": "Edit scheduled task",
   "sidebarElectron.flatProjectSidebar.chatOptionsLabel": "Chat sidebar options",
   "sidebarElectron.flatProjectSidebar.projectOptionsLabel": "Project sidebar options",
+  "sidebarElectron.addGenericWorkspaceRoot": "Add new project",
+  "sidebarElectron.newChatOutsideProject": "New chat outside a project",
   "sidebarElectron.newThread": "New chat",
   "sidebarElectron.pinnedThreads": "Pinned",
   "sidebarElectron.archiveSelectedThreads.possibleSchedulesWarning": "Archiving also removes any scheduled tasks attached to these chats",

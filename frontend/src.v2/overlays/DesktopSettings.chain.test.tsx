@@ -167,7 +167,7 @@ it("opens project creation from the actual sidebar and omits removed global laun
   render(<SidebarLeft embedded />);
   expect(screen.queryByRole("button", { name: "Git 与工作树" })).toBeNull();
   expect(screen.queryByRole("button", { name: "探索" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "添加项目" }));
+  fireEvent.click(screen.getByRole("button", { name: "添加新项目" }));
   expect(useAppStore.getState()).toMatchObject({ projectEditTarget: "create", appMode: "cowork" });
 });
 

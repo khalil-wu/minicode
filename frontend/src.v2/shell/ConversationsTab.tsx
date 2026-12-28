@@ -9,7 +9,6 @@ import {
   Laptop,
   LoaderCircle,
   MoreHorizontal,
-  Plus,
   RefreshCw,
   Settings,
   SquarePen,
@@ -43,6 +42,8 @@ import { PinnedWorkspaceFiles } from "./WorkspaceFileTabs";
 import { SidebarSortableList, type SidebarDragBinding } from "./SidebarSortableList";
 import { SidebarThreadDragPreview } from "./SidebarDragOverlay";
 import { SidebarThreadSelection, useSidebarThreadSelection } from "./sidebarThreadDrag";
+import { SourceNavigationAddProject } from "../components/SourceNavigationButton";
+import { SidebarNewChatIcon } from "./SidebarNewChatIcon";
 import { SidebarSortMenu, type SidebarOrganizeMode, type SidebarSortMode } from "./SidebarSortMenu";
 import { orderSidebarItems } from "./sidebarOrder";
 import {
@@ -1622,10 +1623,14 @@ export const ConversationsTab = memo(function ConversationsTab({
     if (directory?.nextCursor) void loadDirectoryPage();
     else setRecentLimit(count => count + 20);
   };
-  const addProject = async () => {
-    useAppStore.setState({ projectEditTarget: "create" });
-    onNavigateRef.current?.();
-  };
+  const addProjectLabel = formatMessage({ id: "sidebarElectron.addGenericWorkspaceRoot" });
+  const projectlessLabel = formatMessage({ id: "sidebarElectron.newChatOutsideProject" });
+  const addProjectButton = <button type="button" className="mc-icon-button mc-sidebar-project-add"
+    aria-label={addProjectLabel} title={addProjectLabel} aria-haspopup="dialog" data-app-action-sidebar-project-create=""
+    onClick={() => {
+      useAppStore.setState({ projectEditTarget: "create" });
+      onNavigateRef.current?.();
+    }}><SourceNavigationAddProject aria-hidden="true" /></button>;
   const copyConversationLink = useCallback((id: string) => {
     void copyText(`minicode://conversation?conversation_id=${encodeURIComponent(id)}`, tr("复制深度链接"));
   }, [tr]);
@@ -2255,8 +2260,7 @@ export const ConversationsTab = memo(function ConversationsTab({
         {!activityView && organizeMode === "project" && <SidebarSectionFrame label={tr("项目")} collapsed={projectsCollapsed}
           onToggle={() => toggleGroup("builtin:projects")} actions={<>
             <SidebarSortMenu section="projects" mode={sidebarSortMode} onSelect={mode => { void selectSortMode(mode); }} organizeMode={organizeMode} onSelectOrganize={selectOrganizeMode} onNewSection={() => { void editSection(); }} />
-            <button type="button" className="btn-ghost mc-icon-button mc-sidebar-project-add"
-              aria-label={tr("添加项目")} title={tr("添加项目")} onClick={() => void addProject()}><Plus size={16} aria-hidden="true" /></button>
+            {addProjectButton}
           </>}>
         {orderedProjectGroups.length === 0
           ? <div role="list" aria-label={tr("项目顺序")}><div role="listitem" style={sidebarEmptyRowStyle}>{tr("暂无项目")}</div></div>
@@ -2280,8 +2284,7 @@ export const ConversationsTab = memo(function ConversationsTab({
         {!activityView && organizeMode === "connection" && <SidebarSectionFrame label={isEn ? "Remote hosts" : "远程主机"} collapsed={projectsCollapsed}
           onToggle={() => toggleGroup("builtin:projects")} actions={<>
             <SidebarSortMenu section="projects" mode={sidebarSortMode} onSelect={mode => { void selectSortMode(mode); }} organizeMode={organizeMode} onSelectOrganize={selectOrganizeMode} onNewSection={() => { void editSection(); }} />
-            <button type="button" className="btn-ghost mc-icon-button mc-sidebar-project-add"
-              aria-label={tr("添加项目")} title={tr("添加项目")} onClick={() => void addProject()}><Plus size={16} aria-hidden="true" /></button>
+            {addProjectButton}
           </>}>
           {connectionGroups.map((hostGroup) => {
             const hostCollapsed = collapsedGroups.has(`host:${hostGroup.hostKey}`);
@@ -2418,10 +2421,13 @@ export const ConversationsTab = memo(function ConversationsTab({
               showProjectChats={showProjectChats} onToggleProjectChats={toggleProjectChats}
               showArchivedChats={showArchivedChats} onToggleArchivedChats={() => setShowArchivedChats(current => !current)}
               onNewSection={() => { void editSection(); }} />
-            {organizeMode === "list" && (
-              <button type="button" className="btn-ghost mc-icon-button mc-sidebar-project-add"
-                aria-label={tr("添加项目")} title={tr("添加项目")} onClick={() => void addProject()}><Plus size={16} aria-hidden="true" /></button>
-            )}
+            {organizeMode === "list" && addProjectButton}
+            <button type="button" className="mc-icon-button mc-sidebar-projectless-chat"
+              aria-label={projectlessLabel} title={projectlessLabel}
+              onClick={() => {
+                startConversationDraft({ appMode: "cowork", bindWorkspace: false });
+                onNavigateRef.current?.();
+              }}><SidebarNewChatIcon compact /></button>
           </>}>
           {showArchivedChats ? <SidebarArchivedChats
             showProjectChats={organizeMode !== "project" || showProjectChats}

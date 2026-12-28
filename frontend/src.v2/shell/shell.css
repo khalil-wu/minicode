@@ -436,8 +436,6 @@ html:not([data-full-width-pages="true"]) .mc-main-surface[data-home="true"] .cha
   user-select: none;
 }
 .mc-sidebar-more-recents { color: var(--text-muted); padding: 8px 10px; font-size: var(--text-sm); text-align: left; }
-.mc-sidebar-project-add { display: grid; place-items: center; width: 26px; height: 26px; padding: 0; color: var(--text-muted); border-radius: 6px; }
-.mc-sidebar-project-add:hover, .mc-sidebar-project-add:focus-visible { background: var(--workbench-hover); color: var(--text-primary); }
 .mc-sidebar-more-project-sessions { padding-left: 40px; }
 .mc-sidebar-activity-next { min-height: 1px; width: 100%; }
 .mc-sidebar-activity-next[aria-busy="true"] { display: flex; justify-content: center; padding: 12px 0; color: var(--text-secondary); }
@@ -906,6 +904,25 @@ html[data-theme="dark"] .workbench-empty-state {
 
 .mc-sidebar-section-actions > .mc-icon-button,
 .mc-sidebar-section-actions > .mc-tip > .mc-icon-button { --mc-icon-button-size: 24px; }
+
+/* Desktop cuHO.$, uniform secondary transparent xs. See NOTICE.source-sidebar-actions. */
+#root .mc-sidebar-section-actions > :is(.mc-sidebar-project-add, .mc-sidebar-projectless-chat) {
+  --mc-icon-size: 16px;
+  border: 0;
+  border-radius: 9999px;
+  corner-shape: round;
+  background: transparent;
+  color: var(--codex-text-foreground-tertiary);
+  transition: opacity var(--transition-fast), color var(--transition-fast);
+}
+#root .mc-sidebar-section-actions > :is(.mc-sidebar-project-add, .mc-sidebar-projectless-chat):hover {
+  color: var(--mc-sidebar-nav-text, var(--text-primary));
+}
+#root .mc-sidebar-section-actions > :is(.mc-sidebar-project-add, .mc-sidebar-projectless-chat):focus-visible {
+  outline: 2px solid var(--codex-ring-secondary);
+  outline-offset: -1px;
+  box-shadow: none;
+}
 
 .context-menu-surface.mc-sidebar-section-menu:not(.mc-editor-menu-surface) {
   corner-shape: round;

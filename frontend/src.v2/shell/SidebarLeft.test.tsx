@@ -572,7 +572,7 @@ describe("SidebarLeft session status", () => {
     expect(within(navigation).queryByRole("button", { name: "搜索" })).toBeNull();
     expect(screen.getByRole("button", { name: "搜索" }).closest(".mc-sidebar-heading")).toBeTruthy();
     expect(screen.getByRole("button", { name: "搜索" }).getAttribute("aria-haspopup")).toBe("dialog");
-    expect(screen.getByRole("button", { name: "添加项目" }).closest(".mc-sidebar-project-heading")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "添加新项目" }).closest(".mc-sidebar-project-heading")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "切换项目" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "切换工作模式" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Code" }));

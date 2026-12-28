@@ -461,7 +461,7 @@ describe("desktop chrome uses the existing workbench command and owner chain", (
     });
     render(<SidebarLeft embedded />);
     send.mockClear();
-    fireEvent.click(screen.getByRole("button", { name: "添加项目" }));
+    fireEvent.click(screen.getByRole("button", { name: "添加新项目" }));
     expect(useAppStore.getState()).toMatchObject({ appMode: "code", settingsOpen: false, projectEditTarget: "create", conversationId: "A", draft: "unfinished" });
     expect(useAppStore.getState().editorTabs[0].content).toBe("unsaved code");
     expect(send).not.toHaveBeenCalled();
