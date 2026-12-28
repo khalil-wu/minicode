@@ -21,7 +21,7 @@ import {
 } from "../lib/icons";
 import { createSourceIconFactory } from "../lib/source-icon";
 import { lazy, memo, Suspense, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type Ref } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { useAppStore } from "../stores";
 import { hasFocusedInspectorRecord } from "../stores/inspector-slice";
 import { openLocalFileInBrowser, openNewBrowserTab, openWebInBrowser } from "../chat/openWebInBrowser";
@@ -424,11 +424,16 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
     if (!stage) return;
     // WindowShell subtracts the navigation width once. The stage's hairline
     // sits inside that workspace and must not reduce its width a second time.
-    const initial = (unified && stage.getBoundingClientRect().width) || stage.clientWidth;
-    if (initial > 0) setMeasuredMainContentWidth(initial);
+    let observedWidth = (unified && stage.getBoundingClientRect().width) || stage.clientWidth;
+    if (observedWidth > 0) setMeasuredMainContentWidth(observedWidth);
     const observer = new ResizeObserver(([entry]) => {
       const width = (unified && entry.borderBoxSize?.[0]?.inlineSize) || entry.contentRect.width;
-      if (width > 0) setMeasuredMainContentWidth(width);
+      if (width <= 0 || width === observedWidth) return;
+      observedWidth = width;
+      // ResizeObserver runs after layout. Deferring this split to the next
+      // paint makes it follow the previous frame of the navigation spring.
+      if (unified) flushSync(() => setMeasuredMainContentWidth(width));
+      else setMeasuredMainContentWidth(width);
     });
     observer.observe(stage, { box: unified ? "border-box" : "content-box" });
     return () => observer.disconnect();
