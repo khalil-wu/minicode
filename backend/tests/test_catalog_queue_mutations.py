@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from types import SimpleNamespace
 
@@ -9,8 +10,9 @@ from fastapi import UploadFile
 
 from backend.agent.message import AgentEvent, UserCommand
 from backend.api import _state
-from backend.api.routes_chat import upload_document
+from backend.api.routes_chat import delete_uploaded_attachment, upload_document
 from backend.conversations.repository import ConversationRepository
+from backend.services.general_maintenance import maintain_local_chats
 from backend.skills.loader import SkillLoader
 from backend.skills.manager import SkillManager
 from backend.skills.runtime_roots import RuntimeSkillRoots
@@ -226,6 +228,166 @@ async def test_queue_cancel_preserves_uploads_for_restore_or_remaining_reference
         assert owner.run_manager.running_task_for(conversation.id) is task
     finally:
         await _release_session(cold)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state, retained", [
+    ("queued", True), ("claimed", True), ("steering", True), ("recoverable", True),
+    ("cancelled", False), ("never-queued", False),
+])
+async def test_draft_maintenance_preserves_recoverable_queue_attachments(
+    windows, tmp_path, monkeypatch, state, retained,
+):
+    manager, owner, follower, conversation, other, start, drain = windows
+    task = start()
+    await follower.reemit_pending_state(conversation.id)
+    owner.active_conversation_id = other.id
+    monkeypatch.setattr(_state, "ws_manager", manager)
+    scope = {"conversation_id": conversation.id, "workspace_root": conversation.workspace_root}
+    body = f"Actual bytes for a {state} upload"
+
+    async def connected():
+        return False
+
+    upload = await upload_document(
+        SimpleNamespace(is_disconnected=connected), follower.session_id, **scope,
+        file=UploadFile(file=BytesIO(body.encode()), filename="aged.txt"),
+    )
+    original = {"message_id": "aged-answer", "user_message_id": "aged-user",
+                "content": "", "attachments": [upload.attachment]}
+
+    async def dispatch(command, receipt, **payload):
+        assert await follower.command_dispatcher._dispatch_client_command(UserCommand(command, {
+            "client_command_id": receipt, "conversation_id": conversation.id, **payload,
+        }), follower.connection_generation)
+        await drain()
+        return next(event for event in follower.ws.sent
+                    if event["type"] == "command.result" and event.get("client_command_id") == receipt)
+
+    if state != "never-queued":
+        assert (await dispatch("user_message.queue.add", "queue-aged", **original))["level"] == "success"
+    if state in {"recoverable", "cancelled"}:
+        assert (await dispatch("user_message.queue.cancel", "remove-aged",
+            message_id=original["message_id"], user_message_id=original["user_message_id"],
+            preserve_attachments=state == "recoverable"))["data"]["cancelled"] is True
+    elif state == "claimed":
+        assert owner.run_manager.dequeue_user_message(conversation.id).data["user_message_id"] == original["user_message_id"]
+    elif state == "steering":
+        promoted = owner.run_manager.pop_queued_user_message(conversation.id, original["message_id"], expected_turn_id="actual-turn")
+        assert promoted.data["user_message_id"] == original["user_message_id"]
+
+    for store in (owner.attachment_store, owner.artifact_store):
+        assert store.get(upload.artifact_id, **scope) == (None if state == "cancelled" else body)
+
+    if retained:
+        # An unrelated window can discard a draft while this input is off the visible queue.
+        result = await delete_uploaded_attachment(upload.artifact_id, follower.session_id, **scope)
+        assert result["deleted"] is False and result["reason"] == "referenced_in_queue"
+    if state in {"claimed", "steering"}:
+        assert (await dispatch("user_message.queue.cancel", "late-cancel",
+            message_id=original["message_id"], user_message_id=original["user_message_id"]))["level"] == "warning"
+
+    future = datetime.now(UTC) + timedelta(hours=25)
+    owner.artifact_store.save("short lived", source="tool", **scope)
+    # The preview store has an independent timer, which can fire first.
+    assert owner.artifact_store.cleanup_expired(now=future.timestamp()) == 1 + int(state == "never-queued")
+    result = await maintain_local_chats(manager, auto_archive_after_days=0, compress_local_history=False,
+        repository=owner.conversation_repo, now=future)
+    assert result["pruned_draft_attachments"] == int(state == "never-queued")
+
+    cold, _ = await WebSocketManager().connect(**_connection(tmp_path, session_id="cold-aged-window"))
+    try:
+        for store in (cold.attachment_store, cold.artifact_store):
+            assert store.get(upload.artifact_id, **scope) == (body if retained else None)
+        rows = cold.run_manager.queued_user_message_snapshot(conversation.id)
+        assert [row["message_id"] for row in rows] == ([original["message_id"]] if state == "queued" else [])
+        restored = original if not retained or state == "recoverable" else {
+            **original, "message_id": "retry-answer", "user_message_id": "retry-user",
+        }
+        receipt = await dispatch("user_message.queue.add", "queue-aged-again", **restored)
+        assert receipt["level"] == ("success" if retained else "error")
+        if not retained:
+            assert "attachment is no longer available" in receipt["message"]
+        if state == "recoverable":
+            # Restoring the same identity consumes its old undo reference.
+            assert (await dispatch("user_message.queue.cancel", "permanent-after-restore",
+                message_id=original["message_id"], user_message_id=original["user_message_id"]))["data"]["cancelled"] is True
+            for store in (cold.attachment_store, cold.artifact_store):
+                assert store.get(upload.artifact_id, **scope) is None
+        assert owner.run_manager.running_task_for(conversation.id) is task
+    finally:
+        await _release_session(cold)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finalize", ["expired", "replaced", "abandoned"])
+async def test_removed_queue_uploads_release_only_the_final_reference(windows, monkeypatch, finalize):
+    manager, owner, follower, conversation, _, _, drain = windows
+    monkeypatch.setattr(_state, "ws_manager", manager)
+    scope = {"conversation_id": conversation.id, "workspace_root": conversation.workspace_root}
+
+    async def connected():
+        return False
+
+    upload = await upload_document(SimpleNamespace(is_disconnected=connected), follower.session_id, **scope,
+        file=UploadFile(file=BytesIO(b"body"), filename="shared.txt"))
+
+    async def dispatch(command, receipt, **payload):
+        await follower.command_dispatcher._dispatch_client_command(UserCommand(command, {
+            "client_command_id": receipt, "conversation_id": conversation.id, **payload,
+        }), follower.connection_generation)
+        await drain()
+        result = next(event for event in follower.ws.sent
+                      if event["type"] == "command.result" and event.get("client_command_id") == receipt)
+        outcome = "cancelled" if command == "user_message.queue.cancel" else "queued"
+        assert result["data"][outcome] is True, result
+
+    for name in ("first", "second"):
+        identity = {"message_id": name, "user_message_id": "user-" + name}
+        await dispatch("user_message.queue.add", "add-" + name, **identity, content="", attachments=[upload.attachment])
+        await dispatch("user_message.queue.cancel", "remove-" + name, **identity, preserve_attachments=True)
+    assert not owner.run_manager.queued_user_messages(conversation.id)
+
+    async def discard(message_id):
+        return await delete_uploaded_attachment(upload.artifact_id, follower.session_id, **scope, queued_message_id=message_id)
+
+    assert (await discard("first"))["reason"] == "referenced_in_queue"
+    assert (await discard("first"))["deleted"] is False
+    if finalize == "expired":
+        assert (await discard("second"))["deleted"] is True
+    elif finalize == "replaced":
+        await dispatch("user_message.queue.add", "replacement", message_id="new", user_message_id="new-user",
+                       content="edited without attachment", attachments=[], replaces_message_id="second")
+        assert (await discard(""))["deleted"] is True
+    else:
+        # A closed window may never send its finalize request.
+        future = datetime.now(UTC) + timedelta(days=31)
+        assert owner.attachment_store.prune_unreferenced_drafts(now=future.timestamp(), artifact_store=owner.artifact_store) == 1
+    for store in (owner.attachment_store, owner.artifact_store):
+        assert store.get(upload.artifact_id, **scope) is None
+
+
+def test_cancel_must_remove_the_same_pending_input_and_publish_its_retained_files_once(tmp_path, monkeypatch):
+    repo = ConversationRepository(tmp_path / "conversations")
+    owner = "conv_queueaudit"
+    with _manager(repo, "first") as first, _manager(repo, "second") as second:
+        original = _message("selected")
+        original.data.update(user_message_id="matching", attachments=[{"artifact_id": "doc", "file_name": "a.txt"}])
+        first.enqueue_user_message(owner, original)
+        assert not second.remove_queued_user_message(owner, "selected", user_message_id="stale", preserve_attachments=True)
+        with monkeypatch.context() as patch:
+            def fail_publish():
+                raise OSError("queue could not commit")
+
+            patch.setattr(second.durable_queue, "_write_current_unlocked", fail_publish)
+            with pytest.raises(OSError, match="queue could not commit"):
+                second.remove_queued_user_message(owner, "selected", user_message_id="matching", preserve_attachments=True)
+        assert second.queued_user_messages(owner)[0].data["user_message_id"] == "matching"
+        assert first.dequeue_user_message(owner) is original
+        assert not second.remove_queued_user_message(owner, "selected", preserve_attachments=True)
+        assert second.durable_queue.referenced_attachment_ids(owner) == {"doc"}
+        first.finish_user_message_dispatch(owner, original, succeeded=True)
+        assert second.durable_queue.referenced_attachment_ids(owner) == set()
 
 
 @pytest.mark.asyncio

@@ -540,11 +540,17 @@ class AttachmentStore:
         artifact_store: Any = None,
     ) -> int:
         """Delete abandoned uncommitted composer drafts older than ``max_age_seconds``."""
-        cutoff = (time.time() if now is None else float(now)) - max(0.0, float(max_age_seconds))
+        from backend.ws.durable_user_queue import DurableUserMessageQueue
+
+        current_time = time.time() if now is None else float(now)
+        cutoff = current_time - max(0.0, float(max_age_seconds))
         candidate_paths = [path for path in self._base_dir.glob("*.json") if path != self._index_path]
+        if not candidate_paths:
+            return 0
         removed = 0
         pruned_targets: list[tuple[str, tuple[OwnerScope, ...]]] = []
-        with self._lock, file_mutation_locks([self._index_path, *candidate_paths]):
+        with (DurableUserMessageQueue.protect_uploads(self._base_dir.parent, now=current_time) as protected,
+              self._lock, file_mutation_locks([self._index_path, *candidate_paths])):
             try:
                 self._index = self._load_index()
             except (OSError, UnicodeError):
@@ -567,6 +573,8 @@ class AttachmentStore:
                 if ts > cutoff:
                     continue
                 scopes = _metadata_owner_scopes(metadata)
+                if any((scope.conversation_id, path.stem) in protected for scope in scopes):
+                    continue
                 try:
                     path.unlink()
                     removed += 1

@@ -204,7 +204,8 @@ it.each(["accepted", "rejected"] as const)("keeps a removed file until replaceme
   expect(uploadedArtifacts.has(artifactId)).toBe(true);
   expect(deleteUpload).not.toHaveBeenCalled();
   const replacement = wire.commands.find(command => command.type === "user_message.queue.add")!;
-  expect(replacement).toMatchObject({ conversation_id: owner, attachments: [], display_content: original.content });
+  expect(replacement).toMatchObject({ conversation_id: owner, attachments: [], display_content: original.content,
+    replaces_message_id: original.queueMessageId });
   hold = false;
 
   if (outcome === "accepted") {
@@ -483,6 +484,7 @@ it("keeps a deleted upload for undo and releases it when the 60-second timer exp
     expect(deleteUpload).not.toHaveBeenCalled();
     await act(async () => vi.advanceTimersByTimeAsync(1));
     expect(dispatchQueuedMessageHistory("undo")).toBe(false);
+    expect(deleteUpload.mock.calls[0][0].searchParams.get("queued_message_id")).toBe(original.queueMessageId);
     expect(deleteUpload).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ pathname: `/api/uploads/${artifactId}` }));
     expect(uploadedArtifacts.has(artifactId)).toBe(false);
   } finally {

@@ -493,6 +493,7 @@ async def delete_uploaded_attachment(
     session_id: str = Query(..., min_length=1),
     conversation_id: str = Query(..., min_length=1),
     workspace_root: str = Query(""),
+    queued_message_id: str = "",
 ) -> dict[str, object]:
     """Delete one unreferenced or draft uploaded attachment for a session owner."""
     clean_conversation_id = _validate_conversation_id(conversation_id)
@@ -503,6 +504,7 @@ async def delete_uploaded_attachment(
             conversation_id=clean_conversation_id,
             artifact_id=artifact_id,
             workspace_root=workspace_root,
+            queued_message_id=queued_message_id,
             ws_manager=_state.ws_manager,
             attachment_store=_get_attachment_store(),
         )

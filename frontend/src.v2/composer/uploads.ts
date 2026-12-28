@@ -81,6 +81,7 @@ export const deleteDraftUploadedAttachment = (
     artifactId?: string;
     conversationId?: string;
     workspaceRoot?: string;
+    queuedMessageId?: string;
   },
 ): void => {
   const artifactId = String(target.artifactId || "").trim();
@@ -91,7 +92,7 @@ export const deleteDraftUploadedAttachment = (
   if (!sessionId || !conversationId) return;
   if (isArtifactReferencedByTranscript(state, conversationId, artifactId)) return;
   if (isArtifactReferencedByAnotherDraft(state, artifactId, target.id)) return;
-  const dedupeKey = `${conversationId}:${artifactId}`;
+  const dedupeKey = JSON.stringify([conversationId, artifactId, target.queuedMessageId]);
   if (deletedDraftArtifacts.has(dedupeKey)) return;
   deletedDraftArtifacts.add(dedupeKey);
   if (deletedDraftArtifacts.size > 512) {
@@ -101,7 +102,11 @@ export const deleteDraftUploadedAttachment = (
   const workspaceRoot = target.workspaceRoot
     ?? conversationWorkspacePath(state.conversations.find((item) => item.id === conversationId))
     ?? state.workingDirectory;
-  void deleteUploadedAttachment(sessionId, conversationId, artifactId, { workspaceRoot }).catch(() => {
+  void deleteUploadedAttachment(sessionId, conversationId, artifactId, { workspaceRoot,
+    ...(target.queuedMessageId ? { queuedMessageId: target.queuedMessageId } : {}),
+  }).then(result => {
+    if (!result.deleted) deletedDraftArtifacts.delete(dedupeKey);
+  }).catch(() => {
     deletedDraftArtifacts.delete(dedupeKey);
   });
 };

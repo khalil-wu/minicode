@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import deque
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -274,7 +275,11 @@ class SessionRunManager:
         self._persist_user_queues(queues={**self._user_message_queues, conversation_id: queue})
         return len(queue)
 
-    def add_queued_user_message(self, conversation_id: str, command: UserCommand) -> int:
+    def attachment_guard(self):
+        """Serialize attachment validation and deletion with durable queue writers."""
+        return self._durable_queue._locked() if self._durable_queue is not None else nullcontext()
+
+    def add_queued_user_message(self, conversation_id: str, command: UserCommand, *, replaces_message_id: str = "") -> int:
         def validate_admission():
             record = self._session.conversation_repo.get_conversation(conversation_id)
             if record is None:
@@ -287,7 +292,8 @@ class SessionRunManager:
                 raise ValueError("This queued input already belongs to an active turn")
 
         if self._durable_queue is not None:
-            count = self._durable_queue.add_queued_user_message(conversation_id, command, validate_admission)
+            count = self._durable_queue.add_queued_user_message(conversation_id, command, validate_admission,
+                                                               replaces_message_id=replaces_message_id)
             self.queued_user_messages(conversation_id)
             return count
         owned = [*self.queued_user_messages(conversation_id), *self._durable_turn_inputs.get(conversation_id, []),
@@ -391,23 +397,21 @@ class SessionRunManager:
             self._user_message_queues.setdefault(conversation_id, deque()).appendleft(command)
         self._persist_user_queues()
 
-    def remove_queued_user_message(self, conversation_id: str, message_id: str) -> bool:
+    def remove_queued_user_message(self, conversation_id: str, message_id: str, *,
+                                   user_message_id: str = "", preserve_attachments: bool = False) -> Any | None:
+        if self._durable_queue is not None:
+            removed = self._durable_queue.remove_queued_user_message(conversation_id, message_id,
+                user_message_id=user_message_id, preserve_attachments=preserve_attachments)
+            self.queued_user_messages(conversation_id)
+            return removed
         queue = self.queued_user_messages(conversation_id)
-        if not queue:
-            return False
-        kept = deque(
-            command
-            for command in queue
-            if str(getattr(command, "data", {}).get("assistant_message_id") or "").strip() != message_id
-        )
-        removed = len(kept) != len(queue)
-        queues = dict(self._user_message_queues)
-        if kept:
-            queues[conversation_id] = kept
-        else:
-            queues.pop(conversation_id, None)
-        self._persist_user_queues(queues=queues)
-        return removed
+        for index, command in enumerate(queue):
+            if command.data.get("assistant_message_id") == message_id and (
+                not user_message_id or command.data.get("user_message_id") == user_message_id
+            ):
+                self.replace_user_message_queue(conversation_id, queue[:index] + queue[index + 1:])
+                return command
+        return None
 
     def pop_queued_user_message(self, conversation_id: str, message_id: str, *, expected_turn_id: str = "",
                                 expected_command: UserCommand | None = None) -> Any | None:
@@ -866,6 +870,8 @@ class SessionRunManager:
         if not owner:
             return
         self.clear_user_message_queue(owner)
+        if self._durable_queue is not None:
+            self._durable_queue.forget_retained_uploads(owner)
         self._delivery_complete = {
             key for key in self._delivery_complete if key[0] != owner
         }

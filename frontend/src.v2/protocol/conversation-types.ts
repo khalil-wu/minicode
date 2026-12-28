@@ -426,6 +426,7 @@ export interface UserMessageQueueUpdateCommand {
 export type UserMessageQueueAddCommand = Omit<UserMessageQueueUpdateCommand, "type"> & {
   type: "user_message.queue.add";
   user_message_id: string;
+  replaces_message_id?: string;
 };
 
 export interface UserMessageQueueReorderCommand {

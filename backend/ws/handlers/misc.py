@@ -893,15 +893,12 @@ async def handle_user_message_queue_cancel(session: "WebSocketSession", data: di
         cleanup_unreferenced_attachments,
     )
 
-    removed_attachment_ids: set[str] = set()
-    if data.get("preserve_attachments") is not True:
-        snapshot_fn = getattr(session.run_manager, "queued_user_message_snapshot", None)
-        if callable(snapshot_fn):
-            for row in snapshot_fn(conversation_id) or ():
-                if isinstance(row, dict) and str(row.get("message_id") or "").strip() == message_id:
-                    removed_attachment_ids.update(attachment_ids_from_records(row.get("attachments")))
-    if session.run_manager.remove_queued_user_message(conversation_id, message_id):
-        if removed_attachment_ids:
+    preserve = data.get("preserve_attachments") is True
+    removed = session.run_manager.remove_queued_user_message(conversation_id, message_id,
+        user_message_id=str(data.get("user_message_id") or ""), preserve_attachments=preserve)
+    if removed is not None:
+        removed_attachment_ids = attachment_ids_from_records(removed.data.get("attachments"))
+        if removed_attachment_ids and not preserve:
             await asyncio.to_thread(
                 cleanup_unreferenced_attachments,
                 session,
@@ -913,7 +910,7 @@ async def handle_user_message_queue_cancel(session: "WebSocketSession", data: di
                 status="cancelled",
                 conversation_id=conversation_id,
                 message_id=message_id,
-                user_message_id=str(data.get("user_message_id") or ""),
+                user_message_id=str(removed.data.get("user_message_id") or ""),
                 reason="user_cancelled",
             )
         )
