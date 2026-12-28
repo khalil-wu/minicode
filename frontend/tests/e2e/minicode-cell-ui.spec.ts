@@ -1135,6 +1135,49 @@ test.describe("MiniCode New Cell UI & Interactive Flow E2E Tests", () => {
       review: await reviewSelection(), fileRowButtonCount: await fileRowButtons.count() }, null, 2), contentType: "application/json" });
   });
 
+  test("truncates long tool and command search summaries without hiding their targets or toggles", async ({ page }) => {
+    await page.setViewportSize({ width: 980, height: 820 });
+    const query = "searchTarget".repeat(16);
+    await page.evaluate(query => {
+      const store = (window as any).__zustandStore;
+      const path = "frontend/src.v2";
+      const command = "rg " + query + " " + path;
+      const messages = [{
+        id: "long-search", role: "assistant", turnId: "long-search-turn", content: "", timestamp: Date.now(), artifacts: [], isStreaming: true,
+        blocks: [
+          { type: "tool_call", record: {
+            id: "tool-search", name: "search_files", args: { query, path }, status: "success", startedAt: 100,
+            activityKind: "workspaceSearch", resultKind: "search", outputPreview: "1 match",
+          } },
+          { type: "tool_call", record: {
+            id: "exec-search", name: "run_command", args: { command }, status: "running", startedAt: Date.now(),
+            activityKind: "commandExecution", resultKind: "command", commandActions: [{ type: "search", command, query, path }],
+          } },
+        ],
+      }];
+      store.setState({ messages, conversationId: "conv-cells", conversationMessages: { "conv-cells": messages }, isStreaming: true, viewMode: "normal" });
+    }, query);
+    await expandWorkGroups(page);
+    for (const selector of [".activity-cell-name", ".exec-cell-title"]) {
+      const label = page.locator(".process-line-summary > " + selector);
+      await expect(label).toContainText(query);
+      await expect(label).toHaveAttribute("title", new RegExp(query));
+      const metrics = await label.evaluate(node => {
+        const style = getComputedStyle(node);
+        const button = node.closest("button")!;
+        const toggle = button.querySelector(".activity-cell-toggle, .exec-cell-toggle")!.getBoundingClientRect();
+        return { overflow: style.textOverflow, whiteSpace: style.whiteSpace, truncated: node.scrollWidth > node.clientWidth,
+          fits: node.getBoundingClientRect().right <= toggle.left && toggle.right <= button.getBoundingClientRect().right + 1 };
+      });
+      expect.soft(metrics).toEqual({ overflow: "ellipsis", whiteSpace: "nowrap", truncated: true, fits: true });
+    }
+    await page.locator('.agent-loop-turn[data-message-id="long-search"]').screenshot({ path: test.info().outputPath("long-search.png"), animations: "disabled" });
+    await page.getByRole("button", { name: "展开活动详情" }).click();
+    await expect(page.locator(".activity-cell-expanded")).toContainText("1 match");
+    await page.getByRole("button", { name: "展开命令详情" }).click();
+    await expect(page.locator(".exec-cell-output-command")).toContainText(query);
+  });
+
   test("projects Search, Fetch, and git status in one ordered expandable tool stream", async ({ page }) => {
     const composer = page.locator('textarea, input[placeholder*="message" i], [contenteditable="true"]').first();
     await composer.fill("验证完整工具链投影");

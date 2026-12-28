@@ -1093,6 +1093,16 @@ html[data-reduced-motion="true"] .assistant-cell-action-buttons {
   font-weight: var(--fw-regular);
 }
 
+/* Codex 509236.9d5822ab29.js, OCEc.m: min-w-0 max-w-full flex-1 truncate. */
+[data-activity-kind="workspaceSearch"] .process-line-summary :is(.activity-cell-name, .exec-cell-title) {
+  min-width: 0;
+  max-width: 100%;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .activity-cell-name[data-failed="true"] {
   color: var(--text-secondary);
 }
