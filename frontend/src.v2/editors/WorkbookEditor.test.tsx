@@ -307,6 +307,49 @@ describe("WorkbookEditor parity (FE-004, FE-005, FE-006)", () => {
     }
   });
 
+  it.each(["csv", "tsv"] as const)("keeps both sheets editable after a multi-sheet %s save and retries after removing the extra sheet", async (format) => {
+    const filePath = "/repo/data." + format;
+    const onClose = vi.fn();
+    const { snapshot: { sessionId } } = await artifactSessionClient.create({
+      artifactType: "spreadsheet", filePath, sourceBytesBase64: btoa("original"),
+    });
+    try {
+      render(<WorkbookEditor sessionId={sessionId} onClose={onClose} />);
+      const input = await screen.findByLabelText<HTMLInputElement>(/公式或单元格内容|Formula or cell value/);
+      const click = (name: RegExp) => act(async () => { fireEvent.click(screen.getByRole("button", { name })); });
+      const edit = async (value: string) => {
+        fireEvent.change(input, { target: { value } });
+        await act(async () => { fireEvent.submit(input.form!); });
+      };
+      await edit("first");
+      await click(/新建工作表|Add sheet/);
+      await edit("second");
+      const before = await artifactSessionClient.get<SpreadsheetArtifactState>(sessionId);
+      expect(before?.state.sheets.map(sheet => sheet.cells.A1.value)).toEqual(["first", "second"]);
+      const write = vi.fn();
+      await expect(artifactSessionClient.markSaved(sessionId, { persistLocalBytes: write })).rejects.toMatchObject({ code: "ERR_UNSUPPORTED_FORMAT" });
+      expect(write).not.toHaveBeenCalled();
+      await click(/^保存$|^Save$/);
+      expect(screen.getByTestId("workbook-save-error").textContent).toContain("XLSX");
+      expect(screen.getByTestId("workbook-sync-state").dataset.tone).toBe("dirty");
+      expect(await artifactSessionClient.get(sessionId)).toEqual(before);
+      expect(getPersistedArtifactFile(filePath)).toBeNull();
+      await click(/关闭电子表格编辑器|Close workbook editor/);
+      await click(/继续编辑|Keep editing/);
+      expect(onClose).not.toHaveBeenCalled();
+      expect(input.value).toBe("second");
+      const sheet = await artifactSessionClient.exportSession(sessionId, format, before!.state.sheets[1].id);
+      expect(atob(sheet.dataBase64)).toBe("second\n");
+      await click(/删除 Sheet2|Delete Sheet2/);
+      await click(/重试保存|Retry Save/);
+      expect(screen.queryByTestId("workbook-save-error")).toBeNull();
+      expect(screen.getByTestId("workbook-sync-state").dataset.tone).toBe("synced");
+      expect(atob(getPersistedArtifactFile(filePath)!.bytesBase64)).toBe("first");
+    } finally {
+      await artifactSessionClient.close(sessionId);
+    }
+  });
+
   it("keeps simultaneous same-path browser sessions independent", async () => {
     const create = (value: string) => artifactSessionClient.create({
       artifactType: "spreadsheet", filePath: "/repo/shared.csv", sourceBytesBase64: btoa(value),

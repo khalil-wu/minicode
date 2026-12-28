@@ -4873,6 +4873,10 @@ function createArtifactSessionHost({
       const lower = targetPath.toLowerCase();
       let payloadBuffer;
       if (session.artifactType === "spreadsheet") {
+        // markSaved acknowledges every sheet. Individual exports remain available.
+        if ((lower.endsWith(".csv") || lower.endsWith(".tsv")) && session.state.sheets.length > 1) {
+          throw makeHostError("CSV and TSV can only store one sheet. Export as XLSX to keep all sheets.", "ERR_UNSUPPORTED_FORMAT");
+        }
         if (lower.endsWith(".tsv")) payloadBuffer = buildDelimitedExportBuffer(session, "\t");
         else if (lower.endsWith(".csv")) payloadBuffer = buildDelimitedExportBuffer(session, ",");
         else payloadBuffer = buildXlsxExportBuffer(session);
