@@ -1223,6 +1223,8 @@
   "sidebarElectron.editAutomation": "编辑定时任务",
   "sidebarElectron.flatProjectSidebar.chatOptionsLabel": "聊天侧边栏选项",
   "sidebarElectron.flatProjectSidebar.projectOptionsLabel": "项目侧边栏选项",
+  "sidebarElectron.addGenericWorkspaceRoot": "添加新项目",
+  "sidebarElectron.newChatOutsideProject": "在项目外开启新聊天",
   "sidebarElectron.newThread": "新聊天",
   "sidebarElectron.pinnedThreads": "置顶",
   "sidebarElectron.archiveSelectedThreads.possibleSchedulesWarning": "归档这些聊天还会移除所有关联的定时任务",

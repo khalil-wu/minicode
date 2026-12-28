@@ -247,3 +247,20 @@ those chats. The current directory has no threadStartKind or durable
 host projection. The single-row operation keeps its existing inline
 pending and retry behavior. Isolated native-delete-click-* factory runs
 and protected-action-* desktop captures live in output/ui-1225/independent/.
+
+Project and Recents heading controls, ChatGPT 26.1218.51550 (48034).
+The installed webview.asar contains the following modules under webview/assets/async/.
+946952.edf0b1fbea.js mb / zVL7 and hO / hk select the create-project
+trigger and the projectless chat action. The latter clears activeProject.
+182679.127b0c668f.js cuHO.$ and 900f986371e1.css supply the xs uniform
+transparent button. With the desktop window attribute, a 16px root, the
+navigation overrides from 8ede4fdf3d50.css and webview/assets/c1686baad7bb.css,
+the button occupies 24px and its icon occupies 16px. The layer order in
+webview/index.html precedes these stylesheets.
+451501.83ee92752d.js aWGm supplies plus-md-light-16 (path copied verbatim).
+953835.37b8cf3858.js zeOu.yW / EB0a reuses square-and-pencil-light-16.
+The locale key table 9a4479b386f00385 maps 43154 and 43271 to the button
+labels. No separate license declaration was present in those factories.
+MiniCode uses ProjectDialogHost and the same unbound conversation draft
+as its projectless shortcut. Remote host authorization and animation timing
+are outside the two-control pixel comparison.

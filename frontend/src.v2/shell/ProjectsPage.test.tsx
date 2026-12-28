@@ -53,7 +53,7 @@ it("opens project creation over the current chat when sidebar navigation closes 
   useAppStore.setState({ projectsOpen: false, projectEditTarget: null, conversationId: "current-chat", draft: "keep unsaved",
     editorTabs: [{ id: "editing", path: "draft.ts", content: "unsaved editor", original: "disk", loading: false }] });
   render(<><ConversationsTab conversationId="current-chat" onNavigate={() => useAppStore.setState({ projectsOpen: false })} onSetConfirmDialog={vi.fn()} /><ProjectDialogHost /></>);
-  fireEvent.click(screen.getByRole("button", { name: "添加项目" }));
+  fireEvent.click(screen.getByRole("button", { name: "添加新项目" }));
   const dialog = screen.getByRole("dialog", { name: "创建项目" });
   expect(useAppStore.getState()).toMatchObject({ projectsOpen: false, projectEditTarget: "create", conversationId: "current-chat", workingDirectory: "C:/original", draft: "keep unsaved" });
   expect(useAppStore.getState().editorTabs[0].content).toBe("unsaved editor");

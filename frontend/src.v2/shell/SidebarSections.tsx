@@ -165,8 +165,6 @@ export function SidebarSectionFrame({ label, collapsed, onToggle, actions, child
   dropTarget?: boolean;
   onContextMenu?: (event: ReactMouseEvent<HTMLDivElement>) => void;
 }) {
-  const { t } = useI18n();
-  const isRecentsSection = className.split(/\s+/).includes("mc-sidebar-recents");
   // The same persisted collapsed flag owns rendering and keyboard navigation.
   const { mounted, element } = useProcessDisclosure(!collapsed, true);
   return <section
@@ -177,22 +175,7 @@ export function SidebarSectionFrame({ label, collapsed, onToggle, actions, child
   >
     <div className="mc-sidebar-project-heading" onContextMenu={onContextMenu}>
       <SidebarSectionToggle label={label} collapsed={collapsed} onToggle={onToggle} binding={binding} />
-      {!overlay && (actions || isRecentsSection) && (
-        <div className="mc-sidebar-section-actions">
-          {actions}
-          {isRecentsSection && (
-            <button
-              type="button"
-              className="btn-ghost mc-icon-button"
-              aria-label={t("新聊天")}
-              title={t("新聊天")}
-              onClick={() => window.dispatchEvent(new Event("new-conversation"))}
-            >
-              <SquarePen size={15} aria-hidden="true" />
-            </button>
-          )}
-        </div>
-      )}
+      {!overlay && actions && <div className="mc-sidebar-section-actions">{actions}</div>}
     </div>
     {!overlay && mounted && <div ref={element} className="mc-sidebar-section-body" aria-hidden={collapsed}>
       <div className="mc-sidebar-section-list">{children}</div>
