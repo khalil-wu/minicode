@@ -2929,6 +2929,82 @@ test("host Batch 27 parity: formula evaluator & CSV/TSV import edge cases match 
   }
 });
 
+function openDelimitedSave(t, format, source) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "delimited-save-"));
+  const host = createArtifactSessionHost();
+  t.after(async () => {
+    try { await host.dispose(); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+  const filePath = path.join(dir, `source.${format}`);
+  fs.writeFileSync(filePath, source);
+  const open = () => host.createSession({ artifactType: "spreadsheet", filePath });
+  const { sessionId } = open();
+  const saves = [];
+  host.onEvent(event => { if (event.event === "session.saved") saves.push(event.revision); });
+  const edit = (...ops) => host.applyOps({ sessionId, ops }).snapshot;
+  const save = expectedRevision => host.markSaved({ sessionId, expectedRevision });
+  const expectRejected = revision => {
+    const original = fs.readFileSync(filePath);
+    const inode = fs.statSync(filePath).ino;
+    const before = host.listSessions();
+    const savedCount = saves.length;
+    assert.throws(() => save(revision), { code: "ERR_IMPORT_LIMIT_EXCEEDED" });
+    assert.equal(saves.length, savedCount);
+    assert.equal(fs.statSync(filePath).ino, inode);
+    assert.deepEqual(fs.readFileSync(filePath), original);
+    assert.deepEqual(fs.readdirSync(dir), [path.basename(filePath)]);
+    assert.deepEqual(host.listSessions(), before);
+    assert.equal(before[0].dirty, true);
+    assert.equal(before[0].syncState, "dirty");
+  };
+  return { host, sessionId, open, edit, save, saves, expectRejected };
+}
+
+for (const [format, delimiter] of [["csv", ","], ["tsv", "\t"]]) {
+  test(`host ${format.toUpperCase()} save protects edits beyond 100,000 nonempty fields and succeeds after clearing one`, (t) => {
+    const source = (Array(500).fill("x").join(delimiter) + "\n").repeat(200);
+    const { host, sessionId, open, edit, save, saves, expectRejected } = openDelimitedSave(t, format, source);
+    // A formula that evaluates to an empty string still occupies a field on disk.
+    const [field, value] = format === "csv" ? ["value", "y"] : ["formula", '=""'];
+    const edited = edit({ type: "cell.set", cell: "A201", [field]: value });
+    assert.equal(Object.keys(edited.state.sheets[0].cells).length, 100_001);
+    expectRejected(edited.revision);
+    assert.equal(host.getSession(sessionId).state.sheets[0].cells.A201[field], value);
+
+    const reduced = edit(
+      { type: "cell.clear", cell: "A1" },
+      { type: "cell.set", cell: "B201", value: "" },
+      { type: "cell.style", cell: "C201", style: { bold: true } },
+    );
+    assert.equal(save(reduced.revision).dirty, false);
+    assert.deepEqual(saves, [reduced.revision]);
+    host.destroySession({ sessionId });
+    const cells = open().state.sheets[0].cells;
+    assert.equal(Object.keys(cells).length, 100_000);
+    assert.equal(cells.A1, undefined);
+    assert.equal(cells.A201[field], value);
+  });
+}
+
+test("host CSV save checks column widths through the last nonempty record", (t) => {
+  const source = "x\n" + ",".repeat(500) + "\n";
+  const { host, sessionId, open, edit, save, expectRejected } = openDelimitedSave(t, "csv", source);
+  // The importer trims empty trailing records, even when their layout is preserved.
+  const within = edit({ type: "cell.set", cell: "SF1", value: "column 500" });
+  save(within.revision);
+  const reopened = open();
+  assert.equal(reopened.state.sheets[0].cells.SF1.value, "column 500");
+  host.destroySession({ sessionId: reopened.sessionId });
+  expectRejected(edit({ type: "cell.set", cell: "A3", value: "below a wide blank row" }).revision);
+  expectRejected(edit(
+    { type: "cell.clear", cell: "A3" },
+    { type: "cell.set", cell: "SG1", value: "column 501" },
+  ).revision);
+  const exported = host.exportSession({ sessionId, format: "csv" });
+  assert.match(Buffer.from(exported.dataBase64, "base64").toString(), /column 501/);
+  assert.ok(host.exportSession({ sessionId, format: "xlsx" }).sizeBytes > 0);
+});
+
 test("host Batch 28 parity: CSV/TSV export matches client across layout, quoting, errors, booleans, long ints, and sparse cells", (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "b28-export-"));
   const host = createArtifactSessionHost();

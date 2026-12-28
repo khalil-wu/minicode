@@ -4220,15 +4220,27 @@ function parseDelimitedRecords(content, delimiter = ",", layout = null) {
   return records;
 }
 
-function buildSpreadsheetStateFromDelimited(content, delimiter = ",", sheetName = "Sheet1", layout = null) {
-  const records = parseDelimitedRecords(content, delimiter, layout);
-  const maxCols = records.reduce((m, rec) => Math.max(m, rec.length), 0);
+function assertDelimitedColumnLimit(maxCols) {
   if (maxCols > MAX_DELIMITED_COLS) {
     throw makeHostError(
       `Delimited import exceeds maximum supported column count (${maxCols} > ${MAX_DELIMITED_COLS}).`,
       "ERR_IMPORT_LIMIT_EXCEEDED",
     );
   }
+}
+
+function assertDelimitedCellLimit(cellCount) {
+  if (cellCount > MAX_DELIMITED_CELLS) {
+    throw makeHostError(
+      `Delimited import exceeds maximum supported cell budget (${MAX_DELIMITED_CELLS} cells).`,
+      "ERR_IMPORT_LIMIT_EXCEEDED",
+    );
+  }
+}
+
+function buildSpreadsheetStateFromDelimited(content, delimiter = ",", sheetName = "Sheet1", layout = null) {
+  const records = parseDelimitedRecords(content, delimiter, layout);
+  assertDelimitedColumnLimit(records.reduce((m, rec) => Math.max(m, rec.length), 0));
   const cells = {};
   let cellCount = 0;
   for (let r = 0; r < records.length; r += 1) {
@@ -4237,12 +4249,7 @@ function buildSpreadsheetStateFromDelimited(content, delimiter = ",", sheetName 
       const raw = row[c];
       if (raw === "") continue;
       cellCount += 1;
-      if (cellCount > MAX_DELIMITED_CELLS) {
-        throw makeHostError(
-          `Delimited import exceeds maximum supported cell budget (${MAX_DELIMITED_CELLS} cells).`,
-          "ERR_IMPORT_LIMIT_EXCEEDED",
-        );
-      }
+      assertDelimitedCellLimit(cellCount);
       const canonical = `${colIndexToLetters(c)}${r + 1}`;
       const trimmed = raw.trim();
       const isFormula = trimmed.startsWith("=");
@@ -4289,10 +4296,13 @@ function buildDelimitedExportBuffer(session, delimiter = ",", { sheetId, valuesO
     maxWidth = Math.max(maxWidth, parsed.col + 1);
     widths.set(parsed.row, Math.max(widths.get(parsed.row) || 0, parsed.col + 1));
   }
+  let widestRecord = 0;
+  let cellCount = 0;
   const lines = [layout?.bom ? "\uFEFF" : ""];
   for (let r = 1; r <= maxRow; r += 1) {
     const row = rows[r - 1];
     const width = row ? Math.max(row.fields.length, widths.get(r) || 0) : maxWidth;
+    widestRecord = Math.max(widestRecord, width);
     const cols = [];
     for (let c = 0; c < width; c += 1) {
       const ref = `${colIndexToLetters(c)}${r}`;
@@ -4306,6 +4316,13 @@ function buildDelimitedExportBuffer(session, delimiter = ",", { sheetId, valuesO
         : numericText;
       const original = valuesOnly && cell?.formula ? undefined : row?.fields[c] ?? numericText;
       const raw = original ?? (!valuesOnly && cell?.formula ? cell.formula : computedText ?? String(cell?.computed ?? cell?.value ?? ""));
+      // A save must reopen. The importer trims trailing empty records and counts
+      // nonempty source fields, including formulas whose computed value is empty.
+      if (!valuesOnly && raw !== "") {
+        assertDelimitedColumnLimit(widestRecord);
+        cellCount += 1;
+        assertDelimitedCellLimit(cellCount);
+      }
       const needsQuote = row?.quoted?.has(c) || raw.includes(delimiter) || raw.includes('"') || raw.includes("\n") || raw.includes("\r");
       cols.push(needsQuote ? `"${raw.replace(/"/g, '""')}"` : raw);
     }
