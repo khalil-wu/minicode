@@ -7,6 +7,8 @@ __pycache__/
 
 # Env
 .env
+.env.local
+.env.*.local
 config.local.toml
 .venv
 env/
@@ -27,11 +29,10 @@ dist/
 minicode.egg-info/
 
 # Node
-node_modules/
-frontend/node_modules/
-frontend/dist/
+# Worktrees may link dependencies instead of installing a second copy.
+node_modules
 frontend/dist.backup/
-frontend/tsconfig.tsbuildinfo
+*.tsbuildinfo
 .npm
 
 # Electron
@@ -42,6 +43,7 @@ desktop/language-services/clangd/
 
 # Test
 .pytest_cache/
+.ruff_cache/
 .pytest-tmp/
 .pytest-tmp-current/
 .test-tmp/

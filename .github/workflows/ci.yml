@@ -16,6 +16,14 @@ env:
   LINUX_NATIVE_BASELINE: linux-x64-glibc231-ubuntu20-c664f8f86ed5-v1
 
 jobs:
+  repository:
+    name: Check tracked files and VS Code submodule
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check repository contents
+        run: python3 scripts/check-repository.py
+
   native-execpolicy:
     name: Build pinned Source execution policy (Linux x64)
     runs-on: ubuntu-24.04
