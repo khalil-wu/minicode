@@ -237,10 +237,7 @@ export { Activity, Ban, Bold, CheckCheck, CircleDot, ClipboardPaste, Cookie, Cro
 
 export type { LucideIcon, LucideProps } from "lucide-react";
 
-export { EnableWordWrap } from "./file-viewer-source-icons";
-export { DisableWordWrap } from "./file-viewer-source-icons";
-export { EnableRichView } from "./file-viewer-source-icons";
-export { DisableRichView } from "./file-viewer-source-icons";
+export { RichPreview, WordWrap } from "./file-viewer-source-icons";
 export { OpenFile } from "./file-source-icons";
 
 import { createElement, type CSSProperties } from "react";

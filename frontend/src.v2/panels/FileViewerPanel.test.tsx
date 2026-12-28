@@ -74,7 +74,11 @@ const fileBody = (root: ParentNode = document) => root.querySelector(".mc-file-v
 const findFileText = (text: string, root: ParentNode = document) => waitFor(() => within(fileBody(root)).getByText(text));
 const toggleRichView = (enabled: boolean) => {
   fireEvent.click(screen.getByRole("button", { name: "文件查看选项" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: enabled ? "启用富文本视图" : "禁用富文本视图" }));
+  const item = screen.getByRole("menuitemcheckbox", { name: "渲染预览", checked: !enabled });
+  expect(item.querySelector("[data-source-icon=photo-light-16]")).toBeTruthy();
+  expect(Boolean(screen.queryByRole("menuitemcheckbox", { name: "自动换行" }))).toBe(enabled);
+  fireEvent.click(item);
+  expect(screen.queryByRole("menu")).toBeNull();
 };
 
 it.each(["active", "ancestor"])("retains highlighted source nodes and a fresh preview on %s reactivation", async source => {
@@ -564,11 +568,12 @@ it("keeps file options separate from installed targets and retains word wrap thr
   const { container } = render(<FileViewerPanel tabId={id} />);
   await findFileText("saved source.ts");
   fireEvent.click(screen.getByRole("button", { name: "文件查看选项" }));
-  expect(screen.getAllByRole("menuitem").map(item => item.textContent?.trim())).toEqual(["复制路径", "复制相对路径", "复制文件内容", "启用自动换行"]);
+  expect(screen.getAllByRole("menuitem").map(item => item.textContent?.trim())).toEqual(["复制路径", "复制相对路径", "复制文件内容"]);
+  expect(screen.getByRole("menuitemcheckbox", { name: "自动换行", checked: false }).querySelector("[data-source-icon=text-wrap-light-16]")).toBeTruthy();
   fireEvent.click(screen.getByRole("menuitem", { name: "复制相对路径" }));
   await waitFor(() => expect(mocks.copy).toHaveBeenCalledWith("source.ts", "文件路径", "文件路径已复制。"));
   fireEvent.click(screen.getByRole("button", { name: "文件查看选项" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "启用自动换行" }));
+  fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "自动换行", checked: false }));
   expect(container.querySelector(".mc-file-viewer")?.hasAttribute("data-word-wrap")).toBe(true);
   expect(container.querySelector(".mc-file-viewer-render-scope")?.hasAttribute("data-word-wrap")).toBe(true);
   const panel = screen.getByRole("region", { name: "文件查看器：source.ts" });
@@ -879,21 +884,21 @@ it("FE-FILE-VIEWER-WRAP-PREFERENCE-SCOPE: shares and persists word wrap across f
 
   // Enable wrap in file A and confirm persisted shared preference.
   fireEvent.click(screen.getByRole("button", { name: "文件查看选项" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "启用自动换行" }));
+  fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "自动换行", checked: false }));
   expect(localStorage.getItem("wrapCodeDiff.2")).toBe("true");
   expect(view.container.querySelector(".mc-file-viewer")?.hasAttribute("data-word-wrap")).toBe(true);
   expect(view.container.querySelector(".mc-file-viewer-render-scope")?.hasAttribute("data-word-wrap")).toBe(true);
 
-  // Switch to file B: inherits wrap preference and shows Disable Word Wrap action.
+  // Switch to file B: inherits the checked wrap preference.
   view.rerender(<FileViewerPanel tabId={idB} />);
   await findFileText(`beta ${"x".repeat(2800)}`, view.container);
   expect(view.container.querySelector(".mc-file-viewer")?.hasAttribute("data-word-wrap")).toBe(true);
   expect(view.container.querySelector(".mc-file-viewer-render-scope")?.hasAttribute("data-word-wrap")).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "文件查看选项" }));
-  expect(screen.getByRole("menuitem", { name: "禁用自动换行" })).toBeTruthy();
+  expect(screen.getByRole("menuitemcheckbox", { name: "自动换行", checked: true })).toBeTruthy();
 
   // Disable in B, verify switching back to A reflects disabled state.
-  fireEvent.click(screen.getByRole("menuitem", { name: "禁用自动换行" }));
+  fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "自动换行", checked: true }));
   expect(localStorage.getItem("wrapCodeDiff.2")).toBe("false");
   expect(view.container.querySelector(".mc-file-viewer")?.hasAttribute("data-word-wrap")).toBe(false);
   view.rerender(<FileViewerPanel tabId={idA} />);
@@ -901,7 +906,7 @@ it("FE-FILE-VIEWER-WRAP-PREFERENCE-SCOPE: shares and persists word wrap across f
 
   // Re-enable in A, unmount completely, and remount to verify reload persistence.
   fireEvent.click(screen.getByRole("button", { name: "文件查看选项" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "启用自动换行" }));
+  fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "自动换行", checked: false }));
   view.unmount();
 
   const remounted = render(<FileViewerPanel tabId={idB} />);
@@ -1472,8 +1477,9 @@ it("opens and reopens ordinary HTML tabs rendered even with rich Markdown disabl
     expect(group.getAllByRole("button")).toEqual([toggle, options]);
     fireEvent.click(options);
     expect(options.getAttribute("aria-expanded")).toBe("true");
-    expect(screen.queryByRole("menuitem", { name: /富文本视图/ })).toBeNull();
-    expect(screen.queryAllByRole("menuitem", { name: /自动换行|Git Blame/ })).toHaveLength(mode === "preview" ? 0 : 2);
+    expect(screen.queryByRole("menuitemcheckbox", { name: "渲染预览" })).toBeNull();
+    expect(screen.queryAllByRole("menuitemcheckbox", { name: "自动换行" })).toHaveLength(mode === "preview" ? 0 : 1);
+    expect(screen.queryAllByRole("menuitem", { name: /Git Blame/ })).toHaveLength(mode === "preview" ? 0 : 1);
     fireEvent.click(screen.getByRole("menuitem", { name: "复制文件内容" }));
     expect(options.getAttribute("aria-expanded")).toBe("false");
     await waitFor(() => expect(mocks.copy).toHaveBeenCalledTimes(mode === "preview" ? 1 : 2));
