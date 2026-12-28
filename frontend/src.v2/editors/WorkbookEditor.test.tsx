@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ArtifactSessionEvent, ArtifactSessionSnapshot, SpreadsheetArtifactState } from "../desktop/runtime";
 import { WorkbookEditor } from "./WorkbookEditor";
 import { useFocusTrap } from "../hooks/useFocusTrap";
+import * as saver from "../lib/save-blob";
 import {
   artifactSessionClient,
   buildInitialSpreadsheetFromCsv,
@@ -21,6 +22,8 @@ import {
   openArtifactEditor,
   getPersistedArtifactFile,
   columnIndexToLetters,
+  parseXlsxBytesToState,
+  base64ToBytes,
 } from "../lib/artifact-session-client";
 
 beforeEach(() => {
@@ -163,6 +166,18 @@ describe("WorkbookEditor host reply ordering", () => {
     }
   }
 
+  it("saves a formula bar draft to disk once without pressing Apply", async () => {
+    await withHost(async ({ save, expectEditor, expectOnDisk }) => {
+      const input = screen.getByLabelText<HTMLInputElement>(/公式或单元格内容|Formula or cell value/);
+      fireEvent.change(input, { target: { value: "72" } });
+      await save();
+      expectEditor("72", 2, "synced");
+      expectOnDisk(72);
+      await save();
+      expectEditor("72", 2, "synced");
+    });
+  });
+
   it("keeps the latest edit when an older successful apply reply arrives", async () => {
     await withHost(async ({ holdNext, edit, save, expectEditor, expectOnDisk }) => {
       const oldApply = holdNext("session.applyOps");
@@ -276,6 +291,96 @@ describe("WorkbookEditor parity (FE-004, FE-005, FE-006)", () => {
     await act(async () => { fireEvent.submit(input.form!); });
     expect(input.value).toBe("first");
     expect(document.querySelector('[data-cell-ref="A1"]')?.textContent).toBe("first");
+  });
+
+  it.each(["Save", "CSV", "XLSX"])("waits for a formula bar draft on blur before %s", async action => {
+    const filePath = "/repo/pending.csv";
+    render(<WorkbookEditor filePath={filePath} sourceBytesBase64={btoa("11\n")} onClose={vi.fn()} />);
+    const input = await screen.findByLabelText<HTMLInputElement>(/公式或单元格内容|Formula or cell value/);
+    const button = screen.getByRole("button", { name: action === "Save" ? /^保存$|^Save$/ : action });
+    const apply = artifactSessionClient.applyOps.bind(artifactSessionClient);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const commits = vi.spyOn(artifactSessionClient, "applyOps").mockImplementationOnce(async (...args) => {
+      await gate;
+      return apply(...args);
+    });
+    const save = vi.spyOn(artifactSessionClient, "markSaved");
+    const download = vi.spyOn(artifactSessionClient, "exportSession");
+    const write = vi.spyOn(saver, "saveBlobFile").mockResolvedValue(true);
+    try {
+      input.focus();
+      fireEvent.change(input, { target: { value: "=3+4" } });
+      await act(async () => { button.focus(); fireEvent.click(button); });
+      expect(commits).toHaveBeenCalledTimes(1);
+      expect(save).not.toHaveBeenCalled();
+      expect(download).not.toHaveBeenCalled();
+      await act(async () => { release(); });
+      expect(document.querySelector('[data-cell-ref="A1"]')?.textContent).toBe("7");
+      if (action === "Save") {
+        expect(save).toHaveBeenCalledOnce();
+        expect(atob(getPersistedArtifactFile(filePath)!.bytesBase64)).toBe("=3+4\n");
+      } else {
+        expect(download).toHaveBeenCalledOnce();
+        expect(write).toHaveBeenCalledOnce();
+        const { dataBase64 } = await download.mock.results[0].value;
+        if (action === "CSV") expect(atob(dataBase64)).toBe("7\n");
+        else expect((await parseXlsxBytesToState(base64ToBytes(dataBase64))).sheets[0].cells.A1.computed).toBe(7);
+      }
+    } finally {
+      await act(async () => { release(); });
+      commits.mockRestore();
+      save.mockRestore();
+      download.mockRestore();
+      write.mockRestore();
+    }
+  });
+
+  it("cancels a formula bar draft on Escape and commits once when Apply follows blur", async () => {
+    render(<WorkbookEditor sourceBytesBase64={btoa("11\n")} sourceFormat="csv" onClose={vi.fn()} />);
+    const input = await screen.findByLabelText<HTMLInputElement>(/公式或单元格内容|Formula or cell value/);
+    const commits = vi.spyOn(artifactSessionClient, "applyOps");
+    try {
+      input.focus();
+      fireEvent.change(input, { target: { value: "72" } });
+      fireEvent.keyDown(input, { key: "Escape" });
+      expect(commits).not.toHaveBeenCalled();
+      expect(input.value).toBe("11");
+      expect(screen.getByTestId("workbook-sync-state").dataset.tone).toBe("synced");
+      input.focus();
+      fireEvent.change(input, { target: { value: "" } });
+      const apply = screen.getByRole("button", { name: /^(应用|Apply)$/ });
+      await act(async () => { apply.focus(); fireEvent.click(apply); });
+      expect(commits).toHaveBeenCalledOnce();
+      expect(commits).toHaveBeenCalledWith(expect.any(String), [{ type: "cell.clear", sheetId: "sheet-1", cell: "A1" }]);
+      expect(input.value).toBe("");
+    } finally {
+      commits.mockRestore();
+    }
+  });
+
+  it("keeps a rejected formula bar draft editable and confirms before discarding it", async () => {
+    const filePath = "/repo/retry.csv";
+    const onClose = vi.fn();
+    render(<WorkbookEditor filePath={filePath} sourceBytesBase64={btoa("11\n")} onClose={onClose} />);
+    const input = await screen.findByLabelText<HTMLInputElement>(/公式或单元格内容|Formula or cell value/);
+    const click = (name: RegExp) => act(async () => { fireEvent.click(screen.getByRole("button", { name })); });
+    const commits = vi.spyOn(artifactSessionClient, "applyOps").mockRejectedValue(new Error("Edit failed"));
+    try {
+      fireEvent.change(input, { target: { value: "72" } });
+      await click(/^保存$|^Save$/);
+      expect(getPersistedArtifactFile(filePath)).toBeNull();
+      expect(input.value).toBe("72");
+      expect(screen.getByTestId("workbook-sync-state").dataset.tone).toBe("dirty");
+      await click(/关闭电子表格编辑器|Close workbook editor/);
+      await click(/继续编辑|Keep editing/);
+      expect(onClose).not.toHaveBeenCalled();
+      expect(input.value).toBe("72");
+    } finally {
+      commits.mockRestore();
+    }
+    await click(/^保存$|^Save$/);
+    expect(atob(getPersistedArtifactFile(filePath)!.bytesBase64)).toBe("72\n");
   });
 
   it("clears an unapplied formula when switching sheets with identical blank cells", async () => {
