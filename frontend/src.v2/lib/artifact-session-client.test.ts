@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from "vitest";
+import { createRequire } from "node:module";
+import { inflateRawSync } from "node:zlib";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   artifactSessionClient,
   base64ToBytes,
@@ -15,6 +17,38 @@ import {
   parseXlsxBytesToState,
 } from "./artifact-session-client";
 import type { ArtifactSessionEvent, PresentationArtifactState, SpreadsheetArtifactState } from "../desktop/runtime";
+
+it.each(["xlsx", "pptx"] as const)("reads a host-compressed %s when the stream waits for a reader", async (format) => {
+  const { createArtifactSessionHost } = createRequire(import.meta.url)("../../../desktop/artifact-session-host.js");
+  const host = createArtifactSessionHost();
+  try {
+    const { sessionId } = host.createSession(format === "xlsx" ? {
+      artifactType: "spreadsheet",
+      initialState: { sheets: [{ name: "Data", cells: { A1: { value: 11 } } }] },
+    } : {
+      artifactType: "presentation",
+      initialState: { slides: [{ elements: [], speakerNotes: "Slide check" }] },
+    });
+    const bytes = base64ToBytes(host.exportSession({ sessionId, format }).dataBase64);
+    expect(new DataView(bytes.buffer, bytes.byteOffset).getUint16(8, true)).toBe(8);
+
+    // Node buffers small inflations. A zero high water mark reproduces Chromium's backpressure.
+    vi.stubGlobal("DecompressionStream", class extends TransformStream<Uint8Array, Uint8Array> {
+      constructor(algorithm: string) {
+        super({ transform(chunk, out) { out.enqueue(inflateRawSync(chunk)); } }, {}, { highWaterMark: 0 });
+        expect(algorithm).toBe("deflate-raw");
+      }
+    });
+    if (format === "xlsx") {
+      expect((await parseXlsxBytesToState(bytes)).sheets[0].cells.A1.value).toBe(11);
+    } else {
+      expect((await parsePptxBytesToState(bytes)).slides[0].speakerNotes).toBe("Slide check");
+    }
+  } finally {
+    vi.unstubAllGlobals();
+    await host.dispose();
+  }
+});
 
 describe("workbook cell targets without a desktop bridge", () => {
   async function createWorkbook() {
