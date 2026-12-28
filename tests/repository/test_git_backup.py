@@ -17,6 +17,14 @@ HEAD = backup.INTEGRATION
 
 
 class PolicyTests(unittest.TestCase):
+    def test_long_task_names_are_not_provider_keys(self):
+        self.assertIsNone(backup.REVIEW.search(b'record("real-task-projection-with-a-long-descriptive-name")'))
+
+    def test_standalone_provider_key_prefixes_still_require_review(self):
+        for lead in (b"", b"key=", b"Bearer ", b'"', b"\n"):
+            with self.subTest(lead=lead):
+                self.assertIsNotNone(backup.REVIEW.search(lead + b"sk-" + b"a" * 40))
+
     def test_only_expected_namespaces(self):
         refs = {
             HEAD: "a",

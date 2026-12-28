@@ -24,7 +24,7 @@ VERSION = re.compile(r"refs/tags/v[0-9][.0-9a-zA-Z-]*")
 REVIEW = re.compile(
     rb"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|github_pat_[a-zA-Z0-9_]{32,}"
     rb"|gh[opsru]_[a-zA-Z0-9]{32,}|(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[\w-]{35}"
-    rb"|sk-(?:proj-|svcacct-|ant-)?[\w-]{32,}|xox[baprs]-[\w-]{25,}"
+    rb"|(?<![a-zA-Z0-9])sk-(?:proj-|svcacct-|ant-)?[\w-]{32,}|xox[baprs]-[\w-]{25,}"
     rb"|https?://[^/\s:@]{1,80}:[^@\s/]{10,100}@[^/\s]+/|\Aversion https://git-lfs.github.com/spec/v1"
 )
 
