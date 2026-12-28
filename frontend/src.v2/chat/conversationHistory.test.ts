@@ -61,6 +61,37 @@ it("recovers the persisted latest page when only messageCount reveals an incompl
   expect(original.historyPage).toBeUndefined();
 });
 
+const forkPage = (ids: string[], cursor: string, hasMore = true, total = 4) => response({
+  transcript: ids.map(message), transcript_page: { total_messages: total, has_more: hasMore, before_message_id: cursor },
+});
+
+it.each([
+  { reason: "repeated cursor", pages: [forkPage(["last"], "last")] },
+  { reason: "cyclic cursor", pages: [forkPage(["middle"], "middle"), forkPage(["last"], "last")] },
+  { reason: "empty page with a fresh cursor", pages: [forkPage([], "middle")] },
+  { reason: "missing cursor", pages: [forkPage(["middle"], "")] },
+  { reason: "premature end", pages: [forkPage(["middle"], "middle", false)] },
+])("rejects attached history on $reason and restarts from the latest page", async ({ pages }) => {
+  const original = { ...owner(), historyPage: undefined };
+  const read = () => loadCompleteConversationMessages(original, { afterMessageIndex: 0 });
+  const latest = forkPage(["last"], "last");
+  mocks.fetch.mockResolvedValueOnce(latest);
+  for (const item of pages) mocks.fetch.mockResolvedValueOnce(item);
+  await expect(read()).rejects.toThrow(/无法加载更早历史|Couldn't load earlier messages/);
+  expect(mocks.fetch).toHaveBeenCalledTimes(pages.length + 1);
+  expect(original.messages).toEqual([message("latest")]);
+
+  mocks.fetch.mockResolvedValueOnce(latest).mockResolvedValueOnce(forkPage(["parent", "first", "middle"], "parent", false));
+  expect((await read()).map(item => item.id)).toEqual(["first", "middle", "last"]);
+  expect(mocks.fetch.mock.calls.slice(-2).map(([url]) => new URL(url).searchParams.get("before_message_id"))).toEqual(["", "last"]);
+});
+
+it("does not expose parent history when an attached message count is invalid", async () => {
+  mocks.fetch.mockResolvedValueOnce(forkPage(["parent"], "parent", false, -1));
+  await expect(loadCompleteConversationMessages({ ...owner(), historyPage: undefined }, { afterMessageIndex: 0 }))
+    .rejects.toThrow(/无法加载更早历史|Couldn't load earlier messages/);
+});
+
 it("merges every tool page by transcript position with the original revision and cancellation owner", async () => {
   const original = owner();
   original.historyPage = undefined;
