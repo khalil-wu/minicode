@@ -32,6 +32,9 @@ All original license and source notices elsewhere in the project remain.
 
 The saved-row action follows OMEl's optional onArchive, with the bVeK.kaj
 16px glyph from shell/SessionRowActionIcons (see NOTICE.source-session-action-rail).
+The original button renders that SVG at 18 × 18 inside its 24 × 24 button
+in all six populated states (summary-sidechats-source-01/report-01.json,
+thread-summary-panel-icon-button and its visible bVeK.kaj child).
 In 302767.e3213eb01e.js at 304727 only a resolved savedThread is archivable.
 230553.c7abf727db.js at 62468 (zkVd.m) closes its tab and archives without
 worktree cleanup. 509236.9d5822ab29.js at 10386854, 10380178, 3490582,

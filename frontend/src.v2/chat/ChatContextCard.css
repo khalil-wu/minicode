@@ -940,7 +940,8 @@ button.mc-chat-context-source:hover::before,
 @media (pointer: coarse) {
   .mc-summary-side-chat-actions { pointer-events: auto; opacity: 1; }
 }
-.mc-summary-side-chat-close {
+.mc-icon-btn.mc-summary-side-chat-close {
+  --mc-icon-size: 18px;
   width: 24px;
   height: 24px;
   min-width: 24px;

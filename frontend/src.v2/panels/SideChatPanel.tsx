@@ -114,8 +114,11 @@ export const SideChatPanel = ({ active = true }: { active?: boolean }) => {
     if (!saved && isAnySideChatClosing()) return;
     const id = saved?.id ?? newSideChatId();
     if (!saved) state.ensureSideChat(id, { workspaceRoot, permissionMode, parentConversationId: parentConversationId ?? undefined });
-    if (!owners.some(owner => owner.id === id)) setOwners(current => [...current, { id, workspaceRoot,
-      permissionMode: saved?.permissionMode ?? permissionMode, parentConversationId: saved ? saved.parentConversationId : parentConversationId ?? undefined }]);
+    // The layout effect can replay before a pending owner registration commits.
+    setOwners(current => current.some(owner => owner.id === id) ? current : [...current, {
+      id, workspaceRoot, permissionMode: saved?.permissionMode ?? permissionMode,
+      parentConversationId: saved ? saved.parentConversationId : parentConversationId ?? undefined,
+    }]);
     if (activeSideChatId !== id) useAppStore.setState({ activeSideChatId: id });
   }, [active, owners, workspaceRoot, permissionMode, draftsReady, parentConversationId, activeSideChatId]);
 
@@ -246,6 +249,7 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
     : [], [thread?.messages, thread?.isStreaming, turnDiff, workingDirectory]);
   const createInFlightRef = useRef<Promise<void> | null>(null);
   const mountedRef = useRef(true);
+  const listRef = useRef<HTMLDivElement>(null);
   const [serverReady, setServerReady] = useState(() => isSideChatCreatedOnServer(id));
   const [creationError, setCreationError] = useState("");
   const [creationAttempt, setCreationAttempt] = useState(0);
@@ -266,11 +270,13 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
 
   useEffect(() => {
     mountedRef.current = true;
+    const transcript = listRef.current;
     const scope = archiveScope();
     ensureSideChat(id, { workspaceRoot: workingDirectory, permissionMode, parentConversationId: owner.parentConversationId });
     return () => {
       mountedRef.current = false;
-      cleanupUnmountedShell(scope);
+      // StrictMode replays effects with the same transcript still mounted.
+      if (!transcript?.isConnected) cleanupUnmountedShell(scope);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
@@ -365,7 +371,6 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
     createInFlightRef.current = create;
   }, [id, isConnected, workingDirectory, permissionMode, creationAttempt]);
 
-  const listRef = useRef<HTMLDivElement>(null);
   const tailRef = useRef<HTMLDivElement>(null);
   const tailContentRef = useRef<HTMLDivElement>(null);
   const isFollowingRef = useRef(true);
