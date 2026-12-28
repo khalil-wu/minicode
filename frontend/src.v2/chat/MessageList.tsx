@@ -6,7 +6,6 @@ import { programmaticScrollBehavior } from "../stores/shared-helpers";
 import {
   ScrollToBottomButton,
   isPastScrollBottomThreshold,
-  measureResponseSpacerHeight,
 } from "./ScrollToBottomButton";
 import { HomeTaskMark } from "./HomeTaskMark";
 import { TemporaryChatHero } from "../shell/TemporaryChat";
@@ -38,7 +37,7 @@ import { visibleRetainedComposerInputs } from "../composer/retainedComposerInput
 import { conversationWorkspacePath } from "../stores/shared-helpers";
 import { workspacePathWithin } from "../lib/workspace-path";
 import type { ChatMessage } from "../stores/types";
-import { findNavigationMessage, threadNavigationItems, type ThreadNavigationItem } from "./thread-navigation";
+import { createNavigationUserSelector, findNavigationMessage, threadNavigationItems, type ThreadNavigationItem } from "./thread-navigation";
 import { toggleThreadBookmark, useThreadBookmarkStore } from "./threadBookmarkStore";
 
 const EMPTY_MESSAGES: ChatMessage[] = [];
@@ -460,8 +459,8 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
   // DOM Range search needs all loaded turns, not just the current viewport.
   // Use the existing full-history renderer only while the user searches.
   const shouldVirtualize = !searchActive && !ownedSourceMessage && turns.length > MAX_TURNS_WITHOUT_VIRTUALIZATION + 1;
-  const historicalTurns = shouldVirtualize ? turns.slice(0, -MAX_TURNS_WITHOUT_VIRTUALIZATION) : [];
-  const recentTurns = shouldVirtualize ? turns.slice(-MAX_TURNS_WITHOUT_VIRTUALIZATION) : turns;
+  const historicalTurns = useMemo(() => shouldVirtualize ? turns.slice(0, -MAX_TURNS_WITHOUT_VIRTUALIZATION) : [], [shouldVirtualize, turns]);
+  const recentTurns = useMemo(() => shouldVirtualize ? turns.slice(-MAX_TURNS_WITHOUT_VIRTUALIZATION) : turns, [shouldVirtualize, turns]);
   const latestTimelineMessagesRef = useRef(timelineMessages);
   latestTimelineMessagesRef.current = timelineMessages;
   const searchActiveRef = useRef(searchActive);
@@ -493,31 +492,27 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
     pendingSearchAnchorRef.current = null;
     setPendingSearchAnchor((current) => (current === null ? current : null));
   }, []);
-  let navigationUserSignature = "";
-  if (shouldShowMessages) {
-    for (const message of timelineMessages) {
-      if (message.role === "user" && !message.queueState && !message.asyncRequestId) {
-        navigationUserSignature += `${message.id}\u0001${message.turnId ?? ""}\u0001${message.messageSource?.kind ?? ""}\u0001${message.content}\u0002`;
-      }
-    }
-  }
+  const selectNavigationUsers = useMemo(createNavigationUserSelector, [conversationId]);
+  const navigationUsers = selectNavigationUsers(shouldShowMessages && !previewConversationId && !searchActive
+    ? timelineMessages : EMPTY_MESSAGES);
   const bookmarkedTurnIds = useThreadBookmarkStore((state) => (
     conversationId ? (temporaryChat ? state.temporaryByConversation : state.byConversation)[conversationId] : undefined
   ));
-  const bookmarkedTurnKey = bookmarkedTurnIds?.join("\0") ?? "";
   const navigationItems = useMemo(() => {
-    if (!shouldShowMessages) return [];
-    const baseItems = threadNavigationItems(latestTimelineMessagesRef.current, workingDirectory, () => latestTimelineMessagesRef.current);
-    if (!bookmarkedTurnKey) {
-      return baseItems.map((item) => ({ ...item, bookmarkId: item.id, isBookmarked: false }));
-    }
-    const bookmarkedSet = new Set(bookmarkedTurnKey.split("\0"));
-    return baseItems.map((item) => ({
-      ...item,
-      bookmarkId: item.id,
-      isBookmarked: bookmarkedSet.has(item.id),
-    }));
-  }, [navigationUserSignature, workingDirectory, shouldShowMessages, bookmarkedTurnKey]);
+    const bookmarks = new Set(bookmarkedTurnIds);
+    return threadNavigationItems(navigationUsers, workingDirectory, () => latestTimelineMessagesRef.current)
+      .map(item => ({ ...item, bookmarkId: item.id, isBookmarked: bookmarks.has(item.id) }));
+  }, [navigationUsers, workingDirectory, bookmarkedTurnIds]);
+  const changeBookmark = useCallback((item: ThreadNavigationItem, bookmarked: boolean) => {
+    if (conversationId) toggleThreadBookmark(conversationId, item.id, bookmarked, temporaryChat);
+  }, [conversationId, temporaryChat]);
+  const beforeNavigationScroll = useCallback(() => {
+    cancelBottomScroll();
+    navigationHoldRef.current = true;
+    isNearBottom.current = false;
+    setIsFollowing(false);
+    setShowScrollBtn(true);
+  }, [cancelBottomScroll]);
   const [retainedSelection, setRetainedSelection] = useState<{ conversationId: string | null; turnIds: string[] }>({
     conversationId,
     turnIds: [],
@@ -1005,12 +1000,9 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
   reserveLatestReplyRef.current = reserveLatestReply;
   const replyViewportHeightRef = useRef(replyViewportHeight);
   replyViewportHeightRef.current = replyViewportHeight;
-  const shouldShowScrollButton = useCallback((el: HTMLDivElement) => {
-    const spacer = reserveLatestReplyRef.current && replyViewportHeightRef.current
-      ? measureResponseSpacerHeight(tailRef.current, tailContentRef.current)
-      : 0;
-    return isPastScrollBottomThreshold(el, spacer);
-  }, []);
+  const shouldShowScrollButton = useCallback((el: HTMLDivElement) => isPastScrollBottomThreshold(
+    el, reserveLatestReplyRef.current ? replyViewportHeightRef.current : 0, tailRef.current, tailContentRef.current,
+  ), []);
 
   useLayoutEffect(() => {
     if (searchActive || !pendingSearchAnchor || pendingSearchAnchor.conversationId !== conversationId) return;
@@ -1641,14 +1633,8 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
           <ThreadNavigation key={conversationId ?? ""} getScrollElement={getScrollElement} items={navigationItems}
             reducedMotion={reducedMotion}
             hasPartialCoverage={Boolean(historyPage?.hasMore)}
-            onBookmarkChange={conversationId ? (item, bookmarked) => { toggleThreadBookmark(conversationId, item.id, bookmarked, temporaryChat); } : undefined}
-            onRevealItem={revealNavigationItem} onBeforeScroll={() => {
-              cancelBottomScroll();
-              navigationHoldRef.current = true;
-              isNearBottom.current = false;
-              setIsFollowing(false);
-              setShowScrollBtn(true);
-            }} />
+            onBookmarkChange={conversationId ? changeBookmark : undefined}
+            onRevealItem={revealNavigationItem} onBeforeScroll={beforeNavigationScroll} />
         </Suspense>
       )}
       <ScrollToBottomButton

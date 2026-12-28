@@ -1,4 +1,5 @@
 import type { ChatMessage } from "../stores/types";
+import { messageTopologyKey } from "../lib/message-changes";
 import { projectMessagesToTurns } from "./chatSurfaceState";
 
 export interface ThreadNavigationOutput {
@@ -51,6 +52,26 @@ export function groupNavigationItems(ids: string[], previous: NavigationGroup[] 
   return groups;
 }
 
+// Queued and asynchronous inputs have their own surfaces in the transcript.
+const isNavigationUser = (message: ChatMessage) =>
+  message.role === "user" && !message.queueState && !message.asyncRequestId;
+
+/** Store deltas preserve prompt rows. Full snapshots can also reuse them
+ * when only immutable assistant records changed. Keep one snapshot per list. */
+export function createNavigationUserSelector() {
+  let topology: object | undefined;
+  let users: ChatMessage[] = [];
+  return (messages: ChatMessage[]) => {
+    const key = messageTopologyKey(messages);
+    if (topology !== key) {
+      const next = messages.filter(isNavigationUser);
+      if (users.length !== next.length || next.some((user, index) => user !== users[index])) users = next;
+      topology = key;
+    }
+    return users;
+  };
+}
+
 /** Project a preview only when it is opened, using the transcript's existing final-answer owner. */
 export function threadNavigationItems(
   messages: ChatMessage[],
@@ -59,11 +80,9 @@ export function threadNavigationItems(
 ): ThreadNavigationItem[] {
   const users: { message: ChatMessage; index: number }[] = [];
   for (const [index, message] of messages.entries()) {
-    // Queue and asynchronous question responses have their own surfaces; they
-    // are not native user-message rows in the transcript.
-    if (message.role === "user" && !message.queueState && !message.asyncRequestId) users.push({ message, index });
+    if (isNavigationUser(message)) users.push({ message, index });
   }
-  return users.map(({ message, index }, position) => ({
+  return users.map(({ message, index }) => ({
     id: message.id,
     turnKey: message.turnId ?? message.id,
     isLoaded: true,
@@ -78,7 +97,7 @@ export function threadNavigationItems(
       let endIndex = liveMessages.length;
       for (let cursor = anchorIndex + 1; cursor < liveMessages.length; cursor += 1) {
         const candidate = liveMessages[cursor];
-        if (candidate.role === "user" && !candidate.queueState && !candidate.asyncRequestId) {
+        if (isNavigationUser(candidate)) {
           endIndex = cursor;
           break;
         }
