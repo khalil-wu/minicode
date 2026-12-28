@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -66,6 +66,8 @@ function base64ToBlob(base64: string, mimeType: string): Blob {
   return new Blob([bytes], { type: mimeType });
 }
 
+type PresentationSnapshot = ArtifactSessionSnapshot<PresentationArtifactState>;
+
 export function PresentationEditor({
   sessionId: initialSessionId,
   filePath,
@@ -79,7 +81,7 @@ export function PresentationEditor({
   const isEn = locale === "en-US";
   // The default title belongs to the document. Translating the UI must not reopen it.
   const [untitledName] = useState(isEn ? "Untitled Presentation" : "未命名演示文稿");
-  const [snapshot, setSnapshot] = useState<ArtifactSessionSnapshot<PresentationArtifactState> | null>(null);
+  const [snapshot, setSnapshot] = useState<PresentationSnapshot | null>(null);
   const [sessionMode, setSessionMode] = useState<"desktop-host" | "local-browser">("local-browser");
   const [activeSlideId, setActiveSlideId] = useState<string>("slide-1");
   const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
@@ -94,12 +96,36 @@ export function PresentationEditor({
 
   const ownedSessionIdRef = useRef<string | null>(null);
   const activeSlideshowSessionRef = useRef<string | null>(null);
-  const currentRevisionRef = useRef<number>(-1);
-  const refreshSeqRef = useRef<number>(0);
-  const snapshotRef = useRef<ArtifactSessionSnapshot<PresentationArtifactState> | null>(null);
+  const snapshotRef = useRef<PresentationSnapshot | null>(null);
   const savePromiseRef = useRef<Promise<boolean> | null>(null);
 
-  snapshotRef.current = snapshot;
+  // Host events and direct replies can arrive in either order, including in
+  // the same render batch. Keep the accepted revision and its slides together.
+  const acceptSnapshot = useCallback((incoming: PresentationSnapshot, opening = false) => {
+    const current = snapshotRef.current;
+    if (!opening && current?.sessionId !== incoming.sessionId) return false;
+    if (current?.sessionId === incoming.sessionId) {
+      if (incoming.revision < current.revision) return false;
+      if (incoming.revision === current.revision) {
+        // A save or pause does not advance the document revision.
+        if (incoming.lastSavedRevision < current.lastSavedRevision) return false;
+        if (current.paused && !incoming.paused) {
+          incoming = { ...incoming, paused: true, pauseReason: current.pauseReason, syncState: "paused" };
+        }
+      }
+    }
+    snapshotRef.current = incoming;
+    setSnapshot(incoming);
+    return true;
+  }, []);
+
+  const refreshSnapshot = useCallback(async (sessionId: string, minimumRevision?: number) => {
+    const latest = await artifactSessionClient.get<PresentationArtifactState>(sessionId);
+    if (latest?.sessionId !== sessionId || !latest.state
+      || (minimumRevision !== undefined && latest.revision < minimumRevision)) return;
+    acceptSnapshot(latest);
+  }, [acceptSnapshot]);
+
   const slideshowOpen = isSlideshowOpen(slideshowState);
   const dialogRef = useFocusTrap(true);
   useWorkbenchFocusGuard(true);
@@ -107,14 +133,11 @@ export function PresentationEditor({
   useEscapeKey(() => { void handleCloseRef.current(); }, !slideshowOpen, dialogRef);
 
   useEffect(() => {
-    currentRevisionRef.current = snapshot?.revision ?? -1;
-  }, [snapshot?.revision]);
-
-  useEffect(() => {
     activeSlideshowSessionRef.current = slideshowOpen && snapshot?.sessionId ? snapshot.sessionId : null;
   }, [slideshowOpen, snapshot?.sessionId]);
 
   useEffect(() => () => {
+    snapshotRef.current = null;
     const activeSlideshowId = activeSlideshowSessionRef.current;
     activeSlideshowSessionRef.current = null;
     if (activeSlideshowId) {
@@ -137,7 +160,7 @@ export function PresentationEditor({
         if (initialSessionId) {
           const existing = await artifactSessionClient.get<PresentationArtifactState>(initialSessionId);
           if (existing && active) {
-            setSnapshot(existing);
+            acceptSnapshot(existing, true);
             setSessionMode(artifactSessionClient.hasDesktopHost() ? "desktop-host" : "local-browser");
             setActiveSlideId(existing.state?.activeSlideId || existing.state?.slides?.[0]?.id || "slide-1");
             setLoading(false);
@@ -162,7 +185,7 @@ export function PresentationEditor({
           ownedSessionIdRef.current = handle.snapshot.sessionId;
         }
         setSessionMode(handle.mode);
-        setSnapshot(handle.snapshot);
+        acceptSnapshot(handle.snapshot, true);
         setActiveSlideId(handle.snapshot.state?.activeSlideId || handle.snapshot.state?.slides?.[0]?.id || "slide-1");
       } catch (err) {
         if (active) setError(err instanceof Error ? err.message : String(err));
@@ -174,32 +197,28 @@ export function PresentationEditor({
     return () => {
       active = false;
     };
-  }, [filePath, initialSessionId, untitledName, title, sourceBytesBase64, sourceFormat]);
+  }, [filePath, initialSessionId, untitledName, title, sourceBytesBase64, sourceFormat, acceptSnapshot]);
 
   useEffect(() => {
     if (!snapshot?.sessionId) return;
     const sid = snapshot.sessionId;
-    let alive = true;
     const unsubEvent = artifactSessionClient.onEvent((event) => {
       if (event.sessionId !== sid) return;
-      if (event.snapshot && event.snapshot.artifactType === "presentation") {
-        const next = event.snapshot as ArtifactSessionSnapshot<PresentationArtifactState>;
-        setSnapshot((prev) => prev?.sessionId === next.sessionId && prev.revision <= next.revision ? next : prev);
-      } else if (
-        event.event === "session.patched"
-        && (event.revision === undefined || event.revision > currentRevisionRef.current)
-      ) {
-        const seq = ++refreshSeqRef.current;
-        void artifactSessionClient.get<PresentationArtifactState>(sid).then((latest) => {
-          if (!alive || seq !== refreshSeqRef.current || !latest) return;
-          if (latest.revision >= currentRevisionRef.current) {
-            setSnapshot(latest);
-          }
-        }).catch(() => {});
-      } else if (event.event === "session.saved") {
-        setSnapshot((prev) => prev?.sessionId === sid && prev.revision === event.revision
-          ? { ...prev, dirty: false, lastSavedRevision: prev.revision, syncState: prev.paused ? "paused" : "synced" }
-          : prev);
+      if (event.snapshot?.artifactType === "presentation" && event.snapshot.state) {
+        acceptSnapshot(event.snapshot as PresentationSnapshot);
+        return;
+      }
+      if (event.event !== "session.patched" && event.event !== "session.saved" && event.event !== "session.paused") return;
+      const current = snapshotRef.current;
+      if (current?.sessionId !== sid) return;
+      if (event.revision === undefined || event.revision > current.revision) {
+        void refreshSnapshot(sid, event.revision).catch(() => {});
+      } else if (event.revision === current.revision) {
+        if (event.event === "session.saved" && current.dirty) {
+          acceptSnapshot({ ...current, dirty: false, lastSavedRevision: current.revision, syncState: current.paused ? "paused" : "synced" });
+        } else if (event.event === "session.paused") {
+          acceptSnapshot({ ...current, paused: true, pauseReason: event.reason || current.pauseReason, syncState: "paused" });
+        }
       }
     });
     const unsubSlideshow = artifactSessionClient.onSlideshowState((nextState) => {
@@ -216,11 +235,10 @@ export function PresentationEditor({
       }
     });
     return () => {
-      alive = false;
       unsubEvent();
       unsubSlideshow();
     };
-  }, [snapshot?.sessionId]);
+  }, [snapshot?.sessionId, acceptSnapshot, refreshSnapshot]);
 
   const slides = snapshot?.state?.slides ?? [];
   const aspectRatio = snapshot?.state?.aspectRatio || "16:9";
@@ -235,7 +253,7 @@ export function PresentationEditor({
     if (!snapshot) return false;
     try {
       const res = await artifactSessionClient.applyOps<PresentationArtifactState>(snapshot.sessionId, ops);
-      setSnapshot(res.snapshot);
+      if (!acceptSnapshot(res.snapshot)) return false;
       if (slideshowOpen && res.snapshot.state?.slides) {
         const nextIdx = Math.max(0, res.snapshot.state.slides.findIndex((s) => s.id === activeSlideId));
         void artifactSessionClient.syncSlideshow({
@@ -499,9 +517,16 @@ export function PresentationEditor({
         // A save can finish after another edit or after switching documents.
         const current = snapshotRef.current;
         if (current?.sessionId !== saved.sessionId || current.revision > saved.revision) return false;
-        setSnapshot((prev) => prev?.sessionId === saved.sessionId && prev.revision <= saved.revision
-          ? { ...prev, ...saved, state: prev.state }
-          : prev);
+        if (saved.state) {
+          acceptSnapshot(saved as PresentationSnapshot);
+        } else if (current.revision === saved.revision) {
+          acceptSnapshot({ ...saved, state: current.state });
+        } else {
+          // A desktop save acknowledges the revision without its slides.
+          await refreshSnapshot(saved.sessionId, saved.revision);
+          const refreshed = snapshotRef.current;
+          if (refreshed?.sessionId !== saved.sessionId || refreshed.revision !== saved.revision || refreshed.dirty) return false;
+        }
         setSaveError("");
         pushToast(
           targetPath
@@ -532,7 +557,7 @@ export function PresentationEditor({
     if (!snapshot) return;
     try {
       const synced = await artifactSessionClient.retrySync<PresentationArtifactState>(snapshot.sessionId);
-      setSnapshot(synced);
+      if (!acceptSnapshot(synced)) return;
       pushToast(isEn ? "Sync refreshed" : "已重新同步演示文稿", "info", 1600);
     } catch (err) {
       pushToast(err instanceof Error ? err.message : String(err), "error");
