@@ -3,10 +3,11 @@ import { sidebarWidthHost } from "../../test/sidebar-width-host";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
+import * as toastModule from "../overlays/ToastContainer";
 import { useAppStore } from "../stores";
 import { embeddedBrowserSettings } from "../../test/browser-settings";
 
-type MenuPageEvent = { id: string; conversationId: string; type: string; findDirection?: "next" | "previous"; zoomFactor?: number };
+type MenuPageEvent = { id: string; conversationId: string; type: string; findDirection?: "next" | "previous"; zoomFactor?: number; zoomPercent?: number };
 
 const native = vi.hoisted(() => ({ pageCommand: vi.fn(async () => ({ requestId: 1, zoomFactor: 1, hostname: "example.com", origin: "https://example.com", secure: true, cookieCount: 2 })),
   runAction: vi.fn(async () => true),
@@ -14,7 +15,18 @@ const native = vi.hoisted(() => ({ pageCommand: vi.fn(async () => ({ requestId: 
   setSettings: vi.fn(async () => ({})), getSettings: vi.fn(async () => embeddedBrowserSettings({ origin: "https://example.com" })), onSettingsChanged: vi.fn(() => () => {}), clearSiteData: vi.fn(async () => true), pageListeners: new Set<(event: MenuPageEvent) => void>() }));
 vi.mock("../desktop/runtime", () => ({ desktop: () => ({ preferences: sidebarWidthHost, embeddedBrowser: native }), onEmbeddedBrowserEvent: (listener: (event: MenuPageEvent) => void) => { native.pageListeners.add(listener); return () => native.pageListeners.delete(listener); }, isDesktop: () => true,
   embeddedBrowserGetSettings: native.getSettings, embeddedBrowserSetSettings: native.setSettings, embeddedBrowserClearSiteData: native.clearSiteData, onEmbeddedBrowserSettingsChanged: native.onSettingsChanged }));
-import { BrowserDeviceToolbar, BrowserFindBar, BrowserPageActions, BrowserSiteInfo, DEFAULT_DEVICE_VIEWPORT } from "./BrowserPageActions";
+import { BrowserDeviceToolbar as DeviceToolbar, BrowserFindBar, BrowserPageActions as PageActions, BrowserSiteInfo, DEFAULT_DEVICE_VIEWPORT } from "./BrowserPageActions";
+import { useBrowserPageZoom } from "./browser-zoom";
+
+function BrowserDeviceToolbar({ conversationId, viewportScale = 1, ...props }: Omit<React.ComponentProps<typeof DeviceToolbar>, "zoom" | "viewportScale"> & { conversationId: string; viewportScale?: number }) {
+  const zoom = useBrowserPageZoom(conversationId, props.tabId, "https://example.com/", viewportScale, true);
+  return <DeviceToolbar {...props} zoom={zoom} viewportScale={viewportScale} />;
+}
+
+function BrowserPageActions({ viewportScale = 1, ...props }: Omit<React.ComponentProps<typeof PageActions>, "zoom"> & { viewportScale?: number }) {
+  const zoom = useBrowserPageZoom(props.conversationId, props.tabId, props.url, viewportScale, true);
+  return <PageActions {...props} zoom={zoom} />;
+}
 
 afterEach(() => { cleanup(); native.pageListeners.clear(); vi.clearAllMocks(); });
 const menu = () => render(<BrowserPageActions conversationId="owner" tabId="native-page" url="https://example.com/" position={{ x: 30, y: 30 }}
@@ -79,6 +91,74 @@ describe("observed Codex browser menu", () => {
     act(() => native.pageListeners.forEach(listener => listener({ id: "native-page", conversationId: "owner", type: "updated", zoomFactor: 1.25 })));
     expect((screen.getByRole("combobox", { name: "浏览器缩放" }) as HTMLSelectElement).value).toBe("125");
   });
+  it("caps device options at the rendered maximum and inverts the fitted scale on selection", async () => {
+    const props = { tabId: "native-page", conversationId: "owner", viewport: DEFAULT_DEVICE_VIEWPORT, onChange: vi.fn() };
+    const view = render(<BrowserDeviceToolbar {...props} viewportScale={0.2} />);
+    const zoom = screen.getByRole("combobox", { name: "浏览器缩放" }) as HTMLSelectElement;
+    await waitFor(() => expect(zoom.value).toBe("20"));
+    expect(Array.from(zoom.options, item => item.value)).toEqual(["20", "50", "75", "100"]);
+    native.pageCommand.mockResolvedValueOnce({ zoomFactor: 3.75 } as never);
+    fireEvent.change(zoom, { target: { value: "75" } });
+    expect(native.pageCommand).toHaveBeenLastCalledWith({ id: "native-page", conversationId: "owner", action: "zoom", zoomFactor: 3.75, showBanner: false });
+    await waitFor(() => expect(zoom.value).toBe("75"));
+    view.rerender(<BrowserDeviceToolbar {...props} viewportScale={0.5} />);
+    expect(zoom.value).toBe("188");
+    expect(native.pageCommand).toHaveBeenCalledTimes(2);
+    act(() => native.pageListeners.forEach(listener => listener({ id: "native-page", conversationId: "owner", type: "zoom-changed", zoomPercent: 150 })));
+    expect(zoom.value).toBe("75");
+    fireEvent.change(zoom, { target: { value: "100" } });
+    expect(native.pageCommand).toHaveBeenLastCalledWith(expect.objectContaining({ zoomFactor: 2, showBanner: false }));
+    fireEvent.change(screen.getByRole("combobox", { name: "设备视口" }), { target: { value: "laptop" } });
+    expect(native.pageCommand).toHaveBeenLastCalledWith(expect.objectContaining({ zoomFactor: 1, showBanner: false }));
+  });
+
+  it("does not let stale device reads or writes overwrite a newer native event", async () => {
+    let read!: (value: { zoomFactor: number }) => void, write!: (value: { zoomFactor: number }) => void;
+    native.pageCommand.mockReturnValueOnce(new Promise(resolve => { read = resolve; }) as never);
+    render(<BrowserDeviceToolbar conversationId="owner" tabId="native-page" viewport={DEFAULT_DEVICE_VIEWPORT} onChange={vi.fn()} />);
+    const zoom = screen.getByRole("combobox", { name: "浏览器缩放" }) as HTMLSelectElement;
+    native.pageCommand.mockReturnValueOnce(new Promise(resolve => { write = resolve; }) as never);
+    fireEvent.change(zoom, { target: { value: "125" } });
+    act(() => native.pageListeners.forEach(listener => listener({ id: "native-page", conversationId: "owner", type: "zoom-changed", zoomFactor: 1.5 })));
+    await act(async () => { read({ zoomFactor: 1 }); write({ zoomFactor: 1.25 }); });
+    expect(zoom.value).toBe("150");
+  });
+
+  it("drops late zoom errors after unmount and still reports a live failure", async () => {
+    const toast = vi.spyOn(toastModule, "pushToast").mockImplementation(() => {});
+    try {
+      let fail!: (error: Error) => void;
+      native.pageCommand.mockRejectedValueOnce(new Error("Cannot read zoom"));
+      const view = menu();
+      await waitFor(() => expect(toast).toHaveBeenCalledWith("Error: Cannot read zoom", "error"));
+      native.pageCommand.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }) as never);
+      fireEvent.click(screen.getByRole("button", { name: "放大" }));
+      view.unmount();
+      await act(async () => fail(new Error("obsolete page")));
+      expect(toast).toHaveBeenCalledTimes(1);
+    } finally {
+      toast.mockRestore();
+    }
+  });
+
+  it("uses the last requested rendered percent for rapid steps and ignores out-of-order replies", async () => {
+    render(<BrowserPageActions conversationId="owner" tabId="native-page" url="https://example.com/" position={{ x: 30, y: 30 }}
+      viewportEnabled viewportScale={0.2} onViewportChange={vi.fn()} onClose={vi.fn()} />);
+    await screen.findByText("20%");
+    const plus = screen.getByRole("button", { name: "放大" });
+    let first!: (value: { zoomFactor: number }) => void;
+    native.pageCommand.mockReturnValueOnce(new Promise(resolve => { first = resolve; }) as never);
+    native.pageCommand.mockResolvedValueOnce({ zoomFactor: 1.65 } as never);
+    fireEvent.click(plus);
+    expect(native.pageCommand).toHaveBeenLastCalledWith(expect.objectContaining({ zoomFactor: 1.25 }));
+    fireEvent.click(plus);
+    expect(native.pageCommand).toHaveBeenLastCalledWith(expect.objectContaining({ zoomFactor: 1.65 }));
+    await act(async () => first({ zoomFactor: 1.25 }));
+    expect(screen.getByText("33%")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "重置" }));
+    expect(native.pageCommand).toHaveBeenLastCalledWith(expect.objectContaining({ zoomFactor: 5 }));
+  });
+
   it("persists the observed new-tab device preference independently of the current tab", async () => {
     menu();
     const trigger = screen.getByRole("menuitem", { name: "设备工具栏" });
@@ -102,7 +182,7 @@ describe("observed Codex browser menu", () => {
     expect(screen.getByRole("button", { name: "旋转视口" }).compareDocumentPosition(screen.getByRole("combobox", { name: "浏览器缩放" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     fireEvent.change(screen.getByRole("combobox", { name: "设备视口" }), { target: { value: "iphone-15-pro" } });
     expect(change).toHaveBeenCalledWith({ width: 393, height: 852, mobile: false, presetId: "iphone-15-pro" });
-    await waitFor(() => expect(native.pageCommand).toHaveBeenCalledWith({ id: "native-page", conversationId: "owner", action: "zoom", zoomFactor: 1 }));
+    await waitFor(() => expect(native.pageCommand).toHaveBeenCalledWith({ id: "native-page", conversationId: "owner", action: "zoom", zoomFactor: 1, showBanner: false }));
     fireEvent.click(screen.getByRole("button", { name: "退出设备工具栏模式" }));
     expect(change).toHaveBeenLastCalledWith(null);
   });

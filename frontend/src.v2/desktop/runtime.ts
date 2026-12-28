@@ -521,6 +521,7 @@ export interface EmbeddedBrowserState {
   numberedShortcut?: { target: "tabs" | "sidebar"; index: number };
   zoomFactor?: number;
   zoomPercent?: number;
+  showBanner?: boolean;
   commentOverlay?: BrowserCommentOverlaySession;
   comment?: BrowserSavedComment;
   comments?: BrowserSavedComment[];
@@ -585,7 +586,7 @@ export type BrowserDownloadAction =
   | "acknowledge";
 export type BrowserPageCommand = { id: string; conversationId: string } & (
   | { action: "find"; text: string; forward?: boolean; findNext?: boolean }
-  | { action: "zoom"; zoomFactor?: number }
+  | { action: "zoom"; zoomFactor?: number; showBanner?: boolean }
   | { action: "print" | "screenshot" | "site-info" }
   | { action: "copy-screenshot"; rect?: { x: number; y: number; width: number; height: number }; viewport?: { width: number; height: number } }
   | { action: "devtools"; open?: boolean; toggle?: boolean }

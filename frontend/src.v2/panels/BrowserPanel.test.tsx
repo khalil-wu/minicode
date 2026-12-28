@@ -955,6 +955,7 @@ describe("BrowserPanel", () => {
       viewport: expect.objectContaining({ width: 390, height: 844, scale: 680 / 844 }),
     })));
     expect(document.querySelectorAll(".mc-browser-device-handle")).toHaveLength(5);
+    expect((screen.getByRole("combobox", { name: "浏览器缩放" }) as HTMLSelectElement).value).toBe("81");
     const grips = document.querySelector(".mc-browser-device-handles") as HTMLElement;
     expect(grips.style.left).toBe("143px");
     expect(grips.style.width).toBe("314px");
@@ -3360,6 +3361,67 @@ describe("BrowserPanel", () => {
       conversationId: "conv-browser",
       url: "https://broken.example/",
     })));
+  });
+
+  it("expires the zoom banner after two seconds or on leaving after that deadline", async () => {
+    const target = page("tab-hover", "Hover page", "https://example.com/", true);
+    runtimeMocks.list.mockResolvedValueOnce([target]);
+    const view = render(<BrowserPanel />);
+    await screen.findByRole("tab", { name: "Hover page" });
+    const banner = () => document.querySelector<HTMLElement>(".mc-browser-zoom-banner");
+    const show = () => act(() => emitNative({ ...target, type: "zoom-changed", zoomPercent: 100 }));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      show();
+      expect((within(banner()!).getByRole("button", { name: "重置" }) as HTMLButtonElement).disabled).toBe(true);
+      act(() => vi.advanceTimersByTime(1999));
+      expect(banner()).not.toBeNull();
+      act(() => vi.advanceTimersByTime(1));
+      expect(banner()).toBeNull();
+      show();
+      fireEvent.mouseEnter(banner()!);
+      act(() => vi.advanceTimersByTime(2100));
+      expect(banner()).not.toBeNull();
+      fireEvent.mouseLeave(banner()!);
+      expect(banner()).toBeNull();
+      show();
+      view.unmount();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shares device zoom with the menu and banner, silences toolbar changes and discards replies after leaving the page", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function () {
+      return this.classList.contains("mc-browser-surface") ? new DOMRect(700, 150, 600, 442) : new DOMRect();
+    });
+    runtimeMocks.getSettings.mockResolvedValueOnce(embeddedBrowserSettings({ deviceToolbarAlwaysOnNewTabs: true, origin: "https://example.com" }));
+    const target = page("tab-scale", "Fitted page", "https://example.com/", true);
+    runtimeMocks.list.mockResolvedValueOnce([target, page("tab-other", "Other page", "https://other.example/", false)]);
+    render(<BrowserPanel />);
+    const zoom = await screen.findByRole("combobox", { name: "浏览器缩放" }) as HTMLSelectElement;
+    await waitFor(() => expect(zoom.value).toBe("50"));
+    const banner = () => document.querySelector<HTMLElement>(".mc-browser-zoom-banner");
+    act(() => emitNative({ ...target, type: "zoom-changed", zoomPercent: 150 }));
+    expect(within(banner()!).getByText("75%")).toBeTruthy();
+    expect(zoom.value).toBe("75");
+    act(() => emitNative({ ...target, type: "zoom-changed", zoomPercent: 200, showBanner: false }));
+    expect(zoom.value).toBe("100");
+    expect(banner()).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "更多浏览器操作" }));
+    const menu = await screen.findByRole("menu", { name: "浏览器选项" });
+    expect(within(menu).getByText("100%")).toBeTruthy();
+    expect((within(menu).getByRole("button", { name: "重置" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.keyDown(menu, { key: "Escape" });
+    act(() => emitNative({ ...target, type: "zoom-changed", zoomPercent: 250 }));
+    const delayed = pending<{ zoomFactor: number }>();
+    runtimeMocks.pageCommand.mockReturnValueOnce(delayed.promise as never);
+    fireEvent.click(within(banner()!).getByRole("button", { name: "放大" }));
+    expect(runtimeMocks.pageCommand).toHaveBeenLastCalledWith(expect.objectContaining({ id: "tab-scale", zoomFactor: 3 }));
+    fireEvent.click(screen.getByRole("tab", { name: "Other page" }));
+    await act(async () => delayed.resolve({ zoomFactor: 3 }));
+    expect(banner()).toBeNull();
   });
 
   it("W11DESK-08: displays auto-fading zoomBanner on zoom-changed with reset-100% and triggers copy-screenshot command", async () => {

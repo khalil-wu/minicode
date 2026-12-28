@@ -10,6 +10,7 @@ import { useI18n } from "../i18n";
 import { pushToast } from "../overlays/ToastContainer";
 import { clearBrowserData } from "../lib/browser-data";
 import { SelectMenu } from "../components/SelectMenu";
+import { deviceZoomLevels, type BrowserPageZoom } from "./browser-zoom";
 import { BrowserDeviceExitIcon, BrowserDeviceRotateIcon } from "./browser-device-icons";
 import {
   BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT,
@@ -108,8 +109,8 @@ const DEVICE_PRESETS = [
   ["iphone-15-pro", "iPhone 15 Pro", 393, 852], ["samsung-galaxy-s24-ultra", "Samsung Galaxy S24 Ultra", 384, 824], ["iphone-se", "iPhone SE", 375, 667],
 ] as const;
 
-export function BrowserDeviceToolbar({ conversationId, tabId, viewport, onChange, dimensionsRevision = 0 }: {
-  conversationId: string; tabId: string; viewport: BrowserDeviceViewport; onChange: (viewport: BrowserDeviceViewport | null) => void; dimensionsRevision?: number;
+export function BrowserDeviceToolbar({ zoom, viewportScale, tabId, viewport, onChange, dimensionsRevision = 0 }: {
+  zoom: BrowserPageZoom; viewportScale: number; tabId: string; viewport: BrowserDeviceViewport; onChange: (viewport: BrowserDeviceViewport | null) => void; dimensionsRevision?: number;
 }) {
   const { t } = useI18n();
   const [rotation, setRotation] = useState<number | null>(null);
@@ -135,26 +136,7 @@ export function BrowserDeviceToolbar({ conversationId, tabId, viewport, onChange
       onBlur={({ currentTarget }) => { setDraft(null); commit(currentTarget.valueAsNumber); }}
       onKeyDown={event => { if (event.key === "Enter" && !isImeComposingEvent(event.nativeEvent)) event.currentTarget.blur(); }} />;
   };
-  const [zoom, setZoom] = useState(100);
-  useEffect(() => {
-    const api = desktop()?.embeddedBrowser;
-    if (!api?.pageCommand) return;
-    void Promise.resolve(api.pageCommand({ id: tabId, conversationId, action: "zoom" }))
-      .then(result => { if (typeof result?.zoomFactor === "number") setZoom(Math.round(result.zoomFactor * 100)); })
-      .catch(error => pushToast(String(error), "error"));
-  }, [conversationId, tabId]);
-  useEffect(() => onEmbeddedBrowserEvent(event => {
-    if (event.id === tabId && event.conversationId === conversationId && event.zoomFactor !== undefined) setZoom(Math.round(event.zoomFactor * 100));
-  }), [conversationId, tabId]);
-  const applyZoom = (percent: number) => {
-    const api = desktop()?.embeddedBrowser;
-    if (!api?.pageCommand) return;
-    void Promise.resolve(api.pageCommand({ id: tabId, conversationId, action: "zoom", zoomFactor: percent / 100 }))
-      .then(result => { if (typeof result?.zoomFactor === "number") setZoom(Math.round(result.zoomFactor * 100)); })
-      .catch(error => pushToast(String(error), "error"));
-  };
-  const zoomLevels = [50, 75, 100, 125, 150, 200];
-  if (!zoomLevels.includes(zoom)) zoomLevels.push(zoom);
+  const zoomLevels = deviceZoomLevels(zoom.zoomPercent, viewportScale);
   return <div className="mc-browser-viewport-controls" role="group" aria-label={t("设备工具栏")}>
     <label className="mc-browser-device-dimensions-label" htmlFor={`mc-browser-device-preset-${tabId}`}>{t("尺寸：")}</label>
     <select id={`mc-browser-device-preset-${tabId}`} className="mc-browser-device-preset" aria-label={t("设备视口")} value={viewport.presetId || "responsive"} onChange={event => {
@@ -162,7 +144,7 @@ export function BrowserDeviceToolbar({ conversationId, tabId, viewport, onChange
       if (!preset) return;
       clearDimensions();
       onChange({ ...viewport, presetId: id, ...(id === "responsive" ? {} : { width: preset[2], height: preset[3] }) });
-      applyZoom(100);
+      zoom.resetPresetZoom();
       event.currentTarget.blur();
     }}>{DEVICE_PRESETS.map(([id, label]) => <option key={id} value={id}>{id === "responsive" ? t("自适应") : label}</option>)}</select>
     <div className="mc-browser-device-dimensions">
@@ -182,7 +164,7 @@ export function BrowserDeviceToolbar({ conversationId, tabId, viewport, onChange
         <BrowserDeviceRotateIcon size={16} />
       </span>
     </button>
-    <select className="mc-browser-device-zoom" aria-label={t("浏览器缩放")} value={String(zoom)} onChange={event => { applyZoom(Number(event.currentTarget.value)); event.currentTarget.blur(); }}>{zoomLevels.sort((a, b) => a - b).map(value => <option key={value} value={value}>{value}%</option>)}</select>
+    <select className="mc-browser-device-zoom" aria-label={t("浏览器缩放")} value={String(zoom.zoomPercent)} onChange={event => { zoom.selectZoom(Number(event.currentTarget.value)); event.currentTarget.blur(); }}>{zoomLevels.map(value => <option key={value} value={value}>{value}%</option>)}</select>
     <button type="button" className="mc-browser-device-exit" aria-label={t("退出设备工具栏模式")} onClick={event => { onChange(null); event.currentTarget.blur(); }}><BrowserDeviceExitIcon size={16} /></button>
   </div>;
 }
@@ -327,6 +309,7 @@ export function BrowserSiteInfo({ conversationId, tabId, url, anchor, onClose }:
 }
 
 export function BrowserPageActions({
+  zoom,
   conversationId,
   tabId,
   url,
@@ -354,6 +337,7 @@ export function BrowserPageActions({
   position: { x: number; y: number };
   anchor?: HTMLElement;
   onClose: () => void;
+  zoom: BrowserPageZoom;
   viewportEnabled: boolean;
   onViewportChange: (enabled: boolean) => void;
   inspectorOpen?: boolean;
@@ -371,8 +355,6 @@ export function BrowserPageActions({
 }) {
   const { t, locale } = useI18n();
   const isEn = locale === "en-US";
-  const [zoom, setZoom] = useState(1);
-  const zoomRevision = useRef(0);
   const [alwaysShowDeviceToolbar, setAlwaysShowDeviceToolbar] = useState(false);
   const [localBookmarksBarMode, setLocalBookmarksBarMode] = useState<BookmarksBarVisibility>(() => bookmarksBarModeProp ?? loadBookmarksBarVisibility());
   const activeBookmarksBarMode = bookmarksBarModeProp ?? localBookmarksBarMode;
@@ -397,22 +379,6 @@ export function BrowserPageActions({
     const stop = onEmbeddedBrowserSettingsChanged(settings => setAlwaysShowDeviceToolbar(Boolean(settings.deviceToolbarAlwaysOnNewTabs)));
     return () => { active = false; stop?.(); };
   }, []);
-  useEffect(() => {
-    let active = true;
-    const revision = ++zoomRevision.current;
-    const unsubscribe = onEmbeddedBrowserEvent(event => {
-      if (event.id !== tabId || event.conversationId !== conversationId || event.zoomFactor === undefined) return;
-      ++zoomRevision.current;
-      setZoom(event.zoomFactor);
-    });
-    const api = desktop()?.embeddedBrowser;
-    if (url && api?.pageCommand) {
-      void Promise.resolve(api.pageCommand({ id: tabId, conversationId, action: "zoom" }))
-        .then(result => { if (active && zoomRevision.current === revision && typeof result?.zoomFactor === "number") setZoom(result.zoomFactor); })
-        .catch(error => pushToast(String(error), "error"));
-    }
-    return () => { active = false; unsubscribe?.(); };
-  }, [conversationId, tabId, url]);
   const command = (action: "print" | "screenshot" | "copy-screenshot") => {
     const api = desktop()?.embeddedBrowser;
     if (!api?.pageCommand) {
@@ -440,21 +406,6 @@ export function BrowserPageActions({
     void Promise.resolve(api.pageCommand({ id: tabId, conversationId, action: "devtools", toggle: true }))
       .catch(error => pushToast(String(error), "error"));
   };
-  const applyZoom = (value: number) => {
-    const api = desktop()?.embeddedBrowser;
-    if (!api?.pageCommand) return;
-    const revision = zoomRevision.current;
-    void Promise.resolve(api.pageCommand({ id: tabId, conversationId, action: "zoom", zoomFactor: value }))
-      .then(result => { if (zoomRevision.current === revision && typeof result?.zoomFactor === "number") setZoom(result.zoomFactor); })
-      .catch(error => pushToast(String(error), "error"));
-  };
-  const stepZoom = (direction: number) => {
-    const levels = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500];
-    const current = Math.round(zoom * 100);
-    const next = direction > 0 ? levels.find(value => value > current) ?? 500
-      : levels.filter(value => value < current).at(-1) ?? 25;
-    applyZoom(next / 100);
-  };
   const browserSettings = (section: UISlice["browserSettingsSection"] = "general") => {
     useAppStore.getState().setBrowserSettingsSection(section);
     openSettings("browser");
@@ -464,9 +415,9 @@ export function BrowserPageActions({
     { label: t("打印"), disabled: !url, onClick: () => command("print") },
     { label: "", separator: true },
     { label: t("缩放"), content: <div className="mc-browser-zoom-row"><span>{t("缩放")}</span><div>
-      <button type="button" aria-label={t("缩小")} disabled={!url || zoom <= .25} onClick={() => stepZoom(-1)}><Minus size={14} /></button>
-      <span>{Math.round(zoom * 100)}%</span><button type="button" aria-label={t("放大")} disabled={!url || zoom >= 5} onClick={() => stepZoom(1)}><Plus size={14} /></button>
-    </div><button type="button" aria-label={t("重置")} disabled={!url || zoom === 1} onClick={() => applyZoom(1)}><RotateCcw size={14} /></button></div> },
+      <button type="button" aria-label={t("缩小")} disabled={!url} onClick={() => zoom.stepZoom(-1)}><Minus size={14} /></button>
+      <span>{zoom.zoomPercent}%</span><button type="button" aria-label={t("放大")} disabled={!url} onClick={() => zoom.stepZoom(1)}><Plus size={14} /></button>
+    </div><button type="button" aria-label={t("重置")} disabled={!url || zoom.zoomPercent === 100} onClick={zoom.resetZoom}><RotateCcw size={14} /></button></div> },
     { label: "", separator: true },
     { label: t("设备工具栏"), submenu: [
       { label: t(viewportEnabled ? "隐藏设备工具栏" : "显示设备工具栏"), disabled: !url, onClick: () => onViewportChange(!viewportEnabled) },

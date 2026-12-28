@@ -6912,7 +6912,7 @@ async function runPageCommand(payload = {}) {
       if (!Number.isFinite(payload.zoomFactor) || payload.zoomFactor < .25 || payload.zoomFactor > 5) throw new Error("zoomFactor must be between .25 and 5");
       contents.setZoomFactor(payload.zoomFactor);
       const zoomPercent = Math.round(payload.zoomFactor * 100);
-      emit(entry, "zoom-changed", { zoomFactor: payload.zoomFactor, zoomPercent });
+      emit(entry, "zoom-changed", { zoomFactor: payload.zoomFactor, zoomPercent, ...(payload.showBanner === false && { showBanner: false }) });
     }
     const zoomFactor = contents.getZoomFactor();
     return { zoomFactor, zoomPercent: Math.round(zoomFactor * 100) };
