@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { vi } from "vitest";
 
-const tokens = readFileSync("src.v2/styles/tokens.css", "utf8");
+const tokens = readFileSync("src/styles/tokens.css", "utf8");
 
 /** A real renderer has these stylesheet tokens before its first React render. */
 export function installAppThemeTokens() {

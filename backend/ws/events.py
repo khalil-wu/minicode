@@ -2,7 +2,7 @@
 Centralized WebSocket event protocol (Wave 1 of full-stack refactor).
 
 Single source of truth for every event type that flows between backend and
-frontend. Mirror this file at frontend/src.v2/protocol/events.ts.
+frontend. Mirror this file at frontend/src/protocol/events.ts.
 
 Conventions:
 - Server → Client: SERVER_EVENT_TYPES + TypedDicts named *Event

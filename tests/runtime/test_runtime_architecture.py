@@ -2450,7 +2450,7 @@ def test_agent_runner_emits_source_citations_for_fetched_web_evidence() -> None:
 
 
 def test_frontend_websocket_hook_consumes_only_stable_tool_lifecycle_events() -> None:
-    source = Path("frontend/src.v2/hooks/useWebSocket.ts").read_text(encoding="utf-8")
+    source = Path("frontend/src/hooks/useWebSocket.ts").read_text(encoding="utf-8")
 
     assert 'case "tool_call_start"' not in source
     assert 'case "tool_call_delta"' not in source

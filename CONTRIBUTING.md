@@ -19,13 +19,15 @@ git rev-list --left-right --count HEAD...desktop-updates
 
 ## 新文件放在哪里
 
+前端源码统一放在 [frontend/src/](frontend/src/)。目录按功能命名，例如 `chat/` 和 `composer/`。React 组件与配套样式、测试共用文件名，例如 `BrowserPanel.tsx`、`BrowserPanel.css` 和 `BrowserPanel.test.tsx`。独立的端到端测试用小写连字符标明场景，例如 `modal-routing-and-layering.spec.ts`。
+
 新增测试时，先在对应套件里找同一功能的用例。测试数据放在 `fixtures/`，共用的辅助代码放在 `support/`。只供单个测试使用的辅助函数可以留在该测试文件里。
 
 | 内容 | 目录与约定 |
 | --- | --- |
 | Python 集成、打包和跨模块测试 | [tests/](tests/) 下按功能放置 `test_*.py`。需单独运行的验收脚本放在 `tests/acceptance/`。 |
 | 后端模块测试 | 在 [backend/tests/](backend/tests/) 选择对应功能目录，例如 `tools/`、`ws/`。套件级 pytest 配置留在各自的 `conftest.py`。 |
-| 前端测试 | 组件测试与 `frontend/src.v2/` 中的源码同目录。独立单测放在 [frontend/tests/unit/](frontend/tests/unit/)，Playwright 用例放在 [frontend/tests/e2e/](frontend/tests/e2e/)。 |
+| 前端测试 | 组件测试与 `frontend/src/` 中的源码同目录。独立单测放在 [frontend/tests/unit/](frontend/tests/unit/)，Playwright 用例放在 [frontend/tests/e2e/](frontend/tests/e2e/)。 |
 | 桌面端测试 | [desktop/tests/](desktop/tests/) 按浏览器、窗口、工作区等功能分组。Electron 端到端用例放在 `e2e/`，安装包冒烟测试放在 `packaged/`。更新 `desktop/package.json` 中对应的测试命令。 |
 
 [项目脚本](scripts/) 按用途分为 `checks/`（检查）、`platform/`（平台准备与验证）、`audit/`（审计与录制）、`evals/`（评测）和 `catalogs/`（插件与技能目录更新）。仓库检查、版本同步和缓存清理的入口保留在 `scripts/` 根目录。
@@ -36,7 +38,7 @@ git rev-list --left-right --count HEAD...desktop-updates
 
 | 改动范围 | 源码入口 | 复验重点 |
 | --- | --- | --- |
-| 对话、侧栏、设置、预览 | `frontend/src.v2/` | 实际操作、可见状态、快捷键和同条件截图 |
+| 对话、侧栏、设置、预览 | `frontend/src/` | 实际操作、可见状态、快捷键和同条件截图 |
 | 窗口、菜单、系统集成 | `desktop/` | 事件处理、IPC、窗口归属与重启恢复 |
 | 会话、工具、权限 | `backend/` | 请求、消费者、执行、事件回传和持久化 |
 | Code 模式 | `vendor/vscode`、`desktop/vscode-workbench-source.json` | 对应工作台版本、文件读写、撤销和恢复 |

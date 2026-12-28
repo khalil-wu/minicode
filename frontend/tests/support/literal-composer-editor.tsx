@@ -1,9 +1,9 @@
 import { forwardRef, useImperativeHandle, useLayoutEffect, useRef } from "react";
-import type { ComposerSelection } from "../../src.v2/composer/inputSelection";
-import { documentPosition, literalComposerDocument, richComposerSchema, richDocumentState, type RichComposerDocument } from "../../src.v2/composer/rich-composer-document";
-import { composerReferenceMarkdown, type ComposerReferenceInsertion } from "../../src.v2/composer/composer-references";
+import type { ComposerSelection } from "../../src/composer/inputSelection";
+import { documentPosition, literalComposerDocument, richComposerSchema, richDocumentState, type RichComposerDocument } from "../../src/composer/rich-composer-document";
+import { composerReferenceMarkdown, type ComposerReferenceInsertion } from "../../src/composer/composer-references";
 import { EditorState } from "prosemirror-state";
-import type { ComposerContextSuggestion, ComposerSuggestionSource } from "../../src.v2/composer/RichComposerEditor";
+import type { ComposerContextSuggestion, ComposerSuggestionSource } from "../../src/composer/RichComposerEditor";
 
 export const insertLiteralReference = (value: string, { reference, selection }: ComposerReferenceInsertion) => {
   const token = composerReferenceMarkdown(reference) + " ";

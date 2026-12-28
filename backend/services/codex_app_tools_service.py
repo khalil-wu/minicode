@@ -2155,7 +2155,7 @@ async def _execute_handoff_operation(
 
         # Note: ConversationRecord has no `.metadata` attribute. `threadReferences` is
         # client-side composer state in upstream Codex (codex-rs/app-server and
-        # codex-desktop-reference) and MiniCode (frontend/src.v2/lib/thread-references.ts),
+        # codex-desktop-reference) and MiniCode (frontend/src/lib/thread-references.ts),
         # not persisted on thread records. Persisted thread attachments
         # (`resource_references`) are deep-copied by `repo.clone_conversation()`.
 
@@ -2942,7 +2942,7 @@ async def execute_codex_app_tool(
                         ws_cloned_rt.multi_agent_version = inherited_mav
         # Note: ConversationRecord has no `.metadata` attribute. `threadReferences` is
         # client-side composer state in upstream Codex (codex-rs/app-server and
-        # codex-desktop-reference) and MiniCode (frontend/src.v2/lib/thread-references.ts),
+        # codex-desktop-reference) and MiniCode (frontend/src/lib/thread-references.ts),
         # not persisted on thread records. Persisted thread attachments
         # (`resource_references`) are deep-copied by `repo.clone_conversation()`.
         return {

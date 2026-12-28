@@ -26,10 +26,10 @@ MOJIBAKE_SCAN_GLOBS = (
     "backend/agent/**/*.py",
     "backend/tools/**/*.py",
     "backend/ws/**/*.py",
-    "frontend/src.v2/chat/**/*",
-    "frontend/src.v2/lib/**/*",
-    "frontend/src.v2/protocol/**/*",
-    "frontend/src.v2/stores/**/*",
+    "frontend/src/chat/**/*",
+    "frontend/src/lib/**/*",
+    "frontend/src/protocol/**/*",
+    "frontend/src/stores/**/*",
 )
 
 

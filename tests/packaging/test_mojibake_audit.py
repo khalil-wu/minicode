@@ -10,7 +10,7 @@ import pytest
 
 MOJIBAKE_MARKER_CODEPOINTS = (0xFFFD, 0x9225, 0x93C9, 0x935B, 0x7EDB, 0x6A9A, 0x6A9D, 0x8133)
 MOJIBAKE_MARKERS = tuple(chr(codepoint) for codepoint in MOJIBAKE_MARKER_CODEPOINTS)
-SOURCE_PREFIXES = ("backend/", "frontend/src.v2/", "desktop/")
+SOURCE_PREFIXES = ("backend/", "frontend/src/", "desktop/")
 # Compiled PE resources are binary data, independently of their source text.
 EXCLUDED_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pyc", ".pyo", ".exe")
 EXCLUDED_DIR_NAMES = {"__pycache__", "node_modules", "dist", "build", "python-runtime", "release"}
@@ -23,7 +23,7 @@ HIGH_RISK_PATTERNS = (
     "backend/commands/",  # Command help text, slash command descriptions
     "backend/skills/",    # Skill prompts and descriptions
     "backend/api/",       # REST payloads and diagnostics text
-    "frontend/src.v2/",   # UI text, labels, placeholders
+    "frontend/src/",   # UI text, labels, placeholders
     "desktop/",           # Desktop shell product text
 )
 REQUIRED_HIGH_RISK_PATTERNS = (
@@ -32,7 +32,7 @@ REQUIRED_HIGH_RISK_PATTERNS = (
     "backend/commands",
     "backend/skills",
     "backend/api",
-    "frontend/src.v2",
+    "frontend/src",
 )
 
 

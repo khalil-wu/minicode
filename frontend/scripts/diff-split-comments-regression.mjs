@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 const workspace = fileURLToPath(new URL("../../", import.meta.url));
 const dep = createRequire(resolve(workspace, "frontend/package.json"));
 const ts = dep("typescript");
-const sourcePath = resolve(workspace, "frontend/src.v2/panels/DiffPanel.tsx");
+const sourcePath = resolve(workspace, "frontend/src/panels/DiffPanel.tsx");
 const source = readFileSync(sourcePath, "utf8");
 const before = readFileSync(resolve(process.argv[2]), "utf8");
 const options = { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX };
@@ -108,7 +108,7 @@ await test("current split diff comment DOM regressions", { concurrency: false },
     const diagnostics = ts.transpileModule(source, { fileName: sourcePath, compilerOptions: options, reportDiagnostics: true }).diagnostics;
     const unchanged = ["ActiveReviewTab", "InlineCommentInput", "SplitRowPair", "UnifiedDiffBody"];
     for (const name of unchanged) assert.equal(declaration(source, [name]), declaration(before, [name]), name);
-    const cssSha = sha(readFileSync(resolve(workspace, "frontend/src.v2/panels/DiffPanel.css")));
+    const cssSha = sha(readFileSync(resolve(workspace, "frontend/src/panels/DiffPanel.css")));
     record("preserved_source", { unchanged, syntaxDiagnosticCount: diagnostics.length, cssSha256: cssSha });
     assert.equal(diagnostics.length, 0);
     assert.equal(cssSha, "ae0ac079b71a3e7aa0fca3a2a8906a6b284bff4f2b2b403985c8acc8193392e9");

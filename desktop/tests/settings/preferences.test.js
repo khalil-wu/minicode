@@ -76,7 +76,7 @@ test("Source nullable string locale owner persists all 66 choices, aliases and n
   const { directory, file } = fixture();
   t.after(() => fs.rmSync(directory, { recursive: true }));
   assert.equal(preferences.getPreferences().localeOverride, null);
-  const locales = ["en-US", ...require("../../../frontend/src.v2/i18n/source-locales.json").map(entry => entry.locale)];
+  const locales = ["en-US", ...require("../../../frontend/src/i18n/source-locales.json").map(entry => entry.locale)];
   assert.equal(locales.length, 66);
   for (const localeOverride of [...locales, "en_GB", "zh-Hant-HK", "", null]) {
     preferences.setPreferences({ localeOverride });

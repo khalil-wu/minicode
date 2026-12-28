@@ -258,7 +258,7 @@ async function mockCellWebSocket(page: Page) {
                 type: "tool_call",
                 id: "search-frontend",
                 name: "search_files",
-                args: { query: "ActivityCell", path: "frontend/src.v2" },
+                args: { query: "ActivityCell", path: "frontend/src" },
                 started_at: Date.now(),
                 result_kind: "search",
                 activity_kind: "workspaceSearch",
@@ -291,7 +291,7 @@ async function mockCellWebSocket(page: Page) {
               type: "tool_call",
               id: "edit-app",
               name: "edit_file",
-              args: { path: "src.v2/App.tsx" },
+              args: { path: "src/App.tsx" },
               started_at: Date.now(),
               ...owner,
             });
@@ -302,8 +302,8 @@ async function mockCellWebSocket(page: Page) {
               this._receive({
                 type: "tool_result",
                 id: "search-frontend",
-                summary: "frontend/src.v2/chat/cells/ActivityCell.tsx:1:ActivityCell",
-                content_preview: "frontend/src.v2/chat/cells/ActivityCell.tsx:1:ActivityCell",
+                summary: "frontend/src/chat/cells/ActivityCell.tsx:1:ActivityCell",
+                content_preview: "frontend/src/chat/cells/ActivityCell.tsx:1:ActivityCell",
                 display_summary: "已搜索 ActivityCell",
                 result_kind: "search",
                 activity_kind: "workspaceSearch",
@@ -327,7 +327,7 @@ async function mockCellWebSocket(page: Page) {
               this._receive({
                 type: "tool_result",
                 id: "command-status",
-                summary: "?? frontend/src.v2/chat/cells/ActivityCell.tsx",
+                summary: "?? frontend/src/chat/cells/ActivityCell.tsx",
                 display_summary: "已运行命令 git status --short",
                 result_kind: "command",
                 activity_kind: "commandExecution",
@@ -351,9 +351,9 @@ async function mockCellWebSocket(page: Page) {
                 plus: 15,
                 minus: 5,
                 patch: [
-                  "diff --git a/src.v2/App.tsx b/src.v2/App.tsx",
-                  "--- a/src.v2/App.tsx",
-                  "+++ b/src.v2/App.tsx",
+                  "diff --git a/src/App.tsx b/src/App.tsx",
+                  "--- a/src/App.tsx",
+                  "+++ b/src/App.tsx",
                   "@@ -1,5 +1,15 @@",
                   "-import React from \"react\";",
                   "-export function App() {",
@@ -923,7 +923,7 @@ test.describe("MiniCode New Cell UI & Interactive Flow E2E Tests", () => {
     expect(darkReadPanelStyle.outputBackground).toBe("rgba(0, 0, 0, 0)");
 
     const firstEdit = page.locator('.activity-cell[data-activity-kind="fileChange"]').first();
-    await firstEdit.getByRole("button", { name: "展开 src.v2/App.tsx 的修改", exact: true }).click();
+    await firstEdit.getByRole("button", { name: "展开 src/App.tsx 的修改", exact: true }).click();
     await expect(firstEdit.locator(".activity-cell-change-card")).toHaveCount(1);
     await expect(firstEdit.locator(".inline-diff")).toBeVisible();
     await collapseActivity.click();
@@ -963,7 +963,7 @@ test.describe("MiniCode New Cell UI & Interactive Flow E2E Tests", () => {
     await expect(outcome.locator(".diff-cell")).toHaveCount(1);
     await expect(outcome.getByText("已编辑 2 个文件")).toBeVisible();
 
-    await expect(outcome.getByRole("button", { name: "src.v2/App.tsx", exact: true })).toBeVisible();
+    await expect(outcome.getByRole("button", { name: "src/App.tsx", exact: true })).toBeVisible();
     await expect(outcome.getByRole("button", { name: "index.html", exact: true })).toBeVisible();
     await expect(outcome.locator(".diff-file-section")).toHaveCount(2);
     // DiffCell renders direct file review buttons without inline disclosure toggles or bodies.
@@ -1024,7 +1024,7 @@ test.describe("MiniCode New Cell UI & Interactive Flow E2E Tests", () => {
     await expect(outcome.locator(".diff-cell")).toHaveCount(1);
     await expect(processArea.locator(".diff-cell")).toHaveCount(0);
 
-    const firstFilePath = outcome.getByRole("button", { name: "src.v2/App.tsx", exact: true });
+    const firstFilePath = outcome.getByRole("button", { name: "src/App.tsx", exact: true });
     const secondFilePath = outcome.getByRole("button", { name: "index.html", exact: true });
     const preview = page.locator(".diff-cell-hover-preview");
     const reviewSelection = () => page.evaluate(() => {
@@ -1035,7 +1035,7 @@ test.describe("MiniCode New Cell UI & Interactive Flow E2E Tests", () => {
     await expect.poll(reviewSelection).toEqual({ path: "index.html", tab: "diff" });
     await expect(preview).toHaveCount(0);
     await firstFileRow.locator(".diff-cell-stats").click();
-    await expect.poll(reviewSelection).toEqual({ path: "src.v2/App.tsx", tab: "diff" });
+    await expect.poll(reviewSelection).toEqual({ path: "src/App.tsx", tab: "diff" });
     await expect(preview).toHaveCount(0);
 
     const permanentTabState = (path: string) => page.evaluate(path => {
@@ -1076,7 +1076,7 @@ test.describe("MiniCode New Cell UI & Interactive Flow E2E Tests", () => {
     const controlEvents = await page.evaluate(() => (window as any).__diffControlEvents);
     if (isMac) {
       // macOS translates Control + primary click to a contextmenu gesture without dispatching click.
-      expect(controlEvents).toEqual([{ type: "contextmenu", ctrl: true, meta: false, target: "src.v2/App.tsx" }]);
+      expect(controlEvents).toEqual([{ type: "contextmenu", ctrl: true, meta: false, target: "src/App.tsx" }]);
       expect(await page.evaluate(() => {
         const state = (window as any).__zustandStore.getState();
         return { owner: state.conversationId, reviewPath: state.diffReview?.selectedPath, tab: state.rightStackTab, tabs: state.workspaceFileTabs };
@@ -1085,14 +1085,14 @@ test.describe("MiniCode New Cell UI & Interactive Flow E2E Tests", () => {
       await page.keyboard.press("Escape");
       await firstFilePath.click({ modifiers: ["Meta"] });
     } else {
-      expect(controlEvents).toEqual([{ type: "click", ctrl: true, meta: false, target: "src.v2/App.tsx" }]);
+      expect(controlEvents).toEqual([{ type: "click", ctrl: true, meta: false, target: "src/App.tsx" }]);
     }
     await test.info().attach("diff-control-platform-events", { body: JSON.stringify({ isMac, controlEvents }, null, 2), contentType: "application/json" });
-    await expect.poll(() => permanentTabState("src.v2/App.tsx")).toEqual({ path: "src.v2/App.tsx", owner: "conv-cells",
+    await expect.poll(() => permanentTabState("src/App.tsx")).toEqual({ path: "src/App.tsx", owner: "conv-cells",
       cwd: "C:/Desktop/MiniCode", open: true, preview: false, active: true });
     await expect(preview).toHaveCount(0);
-    await expect.poll(() => workspacePreviewRequests.some(path => path.replaceAll("\\", "/").endsWith("src.v2/App.tsx"))).toBe(true);
-    await expect(page.getByRole("tabpanel").filter({ hasText: "workspace diff preview: src.v2/App.tsx" })).toBeVisible();
+    await expect.poll(() => workspacePreviewRequests.some(path => path.replaceAll("\\", "/").endsWith("src/App.tsx"))).toBe(true);
+    await expect(page.getByRole("tabpanel").filter({ hasText: "workspace diff preview: src/App.tsx" })).toBeVisible();
     const permanentIds = await page.evaluate(() => (window as any).__zustandStore.getState().workspaceFileTabs
       .filter((tab: any) => tab.owner.conversationId === "conv-cells").map((tab: any) => ({ id: tab.id, path: tab.path })));
     expect(permanentIds).toHaveLength(2);
@@ -1108,9 +1108,9 @@ test.describe("MiniCode New Cell UI & Interactive Flow E2E Tests", () => {
     await page.keyboard.press("Tab");
     await expect(firstFilePath).toBeFocused();
     await expect(preview).toBeVisible();
-    await expect(preview).toHaveAttribute("aria-label", "src.v2/App.tsx");
+    await expect(preview).toHaveAttribute("aria-label", "src/App.tsx");
     await page.keyboard.press("Enter");
-    await expect.poll(reviewSelection).toEqual({ path: "src.v2/App.tsx", tab: "diff" });
+    await expect.poll(reviewSelection).toEqual({ path: "src/App.tsx", tab: "diff" });
     await expect(preview).toHaveCount(0);
     await page.keyboard.press("Tab");
     await expect(secondFilePath).toBeFocused();
@@ -1129,7 +1129,7 @@ test.describe("MiniCode New Cell UI & Interactive Flow E2E Tests", () => {
     await expect(preview).toBeVisible({ timeout: 2000 });
     expect(Date.now() - hoverStartedAt).toBeGreaterThanOrEqual(700);
     await preview.locator(".diff-cell-hover-header > span").first().click();
-    await expect.poll(reviewSelection).toEqual({ path: "src.v2/App.tsx", tab: "diff" });
+    await expect.poll(reviewSelection).toEqual({ path: "src/App.tsx", tab: "diff" });
     await expect(preview).toHaveCount(0);
     await test.info().attach("diff-interaction-state", { body: JSON.stringify({ permanentIds, workspacePreviewRequests,
       review: await reviewSelection(), fileRowButtonCount: await fileRowButtons.count() }, null, 2), contentType: "application/json" });
@@ -1140,7 +1140,7 @@ test.describe("MiniCode New Cell UI & Interactive Flow E2E Tests", () => {
     const query = "searchTarget".repeat(16);
     await page.evaluate(query => {
       const store = (window as any).__zustandStore;
-      const path = "frontend/src.v2";
+      const path = "frontend/src";
       const command = "rg " + query + " " + path;
       const messages = [{
         id: "long-search", role: "assistant", turnId: "long-search-turn", content: "", timestamp: Date.now(), artifacts: [], isStreaming: true,
@@ -1197,7 +1197,7 @@ test.describe("MiniCode New Cell UI & Interactive Flow E2E Tests", () => {
     await searchCell.getByRole("button", { name: "展开活动详情" }).click();
     await expect(searchCell.locator(".activity-cell-tool-detail-card")).toHaveCount(1);
     await expect(page.locator('.activity-cell[data-activity-kind="fileRead"]')).toHaveCount(2);
-    await expect(searchCell.locator(".activity-cell-name")).toHaveText("已在 frontend/src.v2 中搜索“ActivityCell”");
+    await expect(searchCell.locator(".activity-cell-name")).toHaveText("已在 frontend/src 中搜索“ActivityCell”");
     await expect(searchCell).toContainText("ActivityCell");
 
     const fetchCell = page.locator('.activity-cell[data-activity-kind="webSearch"]');
@@ -1212,7 +1212,7 @@ test.describe("MiniCode New Cell UI & Interactive Flow E2E Tests", () => {
     await commandCell.getByRole("button", { name: "展开命令详情" }).click();
     await expect(commandCell.locator(".exec-cell-expanded")).toBeVisible();
     await expect(commandCell).toContainText("git status --short");
-    await expect(commandCell).toContainText("frontend/src.v2/chat/cells/ActivityCell.tsx");
+    await expect(commandCell).toContainText("frontend/src/chat/cells/ActivityCell.tsx");
 
     const order = await page.evaluate(() => [...document.querySelectorAll(".agent-loop-process-cell")]
       .map((node) => (node.querySelector(".exec-cell") ? "exec-cell" : node.querySelector("[data-activity-kind]")?.getAttribute("data-activity-kind") || node.className))

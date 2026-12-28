@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_frontend_runtime_server_event_registry_matches_backend_protocol() -> None:
-    source = (ROOT / "frontend" / "src.v2" / "protocol" / "events.ts").read_text(encoding="utf-8")
+    source = (ROOT / "frontend" / "src" / "protocol" / "events.ts").read_text(encoding="utf-8")
     match = re.search(
         r"export const SERVER_EVENT_TYPES:[\s\S]*?new Set<[^>]+>\(\[([\s\S]*?)\]\);",
         source,
@@ -40,7 +40,7 @@ def test_frontend_runtime_server_event_registry_matches_backend_protocol() -> No
 
 
 def test_control_events_use_precise_frontend_payload_contracts() -> None:
-    source = (ROOT / "frontend" / "src.v2" / "protocol" / "events.ts").read_text(encoding="utf-8")
+    source = (ROOT / "frontend" / "src" / "protocol" / "events.ts").read_text(encoding="utf-8")
     payload_match = re.search(
         r"type ServerEventPayload\s*=([\s\S]*?)export type ServerEvent",
         source,

@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { createRequire } from "node:module";
 import { writeFile } from "node:fs/promises";
-import type { BrowserSitePolicy } from "../../src.v2/desktop/runtime";
+import type { BrowserSitePolicy } from "../../src/desktop/runtime";
 
 // Read the production category registry without initializing a profile or native views.
 const { getSitePolicy } = createRequire(import.meta.url)("../../../desktop/embedded-browser-manager.js");
@@ -18,7 +18,7 @@ test("site settings keep every permission reachable from the anchored BrowserPan
     };
     Object.assign(window, { __MINICODE_RUNTIME__: { desktop: { embeddedBrowser, preferences: {} } } });
   }, policy);
-  await page.route("**/src.v2/main.tsx*", route => route.fulfill({
+  await page.route("**/src/main.tsx*", route => route.fulfill({
     contentType: "text/javascript", body: 'import "/tests/e2e/fixtures/browser-site-permissions.tsx";',
   }));
 

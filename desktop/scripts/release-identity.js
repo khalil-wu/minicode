@@ -17,7 +17,7 @@ function files(directory, allow = () => true) {
 }
 const hashes = (paths) => Object.fromEntries(paths.map(file => [path.relative(project, file).replaceAll("\\", "/"), sha(fs.readFileSync(file))]));
 const frontendInputs = () => hashes([
-  ...files(path.join(project, "frontend", "src.v2")),
+  ...files(path.join(project, "frontend", "src")),
   ...files(path.join(project, "frontend", "public")),
   ...["package.json", "package-lock.json", "index.html", "vite.config.ts", "postcss.config.js", "tailwind.config.js", "tsconfig.json"].map(name => path.join(project, "frontend", name)),
   ...[".env", ".env.local", ".env.desktop-release", ".env.desktop-release.local"].map(name => path.join(project, "frontend", name)).filter(file => fs.existsSync(file)),

@@ -3,7 +3,7 @@ import { defineConfig, loadEnv, type Plugin, type UserConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import fs from "fs";
 import path from "path";
-import { resolveMiniCodeDevBackendOrigins } from "./src.v2/lib/dev-backend";
+import { resolveMiniCodeDevBackendOrigins } from "./src/lib/dev-backend";
 
 const EXPECTED_PROXY_DISCONNECT_CODES = new Set(["ECONNRESET", "ECONNABORTED", "EPIPE"]);
 
@@ -116,7 +116,7 @@ export default defineConfig(async ({ command, mode }): Promise<UserConfig> => {
     // import graph in the initial scan so opening the editor cannot replace
     // optimized React dependencies while a lazy panel is being loaded.
     optimizeDeps: {
-      entries: ["index.html", "dictation-setup.html", "mini-quick-chat.html", "src.v2/panels/workspaceTypeScriptWorker.ts"],
+      entries: ["index.html", "dictation-setup.html", "mini-quick-chat.html", "src/panels/workspaceTypeScriptWorker.ts"],
     },
     test: {
       setupFiles: [path.resolve(import.meta.dirname, "tests/support/setup-browser.ts")],
@@ -128,7 +128,7 @@ export default defineConfig(async ({ command, mode }): Promise<UserConfig> => {
     },
     resolve: {
       alias: {
-        "@": path.resolve(import.meta.dirname, "./src.v2"),
+        "@": path.resolve(import.meta.dirname, "./src"),
       },
     },
     server: {
@@ -193,8 +193,8 @@ export default defineConfig(async ({ command, mode }): Promise<UserConfig> => {
                 test: (id) => {
                   const normalized = id.replace(/\\/g, "/");
                   return (
-                    normalized.endsWith("/src.v2/lib/agent-avatar-assets.ts")
-                    || normalized.includes("/src.v2/assets/agent-avatars/")
+                    normalized.endsWith("/src/lib/agent-avatar-assets.ts")
+                    || normalized.includes("/src/assets/agent-avatars/")
                   );
                 },
                 priority: 85,
@@ -273,10 +273,10 @@ export default defineConfig(async ({ command, mode }): Promise<UserConfig> => {
                 test: (id) => {
                   const normalized = id.replace(/\\/g, "/");
                   return (
-                    normalized.endsWith("/src.v2/chat/messages/MarkdownRenderer.tsx")
-                    || normalized.endsWith("/src.v2/lib/markdown-clipboard.ts")
+                    normalized.endsWith("/src/chat/messages/MarkdownRenderer.tsx")
+                    || normalized.endsWith("/src/lib/markdown-clipboard.ts")
                     || (
-                      normalized.includes("/src.v2/chat/visualizations/")
+                      normalized.includes("/src/chat/visualizations/")
                       // The Mini entry needs the projection and its data dependencies via
                       // sendChatMessage. Bundling them with MarkdownRenderer pulls the
                       // main window back into Mini before its settings host is initialized.
@@ -291,10 +291,10 @@ export default defineConfig(async ({ command, mode }): Promise<UserConfig> => {
                 test: (id) => {
                   const normalized = id.replace(/\\/g, "/");
                   return (
-                    normalized.endsWith("/src.v2/chat/components/user-attachment-artwork.json")
-                    || normalized.endsWith("/src.v2/lib/file-tree-icons.tsx")
-                    || normalized.endsWith("/src.v2/lib/codex-source-icons.tsx")
-                    || normalized.endsWith("/src.v2/lib/source-icon.tsx")
+                    normalized.endsWith("/src/chat/components/user-attachment-artwork.json")
+                    || normalized.endsWith("/src/lib/file-tree-icons.tsx")
+                    || normalized.endsWith("/src/lib/codex-source-icons.tsx")
+                    || normalized.endsWith("/src/lib/source-icon.tsx")
                   );
                 },
                 priority: 44,

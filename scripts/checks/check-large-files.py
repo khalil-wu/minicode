@@ -1,4 +1,4 @@
-"""Scan src.v2/ and backend/ for source files exceeding 50 KB.
+"""Scan src/ and backend/ for source files exceeding 50 KB.
 
 Reports candidate files that should be considered for splitting to keep
 modules focused and reviewable.
@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SCAN_DIRS = [
-    ROOT / "frontend" / "src.v2",
+    ROOT / "frontend" / "src",
     ROOT / "backend",
 ]
 

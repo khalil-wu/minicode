@@ -40,7 +40,7 @@ if (process.env.MINICODE_UNLOAD_TEST_CHILD === "1") {
       getAppshotState: () => ({}), frontmostWindow: async () => null,
       onRouteReleased() {}, onClosed() {}, onError(error) { throw error; },
     });
-    const source = fs.readFileSync(path.join(desktopRoot, "../frontend/src.v2/stores/index.ts"), "utf8");
+    const source = fs.readFileSync(path.join(desktopRoot, "../frontend/src/stores/index.ts"), "utf8");
     const unload = source.match(/window.addEventListener\("beforeunload", event => \{[\s\S]*?\n  \}\);/)[0];
     const html = `<!doctype html><title>MiniCode draft unload oracle</title><script>
       let pending = false, text = '', attachment;
