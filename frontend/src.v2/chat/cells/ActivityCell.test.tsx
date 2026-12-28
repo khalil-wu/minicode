@@ -741,10 +741,30 @@ describe("ActivityCell", () => {
       </>,
     );
     const labels = [...container.querySelectorAll(".activity-cell-name")].map((node) => node.textContent);
-    expect(labels).toEqual(["已查看目录", "已搜索"]);
+    expect(labels).toEqual(["已查看目录", "已在 frontend/src.v2/agent-loop 中搜索“AgentTimeline”"]);
     expect(container.querySelectorAll(".activity-cell-detail")[0]?.textContent).toBe("frontend/src.v2/lib");
-    expect(container.querySelectorAll(".activity-cell-detail")[1]?.textContent)
+    expect(container.querySelectorAll(".activity-cell-name")[1]?.getAttribute("title"))
       .toBe("AgentTimeline · frontend/src.v2/agent-loop");
+    expect(container.querySelectorAll(".activity-cell-detail")).toHaveLength(1);
+  });
+
+  it.each([
+    [{ query: "A · B" }, "正在搜索“A · B”", "已对“A · B”进行搜索"],
+    [{ query: "<path>", path: "src" }, "正在 src 中搜索“<path>”", "已在 src 中搜索“<path>”"],
+    [{ pattern: " a ", file_path: "dir/file" }, "正在 dir/file 中搜索“ a ”", "已在 dir/file 中搜索“ a ”"],
+    [{}, "正在搜索文件", "已搜索文件"],
+  ] as const)("formats search progress and completion with the command catalog for %j", (args, running, completed) => {
+    const cell = (done: boolean): ActivityCellState => ({
+      kind: "activity", id: "search-lifecycle", activityKind: "workspaceSearch", title: "Search",
+      collapsed: true, status: done ? "done" : "running", startedAt: 1,
+      toolCallRecords: [{ id: "search", name: "search_files", args, status: done ? "success" : "running", startedAt: 1 }],
+    });
+    const view = render(<ActivityCell cell={cell(false)} />);
+    const label = () => view.container.querySelector(".activity-cell-name");
+    expect(label()?.textContent).toBe(running);
+    view.rerender(<ActivityCell cell={cell(true)} />);
+    expect(label()?.textContent).toBe(completed);
+    expect(label()?.querySelector("path")).toBeNull();
   });
 
   it("does not add a copy button to every completed tool row", () => {

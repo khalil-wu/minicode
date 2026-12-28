@@ -20,7 +20,7 @@ import { toolCleanupNotice } from "../../lib/tool-call-reducer";
 import { ProcessDetailReadingContext, useTranscriptReadingPreference } from "../transcriptReadingState";
 import { ToolArtifactImage } from "./ActivityCell";
 import { openArtifactPreview } from "../openAttachmentPreview";
-import { commandActionKind, commandActionTarget } from "./activityCellHelpers";
+import { commandActionKind, commandActionTarget, workspaceSearchSummary } from "./activityCellHelpers";
 import { ToolGlyph } from "../toolUtils";
 import { useProcessDisclosure } from "../../agent-loop/components/useProcessDisclosure";
 import { useI18n, type Translate } from "../../i18n";
@@ -44,7 +44,7 @@ export function ExecCell({
   allowGuardianApproval?: boolean;
   onLoadFullOutput?: (artifactId: string) => Promise<string>;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const guardianReviewing = cell.automaticApprovalReviews?.some(review => review.status === "in_progress") === true;
   const status = execCellStatus(cell.status);
   const statusColor = cell.status === "failed" || cell.status === "partial" ? "cancelled" : cellStatusTone(status);
@@ -61,9 +61,13 @@ export function ExecCell({
   const disclosure = useProcessDisclosure(expanded);
   const actionKind = commandActionKind(cell.commandActions);
   const isExploration = actionKind !== "commandExecution";
+  const action = cell.commandActions?.length === 1 ? cell.commandActions[0] : undefined;
+  const searchSummary = action?.type === "search" && !guardianReviewing && !cell.guardianDeclined
+    && (cell.status === "success" || cell.status === "running")
+    ? workspaceSearchSummary(locale, running, action.query, action.path) : undefined;
   const title = cell.guardianDeclined ? expanded ? t("命令被自动审核拒绝") : t("命令被自动审核拒绝：{command}", { command: cell.command })
     : guardianReviewing ? t("自动审核中")
-    : isExploration ? explorationTitle(actionKind, nativeCommand && running ? "running" : cell.status, t)
+    : isExploration ? searchSummary ?? explorationTitle(actionKind, nativeCommand && running ? "running" : cell.status, t)
       : nativeCommand ? nativeCommandTitle(cell, running, duration, expanded, t)
         : commandTitle(cell.status, Boolean(cell.background), duration, expanded, t);
   const target = isExploration ? commandActionTarget(cell.commandActions!) : cell.command;
@@ -187,8 +191,8 @@ export function ExecCell({
             )}
           </span>
           <ProcessShimmer active={running || guardianReviewing} className="process-line-summary">
-          <span className="exec-cell-title">{title}</span>
-          {!cell.guardianDeclined && (!expanded || isExploration) && (isExploration || !nativeCommand || !running)
+          <span className="exec-cell-title" title={searchSummary ? target : undefined}>{title}</span>
+          {!searchSummary && !cell.guardianDeclined && (!expanded || isExploration) && (isExploration || !nativeCommand || !running)
             && <span className="exec-cell-command-preview" title={target}>{target}</span>}
           </ProcessShimmer>
           {!cell.guardianDeclined && Boolean(cell.automaticApprovalReviews?.length) && <GuardianReviewGlyph />}

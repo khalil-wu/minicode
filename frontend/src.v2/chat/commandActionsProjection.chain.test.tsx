@@ -157,7 +157,15 @@ describe("backend parsed command actions across live, history, resume and child 
     const cell = projectMessagesToTurns([{ id: "answer", role: "assistant", content: "", artifacts: [], timestamp: 1000, blocks: [{ type: "tool_call", record }] }], true)[0].committedCells[0];
     if (cell.kind !== "exec") throw new Error("Missing command cell");
     const view = render(<ExecCell cell={cell} />);
-    expect(screen.getByText(target, { selector: ".process-line-summary > .exec-cell-command-preview" })).toBeTruthy();
+    if (action.type === "search") {
+      const label = screen.getByText("正在 src 中搜索“process”", { selector: ".process-line-summary > .exec-cell-title" });
+      expect(label.title).toBe(target);
+      expect(view.container.querySelector(".exec-cell-command-preview")).toBeNull();
+      view.rerender(<ExecCell cell={{ ...cell, status: "success" }} />);
+      expect(screen.getByText("已在 src 中搜索“process”").title).toBe(target);
+    } else {
+      expect(screen.getByText(target, { selector: ".process-line-summary > .exec-cell-command-preview" })).toBeTruthy();
+    }
     expect(view.container.querySelector(".exec-cell")?.getAttribute("data-activity-kind")).toBe(kind);
   });
 

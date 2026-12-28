@@ -11,6 +11,8 @@ import {
   type ActivityDetail,
   type ActivityToolRecord,
   readableTimelineTitle,
+  workspaceSearchSummary,
+  recordSearchInputs,
   describeRecordDetail,
   describeRecordDetails,
   hasOutputPreview,
@@ -246,9 +248,14 @@ const GenericActivityCell = memo(function GenericActivityCell({
   }, [isInlineAction, records]);
   const canonicalQuestions = records.length > 0 && records.every(record => record.name === "request_user_input");
   const questionCount = canonicalQuestions ? records.reduce((count, record) => count + (Array.isArray(record.args.questions) ? record.args.questions.length : 0), 0) : 0;
-  const name = canonicalQuestions ? isRunning || presentationStatus === "pending" ? t("正在提问")
+  const search = isWorkspaceSearch && records.length === 1 && !records[0].mcpSource && !isBrowserAction
+    && (isRunning || recordStatuses[0] === "success") ? records[0] : undefined;
+  const inputs = search && recordSearchInputs(search.args ?? {});
+  const searchSummary = inputs && (inputs.query || !recordInputTarget(search))
+    ? workspaceSearchSummary(locale, isRunning, inputs.query, inputs.path) : undefined;
+  const name = searchSummary ?? (canonicalQuestions ? isRunning || presentationStatus === "pending" ? t("正在提问")
     : records.some(record => ["failed", "blocked", "timeout"].includes(record.status)) ? t("activity.questions")
-    : t("已询问 {v0} 个问题", { v0: questionCount }) : readableTimelineTitle(cell, t, locale);
+    : t("已询问 {v0} 个问题", { v0: questionCount }) : readableTimelineTitle(cell, t, locale));
   const concreteToolTarget = records.length === 1
     ? recordInputTarget(records[0])
     : isBrowserAction ? [...new Set(browserRecords.map(recordInputTarget).filter(Boolean))].join(", ") : "";
@@ -495,11 +502,11 @@ const GenericActivityCell = memo(function GenericActivityCell({
             : <ToolGlyph kind={glyphKind} size={16} className="activity-cell-tool-icon" />}
 
           <ProcessShimmer active={isRunning && !isProviderRequest} className="process-line-summary">
-          <span className="activity-cell-name" data-failed={isFailed}>
+          <span className="activity-cell-name" data-failed={isFailed} title={searchSummary ? detail : undefined}>
             {progressError && isProviderRequest ? t("错误详情") : name}
           </span>
 
-          {!isFileChange && !isImageView && detail && (
+          {!isFileChange && !isImageView && !searchSummary && detail && (
             <span className={`activity-cell-detail${isRead ? " activity-cell-read-target" : ""}`} title={detail}>
               {isRead ? fileLabel(detail) : detail}
             </span>

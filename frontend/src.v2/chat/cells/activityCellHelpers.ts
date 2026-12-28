@@ -4,7 +4,7 @@ import { purifyToolErrorText } from "../errorMessages";
 import { readableToolLabel } from "../toolDisplayName";
 import { safeJsonParse } from "../../lib/safe-parse";
 import { codeModeToolKind, isCommandToolRecord, isImageViewToolRecord, isToolCallExecuting } from "../../lib/tool-call-reducer";
-import { translateApp, type Locale, type Translate } from "../../i18n";
+import { formatSourceRichMessage, translateApp, type Locale, type Translate } from "../../i18n";
 import { mcpToolSurface } from "../../protocol/mcp-tool-source";
 import { mcpCallLabel } from "./mcp-call-presentation";
 
@@ -66,6 +66,17 @@ export function commandActionTarget(actions: NonNullable<ActivityToolRecord["com
 }
 
 export const isImageViewRecord = isImageViewToolRecord;
+
+// Codex webview 509236.9d5822ab29.js, W and J. The catalog owns word order,
+// including whether the query precedes the path and where the verb ends.
+export function workspaceSearchSummary(locale: Locale, running: boolean, query?: string | null, path?: string | null) {
+  const id = query ? path
+    ? running ? "toolSummaryForCmd.searchingForInPath" : "toolSummaryForCmd.searchedForInPath"
+    : running ? "toolSummaryForCmd.searchingFor" : "toolSummaryForCmd.searchedFor"
+    : running ? "toolSummaryForCmd.searchingForFiles" : "toolSummaryForCmd.searchedForFiles";
+  const summary = formatSourceRichMessage(locale, { id }, { query, path, verb: chunks => chunks.join("") });
+  return typeof summary === "string" ? summary : undefined;
+}
 
 export function imageViewTargets(record: ActivityToolRecord): string[] {
   const args = record.args && typeof record.args === "object"
@@ -324,21 +335,11 @@ export function readableRecordLabel(record: ActivityToolRecord, t: Translate = t
     : readableToolLabel(record.displayHint || record.displaySummary || record.name, running);
 }
 
-/** Return the user-facing target already present in the tool call arguments;
- * use the typed args as the fallback when a provider did not populate
- * inputSummary. */
-export function recordInputTarget(record: ActivityToolRecord): string {
-  if (record.mcpSource) return "";
-  // An agent wait has no receiver/target label; its receipt stays in raw history.
-  if (isAgentWaitRecord(record)) return "";
-  const args = record.args && typeof record.args === "object"
-    ? record.args as Record<string, unknown>
-    : {};
-  const firstString = (candidates: unknown[]): string => candidates.find((candidate): candidate is string =>
-    typeof candidate === "string" && candidate.trim().length > 0,
-  ) || "";
-  const name = String(record.name || "").trim().toLowerCase();
-  const activityKind = String(record.activityKind || "").trim().toLowerCase();
+const firstString = (candidates: unknown[]): string => candidates.find((candidate): candidate is string =>
+  typeof candidate === "string" && candidate.trim().length > 0,
+) || "";
+
+export function recordSearchInputs(args: Record<string, unknown> = {}) {
   const path = firstString([
     args.file_path,
     args.filePath,
@@ -351,6 +352,22 @@ export function recordInputTarget(record: ActivityToolRecord): string {
     args.query,
     args.pattern,
   ]);
+  return { query, path };
+}
+
+/** Return the user-facing target already present in the tool call arguments;
+ * use the typed args as the fallback when a provider did not populate
+ * inputSummary. */
+export function recordInputTarget(record: ActivityToolRecord): string {
+  if (record.mcpSource) return "";
+  // An agent wait has no receiver/target label; its receipt stays in raw history.
+  if (isAgentWaitRecord(record)) return "";
+  const args = record.args && typeof record.args === "object"
+    ? record.args as Record<string, unknown>
+    : {};
+  const name = String(record.name || "").trim().toLowerCase();
+  const activityKind = String(record.activityKind || "").trim().toLowerCase();
+  const { query, path } = recordSearchInputs(args);
   const url = firstString([args.url, record.sourceUrl]);
 
   // Code cells compose operations; their scripts, polling ids and generated
