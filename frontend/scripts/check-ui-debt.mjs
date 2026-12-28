@@ -2,7 +2,7 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 
 const root = path.resolve(import.meta.dirname, "..");
-const src = path.join(root, "src.v2");
+const src = path.join(root, "src");
 const dist = path.resolve(root, process.env.MINICODE_BUILD_OUTPUT || "dist");
 const distAssets = path.join(dist, "assets");
 const limits = {
@@ -14,7 +14,7 @@ const limits = {
   tsWorkerBytes: 7 * 1024 * 1024,
   mainJsBytes: 1_280_000,
   // Icon entry-point consolidation (2026-07-25): semantic icons must come
-  // from src.v2/lib/icons.ts. Direct lucide-react imports may only shrink.
+  // from src/lib/icons.ts. Direct lucide-react imports may only shrink.
   lucideDirectImportFiles: 86,
   hardcodedMotionValues: 0,
   brokenTransitionTokens: 0,

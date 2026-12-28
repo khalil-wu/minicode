@@ -1,0 +1,101 @@
+Computer Use Chrome browser icon provenance
+
+Source: installed Codex Desktop 26.1201.41126 (33981), read-only
+/Applications/ChatGPT.app/Contents/Resources/webview.asar.
+The archive and its declarations remain unchanged. The SVG and extracted
+factories have no license header; the SVG is copied byte-for-byte.
+
+/webview/assets/async/950420.4bc91fbac3.js
+- SmCW.e6 renders the Chromium browser image with oSZg.$(browserFamily)
+  and separately renders its extension badge. SmCW.e8 uses the same
+  browser-image export for the more-browsers composite.
+  SmCW factory SHA-256:
+  7a37daff131203e1a6338b93f7b8c568daa4c369759c6499f67c98a43878bae5
+/webview/assets/async/766965.5c9c8179e0.js
+- oSZg.$ defaults to the inline SVG. The real export is executed for
+  Chrome, Edge, Brave, Opera and Vivaldi. Every inline SVG is byte-for-byte
+  identical to the respective asset extracted from the installed archive.
+  oSZg factory SHA-256:
+  3a11bd8dff978dfd3db7abaae9c33c8c8edd732746d9879c950fa4257f394501
+  Chunk SHA-256:
+  ce4c7c437d6a4e05a8b05d65f70cd1d4f220f1f0350e2a866dd2910e82382857
+/webview/assets/8fc3755ff948.svg
+- Exact Chrome SVG, 1025 bytes. Copied to
+  frontend/src/assets/browser-icons/chrome.svg.
+  SHA-256: 7a5708b00d8eb63ee78c70b0733621df7027d1ed35d48455e446eb4543fc7f8d
+
+ComputerUseSettings imported the bundled browser plugin's PNG. That PNG
+has a fully opaque white background and already includes an extension
+badge. BrowserExtensionIcon overlays a separate extension badge, while
+BrowserExtensionPage also uses the PNG as its browser-family image.
+The settings-only import now uses the original unbadged browser SVG.
+The plugin PNG, metadata/registries and original consumers are retained.
+Other browser images are unchanged: Edge differs only in formatting and
+renders identical pixels; Brave, Opera and Vivaldi have exact source bytes.
+
+Source execution and asset evidence are under
+output/resume-hi-20261208/ui-pages/computer-use-source/. Exact original
+SVGs and the currently imported images are rendered in an owned hidden
+Electron fixture at 24/36 CSS px and scale factor 2 on white and #181818
+backgrounds. All sixteen comparisons for the other four browser families
+have identical PNG hashes. Chrome's four comparisons reproduce different
+image pixels, including the opaque white corners in dark mode. Evidence:
+output/resume-hi-20261208/ui-pages/browser-icon-pixels/.
+
+The actual baseline/current production settings component is separately
+rendered with a simulated local browser registry, installed extension
+status, preferences and Browser Use settings owner. Eight states cover
+both variants, light/dark and Chinese/English. Expansion admits five
+browser rows; Chrome Manage opens its actual subpage, Back retains the
+expanded state and collapse returns to the primary Chrome row. No settings
+writes occur. Main, row, copy, title, image and button dimensions are equal
+in each baseline/current pair. Every changed main-container screenshot
+pixel, collapsed or expanded, is inside the Chrome icon rectangle.
+The exact original SmCW.e6, W and oSZg.$ functions plus the original CSS
+are also rendered. The source uses the same initial icon coordinates and
+container translation as the production capture, before restoring the
+production container style. All four current 36px Chrome-plus-badge and
+24px subpage image pairs have identical PNG hashes to these source
+captures. Direct source placement at (100,100) had 272 antialias boundary
+differences from a production container moved to that origin; both raw
+and aligned captures are retained. The alignment changes the container
+origin/transform only, not the image, badge or internal control styles.
+Evidence: output/resume-hi-20261208/ui-pages/browser-icon-components/.
+All 48 tests in the three existing ComputerUseSettings suites pass.
+
+This addresses the Chrome browser-image consumer only. Full Computer Use
+layout, remaining extension badge states, platform states, plugin/browser subpage
+layout, permissions and the complete original IPC chain remain open.
+
+Desktop 26.1218.51550 settings row update
+
+Read-only source in /Applications/ChatGPT.app/Contents/Resources/webview.asar
+under webview/assets/async/401470.d297675e64.js. The Browser Use control
+list passes iconSize 36 to WFz9.N. Its I helper sets bordered on RvxA.v.
+Both the Chrome image and the extension badge are relative to the space
+inside this border. e9 places up to three 24 px images in the composite.
+The 24 px disclosure path is copied from WFz9 (chevron-down-md-light-24).
+The factory has no license header. WFz9 renders CqHs.k as a single full
+row with ariaExpanded, onToggleExpanded, no edge rounding, and the trailing
+icon rotated when expanded. CqHs.k is in 182679.127b0c668f.js.
+Both the install (se) and manage actions use secondary toolbar buttons.
+The plugin catalog, browser discovery, state changes, and URLs retain
+their existing MiniCode owners.
+
+Desktop 26.1218.51550 app approval refresh and control geometry
+
+Read-only webview.asar, webview/assets/async/401470.d297675e64.js
+wcWY.e1 (57051), so (76000), sr (77564), sd (80513), RvxA.v and WFz9.Z.
+The approval section requires available computer use and app services.
+The local provider must supply the actual persistent store. Query guDi.O
+refreshes on mount and on window focus. Re-entering this settings page
+refreshes the existing owner, preserving the last list until a new reply.
+Plugin rows require a returned catalog or inventory entry. Their title and
+icon button takes the full row height beside the independent action.
+
+509236.9d5822ab29.js apPt.W uses the settings-row minimum height, text-sm
+and horizontal padding. 182679.127b0c668f.js CqHs.k owns the full button
+padding and wrapping action. 860372.ef7d37dcc3.js CcBj and
+226176.2d3c9fe3ee.js Mzi8 define the round danger button. uhFi.c is the
+existing trash-light-16 in a 20 px grid. c1686baad7bb.css sets the row
+minimum to 4rem. No separate license notices occurred in these factories.

@@ -1,4 +1,4 @@
-import type { SessionSnapshotPayload } from "../../src.v2/protocol/common-types";
+import type { SessionSnapshotPayload } from "../../src/protocol/common-types";
 
 // Canonical empty-session fields emitted by build_session_synced_payload.
 // A transport OPEN alone deliberately does not establish this snapshot.

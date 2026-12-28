@@ -1,4 +1,4 @@
-import type { MiniCodeDesktop } from "../../src.v2/desktop/runtime";
+import type { MiniCodeDesktop } from "../../src/desktop/runtime";
 
 // Suites for other desktop owners start with the host's default sidebar width.
 export const sidebarWidthHost = {

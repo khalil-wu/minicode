@@ -18,9 +18,9 @@
     "forceConsistentCasingInFileNames": true,
     "resolveJsonModule": true,
     "paths": {
-      "@/*": ["./src.v2/*"]
+      "@/*": ["./src/*"]
     }
   },
-  "include": ["src.v2/**/*.ts", "src.v2/**/*.tsx"],
-  "exclude": ["src.v2/**/*.test.ts", "src.v2/**/*.test.tsx", "src.v2/**/*.spec.ts"]
+  "include": ["src/**/*.ts", "src/**/*.tsx"],
+  "exclude": ["src/**/*.test.ts", "src/**/*.test.tsx", "src/**/*.spec.ts"]
 }

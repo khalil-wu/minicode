@@ -84,7 +84,7 @@ existing install/update/next/drain returns. Main rejects older snapshots in
 the same presentation when these independent promises return out of order.
 
 Temporary renderer menus reuse the existing embedded BrowserPanel compositor
-snapshot-before-hide pattern (frontend/src.v2/panels/BrowserPanel.tsx and
+snapshot-before-hide pattern (frontend/src/panels/BrowserPanel.tsx and
 desktop/embedded-browser-manager.js). The existing resize IPC carries an owned
 presentation/geometry epoch; only that exact source WebContents is captured,
 with the same 250ms upper bound before yielding its surface. The inert PNG is

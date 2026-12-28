@@ -377,7 +377,7 @@ LIVE_ONLY_EVENT_TYPES = frozenset({
     # `tool_states`, and the durable tool result replays through `tool_result`.
     "tool_output_delta",
     # The renderer re-requests the palette on every transport connect and on
-    # every session recovery (frontend/src.v2/hooks/useWebSocket.ts), so a
+    # every session recovery (frontend/src/hooks/useWebSocket.ts), so a
     # replayed copy is dead weight: it is re-sent before it can be used, and
     # each copy is the full command catalog.
     "commands.list",

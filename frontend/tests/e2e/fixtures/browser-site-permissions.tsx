@@ -1,10 +1,10 @@
 import React, { useState } from "react";
 import { createRoot } from "react-dom/client";
-import "../../../src.v2/styles/tokens.css";
-import "../../../src.v2/reset.css";
-import "../../../src.v2/styles/z-index.css";
-import "../../../src.v2/panels/BrowserPanel.css";
-import { BrowserSiteInfo } from "../../../src.v2/panels/BrowserPageActions";
+import "../../../src/styles/tokens.css";
+import "../../../src/reset.css";
+import "../../../src/styles/z-index.css";
+import "../../../src/panels/BrowserPanel.css";
+import { BrowserSiteInfo } from "../../../src/panels/BrowserPageActions";
 
 function SiteInfoPanel() {
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);

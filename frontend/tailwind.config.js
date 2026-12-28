@@ -1,13 +1,13 @@
 /** @type {import('tailwindcss').Config} */
 export default {
-  content: ["./index.html", "./src.v2/**/*.{js,ts,jsx,tsx}"],
+  content: ["./index.html", "./src/**/*.{js,ts,jsx,tsx}"],
   // Single dark-mode trigger, matching tokens.css: dark is the default (:root)
   // and `[data-theme="light"]` is the only opt-out.
   darkMode: ["selector", ":root:not([data-theme='light'])"],
   theme: {
     extend: {
       colors: {
-        // Canonical colors live in src.v2/styles/tokens.css.
+        // Canonical colors live in src/styles/tokens.css.
         accent: {
           DEFAULT: "var(--accent-primary)",
           primary: "var(--accent-primary)",

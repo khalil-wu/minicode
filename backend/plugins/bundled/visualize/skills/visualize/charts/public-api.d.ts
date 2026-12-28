@@ -1,7 +1,7 @@
 /**
  * Portable authoring API for MiniCode inline visualizations and standard chart components.
  * Aligned with Codex Visualize `public-api.d.ts` and MiniCode's native visualization theme tokens
- * (`frontend/src.v2/chat/visualizations/native/visualization-{color,semantic}-roles.d.ts` & `--viz-series-1..6`).
+ * (`frontend/src/chat/visualizations/native/visualization-{color,semantic}-roles.d.ts` & `--viz-series-1..6`).
  */
 export type Scalar = string | number | boolean | null;
 export type JsonValue = Scalar | JsonValue[] | { [key: string]: JsonValue };
