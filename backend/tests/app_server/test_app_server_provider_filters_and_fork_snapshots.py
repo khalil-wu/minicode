@@ -74,7 +74,7 @@ async def test_thread_list_and_read_apply_fallback_provider_without_changing_ser
         model_selection={"provider": "custom-stored", "model": "m-1"},
     )
 
-    # _serialize_thread contract remains unchanged (test_batch22_app_server_parity.py:165).
+    # _serialize_thread contract remains unchanged (test_app_server_thread_serialization_and_defaults.py:165).
     assert _serialize_thread(empty_rec)["modelProvider"] == ""
     assert _serialize_thread(explicit_rec)["modelProvider"] == "custom-stored"
 

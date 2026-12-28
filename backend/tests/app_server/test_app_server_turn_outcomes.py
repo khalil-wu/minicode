@@ -131,7 +131,7 @@ async def test_user_shell_partial_output_and_terminal_history(tmp_path, monkeypa
 @pytest.mark.asyncio
 async def test_completion_allows_immediate_compaction_and_next_turn_while_delivery_is_pending(tmp_path, monkeypatch):
     from backend.tests.app_server.test_app_server_prompt_and_shell_lifecycle import _isolate_settings_env
-    from backend.tests.app_server.test_app_server_wave43_parity import _make_service, _ScriptedLLM, _Step
+    from backend.tests.app_server.test_app_server_turn_plans_and_compaction_revert import _make_service, _ScriptedLLM, _Step
 
     _isolate_settings_env(monkeypatch, tmp_path)
     service, session = _make_service(tmp_path, _ScriptedLLM([

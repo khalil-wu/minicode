@@ -17,7 +17,7 @@ from backend.llm.base import StreamEvent, StreamEventType
 from backend.llm.provider_contracts import ModelDefinition
 from backend.tests.app_server.test_app_server_prompt_and_shell_lifecycle import _RpcHarness, _isolate_settings_env
 from backend.tests.app_server.test_app_server_remote_control_user_verification import QueueTransport, connected
-from backend.tests.app_server.test_app_server_wave43_parity import _ScriptedLLM, _Step
+from backend.tests.app_server.test_app_server_turn_plans_and_compaction_revert import _ScriptedLLM, _Step
 
 
 @pytest.mark.asyncio
