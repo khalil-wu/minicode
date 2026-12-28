@@ -1,76 +1,67 @@
-#!/bin/bash
-# MiniCode 项目清理脚本
-# 用于清理 Python 缓存、临时文件等冗余内容
+#!/usr/bin/env bash
+# Run from any directory. Only consider bytecode next to tracked Python sources.
+set -euo pipefail
 
-set -e
+usage() { echo '用法  bash scripts/clean.sh [--dry-run | --apply]'; }
+apply=false
+if (( $# > 1 )); then usage >&2; exit 2; fi
+case "${1:-}" in
+    ''|--dry-run) ;;
+    --apply) apply=true ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+esac
 
-echo "🧹 MiniCode 项目清理脚本"
-echo "========================"
-
-# 统计清理前的情况
-echo ""
-echo "📊 清理前统计..."
-BEFORE_PYCOMPILED=$(find . -name "*.pyc" -o -name "*.pyo" 2>/dev/null | wc -l)
-BEFORE_PYCACHE=$(find . -type d -name "__pycache__" 2>/dev/null | wc -l)
-echo "  - Python 编译文件: $BEFORE_PYCOMPILED"
-echo "  - __pycache__ 目录: $BEFORE_PYCACHE"
-
-# 1. 清理 Python 缓存
-echo ""
-echo "📦 清理 Python 缓存..."
-find . -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
-find . -type f \( -name "*.pyc" -o -name "*.pyo" \) -delete 2>/dev/null || true
-find . -type d -name ".pytest_cache" -exec rm -rf {} +
-find . -type d -name "*.egg-info" -exec rm -rf {} + 2>/dev/null || true
-echo "✅ Python 缓存已清理"
-
-# 2. 清理临时文件
-echo ""
-echo "📂 清理临时文件..."
-find . -name ".DS_Store" -delete 2>/dev/null || true
-find . -name "Thumbs.db" -delete 2>/dev/null || true
-echo "✅ 临时文件已清理"
-
-# 3. 清理日志文件（可选）
-echo ""
-read -p "是否清理日志文件？(y/N) " -n 1 -r
-echo
-if [[ $REPLY =~ ^[Yy]$ ]]
-then
-    echo "🗑️  清理日志文件..."
-    find . -name "*.log" -type f -delete 2>/dev/null || true
-    echo "✅ 日志文件已清理"
+cd -P -- "$(dirname -- "$0")/.."
+if [[ ! -e .git || ! -f scripts/clean.sh || ! . -ef "$(git rev-parse --show-toplevel)" ]]; then
+    echo '无法确认 MiniCode 工作树，已停止清理。' >&2
+    exit 1
 fi
 
-# 4. 清理 Node modules（可选，需要重新安装）
-echo ""
-read -p "是否清理 node_modules？(y/N) " -n 1 -r
-echo
-if [[ $REPLY =~ ^[Yy]$ ]]
-then
-    echo "🗑️  清理 node_modules..."
-    find . -name "node_modules" -type d -prune -exec rm -rf {} + 2>/dev/null || true
-    echo "✅ node_modules 已清理（记得重新运行 npm install）"
+# Never walk output, user data, virtual environments or dependency trees.
+# Recheck the directory chain before deletion in case a checkout was replaced
+# by a symlink or a nested worktree.
+is_project_directory() {
+    local dir=./${1#./}
+    while [[ "$dir" != . ]]; do
+        [[ -d "$dir" && ! -L "$dir" && ! -e "$dir/.git" && ! -L "$dir/.git" ]] || return 1
+        dir=${dir%/*}
+    done
+}
+
+shopt -s nullglob
+candidates() {
+    git ls-files -z --cached -- ':(top,glob)*.py' 'backend/*.py' 'scripts/*.py' 'tests/*.py' |
+    while IFS= read -r -d '' source; do
+        source=./$source
+        cache=${source%/*}/__pycache__
+        [[ -d "$cache" && -f "$source" && ! -L "$source" ]] || continue
+        is_project_directory "$cache" || continue
+        module=${source##*/}
+        module=${module%.py}
+        for file in "$cache/$module".*py[co]; do
+            [[ -f "$file" && ! -L "$file" ]] || continue
+            suffix=${file#"$cache/$module"}
+            [[ "$suffix" =~ ^(\.cpython-[0-9]+t?(-pytest-[0-9.]+|\.opt-[0-9]+)?)?\.py[co]$ ]] || continue
+            printf '%s\0' "$file"
+        done
+    done
+}
+
+# check-ignore excludes tracked files even if a matching ignore rule exists.
+# Exit 1 means there were no ignored paths, including on a second run.
+if ! $apply; then
+    echo '仅预览。确认没有任务在使用这些缓存后，可加 --apply 清理。'
 fi
-
-# 5. 显示清理结果
-echo ""
-echo "📊 清理完成！"
-echo "========================"
-
-# 统计清理后的情况
-AFTER_PYCOMPILED=$(find . -name "*.pyc" -o -name "*.pyo" 2>/dev/null | wc -l)
-AFTER_PYCACHE=$(find . -type d -name "__pycache__" 2>/dev/null | wc -l)
-
-echo ""
-echo "清理统计："
-echo "  - Python 编译文件: $BEFORE_PYCOMPILED → $AFTER_PYCOMPILED"
-echo "  - __pycache__ 目录: $BEFORE_PYCACHE → $AFTER_PYCACHE"
-
-echo ""
-echo "当前项目状态："
-echo "  - Python 文件数: $(find . -name "*.py" -type f 2>/dev/null | wc -l)"
-echo "  - TypeScript 文件数: $(find . -name "*.ts" -o -name "*.tsx" 2>/dev/null | wc -l)"
-
-echo ""
-echo "✨ 项目已清理完毕！"
+candidates | { git check-ignore --stdin -z || [[ $? == 1 ]]; } |
+while IFS= read -r -d '' file; do
+    cache=${file%/*}
+    is_project_directory "$cache" || continue
+    [[ -f "$file" && ! -L "$file" ]] || continue
+    printf '%q\n' "$file"
+    if $apply; then
+        rm -- "$file"
+        # A recovery file or any other unselected entry keeps the directory.
+        rmdir -- "$cache" 2>/dev/null || true
+    fi
+done

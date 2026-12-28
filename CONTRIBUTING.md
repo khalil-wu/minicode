@@ -45,6 +45,12 @@ python scripts/check-repository.py
 
 通过相关测试后，在任务分支提交。在 `git worktree list` 标明的集成工作树中核对变更范围并合入 `desktop-updates`，随后在合入后的同一份代码上重新构建、验证。记录提交号、已验证的结果和未覆盖的范围。只有明确要求时才推送或创建 PR。
 
+## 清理 Python 缓存
+
+运行 `bash scripts/clean.sh` 预览候选文件。确认这些缓存归本次任务所有、相关进程已退出后，用 `bash scripts/clean.sh --apply` 移除预览范围内的缓存。执行时会重新扫描工作树。
+
+脚本只处理仓库根目录、`backend/`、`scripts/` 和 `tests/` 下已跟踪 Python 源文件对应的、被 Git 忽略的字节码。依赖、日志、备份、验收资料和嵌套工作树由创建它们的任务单独核对。
+
 ## 保留和恢复工作
 
 - 清理前检查 `git branch --no-merged desktop-updates`、`git stash list` 和各工作树的已修改、未跟踪及忽略文件。分支已经合入也要核对共享依赖、子模块和运行进程。
