@@ -2593,7 +2593,7 @@ test("3-way IPv4/IPv6 parity matrix aligns sandbox-services, widget-runtime, and
   } = require("../../sandbox-services");
   const widgetRuntime = require("../../visualization-sandbox/widget-runtime");
 
-  // Load embedded-browser-manager with mocked electron (matching browser-lifecycle-audit.test.js).
+  // Load embedded-browser-manager with mocked electron (matching browser-page-ownership-and-permissions.test.js).
   const browserMod = { exports: {} };
   vm.runInNewContext(fs.readFileSync(path.join(desktopRoot, "embedded-browser-manager.js"), "utf8"), {
     module: browserMod,

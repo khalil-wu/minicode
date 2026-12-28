@@ -32,8 +32,14 @@ function fileIpcHarness() {
   return { handlers, event, trashed };
 }
 
-test("the desktop exposes file reads and trash while creation and editing use the backend", async () => {
-  const workspace = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "minicode-desktop-surface-")));
+function makeTestDirectory(t, prefix) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  return fs.realpathSync(directory);
+}
+
+test("the desktop exposes file reads and trash while creation and editing use the backend", async (t) => {
+  const workspace = makeTestDirectory(t, "minicode-desktop-surface-");
   const file = path.join(workspace, "note.txt");
   fs.writeFileSync(file, "desktop file read\n", "utf8");
   security.init({ initialRoots: [workspace], readOnlyRoots: [], userOutputRoots: [] });
@@ -53,12 +59,10 @@ test("the desktop exposes file reads and trash while creation and editing use th
   assert.equal(deletion.deleted, true);
   assert.deepEqual(trashed, [file]);
   assert.equal(fs.existsSync(file), true);
-  fs.unlinkSync(file);
-  fs.rmdirSync(workspace);
 });
 
-test("restored HTML and Markdown tabs read as project files before the file tree mounts", async () => {
-  const tempRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "minicode-first-read-")));
+test("restored HTML and Markdown tabs read as project files before the file tree mounts", async (t) => {
+  const tempRoot = makeTestDirectory(t, "minicode-first-read-");
   const workspace = path.join(tempRoot, "workspace");
   const outside = path.join(tempRoot, "outside");
   fs.mkdirSync(workspace);

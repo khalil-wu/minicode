@@ -22,7 +22,7 @@ from backend.conversations.visualization_passive_context import (
 from backend.conversations.visualization_state import VisualizationStateStore, _json_text
 from backend.llm.base import LLMAdapter, LLMMessage, estimate_llm_message_tokens
 from backend.services.conversation_projection_service import replay_pending_conversation_projections
-from backend.tests.turns.test_queue_owner_chain_audit import _manager, _message
+from backend.tests.turns.test_cross_window_queue_ownership import _manager, _message
 from backend.tests.responses.test_source_accepted_responses_input import adapter_with_gate
 from backend.ws.execution_context import ConversationThreadRuntime
 from backend.ws.passive_context import inject_visualization_passive_context, reset_passive_context_key

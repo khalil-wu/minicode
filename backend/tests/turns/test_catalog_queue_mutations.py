@@ -19,7 +19,7 @@ from backend.skills.loader import SkillLoader
 from backend.skills.manager import SkillManager
 from backend.skills.runtime_roots import RuntimeSkillRoots
 from backend.tests.conversations.test_conversation_window_follower import windows
-from backend.tests.turns.test_queue_owner_chain_audit import _manager, _message
+from backend.tests.turns.test_cross_window_queue_ownership import _manager, _message
 from backend.tests.ws.test_unconfigured_session_protocol import ProtocolSocket, protocol_environment
 from backend.tests.ws.test_ws_cold_connection import _connection, _release_session
 from backend.ws.manager import WebSocketManager

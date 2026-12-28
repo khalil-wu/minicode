@@ -7,7 +7,7 @@ import pytest
 from backend.agent.message import UserCommand
 from backend.conversations.public_projection import project_public_transcript_message
 from backend.conversations.repository import ConversationRepository
-from backend.tests.turns.test_queue_owner_chain_audit import _manager
+from backend.tests.turns.test_cross_window_queue_ownership import _manager
 from backend.tests.protocol.test_user_input_presentation_chain import session_for
 from backend.ws.utils import normalize_user_input_metadata
 

@@ -19,7 +19,7 @@ from backend.conversations.public_projection import project_public_transcript_me
 from backend.conversations.repository import ConversationRepository
 from backend.main import app
 from backend.llm.openai_adapter import OpenAIAdapter
-from backend.tests.turns.test_queue_owner_chain_audit import _manager
+from backend.tests.turns.test_cross_window_queue_ownership import _manager
 from backend.tests.support.websocket_fixture import (
     live_websocket_workspace,
     live_websocket,
