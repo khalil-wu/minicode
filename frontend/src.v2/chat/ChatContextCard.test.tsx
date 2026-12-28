@@ -4,6 +4,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { Profiler } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
+import { dispatchQueuedMessageHistory, resetQueuedMessageHistoryForTests, waitForQueuedMessageHistory } from "../composer/queued-message-undo";
+import { registerWebSocketSender, resetPendingCommandResultsForTests } from "../protocol/ws-outbox";
+import { handleCommandResultEvent } from "./commandResultEvents";
+import * as dialogService from "../overlays/DialogService";
 import { ChatContextCard, resetSummaryAutoCollapseStateForTests } from "./ChatContextCard";
 import { collectConversationResourceProvenance } from "./conversationSources";
 import * as attachmentPreview from "./openAttachmentPreview";
@@ -77,6 +81,8 @@ describe("ChatContextCard", () => {
     useAppStore.setState({
       conversations: [{ id: "conv-active", title: "Active", updatedAt: "", executionCwd: "C:\\Desktop\\MiniCode", workspaceRoot: "C:\\Desktop\\MiniCode" }],
       conversationHistoryPages: {},
+      sideChats: {}, activeSideChatId: null, sideChatOpen: false,
+      conversationStreaming: {}, pendingConversationSwitchId: null, pendingConversationCreateId: null,
       appMode: "cowork",
       contextCardCollapsed: false,
       contextCardPinned: false,
@@ -128,7 +134,13 @@ describe("ChatContextCard", () => {
     });
   });
 
-  afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
+  afterEach(() => {
+    cleanup();
+    resetQueuedMessageHistoryForTests();
+    registerWebSocketSender(null);
+    resetPendingCommandResultsForTests();
+    vi.useRealTimers(); vi.restoreAllMocks();
+  });
 
   it("removes a closed browser target from the summary while retaining targets owned by this conversation", async () => {
     let onBrowserEvent!: (event: EmbeddedBrowserState) => void;
@@ -1299,7 +1311,7 @@ describe("ChatContextCard", () => {
       activeSideChatId: null,
       sideChats: {
         "side-owned-1": {
-          id: "side-owned-1",
+          id: "side-owned-1", ephemeral: false, revision: 4,
           workspaceRoot: "C:\\Desktop\\MiniCode",
           permissionMode: "confirm",
           parentConversationId: "conv-active",
@@ -1331,12 +1343,15 @@ describe("ChatContextCard", () => {
     expect(section.textContent).not.toContain("Foreign side chat");
     expect(container.querySelector('[data-side-chat-unread="true"]')).toBeTruthy();
 
-    // FE8-02: closing a non-empty side chat from ChatContextCard prompts confirmation before discarding
-    const dialogService = await import("../overlays/DialogService");
+    // FE8-02: cancelling the saved-row action must keep the chat available.
+    const sender = vi.fn(() => true);
+    registerWebSocketSender(sender);
     const confirmSpy = vi.spyOn(dialogService, "showConfirm").mockResolvedValueOnce(false);
     try {
-      fireEvent.click(screen.getByRole("button", { name: "归档侧边聊天 Inspect diff race condition" }));
+      fireEvent.click(screen.getByRole("button", { name: "归档聊天" }));
       await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(1));
+      expect(confirmSpy).toHaveBeenCalledWith(expect.objectContaining({ variant: "thread-archive", title: "归档对话？" }));
+      expect(sender).not.toHaveBeenCalled();
       expect(useAppStore.getState().sideChats["side-owned-1"]).toBeTruthy();
     } finally {
       confirmSpy.mockRestore();
@@ -1347,6 +1362,103 @@ describe("ChatContextCard", () => {
     expect(useAppStore.getState().rightPanelOpen).toBe(true);
     expect(useAppStore.getState().rightStackTab).toBe("sidechat");
     expect(useSideChatMetaStore.getState().unreadIds["side-owned-1"]).toBeUndefined();
+  });
+
+  const savedSide = {
+    id: "side-saved", parentConversationId: "conv-active", workspaceRoot: "C:\\Desktop\\MiniCode",
+    messages: [{ id: "s1", role: "user" as const, content: "Saved history", timestamp: 1 }],
+    draft: "Keep side draft", isStreaming: false, ephemeral: false, revision: 4,
+  };
+
+  it("keeps local and ephemeral composers accessible without an archive action", () => {
+    useAppStore.setState({ sideChats: {
+      local: { ...savedSide, id: "local", revision: undefined, ephemeral: undefined },
+      temp: { ...savedSide, id: "temp", ephemeral: true },
+    } });
+    render(<ChatContextCard />);
+    expect(screen.getAllByRole("button", { name: "打开侧边聊天：Saved history" })).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: "归档聊天" })).toBeNull();
+  });
+
+  it.each(["side-only", "directory-only", "both"])("archives a saved %s side chat, undoes and redoes without navigating the parent", async mode => {
+    const id = savedSide.id;
+    const confirm = vi.spyOn(dialogService, "showConfirm").mockResolvedValue(true);
+    const commands: string[] = [];
+    let revision = 4;
+    registerWebSocketSender(command => {
+      if (command.type !== "conversation.archive" && command.type !== "conversation.unarchive") throw new Error(command.type);
+      expect(command.conversation_id).toBe(id);
+      expect(command).not.toHaveProperty("archive_navigation");
+      expect(command).not.toHaveProperty("restore_pin");
+      commands.push(command.type);
+      queueMicrotask(() => handleCommandResultEvent({ type: "command.result", command: command.type,
+        client_command_id: command.client_command_id, level: revision === 4 ? "warning" : "success", message: "",
+        data: { conversation_id: id, archived: command.type === "conversation.archive", revision: ++revision } }));
+      return true;
+    });
+    useAppStore.setState(state => ({ draft: "Keep parent draft", activeSideChatId: mode === "directory-only" ? null : id,
+      sideChatOpen: mode !== "directory-only",
+      sideChats: mode === "directory-only" ? {} : {
+        [id]: { ...savedSide, isStreaming: true },
+        sibling: { ...savedSide, id: "sibling", draft: "", messages: [] },
+      },
+      conversations: mode === "side-only" ? state.conversations : [...state.conversations, {
+        id, title: "Saved history", updatedAt: "", revision, parentConversationId: "conv-active", conversationType: "side_chat" as const,
+      }],
+    }));
+    render(<ChatContextCard />);
+    const archiveButton = screen.getByRole("button", { name: "归档聊天" });
+    expect(archiveButton.querySelector('svg[data-source-icon="archive-light-16"]')?.getAttribute("width")).toBe("16");
+    await act(async () => { fireEvent.click(archiveButton); });
+    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ variant: "thread-archive",
+      title: mode === "directory-only" ? "归档对话？" : "停止并归档此聊天？" }));
+    expect(commands).toEqual(["conversation.archive"]);
+    expect(screen.queryByText("Saved history")).toBeNull();
+    const archived = useAppStore.getState();
+    if (mode !== "directory-only") {
+      expect(archived.activeSideChatId).toBe("sibling");
+      expect(archived.sideChats[id]).toMatchObject({ tabClosed: true, archived: true, revision: 5, draft: "Keep side draft" });
+    }
+    if (mode !== "side-only") expect(archived.conversations.find(row => row.id === id)).toMatchObject({ archived: true, revision: 5 });
+    const history = async (direction: "undo" | "redo") => act(async () => {
+      expect(dispatchQueuedMessageHistory(direction)).toBe(true);
+      await waitForQueuedMessageHistory();
+    });
+    await history("undo");
+    expect(screen.getByText("Saved history")).toBeTruthy();
+    if (mode !== "directory-only") {
+      expect(useAppStore.getState().activeSideChatId).toBe("sibling");
+      expect(useAppStore.getState().sideChats[id]).toMatchObject({ archived: false, tabClosed: true, revision: 6 });
+    }
+    await history("redo");
+    expect(commands).toEqual(["conversation.archive", "conversation.unarchive", "conversation.archive"]);
+    expect(screen.queryByText("Saved history")).toBeNull();
+    expect(useAppStore.getState()).toMatchObject({ draft: "Keep parent draft", conversationId: "conv-active", pendingConversationSwitchId: null });
+  });
+
+  it.each(["failure", "unconfirmed", "stale", "host-change"])("keeps a saved tab and skips history after a %s archive receipt", async mode => {
+    vi.spyOn(dialogService, "showConfirm").mockResolvedValue(true);
+    const toast = vi.spyOn(toastContainer, "pushToast");
+    const id = savedSide.id;
+    useAppStore.setState({ sideChats: { [id]: savedSide }, activeSideChatId: id, sideChatOpen: true });
+    registerWebSocketSender(command => {
+      if (mode === "host-change") window.__MINICODE_RUNTIME__ = { windowInstanceId: "new-window" } as typeof window.__MINICODE_RUNTIME__;
+      queueMicrotask(() => handleCommandResultEvent({ type: "command.result", command: command.type,
+        client_command_id: command.client_command_id, level: mode === "failure" ? "error" : "success", message: "archive failed",
+        data: { conversation_id: id, archived: mode !== "unconfirmed", revision: mode === "stale" ? 3 : 5 } }));
+      return true;
+    });
+    const previousRuntime = window.__MINICODE_RUNTIME__;
+    try {
+      render(<ChatContextCard />);
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "归档聊天" })); });
+      expect(toast).toHaveBeenCalledWith(expect.any(String), "error");
+      expect(useAppStore.getState().sideChats[id]).toEqual(savedSide);
+      expect(useAppStore.getState().activeSideChatId).toBe(id);
+      expect(dispatchQueuedMessageHistory("undo")).toBe(false);
+    } finally {
+      window.__MINICODE_RUNTIME__ = previousRuntime;
+    }
   });
 
   it("W10UX-10: manages linked Pull Requests in ChatContextCard (attach, hide merged, detach with Undo)", async () => {

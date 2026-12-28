@@ -30,9 +30,12 @@ are retained under output/takeover-20261209/ui/summary-sidechats-source-01,
 sidechats-source-layout-candidate-01 and sidechats-row-layout-fix-01.
 All original license and source notices elsewhere in the project remain.
 
-This scoped presentation port keeps the current open-history, unread,
-streaming, close-confirmation and discard consumers. The current close action
-is permanent deletion; its trash icon, label and effective Cancel assertions
-are retained until the original archive/unarchive/undo owner is migrated.
-Saved discovery, original host RPC archival behavior, marquee, working-state
-semantics and all-page pixels remain separate open acceptance boundaries.
+The saved-row action follows OMEl's optional onArchive, with the bVeK.kaj
+16px glyph from shell/SessionRowActionIcons (see NOTICE.source-session-action-rail).
+In 302767.e3213eb01e.js at 304727 only a resolved savedThread is archivable.
+230553.c7abf727db.js at 62468 (zkVd.m) closes its tab and archives without
+worktree cleanup. 509236.9d5822ab29.js at 10386854, 10380178, 3490582,
+1881118, 1881525, 1883712 and 1883754 reaches archive-thread at 3570512
+and thread/archive at 1878477. Undo at 10380770 uses thread/unarchive.
+The existing archive confirmation, command and history owners handle that
+intent here. Permanent deletion and closing a right panel tab are separate.

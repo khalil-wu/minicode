@@ -1,6 +1,6 @@
 import { isComposerConversationDeleted } from "../stores/composer-drafts";
 import type { AppStore, ConversationMeta, SideChatThread } from "../stores/types";
-import { incomingConversationMetaIsStale } from "./activeConversation";
+import { incomingConversationMetaIsStale, isSavedSideChat } from "./activeConversation";
 
 export function canPublishDirectoryConversation(id: string, inventoryRevision: number, removedAt: ReadonlyMap<string, number>): boolean {
   const removalRevision = removedAt.get(id);
@@ -17,8 +17,7 @@ export function knownDirectoryConversationIds(state: Pick<AppStore, "conversatio
   const known = new Set(state.conversations.filter(item => !item.ephemeral && !state.sideChats[item.id]?.ephemeral
     && item.id !== state.pendingConversationCreateId && !isComposerConversationDeleted(item.id)).map(item => item.id));
   for (const side of Object.values(state.sideChats)) {
-    if (side.ephemeral !== true && (side.ephemeral === false || side.revision !== undefined)
-      && !isComposerConversationDeleted(side.id)) known.add(side.id);
+    if (isSavedSideChat(undefined, side) && !isComposerConversationDeleted(side.id)) known.add(side.id);
   }
   return [...known];
 }
