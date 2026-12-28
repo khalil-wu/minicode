@@ -261,5 +261,10 @@ describe("ProviderRowFailure", () => {
     expect(failureCss).toContain("user-select: text");
     expect(tabCss).not.toContain(".provider-row-test-error");
     expect(tabCss).not.toContain(".provider-row-retry-button");
+    // ghostActive alignment (upstream tN: hover/open -> ghost-hover 8%/12%, active -> ghost-active 12%/16%)
+    expect(tabCss).toMatch(/\.provider-settings\s+\.provider-actions-trigger:hover:not\(:disabled\),\s*\.provider-settings\s+\.provider-actions-trigger\[aria-expanded="true"\]\s*\{[^}]*8%,\s*transparent\)[^}]*12%,\s*transparent\)/s);
+    expect(tabCss).toMatch(/\.provider-settings\s+\.provider-actions-trigger:active:not\(:disabled\)\s*\{[^}]*12%,\s*transparent\)[^}]*16%,\s*transparent\)/s);
+    expect(failureCss).toMatch(/\.provider-actions-trigger:hover:not\(:disabled\),\s*\.provider-settings\s+\.provider-card-actions\s+\.settings-action-button\.provider-actions-trigger\[aria-expanded="true"\]\s*\{[^}]*8%,\s*transparent\)[^}]*12%,\s*transparent\)/s);
+    expect(failureCss).toMatch(/\.provider-actions-trigger:active:not\(:disabled\)\s*\{[^}]*12%,\s*transparent\)[^}]*16%,\s*transparent\)/s);
   });
 });

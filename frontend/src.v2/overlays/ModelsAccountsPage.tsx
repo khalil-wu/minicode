@@ -8,7 +8,7 @@ import { ServerOff } from "../lib/icons";
 import { getMacTitlebarInset, isMacDesktop } from "../desktop/platform";
 import { desktop, type DesktopWindowState } from "../desktop/runtime";
 import { SettingsSourceIcon } from "./SettingsSourceIcon";
-import { useEscapeKey } from "../hooks/useFocusTrap";
+import { isImeComposingEvent, useEscapeKey } from "../hooks/useFocusTrap";
 import { officialAgentUnavailableMessage, useOfficialAgentSelection } from "../hooks/useOfficialAgentSelection";
 import { type LLMSettingsPayload, type ProviderId, providerDisplayName, toUiProvider } from "./settingsShared";
 import { formatSettingsLoadError } from "./settingsLoad";
@@ -159,6 +159,7 @@ export const ModelsAccountsPage = memo(function ModelsAccountsPage() {
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (searchVisitRef.current.status !== "pending") return;
+      if (isImeComposingEvent(event)) return;
       if (event.key === "Tab" || event.key === "Escape") {
         abortPending();
       }

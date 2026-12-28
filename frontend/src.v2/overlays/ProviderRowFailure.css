@@ -20,15 +20,15 @@
   background: transparent;
 }
 
-.provider-settings .provider-card-actions .settings-action-button.provider-actions-trigger:hover:not(:disabled) {
+.provider-settings .provider-card-actions .settings-action-button.provider-actions-trigger:hover:not(:disabled),
+.provider-settings .provider-card-actions .settings-action-button.provider-actions-trigger[aria-expanded="true"] {
   background: light-dark(
     color-mix(in oklab, var(--text-primary) 8%, transparent),
     color-mix(in oklab, var(--text-primary) 12%, transparent)
   );
 }
 
-.provider-settings .provider-card-actions .settings-action-button.provider-actions-trigger:active:not(:disabled),
-.provider-settings .provider-card-actions .settings-action-button.provider-actions-trigger[aria-expanded="true"] {
+.provider-settings .provider-card-actions .settings-action-button.provider-actions-trigger:active:not(:disabled) {
   background: light-dark(
     color-mix(in oklab, var(--text-primary) 12%, transparent),
     color-mix(in oklab, var(--text-primary) 16%, transparent)

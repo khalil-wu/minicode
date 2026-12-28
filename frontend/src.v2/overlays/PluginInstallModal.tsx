@@ -1,11 +1,18 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, CheckCircle2, Copy, ExternalLink, LoaderCircle, Plus, Puzzle, ShieldAlert, Wrench, X } from "../lib/icons";
+import { BrandIcon } from "../components/BrandIcon";
 import { useI18n } from "../i18n";
 import { useFocusTrap } from "../hooks/useFocusTrap";
 import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { useAppStore } from "../stores";
-import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
+import {
+  apiBase,
+  authHeaders,
+  errorMessageFromResponseText,
+  fetchWithTimeout,
+  pluginAssetResourceUrlWithToken,
+} from "../protocol/api";
 import { copyText } from "../lib/clipboard";
 import { openSettings } from "../lib/settings-navigation";
 import { pushToast } from "./ToastContainer";
@@ -32,6 +39,13 @@ export type InstallModalCatalogPlugin = {
   mcpServers?: string | Record<string, unknown>;
   apps?: string | unknown[] | Record<string, unknown>;
   hooks?: string | unknown[] | Record<string, unknown>;
+  iconUrl?: string;
+  iconDarkUrl?: string;
+  iconAsset?: string;
+  iconDarkAsset?: string;
+  iconVariant?: "composer" | "logo" | "logo-dark";
+  iconVariants?: ("composer" | "logo" | "logo-dark")[];
+  path?: string;
   mcp_server_names?: string[];
   skill_summaries?: { name: string; displayName?: string; description?: string }[];
   defaultPrompt?: string[];
@@ -100,6 +114,7 @@ export default function PluginInstallModal(props: PluginInstallModalProps) {
   const dialogRef = useFocusTrap(true);
   useWorkbenchFocusGuard(true);
   const mcpServers = useAppStore((s) => s.mcpServers);
+  const resolvedTheme = useAppStore((s) => s.resolvedTheme);
 
   const [step, setStep] = useState<"preview" | "connect">("preview");
   const [computerUseAccepted, setComputerUseAccepted] = useState(false);
@@ -439,6 +454,15 @@ export default function PluginInstallModal(props: PluginInstallModalProps) {
   );
 
   const subtitleText = [developer, plugin.version ? `v${plugin.version}` : "", source.interface?.displayName || source.name].filter(Boolean).join(" · ");
+  const previewAsset = resolvedTheme === "dark" ? plugin.iconDarkAsset || plugin.iconAsset : plugin.iconAsset;
+  const previewVariant = resolvedTheme === "dark" && plugin.iconVariants?.includes("logo-dark") ? "logo-dark" : plugin.iconVariant;
+  const previewLocalIcon = plugin.path && previewVariant
+    ? pluginAssetResourceUrlWithToken(plugin.path, previewVariant, undefined, workspaceRoot)
+    : undefined;
+  const previewIconUrl = resolvedTheme === "dark"
+    ? plugin.iconDarkUrl || plugin.iconUrl || previewLocalIcon
+    : plugin.iconUrl || previewLocalIcon;
+  const hasPreviewIcon = Boolean(previewAsset || previewIconUrl);
 
   return createPortal(
     <div className="plugin-marketplace-backdrop" onClick={() => { if (!busy) onClose(); }}>
@@ -469,7 +493,26 @@ export default function PluginInstallModal(props: PluginInstallModalProps) {
             <div className="plugin-install-preview-scroll">
               <header className="plugin-install-preview-header">
                 <span className="plugin-install-preview-icon" aria-hidden="true">
-                  <Puzzle size={32} />
+                  {previewAsset ? (
+                    <img
+                      className="plugin-catalog-asset"
+                      src={new URL(previewAsset, document.baseURI).href}
+                      width={48}
+                      height={48}
+                      alt=""
+                    />
+                  ) : hasPreviewIcon ? (
+                    <BrandIcon
+                      value={displayName}
+                      inferBrand={false}
+                      fallback="plugin"
+                      size={48}
+                      fallbackIcon={<Puzzle size={32} />}
+                      iconUrl={previewIconUrl}
+                    />
+                  ) : (
+                    <Puzzle size={32} />
+                  )}
                 </span>
                 <div className="plugin-install-preview-heading">
                   <h2 id={titleId}>{isEn ? `Install ${displayName}` : `安装插件 · ${displayName}`}</h2>

@@ -40,6 +40,7 @@ export function BookmarkPopover({ anchor, pending, onClose, restoreFocus, childr
       interactedOutside.current = true; close();
     };
     const focus = (event: FocusEvent) => {
+      if (hasActiveFocusTrap()) return;
       const target = event.target;
       if (!(target instanceof Element) || surface.current?.contains(target) || anchor.contains(target) || target.closest('[role="menu"],[role="listbox"]')) return;
       interactedOutside.current = true; close();

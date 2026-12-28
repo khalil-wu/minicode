@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, LoaderCircle, Trash2, X } from "../lib/icons";
 import { useI18n } from "../i18n";
-import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
+import { isImeComposingEvent, useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
 import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import type { PluginEntry, PluginMarketplace } from "./PluginsTab";
 import { MarketplaceIcon } from "./MarketplaceIcon";
@@ -102,7 +102,11 @@ export function MarketplaceRemoveDialog({ active = true, marketplace, onLoadInst
   return createPortal(<div className="plugin-marketplace-backdrop" ref={dialog} onClick={() => { if (!running) onClose(); }}>
     <form className="plugin-marketplace-dialog plugin-marketplace-remove" role="dialog" aria-modal="true" aria-labelledby="marketplace-remove-title"
       onClick={event => event.stopPropagation()} onSubmit={event => { event.preventDefault(); void remove(); }}
-      onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (active && !running) onClose(); } }}>
+      onKeyDown={event => {
+        if (event.key !== "Escape" || event.defaultPrevented) return;
+        if (isImeComposingEvent(event)) { event.stopPropagation(); return; }
+        event.preventDefault(); event.stopPropagation(); if (active && !running) onClose();
+      }}>
       <header><h2 id="marketplace-remove-title">{t("移除“{name}”？", { name: marketplaceName(marketplace) })}</h2></header>
       {!running && <button type="button" className="plugin-marketplace-close" aria-label={t("关闭")} onClick={onClose}><X size={16} /></button>}
       {loadError ? <div className="plugin-marketplace-submit-error" role="alert"><p>{t("无法加载已安装插件")}</p><code>{loadError}</code><button type="button" className="settings-action-button" onClick={() => void load()}>{t("重试")}</button></div>

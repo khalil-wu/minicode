@@ -1143,9 +1143,26 @@ it("aligns .mc-image-preview-menu to borderless single .5px ring (inset in root-
   nestedMenu.className = "mc-image-preview-menu";
   const nestedResize = document.createElement("div");
   nestedResize.className = "mc-image-preview-menu mc-image-preview-resize-menu";
-  darkWrap.append(nestedMenu, nestedResize);
+  const selfDarkResize = document.createElement("div");
+  selfDarkResize.className = "mc-image-preview-menu mc-image-preview-resize-menu";
+  selfDarkResize.setAttribute("data-theme", "dark");
+  const nestedLightInDark = document.createElement("div");
+  nestedLightInDark.setAttribute("data-theme", "light");
+  const lightInDarkMenu = document.createElement("div");
+  lightInDarkMenu.className = "mc-image-preview-menu";
+  const lightInDarkResize = document.createElement("div");
+  lightInDarkResize.className = "mc-image-preview-menu mc-image-preview-resize-menu";
+  const darkInLightInDark = document.createElement("div");
+  darkInLightInDark.setAttribute("data-theme", "dark");
+  const deepDarkMenu = document.createElement("div");
+  deepDarkMenu.className = "mc-image-preview-menu";
+  const deepDarkResize = document.createElement("div");
+  deepDarkResize.className = "mc-image-preview-menu mc-image-preview-resize-menu";
+  darkInLightInDark.append(deepDarkMenu, deepDarkResize);
+  nestedLightInDark.append(lightInDarkMenu, lightInDarkResize, darkInLightInDark);
+  darkWrap.append(nestedMenu, nestedResize, nestedLightInDark);
 
-  lightHost.append(lightMenu, selfDarkMenu, lightResize, darkWrap);
+  lightHost.append(lightMenu, selfDarkMenu, lightResize, selfDarkResize, darkWrap);
   document.body.appendChild(lightHost);
 
   try {
@@ -1154,13 +1171,18 @@ it("aligns .mc-image-preview-menu to borderless single .5px ring (inset in root-
     expect(norm(getComputedStyle(lightMenu).boxShadow)).toBe(expectedLight);
     expect(norm(getComputedStyle(lightResize).boxShadow)).toBe(expectedLight);
     expect(getComputedStyle(lightResize).minWidth).toBe("160px");
+    expect(norm(getComputedStyle(selfDarkResize).boxShadow)).toBe(expectedDark);
 
-    for (const el of [selfDarkMenu, nestedMenu]) {
+    for (const el of [selfDarkMenu, nestedMenu, deepDarkMenu]) {
       const cs = getComputedStyle(el);
       expect(cs.borderTopWidth).toBe("0px");
       expect(norm(cs.boxShadow)).toBe(expectedDark);
       expect(cs.backgroundColor).toBe("rgba(34, 36, 40, 0.96)");
     }
+    expect(norm(getComputedStyle(lightInDarkMenu).boxShadow)).toBe(expectedLight);
+    expect(getComputedStyle(lightInDarkMenu).backgroundColor).not.toBe("rgba(34, 36, 40, 0.96)");
+    expect(norm(getComputedStyle(lightInDarkResize).boxShadow)).toBe(expectedLight);
+    expect(norm(getComputedStyle(deepDarkResize).boxShadow)).toBe(expectedDark);
     expect(norm(getComputedStyle(nestedResize).boxShadow)).toBe(expectedDark);
     expect(getComputedStyle(nestedResize).minWidth).toBe("160px");
     expect(getComputedStyle(nestedResize).backgroundColor).not.toBe("rgba(34, 36, 40, 0.96)");

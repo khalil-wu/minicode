@@ -470,6 +470,20 @@
   box-shadow: inset 0 0 0 .5px var(--codex-border-default), var(--codex-shadow-xl);
 }
 
+:where([data-theme="dark"]) :where([data-theme="light"]) .mc-image-preview-menu,
+:where([data-theme="dark"]) .mc-image-preview-menu:where([data-theme="light"]) {
+  background: var(--surface-overlay, #ffffff);
+  color: var(--text-primary, #111827);
+  box-shadow: 0 0 0 .5px var(--codex-border-default), var(--codex-shadow-xl);
+}
+
+:where([data-theme="dark"]) :where([data-theme="light"]) :where([data-theme="dark"]) .mc-image-preview-menu,
+:where([data-theme="dark"]) :where([data-theme="light"]) .mc-image-preview-menu:where([data-theme="dark"]) {
+  background: rgba(34, 36, 40, 0.96);
+  color: #f3f4f6;
+  box-shadow: inset 0 0 0 .5px var(--codex-border-default), var(--codex-shadow-xl);
+}
+
 .mc-image-preview-resize-menu {
   min-width: 160px;
   padding: var(--app-menu-gutter, var(--spacing, .25rem));
@@ -482,7 +496,24 @@
   backdrop-filter: blur(8px);
 }
 
-:where([data-theme="dark"]) .mc-image-preview-resize-menu {
+:where([data-theme="dark"]) .mc-image-preview-resize-menu,
+.mc-image-preview-resize-menu:where([data-theme="dark"]) {
+  background: color-mix(in oklab, var(--codex-surface-elevated-secondary) 90%, transparent);
+  color: var(--text-primary);
+  box-shadow: inset 0 0 0 .5px var(--codex-border-default), var(--codex-shadow-xl);
+}
+
+:where([data-theme="dark"]) :where([data-theme="light"]) .mc-image-preview-resize-menu,
+:where([data-theme="dark"]) .mc-image-preview-resize-menu:where([data-theme="light"]) {
+  background: color-mix(in oklab, var(--codex-surface-elevated-secondary) 90%, transparent);
+  color: var(--text-primary);
+  box-shadow: 0 0 0 .5px var(--codex-border-default), var(--codex-shadow-xl);
+}
+
+:where([data-theme="dark"]) :where([data-theme="light"]) :where([data-theme="dark"]) .mc-image-preview-resize-menu,
+:where([data-theme="dark"]) :where([data-theme="light"]) .mc-image-preview-resize-menu:where([data-theme="dark"]) {
+  background: color-mix(in oklab, var(--codex-surface-elevated-secondary) 90%, transparent);
+  color: var(--text-primary);
   box-shadow: inset 0 0 0 .5px var(--codex-border-default), var(--codex-shadow-xl);
 }
 

@@ -69,11 +69,10 @@
   overflow: visible;
   border: 1px solid var(--codex-border-subtle, var(--border-subtle));
   border-radius: 20px;
-  background: var(--surface-base);
-}
-
-[data-theme="dark"] .mc-default-provider-delete-panel .mc-default-provider-delete-card {
-  background: color-mix(in srgb, var(--codex-surface-secondary, var(--surface-sunken)) 92%, transparent);
+  background: light-dark(
+    var(--surface-base),
+    color-mix(in srgb, var(--codex-surface-secondary, var(--surface-sunken)) 92%, transparent)
+  );
 }
 
 /* 182679 CqHs.i label left, control right */

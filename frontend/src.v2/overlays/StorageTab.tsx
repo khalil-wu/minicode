@@ -9,7 +9,7 @@ import { commandResultSucceeded, sendClientCommandAwaitResult, LONG_COMMAND_RESU
 import { getWebSocket } from "../hooks/useWebSocket";
 import { SelectMenu } from "../components/SelectMenu";
 import { desktop, isDesktop, openManagedSettingsTarget } from "../desktop/runtime";
-import { useFocusTrap } from "../hooks/useFocusTrap";
+import { isImeComposingEvent, useFocusTrap } from "../hooks/useFocusTrap";
 import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { CheckmarkBold } from "../lib/icons";
 import { ResourceRawCloseIcon } from "../lib/conversation-resource-icons";
@@ -470,6 +470,7 @@ function StorageReviewDialog({ review, trigger, onClose, onConfirm }: {
       aria-labelledby={titleId} aria-describedby={warningId} onClick={event => event.stopPropagation()}
       onKeyDown={event => {
         if (event.key === "Escape" && !event.defaultPrevented) {
+          if (isImeComposingEvent(event)) { event.stopPropagation(); return; }
           event.preventDefault(); event.stopPropagation(); dismiss();
         }
       }}>
