@@ -676,4 +676,46 @@ describe("CodeReviewPage full call-chain parity (FE-018 ~ FE-023)", () => {
       display_content: "Follow up on test flake",
     });
   });
+
+  it("handles Escape with IME composition guard and restores focus to the opener on close", async () => {
+    const opener = document.createElement("button");
+    opener.textContent = "Open Code Review";
+    document.body.appendChild(opener);
+    opener.focus();
+    const onClose = vi.fn();
+
+    const route = { open: true, view: "workspace" as const, prRef: null, initialNumber: null };
+    const { rerender, unmount } = render(
+      <LanguageProvider locale="en-US">
+        <CodeReviewPage route={route} onClose={onClose} />
+      </LanguageProvider>,
+    );
+
+    const page = screen.getByTestId("code-review-page");
+    expect(document.activeElement).toBe(page);
+
+    const urlInput = screen.getByLabelText("Open GitHub PR or GitLab MR URL") as HTMLInputElement;
+    urlInput.focus();
+
+    // IME composition guards must prevent closing.
+    fireEvent.keyDown(urlInput, { key: "Escape", isComposing: true });
+    fireEvent.keyDown(urlInput, { key: "Escape", keyCode: 229 });
+    fireEvent.keyDown(urlInput, { key: "Process" });
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Plain Escape closes CodeReviewPage.
+    fireEvent.keyDown(urlInput, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // Closing (route.open -> false) restores focus to the opener.
+    rerender(
+      <LanguageProvider locale="en-US">
+        <CodeReviewPage route={{ open: false, view: "workspace", prRef: null, initialNumber: null }} onClose={onClose} />
+      </LanguageProvider>,
+    );
+    expect(document.activeElement).toBe(opener);
+
+    unmount();
+    opener.remove();
+  });
 });

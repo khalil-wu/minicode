@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
+from backend.network.credential_broker import PROXY_ENV_KEYS
 from backend.sandbox.policy import AdditionalPermissionProfile, NetworkSandboxPolicy, PermissionProfile, SandboxPolicy
 
 
@@ -38,16 +39,14 @@ class TerminalPolicySnapshot:
         if isinstance(policy, EnvironmentCommandPolicy):
             scope = policy.scope
             environment = {**policy.shell_environment_policy.set_values, **policy.env_overrides}
-            proxy_keys = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY")
             identity = scope.identity()
             if identity["sandbox"]["permissions"]["type"] != "disabled":
                 identity["sandbox"]["permissions"]["network"] = "restricted"
             return cls(policy.permission_profile, scope.cwd_uri, scope.workspace_root_uris, False,
-                tuple((key, environment[key]) for key in proxy_keys if key in environment),
+                tuple((key, environment[key]) for key in PROXY_ENV_KEYS if key in environment),
                 json.dumps(identity, ensure_ascii=False, sort_keys=True))
         # Source keeps network proxy settings private. They participate in
         # policy drift, never in the displayed approval action/reason.
-        proxy_keys = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY")
         environment = {**os.environ, **policy.env_overrides}
         managed_net = getattr(policy, "managed_network", None)
         managed_digest = (
@@ -60,7 +59,7 @@ class TerminalPolicySnapshot:
             policy.policy_cwd,
             policy.workspace_roots,
             policy.protect_workspace_metadata,
-            tuple((key, environment[key]) for key in proxy_keys if key in environment),
+            tuple((key, environment[key]) for key in PROXY_ENV_KEYS if key in environment),
             managed_network_digest=managed_digest,
             enforce_managed_network=bool(getattr(policy, "enforce_managed_network", False)),
             network_proxy_restricting_sid=getattr(policy, "network_proxy_restricting_sid", None),

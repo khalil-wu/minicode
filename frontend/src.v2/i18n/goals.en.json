@@ -14,7 +14,6 @@
   "替换当前目标？": "Replace current goal?",
   "此操作会保留聊天，并用当前输入内容替换已保存的目标。": "This will keep the chat but replace the saved goal with your current composer text",
   "替换目标": "Replace goal",
-  "准备目标附件失败": "Failed to prepare goal attachments",
   "正在加载目标…": "Loading goal…",
   "连接已断开，无法准备目标附件。": "Disconnected; unable to prepare goal attachments.",
   "会话已删除，目标未保存。": "Conversation was deleted; goal not saved."

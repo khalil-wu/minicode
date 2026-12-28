@@ -1921,7 +1921,11 @@ async function createStartupFailureWindow(errorPayload) {
       preload: STARTUP_ERROR_PRELOAD_FILE,
       contextIsolation: true,
       nodeIntegration: false,
+      nodeIntegrationInSubFrames: false,
       sandbox: true,
+      webSecurity: true,
+      webviewTag: false,
+      allowRunningInsecureContent: false,
     },
   });
 
@@ -2366,7 +2370,12 @@ embeddedBrowserManager.init({
         contextIsolation: true,
         preload: path.join(__dirname, "browser-password-preload.js"),
         nodeIntegration: false,
+        nodeIntegrationInSubFrames: false,
         sandbox: true,
+        webSecurity: true,
+        webviewTag: false,
+        allowRunningInsecureContent: false,
+        plugins: false,
         partition: "persist:minicode-browser",
       },
     });
@@ -3166,9 +3175,17 @@ function updateTabDragPreview(payload = {}) {
         webPreferences: {
           contextIsolation: true,
           nodeIntegration: false,
+          nodeIntegrationInSubFrames: false,
           sandbox: true,
+          webSecurity: true,
+          javascript: false,
+          webviewTag: false,
+          allowRunningInsecureContent: false,
         },
       });
+      tabDragPreviewWindow.webContents?.setWindowOpenHandler?.(() => ({ action: "deny" }));
+      tabDragPreviewWindow.webContents?.on?.("will-navigate", (event) => event.preventDefault());
+      tabDragPreviewWindow.webContents?.on?.("will-redirect", (event) => event.preventDefault());
       tabDragPreviewWindow.setIgnoreMouseEvents?.(true);
       tabDragPreviewWindow.on("closed", () => {
         tabDragPreviewWindow = null;

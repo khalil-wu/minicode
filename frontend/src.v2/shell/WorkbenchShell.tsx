@@ -1,8 +1,7 @@
-import { useI18n, type Translate } from "../i18n";
+import { useI18n } from "../i18n";
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { RefreshCw, X } from "../lib/icons";
-import { getWebSocket } from "../hooks/useWebSocket";
+import { X } from "../lib/icons";
 import type { RightStackTab } from "../stores/types";
 import { HeaderBar } from "./HeaderBar";
 import { SidebarLeft } from "./SidebarLeft";
@@ -16,12 +15,11 @@ import { isCompactWorkbenchViewport, LEFT_SIDEBAR_MIN_WIDTH } from "../stores/sh
 import { effectiveLeftSidebarWidth } from "./useLeftSidebarResize";
 import { SafeBoundary } from "./ChunkErrorBoundary";
 import { ChatErrorFallback } from "../components/ChatErrorFallback";
-import { desktop, isDesktop, runtime } from "../desktop/runtime";
+import { desktop, isDesktop } from "../desktop/runtime";
 import { isMacDesktop } from "../desktop/platform";
 import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
 import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
-import { getConnectionPresentation } from "./connectionPresentation";
 import { useAutomationsPageState, useThreadAutomationEditors } from "../lib/automations-navigation";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { mcpAppTabId, useMcpAppPanels } from "../chat/mcp-apps/app-surfaces";
@@ -48,82 +46,6 @@ const useWorkbenchWidth = () => {
     return () => window.removeEventListener("resize", onResize);
   }, []);
   return width;
-};
-
-const currentConnectionPresentation = (state: {
-  isConnected: boolean;
-  connectionPhase: Parameters<typeof getConnectionPresentation>[0]["connectionPhase"];
-  reconnectAttempt: number;
-  reconnectMaxAttempts: number | null;
-  connectionError: string | null;
-}, tr: Translate) => getConnectionPresentation({
-  isConnected: state.isConnected,
-  isDesktop: isDesktop(),
-  hasRuntimeToken: Boolean(runtime()?.runtimeToken?.trim()),
-  connectionPhase: state.connectionPhase,
-  reconnectAttempt: state.reconnectAttempt,
-  reconnectMaxAttempts: state.reconnectMaxAttempts,
-  connectionError: state.connectionError,
-}, tr);
-
-const ConnectionBanner = () => {
-  const { t: tr, locale } = useI18n();
-  const isConnected = useAppStore((s) => s.isConnected);
-  const connectionPhase = useAppStore((s) => s.connectionPhase);
-  const reconnectAttempt = useAppStore((s) => s.reconnectAttempt);
-  const reconnectMaxAttempts = useAppStore((s) => s.reconnectMaxAttempts);
-  const connectionError = useAppStore((s) => s.connectionError);
-  const remoteHostName = runtime()?.remoteHost?.displayName?.trim() || "";
-  const connectionState = {
-    isConnected,
-    connectionPhase,
-    reconnectAttempt,
-    reconnectMaxAttempts,
-    connectionError,
-  };
-  const presentation = currentConnectionPresentation(connectionState, tr);
-  const baseBannerMessage = presentation.bannerMessage ?? "";
-  const bannerMessage = remoteHostName && baseBannerMessage && !baseBannerMessage.includes(remoteHostName)
-    ? `${remoteHostName} · ${baseBannerMessage}`
-    : presentation.bannerMessage;
-  const previousAnnouncementRef = useRef(presentation.accessibleLabel);
-  const [announcement, setAnnouncement] = useState(
-    presentation.accessibleLabel,
-  );
-  useEffect(() => {
-    if (previousAnnouncementRef.current === presentation.accessibleLabel) return;
-    previousAnnouncementRef.current = presentation.accessibleLabel;
-    setAnnouncement(presentation.accessibleLabel);
-  }, [presentation.accessibleLabel]);
-  const retryLabel = connectionPhase === "failed"
-    ? tr("重新连接")
-    : (locale === "en-US" ? "Retry" : tr("重试"));
-  return (
-    <>
-      <span role="status" aria-live="polite" aria-atomic="true" className="sr-only">
-        {announcement}
-      </span>
-      {!connectionState.isConnected && (
-        <div
-          className="mc-connection-banner"
-          data-kind={presentation.kind}
-          data-phase={connectionPhase}
-        >
-          <span className="mc-connection-banner-dot" aria-hidden="true" />
-          <span>{bannerMessage}</span>
-          <button
-            type="button"
-            className="mc-connection-retry"
-            data-testid="connection-banner-retry"
-            onClick={() => getWebSocket()?.reconnect()}
-          >
-            <RefreshCw size={13} aria-hidden="true" />
-            {retryLabel}
-          </button>
-        </div>
-      )}
-    </>
-  );
 };
 
 const ChatModeShell = () => (
@@ -514,7 +436,6 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
         onToggleLeftPanel={toggleLeftPanel}
         onToggleRightPanel={toggleWorkbenchRightPanel}
       />
-      <ConnectionBanner />
 
       <div className="mc-desktop-body">
         <div className="workbench-mode-body mc-desktop-workspace" data-app-shell-compact-page-gutter={compactPageGutter ? "true" : undefined} hidden={settingsOpen} style={{ flex: 1, minHeight: 0, display: settingsOpen ? "none" : "flex", overflow: "hidden" }}>

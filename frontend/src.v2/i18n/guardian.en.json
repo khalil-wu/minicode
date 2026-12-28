@@ -26,8 +26,6 @@
   "权限请求：{reason}": "Permission request: {reason}",
   "需要明确授权": "Requires explicit authorization",
   "此操作被视为高风险，需要明确授权": "Requires explicit authorization because this action is considered high risk",
-  "本轮操作已被自动审查终止": "Turn ended by Auto-review",
-  "任务中断详情": "Task interruption details",
   "已记录批准": "Approval recorded",
   "无法记录自动审核批准": "Could not record auto-review approval",
   "批准后允许的操作": "What approval allows",

@@ -540,6 +540,8 @@ it("renders readonly shortcut capture input and independent Cancel control that 
 
   fireEvent.click(restoredBtn);
   const recaptureInput = screen.getByRole("textbox", { name: "听写快捷键录入" });
+  fireEvent.keyDown(recaptureInput, { key: "Escape", isComposing: true, keyCode: 229 });
+  expect(screen.getByRole("textbox", { name: "听写快捷键录入" })).toBeTruthy();
   fireEvent.keyDown(recaptureInput, { key: "Escape" });
   await waitFor(() => expect(bridge!.suspend).toHaveBeenLastCalledWith(false));
   expect(screen.queryByRole("textbox", { name: "听写快捷键录入" })).toBeNull();

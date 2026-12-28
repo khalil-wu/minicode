@@ -71,6 +71,7 @@ import {
   type WorkspacePullRequestDetail,
   type WorkspacePullRequestItem,
 } from "../protocol/workspace-prs";
+import { useEscapeKey } from "../hooks/useFocusTrap";
 import { getWebSocket } from "../hooks/useWebSocket";
 import { sendChatMessage } from "../chat/sendChatMessage";
 import { hydrateMessages, type BackendTranscriptMessage } from "../chat/transcriptHydration";
@@ -267,6 +268,8 @@ export function CodeReviewPage({
   const activePrKeyRef = useRef<string>("");
   const lastRouteSigRef = useRef<string>("");
   const commentTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const pageRef = useRef<HTMLElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
 
   // Sync incoming route updates (essential when CodeReviewPage stays mounted across open/close in App.tsx)
   useEffect(() => {
@@ -290,6 +293,34 @@ export function CodeReviewPage({
     if (onClose) onClose();
     else closeCodeReview();
   }, [onClose]);
+
+  useEffect(() => {
+    if (!route.open) return;
+    const page = pageRef.current;
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    previousFocusRef.current = active && (!page || !page.contains(active)) ? active : null;
+    if (page && (!active || !page.contains(active))) {
+      page.focus({ preventScroll: true });
+    }
+    return () => {
+      const trigger = previousFocusRef.current;
+      previousFocusRef.current = null;
+      const currentActive = document.activeElement;
+      const shouldRestore = !page || page.contains(currentActive) || currentActive === document.body || currentActive === document.documentElement;
+      if (
+        shouldRestore
+        && trigger
+        && trigger !== document.body
+        && trigger !== document.documentElement
+        && document.body.contains(trigger)
+        && !trigger.closest('[hidden], [inert], [aria-hidden="true"]')
+      ) {
+        trigger.focus({ preventScroll: true });
+      }
+    };
+  }, [route.open]);
+
+  useEscapeKey(handleClose, route.open && !mergeOpen && !reviewOpen, pageRef);
 
   // Active target identity strictly scoped to the current provider (FE-019)
   const matchingNavigationRef = navigationPrRef && navigationPrRef.provider === provider ? navigationPrRef : null;
@@ -1521,6 +1552,8 @@ export function CodeReviewPage({
 
   return (
     <section
+      ref={pageRef}
+      tabIndex={-1}
       className="mc-cr-page"
       role="region"
       aria-label={isEn ? "Code Review Workspace" : "代码审查工作区"}

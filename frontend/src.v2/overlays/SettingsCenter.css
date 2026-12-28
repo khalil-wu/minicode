@@ -21,8 +21,8 @@
 /* ── 页面骨架 ─────────────────────────────────────────────────────────── */
 
 .settings-workspace.settings-center {
-  --settings-hairline-border: rgba(26, 28, 31, 0.078);
-  --codex-border-default: rgba(26, 28, 31, 0.08);
+  --settings-hairline-border: light-dark(rgba(26, 28, 31, 0.078), rgba(255, 255, 255, 0.08));
+  --codex-border-default: light-dark(rgba(26, 28, 31, 0.08), rgba(255, 255, 255, 0.08));
   width: auto;
   height: auto;
   display: grid;
@@ -33,11 +33,6 @@
   color: var(--text-primary);
   font-family: var(--font-ui);
   font-synthesis: none;
-}
-
-:is(html[data-theme="dark"], html.dark) .settings-workspace.settings-center {
-  --settings-hairline-border: rgba(255, 255, 255, 0.08);
-  --codex-border-default: rgba(255, 255, 255, 0.08);
 }
 
 .settings-workspace.settings-center[hidden], .settings-tab-pane[hidden] { display: none; }
@@ -94,6 +89,7 @@
   min-width: 0;
   height: 100%;
   min-height: 0;
+  padding-top: 8px;
   overflow: hidden;
   box-sizing: border-box;
   user-select: none;

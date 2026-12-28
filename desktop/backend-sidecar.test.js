@@ -457,3 +457,65 @@ test("W10DW6-01: backend-sidecar merges app://- into MINICODE_CORS_ORIGINS witho
     releaseChild(child);
   }
 });
+
+test("B36-W7: startBackendSidecar reads live port/URL getters after resolveBackendRuntime and forwards keychain-free env", () => {
+  const child = createChild(4551);
+  let resolvedPort = 8000;
+  let spawnedEnv = null;
+  const saved = {
+    MINICODE_CREDENTIALS_STORE: process.env.MINICODE_CREDENTIALS_STORE,
+    CODEX_CREDENTIALS_STORE: process.env.CODEX_CREDENTIALS_STORE,
+    PYTHON_KEYRING_BACKEND: process.env.PYTHON_KEYRING_BACKEND,
+    MINICODE_BACKEND_PORT: process.env.MINICODE_BACKEND_PORT,
+  };
+  process.env.MINICODE_CREDENTIALS_STORE = "file";
+  process.env.CODEX_CREDENTIALS_STORE = "file";
+  process.env.PYTHON_KEYRING_BACKEND = "keyring.backends.null.Keyring";
+  process.env.MINICODE_BACKEND_PORT = "19001";
+  try {
+    backendSidecar.resetStopRequested();
+    backendSidecar.clearBackendRestartTimer();
+    backendSidecar.init({
+      writeStdout: () => {},
+      writeStderr: () => {},
+      getAppRoot: () => path.resolve(__dirname, ".."),
+      sleep: async () => {},
+      spawnProcess: (_cmd, _args, options) => {
+        spawnedEnv = options.env;
+        return child;
+      },
+      config: {
+        manageBackend: true,
+        pythonCommand: "/Volumes/D/MiniCode/.venv/bin/python3",
+        backendHost: "127.0.0.1",
+        get resolvedBackendPort() { return resolvedPort; },
+        get resolvedApiBaseUrl() { return `http://127.0.0.1:${resolvedPort}`; },
+        get resolvedWsBaseUrl() { return `ws://127.0.0.1:${resolvedPort}`; },
+        get resolvedFrontendUrl() { return "http://127.0.0.1:5173"; },
+        runtimeToken: "rt-b36-w7",
+        stateRoot: "/Volumes/D/MiniCode-worktrees/.minicode-runtime/b36/w7/state",
+      },
+    });
+    // Simulate resolveBackendRuntime() bumping a busy port before spawn
+    resolvedPort = 19002;
+    backendSidecar.startBackendSidecar();
+    assert.equal(spawnedEnv.MINICODE_BACKEND_HOST, "127.0.0.1");
+    assert.equal(spawnedEnv.MINICODE_BACKEND_PORT, "19002");
+    assert.equal(spawnedEnv.MINICODE_API_BASE_URL, "http://127.0.0.1:19002");
+    assert.equal(spawnedEnv.MINICODE_WS_BASE_URL, "ws://127.0.0.1:19002");
+    assert.equal(spawnedEnv.MINICODE_FRONTEND_URL, "http://127.0.0.1:5173");
+    assert.equal(spawnedEnv.MINICODE_RUNTIME_TOKEN, "rt-b36-w7");
+    assert.equal(spawnedEnv.MINICODE_DESKTOP_OWNED, "1");
+    assert.equal(spawnedEnv.MINICODE_CREDENTIALS_STORE, "file");
+    assert.equal(spawnedEnv.CODEX_CREDENTIALS_STORE, "file");
+    assert.equal(spawnedEnv.PYTHON_KEYRING_BACKEND, "keyring.backends.null.Keyring");
+    assert.ok(spawnedEnv.MINICODE_CORS_ORIGINS.split(",").includes("app://-"));
+    assert.ok(spawnedEnv.PYTHONPATH.split(path.delimiter).includes(path.resolve(__dirname, "..")));
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    releaseChild(child);
+  }
+});

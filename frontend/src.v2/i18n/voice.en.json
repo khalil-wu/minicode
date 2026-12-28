@@ -13,7 +13,6 @@
   "无法加载麦克风": "Unable to load microphones",
   "未找到麦克风": "No microphones found",
   "在提供商设置中填写音频转录模型以使用听写。": "Set an audio transcription model in provider settings to use dictation.",
-  "最近的录音": "Recent recordings",
   "此设备上最近的 20 条录音": "Last 20 recordings on this device",
   "正在处理录音": "Processing recording",
   "录音已取消": "Recording cancelled",

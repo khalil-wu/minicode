@@ -154,8 +154,8 @@ function resolveSettingsTab(rawTab: string | null | undefined): { tab: Tab; norm
   return { tab: "general", normalized: key !== "general" };
 }
 
-// E0CP.e7 (610328.151e4d736b.js). Keep the selected row visible through
-// layout changes until the user starts navigating the sidebar themselves.
+// Codex 26.1218.51550: webview/assets/async/133961.20573d6ada.js (data-settings-nav-scroll-container;
+// originally E0CP.e7 in 26.1209). Keep the selected row visible through layout changes until the user starts navigating the sidebar themselves.
 function keepSettingsTabVisible(button: HTMLButtonElement) {
   const list = button.closest<HTMLElement>("[data-settings-nav-scroll-container]");
   const nav = list?.closest("nav");
@@ -684,7 +684,8 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
     }
   }, [settingsOpen, activeTab, conversationId, workingDirectory]);
 
-  // Y6nA.G (11564.2aba765e87.js) supplies section titles to both the page and E0CP.e6.
+  // Codex 26.1218.51550: webview/assets/async/950469.01942da596.js (settings.overview.*; originally Y6nA.G)
+  // supplies section titles to both the page and the navigation sidebar (133961.20573d6ada.js).
   const tabs = useMemo(() => [
     { id: "general" as const, group: tr("settings.nav.group.app"), label: tr("常规"), description: formatMessage({ id: "settings.overview.general-settings" }), keywords: "permissions composer terminal updates", icon: <SettingsSourceIcon icon="general" /> },
     { id: "appearance" as const, group: tr("settings.nav.group.app"), label: tr("外观"), description: formatMessage({ id: "settings.overview.appearance" }), keywords: tr("系统 浅色 深色 紧凑 字号"), icon: <SettingsSourceIcon icon="appearance" /> },
@@ -935,7 +936,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
     setSearchTarget(option.target ? { tab: option.tab, ...option.target } : null);
   };
   const navigateSearchResults = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229 || !settingsQuery) return;
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 || !settingsQuery) return;
     if (event.key === "Escape") {
       event.preventDefault(); event.stopPropagation();
       changeSettingsSearch("");

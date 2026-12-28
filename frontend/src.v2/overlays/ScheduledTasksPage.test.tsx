@@ -914,4 +914,23 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
       useAppStore.setState({ workbenchPreferences: prevPrefs });
     }
   });
+
+  it("uses single-surface layout without a redundant second sidebar width and closes task details back to the landing view", async () => {
+    useAppStore.setState({ leftSidebarWidth: 275, leftSidebarExpandedWidth: 275 });
+    await renderPage();
+    const page = document.querySelector(".scheduled-tasks-page") as HTMLElement;
+    const nav = screen.getByRole("navigation", { name: "已安排任务文件夹" });
+    expect(page.getAttribute("data-layout")).toBe("single-surface");
+    expect(nav.getAttribute("data-layout")).toBe("single-surface");
+    expect(nav.style.width).toBe("");
+
+    fireEvent.click(screen.getByRole("button", { name: /A task/ }));
+    expect(page.getAttribute("data-has-selection")).toBe("true");
+    expect(await screen.findByTestId("scheduled-close-detail")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("scheduled-close-detail"));
+    expect(page.getAttribute("data-has-selection")).toBeNull();
+    expect(screen.getByText("安排任务")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /A task/ })).toBeTruthy();
+  });
 });
