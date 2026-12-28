@@ -1,3 +1,4 @@
+import { translateApp } from "../i18n";
 import { ApiError, apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
 import type { ConversationRecordPayload } from "../protocol/conversation-types";
 import type { ChatMessage, ContentBlock, ConversationHistoryPage } from "../stores/types";
@@ -45,10 +46,18 @@ export async function loadCompleteConversationMessages(
     if (options?.afterMessageIndex !== undefined) {
       // Attached forks include the parent's transcript. Slice the raw transcript
       // before hydration combines adjacent rows or filters internal records.
-      const count = Math.max(0, page.transcript_page.total_messages - options.afterMessageIndex - 1);
+      const total = page.transcript_page.total_messages;
+      if (!Number.isSafeInteger(total) || total < 0) throw new Error(translateApp("historyPagination.loadFailed"));
+      const count = Math.max(0, total - options.afterMessageIndex - 1);
+      const cursors = new Set<string>();
       let rows = page.transcript;
-      while (rows.length < count && page.transcript_page.has_more && page.transcript_page.before_message_id) {
-        page = await readPage(page.transcript_page.before_message_id);
+      while (rows.length < count) {
+        const { has_more, before_message_id: cursor } = page.transcript_page;
+        if (!has_more || !cursor || !page.transcript.length) throw new Error(translateApp("historyPagination.loadFailed"));
+        cursors.add(cursor);
+        page = await readPage(cursor);
+        // A repeated page can fill the requested count with duplicate rows.
+        if (cursors.has(page.transcript_page.before_message_id)) throw new Error(translateApp("historyPagination.loadFailed"));
         rows = [...page.transcript, ...rows];
       }
       messages = hydrateMessages(rows.slice(Math.max(0, rows.length - count)));
