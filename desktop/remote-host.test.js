@@ -842,3 +842,128 @@ test("W11SET-08: remote host enforces minimum CLI version with structured SSH/WS
     { valid: true, normalizedPath: "C:\\Users\\Dev\\Repo", platform: "win32" },
   );
 });
+
+test("parseBridgeTarget strips IPv6 brackets for net.createConnection, resolves default ports, and preserves Host header/origin", () => {
+  const { parseBridgeTarget } = require("./remote-host");
+
+  assert.deepEqual(
+    (({ host, port, hostHeader, origin }) => ({ host, port, hostHeader, origin }))(
+      parseBridgeTarget("http://[::1]:43210/bridge"),
+    ),
+    { host: "::1", port: 43210, hostHeader: "[::1]:43210", origin: "http://[::1]:43210" },
+  );
+  assert.deepEqual(
+    (({ host, port, hostHeader, origin }) => ({ host, port, hostHeader, origin }))(
+      parseBridgeTarget("http://[::1]/bridge"),
+    ),
+    { host: "::1", port: 80, hostHeader: "[::1]", origin: "http://[::1]" },
+  );
+  assert.deepEqual(
+    (({ host, port, hostHeader, origin }) => ({ host, port, hostHeader, origin }))(
+      parseBridgeTarget("http://[::1]:80/bridge"),
+    ),
+    { host: "::1", port: 80, hostHeader: "[::1]", origin: "http://[::1]" },
+  );
+  assert.deepEqual(
+    (({ host, port, hostHeader, origin }) => ({ host, port, hostHeader, origin }))(
+      parseBridgeTarget("https://[::1]/bridge"),
+    ),
+    { host: "::1", port: 443, hostHeader: "[::1]", origin: "https://[::1]" },
+  );
+  assert.deepEqual(
+    (({ host, port, hostHeader, origin }) => ({ host, port, hostHeader, origin }))(
+      parseBridgeTarget("https://[::1]:443/bridge"),
+    ),
+    { host: "::1", port: 443, hostHeader: "[::1]", origin: "https://[::1]" },
+  );
+  assert.deepEqual(
+    (({ host, port, hostHeader, origin }) => ({ host, port, hostHeader, origin }))(
+      parseBridgeTarget("ws://[::1]/ws"),
+    ),
+    { host: "::1", port: 80, hostHeader: "[::1]", origin: "ws://[::1]" },
+  );
+  assert.deepEqual(
+    (({ host, port, hostHeader, origin }) => ({ host, port, hostHeader, origin }))(
+      parseBridgeTarget("wss://[::1]/ws"),
+    ),
+    { host: "::1", port: 443, hostHeader: "[::1]", origin: "wss://[::1]" },
+  );
+  assert.deepEqual(
+    (({ host, port, hostHeader, origin }) => ({ host, port, hostHeader, origin }))(
+      parseBridgeTarget("http://127.0.0.1/bridge"),
+    ),
+    { host: "127.0.0.1", port: 80, hostHeader: "127.0.0.1", origin: "http://127.0.0.1" },
+  );
+
+  assert.throws(() => parseBridgeTarget("ftp://[::1]:21/"), /Unsupported remote bridge protocol/);
+  assert.throws(() => parseBridgeTarget("http://[::1]:0/bridge"), /Invalid remote bridge port/);
+});
+
+test("RemoteHost receive(open) connects to bracketed IPv6 bridge endpoints with unbracketed host", { timeout: 10_000 }, async t => {
+  const server = net.createServer({ allowHalfOpen: true });
+  try {
+    await new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen({ host: "::1", port: 0, ipv6Only: true }, resolve);
+    });
+  } catch (error) {
+    if (error.code === "EADDRNOTAVAIL" || error.code === "EAFNOSUPPORT") {
+      t.skip(`IPv6 loopback unavailable: ${error.code}`);
+      return;
+    }
+    throw error;
+  }
+
+  const port = server.address().port;
+  const physical = new PassThrough();
+  const host = new RemoteHost(
+    { id: "ipv6-bridge", kind: "wsl", distribution: "owned", displayName: "IPv6 Bridge" },
+    "owned",
+    { bridgeEndpoint: `http://[::1]:${port}` },
+  );
+  host.ready = { stream_window_bytes: 262144, stream_chunk_bytes: 65536 };
+  host.process = { stdin: physical };
+
+  const accepted = once(server, "connection");
+  t.after(async () => {
+    physical.resume();
+    await host.close();
+    await new Promise(resolve => server.close(resolve));
+  });
+
+  await host.receive({ type: "open", id: 2, target: "bridge" });
+  const [peer] = await accepted;
+  const clientSocket = host.streams.get(2)?.socket;
+  assert.ok(clientSocket, "bridge stream should be tracked");
+
+  const received = once(peer, "data");
+  await host.receive({ type: "data", id: 2, data: Buffer.from("ipv6-ok").toString("base64") });
+  assert.equal((await received)[0].toString("utf8"), "ipv6-ok");
+
+  peer.destroy();
+  await host.close();
+});
+
+test("RemoteHost receive(open) passes resolved default port when bridgeEndpoint omits explicit port", async t => {
+  const originalCreateConnection = net.createConnection;
+  const calls = [];
+  const fakeSocket = new PassThrough();
+  fakeSocket.destroy = function destroy() { this.destroyed = true; this.emit("close"); return this; };
+  net.createConnection = (options) => {
+    calls.push(options);
+    return fakeSocket;
+  };
+  t.after(() => { net.createConnection = originalCreateConnection; });
+
+  const host = new RemoteHost(
+    { id: "default-port-bridge", kind: "wsl", distribution: "owned", displayName: "Default Port Bridge" },
+    "owned",
+    { bridgeEndpoint: "https://[::1]/bridge" },
+  );
+  host.ready = { stream_window_bytes: 262144, stream_chunk_bytes: 65536 };
+  host.process = { stdin: new PassThrough() };
+  t.after(() => host.close());
+
+  await host.receive({ type: "open", id: 2, target: "bridge" });
+  assert.deepEqual(calls, [{ host: "::1", port: 443, allowHalfOpen: true }]);
+});

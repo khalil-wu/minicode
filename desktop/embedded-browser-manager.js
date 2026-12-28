@@ -27,8 +27,11 @@ const { browserNumberShortcut } = require("./browser-shortcuts");
 const { isConnectorOAuthCallbackUrl } = require("./deep-link");
 const {
   normalizeHostnameForPolicy: normalizeNetworkHost,
-  parseStrictIpv4Octets,
-  parseIpv6Hextets,
+  isLocalOrUnspecifiedLoopbackHost: isLoopbackHost,
+  isAlwaysBlockedNonLoopbackHost,
+  isAlwaysBlockedHost,
+  isPrivateNetworkHost,
+  isPrivateOrLinkLocalHost,
   isManagedBlockedUrl,
   readManagedBlockedHosts,
   markManagedNetworkSession,
@@ -2340,124 +2343,6 @@ function isAllowedNavigationUrl(value) {
   } catch {
     return false;
   }
-}
-
-function isLoopbackIpv6Hextets(h) {
-  return h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0
-    && h[4] === 0 && h[5] === 0 && h[6] === 0 && (h[7] === 0 || h[7] === 1);
-}
-
-function isAlwaysBlockedNonLoopbackIpv6Hextets(h) {
-  return (
-    // Deprecated IPv4-compatible ::/96 (excluding :: and ::1, handled as loopback)
-    (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0
-      && !(h[6] === 0 && (h[7] === 0 || h[7] === 1)))
-    // RFC 8215 local-use NAT64 64:ff9b:1::/48
-    || (h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0x0001)
-    // RFC 3849 documentation 2001:db8::/32
-    || (h[0] === 0x2001 && h[1] === 0x0db8)
-    // Multicast ff00::/8
-    || ((h[0] & 0xff00) === 0xff00)
-  );
-}
-
-function isPrivateLanIpv6Hextets(h) {
-  // ULA fc00::/7 or link-local fe80::/10
-  return (h[0] & 0xfe00) === 0xfc00 || (h[0] & 0xffc0) === 0xfe80;
-}
-
-function extractIpv4FromMappedIpv6(normalized, hextets) {
-  const h = hextets === undefined ? parseIpv6Hextets(normalized) : hextets;
-  if (!h) return null;
-  if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0xffff) {
-    return [(h[6] >> 8) & 0xff, h[6] & 0xff, (h[7] >> 8) & 0xff, h[7] & 0xff];
-  }
-  return null;
-}
-
-function isLoopbackIpv4(ipv4) {
-  return ipv4[0] === 127 || ipv4[0] === 0;
-}
-
-function isPrivateLanIpv4(ipv4) {
-  const [a, b] = ipv4;
-  return a === 10
-    || (a === 100 && b >= 64 && b <= 127)
-    || (a === 172 && b >= 16 && b <= 31)
-    || (a === 192 && b === 168);
-}
-
-function isAlwaysBlockedIpv4(ipv4) {
-  const [a, b, c] = ipv4;
-  return isLoopbackIpv4(ipv4)
-    || (a === 169 && b === 254)
-    || (a === 192 && b === 0 && (c === 0 || c === 2))
-    || (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100)))
-    || (a === 203 && b === 0 && c === 113)
-    || a >= 224;
-}
-
-// Intentionally broader than managed-network-policy.isLoopbackHost (deny-rule exemption):
-// includes 0.0.0.0/8, ::, ::ffff:0.0.0.0/104, and localhost.localdomain to require local approval.
-function isLoopbackHost(host) {
-  const normalized = normalizeNetworkHost(host);
-  if (!normalized) return false;
-  if (normalized.includes(":")) {
-    if (net.isIP(normalized) !== 6) return false;
-    const hextets = parseIpv6Hextets(normalized);
-    if (!hextets) return false;
-    if (isLoopbackIpv6Hextets(hextets)) return true;
-    const mapped = extractIpv4FromMappedIpv6(normalized, hextets);
-    return mapped ? isLoopbackIpv4(mapped) : false;
-  }
-  if (normalized === "localhost" || normalized === "localhost.localdomain" || normalized.endsWith(".localhost")) return true;
-  const ipv4 = parseStrictIpv4Octets(normalized);
-  return ipv4 ? isLoopbackIpv4(ipv4) : false;
-}
-
-function isAlwaysBlockedNonLoopbackHost(host) {
-  const normalized = normalizeNetworkHost(host);
-  if (!normalized || isLoopbackHost(host)) return false;
-  if (net.isIP(normalized) === 6) {
-    const hextets = parseIpv6Hextets(normalized);
-    if (!hextets) return false;
-    const mapped = extractIpv4FromMappedIpv6(normalized, hextets);
-    if (mapped) return isAlwaysBlockedIpv4(mapped);
-    return isAlwaysBlockedNonLoopbackIpv6Hextets(hextets);
-  }
-  const ipv4 = parseStrictIpv4Octets(normalized);
-  return ipv4 ? isAlwaysBlockedIpv4(ipv4) : false;
-}
-
-function isAlwaysBlockedHost(host) {
-  return isLoopbackHost(host) || isAlwaysBlockedNonLoopbackHost(host);
-}
-
-function isPrivateNetworkHost(host) {
-  const normalized = normalizeNetworkHost(host);
-  if (!normalized || isAlwaysBlockedHost(host)) return false;
-  if (normalized.includes(":")) {
-    if (net.isIP(normalized) !== 6) return false;
-    const hextets = parseIpv6Hextets(normalized);
-    if (!hextets) return false;
-    const mapped = extractIpv4FromMappedIpv6(normalized, hextets);
-    if (mapped) return isPrivateLanIpv4(mapped);
-    return isPrivateLanIpv6Hextets(hextets);
-  }
-  if (
-    normalized.endsWith(".local")
-    || normalized.endsWith(".internal")
-    || normalized.endsWith(".lan")
-    || normalized.endsWith(".home.arpa")
-  ) {
-    return true;
-  }
-  const ipv4 = parseStrictIpv4Octets(normalized);
-  return ipv4 ? isPrivateLanIpv4(ipv4) : false;
-}
-
-function isPrivateOrLinkLocalHost(host) {
-  return isAlwaysBlockedNonLoopbackHost(host) || isPrivateNetworkHost(host);
 }
 
 function approvedPrivateOrigin(entry, value) {

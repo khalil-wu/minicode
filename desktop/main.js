@@ -2875,7 +2875,6 @@ async function drainDesktopResources() {
     if (typeof regionScreenshot !== "undefined" && regionScreenshot?.dispose) regionScreenshot.dispose();
     if (typeof disposeTabDragPreview === "function") disposeTabDragPreview();
     if (typeof disposeKeyboardLayoutWatcher === "function") disposeKeyboardLayoutWatcher();
-    if (typeof orphanExecReaper !== "undefined" && orphanExecReaper?.clearOwnedExecs) orphanExecReaper.clearOwnedExecs();
     if (typeof ipcHandlers !== "undefined" && ipcHandlers?.disposeSearchWorkers) ipcHandlers.disposeSearchWorkers();
     if (typeof ipcHandlers !== "undefined") ipcHandlers.disposeAccessInputsSubscriptions?.();
     if (typeof desktopThreadReadState !== "undefined" && desktopThreadReadState) {
@@ -2923,6 +2922,7 @@ async function drainDesktopResources() {
     }
     await backendSidecar.stopBackendSidecar();
     if (backendSidecar.getBackendProcess()) throw new Error("The backend is still running; rollback data cannot be prepared.");
+    if (typeof orphanExecReaper !== "undefined" && orphanExecReaper?.clearOwnedExecs) orphanExecReaper.clearOwnedExecs();
     const bridgeStop = embeddedBrowserBridge.stop();
     try {
       embeddedBrowserManager.disposeAll();

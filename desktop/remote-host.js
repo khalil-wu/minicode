@@ -292,6 +292,33 @@ function transportCommand(connection, desktopId, marker) {
   return sshCommand(connection, `exec ${remote.map(quote).join(" ")}`);
 }
 
+function parseBridgeTarget(endpoint) {
+  const bridge = new URL(endpoint);
+  if (!["http:", "https:", "ws:", "wss:"].includes(bridge.protocol)) {
+    throw new Error(`Unsupported remote bridge protocol: ${bridge.protocol}`);
+  }
+  const hostname = bridge.hostname;
+  const host = hostname.startsWith("[") && hostname.endsWith("]")
+    ? hostname.slice(1, -1)
+    : hostname;
+  if (!host) {
+    throw new Error("Remote bridge endpoint is missing a hostname");
+  }
+  const port = bridge.port
+    ? Number(bridge.port)
+    : (bridge.protocol === "https:" || bridge.protocol === "wss:" ? 443 : 80);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`Invalid remote bridge port: ${bridge.port}`);
+  }
+  return {
+    host,
+    port,
+    hostHeader: bridge.host,
+    origin: bridge.origin,
+    url: bridge,
+  };
+}
+
 class RemoteHost extends EventEmitter {
   constructor(connection, desktopId, { spawnTransport = spawn, bridgeEndpoint, gracefulCloseTimeoutMs = GRACEFUL_CLOSE_TIMEOUT_MS, minAppServerVersion = null } = {}) {
     super();
@@ -482,8 +509,8 @@ class RemoteHost extends EventEmitter {
     if (frame.type === "pong") return;
     if (frame.type === "open") {
       if (frame.target !== "bridge" || frame.id % 2 !== 0 || this.streams.has(frame.id)) throw new Error("Invalid remote bridge stream");
-      const bridge = new URL(this.bridgeEndpoint);
-      const socket = net.createConnection({ host: bridge.hostname, port: Number(bridge.port), allowHalfOpen: true });
+      const target = parseBridgeTarget(this.bridgeEndpoint);
+      const socket = net.createConnection({ host: target.host, port: target.port, allowHalfOpen: true });
       this.track(frame.id, socket);
       return;
     }
@@ -868,6 +895,7 @@ class RemoteHosts {
 module.exports = {
   RemoteHost,
   RemoteHosts,
+  parseBridgeTarget,
   transportCommand,
   isSshAuthenticationError,
   isRemoteLoginRequiredError,

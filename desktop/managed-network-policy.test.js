@@ -338,7 +338,48 @@ test("readManagedBlockedHosts merges env and policy JSON, session tracking uses 
     // Batch 34: normalizeHostnameForPolicy deduplication (aliases normalizeHostname / normalizeNetworkHost)
     assert.equal(src.includes("normalizeHostnameForPolicy"), true, `${rel} must reuse normalizeHostnameForPolicy`);
     assert.equal(/^(?:const\s+normalize(?:Hostname|NetworkHost)\s*=|function\s+normalize(?:Hostname|NetworkHost)\s*\()/m.test(src), false, `${rel} must not define a duplicate local hostname normalizer`);
+    // Batch 35: shared private / always-blocked host helpers extracted into managed-network-policy.js
+    for (const helperName of [
+      "isLoopbackIpv6Hextets",
+      "isAlwaysBlockedNonLoopbackIpv6Hextets",
+      "isPrivateLanIpv6Hextets",
+      "extractIpv4FromMappedIpv6",
+      "isLoopbackIpv4",
+      "isPrivateLanIpv4",
+      "isAlwaysBlockedIpv4",
+      "isLoopbackHost",
+      "isAlwaysBlockedNonLoopbackHost",
+      "isAlwaysBlockedHost",
+      "isPrivateNetworkHost",
+      "isPrivateOrLinkLocalHost",
+    ]) {
+      assert.equal(
+        new RegExp(`^(?:const\\s+${helperName}\\s*=|function\\s+${helperName}\\s*\\()`, "m").test(src),
+        false,
+        `${rel} must not define duplicate local ${helperName}`,
+      );
+    }
   }
+  const sandboxExports = require("./sandbox-services");
+  assert.equal(sandboxExports.isLoopbackHost, policy.isLocalOrUnspecifiedLoopbackHost);
+  assert.equal(sandboxExports.isAlwaysBlockedNonLoopbackHost, policy.isAlwaysBlockedNonLoopbackHost);
+  assert.equal(sandboxExports.isAlwaysBlockedHost, policy.isAlwaysBlockedHost);
+  assert.equal(sandboxExports.isPrivateNetworkHost, policy.isPrivateNetworkHost);
+  assert.equal(policy.isAlwaysBlockedHost("169.254.169.254"), true);
+  assert.equal(policy.isAlwaysBlockedNonLoopbackHost("169.254.169.254"), true);
+  assert.equal(policy.isAlwaysBlockedNonLoopbackHost("127.0.0.1"), false);
+  assert.equal(policy.isPrivateNetworkHost("10.0.0.1"), true);
+  assert.equal(policy.isPrivateNetworkHost("foo.internal"), true);
+  assert.equal(policy.isPrivateNetworkHost("fd00::1"), true);
+  assert.equal(policy.isPrivateNetworkHost("fe80::1"), true);
+  assert.equal(policy.isPrivateNetworkHost("8.8.8.8"), false);
+  assert.equal(policy.isPrivateOrLinkLocalHost("169.254.169.254"), true);
+  assert.equal(policy.isPrivateOrLinkLocalHost("192.168.1.1"), true);
+  assert.equal(policy.isPrivateOrLinkLocalHost("127.0.0.1"), false);
+  assert.equal(policy.isPrivateOrLinkLocalHost("8.8.8.8"), false);
+  const browserManagerSrc = fs.readFileSync(path.join(__dirname, "embedded-browser-manager.js"), "utf8");
+  assert.equal(browserManagerSrc.includes("isLocalOrUnspecifiedLoopbackHost: isLoopbackHost"), true);
+  assert.equal(browserManagerSrc.includes("isPrivateOrLinkLocalHost,"), true);
   const widgetSrc = fs.readFileSync(path.join(__dirname, "visualization-sandbox/widget-runtime.js"), "utf8");
   assert.equal(/\brequire\s*\(/.test(widgetSrc), false, "widget-runtime.js must remain zero-require");
 });
