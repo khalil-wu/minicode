@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, renderHook, screen, waitFor, within } from "@testing-library/react";
-import { diffRenderContainer, queryAllDiffElements } from "../../test/diff-shadow-dom";
+import { diffRenderContainer, queryAllDiffElements } from "../../tests/support/diff-shadow-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ToolCallEvent, ToolResultEvent } from "../protocol/events";
 import type { ChatMessage } from "../stores/types";

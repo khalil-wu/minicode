@@ -2,8 +2,8 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { embeddedBrowserSettings } from "../../test/browser-settings";
-import { sidebarWidthHost } from "../../test/sidebar-width-host";
+import { embeddedBrowserSettings } from "../../tests/support/browser-settings";
+import { sidebarWidthHost } from "../../tests/support/sidebar-width-host";
 import type { EmbeddedBrowserState } from "../desktop/runtime";
 import { __resetOpenWebInBrowserForTests } from "../chat/openWebInBrowser";
 import { PanelVisibilityContext } from "../shell/panelVisibility";

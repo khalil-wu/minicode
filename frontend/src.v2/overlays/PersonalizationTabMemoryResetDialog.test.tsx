@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { sidebarWidthHost } from "../../test/sidebar-width-host";
+import { sidebarWidthHost } from "../../tests/support/sidebar-width-host";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 

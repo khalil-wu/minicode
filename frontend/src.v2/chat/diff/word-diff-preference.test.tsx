@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { queryAllDiffElements } from "../../../test/diff-shadow-dom";
+import { queryAllDiffElements } from "../../../tests/support/diff-shadow-dom";
 import { InlineDiff } from "./InlineDiff";
 import {
   readWordDiffsEnabled,

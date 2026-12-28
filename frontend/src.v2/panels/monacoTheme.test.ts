@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { installAppThemeTokens } from "../../test/app-theme-tokens";
+import { installAppThemeTokens } from "../../tests/support/app-theme-tokens";
 import * as Monaco from "monaco-editor/editor/editor.api.js";
 import { TokenizationRegistry } from "monaco-editor/editor/common/languages.js";
 import { TokenMetadata } from "monaco-editor/editor/common/encodedTokenAttributes.js";

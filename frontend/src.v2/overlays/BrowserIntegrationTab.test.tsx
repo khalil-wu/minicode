@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { sidebarWidthHost } from "../../test/sidebar-width-host";
+import { sidebarWidthHost } from "../../tests/support/sidebar-width-host";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
@@ -9,7 +9,7 @@ import { BrowserPageActions } from "../panels/BrowserPageActions";
 import { useBrowserPageZoom } from "../panels/browser-zoom";
 import * as toast from "./ToastContainer";
 import type { EmbeddedBrowserSettingsSnapshot } from "../desktop/runtime";
-import { embeddedBrowserSettings, embeddedBrowserSettingsSnapshot } from "../../test/browser-settings";
+import { embeddedBrowserSettings, embeddedBrowserSettingsSnapshot } from "../../tests/support/browser-settings";
 vi.mock("../hooks/useDesktopPreferences", () => ({ useDesktopPreferences: () => ({ preferences: preferenceState.current, error: "", update: preferenceUpdate }) }));
 
 vi.hoisted(() => {

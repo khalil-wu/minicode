@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore, waitComposerDraftRecovery } from "../stores";
 // These cases exercise the supported literal-input mode. Rich editing has its own document/IME suite.
 beforeEach(() => useAppStore.setState({ composerPlainTextMode: true }));
-vi.mock("../composer/RichComposerEditor", async () => ({ RichComposerEditor: (await import("../../test/literal-composer-editor")).LiteralComposerEditor }));
+vi.mock("../composer/RichComposerEditor", async () => ({ RichComposerEditor: (await import("../../tests/support/literal-composer-editor")).LiteralComposerEditor }));
 
 import { persistPromptDrafts, promptDraftKey } from "../stores/prompt-drafts";
 import { resetPendingUserMessagesForTests } from "./sendChatMessage";

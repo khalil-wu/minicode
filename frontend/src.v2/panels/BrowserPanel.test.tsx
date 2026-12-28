@@ -1,14 +1,14 @@
 /* @vitest-environment jsdom */
 
 import { createRequire } from "node:module";
-import { sidebarWidthHost } from "../../test/sidebar-width-host";
+import { sidebarWidthHost } from "../../tests/support/sidebar-width-host";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRef } from "react";
 import { useAppStore } from "../stores";
 import { handlePreviewEvent } from "../chat/previewEvents";
 import type { ServerEvent } from "../protocol/events";
-import { embeddedBrowserSettings } from "../../test/browser-settings";
+import { embeddedBrowserSettings } from "../../tests/support/browser-settings";
 import type { EmbeddedBrowserState, EmbeddedBrowserSettingsSnapshot, EmbeddedBrowserSettingsPatch } from "../desktop/runtime";
 import { BrowserPanel, formatUnfocusedBrowserAddress, normalizeBrowserInput, type BrowserPanelHandle } from "./BrowserPanel";
 import { BrowserDownloadsControl } from "./BrowserDownloadsPopover";

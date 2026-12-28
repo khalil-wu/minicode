@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { LanguageProvider } from "../i18n";
-import { installAppThemeTokens } from "../../test/app-theme-tokens";
+import { installAppThemeTokens } from "../../tests/support/app-theme-tokens";
 import { AppearanceTab } from "./AppearanceTab";
 import { useAppStore } from "../stores";
 import { readAppearancePreferences } from "../stores/shared-helpers";

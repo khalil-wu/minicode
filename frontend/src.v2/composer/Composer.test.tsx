@@ -73,7 +73,7 @@ vi.mock("./AttachmentStrip", () => ({
 }));
 
 vi.mock("./ComposerTextarea", async () => {
-  const { insertLiteralReference } = await import("../../test/literal-composer-editor");
+  const { insertLiteralReference } = await import("../../tests/support/literal-composer-editor");
   return {
   ComposerTextarea: ({
     value,
@@ -145,7 +145,7 @@ vi.mock("./uploads", async load => ({
 import { useAppStore } from "../stores";
 // These cases exercise the supported literal-input mode. Rich editing has its own document/IME suite.
 beforeEach(() => useAppStore.setState({ composerPlainTextMode: true }));
-vi.mock("./RichComposerEditor", async () => ({ RichComposerEditor: (await import("../../test/literal-composer-editor")).LiteralComposerEditor }));
+vi.mock("./RichComposerEditor", async () => ({ RichComposerEditor: (await import("../../tests/support/literal-composer-editor")).LiteralComposerEditor }));
 
 import { Composer, loadComposerMenuOverlay, loadPromptHistoryOverlay } from "./Composer";
 import { appendPromptHistory, readPromptHistory } from "./prompt-history";

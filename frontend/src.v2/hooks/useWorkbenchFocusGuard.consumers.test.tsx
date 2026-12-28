@@ -54,8 +54,8 @@ import { PresentationEditor } from "../editors/PresentationEditor";
 import { WorkbookEditor } from "../editors/WorkbookEditor";
 import { WorkspaceTabsOverview } from "../workbench/WorkspaceTabsOverview";
 import { McpAppRenderer } from "../chat/mcp-apps/McpAppRenderer";
-import { browserUseSettings, embeddedBrowserSettings } from "../../test/browser-settings";
-import { sidebarWidthHost } from "../../test/sidebar-width-host";
+import { browserUseSettings, embeddedBrowserSettings } from "../../tests/support/browser-settings";
+import { sidebarWidthHost } from "../../tests/support/sidebar-width-host";
 
 const consumerMocks = vi.hoisted(() => ({
   fetchWithTimeout: vi.fn(),

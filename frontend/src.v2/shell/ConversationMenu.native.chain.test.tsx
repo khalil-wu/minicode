@@ -2,7 +2,7 @@
 import { StrictMode, useState } from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { sidebarWidthHost } from "../../test/sidebar-width-host";
+import { sidebarWidthHost } from "../../tests/support/sidebar-width-host";
 import type { DesktopContextMenuItem } from "../desktop/runtime";
 import { loadConversationMenu } from "./ConversationMenu";
 import { SessionRow } from "./SessionRow";

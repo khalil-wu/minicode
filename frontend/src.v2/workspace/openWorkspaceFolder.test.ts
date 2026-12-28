@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { sidebarWidthHost } from "../../test/sidebar-width-host";
+import { sidebarWidthHost } from "../../tests/support/sidebar-width-host";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { sendChatMessage, resetPendingUserMessagesForTests } from "../chat/sendChatMessage";
 import { sendClientCommandAwaitResult } from "../protocol/ws-outbox";

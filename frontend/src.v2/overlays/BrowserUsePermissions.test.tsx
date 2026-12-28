@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { browserUseSettings } from "../../test/browser-settings";
+import { browserUseSettings } from "../../tests/support/browser-settings";
 import { useAppStore } from "../stores";
 import type { BrowserUseSettings, BrowserUseSettingsMutation } from "../desktop/runtime";
 import { BrowserUsePermissions } from "./BrowserUsePermissions";

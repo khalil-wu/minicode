@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
-import { sidebarWidthHost } from "../../test/sidebar-width-host";
+import { sidebarWidthHost } from "../../tests/support/sidebar-width-host";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import * as toastModule from "../overlays/ToastContainer";
 import { useAppStore } from "../stores";
-import { embeddedBrowserSettings } from "../../test/browser-settings";
+import { embeddedBrowserSettings } from "../../tests/support/browser-settings";
 
 type MenuPageEvent = { id: string; conversationId: string; type: string; findDirection?: "next" | "previous"; zoomFactor?: number; zoomPercent?: number };
 

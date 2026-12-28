@@ -13,7 +13,7 @@ import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts";
 import { AppearanceTab } from "./AppearanceTab";
 import { ShortcutsTab } from "./ShortcutsTab";
 import { KeyboardShortcutsHelp } from "./KeyboardShortcutsHelp";
-import { installAppThemeTokens } from "../../test/app-theme-tokens";
+import { installAppThemeTokens } from "../../tests/support/app-theme-tokens";
 import { LanguageProvider } from "../i18n";
 
 let removeThemeTokens: () => void;

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { sidebarWidthHost } from "../../test/sidebar-width-host";
+import { sidebarWidthHost } from "../../tests/support/sidebar-width-host";
 import { beforeEach, expect, it, vi } from "vitest";
 import { isNativeExternalFile, openPreferredFile, preferredFileTargetForWorkspace } from "./open-preferred-target";
 import type { DesktopPreferences } from "../desktop/runtime";

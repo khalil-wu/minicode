@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { NativeCodeQuickInputService } from "./NativeCodeQuickInput";
 import type { editor } from "monaco-editor";
-import { installAppThemeTokens } from "../../test/app-theme-tokens";
+import { installAppThemeTokens } from "../../tests/support/app-theme-tokens";
 import { useAppStore } from "../stores";
 import { defineMiniCodeMonacoTheme } from "./monacoTheme";
 

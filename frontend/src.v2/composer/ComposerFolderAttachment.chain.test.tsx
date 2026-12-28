@@ -12,7 +12,7 @@ vi.mock("../hooks/useWebSocket", () => ({ getWebSocket: () => ({ sessionId: "fol
 vi.mock("./FooterRow", () => ({ FooterRow: ({ onSend, sendState }: { onSend: () => void; sendState: string }) =>
   <button onClick={onSend} data-send-state={sendState}>Send folder draft</button> }));
 vi.mock("./ProjectScopePicker", () => ({ ProjectScopePicker: () => null }));
-vi.mock("./RichComposerEditor", async () => ({ RichComposerEditor: (await import("../../test/literal-composer-editor")).LiteralComposerEditor }));
+vi.mock("./RichComposerEditor", async () => ({ RichComposerEditor: (await import("../../tests/support/literal-composer-editor")).LiteralComposerEditor }));
 
 import { Composer } from "./Composer";
 import { useAppStore } from "../stores";

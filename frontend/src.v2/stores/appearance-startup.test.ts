@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 import { expect, it, vi } from "vitest";
-import { installAppThemeTokens } from "../../test/app-theme-tokens";
+import { installAppThemeTokens } from "../../tests/support/app-theme-tokens";
 
 it("applies saved colors during the original renderer-store startup without opening Appearance", async () => {
   expect(getComputedStyle(document.documentElement).getPropertyValue("--surface-base")).toBe("");

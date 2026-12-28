@@ -119,8 +119,8 @@ export default defineConfig(async ({ command, mode }): Promise<UserConfig> => {
       entries: ["index.html", "dictation-setup.html", "mini-quick-chat.html", "src.v2/panels/workspaceTypeScriptWorker.ts"],
     },
     test: {
-      setupFiles: [path.resolve(import.meta.dirname, "test/setup-browser.ts")],
-      exclude: ["tests/**", "node_modules/**", ".minicode/**"],
+      setupFiles: [path.resolve(import.meta.dirname, "tests/support/setup-browser.ts")],
+      exclude: ["tests/e2e/**", "node_modules/**", ".minicode/**"],
       testTimeout: 10_000,
       ...(Number(process.versions.node.split(".")[0]) >= 25
         ? { execArgv: ["--no-experimental-webstorage"] }

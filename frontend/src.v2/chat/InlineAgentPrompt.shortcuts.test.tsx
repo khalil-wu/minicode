@@ -14,7 +14,7 @@ vi.mock("../protocol/ws-outbox", async original => ({ ...await original<Record<s
   sendPromptResponseCommand: mocks.response, sendClientCommand: mocks.command }));
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn() }));
 vi.mock("../composer/RichComposerEditor", async () => ({
-  RichComposerEditor: (await import("../../test/literal-composer-editor")).LiteralComposerEditor,
+  RichComposerEditor: (await import("../../tests/support/literal-composer-editor")).LiteralComposerEditor,
 }));
 
 const receipt = (level = "success") => ({ type: "command.result", command: "control_response", level,

@@ -16,10 +16,10 @@ const SettingsCenter = (props: Parameters<typeof SettingsCenterComponent>[0]) =>
 import { SidebarLeft } from "../shell/SidebarLeft";
 import { LEFT_SIDEBAR_DEFAULT_WIDTH, loadInitialLayout, visibleLeftSidebarWidth } from "../stores/shared-helpers";
 import type { EmbeddedBrowserSettingsPatch, WindowAppearanceState } from "../desktop/runtime";
-import { browserUseSettings, embeddedBrowserSettings } from "../../test/browser-settings";
+import { browserUseSettings, embeddedBrowserSettings } from "../../tests/support/browser-settings";
 import { SkillsMarketplace } from "./SkillsMarketplace";
 import { DEFAULT_SHORTCUT_BINDINGS } from "../lib/keyboard-shortcuts";
-import { installAppThemeTokens } from "../../test/app-theme-tokens";
+import { installAppThemeTokens } from "../../tests/support/app-theme-tokens";
 import { openSettings, publishSettingsDeepLink } from "../lib/settings-navigation";
 import { navigatePageHistory, usePageHistory, visitNavigationRoot } from "../lib/page-navigation";
 import { useSettingsHostStore } from "../hooks/useSettingsHost";

@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { installAppThemeTokens } from "../../test/app-theme-tokens";
+import { installAppThemeTokens } from "../../tests/support/app-theme-tokens";
 import { emptyAppearanceColors, applyAppearanceColors } from "../lib/appearance-colors";
 import { syncSystemTheme, useAppStore } from "../stores";
 import { LS, initialAppearanceColors } from "../stores/shared-helpers";

@@ -14,7 +14,7 @@ beforeAll(async () => {
 beforeEach(() => useAppStore.setState({ composerPlainTextMode: true, composerDraftsReady: true }));
 vi.mock("./RichComposerEditor", async load => {
   const actual = await load<typeof import("./RichComposerEditor")>();
-  const { LiteralComposerEditor } = await import("../../test/literal-composer-editor");
+  const { LiteralComposerEditor } = await import("../../tests/support/literal-composer-editor");
   const { forwardRef } = await import("react");
   return { ...actual, RichComposerEditor: forwardRef<import("./RichComposerEditor").ComposerInputHandle,
     React.ComponentProps<typeof actual.RichComposerEditor>>((props, ref) => remote.actualEditor

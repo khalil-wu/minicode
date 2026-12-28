@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 import { afterEach, describe, expect, it } from "vitest";
-import sourceCases from "../../test/fixtures/codex-markdown-clipboard.json";
+import sourceCases from "../../tests/fixtures/codex-markdown-clipboard.json";
 import { readMarkdownClipboard, writeMarkdownSelection } from "./markdown-clipboard";
 
 afterEach(() => { document.body.replaceChildren(); document.getSelection()?.removeAllRanges(); });

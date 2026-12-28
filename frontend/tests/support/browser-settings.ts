@@ -1,4 +1,4 @@
-import type { BrowserUseSettings, EmbeddedBrowserSettings, EmbeddedBrowserSettingsSnapshot } from "../src.v2/desktop/runtime";
+import type { BrowserUseSettings, EmbeddedBrowserSettings, EmbeddedBrowserSettingsSnapshot } from "../../src.v2/desktop/runtime";
 
 export function browserUseSettings(overrides: Partial<BrowserUseSettings> = {}): BrowserUseSettings {
   return {

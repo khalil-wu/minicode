@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { sidebarWidthHost } from "../../test/sidebar-width-host";
+import { sidebarWidthHost } from "../../tests/support/sidebar-width-host";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,7 +10,7 @@ import { SidebarRight } from "../shell/SidebarRight";
 import { BoundedTerminalBuffer, formatShellChangeDirectoryCommand, TerminalPanel, type TerminalPanelHandle } from "./TerminalPanel";
 import { LanguageProvider } from "../i18n";
 import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts";
-import { installAppThemeTokens } from "../../test/app-theme-tokens";
+import { installAppThemeTokens } from "../../tests/support/app-theme-tokens";
 import { emptyAppearanceColors, applyAppearanceColors } from "../lib/appearance-colors";
 import { defaultThemePreferences, emptyAppearanceThemes } from "../lib/appearance-themes";
 

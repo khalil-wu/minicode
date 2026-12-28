@@ -1,8 +1,8 @@
 /* @vitest-environment jsdom */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { embeddedBrowserSettings } from '../../test/browser-settings';
-import { sidebarWidthHost } from '../../test/sidebar-width-host';
+import { embeddedBrowserSettings } from '../../tests/support/browser-settings';
+import { sidebarWidthHost } from '../../tests/support/sidebar-width-host';
 import type { BrowserSitePolicy, EmbeddedBrowserState } from '../desktop/runtime';
 import { __resetOpenWebInBrowserForTests } from '../chat/openWebInBrowser';
 import { useAppStore } from '../stores';

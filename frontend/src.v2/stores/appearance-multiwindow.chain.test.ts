@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { installAppThemeTokens } from "../../test/app-theme-tokens";
+import { installAppThemeTokens } from "../../tests/support/app-theme-tokens";
 import { emptyAppearanceColors } from "../lib/appearance-colors";
 import { emptyAppearanceThemes } from "../lib/appearance-themes";
 import { APPEARANCE_STORAGE_KEYS as keys, readAppearanceStorage, readAppearanceVariant, writeAppearanceVariant } from "../lib/appearance-storage";

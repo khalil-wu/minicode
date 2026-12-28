@@ -20,7 +20,7 @@ import type { ServerEvent } from "../protocol/events";
 import { defineMiniCodeMonacoTheme } from "./monacoTheme";
 import { cancelInlinePrediction, hasNonEmptyEditorSelection, hasPendingInlinePrediction, registerInlinePrediction, resetInlinePredictionStateForTests, triggerInlinePrediction } from "./editorInlineCompletion";
 import { applyAppearanceColors, emptyAppearanceColors } from "../lib/appearance-colors";
-import { installAppThemeTokens } from "../../test/app-theme-tokens";
+import { installAppThemeTokens } from "../../tests/support/app-theme-tokens";
 import { formatShortcutForDisplay, getDefaultShortcutBindings } from "../lib/keyboard-shortcuts";
 import { nativeTextFileWorkingCopies } from "../stores/nativeTextFileWorkingCopies";
 // Preload the actual Markdown fixture with the module graph, outside hook and

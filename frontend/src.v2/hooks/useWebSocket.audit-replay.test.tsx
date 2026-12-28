@@ -14,7 +14,7 @@ vi.hoisted(() => {
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn() }));
 
 import { useAppStore } from "../stores";
-import { initialSessionSyncSnapshot } from "../../test/initial-session-sync";
+import { initialSessionSyncSnapshot } from "../../tests/support/initial-session-sync";
 import { buildUpdateActivitySnapshot } from "../desktop/updateActivityMirror";
 import { resetPendingUserMessagesForTests, sendChatMessage } from "../chat/sendChatMessage";
 import { sendClientCommand } from "../protocol/ws-outbox";

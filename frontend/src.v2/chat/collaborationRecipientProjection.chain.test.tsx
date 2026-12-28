@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import captured from "../../test/fixtures/real-full-task-agent-messages.json";
+import captured from "../../tests/fixtures/real-full-task-agent-messages.json";
 import { projectMessagesToTurns } from "./chatSurfaceState";
 import { hydrateMessages, type BackendTranscriptMessage } from "./transcriptHydration";
 import { ChatTurn } from "./components/ChatTurn";

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { diffRenderContainer } from "../../../test/diff-shadow-dom";
+import { diffRenderContainer } from "../../../tests/support/diff-shadow-dom";
 import { useAppStore } from "../../stores";
 import { defaultThemePreferences, emptyAppearanceThemes } from "../../lib/appearance-themes";
 import { emptyAppearanceColors } from "../../lib/appearance-colors";

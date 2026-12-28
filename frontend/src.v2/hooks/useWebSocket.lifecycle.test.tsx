@@ -23,7 +23,7 @@ vi.hoisted(() => {
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn(), dismissToast: vi.fn() }));
 
 import { useAppStore } from "../stores";
-import { initialSessionSyncSnapshot } from "../../test/initial-session-sync";
+import { initialSessionSyncSnapshot } from "../../tests/support/initial-session-sync";
 import { useSidebarSections } from "../protocol/thread-metadata";
 import { resetEditorDraftStorageForTests } from "../stores/editor-drafts";
 import { pushToast } from "../overlays/ToastContainer";

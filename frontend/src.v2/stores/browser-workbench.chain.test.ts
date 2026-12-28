@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { sidebarWidthHost } from "../../test/sidebar-width-host";
+import { sidebarWidthHost } from "../../tests/support/sidebar-width-host";
 import { beforeEach, expect, it, vi } from "vitest";
 import { browserOwnerId, currentBrowserOwnerId, draftBrowserOwnerId, getOwnedElsewhereBrowserTabIds, projectBrowserWorkbenchEvent, readBrowserWorkbench,
   reconcilePersistedBrowserWorkbench, restoreBrowserWorkbenchTab, startBrowserTabLifecycleBridge, transferDraftBrowserWorkbench, writeBrowserWorkbench } from "./browser-workbench";

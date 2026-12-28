@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { BrowserSiteCategory, BrowserSiteDecision, BrowserSitePolicy } from "../desktop/runtime";
-import { sidebarWidthHost } from "../../test/sidebar-width-host";
+import { sidebarWidthHost } from "../../tests/support/sidebar-width-host";
 import { BrowserPersonalDataSettings } from "./BrowserPersonalDataSettings";
 
 const { state, api } = vi.hoisted(() => {

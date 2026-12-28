@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import capturedPayload from "../../test/fixtures/real-command-actions-wire-history.json";
+import capturedPayload from "../../tests/fixtures/real-command-actions-wire-history.json";
 import { normalizeInboundServerEvent } from "../protocol/server-event-validation";
 import type { ToolCallEvent, ToolResultEvent } from "../protocol/events";
 import type { SubagentTranscriptEventsDelta } from "../protocol/streaming-types";

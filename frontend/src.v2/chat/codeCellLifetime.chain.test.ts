@@ -1,10 +1,10 @@
 /* @vitest-environment jsdom */
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import activeCapture from "../../test/fixtures/code-cell-main-active-actual-20261020.json";
-import idleCapture from "../../test/fixtures/code-cell-main-idle-actual-20261020.json";
-import activeCanonicalCapture from "../../test/fixtures/code-cell-main-active-canonical-actual-20261020.json";
-import idleCanonicalCapture from "../../test/fixtures/code-cell-main-idle-canonical-actual-20261020.json";
-import childCapture from "../../test/fixtures/code-cell-child-actual-20261020.json";
+import activeCapture from "../../tests/fixtures/code-cell-main-active-actual-20261020.json";
+import idleCapture from "../../tests/fixtures/code-cell-main-idle-actual-20261020.json";
+import activeCanonicalCapture from "../../tests/fixtures/code-cell-main-active-canonical-actual-20261020.json";
+import idleCanonicalCapture from "../../tests/fixtures/code-cell-main-idle-canonical-actual-20261020.json";
+import childCapture from "../../tests/fixtures/code-cell-child-actual-20261020.json";
 import { useAppStore } from "../stores";
 import type { ChatMessage, SubagentState } from "../stores/types";
 import type { CommandResultEvent, ServerEvent, ToolCallEvent, ToolResultEvent } from "../protocol/events";

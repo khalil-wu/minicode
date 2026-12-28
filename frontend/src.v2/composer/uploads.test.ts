@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { sidebarWidthHost } from "../../test/sidebar-width-host";
+import { sidebarWidthHost } from "../../tests/support/sidebar-width-host";
 import { waitFor } from "@testing-library/react";
 import { File as NativeFile } from "node:buffer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

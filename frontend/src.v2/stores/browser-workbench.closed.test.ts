@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 import { beforeEach, expect, it, vi } from "vitest";
-import { sidebarWidthHost } from "../../test/sidebar-width-host";
+import { sidebarWidthHost } from "../../tests/support/sidebar-width-host";
 import { projectBrowserRequestEvent } from "../chat/openWebInBrowser";
 import { readBrowserWorkbench, reconcilePersistedBrowserWorkbench, writeBrowserWorkbench } from "./browser-workbench";
 

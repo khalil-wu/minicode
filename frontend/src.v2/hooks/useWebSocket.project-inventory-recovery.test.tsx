@@ -12,7 +12,7 @@ vi.hoisted(() => {
 });
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn(), dismissToast: vi.fn() }));
 
-import { initialSessionSyncSnapshot } from "../../test/initial-session-sync";
+import { initialSessionSyncSnapshot } from "../../tests/support/initial-session-sync";
 import { ProjectScopePicker } from "../composer/ProjectScopePicker";
 import type { ClientCommand } from "../protocol/events";
 import { useAppStore, waitComposerDraftRecovery } from "../stores";

@@ -10,7 +10,7 @@ vi.hoisted(() => Object.defineProperty(globalThis, "matchMedia", { configurable:
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn(), dismissToast: vi.fn() }));
 
 import { useAppStore } from "../stores";
-import { initialSessionSyncSnapshot } from "../../test/initial-session-sync";
+import { initialSessionSyncSnapshot } from "../../tests/support/initial-session-sync";
 import { sendChatMessage, resetPendingUserMessagesForTests } from "../chat/sendChatMessage";
 import { sendClientCommand } from "../protocol/ws-outbox";
 import { projectMessagesToTurns } from "../chat/chatSurfaceState";
@@ -65,7 +65,7 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 for (const { name, file, calibration } of replayCases) it(name, async () => {
-  const fixture = JSON.parse(gunzipSync(fs.readFileSync(path.resolve(__dirname, "../../test/fixtures", file))).toString("utf8"));
+  const fixture = JSON.parse(gunzipSync(fs.readFileSync(path.resolve(__dirname, "../../tests/fixtures", file))).toString("utf8"));
   const rows: Array<{ direction: string; elapsed: number; payload: Wire }> = fixture.rows;
   const ids = new Map<string, string>(); const initializedDrafts = new Set<string>(); const deferred: Wire[] = []; const errors: string[] = [];
   vi.spyOn(console, "error").mockImplementation((...values) => errors.push(values.map(String).join(" ")));

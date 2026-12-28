@@ -41,7 +41,7 @@ vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn() }));
 
 import { useAppStore } from "../stores";
 import { pushToast } from "../overlays/ToastContainer";
-import { initialSessionSyncSnapshot } from "../../test/initial-session-sync";
+import { initialSessionSyncSnapshot } from "../../tests/support/initial-session-sync";
 import type { ClientCommand } from "../protocol/events";
 import { sendClientCommand, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { sendChatMessage } from "../chat/sendChatMessage";
@@ -206,7 +206,7 @@ describe("session gate replay", () => {
 
   it("recovers the captured d6 skills gap through completed snapshot 170 and the full replay 172", async () => {
     const fixture = JSON.parse(gunzipSync(fs.readFileSync(path.resolve(__dirname,
-      "../../test/fixtures/ui-reconnect-d6b825b3-20261023.json.gz"))).toString("utf8")) as {
+      "../../tests/fixtures/ui-reconnect-d6b825b3-20261023.json.gz"))).toString("utf8")) as {
       before_failure: Wire[]; recovery: Wire[];
     };
     const initial = fixture.before_failure[0];

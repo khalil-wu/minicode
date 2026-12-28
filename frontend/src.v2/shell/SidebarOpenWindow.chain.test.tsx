@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { sidebarWidthHost } from "../../test/sidebar-width-host";
+import { sidebarWidthHost } from "../../tests/support/sidebar-width-host";
 import { loadConversationMenu } from "./ConversationMenu";
 
 // These action suites use a ready interaction module; cold ownership is covered separately.

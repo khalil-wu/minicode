@@ -6,7 +6,7 @@ import { useAppStore } from "../stores";
 import { useComputerUseSettings } from "../hooks/useComputerUseSettings";
 import { ComputerUseSettings } from "./ComputerUseSettings";
 import type { ComputerUsePluginControl, ComputerUseSettingsSnapshot } from "../protocol/computer-use-settings";
-import { browserUseSettings, embeddedBrowserSettings } from "../../test/browser-settings";
+import { browserUseSettings, embeddedBrowserSettings } from "../../tests/support/browser-settings";
 import { useSettingsHostStore } from "../hooks/useSettingsHost";
 
 const mocks = vi.hoisted(() => ({ fetch: vi.fn(), confirm: vi.fn(), toast: vi.fn(), command: vi.fn(), session: "original-session", desktop: false,

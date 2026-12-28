@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
-import { sidebarWidthHost } from "../../test/sidebar-width-host";
-import { queryAllDiffElements } from "../../test/diff-shadow-dom";
+import { sidebarWidthHost } from "../../tests/support/sidebar-width-host";
+import { queryAllDiffElements } from "../../tests/support/diff-shadow-dom";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";

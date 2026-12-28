@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { initialSessionSyncSnapshot } from "../../test/initial-session-sync";
+import { initialSessionSyncSnapshot } from "../support/initial-session-sync";
 
 test.use({ locale: "zh-CN" });
 

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { runInNewContext } from "node:vm";
 import { afterEach, expect, it, vi } from "vitest";
-import { applyTheme, initialTheme, LS } from "../src.v2/stores/shared-helpers";
+import { applyTheme, initialTheme, LS } from "../../src.v2/stores/shared-helpers";
 
 const source = readFileSync(resolve("public/theme-boot.js"), "utf8");
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); localStorage.clear(); });
