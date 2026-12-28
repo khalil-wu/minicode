@@ -902,26 +902,33 @@ html[data-theme="dark"] .workbench-empty-state {
   pointer-events: auto;
 }
 
-.mc-sidebar-section-actions > .mc-icon-button,
-.mc-sidebar-section-actions > .mc-tip > .mc-icon-button { --mc-icon-button-size: 24px; }
-
-/* Desktop cuHO.$, uniform secondary transparent xs. See NOTICE.source-sidebar-actions. */
-#root .mc-sidebar-section-actions > :is(.mc-sidebar-project-add, .mc-sidebar-projectless-chat) {
+/* cuHO.$, uniform secondary transparent xs. See NOTICE.source-sidebar-actions. */
+#root .mc-sidebar-project-heading > .mc-sidebar-section-actions > .mc-icon-button {
+  --mc-icon-button-size: 24px;
   --mc-icon-size: 16px;
+  position: relative;
   border: 0;
-  border-radius: 9999px;
+  border-radius: var(--radius-full);
   corner-shape: round;
   background: transparent;
   color: var(--codex-text-foreground-tertiary);
   transition: opacity var(--transition-fast), color var(--transition-fast);
-}
-#root .mc-sidebar-section-actions > :is(.mc-sidebar-project-add, .mc-sidebar-projectless-chat):hover {
-  color: var(--mc-sidebar-nav-text, var(--text-primary));
-}
-#root .mc-sidebar-section-actions > :is(.mc-sidebar-project-add, .mc-sidebar-projectless-chat):focus-visible {
-  outline: 2px solid var(--codex-ring-secondary);
-  outline-offset: -1px;
-  box-shadow: none;
+
+  &:is(:hover, [aria-expanded="true"]) {
+    color: var(--mc-sidebar-nav-text, var(--text-primary));
+  }
+  &:focus-visible { outline: none; box-shadow: none; }
+  &:focus-visible::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    corner-shape: inherit;
+    pointer-events: none;
+    will-change: transform;
+    outline: 2px solid var(--codex-ring-secondary);
+    outline-offset: -1px;
+  }
 }
 
 .context-menu-surface.mc-sidebar-section-menu:not(.mc-editor-menu-surface) {

@@ -1,6 +1,6 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type MutableRefObject, type ReactNode } from "react";
 import { ClipboardCopy, Code2, DisableRichView, DisableWordWrap, EnableRichView, EnableWordWrap, ExternalLink, FileDiff, GitBranch, Github, Table2 } from "../lib/icons";
-import { ChevronDown, ChevronUp, LoaderCircle, MoreHorizontal, Search, X } from "../lib/icons";
+import { ChevronDown, ChevronUp, LoaderCircle, MoreHorizontal, Search, Sliders, X } from "../lib/icons";
 import { useAppStore } from "../stores";
 import { useI18n } from "../i18n";
 import { Tip } from "../components/Tooltip";
@@ -55,7 +55,7 @@ import { ConversationFilesTree } from "../shell/tabs/ConversationFilesTree";
 import { fileViewerRows, type FileViewerRow } from "./file-viewer-rows";
 import { FileViewerRenderScope } from "./FileViewerRenderScope";
 import { FileViewerBreadcrumbs } from "./FileViewerBreadcrumbs";
-import { FileViewModeButton, FileViewOptionsIcon } from "./FileViewModeButton";
+import { FileViewModeButton } from "./FileViewModeButton";
 import { FileBrowserFrame } from "./FileBrowserFrame";
 import { useFileBrowserShell } from "./file-browser-state";
 import { PanelVisibilityContext, usePanelVisible } from "../shell/panelVisibility";
@@ -1014,7 +1014,7 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
     <button type="button" aria-label={t("文件查看选项")} aria-haspopup="menu" aria-expanded={menu?.kind === "viewer"}
       // Native Enter/Space button activation emits detail 0; pointer clicks do not.
       onClick={event => toggleMenu("viewer", event.currentTarget, event.detail === 0)}>
-      {showHtmlMode ? <FileViewOptionsIcon /> : <MoreHorizontal size={17} />}
+      {showHtmlMode ? <Sliders aria-hidden="true" focusable="false" /> : <MoreHorizontal size={17} />}
     </button>
   </Tip>;
   const action = (label: string, icon: ReactNode, onClick: () => void, pressed?: boolean) => <Tip content={label}><button type="button" aria-label={label} aria-pressed={pressed} onClick={onClick}>{icon}</button></Tip>;

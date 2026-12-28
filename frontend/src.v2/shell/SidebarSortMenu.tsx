@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { isImeComposingEvent } from "../hooks/useFocusTrap";
 import { useI18n } from "../i18n";
+import { Sliders } from "../lib/codex-source-icons";
 import { SidebarSortSourceIcon } from "../lib/sidebar-sort-icons";
 import "./SidebarSortMenu.css";
 
@@ -46,7 +47,7 @@ export const SidebarSortMenu = ({
     });
   }
 
-  const button = <button ref={trigger} type="button" className="btn-ghost mc-icon-button mc-sidebar-sort-trigger" aria-label={label}
+  const button = <button ref={trigger} type="button" className="mc-icon-button mc-sidebar-sort-trigger" aria-label={label}
     aria-haspopup="menu" aria-expanded={opening !== null}
     onPointerDown={event => {
       if (event.button !== 0 || event.ctrlKey) return;
@@ -75,7 +76,7 @@ export const SidebarSortMenu = ({
       if (event.detail !== 0) return;
       if (opening) setOpening(null);
       else setOpening("first");
-    }}><SidebarSortSourceIcon kind="options" /></button>;
+    }}><Sliders aria-hidden="true" data-sidebar-source-icon="options" /></button>;
 
   return <>
     {button}

@@ -1,25 +1,3 @@
-/* ChatGPT 26.1209.32027, pJ → fkqc, f66df09b000c.css. The transparent
-   variant suppresses the ghost background (::before has content: none). */
-#root .mc-sidebar-custom-section .mc-sidebar-section-actions > .mc-icon-button[aria-haspopup="menu"] {
-  position: relative;
-  border: 0;
-  background: transparent;
-  color: var(--codex-text-foreground-tertiary, var(--text-tertiary));
-
-  &:is(:hover, [aria-expanded="true"]) { color: var(--text-primary); }
-  &:focus-visible { outline: none; }
-  &:focus-visible::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    pointer-events: none;
-    will-change: transform;
-    outline: 2px solid var(--codex-ring-secondary);
-    outline-offset: -1px;
-  }
-}
-
 /* webview.asar v26.1218.51550: c1686baad7bb.css@92936,102504,256880,38154.
    --menu-box-shadow paints a single .5px ring (inset in dark mode) plus --shadow-xl. */
 .context-menu-surface.mc-conversation-menu[data-point-menu],

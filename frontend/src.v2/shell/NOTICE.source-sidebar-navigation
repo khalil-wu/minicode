@@ -161,7 +161,7 @@ Activity headings, ChatGPT.app 26.1218.51550
   The 30px sticky heading, 16px between groups, 1px row gap, scrolling
   mask, clip transforms and heading fade follow the native activity list.
 953835.37b8cf3858.js, AJUW and zJfi, and zeOu.Fi/M4
-  FileViewOptionsIcon already contains the 16px sliders paths. The clear
+  The shared Sliders icon contains the 16px sliders paths. The clear
   button uses the original eraser-badge-light-16 asset including its accent
   fallback. The two uniform secondary ghost buttons have 24px targets.
   The restore action uses arrow-rotate-counterclockwise-light-16 inside

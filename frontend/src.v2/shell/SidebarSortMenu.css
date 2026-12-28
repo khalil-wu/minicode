@@ -1,14 +1,3 @@
-/* ChatGPT 26.1212.21740, ZmyD → bkPj → TlQv. The transparent secondary
-   trigger keeps the primary ink while its dropdown is open. */
-#root .mc-sidebar-section-actions .mc-sidebar-sort-trigger {
-  background: transparent;
-  border: 0;
-}
-
-#root .mc-sidebar-section-actions .mc-sidebar-sort-trigger:is(:hover, [aria-expanded="true"]) {
-  color: var(--text-primary);
-}
-
 /* webview.asar v26.1218.51550: c1686baad7bb.css@92936/102504/256880/38154,
    a22ebfba2edf.css@61010/70554/224930, and async/946952.edf0b1fbea.js@1102546.
    --menu-box-shadow paints a single .5px ring (inset in dark mode) plus --shadow-xl. */

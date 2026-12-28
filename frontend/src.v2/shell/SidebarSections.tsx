@@ -15,7 +15,7 @@ import {
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { archivePaths, newSectionPath, renamePath } from "./SessionRowActionIcons";
-import { SquarePen } from "../lib/icons";
+import { SidebarNewChatIcon } from "./SidebarNewChatIcon";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { desktop } from "../desktop/runtime";
 import type { SidebarSection } from "../protocol/thread-metadata";
@@ -347,7 +347,7 @@ const SortableSectionBlock = ({
         actions={<>
           <button
             type="button"
-            className="btn-ghost mc-icon-button"
+            className="mc-icon-button"
             aria-label={menuAriaLabel}
             aria-haspopup="menu"
             aria-expanded={menuOpen}
@@ -387,11 +387,11 @@ const SortableSectionBlock = ({
           </button>
           <button
             type="button"
-            className="btn-ghost mc-icon-button"
+            className="mc-icon-button"
             aria-label={newChatAriaLabel}
             onClick={onNewChat}
           >
-            <SquarePen size={15} />
+            <SidebarNewChatIcon compact />
           </button>
         </>}
       >
