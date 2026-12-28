@@ -125,6 +125,25 @@ def test_release_workflow_builds_the_update_bundle_with_optional_signing() -> No
     assert "autoDownloadUpdates" in updater
 
 
+def test_release_publishes_only_verified_tags_with_explicit_manual_consent() -> None:
+    workflow = Path(".github/workflows/release-windows.yml").read_text(encoding="utf-8")
+    build, publish = workflow.split("\n  publish:\n", 1)
+    assert "contents: write" not in build
+    assert "github.event_name != 'push' || !github.event.deleted" in build
+    assert "if: github.ref_type == 'tag' || inputs.publish" in build
+    assert 'os.environ["GITHUB_REF"] != f"refs/tags/v{version}"' in build
+    assert build.index("Verify release version matches tag") < build.index("Prepare signing certificate")
+    assert build.index("npm run test:packaged") < build.index("Upload release bundle")
+    assert "needs: windows" in publish
+    assert "if: github.ref_type == 'tag' && (github.event_name == 'push' || inputs.publish)" in publish
+    assert "contents: write" in publish
+    assert "actions/checkout" not in publish
+    assert "actions/download-artifact" in publish
+    assert "tag_name: ${{ github.ref_name }}" in publish
+    assert "github.run_number" not in publish
+    assert "fail_on_unmatched_files: true" in publish
+
+
 def test_both_windows_workflows_prepare_the_pinned_build_inputs() -> None:
     toolchain = tomllib.loads(Path("desktop/native-execpolicy/rust-toolchain.toml").read_text(encoding="utf-8"))["toolchain"]["channel"]
     assert toolchain == "1.95.0"
