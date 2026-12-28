@@ -138,7 +138,9 @@ test("native browser leaves the entire sidebar separator draggable and restores 
   let observedPage: Page | undefined;
   const layoutSamples: unknown[] = [];
   try {
-    app = await _electron.launch({ executablePath: electron, args: [path.join(desktop, "main.js")], cwd: desktop,
+    const entry = environment.MINICODE_E2E_ISOLATION_ROOT
+      ? path.join(import.meta.dirname, "fixtures/offscreen-desktop.cjs") : path.join(desktop, "main.js");
+    app = await _electron.launch({ executablePath: electron, args: [entry], cwd: desktop,
       env: { ...environment, MINICODE_PYTHON: pythonExecutable(),
         MINICODE_USER_DATA_DIR: profile, MINICODE_BACKEND_PORT: String(port), ...electronFrontendEnv(),
         MINICODE_CONFIG_DIR: path.join(profile, "config"), MINICODE_SYSTEM_CONFIG_FILE: path.join(profile, "absent.toml"),
@@ -169,28 +171,29 @@ test("native browser leaves the entire sidebar separator draggable and restores 
       const header = page.locator(".mc-header");
       const workspace = page.locator(".mc-desktop-workspace .workbench-stage");
       // Measure live CSS boxes before collapsing the panel. The titlebar and
-      // rail must share the same width owner, including a restored preference.
+      // unified sidebar share a width, including a restored preference.
       const home = page.locator('.mc-main-surface[data-home="true"]');
       await expect(home.locator('.composer-send-btn')).toBeVisible();
       const layout = await page.evaluate(() => {
         const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
-        const rail = box(".mc-navigation-rail");
+        const nav = box(".mc-sidebar-nav");
         const sidebar = box(".mc-sidebar-left");
         const heading = box(".mc-sidebar-heading");
-        const first = box(".mc-navigation-rail-main button");
-        const second = box('.mc-navigation-rail-main button[aria-label="定时任务"]');
+        const first = box(".mc-sidebar-primary-actions button");
+        const second = box(".mc-sidebar-nav > .mc-sidebar-action");
         const card = box(".mc-main-surface[data-home=true] .composer-surface-card");
         const send = box(".mc-main-surface[data-home=true] .composer-send-btn");
         const attach = box(".mc-main-surface[data-home=true] .composer-attach-btn");
         return {
           toolbar: box(".mc-header").height,
-          rail: [rail.width, first.width, first.height, second.top - first.bottom],
+          nav: [sidebar.width - nav.width, nav.width - first.width, first.height, second.top - first.bottom],
           alignment: [box(".mc-header-start").right - sidebar.right, heading.top - box(".mc-header").bottom],
           composer: [card.width, card.bottom - send.bottom, send.width, attach.width, send.top - attach.top],
         };
       });
       expect(layout.toolbar).toBeCloseTo(46, 1);
-      expect(layout.rail.map(Math.round)).toEqual([52, 36, 36, 8]);
+      // Codex 26.1218.51550 uses full-width rows with 8px insets and a 1px gap.
+      expect(layout.nav.map(Math.round)).toEqual([16, 0, 30, 1]);
       for (const delta of layout.alignment) expect(Math.abs(delta)).toBeLessThan(0.1);
       expect(layout.composer.map(Math.round)).toEqual([736, 8, 28, 28, 0]);
       const leftToggle = header.getByRole("button", { name: "收起左侧栏", exact: true });
@@ -219,6 +222,37 @@ test("native browser leaves the entire sidebar separator draggable and restores 
       await expect(tabs).toHaveAttribute("aria-selected", "true");
       await expect(page.locator(".mc-sidebar-right .mc-sidebar-right-header")).toHaveCount(0);
       await page.screenshot({ path: testInfo.outputPath("browser-split.png"), animations: "disabled" });
+
+      // An already open split follows the available width. Only toggling
+      // the right panel itself should start another opening transition.
+      const split = await page.evaluate(async () => {
+        const state = (window as any).__zustandStore.getState();
+        const right = document.querySelector<HTMLElement>(".mc-sidebar-right")!;
+        const tabs = document.querySelector<HTMLElement>(".mc-header-right-tabs .mc-sidebar-right-header")!;
+        const left = document.querySelector<HTMLElement>(".mc-sidebar-left")!;
+        const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+        const stage = document.querySelector(".workbench-stage")!.getBoundingClientRect().width;
+        state.setRightSidebarWidth(stage / 2, { mainContentWidth: stage, persist: false });
+        await frame();
+        await Promise.allSettled(right.getAnimations().map(animation => animation.finished));
+        const samples = [];
+        for (const label of ["收起左侧栏", "打开左侧栏"]) {
+          document.querySelector<HTMLButtonElement>(`.mc-header button[aria-label="${label}"]`)!.click();
+          do {
+            await frame();
+            const box = right.getBoundingClientRect();
+            samples.push({ width: box.width, target: parseFloat(right.style.width),
+              alignment: tabs.getBoundingClientRect().left - box.left });
+          } while (left.getAnimations().some(animation => animation.pending || animation.playState === "running"));
+          await frame();
+        }
+        return samples;
+      });
+      layoutSamples.push({ reason: "both-sidebars", split });
+      const targets = split.map(sample => sample.target);
+      expect(Math.max(...targets) - Math.min(...targets)).toBeGreaterThan(64);
+      expect(Math.max(...split.map(sample => Math.abs(sample.width - sample.target)))).toBeLessThan(0.05);
+      expect(Math.max(...split.map(sample => Math.abs(sample.alignment)))).toBeLessThan(0.05);
     }
     await address.fill(url);
     await address.press("Enter");

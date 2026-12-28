@@ -401,11 +401,16 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
 
 .mc-sidebar-right[data-expanded="false"]:not([data-embedded="true"]) > .mc-sidebar-right-content {
   border-top: 0.5px solid var(--color-border, var(--border-subtle));
-  border-left: 0.5px solid var(--color-border, var(--border-subtle));
 }
 .mc-sidebar-right[data-open="false"]:not([data-embedded="true"]) > .mc-sidebar-right-content {
-  border-left-width: 0;
   border-top-width: 0;
+}
+/* Codex tx puts the divider inside the fixed-width pane. The animated
+   clip and its resize handle must share the same origin at every zoom. */
+@media (width > 760px) {
+  .mc-desktop-shell:not([data-app-mode="code"]) .mc-sidebar-right:where([data-open="true"][data-expanded="false"][data-embedded="false"]) > .mc-sidebar-right-content > .mc-sidebar-right-inner {
+    border-inline-start: 1px solid var(--color-border, var(--border-subtle));
+  }
 }
 .mc-sidebar-right[data-titlebar-tabs="true"]:not([data-embedded="true"]) > .mc-sidebar-right-content { border-top-width: 0; }
 
@@ -434,13 +439,13 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
 
 .mc-header-right-tabs > .mc-sidebar-right-header {
   position: relative;
+  width: max(0px, var(--right-panel-visible-width) - var(--titlebar-panel-toggle-space));
   height: var(--app-shell-header-height, var(--height-toolbar-sm));
   min-height: var(--app-shell-header-height, var(--height-toolbar-sm)) !important;
   padding-inline: 8px 6px !important;
   overflow: hidden;
   border: 0 !important;
   background: var(--surface-base) !important;
-  transition: width var(--transition-panel), visibility 0s linear;
 }
 
 .mc-header-right-tabs > .mc-sidebar-right-header::before {
@@ -454,7 +459,6 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
 .mc-header-right-tabs > .mc-sidebar-right-header:where([data-collapsed]) {
   padding-inline: 0 !important;
   visibility: hidden;
-  transition-delay: 0s, var(--duration-panel);
 }
 .mc-header-right-tabs .mc-sidebar-right-action {
   --mc-icon-button-size: 28px;
@@ -1502,10 +1506,6 @@ html[data-reduced-motion="true"]::view-transition-new(*) {
 }
 
 @media (max-width: 760px) {
-  .mc-sidebar-right:not([data-embedded="true"]) > .mc-sidebar-right-content {
-    border-left: 0;
-  }
-
   #root :where(.settings-center-main, .mc-sidebar-right, .panel-content-wrapper)
     :where(button, input, select, textarea):not(:where(.plugins-settings *, .plugin-marketplace-settings *, .settings-skills-inventory *, .skills-workspace *, .skill-details-dialog *, .plugin-marketplace-dialog *, .personalization-tab *, .personalization-instructions-page *, .voice-dictionary-entry *, .voice-shortcut-capture-input)) {
     font-size: var(--mc-font-body);

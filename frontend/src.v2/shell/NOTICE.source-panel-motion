@@ -11,6 +11,22 @@ copyright or license declaration appears in the referenced factories.
   mhJm.j retains a closing viewport while the animation is running.
   The right panel render near offset 4172374 drives the aside's width and
   contains layout and paint within its clipped content.
+  tx near 4167276 puts border-l or border-r on the sized pane inside the
+  clipping viewport. In a22ebfba2edf.css, border-l is 1px at 473786.
+  The workspace near 4184427 separates target, current and visible widths.
+  The header near 4092454 derives tabsWidth from rightPanelVisibleWidth.
+  MiniCode uses the same progress for the clipped panel and its titlebar
+  tabs, reserving the space occupied by the separate native toggle.
+  At 4198704 the page surface backing keeps rounded-s-xl-base at the
+  animated inset. The divider condition at 4212281 only owns the hairline.
+  MiniCode renders the backing and the workspace in one stage.
+
+7132d46ae795.css and a22ebfba2edf.css
+  macPane-G9W9ek uses --radius-xl-base for clipping. The default radius
+  is .75rem. Unified navigation rows are 30px with a 1px row gap.
+
+182679.127b0c668f.js
+  wTZc.K rounds the interpolated width to the nearest device pixel.
 
 946952.edf0b1fbea.js
   na near offset 569722 nests the fixed-width navigation content inside
