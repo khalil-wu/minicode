@@ -1259,7 +1259,6 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       viewport: viewportRef.current && device ? { ...viewportRef.current, scale: device.scale } : null,
     })?.catch(() => {});
   }, []);
-  useLayoutEffect(() => { syncBounds(); }, [browserVisible, syncBounds]);
   useEffect(() => { syncBounds(); }, [viewport, floatingComposerVisible, syncBounds]);
   // The popovers observe this callback in an effect. A new callback on address
   // blur would queue redundant layout IPC as the owner window is being destroyed.
@@ -1347,8 +1346,14 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     }
   }, [reconcileNativeTab, syncBounds]);
 
-  useEffect(() => {
-    if (!isDesktop() || !browserHydrated) return;
+  useLayoutEffect(() => {
+    if (!isDesktop()) return;
+    // Retain the page, but retire its geometry observers during the closing
+    // animation. A hidden native view only needs the initial hide request.
+    if (!browserVisible || !browserHydrated) {
+      syncBounds();
+      return;
+    }
     const element = surfaceRef.current;
     if (!element) return;
     const observer = new ResizeObserver(syncBounds);
@@ -1368,7 +1373,10 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       }
       return overlays.length > 0;
     };
+    // Reopening must account for menus mounted while the panel was hidden
+    // before allowing a WebContentsView to cover any renderer pixels.
     trackOverlays(document.body, true);
+    syncBounds();
     const overlayObserver = new MutationObserver((mutations) => {
       let changed = false;
       for (const mutation of mutations) {
@@ -1381,8 +1389,17 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     // Overlay mount/unmount and actual resize lifecycle trigger IPC. Text updates do not
     // scan the document or resize the native browser.
     overlayObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-resizing"] });
+    const onScroll = (event: Event) => {
+      const scroller = event.target;
+      // A sibling transcript cannot move the browser or its hit targets.
+      // An overlay inside the scroller can still enter or leave the pane.
+      if (!(scroller instanceof Element) || scroller.contains(element)) return syncBounds();
+      for (const overlay of overlaysRef.current) {
+        if (scroller !== overlay && scroller.contains(overlay)) return syncBounds();
+      }
+    };
     window.addEventListener("resize", syncBounds);
-    document.addEventListener("scroll", syncBounds, true);
+    document.addEventListener("scroll", onScroll, true);
     // Overlays and the panel that holds this surface are first measured as
     // they mount, part-way through an entrance. The settled rectangles place
     // the native page and decide whether it yields.
@@ -1397,11 +1414,11 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       overlayObserver.disconnect();
       overlaysRef.current.clear();
       window.removeEventListener("resize", syncBounds);
-      document.removeEventListener("scroll", syncBounds, true);
+      document.removeEventListener("scroll", onScroll, true);
       document.removeEventListener("animationend", settleOverlay, true);
       window.cancelAnimationFrame(animationFrame);
     };
-  }, [browserHydrated, syncBounds]);
+  }, [browserHydrated, browserVisible, syncBounds]);
 
   useEffect(() => {
     if (!isDesktop() || !browserHydrated) return;

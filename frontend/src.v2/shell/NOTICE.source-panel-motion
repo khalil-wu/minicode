@@ -45,3 +45,11 @@ uses an outside target and waits 150 ms for mouse pointers. QtZX.S / V and
 jckw.$ provide pointer capture, direction and the outer half of a 16px box.
 With a page surface, the wrapper uses --radius-xl-base (12px) at both ends.
 The desktop shell does not request a gradient or an inset resize line.
+
+Native browser layout (same build).
+853387.958d54e856.js, zAo5 near 166450–167700 measures visible browser
+and clip bounds in a layout effect. ResizeObserver, window size, display
+scale and panel motion own geometry updates. AJsX.z in 182679.127b0c668f.js
+at 1574874 disconnects motion updates on teardown. MiniCode retains its
+WebContentsView IPC and additionally follows scrolling ancestors of the
+surface and renderer overlays for native hit testing and occlusion.

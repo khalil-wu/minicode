@@ -1093,6 +1093,58 @@ describe("BrowserPanel", () => {
     menu.unmount();
   });
 
+  it("ignores sibling scrolls but follows the browser and overlay ancestors while visible", async () => {
+    const surfaceRead = vi.fn();
+    let menuX = 20;
+    let surfaceY = 150;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.classList.contains("mc-browser-surface")) surfaceRead();
+      return this.getAttribute("role") === "menu" ? new DOMRect(menuX, 120, 180, 160) : new DOMRect(700, surfaceY, 300, 600);
+    });
+    runtimeMocks.list.mockResolvedValueOnce([page("scroll", "Scroll", "https://example.com/", true)]);
+    const panel = (visible: boolean) => <PanelVisibilityContext.Provider value={visible}>
+      <div data-testid="chat-scroll" />
+      <div data-testid="overlay-scroll"><div role="menu" /></div>
+      <div data-testid="browser-scroll"><BrowserPanel /></div>
+    </PanelVisibilityContext.Provider>;
+    const view = render(panel(true));
+    const shown = expect.objectContaining({ id: "scroll", width: 300, height: 600 });
+    const hidden = expect.objectContaining({ id: "scroll", width: 0, height: 0 });
+    await waitFor(() => expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(shown));
+    await act(async () => { await new Promise(requestAnimationFrame); });
+    runtimeMocks.setBounds.mockClear();
+    surfaceRead.mockClear();
+    for (let i = 0; i < 65; i++) fireEvent.scroll(screen.getByTestId("chat-scroll"));
+    expect(surfaceRead).not.toHaveBeenCalled();
+    expect(runtimeMocks.setBounds).not.toHaveBeenCalled();
+
+    surfaceY = 125;
+    fireEvent.scroll(screen.getByTestId("browser-scroll"));
+    expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(expect.objectContaining({ y: 125 }));
+    menuX = 750;
+    fireEvent.scroll(screen.getByTestId("overlay-scroll"));
+    expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(hidden);
+    menuX = 20;
+    fireEvent.scroll(document);
+    expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(shown);
+
+    view.rerender(panel(false));
+    expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(hidden);
+    runtimeMocks.setBounds.mockClear();
+    fireEvent.scroll(document);
+    fireEvent.resize(window);
+    fireEvent.scroll(screen.getByTestId("browser-scroll"));
+    expect(runtimeMocks.setBounds).not.toHaveBeenCalled();
+    menuX = 750;
+    view.rerender(panel(true));
+    expect(runtimeMocks.setBounds).toHaveBeenCalledWith(hidden);
+    expect(runtimeMocks.setBounds).not.toHaveBeenCalledWith(shown);
+    menuX = 20;
+    fireEvent.scroll(screen.getByTestId("overlay-scroll"));
+    expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(shown);
+    expect(runtimeMocks.navigate).not.toHaveBeenCalled();
+  });
+
   it("does not queue guest bounds on address blur but still hides the guest for downloads and panel teardown", async () => {
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(700, 150, 300, 600));
     runtimeMocks.list.mockResolvedValueOnce([page("layout", "Page", "https://example.com/", true)]);
