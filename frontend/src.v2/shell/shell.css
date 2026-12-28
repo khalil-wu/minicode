@@ -1542,6 +1542,10 @@ body.layout-dragging .mc-header-right-tabs > .mc-sidebar-right-header {
   margin-inline: auto;
 }
 
+.message-list-content :where([data-turn-id]) {
+  contain: inline-size;
+}
+
 .message-list-content[data-layout-mode="cowork"],
 .message-list-content[data-layout-mode="code"] {
   width: min(var(--mc-chat-width, var(--input-max-width)), 100%);

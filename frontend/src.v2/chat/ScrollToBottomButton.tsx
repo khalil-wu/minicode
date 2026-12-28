@@ -28,66 +28,94 @@ export function measureResponseSpacerHeight(tail: HTMLElement | null, content: H
   return Math.max(0, outerHeight - innerHeight);
 }
 
-export function isPastScrollBottomThreshold(scrollElement: HTMLElement, responseSpacerHeight: number): boolean {
-  const distanceFromBottom = scrollElement.scrollHeight - scrollElement.scrollTop - scrollElement.clientHeight;
-  return distanceFromBottom > responseSpacerHeight + SCROLL_TO_BOTTOM_THRESHOLD_PX;
+export function isPastScrollBottomThreshold(
+  scrollElement: HTMLElement,
+  reservedHeight: number | undefined,
+  tail: HTMLElement | null,
+  content: HTMLElement | null,
+): boolean {
+  const pastThreshold = scrollElement.scrollHeight - scrollElement.scrollTop - scrollElement.clientHeight - SCROLL_TO_BOTTOM_THRESHOLD_PX;
+  if (pastThreshold <= 0) return false;
+  // The empty spacer cannot exceed the tail's reserved min-height. Only
+  // measure its actual size when that could change button visibility.
+  if (!reservedHeight || pastThreshold > reservedHeight) return true;
+  return pastThreshold > measureResponseSpacerHeight(tail, content);
 }
 
 /** Keeps `--thread-composer-overlay-height` aligned with overlays protruding above a composer region. */
 export function useComposerOverlayHeight(composerRegion: HTMLElement | null, target: HTMLElement | null): void {
   useEffect(() => {
     if (!composerRegion || !target) return;
-    let frame = 0;
+    const overlays = new Set<HTMLElement>();
+    const property = "--thread-composer-overlay-height";
+    let frame: number | null = null;
     const measure = () => {
-      const composerTop = composerRegion.getBoundingClientRect().top;
-      let overlayHeight = 0;
-      for (const element of composerRegion.querySelectorAll<HTMLElement>(COMPOSER_OVERLAY_SELECTOR)) {
-        const rect = element.getBoundingClientRect();
-        if (rect.width === 0 && rect.height === 0) continue;
-        overlayHeight = Math.max(overlayHeight, Math.ceil(composerTop - rect.top));
+      frame = null;
+      let height = 0;
+      if (overlays.size) {
+        const top = composerRegion.getBoundingClientRect().top;
+        for (const element of overlays) {
+          const rect = element.getBoundingClientRect();
+          if (rect.width || rect.height) height = Math.max(height, Math.ceil(top - rect.top));
+        }
       }
-      if (overlayHeight > 0) target.style.setProperty("--thread-composer-overlay-height", `${overlayHeight}px`);
-      else target.style.removeProperty("--thread-composer-overlay-height");
+      const value = height > 0 ? height + "px" : "";
+      if (target.style.getPropertyValue(property) !== value) target.style.setProperty(property, value);
     };
     const schedule = () => {
-      if (frame) return;
-      frame = requestAnimationFrame(() => {
-        frame = 0;
-        measure();
-      });
+      if (frame === null) frame = requestAnimationFrame(measure);
     };
-    measure();
     let resizeObserver: ResizeObserver | null = null;
-    const observeOverlays = () => {
-      const overlays = composerRegion.querySelectorAll<HTMLElement>(COMPOSER_OVERLAY_SELECTOR);
-      if (overlays.length === 0) {
-        resizeObserver?.disconnect();
-        resizeObserver = null;
-        return;
-      }
+
+    // Keep observing mounted menus across input and style changes. Only new
+    // subtrees or changed selector attributes can introduce another overlay.
+    const track = (element: HTMLElement) => {
+      if (overlays.has(element) || !composerRegion.contains(element)) return;
+      overlays.add(element);
       if (!resizeObserver && typeof ResizeObserver !== "undefined") {
         resizeObserver = new ResizeObserver(schedule);
+        resizeObserver.observe(composerRegion);
       }
-      if (!resizeObserver) return;
-      resizeObserver.disconnect();
-      resizeObserver.observe(composerRegion);
-      for (const element of overlays) {
-        resizeObserver.observe(element);
-      }
+      resizeObserver?.observe(element);
     };
-    observeOverlays();
-    const mutationObserver = typeof MutationObserver !== "undefined"
-      ? new MutationObserver(() => {
-          observeOverlays();
-          schedule();
-        })
-      : null;
-    mutationObserver?.observe(composerRegion, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden", "style", "class"] });
+    for (const overlay of composerRegion.querySelectorAll<HTMLElement>(COMPOSER_OVERLAY_SELECTOR)) track(overlay);
+    measure();
+    const mutationObserver = typeof MutationObserver === "undefined" ? null : new MutationObserver(records => {
+      const hadOverlays = overlays.size > 0;
+      for (const record of records) {
+        if (record.type === "childList") {
+          for (const node of record.addedNodes) {
+            if (!(node instanceof HTMLElement)) continue;
+            if (node.matches(COMPOSER_OVERLAY_SELECTOR)) track(node);
+            if (node.childElementCount) {
+              for (const child of node.querySelectorAll<HTMLElement>(COMPOSER_OVERLAY_SELECTOR)) track(child);
+            }
+          }
+        } else if ((record.attributeName === "class" || record.attributeName === "data-composer-overlay")
+          && record.target instanceof HTMLElement && record.target !== composerRegion && record.target.matches(COMPOSER_OVERLAY_SELECTOR)) {
+          track(record.target);
+        }
+      }
+      for (const overlay of overlays) {
+        if (composerRegion.contains(overlay) && overlay.matches(COMPOSER_OVERLAY_SELECTOR)) continue;
+        resizeObserver?.unobserve(overlay);
+        overlays.delete(overlay);
+      }
+      if (!hadOverlays && !overlays.size) return;
+      if (!overlays.size) {
+        resizeObserver?.disconnect();
+        resizeObserver = null;
+      }
+      schedule();
+    });
+    mutationObserver?.observe(composerRegion, {
+      childList: true, subtree: true, attributes: true, attributeFilter: ["hidden", "style", "class", "data-composer-overlay"],
+    });
     return () => {
-      if (frame) cancelAnimationFrame(frame);
+      if (frame !== null) cancelAnimationFrame(frame);
       resizeObserver?.disconnect();
       mutationObserver?.disconnect();
-      target.style.removeProperty("--thread-composer-overlay-height");
+      target.style.removeProperty(property);
     };
   }, [composerRegion, target]);
 }

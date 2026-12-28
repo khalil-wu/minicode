@@ -4,7 +4,8 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessage } from "../stores/types";
 import { ThreadNavigation } from "./ThreadNavigation";
-import { groupNavigationItems, hasNavigationGutter, threadNavigationItems, type ThreadNavigationItem } from "./thread-navigation";
+import { createNavigationUserSelector, groupNavigationItems, hasNavigationGutter, threadNavigationItems, type ThreadNavigationItem } from "./thread-navigation";
+import { inheritMessageTopology } from "../lib/message-changes";
 
 const bounds = (left: number, top: number, width: number, height: number) => ({
   x: left, y: top, left, top, width, height, right: left + width, bottom: top + height, toJSON() {},
@@ -189,6 +190,68 @@ describe("ThreadNavigation native behavior chain", () => {
     for (const row of fixture.rows) expect(row.scrollIntoView).not.toHaveBeenCalled();
     expect(fireEvent.keyDown(fixture.scroll, { key: "ArrowDown", altKey: true })).toBe(false);
     expect(fixture.rows[1].scrollIntoView).toHaveBeenCalledOnce();
+  });
+
+  it("reuses prompt rows on store deltas and invalidates on edited, queued or reordered users", () => {
+    const select = createNavigationUserSelector();
+    const first: ChatMessage = { id: "first", role: "user", content: "first", artifacts: [], timestamp: 1 };
+    const second = { ...first, id: "second" };
+    const answer: ChatMessage = { ...first, id: "answer", role: "assistant" };
+    const messages = [first, second, answer];
+    const initial = select(messages);
+    const delta = [first, second, { ...answer, content: "streaming" }];
+    inheritMessageTopology(messages, delta, 2);
+    const scan = vi.spyOn(delta, "filter");
+    expect(select(delta)).toBe(initial);
+    expect(scan).not.toHaveBeenCalled();
+    expect(select([...delta])).toBe(initial);
+    const edited = { ...first, content: "updated" };
+    expect(select([edited, second, answer])).toEqual([edited, second]);
+    expect(select([second, edited])).toEqual([second, edited]);
+    expect(select([{ ...second, queueState: "queued" }, edited])).toEqual([edited]);
+    expect(select([{ ...edited, asyncRequestId: "request" }])).toEqual([]);
+  });
+
+  it("reveals clipped current markers without scrolling for visible or superseded observations", () => {
+    const items = navigationItems(70);
+    const fixture = transcript(items);
+    const checks: Array<{ root: Element | Document | null | undefined; notify: (target: Element, ratio: number) => void }> = [];
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(callback: IntersectionObserverCallback, options: IntersectionObserverInit) {
+        checks.push({ root: options.root, notify: (target, ratio) => callback([
+          { target, isIntersecting: ratio > 0, intersectionRatio: ratio } as IntersectionObserverEntry,
+        ], this as unknown as IntersectionObserver) });
+      }
+      observe() {} unobserve() {} disconnect() {}
+    });
+    render(<ThreadNavigation getScrollElement={fixture.getScrollElement} items={items} reducedMotion={false} onBeforeScroll={() => {}} onRevealItem={async () => {}} />);
+    flushFrames();
+    const list = document.querySelector<HTMLElement>(".thread-navigation-list")!;
+    Object.defineProperty(list, "clientHeight", { value: 100 });
+    const layout = vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockReturnValue(160);
+    const initial = checks.find(check => check.root === list)!;
+    const rows = checks.find(check => check.root === fixture.scroll)!;
+    act(() => rows.notify(fixture.rows[1], 1));
+    expect(marker("user-1").getAttribute("aria-current")).toBe("true");
+    act(() => initial.notify(marker("user-69"), 0));
+    act(() => checks.at(-1)!.notify(marker("user-1"), 1));
+    expect(layout).not.toHaveBeenCalled();
+    act(() => rows.notify(fixture.rows[0], 1));
+    act(() => checks.at(-1)!.notify(marker("user-0"), 0.5));
+    expect(list.scrollTop).toBe(61);
+  });
+
+  it("updates hover neighbors on both sides of a 64-item boundary and clears the old group", () => {
+    const items = navigationItems(132);
+    const fixture = transcript(items);
+    render(<ThreadNavigation getScrollElement={fixture.getScrollElement} items={items} reducedMotion={false} onBeforeScroll={() => {}} onRevealItem={async () => {}} />);
+    flushFrames();
+    const distance = (index: number) => marker(items[index].id).firstElementChild?.getAttribute("data-neighbor-distance");
+    fireEvent.pointerOver(marker(items[64].id));
+    expect([60, 61, 63, 64, 67, 68].map(distance)).toEqual([null, "3", "1", "0", "3", null]);
+    fireEvent.pointerOver(marker(items[128].id));
+    expect([63, 64, 127, 128, 131].map(distance)).toEqual([null, null, "1", "0", "3"]);
+    expect(screen.getByRole("tooltip").textContent).toContain("Answer 128");
   });
 
   it("retains 64-item group and marker identities while prepending history", () => {

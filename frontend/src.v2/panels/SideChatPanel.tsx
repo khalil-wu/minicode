@@ -6,7 +6,6 @@ import { programmaticScrollBehavior } from "../stores/shared-helpers";
 import {
   ScrollToBottomButton,
   isPastScrollBottomThreshold,
-  measureResponseSpacerHeight,
   useComposerOverlayHeight,
 } from "../chat/ScrollToBottomButton";
 import type { CommandResultEvent } from "../protocol/events";
@@ -383,12 +382,9 @@ const SideChatThreadPanel = ({ active, owner }: { active: boolean; owner: SideCh
   }, [active]);
   const replyViewportHeight = useReplyViewport(listRef, Boolean(thread));
   const lastTurnHasUserCell = Boolean(turns.at(-1)?.userCell);
-  const shouldShowScrollButton = useCallback((list: HTMLDivElement) => {
-    const spacer = lastTurnHasUserCell && replyViewportHeight
-      ? measureResponseSpacerHeight(tailRef.current, tailContentRef.current)
-      : 0;
-    return isPastScrollBottomThreshold(list, spacer);
-  }, [lastTurnHasUserCell, replyViewportHeight]);
+  const shouldShowScrollButton = useCallback((list: HTMLDivElement) => isPastScrollBottomThreshold(
+    list, lastTurnHasUserCell ? replyViewportHeight : 0, tailRef.current, tailContentRef.current,
+  ), [lastTurnHasUserCell, replyViewportHeight]);
   const shouldShowScrollButtonRef = useRef(shouldShowScrollButton);
   shouldShowScrollButtonRef.current = shouldShowScrollButton;
   useLayoutEffect(followLatest, [active, thread?.messages, thread?.isStreaming, replyViewportHeight]);

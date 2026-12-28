@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { createPortal } from "react-dom";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -118,7 +118,19 @@ function buildTopicClusters(items: ThreadNavigationItem[], implementPlanLabel: s
   return Array.from(clusters.values());
 }
 
-export function ThreadNavigation(props: Props) {
+function markerRange(ids: ReadonlySet<string>, positions: ReadonlyMap<string, number>) {
+  let first = positions.size;
+  let last = -1;
+  for (const id of ids) {
+    const index = positions.get(id);
+    if (index === undefined) continue;
+    first = Math.min(first, index);
+    last = Math.max(last, index);
+  }
+  return { first, last };
+}
+
+export const ThreadNavigation = memo(function ThreadNavigation(props: Props) {
   const { getScrollElement, items, reducedMotion, onBeforeScroll, onRevealItem } = props;
   const transactionRef = useRef<AbortController | null>(null);
   useEffect(() => () => { transactionRef.current?.abort(); }, []);
@@ -184,7 +196,7 @@ export function ThreadNavigation(props: Props) {
   const showFullRail = items.length >= 4;
   const showBookmarkEntry = items.length > 0 && Boolean(props.onBookmarkChange);
   return (showFullRail || showBookmarkEntry) ? <NavigationRail {...props} showMarkers={showFullRail} onJump={jump} /> : null;
-}
+});
 
 function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChange, hasPartialCoverage = false, showMarkers = true, onJump: jump }: Props & { showMarkers?: boolean; onJump: (item: ThreadNavigationItem, behavior: ScrollBehavior) => Promise<void> }) {
   const { t, locale } = useI18n();
@@ -210,9 +222,11 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
   const pointerRef = useRef<{ id: number; itemId: string; target: HTMLElement } | null>(null);
   const suppressClickRef = useRef(false);
   const clickResetRef = useRef<number | null>(null);
-  const itemIdsKey = items.map(item => item.id).join("\0");
+  const itemIdsKey = useMemo(() => items.map(item => item.id).join("\0"), [items]);
+  const ids = useMemo(() => itemIdsKey.split("\0"), [itemIdsKey]);
+  const positions = useMemo(() => new Map(ids.map((id, index) => [id, index])), [ids]);
   const implementPlanLabel = t("是的，执行这个计划");
-  const topicClusters = useMemo(() => buildTopicClusters(items, implementPlanLabel), [items, implementPlanLabel]);
+  const topicClusters = useMemo(() => topicRailOpen ? buildTopicClusters(items, implementPlanLabel) : [], [topicRailOpen, items, implementPlanLabel]);
   const bookmarkedCount = useMemo(() => items.filter((item) => item.isBookmarked).length, [items]);
   const activeTopic = topicClusters.find((cluster) => cluster.key === selectedTopicKey) ?? null;
   const filteredRailItems = useMemo(() => {
@@ -225,24 +239,46 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
     return next;
   }, [items, bookmarkedOnly, activeTopic]);
   const groups = useMemo(() => {
-    groupRef.current = groupNavigationItems(itemIdsKey.split("\0"), groupRef.current);
+    groupRef.current = groupNavigationItems(ids, groupRef.current);
     return groupRef.current;
-  }, [itemIdsKey]);
-  const previewItem = items.find(item => item.id === previewId);
-  const targetIndex = items.findIndex(item => item.id === (scrubId ?? hoverId));
-  const currentId = items.find(item => currentIds.has(item.id))?.id ?? items.at(-1)!.id;
+  }, [ids]);
+  const previewIndex = positions.get(previewId ?? "") ?? -1;
+  const previewItem = items[previewIndex];
+  const targetIndex = positions.get(scrubId ?? hoverId ?? "") ?? -1;
+  const currentIndexes = useMemo(() => markerRange(currentIds, positions), [currentIds, positions]);
+  const currentId = ids[currentIndexes.first];
 
   const updateFade = useCallback(() => {
     const list = listRef.current;
-    if (list) setFade({ top: list.scrollTop > 0, bottom: list.scrollTop + list.clientHeight < list.scrollHeight - 1 });
+    if (!list) return;
+    const top = list.scrollTop > 0;
+    const bottom = list.scrollTop + list.clientHeight < list.scrollHeight - 1;
+    setFade(previous => previous.top === top && previous.bottom === bottom ? previous : { top, bottom });
   }, []);
-  const keepCurrentVisible = useCallback(() => {
+  useLayoutEffect(() => {
     const list = listRef.current;
-    const marker = [...(list?.querySelectorAll<HTMLElement>("[data-thread-user-message-navigation-item-id]") ?? [])]
-      .find(node => node.dataset.threadUserMessageNavigationItemId === currentId);
-    if (list && marker && !pointerRef.current) keepNavigationMarkerVisible(list, marker);
+    if (!list) return;
     updateFade();
-  }, [currentId, updateFade]);
+    const marker = list.querySelector<HTMLElement>('[aria-current="true"]');
+    if (!marker || pointerRef.current) return;
+    if (typeof IntersectionObserver === "undefined") {
+      keepNavigationMarkerVisible(list, marker);
+      updateFade();
+      return;
+    }
+    // Like the desktop rail, only read offsets if the marker is clipped.
+    let active = true;
+    const observer = new IntersectionObserver(entries => {
+      observer.disconnect();
+      const entry = entries.at(-1);
+      if (active && entry && entry.intersectionRatio < 1 && !pointerRef.current && list.contains(marker)) {
+        keepNavigationMarkerVisible(list, marker);
+        updateFade();
+      }
+    }, { root: list, threshold: 1 });
+    observer.observe(marker);
+    return () => { active = false; observer.disconnect(); };
+  }, [currentId, itemIdsKey, portal, updateFade]);
 
   useLayoutEffect(() => {
     const scroll = getScrollElement();
@@ -274,15 +310,11 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
   useEffect(() => {
     const scroll = getScrollElement();
     if (!scroll || typeof IntersectionObserver === "undefined") return;
-    const ids = itemIdsKey.split("\0");
-    const allowedIds = new Set(ids);
     const visible = new Set<string>();
     const observed = new Map<HTMLElement, string>();
     const updateCurrent = () => {
-      const first = ids.findIndex(id => visible.has(id));
-      if (first < 0) return;
-      let last = ids.length - 1;
-      while (!visible.has(ids[last])) last -= 1;
+      if (!visible.size) return;
+      const { first, last } = markerRange(visible, positions);
       const next = new Set(ids.slice(first, last + 1));
       setCurrentIds(current => current.size === next.size && [...current].every(id => next.has(id)) ? current : next);
     };
@@ -297,7 +329,7 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
       const next = new Set<HTMLElement>();
       for (const row of scroll.querySelectorAll<HTMLElement>("[data-message-id]")) {
         const id = row.dataset.messageId;
-        if (!id || !allowedIds.has(id)) continue;
+        if (!id || !positions.has(id)) continue;
         const turn = row.closest<HTMLElement>(".chat-turn");
         const target = turn && !next.has(turn) ? turn : row;
         next.add(target);
@@ -318,9 +350,7 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
     mutation.observe(scroll, { childList: true, subtree: true });
     sync();
     return () => { mutation.disconnect(); intersection.disconnect(); };
-  }, [getScrollElement, itemIdsKey]);
-
-  useLayoutEffect(keepCurrentVisible, [keepCurrentVisible, portal, itemIdsKey]);
+  }, [getScrollElement, ids, positions]);
 
   useLayoutEffect(() => {
     if (!previewItem || !portal) { setPreviewPosition(null); return; }
@@ -333,7 +363,9 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
       if (anchor.bottom < list.top || anchor.top > list.bottom) { setPreviewId(null); return; }
       const width = preview.offsetWidth;
       const height = preview.offsetHeight;
-      setPreviewPosition({ left: Math.min(anchor.right, window.innerWidth - width - 8), top: Math.max(8, Math.min(anchor.top + anchor.height / 2 - height / 2, window.innerHeight - height - 8)) });
+      const left = Math.min(anchor.right, window.innerWidth - width - 8);
+      const top = Math.max(8, Math.min(anchor.top + anchor.height / 2 - height / 2, window.innerHeight - height - 8));
+      setPreviewPosition(previous => previous?.left === left && previous.top === top ? previous : { left, top });
     };
     const resize = new ResizeObserver(position);
     if (previewRef.current) resize.observe(previewRef.current);
@@ -364,7 +396,8 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
 
   const itemAt = (list: HTMLElement, target: Element | null) => {
     const button = target?.closest<HTMLElement>("[data-thread-user-message-navigation-item-id]");
-    const item = button && list.contains(button) ? items.find(item => item.id === button.dataset.threadUserMessageNavigationItemId) : null;
+    const index = button && list.contains(button) ? positions.get(button.dataset.threadUserMessageNavigationItemId!) : undefined;
+    const item = index === undefined ? null : items[index];
     return button && item ? { button, item } : null;
   };
   const endScrub = (event: PointerEvent<HTMLDivElement>) => {
@@ -395,6 +428,22 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
       document.removeEventListener("keydown", onEscape);
     };
   }, [topicRailOpen]);
+
+  const renderButton = useCallback(({ item, index, current, preview, scrubbing, hovered, distance }: MarkerProps) => {
+    return <button key={item.id} ref={preview ? anchorRef : undefined} type="button"
+      className="thread-navigation-button" data-thread-user-message-navigation-item-id={item.id}
+      data-scrub-target={scrubbing || undefined} data-preview-target={hovered || undefined}
+      aria-current={current ? "true" : undefined} aria-describedby={preview ? tooltipId : undefined}
+      aria-label={item.isBookmarked ? t("跳转到用户消息 {position}，已添加书签", { position: index + 1 }) : t("跳转到用户消息 {position}", { position: index + 1 })}
+      onPointerEnter={() => { setPreviewId(item.id); setHoverId(item.id); }}
+      onFocus={() => { setPreviewId(item.id); }}
+      onBlur={event => { if (!navRef.current?.contains(event.relatedTarget as Node) && !previewRef.current?.contains(event.relatedTarget as Node)) setPreviewId(null); }}
+      onKeyDown={event => { if (event.key === "ArrowRight" && onBookmarkChange) { event.preventDefault(); previewRef.current?.querySelector<HTMLButtonElement>("button:enabled")?.focus(); } }}
+      onClick={() => { if (suppressClickRef.current) { suppressClickRef.current = false; return; } setPreviewId(item.id); void jump(item, "smooth"); }}>
+      <span className="thread-navigation-marker" data-bookmarked={item.isBookmarked || undefined}
+        data-neighbor-distance={distance} />
+    </button>;
+  }, [jump, onBookmarkChange, t, tooltipId]);
 
   if (!portal) return null;
   const RailTag = showMarkers ? "nav" : "div";
@@ -450,25 +499,16 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
         void jump(selected.item, "instant");
       }}
       onPointerUpCapture={endScrub} onPointerCancelCapture={endScrub} onLostPointerCapture={endScrub}>
-      {groups.map(group => <div key={group.key} className="thread-navigation-group" style={{ height: group.itemIds.length * 10 }}>
-        {items.slice(group.startIndex, group.startIndex + group.itemIds.length).map((item, index) => {
-          const preview = item.id === previewId;
-          const distance = Math.abs(group.startIndex + index - targetIndex);
-          return <button key={item.id} ref={preview ? anchorRef : undefined} type="button"
-            className="thread-navigation-button" data-thread-user-message-navigation-item-id={item.id}
-            data-scrub-target={scrubId === item.id || undefined} data-preview-target={hoverId === item.id || undefined}
-            aria-current={currentIds.has(item.id) ? "true" : undefined} aria-describedby={preview ? tooltipId : undefined}
-            aria-label={item.isBookmarked ? t("跳转到用户消息 {position}，已添加书签", { position: group.startIndex + index + 1 }) : t("跳转到用户消息 {position}", { position: group.startIndex + index + 1 })}
-            onPointerEnter={() => { setPreviewId(item.id); setHoverId(item.id); }}
-            onFocus={() => { setPreviewId(item.id); }}
-            onBlur={event => { if (!navRef.current?.contains(event.relatedTarget as Node) && !previewRef.current?.contains(event.relatedTarget as Node)) setPreviewId(null); }}
-            onKeyDown={event => { if (event.key === "ArrowRight" && onBookmarkChange) { event.preventDefault(); previewRef.current?.querySelector<HTMLButtonElement>("button:enabled")?.focus(); } }}
-            onClick={() => { if (suppressClickRef.current) { suppressClickRef.current = false; return; } setPreviewId(item.id); void jump(item, "smooth"); }}>
-            <span className="thread-navigation-marker" data-bookmarked={item.isBookmarked || undefined}
-              data-neighbor-distance={targetIndex >= 0 && distance <= 3 ? distance : undefined} />
-          </button>;
-        })}
-      </div>)}
+      {groups.map(group => {
+        const start = group.startIndex;
+        const end = start + group.itemIds.length;
+        const nearTarget = targetIndex >= 0 && targetIndex >= start - 3 && targetIndex < end + 3;
+        return <MarkerGroup key={group.key} group={group} items={items} renderButton={renderButton}
+          currentIds={currentIndexes.first < end && currentIndexes.last >= start ? currentIds : undefined}
+          previewIndex={previewIndex >= start && previewIndex < end ? previewIndex : -1}
+          targetIndex={nearTarget ? targetIndex : -1}
+          scrubId={nearTarget ? scrubId : null} hoverId={nearTarget ? hoverId : null} />;
+      })}
     </div>}
     {previewItem && createPortal(<div ref={previewRef} id={tooltipId} role={onBookmarkChange ? "dialog" : "tooltip"}
       className="thread-navigation-preview" data-thread-user-message-navigation-tooltip-preview
@@ -547,7 +587,7 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
             </div>
           ) : (
             filteredRailItems.map((item) => {
-              const turnNumber = items.indexOf(item) + 1;
+              const turnNumber = positions.get(item.id)! + 1;
               return (
                 <div key={item.id} className="thread-topic-rail-row" data-current={currentIds.has(item.id) || undefined}>
                   <button
@@ -583,6 +623,41 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
     )}
   </RailTag>, portal);
 }
+
+interface MarkerProps {
+  item: ThreadNavigationItem;
+  index: number;
+  current: boolean;
+  preview: boolean;
+  scrubbing: boolean;
+  hovered: boolean;
+  distance?: number;
+}
+
+// Only groups intersecting the visible range, preview or three-marker hover
+// neighborhood receive new props as the user scrolls and scrubs.
+const MarkerGroup = memo(function MarkerGroup({ group, items, currentIds, previewIndex, targetIndex, scrubId, hoverId, renderButton }: {
+  group: NavigationGroup;
+  items: ThreadNavigationItem[];
+  currentIds?: Set<string>;
+  previewIndex: number;
+  targetIndex: number;
+  scrubId: string | null;
+  hoverId: string | null;
+  renderButton: (props: MarkerProps) => React.ReactNode;
+}) {
+  return <div className="thread-navigation-group" style={{ height: group.itemIds.length * 10 }}>
+    {group.itemIds.map((id, offset) => {
+      const index = group.startIndex + offset;
+      const distance = Math.abs(index - targetIndex);
+      return renderButton({
+        item: items[index], index, current: currentIds?.has(id) ?? false, preview: index === previewIndex,
+        scrubbing: scrubId === id, hovered: hoverId === id,
+        distance: targetIndex >= 0 && distance <= 3 ? distance : undefined,
+      });
+    })}
+  </div>;
+});
 
 function NavigationPreview({ item, onBookmarkChange }: Pick<Props, "onBookmarkChange"> & { item: ThreadNavigationItem }) {
   const { t } = useI18n();

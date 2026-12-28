@@ -1,0 +1,17 @@
+Thread navigation and composer measurement
+
+Adapted from Codex Desktop 26.1218.51550 (48034), local ChatGPT.app,
+Contents/Resources/webview.asar, webview/assets/async/. No separate license
+or copyright declaration appears in the referenced factories.
+
+949519.513f6129d0.js near offsets 20753 and 22253 and the parallel render
+in 142398.211ca9dc27.js near 55267 and 56767 locate the current marker,
+observe it with the list as root and threshold 1, and only scroll if clipped.
+Navigation marker groups keep stable keys and a three-marker neighborhood.
+
+165912.02d7d79b07.js near 9364 observes a mounted composer overlay and
+clears its reserved height on teardown. MiniCode has multiple menu owners,
+so it tracks the mounted overlays and measures the largest protrusion.
+
+4583f8ce672b.css near 62915 applies inline-size containment to turn rows.
+MiniCode exposes those rows as data-turn-id within message-list-content.

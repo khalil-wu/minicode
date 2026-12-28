@@ -115,6 +115,27 @@ describe("MessageList navigation reveal and follow chain", () => {
     await new Promise(resolve => requestAnimationFrame(() => resolve(undefined)));
   });
 
+  it("keeps the keyboard subscription through assistant deltas and opens the latest completed preview", async () => {
+    render(<MessageList />);
+    await screen.findByRole("navigation");
+    const last = marker("history-a-user-49")!;
+    const registrations = vi.spyOn(document, "addEventListener");
+    appendReplyDelta(" live", 12000);
+    await nextFrame();
+    act(() => useAppStore.getState().appendAgentMessageDelta("history-a-final-49", " data", owner, "history-a-assistant-49", "model_final"));
+    await nextFrame();
+    const next = transcript(50);
+    const reply = next.at(-1)!;
+    reply.content = "new completed answer";
+    reply.blocks = [{ type: "text", itemId: "history-a-final-49", content: reply.content, source: "model_final", status: "completed", isStreaming: false }];
+    act(() => useAppStore.setState(state => ({ messages: [...state.messages.slice(0, -1), reply], isStreaming: false })));
+    await nextFrame();
+    expect(registrations.mock.calls.filter(([event]) => event === "keydown")).toHaveLength(0);
+    expect(marker("history-a-user-49")).toBe(last);
+    fireEvent.focus(last);
+    expect(within(await screen.findByRole("dialog")).getByText("new completed answer")).toBeTruthy();
+  });
+
   it("reveals an earlier loaded user through the full-history virtualizer before jumping", async () => {
     const view = render(<MessageList />);
     await screen.findByRole("navigation");
