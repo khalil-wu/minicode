@@ -66,6 +66,7 @@ class DurableResultDelivery:
 class DurableResultScope:
     client_command_id: str
     deliveries: list[DurableResultDelivery] = field(default_factory=list)
+    completion_task: asyncio.Task[None] | None = None
     active: bool = True
 
 
@@ -81,6 +82,15 @@ def capture_durable_results(command_id: str) -> Iterator[DurableResultScope]:
     finally:
         scope.active = False
         _durable_result_scope.reset(token)
+
+
+def defer_durable_command_completion(command_id: str, task: asyncio.Task[None]) -> None:
+    scope = _durable_result_scope.get()
+    if scope is None or not scope.active or scope.client_command_id != command_id:
+        return
+    if scope.completion_task is not None:
+        raise RuntimeError("A durable command already has a completion task")
+    scope.completion_task = task
 
 
 class EventOutbox:
@@ -502,7 +512,9 @@ class EventOutbox:
         event_type = str(payload.get("type") or "").strip()
         command = str(payload.get("command") or "")
         if event_type == "command.result" and (command.startswith("thread/realtime/")
-                or command in {"thread/increment_elicitation", "thread/decrement_elicitation", "thread/sample", "thread/sample/cancel"}):
+                or command in {"conversation.delete", "thread/increment_elicitation", "thread/decrement_elicitation", "thread/sample", "thread/sample/cancel"}):
+            # A delete receipt belongs to the command queue. It must not
+            # recreate a conversation's timeline after its replay was purged.
             return False
         if is_non_replayable_event_type(event_type):
             return False

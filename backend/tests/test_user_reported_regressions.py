@@ -518,6 +518,7 @@ def test_conversation_delete_keeps_repository_and_worktree_when_cleanup_deadline
     assert result.args[0] == "conversation.delete"
     assert result.kwargs["data"] == {
         "conversation_id": conversation_id,
+        "deleted": False,
         "reason": expected_reason,
         "retryable": True,
     }

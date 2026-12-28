@@ -12,6 +12,7 @@ from typing import Any, TYPE_CHECKING
 
 from backend.agent.message import AgentEvent
 from backend.api.i18n import session_locale, t_api
+from backend.atomic_io import await_task_despite_cancellation
 from backend.conversations.repository import AttachedThreadsExistError, ConversationLifecycleBusyError
 from backend.memory.pollution import fork_memory_state
 from backend.async_cleanup import (
@@ -21,7 +22,8 @@ from backend.async_cleanup import (
     retain_cleanup_task,
     to_thread_cancel_safe,
 )
-from backend.ws.conversation_errors import emit_conversation_not_found
+from backend.ws.conversation_errors import CONVERSATION_NOT_FOUND_ERROR_CODE, emit_conversation_not_found
+from backend.ws.event_outbox import defer_durable_command_completion
 from backend.ws.conversation_activity import (
     live_sessions as _all_live_sessions,
     resource_sessions as _all_resource_sessions,
@@ -1883,7 +1885,15 @@ async def handle_conversation_unarchive(session: "WebSocketSession", data: dict[
 async def handle_conversation_delete(session: "WebSocketSession", data: dict[str, Any]) -> bool:
     from backend.services.conversation_payload_service import parse_conversation_delete_request
 
-    request = parse_conversation_delete_request(data)
+    try:
+        request = parse_conversation_delete_request(data)
+    except ValueError as exc:
+        await session.emit_command_result(
+            "conversation.delete", str(exc), level="error",
+            data={"conversation_id": str(data.get("conversation_id") or "").strip(),
+                  "deleted": False, "reason": "invalid_request"},
+        )
+        return True
     manager = session.ws_manager
     delete_token: str | None = None
     if manager is not None:
@@ -1904,6 +1914,7 @@ async def handle_conversation_delete(session: "WebSocketSession", data: dict[str
                 level="error",
                 data={
                     "conversation_id": request.conversation_id,
+                    "deleted": False,
                     "reason": reason,
                     "active_uploads": int(upload_count or 0),
                     "retryable": reason in {"attachment_upload_active", "delete_in_progress"},
@@ -1917,61 +1928,58 @@ async def handle_conversation_delete(session: "WebSocketSession", data: dict[str
     # remains held until the detached task finishes, so duplicate deletes still
     # fail fast and cleanup remains idempotent.
     task = asyncio.create_task(
-        _run_conversation_delete_background(
-            session,
-            request,
-            delete_token=delete_token,
-        ),
+        _run_conversation_delete_background(session, request),
         name=f"conversation-delete:{request.conversation_id}",
     )
-    task.add_done_callback(_conversation_delete_task_done)
+    defer_durable_command_completion(str(data.get("client_command_id") or "").strip(), task)
     # The delete is process-owned, not websocket-owned. The initiating
     # renderer may disconnect while tombstone, replay, and worktree cleanup
     # are still in flight.
     if manager is not None:
         manager.track_conversation_delete_task(task)
+        if delete_token:
+            task.add_done_callback(lambda _: manager.finish_conversation_delete(request.conversation_id, delete_token))
     else:
-            session.command_dispatcher.track_command_task(task)
+        session.command_dispatcher.track_command_task(task)
     return True
 
 
 async def _run_conversation_delete_background(
     session: "WebSocketSession",
     request: "ConversationDeleteRequest",
-    *,
-    delete_token: str | None,
 ) -> None:
-    conversation_id = request.conversation_id
     try:
         await _handle_conversation_delete_fenced(session, request)
     except asyncio.CancelledError:
-        logger.info("Conversation delete task cancelled for %s", conversation_id)
+        logger.info("Conversation delete task cancelled for %s", request.conversation_id)
         raise
     except Exception as exc:
-        logger.exception("Conversation delete failed for %s", conversation_id)
-        if session.is_connected:
-            await session.emit_command_result(
-                "conversation.delete",
-                t_api("ws.delete.failed_retained", locale=session_locale(session)),
-                level="error",
-                data={
-                    "conversation_id": conversation_id,
-                    "reason": "delete_exception",
-                    "retryable": True,
-                    "error": str(exc),
-                },
-            )
-    finally:
-        manager = session.ws_manager
-        if delete_token and manager is not None:
-            manager.finish_conversation_delete(conversation_id, delete_token)
+        await _emit_conversation_delete_failure(session, request.conversation_id, exc)
 
 
-def _conversation_delete_task_done(task: asyncio.Task[Any]) -> None:
-    if task.cancelled():
-        return
-    with suppress(Exception):
-        task.result()
+async def _emit_conversation_delete_failure(
+    session: "WebSocketSession", conversation_id: str, exc: Exception, *, recovery: dict[str, Any] | None = None,
+) -> None:
+    logger.error("Conversation delete failed for %s", conversation_id, exc_info=exc)
+    await session.emit_command_result(
+        "conversation.delete",
+        t_api("ws.delete.failed_retained", locale=session_locale(session)),
+        level="error",
+        data={"conversation_id": conversation_id, "deleted": False,
+              "reason": "delete_exception", "retryable": True, "error": str(exc), **(recovery or {})},
+    )
+
+
+async def _emit_conversation_delete_not_found(session: "WebSocketSession", conversation_id: str) -> bool:
+    await session.emit_command_result(
+        "conversation.delete", f"Conversation '{conversation_id}' not found", level="error",
+        data={"conversation_id": conversation_id, "deleted": False, "error_code": CONVERSATION_NOT_FOUND_ERROR_CODE},
+    )
+    try:
+        await session.send_conversation_list()
+    except Exception:
+        logger.exception("Failed to refresh the conversation list after missing delete %s", conversation_id)
+    return True
 
 
 async def _handle_conversation_delete_fenced(session: "WebSocketSession", request: "ConversationDeleteRequest") -> bool:
@@ -1999,15 +2007,7 @@ async def _handle_conversation_delete_owned(session: "WebSocketSession", request
         session.conversation_repo.get_conversation_summary, request.conversation_id,
     )
     if target is None:
-        await emit_conversation_not_found(session, request.conversation_id)
-        from backend.ws.command_results import emit_command_error
-        await emit_command_error(
-            session,
-            "conversation.delete",
-            f"Conversation '{request.conversation_id}' not found",
-            data={"conversation_id": request.conversation_id},
-        )
-        return True
+        return await _emit_conversation_delete_not_found(session, request.conversation_id)
 
     if request.require_archived and not bool(getattr(target, "archived", False)):
         await session.emit_command_result(
@@ -2054,7 +2054,7 @@ async def _handle_conversation_delete_owned(session: "WebSocketSession", request
             "conversation.delete",
             "The agent run did not stop within the lifecycle deadline; the conversation and worktree were kept intact.",
             level="error",
-            data={"conversation_id": request.conversation_id, "reason": "run_still_active"},
+            data={"conversation_id": request.conversation_id, "deleted": False, "reason": "run_still_active"},
         )
         return True
 
@@ -2078,6 +2078,7 @@ async def _handle_conversation_delete_owned(session: "WebSocketSession", request
                     level="error",
                     data={
                         "conversation_id": request.conversation_id,
+                        "deleted": False,
                         "reason": "scheduled_run_active",
                         "retryable": True,
                     },
@@ -2096,6 +2097,7 @@ async def _handle_conversation_delete_owned(session: "WebSocketSession", request
                 level="error",
                 data={
                     "conversation_id": request.conversation_id,
+                    "deleted": False,
                     "reason": "run_active",
                     "retryable": True,
                 },
@@ -2154,19 +2156,18 @@ async def _handle_conversation_delete_after_run_fence(
     owner_sessions: list["WebSocketSession"],
     lifecycle_lock=None,
 ) -> bool:
-    from backend.services.conversation_payload_service import (
-        build_worktree_cleanup_outcome,
-        build_worktree_cleanup_force_required_outcome,
-    )
-
     # Release resources that can still hold or write into the workspace before
     # taking the recoverable worktree snapshot and removing the checkout.
     from backend.tasks.scheduler import get_global_scheduler
 
     cleanup_owner = _conversation_cleanup_owner(session, request.conversation_id)
 
-    scheduler_stopped = await await_with_deadline(
-        get_global_scheduler().destroy_for_conversation(request.conversation_id),
+    scheduler = get_global_scheduler()
+    # The scheduler's suspend fence already drained writers. Retain their
+    # definitions until the tombstone commits, even if the renderer refuses.
+    scheduler_fenced = callable(getattr(scheduler, "suspend_for_conversation", None))
+    scheduler_stopped = scheduler_fenced or await await_with_deadline(
+        scheduler.destroy_for_conversation(request.conversation_id),
         timeout=CANCELLATION_DRAIN_TIMEOUT_SECONDS,
         label=f"scheduled work for conversation {request.conversation_id}",
         owner=cleanup_owner,
@@ -2178,6 +2179,7 @@ async def _handle_conversation_delete_after_run_fence(
             level="error",
             data={
                 "conversation_id": request.conversation_id,
+                "deleted": False,
                 "reason": "scheduled_run_active",
                 "retryable": True,
             },
@@ -2199,6 +2201,7 @@ async def _handle_conversation_delete_after_run_fence(
             level="error",
             data={
                 "conversation_id": request.conversation_id,
+                "deleted": False,
                 "reason": "background_command_active",
                 "retryable": True,
             },
@@ -2225,6 +2228,7 @@ async def _handle_conversation_delete_after_run_fence(
             level="error",
             data={
                 "conversation_id": request.conversation_id,
+                "deleted": False,
                 "reason": "workspace_resource_active",
                 "retryable": True,
             },
@@ -2236,7 +2240,7 @@ async def _handle_conversation_delete_after_run_fence(
         if not (check.get("ready") or check.get("removed")):
             await session.emit_command_result(
                 "conversation.delete", check.get("error") or "Worktree cleanup was refused.",
-                level="error", data=check,
+                level="error", data={**check, "conversation_id": request.conversation_id, "deleted": False},
             )
             return True
     if request.client_resource_cleanup:
@@ -2278,6 +2282,7 @@ async def _handle_conversation_delete_after_run_fence(
                 await session.emit_command_result(
                     "conversation.delete", response.get("guidance") or "Local resources could not be closed; the conversation was kept.",
                     level="error", data={"conversation_id": request.conversation_id,
+                                         "deleted": False,
                                          "reason": response.get("reason") or "client_resource_active", "retryable": True},
                 )
                 return True
@@ -2288,6 +2293,7 @@ async def _handle_conversation_delete_after_run_fence(
             level="error",
             data={
                 "conversation_id": request.conversation_id,
+                "deleted": False,
                 "reason": "mcp_app_active",
                 "retryable": True,
             },
@@ -2307,8 +2313,27 @@ async def _handle_conversation_delete_after_run_fence(
         if pre_cleanup_workspace is not None
         else None
     )
-    cleanup_workspace_root: str | None = None
+    # From the first destructive operation through publication the worker
+    # owns the actual disk result. Shutdown can still cancel earlier preflight.
+    return await await_task_despite_cancellation(asyncio.create_task(_commit_conversation_delete(
+        session, request, target, owner_sessions, lifecycle_lock, pre_cleanup_identity,
+        scheduler if scheduler_fenced else None,
+    )))
 
+
+async def _commit_conversation_delete(
+    session: "WebSocketSession", request: "ConversationDeleteRequest", target: Any,
+    owner_sessions: list["WebSocketSession"], lifecycle_lock, pre_cleanup_identity: Path | None,
+    scheduler: "TaskScheduler | None",
+) -> bool:
+    from backend.services.conversation_payload_service import (
+        build_worktree_cleanup_outcome,
+        build_worktree_cleanup_force_required_outcome,
+    )
+
+    cleanup_owner = _conversation_cleanup_owner(session, request.conversation_id)
+    cleanup_workspace_root: str | None = None
+    cleanup: dict[str, Any] = {}
     released_workspace_sessions: list["WebSocketSession"] = []
     if request.cleanup_worktree:
         for owner_session in owner_sessions:
@@ -2331,34 +2356,102 @@ async def _handle_conversation_delete_after_run_fence(
                 "conversation.delete",
                 outcome.message,
                 level=outcome.level,
-                data=outcome.data,
+                data={**(outcome.data or {}), "conversation_id": request.conversation_id, "deleted": False},
             )
             return True
         if cleanup.get("workspace_root"):
             cleanup_workspace_root = str(cleanup["workspace_root"])
-    deleted = await to_thread_cancel_safe(
-        session.conversation_repo.delete_conversation, request.conversation_id,
-        lifecycle_lock=lifecycle_lock,
-    )
+    cleanup_errors: list[str] = []
+    try:
+        deleted = await to_thread_cancel_safe(
+            session.conversation_repo.delete_conversation, request.conversation_id,
+            lifecycle_lock=lifecycle_lock,
+        )
+    except Exception as exc:
+        # The repository can fail during index cleanup after replacing the
+        # manifest. Check under its existing lock while we own the lifecycle.
+        def deletion_committed() -> bool:
+            with session.conversation_repo.command_result_publication((request.conversation_id,)) as tombstones:
+                return request.conversation_id in tombstones
+
+        deleted = await to_thread_cancel_safe(deletion_committed)
+        if not deleted:
+            recovery: dict[str, Any] = {}
+            if cleanup.get("head") or cleanup.get("snapshot_id"):
+                rollback = await _restore_removed_conversation_worktree(session, target, cleanup)
+                recovery = {"rollback_completed": rollback["restored"], "rollback_errors": rollback["errors"],
+                            "snapshot_id": cleanup.get("snapshot_id"), "path": cleanup.get("path")}
+            if recovery.get("rollback_completed", True):
+                for owner in released_workspace_sessions:
+                    if owner.active_conversation_id == request.conversation_id:
+                        await owner.switch_workspace_for_conversation(target, announce=False)
+            await _emit_conversation_delete_failure(session, request.conversation_id, exc, recovery=recovery)
+            return True
+        logger.exception("Conversation %s committed with repository cleanup errors", request.conversation_id)
+        cleanup_errors.append("repository_cleanup")
     if not deleted:
-        await emit_conversation_not_found(session, request.conversation_id)
-        return True
-    cleanup_counts, cleanup_errors = await _purge_conversation_replay_state(
-        session,
-        request.conversation_id,
+        return await _emit_conversation_delete_not_found(session, request.conversation_id)
+
+    if scheduler is not None and not await await_with_deadline(
+        scheduler.destroy_for_conversation(request.conversation_id),
+        timeout=CANCELLATION_DRAIN_TIMEOUT_SECONDS,
+        label=f"schedule removal for conversation {request.conversation_id}", owner=cleanup_owner,
+    ):
+        cleanup_errors.append("schedule_removal")
+    try:
+        cleanup_counts, errors = await _purge_conversation_replay_state(session, request.conversation_id)
+        cleanup_errors.extend(errors)
+    except Exception:
+        logger.exception("Failed to purge replay after deleting %s", request.conversation_id)
+        cleanup_counts = {}
+        cleanup_errors.append("replay_events")
+    try:
+        await _finish_conversation_delete(session, request, target, cleanup_workspace_root, pre_cleanup_identity,
+                                          cleanup_counts, cleanup_errors)
+    except Exception:
+        logger.exception("Failed to complete runtime cleanup after deleting %s", request.conversation_id)
+        cleanup_errors.append("runtime_cleanup")
+    await session.emit_command_result(
+        "conversation.delete",
+        (
+            "Conversation deleted, but some secondary runtime records could not be removed."
+            if cleanup_errors
+            else "Conversation deleted."
+        ),
+        level="warning" if cleanup_errors else "success",
+        data={
+            "conversation_id": request.conversation_id,
+            "deleted": True,
+            "cleanup": cleanup_counts,
+            "cleanup_errors": cleanup_errors,
+        },
     )
+    return True
+
+
+async def _finish_conversation_delete(
+    session: "WebSocketSession", request: "ConversationDeleteRequest", target: Any,
+    cleanup_workspace_root: str | None, pre_cleanup_identity: Path | None,
+    cleanup_counts: dict[str, int], cleanup_errors: list[str],
+) -> None:
+    cleanup_owner = _conversation_cleanup_owner(session, request.conversation_id)
     deleted_store_id = session.conversation_repo.store_instance_id()
     for owner_session in _all_live_sessions(session):
         if owner_session is session or owner_session.conversation_repo.store_instance_id() != deleted_store_id:
             continue
         try:
             with owner_session.event_outbox.bind_client_command("", "conversation.delete"), owner_session.event_outbox.bind_connection_generation(None):
-                sent = await await_with_deadline(owner_session.send_event(AgentEvent.command_result(
+                fact = AgentEvent.command_result(
                     "conversation.delete", "Conversation deleted.", level="success",
                     data={"conversation_id": request.conversation_id, "deleted": True},
-                )), timeout=CANCELLATION_DRAIN_TIMEOUT_SECONDS,
+                ).to_ws_message()
+                delivery = asyncio.create_task(owner_session.event_outbox.send_payload(
+                    {**fact, "conversation_id": request.conversation_id}, log_context="conversation.delete",
+                    wait_for_delivery=True,
+                ))
+                sent = await await_with_deadline(delivery, timeout=CANCELLATION_DRAIN_TIMEOUT_SECONDS,
                     label=f"conversation deletion fact for session {owner_session.session_id}", owner=cleanup_owner)
-                if not sent:
+                if not sent or not delivery.result():
                     cleanup_errors.append(f"{owner_session.session_id}:deletion_fact")
         except Exception:
             logger.exception("Failed to publish committed conversation deletion to session %s", owner_session.session_id)
@@ -2385,10 +2478,13 @@ async def _handle_conversation_delete_after_run_fence(
 
     final_owner_sessions = _all_resource_sessions(session)
     for owner_session in final_owner_sessions:
-        session_counts, session_errors = await _purge_conversation_runtime_state(
-            owner_session,
-            request.conversation_id,
-        )
+        try:
+            session_counts, session_errors = await _purge_conversation_runtime_state(
+                owner_session, request.conversation_id,
+            )
+        except Exception:
+            logger.exception("Failed to purge deleted conversation in %s", owner_session.session_id)
+            session_counts, session_errors = {}, ["runtime_cleanup"]
         for key, value in session_counts.items():
             cleanup_counts[key] = cleanup_counts.get(key, 0) + int(value)
         for error in session_errors:
@@ -2411,22 +2507,6 @@ async def _handle_conversation_delete_after_run_fence(
     if session.ws_manager is not None:
         if not await session.ws_manager.unload_conversation_execution(request.conversation_id, reason="conversation_deleted"):
             cleanup_errors.append("execution_unload")
-    await session.emit_command_result(
-        "conversation.delete",
-        (
-            "Conversation deleted, but some secondary runtime records could not be removed."
-            if cleanup_errors
-            else "Conversation deleted."
-        ),
-        level="warning" if cleanup_errors else "success",
-        data={
-            "conversation_id": request.conversation_id,
-            "deleted": True,
-            "cleanup": cleanup_counts,
-            "cleanup_errors": cleanup_errors,
-        },
-    )
-    return True
 
 
 async def handle_conversation_worktree_cleanup(session: "WebSocketSession", data: dict[str, Any]) -> bool:
