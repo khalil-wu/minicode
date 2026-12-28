@@ -6,7 +6,6 @@ vi.hoisted(() => Object.defineProperty(globalThis, "matchMedia", { configurable:
   value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) }));
 vi.mock("../hooks/useWebSocket", () => ({ getWebSocket: () => ({ send: vi.fn(), reconnect: vi.fn() }) }));
 vi.mock("./SidebarLeft", () => ({ SidebarLeft: () => null }));
-vi.mock("./NavigationRail", () => ({ NavigationRail: () => null }));
 vi.mock("./BottomDock", () => ({ BottomDock: () => null }));
 vi.mock("../chat/MessageList", () => ({ MessageList: () => <div>Retained transcript</div> }));
 vi.mock("../composer/Composer", () => ({ Composer: () => {

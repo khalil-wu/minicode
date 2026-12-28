@@ -79,7 +79,6 @@ html[data-pointer-cursors] :is(body, #root) :where(button, a[href], [role="butto
   .md-web-link,
   .md-text-link,
   .mc-header-thread-title,
-  .mc-navigation-rail button,
   .subagents-row,
   .subagents-back,
   .subagents-show-more,
@@ -307,7 +306,7 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
 }
 
 .mc-sidebar-footer {
-  padding: 8px 2px 10px !important;
+  padding: 6px 8px 8px !important;
 }
 
 :is(.mc-sidebar-left, .mc-pinned-drag-overlay, .mc-sidebar-sort-overlay) :where(
@@ -1087,14 +1086,14 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   background: transparent !important;
   position: fixed;
   z-index: var(--z-modal);
-  inset: var(--height-toolbar-sm) var(--shell-page-inset-end) var(--shell-page-inset-bottom) var(--desktop-rail-width);
+  inset: var(--height-toolbar-sm) var(--shell-page-inset-end) var(--shell-page-inset-bottom) 0;
   border: 0;
   border-radius: var(--shell-page-radius);
   box-shadow: var(--shell-page-shadow);
 }
 
 html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-workspace.settings-center {
-  inset: 0 0 0 var(--desktop-rail-width);
+  inset: 0;
   border-radius: 0;
   box-shadow: none;
 }

@@ -16,7 +16,7 @@
   display: flex;
   align-items: center;
   padding-inline: var(--padding-panel);
-  padding-left: max(var(--padding-panel), var(--spacing-token-safe-header-left) - var(--desktop-rail-width));
+  padding-left: max(var(--padding-panel), var(--spacing-token-safe-header-left));
 }
 
 .models-accounts-toolbar > .models-accounts-back {

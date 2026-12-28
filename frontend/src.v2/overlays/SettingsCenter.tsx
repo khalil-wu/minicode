@@ -184,17 +184,17 @@ function keepSettingsTabVisible(button: HTMLButtonElement) {
   return stop;
 }
 
-export const SettingsCenter = memo(function SettingsCenter(props: { withGlobalRail?: boolean }) {
+export const SettingsCenter = memo(function SettingsCenter() {
   const settingsOpen = useAppStore(state => state.settingsOpen);
-  return <AppearanceWindowCapabilitiesProvider active={settingsOpen}><SettingsCenterContent {...props} /></AppearanceWindowCapabilitiesProvider>;
+  return <AppearanceWindowCapabilitiesProvider active={settingsOpen}><SettingsCenterContent /></AppearanceWindowCapabilitiesProvider>;
 });
 
-const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRail = false }: { withGlobalRail?: boolean }) {
+const SettingsCenterContent = memo(function SettingsCenterContent() {
   const language = useI18n();
   const { t: tr, locale, formatMessage } = language;
   const supportsTranslucency = useAppearanceTranslucency();
   const settingsOpen = useAppStore((s) => s.settingsOpen);
-  const { sidebarRef, contentTotalWidth: sidebarTotalWidth, resizeHandleProps } = useLeftSidebarResize({ withGlobalRail, collapsible: false });
+  const { sidebarRef, contentTotalWidth: sidebarTotalWidth, resizeHandleProps } = useLeftSidebarResize({ collapsible: false });
   const toggleSettings = useAppStore((s) => s.toggleSettings);
   const pageRef = useRef<HTMLDivElement>(null);
   const rawActiveTab = useAppStore((s) => s.settingsTab);
@@ -992,8 +992,8 @@ const SettingsCenterContent = memo(function SettingsCenterContent({ withGlobalRa
     <main
       ref={pageRef}
       className="settings-workspace settings-center"
-      data-settings-layout={withGlobalRail ? "slate" : "classic"}
-      style={{ "--settings-sidebar-width": withGlobalRail ? `calc(${sidebarTotalWidth}px - var(--desktop-rail-width))` : `${sidebarTotalWidth}px` } as import("react").CSSProperties}
+      data-settings-layout="classic"
+      style={{ "--settings-sidebar-width": `${sidebarTotalWidth}px` } as import("react").CSSProperties}
       hidden={!settingsOpen}
       aria-label={tr("设置")}
       tabIndex={-1}

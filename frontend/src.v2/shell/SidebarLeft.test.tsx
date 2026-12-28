@@ -31,8 +31,8 @@ import { useAppStore, waitEditorDraftRecovery } from "../stores";
 import { sendClientCommand, sendClientCommandAwaitResult, sendConversationDeleteCommand } from "../protocol/ws-outbox";
 import { openWorkspaceFolder } from "../workspace/openWorkspaceFolder";
 import type { ChatMessage } from "../stores/types";
-import { LEFT_SIDEBAR_MIN_WIDTH, LEFT_SIDEBAR_RAIL_MIN_WIDTH, LEFT_SIDEBAR_DEFAULT_WIDTH } from "../stores/shared-helpers";
-import { closeAutomations, getAutomationsPageState } from "../lib/automations-navigation";
+import { LEFT_SIDEBAR_MIN_WIDTH, LEFT_SIDEBAR_DEFAULT_WIDTH } from "../stores/shared-helpers";
+import { closeAutomations, getAutomationsPageState, setAutomationsUnreadCount } from "../lib/automations-navigation";
 import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
 
 function SidebarShellHeader() {
@@ -160,7 +160,7 @@ describe("SidebarLeft session status", () => {
     vi.stubGlobal("fetch", fetchPlugins);
     useAppStore.setState({ skillsMarketplaceOpen: true, skillsMarketplaceTab: "plugins", resolvedTheme: "light", draft: "keep plugin draft" });
     try {
-      render(<SidebarLeft withGlobalRail onNavigate={navigate} />);
+      render(<SidebarLeft onNavigate={navigate} />);
       const local = await screen.findByRole("button", { name: "Local Brand", exact: true });
       const light = local.querySelector("img")!;
       const asset = new URL(light.src);
@@ -222,13 +222,12 @@ describe("SidebarLeft session status", () => {
     expect(useAppStore.getState().draft).toBe("Keep my draft");
   });
 
-  it("keeps the rail inside the initial sidebar width and shows the filter artwork for its activity toggle", () => {
+  it("uses the unified sidebar width and shows the filter artwork for its activity toggle", () => {
     useAppStore.setState({ leftSidebarWidth: 275, conversationId: "open", conversations: [
       { id: "other", title: "Unread chat", updatedAt: new Date().toISOString(), hasUnreadTurn: true },
     ] });
-    const { container } = render(<SidebarLeft withGlobalRail />);
-    expect(container.querySelector<HTMLElement>(".mc-sidebar-left")!.style.width)
-      .toBe("calc(275px - var(--desktop-rail-width))");
+    const { container } = render(<SidebarLeft />);
+    expect(container.querySelector<HTMLElement>(".mc-sidebar-left")!.style.width).toBe("275px");
     const filter = screen.getByRole("button", { name: "查看活动，有聊天需要关注" });
     expect(filter.querySelector('[data-source-icon="filter-badge-light-16"]')).toBeTruthy();
     fireEvent.click(filter);
@@ -248,10 +247,10 @@ describe("SidebarLeft session status", () => {
     render(<SidebarLeft />);
 
     const toggle = screen.getByRole("button", { name: "查看活动，有聊天需要关注" });
-    expect(toggle.querySelector('[data-source-icon="bell-badge-light-16"]')).toBeTruthy();
+    expect(toggle.querySelector('[data-source-icon="filter-badge-light-16"]')).toBeTruthy();
     fireEvent.click(toggle);
     expect(screen.getByRole("button", { name: "关闭活动视图" }).getAttribute("aria-pressed")).toBe("true");
-    expect(screen.getByRole("button", { name: "关闭活动视图" }).querySelector('[data-source-icon="bell-light-16"]')).toBeTruthy();
+    expect(screen.getByRole("button", { name: "关闭活动视图" }).querySelector('[data-source-icon="filter-light-16"]')).toBeTruthy();
     localStorage.removeItem("minicode.sidebar.activityView");
   });
 
@@ -263,7 +262,7 @@ describe("SidebarLeft session status", () => {
       { id: "other", title: "Unread", updatedAt: new Date().toISOString(), hasUnreadTurn: true },
     ] });
     try {
-      render(<SidebarLeft withGlobalRail />);
+      render(<SidebarLeft />);
       const bell = screen.getByRole("button", { name: "查看活动，有聊天需要关注" });
       expect(bell.hasAttribute("title")).toBe(false);
       fireEvent.pointerMove(bell, { pointerType: "mouse" });
@@ -357,12 +356,12 @@ describe("SidebarLeft session status", () => {
     expect(useAppStore.getState().leftSidebarExpandedWidth).toBe(348);
   });
 
-  it("keeps pointer sizes and persistence in total panel units with an external rail", () => {
+  it("keeps pointer sizes and persistence in total panel units without an external rail", () => {
     useAppStore.getState().setLeftSidebarWidth(340);
-    const { container } = render(<SidebarLeft withGlobalRail />);
+    const { container } = render(<SidebarLeft />);
     const aside = container.querySelector<HTMLElement>(".mc-sidebar-left")!;
     const handle = screen.getByRole("separator");
-    expect(aside.style.width).toBe("calc(340px - var(--desktop-rail-width))");
+    expect(aside.style.width).toBe("340px");
     sidebarPointer(handle, "pointerdown", 340);
     sidebarPointer(window, "pointermove", 350);
     sidebarPointer(window, "pointerup", 350);
@@ -371,9 +370,9 @@ describe("SidebarLeft session status", () => {
     sidebarPointer(handle, "pointerdown", 350);
     sidebarPointer(window, "pointermove", 180);
     sidebarPointer(window, "pointerup", 180);
-    expect(useAppStore.getState().leftSidebarWidth).toBe(LEFT_SIDEBAR_RAIL_MIN_WIDTH);
-    expect(aside.style.width).toBe("calc(240px - var(--desktop-rail-width))");
-    sidebarPointer(handle, "pointerdown", 240);
+    expect(useAppStore.getState().leftSidebarWidth).toBe(LEFT_SIDEBAR_MIN_WIDTH);
+    expect(aside.style.width).toBe(`${LEFT_SIDEBAR_MIN_WIDTH}px`);
+    sidebarPointer(handle, "pointerdown", LEFT_SIDEBAR_MIN_WIDTH);
     sidebarPointer(window, "pointermove", 700);
     sidebarPointer(window, "pointerup", 700);
     expect(useAppStore.getState().leftSidebarWidth).toBe(520);
@@ -385,7 +384,7 @@ describe("SidebarLeft session status", () => {
 
   it.each(["pointercancel", "lostpointercapture"])("isolates a drag pointer and saves the last moved width on %s", endType => {
     useAppStore.getState().setLeftSidebarWidth(290);
-    const { container } = render(<SidebarLeft withGlobalRail />);
+    const { container } = render(<SidebarLeft />);
     const handle = screen.getByRole("separator");
     handle.setPointerCapture = vi.fn();
     handle.hasPointerCapture = vi.fn(() => true);
@@ -399,7 +398,7 @@ describe("SidebarLeft session status", () => {
     expect(useAppStore.getState().leftSidebarWidth).toBe(290);
     expect(handle.setPointerCapture).toHaveBeenCalledTimes(1);
     sidebarPointer(window, "pointermove", 330, 11);
-    expect(container.querySelector<HTMLElement>(".mc-sidebar-left")!.style.width).toBe("calc(330px - var(--desktop-rail-width))");
+    expect(container.querySelector<HTMLElement>(".mc-sidebar-left")!.style.width).toBe("330px");
     expect(localStorage.getItem("minicode.layout.left-width")).toBe("290");
     sidebarPointer(handle, endType, 999, 12);
     expect(document.body.classList.contains("layout-dragging")).toBe(true);
@@ -417,7 +416,7 @@ describe("SidebarLeft session status", () => {
   it("ends a stationary pointer gesture without a persistence rewrite", () => {
     useAppStore.getState().setLeftSidebarWidth(290);
     const write = vi.spyOn(Storage.prototype, "setItem");
-    const view = render(<SidebarLeft withGlobalRail />);
+    const view = render(<SidebarLeft />);
     const handle = screen.getByRole("separator");
     sidebarPointer(handle, "pointerdown", 290, 7);
     write.mockClear();
@@ -431,7 +430,7 @@ describe("SidebarLeft session status", () => {
 
   it("cleans up an unmounted drag without inventing a persistence receipt", () => {
     useAppStore.getState().setLeftSidebarWidth(290);
-    const view = render(<SidebarLeft withGlobalRail />);
+    const view = render(<SidebarLeft />);
     const handle = screen.getByRole("separator");
     handle.setPointerCapture = vi.fn();
     handle.hasPointerCapture = vi.fn(() => true);
@@ -449,10 +448,10 @@ describe("SidebarLeft session status", () => {
     expect(document.body.classList.contains("layout-dragging")).toBe(false);
   });
 
-  it("starts a global-rail drag from the total, then collapses and restores without losing its draft", async () => {
+  it("starts a sidebar drag from the total, then collapses and restores without losing its draft", async () => {
     useAppStore.getState().setLeftSidebarWidth(340);
-    useAppStore.setState({ draft: "global rail resize draft" });
-    const { container } = render(<SidebarLeft withGlobalRail />);
+    useAppStore.setState({ draft: "unified sidebar resize draft" });
+    const { container } = render(<SidebarLeft />);
     const aside = container.querySelector<HTMLElement>(".mc-sidebar-left")!;
     const inner = container.querySelector<HTMLElement>(".mc-sidebar-left-inner")!;
     const handle = screen.getByRole("separator");
@@ -460,28 +459,28 @@ describe("SidebarLeft session status", () => {
     fireEvent(handle, new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 340 }));
     fireEvent(handle, new MouseEvent("pointermove", { bubbles: true, clientX: 380 }));
     await waitFor(() => expect(useAppStore.getState().leftSidebarWidth).toBe(380));
-    expect(aside.style.width).toBe("calc(380px - var(--desktop-rail-width))");
+    expect(aside.style.width).toBe("380px");
     expect(localStorage.getItem("minicode.layout.left-width")).toBe("340");
     fireEvent(handle, new MouseEvent("pointerup", { bubbles: true, clientX: 380 }));
     expect(localStorage.getItem("minicode.layout.left-expanded-width")).toBe("380");
     fireEvent(handle, new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 380 }));
     fireEvent(handle, new MouseEvent("pointermove", { bubbles: true, clientX: 120 }));
-    await waitFor(() => expect(useAppStore.getState().leftSidebarWidth).toBe(240));
+    await waitFor(() => expect(useAppStore.getState().leftSidebarWidth).toBe(LEFT_SIDEBAR_MIN_WIDTH));
     fireEvent(handle, new MouseEvent("pointermove", { bubbles: true, clientX: 119 }));
     await waitFor(() => expect(useAppStore.getState().leftSidebarWidth).toBe(0));
     fireEvent(handle, new MouseEvent("pointerup", { bubbles: true, clientX: 119 }));
     expect(aside.style.width).toBe("0px");
     expect(inner.isConnected).toBe(true);
-    expect(inner.style.width).toBe("calc(380px - var(--desktop-rail-width))");
+    expect(inner.style.width).toBe("380px");
     act(() => useAppStore.getState().setLeftSidebarWidth(useAppStore.getState().leftSidebarExpandedWidth));
-    expect(aside.style.width).toBe("calc(380px - var(--desktop-rail-width))");
-    expect(useAppStore.getState().draft).toBe("global rail resize draft");
+    expect(aside.style.width).toBe("380px");
+    expect(useAppStore.getState().draft).toBe("unified sidebar resize draft");
     expect(document.body.classList.contains("layout-dragging")).toBe(false);
   });
 
-  it("keeps an embedded drawer at full width without subtracting the external rail twice", () => {
+  it("keeps an embedded drawer at full width", () => {
     useAppStore.getState().setLeftSidebarWidth(340);
-    const { container } = render(<SidebarLeft embedded withGlobalRail />);
+    const { container } = render(<SidebarLeft embedded />);
     expect(container.querySelector<HTMLElement>(".mc-sidebar-left")!.style.width).toBe("100%");
     expect(container.querySelector<HTMLElement>(".mc-sidebar-left-inner")!.style.width).toBe("100%");
     expect(screen.queryByRole("separator")).toBeNull();
@@ -549,12 +548,12 @@ describe("SidebarLeft session status", () => {
       disconnect() {}
     });
     useAppStore.getState().setLeftSidebarWidth(520);
-    const { container } = render(<div className="mc-desktop-body"><nav className="mc-navigation-rail" /><div className="mc-desktop-workspace"><SidebarLeft withGlobalRail /></div></div>);
-    const body = container.querySelector(".mc-desktop-body")!;
-    expect(observe).toHaveBeenCalledWith(body);
-    act(() => measured([{ target: body, contentRect: { width: 600 } } as ResizeObserverEntry], {} as ResizeObserver));
+    const { container } = render(<div className="mc-desktop-body"><div className="mc-desktop-workspace"><SidebarLeft /></div></div>);
+    const workspace = container.querySelector(".mc-desktop-workspace")!;
+    expect(observe).toHaveBeenCalledWith(workspace);
+    act(() => measured([{ target: workspace, contentRect: { width: 600 } } as ResizeObserverEntry], {} as ResizeObserver));
     expect(screen.getByRole("separator").hasAttribute("aria-valuenow")).toBe(false);
-    expect(container.querySelector<HTMLElement>(".mc-sidebar-left")!.style.width).toBe("calc(280px - var(--desktop-rail-width))");
+    expect(container.querySelector<HTMLElement>(".mc-sidebar-left")!.style.width).toBe("280px");
     expect(localStorage.getItem("minicode.layout.left-width")).toBe("520");
     expect(useAppStore.getState().leftSidebarExpandedWidth).toBe(520);
     vi.unstubAllGlobals();
@@ -1041,14 +1040,16 @@ describe("SidebarLeft session status", () => {
     expect(useAppStore.getState().themeMode).toBe("dark");
   });
 
-  it("keeps task, scheduled, plugin and profile navigation in the real sidebar", () => {
+  it("keeps task, scheduled, plugin, project and profile navigation in the real sidebar", () => {
     render(<SidebarLeft />);
-    expect(within(screen.getByRole("navigation", { name: "工作区导航" })).getByRole("button", { name: "新聊天" })).toBeTruthy();
+    const nav = screen.getByRole("navigation", { name: "工作区导航" });
+    expect(within(nav).getByRole("button", { name: "新聊天" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "搜索", exact: true })).toBeTruthy();
     expect(screen.getByText("Restored pending prompt")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "打开个人资料菜单" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "插件", exact: true })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "已安排", exact: true })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "打开个人资料菜单" }).closest(".mc-sidebar-footer")).toBeTruthy();
+    expect(within(nav).getByRole("button", { name: "插件", exact: true })).toBeTruthy();
+    expect(within(nav).getByRole("button", { name: "定时任务", exact: true })).toBeTruthy();
+    expect(within(nav).getByRole("button", { name: "项目", exact: true })).toBeTruthy();
   });
 
   it("keeps narrow stored widths as a full session sidebar", () => {
@@ -1078,12 +1079,12 @@ describe("SidebarLeft session status", () => {
   });
 
   it.each([
-    ["已安排", "automations"], ["插件", "plugins"],
+    ["定时任务", "automations"], ["插件", "plugins"], ["项目", "projects"],
   ] as const)("opens the explicit %s destination in its own navigation root", (label, root) => {
     const onNavigate = vi.fn();
     useAppStore.setState({ draft: "Keep destination draft" });
     render(<SidebarLeft onNavigate={onNavigate} />);
-    fireEvent.click(screen.getByRole("button", { name: label, exact: true }));
+    fireEvent.click(within(screen.getByRole("navigation", { name: "工作区导航" })).getByRole("button", { name: label, exact: true }));
     expect(useAppStore.getState()).toMatchObject({ pageNavigation: { activeRoot: root }, draft: "Keep destination draft" });
     expect(onNavigate).toHaveBeenCalledOnce();
     closeAutomations();
@@ -1094,12 +1095,12 @@ describe("SidebarLeft session status", () => {
     useAppStore.setState({ settingsOpen: false, settingsTab: "general" });
     render(<SidebarLeft />);
 
-    fireEvent.click(screen.getByRole("button", { name: "已安排" }));
+    fireEvent.click(screen.getByRole("button", { name: "定时任务" }));
     expect(getAutomationsPageState().open).toBe(true);
     expect(useAppStore.getState()).toMatchObject({ settingsOpen: false, settingsTab: "general" });
 
     useAppStore.getState().setSettingsTab("general");
-    fireEvent.click(screen.getByRole("button", { name: "已安排" }));
+    fireEvent.click(screen.getByRole("button", { name: "定时任务" }));
     expect(getAutomationsPageState().open).toBe(true);
     expect(useAppStore.getState()).toMatchObject({ settingsOpen: false, settingsTab: "general" });
     closeAutomations();
@@ -1237,7 +1238,7 @@ describe("SidebarLeft session status", () => {
     render(<SidebarLeft />);
     const newChat = within(screen.getByRole("navigation", { name: "工作区导航" })).getByRole("button", { name: "新聊天", exact: true });
     fireEvent.click(newChat);
-    expect(newChat.hasAttribute("aria-current")).toBe(false);
+    expect(newChat.getAttribute("aria-current")).toBe("page");
     const state = useAppStore.getState();
     expect(state.conversationDrafts[state.activeConversationDraftId!]).toMatchObject({ bindWorkspace: true, workspaceRoot: "C:/project-source" });
   });
@@ -1245,7 +1246,7 @@ describe("SidebarLeft session status", () => {
   it("tracks the ordinary empty home separately from a section draft or pending thread", () => {
     useAppStore.setState({ conversationId: null, activeConversationDraftId: null, conversationDrafts: {},
       homeConversationDraftIds: {}, workspaceComposerDrafts: {}, workingDirectory: "" });
-    render(<SidebarLeft withGlobalRail />);
+    render(<SidebarLeft />);
     const newChat = within(screen.getByRole("navigation", { name: "工作区导航" })).getByRole("button", { name: "新聊天", exact: true });
     expect(newChat.getAttribute("aria-current")).toBe("page");
     expect(newChat.querySelector("svg")?.getAttribute("viewBox")).toBe("0 0 20 20");
@@ -1614,5 +1615,50 @@ describe("SidebarLeft session status", () => {
     const triggerEn = screen.getByRole("button", { name: "Search installed plugins" });
     fireEvent.click(triggerEn);
     expect(screen.getByRole("textbox", { name: "Search installed plugins" }).getAttribute("placeholder")).toBe("Search installed plugins");
+  });
+
+  it("shows automations unread dot and clears it via the Mark all as read context menu", async () => {
+    setAutomationsUnreadCount(2);
+    render(<SidebarLeft />);
+    const automationsBtn = screen.getByRole("button", { name: "定时任务" });
+    expect(automationsBtn.getAttribute("data-unread")).toBe("true");
+    expect(automationsBtn.querySelector(".mc-sidebar-unread-dot")).toBeTruthy();
+    fireEvent.contextMenu(automationsBtn);
+    const menu = await screen.findByRole("menu", { name: "定时任务" });
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "全部标为已读" }));
+    await waitFor(() => {
+      expect(automationsBtn.querySelector(".mc-sidebar-unread-dot")).toBeNull();
+      expect(automationsBtn.hasAttribute("data-unread")).toBe(false);
+    });
+    setAutomationsUnreadCount(0);
+  });
+
+  it("renders pinned MCP apps in the unified sidebar and unpins via context menu", async () => {
+    useAppStore.setState({
+      workbenchPreferences: {
+        ...useAppStore.getState().workbenchPreferences,
+        pinnedMcpApps: [{ server: "weather", toolName: "forecast", label: "Forecast" }],
+      },
+    });
+    render(<SidebarLeft />);
+    const pinnedBtn = screen.getByTestId("sidebar-pinned-mcp-weather-forecast");
+    expect(pinnedBtn).toBeTruthy();
+    expect(pinnedBtn.textContent).toContain("Forecast");
+    fireEvent.contextMenu(pinnedBtn);
+    const menu = await screen.findByRole("menu", { name: "Forecast" });
+    expect(within(menu).getByRole("menuitem", { name: "扩展设置" })).toBeTruthy();
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "取消置顶" }));
+    await waitFor(() => {
+      expect(screen.queryByTestId("sidebar-pinned-mcp-weather-forecast")).toBeNull();
+    });
+  });
+
+  it("shows Back to app and keeps the profile footer visible in CatalogSidebar", () => {
+    useAppStore.setState({ skillsMarketplaceOpen: true, skillsMarketplaceTab: "plugins", draft: "Keep catalog draft" });
+    render(<SidebarLeft />);
+    expect(screen.getByRole("button", { name: "打开个人资料菜单" }).closest(".mc-sidebar-footer")).toBeTruthy();
+    const backBtn = within(screen.getByRole("navigation", { name: "自定义导航" })).getByRole("button", { name: "返回应用" });
+    fireEvent.click(backBtn);
+    expect(useAppStore.getState()).toMatchObject({ skillsMarketplaceOpen: false, draft: "Keep catalog draft" });
   });
 });

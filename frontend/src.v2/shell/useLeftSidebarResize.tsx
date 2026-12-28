@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { MouseEvent, PointerEvent } from "react";
 import { useAppStore } from "../stores";
-import { LEFT_SIDEBAR_DEFAULT_WIDTH, LEFT_SIDEBAR_MIN_WIDTH, LEFT_SIDEBAR_RAIL_MIN_WIDTH, LEFT_SIDEBAR_MAX_WIDTH, visibleLeftSidebarWidth } from "../stores/shared-helpers";
+import { LEFT_SIDEBAR_DEFAULT_WIDTH, LEFT_SIDEBAR_MIN_WIDTH, LEFT_SIDEBAR_MAX_WIDTH, visibleLeftSidebarWidth } from "../stores/shared-helpers";
 
 type SidebarDrag = {
   pointerId: number;
@@ -38,9 +38,8 @@ export function effectiveLeftSidebarWidth(
   );
 }
 
-export function useLeftSidebarResize({ embedded = false, withGlobalRail = false, collapsible = true }: {
+export function useLeftSidebarResize({ embedded = false, collapsible = true }: {
   embedded?: boolean;
-  withGlobalRail?: boolean;
   collapsible?: boolean;
 } = {}) {
   const leftSidebarWidth = useAppStore(state => state.leftSidebarWidth);
@@ -52,7 +51,7 @@ export function useLeftSidebarResize({ embedded = false, withGlobalRail = false,
   const resizeRef = useRef<SidebarDrag | null>(null);
   const [shellWidth, setShellWidth] = useState(window.innerWidth);
   const [isResizing, setIsResizing] = useState(false);
-  const minimumWidth = withGlobalRail && !embedded ? LEFT_SIDEBAR_RAIL_MIN_WIDTH : LEFT_SIDEBAR_MIN_WIDTH;
+  const minimumWidth = LEFT_SIDEBAR_MIN_WIDTH;
   const isOpen = embedded || !collapsible || leftSidebarWidth > 0;
   const dualSidebarMaxWidth = leftSidebarDualMaxWidth(shellWidth, rightPanelOpen, rightPanelExpanded, embedded);
   const totalWidth = effectiveLeftSidebarWidth(leftSidebarWidth, shellWidth, minimumWidth, {
@@ -72,12 +71,12 @@ export function useLeftSidebarResize({ embedded = false, withGlobalRail = false,
   }, []);
   useLayoutEffect(() => {
     if (embedded) return;
-    const workspace = sidebarRef.current!.closest(withGlobalRail ? ".mc-desktop-body" : ".mc-desktop-workspace");
+    const workspace = sidebarRef.current!.closest(".mc-desktop-workspace");
     if (!workspace) return;
     const observer = new ResizeObserver(([entry]) => setShellWidth(entry.contentRect.width));
     observer.observe(workspace);
     return () => observer.disconnect();
-  }, [embedded, withGlobalRail]);
+  }, [embedded]);
 
   useEffect(() => {
     if (!isResizing) return;

@@ -276,7 +276,7 @@ const AppContent = () => {
       <div hidden={!settingsOpen} style={{ display: settingsOpen ? "contents" : "none" }}>
         <ChunkErrorBoundary resetKey={settingsOpen}>
           <Suspense fallback={<RouteLoading settings />}>
-            {(settingsVisited || settingsOpen) && <SettingsCenter withGlobalRail />}
+            {(settingsVisited || settingsOpen) && <SettingsCenter />}
           </Suspense>
         </ChunkErrorBoundary>
       </div>

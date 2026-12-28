@@ -1,9 +1,9 @@
 import { useI18n } from "../i18n";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { MouseEvent, ReactNode } from "react";
 import { AppearanceDisclosureDown } from "../lib/appearance-disclosure-source-icons";
-import { ActivityFilter, ActivityFilterBadge, BellBadge } from "../lib/codex-source-icons";
-import { Bell, CalendarCheck, Plugin, Search, X } from "../lib/icons";
+import { ActivityFilter, ActivityFilterBadge, CalendarCheck, CalendarCheckFill, Folder, Plugin, PluginFill } from "../lib/codex-source-icons";
+import { Check, Layers, Pin, Search, Settings, X } from "../lib/icons";
 import { CustomizePluginsIcon, CustomizeSkillsIcon } from "../lib/customize-source-icons";
 import { useAppStore } from "../stores";
 import { readLS, writeLS } from "../stores/shared-helpers";
@@ -12,14 +12,20 @@ import { LeftSidebarResizeHandle, useLeftSidebarResize } from "./useLeftSidebarR
 import { ConfirmDialog, type ConfirmDialogState } from "./sidebarComponents";
 import { ConversationsTab } from "./ConversationsTab";
 import { SourceNavigationButton } from "../components/SourceNavigationButton";
+import { ContextMenu } from "../components/ContextMenu";
 import { SidebarModeMenu, useSidebarModeMenu } from "./SidebarModeMenu";
-import { closeAutomations } from "../lib/automations-navigation";
+import { closeAutomations, markAllAutomationsRead, useAutomationsPageState, useAutomationsReadAt, useAutomationsUnreadCount } from "../lib/automations-navigation";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { useComposerPlugins } from "../composer/useComposerPlugins";
 import { BrandIcon } from "../components/BrandIcon";
 import { pluginAssetResourceUrlWithToken } from "../protocol/api";
 import { currentNewConversationOptions } from "../lib/new-conversation";
 import { visitNavigationRoot } from "../lib/page-navigation";
+import { openSettings, publishSettingsDeepLink } from "../lib/settings-navigation";
+import { useStandaloneRouteStore } from "../lib/standalone-routes";
+import { desktop, type DesktopPetState } from "../desktop/runtime";
+import { pushToast } from "../overlays/ToastContainer";
+import { SettingsSourceIcon } from "../overlays/SettingsSourceIcon";
 import { SidebarMarqueeText } from "./SidebarMarqueeText";
 import { SidebarNewChatIcon } from "./SidebarNewChatIcon";
 import { HeaderShortcutTip } from "./HeaderShortcutTip";
@@ -59,32 +65,60 @@ export function selectWorkbenchAppMode(mode: "cowork" | "code"): void {
 
 export const SidebarLeft = ({
   embedded = false,
-  withGlobalRail = false,
   onNavigate,
 }: {
   embedded?: boolean;
-  withGlobalRail?: boolean;
   onNavigate?: () => void;
 }) => {
-  const { t: tr, formatMessage } = useI18n();
+  const { t: tr, locale, formatMessage } = useI18n();
+  const isEn = locale === "en-US";
   const appMode = useAppStore((s) => s.appMode);
   const conversationId = useAppStore((s) => s.conversationId);
   const workingDirectory = useAppStore((s) => s.workingDirectory);
-  const newChatActive = useAppStore(state => !state.conversationId && !state.pendingConversationSwitchId
-    && (withGlobalRail || !state.workingDirectory) && !state.skillsMarketplaceOpen
-    && (!state.activeConversationDraftId || state.conversationDrafts[state.activeConversationDraftId]?.sidebarSectionId == null));
+  const skillsMarketplaceOpen = useAppStore((s) => s.skillsMarketplaceOpen);
+  const projectsOpen = useAppStore((s) => s.projectsOpen);
+  const { open: automationsOpen } = useAutomationsPageState();
+  const explicitAutomationUnread = useAutomationsUnreadCount();
+  const automationsReadAt = useAutomationsReadAt();
+  const latestScheduledTaskRunMs = useAppStore((state) =>
+    state.scheduledTasks.reduce((latest, task) => {
+      const lastRunMs = task.last_run_at ? Date.parse(task.last_run_at) : 0;
+      return Number.isFinite(lastRunMs) && lastRunMs > latest ? lastRunMs : latest;
+    }, 0),
+  );
+  const hasScheduledTaskUnread = latestScheduledTaskRunMs > automationsReadAt;
+  const hasUnreadAutomations = explicitAutomationUnread > 0 || hasScheduledTaskUnread;
+  const pinnedMcpApps = useAppStore((state) => state.workbenchPreferences.pinnedMcpApps);
+  const setWorkbenchPreferences = useAppStore((state) => state.setWorkbenchPreferences);
+  const activeStandaloneRoute = useStandaloneRouteStore((state) => state.activeRoute);
+  const newChatActive = useAppStore((state) =>
+    !state.conversationId && !state.pendingConversationSwitchId
+    && !state.skillsMarketplaceOpen && !state.projectsOpen && !automationsOpen
+    && (!state.activeConversationDraftId || state.conversationDrafts[state.activeConversationDraftId]?.sidebarSectionId == null),
+  );
   const startConversationDraft = useAppStore((s) => s.startConversationDraft);
   const toggleCommandPalette = useAppStore((s) => s.toggleCommandPalette);
-  const skillsMarketplaceOpen = useAppStore((s) => s.skillsMarketplaceOpen);
   const toggleSettings = useAppStore((s) => s.toggleSettings);
   const runtimeCapabilities = useAppStore((s) => s.runtimeCapabilities);
   const globalSearchEnabled = capabilityFeatureEnabled(runtimeCapabilities, "global_search", true);
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState>(null);
   const [profileMenu, setProfileMenu] = useState<{ x: number; y: number } | null>(null);
+  const [automationsMenu, setAutomationsMenu] = useState<{ x: number; y: number } | null>(null);
+  const [pinnedAppMenu, setPinnedAppMenu] = useState<{ x: number; y: number; server: string; toolName: string } | null>(null);
   const [catalogQuery, setCatalogQuery] = useState<string | null>(null);
   const catalogSearchTrigger = useRef<HTMLButtonElement>(null);
   const catalogSearchInput = useRef<HTMLInputElement>(null);
   const profileTrigger = useRef<HTMLButtonElement>(null);
+  const pets = desktop()?.pets;
+  const [petState, setPetState] = useState<DesktopPetState>();
+  useEffect(() => {
+    if (!pets) return;
+    let current = true;
+    let receivedState = false;
+    const unsubscribe = pets.onStateChanged(state => { receivedState = true; if (current) setPetState(state); });
+    void pets.getState().then(state => { if (current && !receivedState) setPetState(state); }).catch(error => { if (current) pushToast(String(error), "error"); });
+    return () => { current = false; unsubscribe(); };
+  }, [pets]);
   const { menu: modeMenu, triggerProps: modeTriggerProps, close: closeModeMenu } = useSidebarModeMenu();
   const [activityView, setActivityView] = useState(() => readLS(ACTIVITY_VIEW_KEY) === "true");
   const toggleActivityView = useCallback(() => setActivityView(active => { writeLS(ACTIVITY_VIEW_KEY, String(!active)); return !active; }), []);
@@ -102,11 +136,15 @@ export const SidebarLeft = ({
   const activityHint = activityView ? tr("关闭活动视图") : tr("查看活动");
   const activityLabel = !activityView && needsAttention ? tr("查看活动，有聊天需要关注") : activityHint;
   const modeTrigger = useRef<HTMLButtonElement>(null);
-  const { sidebarRef, isOpen, contentTotalWidth, resizeHandleProps } = useLeftSidebarResize({ embedded, withGlobalRail });
+  const { sidebarRef, isOpen, contentTotalWidth, resizeHandleProps } = useLeftSidebarResize({ embedded });
   useEffect(() => {
     if (!isOpen || skillsMarketplaceOpen) closeModeMenu();
-    if (!isOpen || withGlobalRail) setProfileMenu(null);
-  }, [closeModeMenu, isOpen, skillsMarketplaceOpen, withGlobalRail]);
+    if (!isOpen) {
+      setProfileMenu(null);
+      setAutomationsMenu(null);
+      setPinnedAppMenu(null);
+    }
+  }, [closeModeMenu, isOpen, skillsMarketplaceOpen]);
   useEffect(() => { if (!skillsMarketplaceOpen) setCatalogQuery(null); }, [skillsMarketplaceOpen]);
   useEffect(() => { sidebarRef.current!.inert = !isOpen; }, [isOpen]);
 
@@ -131,10 +169,10 @@ export const SidebarLeft = ({
 
   const openAutomationsPanel = () => navigate(() => visitNavigationRoot("automations"));
 
-  const navigationWidth = withGlobalRail ? `calc(${contentTotalWidth}px - var(--desktop-rail-width))` : `${contentTotalWidth}px`;
-  const ActivityIcon = withGlobalRail
-    ? !activityView && needsAttention ? ActivityFilterBadge : ActivityFilter
-    : !activityView && needsAttention ? BellBadge : Bell;
+  const navigationWidth = `${contentTotalWidth}px`;
+  const ActivityIcon = !activityView && needsAttention ? ActivityFilterBadge : ActivityFilter;
+  const AutomationsIcon = automationsOpen ? CalendarCheckFill : CalendarCheck;
+  const PluginsIcon = skillsMarketplaceOpen ? PluginFill : Plugin;
   const sidebarWidth = embedded ? "100%" : isOpen ? navigationWidth : "0px";
 
   return (
@@ -203,11 +241,94 @@ export const SidebarLeft = ({
         <div className="mc-sidebar-primary-actions">
           <SidebarAction excludeFromNavigation active={newChatActive} icon={<SidebarNewChatIcon />} label={tr("新聊天")} onClick={startSession} />
         </div>
-        {!withGlobalRail && <SidebarAction icon={<CalendarCheck />} label={tr("已安排")} onClick={openAutomationsPanel} />}
-        {!withGlobalRail && <SidebarAction icon={<Plugin />} label={tr("插件")} active={skillsMarketplaceOpen} onClick={() => navigate(() => visitNavigationRoot("plugins"))} />}
+        <SidebarAction
+          icon={<AutomationsIcon size={16} />}
+          label={tr("定时任务")}
+          active={automationsOpen}
+          unread={hasUnreadAutomations}
+          badge={hasUnreadAutomations ? <span className="mc-sidebar-unread-dot" aria-hidden="true" /> : undefined}
+          onClick={openAutomationsPanel}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            setProfileMenu(null);
+            setPinnedAppMenu(null);
+            setAutomationsMenu({ x: event.clientX, y: event.clientY });
+          }}
+        />
+        {isOpen && automationsMenu && (
+          <ContextMenu
+            ariaLabel={tr("定时任务")}
+            position={automationsMenu}
+            onClose={() => setAutomationsMenu(null)}
+            items={[
+              {
+                label: isEn ? "Mark all as read" : "全部标为已读",
+                icon: <Check size={15} />,
+                disabled: !hasUnreadAutomations,
+                onClick: () => markAllAutomationsRead(Math.max(Date.now(), latestScheduledTaskRunMs)),
+              },
+            ]}
+          />
+        )}
+        <SidebarAction icon={<PluginsIcon size={16} />} label={tr("插件")} active={skillsMarketplaceOpen} onClick={() => navigate(() => visitNavigationRoot("plugins"))} />
+        <SidebarAction icon={<Folder size={16} />} label={tr("项目")} active={projectsOpen} onClick={() => navigate(() => visitNavigationRoot("projects"))} />
+        {pinnedMcpApps.map((pinned) => {
+          const isCurrent = activeStandaloneRoute?.kind === "mcp-app"
+            && activeStandaloneRoute.server === pinned.server
+            && activeStandaloneRoute.toolName === pinned.toolName;
+          const label = pinned.label || pinned.toolName;
+          return (
+            <SidebarAction
+              key={`${pinned.server}:${pinned.toolName}`}
+              testId={`sidebar-pinned-mcp-${pinned.server}-${pinned.toolName}`}
+              title={`${label} (${pinned.server})`}
+              icon={<Layers size={16} />}
+              label={label}
+              active={isCurrent}
+              onClick={() => navigate(() => useStandaloneRouteStore.getState().openMcpApp(pinned))}
+              onContextMenu={(event) => {
+                event.preventDefault();
+                setProfileMenu(null);
+                setAutomationsMenu(null);
+                setPinnedAppMenu({ x: event.clientX, y: event.clientY, server: pinned.server, toolName: pinned.toolName });
+              }}
+            />
+          );
+        })}
+        {isOpen && pinnedAppMenu && (
+          <ContextMenu
+            ariaLabel={pinnedMcpApps.find((entry) => entry.server === pinnedAppMenu.server && entry.toolName === pinnedAppMenu.toolName)?.label || pinnedAppMenu.toolName}
+            position={{ x: pinnedAppMenu.x, y: pinnedAppMenu.y }}
+            onClose={() => setPinnedAppMenu(null)}
+            items={[
+              {
+                label: isEn ? "Extension settings" : "扩展设置",
+                icon: <Settings size={14} />,
+                onClick: () => {
+                  publishSettingsDeepLink({
+                    section: "plugins",
+                    subpath: `plugins/${encodeURIComponent(pinnedAppMenu.server)}/${encodeURIComponent(pinnedAppMenu.toolName)}`,
+                  });
+                  openSettings("plugins");
+                },
+              },
+              {
+                label: isEn ? "Unpin from sidebar" : "取消置顶",
+                icon: <Pin size={14} />,
+                onClick: () => {
+                  setWorkbenchPreferences({
+                    pinnedMcpApps: pinnedMcpApps.filter(
+                      (entry) => !(entry.server === pinnedAppMenu.server && entry.toolName === pinnedAppMenu.toolName),
+                    ),
+                  });
+                },
+              },
+            ]}
+          />
+        )}
       </nav>
 
-      {skillsMarketplaceOpen && <CatalogSidebar key={workingDirectory} workspaceRoot={workingDirectory} searchQuery={catalogQuery ?? ""} onNavigate={onNavigate} />}
+      {skillsMarketplaceOpen && <CatalogSidebar key={workingDirectory} workspaceRoot={workingDirectory} searchQuery={catalogQuery ?? ""} onBack={navigateToContent} onNavigate={onNavigate} />}
       <div hidden={skillsMarketplaceOpen} className="mc-sidebar-mode-content" data-mode={appMode} style={skillsMarketplaceOpen ? { display: "none" } : undefined}>
           <ConversationsTab
             conversationId={conversationId ?? ""}
@@ -219,19 +340,23 @@ export const SidebarLeft = ({
           />
       </div>
 
-      {!withGlobalRail && <div className="mc-sidebar-footer">
+      <div className="mc-sidebar-footer">
         <button ref={profileTrigger} type="button" className="mc-sidebar-profile-button" aria-label={tr("打开个人资料菜单")} aria-haspopup="menu" aria-expanded={Boolean(profileMenu)} onClick={event => {
           const bounds = event.currentTarget.getBoundingClientRect();
+          setAutomationsMenu(null);
+          setPinnedAppMenu(null);
           setProfileMenu(profileMenu ? null : { x: bounds.left, y: bounds.top });
         }}><AccountRailAvatar size={18} /><span>MiniCode</span></button>
-      </div>}
-      {isOpen && !withGlobalRail && profileMenu && <ProfileAccountMenu
+      </div>
+      {isOpen && profileMenu && <ProfileAccountMenu
         position={profileMenu}
         anchor={profileTrigger.current!}
         returnFocusTo={profileTrigger.current!}
         side="top"
         align="start"
         style={{ width: Math.max(248, sidebarRef.current!.getBoundingClientRect().width - 16) }}
+        pets={pets}
+        petState={petState}
         onOpenSettings={() => navigate(() => { useAppStore.getState().setSettingsTab("general"); toggleSettings(); })}
         onClose={() => setProfileMenu(null)}
       />}
@@ -245,7 +370,7 @@ export const SidebarLeft = ({
           toggle?.focus();
         }
       }} onSelect={mode => navigate(() => selectWorkbenchAppMode(mode))} />}
-      {!embedded && <LeftSidebarResizeHandle {...resizeHandleProps} insetIndicator={withGlobalRail && !skillsMarketplaceOpen} />}
+      {!embedded && <LeftSidebarResizeHandle {...resizeHandleProps} insetIndicator={!skillsMarketplaceOpen} />}
 
       {confirmDialog && (
         <ConfirmDialog
@@ -262,8 +387,8 @@ export const SidebarLeft = ({
   );
 };
 
-function CatalogSidebar({ workspaceRoot, searchQuery, onNavigate }: { workspaceRoot: string; searchQuery: string; onNavigate?: () => void }) {
-  const { t: tr, locale } = useI18n();
+function CatalogSidebar({ workspaceRoot, searchQuery, onBack, onNavigate }: { workspaceRoot: string; searchQuery: string; onBack: () => void; onNavigate?: () => void }) {
+  const { t: tr, locale, formatMessage } = useI18n();
   const tab = useAppStore(state => state.skillsMarketplaceTab);
   const selectedPluginId = useAppStore(state => state.skillsMarketplaceSelectedPluginId);
   const resolvedTheme = useAppStore(state => state.resolvedTheme);
@@ -276,6 +401,7 @@ function CatalogSidebar({ workspaceRoot, searchQuery, onNavigate }: { workspaceR
   }, [plugins, query, locale]);
   return <div className="mc-sidebar-catalog">
     <nav aria-label={tr("自定义导航")}>
+      <SidebarAction excludeFromNavigation icon={<SettingsSourceIcon icon="settingsBack" />} label={formatMessage({ id: "settings.nav.back" })} onClick={onBack} />
       <SidebarAction icon={<CustomizePluginsIcon />} label={tr("插件")} active={tab === "plugins" && selectedPluginId === null} onClick={() => { useAppStore.setState({ skillsMarketplaceTab: "plugins", skillsMarketplaceSelectedPluginId: null, skillsMarketplaceSelectedCategoryId: null }); onNavigate?.(); }} />
       <SidebarAction icon={<CustomizeSkillsIcon />} label={tr("技能")} active={tab === "skills"} onClick={() => { useAppStore.setState({ skillsMarketplaceTab: "skills", skillsMarketplaceSelectedPluginId: null, skillsMarketplaceSelectedCategoryId: null }); onNavigate?.(); }} />
     </nav>
@@ -300,24 +426,39 @@ const SidebarAction = ({
   icon,
   label,
   active = false,
+  unread = false,
+  badge,
+  title,
+  testId,
   excludeFromNavigation,
   onClick,
+  onContextMenu,
 }: {
   icon: ReactNode;
   label: string;
   active?: boolean;
+  unread?: boolean;
+  badge?: ReactNode;
+  title?: string;
+  testId?: string;
   excludeFromNavigation?: boolean;
   onClick: () => void;
+  onContextMenu?: (event: MouseEvent<HTMLButtonElement>) => void;
 }) => (
   <button
     type="button"
     className="btn-ghost mc-sidebar-action"
+    data-testid={testId}
     data-sidebar-cycle-item={excludeFromNavigation ? undefined : ""}
+    data-unread={unread ? "true" : undefined}
     aria-current={active ? "page" : undefined}
     data-active={active ? "true" : undefined}
+    title={title}
     onClick={onClick}
+    onContextMenu={onContextMenu}
   >
     <span className="mc-sidebar-action-icon" aria-hidden="true">{icon}</span>
     <SidebarMarqueeText>{label}</SidebarMarqueeText>
+    {badge}
   </button>
 );
