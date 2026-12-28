@@ -421,10 +421,11 @@ function roundExcelDecimal(val, rawDigits = 0) {
 }
 
 function evaluateWorkbookFormulas(workbook) {
+  // Codex 906573.57e7fbe8f9.js, resolveFormulaSheetName: first name in workbook order, never a sheet ID.
   const sheetByName = new Map();
   for (const sheet of workbook.sheets) {
-    sheetByName.set(sheet.name.toLowerCase(), sheet);
-    sheetByName.set(sheet.id.toLowerCase(), sheet);
+    const name = sheet.name.toUpperCase();
+    if (!sheetByName.has(name)) sheetByName.set(name, sheet);
   }
   const cache = new Map();
   const exactCache = new Map();
@@ -460,7 +461,7 @@ function evaluateWorkbookFormulas(workbook) {
         : rawSheet
       ).trim();
       const refPart = trimmed.slice(bangIndex + 1).trim();
-      const targetSheet = sheetName ? (sheetByName.get(sheetName.toLowerCase()) || null) : null;
+      const targetSheet = sheetName ? (sheetByName.get(sheetName.toUpperCase()) || null) : null;
       return { sheet: targetSheet, ref: refPart };
     }
     return { sheet: currentSheet, ref: trimmed };
@@ -1602,7 +1603,7 @@ function evaluateWorkbookFormulas(workbook) {
       if (tok.type === "ref") {
         consume();
         const trimmedSheet = tok.sheetName.trim();
-        const refSheet = trimmedSheet ? (sheetByName.get(trimmedSheet.toLowerCase()) || null) : null;
+        const refSheet = trimmedSheet ? (sheetByName.get(trimmedSheet.toUpperCase()) || null) : null;
         if (!refSheet) throwFormulaErr("#REF!");
         const parsedRef = parseCellRef(tok.refPart);
         if (!parsedRef) throwFormulaErr("#REF!");
@@ -1782,6 +1783,7 @@ function applySpreadsheetOp(session, op, clock, actorId) {
       }
       for (const remaining of byId.values()) reordered.push(remaining);
       wb.sheets = reordered;
+      evaluateWorkbookFormulas(wb);
       return { applied: true };
     }
     case "cell.set": {

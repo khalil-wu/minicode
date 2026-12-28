@@ -67,6 +67,46 @@ describe("workbook cell targets without a desktop bridge", () => {
     }
   });
 
+  it.each([
+    { first: "sheet-2", second: "Budget", ref: "SHEET-2", reordered: [11, 15] },
+    { first: "Orders", second: "ORDERS", ref: "orders", reordered: [24, 32] },
+    { first: "Straße", second: "STRASSE", ref: "strasse", reordered: [24, 32] },
+  ])("formula references use the first matching worksheet name for $first and $second", async ({ first, second, ref, reordered }) => {
+    const { snapshot: { sessionId, state } } = await artifactSessionClient.create<SpreadsheetArtifactState>({
+      artifactType: "spreadsheet",
+      initialState: {
+        sheets: [
+          { id: "sheet-1", name: first, cells: { A1: { value: 11 }, A2: { value: 4 } } },
+          { id: "sheet-2", name: second, cells: { A1: { value: 22 }, A2: { value: 8 } } },
+          { id: "sheet-3", name: "Summary", cells: {
+            A1: { formula: `='${ref}'!A1` },
+            B1: { formula: `=SUM('${ref}'!A1:A2)` },
+            C1: { formula: "='sheet-1'!A1" },
+          } },
+        ],
+      },
+    });
+    try {
+      const values = (wb: SpreadsheetArtifactState) => ["A1", "B1", "C1"].map((cell) => wb.sheets[2].cells[cell].computed);
+      expect(values(state)).toEqual([11, 15, "#REF!"]);
+      const { snapshot } = await artifactSessionClient.applyOps<SpreadsheetArtifactState>(sessionId, [
+        { type: "cell.set", sheetId: "sheet-2", cell: "A1", value: 24 },
+        { type: "sheet.reorder", order: ["sheet-2", "sheet-1", "sheet-3"] },
+      ]);
+      expect(snapshot.state.sheets.slice(0, 2).map((s) => s.cells.A1.value)).toEqual([24, 11]);
+      const expected = [...reordered, "#REF!"];
+      expect(values(snapshot.state)).toEqual(expected);
+      const csv = () => artifactSessionClient.exportSession(sessionId, "csv", "sheet-3");
+      const before = await csv();
+      const xlsx = await artifactSessionClient.exportSession(sessionId, "xlsx");
+      expect(new TextDecoder().decode(base64ToBytes(before.dataBase64))).toBe(expected.join(",") + "\n");
+      expect(await csv()).toEqual(before);
+      expect(values(await parseXlsxBytesToState(base64ToBytes(xlsx.dataBase64)))).toEqual(expected);
+    } finally {
+      await artifactSessionClient.close(sessionId);
+    }
+  });
+
   it("distinguishes IDs from names and uses the active sheet at execution time", async () => {
     const { snapshot: { sessionId } } = await createWorkbook();
     try {
