@@ -1,3 +1,4 @@
+import { isSavedSideChat } from "../chat/activeConversation";
 import { setConversationArchived } from "../chat/archiveConversation";
 import { recordQueuedMessageUndo } from "../composer/queued-message-undo";
 import { translateApp as tr } from "../i18n";
@@ -205,11 +206,13 @@ export async function executeArchiveWithUndo({
 }): Promise<CommandResultEvent | undefined> {
   const initial = useAppStore.getState();
   const target = initial.conversations.find((item) => item.id === conversationId);
-  let wasActive = isActiveArchiveTarget(conversationId);
-  let wasPinned = Boolean(target?.pinned);
+  const side = initial.sideChats[conversationId];
+  const savedSide = isSavedSideChat(target, side);
+  let wasActive = !savedSide && isActiveArchiveTarget(conversationId);
+  let wasPinned = !savedSide && Boolean(target?.pinned);
   let previousPinnedIds = currentPinnedIdsFromStore();
   let previousPinnedIndex = previousPinnedIds.indexOf(conversationId);
-  const eligible = Boolean(target && !target.archived && target.conversationType !== "side_chat");
+  const eligible = !target?.archived && !side?.archived && (savedSide || Boolean(target && target.conversationType !== "side_chat"));
 
   const result = await archiveCommand(conversationId, true, wasActive ? "home" : undefined);
   if (!isSucceeded(result)) {
@@ -303,8 +306,8 @@ export async function executeArchiveWithUndo({
       if (!isCurrentScope()) throw new Error(tr("无法重新归档聊天，请重试。"));
       const current = useAppStore.getState();
       const latest = current.conversations.find((item) => item.id === conversationId);
-      wasActive = isActiveArchiveTarget(conversationId);
-      wasPinned = Boolean(latest?.pinned);
+      wasActive = !savedSide && isActiveArchiveTarget(conversationId);
+      wasPinned = !savedSide && Boolean(latest?.pinned);
       previousPinnedIds = currentPinnedIdsFromStore();
       previousPinnedIndex = previousPinnedIds.indexOf(conversationId);
       const redoResult = await archiveCommand(conversationId, true, wasActive ? "home" : undefined);

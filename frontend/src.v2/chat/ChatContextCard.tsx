@@ -15,7 +15,6 @@ import {
   Square,
   SquarePlus,
   SquareTerminal,
-  Trash2,
   X,
 } from "../lib/icons";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
@@ -47,7 +46,9 @@ import {
   useLinkedConversationPrs,
   type LinkedConversationPr,
 } from "../lib/conversation-pr-links";
-import { showConfirm } from "../overlays/DialogService";
+import { archiveThreadWithConfirmation } from "../lib/archive-confirmation";
+import { SessionArchiveIcon } from "../shell/SessionRowActionIcons";
+import { isSavedSideChat } from "./activeConversation";
 import { pushToast } from "../overlays/ToastContainer";
 import { stopBackgroundCommand } from "../protocol/conversation-resources";
 import { fetchWorkspacePullRequests, type WorkspacePullRequestItem } from "../protocol/workspace-prs";
@@ -58,14 +59,9 @@ import { useConversationResources } from "./useConversationResources";
 import { ConversationResourcesSection } from "./ConversationResourcesSection";
 import { threadSummaryDisplayMode, threadSummarySurface } from "./thread-summary-layout";
 import {
-  discardSideChatThread,
   listOwnedSideChatThreads,
   openNewSideChat,
   reopenSideChatThread,
-  setSkipSideChatCloseConfirm,
-  shouldConfirmSideChatClose,
-  sideChatHasActiveTurn,
-  sideChatNeedsCloseConfirmation,
   useSideChatMetaStore,
 } from "./openSideChat";
 import "./ChatContextCard.css";
@@ -240,7 +236,8 @@ function CollapsibleSectionBody({ expanded, reducedMotion, content }: {
 export const ChatContextCard = ({ displayMode = threadSummaryDisplayMode(window.innerWidth) }: {
   displayMode?: ReturnType<typeof threadSummaryDisplayMode>;
 } = {}) => {
-  const { t: tr, locale } = useI18n();
+  const { t: tr, locale, formatMessage } = useI18n();
+  const archiveLabel = formatMessage({ id: "chatgptConversations.sidebar.archive", defaultMessage: "Archive chat" });
   const isConnected = useAppStore((state) => state.isConnected);
   const subagents = useAppStore((state) => state.subagents);
   const backgroundTasks = useAppStore((state) => state.backgroundTasks);
@@ -455,12 +452,16 @@ export const ChatContextCard = ({ displayMode = threadSummaryDisplayMode(window.
   };
   const ownedSideChats = useMemo(() => {
     if (!conversationId) return [];
-    const byId = new Map<string, { id: string; title: string; isStreaming: boolean; unread: boolean; messageCount: number }>();
+    const byId = new Map<string, { id: string; title: string; isStreaming: boolean; unread: boolean; messageCount: number; saved: boolean }>();
+    const directory = new Map(allConversations.map(row => [row.id, row]));
     for (const thread of listOwnedSideChatThreads({ sideChats: sideChatsMap }, workingDirectory, conversationId)) {
+      const row = directory.get(thread.id);
+      if (thread.archived || row?.archived) continue;
       if (!thread.messages.length && !thread.draft.trim() && !thread.isStreaming && !thread.hasHistory) continue;
       const firstUser = thread.messages.find((msg) => msg.role === "user")?.content?.trim() || "";
       byId.set(thread.id, {
         id: thread.id,
+        saved: isSavedSideChat(row, thread),
         title: firstUser ? (firstUser.length > 42 ? `${firstUser.slice(0, 42)}…` : firstUser) : tr("侧边聊天"),
         isStreaming: Boolean(thread.isStreaming),
         unread: Boolean(sideChatUnreadIds[thread.id]),
@@ -468,12 +469,13 @@ export const ChatContextCard = ({ displayMode = threadSummaryDisplayMode(window.
       });
     }
     for (const conv of allConversations) {
-      if (conv.archived) continue;
+      if (conv.archived || sideChatsMap[conv.id]?.archived) continue;
       const belongs = conv.attachedToThreadId === conversationId
         || (conv.parentConversationId === conversationId && conv.conversationType === "side_chat");
       if (!belongs || byId.has(conv.id)) continue;
       byId.set(conv.id, {
         id: conv.id,
+        saved: isSavedSideChat(conv, sideChatsMap[conv.id]),
         title: conv.title?.trim() || tr("侧边聊天"),
         isStreaming: conv.sessionStatus === "running",
         unread: Boolean(conv.hasUnreadTurn || sideChatUnreadIds[conv.id]),
@@ -886,61 +888,20 @@ export const ChatContextCard = ({ displayMode = threadSummaryDisplayMode(window.
                         null
                       )}</span>
                     </button>
-                    <span className="mc-summary-side-chat-actions" role="presentation">
-                    <button
-                      type="button"
-                      className="mc-icon-btn mc-summary-side-chat-close"
-                      aria-label={locale === "en-US" ? `Archive side chat ${sc.title}` : `归档侧边聊天 ${sc.title}`}
-                      title={locale === "en-US" ? "Close side chat" : "关闭并清理侧边聊天"}
-                      onClick={async () => {
-                        const state = useAppStore.getState();
-                        const needsConfirm = sideChatNeedsCloseConfirmation(sc.id, state);
-                        const hasActiveTurn = sideChatHasActiveTurn(sc.id, state);
-                        if (needsConfirm && (hasActiveTurn || shouldConfirmSideChatClose())) {
-                          const isEn = locale === "en-US";
-                          const skipNext = { current: false };
-                          const confirmed = await showConfirm({
-                            title: hasActiveTurn
-                              ? (isEn ? "Stop and close side chat?" : "停止并关闭侧边聊天？")
-                              : (isEn ? "Close side chat?" : "关闭侧边聊天？"),
-                            message: (
-                              <div>
-                                <p style={{ margin: 0 }}>
-                                  {hasActiveTurn
-                                    ? (isEn
-                                      ? "This side chat has an active response or pending action. Closing it interrupts the run and permanently deletes this side chat."
-                                      : "此侧边聊天仍有正在进行的回复或待处理确认。关闭会立即中断并永久删除聊天记录。")
-                                    : (isEn
-                                      ? "Closing this side chat permanently deletes its conversation history."
-                                      : "关闭此侧边聊天将永久删除其聊天记录。")}
-                                </p>
-                                {!hasActiveTurn && (
-                                  <label style={{ display: "inline-flex", alignItems: "center", gap: 6, marginTop: 10, cursor: "pointer", fontSize: "var(--text-xs)" }}>
-                                    <input
-                                      type="checkbox"
-                                      onChange={(event) => { skipNext.current = event.target.checked; }}
-                                    />
-                                    <span>{isEn ? "Don't ask again" : "不再询问"}</span>
-                                  </label>
-                                )}
-                              </div>
-                            ),
-                            confirmLabel: isEn ? "Close side chat" : "关闭侧边聊天",
-                            cancelLabel: isEn ? "Cancel" : "取消",
-                            danger: true,
-                            initialFocus: "cancel",
-                          });
-                          if (!confirmed) return;
-                          if (skipNext.current && !hasActiveTurn) {
-                            setSkipSideChatCloseConfirm(true);
-                          }
-                        }
-                        void discardSideChatThread(sc.id);
-                      }}
-                    >
-                      <Trash2 size={12} aria-hidden="true" />
-                    </button>
-                    </span>
+                    {sc.saved && <span className="mc-summary-side-chat-actions" role="presentation">
+                      <button
+                        type="button"
+                        className="mc-icon-btn mc-summary-side-chat-close"
+                        aria-label={archiveLabel}
+                        title={archiveLabel}
+                        onClick={() => {
+                          void archiveThreadWithConfirmation(sc.id, message => pushToast(message, "error"))
+                            .catch(error => pushToast(error instanceof Error ? error.message : tr("聊天操作未完成，请重试。"), "error"));
+                        }}
+                      >
+                        <SessionArchiveIcon />
+                      </button>
+                    </span>}
                   </div>
                 ))}
               </div>

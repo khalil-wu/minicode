@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import type { LlmModelUpdatedEvent } from "../protocol/events";
 import { useAppStore } from "../stores";
-import { archiveScope } from "../lib/archive-confirmation";
+import { archiveScope } from "./archiveScope";
 import { currentSettingsHost } from "../protocol/settings-host";
 import { copyThreadReferences, setSideChatParentBoundary } from "../lib/thread-references";
 import type { AppStore, ComposerAttachment, ComposerQuote, ConversationMeta, EffortLevel, MessageContextRef, PermissionMode, SideChatThread } from "../stores/types";
@@ -364,7 +364,8 @@ export function hideSideChatTab(id: string): void {
 }
 
 /** Project durable directory fields without replacing the renderer's composer. */
-export function projectSideChatDirectory(state: SideChatTabOwner, rows: readonly ConversationMeta[],
+type SideChatDirectoryRow = Pick<ConversationMeta, "id" | "archived" | "ephemeral" | "revision">;
+export function projectSideChatDirectory(state: SideChatTabOwner, rows: readonly SideChatDirectoryRow[],
   removedIds: ReadonlySet<string> = new Set(), resetRevisions = false): SideChatTabs {
   let tabs: SideChatTabs = { sideChats: resetRevisions ? resetSideChatDirectoryRevisions(state.sideChats) : state.sideChats,
     activeSideChatId: state.activeSideChatId, sideChatOpen: state.sideChatOpen };

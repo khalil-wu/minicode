@@ -1,5 +1,5 @@
-import { runtime } from "../desktop/runtime";
-import { getWebSocket } from "../hooks/useWebSocket";
+import { archiveScope } from "../chat/archiveScope";
+import { isSavedSideChat } from "../chat/activeConversation";
 import { formatSourceMessage, formatSourceRichMessage, getAppLocale } from "../i18n";
 import { showConfirm } from "../overlays/DialogService";
 import { commandResultSucceeded, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
@@ -12,10 +12,7 @@ import { executeArchiveWithUndo, isActiveArchiveTarget } from "./thread-undo";
 // needed for archive warnings, never the active workspace's tasks or runs.
 type ScheduleNames = Map<string, string[]>;
 let schedules: { scope: string; names: ScheduleNames } | null = null;
-export function archiveScope() {
-  const config = runtime();
-  return JSON.stringify([getWebSocket()?.sessionId, config?.windowInstanceId, config?.remoteHost?.id, config?.remoteHost?.generation]);
-}
+export { archiveScope };
 const listeners = new Set<() => void>();
 let stopWatching: (() => void) | undefined;
 
@@ -76,7 +73,7 @@ export function watchArchiveSchedules(listener?: () => void) {
 function archiveWarning(id: string) {
   const state = useAppStore.getState();
   const owner = state.conversations.find(chat => chat.id === id);
-  const running = owner?.sessionStatus === "running" || owner?.sessionStatus === "waiting"
+  const running = state.sideChats[id]?.isStreaming === true || owner?.sessionStatus === "running" || owner?.sessionStatus === "waiting"
     || state.conversationHydration[id]?.isHydrating === true || isConversationRunning({
       conversationId: id, activeConversationId: state.conversationId, activeIsStreaming: state.isStreaming,
       conversationStreaming: state.conversationStreaming,
@@ -120,7 +117,11 @@ export async function archiveThreadWithConfirmation(
   const canArchive = () => {
     const live = useAppStore.getState();
     if (!isCurrentScope() || (headerScope !== undefined && !isActiveArchiveTarget(id))) return false;
-    return live.conversations.some(chat => chat.id === id && !chat.archived);
+    const row = live.conversations.find(chat => chat.id === id);
+    const side = live.sideChats[id];
+    if (row?.archived || side?.archived) return false;
+    return side || row?.conversationType === "side_chat" || row?.attachedToThreadId
+      ? isSavedSideChat(row, side) : Boolean(row);
   };
   const key = JSON.stringify([scope, id]);
   if (archiving.has(key) || !canArchive()) return false;

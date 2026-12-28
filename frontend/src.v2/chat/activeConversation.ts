@@ -1,10 +1,17 @@
-import type { ConversationMeta } from "../stores/types";
+import type { ConversationMeta, SideChatThread } from "../stores/types";
 
 export const isVisibleConversationMeta = (conversation: ConversationMeta | undefined | null): boolean =>
   Boolean(conversation && conversation.conversationType !== "side_chat" && !conversation.archived);
 
 export const normalizedConversationRevision = (value: unknown): number | undefined =>
   Number.isSafeInteger(value) && Number(value) >= 0 ? Number(value) : undefined;
+
+// A local composer can exist before conversation.create has committed.
+export const isSavedSideChat = (row?: ConversationMeta, side?: SideChatThread): boolean =>
+  !row?.ephemeral && !side?.ephemeral && Boolean(
+    row?.conversationType === "side_chat" || row?.attachedToThreadId
+    || side && (row || side.ephemeral === false || normalizedConversationRevision(side.revision) !== undefined),
+  );
 
 type ConversationVersion = Partial<Pick<ConversationMeta, "revision" | "updatedAt">>;
 
