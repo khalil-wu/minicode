@@ -149,7 +149,9 @@ from .turn_bridge import (
     validate_and_normalize_permissions_profile,
     validate_and_normalize_runtime_workspace_roots,
     validate_and_normalize_tool_output,
+    validate_response_item_image_urls,
     validate_turn_settings_fields,
+    validate_user_input_image_urls,
 )
 
 _THREAD_OCCURRENCES_DEFAULT_LIMIT = 50
@@ -9898,6 +9900,15 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 raise JsonRpcError(INVALID_PARAMS, f"Invalid goal status: {raw_status}")
             normalized_status = self._GOAL_STATUS_WIRE_TO_INTERNAL[raw_status.strip()]
 
+        # codex-rs thread_goal_processor.rs:150-169: active goals can immediately
+        # inject an objective or start an idle turn, so enforce managed
+        # model_provider policy on loaded threads; stopping a goal stays allowed.
+        existing_goal_status = str((getattr(record, "goal", None) or {}).get("status") or "").strip()
+        resulting_status = normalized_status or existing_goal_status or "active"
+        if resulting_status == "active" and tid in self._loaded_threads:
+            saved_provider = str((getattr(record, "model_selection", None) or {}).get("provider") or "").strip()
+            _check_model_provider_requirement(cfg, saved_provider or cfg.llm.provider)
+
         req_data: dict[str, Any] = {"action": "set"}
         if raw_objective is not None:
             req_data["text"] = raw_objective
@@ -11722,7 +11733,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     active_turn.completed_event.set()
 
     @staticmethod
-    def _validate_turn_input_size(raw_input: Any, parsed_text: str) -> None:
+    def _validate_turn_input_size(
+        raw_input: Any,
+        parsed_text: str,
+        *,
+        tool_output: Any = None,
+    ) -> None:
         total_chars = len(parsed_text)
         if isinstance(raw_input, list):
             item_chars = 0
@@ -11732,11 +11748,31 @@ class AppServerService(AppServerExtendedHandlersMixin):
             total_chars = max(total_chars, item_chars)
         elif isinstance(raw_input, str):
             total_chars = max(total_chars, len(raw_input))
+        if isinstance(tool_output, Mapping):
+            raw_body = tool_output.get("output")
+            if isinstance(raw_body, str):
+                total_chars += len(raw_body)
+            elif isinstance(raw_body, list):
+                for item in raw_body:
+                    if isinstance(item, Mapping) and str(item.get("type") or "") in {
+                        "input_text",
+                        "inputText",
+                        "text",
+                    }:
+                        text = item.get("text")
+                        if isinstance(text, str):
+                            total_chars += len(text)
         if total_chars > MAX_USER_INPUT_TEXT_CHARS:
             raise input_too_large_error(total_chars, max_chars=MAX_USER_INPUT_TEXT_CHARS)
 
     async def handle_turn_start(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
         self._ensure_not_draining()
+        # codex-rs turn_processor.rs:169: validate_user_input_image_urls runs
+        # before load_thread / turn_start_inner.
+        try:
+            validate_user_input_image_urls(params.get("input"))
+        except ValueError as exc:
+            raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
         additional_context = decode_additional_context(params.get("additionalContext"))
         tid = str(params.get("threadId") or "").strip()
         if not tid:
@@ -11784,12 +11820,30 @@ class AppServerService(AppServerExtendedHandlersMixin):
         )
         try:
             prompt_text, prompt_attachments, prompt_skills = _parse_turn_input(params.get("input"), cwd=turn_cwd)
-            self._validate_turn_input_size(params.get("input"), prompt_text)
             has_non_empty_input = bool(prompt_text.strip() or prompt_attachments or prompt_skills)
+            # codex-rs turn_processor.rs:562-627: validate toolOutput shape/name,
+            # then combined input+toolOutput char limit, then response item image URLs.
             tool_output_spec = validate_and_normalize_tool_output(
                 params.get("toolOutput"),
                 has_non_empty_input=_has_raw_turn_input(params.get("input")),
+                validate_image_urls=False,
             )
+            self._validate_turn_input_size(
+                params.get("input"),
+                prompt_text,
+                tool_output=tool_output_spec,
+            )
+            if tool_output_spec is not None:
+                validate_response_item_image_urls(
+                    [
+                        {
+                            "type": "function_call_output",
+                            "call_id": tool_output_spec["call_id"],
+                            "name": tool_output_spec["name"],
+                            "output": tool_output_spec["output"],
+                        }
+                    ]
+                )
             output_schema = validate_and_normalize_output_schema(params.get("outputSchema"))
             validate_additional_context_names(additional_context)
             validate_and_normalize_permissions_profile(
@@ -11966,6 +12020,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
     async def handle_turn_steer(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         self._ensure_not_draining()
+        # codex-rs turn_processor.rs:297: validate_user_input_image_urls runs
+        # before load_thread / turn_steer_inner.
+        try:
+            validate_user_input_image_urls(params.get("input"))
+        except ValueError as exc:
+            raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
         steer_additional = decode_additional_context(params.get("additionalContext"))
         validate_additional_context_names(steer_additional)
         tid = str(params.get("threadId") or "").strip()
@@ -11997,6 +12057,9 @@ class AppServerService(AppServerExtendedHandlersMixin):
             _check_model_provider_requirement(steer_cfg, saved_provider or steer_cfg.llm.provider)
         if not turn_id:
             raise JsonRpcError(INVALID_REQUEST, "expectedTurnId must not be empty")
+        # codex-rs turn_processor.rs:1095-1102: validate v2 input char limit
+        # before steer_turn checks active turn / mismatch / non-steerable state.
+        self._validate_turn_input_size(params.get("input"), "")
         active = next((item for item in turns if item.turn_id == turn_id), None)
         if active is None:
             actual = next((item.turn_id for item in turns
@@ -17182,7 +17245,10 @@ class AppServerService(AppServerExtendedHandlersMixin):
         initial_items = params.get("initialItems")
         if params.get("includeStartupContext") is True:
             unsupported_option: str | None = "includeStartupContext"
-        elif params.get("prompt") is not None:
+        elif "prompt" in params:
+            # codex-rs protocol/v2/realtime.rs:250-257 & turn_processor.rs:1257:
+            # `prompt` uses serde double_option, so explicit null is Some(None)
+            # and still rejected on existingCall transport.
             unsupported_option = "prompt"
         elif isinstance(initial_items, list) and len(initial_items) > 0:
             unsupported_option = "initialItems"

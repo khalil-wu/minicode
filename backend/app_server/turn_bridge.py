@@ -1207,9 +1207,9 @@ def _decode_dynamic_tool_result(
         items = _normalize_dynamic_content_items(raw_items)
     # Codex dynamic_tools.rs checks the complete reply for remote images
     # before validating audio, even when audio appears first in the array.
-    if any(item["type"] == "inputImage" and item["imageUrl"][:6].lower().startswith(("http:", "https:"))
+    if any(item["type"] == "inputImage" and is_remote_http_image_url(item["imageUrl"])
            for item in items):
-        return failure("remote image URLs are not supported; use an inline data URL instead")
+        return failure(REMOTE_IMAGE_URL_ERROR)
     if any(item["type"] == "inputAudio" and item["audioUrl"][:5].lower() != "data:" for item in items):
         return failure("audio URLs must use an inline data URL")
     return _DecodedDynamicToolResult(success, items)
@@ -1862,11 +1862,17 @@ _ALLOWED_RESPONSE_ITEM_TYPES: frozenset[str] = frozenset(
 )
 
 
+REMOTE_IMAGE_URL_ERROR = "remote image URLs are not supported; use an inline data URL instead"
+
+
 def is_remote_http_image_url(raw_url: Any) -> bool:
+    """Match codex-rs/app-server/src/image_url.rs (`is_remote_image_url`)."""
     if not isinstance(raw_url, str):
         return False
-    lowered = raw_url.strip().lower()
-    return lowered.startswith("http://") or lowered.startswith("https://")
+    scheme, sep, _rest = raw_url.strip().partition(":")
+    if not sep:
+        return False
+    return scheme.lower() in {"http", "https"}
 
 
 def _extract_image_url_from_mapping(item: Mapping[str, Any]) -> str | None:
@@ -1882,7 +1888,7 @@ def _extract_image_url_from_mapping(item: Mapping[str, Any]) -> str | None:
 
 
 def validate_user_input_image_urls(raw_input: Any) -> None:
-    """Reject remote http(s):// inline image URLs (Codex turn_processor.rs:23-38)."""
+    """Reject remote http(s) inline image URLs (Codex turn_processor.rs:23-38, image_url.rs:1-8)."""
     if not isinstance(raw_input, list):
         return
     for item in raw_input:
@@ -1892,9 +1898,7 @@ def validate_user_input_image_urls(raw_input: Any) -> None:
         if kind in {"image", "input_image", "image_url"}:
             url = _extract_image_url_from_mapping(item)
             if url is not None and is_remote_http_image_url(url):
-                raise ValueError(
-                    "Remote image URLs are not supported; pass a local image path or data URL instead"
-                )
+                raise ValueError(REMOTE_IMAGE_URL_ERROR)
 
 
 def _validate_content_parts_image_urls(parts: Any, *, reject_audio_file: bool = False) -> None:
@@ -1907,9 +1911,7 @@ def _validate_content_parts_image_urls(parts: Any, *, reject_audio_file: bool = 
         if ptype in {"input_image", "image", "image_url"}:
             url = _extract_image_url_from_mapping(part)
             if url is not None and is_remote_http_image_url(url):
-                raise ValueError(
-                    "remote image URLs are not supported; use an inline data URL instead"
-                )
+                raise ValueError(REMOTE_IMAGE_URL_ERROR)
         if reject_audio_file and ptype == "input_audio":
             audio = part.get("audio")
             if isinstance(audio, Mapping) and (
@@ -2133,6 +2135,7 @@ def validate_and_normalize_tool_output(
     raw_tool_output: Any,
     *,
     has_non_empty_input: bool,
+    validate_image_urls: bool = True,
 ) -> dict[str, Any] | None:
     """Validate `turn/start` `toolOutput` (Codex turn.rs:160-167, message_processor.rs:125, turn_processor.rs:562-571)."""
     if raw_tool_output is None:
@@ -2178,7 +2181,8 @@ def validate_and_normalize_tool_output(
     namespace = raw_ns.strip() if isinstance(raw_ns, str) and raw_ns.strip() else None
     raw_call_id = raw_tool_output.get("callId") if "callId" in raw_tool_output else raw_tool_output.get("call_id")
     call_id = str(raw_call_id).strip() if isinstance(raw_call_id, str) and raw_call_id.strip() else None
-    validate_response_item_image_urls([{"type": "function_call_output", "call_id": call_id, "name": name, "output": output}])
+    if validate_image_urls:
+        validate_response_item_image_urls([{"type": "function_call_output", "call_id": call_id, "name": name, "output": output}])
     return {
         "name": name,
         "namespace": namespace,

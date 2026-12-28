@@ -323,8 +323,11 @@ async def test_turn_start_enforces_managed_model_provider_requirement(
             {"threadId": rec.id, "input": [{"type": "image", "url": "https://example.com/x.png"}]},
             session,
         )
+    assert exc_after_policy.value.code == INVALID_REQUEST
     assert exc_after_policy.value.data is None
-    assert "Remote image URLs" in exc_after_policy.value.message
+    assert exc_after_policy.value.message == (
+        "remote image URLs are not supported; use an inline data URL instead"
+    )
 
 
 @pytest.mark.asyncio

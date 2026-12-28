@@ -20,7 +20,7 @@ from backend.app_server.service import AppServerService
 from backend.conversations.repository import ConversationRepository
 
 _REMOTE_IMAGE_URL_ERROR = (
-    "Remote image URLs are not supported; pass a local image path or data URL instead"
+    "remote image URLs are not supported; use an inline data URL instead"
 )
 _MISSING_THREAD_ID = "conv_missing_batch34"
 
@@ -340,6 +340,7 @@ async def test_thread_queue_add_and_update_preserve_client_id_check_and_allow_in
         ({"includeStartupContext": True}, "includeStartupContext"),
         ({"prompt": "hi"}, "prompt"),
         ({"prompt": ""}, "prompt"),
+        ({"prompt": None}, "prompt"),
         ({"initialItems": [{"role": "user", "text": "hello"}]}, "initialItems"),
         ({"model": "gpt-realtime-1.5"}, "model"),
         ({"voice": "cove"}, "voice"),
@@ -364,6 +365,14 @@ async def test_thread_queue_add_and_update_preserve_client_id_check_and_allow_in
                 "model": "m",
                 "voice": "v",
                 "delegationAckFiller": "f",
+            },
+            "prompt",
+        ),
+        (
+            {
+                "includeStartupContext": False,
+                "prompt": None,
+                "initialItems": [{"role": "user", "text": "hello"}],
             },
             "prompt",
         ),
@@ -429,7 +438,7 @@ async def test_thread_realtime_start_existing_call_rejects_unsupported_options_b
         {"transport": {"type": "existingCall", "callId": "c1"}, "includeStartupContext": False},
         {"transport": {"type": "existingCall", "callId": "c1"}, "includeStartupContext": None},
         {"transport": {"type": "existingCall", "callId": "c1"}, "includeStartupContext": 1},
-        {"transport": {"type": "existingCall", "callId": "c1"}, "prompt": None},
+        {"transport": {"type": "existingCall", "callId": "c1"}},
         {"transport": {"type": "existingCall", "callId": "c1"}, "initialItems": []},
         {
             "transport": {"type": "existingCall", "callId": "c1"},
