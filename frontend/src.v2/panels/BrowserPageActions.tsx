@@ -116,8 +116,24 @@ export function BrowserDeviceToolbar({ conversationId, tabId, viewport, onChange
   const [heightDraft, setHeightDraft] = useState<string | null>(null);
   const clearDimensions = () => { setWidthDraft(null); setHeightDraft(null); };
   useEffect(clearDimensions, [dimensionsRevision]);
-  const commitWidth = (width: number) => onChange({ ...viewport, presetId: "responsive", width: Math.min(4096, Math.max(240, Math.round(width))) });
-  const commitHeight = (height: number) => onChange({ ...viewport, presetId: "responsive", height: Math.min(4096, Math.max(160, Math.round(height))) });
+  // Codex 26.1218.51550, webview 175306 k/C. Only changed, clamped
+  // dimensions switch a named device back to responsive mode.
+  const dimensionInput = (axis: "width" | "height", label: string, draft: string | null, setDraft: (value: string | null) => void) => {
+    const min = axis === "width" ? 240 : 160;
+    const commit = (value: number) => {
+      if (Number.isNaN(value)) return;
+      const next = Math.min(4096, Math.max(min, Math.round(value)));
+      if (viewport[axis] !== next) onChange({ ...viewport, presetId: "responsive", [axis]: next });
+    };
+    return <input type="number" aria-label={label} min={min} max={4096} value={draft ?? String(viewport[axis])}
+      onChange={({ currentTarget }) => {
+        setDraft(currentTarget.value);
+        const value = currentTarget.valueAsNumber;
+        if (value >= min && value <= 4096) commit(value);
+      }}
+      onBlur={({ currentTarget }) => { setDraft(null); commit(currentTarget.valueAsNumber); }}
+      onKeyDown={event => { if (event.key === "Enter" && !isImeComposingEvent(event.nativeEvent)) event.currentTarget.blur(); }} />;
+  };
   const [zoom, setZoom] = useState(100);
   useEffect(() => {
     const api = desktop()?.embeddedBrowser;
@@ -141,21 +157,17 @@ export function BrowserDeviceToolbar({ conversationId, tabId, viewport, onChange
   return <div className="mc-browser-viewport-controls" role="group" aria-label={t("设备工具栏")}>
     <label className="mc-browser-device-dimensions-label" htmlFor={`mc-browser-device-preset-${tabId}`}>{t("尺寸：")}</label>
     <select id={`mc-browser-device-preset-${tabId}`} className="mc-browser-device-preset" aria-label={t("设备视口")} value={viewport.presetId || "responsive"} onChange={event => {
-      const id = event.currentTarget.value, preset = DEVICE_PRESETS.find(item => item[0] === id)!;
+      const id = event.currentTarget.value, preset = DEVICE_PRESETS.find(item => item[0] === id);
+      if (!preset) return;
       clearDimensions();
       onChange({ ...viewport, presetId: id, ...(id === "responsive" ? {} : { width: preset[2], height: preset[3] }) });
       applyZoom(100);
       event.currentTarget.blur();
     }}>{DEVICE_PRESETS.map(([id, label]) => <option key={id} value={id}>{id === "responsive" ? t("自适应") : label}</option>)}</select>
     <div className="mc-browser-device-dimensions">
-      <input type="number" aria-label={t("视口宽度")} min={240} max={4096} value={widthDraft ?? String(viewport.width)} onFocus={() => setWidthDraft(String(viewport.width))}
-        onChange={event => { setWidthDraft(event.currentTarget.value); const width = event.currentTarget.valueAsNumber; if (!Number.isNaN(width) && width >= 240 && width <= 4096) commitWidth(width); }}
-        onBlur={event => { setWidthDraft(null); const width = event.currentTarget.valueAsNumber; if (!Number.isNaN(width)) commitWidth(width); }}
-        onKeyDown={event => { if (event.key === "Enter" && !event.nativeEvent.isComposing && event.keyCode !== 229) event.currentTarget.blur(); }} /><span>×</span>
-      <input type="number" aria-label={t("视口高度")} min={160} max={4096} value={heightDraft ?? String(viewport.height)} onFocus={() => setHeightDraft(String(viewport.height))}
-        onChange={event => { setHeightDraft(event.currentTarget.value); const height = event.currentTarget.valueAsNumber; if (!Number.isNaN(height) && height >= 160 && height <= 4096) commitHeight(height); }}
-        onBlur={event => { setHeightDraft(null); const height = event.currentTarget.valueAsNumber; if (!Number.isNaN(height)) commitHeight(height); }}
-        onKeyDown={event => { if (event.key === "Enter" && !event.nativeEvent.isComposing && event.keyCode !== 229) event.currentTarget.blur(); }} />
+      {dimensionInput("width", t("视口宽度"), widthDraft, setWidthDraft)}
+      <span>×</span>
+      {dimensionInput("height", t("视口高度"), heightDraft, setHeightDraft)}
     </div>
     <button type="button" aria-label={t("旋转视口")} onClick={event => {
       const preset = DEVICE_PRESETS.find(item => item[0] === viewport.presetId);
