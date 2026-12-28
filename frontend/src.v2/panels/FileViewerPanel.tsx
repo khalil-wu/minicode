@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type MutableRefObject, type ReactNode } from "react";
 import { ClipboardCopy, Code2, DisableRichView, DisableWordWrap, EnableRichView, EnableWordWrap, ExternalLink, FileDiff, GitBranch, Github, Table2 } from "../lib/icons";
 import { ChevronDown, ChevronUp, LoaderCircle, MoreHorizontal, Search, X } from "../lib/icons";
 import { useAppStore } from "../stores";
@@ -50,6 +50,7 @@ import { copyText } from "../lib/clipboard";
 import { pushToast } from "../overlays/ToastContainer";
 import { MarkdownRenderer } from "../chat/messages/MarkdownRenderer";
 import { useDiffViewPreference } from "../chat/diff/diff-view-preferences";
+import { renderedOffsets } from "../chat/diff/decorated-diff-syntax";
 import { ConversationFilesTree } from "../shell/tabs/ConversationFilesTree";
 import { fileViewerRows, type FileViewerRow } from "./file-viewer-rows";
 import { FileViewerRenderScope } from "./FileViewerRenderScope";
@@ -136,18 +137,64 @@ function fileViewerSourceChanges(rows: FileViewerRow[]) {
 }
 
 type FileViewerFindHit = { row: number; start: number; end: number; ordinal: number };
+type FileViewerLocation = { id: string; line: number; column?: number };
 
-const FileViewerCode = memo(function FileViewerCode({ rows, syntax, query, activeHit, revealRow, changes, blameByLine, activeJumpLine, onLineContextMenu }: {
-  rows: FileViewerRow[]; syntax: string[] | null; query: string; activeHit: FileViewerFindHit | null; revealRow: number;
+// Codex 154702.ZfsC collapses the selection inside the mounted line, without focusing the viewer.
+function placeSourceCaret(code: HTMLElement, source: string, column: number) {
+  const root = code.getRootNode() as ShadowRoot & { getSelection?: () => Selection | null };
+  const selection = root.getSelection?.() ?? code.ownerDocument.getSelection();
+  if (!selection) return;
+  let offset = Math.max(0, Math.min(source.length, column - 1));
+  const rendered = code.textContent ?? "";
+  if (source.length !== rendered.length && source.includes("\t")) offset = renderedOffsets(source, rendered)[offset];
+  const walker = code.ownerDocument.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const size = (node as Text).length;
+    if (offset <= size) {
+      selection.collapse(node, offset);
+      return;
+    }
+    offset -= size;
+  }
+}
+
+const FileViewerCode = memo(function FileViewerCode({ rows, syntax, query, active, activeHit, location, revealed, changes, blameByLine, activeJumpLine, onLineContextMenu }: {
+  rows: FileViewerRow[]; syntax: string[] | null; query: string; active: boolean; activeHit: FileViewerFindHit | null;
+  location?: FileViewerLocation; revealed: MutableRefObject<string | undefined>;
   changes: ReadonlyMap<number, FileViewerChange[]>;
   blameByLine?: ReadonlyMap<number, GitBlameLineEntry>;
   activeJumpLine?: number | null;
   onLineContextMenu?: (event: ReactMouseEvent<HTMLDivElement>, lineNumber: number, text: string) => void;
 }) {
   const codeRoot = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (revealRow >= 0) codeRoot.current?.querySelector(`[data-file-row="${revealRow}"]`)?.scrollIntoView({ block: "center" });
-  }, [revealRow, activeHit?.ordinal, rows, query, activeJumpLine]);
+  const pendingColor = useRef<{ id: string; focus: Element | null }>();
+  useLayoutEffect(() => {
+    pendingColor.current = undefined;
+    if (!active || location && location.id !== revealed.current) return;
+    const row = activeHit?.row ?? (activeJumpLine != null ? activeJumpLine - 1 : undefined);
+    if (row != null) codeRoot.current?.children[row]?.scrollIntoView({ block: "center" });
+  }, [activeHit?.ordinal, query, activeJumpLine]);
+  // Like 417083, handle each request once after the active source rows actually mount.
+  useLayoutEffect(() => {
+    if (!location) { pendingColor.current = undefined; return; }
+    const index = Math.min(rows.length, Math.max(1, location.line)) - 1;
+    const row = codeRoot.current?.children[index];
+    const code = row?.querySelector("code");
+    if (!row || !code) return;
+    if (location.id !== revealed.current) {
+      row.scrollIntoView({ block: "center" });
+      revealed.current = location.id;
+      pendingColor.current = !syntax && !query && location.column != null
+        ? { id: location.id, focus: code.ownerDocument.activeElement } : undefined;
+    } else {
+      // Colorization replaces text nodes. Restore the caret only while the user has not moved on.
+      if (!syntax || pendingColor.current?.id !== location.id) return;
+      const { focus } = pendingColor.current;
+      pendingColor.current = undefined;
+      if (focus !== code.ownerDocument.activeElement || code.ownerDocument.getSelection()?.isCollapsed === false) return;
+    }
+    if (location.column != null) placeSourceCaret(code, rows[index].text, location.column);
+  }, [location, rows, syntax]);
   const normalizedQuery = query.toLocaleLowerCase();
   const hasBlame = Boolean(blameByLine && blameByLine.size > 0);
   const highlight = (rowIndex: number, text: string) => {
@@ -161,7 +208,7 @@ const FileViewerCode = memo(function FileViewerCode({ rows, syntax, query, activ
     }
     values.push(text.slice(from)); return values;
   };
-  return <div ref={codeRoot} className="mc-file-viewer-code">{rows.map((row, index) => {
+  return <div ref={codeRoot} className="mc-file-viewer-code" onPointerDownCapture={() => { pendingColor.current = undefined; }}>{rows.map((row, index) => {
     const number = row.newLine!;
     const blame = hasBlame ? blameByLine?.get(number) : undefined;
     const blameTitle = blame
@@ -321,7 +368,9 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
   const [activeHunkIndex, setActiveHunkIndex] = useState(0);
   const [goToLineOpen, setGoToLineOpen] = useState(false);
   const [goToLineInput, setGoToLineInput] = useState("");
-  const [jumpLine, setJumpLine] = useState<number | null>(null);
+  const [jump, setJump] = useState<{ request?: string; line: number }>();
+  const jumpLine = jump?.request === tab.locationRequestId ? jump?.line ?? null : null;
+  const setJumpLine = (line: number) => setJump({ request: tab.locationRequestId, line });
   const panelRootRef = useRef<HTMLElement>(null);
   const goToLineInputRef = useRef<HTMLInputElement>(null);
   const goToLineReturnFocusRef = useRef<HTMLElement | null>(null);
@@ -438,7 +487,7 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
     if (clearPanel) setLspPanel(null);
   };
   useEffect(() => {
-    setJumpLine(null);
+    setJump(undefined);
     setActiveHunkIndex(0);
   }, [comparisonKey, tab.locationRequestId]);
   useEffect(() => {
@@ -446,7 +495,6 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
     setLineContextMenu(null);
     setGoToLineOpen(false);
     invalidateLspNavigation(true);
-    setRenderCsvTable(Boolean(isDelimitedTableFile(tab.path)));
     setPdfFindState({ current: 0, total: 0, pending: false, query: "" });
     setPdfFindCommand(null);
     return () => {
@@ -465,10 +513,16 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
   const [mediaSource, setMediaUrl] = useState<{ key: string; url: string }>();
   const mediaUrl = mediaSource?.key === refreshKey ? mediaSource.url : "";
   const [mediaLoading, setMediaLoading] = useState(false);
-  const [renderRich, setRenderRichState] = useState<boolean>(() => readStoredRichPreviewPreference() ?? Boolean(tab.isPreview));
+  const [richPreference, setRenderRichState] = useState<boolean>(() => readStoredRichPreviewPreference() ?? Boolean(tab.isPreview));
+  const [richLocation, setRichLocation] = useState<string>();
+  const renderRich = richPreference && (tab.line == null || richLocation === (tab.locationRequestId ?? tab.id));
+  useEffect(() => {
+    setRenderCsvTable(Boolean(delimitedType) && tab.line == null);
+  }, [tab.path, tab.locationRequestId, tab.line, delimitedType]);
   // Codex xKfU.ReviewFileSourceItem keeps only the path explicitly switched to source in this tab.
   const [htmlSourceFile, setHtmlSourceFile] = useState<string | null>(null);
   const setRenderRich = (next: boolean) => {
+    setRichLocation(tab.locationRequestId ?? tab.id);
     setRenderRichState(next);
     writeStoredRichPreviewPreference(next);
   };
@@ -679,9 +733,9 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
     }));
   }, [active, externalFindActive, find, effectiveFindCurrent, effectiveFindTotal, query, tabId]);
   const activeHit = hits.length ? hits[hit % hits.length] : null;
-  const revealRow = useMemo(() => !active ? -1 : activeHit ? activeHit.row
-    : jumpLine !== null ? rows.findIndex(value => value.newLine === jumpLine)
-      : tab.line ? rows.findIndex(value => value.newLine === tab.line) : -1, [active, activeHit, jumpLine, tab.line, rows]);
+  const revealed = useRef<string>();
+  const location = useMemo(() => tab.line == null ? undefined
+    : { id: tab.locationRequestId ?? tab.id, line: tab.line, column: tab.column }, [tab.id, tab.locationRequestId, tab.line, tab.column]);
   useEffect(() => {
     if (!goToLineOpen) return;
     goToLineInputRef.current?.focus({ preventScroll: true });
@@ -1317,7 +1371,8 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
           )
           : previewingMarkdown ? <div className="md-prose mc-file-viewer-markdown"><MarkdownRenderer content={preview?.content ?? ""} workspaceRoot={tab.owner.browserRoot} documentDirectory={absolutePath.replace(/[\\/][^\\/]*$/, "")} conversationId={tab.owner.conversationId ?? undefined} fileOwner={tab.owner} /></div>
           : <FileViewerRenderScope wordWrap={wordWrap} monacoTokens={sourceMonacoTokens}><FileViewerCode rows={rows} syntax={sourceSyntax} query={query}
-            activeHit={activeHit} revealRow={revealRow} changes={visibleChanges} blameByLine={visibleBlame} activeJumpLine={jumpLine} onLineContextMenu={handleLineContextMenu} /></FileViewerRenderScope>}
+            active={active} activeHit={activeHit} location={active && previewCurrent ? location : undefined} revealed={revealed}
+            changes={visibleChanges} blameByLine={visibleBlame} activeJumpLine={jumpLine} onLineContextMenu={handleLineContextMenu} /></FileViewerRenderScope>}
       </>}
       {!loading && !error && !mediaUrl && preview?.kind !== "binary" && (
         <SelectedTextOverlay
