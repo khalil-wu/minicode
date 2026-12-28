@@ -65,11 +65,11 @@ const DESKTOP_PIPE_TOOLS = new Set([
   "read_thread_terminal",
 ]);
 
-function spec(name, description, properties = {}, required = [], readOnly = false) {
+function spec(name, description, properties = {}, required = [], readOnly = false, strict = false) {
   return {
     name,
     description,
-    inputSchema: { type: "object", properties, required, additionalProperties: true },
+    inputSchema: { type: "object", properties, required, additionalProperties: !strict },
     annotations: {
       readOnlyHint: readOnly,
       destructiveHint: DESTRUCTIVE_TOOLS.has(name),
@@ -108,9 +108,8 @@ const ALL_TOOLS = [
   spec("reorder_sidebar_projects", "Reorder sidebar projects.", { projectIds: { type: "array", items: { type: "string" } }, projectPaths: { type: "array", items: { type: "string" } } }),
   spec("reorder_sidebar_sections", "Reorder sidebar sections.", { sectionIds: { type: "array", items: { type: "string" } } }, ["sectionIds"]),
   spec("automation_update", "View, create, update, or delete cron/heartbeat automations.", { mode: { type: "string" }, kind: { type: "string" }, taskId: { type: "string" }, name: { type: "string" }, prompt: { type: "string" }, schedule: { type: "string" }, timezone: { type: "string" }, destination: { type: "string" }, threadId: { type: "string" }, workspaceRoot: { type: "string" }, notificationPolicy: { type: "string" }, enabled: { type: "boolean" } }, ["mode"]),
-  spec("create_worktree", "Create a managed Git worktree.", { workspaceRoot: { type: "string" }, branchName: { type: "string" }, baseRef: { type: "string" } }),
-  spec("attach_worktree", "Attach a worktree path to a thread.", { threadId: tid, worktreePath: { type: "string" } }, ["worktreePath"]),
-  spec("get_worktree_creation_status", "Inspect worktree creation status.", { jobId: { type: "string" } }, [], true),
+  spec("attach_worktree", "Link an existing managed worktree or linked Git worktree to the parent chat. After creating or recreating a worktree with Git, attach its absolute path here. A link does not back up files. If attachment is pending, poll get_worktree_creation_status with the returned operationId.", { path: { type: "string", minLength: 1, "description": "Absolute path to an existing worktree or its workspace directory." } }, ["path"], false, true),
+  spec("get_worktree_creation_status", "Check a pending worktree attachment using the returned operationId. Returns immediately. Continue independent work between checks and space checks farther apart when progress is unchanged. Status is retained for one hour after completion, while this app session remains open.", { operationId: { type: "string", minLength: 1 } }, ["operationId"], true, true),
   spec("archive_worktree", "Archive a managed Git worktree.", { workspaceRoot: { type: "string" }, worktreePath: { type: "string" } }, ["worktreePath"]),
   spec("restore_worktree", "Restore an archived Git worktree.", { workspaceRoot: { type: "string" }, archiveId: { type: "string" } }, ["archiveId"]),
   spec("create_attachment", "Attach a pull request URL or worktree path to a thread.", { threadId: tid, attachment_type: { type: "string", enum: ["pull_request", "worktree"] }, url: { type: "string" }, path: { type: "string" }, root: { type: "string" }, headBranch: { type: "string" } }, ["attachment_type"]),
@@ -239,8 +238,10 @@ async function callBackendTool(tool, args, meta, signal) {
     const msg = data?.error?.message || data?.detail || `Backend app-tool '${tool}' failed`;
     throw new Error(`[${code}] ${msg}`);
   }
-  return data.result;
+  return data.isError ? { [failedJson]: data.result } : data.result;
 }
+
+const failedJson = Symbol("failedJson");
 
 const SERVER_DIR = path.dirname(fileURLToPath(import.meta.url));
 const LATEX_COMPILE_SCRIPT = path.resolve(SERVER_DIR, "..", "latex", "scripts", "compile_latex.py");
@@ -494,7 +495,8 @@ async function handleRequest(req) {
       const controller = new AbortController();
       inflight.set(req.id, controller);
       try {
-        const result = await invokeTool(name, params.arguments || {}, params._meta || {}, controller.signal);
+        const raw = await invokeTool(name, params.arguments || {}, params._meta || {}, controller.signal);
+        const result = raw?.[failedJson] ?? raw;
         if (!controller.signal.aborted) {
           send({
             jsonrpc: "2.0",
@@ -504,7 +506,7 @@ async function handleRequest(req) {
                 ? result.contentItems.map(item => ({ type: "text", text: item.text }))
                 : [{ type: "text", text: JSON.stringify(result) }],
               ...(name === "read_thread_terminal" ? {} : { structuredContent: result }),
-              isError: name === "read_thread_terminal" ? result?.success === false : false,
+              isError: name === "read_thread_terminal" ? result?.success === false : raw?.[failedJson] != null,
             },
           });
         }

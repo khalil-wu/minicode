@@ -3074,6 +3074,12 @@ class _AppServerThreadCoordinator:
 _THREAD_COORDINATOR = _AppServerThreadCoordinator()
 
 
+def active_app_server_for_thread(store_id: str, thread_id: str) -> AppServerService | None:
+    """Use the executing connection for app tools arriving over the separate HTTP bridge."""
+    turns = _THREAD_COORDINATOR.active_turns_for(store_id, thread_id)
+    return turns[0].app_server if turns else None
+
+
 async def stop_app_server_turns_for_conversation(
     store_id: str,
     thread_id: str,

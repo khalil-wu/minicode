@@ -16,7 +16,7 @@
   * `destructiveHint: true` on `send_message_to_thread` & `delete_thread`
   * `codex_tui`: 9-tool adapter with `MAX_INPUT_BYTES = 1000` UTF-8 enforcement
 - Projects & hosts, 9 sidebar section/order tools, multi-mode `automation_update`,
-  8 managed worktree & attachment tools, terminal/settings/LaTeX/plugin/UI tools, plus
+  managed worktree & attachment tools, terminal/settings/LaTeX/plugin/UI tools, plus
   authenticated 4-byte UInt32LE Native Pipe relay to `desktop/codex-app-pipe.js`.
 """
 from __future__ import annotations
@@ -131,11 +131,10 @@ class _DetachedRunRecord:
     tool_output: dict[str, Any] | None = None
 
 
-# In-memory handoff, worktree, and detached cross-thread execution tracking
+# In-memory handoff and detached cross-thread execution tracking
 _HANDOFF_STATUS: dict[str, dict[str, Any]] = {}
 _HANDOFF_WAITERS: dict[str, set[asyncio.Event]] = {}
 _HANDOFF_TASKS: dict[str, asyncio.Task[Any]] = {}
-_WORKTREE_STATUS: dict[str, dict[str, Any]] = {}
 _RUNNING_SUMMARIES: dict[str, dict[str, Any]] = {}
 _DETACHED_RUNS: dict[str, _DetachedRunRecord] = {}
 _DETACHED_PENDING_QUEUES: dict[str, deque[dict[str, Any]]] = {}
@@ -329,6 +328,7 @@ def _tool_spec(
     required: list[str] | None = None,
     *,
     read_only: bool = False,
+    strict: bool = False,
 ) -> dict[str, Any]:
     return {
         "name": name,
@@ -337,7 +337,7 @@ def _tool_spec(
             "type": "object",
             "properties": properties,
             "required": list(required or []),
-            "additionalProperties": True,
+            "additionalProperties": not strict,
         },
         "annotations": {
             "readOnlyHint": read_only,
@@ -498,17 +498,13 @@ def codex_app_tool_catalog() -> list[dict[str, Any]]:
             "notificationPolicy": {"type": "string"},
             "enabled": {"type": "boolean"},
         }, ["mode"]),
-        # --- 8 Managed Worktree & Attachment tools ---
-        _tool_spec("create_worktree", "Create a managed Git worktree for a workspace.", {
-            "workspaceRoot": {"type": "string"},
-            "branchName": {"type": "string"},
-            "baseRef": {"type": "string"},
-        }),
-        _tool_spec("attach_worktree", "Attach an existing worktree path to a thread.", {
-            "threadId": tid,
-            "worktreePath": {"type": "string", "minLength": 1},
-        }, ["worktreePath"]),
-        _tool_spec("get_worktree_creation_status", "Inspect worktree creation job status.", {"jobId": {"type": "string"}}, read_only=True),
+        # Desktop 26.1218.51550 webview S88a. Git creates the checkout.
+        _tool_spec("attach_worktree", "Link an existing managed worktree or linked Git worktree to the parent chat. After creating or recreating a worktree with Git, attach its absolute path here. A link does not back up files. If attachment is pending, poll get_worktree_creation_status with the returned operationId.", {
+            "path": {"type": "string", "minLength": 1, "description": "Absolute path to an existing worktree or its workspace directory."},
+        }, ["path"], strict=True),
+        _tool_spec("get_worktree_creation_status", "Check a pending worktree attachment using the returned operationId. Returns immediately. Continue independent work between checks and space checks farther apart when progress is unchanged. Status is retained for one hour after completion, while this app session remains open.", {
+            "operationId": {"type": "string", "minLength": 1},
+        }, ["operationId"], read_only=True, strict=True),
         _tool_spec("archive_worktree", "Archive a managed Git worktree.", {"workspaceRoot": {"type": "string"}, "worktreePath": {"type": "string", "minLength": 1}}, ["worktreePath"]),
         _tool_spec("restore_worktree", "Restore an archived Git worktree snapshot.", {"workspaceRoot": {"type": "string"}, "archiveId": {"type": "string"}}, ["archiveId"]),
         _tool_spec("create_attachment", "Attach a pull request URL or Git worktree path to a thread.", {
@@ -3580,39 +3576,13 @@ async def execute_codex_app_tool(
             return {"mode": "delete", "removed": bool(removed), "taskId": task_id}
         raise AppToolError(f"Unsupported automation_update mode: {mode}", code="ERR_INVALID_ARGS")
 
-    # ── 5. Managed Worktree & Attachment tools (8 tools) ──
-    if name == "create_worktree":
-        from backend.workspace.worktree import get_global_worktree_manager
-        ws = Path(str(args.get("workspaceRoot") or ".")).expanduser().resolve()
-        mgr = get_global_worktree_manager(ws)
-        if mgr is None:
-            raise AppToolError(f"Workspace is not a Git repository: {ws}", code="ERR_NOT_GIT_REPO")
-        job_id = f"wt-{uuid4().hex[:8]}"
-        info = mgr.create_worktree(branch_name=args.get("branchName"), base_ref=args.get("baseRef"))
-        record_status = {"jobId": job_id, "status": "completed", "path": str(getattr(info, "path", "")), "branch": str(getattr(info, "branch", ""))}
-        _WORKTREE_STATUS[job_id] = record_status
-        return record_status
+    # ── 5. Managed Worktree & Attachment tools ──
+    if name in ("attach_worktree", "get_worktree_creation_status"):
+        from backend.services.codex_app_worktrees import attach, creation_status
 
-    if name == "attach_worktree":
-        target_id = str(args.get("threadId") or calling_thread_id or "").strip()
-        wt_path = str(args.get("worktreePath") or "").strip()
-        if not target_id or not wt_path:
-            raise AppToolError("attach_worktree requires threadId and worktreePath.", code="ERR_INVALID_ARGS")
-        resolved_wt = Path(wt_path).expanduser().resolve()
-        if not resolved_wt.is_dir():
-            raise AppToolError(f"Worktree path does not exist: {resolved_wt}", code="ERR_NOT_FOUND")
-        updated = repo.update_workspace_binding(
-            target_id,
-            worktree_path=str(resolved_wt),
-            git_isolated=True,
-        )
-        if updated is None:
-            raise AppToolError(f"Thread '{target_id}' not found.", code="ERR_THREAD_NOT_FOUND")
-        return {"attached": True, "threadId": target_id, "worktreePath": str(resolved_wt)}
-
-    if name == "get_worktree_creation_status":
-        job_id = str(args.get("jobId") or "").strip()
-        return dict(_WORKTREE_STATUS.get(job_id) or {"jobId": job_id, "status": "unknown"})
+        if name == "get_worktree_creation_status":
+            return creation_status(repo, calling_thread_id, args)
+        return await attach(repo, getattr(resolved_bootstrap, "app_server", None), calling_thread_id, args, meta or {})
 
     if name == "archive_worktree":
         from backend.workspace.worktree import get_global_worktree_manager
