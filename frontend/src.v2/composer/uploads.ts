@@ -12,7 +12,7 @@ import { desktop, type AppshotCaptureEvent, type AppshotContext, type AppshotTar
 import { mediaTypeForPath } from "../lib/media-types";
 import { workspaceFilePathsEqual } from "../lib/workspace-path";
 import { inlineComposerReferences } from "./rich-composer-document";
-import { composerDraftAttachments, composerDraftOf, updateComposerDraftAttachment } from "../stores/composer-drafts";
+import { composerDraftAttachments, composerDraftOf, updateComposerDraftAttachment, type ComposerDraft } from "../stores/composer-drafts";
 import { emptyConversationWorkbenchState } from "../stores/ui-slice";
 
 const activeUploads = new Map<string, AbortController>();
@@ -49,15 +49,27 @@ const isArtifactReferencedByAnotherDraft = (
 ): boolean => {
   const matches = (items: readonly ComposerAttachment[] | undefined) =>
     Boolean(items?.some((item) => item.artifactId === artifactId && item.id !== excludeAttachmentId));
-  if (matches(composerDraftAttachments(state))) return true;
+  const draftReferences = (draft: ComposerDraft): boolean => {
+    const { queuedEdit, retainedInputEdit } = draft;
+    if (matches(draft.attachments)) return true;
+    if (queuedEdit) {
+      if (!queuedEdit.completed && queuedEdit.original.attachmentRefs?.some((ref) => ref.artifactId === artifactId)) return true;
+      if (draftReferences(queuedEdit.backup)) return true;
+    }
+    return retainedInputEdit ? draftReferences(retainedInputEdit.backup) : false;
+  };
+  if (draftReferences(state)) return true;
   for (const thread of Object.values(state.sideChats)) {
     if (matches(thread.attachments)) return true;
   }
   for (const workbench of Object.values(state.conversationWorkbenchStates)) {
-    if (matches(composerDraftAttachments(workbench))) return true;
+    if (draftReferences(workbench)) return true;
   }
   for (const draft of Object.values(state.workspaceComposerDrafts)) {
-    if (matches(composerDraftAttachments(draft))) return true;
+    if (draftReferences(draft)) return true;
+  }
+  for (const input of Object.values(state.retainedComposerInputs)) {
+    if (draftReferences(input.draft)) return true;
   }
   return false;
 };

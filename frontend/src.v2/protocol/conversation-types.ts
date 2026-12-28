@@ -518,6 +518,8 @@ export interface UserMessageQueueCancelCommand {
   conversation_id: string;
   message_id: string;
   user_message_id?: string;
+  /** The removed input can still be edited, restored, or moved to a side chat. */
+  preserve_attachments?: boolean;
 }
 
 export interface UserMessageQueueSteerCommand {

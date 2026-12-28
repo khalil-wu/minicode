@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+from io import BytesIO
+from types import SimpleNamespace
 
 import pytest
+from fastapi import UploadFile
 
 from backend.agent.message import AgentEvent, UserCommand
+from backend.api import _state
+from backend.api.routes_chat import upload_document
 from backend.conversations.repository import ConversationRepository
 from backend.skills.loader import SkillLoader
 from backend.skills.manager import SkillManager
@@ -12,6 +17,8 @@ from backend.skills.runtime_roots import RuntimeSkillRoots
 from backend.tests.test_conversation_window_follower import windows
 from backend.tests.test_queue_owner_chain_audit import _manager, _message
 from backend.tests.test_unconfigured_session_protocol import ProtocolSocket, protocol_environment
+from backend.tests.test_ws_cold_connection import _connection, _release_session
+from backend.ws.manager import WebSocketManager
 
 
 def test_shared_queue_edits_replace_stale_hot_text_and_survive_cold_restart(tmp_path):
@@ -133,6 +140,92 @@ async def test_queue_mutation_rejects_foreign_attachment_without_replacing_the_o
     await drain()
     assert owner.run_manager.queued_user_message_snapshot(conversation.id)[0]["content"] == "原始未修改正文"
     assert any(event.get("client_command_id") == "foreign-edit" and event.get("level") == "error" for event in follower.ws.sent)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("preserve, other_reference, retained", [
+    pytest.param(True, None, True, id="recoverable"),
+    pytest.param(None, None, False, id="permanent"),
+    pytest.param(False, None, False, id="explicit-permanent"),
+    pytest.param("true", None, False, id="non-boolean"),
+    pytest.param(None, "queue", True, id="shared-queue"),
+    pytest.param(None, "history", True, id="shared-history"),
+])
+async def test_queue_cancel_preserves_uploads_for_restore_or_remaining_references(
+    windows, tmp_path, monkeypatch, preserve, other_reference, retained,
+):
+    manager, owner, follower, conversation, other, start, drain = windows
+    task = start()
+    await follower.reemit_pending_state(conversation.id)
+    owner.active_conversation_id = other.id
+    monkeypatch.setattr(_state, "ws_manager", manager)
+    scope = {"conversation_id": conversation.id, "workspace_root": conversation.workspace_root}
+    body = "Attachment-only queue input"
+
+    async def connected():
+        return False
+
+    upload = await upload_document(
+        SimpleNamespace(is_disconnected=connected), follower.session_id, **scope,
+        file=UploadFile(file=BytesIO(body.encode()), filename="queued-file.txt"),
+    )
+    original = {"message_id": "queued-answer", "user_message_id": "queued-user",
+                "content": "", "attachments": [upload.attachment]}
+
+    async def dispatch(command, receipt, **payload):
+        assert await follower.command_dispatcher._dispatch_client_command(UserCommand(command, {
+            "client_command_id": receipt, "conversation_id": conversation.id, **payload,
+        }), follower.connection_generation)
+        await drain()
+        assert not any(event.get("client_command_id") == receipt for event in owner.ws.sent)
+        return next(event for event in follower.ws.sent
+                    if event["type"] == "command.result" and event.get("client_command_id") == receipt)
+
+    def assert_attachment(session, expected):
+        assert session.attachment_store.get(upload.artifact_id, **scope) == expected
+        assert session.artifact_store.get(upload.artifact_id, **scope) == expected
+
+    assert_attachment(owner, body)
+    assert (await dispatch("user_message.queue.add", "add-original", **original))["level"] == "success"
+    if other_reference == "queue":
+        assert (await dispatch("user_message.queue.add", "add-other", **{
+            **original, "message_id": "second-answer", "user_message_id": "second-user",
+        }))["level"] == "success"
+    elif other_reference == "history":
+        owner.conversation_repo.append_transcript_message(conversation.id, {
+            "id": "previous", "role": "user", "content": "Earlier input",
+            "attachmentRefs": [{"artifactId": upload.artifact_id}],
+        })
+
+    result = await dispatch("user_message.queue.cancel", "cancel-original",
+        message_id=original["message_id"], user_message_id=original["user_message_id"],
+        **({} if preserve is None else {"preserve_attachments": preserve}))
+    assert result["data"]["cancelled"] is True
+    assert result["data"]["conversation_id"] == conversation.id
+    assert not any(row["message_id"] == original["message_id"]
+                   for row in owner.run_manager.queued_user_message_snapshot(conversation.id))
+    assert_attachment(owner, body if retained else None)
+
+    cold, _ = await WebSocketManager().connect(**_connection(tmp_path, session_id="cold-queue-window"))
+    try:
+        assert_attachment(cold, body if retained else None)
+        result = await dispatch("user_message.queue.add", "restore-original", **original)
+        assert result["level"] == ("success" if retained else "error")
+        if not retained:
+            assert "attachment is no longer available" in result["message"]
+        rows = cold.run_manager.queued_user_message_snapshot(conversation.id)
+        assert rows == owner.run_manager.queued_user_message_snapshot(conversation.id)
+        restored = next((row for row in rows if row["message_id"] == original["message_id"]), None)
+        if retained:
+            assert restored["user_message_id"] == original["user_message_id"]
+            assert restored["content"] == ""
+            assert restored["attachments"][0]["artifact_id"] == upload.artifact_id
+        else:
+            assert restored is None
+        assert owner.active_conversation_id == other.id
+        assert owner.run_manager.running_task_for(conversation.id) is task
+    finally:
+        await _release_session(cold)
 
 
 @pytest.mark.asyncio

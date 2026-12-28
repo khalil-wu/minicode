@@ -3,12 +3,18 @@ from __future__ import annotations
 import asyncio
 import copy
 from dataclasses import asdict, replace
+from io import BytesIO
+from types import SimpleNamespace
 
 import pytest
+from fastapi import UploadFile
 
+from backend.agent.attachment_policy import build_attachment_input_plan
 from backend.agent.message import UserCommand
 from backend.agent.context_window import ContextWindowState
 from backend.agent.run_context import RunContext
+from backend.api import _state
+from backend.api.routes_chat import upload_document
 from backend.conversations.repository import ConversationRepository
 from backend.services.conversation_payload_service import parse_conversation_create_request
 from backend.tests.test_context_fork_activation_chain import _connected_fork_session
@@ -229,8 +235,21 @@ async def test_side_chat_retry_preserves_accepted_target_history_and_rejects_reb
 @pytest.mark.asyncio
 async def test_side_chat_resource_failure_preserves_created_id_and_real_retry_completes_it(tmp_path, monkeypatch):
     session, connection, parent = await _connected_fork_session(tmp_path, monkeypatch)
+    monkeypatch.setattr(_state, "ws_manager", session.ws_manager)
+    child_id = "side-source01"
+    body = "The full queued document survives the move to a side chat."
+    file_name = "queued-document.txt"
+    workspace = parent.execution_cwd or parent.workspace_root
+    events = connection["websocket"].sent
     share = session.artifact_store.share_for_conversation
     failed = True
+
+    async def connected():
+        return False
+
+    async def dispatch(command):
+        assert await session.command_dispatcher._dispatch_client_command(command, session.connection_generation) is True
+        return _result(events, command.data["client_command_id"])
 
     def share_once(*args):
         nonlocal failed
@@ -241,14 +260,55 @@ async def test_side_chat_resource_failure_preserves_created_id_and_real_retry_co
 
     monkeypatch.setattr(session.artifact_store, "share_for_conversation", share_once)
     try:
-        await session.command_dispatcher._dispatch_client_command(_create_side(parent), session.connection_generation)
-        error = _result(connection["websocket"].sent, "side-create")
+        upload = await upload_document(
+            SimpleNamespace(is_disconnected=connected), session.session_id,
+            conversation_id=parent.id, workspace_root=workspace,
+            file=UploadFile(file=BytesIO(body.encode()), filename=file_name),
+        )
+        original = {"conversation_id": parent.id, "message_id": "parent-queued-answer",
+                    "user_message_id": "parent-queued-user", "content": "", "attachments": [upload.attachment]}
+        assert (await dispatch(UserCommand("user_message.queue.add", {
+            **original, "client_command_id": "queue-parent-document",
+        })))["level"] == "success"
+        cancelled = await dispatch(UserCommand("user_message.queue.cancel", {
+            "conversation_id": parent.id, "message_id": original["message_id"],
+            "user_message_id": original["user_message_id"], "client_command_id": "move-parent-document",
+            "preserve_attachments": True,
+        }))
+        assert cancelled["data"]["cancelled"] is True
+        assert session.run_manager.queued_user_message_snapshot(parent.id) == []
+        for store in (session.attachment_store, session.artifact_store):
+            assert store.get(upload.artifact_id, conversation_id=parent.id, workspace_root=workspace) == body
+            assert store.get(upload.artifact_id, conversation_id=child_id, workspace_root=workspace) is None
+
+        error = await dispatch(_create_side(parent))
         assert error["level"] == "error" and error["data"]["created"] is True
         assert error["data"]["reason"] == "resource_synchronization_failed"
-        accepted = session.conversation_repo.get_conversation("side-source01").to_dict()
-        await session.command_dispatcher._dispatch_client_command(_create_side(parent, command_id="side-retry"), session.connection_generation)
-        assert _result(connection["websocket"].sent, "side-retry")["level"] == "success"
-        assert session.conversation_repo.get_conversation("side-source01").to_dict() == accepted
+        assert error["data"]["conversation_id"] == child_id
+        accepted = session.conversation_repo.get_conversation(child_id).to_dict()
+        assert session.attachment_store.get(upload.artifact_id, conversation_id=child_id, workspace_root=workspace) == body
+        assert session.artifact_store.get(upload.artifact_id, conversation_id=child_id, workspace_root=workspace) is None
+        assert session.run_manager.queued_user_message_snapshot(child_id) == []
+
+        retry = await dispatch(_create_side(parent, command_id="side-retry"))
+        assert retry["level"] == "success" and retry["conversation_id"] == child_id
+        assert session.conversation_repo.get_conversation(child_id).to_dict() == accepted
+        for store in (session.attachment_store, session.artifact_store):
+            for owner in (parent.id, child_id):
+                assert store.get(upload.artifact_id, conversation_id=owner, workspace_root=workspace) == body
+            assert store.get(upload.artifact_id, conversation_id="unrelated-chat", workspace_root=workspace) is None
+
+        assert (await dispatch(UserCommand("user_message.queue.add", {
+            **original, "conversation_id": child_id, "message_id": "child-queued-answer",
+            "user_message_id": "child-queued-user", "client_command_id": "queue-child-document",
+        })))["level"] == "success"
+        row, = session.run_manager.queued_user_message_snapshot(child_id)
+        assert row["message_id"] == "child-queued-answer" and row["user_message_id"] == "child-queued-user"
+        assert row["content"] == "" and row["attachments"][0]["artifact_id"] == upload.artifact_id
+        plan = build_attachment_input_plan(row["attachments"], attachment_store=session.attachment_store,
+                                           conversation_id=child_id, workspace_root=workspace)
+        assert plan.inlined_texts == [{"file_name": file_name, "artifact_id": upload.artifact_id, "content": body}]
+        assert session.run_manager.queued_user_message_snapshot(parent.id) == []
         assert session.active_conversation_id == parent.id
     finally:
         await _release_session(session)

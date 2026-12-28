@@ -162,6 +162,7 @@ describe("QueuedMessageList", () => {
       conversation_id: "conv-queue",
       message_id: "assistant-two",
       user_message_id: "user-two",
+      preserve_attachments: true,
     });
   });
 
@@ -254,6 +255,7 @@ describe("QueuedMessageList", () => {
       conversation_id: "conv-queue",
       message_id: "assistant-three",
       user_message_id: "user-three",
+      preserve_attachments: true,
     });
     expect(useAppStore.getState().draft).toBe("preserve draft");
   });
