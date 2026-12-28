@@ -1,7 +1,9 @@
 import { useAppStore } from "../stores";
 import { getAppLocale } from "../i18n";
 import { uniqueMessageId, updateMessagesForConversation } from "../stores/shared-helpers";
-import { openNewSideChat } from "./openSideChat";
+import { clearSideChatLocalPrompts, openNewSideChat, projectSideChatDirectory, releaseRemovedSideChatResources } from "./openSideChat";
+import { confirmedConversationDeleteId } from "../protocol/conversationDeleteResult";
+import { cleanupEvictedConversationMaps } from "../stores/chat-slice";
 import { clearGitReviewSelection } from "./diff/git-review-selection";
 import { clearReviewExpansion } from "./diff/review-expansion-state";
 import type { CommandResultEvent, ServerEvent } from "../protocol/events";
@@ -400,8 +402,17 @@ export const handleCommandResultEvent = (e: ServerEvent): boolean => {
       applyAuthoritativeEmptyConversationReset(ev.data.conversation_id, { resetMessages: true });
     }
   }
-  if (ev.command === "conversation.delete" && ev.data?.deleted === true && typeof ev.data.conversation_id === "string") {
-    const id = ev.data.conversation_id;
+  // Resolve the owning operation before doing any generic presentation. A
+  // settings page waiting on this result owns its inline state/toast; surfacing
+  // the same MCP/plugin/scheduler result as agent progress mixes control-plane
+  // UI into the conversation and produces duplicate feedback.
+  const consumedByCaller = wsOutbox.resolveClientCommandResult(ev);
+  // The originating window must match the pending operation. Other windows
+  // receive a committed deletion fact without the originating command ID.
+  const id = confirmedConversationDeleteId(ev);
+  if (id && (consumedByCaller || (!e.client_command_id && !ev.data?.client_command_id))) {
+    if (useAppStore.getState().sideChats[id]) releaseRemovedSideChatResources(id);
+    clearSideChatLocalPrompts(id);
     clearProjectedServiceTier(id);
     clearGuardianApprovalState(id);
     discardPendingUserMessagesForConversation(id);
@@ -415,16 +426,18 @@ export const handleCommandResultEvent = (e: ServerEvent): boolean => {
     }
     useAppStore.getState().clearPendingProviderProgress(id);
     useAppStore.setState(state => {
-      const workbenches = { ...state.conversationWorkbenchStates };
-      const sideChats = { ...state.sideChats };
-      const turnDiffs = { ...state.turnDiffs };
+      const { [id]: _deletedStream, ...conversationStreaming } = state.conversationStreaming;
+      const { [id]: _deletedDiff, ...turnDiffs } = state.turnDiffs;
       const terminalRemovalFeedbackByConversation = { ...state.terminalRemovalFeedbackByConversation };
       const terminatingTerminalSessions = Object.fromEntries(
         Object.entries(state.terminatingTerminalSessions).filter(([, entry]) => entry.conversationId !== id),
       );
-      delete workbenches[id]; delete sideChats[id]; delete turnDiffs[id];
       delete terminalRemovalFeedbackByConversation[id];
-      return { conversationWorkbenchStates: workbenches, sideChats, turnDiffs,
+      return {
+        ...cleanupEvictedConversationMaps(state, [id], { preserveDrafts: false }),
+        ...projectSideChatDirectory(state, [], new Set([id])),
+        conversations: state.conversations.filter(row => row.id !== id),
+        conversationStreaming, turnDiffs,
         terminalRemovalFeedbackByConversation,
         terminatingTerminalSessions,
         retainedComposerInputs: Object.fromEntries(Object.entries(state.retainedComposerInputs)
@@ -437,11 +450,6 @@ export const handleCommandResultEvent = (e: ServerEvent): boolean => {
     });
   }
 
-  // Resolve the owning operation before doing any generic presentation. A
-  // settings page waiting on this result owns its inline state/toast; surfacing
-  // the same MCP/plugin/scheduler result as agent progress mixes control-plane
-  // UI into the conversation and produces duplicate feedback.
-  const consumedByCaller = wsOutbox.resolveClientCommandResult(ev);
   const envelope = ev as CommandResultEvent & { conversation_id?: string; workspace_root?: string };
   const owner = typeof ev.data?.conversation_id === "string" ? ev.data.conversation_id : envelope.conversation_id;
   const workspaceRoot = typeof ev.data?.workspace_root === "string" ? ev.data.workspace_root : envelope.workspace_root;

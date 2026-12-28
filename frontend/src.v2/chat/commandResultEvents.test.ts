@@ -408,7 +408,7 @@ describe("conversation.delete result", () => {
       retainedComposerInputs: {},
     });
 
-    handleCommandResultEvent({ type: "command.result", command: "conversation.delete", level: "success", message: "deleted",
+    handleCommandResultEvent({ type: "command.result", command: "conversation.delete", conversation_id: "conv-gone", level: "success", message: "deleted",
       data: { deleted: true, conversation_id: "conv-gone" } } as unknown as ServerEvent);
 
     expect(Object.keys(useAppStore.getState().turnDiffs)).toEqual(["conv-command"]);
