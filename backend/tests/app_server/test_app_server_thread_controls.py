@@ -172,7 +172,7 @@ def test_thread_settings_effort_persists_across_restart_and_drives_turn(tmp_path
 
 def test_turn_approval_policy_alone_is_retained_without_changing_sandbox(tmp_path, monkeypatch):
     from backend.tests.app_server.test_app_server_prompt_and_shell_lifecycle import _isolate_settings_env
-    from backend.tests.app_server.test_app_server_wave43_parity import _ScriptedLLM, _Step
+    from backend.tests.app_server.test_app_server_turn_plans_and_compaction_revert import _ScriptedLLM, _Step
 
     _isolate_settings_env(monkeypatch, tmp_path)
     model = _ScriptedLLM([_Step(content=f"answer {i}") for i in range(6)])
@@ -226,7 +226,7 @@ def test_turn_approval_policy_alone_is_retained_without_changing_sandbox(tmp_pat
 def test_turn_start_publishes_changed_settings_before_ack_and_preserves_input(tmp_path, monkeypatch):
     from backend.agent.codex_prompts import _COLLABORATION_MODES
     from backend.tests.app_server.test_app_server_prompt_and_shell_lifecycle import _isolate_settings_env
-    from backend.tests.app_server.test_app_server_wave43_parity import _ScriptedLLM, _Step
+    from backend.tests.app_server.test_app_server_turn_plans_and_compaction_revert import _ScriptedLLM, _Step
 
     _isolate_settings_env(monkeypatch, tmp_path)
     workspace = tmp_path / "workspace"
@@ -292,7 +292,7 @@ def test_turn_start_steer_applies_future_settings_without_reconfiguring_the_acti
     from uuid import UUID
 
     from backend.tests.app_server.test_app_server_prompt_and_shell_lifecycle import _isolate_settings_env
-    from backend.tests.app_server.test_app_server_wave43_parity import _ScriptedLLM
+    from backend.tests.app_server.test_app_server_turn_plans_and_compaction_revert import _ScriptedLLM
 
     _isolate_settings_env(monkeypatch, tmp_path)
 

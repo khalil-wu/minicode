@@ -1,4 +1,4 @@
-backend/tests/regressions/test_architecture_review_repairs.py
+backend/tests/regressions/test_history_accounting_and_replay_publication.py
 backend/tests/protocol/test_projection_log.py
 backend/tests/compaction/test_native_compaction.py
 backend/tests/code_execution/test_code_execution.py

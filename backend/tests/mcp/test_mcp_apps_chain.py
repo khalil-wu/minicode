@@ -306,7 +306,7 @@ async def test_last_app_close_ack_failure_retains_original_client_for_retry(tmp_
 async def test_app_server_elicitation_uses_registered_thread_owner_after_model_turn_ends(tmp_path):
     from backend.bootstrap.app import AppBootstrap
     from backend.conversations.repository import ConversationRepository
-    from backend.tests.regressions.test_full_source_audit_context_repairs import _ElicitationSession
+    from backend.tests.regressions.test_context_migration_and_attachment_errors import _ElicitationSession
 
     repository = ConversationRepository(tmp_path / "conversation-repository")
     conversation = repository.create_conversation(workspace_root=str(tmp_path))

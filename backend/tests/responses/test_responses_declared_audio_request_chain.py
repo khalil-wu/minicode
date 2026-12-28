@@ -37,7 +37,7 @@ OTHER_MODEL = "gpt-6.2-sol"
 DECLARED_INPUT = ("text", "image")
 UNSUPPORTED_AUDIO = "audio content omitted because you do not support audio input"
 PROCESSING_ERROR = "audio content omitted because it could not be processed"
-# Existing invalid fixture: test_wave_c3a_backend_core_parity.py:214.
+# Existing invalid fixture: test_tool_media_and_session_restore.py:214.
 INVALID_AUDIO_URL = "https://example.invalid/sound.wav"
 ORIGINAL_REPLY = {"success": True, "contentItems": [
     {"type": "inputText", "text": " A "},
