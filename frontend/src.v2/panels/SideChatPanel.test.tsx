@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { StrictMode } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessage } from "../stores/types";
@@ -229,7 +230,9 @@ describe("SideChatPanel server lifecycle", () => {
         revision: 7, attachedToThreadId: "main-conversation", parentMessageIndex: 0, workspaceRoot: "C:/workspace/primary" }],
         draft: "Keep main draft" });
       reopenSideChatThread(id);
-      const view = render(<SideChatPanel />);
+      const view = render(<SideChatPanel />, { wrapper: StrictMode });
+      expect(view.container.querySelectorAll("[data-side-chat-workspace]")).toHaveLength(1);
+      expect(screen.getAllByRole("textbox", { name: "侧边对话消息" })).toHaveLength(1);
       if (retry) {
         const button = await screen.findByRole("button", { name: "重试创建" });
         expect(read).toHaveBeenCalledTimes(2);
@@ -253,6 +256,23 @@ describe("SideChatPanel server lifecycle", () => {
       read.mockRestore();
       session.mockRestore();
     }
+  });
+
+  it("retains one composer and independent drafts per sibling when the layout effect replays", () => {
+    const ids = ["sibling-a", "sibling-b"];
+    useAppStore.setState({ conversations: ids.map(id => ({ id, title: id, updatedAt: "", attachedToThreadId: "main-conversation" })) });
+    reopenSideChatThread(ids[0]);
+    const view = render(<SideChatPanel />, { wrapper: StrictMode });
+    const input = () => screen.getByRole("textbox", { name: "侧边对话消息" }) as HTMLTextAreaElement;
+    fireEvent.change(input(), { target: { value: "Draft A" } });
+    act(() => reopenSideChatThread(ids[1]));
+    expect(input().value).toBe("");
+    fireEvent.change(input(), { target: { value: "Draft B" } });
+    act(() => reopenSideChatThread(ids[0]));
+    expect(input().value).toBe("Draft A");
+    expect(useAppStore.getState().sideChats[ids[1]].draft).toBe("Draft B");
+    expect(view.container.querySelectorAll("[data-side-chat-workspace]")).toHaveLength(2);
+    expect(view.container.querySelectorAll("[data-side-chat-workspace]:not([hidden])")).toHaveLength(1);
   });
 
   it.each([undefined, 5])("restores only the side history after cold reuse with receipt revision %s", async (revision) => {
@@ -382,8 +402,9 @@ describe("SideChatPanel server lifecycle", () => {
 
   it("clears an empty side-chat unread registration when its local thread is removed", () => {
     useSideChatMetaStore.setState({ unreadIds: {} });
-    const view = render(<SideChatPanel />);
+    const view = render(<SideChatPanel />, { wrapper: StrictMode });
     const id = useAppStore.getState().activeSideChatId!;
+    expect(Object.keys(useAppStore.getState().sideChats)).toEqual([id]);
     act(() => {
       useAppStore.setState({ rightPanelOpen: false });
       markSideChatUnread(id);
