@@ -142,7 +142,7 @@ export function SidebarSectionToggle({ label, collapsed, onToggle, binding }: {
   binding?: SidebarDragBinding;
 }) {
   return <button ref={binding?.dragActivatorRef} {...binding?.dragAttributes} type="button"
-    className="mc-sidebar-section-toggle" aria-expanded={!collapsed} onClick={onToggle}>
+    className="mc-sidebar-section-toggle" data-app-action-sidebar-section-toggle="" aria-expanded={!collapsed} onClick={onToggle}>
     <span className="mc-sidebar-project-label">{label}</span>
     <svg width={14} height={14} viewBox="0 0 20 21" fill="none" className="mc-sidebar-section-disclosure"
       data-collapsed={collapsed || undefined} data-source-icon="Yakm" aria-hidden="true">

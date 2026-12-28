@@ -347,6 +347,29 @@ it("ignores disabled, superseded and unmounted desktop section menu results", as
   expect(mocks.fetch.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
 });
 
+it("keeps focus on the custom section toggle and restores its chats on the next click", async () => {
+  render(<ConversationsTab conversationId="direct" onSetConfirmDialog={vi.fn()} />);
+  const group = within(await screen.findByRole("region", { name: "Source section" }));
+  const toggle = group.getByRole("button", { name: "Source section", expanded: true });
+  expect(toggle.hasAttribute("data-app-action-sidebar-section-toggle")).toBe(true);
+  const chat = group.getByRole("button", { name: "Direct source task" });
+  const body = chat.closest<HTMLElement>(".mc-sidebar-section-body")!;
+  toggle.focus();
+  fireEvent.click(toggle);
+  expect(document.activeElement).toBe(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(body.inert).toBe(true);
+  expect(group.queryByRole("button", { name: "Direct source task" })).toBeNull();
+
+  fireEvent.click(toggle);
+  expect(document.activeElement).toBe(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(body.inert).toBe(false);
+  expect(group.getByRole("button", { name: "Direct source task" })).toBe(chat);
+  expect(useAppStore.getState().draft).toBe("Keep the active draft");
+  expect(mocks.command).not.toHaveBeenCalled();
+});
+
 it("returns focus to the section title after dismissing its context menu", async () => {
   render(<ConversationsTab conversationId="direct" onSetConfirmDialog={vi.fn()} />);
   const group = await screen.findByRole("region", { name: "Source section" });
