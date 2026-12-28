@@ -105,6 +105,29 @@ describe("observed Codex browser menu", () => {
     fireEvent.click(screen.getByRole("button", { name: "退出设备工具栏模式" }));
     expect(change).toHaveBeenLastCalledWith(null);
   });
+  it("preserves a named device on focus, unchanged blur and edits rounding to the same size", () => {
+    const change = vi.fn();
+    const phone = { ...DEFAULT_DEVICE_VIEWPORT, presetId: "iphone-15-pro", width: 393, height: 852 };
+    const props = { conversationId: "owner", tabId: "native-page", viewport: phone, onChange: change };
+    const view = render(<BrowserDeviceToolbar {...props} />);
+    const width = screen.getByRole("spinbutton", { name: "视口宽度" }) as HTMLInputElement;
+    const height = screen.getByRole("spinbutton", { name: "视口高度" });
+    act(() => width.focus());
+    act(() => height.focus());
+    fireEvent.change(height, { target: { value: "852.2" } });
+    fireEvent.keyDown(height, { key: "Enter" });
+    expect(change).not.toHaveBeenCalled();
+    act(() => width.focus());
+    view.rerender(<BrowserDeviceToolbar {...props} viewport={{ ...phone, width: 852, height: 393 }} />);
+    expect(width.value).toBe("852");
+    fireEvent.change(width, { target: { value: "853" } });
+    const resized = { ...phone, presetId: "responsive", width: 853, height: 393 };
+    expect(change).toHaveBeenCalledWith(resized);
+    view.rerender(<BrowserDeviceToolbar {...props} viewport={resized} />);
+    fireEvent.blur(width);
+    expect(change).toHaveBeenCalledTimes(1);
+  });
+
   it("commits device dimensions on Enter or blur using the source width and height limits", () => {
     const change = vi.fn();
     render(<BrowserDeviceToolbar conversationId="owner" tabId="native-page" viewport={DEFAULT_DEVICE_VIEWPORT} onChange={change} />);
