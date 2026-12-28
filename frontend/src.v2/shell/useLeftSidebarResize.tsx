@@ -7,6 +7,7 @@ type SidebarDrag = {
   pointerId: number;
   captureTarget: HTMLDivElement;
   x: number;
+  direction: 1 | -1;
   width: number;
   nextWidth: number;
   frame: number | null;
@@ -89,7 +90,7 @@ export function useLeftSidebarResize({ embedded = false, collapsible = true }: {
     if (!isResizing) return;
     const update = (event: globalThis.PointerEvent, drag: SidebarDrag) => {
       // Electron's page zoom already expresses clientX in Chromium CSS pixels.
-      const width = drag.width + event.clientX - drag.x;
+      const width = drag.width + drag.direction * (event.clientX - drag.x);
       const effectiveMin = Math.min(minimumWidth, dualSidebarMaxWidth);
       drag.nextWidth = collapsible && width < effectiveMin / 2 ? 0 : Math.max(effectiveMin, Math.min(width, dualSidebarMaxWidth));
     };
@@ -152,7 +153,11 @@ export function useLeftSidebarResize({ embedded = false, collapsible = true }: {
     if (event.button !== 0 || resizeRef.current) return;
     event.preventDefault();
     event.currentTarget.setPointerCapture?.(event.pointerId);
-    resizeRef.current = { pointerId: event.pointerId, captureTarget: event.currentTarget, x: event.clientX, width: contentTotalWidth, nextWidth: contentTotalWidth, didMove: false, frame: null };
+    resizeRef.current = {
+      pointerId: event.pointerId, captureTarget: event.currentTarget, x: event.clientX,
+      direction: document.documentElement.dir === "rtl" ? -1 : 1,
+      width: contentTotalWidth, nextWidth: contentTotalWidth, didMove: false, frame: null,
+    };
     document.body.classList.add("layout-dragging");
     setIsResizing(true);
   };
@@ -168,15 +173,34 @@ export function useLeftSidebarResize({ embedded = false, collapsible = true }: {
   return { sidebarRef, isOpen, contentTotalWidth, resizeHandleProps: { onPointerDown, onClick, isResizing } };
 }
 
-export function LeftSidebarResizeHandle({ onPointerDown, onClick, isResizing, insetIndicator = false }: {
+export function LeftSidebarResizeHandle({ onPointerDown, onClick, isResizing }: {
   onPointerDown: (event: PointerEvent<HTMLDivElement>) => void;
   onClick: (event: MouseEvent<HTMLDivElement>) => void;
   isResizing: boolean;
-  insetIndicator?: boolean;
 }) {
+  // rero.b → jckw.$ waits for a deliberate mouse hover. Touch and pen drag immediately.
+  const [mouseReady, setMouseReady] = useState(false);
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
   return <div className="mc-sidebar-left-resize-handle" role="separator" aria-orientation="vertical"
-    data-resizing={isResizing || undefined} data-indicator={insetIndicator ? "inset-solid" : "gradient"}
-    onPointerDown={onPointerDown} onClick={onClick}>
-    <div className="mc-sidebar-left-resize-target" aria-hidden="true"><div className="mc-sidebar-left-resize-line" /></div>
+    data-resizing={isResizing || undefined} data-mouse-ready={mouseReady || undefined}
+    onPointerEnter={event => {
+      if (event.pointerType !== "mouse") return;
+      window.clearTimeout(timer.current);
+      timer.current = window.setTimeout(() => setMouseReady(true), 150);
+    }}
+    onPointerLeave={event => {
+      if (event.pointerType !== "mouse") return;
+      window.clearTimeout(timer.current);
+      setMouseReady(false);
+    }}
+    onPointerDown={event => { if (mouseReady || event.pointerType !== "mouse") onPointerDown(event); }}
+    onClick={event => {
+      const native = event.nativeEvent;
+      if (mouseReady || (typeof window.PointerEvent !== "undefined" && native instanceof window.PointerEvent && native.pointerType !== "mouse")) {
+        onClick(event);
+      }
+    }}>
+    <div className="mc-sidebar-left-resize-target" data-panel-resizer="vertical" aria-hidden="true" />
   </div>;
 }

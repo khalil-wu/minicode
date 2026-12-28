@@ -868,6 +868,8 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(search).toHaveProperty("value", "字号");
     expect(shortcutSearch).toHaveProperty("value", "终端");
     expect(useAppStore.getState()).toMatchObject({ leftSidebarWidth: collapsed ? 0 : 345, conversationId: "conv-shared-resize", draft: "未保存的共享拖动草稿" });
+    fireEvent(handle, Object.assign(new MouseEvent("pointerover", { bubbles: true }), { pointerType: "mouse" }));
+    await waitFor(() => expect(handle.dataset.mouseReady).toBe("true"));
     fireEvent.click(handle, { detail: 2 });
     expect(useAppStore.getState()).toMatchObject({ leftSidebarWidth: collapsed ? 0 : LEFT_SIDEBAR_DEFAULT_WIDTH, leftSidebarExpandedWidth: LEFT_SIDEBAR_DEFAULT_WIDTH });
     expect(document.body.classList.contains("layout-dragging")).toBe(false);
