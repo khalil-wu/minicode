@@ -40,7 +40,10 @@ idle and hover rules in NativeVSCodeWorkbench.css follow the same revision's
 src/vs/workbench/browser/media/style.css and
 src/vs/workbench/contrib/modernUI/browser/media/roundedCorners.css.
 The existing source chrome stream carries the resolved SashSettingsController
-sizes, SashGrippersController idle attribute, motion and density classes,
+sizes and hover delay from src/vs/workbench/contrib/sash/browser/sash.ts.
+The adapter applies both through the original setGlobalSashSize and
+setGlobalHoverDelay functions in its renderer. The same stream carries the
+SashGrippersController idle attribute, motion and density classes,
 sash.hoverBorder and modernSash.gripForeground from the live workbench.
 
 The right pane is the existing MiniCode ChatPane, useAppStore and
