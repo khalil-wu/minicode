@@ -7,8 +7,6 @@ import {
   Code2,
   CornerDownLeft,
   Minus,
-  LoaderCircle,
-  Monitor,
   PanelLeft,
   PanelRight,
   Pin,
@@ -19,7 +17,6 @@ import {
   Square,
   Copy,
   SquarePen,
-  WifiOff,
   X,
 } from "../lib/icons";
 import "./HeaderBar.css";
@@ -27,7 +24,6 @@ import { useEffect, useRef, useState, type ComponentPropsWithoutRef, type CSSPro
 import { desktop, isDesktop, runtime, type DesktopMenuKey, type DesktopWindowState } from "../desktop/runtime";
 import { getMacTitlebarInset } from "../desktop/platform";
 import { useAppStore } from "../stores";
-import { getConnectionPresentation } from "./connectionPresentation";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { HeaderShortcutTip } from "./HeaderShortcutTip";
 import { ProjectMarkerIcon } from "../components/ProjectMarker";
@@ -87,11 +83,6 @@ export const HeaderBar = ({
   const { t: tr, locale } = useI18n();
   const isEn = locale === "en-US";
   const { preferences } = useDesktopPreferences();
-  const isConnected = useAppStore((s) => s.isConnected);
-  const connectionPhase = useAppStore((s) => s.connectionPhase);
-  const reconnectAttempt = useAppStore((s) => s.reconnectAttempt);
-  const reconnectMaxAttempts = useAppStore((s) => s.reconnectMaxAttempts);
-  const connectionError = useAppStore((s) => s.connectionError);
   const workingDirectory = useAppStore((s) => s.workingDirectory);
   const appMode = useAppStore((state) => state.appMode);
   const shortcutBindings = useAppStore((state) => state.shortcutBindings);
@@ -121,15 +112,6 @@ export const HeaderBar = ({
   const nativeCodeChrome = isCodeChrome && nativeTitlebar;
   const quickOpenShortcut = formatShortcutForDisplay((shortcutBindings.globalSearch ?? ["Mod+P"]).filter(Boolean));
 
-  const connection = getConnectionPresentation({
-    isConnected,
-    isDesktop: isDesktop(),
-    hasRuntimeToken: Boolean(runtime()?.runtimeToken?.trim()),
-    connectionPhase,
-    reconnectAttempt,
-    reconnectMaxAttempts,
-    connectionError,
-  }, tr);
   const projectName = workingDirectory.split(/[\\/]/).filter(Boolean).pop() || "MiniCode";
   const activeConversationId = useAppStore((state) => state.pendingConversationSwitchId || state.conversationId || null);
   const hasUnreadSidebarActivity = useAppStore((state) =>
@@ -440,19 +422,6 @@ export const HeaderBar = ({
           className="mc-header-right-toggle"
         ><PanelRight /></SourceHeaderIconButton>}
         {isCodeChrome && !sourceWorkbench && <>
-        <span
-          role="img"
-          aria-label={connection.accessibleLabel}
-          title={connection.accessibleLabel}
-          className={`mc-connection-status${isConnected ? " mc-connected-status" : ""}`}
-          data-connected={isConnected ? "true" : "false"}
-          data-kind={connection.kind}
-        >
-          {connection.kind === "preview" && <Monitor aria-hidden="true" />}
-          {(connection.kind === "connecting" || connection.kind === "reconnecting") && <LoaderCircle className="mc-connection-status-spinner" aria-hidden="true" />}
-          {(connection.kind === "warning" || connection.kind === "failed") && <WifiOff aria-hidden="true" />}
-          {connection.shortLabel && <span className="mc-connection-label">{connection.shortLabel}</span>}
-        </span>
         {nativeTitlebar && <>
           <div ref={chatActionsRef} className="mc-header-chat-actions" />
           <div ref={rightTabsRef} className="mc-header-right-tabs" />

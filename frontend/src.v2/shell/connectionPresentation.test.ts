@@ -13,7 +13,6 @@ describe("getConnectionPresentation", () => {
       kind: "connected",
       accessibleLabel: "后端已连接",
       shortLabel: null,
-      bannerMessage: null,
     });
 
     expect(getConnectionPresentation({
@@ -24,7 +23,6 @@ describe("getConnectionPresentation", () => {
       kind: "preview",
       accessibleLabel: "浏览器预览模式",
       shortLabel: "预览",
-      bannerMessage: "当前为浏览器预览模式，桌面功能暂不可用。",
     });
 
     expect(getConnectionPresentation({
@@ -52,7 +50,6 @@ describe("getConnectionPresentation", () => {
       kind: "reconnecting",
       accessibleLabel: "正在重连 1/5",
       shortLabel: "重连 1/5",
-      bannerMessage: "正在重连 1/5…",
     });
   });
 
@@ -68,7 +65,6 @@ describe("getConnectionPresentation", () => {
       kind: "reconnecting",
       accessibleLabel: "正在重连 4/5",
       shortLabel: "重连 4/5",
-      bannerMessage: "正在重连 4/5…",
     });
   });
 
@@ -83,7 +79,6 @@ describe("getConnectionPresentation", () => {
       kind: "failed",
       accessibleLabel: "连接认证已失效，请重新登录。",
       shortLabel: "连接失败",
-      bannerMessage: "连接认证已失效，请重新登录。",
     });
   });
 
@@ -98,7 +93,6 @@ describe("getConnectionPresentation", () => {
       kind: "failed",
       accessibleLabel: "预览连接已断开。",
       shortLabel: "连接失败",
-      bannerMessage: "预览连接已断开。",
     });
   });
 });

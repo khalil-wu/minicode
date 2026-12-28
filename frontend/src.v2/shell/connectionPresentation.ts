@@ -17,7 +17,6 @@ export interface ConnectionPresentation {
   kind: ConnectionPresentationKind;
   accessibleLabel: string;
   shortLabel: string | null;
-  bannerMessage: string | null;
 }
 
 export const getConnectionPresentation = ({
@@ -34,7 +33,6 @@ export const getConnectionPresentation = ({
       kind: "connected",
       accessibleLabel: tr("后端已连接"),
       shortLabel: null,
-      bannerMessage: null,
     };
   }
 
@@ -54,7 +52,6 @@ export const getConnectionPresentation = ({
       kind: "reconnecting",
       accessibleLabel: counter ? tr("正在重连 {counter}", { counter }) : tr("正在重连"),
       shortLabel: counter ? tr("重连 {counter}", { counter }) : tr("重连中"),
-      bannerMessage: counter ? tr("正在重连 {counter}…", { counter }) : tr("正在重连 MiniCode 服务…"),
     };
   }
 
@@ -64,7 +61,6 @@ export const getConnectionPresentation = ({
       kind: "failed",
       accessibleLabel: message,
       shortLabel: tr("连接失败"),
-      bannerMessage: message,
     };
   }
 
@@ -73,7 +69,6 @@ export const getConnectionPresentation = ({
       kind: "preview",
       accessibleLabel: tr("浏览器预览模式"),
       shortLabel: tr("预览"),
-      bannerMessage: tr("当前为浏览器预览模式，桌面功能暂不可用。"),
     };
   }
 
@@ -82,7 +77,6 @@ export const getConnectionPresentation = ({
       kind: "connecting",
       accessibleLabel: tr("正在连接 MiniCode 服务"),
       shortLabel: tr("连接中"),
-      bannerMessage: tr("正在连接 MiniCode 服务…"),
     };
   }
 
@@ -90,6 +84,5 @@ export const getConnectionPresentation = ({
     kind: "warning",
     accessibleLabel: tr("后端不可用"),
     shortLabel: tr("未连接"),
-    bannerMessage: tr("后端不可用。请确认 MiniCode 后端正在运行。"),
   };
 };

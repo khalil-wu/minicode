@@ -1491,7 +1491,6 @@ html[data-reduced-motion="true"] *::after {
 html[data-reduced-motion="true"] :where(
   .animate-spin,
   .mc-loading-indicator,
-  .mc-connection-status-spinner,
   .mc-select-trigger-loading,
   .settings-spin,
   .process-shimmer[data-sweeping] > .process-shimmer-sweep,
@@ -1662,10 +1661,6 @@ html[data-debug-disable-css-motion="true"] *::after {
 /* Keep top toast notifications cleanly below header bars without colliding with status chrome. */
 .toast-container {
   top: calc(var(--app-shell-header-height, var(--header-height)) + 12px);
-}
-
-body:has(.mc-connection-banner) .toast-container {
-  top: calc(var(--app-shell-header-height, var(--header-height)) + 48px);
 }
 
 html[data-debug-force-opaque-background="true"],

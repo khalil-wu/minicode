@@ -28,7 +28,6 @@ vi.mock("../desktop/runtime", async original => ({
 }));
 vi.mock("../hooks/useDesktopPreferences", () => ({ useDesktopPreferences: () => ({ preferences: { showBottomPanel: true }, error: "", update: vi.fn() }) }));
 
-const reconnect = vi.hoisted(() => vi.fn());
 const workspaceRenders = vi.hoisted(() => vi.fn());
 const sourceWorkbenchRenders = vi.hoisted(() => vi.fn());
 vi.mock("./NativeVSCodeWorkbench", () => ({
@@ -37,7 +36,6 @@ vi.mock("./NativeVSCodeWorkbench", () => ({
     return <main data-testid="source-vscode-workbench" data-visible={String(props.visible)} data-workspace={props.workspaceRoot} />;
   },
 }));
-vi.mock("../hooks/useWebSocket", () => ({ getWebSocket: () => ({ reconnect }) }));
 
 vi.mock("../composer/useComposerPlugins", () => ({ useComposerPlugins: () => ({ plugins: [], loading: false, error: "", refresh: vi.fn() }) }));
 
@@ -371,24 +369,14 @@ describe("WorkbenchShell narrow navigation", () => {
     expect(useAppStore.getState().quickOpenVisible).toBe(false);
   });
 
-  it("announces disconnect and recovery through one polite live region", () => {
+  it("never renders a connection banner or header connection status badge when disconnected, reconnecting, or failed", () => {
     useMiniCodeShell();
     render(<WorkbenchShell />);
-    const status = screen.getByRole("status");
 
     act(() => useAppStore.setState({ isConnected: false }));
-    expect(status.getAttribute("aria-live")).toBe("polite");
-    expect(status.textContent).toContain("后端不可用");
-    expect(document.querySelector(".mc-connection-banner")?.textContent).toContain("后端不可用");
-
-    act(() => useAppStore.setState({ isConnected: true }));
-    expect(status.textContent).toBe("后端已连接");
     expect(document.querySelector(".mc-connection-banner")).toBeNull();
-  });
-
-  it("announces each transport reconnect attempt and terminal failure", () => {
-    useMiniCodeShell();
-    render(<WorkbenchShell />);
+    expect(document.querySelector(".mc-connection-status")).toBeNull();
+    expect(screen.queryByTestId("connection-banner-retry")).toBeNull();
 
     act(() => useAppStore.setState({
       isConnected: false,
@@ -397,16 +385,21 @@ describe("WorkbenchShell narrow navigation", () => {
       reconnectMaxAttempts: 5,
       connectionError: null,
     }));
-    expect(screen.getByRole("status").textContent).toBe("正在重连 1/5");
-    expect(document.querySelector(".mc-connection-banner")?.textContent).toContain("正在重连 1/5");
-    expect(document.querySelector(".mc-connection-banner")?.getAttribute("data-kind")).toBe("reconnecting");
+    expect(document.querySelector(".mc-connection-banner")).toBeNull();
+    expect(document.querySelector(".mc-connection-status")).toBeNull();
+    expect(screen.queryByTestId("connection-banner-retry")).toBeNull();
 
     act(() => useAppStore.setState({
       connectionPhase: "failed",
       connectionError: "连接认证已失效，请重新登录。",
     }));
-    expect(screen.getByRole("status").textContent).toBe("连接认证已失效，请重新登录。");
-    expect(document.querySelector(".mc-connection-banner")?.textContent).toContain("连接认证已失效");
+    expect(document.querySelector(".mc-connection-banner")).toBeNull();
+    expect(document.querySelector(".mc-connection-status")).toBeNull();
+    expect(screen.queryByTestId("connection-banner-retry")).toBeNull();
+
+    act(() => useAppStore.setState({ isConnected: true, connectionPhase: "connected", connectionError: null }));
+    expect(document.querySelector(".mc-connection-banner")).toBeNull();
+    expect(document.querySelector(".mc-connection-status")).toBeNull();
   });
 
   it("does not render git or budget dock chrome in Code mode", () => {
@@ -449,17 +442,15 @@ describe("WorkbenchShell narrow navigation", () => {
     expect(screen.queryByRole("dialog", { name: "左侧栏" })).toBeNull();
   });
 
-  it("uses Chinese guidance when the browser preview has no desktop runtime token", () => {
+  it("does not render a connection banner or header badge in browser preview without a desktop runtime token", () => {
     useMiniCodeShell();
     runtimeState = null;
     useAppStore.setState({ isConnected: false });
 
     render(<WorkbenchShell />);
 
-    const banner = document.querySelector(".mc-connection-banner");
-    expect(screen.getByRole("status").textContent).toContain("浏览器预览模式");
-    expect(banner?.textContent).toContain("桌面功能暂不可用");
-    expect(banner?.getAttribute("data-kind")).toBe("preview");
+    expect(document.querySelector(".mc-connection-banner")).toBeNull();
+    expect(document.querySelector(".mc-connection-status")).toBeNull();
     expect(within(screen.getByRole("banner")).queryByRole("img", { name: "浏览器预览模式" })).toBeNull();
   });
 
@@ -797,14 +788,13 @@ describe("WorkbenchShell narrow navigation", () => {
     expect(screen.getByRole("button", { name: "打开右侧栏" })).toBeTruthy();
     expect(useAppStore.getState().panelSlots[0].maximized).toBe(true);
   });
-  it("offers a keyboard-accessible reconnect action after transport failure", () => {
+  it("omits any reconnect banner button after transport failure", () => {
     useMiniCodeShell();
     useAppStore.setState({ isConnected: false, connectionPhase: "failed", connectionError: "Service unavailable" });
     render(<WorkbenchShell />);
-    const button = screen.getByRole("button", { name: "重新连接" });
-    expect(button.closest('[aria-hidden="true"]')).toBeNull();
-    fireEvent.click(button);
-    expect(reconnect).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("button", { name: "重新连接" })).toBeNull();
+    expect(document.querySelector(".mc-connection-banner")).toBeNull();
+    expect(document.querySelector(".mc-connection-status")).toBeNull();
   });
 
   it("sets compact page gutter only when an expanded contextual left sidebar is visible", () => {
@@ -1099,7 +1089,7 @@ describe("WorkbenchShell narrow navigation", () => {
     expect(img?.getAttribute("src")).not.toContain("apps/minicode.svg");
   });
 
-  it("UI13-11: ConnectionBanner renders manual Retry button in non-failed reconnecting state and ProjectDialog validates name length & exposes Remove project", async () => {
+  it("UI13-11: omits connection banner retry in reconnecting state while ProjectDialog validates name length & exposes Remove project", async () => {
     useMiniCodeShell();
     useAppStore.setState({
       isConnected: false,
@@ -1109,9 +1099,9 @@ describe("WorkbenchShell narrow navigation", () => {
       connectionError: null,
     });
     render(<WorkbenchShell />);
-    const retryBtn = await screen.findByTestId("connection-banner-retry");
-    expect(retryBtn).toBeTruthy();
-    fireEvent.click(retryBtn);
+    expect(document.querySelector(".mc-connection-banner")).toBeNull();
+    expect(document.querySelector(".mc-connection-status")).toBeNull();
+    expect(screen.queryByTestId("connection-banner-retry")).toBeNull();
 
     const { ProjectDialog } = await import("../overlays/ProjectDialog");
     render(
