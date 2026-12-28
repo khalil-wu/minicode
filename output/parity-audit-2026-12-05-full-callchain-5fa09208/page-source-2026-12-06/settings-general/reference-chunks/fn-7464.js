@@ -1,1 +1,0 @@
-function td(e,t){return a=>(0,s.jsx)("a",{className:"inline-flex cursor-interaction text-link-primary!",href:e,onClick:null==t?void 0:a=>{(0,ta.PQ)({event:a,href:e,initiator:"open_in_browser_bridge",openTarget:t})},target:"_blank",rel:"noreferrer",children:a})}
