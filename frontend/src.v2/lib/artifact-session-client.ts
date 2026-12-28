@@ -1619,31 +1619,18 @@ function parseZipRelationships(xml: string): Map<string, { target: string; type:
 }
 
 async function inflateRawBytes(compressed: Uint8Array): Promise<Uint8Array> {
-  if (typeof DecompressionStream !== "undefined") {
-    const ds = new DecompressionStream("deflate-raw");
-    const writer = ds.writable.getWriter();
-    await writer.write(compressed as unknown as BufferSource);
-    await writer.close();
-    const reader = ds.readable.getReader();
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      if (value) {
-        chunks.push(value);
-        total += value.byteLength;
-      }
-    }
-    const merged = new Uint8Array(total);
-    let pos = 0;
-    for (const chunk of chunks) {
-      merged.set(chunk, pos);
-      pos += chunk.byteLength;
-    }
-    return merged;
+  if (typeof DecompressionStream === "undefined") {
+    throw new Error("Deflate decompression is unavailable in this environment.");
   }
-  throw new Error("Deflate decompression is unavailable in this environment.");
+  // Codex 204914.36992a353d.js, decompressDeflateRaw. Chromium can block writes until the reader starts.
+  const input = new ReadableStream({
+    start(controller) {
+      controller.enqueue(compressed);
+      controller.close();
+    },
+  });
+  const output = input.pipeThrough(new DecompressionStream("deflate-raw"));
+  return new Uint8Array(await new Response(output).arrayBuffer());
 }
 
 export async function readZipEntriesBrowser(bytes: Uint8Array): Promise<Map<string, Uint8Array>> {
