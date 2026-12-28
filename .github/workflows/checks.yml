@@ -1,0 +1,32 @@
+name: MiniCode quick checks
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  repository:
+    name: Repository and source checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check tracked files and VS Code submodule
+        run: python3 scripts/check-repository.py
+      - name: Check package versions
+        run: python3 scripts/version_sync.py --check
+      - name: Check test paths before installing dependencies
+        run: python3 scripts/check-ci-test-paths.py
+      - name: Check agent kernel boundaries
+        run: python3 scripts/check-agent-kernel-boundaries.py
+      - name: Check protocol sync
+        run: python3 scripts/check-protocol-sync.py
+      - name: Check duplicate tools
+        run: python3 scripts/check-no-duplicate-tools.py
+      - name: Report large modules
+        run: python3 scripts/check-large-files.py
