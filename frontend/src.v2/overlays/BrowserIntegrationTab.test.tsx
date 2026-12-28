@@ -6,6 +6,7 @@ import { useAppStore } from "../stores";
 import { LanguageProvider } from "../i18n";
 import { BrowserIntegrationTab } from "./BrowserIntegrationTab";
 import { BrowserPageActions } from "../panels/BrowserPageActions";
+import { useBrowserPageZoom } from "../panels/browser-zoom";
 import * as toast from "./ToastContainer";
 import type { EmbeddedBrowserSettingsSnapshot } from "../desktop/runtime";
 import { embeddedBrowserSettings, embeddedBrowserSettingsSnapshot } from "../../test/browser-settings";
@@ -18,7 +19,7 @@ vi.hoisted(() => {
 const { list, settings, update, historySearch, historyRemove, preferenceState, preferenceUpdate, pickDirectory, settingsListeners, clearData, downloadList, downloadAction, downloadListeners, importProfiles, importBrowserProfile, isImportAllowed } = vi.hoisted(() => ({ clearData: vi.fn(async () => true), list: vi.fn(), settings: vi.fn(), update: vi.fn(), historySearch: vi.fn(), historyRemove: vi.fn(), preferenceState: { current: null as Record<string, unknown> | null }, preferenceUpdate: vi.fn(), pickDirectory: vi.fn(async (): Promise<string | null> => null), settingsListeners: new Set<(settings: EmbeddedBrowserSettingsSnapshot) => void>(), downloadList: vi.fn(), downloadAction: vi.fn(), downloadListeners: new Set<(records: unknown[]) => void>(), importProfiles: vi.fn(), importBrowserProfile: vi.fn(), isImportAllowed: vi.fn(async () => true) }));
 const personalData = vi.hoisted(() => ({ listPasswords: vi.fn(async () => ({ available: true, passwordAutofillEnabled: true, contactAutofillEnabled: true, items: [] })), listContacts: vi.fn(async () => []) }));
 const extensionsBridge = vi.hoisted(() => ({ current: null as null | Record<string, unknown> }));
-vi.mock("../desktop/runtime", () => ({ desktop: () => ({ pickDirectory, preferences: sidebarWidthHost, browserPersonalData: personalData, browserProfileImport: { listImportableBrowserProfiles: importProfiles, importBrowserProfile, isImportAllowed }, embeddedBrowser: { pageCommand: vi.fn(async () => ({ zoomFactor: 1 })), downloads: downloadList, downloadAction, onDownloadsChanged: (listener: (records: unknown[]) => void) => { downloadListeners.add(listener); return () => downloadListeners.delete(listener); }, ...(extensionsBridge.current ?? {}) } }), isDesktop: () => true,
+vi.mock("../desktop/runtime", () => ({ desktop: () => ({ pickDirectory, preferences: sidebarWidthHost, browserPersonalData: personalData, browserProfileImport: { listImportableBrowserProfiles: importProfiles, importBrowserProfile, isImportAllowed }, embeddedBrowser: { pageCommand: vi.fn(async () => ({ zoomFactor: 1.25 })), downloads: downloadList, downloadAction, onDownloadsChanged: (listener: (records: unknown[]) => void) => { downloadListeners.add(listener); return () => downloadListeners.delete(listener); }, ...(extensionsBridge.current ?? {}) } }), isDesktop: () => true,
   embeddedBrowserList: list, embeddedBrowserGetSettings: settings, embeddedBrowserSetSettings: update, browserHistorySearch: historySearch, browserHistoryRemove: historyRemove,
   browserBookmarkLibraryGet: async () => null,
   browserBookmarkLibraryAction: async () => ({ ok: false, reason: "storage-unavailable" }),
@@ -266,9 +267,20 @@ it("clears only terminal download records and retains a newer native event over 
   expect(screen.getByRole("button", { name: "取消下载" })).toBeTruthy();
 });
 
+function SettingsWithPageMenu() {
+  const page = { conversationId: "A", tabId: "page", url: "https://example.com/" };
+  const zoom = useBrowserPageZoom(page.conversationId, page.tabId, page.url, 1, true);
+  return <>
+    <BrowserIntegrationTab />
+    <BrowserPageActions {...page} zoom={zoom} position={{ x: 10, y: 10 }} onClose={vi.fn()}
+      viewportEnabled={false} onViewportChange={vi.fn()} />
+  </>;
+}
+
 it("opens the real global download-history consumer from More while preserving the conversation draft", async () => {
   useAppStore.setState({ settingsOpen: false, draft: "keep unsent text" });
-  render(<><BrowserIntegrationTab /><BrowserPageActions conversationId="A" tabId="page" url="https://example.com/" position={{ x: 10, y: 10 }} onClose={vi.fn()} viewportEnabled={false} onViewportChange={vi.fn()} /></>);
+  render(<SettingsWithPageMenu />);
+  expect(await screen.findByText("125%")).toBeTruthy();
   fireEvent.click(screen.getByRole("menuitem", { name: "下载", exact: true }));
   await screen.findByRole("textbox", { name: "搜索下载记录" });
   expect(downloadList).toHaveBeenCalledOnce();
@@ -280,7 +292,7 @@ it("opens the real global download-history consumer from More while preserving t
 
 it.each([["密码管理器", "passwords"], ["联系信息", "contacts"]] as const)("routes the nested %s menu to its existing native data consumer", async (title, section) => {
   useAppStore.setState({ browserSettingsSection: "downloads", settingsOpen: false, draft: "keep unsent text" });
-  render(<><BrowserIntegrationTab /><BrowserPageActions conversationId="A" tabId="page" url="https://example.com/" position={{ x: 10, y: 10 }} onClose={vi.fn()} viewportEnabled={false} onViewportChange={vi.fn()} /></>);
+  render(<SettingsWithPageMenu />);
   const trigger = screen.getByRole("menuitem", { name: "密码和自动填充" });
   fireEvent.mouseEnter(trigger);
   fireEvent.mouseMove(trigger);
