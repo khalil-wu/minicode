@@ -7,8 +7,9 @@ __pycache__/
 
 # Env
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+!/frontend/.env.development
 config.local.toml
 .venv
 env/
@@ -49,7 +50,6 @@ desktop/language-services/clangd/
 .test-tmp/
 .test-runs/
 .pytest_tmp_*/
-data/pytest-*/
 tests/.tmp/
 test-results/
 frontend/test-results/
@@ -78,35 +78,15 @@ settings.json
 .playwright-mcp/
 .testdata_preview_launcher/
 desktop/.minicode-runlogs/
+# The source checkout writes application state to DATA_ROOT (backend/config_helpers.py).
+/data/
 backend/data/
 backend/storage/
-data/attachments/
-data/artifacts/
-data/checkpoints/
-data/chroma/
-data/client-command-log/
-data/conversations/
-data/memory/
-data/metrics/
-data/active_workspace.json
-data/recent_projects.json
-data/trusted_workspaces.json
-data/local-environment-*.json
-data/ws-event-log/
-data/backend-startup.*.log
 cc/
 nul
 desktop/python-runtime/
 /backend/mcp/resources/*-apple-darwin/cua-macos
 desktop/github-runtime/
-data/sidechains/
-data/swarm/
-data/tool-results/
-data/parent_notifications/
-data/user-message-queue/
-data/extensions/
-data/skills/
-data/agent-runtime/
 frontend/.audit/
 desktop/release-*/
 desktop/_start_*.txt
@@ -119,10 +99,6 @@ frontend/_build_*.txt
 /output/
 /memory/
 /extensions/plugins/
-/data/file_timeline/
-/data/memory_v2/
-/data/.memory.reset.lock
-/data/feedback/auto-review-failures.jsonl
 /.sandbox_migration
 /models_cache.json
 /mc-diag-*.zip
@@ -197,12 +173,8 @@ pelican-bike.html
 # Local audit artifacts and tool state
 engineering/
 frontend/.playwright-cli/
-data/sandbox-temp/
-data/sandbox-native-temp/
 /sandbox-native-temp/
 /.*.consolidation-*/
-data/windows-sandbox/
-data/worktree-snapshots/
 
 # Local development notes
 /design.md
@@ -220,6 +192,7 @@ desktop/appshot-runtime/
 
 # Local workstation and review files
 .DS_Store
+Thumbs.db
 /.claude/worktrees/
 /frontend/output/
 
