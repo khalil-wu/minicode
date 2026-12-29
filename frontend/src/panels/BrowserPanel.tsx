@@ -630,6 +630,8 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   }, [browserHydrated, onTabsChanged, tabs, activeId, isTabAudioMuted]);
   const [annotationDrafts, setAnnotationDrafts] = useState<Record<string, AnnotationDraft>>({});
   const [annotationPickerPage, setAnnotationPickerPage] = useState<string | null>(null);
+  const [advancedPicker, setAdvancedPicker] = useState(false);
+  const [inlineTarget, setInlineTarget] = useState<PickedElement | null>(null);
   const [browserEnabled, setBrowserEnabled] = useState<boolean>();
   const annotationsEnabled = browserEnabled !== false;
   const [feedbackSubmittingPage, setFeedbackSubmittingPage] = useState<string | null>(null);
@@ -810,26 +812,36 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   const reloadLabel = formatMessage({ id: activeTab.loading ? "thread.browser.stop" : "thread.browser.reload" });
   const pickedElements = annotationDraft.elements ?? (pickedElement ? [pickedElement] : []);
   const savedAnnotationPreview = savedAnnotationPreviews[pageKey] ?? null;
-  const selectingAnnotation = annotationPickerPage === pageKey;
-  const annotationActive = selectingAnnotation || annotationOpen;
+  // 49173 rJ → set-interaction-mode → BATCH. A page click goes straight
+  // to the editor. Closing the editor leaves the picker and saved pins live.
+  const batchActive = annotationPickerPage === pageKey && !advancedPicker;
+  const selectingAnnotation = annotationPickerPage === pageKey && commentBubblePage !== pageKey;
+  const annotationActive = annotationPickerPage === pageKey || annotationOpen;
+  const showMarkers = annotationOpen || batchActive;
   const canResumeAnnotation = Boolean(annotationNote || annotationSelector || pickedElements.length || savedAnnotationPreview);
-  const onToggleAnnotation = useCallback(() => {
+  const toggleAnnotation = useCallback((advanced: boolean) => {
     if (!browserVisible || !activeTab.url.trim() || !annotationsEnabled) return;
     setDesignModePage(null);
     setCommentBubblePage(null);
+    setInlineTarget(null);
     setSettingsPage(null);
     setInspectorPage(null);
-    if (selectingAnnotation) {
+    const manual = advanced || !desktop()?.embeddedBrowser?.commentOverlay;
+    if (annotationPickerPage === pageKey) {
       setAnnotationPickerPage(null);
-    } else if (annotationOpen || canResumeAnnotation) {
+      if (!manual || advancedPicker) return;
+    }
+    if (annotationOpen || (manual && canResumeAnnotation)) {
       setAnnotationDrafts(drafts => {
         const draft = drafts[pageKey] ?? EMPTY_ANNOTATION_DRAFT;
         return { ...drafts, [pageKey]: { ...draft, open: !draft.open } };
       });
     } else {
+      setAdvancedPicker(manual);
       setAnnotationPickerPage(pageKey);
     }
-  }, [browserVisible, activeTab.url, annotationsEnabled, selectingAnnotation, annotationOpen, canResumeAnnotation, pageKey]);
+  }, [browserVisible, activeTab.url, annotationsEnabled, annotationPickerPage, advancedPicker, annotationOpen, canResumeAnnotation, pageKey]);
+  const onToggleAnnotation = useCallback(() => toggleAnnotation(false), [toggleAnnotation]);
   useEffect(() => {
     if (!browserVisible || !activeTab.url) return;
     const onBookmarkPage = () => {
@@ -862,17 +874,25 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         if (!current) return;
         if (!result?.ok) throw new Error();
         const picked = result.value as PickedElement | null;
-        if (picked === null) return;
+        if (picked === null) { setAnnotationPickerPage(null); return; }
         if (!picked?.rect || !picked.viewport) throw new Error();
+        if (!advancedPicker) {
+          setInlineTarget(picked);
+          setCommentBubblePage(pageKey);
+          return;
+        }
+        setAnnotationPickerPage(null);
         setAnnotationDrafts(drafts => ({
           ...drafts,
           [pageKey]: { ...EMPTY_ANNOTATION_DRAFT, open: true, elements: [picked], pickedElement: picked, selector: picked.selector },
         }));
       } catch {
-        if (current) pushToast(translateApp("页面目标选取失败。"), "error");
+        if (current) {
+          setAnnotationPickerPage(null);
+          pushToast(translateApp("页面目标选取失败。"), "error");
+        }
       } finally {
         pending = false;
-        if (current) setAnnotationPickerPage(null);
       }
     });
     return () => {
@@ -880,7 +900,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       cancelAnimationFrame(frame);
       if (pending) void embeddedBrowserInspect(conversationId, target, "cancel-annotation", request)?.catch(() => {});
     };
-  }, [selectingAnnotation, browserVisible, annotationsEnabled, conversationId, activeTab.id, activeTab.url, pageKey]);
+  }, [selectingAnnotation, advancedPicker, browserVisible, annotationsEnabled, conversationId, activeTab.id, activeTab.url, pageKey]);
   const suggestedSites = useMemo(
     () => summarizeSuggestedSites(historyVisits, dismissedSites),
     [historyVisits, dismissedSites],
@@ -1037,15 +1057,15 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   const markerDocument = JSON.stringify([pageKey, activeTab.navigationGeneration]);
   const [loadedMarkerDocument, setLoadedMarkerDocument] = useState<string | null>(null);
   useEffect(() => {
-    if (!annotationOpen) setLoadedMarkerDocument(null);
+    if (!showMarkers) setLoadedMarkerDocument(null);
     else if (!activeTab.loading) setLoadedMarkerDocument(markerDocument);
-  }, [activeTab.loading, annotationOpen, markerDocument]);
+  }, [activeTab.loading, showMarkers, markerDocument]);
   const markerReady = !activeTab.loading || loadedMarkerDocument === markerDocument;
   // 49173 5038 exposes numbered pins while comment mode is active. Only an
   // explicit marker event for this mount may bring back a closed editor.
   useEffect(() => {
     const fn = desktop()?.embeddedBrowser?.commentOverlay;
-    if (!fn || !annotationOpen || !annotationsEnabled || !browserVisible || designModeOpen || !activeTab.url || !markerReady) return;
+    if (!fn || !showMarkers || !annotationsEnabled || !browserVisible || designModeOpen || !activeTab.url || !markerReady) return;
     const requestId = crypto.randomUUID();
     markerRequest.current = requestId;
     const payload = {
@@ -1056,6 +1076,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       if (event.type !== "comment-overlay-opened" || !event.fromMarker || event.markerRequestId !== requestId
         || event.conversationId !== conversationId || event.id !== activeTab.id || event.url !== activeTab.url
         || event.commentOverlay?.url !== activeTab.url || event.navigationGeneration !== activeTab.navigationGeneration) return;
+      setInlineTarget(null);
       setCommentBubblePage(pageKey);
     });
     void fn({
@@ -1068,7 +1089,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       unsubscribe?.();
       void fn({ ...payload, visible: false }).catch(() => {});
     };
-  }, [activeTab.id, activeTab.url, activeTab.navigationGeneration, markerReady, annotationOpen, annotationsEnabled,
+  }, [activeTab.id, activeTab.url, activeTab.navigationGeneration, markerReady, showMarkers, annotationsEnabled,
     browserVisible, conversationId, designModeOpen, formatMessage, markerTheme, pageKey]);
 
   const [resizeScale, setResizeScale] = useState<number | null>(null);
@@ -1090,6 +1111,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     inspectorRequestRef.current += 1;
     setPickerMode(null);
     setAnnotationPickerPage(null);
+    setInlineTarget(null);
     closeMoreMenu();
     setInspectorPage(null);
     setDesignModePage(null);
@@ -2851,6 +2873,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
             disabled={!annotationsEnabled}
             binding={shortcutBindings.browserToggleAnnotationMode[0]}
             onToggle={onToggleAnnotation}
+            onAdvanced={() => toggleAnnotation(true)}
           />}
         </div>
         <div className="mc-browser-address-container">
@@ -3225,13 +3248,17 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         </div>
       )}
 
-      {annotationOpen && commentBubbleOpen && activeTab.url && annotationsEnabled && (
+      {showMarkers && commentBubbleOpen && activeTab.url && annotationsEnabled && (
         <BrowserCommentOverlay
           key={pageKey}
           stage={nativeStageRef}
           navigationGeneration={activeTab.navigationGeneration}
           markerRequest={markerRequest}
-          initialSelection={pickedElements.length ? {
+          inline={batchActive}
+          onSendCssDiff={serverConversationId && isConnected ? handleSendDesignDiff : undefined}
+          initialSelection={batchActive ? inlineTarget ? {
+            anchors: [commentAnchor(inlineTarget)], viewport: inlineTarget.viewport, text: "",
+          } : undefined : pickedElements.length ? {
             anchors: pickedElements.map(commentAnchor), viewport: pickedElements[0].viewport, text: annotationNote,
           } : undefined}
           conversationId={conversationId}

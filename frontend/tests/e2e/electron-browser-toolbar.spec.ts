@@ -848,8 +848,8 @@ test("annotation toolbar selects real guest elements and regions, suspends, canc
     const picker = guest.locator("[data-minicode-picker=annotation]");
     const trigger = button(page, "提出修改要求");
     const editor = page.getByRole("region", { name: "页面批注" });
-    const begin = async () => {
-      await trigger.click();
+    const begin = async (advanced = false) => {
+      await trigger.click({ button: advanced ? "right" : "left" });
       await expect(trigger).toHaveAttribute("aria-pressed", "true");
       await expect(picker).toBeVisible();
       await expect(editor).toBeHidden();
@@ -871,7 +871,7 @@ test("annotation toolbar selects real guest elements and regions, suspends, canc
     await begin();
     await trigger.click();
     await expect(picker).toHaveCount(0);
-    await begin();
+    await begin(true);
     await guest.keyboard.down("Space");
     await expect(picker).toBeHidden();
     await target.click();
@@ -897,13 +897,13 @@ test("annotation toolbar selects real guest elements and regions, suspends, canc
     await expect(note).toHaveValue("Keep this note on the original document");
     await editor.getByRole("button", { name: "收起" }).click();
     await expect(editor).toBeHidden();
-    await trigger.click();
+    await trigger.click({ button: "right" });
     await expect(note).toHaveValue("Keep this note on the original document");
     await screenshot(page, info, "annotation-element");
     await trigger.click();
     await fixture.navigate("/second");
     await expect(guest).toHaveURL(fixture.origin + "/second");
-    await begin();
+    await begin(true);
     await guest.mouse.move(42, 52);
     await guest.mouse.down();
     await guest.mouse.move(163, 135, { steps: 5 });
@@ -922,6 +922,120 @@ test("annotation toolbar selects real guest elements and regions, suspends, canc
     await expect(trigger).toHaveAttribute("aria-pressed", "false");
     await expect(editor).toBeHidden();
     await writeFile(info.outputPath("actions.json"), JSON.stringify({ hits: fixture.hits, guestButtonClicks: 1, selection: [[145, 45], [121, 83]] }));
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("toolbar clicks open the anchored editor immediately and cancellation stays on the page", async ({ desktop: { app, page } }, info) => {
+  const fixture = await browserFixture(app, page);
+  page.setDefaultTimeout(6000);
+  try {
+    const guest = await fixture.start();
+    await fixture.navigate("/annotation");
+    await expect(guest).toHaveTitle("Annotate fixture");
+    await guest.waitForLoadState("load");
+    const trigger = button(page, "提出修改要求");
+    const manual = page.getByRole("region", { name: "页面批注" });
+    const picker = guest.locator("[data-minicode-picker=annotation]");
+    const snapshot = page.locator(".mc-browser-occluded-snapshot");
+    const card = page.getByRole("dialog", { name: "评论" });
+    const input = card.getByRole("textbox", { name: "添加评论…" });
+    const adjust = card.getByRole("button", { name: "调整" });
+    const note = "Remember this comment";
+    const before = await guest.evaluate(() => [innerWidth, innerHeight]);
+    const stage = page.locator(".mc-browser-native-stage");
+    const originalFrame = await stage.boundingBox();
+    const sample = async (name: string, height: number) => {
+      await settle(page);
+      const box = (await card.boundingBox())!;
+      expect(box).toMatchObject({ width: 294, height });
+      expect(await adjust.boundingBox()).toEqual({ x: box.x + 12, y: box.y + 8, width: 28, height: 28 });
+      expect(await input.boundingBox()).toMatchObject({ x: box.x + 48, y: box.y + 10, width: height === 44 ? 202 : 230 });
+      await page.screenshot({ path: info.outputPath("card-" + name + ".png"), clip: {
+        x: box.x - 12, y: box.y - 10, width: box.width + 24, height: box.height + 20,
+      } });
+    };
+    const verifyPicker = async () => {
+      await expect(card).toHaveCount(0);
+      await expect(manual).toBeHidden();
+      await expect(snapshot).toHaveCount(0);
+      await expect(trigger).toHaveAttribute("aria-pressed", "true");
+      await expect(picker).toBeVisible();
+      expect(await guest.evaluate(() => [innerWidth, innerHeight])).toEqual(before);
+    };
+    await trigger.click();
+    await verifyPicker();
+    await guest.mouse.click(75, 80);
+    await expect(input).toBeFocused();
+    await expect(manual).toBeHidden();
+    await expect(page.getByText("高级元素信息", { exact: true })).toBeHidden();
+    await expect(snapshot).toBeVisible();
+    await settle(page);
+    const frame = (await snapshot.boundingBox())!;
+    const initial = (await card.boundingBox())!;
+    // The CSS stage has fractional edges. Compare it to the pre-pick stage,
+    // and compare the native guest viewport independently in device units.
+    expect(await stage.boundingBox()).toEqual(originalFrame);
+    expect(frame).toEqual(originalFrame);
+    expect(await guest.evaluate(() => [innerWidth, innerHeight])).toEqual(before);
+    expect(initial).toMatchObject({ x: Math.round(frame.x) + 100, y: Math.round(frame.y) + 58, width: 294, height: 44 });
+    // Move off the selected element to compare on the white fixture background.
+    await page.mouse.move(initial.x + 20, initial.y + 5);
+    await page.mouse.down();
+    await page.mouse.move(initial.x + 128, initial.y + 137, { steps: 5 });
+    await page.mouse.up();
+    await page.mouse.move(15, 170);
+    for (const mode of ["light", "dark"]) {
+      await page.evaluate(mode => (window as any).__zustandStore.getState().setThemeMode(mode), mode);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", mode);
+      await input.fill("");
+      await sample(mode + "-picked", 44);
+      await input.fill(note + "\nSecond line");
+      await sample(mode + "-picked-lines", 108);
+      await input.fill(note);
+      await sample(mode + "-picked-note", 44);
+    }
+    await adjust.hover();
+    await sample("dark-picked-hover", 44);
+    await adjust.click();
+    const design = card.getByRole("region", { name: "样式调优" });
+    await expect(design.getByRole("textbox", { name: "目标元素选择器" })).toHaveValue("#target");
+    await design.getByRole("button", { name: "关闭样式调优" }).click();
+    await expect(input).toHaveValue(note);
+    await input.press("Escape");
+    await verifyPicker();
+    await guest.mouse.move(42, 52);
+    await guest.mouse.down();
+    await guest.mouse.move(163, 135, { steps: 5 });
+    await guest.mouse.up();
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue("");
+    await expect(adjust).toHaveCount(0);
+    await input.press("Escape");
+    await verifyPicker();
+    await guest.mouse.click(75, 80);
+    await input.fill(note);
+    await input.press("Enter");
+    await verifyPicker();
+    const marker = () => guest.evaluate(() => document.elementFromPoint(86, 67)?.hasAttribute("data-minicode-browser-annotation-root"));
+    await expect.poll(marker).toBe(true);
+    await guest.mouse.click(86, 67);
+    await expect(input).toHaveValue(note);
+    await input.fill("Unsaved change");
+    await card.getByRole("button", { name: "取消" }).click();
+    await verifyPicker();
+    await expect.poll(marker).toBe(true);
+    await guest.mouse.click(86, 67);
+    await expect(input).toHaveValue(note);
+    await card.getByRole("button", { name: "删除" }).click();
+    await verifyPicker();
+    await expect.poll(marker).toBe(false);
+    await guest.keyboard.press("Escape");
+    await expect(trigger).toHaveAttribute("aria-pressed", "false");
+    await expect(manual).toBeHidden();
+    await expect(guest.locator("output")).toHaveText("0");
+    await writeFile(info.outputPath("actions.json"), JSON.stringify({ before, originalFrame, frame, initial }));
   } finally {
     await fixture.close();
   }
@@ -971,7 +1085,7 @@ test("browser comment cards follow the native target, move, expand, keep selecti
       } });
       return box;
     };
-    await button(page, "提出修改要求").click();
+    await button(page, "提出修改要求").click({ button: "right" });
     await expect(picker).toBeVisible();
     await guest.waitForLoadState("load");
     await expect(guest.locator("#target")).toBeVisible();
@@ -1125,7 +1239,7 @@ test("saved browser markers follow their targets and reopen exactly one editable
       await settle(guest);
       await guest.screenshot({ path: info.outputPath("marker-" + name + ".png"), clip: { x: 64, y: 42, width: 54, height: 52 } });
     };
-    await trigger.click();
+    await trigger.click({ button: "right" });
     await expect(guest.locator("[data-minicode-picker=annotation]")).toBeVisible();
     await guest.mouse.click(75, 80);
     await editor.getByRole("button", { name: "评论", exact: true }).click();
@@ -1155,7 +1269,7 @@ test("saved browser markers follow their targets and reopen exactly one editable
     await expect.poll(() => hitsMarker(86, 67)).toBe(true);
     await trigger.click();
     await expect.poll(() => hitsMarker(86, 67)).toBe(false);
-    await trigger.click();
+    await trigger.click({ button: "right" });
     await expect.poll(() => hitsMarker(86, 67)).toBe(true);
     await page.keyboard.press("ControlOrMeta+t");
     await expect(trigger).toHaveCount(0);
@@ -1310,7 +1424,7 @@ test("hover previews use a click-through owner window scoped to a live browser m
       return { parent: !!parent, bounds: win.getBounds(), content: parent?.getContentBounds(),
         focusable: win.isFocusable(), focused: win.isFocused(), visible: win.isVisible() };
     });
-    await trigger.click();
+    await trigger.click({ button: "right" });
     await expect(guest.locator("[data-minicode-picker=annotation]")).toBeVisible();
     await guest.mouse.click(75, 80);
     await editor.getByRole("button", { name: "评论", exact: true }).click();
@@ -1407,7 +1521,7 @@ test("hover previews use a click-through owner window scoped to a live browser m
     await enter(lines);
     await trigger.click();
     await expect.poll(() => previews().length).toBe(0);
-    await trigger.click();
+    await trigger.click({ button: "right" });
     await enter(lines);
     await fixture.navigate("/second");
     await expect(guest).toHaveURL(fixture.origin + "/second");
@@ -1427,7 +1541,7 @@ test("page comments keep picked anchors, previews and drafts through the native 
     const editor = page.getByRole("region", { name: "页面批注" });
     const trigger = button(page, "提出修改要求");
     const start = async () => {
-      await trigger.click();
+      await trigger.click({ button: "right" });
       await expect(guest.locator("[data-minicode-picker=annotation]")).toBeVisible();
       await guest.mouse.click(75, 80);
       await expect(editor).toContainText("Point at this");
@@ -1516,7 +1630,7 @@ test("declined direct comments return to the owning draft once without overwriti
     const draft = page.locator(".workbench-primary [data-composer-input]");
     const existing = "Keep this draft and its undo history";
     await draft.fill(existing);
-    await button(page, "提出修改要求").click();
+    await button(page, "提出修改要求").click({ button: "right" });
     await expect(guest.locator("[data-minicode-picker=annotation]")).toBeVisible();
     await guest.mouse.click(75, 80);
     const editor = page.getByRole("region", { name: "页面批注" });
@@ -1595,7 +1709,7 @@ test("detached page comments go to their source only, including after a switch a
     }, transfer.conversationId);
     await blockAdmission(page);
     await blockAdmission(detached);
-    await button(detached, "提出修改要求").click();
+    await button(detached, "提出修改要求").click({ button: "right" });
     await expect(guest.locator("[data-minicode-picker=annotation]")).toBeVisible();
     await guest.mouse.click(75, 80);
     const editor = detached.getByRole("region", { name: "页面批注" });

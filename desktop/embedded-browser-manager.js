@@ -7022,8 +7022,8 @@ async function dispatchControlCommand(payload = {}, control = {}) {
     };
     entry.annotationPicker = picker;
     try {
-      // The closed shadow host is in Chromium's top layer. Do not let a
-      // marker consume a second selection that starts on the original point.
+      // Saved markers remain interactive between batch comments. Hide them
+      // while choosing an extra anchor so the same point can be picked.
       if (entry.commentMarkerContext) syncGuestCommentMarkers(entry);
       webContents.focus();
       const value = await evaluate(`(${pickAnnotation})(${scriptValue(id)}, ${scriptValue(page.url)}, ${pickerElementSelector})`);
@@ -7624,7 +7624,8 @@ function activeMarkerContext(entry) {
   const context = entry.commentMarkerContext;
   if (!context || context.ownershipVersion !== entry.ownershipVersion
     || context.navigationGeneration !== entry.navigationGeneration || context.documentVersion !== entry.documentVersion
-    || entry.pendingTeardown || entry.deepLinkHandoff || entry.annotationPicker || context.url !== entry.view.webContents.getURL()) return null;
+    || entry.pendingTeardown || entry.deepLinkHandoff || (entry.annotationPicker && entry.commentOverlaySessions.size)
+    || context.url !== entry.view.webContents.getURL()) return null;
   return context;
 }
 

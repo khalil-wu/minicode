@@ -25,12 +25,13 @@ function actionId(pageUrl: string) {
 
 // 853387 rJ → e_ → sIZC.W → nmrx.b. The label collapses with the
 // toolbar's content width, independently of the window width.
-export function BrowserAnnotationButton({ pageUrl, active, disabled, binding, onToggle }: {
+export function BrowserAnnotationButton({ pageUrl, active, disabled, binding, onToggle, onAdvanced }: {
   pageUrl: string;
   active: boolean;
   disabled: boolean;
   binding?: string;
   onToggle: () => void;
+  onAdvanced: () => void;
 }) {
   const { formatMessage, formatRichMessage } = useI18n();
   const id = actionId(pageUrl);
@@ -43,7 +44,17 @@ export function BrowserAnnotationButton({ pageUrl, active, disabled, binding, on
   const shortcut = !disabled && !active && binding ? formatShortcutForDisplay(binding) : undefined;
   return <Tip side="bottom" content={hint} shortcut={shortcut} contentClassName="mc-browser-annotation-hint">
     <div role="group" aria-label={label} className="mc-browser-annotation-control">
-      <button type="button" aria-label={label} aria-pressed={active} disabled={disabled} onClick={onToggle}>
+      <button type="button" aria-label={label} aria-pressed={active} disabled={disabled} onClick={onToggle}
+        aria-keyshortcuts="Shift+F10"
+        onContextMenu={event => {
+          event.preventDefault();
+          if (!disabled) onAdvanced();
+        }}
+        onKeyDown={event => {
+          if (event.key !== "ContextMenu" && !(event.key === "F10" && event.shiftKey)) return;
+          event.preventDefault();
+          if (!event.repeat && !disabled) onAdvanced();
+        }}>
         <AnnotationIcon aria-hidden="true" />
         <span>{id ? label : formatMessage({ id: "thread.browser.commentModeLabel" })}</span>
       </button>
