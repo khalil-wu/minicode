@@ -58,25 +58,6 @@ def isolate_runtime_data_dirs(monkeypatch: pytest.MonkeyPatch, tmp_path, isolate
     settings_file = state_root / "settings.json"
     vault_file = state_root / "vault.json"
 
-    for name in (
-        "OPENAI_API_KEY",
-        "ANTHROPIC_API_KEY",
-        "CUSTOM_API_KEY",
-        "OPENAI_BASE_URL",
-        "ANTHROPIC_BASE_URL",
-        "CUSTOM_BASE_URL",
-        "CUSTOM_MODEL",
-        "CUSTOM_WIRE_API",
-        "CUSTOM_REASONING_EFFORT",
-        "CUSTOM_SMALL_FAST_MODEL",
-        "CUSTOM_RESPONSES_REASONING_SUMMARY",
-        "CUSTOM_PROMPT_CACHE_RETENTION",
-        "CUSTOM_MAX_TOKENS",
-        "CUSTOM_THINKING_BUDGET",
-        "OPENAI_PROMPT_CACHE_RETENTION",
-    ):
-        monkeypatch.delenv(name, raising=False)
-
     monkeypatch.setattr("backend.config_helpers.SETTINGS_FILE", settings_file, raising=False)
     monkeypatch.setattr("backend.vault.store.VAULT_FILE", vault_file, raising=False)
     monkeypatch.setattr("backend.llm.provider_models.PROVIDER_MODELS_FILE", state_root / "models-store.json", raising=False)

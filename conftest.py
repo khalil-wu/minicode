@@ -34,6 +34,28 @@ def isolate_all_runtime_data_dirs(monkeypatch: pytest.MonkeyPatch, tmp_path, tmp
     monkeypatch.setattr("backend.workspace.trust.TRUSTED_WORKSPACES_FILE", state_root / "trusted_workspaces.json")
     monkeypatch.setattr("backend.config.SETTINGS_FILE", state_root / "settings.json", raising=False)
     monkeypatch.setattr("backend.config_helpers.SETTINGS_FILE", state_root / "settings.json", raising=False)
+    # backend.config loads the project .env on import. Clear provider overrides
+    # afterwards so both suites use their own settings, including on cold replay.
+    for name in (
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "CUSTOM_API_KEY",
+        "OPENAI_BASE_URL",
+        "OPENAI_REASONING_EFFORT",
+        "ANTHROPIC_BASE_URL",
+        "CUSTOM_BASE_URL",
+        "CUSTOM_MODEL",
+        "CUSTOM_WIRE_API",
+        "CUSTOM_REASONING_EFFORT",
+        "CUSTOM_SMALL_FAST_MODEL",
+        "CUSTOM_RESPONSES_REASONING_SUMMARY",
+        "CUSTOM_PROMPT_CACHE_RETENTION",
+        "CUSTOM_MAX_TOKENS",
+        "CUSTOM_THINKING_BUDGET",
+        "OPENAI_PROMPT_CACHE_RETENTION",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
     monkeypatch.setattr("backend.services.git_settings_service.GIT_PREFERENCES_FILE", state_root / "git-preferences.json")
     monkeypatch.setattr("backend.services.worktree_settings_service.WORKTREE_PREFERENCES_FILE", state_root / "worktree-preferences.json")
     monkeypatch.setattr("backend.services.local_environment_settings.SELECTIONS_FILE", state_root / "local-environment-selections.json")
