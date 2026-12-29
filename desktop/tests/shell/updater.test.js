@@ -41,6 +41,7 @@ function updaterConfigurationFixture(t, { packaged = true, bundledFeed = false, 
   if (unsigned) fs.writeFileSync(path.join(root, "UNSIGNED_BUILD"), "unsigned test build\n");
   if (unsignedTest) fs.writeFileSync(path.join(root, "UNSIGNED_TEST_BUILD"), "manual installation only\n");
   const calls = { imports: 0, timers: 0, feeds: [], checks: 0 };
+  const scheduled = [];
   const fakeUpdater = driver || Object.assign(new EventEmitter(), {
     autoDownload: null,
     setFeedURL: (feed) => calls.feeds.push(feed),
@@ -53,11 +54,12 @@ function updaterConfigurationFixture(t, { packaged = true, bundledFeed = false, 
   };
   vm.runInNewContext(fs.readFileSync(path.join(desktopRoot, "updater.js"), "utf8"), {
     module, require: load, URL, process: { env: { MINICODE_UPDATE_FEED_URL: runtimeFeed }, resourcesPath: root, platform, pid: process.pid },
-    setTimeout: () => { calls.timers += 1; },
+    setTimeout: callback => { calls.timers += 1; scheduled.push(callback); },
+    setInterval: callback => { scheduled.push(callback); },
     clearTimeout: () => {},
   }, { filename: "updater.js" });
   const app = { isPackaged: packaged, getVersion: () => "0.2.0", getPath: () => root };
-  return { updater: module.exports, app, calls, fakeUpdater };
+  return { updater: module.exports, app, calls, fakeUpdater, scheduled };
 }
 
 for (const platform of ["win32", "darwin"]) {
@@ -126,8 +128,9 @@ test("a delayed Squirrel error releases the install lock and requires a fresh do
   assert.equal(readHealthState(healthFile).status, "installing");
   assert.equal(await updater.check(), false);
   assert.equal(await updater.download(), false);
-  driver.emit("error", new Error("native update rejected"));
+  driver.emit("error", new Error("native update rejected https://updates.invalid/private-native-route"));
   assert.equal(readHealthState(healthFile).status, "install_failed");
+  assert.doesNotMatch(JSON.stringify([readHealthState(healthFile), updater.getStatus()]), /private-native-route/);
   const checks = (await updater.preflight()).checks;
   assert.ok(checks.some(check => check.code === "install.unlocked"));
   assert.ok(checks.some(check => check.code === "update.not_ready"));
@@ -166,6 +169,95 @@ test("an explicit runtime feed works without bundled update configuration", asyn
   assert.deepEqual(calls.feeds.map((feed) => ({ ...feed })), [{ provider: "generic", url: "https://updates.example.com/minicode" }]);
   assert.equal(calls.timers, 1);
   assert.equal(await updater.check(), true);
+});
+
+test("the update provider alone receives the feed URL and a rejected check is reported once", async t => {
+  const { BaseUpdater } = require("electron-updater/out/BaseUpdater");
+  const driver = new BaseUpdater(null, { version: "0.2.0", isPackaged: true });
+  const runtimeFeed = "https://updates.invalid/private-route?access=example-private-token/";
+  const logs = [], messages = [];
+  const log = message => logs.push(message);
+  driver.logger = { info: log, warn: log, error: log };
+  let provider;
+  driver.setFeedURL = options => { provider = options; };
+  driver.doCheckForUpdates = async () => {
+    driver.emit("checking-for-update");
+    throw Object.assign(new Error("GET " + runtimeFeed), { statusCode: 503 });
+  };
+  const { app, updater } = updaterConfigurationFixture(t, { runtimeFeed, driver });
+  await updater.init({ app, logger: log, getMainWindows: () => [{ webContents: {
+    send: (channel, status) => { if (channel === "minicode:update:status") messages.push(status); },
+  } }] });
+  assert.equal(provider.url, runtimeFeed);
+  await assert.rejects(updater.check(), error => {
+    assert.doesNotMatch(error.stack, /private-route|example-private-token/);
+    return /HTTP 503/.test(error.message);
+  });
+  assert.deepEqual(messages.map(status => status.status), ["checking", "error"]);
+  assert.match(updater.getStatus().message, /HTTP 503/);
+  assert.doesNotMatch(JSON.stringify([logs, messages]), /updates\.invalid|private-route|example-private-token/);
+  driver.doCheckForUpdates = async () => driver.emit("update-not-available", { version: app.getVersion() });
+  assert.equal(await updater.check(), true);
+  assert.equal(updater.getStatus().status, "current");
+});
+
+test("synchronous checks and rejected downloads without error events still unlock retry", async t => {
+  const { updater, app, fakeUpdater } = updaterConfigurationFixture(t, { bundledFeed: true });
+  await updater.init({ app });
+  const failure = () => Object.assign(new Error("private transport details"), { code: "ECONNRESET" });
+  fakeUpdater.checkForUpdates = () => { throw failure(); };
+  await assert.rejects(updater.check(), /ECONNRESET/);
+  assert.equal(updater.getStatus().status, "error");
+  fakeUpdater.checkForUpdates = async () => fakeUpdater.emit("update-available", { version: "0.3.0" });
+  assert.equal(await updater.check(), true);
+  assert.equal(updater.getStatus().status, "available");
+  for (const start of [() => { throw failure(); }, () => Promise.reject(failure())]) {
+    fakeUpdater.downloadUpdate = start;
+    await assert.rejects(updater.download(), /ECONNRESET/);
+    assert.equal(updater.getStatus().status, "error");
+    assert.doesNotMatch(updater.getStatus().message, /private transport/);
+  }
+  fakeUpdater.downloadUpdate = async () => fakeUpdater.emit("update-downloaded", { version: "0.3.0" });
+  assert.equal(await updater.download(), true);
+  assert.equal(updater.getStatus().status, "ready");
+});
+
+test("a rejected runtime provider never falls through to bundled updates", async t => {
+  const logs = [];
+  const { updater, app, fakeUpdater, calls } = updaterConfigurationFixture(t, {
+    runtimeFeed: "https://updates.invalid/private-route", bundledFeed: true,
+  });
+  fakeUpdater.setFeedURL = ({ url }) => { throw new Error("Provider rejected " + url); };
+  await updater.init({ app, logger: message => logs.push(message) });
+  assert.equal(updater.getStatus().status, "error");
+  assert.doesNotMatch(JSON.stringify([logs, updater.getStatus()]), /private-route/);
+  assert.equal(await updater.check(), false);
+  assert.equal(calls.checks, 0);
+  assert.equal(calls.timers, 0);
+});
+
+test("scheduled checks publish each failure once and recover on the next interval", async t => {
+  const { app, updater, fakeUpdater, scheduled } = updaterConfigurationFixture(t, { bundledFeed: true });
+  const statuses = [], logs = [];
+  await updater.init({ app, idlePollIntervalMs: 0, logger: message => logs.push(message),
+    getMainWindows: () => [{ webContents: { send: (_channel, status) => statuses.push(status.status) } }] });
+  assert.equal(scheduled.length, 2);
+  const [initial, periodic] = scheduled;
+  const failure = new Error("invalid response from private endpoint");
+  fakeUpdater.checkForUpdates = async () => {
+    fakeUpdater.emit("checking-for-update");
+    fakeUpdater.emit("error", failure);
+    throw failure;
+  };
+  initial();
+  await new Promise(setImmediate);
+  assert.deepEqual(statuses, ["checking", "error"]);
+  assert.equal(logs.filter(line => line.includes("check failed")).length, 1);
+  assert.doesNotMatch(JSON.stringify([logs, updater.getStatus()]), /private endpoint/);
+  fakeUpdater.checkForUpdates = async () => fakeUpdater.emit("update-not-available", { version: app.getVersion() });
+  periodic();
+  await new Promise(setImmediate);
+  assert.deepEqual(statuses, ["checking", "error", "current"]);
 });
 
 test("manual test builds never start the updater even with bundled and runtime feeds", async (t) => {
@@ -841,6 +933,7 @@ test("updater accepts IPv6 [::1] loopback feed, blocks preflight during active v
     else process.env.MINICODE_ALLOW_INSECURE_UPDATE_FEED = prevInsecure;
   });
   assert.equal(validatedFeedUrl("http://[::1]:8080/feed/"), "http://[::1]:8080/feed");
+  assert.throws(() => validatedFeedUrl("ftp://localhost/feed"), /HTTPS/);
 
   const voiceBlocked = buildUpdatePreflight({
     activity: emptyActivity(9),
