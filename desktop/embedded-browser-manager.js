@@ -175,6 +175,8 @@ const DEFAULT_BROWSER_SETTINGS = { downloadDirectory: null, promptForDownloadLoc
   browserEnabled: true, deviceToolbarAlwaysOnNewTabs: false, sitePermissions: {} };
 let browserSettings = { ...DEFAULT_BROWSER_SETTINGS };
 const browserUseSessionGrants = new Map();
+let browserUsePolicyRevision = 0;
+let nextBrowserControlGeneration = 0;
 const browserAgentControlOwners = new Map();
 const pendingCursorArrivals = new Map();
 let onAgentFramePreview = null;
@@ -765,7 +767,7 @@ function init(deps = {}) {
     sitePolicyMeta = { originUpdatedAt: {}, permissionUpdatedAt: {}, defaultsUpdatedAt: {}, deviceGrantedAt: {}, cookieUpdatedAt: {} };
     downloadRecords = null;
     sessionDeviceGrants.clear();
-    browserUseSessionGrants.clear();
+    invalidateBrowserUsePolicy();
     extensionsRestoredSessions = new WeakSet();
     browserGuestMode = false;
   }
@@ -1291,7 +1293,10 @@ function buildBrowserUseSettingsSnapshot(document, requirements = getBrowserUseR
 
 function saveBrowserSettings(settings) {
   atomicWriteTextSync(settingsPath(), `${JSON.stringify(settings, null, 2)}\n`);
-  if (canonicalJson(permissionDocument(browserSettings)) !== canonicalJson(permissionDocument(settings))) browserUseSessionGrants.clear();
+  if (browserSettings.browserEnabled !== settings.browserEnabled
+    || canonicalJson(permissionDocument(browserSettings)) !== canonicalJson(permissionDocument(settings))) {
+    invalidateBrowserUsePolicy();
+  }
   browserSettings = settings;
   if (heldDownloads.size) {
     const policy = readSitePolicy();
@@ -3251,6 +3256,7 @@ function configureGuestSession(session) {
       const navigation = confirmNavigationUrl(details.url, entry.conversationId, entry, control)
         .then((navigation) => {
           control.signal?.throwIfAborted();
+          control.assertPermissions?.(entry);
           if (!isRegisteredEntry(entry) || entry.view.webContents.isDestroyed()
             || (request && pendingNavigations.get(entry.key) !== request)) {
             throw new Error("Browser navigation was cancelled.");
@@ -6081,6 +6087,14 @@ async function capture(payload) {
   return { data: image.toPNG().toString("base64"), mimeType: "image/png", width, height, url: contents.getURL() };
 }
 
+// Codex 49173 early-bootstrap-601 can relaunch for an in-app browser policy
+// change. MiniCode applies it live. A pending approval cannot outlive a
+// disable/enable or policy round trip, even if the resulting values match.
+function invalidateBrowserUsePolicy() {
+  browserUsePolicyRevision++;
+  browserUseSessionGrants.clear();
+}
+
 function browserUseGrantKey(capture, subject) {
   return JSON.stringify([capture.windowInstanceId, capture.conversationId, subject.resource,
     subject.resource === "history" ? "history" : new URL(subject.url).origin]);
@@ -6141,6 +6155,7 @@ async function authorizeBrowserOrigin(url, conversationId, entry, control) {
     const page = entry ? browserPageSnapshot(entry) : null;
     const accepted = await control.requestBrowserApproval(subject);
     control.signal?.throwIfAborted();
+    control.assertPermissions?.(entry);
     if (entry && (views.get(entry.key) !== entry || canonicalJson(browserPageSnapshot(entry)) !== canonicalJson(page))) {
       throw new Error("The original Browser page changed while origin approval was pending.");
     }
@@ -6168,7 +6183,7 @@ function capturedBrowserDecision(document, capture, subject) {
 function browserPageSnapshot(entry) {
   return { id: entry.id, webContentsId: entry.view.webContents.id, url: entry.view.webContents.getURL(),
     navigationVersion: entry.navigationVersion, documentVersion: entry.documentVersion,
-    frameToken: entry.view.webContents.mainFrame.frameToken };
+    ownershipVersion: entry.ownershipVersion ?? 0, frameToken: entry.view.webContents.mainFrame.frameToken };
 }
 
 function captureControlRequest(payload, control) {
@@ -6178,14 +6193,18 @@ function captureControlRequest(payload, control) {
   requireWindow(windowInstanceId);
   const command = publicBrowserCommand(payload);
   const action = command.action;
-  const capture = { conversationId, windowInstanceId, command, agentControl: { ...control.agentControl },
-    target: null, subjects: [], workspaceNavigation: false, decision: "allow" };
+  if (!browserSettings.browserEnabled && action !== "discover") throw new Error("Browser control is disabled in Browser settings.");
   const document = permissionDocument(browserSettings);
   const ownerKey = browserAgentControlKey(windowInstanceId, conversationId, control.agentControl.id);
-  const owner = browserAgentControlOwners.get(ownerKey);
+  let owner = browserAgentControlOwners.get(ownerKey);
   if (owner && (owner.turnId !== control.agentControl.turnId || !owner.active)) throw new Error("The original Browser control owner has retired.");
-  if (!owner) browserAgentControlOwners.set(ownerKey, { turnId: control.agentControl.turnId, active: true });
-  if (!browserSettings.browserEnabled && action !== "discover") throw new Error("Browser control is disabled in Browser settings.");
+  if (!owner) {
+    owner = { turnId: control.agentControl.turnId, active: true, generation: ++nextBrowserControlGeneration };
+    browserAgentControlOwners.set(ownerKey, owner);
+  }
+  const capture = { conversationId, windowInstanceId, command, agentControl: { ...control.agentControl },
+    policyRevision: browserUsePolicyRevision, ownerGeneration: owner.generation,
+    target: null, subjects: [], workspaceNavigation: false, decision: "allow" };
   const addSubject = (url, resource) => {
     const subject = { url, resource, origin: ["history", "chromeHistory"].includes(resource) ? "" : normalizeOrigin(url), pageUrl: capture.target?.url || url };
     subject.decision = capturedBrowserDecision(document, capture, subject);
@@ -6289,8 +6308,7 @@ function captureControlRequest(payload, control) {
 function admitCapturedBrowserRequest(payload, control) {
   const capture = control.browserCapture;
   if (!capture) throw new Error("Browser agent control requires the original captured request before approval.");
-  const owner = browserAgentControlOwners.get(browserAgentControlKey(capture.windowInstanceId, capture.conversationId, capture.agentControl.id));
-  if (!owner?.active || owner.turnId !== capture.agentControl.turnId) throw new Error("The original Browser control owner has retired.");
+  const ownerKey = browserAgentControlKey(capture.windowInstanceId, capture.conversationId, capture.agentControl.id);
   let createdEntry = null, createdPage = null;
   const selectCapturedEntry = () => {
     if (!capture.target) return null;
@@ -6298,22 +6316,36 @@ function admitCapturedBrowserRequest(payload, control) {
     if (capture.target.newTarget && !entry) return null;
     if (capture.target.newTarget && entry !== createdEntry) throw new Error("The original reserved Browser target already exists.");
     if (!entry || entry.windowInstanceId !== capture.windowInstanceId || entry.conversationId !== capture.conversationId
-      || entry.view.webContents.isDestroyed() || !capture.target.newTarget && entry.view.webContents.id !== capture.target.webContentsId) {
+      || entry.view.webContents.isDestroyed() || !capture.target.newTarget && (entry.view.webContents.id !== capture.target.webContentsId
+        || (entry.ownershipVersion ?? 0) !== capture.target.ownershipVersion)) {
       throw new Error("The original Browser page is no longer available.");
     }
     return entry;
   };
-  const assertPermissions = () => {
+  const assertPermissions = entry => {
+    const owner = browserAgentControlOwners.get(ownerKey);
+    if (!owner?.active || owner.turnId !== capture.agentControl.turnId || owner.generation !== capture.ownerGeneration) {
+      throw new Error("The original Browser control owner has retired.");
+    }
+    const page = capture.target?.newTarget ? createdPage : capture.target;
+    if (entry && (entry.windowInstanceId !== capture.windowInstanceId || entry.conversationId !== capture.conversationId
+      || (page && page.webContentsId === entry.view?.webContents?.id && page.ownershipVersion !== (entry.ownershipVersion ?? 0)))) {
+      throw new Error("The original Browser page is no longer available.");
+    }
     loadBrowserSettings();
     if (!browserSettings.browserEnabled) throw new Error("Browser control is disabled in Browser settings.");
     requireWindow(capture.windowInstanceId);
     if (capture.decision === "deny") throw new Error("Browser Use permissions block this action.");
     const document = permissionDocument(browserSettings);
     const subjects = capture.workspaceNavigation ? [...capture.subjects, { url: payload.url, resource: "origin", decision: capture.decision }] : capture.subjects;
+    let changed = capture.policyRevision !== browserUsePolicyRevision;
     for (const subject of subjects) {
       const latest = capturedBrowserDecision(document, capture, subject);
       if (latest === "deny") throw new Error(`Browser Use permissions block ${subject.resource} for ${subject.url || "browser history"}.`);
-      if (subject.decision === "allow" && latest === "ask") throw new Error("Browser Use permissions changed while this request was pending. Submit the action again for approval.");
+      if (subject.decision === "allow" && latest === "ask") changed = true;
+    }
+    if (changed) {
+      throw new Error("Browser Use permissions changed while this request was pending. Submit the action again for approval.");
     }
   };
   const assertOriginalDocument = () => {
@@ -7984,6 +8016,7 @@ function transferOwner(fromOwner, toOwner, windowInstanceId) {
   if (!source.startsWith("client-draft:") || target.startsWith("client-draft:")) {
     throw new Error("Browser ownership transfer requires a client draft and a materialized conversation.");
   }
+  clearBrowserOwnerPermissions(windowInstanceId, source);
   for (const request of pendingNavigations.values()) {
     if (request.windowInstanceId === windowInstanceId && request.conversationId === source) request.conversationId = target;
   }
@@ -7992,6 +8025,7 @@ function transferOwner(fromOwner, toOwner, windowInstanceId) {
     if (entry.windowInstanceId !== windowInstanceId || entry.conversationId !== source) continue;
     pauseGuestPermission(entry);
     entry.conversationId = target;
+    entry.ownershipVersion = (entry.ownershipVersion ?? 0) + 1;
     pageSnapshotStore.reassociateAndFlush(entry);
     transferred++;
   }
@@ -8084,6 +8118,7 @@ function transferViewToWindow({
   entry.originalViewId = entry.originalViewId || entry.id;
   entry.id = targetEntryId;
   entry.windowInstanceId = toWindowInstanceId;
+  entry.ownershipVersion = (entry.ownershipVersion ?? 0) + 1;
   entry.window = targetWindow;
   entry.key = nextKey;
   entry.transferredFromWindowInstanceId = fromWindowInstanceId;
