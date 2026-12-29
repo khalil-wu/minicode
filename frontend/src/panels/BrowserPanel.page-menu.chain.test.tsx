@@ -71,7 +71,7 @@ const pointerClick = (element: Element) => {
   fireEvent.pointerDown(element, { button: 0 });
   fireEvent.mouseDown(element, { button: 0 });
   fireEvent.mouseUp(element, { button: 0 });
-  fireEvent.click(element, { button: 0 });
+  fireEvent.click(element, { button: 0, detail: 1 });
 };
 async function ready() {
   await screen.findByRole("tab", { name: "owner-a first" });
@@ -85,8 +85,11 @@ async function open() {
 }
 function expectAligned() {
   const surface = menu()!;
-  expect(Number.parseFloat(surface.style.left)).toBe(triggerLeft + 28 - 300);
-  expect(Number.parseFloat(surface.style.top)).toBe(40 + 28 + 6);
+  // 49173 LTJV.l → G6yb: 240px surface, 1px margin, 4px gap at normal zoom.
+  // A larger measured width wins over the declaration during repositioning.
+  expect(surface.style.width).toBe("240px");
+  expect(Number.parseFloat(surface.style.left)).toBe(triggerLeft + 28 - 300 - 1);
+  expect(Number.parseFloat(surface.style.top)).toBe(40 + 28 + 4 + 1);
 }
 
 describe("BrowserPanel → BrowserPageActions → ContextMenu real trigger", () => {
@@ -114,6 +117,30 @@ describe("BrowserPanel → BrowserPageActions → ContextMenu real trigger", () 
     expect(native.navigate).not.toHaveBeenCalled(); expect(native.external).not.toHaveBeenCalled();
   });
 
+  it.each(["Enter", " ", "ArrowDown"])("opens with %s, focuses Find and restores the trigger on Escape", async key => {
+    render(<BrowserPanel />); await ready();
+    trigger().focus();
+    fireEvent.keyDown(trigger(), { key });
+    const first = await screen.findByRole("menuitem", { name: "在页面中查找" });
+    await waitFor(() => expect(document.activeElement).toBe(first));
+    expect(trigger().getAttribute("aria-controls")).toBe(menu()?.id);
+    fireEvent.keyDown(first, { key: "Escape" });
+    expect(menu()).toBeNull();
+    expect(document.activeElement).toBe(trigger());
+  });
+  it("ignores IME, secondary and control-click gestures and opens on primary press", async () => {
+    render(<BrowserPanel />); await ready();
+    fireEvent.keyDown(trigger(), { key: "Enter", isComposing: true, keyCode: 229 });
+    fireEvent.pointerDown(trigger(), { button: 2 });
+    fireEvent.pointerDown(trigger(), { button: 0, ctrlKey: true });
+    expect(menu()).toBeNull();
+    fireEvent.pointerDown(trigger(), { button: 0 });
+    expect(menu()).toBeTruthy();
+    expect(trigger().getAttribute("data-browser-sidebar-skip-address-commit")).toBe("true");
+    expect(trigger().querySelector("svg")?.getAttribute("data-source-icon")).toBe("ellipsis-horizontal-light-16");
+    fireEvent.click(trigger(), { button: 0, detail: 1 });
+    expect(menu()).toBeTruthy();
+  });
   it("uses actual menu width and follows a 1280→1680 viewport resize", async () => {
     render(<BrowserPanel />); await ready(); await open(); expectAligned();
     triggerLeft = 1600; vi.stubGlobal("innerWidth", 1680); fireEvent(window, new Event("resize"));

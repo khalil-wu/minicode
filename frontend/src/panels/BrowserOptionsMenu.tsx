@@ -1,0 +1,271 @@
+import { useEffect, useState, type MouseEvent } from "react";
+import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
+import { SourceNavigationAddProject as ZoomInIcon } from "../components/SourceNavigationButton";
+import { Tip } from "../components/Tooltip";
+import {
+  desktop, embeddedBrowserGetSettings, embeddedBrowserSetSettings, onEmbeddedBrowserSettingsChanged,
+  type BrowserDataType, type EmbeddedBrowserSettingsSnapshot,
+} from "../desktop/runtime";
+import { useI18n } from "../i18n";
+import { clearBrowserData } from "../lib/browser-data";
+import { isBrowserProfileImportAllowed } from "../lib/browser-profile-import";
+import { RefreshCw } from "../lib/codex-source-icons";
+import { allowDebugMenu } from "../lib/desktop-debug";
+import { openSettings } from "../lib/settings-navigation";
+import { createSourceIconFactory } from "../lib/source-icon";
+import { mountDialog } from "../overlays/DialogService";
+import { pushToast } from "../overlays/ToastContainer";
+import { useAppStore } from "../stores";
+import type { UISlice } from "../stores/types";
+import type { BrowserPageZoom } from "./browser-zoom";
+import {
+  BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT,
+  loadBookmarksBarVisibility,
+  saveBookmarksBarVisibility,
+  type BookmarksBarVisibility,
+} from "./browser-bookmarks";
+import "./BrowserOptionsMenu.css";
+
+// Codex Desktop 49173 webview.asar, 182679.3d3ec8027c.js Pqll → lwCJ.y (menu variant).
+const ZoomOutIcon = createSourceIconFactory({
+  "minus-sm-light-16": {
+    viewBox: "0 0 16 16",
+    body: '<path d="M11.6625 8.525h-7.325c-0.3 0-0.525-0.2375-0.525-0.525 0-0.2875 0.225-0.525 0.525-0.525h7.325c0.3 0 0.525 0.2375 0.525 0.525 0 0.2875-0.225 0.525-0.525 0.525z" fill="currentColor"/>',
+  },
+})(["minus-sm-light-16"]);
+
+function ZoomControls({ zoom, disabled }: { zoom: BrowserPageZoom; disabled: boolean }) {
+  const { formatMessage } = useI18n();
+  const zoomOut = formatMessage({ id: "browserSidebar.zoomBanner.zoomOut" });
+  const zoomIn = formatMessage({ id: "browserSidebar.zoomBanner.zoomIn" });
+  const reset = formatMessage({ id: "browserSidebar.zoomBanner.reset" });
+  const run = (action: () => void) => (event: MouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    action();
+  };
+  return <div className="mc-browser-zoom-row">
+    <span className="mc-browser-zoom-label">{formatMessage({ id: "thread.browser.zoom" })}</span>
+    <div>
+      <Tip content={zoomOut} side="bottom">
+        <button type="button" aria-label={zoomOut} disabled={disabled} onClick={run(() => zoom.stepZoom(-1))}>
+          <ZoomOutIcon aria-hidden="false" />
+        </button>
+      </Tip>
+      <span className="mc-browser-zoom-value">{formatMessage({ id: "thread.browser.zoomPercent" }, { zoomPercent: zoom.zoomPercent })}</span>
+      <Tip content={zoomIn} side="bottom">
+        <button type="button" aria-label={zoomIn} disabled={disabled} onClick={run(() => zoom.stepZoom(1))}>
+          <ZoomInIcon aria-hidden="false" />
+        </button>
+      </Tip>
+    </div>
+    <Tip content={reset} side="bottom">
+      <button type="button" className="mc-browser-zoom-reset" aria-label={reset} disabled={disabled || zoom.zoomPercent === 100} onClick={run(zoom.resetZoom)}>
+        <RefreshCw aria-hidden="false" />
+      </button>
+    </Tip>
+  </div>;
+}
+
+// The renderer checks policy before showing the entry. The dialog repeats the
+// check before profile enumeration and again before importing the selected data.
+async function openProfileImport() {
+  const [{ BrowserProfileImportDialog }] = await Promise.all([
+    import("../overlays/BrowserProfileImportDialog"),
+    import("../overlays/SettingsCenter.css"),
+  ]);
+  return mountDialog<void>(onClose => <BrowserProfileImportDialog onClose={onClose} />);
+}
+
+function browserSettings(section: UISlice["browserSettingsSection"] = "general") {
+  useAppStore.getState().setBrowserSettingsSection(section);
+  openSettings("browser");
+}
+
+// Codex Desktop 49173, 175306.92d5634262.js LTJV.l. Host capabilities
+// are resolved by 853387.958d54e856.js em. Keep the same group order.
+export function BrowserOptionsMenu({
+  zoom,
+  conversationId,
+  tabId,
+  url,
+  position,
+  anchor,
+  menuId,
+  trigger = "pointer",
+  onClose,
+  viewportEnabled,
+  onViewportChange,
+  inspectorOpen = false,
+  onInspectorToggle,
+  bookmarksMenuItem,
+  annotationOpen = false,
+  onToggleAnnotation,
+  commentBubbleOpen = false,
+  onToggleCommentBubble,
+  designModeOpen = false,
+  onToggleDesignMode,
+  bookmarksBarMode: bookmarksBarModeProp,
+  onBookmarksBarModeChange,
+}: {
+  conversationId: string;
+  tabId: string;
+  url: string;
+  position: { x: number; y: number };
+  anchor?: HTMLElement;
+  menuId?: string;
+  trigger?: "pointer" | "keyboard";
+  onClose: () => void;
+  zoom: BrowserPageZoom;
+  viewportEnabled: boolean;
+  onViewportChange: (enabled: boolean) => void;
+  inspectorOpen?: boolean;
+  onInspectorToggle?: () => void;
+  bookmarksMenuItem?: ContextMenuItem;
+  annotationOpen?: boolean;
+  onToggleAnnotation?: () => void;
+  commentBubbleOpen?: boolean;
+  onToggleCommentBubble?: () => void;
+  designModeOpen?: boolean;
+  onToggleDesignMode?: () => void;
+  bookmarksBarMode?: BookmarksBarVisibility;
+  onBookmarksBarModeChange?: (mode: BookmarksBarVisibility) => void;
+}) {
+  const { t, locale, formatMessage } = useI18n();
+  const isEn = locale === "en-US";
+  const [showImport, setShowImport] = useState(false);
+  const [settings, setSettings] = useState<Pick<EmbeddedBrowserSettingsSnapshot, "browserEnabled" | "deviceToolbarAlwaysOnNewTabs">>();
+  const alwaysShowDeviceToolbar = Boolean(settings?.deviceToolbarAlwaysOnNewTabs);
+  const browserEnabled = settings?.browserEnabled !== false;
+  const [localBookmarksBarMode, setLocalBookmarksBarMode] = useState<BookmarksBarVisibility>(() => bookmarksBarModeProp ?? loadBookmarksBarVisibility());
+  const activeBookmarksBarMode = bookmarksBarModeProp ?? localBookmarksBarMode;
+  useEffect(() => {
+    const syncBar = () => setLocalBookmarksBarMode(loadBookmarksBarVisibility());
+    window.addEventListener(BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT, syncBar);
+    return () => window.removeEventListener(BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT, syncBar);
+  }, []);
+  const setBookmarksVisibility = (mode: BookmarksBarVisibility) => {
+    saveBookmarksBarVisibility(mode);
+    setLocalBookmarksBarMode(mode);
+    onBookmarksBarModeChange?.(mode);
+  };
+
+  useEffect(() => {
+    let active = true;
+    let receivedSettings = false;
+    const stop = onEmbeddedBrowserSettingsChanged(next => {
+      receivedSettings = true;
+      if (active) setSettings(next);
+    });
+    void Promise.resolve(embeddedBrowserGetSettings("")).then(next => {
+      if (active && !receivedSettings) setSettings(next);
+    }).catch(error => {
+      if (active && !receivedSettings) pushToast(String(error), "error");
+    });
+    void isBrowserProfileImportAllowed().then(allowed => { if (active) setShowImport(allowed); });
+    return () => { active = false; stop?.(); };
+  }, []);
+  const toggleDevicePreference = () => {
+    void Promise.resolve(embeddedBrowserSetSettings({ deviceToolbarAlwaysOnNewTabs: !alwaysShowDeviceToolbar }))
+      .catch(() => pushToast(formatMessage({ id: "thread.browser.deviceToolbarPreferenceError" }), "error"));
+  };
+  const clearData = (type?: BrowserDataType) => {
+    void clearBrowserData(type).catch(error => {
+      console.error("[browser-data] clear_failed", error);
+      pushToast(t("无法清除浏览数据"), "error");
+    });
+  };
+  const command = (action: "print" | "copy-screenshot") => {
+    const api = desktop()?.embeddedBrowser;
+    if (!api?.pageCommand) {
+      pushToast(isEn ? "Browser page action is unavailable in this runtime." : "当前运行环境不支持该浏览器页面操作。", "error");
+      return;
+    }
+    // The owning browser panel receives capture results after the menu closes.
+    void Promise.resolve(api.pageCommand({ id: tabId, conversationId, action }))
+      .catch(error => pushToast(action === "copy-screenshot"
+        ? formatMessage({ id: "thread.browser.screenshot.copyFailed" }) : String(error), "error"));
+  };
+  const toggleDevTools = () => {
+    const api = desktop()?.embeddedBrowser;
+    if (!api?.pageCommand) {
+      pushToast(isEn ? "Developer tools are unavailable in this runtime." : "当前运行环境不支持打开开发者工具。", "error");
+      return;
+    }
+    void Promise.resolve(api.pageCommand({ id: tabId, conversationId, action: "devtools", toggle: true }))
+      .catch(error => pushToast(String(error), "error"));
+  };
+  const controls: ContextMenuItem[] = [
+    { label: formatMessage({ id: "thread.browser.findInPage" }), disabled: !url,
+      onClick: () => window.dispatchEvent(new CustomEvent("browser:find", { detail: tabId })) },
+    { label: t("打印"), disabled: !url, onClick: () => command("print") },
+    { label: "", separator: true },
+    { label: formatMessage({ id: "thread.browser.zoom" }), content: <ZoomControls zoom={zoom} disabled={!url} /> },
+    { label: "", separator: true },
+    { label: t("设备工具栏"), submenu: [
+      { label: t(viewportEnabled ? "隐藏设备工具栏" : "显示设备工具栏"), disabled: !url, onClick: () => onViewportChange(!viewportEnabled) },
+      { label: t("始终在新标签页中显示"), checked: alwaysShowDeviceToolbar, checkType: "checkbox", onClick: toggleDevicePreference },
+    ] },
+    { label: t("截取屏幕截图"), disabled: !url, onClick: () => command("copy-screenshot") },
+  ];
+
+  if (onToggleAnnotation) controls.push({
+    label: isEn ? "Comment on page" : "批注", checked: annotationOpen, checkType: "checkbox", disabled: !url, onClick: onToggleAnnotation,
+  });
+  if (onToggleCommentBubble) controls.push({
+    label: isEn ? "Comment bubbles" : "页内评论气泡", checked: commentBubbleOpen, checkType: "checkbox", disabled: !url, onClick: onToggleCommentBubble,
+  });
+  if (onToggleDesignMode) controls.push({
+    label: t("样式调优"), checked: designModeOpen, checkType: "checkbox", disabled: !url, onClick: onToggleDesignMode,
+  });
+  // The guest context menu owns Inspect. Extra diagnostics are internal tools.
+  if (allowDebugMenu()) {
+    if (onInspectorToggle) controls.push({
+      label: t("页面诊断"), checked: inspectorOpen, checkType: "checkbox", disabled: !url, onClick: onInspectorToggle,
+    });
+    controls.push({ label: t("开发者工具"), disabled: !url, onClick: toggleDevTools });
+  }
+
+  const destinations: ContextMenuItem[] = [];
+  // Public import supports bookmarks and history. Do not advertise encrypted
+  // data import when the desktop service cannot provide it.
+  if (showImport) destinations.push({
+    label: formatMessage({ id: "settings.browserUse.profileImport.open" }),
+    onClick: () => { void openProfileImport().catch(() => pushToast(formatMessage({ id: "settings.browserUse.profileImport.profilesError" }), "error")); },
+  });
+  if (browserEnabled) destinations.push(
+    { label: t("密码和自动填充"), submenu: [
+      { label: formatMessage({ id: "thread.browser.passwordManager" }), onClick: () => browserSettings("passwords") },
+      { label: formatMessage({ id: "thread.browser.contactInfo" }), onClick: () => browserSettings("contacts") },
+    ] },
+    { label: formatMessage({ id: "thread.browser.downloads" }), onClick: () => browserSettings("downloads") },
+  );
+  destinations.push(bookmarksMenuItem ?? { label: t("书签栏"), submenu: [
+    { label: t("始终显示"), checked: activeBookmarksBarMode === "always", checkType: "radio", onClick: () => setBookmarksVisibility("always") },
+    { label: t("仅新标签页"), checked: activeBookmarksBarMode === "new-tab", checkType: "radio", onClick: () => setBookmarksVisibility("new-tab") },
+    { label: isEn ? "Hide bookmarks bar" : "隐藏书签栏", checked: activeBookmarksBarMode === "never", checkType: "radio", onClick: () => setBookmarksVisibility("never") },
+  ] });
+  if (browserEnabled) destinations.push({
+    label: formatMessage({ id: "thread.browser.history" }), onClick: () => browserSettings("history"),
+  });
+  const api = desktop()?.embeddedBrowser;
+  if (api?.clearBrowsingData) {
+    const label = formatMessage({ id: "thread.browser.clearBrowsingData" });
+    destinations.push(api.getBrowsingDataSummary ? { label, onClick: () => clearData() } : { label, submenu: [
+      { label: formatMessage({ id: "thread.browser.clearCookies" }), onClick: () => clearData("cookies") },
+      { label: formatMessage({ id: "thread.browser.clearCache" }), onClick: () => clearData("cache") },
+      { label: formatMessage({ id: "settings.browserUse.browser.clearDownloads" }), danger: true, onClick: () => clearData("downloads") },
+    ] });
+  }
+
+  return <ContextMenu id={menuId} ariaLabel={t("浏览器选项")} position={position} anchor={anchor} returnFocusTo={anchor}
+    onClose={onClose} align="end" compactDropdown={trigger} focusFirst={trigger === "keyboard"}
+    escapeBehavior="back" className="mc-browser-options-menu"
+    style={{ width: 240, maxHeight: `calc(100dvh - ${Math.max(16, position.y + 9)}px)` }} items={[
+      ...controls,
+      { label: "", separator: true },
+      ...destinations,
+      { label: "", separator: true },
+      { label: t("浏览器设置"), onClick: () => browserSettings() },
+    ]} />;
+}

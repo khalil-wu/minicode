@@ -101,7 +101,8 @@
 .mc-browser-tab span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-xs); }
 
 .mc-browser-new-tab,
-.mc-browser-toolbar > button {
+.mc-browser-toolbar > button,
+.mc-browser-toolbar .mc-browser-options-button {
   display: grid;
   width: 30px;
   height: 30px;
@@ -130,7 +131,8 @@
   background: var(--surface-base);
 }
 
-.mc-browser-toolbar > button {
+.mc-browser-toolbar > button,
+.mc-browser-toolbar .mc-browser-options-button {
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-full);
   background: var(--surface-panel);
@@ -196,7 +198,8 @@
 
 .context-menu-surface.mc-browser-history-menu .mc-menu-leading-icon { opacity: 1; }
 .context-menu-surface.mc-browser-history-menu .mc-menu-item { border-radius: 12px; }
-.mc-browser-toolbar > button { width: 32px; height: 32px; }
+.mc-browser-toolbar > button,
+.mc-browser-toolbar .mc-browser-options-button { width: 32px; height: 32px; }
 .mc-browser-toolbar > .mc-browser-always-on-top[aria-pressed="true"] {
   background: var(--surface-hover);
   border-color: var(--border-strong);
@@ -772,10 +775,7 @@ html[data-reduced-motion="true"] .mc-browser-find { animation: none; }
 .mc-browser-suggested-dismiss:hover { background: var(--surface-hover); color: var(--text-primary); }
 .mc-browser-surface[data-empty="true"] .mc-browser-empty { display: block; padding: 32px 20px; }
 
-.mc-browser-zoom-row { display: flex; align-items: center; gap: 8px; padding: 6px 10px; }
-.mc-browser-zoom-row > span { flex: 1; }
-.mc-browser-zoom-row > div { display: flex; align-items: center; gap: 6px; border-radius: 8px; background: var(--surface-soft); }
-.mc-browser-zoom-row button, .mc-browser-find button { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 4px; background: transparent; border: 0; color: var(--text-primary); }
+.mc-browser-find button { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 4px; background: transparent; border: 0; color: var(--text-primary); }
 .mc-browser-find { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--border-subtle); animation: fade-in var(--duration-fast) var(--easing-standard) both; }
 .mc-browser-find input { flex: 1; min-width: 0; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--border-subtle); color: var(--text-primary); background: var(--surface-page); }
 .mc-browser-site-info { position: absolute; top: 42px; left: 8px; z-index: var(--z-popover); width: min(320px, calc(100% - 16px)); padding: 12px; border: 1px solid var(--border-subtle); border-radius: 12px; box-shadow: var(--shadow-medium); background: var(--surface-page); color: var(--text-primary); font: 400 var(--text-sm)/1.4 var(--font-ui); }

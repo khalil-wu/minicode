@@ -8,18 +8,10 @@ import { isImeComposingEvent, useFocusTrap } from "../hooks/useFocusTrap";
 import { useWorkbenchFocusGuard } from "../hooks/useWorkbenchFocusGuard";
 import { notifyBrowserBookmarksUpdated } from "../panels/browser-bookmarks";
 import { pushToast } from "./ToastContainer";
+import { isBrowserProfileImportAllowed } from "../lib/browser-profile-import";
 import "./BrowserIntegrationTab.css";
 
-// 49173 o2Kf.p and c9r5.openBrowserProfileImportDialog gate both the launcher and the dialog.
-export async function isBrowserProfileImportAllowed(): Promise<boolean> {
-  const bridge = desktop()?.browserProfileImport;
-  if (typeof bridge?.listImportableBrowserProfiles !== "function" || typeof bridge.importBrowserProfile !== "function") return false;
-  try {
-    return await bridge.isImportAllowed?.() === true;
-  } catch {
-    return false;
-  }
-}
+export { isBrowserProfileImportAllowed };
 
 export function BrowserProfileImportDialog({ onClose }: { onClose: () => void }) {
   const { t, locale, formatMessage } = useI18n();
@@ -96,7 +88,12 @@ export function BrowserProfileImportDialog({ onClose }: { onClose: () => void })
     finally { setImporting(false); }
   };
   return createPortal(<div className="settings-browser-import-backdrop" onClick={() => { if (!importing) onClose(); }}><div ref={dialog} role="dialog" aria-modal="true" aria-labelledby="browser-profile-import-title" aria-describedby="browser-profile-import-description" tabIndex={-1} className="settings-browser-import-dialog" onClick={event => event.stopPropagation()} onKeyDown={event => { if (event.key !== "Escape" || event.defaultPrevented) return; if (isImeComposingEvent(event)) { event.stopPropagation(); return; } event.preventDefault(); event.stopPropagation(); if (!importing) onClose(); }}>
-    <header><h2 id="browser-profile-import-title">{t("从浏览器导入")}</h2><button type="button" aria-label={t("关闭")} disabled={importing} onClick={onClose}><X size={18} /></button><p id="browser-profile-import-description">{t("选择要导入到内置浏览器的数据")}</p></header>
+    <header>
+      <h2 id="browser-profile-import-title">{t("从浏览器导入")}</h2>
+      {/* The dialog accepts Escape before the focus trap's first animation frame. */}
+      <button autoFocus type="button" aria-label={t("关闭")} disabled={importing} onClick={onClose}><X size={18} /></button>
+      <p id="browser-profile-import-description">{t("选择要导入到内置浏览器的数据")}</p>
+    </header>
     {loading ? <p role="status">{t("正在查找浏览器个人资料…")}</p> : !importAllowed ? (
       <p role="alert">{isEn ? "Browser profile import is disabled by managed policy." : "管理员策略已禁用浏览器配置导入。"}</p>
     ) : profiles.length === 0 ? !error && <p>{t("未找到可导入的浏览器个人资料")}</p> : <>

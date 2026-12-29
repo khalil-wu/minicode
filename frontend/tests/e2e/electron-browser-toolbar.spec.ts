@@ -628,3 +628,172 @@ test("modified navigation copies the native history next to its opener and Shift
     await writeFile(info.outputPath("cloned-history.json"), JSON.stringify(steps, null, 2));
   } finally { await fixture.close(); }
 });
+
+test("browser options preserve focus, menu geometry and the live guest across detaching and returning", async ({ desktop: { app, page } }, info) => {
+  const fixture = await browserFixture(app, page);
+  try {
+    const guest = await fixture.start();
+    const observeMenu = async (owner: Page, name: string) => {
+      const trigger = button(owner, "浏览器选项");
+      const menu = owner.getByRole("menu", { name: "浏览器选项", exact: true });
+      await trigger.press("ArrowDown");
+      await expect(menu.getByRole("menuitem", { name: "在页面中查找" })).toBeFocused();
+      await expect(trigger).toHaveAttribute("aria-controls", (await menu.getAttribute("id"))!);
+      await expect(menu.getByRole("menuitem", { name: "开发者工具" })).toBeHidden();
+      await expect(menu.getByRole("menuitemcheckbox", { name: "页面诊断" })).toBeHidden();
+      await expect(menu.getByRole("menuitem", { name: "静音标签页" })).toBeHidden();
+      await expect(menu.getByRole("menuitem", { name: "浏览器设置" })).toBeVisible();
+      await screenshot(owner, info, "options-" + name);
+      const box = (await menu.boundingBox())!;
+      const anchor = (await trigger.boundingBox())!;
+      expect(box.width).toBeCloseTo(240, 0);
+      expect(box.x + box.width).toBeCloseTo(anchor.x + anchor.width - 1, 0);
+      expect(box.y).toBeCloseTo(anchor.y + anchor.height + 5, 0);
+      const zoom = menu.getByRole("group", { name: "缩放" });
+      const metrics = await zoom.evaluate(group => [...group.querySelectorAll("button, .mc-browser-zoom-value")].map(node => {
+        const r = node.getBoundingClientRect();
+        return { label: node.ariaLabel || node.textContent, width: r.width, height: r.height,
+          hit: node.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)) };
+      }));
+      expect(metrics.map(item => item.width)).toEqual([24, 44, 24, 24]);
+      expect(metrics.every(item => item.hit)).toBe(true);
+      const device = menu.getByRole("menuitem", { name: "设备工具栏" });
+      await device.focus();
+      await owner.keyboard.press("ArrowRight");
+      await expect(owner.getByRole("menuitem", { name: "显示设备工具栏" })).toBeFocused();
+      await owner.keyboard.press("Escape");
+      await expect(device).toBeFocused();
+      await owner.keyboard.press("Escape");
+      await expect(menu).toBeHidden();
+      await expect(trigger).toBeFocused();
+      await trigger.click();
+      await expect(menu).toBeVisible();
+      await trigger.click();
+      await expect(menu).toBeHidden();
+      return { box, anchor, metrics };
+    };
+    const sidebar = await observeMenu(page, "sidebar");
+    const [detached, transfer] = await Promise.all([
+      app.waitForEvent("window"),
+      page.evaluate(async url => {
+        const { conversationId } = (window as any).__zustandStore.getState();
+        const { embeddedBrowser, windowControls } = (window as any).__MINICODE_RUNTIME__.desktop;
+        const tabs = await embeddedBrowser.list({ conversationId });
+        const source = tabs.find((item: { url: string }) => item.url === url);
+        if (!source) throw new Error("Browser owner missing before detach");
+        return windowControls.detachTarget({ kind: "browser", url, viewId: source.id, conversationId });
+      }, guest.url()),
+    ]);
+    expect(transfer.transferred).toBe(true);
+    await expect(button(detached, "移回侧栏")).toBeVisible({ timeout: 15_000 });
+    const floating = await observeMenu(detached, "window");
+    const owner = await app.browserWindow(detached);
+    try {
+      expect(await owner.evaluate(window => window.isAlwaysOnTop())).toBe(false);
+      await button(detached, "窗口置顶").click();
+      await expect.poll(() => owner.evaluate(window => window.isAlwaysOnTop())).toBe(true);
+      await button(detached, "取消窗口置顶").click();
+      await expect.poll(() => owner.evaluate(window => window.isAlwaysOnTop())).toBe(false);
+    } finally {
+      await owner.dispose();
+    }
+    await button(detached, "移回侧栏").click();
+    await expect.poll(() => detached.isClosed(), { timeout: 15_000 }).toBe(true);
+    await expect(button(page, "浏览器选项")).toBeVisible();
+    await expect(guest).toHaveURL(fixture.origin + "/");
+    expect(fixture.hits.filter(route => route === "/")).toHaveLength(1);
+    await writeFile(info.outputPath("overflow.json"), JSON.stringify({ sidebar, floating, hits: fixture.hits }, null, 2));
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("browser options honor import policy, cancel safely and import a selected local profile", async ({ desktop: { app, page, profile } }, info) => {
+  const fixture = await browserFixture(app, page);
+  const home = path.join(profile, "source-home");
+  await mkdir(home);
+  // Keep discovery inside this app's own fixture even when a developer has a
+  // real Chrome profile on the machine running the test.
+  const restoreHome = await app.evaluateHandle((_, isolated) => {
+    const keys = ["HOME", "USERPROFILE", "LOCALAPPDATA"];
+    const previous = keys.map(key => process.env[key]);
+    for (const key of keys) process.env[key] = isolated;
+    return () => keys.forEach((key, index) => {
+      if (previous[index] === undefined) delete process.env[key];
+      else process.env[key] = previous[index];
+    });
+  }, home);
+  try {
+    expect(await app.evaluate(() => process.getBuiltinModule("node:os")!.homedir())).toBe(home);
+    const guest = await fixture.start();
+    const policy = path.join(profile, "requirements.toml");
+    const setAllowed = (allowed: boolean) =>
+      writeFile(policy, "in_app_browser.allow_external_browser_settings_import = " + allowed + "\n");
+    const importer = page.getByRole("dialog", { name: "从浏览器导入" });
+    const submit = importer.getByRole("button", { name: "导入", exact: true });
+    const bookmarkTitle = "Native import fixture";
+    const imported = () => page.evaluate(async title => {
+      const rows = await (window as any).__MINICODE_RUNTIME__.desktop.browser.bookmarks({});
+      return rows.filter((item: { title: string }) => item.title === title).map((item: { url: string }) => item.url);
+    }, bookmarkTitle);
+    await options(page, "导入…");
+    await expect(importer).toContainText("未找到可导入的浏览器个人资料");
+    await expect(submit).toBeDisabled();
+    await page.keyboard.press("Escape");
+    await expect(importer).toBeHidden();
+
+    const root = process.platform === "win32" ? path.join(home, "Google", "Chrome", "User Data")
+      : process.platform === "darwin" ? path.join(home, "Library", "Application Support", "Google", "Chrome")
+        : path.join(home, ".config", "google-chrome");
+    const source = path.join(root, "Default");
+    await mkdir(source, { recursive: true });
+    await writeFile(path.join(root, "Local State"), JSON.stringify({ profile: { info_cache: { Default: { name: "Sample" } } } }));
+    await writeFile(path.join(source, "Bookmarks"), JSON.stringify({ roots: { bookmark_bar: {
+      name: "Example", type: "folder", children: [{ type: "url", name: bookmarkTitle, url: fixture.origin + "/imported" }],
+    } } }));
+    await options(page, "导入…");
+    const history = importer.getByRole("switch", { name: "浏览记录" });
+    const bookmarks = importer.getByRole("switch", { name: "书签" });
+    await expect(history).toBeChecked();
+    await history.click();
+    await expect(submit).toBeDisabled();
+    await bookmarks.click();
+    await expect(submit).toBeEnabled();
+    await screenshot(page, info, "options-import");
+    await importer.getByRole("button", { name: "取消" }).click();
+    await expect(importer).toBeHidden();
+    expect(await imported()).toEqual([]);
+
+    // Policy changed after discovery. Submission must re-check it and leave
+    // the selected profile untouched. The next menu must hide the entry.
+    await options(page, "导入…");
+    await history.click();
+    await bookmarks.click();
+    await setAllowed(false);
+    await submit.click();
+    await expect(importer.getByRole("alert")).toContainText("管理员策略已禁用");
+    await importer.getByRole("button", { name: "关闭" }).click();
+    await button(page, "浏览器选项").click();
+    await expect(page.getByRole("menu", { name: "浏览器选项" })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "导入…" })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    expect(await imported()).toEqual([]);
+    await setAllowed(true);
+    await options(page, "导入…");
+    await history.click();
+    await bookmarks.click();
+    await submit.click();
+    await expect(importer).toBeHidden();
+    await expect.poll(imported).toEqual([fixture.origin + "/imported"]);
+    await expect(guest).toHaveURL(fixture.origin + "/");
+    expect(fixture.hits).not.toContain("/imported");
+    await writeFile(info.outputPath("extras.json"), JSON.stringify({ imported: await imported(), hits: fixture.hits }));
+  } finally {
+    try {
+      await restoreHome.evaluate(restore => restore());
+      await restoreHome.dispose();
+    } finally {
+      await fixture.close();
+    }
+  }
+});
