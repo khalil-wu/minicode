@@ -4365,6 +4365,7 @@ function syncViewPresentation(entry) {
   const bounds = entry.view.getBounds();
   const wasPresented = entry.presented;
   entry.presented = entry.layoutBound && activeViewIds.get(entry.windowInstanceId) === entry.id && bounds.width > 0 && bounds.height > 0;
+  if (wasPresented && !entry.presented) entry.presentationVersion = (entry.presentationVersion ?? 0) + 1;
   entry.view.setVisible(entry.presented);
   syncPreviewThrottling(entry);
   if (entry.presented) {
