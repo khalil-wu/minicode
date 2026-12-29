@@ -117,7 +117,7 @@ interface McpServerMutationCommon {
   enabled?: boolean;
   auto_start: boolean;
   startup_timeout_sec?: number;
-  tool_timeout_sec?: number;
+  tool_timeout_sec?: number | null;
   required?: boolean;
   supports_parallel_tool_calls?: boolean;
   enabled_tools?: string[];
@@ -294,6 +294,7 @@ export interface McpStatusEvent {
     supports_parallel_tool_calls?: boolean;
     enabled_tools?: string[] | null;
     disabled_tools?: string[];
+    tool_timeout_sec?: number | null;
     default_tools_approval_mode?: "auto" | "prompt" | "writes" | "approve" | null;
     cleanup?: {
       pending: boolean;

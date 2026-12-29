@@ -294,6 +294,7 @@ export const handlePeripheralEvent = (e: ServerEvent): boolean => {
           tools_count?: number;
           enabled_tools?: string[] | null;
           disabled_tools?: string[];
+          tool_timeout_sec?: number | null;
           capabilities?: McpServerStatus["capabilities"];
           transport?: string;
           command?: string;
@@ -348,6 +349,7 @@ export const handlePeripheralEvent = (e: ServerEvent): boolean => {
           tools: srv.tools_count ?? srv.tools,
           enabledTools: srv.enabled_tools,
           disabledTools: srv.disabled_tools,
+          toolTimeoutSec: srv.tool_timeout_sec,
           capabilities: srv.capabilities,
           transport: srv.transport as McpServerStatus["transport"],
           command: srv.command,

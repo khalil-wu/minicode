@@ -165,6 +165,7 @@ export interface McpServerProgress {
 export interface McpServerStatus {
   enabledTools?: string[] | null;
   disabledTools?: string[];
+  toolTimeoutSec?: number | null;
   name: string;
   title?: string;
   status: "connected" | "disconnected" | "error" | "reconnecting" | "starting" | "offline";

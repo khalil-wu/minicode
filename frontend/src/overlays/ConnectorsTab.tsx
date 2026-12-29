@@ -159,6 +159,14 @@ const parseToolNames = (raw: string): string[] => Array.from(new Set(
     .filter(Boolean),
 ));
 
+const parseToolTimeoutSec = (raw: string): { value: number | undefined; error: boolean } => {
+  const trimmed = raw.trim();
+  if (!trimmed) return { value: undefined, error: false };
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed <= 0) return { value: undefined, error: true };
+  return { value: parsed, error: false };
+};
+
 const EMPTY_MCP_SERVERS: ReturnType<typeof useAppStore.getState>["mcpServers"] = [];
 
 export interface ConnectorsTabProps {
@@ -227,6 +235,8 @@ export const ConnectorsTab = ({ active = true, editorRequest = 0, search: extern
   const [newServerEnvVars, setNewServerEnvVars] = useState<PassThroughRow[]>([]);
   const [newServerEnabledTools, setNewServerEnabledTools] = useState("");
   const [newServerDisabledTools, setNewServerDisabledTools] = useState("");
+  const [newServerToolTimeoutSec, setNewServerToolTimeoutSec] = useState("");
+  const toolTimeoutErrorId = useId();
   const [initialEditorFields, setInitialEditorFields] = useState("");
   const [initialEditorDraft, setInitialEditorDraft] = useState("");
   const [initialPairRows, setInitialPairRows] = useState<InitialPairRows | null>(null);
@@ -275,13 +285,14 @@ export const ConnectorsTab = ({ active = true, editorRequest = 0, search: extern
 
   const currentDraft = { newServerName, newServerCommand, newServerArgs, newServerTransport, newServerUrl, newServerCwd,
     newServerEnv, newServerHeaders, newServerBearerToken, newServerEnvHeaders, newServerEnvVars,
-    newServerEnabledTools, newServerDisabledTools,
+    newServerEnabledTools, newServerDisabledTools, newServerToolTimeoutSec,
     initialEditorFields, initialEditorDraft, initialPairRows, editingServerName, editorOpen };
   const passThroughValues = (rows: PassThroughRow[]) => rows.filter(row => row.value.trim()).map(row =>
     row.source === "local" ? row.value.trim() : { name: row.value.trim(), source: "remote" as const });
   const editorFields = (draft: typeof currentDraft) => {
     const enabledTools = parseToolNames(draft.newServerEnabledTools);
     const disabledTools = parseToolNames(draft.newServerDisabledTools);
+    const toolTimeout = parseToolTimeoutSec(draft.newServerToolTimeoutSec);
     return JSON.stringify({
       name: draft.newServerName.trim(), transport: draft.newServerTransport,
       ...(draft.newServerTransport === "stdio" ? {
@@ -294,6 +305,7 @@ export const ConnectorsTab = ({ active = true, editorRequest = 0, search: extern
       }),
       ...(enabledTools.length ? { enabled_tools: enabledTools } : {}),
       ...(disabledTools.length ? { disabled_tools: disabledTools } : {}),
+      ...(toolTimeout.value !== undefined ? { tool_timeout_sec: toolTimeout.value } : {}),
     });
   };
   const editorDraftFields = (draft: typeof currentDraft) => JSON.stringify({
@@ -303,8 +315,11 @@ export const ConnectorsTab = ({ active = true, editorRequest = 0, search: extern
     url: draft.newServerUrl, headers: rawPairs(draft.newServerHeaders),
     bearer_token_env_var: draft.newServerBearerToken, env_http_headers: rawPairs(draft.newServerEnvHeaders),
     enabled_tools: draft.newServerEnabledTools, disabled_tools: draft.newServerDisabledTools,
+    tool_timeout_sec: draft.newServerToolTimeoutSec,
   });
   const editorChanged = editorDraftFields(currentDraft) !== initialEditorDraft;
+  const toolTimeoutState = parseToolTimeoutSec(newServerToolTimeoutSec);
+  const toolTimeoutError = toolTimeoutState.error;
   const envKeyError = pairKeyError(newServerEnv, "env");
   const headerKeyError = pairKeyError(newServerHeaders, "headers", initialPairRows?.headers);
   const envHeaderKeyError = pairKeyError(newServerEnvHeaders, "env_http_headers", initialPairRows?.env_http_headers);
@@ -335,6 +350,7 @@ export const ConnectorsTab = ({ active = true, editorRequest = 0, search: extern
     setInitialEditorDraft(draft.initialEditorDraft); setInitialPairRows(draft.initialPairRows);
     setNewServerEnvVars(draft.newServerEnvVars); setEditingServerName(draft.editingServerName);
     setNewServerEnabledTools(draft.newServerEnabledTools); setNewServerDisabledTools(draft.newServerDisabledTools);
+    setNewServerToolTimeoutSec(draft.newServerToolTimeoutSec);
   };
   useLayoutEffect(() => {
     draftScope.current = editorScope;
@@ -388,6 +404,7 @@ export const ConnectorsTab = ({ active = true, editorRequest = 0, search: extern
     setNewServerEnvVars([]);
     setNewServerEnabledTools("");
     setNewServerDisabledTools("");
+    setNewServerToolTimeoutSec("");
     setInitialEditorFields("");
     setInitialEditorDraft("");
     setInitialPairRows(null);
@@ -424,6 +441,7 @@ export const ConnectorsTab = ({ active = true, editorRequest = 0, search: extern
       })) : [],
       newServerEnabledTools: Array.isArray(server.enabledTools) ? server.enabledTools.join(", ") : "",
       newServerDisabledTools: Array.isArray(server.disabledTools) ? server.disabledTools.join(", ") : "",
+      newServerToolTimeoutSec: server.toolTimeoutSec != null && Number.isFinite(server.toolTimeoutSec) ? String(server.toolTimeoutSec) : "",
       initialEditorFields: "", initialEditorDraft: "", initialPairRows: null,
     };
     restoreDraft({ ...fields, initialEditorFields: editorFields(fields), initialEditorDraft: editorDraftFields(fields),
@@ -437,7 +455,7 @@ export const ConnectorsTab = ({ active = true, editorRequest = 0, search: extern
     const name = newServerName.trim();
     const command = newServerCommand;
     const url = newServerUrl;
-    if (!canAddServer || !editorChanged || duplicateKey || addingByScope[ownerScope]) return;
+    if (!canAddServer || !editorChanged || duplicateKey || toolTimeoutError || addingByScope[ownerScope]) return;
     setEditorError(null);
     setAddingByScope(current => ({ ...current, [ownerScope]: true }));
     try {
@@ -457,6 +475,11 @@ export const ConnectorsTab = ({ active = true, editorRequest = 0, search: extern
         ...(editingServer?.environmentId !== undefined ? { environment_id: editingServer.environmentId } : {}),
         ...(enabledTools.length ? { enabled_tools: enabledTools } : {}),
         ...(disabledTools.length ? { disabled_tools: disabledTools } : {}),
+        ...(toolTimeoutState.value !== undefined
+          ? { tool_timeout_sec: toolTimeoutState.value }
+          : editingServer?.toolTimeoutSec != null
+            ? { tool_timeout_sec: null }
+            : {}),
       };
       let mutation: McpServerMutationPayload;
       if (newServerTransport === "stdio") {
@@ -851,9 +874,28 @@ export const ConnectorsTab = ({ active = true, editorRequest = 0, search: extern
         <label className="mcp-detail-field"><span className="mcp-detail-label">{formatMessage({ id: "settings.mcp.detail.disabledTools", defaultMessage: isEn ? "Disabled tools" : "禁用的工具（黑名单）" })}</span>
           <input aria-label={formatMessage({ id: "settings.mcp.detail.disabledTools", defaultMessage: isEn ? "Disabled tools" : "禁用的工具（黑名单）" })} value={newServerDisabledTools} placeholder={isEn ? "tool_c, tool_d" : "tool_c, tool_d"} onChange={event => setNewServerDisabledTools(event.target.value)} />
         </label>
+        <label className="mcp-detail-field"><span className="mcp-detail-label">{formatMessage({ id: "settings.mcp.detail.toolTimeoutSec", defaultMessage: isEn ? "Tool timeout (seconds)" : "工具超时（秒）" })}</span>
+          <input
+            type="number"
+            min="0.1"
+            step="any"
+            inputMode="decimal"
+            aria-label={formatMessage({ id: "settings.mcp.detail.toolTimeoutSec", defaultMessage: isEn ? "Tool timeout (seconds)" : "工具超时（秒）" })}
+            aria-invalid={toolTimeoutError || undefined}
+            aria-describedby={toolTimeoutError ? toolTimeoutErrorId : undefined}
+            value={newServerToolTimeoutSec}
+            placeholder={isEn ? "300 (default)" : "300（默认）"}
+            onChange={event => setNewServerToolTimeoutSec(event.target.value)}
+          />
+          {toolTimeoutError && (
+            <p className="mcp-detail-key-error" id={toolTimeoutErrorId} role="alert">
+              {isEn ? "Tool timeout must be a positive number of seconds." : "工具超时必须为大于 0 的秒数。"}
+            </p>
+          )}
+        </label>
       </fieldset>
       {editorError && <p className="mcp-detail-error" role="alert">{editorError}</p>}
-      <div className="mcp-detail-footer"><button type="button" className="mcp-detail-save" disabled={!canAddServer || !editorChanged || Boolean(duplicateKey) || addingServer || Boolean(editingServerName && pendingRemovals[serverScopeKey(editorScope, editingServerName)])} onClick={() => void saveServer()}>
+      <div className="mcp-detail-footer"><button type="button" className="mcp-detail-save" disabled={!canAddServer || !editorChanged || Boolean(duplicateKey) || toolTimeoutError || addingServer || Boolean(editingServerName && pendingRemovals[serverScopeKey(editorScope, editingServerName)])} onClick={() => void saveServer()}>
         {addingServer ? tr("正在保存…") : tr("保存")}
       </button></div>
     </section>

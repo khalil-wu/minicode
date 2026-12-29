@@ -1119,3 +1119,87 @@ it("B39-W4: hydrates, updates, and clears enabled_tools/disabled_tools", async (
   expect(updateCmd.changed_fields).toEqual(expect.arrayContaining(["enabled_tools", "disabled_tools"]));
   view.unmount();
 });
+
+it("B40-W5: hydrates tool_timeout_sec from mcp_status, validates, updates, clears, and preserves untouched servers", async () => {
+  cleanup();
+  const { handlePeripheralEvent } = await import("../chat/peripheral-events");
+  awaitCommandResult.mockReset()
+    .mockResolvedValueOnce({ type: "command.result", command: "mcp.update", level: "info", message: "", data: {} })
+    .mockResolvedValueOnce({ type: "command.result", command: "mcp.update", level: "info", message: "", data: {} })
+    .mockResolvedValueOnce({ type: "command.result", command: "mcp.update", level: "info", message: "", data: {} });
+  act(() => {
+    useAppStore.setState({ conversationId: "conv-timeout", workingDirectory: "C:/ws-timeout", mcpServers: [] });
+    handlePeripheralEvent({
+      type: "mcp_status",
+      conversation_id: "conv-timeout",
+      workspace_root: "C:/ws-timeout",
+      servers: [
+        {
+          name: "slow-server",
+          status: "connected",
+          phase: "connected",
+          transport: "stdio",
+          command: "node",
+          args: ["slow.js"],
+          enabled: true,
+          editable: true,
+          tool_timeout_sec: 45,
+        },
+        {
+          name: "default-server",
+          status: "connected",
+          phase: "connected",
+          transport: "http",
+          url: "https://mcp.example.com/default",
+          enabled: true,
+          editable: true,
+          tool_timeout_sec: null,
+        },
+      ],
+    });
+  });
+
+  expect(useAppStore.getState().mcpServers.find(s => s.name === "slow-server")?.toolTimeoutSec).toBe(45);
+  expect(useAppStore.getState().mcpServers.find(s => s.name === "default-server")?.toolTimeoutSec).toBeNull();
+
+  const view = render(<ConnectorsTab />);
+  await act(async () => {});
+
+  // 1. Hydrate + validate + update slow-server timeout
+  fireEvent.click(screen.getByRole("button", { name: "编辑 slow-server" }));
+  const timeoutInput = screen.getByLabelText("工具超时（秒）");
+  expect(timeoutInput).toHaveProperty("value", "45");
+  fireEvent.change(timeoutInput, { target: { value: "0" } });
+  expect(screen.getByRole("alert").textContent).toContain("大于 0");
+  expect((screen.getByRole("button", { name: "保存" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.change(timeoutInput, { target: { value: "120.5" } });
+  expect(screen.queryByRole("alert")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+  await waitFor(() => expect(awaitCommandResult).toHaveBeenCalledTimes(1));
+  const [updateCmd] = awaitCommandResult.mock.calls[0];
+  expect(updateCmd.type).toBe("mcp.update");
+  expect(updateCmd.tool_timeout_sec).toBe(120.5);
+  expect(updateCmd.changed_fields).toEqual(["tool_timeout_sec"]);
+
+  // 2. Clear slow-server timeout sends tool_timeout_sec: null and includes changed_fields
+  fireEvent.click(screen.getByRole("button", { name: "编辑 slow-server" }));
+  fireEvent.change(screen.getByLabelText("工具超时（秒）"), { target: { value: "" } });
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+  await waitFor(() => expect(awaitCommandResult).toHaveBeenCalledTimes(2));
+  const [clearCmd] = awaitCommandResult.mock.calls[1];
+  expect(clearCmd.type).toBe("mcp.update");
+  expect(clearCmd.tool_timeout_sec).toBeNull();
+  expect(clearCmd.changed_fields).toEqual(["tool_timeout_sec"]);
+
+  // 3. Updating an unrelated field on default-server does not clobber or include tool_timeout_sec
+  fireEvent.click(screen.getByRole("button", { name: "编辑 default-server" }));
+  expect(screen.getByLabelText("工具超时（秒）")).toHaveProperty("value", "");
+  fireEvent.change(screen.getByRole("textbox", { name: "服务地址" }), { target: { value: "https://mcp.example.com/v2" } });
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+  await waitFor(() => expect(awaitCommandResult).toHaveBeenCalledTimes(3));
+  const [untouchedCmd] = awaitCommandResult.mock.calls[2];
+  expect(untouchedCmd.type).toBe("mcp.update");
+  expect("tool_timeout_sec" in untouchedCmd).toBe(false);
+  expect(untouchedCmd.changed_fields).toEqual(["url"]);
+  view.unmount();
+});

@@ -10,6 +10,7 @@ import os
 import stat
 from typing import Any
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Query, Response
 from fastapi.responses import FileResponse
@@ -625,6 +626,25 @@ async def list_plugin_files_tree_api(
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
+def _content_disposition_attachment(filename: str) -> str:
+    """Build an RFC 6266/5987-safe Content-Disposition attachment header."""
+    cleaned = filename.replace("\\", "/").rsplit("/", 1)[-1]
+    cleaned = "".join(
+        ch for ch in cleaned
+        if ch not in {'"', "\\", "\r", "\n", ";"} and ord(ch) >= 0x20 and ord(ch) != 0x7F
+    ).strip()
+    if not cleaned:
+        cleaned = "download"
+    ascii_fallback = cleaned.encode("ascii", "ignore").decode("ascii").strip()
+    if not ascii_fallback:
+        ascii_fallback = "download"
+    elif ascii_fallback.startswith("."):
+        ascii_fallback = f"download{ascii_fallback}"
+    if ascii_fallback == cleaned:
+        return f'attachment; filename="{ascii_fallback}"'
+    return f'attachment; filename="{ascii_fallback}"; filename*=UTF-8\'\'{quote(cleaned, safe="")}'
+
+
 @router.get("/api/plugins/{plugin_id}/files/content")
 async def read_plugin_file_api(
     plugin_id: str,
@@ -647,6 +667,37 @@ async def read_plugin_file_api(
         )
     except PluginSettingsError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.get("/api/plugins/{plugin_id}/files/raw")
+async def read_plugin_file_raw_api(
+    plugin_id: str,
+    path: str = Query(..., min_length=1),
+    workspace_root: str | None = None,
+) -> Response:
+    """Download a single plugin file as raw bytes with traversal/symlink guards."""
+    from backend.services.plugin_editor_service import read_plugin_file_raw
+
+    stack, root = await to_thread_cancel_safe(_plugin_scope, workspace_root)
+    try:
+        filename, media_type, data = await to_thread_cancel_safe(
+            read_plugin_file_raw,
+            plugin_id,
+            path,
+            config_stack=stack,
+            workspace_root=root,
+        )
+    except PluginSettingsError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return Response(
+        content=data,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": _content_disposition_attachment(filename),
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @router.put("/api/plugins/{plugin_id}/files/content")

@@ -23,6 +23,7 @@ import {
   closePluginEditor,
   PLUGIN_MAX_ARCHIVE_FILES,
   PLUGIN_MAX_FILE_BYTES,
+  PLUGIN_MAX_RAW_DOWNLOAD_BYTES,
   validatePluginContentSize,
   validatePluginRelativePath,
   type PluginEditorTarget,
@@ -166,7 +167,34 @@ interface PluginManifestDraft {
 }
 
 const DEFAULT_MANIFEST_PATH = ".minicode-plugin/plugin.json";
-const EDITOR_TEXT_FILE_LIMIT_BYTES = Math.min(PLUGIN_MAX_FILE_BYTES, 1024 * 1024);
+const EDITOR_TEXT_FILE_LIMIT_BYTES = PLUGIN_MAX_FILE_BYTES;
+
+function triggerBlobDownload(blob: Blob, filename: string): void {
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = objectUrl;
+  link.download = filename;
+  link.rel = "noopener";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 0);
+}
+
+function parseContentDispositionFilename(header: string | null, fallback: string): string {
+  if (!header) return fallback;
+  const utf8Match = header.match(/filename\*=UTF-8''([^;]+)/i);
+  if (utf8Match?.[1]) {
+    try {
+      const decoded = decodeURIComponent(utf8Match[1].trim());
+      if (decoded) return decoded;
+    } catch {
+      // Fall through to plain filename.
+    }
+  }
+  const plainMatch = header.match(/filename="([^"]+)"/i) || header.match(/filename=([^;\s]+)/i);
+  return plainMatch?.[1]?.trim() || fallback;
+}
 
 function parseManifestDraft(rawJson: string): { draft: PluginManifestDraft | null; parseError: string } {
   try {
@@ -346,6 +374,7 @@ export function PluginEditorPage({
   const [validating, setValidating] = useState(false);
   const [validationResult, setValidationResult] = useState<PluginValidationResult | null>(null);
   const [packaging, setPackaging] = useState(false);
+  const [downloadingRaw, setDownloadingRaw] = useState(false);
   const [packageResult, setPackageResult] = useState<PluginPackageResult | null>(null);
   const [actionError, setActionError] = useState("");
 
@@ -670,17 +699,48 @@ export function PluginEditorPage({
   const handleDownloadSelectedFile = useCallback(() => {
     if (!selectedPath || fileGuard || !(selectedPath in savedBuffersRef.current || selectedPath in draftBuffers)) return;
     const filename = selectedPath.split("/").pop() || "plugin-file.txt";
-    const blob = new Blob([currentContent], { type: "text/plain;charset=utf-8" });
-    const objectUrl = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = objectUrl;
-    link.download = filename;
-    link.rel = "noopener";
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 0);
+    triggerBlobDownload(new Blob([currentContent], { type: "text/plain;charset=utf-8" }), filename);
   }, [selectedPath, fileGuard, draftBuffers, currentContent]);
+
+  const handleDownloadRawFile = useCallback(async () => {
+    if (!activePluginId || !selectedPath || downloadingRaw) return;
+    setDownloadingRaw(true);
+    setActionError("");
+    try {
+      const url = buildPluginFilesUrl(activePluginId, "/raw", {
+        path: selectedPath,
+        workspace_root: workingDirectory || undefined,
+      });
+      const res = await fetchWithTimeout(
+        url,
+        { headers: authHeaders() },
+        { timeoutMs: LONG_HTTP_TIMEOUT_MS },
+      );
+      if (!res.ok) {
+        const rawText = await res.text().catch(() => "");
+        const message = errorMessageFromResponseText(rawText, res.statusText || `HTTP ${res.status}`);
+        throw new PluginFileApiError(message, res.status);
+      }
+      const blob = await res.blob();
+      const fallbackName = selectedPath.split("/").pop() || "plugin-file";
+      const filename = parseContentDispositionFilename(res.headers.get("Content-Disposition"), fallbackName);
+      triggerBlobDownload(blob, filename);
+    } catch (error) {
+      const msg = error instanceof PluginFileApiError && error.status === 413
+        ? (isEn
+            ? `File exceeds the ${formatByteSize(PLUGIN_MAX_RAW_DOWNLOAD_BYTES)} raw download limit (${error.message}).`
+            : `文件超过 ${formatByteSize(PLUGIN_MAX_RAW_DOWNLOAD_BYTES)} 单文件下载上限（${error.message}）。`)
+        : formatPluginFileError(error, isEn);
+      setActionError(msg);
+      pushToast(msg, "error", 5000);
+    } finally {
+      setDownloadingRaw(false);
+    }
+  }, [activePluginId, selectedPath, downloadingRaw, workingDirectory, isEn]);
+
+  const exceedsRawDownloadLimit = Boolean(
+    selectedEntry && selectedEntry.sizeBytes > PLUGIN_MAX_RAW_DOWNLOAD_BYTES,
+  );
 
   const isSelectedFileDownloadable = Boolean(
     selectedPath && !fileLoading && !fileError && !fileGuard && (selectedPath in savedBuffers || selectedPath in draftBuffers),
@@ -1495,32 +1555,66 @@ export function PluginEditorPage({
                   <strong>{formatMessage({ id: "plugins.editor.binaryFile" })}</strong>
                   {fileGuardDetail && <span>{fileGuardDetail}</span>}
                   <code>{selectedPath}</code>
-                  <button
-                    type="button"
-                    className="mc-plugin-editor-btn"
-                    disabled={!pluginRoot || packaging}
-                    title={formatMessage({ id: "plugins.editor.downloadZip" })}
-                    onClick={() => { void handlePackagePlugin(); }}
-                  >
-                    <Download size={13} aria-hidden="true" />
-                    <span>{isEn ? formatMessage({ id: "plugins.editor.downloadZip" }) : "导出 ZIP"}</span>
-                  </button>
+                  <div className="mc-plugin-editor-actions">
+                    <button
+                      type="button"
+                      className="mc-plugin-editor-btn"
+                      data-testid="plugin-download-raw-file-btn"
+                      disabled={!activePluginId || !selectedPath || downloadingRaw || exceedsRawDownloadLimit}
+                      title={exceedsRawDownloadLimit
+                        ? (isEn
+                            ? `Exceeds ${formatByteSize(PLUGIN_MAX_RAW_DOWNLOAD_BYTES)} raw download limit`
+                            : `超过 ${formatByteSize(PLUGIN_MAX_RAW_DOWNLOAD_BYTES)} 单文件下载上限`)
+                        : formatMessage({ id: "plugins.editor.downloadFile" })}
+                      onClick={() => { void handleDownloadRawFile(); }}
+                    >
+                      {downloadingRaw ? <LoaderCircle size={13} className="animate-spin" aria-hidden="true" /> : <Download size={13} aria-hidden="true" />}
+                      <span>{formatMessage({ id: "plugins.editor.downloadFile" })}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="mc-plugin-editor-btn"
+                      disabled={!pluginRoot || packaging}
+                      title={formatMessage({ id: "plugins.editor.downloadZip" })}
+                      onClick={() => { void handlePackagePlugin(); }}
+                    >
+                      <Download size={13} aria-hidden="true" />
+                      <span>{isEn ? formatMessage({ id: "plugins.editor.downloadZip" }) : "导出 ZIP"}</span>
+                    </button>
+                  </div>
                 </div>
               ) : fileGuard === "tooLarge" ? (
                 <div className="mc-plugin-editor-guard" data-testid="plugin-file-too-large-state" role="status">
                   <strong>{formatMessage({ id: "plugins.editor.fileTooLarge" }, { limit: formatByteSize(EDITOR_TEXT_FILE_LIMIT_BYTES) })}</strong>
                   {fileGuardDetail && <span>{fileGuardDetail}</span>}
                   <code>{selectedPath}{selectedEntry ? ` · ${formatByteSize(selectedEntry.sizeBytes)}` : ""}</code>
-                  <button
-                    type="button"
-                    className="mc-plugin-editor-btn"
-                    disabled={!pluginRoot || packaging}
-                    title={formatMessage({ id: "plugins.editor.downloadZip" })}
-                    onClick={() => { void handlePackagePlugin(); }}
-                  >
-                    <Download size={13} aria-hidden="true" />
-                    <span>{isEn ? formatMessage({ id: "plugins.editor.downloadZip" }) : "导出 ZIP"}</span>
-                  </button>
+                  <div className="mc-plugin-editor-actions">
+                    <button
+                      type="button"
+                      className="mc-plugin-editor-btn"
+                      data-testid="plugin-download-raw-file-btn"
+                      disabled={!activePluginId || !selectedPath || downloadingRaw || exceedsRawDownloadLimit}
+                      title={exceedsRawDownloadLimit
+                        ? (isEn
+                            ? `Exceeds ${formatByteSize(PLUGIN_MAX_RAW_DOWNLOAD_BYTES)} raw download limit`
+                            : `超过 ${formatByteSize(PLUGIN_MAX_RAW_DOWNLOAD_BYTES)} 单文件下载上限`)
+                        : formatMessage({ id: "plugins.editor.downloadFile" })}
+                      onClick={() => { void handleDownloadRawFile(); }}
+                    >
+                      {downloadingRaw ? <LoaderCircle size={13} className="animate-spin" aria-hidden="true" /> : <Download size={13} aria-hidden="true" />}
+                      <span>{formatMessage({ id: "plugins.editor.downloadFile" })}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="mc-plugin-editor-btn"
+                      disabled={!pluginRoot || packaging}
+                      title={formatMessage({ id: "plugins.editor.downloadZip" })}
+                      onClick={() => { void handlePackagePlugin(); }}
+                    >
+                      <Download size={13} aria-hidden="true" />
+                      <span>{isEn ? formatMessage({ id: "plugins.editor.downloadZip" }) : "导出 ZIP"}</span>
+                    </button>
+                  </div>
                 </div>
               ) : fileError ? (
                 <div className="mc-plugin-editor-banner" data-tone="error" role="alert">
