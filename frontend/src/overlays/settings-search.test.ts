@@ -306,6 +306,11 @@ describe("Native Settings search destinations", () => {
     expect(translateSettingsOptionTitle(persistent, makeLanguage("en-US"))).toBe("Persistent mode");
     expect(translateSettingsOptionDescription(persistent, makeLanguage("zh-CN"))).toBe(PERSISTENT_MODE_SETTING.description);
     expect(translateSettingsOptionDescription(persistent, makeLanguage("en-US"))).toBe(PERSISTENT_MODE_SETTING.enDescription);
+    const plugins = catalog.find(entry => entry.settingId === "general-plugins")!;
+    expect(translateSettingsOptionTitle(plugins, makeLanguage("en-US"))).toBe("Plugins");
+    expect(translateSettingsOptionDescription(plugins, makeLanguage("zh-CN"))).toBe("允许 MiniCode 使用已安装的插件");
+    expect(translateSettingsOptionDescription(plugins, makeLanguage("en-US"))).toBe("Allow MiniCode to use your connected plugins");
+
     const compression = catalog.find(entry => entry.settingId === "general-rollout-compression")!;
     expect(translateSettingsOptionTitle(compression, makeLanguage("en-US"))).toBe("Compress local chat history");
     expect(translateSettingsOptionDescription(compression, makeLanguage("zh-CN"))).toBe("压缩较早的本地聊天历史记录，以节省磁盘空间。重启 MiniCode 后更改生效。");

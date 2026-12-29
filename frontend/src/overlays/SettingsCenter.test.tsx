@@ -56,7 +56,7 @@ const runtimeHostOverride = vi.hoisted(() => ({ value: undefined as undefined | 
 const settingsNativeOverride = vi.hoisted(() => ({
   api: null as null | { listHosts: () => Promise<Array<{ id: string; displayName: string; kind: "local" | "ssh" | "wsl" }>>; request: (hostId: string, action: string, payload?: unknown) => Promise<unknown> },
 }));
-const pluginsFeature = vi.hoisted(() => ({ enabled: true as boolean | undefined }));
+const pluginsFeature = vi.hoisted(() => ({ enabled: true as boolean | undefined, appsEnabled: true }));
 const companionNative = vi.hoisted(() => ({ api: null as null | Record<string, unknown> }));
 const appshotsNative = vi.hoisted(() => ({ api: null as Pick<AppshotsComposerApi, "get" | "onStateChanged"> | null }));
 const memoryFixture = vi.hoisted(() => ({ value: { feature_enabled: true, memories: { generate_memories: true, use_memories: true, disable_on_external_context: false }, path: "/config/settings.json", feature_locked: false, locked_fields: [] as string[] }, calls: [] as Array<{ url: string; body: Record<string, boolean> }> }));
@@ -72,7 +72,7 @@ vi.mock("../hooks/useWebSocket", () => ({
 vi.mock("../hooks/useDesktopPreferences", () => ({ useDesktopPreferences: () => ({ preferences: desktopPreferences.value,
   pendingKeys: desktopPreferences.pendingKeys, error: "", update: desktopPreferences.update }) }));
 vi.mock("../hooks/useDesktopPreferenceTargets", () => ({ useDesktopPreferenceTargets: () => ({ targets: { fileOpenTargets: [], terminalShellTargets: [] }, error: "" }) }));
-vi.mock("../hooks/usePluginsFeature", () => ({ usePluginsFeature: () => ({ enabled: pluginsFeature.enabled, locked: false, error: "" }), setPluginsFeatureEnabled: vi.fn() }));
+vi.mock("../hooks/usePluginsFeature", () => ({ usePluginsFeature: () => ({ ...pluginsFeature, locked: false, error: "" }), setPluginsFeatureEnabled: vi.fn() }));
 
 vi.hoisted(() => {
   Object.defineProperty(globalThis, "matchMedia", {
@@ -1642,6 +1642,43 @@ describe("SettingsCenter reasoning effort visibility", () => {
     }
     expect(useAppStore.getState()).toMatchObject({ draft: "Unsent general search draft", followUpBehavior: "queue", composerPlainTextMode: false });
     view.rerender(<LanguageProvider locale="zh-CN">{null}</LanguageProvider>);
+    await flushSettingsAct();
+  });
+
+  it("gates General plugin search on apps while keeping disabled plugins discoverable", async () => {
+    desktopModeMock.mockReturnValue(true);
+    const previousPreferences = desktopPreferences.value;
+    desktopPreferences.value = {
+      enabledReasoningEfforts: [], defaultTaskDirectory: "C:/tasks", fileOpenTarget: "system",
+      terminalShell: "shell", localeOverride: "zh-CN", systemLocale: "zh-CN", confirmBeforeClose: "never",
+      showFullAccess: false, showBottomPanel: true, autoArchiveAfterDays: 0,
+      turnCompletionNotifications: "onlyWhenUnfocused", permissionNotifications: true, questionNotifications: true, notificationSound: "default",
+    };
+    pluginsFeature.appsEnabled = false;
+    try {
+      const view = render(<SettingsCenter />);
+      const search = () => fireEvent.change(screen.getByRole("searchbox", { name: "搜索设置" }), { target: { value: "插件" } });
+      search();
+      expect(screen.queryByRole("button", { name: "插件，常规", exact: true })).toBeNull();
+      expect(view.container.querySelector("#general-plugins")).toBeNull();
+      pluginsFeature.appsEnabled = true;
+      pluginsFeature.enabled = false;
+      view.rerender(<SettingsCenter key="apps-enabled" />);
+      search();
+      fireEvent.click(screen.getByRole("button", { name: "插件，常规", exact: true }));
+      const row = await waitFor(() => {
+        const target = view.container.querySelector<HTMLElement>("#general-plugins");
+        expect(target).not.toBeNull();
+        expect(document.activeElement).toBe(target);
+        return target!;
+      });
+      expect(within(row).getByRole("switch", { name: "切换插件", checked: false })).toHaveProperty("disabled", false);
+    } finally {
+      desktopModeMock.mockReturnValue(false);
+      desktopPreferences.value = previousPreferences;
+      pluginsFeature.enabled = true;
+      pluginsFeature.appsEnabled = true;
+    }
     await flushSettingsAct();
   });
 

@@ -29,7 +29,7 @@ import { useAvailableReasoningEfforts } from "./useAvailableReasoningEfforts";
 import "./GeneralTab.css";
 import { setPluginsFeatureEnabled, usePluginsFeature } from "../hooks/usePluginsFeature";
 import { openFeedbackDiagnosticsModal } from "../lib/feedback-diagnostics-navigation";
-import { AUTO_ARCHIVE_SETTING_ID, AVAILABLE_REASONING_SETTING_ID, PERSISTENT_MODE_SETTING, ROLLOUT_COMPRESSION_SETTING, SPEED_SETTING, translateSettingsOptionDescription, translateSettingsOptionTitle } from "./settings-search";
+import { AUTO_ARCHIVE_SETTING_ID, AVAILABLE_REASONING_SETTING_ID, GENERAL_PLUGINS_SETTING, PERSISTENT_MODE_SETTING, ROLLOUT_COMPRESSION_SETTING, SPEED_SETTING, translateSettingsOptionDescription, translateSettingsOptionTitle } from "./settings-search";
 
 // These source permission descriptions name the current app literally. Keep
 // their original catalogs and rich links; adapt only this consumer's app name.
@@ -523,7 +523,7 @@ const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean
       <SettingsRow title={formatMessage({ id: "settings.openSourceLicenses.rowLabel" })} description={formatMessage({ id: "settings.openSourceLicenses.rowDescription" }) }>
         <button type="button" className="settings-action-button" onClick={onOpenLicenses}>{formatMessage({ id: "settings.openSourceLicenses.view" })}</button>
       </SettingsRow>
-      <PluginsFeaturePreference active={active} />
+      {active && <PluginsFeaturePreference />}
       <SettingsRow
         title={formatMessage({ id: "settings.general.autoInstallUpdates.label" })}
         description={formatMessage({ id: "settings.general.autoInstallUpdates.description" })}
@@ -1353,21 +1353,26 @@ const ToysPreferences = () => {
   </SettingsGroup>;
 };
 
-const PluginsFeaturePreference = ({ active }: { active: boolean }) => {
-  const { t } = useI18n();
-  const feature = usePluginsFeature(active);
-  const [saving, setSaving] = useState(false);
+const PluginsFeaturePreference = () => {
+  const language = useI18n();
+  const { t, formatMessage } = language;
+  const feature = usePluginsFeature();
   const [changed, setChanged] = useState(false);
-  if (feature.error) return <p className="settings-inline-error" role="alert">{feature.error}</p>;
-  if (feature.enabled === undefined) return null;
-  return <SettingsRow title={t("插件")} description={changed ? t("重启 MiniCode 以完整应用此更改。") : t("允许 MiniCode 使用已安装的插件。") }>
-    <button type="button" className="settings-toggle" role="switch" aria-label={t("启用插件")}
-      aria-checked={feature.enabled} data-active={feature.enabled} disabled={saving || feature.locked}
+  if (feature.error) return <p className="settings-inline-error" role="alert">{t("插件设置加载失败。")}</p>;
+  if (feature.appsEnabled !== true || feature.enabled === undefined) return null;
+  const checked = feature.pendingEnabled ?? feature.enabled;
+  return <SettingsRow title={translateSettingsOptionTitle(GENERAL_PLUGINS_SETTING, language)}
+    searchAnchor={GENERAL_PLUGINS_SETTING.settingId} description={changed
+      ? formatMessage({ id: "settings.general.plugins.restartNotice" }, { appName: "MiniCode" })
+      : translateSettingsOptionDescription(GENERAL_PLUGINS_SETTING, language)}>
+    <button type="button" className="settings-toggle" role="switch" aria-label={formatMessage({ id: "settings.general.plugins.toggle" })}
+      aria-checked={checked} data-active={checked} disabled={feature.pendingEnabled !== undefined || feature.locked}
       onClick={async () => {
-        setSaving(true);
-        try { await setPluginsFeatureEnabled(!feature.enabled); setChanged(true); }
-        catch (reason) { pushToast(reason instanceof Error ? reason.message : String(reason), "error"); }
-        finally { setSaving(false); }
+        try {
+          if (await setPluginsFeatureEnabled(!feature.enabled)) setChanged(true);
+        } catch {
+          // gG1l.j restores the previous selection and revalidates on rejection.
+        }
       }}><span /></button>
   </SettingsRow>;
 };

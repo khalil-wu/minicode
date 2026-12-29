@@ -29,7 +29,7 @@ import { FeatureFlagsTab as FeatureFlagsTabComponent } from "./FeatureFlagsTab";
 import { PluginsTab as PluginsTabComponent, PluginSettingsToolbar } from "./PluginsTab";
 import { useSettingsServiceTiers } from "./useSettingsServiceTiers";
 import { browserSitePageForRoute, browserSiteSearchCategory, type BrowserSitePage } from "./browser-site-navigation";
-import { SPEED_SETTING, PET_SETTINGS, AVAILABLE_REASONING_SETTING_ID, PERSISTENT_MODE_SETTING, ROLLOUT_COMPRESSION_SETTING, BROWSER_LINK_SETTINGS, BROWSER_PERMISSION_SETTINGS, EXTERNAL_BROWSER_SHORTCUT_SETTING, SETTINGS_OPTIONS, STORAGE_SETTINGS, browserSectionForSearch, browserToolbarSection, isPersonalizationMemorySearchSettingAvailable, rankSettingsSearchResults, settingsPanelTab, translateSettingsOptionDescription, translateSettingsOptionKeywords, translateSettingsOptionTitle } from "./settings-search";
+import { SPEED_SETTING, PET_SETTINGS, AVAILABLE_REASONING_SETTING_ID, GENERAL_PLUGINS_SETTING, PERSISTENT_MODE_SETTING, ROLLOUT_COMPRESSION_SETTING, BROWSER_LINK_SETTINGS, BROWSER_PERMISSION_SETTINGS, EXTERNAL_BROWSER_SHORTCUT_SETTING, SETTINGS_OPTIONS, STORAGE_SETTINGS, browserSectionForSearch, browserToolbarSection, isPersonalizationMemorySearchSettingAvailable, rankSettingsSearchResults, settingsPanelTab, translateSettingsOptionDescription, translateSettingsOptionKeywords, translateSettingsOptionTitle } from "./settings-search";
 import { useAvailableReasoningEfforts } from "./useAvailableReasoningEfforts";
 import { SETTINGS_SHORTCUT_DEFINITIONS, shortcutSettingsCopy } from "../lib/shortcut-sections";
 import { NUMBER_SHORTCUT_GROUPS, numberGroupSettingId } from "../lib/shortcut-navigation";
@@ -238,7 +238,9 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
   const appMode = useAppStore((s) => s.appMode);
   const runtimeCapabilities = useAppStore((s) => s.runtimeCapabilities);
   const { preferences: desktopPreferences } = useDesktopPreferences();
-  const { enabled: pluginsEnabled } = usePluginsFeature(settingsOpen);
+  const pluginsFeature = usePluginsFeature(settingsOpen);
+  const pluginsEnabled = pluginsFeature.enabled;
+  const hasPluginSetting = isDesktop() && pluginsFeature.appsEnabled === true && pluginsEnabled !== undefined && !pluginsFeature.error;
   const computerUse = useComputerUseSettings(settingsOpen, settingsOpen && activeTab === "computerUse");
   useEffect(() => {
     if (!settingsOpen || !pendingReturnFocus) return;
@@ -897,6 +899,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
         && !isPersonalizationMemorySearchSettingAvailable(option.settingId, personalizationMemorySearchReady[settingsHostId] === true)) return false;
       if (isRemoteSettingsHost && option.settingId === STORAGE_SETTINGS.cleanup.settingId) return false;
       if (option.settingId === SPEED_SETTING.settingId && !speedAvailable) return false;
+      if (option.settingId === GENERAL_PLUGINS_SETTING.settingId && !hasPluginSetting) return false;
       if (option.settingId === ROLLOUT_COMPRESSION_SETTING.settingId && !hasHistoryCompression) return false;
       if (option.settingId === AVAILABLE_REASONING_SETTING_ID
         && !availableReasoningEfforts.some(level => level !== "persistent")) return false;
@@ -933,7 +936,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
           };
         })
       : []),
-  ], [availableTabIds, petApi, petOptions, language, tr, locale, isRemoteSettingsHost, appMode, shortcutBindings, appshots.state?.quickChatEnabled, runtimeCapabilities, currentPlatform, bottomPanelVisible, hasExternalShortcut, hasHistoryCompression, supportsTranslucency, availableReasoningEfforts, speedAvailable, personalizationMemorySearchReady, settingsHostId, pluginLinks.length, browserImportAllowed]);
+  ], [availableTabIds, petApi, petOptions, language, tr, locale, isRemoteSettingsHost, appMode, shortcutBindings, appshots.state?.quickChatEnabled, runtimeCapabilities, currentPlatform, bottomPanelVisible, hasExternalShortcut, hasHistoryCompression, hasPluginSetting, supportsTranslucency, availableReasoningEfforts, speedAvailable, personalizationMemorySearchReady, settingsHostId, pluginLinks.length, browserImportAllowed]);
   const matchingOptions = rankSettingsSearchResults(
     availableTabs.map(tab => ({ tab: tab.id, label: tab.label, terms: tab.terms })), searchableOptions, settingsQuery, locale,
   );

@@ -1,7 +1,7 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { test } from "./fixtures/desktop-session";
@@ -164,6 +164,42 @@ const readColdChat = async (profile: string, file: string) => {
   });
   return stdout;
 };
+
+test("General plugin settings survive restart and managed overrides preserve the user choice", async ({ desktop }) => {
+  const { profile } = desktop;
+  const open = async (page: Page) => {
+    await page.keyboard.press("ControlOrMeta+,");
+    const sidebar = page.locator(".settings-workspace-sidebar");
+    await sidebar.getByRole("searchbox").fill("插件");
+    await sidebar.getByRole("button", { name: "插件，常规", exact: true }).click();
+    const row = page.locator("#general-plugins");
+    await expect(row).toBeFocused();
+    await expect(row).toBeInViewport();
+    await expect(row).toContainText("允许 MiniCode 使用已安装的插件");
+    return { row, toggle: row.getByRole("switch", { name: "切换插件" }) };
+  };
+  const saved = async () => JSON.parse(await readFile(path.join(profile, "settings.json"), "utf8")).features.plugins;
+  const first = await open(desktop.page);
+  await expect(first.toggle).toBeChecked();
+  await first.toggle.click();
+  await expect(first.row).toContainText("重启 MiniCode 以应用此更改");
+  await expect(first.toggle).not.toBeChecked();
+  await expect.poll(saved).toBe(false);
+  await desktop.page.locator(".settings-back-button").click();
+
+  const restored = await open(await desktop.restart());
+  await expect(restored.toggle).not.toBeChecked();
+  await restored.toggle.click();
+  await expect(restored.row).toContainText("重启 MiniCode 以应用此更改");
+  await expect.poll(saved).toBe(true);
+  await desktop.page.locator(".settings-back-button").click();
+
+  await writeFile(path.join(profile, "requirements.toml"), "[features]\nplugins = false\n");
+  const managed = await open(await desktop.restart());
+  await expect(managed.toggle).not.toBeChecked();
+  await expect(managed.toggle).toBeDisabled();
+  expect(await saved()).toBe(true);
+});
 
 test("saved history compression only runs on restart and preserves readable chat bytes", async ({ desktop }) => {
   const { profile } = desktop;
