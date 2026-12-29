@@ -108,7 +108,34 @@ const fullPolicy = (guestMode = false): BrowserSitePolicy => ({
   devices: [],
 });
 
-const showWithBreadcrumb = () => render(<BrowserPersonalDataSettings section="sites" active breadcrumb={(current, onCurrentClick, trailing) => <nav>{onCurrentClick ? <button type="button" onClick={onCurrentClick}>{current}</button> : <span>{current}</span>}{trailing}</nav>} />);
+const showWithBreadcrumb = () => render(<BrowserPersonalDataSettings section="sites" active breadcrumb={(current, navigation) => <nav>
+  <button type="button" disabled={!navigation?.onBack} onClick={navigation?.onBack}>返回</button>
+  <button type="button" disabled={!navigation?.onForward} onClick={navigation?.onForward}>前进</button>
+  {navigation?.ancestor && <button type="button" onClick={navigation.ancestor.onClick}>{navigation.ancestor.label}</button>}
+  <span aria-current="page">{current}</span>
+</nav>} />);
+
+it("rewinds from a site to its category, jumps to the overview and discards stale forward entries on a new branch", async () => {
+  showWithBreadcrumb();
+  const nav = within(screen.getByRole("navigation"));
+  const forward = nav.getByRole("button", { name: "前进" });
+  const back = nav.getByRole("button", { name: "返回" });
+  fireEvent.click(await screen.findByRole("button", { name: "摄像头 询问" }));
+  fireEvent.click(screen.getByRole("button", { name: "https://example.test 允许" }));
+  expect(nav.getByText("https://example.test")).toBeTruthy();
+  expect(nav.queryByText("摄像头")).toBeNull();
+  fireEvent.click(back);
+  expect(nav.getByText("摄像头")).toBeTruthy();
+  fireEvent.click(forward);
+  fireEvent.click(nav.getByRole("button", { name: "网站设置" }));
+  fireEvent.click(forward);
+  expect(nav.getByText("摄像头")).toBeTruthy();
+  fireEvent(window, new CustomEvent("settings:browser-subpage-back"));
+  fireEvent.click(screen.getByRole("button", { name: "麦克风 询问" }));
+  expect(nav.getByText("麦克风")).toBeTruthy();
+  expect(forward).toHaveProperty("disabled", true);
+  expect(api.setSitePolicy).not.toHaveBeenCalled();
+});
 
 it("renders four Codex groups with collapsible additional sections and non-uniform popups, automaticDownloads, pdfDocuments, and insecureContent subpages", async () => {
   state.policy = fullPolicy(false);

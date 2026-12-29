@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { browserSectionForSearch } from "./settings-search";
 import { AVAILABLE_REASONING_SETTING_ID, NOTIFICATION_SETTINGS, PERSONALIZATION_SETTING_IDS, SETTINGS_OPTIONS, isPersonalizationMemorySetting, isPersonalizationMemorySearchSettingAvailable, rankSettingsSearchResults, translateSettingsOptionDescription, type SearchableSettingsOption, type SettingsSearchPanel } from "./settings-search";
 import { formatSourceMessage, formatSourceRichMessage, translate } from "../i18n";
 
@@ -13,6 +14,18 @@ const panels: SettingsSearchPanel[] = [
 const option = (tab: SearchableSettingsOption["tab"], title: string, description = "", keywords = ""): SearchableSettingsOption => ({ tab, title, sourceTitle: title, description, keywords });
 
 describe("Native Settings search destinations", () => {
+  it.each([
+    ["联系信息", "browser-contact-info", "contacts"],
+    ["密码管理器", "browser-password-manager", "passwords"],
+    ["扩展程序管理器", "browser-extension-manager", "extensions"],
+    ["网站设置", "browser-site-settings", "sites"],
+    ["书签", "browser-bookmarks", "bookmarks"],
+    ["网页 URL 和链接打开位置", "browser-default-link-target", "link-destinations"],
+  ])("routes %s to its browser subpage and focus anchor", (title, id, section) => {
+    expect(catalog.find(entry => entry.tab === "browser" && entry.title === title)?.settingId).toBe(id);
+    expect(browserSectionForSearch(id)).toBe(section);
+  });
+
   it("places the page destination first when its title matches exactly", () => {
     const results = rankSettingsSearchResults(panels, catalog, " 外观 ");
     expect(results[0]).toEqual({ tab: "appearance", panelTab: "appearance", panelLabel: "外观", label: "外观", target: null });

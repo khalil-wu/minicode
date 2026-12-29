@@ -204,10 +204,26 @@ export const BROWSER_LINK_SETTINGS = {
   },
 } as const satisfies Record<string, SettingsOption>;
 
+// 49173 gKLv.a entry IDs whose focus target lives inside T0yn.I.
+export const BROWSER_TOOLBAR_TARGETS = {
+  bookmarks: "browser-bookmarks",
+  contacts: "browser-contact-info",
+  passwords: "browser-password-manager",
+  extensions: "browser-extension-manager",
+  sites: "browser-site-settings",
+  "link-destinations": BROWSER_LINK_SETTINGS.openLinks.settingId,
+} as const;
+
+export function browserToolbarSection(settingId?: string) {
+  return (Object.keys(BROWSER_TOOLBAR_TARGETS) as Array<keyof typeof BROWSER_TOOLBAR_TARGETS>)
+    .find(section => BROWSER_TOOLBAR_TARGETS[section] === settingId);
+}
+
 export function browserSectionForSearch(settingId?: string) {
-  if (settingId === "browser-bookmarks") return "bookmarks";
+  const toolbar = browserToolbarSection(settingId);
+  if (toolbar) return toolbar;
   if (settingId === "browser-browsing-history") return "history";
-  if (settingId === BROWSER_LINK_SETTINGS.openLinks.settingId || settingId === BROWSER_LINK_SETTINGS.webDefault.settingId
+  if (settingId === BROWSER_LINK_SETTINGS.webDefault.settingId
     || settingId === BROWSER_LINK_SETTINGS.pluginLinks.settingId) return "link-destinations";
   return "general";
 }
@@ -373,14 +389,24 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
       settingId: "browser-browsing-history", enTitle: "Browsing history", enDescription: "View and manage pages visited in the built-in browser",
     }],
     ["书签", "查看和管理已保存的页面和文件夹", "bookmarks", {
-      settingId: "browser-bookmarks", enTitle: "Bookmarks", enDescription: "View and manage saved pages and folders",
+      settingId: BROWSER_TOOLBAR_TARGETS.bookmarks, enTitle: "Bookmarks", enDescription: "View and manage saved pages and folders",
     }],
     ["批注截图", "截图可帮助 MiniCode 更好地理解和处理批注，但会增加套餐用量", "annotation screenshot browser 批注 截图", {
       settingId: "browser-annotation-screenshots", titleId: "settings.browserUse.browser.annotationScreenshots.label",
       enTitle: "Annotation screenshots", enDescription: "Screenshots help MiniCode better understand and address comments, but increase plan usage",
     }],
-    ["密码管理器", "添加、删除和编辑已保存的密码", "passwords autofill 密码 管理器"],
-    ["联系信息", "添加、删除和编辑已保存的地址、电话号码及电子邮箱", "contacts autofill address email 联系 信息"],
+    ["密码管理器", "添加、删除和编辑已保存的密码", "passwords autofill 密码 管理器", {
+      settingId: BROWSER_TOOLBAR_TARGETS.passwords, enTitle: "Password manager",
+      descriptionId: "settings.browserUse.passwordManager.description", enDescription: "Add, delete, and edit saved passwords",
+    }],
+    ["联系信息", "添加、删除和编辑已保存的地址、电话号码和电子邮箱地址", "contacts autofill address email 联系 信息", {
+      settingId: BROWSER_TOOLBAR_TARGETS.contacts, enTitle: "Contact info",
+      descriptionId: "settings.browserUse.contactInfo.description", enDescription: "Add, delete, and edit saved addresses, phone numbers, and email addresses",
+    }],
+    ["扩展程序管理器", "安装、移除和配置浏览器扩展程序", "extension manager", {
+      settingId: BROWSER_TOOLBAR_TARGETS.extensions, titleId: "settings.browserUse.extensions.label", enTitle: "Extension manager",
+      descriptionId: "settings.browserUse.extensions.description", enDescription: "Install, remove, and configure browser extensions",
+    }],
     ["下载位置", "系统下载文件夹", "download location downloads folder 位置 下载文件夹", {
       settingId: "browser-download-location",
       titleId: "settings.browserUse.downloads.location.downloadLocation", enTitle: "Download location",
@@ -396,7 +422,9 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
       titleId: "settings.browserUse.downloads.history.label", enTitle: "Download history",
       descriptionId: "settings.browserUse.downloads.history.description", enDescription: "View and manage files downloaded from the built-in browser",
     }],
-    ["网站设置", "管理内置浏览器中的摄像头和麦克风权限", "site settings permissions camera microphone popups pdf 网站 设置"],
+    ["网站设置", "管理内置浏览器中的摄像头和麦克风权限", "site settings permissions camera microphone popups pdf 网站 设置", {
+      settingId: BROWSER_TOOLBAR_TARGETS.sites, enTitle: "Site settings", enDescription: "Control camera and microphone permissions in the built-in browser",
+    }],
     ["默认使用网站工具", "允许 MiniCode 发现并调用网站提供的工具（包括 WebMCP），除非你为某个站点设置了其他权限", "site tools browser extension 网站 工具"],
     ["网站权限", "设置默认权限，并为特定网站单独配置例外", "site permissions defaults exceptions 网站 权限"],
     ["启用完整 CDP 访问权限", "允许 MiniCode 在已连接的 Browser Use 会话中使用完整的 Chrome DevTools Protocol（CDP）访问权限。完整 CDP 访问权限可让 MiniCode 检查并控制敏感的浏览器内部功能，可能使你的数据面临风险。", "cdp devtools developer mode 开发者 调试"],

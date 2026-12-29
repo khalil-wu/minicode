@@ -28,7 +28,7 @@ import { GeneralTab as GeneralTabComponent } from "./GeneralTab";
 import { FeatureFlagsTab as FeatureFlagsTabComponent } from "./FeatureFlagsTab";
 import { PluginsTab as PluginsTabComponent, PluginSettingsToolbar } from "./PluginsTab";
 import { useSettingsServiceTiers } from "./useSettingsServiceTiers";
-import { SPEED_SETTING, PET_SETTINGS, AVAILABLE_REASONING_SETTING_ID, BROWSER_LINK_SETTINGS, EXTERNAL_BROWSER_SHORTCUT_SETTING, SETTINGS_OPTIONS, STORAGE_SETTINGS, browserSectionForSearch, isPersonalizationMemorySearchSettingAvailable, rankSettingsSearchResults, settingsPanelTab, translateSettingsOptionDescription, translateSettingsOptionKeywords, translateSettingsOptionTitle } from "./settings-search";
+import { SPEED_SETTING, PET_SETTINGS, AVAILABLE_REASONING_SETTING_ID, BROWSER_LINK_SETTINGS, EXTERNAL_BROWSER_SHORTCUT_SETTING, SETTINGS_OPTIONS, STORAGE_SETTINGS, browserSectionForSearch, browserToolbarSection, isPersonalizationMemorySearchSettingAvailable, rankSettingsSearchResults, settingsPanelTab, translateSettingsOptionDescription, translateSettingsOptionKeywords, translateSettingsOptionTitle } from "./settings-search";
 import { orderReasoningEfforts } from "../lib/reasoning-effort-label";
 import { SETTINGS_SHORTCUT_DEFINITIONS, shortcutSettingsCopy } from "../lib/shortcut-sections";
 import { NUMBER_SHORTCUT_GROUPS, numberGroupSettingId } from "../lib/shortcut-navigation";
@@ -543,13 +543,10 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
   const [pluginImportRequest, setPluginImportRequest] = useState<{ seq: number; mode: "folder" | "archive" } | null>(null);
   const [mcpEditorRequest, setMcpEditorRequest] = useState(0);
   const pagePositions = useRef(new Map<Tab, number>());
-  const browserSubpage = activeTab === "browser" && (
-    browserSettingsSection === "history" || browserSettingsSection === "downloads" || browserSettingsSection === "link-destinations"
-    || browserSettingsSection === "bookmarks"
-  );
+  const browserSubpage = activeTab === "browser" && browserSettingsSection !== "general";
   useLayoutEffect(() => {
     if (contentRef.current) contentRef.current.scrollTop = browserSubpage ? 0 : pagePositions.current.get(activeTab) || 0;
-  }, [activeTab, browserSubpage]);
+  }, [activeTab, browserSubpage, browserSettingsSection]);
   const [visitedTabs, setVisitedTabs] = useState<Tab[]>([activeTab]);
   useEffect(() => {
     if (!settingsOpen) return;
@@ -588,7 +585,8 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
     // The companion shortcut editor is portalled into the page subtitle.
     const shortcutInSubtitle = searchTarget.settingId === PET_SETTINGS.shortcut.settingId;
     const waitForEnabled = shortcutInSubtitle || searchTarget.settingId === PET_SETTINGS.create.settingId;
-    const pane = shortcutInSubtitle
+    const toolbarTarget = activeTab === "browser" && browserToolbarSection(searchTarget.settingId);
+    const pane = toolbarTarget ? panelToolbar : shortcutInSubtitle
       ? pageRef.current?.querySelector<HTMLElement>(".settings-pets-subtitle-slot")
       : pageRef.current?.querySelector<HTMLElement>(`[data-settings-tab="${activeTab}"]`);
     if (!pane || pane.hidden) return;
@@ -616,6 +614,13 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
       // The IPC snapshot enables the recorder and Create button in place.
       // A disabled button cannot receive focus. Keep waiting until it can.
       if (waitForEnabled && target.matches(":disabled")) return;
+      // T0yn.I focuses the current breadcrumb exactly once, without moving
+      // the embedded page or applying a settings-row highlight.
+      if (toolbarTarget) {
+        target.focus({ preventScroll: true });
+        if (document.activeElement === target) stopTracking();
+        return;
+      }
       if (target === highlighted) {
         target.scrollIntoView?.({ block: "center" });
         return;
@@ -675,7 +680,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
       stopTracking();
       clearPrevious();
     };
-  }, [activeTab, licensesOpen, searchTarget, settingsOpen, isRemoteSettingsHost]);
+  }, [activeTab, licensesOpen, searchTarget, settingsOpen, isRemoteSettingsHost, panelToolbar]);
 
   useEffect(() => {
     if (settingsOpen && activeTab === "skills") {
@@ -867,6 +872,11 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
       if (option.settingId === EXTERNAL_BROWSER_SHORTCUT_SETTING.settingId && !hasExternalShortcut) return false;
       if (option.settingId === BROWSER_LINK_SETTINGS.pluginLinks.settingId && !pluginLinks.length) return false;
       if (option.settingId === "browser-browsing-history" && !isDesktop()) return false;
+      if (option.tab === "browser") {
+        const section = browserToolbarSection(option.settingId);
+        if ((section === "sites" || section === "passwords" || section === "contacts" || section === "extensions") && !isDesktop()) return false;
+        if (section === "extensions" && !desktop()?.embeddedBrowser?.listExtensions) return false;
+      }
       if (option.settingId === "browser-import-profile" && !browserImportAllowed) return false;
       if (option.tab === "personalization"
         && !isPersonalizationMemorySearchSettingAvailable(option.settingId, personalizationMemorySearchReady[settingsHostId] === true)) return false;

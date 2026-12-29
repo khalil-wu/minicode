@@ -14,7 +14,7 @@ test("an empty contact settings page checks storage once and notices revocation 
   const settings = await openBrowserSettings(page);
   const contacts = settings.getByRole("button", { name: /^管理\s*联系信息$/ });
   const passwords = settings.getByRole("button", { name: /^管理\s*密码管理器$/ });
-  const back = page.locator(".settings-center-main nav").getByRole("button", { name: "浏览器", exact: true });
+  const back = page.locator(".settings-panel-toolbar nav").getByRole("button", { name: "浏览器", exact: true });
   const unavailable = page.getByText("操作系统安全存储不可用，无法管理浏览器个人数据。");
   await expect(contacts).toBeVisible();
   // A fresh isolated profile, with only the OS availability probe replaced.
@@ -231,6 +231,44 @@ test("link destinations, local URLs, address display and the external shortcut p
   await expect(restored).toBeVisible();
   await reopened.locator('button[data-settings-panel="shortcuts"]').click();
   await expect(reopened.locator("#keyboard-shortcut-external-browser-link button")).toHaveText(/^(⌥|Alt)\+单击$/);
+});
+
+test("settings search focuses the current browser breadcrumb and site history follows intermediate choices", async ({ desktop: { page } }) => {
+  await page.keyboard.press("ControlOrMeta+,");
+  const sidebar = page.locator(".settings-workspace-sidebar");
+  const toolbar = page.locator(".settings-panel-toolbar");
+  for (const [input, anchor] of [
+    ["密码管理器", "browser-password-manager"],
+    ["联系信息", "browser-contact-info"],
+    ["扩展程序管理器", "browser-extension-manager"],
+    ["书签", "browser-bookmarks"],
+    ["网页 URL 和链接打开位置", "browser-default-link-target"],
+    ["网站设置", "browser-site-settings"],
+  ]) {
+    await sidebar.getByRole("searchbox").fill(input);
+    await sidebar.locator(".settings-search-result").filter({ hasText: input }).first().click();
+    const target = toolbar.locator('[aria-current="page"] #' + anchor);
+    await expect(target).toBeFocused();
+    await expect(target).toBeInViewport();
+    await expect(target).toHaveAttribute("data-settings-search-entry", anchor);
+    await expect(page.locator("#" + anchor)).toHaveCount(1);
+  }
+  const forward = toolbar.getByRole("button", { name: "前进", exact: true });
+  const current = toolbar.locator('[aria-current="page"]');
+  await page.getByRole("button", { name: /^摄像头 / }).click();
+  await expect(current).toHaveText("摄像头");
+  await expect(forward).toBeDisabled();
+  await toolbar.getByRole("button", { name: "网站设置" }).click();
+  await expect(current).toHaveText("网站设置");
+  await forward.click();
+  await expect(current).toHaveText("摄像头");
+  await page.keyboard.press("Escape");
+  await expect(current).toHaveText("网站设置");
+  await page.getByRole("button", { name: /^麦克风 / }).click();
+  await expect(forward).toBeDisabled();
+  await toolbar.getByRole("button", { name: "返回", exact: true }).click();
+  await toolbar.getByRole("button", { name: "返回", exact: true }).click();
+  await expect(page.getByRole("button", { name: "管理网站设置" })).toBeVisible();
 });
 
 test("browser deep links switch between the default and local URL rows without duplicate landmarks", async ({ desktop: { page } }) => {

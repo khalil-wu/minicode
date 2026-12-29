@@ -1,12 +1,12 @@
 import { useI18n } from "../i18n";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { ArrowLeft, ChevronRight } from "../lib/icons";
 import { desktop, embeddedBrowserGetSettings, embeddedBrowserSetSettings, isDesktop, onEmbeddedBrowserSettingsChanged, type DesktopPreferencesPatch, type EmbeddedBrowserSettings, type EmbeddedBrowserSettingsPatch } from "../desktop/runtime";
 import { pushToast, ToastLoadingIndicator } from "./ToastContainer";
 import { useAppStore } from "../stores";
 import { SelectMenu } from "../components/SelectMenu";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
-import { BrowserHistorySettings, BrowserDownloadHistory } from "./BrowserHistorySettings";
+import { BROWSER_TOOLBAR_TARGETS } from "./settings-search";
+import { BrowserHistorySettings, BrowserDownloadHistory, BrowserSettingsToolbar } from "./BrowserHistorySettings";
 import { BrowserLinkDestinations, BrowserLinkRows } from "./BrowserLinkSettings";
 import type { BrowserPluginLinkGroups } from "./BrowserPluginLinks";
 import { clearBrowserData } from "../lib/browser-data";
@@ -154,8 +154,17 @@ export const BrowserIntegrationTab = ({ active = true, panelToolbar, pluginLinks
   />;
   if (section === "history") return <BrowserHistorySettings active={active} panelToolbar={panelToolbar} onBack={() => setSection("general")} onClear={clearBrowserData} />;
   if (section === "downloads") return <BrowserDownloadHistory active={active} panelToolbar={panelToolbar} onBack={() => setSection("general")} />;
-  if (section === "extensions") return <BrowserExtensionsSettings onBack={() => setSection("general")} />;
-  if (section === "passwords" || section === "contacts" || section === "sites") return <BrowserPersonalDataSettings key={section} section={section} active={active} breadcrumb={(current, onCurrentClick, trailing) => <BrowserSettingsBreadcrumb current={current} onCurrentClick={onCurrentClick} trailing={trailing} onBack={() => setSection("general")} />} />;
+  if (section === "extensions") return <BrowserExtensionsSettings active={active} panelToolbar={panelToolbar} onBack={() => setSection("general")} />;
+  if (section === "passwords" || section === "contacts" || section === "sites") {
+    const toBrowser = () => setSection("general");
+    return <BrowserPersonalDataSettings key={section} section={section} active={active}
+      breadcrumb={(current, navigation) => <BrowserSettingsToolbar
+        active={active} panelToolbar={panelToolbar} current={current} ancestor={navigation?.ancestor}
+        searchTargetId={navigation?.ancestor ? undefined : BROWSER_TOOLBAR_TARGETS[section]}
+        canGoBack={section === "sites"} onBack={navigation?.onBack ?? toBrowser} onBrowser={toBrowser}
+        onForward={navigation?.onForward} />}
+    />;
+  }
   return <div className="settings-browser-settings">
     {preferencesError && <p role="alert">{preferencesError}</p>}
     {browserError && <p role="alert">{browserError}</p>}
@@ -249,7 +258,7 @@ export const BrowserIntegrationTab = ({ active = true, panelToolbar, pluginLinks
       </div>
     </section>
     {isDesktop() && <section className="settings-group settings-browser-group"><h3 className="settings-group-title">{t("自动填充和密码")}</h3><div className="settings-card">
-      {([["passwords", "密码管理器", "添加、删除和编辑已保存的密码"], ["contacts", "联系信息", "添加、删除和编辑已保存的地址、电话号码及电子邮箱"]] as const).map(([section, title, description]) => <div className="settings-row" key={section}><div className="settings-row-copy"><div className="settings-row-title">{t(title)}</div><div className="settings-row-description">{t(description)}</div></div><button type="button" className="settings-action-button" aria-label={t("管理{title}", { title: t(title) })} onClick={() => setSection(section)}>{t("管理")}</button></div>)}
+      {([["passwords", "密码管理器", "settings.browserUse.passwordManager.description"], ["contacts", "联系信息", "settings.browserUse.contactInfo.description"]] as const).map(([section, title, description]) => <div className="settings-row" key={section}><div className="settings-row-copy"><div className="settings-row-title">{t(title)}</div><div className="settings-row-description">{formatMessage({ id: description })}</div></div><button type="button" className="settings-action-button" aria-label={t("管理{title}", { title: t(title) })} onClick={() => setSection(section)}>{t("管理")}</button></div>)}
     </div></section>}
     {isDesktop() && (browserSettings?.extensions.enabled || typeof desktop()?.embeddedBrowser?.listExtensions === "function") && <section className="settings-group settings-browser-group"><h3 className="settings-group-title">{t("扩展程序")}</h3><div className="settings-card"><div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("扩展程序管理器")}</div><div className="settings-row-description">{t("安装、移除和配置浏览器扩展程序")}</div></div><button type="button" className="settings-action-button" aria-label={t("管理扩展程序")} onClick={() => setSection("extensions")}>{t("管理")}</button></div></div></section>}
     {/* 49173 webview.asar 560234.CBcf.te, entries from gKLv.a. */}
@@ -368,9 +377,4 @@ function BrowserDataSettings() {
       </div>
     </div>
   );
-}
-
-function BrowserSettingsBreadcrumb({ current, onCurrentClick, trailing, onBack }: { current: string; onCurrentClick?: () => void; trailing?: import("react").ReactNode; onBack: () => void }) {
-  const { t } = useI18n();
-  return <nav className="settings-browser-breadcrumb" aria-label={t("设置导航")}><button type="button" aria-label={t("返回浏览器设置")} onClick={onBack}><ArrowLeft size={16} /></button><button type="button" onClick={() => useAppStore.getState().setSettingsTab("general")}>{t("设置")}</button><ChevronRight size={14} aria-hidden="true" /><button type="button" onClick={onBack}>{t("浏览器")}</button><ChevronRight size={14} aria-hidden="true" />{onCurrentClick ? <button type="button" onClick={onCurrentClick}>{current}</button> : <span aria-current="page">{current}</span>}{trailing}</nav>;
 }

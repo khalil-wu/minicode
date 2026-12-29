@@ -521,7 +521,10 @@ it.each([["密码管理器", "passwords"], ["联系信息", "contacts"]] as cons
   await waitFor(() => expect(personalData.listPasswords).toHaveBeenCalledOnce());
   if (section === "contacts") await waitFor(() => expect(personalData.listContacts).toHaveBeenCalledOnce());
   expect(useAppStore.getState()).toMatchObject({ browserSettingsSection: section, settingsOpen: true, settingsTab: "browser", draft: "keep unsent text" });
-  fireEvent.click(screen.getByRole("button", { name: "返回浏览器设置" }));
+  expect(screen.getByRole("button", { name: "返回", exact: true })).toHaveProperty("disabled", true);
+  expect(screen.getByRole("button", { name: "前进", exact: true })).toHaveProperty("disabled", true);
+  expect(screen.getByRole("navigation").querySelector('[aria-current="page"] [data-settings-search-entry]')?.textContent).toBe(title);
+  fireEvent.click(screen.getByRole("button", { name: "浏览器", exact: true }));
   expect(useAppStore.getState().browserSettingsSection).toBe("general");
 });
 

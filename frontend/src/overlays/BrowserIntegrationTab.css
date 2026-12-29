@@ -40,11 +40,6 @@
 .settings-browser-import-dialog button:disabled { cursor: default; opacity: .5; }
 .settings-browser-import-dialog .settings-card { padding: 0 16px; border: 1px solid var(--border-subtle); border-radius: 16px; }
 .settings-browser-import-dialog .settings-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 56px; }
-.settings-browser-breadcrumb { display: flex; align-items: center; gap: 10px; color: var(--text-muted); font-size: var(--mc-font-secondary); }
-.settings-browser-breadcrumb button { display: inline-flex; align-items: center; padding: 3px 0; border: 0; background: transparent; color: inherit; cursor: pointer; font: inherit; }
-.settings-browser-breadcrumb button:hover { color: var(--text-primary); }
-.settings-browser-breadcrumb > span { color: var(--text-primary); }
-
 /* 49173 T0yn.I puts browser navigation in the non-scrolling toolbar. */
 .settings-history-toolbar, .settings-history-toolbar nav, .settings-history-arrows {
   display: flex;

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { ArrowLeft, FolderOpen, Puzzle, RefreshCw, ShieldAlert, Trash2 } from "../lib/icons";
+import { FolderOpen, Puzzle, RefreshCw, ShieldAlert, Trash2 } from "../lib/icons";
 import { useI18n } from "../i18n";
 import {
   desktop,
@@ -7,8 +7,10 @@ import {
   type ManagedBrowserExtension,
 } from "../desktop/runtime";
 import { pushToast } from "./ToastContainer";
+import { BrowserSettingsToolbar } from "./BrowserHistorySettings";
+import { BROWSER_TOOLBAR_TARGETS } from "./settings-search";
 
-export function BrowserExtensionsSettings({ onBack }: { onBack: () => void }) {
+export function BrowserExtensionsSettings({ active, panelToolbar, onBack }: { active: boolean; panelToolbar?: HTMLDivElement | null; onBack: () => void }) {
   const { t, locale } = useI18n();
   const isEn = locale === "en-US";
   const api = desktop()?.embeddedBrowser;
@@ -175,20 +177,10 @@ export function BrowserExtensionsSettings({ onBack }: { onBack: () => void }) {
 
   return (
     <div className="settings-browser-settings" data-browser-extensions-settings="true">
-      <div className="settings-browser-breadcrumb" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 12 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <button
-            type="button"
-            className="settings-action-button"
-            aria-label={isEn ? "Back to browser settings" : "返回浏览器设置"}
-            onClick={onBack}
-          >
-            <ArrowLeft size={14} aria-hidden="true" />
-            <span>{t("浏览器")}</span>
-          </button>
-          <span aria-hidden="true">/</span>
-          <strong>{t("扩展程序")}</strong>
-        </div>
+      <BrowserSettingsToolbar active={active} panelToolbar={panelToolbar} current={t("扩展程序")} onBack={onBack}
+        canGoBack={false} searchTargetId={BROWSER_TOOLBAR_TARGETS.extensions} />
+      <div className="settings-page-heading" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 12 }}>
+        <div className="settings-page-heading-copy"><h2>{t("扩展程序")}</h2></div>
         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
           <button
             type="button"
