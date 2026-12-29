@@ -214,8 +214,11 @@ describe("source workbench navigation through the production Frame and trust dia
     render(<CodeWorkspaceFrame />);
     await waitFor(() => expect(onAction).toBeTypeOf("function"));
     const input = screen.getByRole("textbox", { name: "retained MiniCode chat" });
-    const shell = document.querySelector<HTMLElement>('[data-source-chrome="integrated"]')!;
-    expect(shell).toBeTruthy();
+    const shell = await waitFor(() => {
+      const element = document.querySelector<HTMLElement>('[data-source-chrome="integrated"]');
+      expect(element).toBeTruthy();
+      return element!;
+    });
     expect(document.querySelector('.mc-native-vscode-split')?.getAttribute('data-native-split-layout')).toBe("true");
     fireEvent(window, new Event("resize"));
     await waitFor(() => expect(resize).toHaveBeenLastCalledWith(expect.objectContaining({ x: 0, y: 0, width: 836, height: 750,

@@ -4,7 +4,7 @@ import { Archive, AtSign, BarChart3, Bot, Brain, Bug, ChevronRight, Code2, Cpu, 
   PlugZap, Plugin, RefreshCw, Server, ShieldAlert, ShieldCheck, Skills, Smile, Target, Trash2, Zap } from "../lib/icons";
 import { SourcePetIcon } from "../pets/SourcePetIcon";
 import { chatFileIcon } from "../lib/chat-file-icons";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { isDesktop, fsListTree, fsSearchFiles, type FsSearchResult } from "../desktop/runtime";
 import { useAppStore } from "../stores";
 import { listWorkspaceTree, searchWorkspaceFiles } from "../protocol/workspace";
@@ -799,11 +799,15 @@ export const MenuOverlay = ({ open, kind, filter, onSelect, onCompleteQuery, pla
     [open, items, enabledIndices, activeIndex, onSelect, onCompleteQuery, filter, mentionQuery, workingDirectory, composing, selectionScope, onLeadingItemSelect, variant, kind, source, codeAddTrigger],
   );
 
-  useEffect(() => {
+  const handleKeyDownRef = useRef(handleKeyDown);
+  handleKeyDownRef.current = handleKeyDown;
+
+  useLayoutEffect(() => {
     const keyboardTarget = variant === "add" ? window : document;
-    keyboardTarget.addEventListener("keydown", handleKeyDown as EventListener, true);
-    return () => keyboardTarget.removeEventListener("keydown", handleKeyDown as EventListener, true);
-  }, [handleKeyDown, variant]);
+    const listener: EventListener = (event) => handleKeyDownRef.current(event as KeyboardEvent);
+    keyboardTarget.addEventListener("keydown", listener, true);
+    return () => keyboardTarget.removeEventListener("keydown", listener, true);
+  }, [variant]);
 
   if (!open) return null;
 

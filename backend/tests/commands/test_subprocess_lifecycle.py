@@ -242,14 +242,15 @@ def test_uses_uvloop_socketpair_pipes_predicate(monkeypatch) -> None:
     asyncio_loop.__class__.__module__ = "asyncio.unix_events"
 
     monkeypatch.setattr(subprocesses.sys, "platform", "linux")
-    assert subprocesses._uses_uvloop_socketpair_pipes(uvloop_loop, {"stdin": asyncio.subprocess.PIPE}) is True
-    assert subprocesses._uses_uvloop_socketpair_pipes(uvloop_loop, {"stdout": asyncio.subprocess.PIPE}) is True
-    assert subprocesses._uses_uvloop_socketpair_pipes(uvloop_loop, {"stderr": asyncio.subprocess.PIPE}) is True
-    assert subprocesses._uses_uvloop_socketpair_pipes(uvloop_loop, {"stdin": asyncio.subprocess.DEVNULL}) is False
-    assert subprocesses._uses_uvloop_socketpair_pipes(asyncio_loop, {"stdin": asyncio.subprocess.PIPE}) is False
+    assert subprocesses._uses_uvloop_socketpair_pipes(uvloop_loop, {"stdin": asyncio.subprocess.PIPE}) is False
+    assert subprocesses._uses_uvloop_socketpair_pipes(uvloop_loop, {"stdin": asyncio.subprocess.PIPE}, posix_pipes=True) is True
+    assert subprocesses._uses_uvloop_socketpair_pipes(uvloop_loop, {"stdout": asyncio.subprocess.PIPE}, posix_pipes=True) is True
+    assert subprocesses._uses_uvloop_socketpair_pipes(uvloop_loop, {"stderr": asyncio.subprocess.PIPE}, posix_pipes=True) is True
+    assert subprocesses._uses_uvloop_socketpair_pipes(uvloop_loop, {"stdin": asyncio.subprocess.DEVNULL}, posix_pipes=True) is False
+    assert subprocesses._uses_uvloop_socketpair_pipes(asyncio_loop, {"stdin": asyncio.subprocess.PIPE}, posix_pipes=True) is False
 
     monkeypatch.setattr(subprocesses.sys, "platform", "darwin")
-    assert subprocesses._uses_uvloop_socketpair_pipes(uvloop_loop, {"stdin": asyncio.subprocess.PIPE}) is False
+    assert subprocesses._uses_uvloop_socketpair_pipes(uvloop_loop, {"stdin": asyncio.subprocess.PIPE}, posix_pipes=True) is False
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX pipes")
@@ -265,7 +266,7 @@ def test_spawn_with_posix_pipes_provides_real_fifos_and_lifecycle(loop_kind: str
         runner = asyncio.run
 
     async def scenario() -> None:
-        exited: list[bool] = []
+        exited = asyncio.Event()
         p = await _spawn_with_posix_pipes(
             sys.executable,
             "-c",
@@ -277,7 +278,7 @@ def test_spawn_with_posix_pipes_provides_real_fifos_and_lifecycle(loop_kind: str
                 "sys.stderr.write('ERR_OK\\n'); sys.stderr.flush()"
             ),
             shell=False,
-            on_exit=lambda: exited.append(True),
+            on_exit=exited.set,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -290,7 +291,9 @@ def test_spawn_with_posix_pipes_provides_real_fifos_and_lifecycle(loop_kind: str
         err = await p.stderr.read()
         rc = await p.wait()
         assert rc == 0
-        assert exited == [True]
+        await asyncio.wait_for(exited.wait(), timeout=2)
+        assert p._transport._pipes[1].is_closing() is True
+        assert p._transport._pipes[2].is_closing() is True
         assert "[(0, True, False), (1, True, False), (2, True, False)]:ping" in out.decode()
         assert err.decode().strip() == "ERR_OK"
 
@@ -368,6 +371,56 @@ def test_spawn_with_posix_pipes_provides_real_fifos_and_lifecycle(loop_kind: str
         p5.kill()
         await p5.wait()
         p5._transport.close()
+
+        if loop_kind == "uvloop":
+            import gc
+            import threading
+
+            stop = threading.Event()
+            churn_errors: list[BaseException] = []
+
+            def churn() -> None:
+                while not stop.is_set():
+                    try:
+                        a, b = os.pipe()
+                        os.write(b, b"z")
+                        assert os.read(a, 1) == b"z"
+                        os.close(a)
+                        os.close(b)
+                    except BaseException as exc:
+                        churn_errors.append(exc)
+                        stop.set()
+                        return
+
+            async def one(idx: int) -> None:
+                proc = await _spawn_with_posix_pipes(
+                    sys.executable,
+                    "-c",
+                    f"import sys; sys.stdout.write('X'*1024 + ':{idx}\\n'); sys.stdout.flush()",
+                    shell=False,
+                    stdin=asyncio.subprocess.DEVNULL,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                data = await proc.stdout.read()
+                await proc.stderr.read()
+                await proc.wait()
+                assert proc.returncode == 0
+                assert data.decode().strip() == "X" * 1024 + f":{idx}"
+                assert proc._transport._pipes[1].is_closing() is True
+
+            threads = [threading.Thread(target=churn) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            try:
+                for batch in range(2):
+                    await asyncio.gather(*(one(batch * 20 + i) for i in range(20)))
+                    gc.collect()
+            finally:
+                stop.set()
+                for thread in threads:
+                    thread.join()
+            assert not churn_errors, churn_errors
 
     runner(scenario())
 
