@@ -455,7 +455,8 @@ async def list_apps_api(response: Response, workspace_root: str | None = None) -
     """Return App Connector declarations merged with live `codex_apps` runtime projection."""
     response.headers["Cache-Control"] = "no-store"
     stack, root = await to_thread_cancel_safe(_plugin_scope, workspace_root)
-    mcp_manager = getattr(_state.bootstrap, "mcp_manager", None) if _state.bootstrap is not None else None
+    bootstrap = _state.bootstrap
+    mcp_manager = bootstrap.get_mcp_manager_for_workspace(root) if bootstrap is not None else None
     return await to_thread_cancel_safe(
         list_apps_runtime_snapshot,
         config_stack=stack,
