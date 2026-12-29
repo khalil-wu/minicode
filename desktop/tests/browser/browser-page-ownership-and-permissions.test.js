@@ -248,6 +248,91 @@ test("manual loopback reaches the native proxy before loading and never grants a
   } finally { h.manager.disposeAll(); }
 });
 
+test("restoring a suspended manual page waits for its own loopback target before the first load", async t => {
+  const origin = "http://127.0.0.1:54398";
+  const owner = { id: "local", conversation_id: "owner", window_instance_id: "fixture-window" };
+  const sibling = { ...owner, id: "sibling" };
+  const typed = { manualNavigation: true };
+  let targets = [];
+  let restoring = false;
+  let release;
+  const loads = [];
+  const h = browserHarness({}, { async loadURL(_contents, url) { loads.push({ url, targets }); } });
+  t.after(() => { release?.(); h.manager.disposeAll(); });
+  h.manager.init({ nativeBrowserProxy: {
+    async attachSession() {},
+    async setApprovedOrigins(origins) {
+      targets = Array.from(origins);
+      if (restoring && targets.includes(origin) && !release) {
+        await new Promise(resolve => { release = resolve; });
+      }
+    },
+  } });
+  await h.manager.create({ ...owner, url: origin + "/app" }, typed);
+  await h.manager.create({ ...sibling, url: "https://example.com/" }, typed);
+  h.manager.activate(sibling.id, sibling.conversation_id, sibling.window_instance_id);
+  const request = h.manager.suspendTab(owner);
+  assert.equal(h.manager.acknowledgeTeardown({ ...owner, ...request }).suspended, true);
+  assert.deepEqual(targets, []);
+  loads.length = 0;
+  restoring = true;
+  const restored = h.manager.restoreTab(owner);
+  await new Promise(setImmediate);
+  assert.equal(typeof release, "function");
+  assert.deepEqual(loads, []);
+  release();
+  assert.equal((await restored).restored, true);
+  assert.deepEqual(loads, [{ url: origin + "/app", targets: [origin] }]);
+  const next = h.manager.suspendTab(owner);
+  assert.equal(h.manager.acknowledgeTeardown({ ...owner, ...next }).suspended, true);
+  release = undefined;
+  const stale = h.manager.restoreTab(owner);
+  await new Promise(setImmediate);
+  assert.equal(typeof release, "function");
+  h.manager.close(owner);
+  assert.deepEqual(targets, []);
+  release();
+  await assert.rejects(stale, /cancelled/);
+  assert.deepEqual(targets, []);
+  assert.equal(loads.length, 1);
+});
+
+for (const stage of ["proxy", "loading"]) test(`taking control retires an in-flight manual loopback target during ${stage}`, async t => {
+  const origin = "http://localhost:54398";
+  const owner = { id: "typed", conversation_id: "owner", window_instance_id: "fixture-window" };
+  const typed = { manualNavigation: true };
+  const agentControl = { id: "control", turnId: "turn" };
+  let release;
+  let targets = [];
+  const h = browserHarness({}, { async loadURL(_contents, url) {
+    if (stage === "loading" && url === origin + "/pending") await new Promise(resolve => { release = resolve; });
+  } });
+  t.after(() => { release?.(); h.manager.disposeAll(); });
+  h.manager.init({ nativeBrowserProxy: {
+    async attachSession() {},
+    async setApprovedOrigins(origins) {
+      targets = Array.from(origins);
+      if (stage === "proxy" && targets.includes(origin) && !release) await new Promise(resolve => { release = resolve; });
+    },
+  } });
+  await h.manager.create({ ...owner, url: "https://example.com/" }, typed);
+  const navigation = h.manager.navigate({ ...owner, url: origin + "/pending" }, typed);
+  t.after(() => navigation.catch(() => {}));
+  await new Promise(setImmediate);
+  assert.equal(typeof release, "function");
+  assert.deepEqual(targets, [origin]);
+  await h.executeCaptured({ ...owner, target_id: owner.id, action: "get_url" }, { agentControl });
+  assert.deepEqual(targets, []);
+  assert.equal(h.manager.releaseAgentControl({ ...owner, control: agentControl }), 1);
+  release();
+  await assert.rejects(navigation, /cancelled/);
+  assert.equal(h.views[0].webContents.stopCalls, stage === "loading" ? 1 : 0);
+  assert.equal(h.views[0].webContents.loadCalls.includes(origin + "/pending"), stage === "loading");
+  assert.deepEqual(targets, []);
+  await h.manager.navigate({ ...owner, url: origin + "/typed-again" }, typed);
+  assert.deepEqual(targets, [origin]);
+});
+
 test("manual mode preserves URL, owner and window admission instead of trusting payload authority", async () => {
   let prompts = 0;
   const h = browserHarness({ async showMessageBox() { prompts++; return { response: 0 }; } });
