@@ -2,6 +2,7 @@
 
 const { BrowserWindow, WebContentsView, app, clipboard, dialog, ipcMain, session, shell, Menu } = require("electron");
 const net = require("node:net");
+const { EventEmitter } = require("node:events");
 const dns = require("node:dns").promises;
 const fs = require("node:fs");
 const path = require("node:path");
@@ -1889,7 +1890,11 @@ async function presentGuestPermission(entry) {
     }
     if (!isCurrent()) return;
     const setting = categories.map(category => effectiveSiteSetting(origin, category));
-    if (response === -1 || setting.includes("block")) { entry.permissionRequests.delete(request); request.callback(false); return; }
+    if (![0, 1, 2].includes(response) || setting.includes("block") || request.active?.() === false) {
+      entry.permissionRequests.delete(request);
+      request.callback(false);
+      return;
+    }
     if (response === 1) {
       grantDocumentPermissions(entry, origin, categories);
     } else {
@@ -2846,36 +2851,185 @@ function registerDownloadRecord(entry, item, grant) {
   });
 }
 
-async function promptAutomaticDownloads(entry, item, origin) {
-  const owner = entry.window;
-  if (!owner || owner.isDestroyed()) { item.cancel?.(); return; }
-  const host = new URL(origin).hostname;
-  try {
-    const { response } = await dialog.showMessageBox(owner, {
-      type: "question",
-      message: browserText(`Allow ${host} to download multiple files automatically?`, `允许 ${host} 自动下载多个文件吗？`),
-      buttons: [browserText("Block", "阻止"), browserText("Allow this time", "本次允许"), browserText("Allow", "允许")],
-      defaultId: 0, cancelId: 0, noLink: true,
-    });
-    if (views.get(entry.key) !== entry || entry.view.webContents.isDestroyed()) { item.cancel?.(); return; }
-    if (response === 0) {
-      setSitePolicy({ origin, category: "automaticDownloads", setting: "block" });
-      item.cancel?.();
-      return;
-    }
-    if (response === 1) {
-      grantDocumentPermissions(entry, origin, ["automaticDownloads"]);
-    } else if (response === 2) {
-      setSitePolicy({ origin, category: "automaticDownloads", setting: "allow" });
-    }
-    const savePath = resolveDownloadSavePath(entry, item, null);
-    if (!savePath) { item.cancel?.(); return; }
-    item.setSavePath(savePath);
-    item.resume?.();
-    registerDownloadRecord(entry, item, null);
-  } catch {
-    item.cancel?.();
+// A response can already be fully buffered when Electron fires will-download.
+// Hold the original attachment before Chromium can deliver any bytes to the
+// downloads folder. Never synthesize a fresh GET for a paused request.
+function repeatedDownload(entry, origin, phase) {
+  const now = Date.now();
+  const seq = entry.userActivationSeq;
+  let burst = entry.downloadBurst;
+  if (!burst || burst.origin !== origin || burst.seq !== seq || now - burst.at > 10_000) {
+    burst = entry.downloadBurst = { origin, seq, header: false, item: false };
   }
+  const repeated = burst.item || (phase === "header" && burst.header);
+  burst[phase] = true;
+  burst.at = now;
+  return repeated;
+}
+
+const DOWNLOAD_PERMISSION_TIMEOUT_MS = 60_000;
+
+function requestAutomaticDownloads(entry, origin, respond, networkRequestId) {
+  const { view, navigationVersion, documentVersion } = entry;
+  const contents = view.webContents;
+  const active = () => !contents.isDestroyed() && entry.view === view && view.webContents === contents
+    && entriesByWebContentsId.get(contents.id) === entry && entry.navigationVersion === navigationVersion
+    && entry.documentVersion === documentVersion && !entry.pendingTeardown && !entry.agentControls.size;
+  const request = {
+    origin, categories: ["automaticDownloads"], controller: null, networkRequestId, active,
+    callback(allowed) {
+      clearTimeout(deadline);
+      respond(allowed && active(), request);
+    },
+    cancel() {
+      if (!entry.permissionRequests.delete(request)) return;
+      pauseGuestPermission(entry, request);
+      request.callback(false);
+    },
+  };
+  const deadline = setTimeout(request.cancel, DOWNLOAD_PERMISSION_TIMEOUT_MS);
+  deadline.unref?.();
+  entry.permissionRequests.add(request);
+  void presentGuestPermission(entry);
+  return request;
+}
+
+function deliverBrowserResponse(entry, details, callback, response) {
+  if (!entry || entry.agentControls.size || !["mainFrame", "subFrame", "other"].includes(details.resourceType)
+      || details.method === "HEAD" || details.statusCode < 200 || details.statusCode >= 300 || [204, 205].includes(details.statusCode)) {
+    callback(response); return;
+  }
+  const headers = response.responseHeaders ?? details.responseHeaders ?? {};
+  const disposition = Object.keys(headers).find(name => name.toLowerCase() === "content-disposition");
+  const values = headers[disposition];
+  if (!disposition || !/^attachment(?:\s*;|$)/i.test(String(Array.isArray(values) ? values[0] : values).trim())) {
+    callback(response); return;
+  }
+  const origin = normalizeOrigin(entry.view.webContents.getURL() || entry.url);
+  if (!origin || !repeatedDownload(entry, origin, "header")) { callback(response); return; }
+  const decision = guestPermissionDecision(entry, origin, ["automaticDownloads"], readSitePolicy());
+  if (decision === "allow") { callback(response); return; }
+  const { view, navigationGeneration } = entry;
+  const respond = (allowed, request) => {
+    // Cancelling a top-level POST response alone would replace the current
+    // page with ERR_BLOCKED_BY_CLIENT. Stop only this pending navigation.
+    if (!allowed && !request?.interrupted && details.resourceType === "mainFrame" && entry.view === view
+        && entry.navigationGeneration === navigationGeneration && !view.webContents.isDestroyed()
+        && view.webContents.isLoadingMainFrame?.()) {
+      try { view.webContents.stop(); } catch { /* guest already closing */ }
+    }
+    callback(allowed ? response : { cancel: true });
+  };
+  if (decision === "block" || entry.standaloneWindow) { respond(false); return; }
+  requestAutomaticDownloads(entry, origin, respond, details.id);
+}
+
+// Codex 49173 webview 364208, browser.permission.capability.multiple-downloads.
+// Blob/data URLs and downloads without an attachment header can reach only
+// will-download. Electron may complete a small item despite pause(), and
+// setSavePath is valid only during will-download. Keep that one native item
+// in a private directory until the original document receives permission.
+const heldDownloads = new Set();
+
+function holdBrowserDownload(item) {
+  const filename = item.getFilename();
+  const url = item.getURL();
+  const mime = item.getMimeType?.() ?? "";
+  const directory = fs.mkdtempSync(path.join(app.getPath("temp"), ".mc-pending-download-"));
+  const payload = path.join(directory, "payload");
+  let destination = "", state = "progressing", received = 0, total = 0;
+  let buffered = false, finished = false;
+  const cleanup = () => {
+    try { fs.rmSync(directory, { recursive: true, force: true }); }
+    catch (error) { appendDesktopLog(`[desktop] temporary download cleanup failed: ${error.code}`); }
+  };
+  const finish = result => {
+    if (finished) return;
+    finished = true;
+    state = result;
+    heldDownloads.delete(held);
+    cleanup();
+    held.emit("done", {}, result);
+  };
+  const publish = () => {
+    // Link without replacing an existing target. If the user chose another
+    // volume, copy exclusively and keep the UI responsive for large files.
+    try {
+      fs.linkSync(payload, destination);
+      finish("completed");
+    } catch (error) {
+      if (!["EXDEV", "ENOTSUP", "EPERM"].includes(error.code)) { finish("interrupted"); return; }
+      fs.copyFile(payload, destination, fs.constants.COPYFILE_EXCL, error => finish(error ? "interrupted" : "completed"));
+    }
+  };
+  // Expose only the chosen destination to the regular download record, actions
+  // and progress events, even if Chromium already released the native item.
+  const held = Object.assign(new EventEmitter(), {
+    getFilename: () => filename,
+    getURL: () => url,
+    getMimeType: () => mime,
+    getSavePath: () => destination,
+    getState: () => state,
+    getTotalBytes: () => total,
+    getReceivedBytes: () => received,
+    isPaused: () => !buffered && !finished && item.isPaused(),
+    canResume: () => !buffered && !finished && item.canResume(),
+    pause() { if (!buffered && !finished) item.pause(); },
+    resume() { if (!buffered && !finished) item.resume(); },
+    cancel() {
+      if (finished) return;
+      if (!buffered) { try { item.cancel(); } catch {} }
+      finish("cancelled");
+    },
+    accept(entry, savePath) {
+      if (finished || destination) return;
+      destination = savePath;
+      registerDownloadRecord(entry, held, null);
+      if (buffered) publish(); else item.resume();
+    },
+  });
+  heldDownloads.add(held);
+  try {
+    item.pause();
+    item.setSavePath(payload);
+    total = item.getTotalBytes();
+    item.on("updated", (event, next) => {
+      if (finished) return;
+      received = item.getReceivedBytes();
+      total = item.getTotalBytes();
+      state = next;
+      if (destination) held.emit("updated", event, next);
+    });
+    item.once("done", (_event, result) => {
+      if (finished) { cleanup(); return; }
+      if (result !== "completed") { finish(result); return; }
+      received = item.getReceivedBytes();
+      total = item.getTotalBytes();
+      buffered = true;
+      if (destination) publish();
+    });
+    return held;
+  } catch (error) {
+    held.cancel();
+    throw error;
+  }
+}
+
+function promptAutomaticDownloads(entry, item, origin) {
+  const held = holdBrowserDownload(item);
+  let request;
+  const retire = () => request?.cancel();
+  held.once("done", retire);
+  request = requestAutomaticDownloads(entry, origin, (allowed, current) => {
+    held.removeListener("done", retire);
+    try {
+      const target = allowed && resolveDownloadSavePath(entry, held, null);
+      if (target && current.active()) { held.accept(entry, target); return; }
+    } catch (error) {
+      appendDesktopLog(`[desktop] automatic download was not accepted: ${error.code}`);
+    }
+    held.cancel();
+  });
 }
 
 function configureGuestSession(session) {
@@ -2922,40 +3076,34 @@ function configureGuestSession(session) {
   session.on("select-usb-device", (event, details, callback) => { void selectUsbDevice(event, details, callback); });
   session.on("will-download", (event, item, webContents) => {
     const entry = webContents && entriesByWebContentsId.get(webContents.id);
-    const grant = entry ? consumeAllowedDownload(entry, item.getURL()) : null;
-    if (!entry || (entry.agentControls.size > 0 && !grant)) {
+    if (!entry || entry.view?.webContents !== webContents || webContents.isDestroyed()) {
+      event.preventDefault(); item.cancel(); return;
+    }
+    const grant = consumeAllowedDownload(entry, item.getURL());
+    if (entry.agentControls.size > 0 && !grant) {
       event.preventDefault(); item.cancel(); return;
     }
     if (grant && browserUseDecision(permissionDocument(browserSettings), entry.view.webContents.getURL() || entry.url, "download", getBrowserUseRequirements()) === "deny") {
       event.preventDefault(); item.cancel(); return;
     }
     if (!grant) {
-      const pageOrigin = normalizeOrigin(entry.view.webContents.getURL() || entry.url) || normalizeOrigin(item.getURL());
-      const now = Date.now();
-      const seq = entry.userActivationSeq ?? 0;
-      const sameBurst = Boolean(
-        pageOrigin
-        && entry.downloadBurstOrigin === pageOrigin
-        && entry.downloadBurstSeq === seq
-        && now - (entry.downloadBurstAt ?? 0) <= 10_000,
-      );
-      if (!sameBurst) {
-        entry.downloadBurstOrigin = pageOrigin;
-        entry.downloadBurstSeq = seq;
-        entry.downloadBurstCount = 1;
-        entry.downloadBurstAt = now;
-      } else {
-        entry.downloadBurstCount += 1;
-        entry.downloadBurstAt = now;
-        const autoSetting = pageOrigin ? effectiveSiteSetting(pageOrigin, "automaticDownloads") : "ask";
-        const sessionAllowed = Boolean(pageOrigin && entry.documentGrants.get(pageOrigin)?.has("automaticDownloads"));
-        if (autoSetting === "block") {
+      // A remote attachment URL does not identify the website requesting it.
+      const pageOrigin = normalizeOrigin(webContents.getURL() || entry.url) || normalizeOrigin(item.getInitiatorOrigin?.());
+      if (repeatedDownload(entry, pageOrigin, "item")) {
+        const decision = pageOrigin ? guestPermissionDecision(entry, pageOrigin, ["automaticDownloads"], readSitePolicy()) : "block";
+        if (decision === "block") {
           event.preventDefault(); item.cancel(); return;
         }
-        if (autoSetting === "ask" && !sessionAllowed && pageOrigin) {
-          item.pause?.();
-          item.setSavePath(availableDownloadPath(item.getFilename()));
-          void promptAutomaticDownloads(entry, item, pageOrigin);
+        if (decision === "ask") {
+          if (entry.standaloneWindow || typeof item.pause !== "function" || typeof item.resume !== "function") {
+            event.preventDefault(); item.cancel(); return;
+          }
+          try {
+            promptAutomaticDownloads(entry, item, pageOrigin);
+          } catch {
+            event.preventDefault();
+            try { item.cancel(); } catch {}
+          }
           return;
         }
       }
@@ -2974,8 +3122,9 @@ function configureGuestSession(session) {
   // contain cookies, authorization values, or user data.
   const webRequest = session.webRequest;
   const navigationFilter = { urls: ["http://*/*", "https://*/*"] };
-  webRequest.onHeadersReceived(navigationFilter, (details, callback) => {
+  webRequest.onHeadersReceived(navigationFilter, (details, deliver) => {
     const owner = entriesByWebContentsId.get(Number(details.webContentsId));
+    const callback = response => deliverBrowserResponse(owner, details, deliver, response);
     if (!owner || !["mainFrame", "subFrame"].includes(details.resourceType)) { callback({}); return; }
     const origin = contentPolicyOrigin(details, owner);
     const directives = [];
@@ -3107,7 +3256,18 @@ function configureGuestSession(session) {
     });
   }
   if (webRequest?.onCompleted) webRequest.onCompleted({ urls: ["*://*/*"] }, (details) => recordNetworkEvent(details));
-  if (webRequest?.onErrorOccurred) webRequest.onErrorOccurred({ urls: ["*://*/*"] }, (details) => recordNetworkEvent(details, details.error));
+  if (webRequest?.onErrorOccurred) webRequest.onErrorOccurred({ urls: ["*://*/*"] }, details => {
+    const owner = entriesByWebContentsId.get(Number(details.webContentsId));
+    if (owner?.permissionRequests && details.id != null) {
+      for (const request of owner.permissionRequests) {
+        if (request.networkRequestId !== details.id) continue;
+        // Chromium already abandoned this request, possibly for a newer load.
+        request.interrupted = true;
+        request.cancel();
+      }
+    }
+    recordNetworkEvent(details, details.error);
+  });
 }
 
 function navigationState(entry, type, extra = {}) {
@@ -4470,8 +4630,6 @@ function attachViewEvents(entry) {
       entry.loadError = null;
       entry.unresponsive = false;
       entry.crashed = null;
-      entry.downloadBurstCount = 0;
-      entry.downloadBurstOrigin = "";
       if (entry.commentOverlaySessions instanceof Map) entry.commentOverlaySessions.clear();
       if (entry.savedComments instanceof Map) entry.savedComments.clear();
       if (entry.designOverlay?.changesets instanceof Map) {
@@ -4682,6 +4840,7 @@ function attachViewEvents(entry) {
     dismissGuestPermissions(entry);
     if (entry.blobDownload && normalizeOrigin(url) !== entry.blobDownload.origin) entry.blobDownload = null;
     entry.navigationVersion++;
+    entry.downloadBurst = null;
     if (entry.manualLoopbackOrigin && entry.manualLoopbackOrigin !== normalizeOrigin(url)) {
       entry.manualLoopbackOrigin = "";
       syncNativeBrowserTargets();
@@ -4851,7 +5010,7 @@ function createViewEntry({ id, conversationId, windowInstanceId, mainWindow, url
     commentOverlaySessions: new Map(), savedComments: new Map(),
     designOverlay: { enabled: false, activeSelector: null, changesets: new Map() },
     lastUserActivationAt: 0, userActivationRemaining: 0, userActivationSeq: 0, pageLoaded: false,
-    downloadBurstSeq: -1, downloadBurstCount: 0, downloadBurstOrigin: "", downloadBurstAt: 0,
+    downloadBurst: null,
     approvedPrivateOrigins: new Set(),
     layoutBound: false, presented: false, captureWaiters: new Set(), captureInFlight: false, occlusionCapture: null,
     browserStorageId: typeof options.browserStorageId === "string" && options.browserStorageId.trim()
@@ -7873,6 +8032,7 @@ function transferViewToWindow({
 }
 
 function disposeAll() {
+  for (const held of heldDownloads) held.cancel();
   if (nativeBrowserProxy && typeof nativeBrowserProxy.release === "function") {
     void Promise.resolve(nativeBrowserProxy.release()).catch(() => {});
   }

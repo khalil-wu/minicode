@@ -39,7 +39,7 @@ function browserHarness(dialog = {}, options = {}) {
     async clearStorageData(options) { this.clearedOrigins.push(options?.origin ?? "all"); this.clearedStorage.push(options); },
     async clearCache() { this.clearCacheCalls++; },
     async resolveProxy() { return "DIRECT"; },
-    webRequest: { onResponseStarted(_filter, callback) { responseStarted = callback; }, onBeforeRequest(_filter, callback) { beforeRequest = callback; }, onHeadersReceived(_filter, callback) { headersReceived = callback; } },
+    webRequest: { onErrorOccurred(_filter, callback) { this.errorOccurred = callback; }, onResponseStarted(_filter, callback) { responseStarted = callback; }, onBeforeRequest(_filter, callback) { beforeRequest = callback; }, onHeadersReceived(_filter, callback) { headersReceived = callback; } },
   };
   function createNativeContents() {
     const contents = Object.assign(new EventEmitter(), {
@@ -3149,6 +3149,205 @@ test("site policy exposes popups, automaticDownloads, pdfDocuments, insecureCont
   assert.throws(() => h2.manager.setSitePolicy({ category: "pdfDocuments", setting: "open-in-browser" }), /guest mode/);
 });
 
+function browserDownload(h, contents, name) {
+  let savePath = "";
+  let paused = false;
+  let cancelled = false;
+  const item = Object.assign(new EventEmitter(), {
+    getFilename: () => name,
+    getURL: () => `https://site.example/${name}`,
+    getTotalBytes: () => 16,
+    getReceivedBytes: () => 0,
+    getSavePath: () => savePath,
+    setSavePath(value) { savePath = value; },
+    isPaused: () => paused,
+    canResume: () => paused,
+    pause() { paused = true; },
+    resume() { paused = false; },
+    cancel() { cancelled = true; },
+  });
+  let prevented = false;
+  h.session.listeners.get("will-download")({ preventDefault() { prevented = true; } }, item, contents);
+  return { item, get prevented() { return prevented; }, get cancelled() { return cancelled; }, get paused() { return paused; } };
+}
+
+test("automatic downloads wait on the original POST response and cancel an interrupted or expired request once", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const h = permissionWindows();
+  t.after(() => h.manager.disposeAll());
+  h.manager.setPermissionPromptMode(101, "inline");
+  await h.manager.create({ ...h.source, url: "https://site.example/app" });
+  h.show(h.source);
+  const contents = h.views[0].webContents;
+  const responses = [];
+  const details = { webContentsId: contents.id, method: "POST", resourceType: "other", statusCode: 200,
+    url: "https://site.example/file", responseHeaders: { "Content-Disposition": ["attachment; filename=sample.txt"] } };
+  const send = (id, change) => h.headersReceived({ ...details, id, ...change }, value => responses.push([id, Boolean(value.cancel)]));
+  const prompt = () => h.events.filter(event => event.type === "permission-requested").at(-1)?.requestId;
+  const approve = requestId => h.manager.respondGuestPermission({ requestId, decision: "allow-once" }, 101).handled;
+  send(1, { responseHeaders: { "Content-Type": ["text/html"] }, resourceType: "mainFrame" });
+  send(2, { resourceType: "xhr" });
+  send(3, { method: "HEAD" });
+  send(4, { statusCode: 302 });
+  send(5);
+  assert.deepEqual(responses, [[1, false], [2, false], [3, false], [4, false], [5, false]]);
+  assert.equal(prompt(), undefined);
+  send(6);
+  const first = prompt();
+  assert.ok(first);
+  assert.equal(responses.length, 5);
+  h.session.webRequest.errorOccurred({ ...details, id: 5, error: "aborted" });
+  assert.equal(responses.length, 5);
+  h.session.webRequest.errorOccurred({ ...details, id: 6, error: "aborted" });
+  await new Promise(setImmediate);
+  assert.equal(approve(first), false);
+  send(7);
+  const expired = prompt();
+  assert.notEqual(expired, first);
+  t.mock.timers.tick(60_001);
+  await new Promise(setImmediate);
+  assert.equal(approve(expired), false);
+  send(8);
+  assert.equal(approve(prompt()), true);
+  await new Promise(setImmediate);
+  assert.deepEqual(responses.slice(5), [[6, true], [7, true], [8, false]]);
+  assert.equal(h.manager.listDownloads().length, 0);
+});
+
+test("automatic downloads clean buffered items on timeout or close and preserve colliding files", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const h = permissionWindows();
+  t.after(() => h.manager.disposeAll());
+  const directory = makeTestDirectory(path.join(os.tmpdir(), "mc-destination-"));
+  h.manager.setBrowserSettings({ downloadDirectory: directory });
+  h.manager.setPermissionPromptMode(101, "inline");
+  await h.manager.create({ ...h.source, url: "https://site.example/app" });
+  h.show(h.source);
+  const contents = h.views[0].webContents;
+  const burst = name => {
+    contents.emit("before-mouse-event", {}, { type: "mouseDown" });
+    browserDownload(h, contents, "first-" + name);
+    const second = browserDownload(h, contents, name);
+    const temporary = second.item.getSavePath();
+    assert.notEqual(path.dirname(temporary), directory);
+    fs.writeFileSync(temporary, "approved content");
+    second.item.emit("done", {}, "completed");
+    const { requestId } = h.events.filter(event => event.type === "permission-requested").at(-1);
+    return { folder: path.dirname(temporary),
+      approve: () => h.manager.respondGuestPermission({ requestId, decision: "allow-once" }, 101).handled };
+  };
+  const timeout = burst("timeout.txt");
+  t.mock.timers.tick(60_001);
+  await new Promise(setImmediate);
+  assert.equal(timeout.approve(), false);
+  assert.equal(fs.existsSync(timeout.folder), false);
+  assert.deepEqual(fs.readdirSync(directory), []);
+
+  const duplicate = burst("same.txt");
+  fs.writeFileSync(path.join(directory, "same.txt"), "original");
+  assert.equal(duplicate.approve(), true);
+  await new Promise(setImmediate);
+  assert.equal(fs.readFileSync(path.join(directory, "same.txt"), "utf8"), "original");
+  assert.equal(fs.readFileSync(path.join(directory, "same (1).txt"), "utf8"), "approved content");
+  assert.equal(fs.existsSync(duplicate.folder), false);
+  assert.equal(h.manager.listDownloads()[0].path, path.join(directory, "same (1).txt"));
+  contents.emit("did-navigate", {}, contents.url);
+  const closed = burst("closed.txt");
+  h.manager.releaseWindow(h.source.window_instance_id);
+  await new Promise(setImmediate);
+  assert.equal(closed.approve(), false);
+  assert.equal(fs.existsSync(closed.folder), false);
+  assert.equal(fs.existsSync(path.join(directory, "closed.txt")), false);
+});
+
+test("automatic downloads follow the exact page through a handoff and settle a paused burst only once", async t => {
+  const h = permissionWindows();
+  t.after(() => h.manager.disposeAll());
+  h.manager.setPermissionPromptMode(101, "inline");
+  await h.manager.create({ ...h.source, url: "https://site.example/app" });
+  h.show(h.source);
+  const contents = h.views[0].webContents;
+  const download = name => browserDownload(h, contents, name);
+  const prompts = events => events.filter(event => event.type === "permission-requested");
+  const respond = (requestId, sender) => h.manager.respondGuestPermission({ requestId, decision: "allow-once" }, sender).handled;
+  assert.equal(download("one.txt").prevented, false);
+  const second = download("two.txt"), third = download("three.txt");
+  assert.equal(second.paused && third.paused, true);
+  assert.equal(h.manager.listDownloads().length, 1);
+  assert.equal(prompts(h.events).length, 1);
+  const [original] = prompts(h.events);
+  assert.equal(original.permission, "automaticDownloads");
+  assert.equal(original.origin, "https://site.example");
+  assert.equal(h.move().awaitingHandoff, true);
+  assert.equal(respond(original.requestId, 101), false);
+  h.manager.releaseWindow(h.source.window_instance_id);
+  await new Promise(setImmediate);
+  assert.equal(second.paused && third.paused, true);
+  const target = { ...h.target, id: "transferred-tab" };
+  assert.equal((await h.manager.create({ ...target, url: contents.url })).reusedTransferredView, true);
+  h.show(target);
+  const [current] = prompts(h.targetEvents);
+  assert.notEqual(current.requestId, original.requestId);
+  assert.equal(respond(current.requestId, 101), false);
+  assert.equal(respond(current.requestId, 202), true);
+  assert.equal(respond(current.requestId, 202), false);
+  await new Promise(setImmediate);
+  for (const pending of [second, third]) {
+    assert.equal(pending.paused, false);
+    assert.equal(pending.cancelled, false);
+  }
+  assert.equal(prompts(h.targetEvents).length, 1);
+  assert.equal(h.manager.listDownloads().length, 3);
+  assert.deepEqual(structuredClone(h.manager.getSitePolicy().sites), []);
+  assert.equal(download("four.txt").paused, false);
+  assert.equal(h.manager.listDownloads().length, 4);
+});
+
+test("automatic downloads stop on navigation, a late block, or an interrupted item without stale grants", async t => {
+  const releases = [];
+  const h = permissionWindows({ showMessageBox() { return new Promise(resolve => releases.push(resolve)); } });
+  t.after(() => h.manager.disposeAll());
+  const origin = "https://site.example";
+  await h.manager.create({ ...h.source, url: origin + "/app" });
+  h.show(h.source);
+  const contents = h.views[0].webContents;
+  const burst = name => {
+    contents.emit("before-mouse-event", {}, { type: "mouseDown" });
+    assert.equal(browserDownload(h, contents, name + "-first.txt").prevented, false);
+    const pending = browserDownload(h, contents, name + "-second.txt");
+    assert.equal(pending.paused, true);
+    assert.equal(releases.length, 1);
+    return pending;
+  };
+  const moved = burst("moved");
+  contents.emit("did-navigate", {}, contents.url);
+  releases.shift()({ response: 2 });
+  await new Promise(setImmediate);
+  assert.equal(moved.cancelled, true);
+  assert.deepEqual(structuredClone(h.manager.getSitePolicy().sites), []);
+
+  const interrupted = burst("interrupted");
+  interrupted.item.emit("done", {}, "interrupted");
+  releases.shift()({ response: 2 });
+  await new Promise(setImmediate);
+  assert.equal(interrupted.paused, true);
+  assert.deepEqual(structuredClone(h.manager.getSitePolicy().sites), []);
+
+  const invalid = burst("invalid");
+  releases.shift()({ response: 50 });
+  await new Promise(setImmediate);
+  assert.equal(invalid.cancelled, true);
+  assert.deepEqual(structuredClone(h.manager.getSitePolicy().sites), []);
+
+  const blocked = burst("blocked");
+  h.manager.setSitePolicy({ origin, category: "automaticDownloads", setting: "block" });
+  releases.shift()({ response: 2 });
+  await new Promise(setImmediate);
+  assert.equal(blocked.cancelled, true);
+  assert.equal(h.manager.getSitePolicy().sites[0].settings.automaticDownloads, "block");
+  assert.equal(h.manager.listDownloads().length, 4, "record only the first download of each burst");
+});
+
 test("enforces popups (with redirects), multi-file automaticDownloads bursts, pdfDocuments headers, and HTTPS insecureContent mixed subresources", async () => {
   const dir = makeTestDirectory(path.join(os.tmpdir(), "minicode-site-policy-enforce-"));
   const settingsFile = path.join(dir, "settings.json");
@@ -3163,7 +3362,10 @@ test("enforces popups (with redirects), multi-file automaticDownloads bursts, pd
   h.manager.init({ browserSettingsPath: settingsFile, lookupHostAddresses: async () => [{ address: "93.184.216.34", family: 4 }] });
   h.manager.setBrowserSettings({ downloadDirectory: dir });
   try {
-    await h.manager.create({ id: "policy-tab", conversation_id: "policy-owner", window_instance_id: "fixture-window", url: "https://site.example/app" });
+    const page = { id: "policy-tab", conversation_id: "policy-owner", window_instance_id: "fixture-window" };
+    await h.manager.create({ ...page, url: "https://site.example/app" });
+    h.manager.activate(page.id, page.conversation_id, page.window_instance_id);
+    h.manager.setBounds({ ...page, x: 0, y: 0, width: 400, height: 400 });
     const contents = h.views[0].webContents;
     contents.emit("did-stop-loading");
 
@@ -3190,27 +3392,7 @@ test("enforces popups (with redirects), multi-file automaticDownloads bursts, pd
     assert.equal(allowedRedirect, false);
 
     // 2. Automatic downloads burst: 1st admitted, 2nd triggers ask prompt -> user cancels (no history leak); new click -> user approves permanently
-    const makeDownload = (name) => {
-      let savePath = "";
-      let paused = false;
-      let cancelled = false;
-      const item = Object.assign(new EventEmitter(), {
-        getFilename: () => name,
-        getURL: () => `https://site.example/${name}`,
-        getTotalBytes: () => 16,
-        getReceivedBytes: () => 0,
-        getSavePath: () => savePath,
-        setSavePath(value) { savePath = value; },
-        isPaused: () => paused,
-        canResume: () => paused,
-        pause() { paused = true; },
-        resume() { paused = false; },
-        cancel() { cancelled = true; },
-      });
-      let prevented = false;
-      h.session.listeners.get("will-download")({ preventDefault() { prevented = true; } }, item, contents);
-      return { item, get prevented() { return prevented; }, get cancelled() { return cancelled; }, get paused() { return paused; } };
-    };
+    const makeDownload = name => browserDownload(h, contents, name);
     contents.emit("before-mouse-event", {}, { type: "mouseDown" });
     const first = makeDownload("one.txt");
     assert.equal(first.prevented, false);
