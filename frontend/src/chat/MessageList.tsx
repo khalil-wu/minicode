@@ -713,6 +713,8 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
     initialOffset: initialVirtualOffset,
     initialMeasurementsCache: readingState?.viewport?.measurements,
   });
+  const virtualRows = shouldVirtualize ? turnVirtualizer.getVirtualItems() : [];
+  const hasVirtualTurnsBelow = (virtualRows.at(-1)?.index ?? -1) < historicalTurns.length - 1;
   const readSearchAnchor = useCallback((recordHeights: boolean): SearchCloseAnchor | null => {
     const scrollEl = ref.current;
     const contentEl = contentRef.current;
@@ -938,28 +940,7 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
     });
   }, [cancelBottomScroll]);
 
-  const animateToBottom = useCallback((el: HTMLDivElement) => {
-    cancelBottomScroll();
-    const distance = Math.max(0, el.scrollHeight - el.clientHeight - el.scrollTop);
-    if (distance <= 24) { setScrollTop(el, el.scrollHeight); return; }
-    const startedAt = performance.now();
-    programmaticScrollRef.current = true;
-    const step = (now: number) => {
-      const progress = Math.min(1, (now - startedAt) / 260);
-      const remaining = distance * (1 - progress) ** 3;
-      el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight - remaining);
-      lastScrollTopRef.current = el.scrollTop;
-      if (progress < 1 && el.scrollHeight - el.clientHeight - el.scrollTop > 24) {
-        bottomAnimationRafRef.current = requestAnimationFrame(step);
-        return;
-      }
-      bottomAnimationRafRef.current = null;
-      setScrollTop(el, el.scrollHeight);
-    };
-    bottomAnimationRafRef.current = requestAnimationFrame(step);
-  }, [cancelBottomScroll, setScrollTop]);
-
-  const scheduleBottomScroll = useCallback((behavior: ScrollBehavior = "auto", force = false, alignTurnStart = false) => {
+  const followBottom = useCallback((force = false, alignTurnStart = false) => {
     if (!force && (bottomAnimationRafRef.current !== null || !isNearBottom.current || followPausedRef.current)) return;
     if (force) {
       cancelBottomScroll();
@@ -977,7 +958,6 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
         setIsFollowing(true);
         setShowScrollBtn(false);
       }
-      if (behavior === "smooth" && !alignTurnStart) { animateToBottom(el); return; }
       // One owned snap per frame preserves upstream reading and turn alignment.
       const tail = tailRef.current;
       const top = alignTurnStart && tail
@@ -986,15 +966,12 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
         : el.scrollHeight;
       setScrollTop(el, top);
     });
-  }, [animateToBottom, cancelBottomScroll, setScrollTop]);
-  const followBottom = useCallback((behavior: ScrollBehavior = "auto") => {
-    scheduleBottomScroll(behavior, false);
-  }, [scheduleBottomScroll]);
+  }, [cancelBottomScroll, setScrollTop]);
   const startLatestTurn = useCallback(() => {
     navigationHoldRef.current = false;
     cancelSearchAnchorAlignment();
-    scheduleBottomScroll("auto", true, true);
-  }, [cancelSearchAnchorAlignment, scheduleBottomScroll]);
+    followBottom(true, true);
+  }, [cancelSearchAnchorAlignment, followBottom]);
   const replyViewportHeight = useReplyViewport(ref);
   const reserveLatestReplyRef = useRef(reserveLatestReply);
   reserveLatestReplyRef.current = reserveLatestReply;
@@ -1194,7 +1171,7 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
         setShowScrollBtn(shouldShowScrollButton(el));
       }
     }) : null;
-    if (!viewport || viewport.isFollowing) scheduleBottomScroll("auto", Boolean(previewConversationId));
+    if (!viewport || viewport.isFollowing) followBottom(Boolean(previewConversationId));
     return () => {
       if (frame !== null) cancelAnimationFrame(frame);
       cancelBottomScroll();
@@ -1208,7 +1185,7 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
         measurements: renderedMeasurementsRef.current,
       };
     };
-  }, [cancelBottomScroll, readingState, scheduleBottomScroll, setScrollTop, previewConversationId]);
+  }, [cancelBottomScroll, readingState, followBottom, setScrollTop, previewConversationId]);
 
   const captureHistoryScroll = useCallback(() => {
     const el = ref.current;
@@ -1257,12 +1234,46 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
   }, [conversationId, showAllHistory, timelineMessages, setScrollTop, shouldShowScrollButton]);
 
   const scrollToBottom = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
     navigationHoldRef.current = false;
     cancelSearchAnchorAlignment();
+    cancelBottomScroll();
     setSourceMessage(null);
-    ref.current?.focus({ preventScroll: true });
-    scheduleBottomScroll(programmaticScrollBehavior(useAppStore.getState()), true);
-  }, [cancelSearchAnchorAlignment, scheduleBottomScroll]);
+    el.focus({ preventScroll: true });
+    isNearBottom.current = true;
+    setIsFollowing(true);
+
+    const finish = () => {
+      setShowScrollBtn(false);
+      setScrollTop(el, el.scrollHeight);
+    };
+    const viewport = el.clientHeight;
+    const distance = el.scrollHeight - viewport - el.scrollTop;
+    // Desktop skips traversing unmounted rows only for distant, explicit jumps.
+    if (programmaticScrollBehavior(useAppStore.getState()) !== "smooth" || distance <= 24
+      || (distance > 2 * viewport && el.querySelector("[data-turn-activity-spacer], [data-virtualized-turns-below]"))) {
+      finish();
+      return;
+    }
+
+    const startedAt = performance.now();
+    programmaticScrollRef.current = true;
+    const step = (now: number) => {
+      const progress = Math.min(1, Math.max(0, now - startedAt) / 260);
+      const bottom = el.scrollHeight - el.clientHeight;
+      el.scrollTop = Math.max(0, bottom - distance * (1 - progress) ** 3);
+      lastScrollTopRef.current = el.scrollTop;
+      if (progress < 1 && bottom - lastScrollTopRef.current > 24) {
+        setShowScrollBtn(shouldShowScrollButton(el));
+        bottomAnimationRafRef.current = requestAnimationFrame(step);
+        return;
+      }
+      bottomAnimationRafRef.current = null;
+      finish();
+    };
+    bottomAnimationRafRef.current = requestAnimationFrame(step);
+  }, [cancelBottomScroll, cancelSearchAnchorAlignment, setScrollTop, shouldShowScrollButton]);
 
   useEffect(() => {
     const el = ref.current;
@@ -1365,6 +1376,12 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
       const space = event.key === " " || event.key === "Spacebar";
       if (target instanceof HTMLElement && target !== el && (target.isContentEditable || target.closest("input, select, textarea")
         || space && target.closest('button, [role="button"]'))) return;
+      if (event.key === "End" && target === el && el.ownerDocument.activeElement === el
+        && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+        event.preventDefault();
+        scrollToBottom();
+        return;
+      }
       const upward = ["ArrowUp", "Home", "PageUp"].includes(event.key) || space && event.shiftKey;
       if (!upward && !space && !["ArrowDown", "End", "PageDown"].includes(event.key)) return;
       if (upward && nestedScrollConsumesUpwardInput(event)) return;
@@ -1380,7 +1397,7 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
       el.removeEventListener("keydown", onKeyDown);
       if (scrollbarFadeTimerRef.current !== null) window.clearTimeout(scrollbarFadeTimerRef.current);
     };
-  }, [cancelBottomScroll, cancelSearchAnchorAlignment, readSearchAnchor, revealEarlierHistory, shouldShowScrollButton]);
+  }, [cancelBottomScroll, cancelSearchAnchorAlignment, readSearchAnchor, revealEarlierHistory, scrollToBottom, shouldShowScrollButton]);
 
   useLayoutEffect(() => {
     followBottom();
@@ -1565,6 +1582,7 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
               <div
                 ref={virtualListRef}
                 data-testid="virtual-turn-list"
+                data-virtualized-turns-below={hasVirtualTurnsBelow || undefined}
                 style={{
                   flex: "0 0 auto",
                   height: turnVirtualizer.getTotalSize(),
@@ -1572,7 +1590,7 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
                   width: "100%",
                 }}
               >
-                {turnVirtualizer.getVirtualItems().map((virtualRow) => {
+                {virtualRows.map((virtualRow) => {
                   const turn = historicalTurns[virtualRow.index];
                   if (!turn) return null;
                   return (
