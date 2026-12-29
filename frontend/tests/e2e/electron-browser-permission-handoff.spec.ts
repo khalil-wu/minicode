@@ -1,6 +1,30 @@
-import { expect } from "@playwright/test";
+import { expect, type Page, type TestInfo } from "@playwright/test";
 import { createServer } from "node:http";
 import { test } from "./fixtures/desktop-session";
+
+async function clearRecentSiteSettings(page: Page, info: TestInfo, verifyCancel = false) {
+  if (!await page.locator("main.settings-center").isVisible()) await page.keyboard.press("ControlOrMeta+,");
+  await page.locator('button[data-settings-panel="browser"]').click();
+  const clear = page.getByRole("button", { name: "清除浏览数据", exact: true });
+  await clear.click();
+  const dialog = page.getByRole("dialog", { name: "清除浏览数据", exact: true });
+  await expect(dialog.getByRole("button", { name: "过去 1 小时", exact: true })).toHaveAttribute("aria-pressed", "true");
+  if (verifyCancel) {
+    await dialog.getByRole("button", { name: "取消" }).click();
+    await expect(dialog).toBeHidden();
+    expect(await page.evaluate(async () => (await (window as any).__MINICODE_RUNTIME__.desktop.embeddedBrowser.getSitePolicy()).sites)).toHaveLength(1);
+    await clear.click();
+  }
+  for (const name of [/浏览历史/, /Cookie 和网站数据/, /缓存的图片和文件/, /下载历史记录/]) {
+    await dialog.getByRole("checkbox", { name }).uncheck();
+  }
+  await dialog.getByRole("checkbox", { name: /网站设置/ }).check();
+  await expect(dialog.getByRole("checkbox", { checked: true })).toHaveCount(1);
+  if (verifyCancel) await page.screenshot({ path: info.outputPath("permission-site-clear.png") });
+  await dialog.getByRole("button", { name: "删除数据", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  expect(await page.evaluate(async () => (await (window as any).__MINICODE_RUNTIME__.desktop.embeddedBrowser.getSitePolicy()).sites)).toEqual([]);
+}
 
 for (const decision of ["block", "allow-once", "allow", "dismiss"] as const) {
   test(`the native notification prompt follows its page and remembers only durable decisions (${decision})`, async ({ desktop }, info) => {
@@ -87,10 +111,20 @@ for (const decision of ["block", "allow-once", "allow", "dismiss"] as const) {
       const sites = await page.evaluate(async () => (await (window as any).__MINICODE_RUNTIME__.desktop.embeddedBrowser.getSitePolicy()).sites);
       expect(sites).toEqual(decision === "block" || decision === "allow"
         ? [{ origin, settings: { notifications: decision } }] : []);
+      if (decision === "allow-once") {
+        await clearRecentSiteSettings(page, info);
+        await page.keyboard.press("Escape");
+        await expect(page.locator("main.settings-center")).toBeHidden();
+        await guest.getByRole("button", { name: "Request permission" }).click();
+        await expect(first).toContainText(origin);
+        await first.getByRole("button", { name: "关闭权限请求" }).click();
+        await expect(guest.locator("body")).toHaveAttribute("data-result", "denied");
+      }
       const reopened = await desktop.restart();
       const persisted = await reopened.evaluate(async () => (await (window as any).__MINICODE_RUNTIME__.desktop.embeddedBrowser.getSitePolicy()).sites);
       expect(persisted).toEqual(sites);
       await expect(reopened.getByTestId("browser-permission-prompt")).toHaveCount(0);
+      if (decision === "block" || decision === "allow") await clearRecentSiteSettings(reopened, info, decision === "allow");
     } finally {
       server.closeAllConnections();
       if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));

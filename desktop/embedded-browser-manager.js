@@ -159,6 +159,7 @@ let browserSettingsPath = "";
 let browserSettingsLoaded = false;
 let sitePolicyMeta = {
   originUpdatedAt: {},
+  permissionUpdatedAt: {},
   defaultsUpdatedAt: {},
   deviceGrantedAt: {},
   cookieUpdatedAt: {},
@@ -757,7 +758,7 @@ function init(deps = {}) {
       sitePolicyMetaSaveTimer = null;
     }
     sitePolicyMetaLoaded = false;
-    sitePolicyMeta = { originUpdatedAt: {}, defaultsUpdatedAt: {}, deviceGrantedAt: {}, cookieUpdatedAt: {} };
+    sitePolicyMeta = { originUpdatedAt: {}, permissionUpdatedAt: {}, defaultsUpdatedAt: {}, deviceGrantedAt: {}, cookieUpdatedAt: {} };
     downloadRecords = null;
     sessionDeviceGrants.clear();
     browserUseSessionGrants.clear();
@@ -851,6 +852,7 @@ function loadSitePolicyMeta() {
   if (sitePolicyMetaLoaded) return sitePolicyMeta;
   sitePolicyMeta = {
     originUpdatedAt: {},
+    permissionUpdatedAt: {},
     defaultsUpdatedAt: {},
     deviceGrantedAt: {},
     cookieUpdatedAt: {},
@@ -867,6 +869,14 @@ function loadSitePolicyMeta() {
             if (normalizeOrigin(origin) === origin && Number.isFinite(Number(ts)) && Number(ts) > 0) {
               sitePolicyMeta.originUpdatedAt[origin] = Number(ts);
             }
+          }
+        }
+        for (const [origin, dates] of Object.entries(parsed.permissionUpdatedAt ?? {})) {
+          if (!origin || normalizeOrigin(origin) !== origin || !dates || typeof dates !== "object") continue;
+          for (const { id } of SITE_CATEGORIES) {
+            if (!Number.isFinite(dates[id]) || dates[id] < 0) continue;
+            sitePolicyMeta.permissionUpdatedAt[origin] ??= {};
+            sitePolicyMeta.permissionUpdatedAt[origin][id] = dates[id];
           }
         }
         if (parsed.defaultsUpdatedAt && typeof parsed.defaultsUpdatedAt === "object") {
@@ -922,6 +932,7 @@ function saveSitePolicyMeta(nextMeta) {
     : 0;
   sitePolicyMeta = {
     originUpdatedAt: { ...(nextMeta?.originUpdatedAt || {}) },
+    permissionUpdatedAt: { ...(nextMeta?.permissionUpdatedAt || {}) },
     defaultsUpdatedAt: { ...(nextMeta?.defaultsUpdatedAt || {}) },
     deviceGrantedAt: { ...(nextMeta?.deviceGrantedAt || {}) },
     cookieUpdatedAt,
@@ -946,6 +957,7 @@ function scheduleSitePolicyMetaSave(nextMeta) {
     : 0;
   sitePolicyMeta = {
     originUpdatedAt: { ...(nextMeta?.originUpdatedAt || {}) },
+    permissionUpdatedAt: { ...(nextMeta?.permissionUpdatedAt || {}) },
     defaultsUpdatedAt: { ...(nextMeta?.defaultsUpdatedAt || {}) },
     deviceGrantedAt: { ...(nextMeta?.deviceGrantedAt || {}) },
     cookieUpdatedAt,
@@ -1011,6 +1023,7 @@ function effectiveSitePolicyMeta() {
   loadBrowserSettings();
   const meta = loadSitePolicyMeta();
   const originUpdatedAt = { ...meta.originUpdatedAt };
+  const permissionUpdatedAt = { ...meta.permissionUpdatedAt };
   const defaultsUpdatedAt = { ...meta.defaultsUpdatedAt };
   const deviceGrantedAt = { ...meta.deviceGrantedAt };
   const cookieUpdatedAt = { ...meta.cookieUpdatedAt };
@@ -1038,7 +1051,35 @@ function effectiveSitePolicyMeta() {
       deviceGrantedAt[device.id] = Number(device.grantedAt);
     }
   }
-  return { originUpdatedAt, defaultsUpdatedAt, deviceGrantedAt, cookieUpdatedAt, originFirstSeenAt, storageTrackingSince };
+  return { originUpdatedAt, permissionUpdatedAt, defaultsUpdatedAt, deviceGrantedAt, cookieUpdatedAt, originFirstSeenAt, storageTrackingSince };
+}
+
+// Keep the origin timestamp for existing settings and storage diagnostics.
+// A second permission on the same site must not reset the first one's age.
+function recordSiteDecisionTimes(meta, origin, settings, changedCategories = []) {
+  const categories = Object.keys(settings ?? {});
+  if (!categories.length) {
+    delete meta.permissionUpdatedAt[origin];
+    delete meta.originUpdatedAt[origin];
+    return;
+  }
+  const now = Date.now();
+  const dates = {};
+  for (const category of categories) {
+    // A legacy sibling of unknown age predates this edit. Preserve it during
+    // bounded clears instead of attributing the new decision's time to it.
+    dates[category] = changedCategories.includes(category) ? now
+      : meta.permissionUpdatedAt[origin]?.[category] ?? meta.originUpdatedAt[origin] ?? 0;
+  }
+  meta.permissionUpdatedAt[origin] = dates;
+  meta.originUpdatedAt[origin] = Math.max(...Object.values(dates));
+}
+
+function grantDocumentPermissions(entry, origin, categories) {
+  const granted = entry.documentGrants.get(origin) ?? new Map();
+  const now = Date.now();
+  for (const category of categories) granted.set(category, now);
+  entry.documentGrants.set(origin, granted);
 }
 
 function readSitePolicy() {
@@ -1119,12 +1160,8 @@ function setSitePolicy({ origin: rawOrigin, category, setting }) {
   } else {
     policy.origins[origin] ??= {};
     if (setting === "default") delete policy.origins[origin][category]; else policy.origins[origin][category] = setting;
-    if (!Object.keys(policy.origins[origin]).length) {
-      delete policy.origins[origin];
-      delete meta.originUpdatedAt[origin];
-    } else {
-      meta.originUpdatedAt[origin] = now;
-    }
+    if (!Object.keys(policy.origins[origin]).length) delete policy.origins[origin];
+    recordSiteDecisionTimes(meta, origin, policy.origins[origin], [category]);
   }
   const legacy = { ...browserSettings.sitePermissions };
   if (origin) {
@@ -1140,7 +1177,13 @@ function setSitePolicy({ origin: rawOrigin, category, setting }) {
   });
   saveSitePolicyMeta(meta);
   for (const entry of views.values()) {
-    if (origin && setting === "default") entry.documentGrants.get(origin)?.delete(category);
+    if (origin) {
+      entry.documentGrants.get(origin)?.delete(category);
+    } else if (policy.defaults[category] === "block") {
+      for (const [site, granted] of entry.documentGrants) {
+        if (effectiveSiteSetting(site, category, policy) === "block") granted.delete(category);
+      }
+    }
     applyAudioPolicy(entry);
     void presentGuestPermission(entry);
   }
@@ -1655,10 +1698,13 @@ function setBrowserSettings(payload = {}) {
     for (const category of LEGACY_SITE_CATEGORIES[permission]) policy.origins[origin][category] = payload.allowed ? "allow" : "block";
     next.sitePolicy = policy;
     const meta = effectiveSitePolicyMeta();
-    meta.originUpdatedAt[origin] = Date.now();
+    recordSiteDecisionTimes(meta, origin, policy.origins[origin], LEGACY_SITE_CATEGORIES[permission]);
     saveBrowserSettings(next);
     saveSitePolicyMeta(meta);
-    for (const entry of views.values()) void presentGuestPermission(entry);
+    for (const entry of views.values()) {
+      for (const category of LEGACY_SITE_CATEGORIES[permission]) entry.documentGrants.get(origin)?.delete(category);
+      void presentGuestPermission(entry);
+    }
     return getBrowserSettings(origin);
   }
   saveBrowserSettings(next);
@@ -1845,15 +1891,20 @@ async function presentGuestPermission(entry) {
     const setting = categories.map(category => effectiveSiteSetting(origin, category));
     if (response === -1 || setting.includes("block")) { entry.permissionRequests.delete(request); request.callback(false); return; }
     if (response === 1) {
-      const granted = entry.documentGrants.get(origin) ?? new Set();
-      for (const category of categories) granted.add(category);
-      entry.documentGrants.set(origin, granted);
+      grantDocumentPermissions(entry, origin, categories);
     } else {
       const policy = readSitePolicy();
       policy.origins[origin] ??= {};
       for (const category of categories) policy.origins[origin][category] = response === 2 ? "allow" : "block";
       const legacy = { ...browserSettings.sitePermissions }; delete legacy[origin];
+      const meta = effectiveSitePolicyMeta();
+      recordSiteDecisionTimes(meta, origin, policy.origins[origin], categories);
       saveBrowserSettings({ ...browserSettings, sitePermissions: legacy, sitePolicy: policy });
+      saveSitePolicyMeta(meta);
+      for (const peer of views.values()) {
+        for (const category of categories) peer.documentGrants.get(origin)?.delete(category);
+        if (peer !== entry) settleGuestPermissions(peer);
+      }
     }
     entry.permissionRequests.delete(request);
     request.callback(response !== 0);
@@ -2335,6 +2386,7 @@ function removeSitePermissions({ origin: rawOrigin }) {
   saveBrowserSettings(next);
   const meta = effectiveSitePolicyMeta();
   delete meta.originUpdatedAt[origin];
+  delete meta.permissionUpdatedAt[origin];
   saveSitePolicyMeta(meta);
   for (const [id, device] of sessionDeviceGrants) if (device.origin === origin) sessionDeviceGrants.delete(id);
   for (const entry of views.values()) {
@@ -2812,9 +2864,7 @@ async function promptAutomaticDownloads(entry, item, origin) {
       return;
     }
     if (response === 1) {
-      const granted = entry.documentGrants.get(origin) ?? new Set();
-      granted.add("automaticDownloads");
-      entry.documentGrants.set(origin, granted);
+      grantDocumentPermissions(entry, origin, ["automaticDownloads"]);
     } else if (response === 2) {
       setSitePolicy({ origin, category: "automaticDownloads", setting: "allow" });
     }
@@ -5394,6 +5444,9 @@ function collectExclusivelyRecentStorageOrigins(cutoff, allCookies = null) {
   for (const [origin, ts] of Object.entries(meta.originUpdatedAt || {})) {
     if (Number(ts || 0) < cutoff) excluded.add(origin);
   }
+  for (const [origin, dates] of Object.entries(meta.permissionUpdatedAt)) {
+    if (Object.values(dates).some(timestamp => timestamp < cutoff)) excluded.add(origin);
+  }
   if (Array.isArray(allCookies)) {
     for (const origin of candidates) {
       let host = "";
@@ -5674,18 +5727,22 @@ async function clearBrowsingData(request = ["cookies", "siteData", "cache", "dow
         }
       }
       const nextOrigins = { ...policy.origins };
-      const nextOriginUpdatedAt = { ...meta.originUpdatedAt };
       const nextSitePermissions = { ...browserSettings.sitePermissions };
-      const clearedOrigins = new Set();
-      for (const origin of new Set([...Object.keys(nextOrigins), ...Object.keys(nextSitePermissions)])) {
-        const updatedAt = Number(nextOriginUpdatedAt[origin] || 0);
-        const shouldClear = updatedAt > 0 ? updatedAt >= cutoff : recentOriginSet.has(origin);
-        if (shouldClear) {
-          delete nextOrigins[origin];
-          delete nextOriginUpdatedAt[origin];
-          delete nextSitePermissions[origin];
-          clearedOrigins.add(origin);
+      for (const [origin, settings] of Object.entries(nextOrigins)) {
+        let removed = false;
+        for (const category of Object.keys(settings)) {
+          const updatedAt = meta.permissionUpdatedAt[origin]?.[category] ?? meta.originUpdatedAt[origin];
+          if (updatedAt == null ? recentOriginSet.has(origin) : updatedAt >= cutoff) {
+            delete settings[category];
+            removed = true;
+          }
         }
+        if (!removed) continue;
+        // readSitePolicy already projected any legacy media permission to
+        // explicit categories. Do not reimport its removed half next launch.
+        delete nextSitePermissions[origin];
+        if (!Object.keys(settings).length) delete nextOrigins[origin];
+        recordSiteDecisionTimes(meta, origin, settings);
       }
       const nextDeviceGrantedAt = { ...meta.deviceGrantedAt };
       const nextDevices = policy.devices.filter(device => {
@@ -5711,12 +5768,16 @@ async function clearBrowsingData(request = ["cookies", "siteData", "cache", "dow
         },
       });
       saveSitePolicyMeta({
-        originUpdatedAt: nextOriginUpdatedAt,
+        originUpdatedAt: meta.originUpdatedAt,
+        permissionUpdatedAt: meta.permissionUpdatedAt,
         defaultsUpdatedAt: nextDefaultsUpdatedAt,
         deviceGrantedAt: nextDeviceGrantedAt,
       });
       for (const entry of views.values()) {
-        for (const origin of clearedOrigins) entry.documentGrants.delete(origin);
+        for (const [origin, granted] of entry.documentGrants) {
+          for (const [category, timestamp] of granted) if (timestamp >= cutoff) granted.delete(category);
+          if (!granted.size) entry.documentGrants.delete(origin);
+        }
         applyAudioPolicy(entry);
         void presentGuestPermission(entry);
       }
