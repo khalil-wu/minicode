@@ -76,7 +76,7 @@ export const BrowserBookmarkButton = forwardRef<BrowserBookmarkHandle, Props>(fu
       </button>
     </Tip>
     {visible && library && anchor.current && editor && <BookmarkPopover
-      id={id} label={label} anchor={anchor.current} onClose={dismiss} pending={busy} restoreFocus={() => {}}>
+      id={id} label={label} offset={7} anchor={anchor.current} onClose={dismiss} pending={busy} restoreFocus={() => {}}>
       <BookmarkEditor bookmark={editor} library={library} onAction={act} onClose={dismiss} />
     </BookmarkPopover>}
   </>;

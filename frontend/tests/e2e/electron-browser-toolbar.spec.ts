@@ -187,17 +187,15 @@ test("downloads expose the saved file, folder and link and remove only the recor
     const guest = await fixture.start();
     const downloads = button(page, "下载");
     const popover = page.getByRole("dialog", { name:"浏览器下载" });
-    await downloads.click();
-    await expect(popover).toContainText("暂无下载记录");
-    await button(page,"打开下载文件夹").click();
-    await expect.poll(os.actions).toContainEqual(["open", os.folder]);
-    await button(page,"关闭下载列表").click();
-    await expect(popover).toBeHidden();
-    await expect(downloads).toBeFocused();
+    await expect(downloads).toHaveCount(0);
     await fixture.navigate("/download");
     await guest.getByRole("link", { name: "Download" }).click();
     const file = path.join(os.folder, "fixture.txt");
     await expect.poll(() => readFile(file, "utf8").catch(() => null), {timeout:15_000}).toBe("Local browser fixture\n");
+    await downloads.click();
+    await button(page,"关闭下载列表").click();
+    await expect(popover).toBeHidden();
+    await expect(downloads).toBeFocused();
     await downloads.click();
     const row = popover.locator('[data-download-state="completed"]');
     await expect(row).toContainText("fixture.txt");
@@ -208,8 +206,12 @@ test("downloads expose the saved file, folder and link and remove only the recor
     }
     await row.getByRole("button",{name:"移除 fixture.txt"}).click();
     await expect(popover).toContainText("暂无下载记录");
+    await button(page,"打开下载文件夹").click();
+    await expect.poll(os.actions).toContainEqual(["open", os.folder]);
     await page.keyboard.press("Escape");
     await expect(popover).toBeHidden();
+    await expect(downloads).toHaveCount(0);
+    await expect(button(page,"浏览器选项")).toBeFocused();
     expect(await readFile(file,"utf8")).toBe("Local browser fixture\n");
     await guest.getByRole("link", { name: "Save ongoing" }).click();
     await downloads.click();

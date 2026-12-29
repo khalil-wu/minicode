@@ -12,8 +12,8 @@ import type { BrowserBookmarkActionResult, BrowserBookmarkLibrary, BrowserBookma
 type Action = (action: BrowserBookmarkLibraryAction) => Promise<BrowserBookmarkActionResult>;
 type Reason = Extract<BrowserBookmarkActionResult, { ok: false }>["reason"] | "unconfirmed-save";
 const selectable = 'button:not(:disabled),input:not(:disabled),[href],[tabindex="0"]';
-export function BookmarkPopover({ id, label, anchor, pending, onClose, restoreFocus, children }: {
-  id?: string; label?: string;
+export function BookmarkPopover({ id, label, anchor, pending, onClose, restoreFocus, children, offset = 5 }: {
+  id?: string; label?: string; offset?: number;
   anchor: HTMLButtonElement; pending: boolean; onClose: () => void; restoreFocus: () => void; children: ReactNode;
 }) {
   const surface = useRef<HTMLDivElement>(null);
@@ -26,14 +26,14 @@ export function BookmarkPopover({ id, label, anchor, pending, onClose, restoreFo
       const box = anchor.getBoundingClientRect();
       const height = surface.current?.offsetHeight ?? 0;
       const width = surface.current?.offsetWidth ?? 384;
-      const below = innerHeight - box.bottom - 6;
-      setPosition({ left: Math.max(6, Math.min(box.right - width, innerWidth - width - 6)), top: Math.max(6, below >= height || box.top < below ? box.bottom + 5 : box.top - height - 5) });
+      const below = innerHeight - box.bottom - offset - 6;
+      setPosition({ left: Math.max(6, Math.min(box.right - width, innerWidth - width - 6)), top: Math.max(6, below >= height || box.top < below ? box.bottom + offset : box.top - height - offset) });
     };
     place();
     const observer = new ResizeObserver(place); if (surface.current) observer.observe(surface.current);
     window.addEventListener("resize", place);
     return () => { observer.disconnect(); window.removeEventListener("resize", place); };
-  }, [anchor]);
+  }, [anchor, offset]);
   useEffect(() => {
     const close = () => { if (callbacks.current.pending) return; callbacks.current.onClose(); };
     const pointer = (event: PointerEvent) => {

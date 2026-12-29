@@ -5,12 +5,11 @@ import { BrowserNavigationButton } from "./BrowserNavigationButton";
 import { BrowserBookmarkButton, type BrowserBookmarkHandle } from "./BrowserBookmarkButton";
 import { useBrowserBookmarkLibrary } from "./useBrowserBookmarkLibrary";
 import { Tip } from "../components/Tooltip";
-import { MoreHorizontal, RefreshCw as ReloadIcon, X as StopIcon } from "../lib/codex-source-icons";
+import { MoreHorizontal, OpenExternalArrow, RefreshCw as ReloadIcon, SiteCertificateAlert, Sliders, X as StopIcon } from "../lib/codex-source-icons";
 import {
   ArrowUp,
   Bug,
   Crosshair,
-  ExternalLink,
   FileDiff,
   FolderOpen,
   Globe2,
@@ -24,8 +23,6 @@ import {
   RefreshCw,
   RotateCcw,
   Scan,
-  Search,
-  Settings2,
   Star,
   TerminalSquare,
   Volume2,
@@ -48,6 +45,7 @@ import {
   embeddedBrowserInspect,
   embeddedBrowserList,
   embeddedBrowserNavigate,
+  embeddedBrowserOpenLocalHtml,
   embeddedBrowserRunAction,
   embeddedBrowserSetBounds,
   isDesktop,
@@ -158,6 +156,37 @@ interface BrowserTab {
   crashed?: BrowserCrashInfo | null;
   audioMuted?: boolean;
   audible?: boolean;
+}
+
+// c5vc.G measures the actual controls. A download, a permission prompt, or
+// entering edit mode can change the spare room without resizing the sidebar.
+function useBrowserToolbarWidths(toolbar: React.RefObject<HTMLElement>, mounted: boolean) {
+  useLayoutEffect(() => {
+    const root = toolbar.current;
+    if (!root || !mounted) return;
+    const measure = (group: HTMLElement, width: number) => {
+      const key = group.dataset.browserControls === "leading" ? "--browser-leading-width" : "--browser-trailing-width";
+      const style = group.parentElement?.style;
+      const value = Math.round(width) + "px";
+      if (style && style.getPropertyValue(key) !== value) style.setProperty(key, value);
+    };
+    const observer = new ResizeObserver(entries => {
+      for (const entry of entries) {
+        const group = entry.target as HTMLElement;
+        measure(group, entry.borderBoxSize?.[0]?.inlineSize ?? group.offsetWidth);
+      }
+    });
+    root.querySelectorAll<HTMLElement>("[data-browser-controls]").forEach(group => {
+      observer.observe(group, { box: "border-box" });
+      measure(group, group.offsetWidth);
+    });
+    return () => observer.disconnect();
+  }, [toolbar, mounted]);
+}
+
+function isLocalHtmlAddress(raw: string) {
+  const local = parseLocalFileUrl(raw);
+  return !!local && /\.html?$/i.test(local.pathname);
 }
 
 const parseOriginSafe = (url: string): string | null => {
@@ -645,6 +674,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     if (alreadyUnfocused) document.dispatchEvent(new FocusEvent("focusout"));
   }, []);
   const toolbarRef = useRef<HTMLDivElement>(null);
+  useBrowserToolbarWidths(toolbarRef, browserHydrated && !!conversationId);
   const siteInfoButtonRef = useRef<HTMLButtonElement>(null);
   const moreMenuButtonRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -895,6 +925,26 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   };
   const inspectorOpen = inspectorPage === pageKey;
   const settingsOpen = settingsPage === pageKey;
+  const certificateError = activeTab.loadError?.category === "certificate";
+  const showBrokenScheme = certificateError && !addressFocused && /^https:\/\//i.test(activeTab.draftUrl);
+  const displayAddress = !addressFocused && !showBrokenScheme && preferences && !preferences.showFullUrl
+    && activeTab.url && activeTab.draftUrl === activeTab.url
+    ? formatUnfocusedBrowserAddress(activeTab.url) : activeTab.draftUrl;
+  const siteLabel = formatMessage({ id: certificateError ? "thread.browser.notSecureSiteInformation" : "thread.browser.viewSiteInformation" });
+  const externalLabel = formatMessage({ id: "thread.browser.openExternalBrowser" });
+  const openAddressExternally = async () => {
+    const value = addressFocused ? addressRef.current?.value ?? activeTab.draftUrl : activeTab.draftUrl;
+    if (!value.trim()) return;
+    const url = normalizeBrowserInput(value);
+    const failed = () => pushToast(formatMessage({ id: "thread.browser.openExternalFailed" }), "error");
+    try {
+      // Never send a local draft through the generic external-URL bridge.
+      const opened = isLocalHtmlAddress(url)
+        ? url === activeTab.url && await embeddedBrowserOpenLocalHtml(conversationId, activeTab.id, url)
+        : !!parseHttpUrl(url) && await openExternal(url);
+      if (!opened) failed();
+    } catch { failed(); }
+  };
   const designModeOpen = designModePage === pageKey;
   const commentBubbleOpen = commentBubblePage === pageKey;
 
@@ -2626,165 +2676,217 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       })()}
 
       <div ref={toolbarRef} className="mc-browser-toolbar">
-        <div className="mc-browser-navigation" role="group" aria-label={formatMessage({ id: "browserToolbar.navigation" })}>
-          <BrowserNavigationButton conversationId={conversationId} tabId={activeTab.id} url={activeTab.url}
-            direction="back" label={formatMessage({ id: "thread.browser.back" })} disabled={!activeTab.canGoBack}
-            onNavigate={() => void runNavigationAction(activeTab.id, "back")} />
-          <BrowserNavigationButton conversationId={conversationId} tabId={activeTab.id} url={activeTab.url}
-            direction="forward" label={formatMessage({ id: "thread.browser.next" })} disabled={!activeTab.canGoForward}
-            onNavigate={() => void runNavigationAction(activeTab.id, "forward")} />
-          <span className="mc-browser-navigation-divider" aria-hidden="true" />
-          <Tip content={reloadLabel} side="bottom">
+        <div className="mc-browser-leading" data-browser-controls="leading">
+          <div className="mc-browser-navigation" role="group" aria-label={formatMessage({ id: "browserToolbar.navigation" })}>
+            <BrowserNavigationButton conversationId={conversationId} tabId={activeTab.id} url={activeTab.url}
+              direction="back" label={formatMessage({ id: "thread.browser.back" })} disabled={!activeTab.canGoBack}
+              onNavigate={() => void runNavigationAction(activeTab.id, "back")} />
+            <BrowserNavigationButton conversationId={conversationId} tabId={activeTab.id} url={activeTab.url}
+              direction="forward" label={formatMessage({ id: "thread.browser.next" })} disabled={!activeTab.canGoForward}
+              onNavigate={() => void runNavigationAction(activeTab.id, "forward")} />
+            <span className="mc-browser-navigation-divider" aria-hidden="true" />
+            <Tip content={reloadLabel} side="bottom">
+              <button
+                type="button"
+                aria-label={reloadLabel}
+                aria-busy={activeTab.loading}
+                disabled={!activeTab.url && !activeTab.loading}
+                onClick={event => {
+                  if (activeTab.loading) {
+                    setAddressFocused(false);
+                    if (document.activeElement === addressRef.current) addressRef.current?.blur();
+                  }
+                  void runNavigationAction(activeTab.id, activeTab.loading ? "stop" : "reload", !activeTab.loading && event.shiftKey);
+                }}
+              >
+                {activeTab.loading ? <StopIcon aria-hidden="true" /> : <ReloadIcon aria-hidden="true" />}
+              </button>
+            </Tip>
+          </div>
+        </div>
+        <div className="mc-browser-address-container">
+          <form
+            className="mc-browser-address"
+            data-editing={addressFocused || undefined}
+            data-state={addressFocused || settingsOpen ? "active" : undefined}
+            onClick={event => {
+              if (!(event.target as HTMLElement).closest("button, input, [role=dialog], [role=listbox]")) focusAddress();
+            }}
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (autocompleteIdx >= 0 && autocompleteItems[autocompleteIdx]) {
+                selectAutocompleteItem(autocompleteItems[autocompleteIdx]);
+                return;
+              }
+              setAddressFocused(false);
+              setAddressEdited(false);
+              setAutocompleteIdx(-1);
+              if (document.activeElement === addressRef.current) addressRef.current?.blur();
+              // 853387.rJ / JwzG.O reloads the committed page on Enter.
+              // A pending navigation has no matching committed entry yet.
+              const current = parseHttpUrl(activeTab.url);
+              const submitted = parseHttpUrl(normalizeBrowserInput(activeTab.draftUrl));
+              if (current && submitted?.href === current.href && !activeTab.pendingNavigationUrl
+                && !activeTab.isSuspended && createdIdsRef.current.has(activeTab.id)) {
+                setTabs(tabs => tabs.map(tab => tab.id === activeTab.id ? { ...tab, draftUrl: current.href } : tab));
+                void runNavigationAction(activeTab.id, "reload");
+              } else {
+                void navigate(activeTab.id, activeTab.draftUrl);
+              }
+            }}
+          >
+            <div className="mc-browser-address-leading" data-browser-controls="leading">
+              <div className="mc-browser-address-site" data-warning={certificateError || undefined} aria-hidden={addressFocused || undefined}
+                ref={element => { if (element) element.inert = addressFocused; }}>
+                {browserVisible && sitePermissionPrompt?.tabId === activeTab.id
+                  ? <BrowserPermissionPrompt key={sitePermissionPrompt.id} prompt={sitePermissionPrompt}
+                      anchorRef={toolbarRef} english={locale === "en-US"} onRespond={resolveSitePermissionPrompt} />
+                  : parseHttpUrl(activeTab.url) && <Tip content={siteLabel} side="bottom">
+                      <button ref={siteInfoButtonRef} type="button" aria-label={siteLabel} aria-expanded={settingsOpen}
+                        aria-haspopup="dialog" className="mc-browser-site-trigger"
+                        data-browser-sidebar-skip-address-commit="true"
+                        onPointerDown={event => { event.preventDefault(); event.stopPropagation(); }}
+                        onMouseDown={event => { event.preventDefault(); event.stopPropagation(); }}
+                        onClick={event => { event.stopPropagation(); setSettingsPage(settingsOpen ? null : pageKey); }}>
+                        {certificateError ? <><SiteCertificateAlert aria-hidden="true" />
+                          <span>{formatMessage({ id: "thread.browser.notSecure" })}</span></> : <Sliders aria-hidden="true" />}
+                      </button>
+                    </Tip>}
+              </div>
+            </div>
+            <div className="mc-browser-address-text">
+              {showBrokenScheme && <span className="mc-browser-address-warning" aria-hidden="true">
+                <span><s>{displayAddress.slice(0, 5)}</s>{displayAddress.slice(5)}</span>
+              </span>}
+              <input
+                ref={addressRef}
+                value={displayAddress}
+                data-broken-scheme={showBrokenScheme || undefined}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setAddressEdited(true);
+                  setAutocompleteIdx(-1);
+                  setTabs((current) => current.map((tab) => tab.id === activeTab.id ? { ...tab, draftUrl: value, pendingNavigationUrl: undefined } : tab));
+                }}
+                onFocus={(event) => {
+                  setAddressFocused(true);
+                  setAddressEdited(false);
+                  setAutocompleteIdx(-1);
+                  event.currentTarget.value = activeTab.draftUrl;
+                  selectBrowserAddress(event.currentTarget);
+                }}
+                onBlur={() => { setAddressFocused(false); setAddressEdited(false); setAutocompleteIdx(-1); }}
+                placeholder={t("搜索或输入网址")}
+                aria-label={t("搜索或输入网址")}
+                onKeyDown={(event) => {
+                  const composing = event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.keyCode === 229;
+                  if (composing) {
+                    if (event.key === "Enter") event.preventDefault();
+                    else if (event.key === "Escape") event.stopPropagation();
+                    return;
+                  }
+                  if (event.key === "ArrowDown" && autocompleteItems.length > 0) {
+                    event.preventDefault();
+                    setAutocompleteIdx((idx) => (idx + 1) % autocompleteItems.length);
+                    return;
+                  }
+                  if (event.key === "ArrowUp" && autocompleteItems.length > 0) {
+                    event.preventDefault();
+                    setAutocompleteIdx((idx) => (idx <= 0 ? autocompleteItems.length - 1 : idx - 1));
+                    return;
+                  }
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setAddressEdited(false);
+                    setAutocompleteIdx(-1);
+                    cancelAddressEditing(activeTab.id);
+                  }
+                }}
+                spellCheck={false}
+              />
+            </div>
+            <div className="mc-browser-address-trailing" data-browser-controls="trailing">
+              {displayAddress.trim() && <Tip content={externalLabel} side="bottom">
+                <button type="button" className="mc-browser-external-open" aria-label={externalLabel}
+                  data-browser-sidebar-open-external="true"
+                  data-local-html={isLocalHtmlAddress(activeTab.draftUrl) || undefined}
+                  onPointerDown={event => { event.preventDefault(); event.stopPropagation(); }}
+                  onMouseDown={event => { event.preventDefault(); event.stopPropagation(); }}
+                  onClick={event => { event.stopPropagation(); void openAddressExternally(); }}>
+                  <OpenExternalArrow aria-hidden="true" />
+                </button>
+              </Tip>}
+              {bookmarkUrl && <BrowserBookmarkButton key={pageKey} ref={bookmarkButton}
+                url={bookmarkUrl} title={activeTab.title} visible={browserVisible} library={bookmarkLibrary} />}
+            </div>
+            {autocompleteItems.length > 0 && (
+              <div className="mc-browser-autocomplete" role="listbox" aria-label={t("地址建议")}>
+                {autocompleteItems.map((item, idx) => (
+                  <button
+                    key={`${item.kind}:${item.url}:${item.tabId ?? ""}`}
+                    type="button"
+                    role="option"
+                    aria-selected={idx === autocompleteIdx}
+                    className="mc-browser-autocomplete-item"
+                    onMouseDown={(event) => {
+                      event.preventDefault();
+                      selectAutocompleteItem(item);
+                    }}
+                  >
+                    <span className="mc-browser-autocomplete-kind">
+                      {item.kind === "bookmark" ? t("书签") : item.kind === "tab" ? t("标签页") : t("历史")}
+                    </span>
+                    <span className="mc-browser-autocomplete-title">{item.title}</span>
+                    <span className="mc-browser-autocomplete-url">{item.url}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </form>
+        </div>
+        <div className="mc-browser-trailing" data-browser-controls="trailing">
+          {isDetachedBrowserWindow() && typeof desktop()?.windowControls?.setAlwaysOnTop === "function" && (
             <button
               type="button"
-              aria-label={reloadLabel}
-              aria-busy={activeTab.loading}
-              disabled={!activeTab.url && !activeTab.loading}
-              onClick={event => {
-                if (activeTab.loading) {
-                  setAddressFocused(false);
-                  if (document.activeElement === addressRef.current) addressRef.current?.blur();
-                }
-                void runNavigationAction(activeTab.id, activeTab.loading ? "stop" : "reload", !activeTab.loading && event.shiftKey);
-              }}
+              className="mc-browser-always-on-top"
+              data-browser-always-on-top="true"
+              aria-pressed={alwaysOnTop}
+              aria-label={alwaysOnTop
+                ? (locale === "en-US" ? "Unpin window from top" : "取消窗口置顶")
+                : (locale === "en-US" ? "Keep window on top" : "窗口置顶")}
+              title={alwaysOnTop
+                ? (locale === "en-US" ? "Unpin window from top" : "取消窗口置顶")
+                : (locale === "en-US" ? "Keep window on top" : "窗口置顶")}
+              onClick={() => void handleToggleAlwaysOnTop()}
             >
-              {activeTab.loading ? <StopIcon aria-hidden="true" /> : <ReloadIcon aria-hidden="true" />}
+              <Pin size={15} />
+            </button>
+          )}
+          {isDetachedBrowserWindow() && activeTab.url && typeof (desktop()?.windowControls as { restoreDetachedTarget?: unknown } | undefined)?.restoreDetachedTarget === "function" && (
+            <button
+              type="button"
+              className="mc-browser-move-to-sidebar"
+              data-browser-move-to-sidebar="true"
+              aria-label={locale === "en-US" ? "Move to sidebar" : "移回侧栏"}
+              title={locale === "en-US" ? "Move to sidebar" : "移回侧栏"}
+              onClick={() => restoreDetachedTab(activeTab)}
+            >
+              <PanelRight size={15} />
+              <span>{locale === "en-US" ? "Move to sidebar" : "移回侧栏"}</span>
+            </button>
+          )}
+          <BrowserDownloadsControl onPopoverChange={schedulePopoverBounds} fallbackFocus={moreMenuButtonRef} />
+          <BrowserCuaPipControl conversationId={conversationId} onPopoverChange={schedulePopoverBounds}
+            controlling={!!agentControlByTab[activeTab.id] || agentCursorVisible} />
+          <Tip content={moreMenu ? null : t("浏览器选项")} side="bottom">
+            <button {...moreTrigger} ref={moreMenuButtonRef} type="button" className="mc-browser-options-button"
+              aria-label={t("浏览器选项")} data-browser-sidebar-skip-address-commit="true"
+              onClick={event => { event.stopPropagation(); moreTrigger.onClick?.(event); }}>
+              <MoreHorizontal size={16} aria-hidden="true" />
             </button>
           </Tip>
         </div>
-        <form
-          className="mc-browser-address"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (autocompleteIdx >= 0 && autocompleteItems[autocompleteIdx]) {
-              selectAutocompleteItem(autocompleteItems[autocompleteIdx]);
-              return;
-            }
-            setAddressFocused(false);
-            setAddressEdited(false);
-            setAutocompleteIdx(-1);
-            if (document.activeElement === addressRef.current) addressRef.current?.blur();
-            void navigate(activeTab.id, activeTab.draftUrl);
-          }}
-        >
-          {browserVisible && sitePermissionPrompt?.tabId === activeTab.id
-            ? <BrowserPermissionPrompt key={sitePermissionPrompt.id} prompt={sitePermissionPrompt}
-                anchorRef={toolbarRef} english={locale === "en-US"} onRespond={resolveSitePermissionPrompt} />
-            : activeTab.url
-            ? <button ref={siteInfoButtonRef} type="button" aria-label={t("站点信息")} onClick={() => setSettingsPage(settingsOpen ? null : pageKey)}><Settings2 size={15} /></button>
-            : <Search size={15} className="mc-browser-address-search" aria-hidden="true" />}
-          <input
-            ref={addressRef}
-            value={!addressFocused && preferences && !preferences.showFullUrl && activeTab.url && activeTab.draftUrl === activeTab.url ? formatUnfocusedBrowserAddress(activeTab.url) : activeTab.draftUrl}
-            onChange={(event) => {
-              const value = event.target.value;
-              setAddressEdited(true);
-              setAutocompleteIdx(-1);
-              setTabs((current) => current.map((tab) => tab.id === activeTab.id ? { ...tab, draftUrl: value, pendingNavigationUrl: undefined } : tab));
-            }}
-            onFocus={(event) => {
-              setAddressFocused(true);
-              setAddressEdited(false);
-              setAutocompleteIdx(-1);
-              event.currentTarget.value = activeTab.draftUrl;
-              selectBrowserAddress(event.currentTarget);
-            }}
-            onBlur={() => { setAddressFocused(false); setAddressEdited(false); setAutocompleteIdx(-1); }}
-            placeholder={t("搜索或输入网址")}
-            aria-label={t("搜索或输入网址")}
-            onKeyDown={(event) => {
-              const composing = event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.keyCode === 229;
-              if (composing) {
-                if (event.key === "Enter") event.preventDefault();
-                else if (event.key === "Escape") event.stopPropagation();
-                return;
-              }
-              if (event.key === "ArrowDown" && autocompleteItems.length > 0) {
-                event.preventDefault();
-                setAutocompleteIdx((idx) => (idx + 1) % autocompleteItems.length);
-                return;
-              }
-              if (event.key === "ArrowUp" && autocompleteItems.length > 0) {
-                event.preventDefault();
-                setAutocompleteIdx((idx) => (idx <= 0 ? autocompleteItems.length - 1 : idx - 1));
-                return;
-              }
-              if (event.key === "Escape") {
-                event.preventDefault();
-                event.stopPropagation();
-                setAddressEdited(false);
-                setAutocompleteIdx(-1);
-                cancelAddressEditing(activeTab.id);
-              }
-            }}
-            spellCheck={false}
-          />
-          {activeTab.url && <button type="button" className="mc-browser-external-open" aria-label={t("在外部浏览器中打开")} onClick={() => void openExternal(activeTab.url)}><ExternalLink size={15} /></button>}
-          {bookmarkUrl && <BrowserBookmarkButton key={pageKey} ref={bookmarkButton}
-            url={bookmarkUrl} title={activeTab.title} visible={browserVisible} library={bookmarkLibrary} />}
-          {autocompleteItems.length > 0 && (
-            <div className="mc-browser-autocomplete" role="listbox" aria-label={t("地址建议")}>
-              {autocompleteItems.map((item, idx) => (
-                <button
-                  key={`${item.kind}:${item.url}:${item.tabId ?? ""}`}
-                  type="button"
-                  role="option"
-                  aria-selected={idx === autocompleteIdx}
-                  className="mc-browser-autocomplete-item"
-                  onMouseDown={(event) => {
-                    event.preventDefault();
-                    selectAutocompleteItem(item);
-                  }}
-                >
-                  <span className="mc-browser-autocomplete-kind">
-                    {item.kind === "bookmark" ? t("书签") : item.kind === "tab" ? t("标签页") : t("历史")}
-                  </span>
-                  <span className="mc-browser-autocomplete-title">{item.title}</span>
-                  <span className="mc-browser-autocomplete-url">{item.url}</span>
-                </button>
-              ))}
-            </div>
-          )}
-        </form>
-        {isDetachedBrowserWindow() && typeof desktop()?.windowControls?.setAlwaysOnTop === "function" && (
-          <button
-            type="button"
-            className="mc-browser-always-on-top"
-            data-browser-always-on-top="true"
-            aria-pressed={alwaysOnTop}
-            aria-label={alwaysOnTop
-              ? (locale === "en-US" ? "Unpin window from top" : "取消窗口置顶")
-              : (locale === "en-US" ? "Keep window on top" : "窗口置顶")}
-            title={alwaysOnTop
-              ? (locale === "en-US" ? "Unpin window from top" : "取消窗口置顶")
-              : (locale === "en-US" ? "Keep window on top" : "窗口置顶")}
-            onClick={() => void handleToggleAlwaysOnTop()}
-          >
-            <Pin size={15} />
-          </button>
-        )}
-        {isDetachedBrowserWindow() && activeTab.url && typeof (desktop()?.windowControls as { restoreDetachedTarget?: unknown } | undefined)?.restoreDetachedTarget === "function" && (
-          <button
-            type="button"
-            className="mc-browser-move-to-sidebar"
-            data-browser-move-to-sidebar="true"
-            aria-label={locale === "en-US" ? "Move to sidebar" : "移回侧栏"}
-            title={locale === "en-US" ? "Move to sidebar" : "移回侧栏"}
-            onClick={() => restoreDetachedTab(activeTab)}
-          >
-            <PanelRight size={15} />
-            <span>{locale === "en-US" ? "Move to sidebar" : "移回侧栏"}</span>
-          </button>
-        )}
-        <BrowserDownloadsControl onPopoverChange={schedulePopoverBounds} />
-        <BrowserCuaPipControl conversationId={conversationId} onPopoverChange={schedulePopoverBounds} />
-        <Tip content={moreMenu ? null : t("浏览器选项")} side="bottom">
-          <button {...moreTrigger} ref={moreMenuButtonRef} type="button" className="mc-browser-options-button"
-            aria-label={t("浏览器选项")} data-browser-sidebar-skip-address-commit="true"
-            onClick={event => { event.stopPropagation(); moreTrigger.onClick?.(event); }}>
-            <MoreHorizontal size={16} aria-hidden="true" />
-          </button>
-        </Tip>
         <PreviewServerManager commandAnchor={moreMenuButtonRef} onOpenChange={schedulePopoverBounds} />
       </div>
 

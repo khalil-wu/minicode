@@ -182,10 +182,12 @@ const PIP_POSITION_LABELS: Record<CuaPipPosition, { zh: string; en: string }> = 
 };
 
 export function BrowserCuaPipControl({
+  controlling = true,
   conversationId,
   onPopoverChange,
 }: {
   conversationId: string;
+  controlling?: boolean;
   onPopoverChange?: (open: boolean) => void;
 }) {
   const { locale } = useI18n();
@@ -259,6 +261,9 @@ export function BrowserCuaPipControl({
   }, []);
 
   if (!pipApi) return null;
+  // A normal page has no computer-use controls. Keep a live preview reachable
+  // in its owning conversation, including when its viewport lock is released.
+  if (!controlling && !open && !(state?.visible && state.conversationId === conversationId)) return null;
 
   const visible = Boolean(state?.visible);
   const position: CuaPipPosition = state?.position ?? "bottom-right";
