@@ -9,11 +9,13 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { setImmediate: yieldToEventLoop } = require("node:timers/promises");
 const { parentPort, workerData } = require("node:worker_threads");
 
 const MAX_WORKSPACE_SEARCH_ENTRIES = 50_000;
 const MAX_WORKSPACE_SEARCH_DEPTH = 12;
 const MAX_WORKSPACE_SEARCH_MS = 1_500;
+const CANCEL_CHECK_INTERVAL = 128;
 const WORKSPACE_SEARCH_IGNORED_DIRS = new Set([
   ".git", ".svn", ".hg", "node_modules", "__pycache__", ".venv", "venv",
   "dist", "build", ".next", ".nuxt", "target", ".cache",
@@ -21,8 +23,8 @@ const WORKSPACE_SEARCH_IGNORED_DIRS = new Set([
 ]);
 const WORKSPACE_SEARCH_IGNORED_FILES = new Set([".DS_Store", "Thumbs.db"]);
 
-function normalizeSearchQuery(query) {
-  return String(query || "").trim().toLowerCase();
+function workspaceSearchTokens(query) {
+  return String(query || "").toLowerCase().match(/\S+/g) || [];
 }
 
 function globToRegExp(pattern) {
@@ -106,79 +108,80 @@ async function readLocalGitignoreRules(directoryPath, baseRelDir) {
   }
 }
 
-function scoreSingleToken(normalizedPath, lowerPath, lowerName, token) {
-  if (lowerName === token) {
-    const start = lowerPath.length - lowerName.length;
-    return {
-      score: 1000,
-      matched_indices: Array.from({ length: lowerName.length }, (_, idx) => start + idx),
-    };
-  }
-  if (lowerName.startsWith(token)) {
-    const start = lowerPath.length - lowerName.length;
-    return {
-      score: 800 - (lowerName.length - token.length),
-      matched_indices: Array.from({ length: token.length }, (_, idx) => start + idx),
-    };
-  }
+// Most hits never reach the caller. Only collect highlights for the final page.
+function scoreSingleToken(lowerPath, lowerName, token, indices) {
   const nameIndex = lowerName.indexOf(token);
-  if (nameIndex >= 0) {
-    const start = lowerPath.length - lowerName.length + nameIndex;
-    return {
-      score: 600 - nameIndex * 2,
-      matched_indices: Array.from({ length: token.length }, (_, idx) => start + idx),
-    };
-  }
-  const pathIndex = lowerPath.indexOf(token);
-  if (pathIndex >= 0) {
-    return {
-      score: 400 - pathIndex,
-      matched_indices: Array.from({ length: token.length }, (_, idx) => pathIndex + idx),
-    };
-  }
-  const matched = [];
-  let cursor = 0;
-  for (let i = 0; i < lowerPath.length && cursor < token.length; i += 1) {
-    if (lowerPath[i] === token[cursor]) {
-      matched.push(i);
-      cursor += 1;
+  const start = nameIndex >= 0 ? lowerPath.length - lowerName.length + nameIndex : lowerPath.indexOf(token);
+  if (start >= 0) {
+    if (indices) {
+      for (let i = 0; i < token.length; i += 1) indices.add(start + i);
     }
+    if (lowerName === token) return 1000;
+    if (nameIndex === 0) return 800 - (lowerName.length - token.length);
+    if (nameIndex > 0) return 600 - nameIndex * 2;
+    return 400 - start;
   }
-  if (cursor !== token.length) return null;
+
+  let cursor = 0;
+  let previous = -1;
   let score = 200;
-  for (let i = 1; i < matched.length; i += 1) {
-    const gap = matched[i] - matched[i - 1] - 1;
-    score += gap === 0 ? 12 : -Math.min(gap, 10);
+  for (let i = 0; i < lowerPath.length && cursor < token.length; i += 1) {
+    if (lowerPath[i] !== token[cursor]) continue;
+    if (previous >= 0) {
+      const gap = i - previous - 1;
+      score += gap === 0 ? 12 : -Math.min(gap, 10);
+    }
+    indices?.add(i);
+    previous = i;
+    cursor += 1;
   }
-  return { score: Math.max(1, score), matched_indices: matched };
+  return cursor === token.length ? Math.max(1, score) : null;
+}
+
+function scorePath(normalizedPath, tokens, indices) {
+  if (tokens.length === 0) return 1;
+  const lowerPath = normalizedPath.toLowerCase();
+  const lowerName = normalizedPath.slice(normalizedPath.lastIndexOf("/") + 1).toLowerCase();
+  if (tokens.length === 1) return scoreSingleToken(lowerPath, lowerName, tokens[0], indices);
+  let totalScore = 0;
+  for (const token of tokens) {
+    const score = scoreSingleToken(lowerPath, lowerName, token, indices);
+    if (score === null) return null;
+    totalScore += score;
+  }
+  return Math.round(totalScore / tokens.length) + tokens.length * 10;
+}
+
+function highlightedMatch(normalizedPath, tokens) {
+  const indices = new Set();
+  const score = scorePath(normalizedPath, tokens, indices);
+  if (score === null) return null;
+  const matched_indices = Array.from(indices);
+  if (tokens.length > 1) matched_indices.sort((a, b) => a - b);
+  return { score, matched_indices };
 }
 
 function scoreWorkspaceSearchMatch(relativePath, rawQuery) {
-  const normalizedQuery = normalizeSearchQuery(rawQuery);
-  if (!normalizedQuery) {
-    return { score: 1, matched_indices: [] };
-  }
-  const normalizedPath = relativePath.replace(/\\/g, "/");
-  const lowerPath = normalizedPath.toLowerCase();
-  const fileName = normalizedPath.slice(normalizedPath.lastIndexOf("/") + 1);
-  const lowerName = fileName.toLowerCase();
+  return highlightedMatch(relativePath.replace(/\\/g, "/"), workspaceSearchTokens(rawQuery));
+}
 
-  const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
-  if (tokens.length <= 1) {
-    return scoreSingleToken(normalizedPath, lowerPath, lowerName, tokens[0] || normalizedQuery);
+function compareHits(a, b) {
+  return b.score - a.score || a.path.localeCompare(b.path);
+}
+
+// Insert after ties, matching the old stable full sort. Keep at most 200 hits
+// even when a short query matches every file in the workspace.
+function retainHit(results, limit, hit) {
+  if (results.length === limit && compareHits(hit, results[limit - 1]) >= 0) return;
+  let low = 0;
+  let high = results.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (compareHits(hit, results[mid]) < 0) high = mid;
+    else low = mid + 1;
   }
-  let totalScore = 0;
-  const indexSet = new Set();
-  for (const token of tokens) {
-    const hit = scoreSingleToken(normalizedPath, lowerPath, lowerName, token);
-    if (!hit) return null;
-    totalScore += hit.score;
-    for (const idx of hit.matched_indices) indexSet.add(idx);
-  }
-  return {
-    score: Math.round(totalScore / tokens.length) + tokens.length * 10,
-    matched_indices: Array.from(indexSet).sort((a, b) => a - b),
-  };
+  if (results.length === limit) results.pop();
+  results.splice(low, 0, hit);
 }
 
 async function runWorkspaceSearch({
@@ -194,9 +197,10 @@ async function runWorkspaceSearch({
   let visitedEntries = 0;
   let truncated = false;
   let cancelled = false;
-  const boundedMax = Math.max(1, Math.min(Number(maxResults) || 20, 200));
+  const boundedMax = Math.floor(Math.max(1, Math.min(Number(maxResults) || 20, 200)));
+  const tokens = workspaceSearchTokens(query);
 
-  async function visitDirectory(directoryPath, depth = 0, inheritedRules = []) {
+  async function visitDirectory(directoryPath, baseRelDir, depth, inheritedRules) {
     if (truncated || cancelled || depth > MAX_WORKSPACE_SEARCH_DEPTH) return;
     if (isCancelled()) { cancelled = true; return; }
     let dirents;
@@ -207,15 +211,17 @@ async function runWorkspaceSearch({
     }
     let rules = inheritedRules;
     if (respectGitignore && dirents.some(d => d.isFile() && d.name === ".gitignore")) {
-      const baseRelDir = depth === 0 ? "" : path.relative(workspaceRoot, directoryPath).replace(/\\/g, "/");
       const localRules = await readLocalGitignoreRules(directoryPath, baseRelDir);
       if (localRules.length > 0) rules = [...inheritedRules, ...localRules];
     }
+    const prefix = baseRelDir ? baseRelDir + "/" : "";
     for (const dirent of dirents) {
       visitedEntries += 1;
-      if (visitedEntries % 128 === 0 && isCancelled()) {
-        cancelled = true;
-        break;
+      if (visitedEntries % CANCEL_CHECK_INTERVAL === 0) {
+        // A flat directory has no recursive readdir to let queued worker
+        // messages run. Yield before checking for superseding requests.
+        if (dirents.length >= CANCEL_CHECK_INTERVAL) await yieldToEventLoop();
+        if (isCancelled()) { cancelled = true; break; }
       }
       if (visitedEntries > MAX_WORKSPACE_SEARCH_ENTRIES || Date.now() - startedAt > MAX_WORKSPACE_SEARCH_MS) {
         truncated = true;
@@ -225,47 +231,34 @@ async function runWorkspaceSearch({
       // without per-entry realpathSync calls.
       if (dirent.isSymbolicLink()) continue;
 
-      if (dirent.isDirectory() && WORKSPACE_SEARCH_IGNORED_DIRS.has(dirent.name)) continue;
-      if (dirent.isFile() && WORKSPACE_SEARCH_IGNORED_FILES.has(dirent.name)) continue;
-
-      const fullPath = path.join(directoryPath, dirent.name);
-      const relativePath = path.relative(workspaceRoot, fullPath).replace(/\\/g, "/");
-
-      if (respectGitignore && isIgnoredByRules(relativePath, dirent.isDirectory(), rules)) {
+      const isDirectory = dirent.isDirectory();
+      if (isDirectory) {
+        if (WORKSPACE_SEARCH_IGNORED_DIRS.has(dirent.name)) continue;
+      } else if (!dirent.isFile() || searchKind === "folder" || WORKSPACE_SEARCH_IGNORED_FILES.has(dirent.name)) {
         continue;
       }
 
-      if (dirent.isDirectory()) {
-        if (searchKind === "folder" || searchKind === "all") {
-          const match = scoreWorkspaceSearchMatch(relativePath, query);
-          if (match) {
-            results.push({
-              path: relativePath,
-              name: dirent.name,
-              score: match.score,
-              matched_indices: match.matched_indices,
-              kind: "folder",
-            });
-          }
+      // Only directories need an absolute path for recursion. The display path
+      // keeps the original slash normalization, even for literal POSIX backslashes.
+      const relativePath = prefix + dirent.name.replace(/\\/g, "/");
+      if (respectGitignore && isIgnoredByRules(relativePath, isDirectory, rules)) continue;
+
+      if (!isDirectory || searchKind === "folder" || searchKind === "all") {
+        const score = scorePath(relativePath, tokens);
+        if (score !== null) {
+          retainHit(results, boundedMax, {
+            path: relativePath, name: dirent.name, score, kind: isDirectory ? "folder" : "file",
+          });
         }
-        await visitDirectory(fullPath, depth + 1, rules);
-        if (truncated || cancelled) break;
-        continue;
       }
-      if (!dirent.isFile() || searchKind === "folder") continue;
-      const match = scoreWorkspaceSearchMatch(relativePath, query);
-      if (!match) continue;
-      results.push({
-        path: relativePath,
-        name: dirent.name,
-        score: match.score,
-        matched_indices: match.matched_indices,
-        kind: "file",
-      });
+      if (isDirectory) {
+        await visitDirectory(path.join(directoryPath, dirent.name), relativePath, depth + 1, rules);
+        if (truncated || cancelled) break;
+      }
     }
   }
 
-  await visitDirectory(workspaceRoot, 0, []);
+  await visitDirectory(workspaceRoot, "", 0, []);
   if (cancelled) {
     return {
       query: String(query || ""),
@@ -275,10 +268,9 @@ async function runWorkspaceSearch({
       visited_entries: visitedEntries,
     };
   }
-  results.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
   return {
     query: String(query || ""),
-    results: results.slice(0, boundedMax),
+    results: results.map(({ path, name, kind }) => ({ path, name, ...highlightedMatch(path, tokens), kind })),
     truncated,
     cancelled: false,
     visited_entries: visitedEntries,
