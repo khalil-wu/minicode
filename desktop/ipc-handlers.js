@@ -1824,7 +1824,18 @@ function registerIpcHandlers() {
   }));
   ipcMain.handle("minicode:embeddedBrowser:getBrowsingDataSummary", withMainSender("minicode:embeddedBrowser:getBrowsingDataSummary", (_event, timeRange) => ctx.embeddedBrowserManager.getBrowsingDataSummary(timeRange)));
   ipcMain.handle("minicode:embeddedBrowser:clearBrowsingData", withMainSender("minicode:embeddedBrowser:clearBrowsingData", (_event, request) => ctx.embeddedBrowserManager.clearBrowsingData(request)));
-  ipcMain.handle("minicode:embeddedBrowser:capture", withMainSender("minicode:embeddedBrowser:capture", (event, payload) => ctx.embeddedBrowserManager.capture(browserPayload(event, payload))));
+  ipcMain.handle("minicode:embeddedBrowser:capture", withMainSender("minicode:embeddedBrowser:capture", async (event, payload) => {
+    try {
+      return await ctx.embeddedBrowserManager.capture(browserPayload(event, payload));
+    } catch (error) {
+      // An already dismissed menu no longer needs a frame. Use the renderer's
+      // empty image result, without suppressing capture or authorization errors.
+      if (payload?.purpose === "occlusion" && error?.code === "ERR_BROWSER_OCCLUSION_SUPERSEDED") {
+        return { data: "", mimeType: "image/png", width: 0, height: 0, url: "" };
+      }
+      throw error;
+    }
+  }));
   ipcMain.handle("minicode:openPreferredPath", withMainSender("minicode:openPreferredPath", async (_event, target, line, options = {}) => {
     const resolved = assertReadablePath(target, "File open target");
     const workspaceRoot = options.workspaceRoot ? assertReadablePath(options.workspaceRoot, "File open workspace") : undefined;

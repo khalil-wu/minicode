@@ -188,6 +188,20 @@ test("manual browser authority is supplied by the authenticated main IPC rather 
     assert.equal(call.payload.window_instance_id, "actual-window");
     assert.equal(call.payload.manualNavigation, false);
   }
+
+  const capture = handlers.get("minicode:embeddedBrowser:capture");
+  const target = { id: "page", conversation_id: "actual-owner", purpose: "occlusion", expectedUrl: "https://example.org/" };
+  const cancellation = Object.assign(new Error("A menu closed."), { code: "ERR_BROWSER_OCCLUSION_SUPERSEDED" });
+  embeddedBrowserManager.capture = async payload => {
+    assert.equal(payload.window_instance_id, "actual-window");
+    throw cancellation;
+  };
+  assert.throws(() => capture({ ...event, senderFrame: {} }, target), { code: "ERR_UNTRUSTED_IPC_SENDER" });
+  assert.deepEqual(structuredClone(await capture(event, target)), { data: "", mimeType: "image/png", width: 0, height: 0, url: "" });
+  await assert.rejects(capture(event, { ...target, purpose: "annotation" }), e => e === cancellation);
+  const denied = new Error("Unrelated failure.");
+  embeddedBrowserManager.capture = async () => { throw denied; };
+  await assert.rejects(capture(event, target), e => e === denied);
 });
 
 test("IPC capability manifest permits declared channels and rejects unknown channels", () => {
