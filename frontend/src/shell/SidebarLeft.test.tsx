@@ -27,6 +27,7 @@ vi.hoisted(() => {
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { SidebarLeft } from "./SidebarLeft";
+import { closeCodeReview, getCodeReviewRoute } from "../lib/code-review-navigation";
 import { HeaderBar } from "./HeaderBar";
 import { LanguageProvider } from "../i18n";
 import { useAppStore, waitEditorDraftRecovery } from "../stores";
@@ -73,9 +74,10 @@ vi.mock("../protocol/ws-outbox", () => ({
   sendConversationDeleteCommand: vi.fn(() => Promise.resolve(true)),
 }));
 
+const sidebarRuntime = vi.hoisted(() => vi.fn<() => { remoteHost: { kind: "wsl" } } | null>(() => null));
 vi.mock("../desktop/runtime", () => ({
   desktop: () => null,
-  runtime: () => null,
+  runtime: sidebarRuntime,
   isDesktop: () => false,
   revealPath: vi.fn(),
 }));
@@ -1265,6 +1267,42 @@ describe("SidebarLeft session status", () => {
     expect(within(nav).getByRole("button", { name: "插件", exact: true })).toBeTruthy();
     expect(within(nav).getByRole("button", { name: "定时任务", exact: true })).toBeTruthy();
     expect(within(nav).getByRole("button", { name: "项目", exact: true })).toBeTruthy();
+  });
+
+  it.each([
+    ["zh-CN", "代码审查"], ["en-US", "Code Review"],
+  ] as const)("opens and leaves the registered work-mode review route with %s", (locale, label) => {
+    useAppStore.setState({ appMode: "cowork", conversationId: null, isConnected: false });
+    const navigate = vi.fn();
+    render(<LanguageProvider locale={locale}><SidebarLeft embedded onNavigate={navigate} /></LanguageProvider>);
+    const action = () => screen.queryByRole("button", { name: label, exact: true });
+    expect(action()).toBeNull();
+    act(() => useAppStore.setState({ isConnected: true }));
+    expect(action()?.querySelector("svg")?.dataset.sourceIcon).toBe("pull-request-open-light-16");
+    try {
+      fireEvent.click(action()!);
+      expect(navigate).toHaveBeenCalledOnce();
+      expect(getCodeReviewRoute()).toMatchObject({ open: true, view: "workspace", prRef: null });
+      expect(action()?.getAttribute("aria-current")).toBe("page");
+      expect(sendClientCommand).not.toHaveBeenCalledWith(expect.objectContaining({ type: "conversation.create" }));
+    } finally {
+      act(closeCodeReview);
+    }
+    expect(action()?.hasAttribute("aria-current")).toBe(false);
+    act(() => useAppStore.setState({ appMode: "code" }));
+    expect(action()).toBeNull();
+  });
+
+  it("keeps review out of the WSL sidebar even when the workspace is connected", () => {
+    useAppStore.setState({ appMode: "cowork", isConnected: true });
+    sidebarRuntime.mockReturnValue({ remoteHost: { kind: "wsl" } });
+    try {
+      render(<SidebarLeft />);
+      expect(screen.queryByRole("button", { name: "代码审查", exact: true })).toBeNull();
+      expect(screen.getByRole("button", { name: "新聊天", exact: true })).toBeTruthy();
+    } finally {
+      sidebarRuntime.mockReset();
+    }
   });
 
   it("uses the navigation artwork and keeps the calendar outline when Scheduled becomes current", () => {

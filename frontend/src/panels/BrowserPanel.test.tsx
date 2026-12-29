@@ -6,6 +6,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRef } from "react";
 import { useAppStore } from "../stores";
+import { closeCodeReview, openCodeReview } from "../lib/code-review-navigation";
 import { handlePreviewEvent } from "../chat/preview-events";
 import type { ServerEvent } from "../protocol/events";
 import { embeddedBrowserSettings } from "../../tests/support/browser-settings";
@@ -973,6 +974,26 @@ describe("BrowserPanel", () => {
     expect(document.querySelector(".mc-browser-occluded-snapshot")).toBeNull();
     expect(runtimeMocks.capture).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ conversationId: "conv-browser", expectedUrl: "https://example.com/" }));
     expect(runtimeMocks.navigate).toHaveBeenCalledTimes(1);
+  });
+
+  it("yields to full-page code review without a screenshot or losing the live page", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(700, 150, 300, 600));
+    runtimeMocks.list.mockResolvedValueOnce([page("review-page", "Review page", "https://example.com/review", true)]);
+    render(<BrowserPanel />);
+    const live = expect.objectContaining({ id: "review-page", width: 300, height: 600 });
+    await waitFor(() => expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(live));
+    try {
+      act(() => openCodeReview());
+      await waitFor(() => expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(expect.objectContaining({
+        id: "review-page", width: 0, height: 0,
+      })));
+      expect(runtimeMocks.capture).not.toHaveBeenCalled();
+      expect(runtimeMocks.close).not.toHaveBeenCalled();
+    } finally {
+      act(() => closeCodeReview());
+    }
+    await waitFor(() => expect(runtimeMocks.setBounds).toHaveBeenLastCalledWith(live));
+    expect(screen.getByRole("tab", { name: "Review page" }).getAttribute("aria-selected")).toBe("true");
   });
 
   it("hides a collapsed native surface with retained geometry and restores its page, device viewport and drafts", async () => {

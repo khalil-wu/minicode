@@ -34,6 +34,7 @@ import type { KeyboardEvent } from "react";
 import { ContextMenu } from "../components/ContextMenu";
 import { BrowserPermissionPrompt, type PendingSitePermissionPrompt, type PermissionDecision } from "./BrowserPermissionPrompt";
 import { usePanelVisible } from "../shell/panel-visibility";
+import { useCodeReviewRoute } from "../lib/code-review-navigation";
 import { useSidebarModeMenu as useBrowserOptionsTrigger } from "../shell/SidebarModeMenu";
 import {
   browserHistorySearch,
@@ -559,7 +560,10 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   const pendingConversationSwitchId = useAppStore((state) => state.pendingConversationSwitchId);
   const shortcutBindings = useAppStore((state) => state.shortcutBindings);
   const rightStackTab = useAppStore((state) => state.rightStackTab);
-  const browserVisible = usePanelVisible();
+  // Full-window code review covers the entire native guest, including while
+  // its route is loading. Reuse the panel's hidden lifecycle without a PNG.
+  const { open: reviewOpen } = useCodeReviewRoute();
+  const browserVisible = usePanelVisible() && !reviewOpen;
   const hasLibrary = typeof desktop()?.browser?.bookmarkLibrary === "function";
   const { library: bookmarkLibrary } = useBrowserBookmarkLibrary(browserVisible && hasLibrary);
   const bookmarks = hasLibrary ? bookmarkLibrary?.bookmarks ?? [] : legacyBookmarks;

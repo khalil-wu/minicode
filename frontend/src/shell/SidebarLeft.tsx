@@ -4,7 +4,8 @@ import type { MouseEvent, ReactNode, Ref } from "react";
 import { FloatingSidebarContext, useFloatingSidebar, useFloatingSidebarMotion } from "./floating-sidebar";
 import { AppearanceDisclosureDown } from "../lib/appearance-disclosure-source-icons";
 import { ActivityFilter, ActivityFilterBadge, Plugin } from "../lib/codex-source-icons";
-import { Check, Layers, Pin, Search, Settings, X } from "../lib/icons";
+import { Check, GitPullRequest, Layers, Pin, Search, Settings, X } from "../lib/icons";
+import { openCodeReview, useCodeReviewRoute } from "../lib/code-review-navigation";
 import { CustomizePluginsIcon, CustomizeSkillsIcon } from "../lib/customize-source-icons";
 import { useAppStore } from "../stores";
 import { readLS, writeLS } from "../stores/shared-helpers";
@@ -25,7 +26,7 @@ import { selectedWorkspaceProject } from "../lib/project-registry";
 import { visitNavigationRoot } from "../lib/page-navigation";
 import { openSettings, publishSettingsDeepLink } from "../lib/settings-navigation";
 import { useStandaloneRouteStore } from "../lib/standalone-routes";
-import { desktop, type DesktopPetState } from "../desktop/runtime";
+import { desktop, runtime, type DesktopPetState } from "../desktop/runtime";
 import { pushToast } from "../overlays/ToastContainer";
 import { SettingsSourceIcon } from "../overlays/SettingsSourceIcon";
 import { SidebarMarqueeText } from "./SidebarMarqueeText";
@@ -96,6 +97,11 @@ export const SidebarLeft = ({
   const pinnedMcpApps = useAppStore((state) => state.workbenchPreferences.pinnedMcpApps);
   const setWorkbenchPreferences = useAppStore((state) => state.setWorkbenchPreferences);
   const activeStandaloneRoute = useStandaloneRouteStore((state) => state.activeRoute);
+  const { open: reviewOpen } = useCodeReviewRoute();
+  const connected = useAppStore(state => state.isConnected);
+  // 49173 946952 → uOpX.T. MiniCode serves review through the connected
+  // workspace's GitHub/GitLab APIs, independently of the chat provider.
+  const reviewAvailable = appMode === "cowork" && connected && runtime()?.remoteHost?.kind !== "wsl";
   // 49173 tj → JFmp.n: the work home belongs to an explicitly selected
   // project, while an unregistered directory can still use ordinary New chat.
   const recentWorkspaces = useAppStore((state) => state.recentWorkspaces);
@@ -103,7 +109,7 @@ export const SidebarLeft = ({
     ? selectedWorkspaceProject(recentWorkspaces, workingDirectory, workingDirectory)
     : undefined, [appMode, recentWorkspaces, workingDirectory]);
   const newChatActive = useAppStore((state) =>
-    !activeProject && !state.conversationId && !state.pendingConversationSwitchId
+    !reviewOpen && !activeProject && !state.conversationId && !state.pendingConversationSwitchId
     && !state.skillsMarketplaceOpen && !state.projectsOpen && !automationsOpen
     && (!state.activeConversationDraftId || state.conversationDrafts[state.activeConversationDraftId]?.sidebarSectionId == null),
   );
@@ -150,7 +156,7 @@ export const SidebarLeft = ({
   const modeTrigger = useRef<HTMLButtonElement>(null);
   const settingsOpen = useAppStore(state => state.settingsOpen || state.modelsOpen);
   const reducedMotion = useAppStore(state => state.reducedMotion);
-  const allowFloating = !embedded && !settingsOpen && appMode !== "code";
+  const allowFloating = !embedded && !settingsOpen && !reviewOpen && appMode !== "code";
   const { sidebarRef, isOpen: pinned, contentTotalWidth, resizeHandleProps } = useLeftSidebarResize({ embedded, floating: allowFloating });
   const hover = useFloatingSidebar(allowFloating && !pinned, contentTotalWidth, resizeHandleProps.isResizing);
   const floating = useFloatingSidebarMotion(sidebarRef, hover.open, allowFloating && !pinned, reducedMotion);
@@ -264,6 +270,13 @@ export const SidebarLeft = ({
         <div className="mc-sidebar-primary-actions">
           <SidebarAction excludeFromNavigation active={newChatActive} icon={<SidebarNewChatIcon />} label={tr("新聊天")} onClick={startSession} />
         </div>
+        {reviewAvailable && <SidebarAction
+          icon={<GitPullRequest size={16} />}
+          label={formatMessage({ id: "sidebarElectron.codeReviewRouteNavLink" })}
+          active={reviewOpen}
+          fadeLabel
+          onClick={() => navigate(openCodeReview)}
+        />}
         <SidebarAction
           icon={<SidebarScheduledIcon />}
           label={scheduledLabel}
