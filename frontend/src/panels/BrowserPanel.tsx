@@ -2870,7 +2870,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
           <BrowserDownloadsControl onPopoverChange={schedulePopoverBounds} fallbackFocus={moreMenuButtonRef} />
           <BrowserCuaPipControl conversationId={conversationId} onPopoverChange={schedulePopoverBounds}
             controlling={!!agentControlByTab[activeTab.id] || agentCursorVisible} />
-          <Tip content={moreMenu ? null : t("浏览器选项")} side="bottom">
+          <Tip content={moreMenu ? null : t("浏览器选项")}>
             <button {...moreTrigger} ref={moreMenuButtonRef} type="button" className="mc-browser-options-button"
               aria-label={t("浏览器选项")} data-browser-sidebar-skip-address-commit="true"
               onClick={event => { event.stopPropagation(); moreTrigger.onClick?.(event); }}>

@@ -670,7 +670,88 @@ test("browser options preserve focus, menu geometry and the live guest across de
   const fixture = await browserFixture(app, page);
   try {
     const guest = await fixture.start();
+    const inspectTrigger = async (owner: Page, name: string) => {
+      const nativeWindow = await app.browserWindow(owner);
+      try {
+        await nativeWindow.evaluate(win => win.setContentSize(1246, 911));
+      } finally {
+        await nativeWindow.dispose();
+      }
+      const trigger = button(owner, "浏览器选项");
+      const menu = owner.getByRole("menu", { name: "浏览器选项", exact: true });
+      const samples: Record<string, unknown>[] = [];
+      for (const theme of ["light", "dark"]) {
+        await owner.evaluate(mode => (window as any).__zustandStore.getState().setThemeMode(mode), theme);
+        await expect(owner.locator("html")).toHaveAttribute("data-theme", theme);
+        const sample = async (state: string) => {
+          await settle(owner);
+          const value = await trigger.evaluate(node => {
+            const style = getComputedStyle(node);
+            const icon = node.querySelector("svg")!;
+            const { x, y, width, height } = node.getBoundingClientRect();
+            return {
+              x, y, width, height, dpr: devicePixelRatio, viewport: [innerWidth, innerHeight],
+              radius: style.borderRadius, color: style.color, border: style.borderWidth, background: style.backgroundImage,
+              shadow: style.boxShadow, backdrop: style.backdropFilter, overlay: getComputedStyle(node, "::after").backgroundColor,
+              icon: icon.getAttribute("data-source-icon"), iconWidth: icon.getBoundingClientRect().width,
+              focused: node.matches(":focus-visible"), expanded: node.ariaExpanded,
+            };
+          });
+          samples.push({ theme, state, ...value });
+          const file = name === "window" ? "browser-button-" : "sidebar-button-";
+          await owner.screenshot({ path: info.outputPath(file + theme + "-" + state + ".png"),
+            clip: { x: Math.round(value.x) - 16, y: Math.floor(value.y) - 11, width: 56, height: 53 }, animations: "disabled" });
+          if (state === "hover" || state === "focus") {
+            await owner.screenshot({ path: info.outputPath(file + "hint-" + theme + "-" + state + ".png"),
+              clip: { x: Math.max(0, value.viewport[0] - 126), y: 0, width: 126, height: 90 }, animations: "disabled" });
+          }
+          return value;
+        };
+        await owner.mouse.move(10, 15);
+        await trigger.evaluate(node => (node as HTMLElement).blur());
+        const idle = await sample("idle");
+        await trigger.hover();
+        const hint = owner.getByRole("tooltip", { name: "浏览器选项", exact: true });
+        await expect(hint).toBeVisible();
+        const hintBox = (await hint.boundingBox())!;
+        const snappedTop = Math.round((idle.y - hintBox.height - 2) * idle.dpr) / idle.dpr;
+        expect(hintBox.y).toBeCloseTo(snappedTop, 1);
+        const hover = await sample("hover");
+        await owner.mouse.down();
+        await expect(menu).toBeVisible();
+        await expect(hint).toHaveCount(0);
+        const pressed = await sample("press");
+        await owner.mouse.up();
+        await owner.mouse.move(10, 15);
+        await owner.keyboard.press("Escape");
+        await expect(menu).toBeHidden();
+        await trigger.focus();
+        await expect(hint).toBeVisible();
+        const focus = await sample("focus");
+        await trigger.press("ArrowDown");
+        await expect(menu.getByRole("menuitem", { name: "在页面中查找" })).toBeFocused();
+        await expect(hint).toHaveCount(0);
+        const open = await sample("open");
+        await owner.keyboard.press("Escape");
+        await expect(trigger).toBeFocused();
+        expect(idle).toMatchObject({ width: 32, height: 32, icon: "ellipsis-horizontal-light-16", iconWidth: 16, expanded: "false" });
+        expect(idle).toMatchObject({ border: "0px", radius: "9999px", backdrop: "blur(24px)" });
+        expect(idle.color).toBe(theme === "light" ? "rgb(26, 28, 31)" : "rgb(223, 223, 223)");
+        expect(idle.background).toMatch(/^linear-gradient/);
+        expect(idle.shadow).toContain(theme === "light" ? "4px 16px" : "8px 16px -4px");
+        expect(hover.overlay).not.toBe(idle.overlay);
+        expect(pressed.overlay).not.toBe(hover.overlay);
+        expect(open.overlay).toBe(hover.overlay);
+        expect(focus.shadow).toContain(theme === "light" ? "rgb(1, 105, 204)" : "rgb(2, 133, 255)");
+        expect(pressed.expanded).toBe("true");
+        expect(focus.focused).toBe(true);
+        expect(open.expanded).toBe("true");
+      }
+      await owner.evaluate(() => (window as any).__zustandStore.getState().setThemeMode("system"));
+      return samples;
+    };
     const observeMenu = async (owner: Page, name: string) => {
+      const samples = await inspectTrigger(owner, name);
       const trigger = button(owner, "浏览器选项");
       const menu = owner.getByRole("menu", { name: "浏览器选项", exact: true });
       await trigger.press("ArrowDown");
@@ -735,7 +816,7 @@ test("browser options preserve focus, menu geometry and the live guest across de
       await expect(menu).toBeVisible();
       await trigger.click();
       await expect(menu).toBeHidden();
-      return { box, anchor, metrics };
+      return { box, anchor, metrics, samples };
     };
     const sidebar = await observeMenu(page, "sidebar");
     const [detached, transfer] = await Promise.all([
