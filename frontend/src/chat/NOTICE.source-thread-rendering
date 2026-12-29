@@ -52,3 +52,16 @@ TanStack range extractor and defers the scroll write past React's commit.
 MiniCode batches same-turn IndexedDB reads of local prompt formats before
 measuring the mounted prompts. This is a local storage optimization, with
 the existing host and message keys, saved format and pending state unchanged.
+
+User prompts and queued inputs, Codex Desktop 26.1218.102019 (49173)
+
+Reference in webview.asar, webview/assets/async/. No separate license or
+copyright declaration appears in these factories.
+
+509236.6d399853fc.js near 10155867 derives latestLoadedUserTurnId once.
+234070.ccf08e7c41.js near 79342, 81151 and 83844 passes that identity to
+the rows and compares the current turn. 509236.6d399853fc.js near 2660231
+subscribes separately to queuedMessages. MiniCode shares its existing
+immutable user rows across navigation, inline editing and the queue. Its
+local message IDs, queue states and per-snapshot thinking checks remain
+the authority for edits.

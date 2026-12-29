@@ -10,6 +10,7 @@ import { getChatSendBlockReason, sendChatMessage } from "./send-chat-message";
 import { replaceAuthoredUserMessage, userMessageAttachmentsForTransport } from "./user-message-input";
 import type { LocalUserMessageFormat } from "./local-user-message-formats";
 import { isPlanImplementationMessage } from "./PlanImplementationPrompt";
+import { userMessageRows } from "./user-message-rows";
 
 const pendingUserMessageEdits = new Map<string, Promise<boolean>>();
 const pendingEditListeners = new Set<() => void>();
@@ -44,19 +45,28 @@ export function resetPendingUserMessageEditsForTests(): void {
   notifyPendingEdits();
 }
 
+// Thinking can start without changing the prompt rows. Only share the turn
+// status for this exact immutable message snapshot and requested turn.
+const editTurnStatus = new WeakMap<ChatMessage[], { turnId: string; streaming: boolean }>();
+
 export function editableUserMessage(
   state: ReturnType<typeof useAppStore.getState>, conversationId: string, messageId: string, turnId?: string,
 ): ChatMessage | undefined {
   if (!conversationId || !turnId || !state.composerDraftsReady) return;
+  const streaming = conversationId === state.conversationId ? state.isStreaming
+    : state.sideChats[conversationId]?.isStreaming ?? state.conversationStreaming[conversationId];
+  if (streaming) return;
   const messages = state.getVisibleMessages(conversationId);
-  const latest = messages.filter(message => message.role === "user" && !message.queueState && !message.asyncRequestId).at(-1);
+  const latest = userMessageRows(messages).prompts.at(-1);
   if (!latest || latest.id !== messageId || latest.deliveryStatus === "sending"
     || latest.messageSource?.kind === "codex_delegation" || latest.messageSource?.kind === "scheduled_task"
     || isPlanImplementationMessage(latest.content)) return;
-  const streaming = conversationId === state.conversationId ? state.isStreaming
-    : state.sideChats[conversationId]?.isStreaming ?? state.conversationStreaming[conversationId];
-  if (streaming || messages.some(message => message.turnId === turnId && (message.isStreaming || message.isThinkingStreaming))) return;
-  return latest;
+  let status = editTurnStatus.get(messages);
+  if (status?.turnId !== turnId) {
+    status = { turnId, streaming: messages.some(message => message.turnId === turnId && (message.isStreaming || message.isThinkingStreaming)) };
+    editTurnStatus.set(messages, status);
+  }
+  return status.streaming ? undefined : latest;
 }
 
 const isInlineContextRef = (reference: MessageContextRef): reference is InlineComposerReference =>
