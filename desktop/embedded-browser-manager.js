@@ -2403,6 +2403,7 @@ function getAnnotationPolicy(_event, _payload) {
 function handleAnnotationEvent(event, payload) {
   const entry = entriesByWebContentsId.get(event.sender.id);
   if (!entry || views.get(entry.key) !== entry || !payload || typeof payload !== "object") return false;
+  if (payload.type === "annotation-marker-clicked") return openCommentFromMarker(entry, event, payload);
   emit(entry, "annotation-runtime", { annotationEvent: payload });
   return true;
 }
@@ -3526,22 +3527,27 @@ async function waitForSelector(entry, selector, timeoutMs, control = {}) {
 }
 
 function pickerElementSelector(element) {
-  if (element.id) return '#' + CSS.escape(element.id);
-  const parts = [];
-  let current = element;
-  while (current && current.nodeType === 1 && parts.length < 7) {
-    let part = current.tagName.toLowerCase();
-    const classes = Array.from(current.classList || []).filter(Boolean).slice(0, 2);
-    if (classes.length) part += '.' + classes.map((value) => CSS.escape(value)).join('.');
-    const parent = current.parentElement;
-    if (parent) {
-      const siblings = Array.from(parent.children).filter((item) => item.tagName === current.tagName);
-      if (siblings.length > 1) part += ':nth-of-type(' + (siblings.indexOf(current) + 1) + ')';
+  const selectorWithinRoot = element => {
+    if (element.id) return '#' + CSS.escape(element.id);
+    const parts = [];
+    let current = element;
+    while (current && current.nodeType === 1 && parts.length < 7) {
+      let part = current.tagName.toLowerCase();
+      const classes = Array.from(current.classList || []).filter(Boolean).slice(0, 2);
+      if (classes.length) part += '.' + classes.map((value) => CSS.escape(value)).join('.');
+      const parent = current.parentElement;
+      if (parent) {
+        const siblings = Array.from(parent.children).filter((item) => item.tagName === current.tagName);
+        if (siblings.length > 1) part += ':nth-of-type(' + (siblings.indexOf(current) + 1) + ')';
+      }
+      parts.unshift(part);
+      current = parent;
     }
-    parts.unshift(part);
-    current = parent;
-  }
-  return parts.join(' > ');
+    return parts.join(' > ');
+  };
+  const path = [];
+  for (let node = element; node; node = node.getRootNode?.()?.host) path.unshift(selectorWithinRoot(node));
+  return path.join(" >>> ");
 }
 
 // Codex 49173 browser-page-preload.js. Pointer movement starts a drag at
@@ -3582,9 +3588,17 @@ function pickAnnotation(requestId, expectedUrl, selectorFor) {
     const stop = event => { event.preventDefault(); event.stopImmediatePropagation(); };
     const elementAt = event => {
       layer.style.pointerEvents = "none";
-      const target = document.elementFromPoint(event.clientX, event.clientY);
-      layer.style.pointerEvents = "auto";
-      return target;
+      try {
+        let target = document.elementFromPoint(event.clientX, event.clientY);
+        while (target?.shadowRoot) {
+          const child = target.shadowRoot.elementFromPoint(event.clientX, event.clientY);
+          if (!child || child === target || child.getRootNode() !== target.shadowRoot) break;
+          target = child;
+        }
+        return target;
+      } finally {
+        layer.style.pointerEvents = "auto";
+      }
     };
     const rectangle = e => ({
       x: Math.min(start.x, e.clientX),
@@ -3641,7 +3655,8 @@ function pickAnnotation(requestId, expectedUrl, selectorFor) {
       const rect = rectangle(e);
       const viewport = { width: innerWidth, height: innerHeight, devicePixelRatio };
       if (Math.hypot(rect.width, rect.height) >= 4 && rect.width && rect.height) {
-        finish({ selector: "", rect, text: "", viewport, viewportPoint: { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 } });
+        finish({ selector: "", rect, text: "", viewport, pageScroll: { x: scrollX, y: scrollY },
+          viewportPoint: { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 } });
         return;
       }
       const element = elementAt(e);
@@ -4893,6 +4908,10 @@ function attachViewEvents(entry) {
       entry.webMcpState = createWebMcpPageState();
       entry.navigationGeneration++;
       entry.documentVersion++;
+      if (entry.commentMarkerContext) {
+        entry.commentMarkerContext = null;
+        syncGuestCommentMarkers(entry);
+      }
       entry.fileChoosers.clear();
       entry.pageLoaded = false;
       entry.loadError = null;
@@ -5121,6 +5140,7 @@ function attachViewEvents(entry) {
     entry.crashed = null;
     // W10DW3-08: Clear document-scoped saved comments & overlay sessions on main-frame
     // cross-document navigation so site A annotations can never leak onto site B.
+    entry.commentMarkerContext = null;
     if (entry.commentOverlaySessions instanceof Map) entry.commentOverlaySessions.clear();
     if (entry.savedComments instanceof Map && entry.savedComments.size > 0) {
       entry.savedComments.clear();
@@ -6957,11 +6977,17 @@ async function dispatchControlCommand(payload = {}, control = {}) {
     };
     entry.annotationPicker = picker;
     try {
+      // The closed shadow host is in Chromium's top layer. Do not let a
+      // marker consume a second selection that starts on the original point.
+      if (entry.commentMarkerContext) syncGuestCommentMarkers(entry);
       webContents.focus();
       const value = await evaluate(`(${pickAnnotation})(${scriptValue(id)}, ${scriptValue(page.url)}, ${pickerElementSelector})`);
       return { ok: true, action, value: entry.annotationPicker === picker && active() && browserSettings.browserEnabled ? value : null };
     } finally {
       if (entry.annotationPicker === picker) entry.annotationPicker = null;
+      if (!entry.annotationPicker && entry.commentMarkerContext && entry.view?.webContents === webContents) {
+        syncGuestCommentMarkers(entry);
+      }
     }
   }
   if (action === "pick_element" || action === "pick_region") {
@@ -7519,6 +7545,8 @@ function normalizeAnchorItem(anchor, fallbackIndex = 0) {
     text,
     rect,
     ...(typeof anchor.tagName === "string" ? { tagName: anchor.tagName.slice(0, 64) } : {}),
+    ...(Number.isFinite(anchor.pageScroll?.x) && Number.isFinite(anchor.pageScroll?.y)
+      ? { pageScroll: { x: anchor.pageScroll.x, y: anchor.pageScroll.y } } : {}),
     ...(Number.isFinite(anchor.viewportPoint?.x) && Number.isFinite(anchor.viewportPoint?.y)
       ? { viewportPoint: { x: anchor.viewportPoint.x, y: anchor.viewportPoint.y } } : {}),
     ...(Number.isFinite(anchor.viewportSize?.width) && Number.isFinite(anchor.viewportSize?.height)
@@ -7532,6 +7560,7 @@ function serializeCommentSession(sessionRecord) {
   if (!sessionRecord) return null;
   return {
     sessionId: sessionRecord.sessionId,
+    ...(sessionRecord.editCommentId ? { editCommentId: sessionRecord.editCommentId, focusAnchorId: sessionRecord.focusAnchorId } : {}),
     url: sessionRecord.url,
     text: sessionRecord.text,
     primaryAnchor: sessionRecord.primaryAnchor,
@@ -7545,21 +7574,79 @@ function serializeCommentSession(sessionRecord) {
   };
 }
 
+function activeMarkerContext(entry) {
+  const context = entry.commentMarkerContext;
+  if (!context || context.ownershipVersion !== entry.ownershipVersion
+    || context.navigationGeneration !== entry.navigationGeneration || context.documentVersion !== entry.documentVersion
+    || entry.pendingTeardown || entry.deepLinkHandoff || entry.annotationPicker || context.url !== entry.view.webContents.getURL()) return null;
+  return context;
+}
+
+// 49173 browser-page-preload.js 5038: each selected target has a marker,
+// but a saved comment has one number, irrespective of the number of targets.
+// The page receives only geometry and labels. Text and previews stay in the host.
 function syncGuestCommentMarkers(entry) {
   const contents = entry?.view?.webContents;
   if (!contents || contents.isDestroyed?.()) return;
-  const markers = Array.from(entry.savedComments.values()).map((item, idx) => ({
-    id: item.id,
-    index: idx + 1,
-    selector: item.primaryAnchor?.selector || "",
-    rect: item.primaryAnchor?.rect || null,
-    text: item.text,
-  }));
+  const context = activeMarkerContext(entry);
+  const markers = [];
+  if (context) {
+    const active = Array.from(entry.commentOverlaySessions.values()).find(item => item.url === context.url);
+    let number = 0;
+    const add = (item, id, draft) => {
+      if (item.url !== context.url) return;
+      const index = draft ? null : ++number;
+      const label = draft ? context.draftLabel : context.label.replace("{commentNumber}", String(index));
+      for (const anchor of [item.primaryAnchor, ...item.additionalAnchors]) {
+        if (!anchor?.selector && !anchor?.rect) continue;
+        markers.push({
+          id, index, label, draft, selected: active?.editCommentId === id,
+          anchorId: anchor.id, selector: anchor.selector, rect: anchor.rect,
+          viewportPoint: anchor.viewportPoint, viewportSize: anchor.viewportSize, pageScroll: anchor.pageScroll,
+        });
+      }
+    };
+    for (const item of entry.savedComments.values()) add(item, item.id, false);
+    if (active && !active.editCommentId) add(active, active.sessionId, true);
+  }
   contents.send("minicode:browserAnnotation:command", {
-    type: "set-state",
-    markersVisible: markers.length > 0,
-    markers,
+    type: "set-state", markersVisible: markers.length > 0, markers, markerContext: context?.token,
   });
+}
+
+function openCommentFromMarker(entry, event, payload) {
+  const contents = entry.view?.webContents;
+  if (!contents || contents.isDestroyed?.() || contents !== event.sender || !contents.mainFrame
+    || event.senderFrame !== contents.mainFrame || !entry.presented || entry.awaitingHandoff || entry.pendingCommentSubmission
+    || !entry.window || getWindowByInstanceId(entry.windowInstanceId) !== entry.window
+    || entry.window.isDestroyed() || entry.window.webContents.isDestroyed?.()
+    || activeViewIds.get(entry.windowInstanceId) !== entry.id) return false;
+  const context = activeMarkerContext(entry);
+  if (!context || payload.documentUrl !== context.url || payload.markerContext !== context.token) return false;
+  const comment = entry.savedComments.get(payload.id);
+  const active = Array.from(entry.commentOverlaySessions.values()).find(item => item.url === context.url);
+  const source = comment ?? (active?.sessionId === payload.id ? active : null);
+  if (!source || source.url !== context.url || ![source.primaryAnchor, ...source.additionalAnchors]
+    .some(item => item.id === payload.anchorId && (item.selector || item.rect))) return false;
+
+  // A click while a draft exists only refocuses it. Start an editor for a
+  // saved comment from the host copy, retaining the original until Save.
+  const record = active ?? {
+    sessionId: comment.id, editCommentId: comment.id, focusAnchorId: payload.anchorId,
+    url: comment.url, text: comment.text, primaryAnchor: comment.primaryAnchor,
+    additionalAnchors: [...comment.additionalAnchors],
+    previewDataUrl: comment.previewDataUrl, previewWidth: comment.previewWidth, previewHeight: comment.previewHeight,
+    createdAt: comment.createdAt, updatedAt: comment.updatedAt,
+  };
+  if (!active) {
+    entry.commentOverlaySessions.set(record.sessionId, record);
+    syncGuestCommentMarkers(entry);
+  }
+  emit(entry, "comment-overlay-opened", {
+    fromMarker: true, markerRequestId: context.requestId,
+    commentOverlay: serializeCommentSession(record),
+  });
+  return true;
 }
 
 async function captureOverlayPreview(entry, rect, viewport) {
@@ -7615,10 +7702,29 @@ async function commentOverlay(payload = {}, sendToSource) {
   const stale = () => contents.isDestroyed?.() || views.get(key) !== entry || entry.view?.webContents !== contents
     || entry.ownershipVersion !== ownershipVersion || entry.navigationGeneration !== navigationGeneration
     || entry.documentVersion !== documentVersion || entry.deepLinkHandoff || entry.pendingTeardown
+    || (payload.navigationGeneration !== undefined && payload.navigationGeneration !== entry.navigationGeneration)
     || (payload.expectedUrl !== undefined && payload.expectedUrl !== contents.getURL());
   const staleResult = () => ({ ok: false, stale: true, navigationGeneration: entry.navigationGeneration });
   if (stale()) return staleResult();
   const action = String(payload.action || "").trim().toLowerCase();
+
+  if (action === "set-markers") {
+    if (!payload.requestId || typeof payload.requestId !== "string") return staleResult();
+    if (payload.visible === true) {
+      if (payload.expectedUrl !== contents.getURL() || activeViewIds.get(entry.windowInstanceId) !== entry.id) return staleResult();
+      entry.commentMarkerContext = {
+        url: contents.getURL(), navigationGeneration, ownershipVersion, documentVersion,
+        token: randomUUID(), requestId: payload.requestId,
+        label: String(payload.markerLabel || "Browser comment {commentNumber}").slice(0, 128),
+        draftLabel: String(payload.draftMarkerLabel || "Focus unsaved browser comment").slice(0, 128),
+      };
+    } else {
+      if (entry.commentMarkerContext?.requestId !== payload.requestId) return staleResult();
+      entry.commentMarkerContext = null;
+    }
+    syncGuestCommentMarkers(entry);
+    return { ok: true };
+  }
 
   if (action === "list") {
     return {
@@ -7654,7 +7760,9 @@ async function commentOverlay(payload = {}, sendToSource) {
       createdAt: now,
       updatedAt: now,
     };
+    if (entry.savedComments.has(sessionId) || entry.commentOverlaySessions.has(sessionId)) return staleResult();
     entry.commentOverlaySessions.set(sessionId, record);
+    if (entry.commentMarkerContext) syncGuestCommentMarkers(entry);
     const serialized = serializeCommentSession(record);
     emit(entry, "comment-overlay-opened", { commentOverlay: serialized });
     return serialized;
@@ -7711,6 +7819,10 @@ async function commentOverlay(payload = {}, sendToSource) {
     const commentId = String(payload.commentId || payload.sessionId || "").trim();
     const deleted = entry.savedComments.delete(commentId);
     if (deleted) {
+      if (entry.commentOverlaySessions.get(commentId)?.editCommentId === commentId) {
+        entry.commentOverlaySessions.delete(commentId);
+        emit(entry, "comment-overlay-closed", { sessionId: commentId });
+      }
       syncGuestCommentMarkers(entry);
       emit(entry, "comment-overlay-deleted", { commentId, comments: Array.from(entry.savedComments.values()) });
     }
@@ -7721,6 +7833,9 @@ async function commentOverlay(payload = {}, sendToSource) {
   const sessionRecord = entry.commentOverlaySessions.get(sessionId);
   if (!sessionRecord) throw new Error(`Comment overlay session not found: ${sessionId || "(empty)"}`);
 
+  if (sessionRecord.editCommentId && (action === "submit-direct" || payload.submitDirectly
+    || action === "add-anchor" || action === "remove-anchor")) return staleResult();
+
   if (action === "add-anchor") {
     const anchor = normalizeAnchorItem(payload.anchor, sessionRecord.additionalAnchors.length + 1);
     if (!anchor) throw new Error("Valid anchor is required.");
@@ -7730,6 +7845,7 @@ async function commentOverlay(payload = {}, sendToSource) {
     if (!exists) {
       sessionRecord.additionalAnchors.push(anchor);
       sessionRecord.updatedAt = Date.now();
+      if (entry.commentMarkerContext) syncGuestCommentMarkers(entry);
     }
     const serialized = serializeCommentSession(sessionRecord);
     emit(entry, "comment-overlay-updated", { commentOverlay: serialized });
@@ -7750,7 +7866,10 @@ async function commentOverlay(payload = {}, sendToSource) {
     } else {
       sessionRecord.additionalAnchors = sessionRecord.additionalAnchors.filter(item => !matches(item));
     }
-    if (sessionRecord.additionalAnchors.length !== before) sessionRecord.updatedAt = Date.now();
+    if (sessionRecord.additionalAnchors.length !== before) {
+      sessionRecord.updatedAt = Date.now();
+      if (entry.commentMarkerContext) syncGuestCommentMarkers(entry);
+    }
     const serialized = serializeCommentSession(sessionRecord);
     emit(entry, "comment-overlay-updated", { commentOverlay: serialized });
     return serialized;
@@ -7804,6 +7923,7 @@ async function commentOverlay(payload = {}, sendToSource) {
     }
     entry.commentOverlaySessions.delete(sessionId);
     if (submitDirectly) {
+      if (entry.commentMarkerContext) syncGuestCommentMarkers(entry);
       emit(entry, "comment-overlay-direct-submit", { comment });
       return { submittedDirectly: true, comment, ...result, comments: Array.from(entry.savedComments.values()) };
     }
@@ -7819,6 +7939,7 @@ async function commentOverlay(payload = {}, sendToSource) {
       contents.send("minicode:browserAnnotation:command", { type: "clear-highlight" });
     }
     entry.commentOverlaySessions.delete(sessionId);
+    if (entry.commentMarkerContext) syncGuestCommentMarkers(entry);
     emit(entry, "comment-overlay-closed", { sessionId });
     return { closed: true, sessionId };
   }

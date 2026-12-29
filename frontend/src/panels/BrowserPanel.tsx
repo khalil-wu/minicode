@@ -364,6 +364,7 @@ interface BrowserDiagnosticItem {
 interface PickedElement {
   source?: { path: string; line: number; column?: number };
   tagName?: string;
+  pageScroll?: { x: number; y: number };
   viewportPoint?: { x: number; y: number };
   selector: string;
   rect: { x: number; y: number; width: number; height: number };
@@ -376,6 +377,7 @@ const commentAnchor = (value: PickedElement): Partial<BrowserOverlayAnchor> => (
   text: value.text || value.selector || translateApp("选中的区域"),
   rect: value.rect,
   tagName: value.tagName,
+  pageScroll: value.pageScroll,
   viewportPoint: value.viewportPoint,
   viewportSize: { width: value.viewport.width, height: value.viewport.height },
   source: value.source,
@@ -1025,6 +1027,39 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   };
   const designModeOpen = designModePage === pageKey;
   const commentBubbleOpen = commentBubblePage === pageKey;
+  // A full reload keeps the same URL but replaces the document and its pins.
+  useLayoutEffect(() => setCommentBubblePage(null), [activeTab.navigationGeneration]);
+
+  const markerRequest = useRef<string | null>(null);
+  // 49173 5038 exposes numbered pins while comment mode is active. Only an
+  // explicit marker event for this mount may bring back a closed editor.
+  useEffect(() => {
+    const fn = desktop()?.embeddedBrowser?.commentOverlay;
+    if (!fn || !annotationOpen || !annotationsEnabled || !browserVisible || designModeOpen || !activeTab.url || activeTab.loading) return;
+    const requestId = crypto.randomUUID();
+    markerRequest.current = requestId;
+    const payload = {
+      id: activeTab.id, conversationId, action: "set-markers" as const, expectedUrl: activeTab.url,
+      navigationGeneration: activeTab.navigationGeneration, requestId,
+    };
+    const unsubscribe = onEmbeddedBrowserEvent(event => {
+      if (event.type !== "comment-overlay-opened" || !event.fromMarker || event.markerRequestId !== requestId
+        || event.conversationId !== conversationId || event.id !== activeTab.id || event.url !== activeTab.url
+        || event.commentOverlay?.url !== activeTab.url || event.navigationGeneration !== activeTab.navigationGeneration) return;
+      setCommentBubblePage(pageKey);
+    });
+    void fn({
+      ...payload, visible: true,
+      markerLabel: formatMessage({ id: "browserSidebarCommentRuntime.commentMarkerLabel" }, { commentNumber: "{commentNumber}" }),
+      draftMarkerLabel: formatMessage({ id: "browserSidebarCommentRuntime.draftCommentMarkerLabel" }),
+    }).catch(() => {});
+    return () => {
+      markerRequest.current = null;
+      unsubscribe?.();
+      void fn({ ...payload, visible: false }).catch(() => {});
+    };
+  }, [activeTab.id, activeTab.url, activeTab.navigationGeneration, activeTab.loading, annotationOpen, annotationsEnabled,
+    browserVisible, conversationId, designModeOpen, formatMessage, pageKey]);
 
   const [resizeScale, setResizeScale] = useState<number | null>(null);
   const viewportScale = viewport ? activeDeviceLayout?.scale ?? 1 : 1;
@@ -3184,6 +3219,8 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         <BrowserCommentOverlay
           key={pageKey}
           stage={nativeStageRef}
+          navigationGeneration={activeTab.navigationGeneration}
+          markerRequest={markerRequest}
           initialSelection={pickedElements.length ? {
             anchors: pickedElements.map(commentAnchor), viewport: pickedElements[0].viewport, text: annotationNote,
           } : undefined}
