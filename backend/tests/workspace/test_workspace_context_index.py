@@ -1,3 +1,6 @@
+import asyncio
+import threading
+
 import pytest
 
 from backend.workspace.context import WorkspaceContext
@@ -93,3 +96,71 @@ async def test_workspace_reports_only_minicode_project_instructions(tmp_path):
     context = WorkspaceContext(tmp_path)
     await context.initialize()
     assert context.to_dict()["has_project_instructions"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("worker_error", [False, True])
+async def test_cancelled_metadata_retains_the_worker_and_stops_walking(tmp_path, monkeypatch, worker_error):
+    for i in range(32):
+        (tmp_path / f"sample-{i}.py").write_text("sample", encoding="utf-8")
+    context = WorkspaceContext(tmp_path)
+    walk = context._iter_visible_files
+    started, release, stopped = threading.Event(), threading.Event(), threading.Event()
+    visited = []
+
+    def held(*args, **kwargs):
+        try:
+            for item in walk(*args, **kwargs):
+                visited.append(item)
+                if len(visited) == 2:
+                    started.set()
+                    assert release.wait(5)
+                    if worker_error:
+                        raise OSError("read failed during cancellation")
+                yield item
+        finally:
+            stopped.set()
+
+    monkeypatch.setattr(context, "_iter_visible_files", held)
+    task = asyncio.create_task(context.initialize())
+    try:
+        assert await asyncio.to_thread(started.wait, 3)
+        for _ in range(2):
+            task.cancel()
+            await asyncio.sleep(0)
+        settled_early = task.done()
+    finally:
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+        assert await asyncio.to_thread(stopped.wait, 3)
+    assert not settled_early
+    assert len(visited) == 2
+    assert context.metadata.file_count == context.metadata.total_size == 0
+
+
+@pytest.mark.asyncio
+async def test_workspace_walk_refreshes_protected_roots_on_each_request(tmp_path, monkeypatch):
+    from backend.security import sensitive_files
+
+    a, b = tmp_path / "a", tmp_path / "b"
+    for root in (a, b):
+        root.mkdir()
+        (root / "file.py").write_text("one", encoding="utf-8")
+    (a / ".vscode").mkdir()
+    (a / ".vscode" / "settings.json").write_text("{}", encoding="utf-8")
+    reads = []
+    protected = a
+
+    def roots():
+        reads.append(protected)
+        return (protected,)
+
+    monkeypatch.setattr(sensitive_files, "application_state_roots", roots)
+    context = WorkspaceContext(tmp_path)
+    snapshot = await context.initialize()
+    assert (snapshot.file_count, snapshot.total_size) == (1, 3)
+    assert reads == [a]
+    protected = b
+    assert context.get_file_list() == ["a/file.py"]
+    assert reads == [a, b]
