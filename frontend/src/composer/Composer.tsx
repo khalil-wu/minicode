@@ -1,4 +1,7 @@
 import { useI18n, type Translate } from "../i18n";
+import { browserOwnerId } from "../stores/browser-workbench";
+import { useBrowserAnnotationSubmission } from "../chat/browser-annotation-submission";
+import { releaseLinkedBrowserComment } from "../chat/browser-comment-link";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ComponentType } from "react";
 import { useCachedOfficialAgentSelection } from "../hooks/useOfficialAgentSelection";
 import { desktop, type EmbeddedBrowserState, type RemoteDesktopConnection } from "../desktop/runtime";
@@ -1394,6 +1397,14 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     return runSubmission(() => submitCurrentDraft(useAppStore.getState().followUpBehavior));
   };
 
+  const browserAnnotationOwner = useAppStore(browserOwnerId);
+  const annotationInputsReady = useAppStore(state => state.composerDraftsReady
+    && !state.attachments.some(item => item.status !== "ready"));
+  useBrowserAnnotationSubmission(minimal ? "" : browserAnnotationOwner,
+    annotationInputsReady && !hasPendingApproval && !planImplementation && !goalMode && !pendingConversationSwitchId
+      && !isWorkingDirectoryMissing && (sendState === "idle" || sendState === "queue" || sendState === "offline-queue"),
+    submit);
+
   const submitAlternateFollowUp = () => {
     if (hasPendingApproval) return;
     const behavior = useAppStore.getState().followUpBehavior === "queue" ? "steer" : "queue";
@@ -1938,6 +1949,15 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
         );
       }
     };
+    let releasedAnnotations = false;
+    const releaseSubmittedAnnotations = () => {
+      if (releasedAnnotations) return;
+      releasedAnnotations = true;
+      for (const ref of capturedComposer.selectedMentions) {
+        if (ref.kind === "browser_annotation") releaseLinkedBrowserComment(ref,
+          admittedConversationId || conversationAtSend || browserAnnotationOwner);
+      }
+    };
     let sent = false;
     try { sent = await sendUserMessage(finalContent, readyAttachments, {
       attachmentRefs,
@@ -1972,9 +1992,11 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       onAdmission: event => {
         accepted.result = event;
         if (typeof event.data?.conversation_id === "string") admittedConversationId = event.data.conversation_id;
+        releaseSubmittedAnnotations();
         if (event.data?.native_completion === "completed") completeRetainedInputEdit(submittedUserMessageId);
       },
       onModelAccepted: () => {
+        releaseSubmittedAnnotations();
         completeRetainedInputEdit(submittedUserMessageId);
       },
       onConversationCreated: owner => { admittedConversationId = owner; },

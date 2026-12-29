@@ -540,6 +540,7 @@ export interface EmbeddedBrowserState {
     | "responsive"
     | "crashed"
     | "recovered"
+    | "annotation-toolbar"
     | "comment-overlay-opened"
     | "comment-overlay-updated"
     | "comment-overlay-saved"
@@ -582,6 +583,8 @@ export interface EmbeddedBrowserState {
   commentOverlay?: BrowserCommentOverlaySession;
   fromMarker?: boolean;
   markerRequestId?: string;
+  toolbarAction?: "send" | "add" | "discard" | "toggle" | "exit" | "capture";
+  toolbarCommentIds?: string[];
   commentTransferId?: string;
   comment?: BrowserSavedComment;
   comments?: BrowserSavedComment[];
@@ -2180,7 +2183,12 @@ export interface MiniCodeDesktop {
       draftMarkerLabel?: string;
       theme?: "light" | "dark";
       annotationFlow?: "batch";
+      hidden?: boolean;
+      canSubmit?: boolean;
+      busy?: boolean;
+      toolbarLabels?: Record<string, string>;
       action:
+        | "update-toolbar"
         | "set-markers"
         | "list"
         | "open"

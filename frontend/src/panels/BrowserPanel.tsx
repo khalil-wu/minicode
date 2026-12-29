@@ -94,6 +94,7 @@ import { useBrowserPageZoom } from "./browser-zoom";
 import { BrowserDeviceToolbar, BrowserDeviceResizeHandles, browserDeviceLayout, BrowserFindBar, BrowserPageActions, BrowserSiteInfo, DEFAULT_DEVICE_VIEWPORT, type BrowserDeviceLayout, type BrowserDeviceViewport } from "./BrowserPageActions";
 import { BrowserDesignPanel } from "./BrowserDesignPanel";
 import { BrowserCommentOverlay } from "./BrowserCommentOverlay";
+import { markersHidden, useBrowserAnnotationToolbar, useBrowserToolbarLabels } from "./use-browser-annotation-toolbar";
 import { BrowserDownloadsControl } from "./BrowserDownloadsPopover";
 import { BrowserErrorSurface } from "./BrowserErrorSurface";
 import { BrowserAgentControlBar, BrowserAgentCursorLayer, BrowserCuaPipControl, type BrowserAgentViewportLock } from "./BrowserAgentControlOverlay";
@@ -1051,6 +1052,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   useLayoutEffect(() => setCommentBubblePage(null), [activeTab.navigationGeneration]);
 
   const markerRequest = useRef<string | null>(null);
+  const toolbarLabels = useBrowserToolbarLabels();
   const markerTheme = useAppStore(state => state.resolvedTheme);
   // Electron also reports "loading" for subframes. Once this document has
   // loaded, keep its marker mount until the main frame or owner changes.
@@ -1081,6 +1083,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     });
     void fn({
       ...payload, visible: true, theme: markerTheme,
+      ...(batchActive ? { toolbarLabels, hidden: markersHidden() } : {}),
       markerLabel: formatMessage({ id: "browserSidebarCommentRuntime.commentMarkerLabel" }, { commentNumber: "{commentNumber}" }),
       draftMarkerLabel: formatMessage({ id: "browserSidebarCommentRuntime.draftCommentMarkerLabel" }),
     }).catch(() => {});
@@ -1090,7 +1093,13 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       void fn({ ...payload, visible: false }).catch(() => {});
     };
   }, [activeTab.id, activeTab.url, activeTab.navigationGeneration, markerReady, showMarkers, annotationsEnabled,
-    browserVisible, conversationId, designModeOpen, formatMessage, markerTheme, pageKey]);
+    browserVisible, conversationId, designModeOpen, formatMessage, markerTheme, pageKey, batchActive, toolbarLabels]);
+
+  useBrowserAnnotationToolbar({
+    active: batchActive && annotationsEnabled && browserVisible && !designModeOpen && markerReady,
+    owner: conversationId, id: activeTab.id, url: activeTab.url, navigationGeneration: activeTab.navigationGeneration,
+    markerRequest, exit: onToggleAnnotation,
+  });
 
   const [resizeScale, setResizeScale] = useState<number | null>(null);
   const viewportScale = viewport ? activeDeviceLayout?.scale ?? 1 : 1;

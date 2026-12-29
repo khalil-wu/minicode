@@ -1632,6 +1632,169 @@ test("page comments keep picked anchors, previews and drafts through the native 
   }
 });
 
+test("the native annotation toolbar stays over a live guest and follows only the owning draft", async ({ desktop: { app, page } }, info) => {
+  const fixture = await browserFixture(app, page);
+  page.setDefaultTimeout(6000);
+  try {
+    const guest = await fixture.start();
+    await fixture.navigate("/annotation");
+    await expect(guest).toHaveTitle("Annotate fixture");
+    const trigger = button(page, "提出修改要求");
+    const picker = guest.locator("[data-minicode-picker=annotation]");
+    const card = page.getByRole("dialog", { name: "评论" });
+    const body = card.getByRole("textbox", { name: "添加评论…" });
+    const bars = () => app.context().pages().filter(p => p.url().endsWith("/browser-annotation-toolbar.html"));
+    const frame = () => app.evaluate(({ BrowserWindow }, url) => BrowserWindow.getAllWindows().flatMap(win =>
+      win.contentView.children.flatMap((child: any) => {
+        const target = child.webContents?.getURL();
+        if (!target || (target !== url && !target.endsWith("/browser-annotation-toolbar.html"))) return [];
+        return [{ owner: win.id, type: target === url ? "guest" : "toolbar", frame: child.getBounds() }];
+      })), guest.url());
+    const marker = () => guest.evaluate(() => document.elementFromPoint(86, 67)?.hasAttribute("data-minicode-browser-annotation-root"));
+    const draft = page.locator(".workbench-primary [data-composer-input]");
+    const original = "Keep this draft";
+    await draft.fill(original);
+    // The isolated service has no configured model. Supply a label for
+    // availability only and never submit a prompt to a provider.
+    await page.evaluate(() => (window as any).__zustandStore.setState({ currentModel: "fixture-no-provider" }));
+    await trigger.click();
+    await expect(picker).toBeVisible();
+    expect(bars()).toHaveLength(0);
+    await guest.mouse.click(75, 80);
+    await body.fill("Do not send yet");
+    await body.press("Enter");
+    await expect(picker).toBeVisible();
+    await expect.poll(marker).toBe(true);
+    await expect.poll(() => bars().length).toBe(1);
+    const toolbar = bars()[0];
+    toolbar.setDefaultTimeout(6500);
+    const bar = toolbar.getByRole("toolbar", { name: "浏览器批注" });
+    const btn = (name: string) => bar.getByRole("button", { name, exact: true });
+    const move = btn("移动工具栏");
+    await expect(bar).toBeVisible();
+    await expect.poll(() => frame().then(items => items.find(item => item.type === "toolbar")?.frame.height)).toBe(40);
+    const layout = await frame();
+    const host = layout.find(item => item.type === "guest")!;
+    const floating = layout.find(item => item.type === "toolbar")!;
+    expect(floating.owner).toBe(host.owner);
+    const origin = floating.frame;
+    const stage = (await page.locator(".mc-browser-native-stage").boundingBox())!;
+    expect(origin.y + origin.height).toBe(Math.round(stage.y + stage.height) - 16);
+    expect(Math.abs(origin.x + origin.width / 2 - host.frame.x - host.frame.width / 2)).toBeLessThanOrEqual(.5);
+    const metrics = await bar.evaluate(el => [...el.querySelectorAll("button")].map(item => {
+      const { x, y, width, height } = item.getBoundingClientRect();
+      return { label: item.ariaLabel, disabled: item.disabled, x, y, width, height };
+    }));
+    expect(metrics.map(m => m.label)).toEqual([
+      "移动工具栏", "截取屏幕截图", "隐藏标记", "按住查看原始页面", "丢弃批注", "发送 1 条待处理批注", "退出批注模式",
+    ]);
+    await expect(btn("按住查看原始页面")).toBeDisabled();
+    await expect(btn("发送 1 条待处理批注")).toBeEnabled();
+    await toolbar.screenshot({ path: info.outputPath("jbt-rest.png") });
+    const rect = () => frame().then(items => items.find(item => item.type === "toolbar")?.frame);
+    await move.press("ArrowLeft");
+    await move.press("ArrowUp");
+    await expect.poll(rect).toMatchObject({ x: origin.x - 10, y: origin.y - 10 });
+    await move.press("Home");
+    await expect.poll(rect).toEqual(origin);
+    // The host bounds update precedes the renderer viewport commit. Begin
+    // dragging after the reset has painted in the toolbar's own surface.
+    await toolbar.evaluate(() => new Promise<void>(resolve =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    const pos = (await move.boundingBox())!;
+    await toolbar.mouse.move(pos.x + 8, pos.y + 8);
+    await toolbar.mouse.down();
+    await toolbar.mouse.move(pos.x + 38, pos.y - 8);
+    await toolbar.mouse.up();
+    await expect.poll(rect).toMatchObject({ x: origin.x + 30, y: origin.y - 16 });
+    await move.press("Home");
+    await expect.poll(rect).toEqual(origin);
+    await btn("隐藏标记").click();
+    await expect(btn("显示标记")).toHaveAttribute("aria-pressed", "true");
+    await expect.poll(marker).toBe(false);
+    await btn("显示标记").click();
+    await expect.poll(marker).toBe(true);
+    await guest.keyboard.down("Space");
+    await expect(picker).toBeHidden();
+    await expect(bar.getByText("空格键")).toBeVisible();
+    await toolbar.mouse.move(12, 1);
+    await toolbar.screenshot({ path: info.outputPath("jbt-paused.png") });
+    await guest.keyboard.up("Space");
+    await expect(bar.getByText("正在批注 · 1")).toBeVisible();
+    await expect(picker).toBeVisible();
+    const ready = (value: boolean) => page.evaluate(next =>
+      (window as any).__zustandStore.setState({ composerDraftsReady: next }), value);
+    try {
+      await ready(false);
+      await expect(btn("发送 1 条待处理批注")).toBeDisabled();
+    } finally {
+      await ready(true);
+    }
+    await expect(btn("发送 1 条待处理批注")).toBeEnabled();
+    const capture = await app.evaluateHandle(({ clipboard }) => {
+      const previous = clipboard.writeImage;
+      const sizes: number[][] = [];
+      clipboard.writeImage = image => { const { width, height } = image.getSize(); sizes.push([width, height]); };
+      if (previous === clipboard.writeImage) throw new Error("Clipboard isolation failed");
+      return { clipboard, sizes, previous };
+    });
+    try {
+      await btn("截取屏幕截图").click();
+      const dpr = await guest.evaluate(() => devicePixelRatio);
+      await expect.poll(() => capture.evaluate(state => state.sizes)).toEqual([
+        [Math.round(host.frame.width * dpr), Math.round(host.frame.height * dpr)],
+      ]);
+    } finally {
+      await capture.evaluate(state => { state.clipboard.writeImage = state.previous; });
+      await capture.dispose();
+    }
+    await btn("丢弃批注").click();
+    const confirm = page.getByRole("button", { name: "保留批注", exact: true });
+    await expect(confirm).toBeFocused();
+    await confirm.click();
+    await expect.poll(marker).toBe(true);
+    await expect(draft).toHaveText(original);
+    await btn("退出批注模式").click();
+    await expect(trigger).toHaveAttribute("aria-pressed", "false");
+    await expect.poll(() => bars().length).toBe(0);
+    await expect(page.getByRole("button", { name: "@Point at this", exact: true })).toHaveCount(1);
+    await trigger.click();
+    await expect(picker).toBeVisible();
+    await expect.poll(() => bars().length).toBe(1);
+    const resumed = bars()[0];
+    await expect(resumed.getByRole("button", { name: "发送 1 条待处理批注" })).toBeEnabled();
+    // With submission blocked, the platform modifier retargets the same
+    // button to Add to composer. No prompt can be sent during this probe.
+    try {
+      await ready(false);
+      const send = resumed.getByRole("button", { name: "发送 1 条待处理批注" });
+      await expect(send).toBeDisabled();
+      await resumed.keyboard.down("ControlOrMeta");
+      await expect(send).toBeEnabled();
+      await send.click({ modifiers: ["ControlOrMeta"] });
+      await expect.poll(() => bars().length).toBe(0);
+    } finally {
+      if (!resumed.isClosed()) await resumed.keyboard.up("ControlOrMeta");
+      await ready(true);
+    }
+    await expect(draft).toHaveText(original);
+    await expect(page.getByRole("button", { name: "@Point at this", exact: true })).toHaveCount(1);
+    await trigger.click();
+    await expect(picker).toBeVisible();
+    await expect.poll(() => bars().length).toBe(1);
+    await bars()[0].getByRole("button", { name: "丢弃批注" }).click();
+    await page.getByRole("button", { name: "放弃", exact: true }).click();
+    await expect.poll(() => bars().length).toBe(0);
+    await expect(picker).toBeVisible();
+    await expect.poll(marker).toBe(false);
+    await expect(page.getByRole("button", { name: "@Point at this", exact: true })).toHaveCount(0);
+    await expect(draft).toHaveText(original);
+    await writeFile(info.outputPath("actions.json"), JSON.stringify({ layout, metrics, original, afterDiscard: await frame() }));
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("batch comments replace one linked reference and preserve text, undo history and failed uploads", async ({ desktop: { app, page } }, info) => {
   const fixture = await browserFixture(app, page);
   page.setDefaultTimeout(6000);

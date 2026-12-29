@@ -11,8 +11,12 @@ export const browserCommentPath = (tabId: string, commentId: string) => batchPre
 export function dismissBrowserComment(ref: BrowserAnnotationContextRef) {
   const state = useAppStore.getState();
   const owner = browserOwnerId(state);
+  if (state.selectedMentions.includes(ref)) releaseLinkedBrowserComment(ref, owner);
+}
+
+export function releaseLinkedBrowserComment(ref: BrowserAnnotationContextRef, owner: string) {
   const id = ref.targetId;
-  if (!owner || !id || !state.selectedMentions.includes(ref)) return;
+  if (!owner || !id) return;
   const prefix = batchPrefix(id);
   if (!ref.path.startsWith(prefix)) return;
   let commentId: string;
