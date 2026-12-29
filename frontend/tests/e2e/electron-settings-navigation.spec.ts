@@ -1,4 +1,6 @@
 import { expect, type Locator, type Page } from "@playwright/test";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 import { test } from "./fixtures/desktop-session";
 
 const navigation = "button[data-settings-panel]";
@@ -149,6 +151,57 @@ test("desktop settings reserves navigation fill for selection and keyboard searc
   await expect(appearance).toHaveCSS("background-color", selected);
   await sidebar.locator(".settings-back-button").click();
   await expect(sidebar).toBeHidden();
+});
+
+test("desktop composer settings keep their values after navigation and restart", async ({ desktop }) => {
+  const openComposerSettings = async (page: Page) => {
+    if (!await page.locator("main.settings-center").isVisible()) await page.keyboard.press("ControlOrMeta+,");
+    const pane = await openSection(page, "general");
+    const plain = pane.getByRole("switch", { name: "纯文本编辑器", exact: true });
+    const send = pane.getByRole("button", { name: /^发送消息，当前：/ });
+    await expect(send).toBeEnabled();
+    return { plain, send };
+  };
+
+  const { page } = desktop;
+  const { plain, send } = await openComposerSettings(page);
+  await expect(plain).toHaveAttribute("aria-checked", "false");
+  await plain.press("Space");
+  await expect(plain).toHaveAttribute("aria-checked", "true");
+  await expect(plain).toHaveCSS("box-shadow", /0px 0px 0px 2px/);
+
+  const restingFill = await send.evaluate(button => getComputedStyle(button).backgroundColor);
+  await send.hover();
+  await expect(send).toHaveCSS("transition-duration", "0s");
+  await expect(send).toHaveCSS("background-color", restingFill);
+  await send.click();
+  await expect(send).not.toHaveCSS("background-color", restingFill);
+  const items = page.getByRole("menu", { name: "发送消息" }).getByRole("menuitem");
+  await expect(items).toHaveCount(3);
+  await page.keyboard.press("Escape");
+  await expect(send).toBeFocused();
+  await expect(send).toHaveText("按 Enter");
+
+  await send.press("Enter");
+  await expect(items.first()).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(items.nth(1)).toBeFocused();
+  const selected = await items.nth(1).innerText();
+  await page.keyboard.press("Enter");
+  await expect(send).toHaveText(selected);
+  const file = path.join(desktop.profile, "desktop-preferences.json");
+  await expect.poll(async () => JSON.parse(await readFile(file, "utf8"))).toMatchObject({
+    composerPlainTextMode: true,
+    sendShortcut: "cmdIfMultiline",
+  });
+
+  await openSection(page, "appearance");
+  const returned = await openComposerSettings(page);
+  await expect(returned.plain).toHaveAttribute("aria-checked", "true");
+  await expect(returned.send).toHaveText(selected);
+  const restored = await openComposerSettings(await desktop.restart());
+  await expect(restored.plain).toHaveAttribute("aria-checked", "true");
+  await expect(restored.send).toHaveText(selected);
 });
 
 test("desktop settings navigation, menus, browser subpages and shortcut bindings", async ({ desktop: { page } }) => {

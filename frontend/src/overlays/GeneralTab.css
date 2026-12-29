@@ -17,19 +17,25 @@
   --general-select-hover: light-dark(color-mix(in oklab, var(--codex-base-ink) 5%, transparent), color-mix(in oklab, var(--codex-base-ink) 8%, transparent));
 }
 
-/* Codex 26.1209 QyE3.vg uses the shared toolbar metrics (px-3, text-sm, leading-[18px]). */
-.settings-general-groups .settings-select .mc-select-trigger {
+/* 49173 R60d.v → mIrB.$ → CcBj.C, outline toolbar. Bordered feedback
+   applies on press in Electron and on hover in the browser. */
+.settings-general-groups .settings-select .mc-select-trigger,
+:root[data-minicode-window-type="electron"] .settings-general-groups .settings-select:not([data-open="true"]) .mc-select-trigger:hover:not(:active) {
   font-weight: var(--font-ui-weight);
-  background: light-dark(color-mix(in oklab, var(--codex-base-ink) 2%, transparent), color-mix(in oklab, var(--codex-base-ink) 3%, transparent));
+  border-color: var(--codex-border-default);
+  background: var(--codex-background-neutral-soft-alpha);
+  transition: none;
 }
 
 .settings-general-groups .settings-select .mc-select-trigger > svg {
-  color: color-mix(in oklab, var(--codex-base-ink) 50%, transparent);
+  color: var(--codex-text-foreground-tertiary);
 }
 
 .settings-general-groups .settings-select .mc-select-trigger:hover:not(:disabled),
+.settings-general-groups .settings-select .mc-select-trigger:active:not(:disabled),
 .settings-general-groups .settings-select[data-open="true"] .mc-select-trigger {
-  background: var(--general-select-hover);
+  border-color: var(--codex-border-default);
+  background: var(--codex-background-secondary-ghost-hover);
 }
 
 #root .settings-general-groups .settings-select .mc-select-trigger:focus-visible {
