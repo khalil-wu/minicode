@@ -603,7 +603,10 @@ def test_run_command_tool_executes_powershell_cmdlets_on_windows(tmp_path: Path)
 
 
 @pytest.fixture
-def git_command() -> str:
+def git_command(monkeypatch: pytest.MonkeyPatch) -> str:
+    # Keep these temporary repositories independent of machine-wide Git
+    # configuration, which Apple Git also looks for inside its toolchain.
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     # Resolve Apple's developer-tools shim before entering the command sandbox.
     if sys.platform == "darwin" and shutil.which("git") == "/usr/bin/git":
         return shlex.quote(subprocess.check_output(["xcrun", "--find", "git"], text=True).strip())

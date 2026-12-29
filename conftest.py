@@ -28,6 +28,7 @@ def isolate_all_runtime_data_dirs(monkeypatch: pytest.MonkeyPatch, tmp_path, tmp
     monkeypatch.setenv("CODEX_HOME", str(codex_config_root))
     conversations = tmp_path / "conversations"
     data_root = tmp_path / "state" / "data"
+    monkeypatch.setattr("backend.agent.plans.STATE_ROOT", state_root)
     monkeypatch.setattr("backend.agent.parent_notification_outbox.OUTBOX_ROOT", data_root / "parent_notifications")
     monkeypatch.setattr("backend.memory.file_memory.DATA_ROOT", data_root)
     monkeypatch.setattr("backend.memory.file_memory.MEMORY_DIR", data_root / "memory")

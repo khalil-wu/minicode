@@ -1,6 +1,5 @@
 import asyncio
 import json
-import shutil
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -13,19 +12,14 @@ from backend.preview import launcher
 from backend.sandbox.runner import SandboxUnavailableError
 
 
-TEST_ROOT = Path(".testdata_preview_launcher")
+def _workspace(tmp_path: Path, name: str) -> Path:
+    path = tmp_path / name
+    path.mkdir()
+    return path
 
 
-def _workspace(name: str) -> Path:
-    path = TEST_ROOT / name
-    if path.exists():
-        shutil.rmtree(path)
-    path.mkdir(parents=True)
-    return path.resolve()
-
-
-def test_preview_launcher_infers_package_json_dev_script():
-    workspace = _workspace("infer_package_json")
+def test_preview_launcher_infers_package_json_dev_script(tmp_path):
+    workspace = _workspace(tmp_path, "infer_package_json")
     (workspace / "package.json").write_text(
         json.dumps({"scripts": {"dev": "vite --host 127.0.0.1"}}),
         encoding="utf-8",
@@ -40,8 +34,8 @@ def test_preview_launcher_infers_package_json_dev_script():
     assert configs[0].source == "package.json"
 
 
-def test_preview_launcher_reads_minicode_launch_json():
-    workspace = _workspace("minicode_launch_json")
+def test_preview_launcher_reads_minicode_launch_json(tmp_path):
+    workspace = _workspace(tmp_path, "minicode_launch_json")
     minicode = workspace / ".minicode"
     minicode.mkdir()
     (minicode / "launch.json").write_text(
@@ -67,14 +61,14 @@ def test_preview_launcher_reads_minicode_launch_json():
     assert configs[0].source == ".minicode/launch.json"
 
 
-def test_preview_launcher_rejects_malformed_launch_json_instead_of_guessing():
+def test_preview_launcher_rejects_malformed_launch_json_instead_of_guessing(tmp_path):
     """A misconfigured launch.json must never be replaced by a package.json guess.
 
     Before this, a trailing comma or a wrong key yielded ``configs == []`` and the
     loader silently substituted an inferred ``npm run dev``, so the user's
     explicit choice was overruled with no signal.
     """
-    workspace = _workspace("malformed_launch_json")
+    workspace = _workspace(tmp_path, "malformed_launch_json")
     (workspace / "package.json").write_text(
         json.dumps({"scripts": {"dev": "vite"}}),
         encoding="utf-8",
@@ -90,8 +84,8 @@ def test_preview_launcher_rejects_malformed_launch_json_instead_of_guessing():
     assert "invalid JSON" in excinfo.value.reason
 
 
-def test_preview_launcher_rejects_launch_json_entry_without_a_command():
-    workspace = _workspace("launch_json_missing_command")
+def test_preview_launcher_rejects_launch_json_entry_without_a_command(tmp_path):
+    workspace = _workspace(tmp_path, "launch_json_missing_command")
     minicode = workspace / ".minicode"
     minicode.mkdir()
     (minicode / "launch.json").write_text(
@@ -105,9 +99,9 @@ def test_preview_launcher_rejects_launch_json_entry_without_a_command():
     assert "configurations[0]" in excinfo.value.reason
 
 
-def test_preview_launcher_start_stop_with_fake_process(monkeypatch):
+def test_preview_launcher_start_stop_with_fake_process(monkeypatch, tmp_path):
     launcher._RUNNING.clear()
-    workspace = _workspace("start_stop")
+    workspace = _workspace(tmp_path, "start_stop")
     (workspace / "package.json").write_text(
         json.dumps({"scripts": {"dev": "vite"}}),
         encoding="utf-8",
@@ -165,10 +159,10 @@ def test_preview_launcher_start_stop_with_fake_process(monkeypatch):
     assert stopped[0].id == process.id
 
 
-def test_preview_process_identity_is_scoped_by_workspace(monkeypatch):
+def test_preview_process_identity_is_scoped_by_workspace(monkeypatch, tmp_path):
     launcher._RUNNING.clear()
-    first_workspace = _workspace("identity-one")
-    second_workspace = _workspace("identity-two")
+    first_workspace = _workspace(tmp_path, "identity-one")
+    second_workspace = _workspace(tmp_path, "identity-two")
     for workspace in (first_workspace, second_workspace):
         (workspace / "package.json").write_text(
             json.dumps({"scripts": {"dev": "vite"}}),
