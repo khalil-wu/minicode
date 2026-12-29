@@ -501,7 +501,7 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
     setTabMenu(null);
     setRenamingTab(null);
     cancelTabFocus();
-  }, [ownerVisible, conversationId, tabScopeKey]);
+  }, [ownerVisible, conversationId, tabScopeKey, appMode]);
   useEffect(() => {
     setLauncherAnchor(null);
   }, [activeTab, pendingConversationSwitchId, workingDirectory]);
@@ -1773,7 +1773,9 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
             ),
             };
           })} actions={tabsOverflow => <>
-            {tabsOverflow && <button
+            {/* Codex 49173 lVuL → FGgR → L9Cy: a clipped workspace row scrolls
+                through the fade. Only the Code workbench has a panel chooser. */}
+            {appMode === "code" && tabsOverflow && <button
               data-panel-tab-overflow
               type="button"
               className="mc-sidebar-right-action mc-icon-button"
@@ -1959,7 +1961,7 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
           ] : []),
         ]}
       />}
-      {ownerVisible && openedPanelAnchor && <ContextMenu
+      {ownerVisible && appMode === "code" && openedPanelAnchor && <ContextMenu
         position={{ x: 0, y: 0 }} anchor={openedPanelAnchor} returnFocusTo={openedPanelAnchor} side="bottom" align="end"
         onClose={() => setOpenedPanelAnchor(null)}
         items={orderedTabs.map((tab) => ({

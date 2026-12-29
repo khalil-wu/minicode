@@ -140,6 +140,7 @@ export const PanelTabStrip = forwardRef<HTMLDivElement, {
   useLayoutEffect(() => {
     const scroller = track.current!, container = content.current!, controls = actionBar.current!;
     let lastWidth = scroller.clientWidth;
+    let revealFrame: number | undefined;
     const measure = () => {
       if (lockRef.current && lockRef.current.stripWidth !== container.offsetWidth) release();
       const total = parseFloat(getComputedStyle(container).width);
@@ -152,13 +153,24 @@ export const PanelTabStrip = forwardRef<HTMLDivElement, {
         measured.current = { available, overflow };
         setMeasurement(measured.current);
       }
-      if (overflow && scroller.clientWidth !== lastWidth && (scroller.clientWidth < lastWidth || lastWidth === 0)) reveal();
-      lastWidth = scroller.clientWidth;
+      // The resize observer can see the new viewport with the previous frame's
+      // tab transforms. Wait for layout projection before revealing the selection.
+      const width = scroller.clientWidth;
+      if (overflow && width > 0 && (width < lastWidth || lastWidth === 0) && revealFrame === undefined) {
+        revealFrame = requestAnimationFrame(() => {
+          revealFrame = undefined;
+          reveal();
+        });
+      }
+      lastWidth = width;
     };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(container); observer.observe(controls); observer.observe(scroller);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      if (revealFrame !== undefined) cancelAnimationFrame(revealFrame);
+    };
   }, [scope, tabs.length, minimumTotal, release]);
 
   const locked = lock !== null;

@@ -93,6 +93,32 @@ describe("shared panel tab presentation", () => {
     expect(track().hasAttribute("data-allows-scrolling")).toBe(false);
   });
 
+  it("reveals once after shrink transforms settle and cancels a queued reveal on teardown", () => {
+    const view = render(strip(["A", "B", "C", "D"], { active: "D" }));
+    const selected = screen.getByRole("tab", { name: "D" }).closest("[data-workspace-tab-key]");
+    const scroll = vi.mocked(Element.prototype.scrollIntoView);
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
+    try {
+      scroll.mockClear();
+      act(() => {
+        containerWidth = 300;
+        resize();
+        containerWidth = 260;
+        resize();
+      });
+      expect(scroll).not.toHaveBeenCalled();
+      act(() => vi.advanceTimersToNextFrame());
+      expect(scroll).toHaveBeenCalledTimes(1);
+      expect(scroll.mock.instances[0]).toBe(selected);
+      act(() => { containerWidth = 240; resize(); });
+      view.unmount();
+      act(() => vi.advanceTimersToNextFrame());
+      expect(scroll).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("reveals the live selection without using the browser scroll promise as effect cleanup", async () => {
     vi.mocked(Element.prototype.scrollIntoView).mockReturnValue(Promise.resolve() as unknown as void);
     const view = render(strip(["A", "B"]));
