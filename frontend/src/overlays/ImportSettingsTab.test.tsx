@@ -156,7 +156,7 @@ it("detects compatible local sources and sends only selected detected identities
   fireEvent.click(within(dialog).getByRole("checkbox", { name: "说明", exact: true }));
   fireEvent.click(within(dialog).getByRole("checkbox", { name: "项目", exact: true }));
   fireEvent.click(within(dialog).getByRole("checkbox", { name: "聊天", exact: true }));
-  expect(within(dialog).getByRole("checkbox", { name: "Hook", exact: true })).toHaveProperty("disabled", true);
+  expect(within(dialog).getByRole("checkbox", { name: "钩子", exact: true })).toHaveProperty("disabled", true);
   fireEvent.pointerEnter(within(dialog).getByRole("button", { name: "将导入的内容 技能" }), { pointerType: "mouse" });
   await waitFor(() => expect(document.querySelector(".settings-import-tooltip")?.textContent).toContain("C:/source/.claude/source-skill → C:/target/source-skill"));
   fireEvent.click(within(dialog).getByRole("button", { name: "导入", exact: true }));
@@ -762,7 +762,7 @@ it("navigates to real targets from successful import history items and renders n
   expect(useAppStore.getState().settingsTab).toBe("plugins");
   expect(consumePendingIntegrationSearch()).toBe("demo-plugin@external-claude");
 
-  fireEvent.click(within(historyRegion).getByRole("button", { name: "打开 Hook 设置" }));
+  fireEvent.click(within(historyRegion).getByRole("button", { name: "打开钩子设置" }));
   expect(useAppStore.getState().settingsTab).toBe("hooks");
 
   fireEvent.click(within(historyRegion).getByRole("button", { name: "打开 r30.md" }));

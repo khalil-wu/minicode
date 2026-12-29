@@ -724,7 +724,7 @@ describe("desktop remote connection controls", () => {
     expect(input.value).toBe("~/workspace");
     expect(detail.queryByRole("status")).toBeNull();
     fireEvent.keyDown(input, { key: "Enter" });
-    expect((await detail.findByRole("alert")).textContent).toContain("请先连接");
+    expect((await detail.findByRole("alert")).textContent).toContain("连接到 SSH 主机以完成此项目的添加");
     act(() => update([host]));
     expect(detail.queryByRole("alert")).toBeNull();
     expect(input.value).toBe("~/workspace");
@@ -1364,7 +1364,7 @@ describe("desktop remote connection controls", () => {
 
     // 3. Connected SSH exposes Logout action -> transitions to Login required without fake success
     fireEvent.click(screen.getByRole("button", { name: "Active SSH 操作" }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "登出" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "退出" }));
     await waitFor(() => expect(api.logout).toHaveBeenCalledWith("ssh-connected"));
     const loginTriggers = await screen.findAllByRole("button", { name: "需要登录" });
     fireEvent.click(loginTriggers[0]);
