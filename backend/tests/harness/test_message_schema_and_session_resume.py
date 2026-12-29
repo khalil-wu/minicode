@@ -17,7 +17,7 @@ from backend.llm.errors import classify_llm_error
 from backend.services.checkpoint_service import RunCheckpointResumeResult
 from backend.tools.agent_tools import TaskTool
 from backend.tools.base import validate_tool_input
-from backend.ws.handlers.misc import handle_agent_resume
+from backend.ws.handlers.checkpoint import handle_agent_resume
 
 
 def test_messages_projects_task_union_without_weakening_execution_contract(tmp_path):

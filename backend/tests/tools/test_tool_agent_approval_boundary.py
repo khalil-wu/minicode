@@ -157,13 +157,13 @@ def test_child_query_run_is_not_a_conversation_leader(pending_plan):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("approved", [True, False])
 async def test_user_plan_review_outlives_the_leader_turn(pending_plan, monkeypatch, approved):
-    from backend.ws.handlers.misc import handle_subagent_plan_review
+    from backend.ws.handlers.subagent import handle_subagent_plan_review
 
     runtime, leader, child = pending_plan
     runtime.complete_run(leader.run_id)
     monkeypatch.setattr("backend.agent.runtime.default_runtime", lambda: runtime)
     error = AsyncMock()
-    monkeypatch.setattr("backend.ws.handlers.misc.emit_command_error", error)
+    monkeypatch.setattr("backend.ws.handlers.subagent.emit_command_error", error)
     session = SimpleNamespace(
         active_conversation_id="conversation", session_id="session",
         resolve_requested_workspace=lambda value: None,
@@ -208,13 +208,13 @@ async def test_user_plan_review_outlives_the_leader_turn(pending_plan, monkeypat
 
 @pytest.mark.asyncio
 async def test_host_plan_review_cannot_cross_the_execution_session(pending_plan, monkeypatch):
-    from backend.ws.handlers.misc import handle_subagent_plan_review
+    from backend.ws.handlers.subagent import handle_subagent_plan_review
 
     runtime, leader, child = pending_plan
     runtime.complete_run(leader.run_id)
     monkeypatch.setattr("backend.agent.runtime.default_runtime", lambda: runtime)
     error = AsyncMock()
-    monkeypatch.setattr("backend.ws.handlers.misc.emit_command_error", error)
+    monkeypatch.setattr("backend.ws.handlers.subagent.emit_command_error", error)
     session = SimpleNamespace(active_conversation_id="conversation", session_id="different-session",
         resolve_requested_workspace=lambda value: None,
         session_lifecycle=SimpleNamespace(current_workspace_root=lambda: None, workspace_root=None),

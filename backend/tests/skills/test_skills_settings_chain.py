@@ -204,7 +204,7 @@ async def test_disabled_skill_still_counts_as_installed_in_the_public_catalog(sk
 @pytest.mark.parametrize("fails", [False, True])
 async def test_marketplace_websocket_scans_on_a_worker_with_the_session_context(monkeypatch, fails):
     from backend.skills import marketplace
-    from backend.ws.handlers.misc import handle_skills_marketplace_list
+    from backend.ws.handlers.skills import handle_skills_marketplace_list
 
     owner = object()
     context = ContextVar("skill_marketplace_owner", default="")

@@ -48,7 +48,7 @@ from backend.tools.write_file import WriteFileTool
 from backend.ws.agent_runner import _reply_attachments_from_tool_calls
 from backend.ws.approval_runtime import SessionApprovalRuntimeMixin
 from backend.ws.conversation_stream import frozen_stream_pages
-from backend.ws.handlers import misc as agent_message_handlers
+from backend.ws.handlers import subagent as agent_message_handlers
 from backend.ws.run_manager import SessionRunManager
 from backend.ws.stream_state import apply_stream_event, create_stream_state
 

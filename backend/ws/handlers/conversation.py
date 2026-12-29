@@ -326,7 +326,7 @@ async def _stop_conversation_run(session: "WebSocketSession", conversation_id: s
         logger.exception("Failed to stop subagents for conversation %s", conversation_id)
         children_stopped = False
     if session.is_connected:
-        from backend.ws.handlers.misc import _emit_user_queue_state
+        from backend.ws.handlers.user_message_queue import _emit_user_queue_state
 
         await _emit_user_queue_state(session, conversation_id)
     return admissions_stopped and parent_stopped and children_stopped

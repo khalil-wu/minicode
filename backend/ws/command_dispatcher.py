@@ -18,7 +18,7 @@ from typing import Any
 from backend.agent.message import AgentEvent, UserCommand
 from backend.api.i18n import bind_locale, session_locale, t_api
 from backend.agent.execution_journal import execution_journal_owner, turn_user_prompt_id, turn_input_consumption_id, turn_input_rejection_id
-from backend.services.misc_command_service import is_conversation_effort_command
+from backend.services.model_command_service import is_conversation_effort_command
 from backend.ws.client_command_log import ClientCommandDedupStore, RECENT_CLIENT_COMMAND_IDS_MAX, _clean_command_id
 from backend.ws.command_results import PendingInterrupts, emit_command_error, pending_interrupts
 from backend.ws.command_scope import CommandScope, bind_execution_command_scope
@@ -1471,7 +1471,7 @@ class SessionCommandDispatcher:
             return
         pending_request = self._session.turn_wait_state.pending_approval_payloads[request_id].get("request", {})
         if pending_request.get("subtype") == "request_user_input" and payload.get("action") == "cancel":
-            from backend.ws.handlers.misc import handle_interrupt_command
+            from backend.ws.handlers.interrupt import handle_interrupt_command
 
             await handle_interrupt_command(self._session, payload, reply_to=command.type)
             return

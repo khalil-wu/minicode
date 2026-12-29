@@ -417,7 +417,7 @@ def test_reasoning_effort_config_is_not_persisted_for_deepseek_chat(monkeypatch,
     monkeypatch.setattr("backend.vault.store.VAULT_FILE", tmp_path / "vault.json")
 
     from backend.config import load_config, save_llm_settings
-    from backend.ws.handlers.misc import handle_llm_config_set
+    from backend.ws.handlers.model import handle_llm_config_set
 
     save_llm_settings(
         {

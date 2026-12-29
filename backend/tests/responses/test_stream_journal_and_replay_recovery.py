@@ -26,7 +26,7 @@ from backend.ws.durable_user_queue import DurableUserMessageQueue
 from backend.ws.event_log import ReplayLogReadStatus
 from backend.ws.event_outbox import EventOutbox
 from backend.ws.handler import WebSocketSession
-from backend.ws.handlers.misc import handle_checkpoint_rewind
+from backend.ws.handlers.checkpoint import handle_checkpoint_rewind
 from backend.ws.run_manager import SessionRunManager
 from backend.ws.turn_wait_state import TurnWaitState
 

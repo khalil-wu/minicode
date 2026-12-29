@@ -11,7 +11,7 @@ from backend.agent.runtime import default_runtime
 from backend.conversations.repository import ConversationLifecycleBusyError, ConversationRepository
 from backend.conversations.turn_environment_state import TurnEnvironmentState
 from backend.tests.protocol.test_user_input_presentation_chain import session_for
-from backend.ws.handlers.misc import handle_agent_resume
+from backend.ws.handlers.checkpoint import handle_agent_resume
 from backend.ws.payload_contracts import validate_session_projection_payload
 
 

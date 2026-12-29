@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from copy import deepcopy
 from dataclasses import replace
 import sys
+from typing import Any
 
 import pytest
 
@@ -318,7 +319,7 @@ async def test_user_stop_on_later_turn_cancels_previous_turn_cells_without_affec
     from backend.conversations.repository import ConversationRepository
     from backend.tests.ws import test_ws_code_cell_ownership as ownership
     from backend.tools.write_file import WriteFileTool
-    from backend.ws.handlers.misc import handle_interrupt_command
+    from backend.ws.handlers.interrupt import handle_interrupt_command
 
     monkeypatch.setenv("MINICODE_STATE_ROOT", str(tmp_path / "state"))
     make_session = ownership.session_for

@@ -1228,7 +1228,7 @@ def _current_fast_service_tier(
     ws: "WebSocketSession", conversation_id: str,
 ) -> tuple["WebSocketSession", dict[str, Any] | None]:
     from backend.llm.model_request_policy import source_model_request_capabilities
-    from backend.ws.handlers.misc import _model_execution_owner
+    from backend.ws.handlers.model import _model_execution_owner
 
     owner = _model_execution_owner(ws, conversation_id)
     conversation = owner.conversation_repo.get_conversation_summary(conversation_id) if conversation_id else None

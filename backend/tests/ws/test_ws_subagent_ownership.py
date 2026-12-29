@@ -9,7 +9,7 @@ import pytest
 from backend.agent.runtime import AgentRuntime
 from backend.permissions.context import PermissionContext
 from backend.services.workspace_service import resolve_requested_workspace
-from backend.ws.handlers.misc import (
+from backend.ws.handlers.subagent import (
     handle_followup_task,
     handle_send_message,
     handle_subagent_cancel,

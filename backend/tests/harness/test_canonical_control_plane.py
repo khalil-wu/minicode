@@ -22,7 +22,8 @@ from backend.services.tool_registry_factory import build_tool_registry
 from backend.ws.events import ClientCommandType
 from backend.ws.handler import WebSocketSession
 from backend.ws.handlers.conversation import handle_context_compact
-from backend.ws.handlers.misc import HANDLERS, handle_agent_resume
+from backend.ws.handlers import HANDLERS
+from backend.ws.handlers.checkpoint import handle_agent_resume
 from backend.ws.session_lifecycle import SessionLifecycle
 
 

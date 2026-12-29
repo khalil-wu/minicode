@@ -10,11 +10,11 @@ import pytest
 from backend.agent.run_context import RunContext
 from backend.agent.context import ContextBuilder
 from backend.conversations.repository import ConversationRepository
-from backend.services.misc_command_service import is_conversation_effort_command
+from backend.services.model_command_service import is_conversation_effort_command
 from backend.tests.models.test_model_execution_ownership import setup, execute
 from backend.llm.base import ToolCallEvent
 from backend.ws.command_handlers import SessionCommandHandlersMixin
-from backend.ws.handlers.misc import handle_llm_config_set, handle_model_command
+from backend.ws.handlers.model import handle_llm_config_set, handle_model_command
 from backend.ws.manager import WebSocketManager
 from backend.ws.run_manager import SessionRunManager
 

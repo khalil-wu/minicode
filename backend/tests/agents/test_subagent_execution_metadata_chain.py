@@ -188,7 +188,7 @@ def test_execution_metadata_survives_persistence_live_refresh_status_and_new_inc
 @pytest.mark.asyncio
 async def test_transcript_receipt_keeps_actual_child_execution_metadata_after_memory_eviction(tmp_path, monkeypatch):
     from backend.tests.ws.test_ws_subagent_ownership import Session
-    from backend.ws.handlers.misc import handle_subagent_transcript
+    from backend.ws.handlers.subagent import handle_subagent_transcript
 
     runtime = AgentRuntime(swarm_store_dir=tmp_path / "swarm")
     monkeypatch.setattr("backend.agent.runtime.default_runtime", lambda: runtime)

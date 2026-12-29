@@ -21,7 +21,7 @@ from backend.tests.app_server.test_app_server_prompt_and_shell_lifecycle import 
 from backend.tests.providers.test_source_native_provider_catalog_chain import native_model
 from backend.ws.agent_runner import SessionAgentRunnerMixin
 from backend.ws.command_handlers import SessionCommandHandlersMixin
-from backend.ws.handlers.misc import handle_llm_config_set, handle_model_command
+from backend.ws.handlers.model import handle_llm_config_set, handle_model_command
 
 
 @pytest.fixture

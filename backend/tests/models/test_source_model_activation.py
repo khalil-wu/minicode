@@ -21,7 +21,7 @@ from backend.sandbox.policy import FileSystemPath, FileSystemSandboxEntry, FileS
 from backend.tests.models.test_model_control_ownership import controls
 from backend.tests.models.test_model_execution_ownership import setup, execute
 from backend.llm.base import ToolCallEvent
-from backend.ws.handlers.misc import handle_model_command, handle_turn_settings_update
+from backend.ws.handlers.model import handle_model_command, handle_turn_settings_update
 
 
 def with_config(snapshot, *, requirements=None, settings=None, flags=None):

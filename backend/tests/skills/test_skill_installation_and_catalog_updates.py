@@ -213,7 +213,7 @@ def test_new_import_preserves_another_installation_created_during_copy(tmp_path,
 @pytest.mark.asyncio
 async def test_ws_install_keeps_catalog_and_notices_with_original_owner(tmp_path, monkeypatch):
     from backend.services import skills_api_service
-    from backend.ws.handlers.misc import handle_skills_install
+    from backend.ws.handlers.skills import handle_skills_install
 
     installed = tmp_path / "installed"
     first, second = tmp_path / "first", tmp_path / "second"
@@ -255,7 +255,7 @@ async def test_ws_install_keeps_catalog_and_notices_with_original_owner(tmp_path
 @pytest.mark.asyncio
 async def test_ws_failed_install_keeps_error_with_original_owner(monkeypatch):
     from backend.services import skills_api_service
-    from backend.ws.handlers.misc import handle_skills_install
+    from backend.ws.handlers.skills import handle_skills_install
 
     events = []
 

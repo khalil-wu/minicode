@@ -18,7 +18,7 @@ from backend.permissions.checker import PermissionChecker
 from backend.tools.registry import ToolRegistry
 from backend.ws.command_handlers import SessionCommandHandlersMixin
 from backend.ws.handlers.conversation import _resolve_side_query_model
-from backend.ws.handlers.misc import handle_llm_config_set
+from backend.ws.handlers.model import handle_llm_config_set
 from backend.ws.manager import WebSocketManager
 from backend.workspace.context import WorkspaceContext
 from backend.tests.ws.test_ws_cold_connection import _connection, _release_session
@@ -88,7 +88,7 @@ async def test_api_provider_save_cannot_apply_to_an_official_conversation(tmp_pa
     load = Mock(side_effect=AssertionError("A bound official conversation must not apply an API profile"))
     monkeypatch.setattr("backend.config.load_config", load)
     owner = Mock(side_effect=AssertionError("An official account must not enter the API model owner"))
-    monkeypatch.setattr("backend.ws.handlers.misc._model_execution_owner", owner)
+    monkeypatch.setattr("backend.ws.handlers.model._model_execution_owner", owner)
     session = SimpleNamespace(conversation_repo=repository, active_conversation_id=active_owner,
         provider="custom", selected_model="preserved-other", send_event=AsyncMock(), send_llm_state=AsyncMock(),
         emit_command_result=AsyncMock(), session_lifecycle=SimpleNamespace(send_runtime_capabilities=AsyncMock()))
