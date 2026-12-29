@@ -31,6 +31,7 @@ from backend.plugins.identity import (
 from backend.plugins.layout import plugin_data_root, plugin_install_root
 from backend.plugins.manifest import (
     _BundledAssetLookup,
+    _PluginStoreSnapshot,
     _count_plugin_skills,
     _declared_component_payload,
     _declared_plugin_component_path,
@@ -345,17 +346,19 @@ def get_plugin_settings(
     capability_mcp_servers = {}
     capability_apps = {}
 
-    for manifest_path in _iter_plugin_manifests(roots):
+    stores = _PluginStoreSnapshot()
+    for manifest_path in _iter_plugin_manifests(roots, stores=stores):
         plugin_dir = plugin_directory_for_manifest(manifest_path)
-        loaded = _load_plugin_manifest(manifest_path)
+        loaded = _load_plugin_manifest(manifest_path, captured=stores.contents)
         loaded_manifests[manifest_path.expanduser().absolute()] = loaded
         raw_manifest = loaded.payload if loaded is not None else None
         name = str((raw_manifest or {}).get("name") or "").strip() or plugin_dir.name
-        store_validation_error = _validate_versioned_store_path(plugin_dir, roots)
+        store_validation_error = _validate_versioned_store_path(plugin_dir, roots, stores)
         marketplace = _plugin_marketplace_for_manifest(
             manifest_path,
             raw_manifest,
             roots,
+            stores,
         )
         plugin_id = plugin_id_for_name(name, marketplace)
         identity_valid = bool(plugin_id)
@@ -437,7 +440,7 @@ def get_plugin_settings(
                     if isinstance(item, str) and item.strip()
                 }, key=str.casefold)
             entry["source_descriptor"] = _manifest_source_descriptor(
-                plugin_dir, marketplace, raw_manifest,
+                plugin_dir, marketplace, stores,
             )
         if entry.get("manifest_format") == "agent_plugin":
             entry["runtime_support"].update(hooks=False, extensions=False, apps=False)
@@ -477,7 +480,7 @@ def get_plugin_settings(
 
     inventory = _prefer_active_store_entries(inventory)
     bundled_assets = _BundledAssetLookup()
-    for entry in inventory.values():
+    for inventory_key, entry in list(inventory.items()):
         plugin_dir = Path(str(entry["path"]))
         entry["skill_count"] = _count_plugin_skills(plugin_dir, [Path(path) for path in entry["manifest_paths"]],
                                                      loaded_manifests=loaded_manifests)
@@ -557,6 +560,16 @@ def get_plugin_settings(
             entry.setdefault("load_errors", []).append(
                 f"invalid configured plugin state: {invalid_config[plugin_id.casefold()]}"
             )
+
+        # Sidecars are read outside the store lock. Never publish a replacement's
+        # tools under the previous installation's source or enablement decision.
+        if not stores.unchanged(plugin_dir):
+            del inventory[inventory_key]
+            for path in entry["manifest_paths"]:
+                manifest_key = Path(path).expanduser().absolute()
+                loaded_manifests.pop(manifest_key, None)
+                capability_mcp_servers.pop(manifest_key, None)
+                capability_apps.pop(manifest_key, None)
 
     # Load-time fixed-point dependency safety net.  Do not write settings;
     # consumers receive the same demoted snapshot for this turn.
@@ -788,9 +801,10 @@ async def remove_plugin(
     from backend.commands.plugins import _iter_plugin_manifests
 
     installed_paths = []
+    stores = _PluginStoreSnapshot()
     for manifest in _iter_plugin_manifests([install_root]):
         manifest_name = plugin_name_from_manifest(manifest)
-        marketplace = _plugin_marketplace_for_manifest(manifest, _read_plugin_manifest(manifest), [install_root])
+        marketplace = _plugin_marketplace_for_manifest(manifest, _read_plugin_manifest(manifest), [install_root], stores)
         if normalize_plugin_id(plugin_id_for_name(manifest_name, marketplace)) == normalize_plugin_id(plugin_id):
             installed_paths.append(plugin_directory_for_manifest(manifest))
     removal_root = install_root / ".removals" / uuid4().hex

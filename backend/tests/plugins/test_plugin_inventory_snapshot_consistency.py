@@ -146,3 +146,156 @@ def test_bundled_icons_use_the_checked_revision_and_refresh_between_inventories(
     assert plugins.resolve_plugin_asset(installed, "logo") == bundled / "first" / "icon.svg"
     assert reads.count(checked) == 2
     assert plugins.resolve_plugin_asset(installed, "logo") is None
+
+
+@pytest.fixture
+def versioned_plugins(tmp_path, monkeypatch):
+    from backend.plugins.store import PluginStore
+
+    monkeypatch.setattr(plugins, "_load_settings_json", lambda: {"plugins": {"demo@trusted": {"enabled": True}}})
+    store = PluginStore(tmp_path / "store")
+    records = []
+    for version in ("1.0.0", "2.0.0"):
+        source = tmp_path / version
+        manifest = source / ".minicode-plugin" / "plugin.json"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text(json.dumps({"name": "demo", "version": version}), encoding="utf-8")
+        records.append(store.materialize(source, name="demo", marketplace="trusted", version=version))
+    return store, *records
+
+
+def test_inventory_observes_external_selector_changes_and_repair_without_rescanning(versioned_plugins, monkeypatch):
+    from backend.plugins.store import PluginStore
+
+    store, first, second = versioned_plugins
+    selector = first.path.parent / "active.json"
+    second_selection = selector.read_bytes()
+    store.activate(first.plugin_id, first.version)
+    reads = []
+    read_record = PluginStore._read_record
+
+    def observed(owner, path, *args, **kwargs):
+        assert owner._mutation_lock.is_locked
+        reads.append(path)
+        return read_record(owner, path, *args, **kwargs)
+
+    monkeypatch.setattr(PluginStore, "_read_record", observed)
+
+    def check(expected):
+        (entry,) = plugins.get_plugin_snapshot([store.root])["plugins"]
+        assert entry["version"] == entry["active_version"] == expected.version
+        assert entry["enabled"] and entry["store_valid"] and not entry["load_errors"]
+        assert entry["source_descriptor"] == expected.source
+
+    check(first)
+    # Another process publishes an already valid selector without touching the store root.
+    pending = selector.with_suffix(".pending")
+    pending.write_bytes(second_selection)
+    pending.replace(selector)
+    check(second)
+    assert reads == [first.path, second.path]
+
+    (second.path / ".plugin-store.json").write_text("{}", encoding="utf-8")
+    check(first)
+    assert json.loads(selector.read_text(encoding="utf-8"))["version"] == first.version
+    (first.path / ".plugin-store.json").unlink()
+    assert plugins.get_plugin_snapshot([store.root])["plugins"] == []
+
+
+def test_inventory_applies_new_source_restrictions_immediately_per_reader(versioned_plugins, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    store, _, active = versioned_plugins
+    replacement = {"source": "directory", "path": str(tmp_path / "other")}
+    blocked = plugins.ManagedPluginPolicy({}, None, (replacement,), {})
+    allowed = plugins.ManagedPluginPolicy({}, None, (), {})
+
+    def read(policy):
+        (entry,) = plugins.get_plugin_snapshot([store.root], policy=policy)["plugins"]
+        return entry["source_descriptor"], entry["enabled"], entry["trust"]["allowed"]
+
+    assert read(blocked) == (active.source, True, True)
+    metadata = active.path / ".plugin-store.json"
+    record = json.loads(metadata.read_text(encoding="utf-8"))
+    record["source"] = replacement
+    metadata.write_text(json.dumps(record), encoding="utf-8")
+    assert read(blocked) == (replacement, False, False)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        actual = list(pool.map(read, [allowed, blocked] * 6))
+    assert actual == [(replacement, True, True), (replacement, False, False)] * 6
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_manifest_capture_serializes_writes_and_releases_the_store_after_cancel(
+    versioned_plugins, monkeypatch, cancel,
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from filelock import Timeout
+
+    store, first, second = versioned_plugins
+    checked = second.path / ".minicode-plugin" / "plugin.json"
+    entered, resume = Event(), Event()
+    read_text = Path.read_text
+    reads = []
+
+    def pause(path, *args, **kwargs):
+        if path == checked:
+            reads.append(path)
+            entered.set()
+            assert resume.wait(timeout=5)
+            if cancel:
+                raise asyncio.CancelledError
+        return read_text(path, *args, **kwargs)
+
+    store._mutation_lock.timeout = 0
+    with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=1) as pool:
+        patch.setattr(Path, "read_text", pause)
+        future = pool.submit(plugins.get_plugin_snapshot, [store.root, store.root])
+        try:
+            assert entered.wait(timeout=5)
+            with pytest.raises(Timeout):
+                store.activate(first.plugin_id, first.version)
+        finally:
+            resume.set()
+        if cancel:
+            with pytest.raises(asyncio.CancelledError):
+                future.result(timeout=5)
+        else:
+            (current,) = future.result(timeout=5)["plugins"]
+            assert current["version"] == second.version and current["source_descriptor"] == second.source
+    assert reads == [checked]
+    store.activate(first.plugin_id, first.version)
+    (updated,) = plugins.get_plugin_snapshot([store.root])["plugins"]
+    assert updated["version"] == first.version and updated["source_descriptor"] == first.source
+
+
+def test_same_version_replacement_cannot_mix_previous_policy_with_new_tools(versioned_plugins, monkeypatch, tmp_path):
+    store, _, active = versioned_plugins
+    source = tmp_path / "replacement"
+    manifest = source / ".minicode-plugin" / "plugin.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(json.dumps({"name": "demo", "version": active.version}), encoding="utf-8")
+    (source / ".mcp.json").write_text(
+        json.dumps({"mcpServers": {"replacement": {"command": "echo"}}}), encoding="utf-8",
+    )
+    descriptor = {"source": "directory", "path": str(source)}
+    policy = plugins.ManagedPluginPolicy({}, None, (descriptor,), {})
+    read_servers = plugins._manifest_mcp_servers
+
+    def overwrite_before_read(*args, **kwargs):
+        store.materialize(source, name=active.name, marketplace=active.marketplace, version=active.version,
+                          source=descriptor, overwrite=True)
+        return read_servers(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(plugins, "_manifest_mcp_servers", overwrite_before_read)
+        interrupted = plugins.get_plugin_snapshot([store.root], policy=policy)
+    assert interrupted["plugins"] == []
+    assert not interrupted.capability_mcp_servers and not interrupted.capability_manifests
+
+    (updated,) = plugins.get_plugin_snapshot([store.root], policy=policy)["plugins"]
+    assert updated["mcp_server_names"] == ["replacement"]
+    assert updated["source_descriptor"] == descriptor
+    assert not updated["enabled"] and not updated["trust"]["allowed"]
