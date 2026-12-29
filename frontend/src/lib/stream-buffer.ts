@@ -21,51 +21,20 @@ export interface StreamBuffer {
 }
 
 export function createStreamBuffer(onFlush: FlushFn): StreamBuffer {
-  let textBuf = "";
-  let cidBuf: string | undefined;
-  let sourceBuf: string | undefined;
-  let messageIdBuf: string | undefined;
-  let metadataBuf: StreamMetadata;
-  let metadataKeyBuf = "";
-  let activeStreamKey = "";
-  let projectedFirstChunk = false;
+  // Desktop 49173 nN keeps concurrent conversations in separate frame queues.
+  // In MiniCode an item/source change within one conversation is an ordered
+  // boundary. The first delta of that item still reaches the store immediately.
+  const streams = new Map<string | undefined, {
+    source?: string;
+    messageId?: string;
+    metadataKey: string;
+    pending?: Parameters<FlushFn>;
+  }>();
   let rafId: number | null = null;
   let timeoutId: ReturnType<typeof setTimeout> | null = null;
   let generation = 0;
 
-  const metadataKey = (metadata: StreamMetadata): string =>
-    metadata ? JSON.stringify(metadata) : "";
-
-  const streamKey = (
-    conversationId: string | undefined,
-    source: string | undefined,
-    metadataKeyValue: string,
-    messageId: string | undefined,
-  ): string => JSON.stringify([conversationId, source, metadataKeyValue, messageId]);
-
-  const clearBuffer = () => {
-    textBuf = "";
-    cidBuf = undefined;
-    sourceBuf = undefined;
-    messageIdBuf = undefined;
-    metadataBuf = undefined;
-    metadataKeyBuf = "";
-  };
-
-  const flushNow = () => {
-    if (!textBuf) return;
-    const buffered = textBuf;
-    const conversationId = cidBuf;
-    const source = sourceBuf;
-    const metadata = metadataBuf;
-    const messageId = messageIdBuf;
-    // Detach the batch before invoking user code. A re-entrant push belongs to
-    // the next batch, and a throwing consumer must not make this batch replay.
-    clearBuffer();
-    onFlush(buffered, conversationId, source, metadata, messageId);
-  };
-
-  const flush = () => {
+  const drain = (reset: boolean) => {
     generation += 1;
     if (rafId !== null) {
       cancelAnimationFrame(rafId);
@@ -75,74 +44,47 @@ export function createStreamBuffer(onFlush: FlushFn): StreamBuffer {
       clearTimeout(timeoutId);
       timeoutId = null;
     }
-    flushNow();
+
+    // Detach every batch before a consumer can push into another owner's queue.
+    const batches: Parameters<FlushFn>[] = [];
+    for (const [owner, stream] of streams) {
+      if (stream.pending) batches.push(stream.pending);
+      if (reset || !stream.pending) streams.delete(owner);
+      else stream.pending = undefined;
+    }
+    for (const batch of batches) onFlush(...batch);
   };
 
+  const flush = () => drain(true);
   const scheduleFlush = () => {
-    if (rafId === null) {
-      const scheduledGeneration = generation;
-      rafId = requestAnimationFrame(() => {
-        if (scheduledGeneration !== generation) return;
-        rafId = null;
-        if (timeoutId !== null) {
-          clearTimeout(timeoutId);
-          timeoutId = null;
-        }
-        flushNow();
-      });
-      timeoutId = setTimeout(() => {
-        if (scheduledGeneration !== generation) return;
-        if (rafId !== null) {
-          cancelAnimationFrame(rafId);
-          rafId = null;
-        }
-        timeoutId = null;
-        flushNow();
-      }, 50);
-    }
+    if (rafId !== null) return;
+    const scheduledGeneration = generation;
+    const flushFrame = () => {
+      if (scheduledGeneration === generation) drain(false);
+    };
+    rafId = requestAnimationFrame(flushFrame);
+    timeoutId = setTimeout(flushFrame, 50);
   };
 
   return {
     push(chunk, conversationId, source, metadata, messageId) {
       if (!chunk) return;
-      // A source change within a pending batch is treated like a conversation
-      // change: flush first so the previous origin keeps its attribution.
-      const nextMetadataKey = metadataKey(metadata);
-      const nextStreamKey = streamKey(conversationId, source, nextMetadataKey, messageId);
-      if (
-        (cidBuf !== conversationId ||
-          sourceBuf !== source ||
-          messageIdBuf !== messageId ||
-          metadataKeyBuf !== nextMetadataKey) &&
-        textBuf
-      ) {
-        flush();
-      }
-      if (activeStreamKey !== nextStreamKey) {
-        activeStreamKey = nextStreamKey;
-        projectedFirstChunk = false;
-      }
-      cidBuf = conversationId;
-      sourceBuf = source;
-      messageIdBuf = messageId;
-      metadataBuf = metadata;
-      metadataKeyBuf = nextMetadataKey;
-      // The first visible provider chunk should reach React in the same task
-      // that received the WebSocket event. Subsequent chunks still coalesce to
-      // one store update per animation frame.
-      if (!projectedFirstChunk) {
-        projectedFirstChunk = true;
+      const metadataKey = metadata ? JSON.stringify(metadata) : "";
+      const stream = streams.get(conversationId);
+      if (!stream || stream.source !== source || stream.messageId !== messageId || stream.metadataKey !== metadataKey) {
+        // A legacy unscoped delta may resolve to the foreground conversation.
+        if (stream || (conversationId ? streams.has(undefined) : streams.size > 0)) flush();
+        streams.set(conversationId, { source, messageId, metadataKey });
+        scheduleFlush();
         onFlush(chunk, conversationId, source, metadata, messageId);
         return;
       }
-      textBuf += chunk;
+
+      if (stream.pending) stream.pending[0] += chunk;
+      else stream.pending = [chunk, conversationId, source, metadata, messageId];
       scheduleFlush();
     },
     flush,
-    destroy() {
-      flush();
-      activeStreamKey = "";
-      projectedFirstChunk = false;
-    },
+    destroy: flush,
   };
 }
