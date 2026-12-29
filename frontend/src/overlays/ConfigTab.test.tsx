@@ -657,3 +657,16 @@ it("renders webview.asar 26.1218.51550 agent default descriptions in zh-CN and e
   expect(document.getElementById("config-description-model_verbosity")?.textContent).toBe("Choose how much detail MiniCode includes in responses");
   expect(document.getElementById("config-description-model_reasoning_summary")?.textContent).toBe("Choose how MiniCode summarizes its reasoning");
 });
+
+it("matches 49173 settings.agent sections by omitting non-49173 redirect cards", async () => {
+  mocks.fetch.mockImplementation(async () => Response.json(snapshot({ sandbox_mode: "workspace-write" })));
+  render(<LanguageProvider locale="zh-CN"><ConfigTab active /></LanguageProvider>);
+  await ready();
+  const headings = Array.from(document.querySelectorAll<HTMLElement>(".settings-group > .settings-group-title")).map(node => node.textContent);
+  expect(headings).toEqual(["智能体配置", "智能体默认设置"]);
+  expect(screen.queryByText("自定义智能体")).toBeNull();
+  expect(screen.queryByText("智能体编辑器")).toBeNull();
+  expect(screen.queryByText("实验功能")).toBeNull();
+  const toggle = screen.getByRole("switch", { name: "允许网络访问" });
+  expect(toggle.closest(".settings-row-control")).toBeTruthy();
+});

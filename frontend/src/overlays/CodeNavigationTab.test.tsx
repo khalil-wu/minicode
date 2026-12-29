@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   fetchCodeNavigationSettings: vi.fn(),
   updateCodeNavigationSettings: vi.fn(),
   stopCodeNavigationServer: vi.fn(),
+  removeCodeNavigationServer: vi.fn(),
 }));
 
 vi.mock("../hooks/useSettingsHost", () => ({
@@ -24,6 +25,7 @@ vi.mock("../protocol/code-navigation-settings", () => ({
   fetchCodeNavigationSettings: mocks.fetchCodeNavigationSettings,
   updateCodeNavigationSettings: mocks.updateCodeNavigationSettings,
   stopCodeNavigationServer: mocks.stopCodeNavigationServer,
+  removeCodeNavigationServer: mocks.removeCodeNavigationServer,
 }));
 
 const baseSnapshot = {
@@ -125,5 +127,29 @@ describe("CodeNavigationTab", () => {
     expect(await within(installedSectionZh).findByText("未安装任何语言服务器")).toBeTruthy();
     expect(within(installedSectionZh).queryByText(/Pyright/)).toBeNull();
     expect(within(installedSectionZh).queryByText("内置或系统链接的语言服务器无法从设置中删除。")).toBeNull();
+  });
+
+  it("matches 49173 delete icon button and footer note when all installed servers are removable", async () => {
+    mocks.fetchCodeNavigationSettings.mockResolvedValueOnce({
+      ...baseSnapshot,
+      servers: [
+        { id: "pyright", name: "Pyright", languages: ["Python"], version: "1.1.414", installed: true, status: "installed", running_count: 0, path: "/lsp/pyright", can_remove: true },
+      ],
+    });
+    mocks.removeCodeNavigationServer.mockResolvedValueOnce({
+      ...baseSnapshot,
+      servers: [],
+    });
+
+    render(<LanguageProvider locale="en-US"><CodeNavigationTab active /></LanguageProvider>);
+    const installedSection = (await screen.findByRole("heading", { name: "Installed servers" })).closest("section")!;
+    expect(within(installedSection).getByText("Before deleting a server, close any older MiniCode app that uses it")).toBeTruthy();
+    expect(within(installedSection).queryByText("Bundled or system-linked language servers cannot be removed from settings.")).toBeNull();
+
+    const deleteButton = within(installedSection).getByRole("button", { name: "Delete Pyright" });
+    expect(deleteButton.classList.contains("settings-icon-button")).toBe(true);
+    fireEvent.click(deleteButton);
+    await waitFor(() => expect(mocks.removeCodeNavigationServer).toHaveBeenCalledWith("pyright", "local", "/workspace/alpha"));
+    expect(await within(installedSection).findByText("No language servers installed")).toBeTruthy();
   });
 });

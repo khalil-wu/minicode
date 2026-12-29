@@ -4,6 +4,7 @@ import { SelectMenu } from "../components/SelectMenu";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { useAppshotsAvailability, useAppshotsState } from "../desktop/appshots";
 import { desktop, type AppshotHotkey, type AppshotState } from "../desktop/runtime";
+import { pushToast } from "./ToastContainer";
 import "./AppshotsTab.css";
 
 type PlatformAppshotHotkey = AppshotHotkey | "DoubleAlt";
@@ -71,6 +72,7 @@ function resolveAppshotHotkeyOptions(
 
 export function AppshotsTab({ active = true }: { active?: boolean }) {
   const { t, locale } = useI18n();
+  const isEn = locale === "en-US";
   const { preferences, update } = useDesktopPreferences();
   const { state: rawState } = useAppshotsState();
   const state = rawState as ExtendedAppshotState | null;
@@ -101,7 +103,7 @@ export function AppshotsTab({ active = true }: { active?: boolean }) {
   const destinationDescriptions = {
     automatic: miniSupported
       ? t("如果最近使用过当前聊天，则使用该聊天，否则开始新聊天。在 Mini 中始终开始新聊天。")
-      : (locale === "en-US" ? "Uses the current chat if you used it recently, or starts a new one." : "如果最近使用过当前聊天，则使用该聊天，否则开始新聊天。"),
+      : (isEn ? "Uses the current chat if you used it recently, or starts a new one." : "如果最近使用过当前聊天，则使用该聊天，否则开始新聊天。"),
     "last-chat": t("始终使用当前聊天"),
     "new-chat": t("始终开始新聊天"),
   };
@@ -130,7 +132,11 @@ export function AppshotsTab({ active = true }: { active?: boolean }) {
         </div>
         <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("应用快照目标位置")}</div>
           <div className="settings-row-description">{t("选择使用快捷键时将应用快照发送到哪里")}</div></div>
-          <div className="settings-row-control"><SelectMenu value={preferences.appshotDestination} onValueChange={value => void update({ appshotDestination: value as typeof preferences.appshotDestination })}
+          <div className="settings-row-control"><SelectMenu value={preferences.appshotDestination} onValueChange={value => {
+            void update({ appshotDestination: value as typeof preferences.appshotDestination }).catch(() => {
+              pushToast(isEn ? "Could not save Appshot destination" : "无法保存应用快照目标位置", "error");
+            });
+          }}
             ariaLabel={t("应用快照目标位置")} disabled={!active} optionDescriptions={destinationDescriptions} menuWidth={320} className="settings-select settings-select-regular" align="end">
             <option value="automatic">{t("自动")}</option><option value="last-chat">{t("当前聊天")}</option><option value="new-chat">{t("新聊天")}</option>
           </SelectMenu></div>
@@ -148,8 +154,8 @@ export function AppshotsTab({ active = true }: { active?: boolean }) {
             onClick={() => void update({ appshotSoundEnabled: !preferences.appshotSoundEnabled })}><span /></button></div>
         </div>
       </div>
-      {active && <video className="settings-appshots-video" aria-label={t("应用快照演示视频")} autoPlay loop muted playsInline preload="auto"
-        src={`${import.meta.env.BASE_URL}appshots/appshot-demo.mp4`} />}
+      {active && <div className="settings-card settings-appshots-video-card"><video className="settings-appshots-video" aria-label={t("应用快照演示视频")} autoPlay loop muted playsInline preload="auto"
+        src={`${import.meta.env.BASE_URL}appshots/appshot-demo.mp4`} /></div>}
     </div>
   </div>;
 }

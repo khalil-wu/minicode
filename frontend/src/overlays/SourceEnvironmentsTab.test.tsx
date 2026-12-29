@@ -168,6 +168,7 @@ it("opens one environment summary, hides empty lifecycle tabs and expands multil
   render(<SourceEnvironmentsTab />);
   fireEvent.click(await screen.findByRole("button", { name: "查看环境 App environment" }));
   await screen.findByRole("heading", { name: "App environment" });
+  expect(screen.getByText("此脚本在创建工作树时运行")).toBeTruthy();
   expect(screen.queryByRole("tablist", { name: "清理脚本" })).toBeNull();
   fireEvent.click(within(screen.getByRole("tablist", { name: "设置脚本" })).getByRole("tab", { name: "Linux" }));
   expect(screen.getByText("没有平台覆盖，使用默认脚本")).toBeTruthy();
@@ -208,6 +209,7 @@ it("ignores a hidden editor read and retains the editor draft loaded after reope
   view.rerender(<SourceEnvironmentsTab active={false} />);
   view.rerender(<SourceEnvironmentsTab active />);
   const reopen = await screen.findByRole("button", { name: "创建本地环境" });
+  expect(reopen.getAttribute("data-primary")).toBe("true");
   fireEvent.click(reopen);
   const input = await screen.findByRole("textbox", { name: "环境名称" });
   fireEvent.change(input, { target: { value: "New draft" } });
