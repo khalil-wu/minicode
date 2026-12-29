@@ -12,6 +12,7 @@ const { doMergeConfigs } = require("app-builder-lib/out/util/config/config");
 const { preparePackagedMacPty } = require("../../scripts/verify-release-after-pack");
 const { prepareWindowsCodeMode, verifyCodeModeRuntime } = require("../../scripts/prepare-code-mode-runtime");
 const { isWindowsOnlyResource } = require("../../scripts/verify-release-before-pack");
+const { resolveSwiftCompiler } = require("../../scripts/compile-swift-helper");
 const reference = require("../../source-app-server-runtime.json");
 const { build } = require("../../package.json");
 const { desktopRoot } = require("../support/desktop");
@@ -98,6 +99,22 @@ test("electron-builder and the release receipt omit local credentials and retain
   for (const name of expected) {
     const hash = require("node:crypto").createHash("sha256").update(fs.readFileSync(path.join(out, name))).digest("hex");
     assert.equal(payload["resources/" + name], hash);
+  }
+});
+
+test("Swift helper builds use default discovery or explicit SDK and module cache paths", t => {
+  const cache = fs.mkdtempSync(path.join(os.tmpdir(), "swift modules-"));
+  t.after(() => fs.rmSync(cache, { recursive: true, force: true }));
+  assert.deepEqual(resolveSwiftCompiler({}), { command: "/usr/bin/xcrun", args: ["swiftc"] });
+  const env = { MINICODE_SWIFTC: process.execPath, SDKROOT: desktopRoot, SWIFT_MODULECACHE_PATH: cache };
+  const { command, args } = resolveSwiftCompiler(env);
+  assert.equal(command, process.execPath);
+  assert.deepEqual(args, ["-tools-directory", path.dirname(command), "-sdk", desktopRoot,
+    "-module-cache-path", cache, "-clang-scanner-module-cache-path", cache, "-sdk-module-cache-path", cache]);
+  for (const name of Object.keys(env)) {
+    for (const invalid of ["", "relative", path.join(cache, "missing")]) {
+      assert.throws(() => resolveSwiftCompiler({ ...env, [name]: invalid }), new RegExp(name));
+    }
   }
 });
 
