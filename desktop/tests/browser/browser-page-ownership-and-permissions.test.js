@@ -444,6 +444,72 @@ test("a transfer becomes stale when the guest reloads the same URL or the destin
   assert.deepEqual(structuredClone(h.manager.getSitePolicy().sites), []);
 });
 
+test("abandoned and failed browser handoffs release the waiting guest and its callback on expiry", async t => {
+  const h = permissionWindows();
+  t.after(() => h.manager.disposeAll());
+  h.manager.setPermissionPromptMode(101, "inline");
+  const source = { ...h.source, conversation_id: "owner", url: "https://example.com/" };
+  await h.manager.create(source);
+  h.show(source);
+  const guest = h.views[0].webContents;
+  const results = [];
+  h.session.permissionRequest(guest, "notifications", value => results.push(value), { requestingUrl: source.url });
+  const { handoff } = h.manager.transferViewToWindow({
+    id: source.id, fromWindowInstanceId: source.window_instance_id, toWindowInstanceId: h.target.window_instance_id,
+    deepLinkUrl: source.url, handoffTtlMs: 20,
+  });
+  const claim = { ...source, window_instance_id: handoff.windowInstanceId, transferToken: handoff.transferToken };
+  await assert.rejects(h.manager.navigate({ ...claim, conversation_id: "unrelated" }), /another conversation/);
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(guest.isDestroyed(), true);
+  assert.deepEqual(results, [false]);
+  assert.equal(h.manager.getTransferableViewInfo({ id: source.id, windowInstanceId: handoff.windowInstanceId }), null);
+  await assert.rejects(h.manager.navigate(claim), /transfer is no longer available/);
+  assert.deepEqual(structuredClone(h.manager.getSitePolicy().sites), []);
+});
+
+test("only the active guest's own permission dialog can cover the native view while awaiting a decision", async t => {
+  const h = permissionWindows();
+  t.after(() => h.manager.disposeAll());
+  h.manager.setPermissionPromptMode(101, "inline");
+  const source = { ...h.source, url: "https://example.com/" };
+  await h.manager.create(source);
+  h.show(source);
+  const guest = h.views[0].webContents;
+  const results = [];
+  const ask = () => {
+    h.session.permissionRequest(guest, "media", granted => results.push(granted), {
+      requestingUrl: "https://embedded.example/call", mediaTypes: ["video", "audio"],
+    });
+    return h.events.filter(event => event.type === "permission-requested").at(-1);
+  };
+  const cover = permissionPromptId => h.manager.setBounds({ ...source, x: 0, y: 0, width: 0, height: 0, permissionPromptId });
+  const respond = (requestId, decision) => h.manager.respondGuestPermission({ requestId, decision }, 101).handled;
+  const first = ask();
+  assert.equal(first.embeddingOrigin, "https://example.com");
+  assert.deepEqual([...first.categories], ["camera", "microphone"]);
+  cover(first.requestId);
+  assert.equal(h.views[0].visible, false);
+  assert.equal(respond(first.requestId, "dismiss"), true);
+  await new Promise(setImmediate);
+  assert.deepEqual(results, [false]);
+  assert.deepEqual(structuredClone(h.manager.getSitePolicy().sites), []);
+  h.show(source);
+  const second = ask();
+  cover(first.requestId);
+  assert.equal(respond(second.requestId, "allow"), false);
+  await new Promise(setImmediate);
+  h.show(source);
+  const current = h.events.filter(event => event.type === "permission-requested").at(-1);
+  assert.notEqual(current.requestId, second.requestId);
+  cover(current.requestId);
+  assert.equal(respond(current.requestId, "allow-once"), true);
+  await new Promise(setImmediate);
+  assert.deepEqual(results, [false, true]);
+  assert.equal(h.session.permissionCheck(guest, "media", "https://embedded.example", { mediaTypes: ["video", "audio"] }), true);
+  assert.deepEqual(structuredClone(h.manager.getSitePolicy().sites), []);
+});
+
 test("an in-flight native permission decision cannot outlive its presentation during window transfer", async t => {
   const dialog = permissionDialog();
   const h = permissionWindows(dialog);
