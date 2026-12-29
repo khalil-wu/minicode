@@ -3,6 +3,7 @@ import { normalizeSourceImageMetadata } from "../components/image-preview/image-
 import { pushToast } from "../overlays/ToastContainer";
 import type { CommandResultEvent, UserMessageCommand, UserMessageQueueUpdatedEvent } from "../protocol/events";
 import { toBackendPermissionMode } from "../protocol/permissions";
+import { notifyOfficialAccountsChanged } from "../protocol/official-agents";
 import { useAppStore } from "../stores";
 import { isComposerConversationDeleted } from "../stores/composer-drafts";
 import type { AgentMode, ChatMessage, ComposerQuote, MessageAttachmentRef, MessageContextRef } from "../stores/types";
@@ -756,8 +757,14 @@ const dispatchChatMessage = ({
     modelAccepted = true;
     onModelAccepted?.();
   };
+  const submittingSessionId = ws.sessionId;
   const acceptInput = (event: CommandResultEvent) => {
     if (outcomeDelivered) return;
+    if (event.data?.official_account_verified === true && event.data.admitted === true
+      && targetConversationId && event.data.conversation_id === targetConversationId
+      && submittingSessionId && getWebSocket()?.sessionId === submittingSessionId) {
+      notifyOfficialAccountsChanged();
+    }
     onAdmission?.(event);
     if (event.data?.admitted === true || event.data?.queued === true) acceptModelInput();
     outcomeDelivered = true;

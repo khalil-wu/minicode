@@ -416,3 +416,314 @@ async def test_only_the_refreshed_connection_reads_each_credential_once(tmp_path
         assert service.get_connection(owners[1])["connection"]["can_run"]
     finally:
         await service.close()
+
+
+@pytest.fixture
+def protected_acp(tmp_path, monkeypatch):
+    """A real service and vault with a synthetic ACP peer, never a vendor process."""
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    store = Store()
+    monkeypatch.setattr(agents, "resolve_credential_store_mode", lambda: "auto")
+    monkeypatch.setattr(agents, "load_credential_backend", store.backend)
+    fixture = SimpleNamespace(store=store, launches=[], model="one", block=None)
+
+    @asynccontextmanager
+    async def client(spec):
+        fixture.launches.append(spec["cwd"])
+
+        class Agent:
+            initialize_result = {"agentInfo": {"version": "1.0"}}
+
+            async def request(self, method, params=None, **kwargs):
+                assert method == "session/new"
+                assert params == {"cwd": spec["cwd"], "mcpServers": []}
+                if fixture.block:
+                    fixture.block.set()
+                    await asyncio.Event().wait()
+                return {"models": {"availableModels": [
+                    {"modelId": fixture.model, "name": "Public model", "description": "runtime only"},
+                ]}}
+
+        yield Agent()
+
+    def open_service():
+        return agents.OfficialAgentsService(state_dir=tmp_path / "state", client_factory=client)
+
+    async def save(service, cid, value):
+        await service.set_env_secrets(cid, {FIRST: value})
+        await service._tasks[cid]
+        assert service.get_connection(cid)["connection"]["can_run"]
+
+    async def restart(service):
+        await service.close()
+        store.calls.clear()
+        fixture.launches.clear()
+        restored = open_service()
+        await restored.warm_enabled_connections()
+        assert not fixture.launches and not store.calls and not restored._tasks
+        return restored
+
+    fixture.open = open_service
+    fixture.save = save
+    fixture.restart = restart
+    return fixture
+
+
+@pytest.mark.asyncio
+async def test_restored_acp_catalog_is_not_auth_and_only_the_used_owner_is_verified(protected_acp, tmp_path):
+    f = protected_acp
+    service = f.open()
+    try:
+        a, b = await create(service), await create(service)
+        await f.save(service, a, "synthetic-first")
+        a_scope = f.store.calls[-1][1]
+        await f.save(service, b, "synthetic-second")
+        source = service._catalog(a).path
+        assert "synthetic" not in source.read_text() and "runtime only" not in source.read_text()
+        if os.name != "nt":
+            assert stat.S_IMODE(source.stat().st_mode) == 0o600
+        service = await f.restart(service)
+        for item in service.list_connections()["connections"]:
+            assert item["state"] == "unverified" and not item["can_run"] and item["verify_on_use"]
+            assert item["auth"]["status"] == "unknown"
+            assert item["models"] == [{"id": "one", "name": "Public model", "reasoning_efforts": []}]
+        assert not f.store.calls
+        binding = {"connection_id": a, "provider": "glm", "model": "one"}
+        with pytest.raises(agents.OfficialAgentError):
+            await service.turn_launch_spec({**binding, "provider": "qoder"}, str(tmp_path))
+        assert not f.store.calls
+        spec = await service.turn_launch_spec(binding, str(tmp_path))
+        assert spec["env"][FIRST] == "synthetic-first" and spec["cwd"] == str(tmp_path)
+        assert f.store.calls == [("get", a_scope, FIRST)]
+        assert f.launches == [str(service.state_dir / "official-agents" / "glm" / a / "setup")]
+        assert service.get_connection(a)["connection"]["can_run"]
+        f.store.deny_read = True
+        with pytest.raises(agents.OfficialAgentError, match="安全存储"):
+            await service.turn_launch_spec({**binding, "connection_id": b}, str(tmp_path))
+        blocked = service.get_connection(b)["connection"]
+        assert blocked["state"] == "error" and not blocked.get("verify_on_use") and not blocked["models"]
+        assert service.get_connection(a)["connection"]["can_run"] and len(f.launches) == 1
+        f.store.deny_read = False
+        await service.start(b, "refresh")
+        await service._tasks[b]
+        assert service.get_connection(b)["connection"]["can_run"]
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_cached_model_must_still_be_advertised_and_cancelled_probe_can_retry(protected_acp, tmp_path):
+    f = protected_acp
+    service = f.open()
+    try:
+        cid = await create(service)
+        await f.save(service, cid, "synthetic-cancel")
+        service = await f.restart(service)
+        binding = {"connection_id": cid, "provider": "glm", "model": "one"}
+        f.block = asyncio.Event()
+        task = asyncio.create_task(service.turn_launch_spec(binding, str(tmp_path)))
+        await asyncio.wait_for(f.block.wait(), timeout=5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert service.get_connection(cid)["connection"]["verify_on_use"]
+        f.block = None
+        f.model = "two"
+        for _ in range(2):
+            with pytest.raises(agents.OfficialAgentError, match="模型不再可用"):
+                await service.turn_launch_spec(binding, str(tmp_path))
+        assert len(f.store.calls) == 2
+        assert service.get_connection(cid)["connection"]["models"][0]["id"] == "two"
+        accepted = await service.turn_launch_spec({**binding, "model": "two"}, str(tmp_path))
+        assert accepted["env"][FIRST] == "synthetic-cancel"
+        assert len(f.store.calls) == 3 and len(f.launches) == 2
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid", ["expired", "foreign", "malformed", "new_index", "oversize"])
+async def test_invalid_catalog_never_advertises_stale_models_or_autoreads_credentials(protected_acp, invalid):
+    f = protected_acp
+    service = f.open()
+    try:
+        a, b = await create(service), await create(service)
+        await f.save(service, a, "synthetic-a")
+        f.model = "two"
+        await f.save(service, b, "synthetic-b")
+        data = service._catalog(a).path
+        if invalid == "expired":
+            payload = json.loads(data.read_text())
+            payload["saved"] = 0
+            data.write_text(json.dumps(payload))
+        elif invalid == "foreign":
+            data.write_bytes(service._catalog(b).path.read_bytes())
+        elif invalid == "malformed":
+            data.write_text("{")
+        elif invalid == "new_index":
+            index = service._secret_file(a)
+            agents.atomic_write_text(index, index.read_text(), mode=0o600)
+        elif invalid == "oversize":
+            data.write_text(" " * (1024 * 1024 + 1))
+        service = await f.restart(service)
+        assert not service.get_connection(a)["connection"]["models"]
+        assert service.get_connection(b)["connection"]["models"][0]["id"] == "two"
+        assert not f.store.calls
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_account_edits_drop_only_the_affected_catalog_and_preserve_cli_warmup(protected_acp):
+    f = protected_acp
+    service = f.open()
+    try:
+        a, b = await create(service), await create(service)
+        await f.save(service, a, "synthetic-a")
+        await f.save(service, b, "synthetic-b")
+        original = service._catalog(a).path
+        other = service._catalog(b).path
+        f.model = "replacement"
+        await f.save(service, a, "synthetic-updated")
+        assert json.loads(original.read_text())["models"][0]["id"] == "replacement"
+        await service.update(a, {"enabled": False})
+        assert not original.exists() and other.exists()
+        service = await f.restart(service)
+        assert service.get_connection(a)["connection"]["state"] == "disabled"
+        await service.update(a, {"enabled": True})
+        assert not f.store.calls
+        await service.start(a, "refresh")
+        await service._tasks[a]
+        assert original.exists()
+        await service.update(a, {"binary_path": str(service.state_dir / "absent")})
+        assert not original.exists() and other.exists()
+        service = await f.restart(service)
+        assert service.get_connection(a)["connection"]["state"] == "not_installed"
+        await service.remove(b)
+        assert not other.exists()
+        cli = await create(service)
+        await service.close()
+        service = f.open()
+        f.store.calls.clear()
+        await service.warm_enabled_connections()
+        assert set(service._tasks) == {cli}
+        await service._tasks[cli]
+        assert service.get_connection(cli)["connection"]["can_run"] and not f.store.calls
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_racing_credential_replacement_cannot_register_an_old_turn(protected_acp, tmp_path):
+    f = protected_acp
+    service = f.open()
+    try:
+        cid = await create(service)
+        await f.save(service, cid, "synthetic-old")
+        service = await f.restart(service)
+        binding = {"connection_id": cid, "provider": "glm", "model": "one"}
+        launch = await service.turn_launch_spec(binding, str(tmp_path))
+        await f.save(service, cid, "synthetic-new")
+        with pytest.raises(agents.OfficialAgentError, match="连接状态已变更"):
+            service.register_session(cid, lambda: None, catalog_owner=launch["catalog_owner"])
+        assert not service._sessions.get(cid)
+        current = await service.turn_launch_spec(binding, str(tmp_path))
+        assert current["env"][FIRST] == "synthetic-new"
+        unregister = service.register_session(cid, lambda: None, catalog_owner=current["catalog_owner"])
+        unregister()
+        service = await f.restart(service)
+        service._secret_file(cid).unlink()
+        with pytest.raises(agents.OfficialAgentError, match="连接状态已变更"):
+            await service.turn_launch_spec(binding, str(tmp_path))
+        assert not f.store.calls and not f.launches
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_catalog_never_copies_private_runtime_fields_or_follows_a_link(protected_acp, tmp_path):
+    f = protected_acp
+    service = f.open()
+    try:
+        cid = await create(service)
+        await f.save(service, cid, "private-value")
+        catalog = service._catalog(cid)
+        spec = await service._setup_spec(cid)
+        catalog.save(spec, [
+            {"id": "public", "name": "private-value", "reasoning_efforts": ["low", "private-value"]},
+            {"id": "private-value", "name": "not public"},
+        ], {FIRST})
+        assert "private-value" not in catalog.path.read_text()
+        assert catalog.read(spec["catalog_owner"]) == [{"id": "public", "name": "public", "reasoning_efforts": ["low"]}]
+        destination = tmp_path / "untouched"
+        destination.write_text("intact")
+        catalog.path.unlink()
+        try:
+            catalog.path.symlink_to(destination)
+        except OSError:
+            pytest.skip("Creating a fixture symlink is unsupported")
+        try:
+            catalog.save(spec, [{"id": "new"}], {FIRST})
+            assert not catalog.read(spec["catalog_owner"])
+            catalog.discard()
+            assert catalog.path.is_symlink() and destination.read_text() == "intact"
+        finally:
+            catalog.path.unlink(missing_ok=True)
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_restored_binding_probes_on_first_real_admission_and_not_on_selection(protected_acp, tmp_path, monkeypatch):
+    from fastapi import Response
+    from backend.agent.message import AgentEvent
+    from backend.api import routes_official_conversations as routes
+    from backend.official_agents.session_store import OfficialSessionStore
+    from backend.tests.official_agents.test_official_agent_conversation import official_session
+
+    f = protected_acp
+    service = f.open()
+    try:
+        cid = await create(service)
+        await f.save(service, cid, "synthetic-verified")
+        service = await f.restart(service)
+        async with official_session(tmp_path, monkeypatch) as (host, socket, _, _, conversation_id):
+            monkeypatch.setattr("backend.official_agents.session_runner.get_official_agents_service", lambda: service)
+            monkeypatch.setattr(routes, "get_official_agents_service", lambda: service)
+            bindings = OfficialSessionStore(host.conversation_repo)
+            bindings.rebind(conversation_id, connection_id=cid, provider="glm", label="Local", model="one")
+            initial = await routes.get_official_conversation(conversation_id, Response(), session_id=host.session_id)
+            assert initial["unavailable_reason"] is None
+            assert initial["connection"]["state"] == "unverified" and not initial["connection"]["can_run"]
+            await routes.set_official_conversation_model(
+                conversation_id, routes.OfficialConversationModel(model="one"), session_id=host.session_id,
+            )
+            assert not f.store.calls and not f.launches
+            sessions = []
+
+            async def driver(spec, *, prompt, session_id, model, emit, approve, save_session):
+                assert spec["env"][FIRST] == "synthetic-verified" and model == "one"
+                assert "verified_on_use" not in spec
+                sessions.append(session_id)
+                await save_session("native-glm")
+                await emit(AgentEvent.agent_message_started(item_id="answer"))
+                await emit(AgentEvent.agent_message_completed("local reply", item_id="answer"))
+                return {"status": "completed"}
+
+            monkeypatch.setattr("backend.official_agents.session_runner.run_official_turn", driver)
+            for number in range(2):
+                await host.start_agent_run(f"message {number}", conversation_id=conversation_id,
+                    metadata={"assistant_message_id": f"answer-{number}", "user_message_id": f"input-{number}"})
+                await asyncio.wait_for(asyncio.shield(host.run_manager.run_tasks[conversation_id]), 10)
+                async with asyncio.timeout(5):
+                    while conversation_id in host.run_manager.run_tasks:
+                        await asyncio.sleep(.01)
+            assert sessions == ["", "native-glm"] and len(f.launches) == 1 and len(f.store.calls) == 2
+            results = [event["data"] for event in socket.sent if event.get("type") == "command.result"
+                       and event.get("command") == "user_message"]
+            assert [result.get("official_account_verified") for result in results] == [True, None]
+            assert "synthetic-verified" not in json.dumps(results)
+    finally:
+        await service.close()

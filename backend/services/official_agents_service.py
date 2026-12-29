@@ -44,6 +44,7 @@ from backend.network.credential_broker import (
     strip_managed_proxy_env,
 )
 from backend.config import STATE_ROOT
+from backend.official_agents.model_catalog import AcpModelCatalog
 from backend.runtime_env import _NON_INHERITABLE_ENV_NAMES
 from backend.secret_redaction import redact_secrets
 
@@ -561,6 +562,80 @@ class OfficialAgentsService:
                     return {"kind": "registry", **info} if info is not None else None
         return None
 
+    def _catalog(self, connection_id: str) -> AcpModelCatalog:
+        return AcpModelCatalog(self._secret_file(connection_id))
+
+    def _defer_protected_acp(self, row: dict) -> bool:
+        """Startup discovery must not unlock every installed account."""
+        cid = row["id"]
+        if not _is_native_acp(row["provider"]):
+            return False
+        try:
+            if not self._secret_index(row)[0]:
+                return False
+        except OfficialAgentError as error:
+            self._publish(cid, error=str(error), models=[], probe_succeeded=False)
+            return True
+        binary = self._resolve_binary(row)
+        catalog = self._catalog(cid)
+        owner = catalog.owner(row, binary)
+        self._publish(
+            cid, runtime={"available": binary is not None, "version": None, "path": binary,
+                          "installation_url": PROVIDERS[row["provider"]]["installation_url"]},
+            auth={"status": "unknown"}, probe_succeeded=False, verify_on_use=bool(owner),
+            catalog_owner=owner, models=catalog.read(owner),
+        )
+        return True
+
+    def _check_catalog_owner(self, row: dict, expected: str | None) -> None:
+        if expected and (self._closed or not row["enabled"]
+                or self._catalog(row["id"]).owner(row, self._resolve_binary(row)) != expected):
+            raise OfficialAgentError("连接状态已变更，请刷新后重试。", 409)
+
+    async def turn_launch_spec(self, binding: dict, cwd: str) -> dict:
+        """Verify a restored ACP catalog before releasing a prompt to its owner."""
+        def require_current_model(connection):
+            if binding.get("model") and binding["model"] not in {item["id"] for item in connection["models"]}:
+                raise OfficialAgentError("所选模型不再可用，请重新选择官方智能体模型。", 422)
+
+        cid = binding["connection_id"]
+        row = self.get_connection_config(cid)
+        if row["provider"] != binding["provider"] or not row["enabled"]:
+            raise OfficialAgentError("官方智能体连接已变更或停用。", 409)
+        self._check_catalog_owner(row, self._snapshots.get(cid, {}).get("catalog_owner"))
+        if not _is_native_acp(row["provider"]) or not self._secret_file(cid).exists():
+            return self.connection_launch_spec(cid, cwd)
+        async with self._lock(cid):
+            if self._closed or self.get_connection_config(cid) != row:
+                raise OfficialAgentError("连接状态已变更，请刷新后重试。", 409)
+            if cid not in self._snapshots:
+                self._defer_protected_acp(row)
+            connection = self.get_connection(cid)["connection"]
+            if not connection.get("verify_on_use"):
+                if not connection["can_run"]:
+                    raise OfficialAgentError(connection.get("error") or "请先验证官方智能体连接。", 409)
+                require_current_model(connection)
+                return await self._setup_spec(cid, cwd)
+            try:
+                # Use the setup directory and no prompt for the live probe.
+                # Keep the same one-shot credential snapshot for the real turn.
+                async with asyncio.timeout(90):
+                    spec = await self._setup_spec(cid)
+                    async with self._client(spec) as client:
+                        self._capture_version(cid, client)
+                        self._capture_auth_methods(cid, client, spec)
+                        await self._other_refresh(cid, client, spec)
+                self._publish(cid, probe_succeeded=True, verify_on_use=False)
+            except Exception as error:
+                message = _safe_message(error)
+                self._publish(cid, error=message, models=[], probe_succeeded=False, verify_on_use=False)
+                raise OfficialAgentError(message, 503) from None
+            checked = self.get_connection(cid)["connection"]
+            if not checked["can_run"]:
+                raise OfficialAgentError("官方智能体连接未通过验证，请重新授权。", 409)
+            require_current_model(checked)
+            return {**spec, "cwd": str(cwd), "verified_on_use": True}
+
     def _snapshot(self, row: dict) -> dict:
         cached = self._snapshots.get(row["id"], {})
         from backend.official_agents.runtime import supports_execution
@@ -644,6 +719,8 @@ class OfficialAgentsService:
                 **({"configured_env_vars": configured_env_vars} if configured_env_vars else {})},
             "models": cached.get("models", []),
             "can_run": can_run,
+            **({"verify_on_use": True} if state == "unverified" and cached.get("verify_on_use")
+               and configured_env_vars and runtime_snapshot["available"] and supports_execution(row["provider"]) else {}),
             **({"quota": quota} if isinstance(quota, dict) else {}),
             **({"operation": cached["operation"]} if cached.get("operation") else {}),
             **({"error": cached["error"]} if cached.get("error") else {}),
@@ -771,7 +848,7 @@ class OfficialAgentsService:
 
         async with self._lock(connection_id):
             connection = self.get_connection(connection_id)["connection"]
-            if self._closed or connection["state"] != "ready" or not connection["can_run"]:
+            if self._closed or not (connection["can_run"] or connection.get("verify_on_use")):
                 raise OfficialAgentError("官方智能体账号不可用，请在模型与账号中完成登录。", 409)
             if model and model not in {entry["id"] for entry in connection.get("models", [])}:
                 raise OfficialAgentError("所选模型不再可用，请重新选择官方智能体模型。", 422)
@@ -838,11 +915,15 @@ class OfficialAgentsService:
                 if not any(row["id"] == connection_id for row in rows):
                     raise OfficialAgentError("官方智能体连接不存在。", 404)
                 self._write([{**{k: v for k, v in row.items() if k not in {"registry_install", "registry_agent_id", "auth_method_id"}}, **config} if row["id"] == connection_id else row for row in rows])
-            if execution_changed:
+            if execution_changed or disabling:
+                self._catalog(connection_id).discard()
+            if execution_changed or (disabling and _is_native_acp(current["provider"]) and self._secret_file(connection_id).exists()):
                 self._snapshots.pop(connection_id, None)
                 await self._clear_quota_cache(connection_id)
             elif disabling:
                 await self._clear_quota_cache(connection_id)
+            elif config["enabled"] and not current["enabled"] and connection_id not in self._snapshots:
+                self._defer_protected_acp(self.get_connection_config(connection_id))
             return self.get_connection(connection_id)
 
     async def remove(self, connection_id: str) -> dict:
@@ -853,6 +934,7 @@ class OfficialAgentsService:
             if row["provider"] == "codex":
                 await self._invalidate_codex_pool(connection_id)
             await self._change_env_secrets(row, {}, remove=True)
+            self._catalog(connection_id).discard()
             await self._clear_quota_cache(connection_id)
             self._snapshots.pop(connection_id, None)
             self._tasks.pop(connection_id, None)
@@ -880,6 +962,9 @@ class OfficialAgentsService:
                 updates[raw_key] = raw_value.strip()
             await self._change_env_secrets(row, updates)
             await self._cancel_current(connection_id)
+            self._catalog(connection_id).discard()
+            self._publish(connection_id, models=[], auth={"status": "unknown"}, probe_succeeded=False,
+                          verify_on_use=False, catalog_owner=None)
             await self._stop_sessions(connection_id)
             if row["provider"] == "codex":
                 await self._invalidate_codex_pool(connection_id)
@@ -1036,6 +1121,7 @@ class OfficialAgentsService:
                         self._write(updated_rows)
 
                     for affected_id in affected_ids:
+                        self._catalog(affected_id).discard()
                         latest_row = self.get_connection_config(affected_id)
                         system_binary = self._resolve_binary(latest_row)
                         if system_binary:
@@ -1079,8 +1165,9 @@ class OfficialAgentsService:
                         self._uninstalling_connections[cid] = remaining
                 self._uninstalling_runtimes.pop(uninstall_key, None)
 
-    def register_session(self, connection_id: str, stop: Callable) -> Callable:
+    def register_session(self, connection_id: str, stop: Callable, *, catalog_owner: str | None = None) -> Callable:
         row = self.get_connection_config(connection_id)
+        self._check_catalog_owner(row, catalog_owner)
         if not row["enabled"] or self._closed:
             raise OfficialAgentError("官方智能体连接已停用。", 409)
         if (
@@ -1216,13 +1303,19 @@ class OfficialAgentsService:
             "provider": row["provider"], "profile_path": str(profile), "protocol": PROVIDERS[row["provider"]]["protocol"],
             **({"auth_method_id": row["auth_method_id"]} if row.get("auth_method_id") else {})}
 
-    async def _setup_spec(self, connection_id: str) -> dict:
+    async def _setup_spec(self, connection_id: str, cwd: str | None = None) -> dict:
         # Only connections with a credential index may need to wait for an OS
         # prompt. Keep the original login and cancellation ordering otherwise.
         if self._secret_file(connection_id).exists():
             from backend.async_cleanup import to_thread_cancel_safe
-            return await to_thread_cancel_safe(self.connection_launch_spec, connection_id)
-        return self.connection_launch_spec(connection_id)
+            row = self.get_connection_config(connection_id)
+            owner = self._catalog(connection_id).owner(row, self._resolve_binary(row))
+            spec = await to_thread_cancel_safe(self.connection_launch_spec, connection_id, cwd)
+            self._check_catalog_owner(self.get_connection_config(connection_id), owner)
+            if owner:
+                spec["catalog_owner"] = owner
+            return spec
+        return self.connection_launch_spec(connection_id, cwd)
 
     def _client(self, spec: dict, *, auth_setup=False):
         # The launch and its ACP handshake must see one credential snapshot.
@@ -1239,6 +1332,8 @@ class OfficialAgentsService:
         auth = changes.get("auth")
         if isinstance(auth, dict) and auth.get("status") == "signed_out":
             self._quotas.pop(connection_id, None)
+            self._catalog(connection_id).discard()
+            self._snapshots[connection_id]["verify_on_use"] = False
 
     def _set_quota(self, connection_id: str, quota: dict | None) -> None:
         from backend.services.official_agent_quotas import QUOTA_CACHE_TTL_SECONDS, sanitize_quota
@@ -1289,12 +1384,14 @@ class OfficialAgentsService:
             if connection_id in self._snapshots or connection_id in self._tasks:
                 continue
             try:
+                if self._defer_protected_acp(row):
+                    continue
                 await self.start(connection_id, "refresh")
             except OfficialAgentError:
                 continue
 
     def _finish_operation(self, connection_id: str, operation_id: str, *, connect=False) -> None:
-        self._publish(connection_id, probe_succeeded=True)
+        self._publish(connection_id, probe_succeeded=True, verify_on_use=False)
         connection = self.get_connection(connection_id)["connection"]
         changes = {"status": "completed", "authorization_url": None, "requires_code": False, "requires_consent": False}
         if connection["auth"].get("status") == "error":
@@ -1569,7 +1666,8 @@ class OfficialAgentsService:
             raise
         except Exception as exc:
             message = _safe_message(exc)
-            self._publish(connection_id, error=message, probe_succeeded=False)
+            self._publish(connection_id, error=message, probe_succeeded=False, verify_on_use=False)
+            self._catalog(connection_id).discard()
             self._operation(connection_id, operation_id, status="error", message=message, authorization_url=None, requires_code=False, requires_consent=False)
         finally:
             self._operation_clients.pop(connection_id, None)
@@ -1923,8 +2021,15 @@ class OfficialAgentsService:
             raise
         # A successful session is usable; ACP does not promise an account or
         # billing identity. Keep account status honest when no auth probe exists.
+        models = self._acp_models(result)
+        if _is_native_acp(row["provider"]):
+            names, _ = self._secret_index(row)
+            if names:
+                self._check_catalog_owner(self.get_connection_config(connection_id), spec.get("catalog_owner"))
+                self._catalog(connection_id).save(spec, models, names)
+            self._publish(connection_id, catalog_owner=spec.get("catalog_owner"))
         self._publish(connection_id, auth={"status": "signed_in" if row["provider"] == "grok" else "unknown"},
-            models=self._acp_models(result), error=None)
+            models=models, error=None)
 
     async def _dedicated_refresh(self, connection_id: str, provider: str) -> None:
         if provider in {"cursor", "muse"}:

@@ -376,7 +376,7 @@ export function ModelPickerMenu({
                   const val = quotaDisplayPercent(win.used_percent, quotaMode);
                   return `${quotaWindowLabel(win, tr)}：${quotaMode === "remaining" ? tr("剩 {pct}%", { pct: val }) : tr("已用 {pct}%", { pct: val })}`;
                 }).join(" · ");
-                const statusLabel = isConnActive
+                const statusLabel = conn.verify_on_use ? tr("尚未验证") : isConnActive
                   ? (quotaChip && quotaChip.tone !== "normal" ? `${tr("当前生效")} · ${quotaChip.text}` : tr("当前生效"))
                   : (quotaChip ? quotaChip.text : "OK");
                 return <div key={conn.id} className="composer-model-official-group composer-model-group">
@@ -387,7 +387,7 @@ export function ModelPickerMenu({
                       {accountIdentity && <span className="composer-model-group-account">· {accountIdentity}</span>}
                     </span>
                     <span className={isConnActive ? "composer-model-group-status is-active" : "composer-model-group-status is-ok"}
-                      data-tone={quotaChip?.tone !== "normal" ? quotaChip?.tone : undefined} title={quotaTitle || undefined}>
+                      data-tone={conn.verify_on_use ? "warning" : quotaChip?.tone !== "normal" ? quotaChip?.tone : undefined} title={quotaTitle || undefined}>
                       <span className="composer-model-group-dot" aria-hidden="true" />
                       <span>{statusLabel}</span>
                     </span>
