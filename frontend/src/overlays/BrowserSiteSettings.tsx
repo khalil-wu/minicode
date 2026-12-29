@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronRight, Globe2, Search, X } from "../lib/icons";
 import { desktop, type BrowserSiteCategory, type BrowserSiteCategoryGroup, type BrowserSiteDecision, type BrowserSitePolicy } from "../desktop/runtime";
 import { SelectMenu } from "../components/SelectMenu";
@@ -29,91 +29,6 @@ const CATEGORY_LABELS: Record<BrowserSiteCategory, { zh: string; en: string }> =
   insecureContent: { zh: "不安全内容", en: "Insecure content" },
   mediaKeySystem: { zh: "受保护内容 ID", en: "Protected content IDs" },
 };
-const EXTENDED_CODEX_CATEGORIES: BrowserSitePolicy["categories"] = [
-  { id: "localNetwork", group: "permissions", allowedSettings: ["ask", "allow", "block"], defaultSettings: ["ask", "block"], supportsDefaultChoice: true, supportsSiteExceptions: true },
-  { id: "loopbackNetwork", group: "additionalPermissions", allowedSettings: ["ask", "allow", "block"], defaultSettings: ["ask", "block"], supportsDefaultChoice: true, supportsSiteExceptions: true },
-  { id: "cookies", group: "content", allowedSettings: ["allow", "block"], defaultSettings: ["allow", "block"], supportsDefaultChoice: true, supportsSiteExceptions: true },
-  { id: "ads", group: "additionalContent", allowedSettings: ["allow", "block"], defaultSettings: ["block", "allow"], supportsDefaultChoice: true, supportsSiteExceptions: true },
-  { id: "backgroundSync", group: "additionalContent", allowedSettings: ["allow", "block"], defaultSettings: ["allow", "block"], supportsDefaultChoice: true, supportsSiteExceptions: true },
-  { id: "embeddedContent", group: "additionalContent", allowedSettings: ["allow", "block"], defaultSettings: ["allow", "block"], supportsDefaultChoice: true, supportsSiteExceptions: true },
-  { id: "handlers", group: "additionalContent", allowedSettings: ["ask", "allow", "block"], defaultSettings: ["ask", "block"], supportsDefaultChoice: true, supportsSiteExceptions: true },
-];
-const EXTENDED_POLICY_DEFAULTS: Partial<Record<BrowserSiteCategory, BrowserSiteDecision>> = {
-  localNetwork: "ask",
-  loopbackNetwork: "ask",
-  cookies: "block",
-  ads: "block",
-  backgroundSync: "allow",
-  embeddedContent: "allow",
-  federatedIdentityApi: "allow",
-  handlers: "ask",
-};
-const EXTENDED_SITE_POLICY_STORAGE_KEY = "minicode.browser.extendedSitePolicy.v1";
-type ExtendedLocalSitePolicy = {
-  defaults: Partial<Record<BrowserSiteCategory, BrowserSiteDecision>>;
-  sites: Record<string, Partial<Record<BrowserSiteCategory, BrowserSiteDecision>>>;
-};
-function readExtendedSitePolicy(): ExtendedLocalSitePolicy {
-  try {
-    const raw = localStorage.getItem(EXTENDED_SITE_POLICY_STORAGE_KEY);
-    if (!raw) return { defaults: {}, sites: {} };
-    const parsed = JSON.parse(raw) as Partial<ExtendedLocalSitePolicy>;
-    return {
-      defaults: parsed.defaults && typeof parsed.defaults === "object" ? parsed.defaults : {},
-      sites: parsed.sites && typeof parsed.sites === "object" ? parsed.sites : {},
-    };
-  } catch {
-    return { defaults: {}, sites: {} };
-  }
-}
-function writeExtendedSitePolicy(next: ExtendedLocalSitePolicy): void {
-  try {
-    localStorage.setItem(EXTENDED_SITE_POLICY_STORAGE_KEY, JSON.stringify(next));
-  } catch {}
-}
-function normalizeExtendedOrigin(raw: string): string | null {
-  try {
-    const parsed = new URL(raw.trim());
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
-    return parsed.origin;
-  } catch {
-    return null;
-  }
-}
-function mergeExtendedSitePolicy(base: BrowserSitePolicy, local: ExtendedLocalSitePolicy): BrowserSitePolicy {
-  const hasGroups = base.categories.some(item => Boolean(item.group));
-  const existingIds = new Set(base.categories.map(item => item.id));
-  const categories = hasGroups
-    ? [
-        ...base.categories,
-        ...EXTENDED_CODEX_CATEGORIES.filter(item =>
-          !existingIds.has(item.id)
-          && !(item.id === "embeddedContent" && existingIds.has("federatedIdentityApi")),
-        ),
-      ]
-    : base.categories;
-  const defaults: Partial<Record<BrowserSiteCategory, BrowserSiteDecision>> = {
-    ...(hasGroups ? EXTENDED_POLICY_DEFAULTS : {}),
-    ...local.defaults,
-    ...base.defaults,
-  };
-  const siteMap = new Map<string, Partial<Record<BrowserSiteCategory, BrowserSiteDecision>>>();
-  for (const site of base.sites) {
-    siteMap.set(site.origin, { ...site.settings });
-  }
-  if (hasGroups) {
-    for (const [origin, settings] of Object.entries(local.sites)) {
-      const merged = { ...(siteMap.get(origin) ?? {}), ...settings };
-      if (Object.keys(merged).length > 0) siteMap.set(origin, merged);
-    }
-  }
-  return {
-    ...base,
-    categories,
-    defaults,
-    sites: Array.from(siteMap.entries()).map(([origin, settings]) => ({ origin, settings })),
-  };
-}
 const DECISION_LABELS = {
   ask: "询问",
   allow: "允许",
@@ -147,16 +62,16 @@ function visitSitePage(history: { pages: BrowserSitePage[]; index: number }, pag
 }
 
 export function BrowserSiteSettings({ active, breadcrumb, page }: { active: boolean; breadcrumb: SiteBreadcrumb; page?: BrowserSitePage }) {
-  const { t, locale } = useI18n();
+  const { t, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   const categoryLabel = (id: BrowserSiteCategory) => {
     const entry = CATEGORY_LABELS[id];
     if (!entry) return id;
     return isEn ? entry.en : entry.zh;
   };
-  const [rawPolicy, setRawPolicy] = useState<BrowserSitePolicy>();
-  const [extendedPolicy, setExtendedPolicy] = useState<ExtendedLocalSitePolicy>(() => readExtendedSitePolicy());
-  const policy = rawPolicy ? mergeExtendedSitePolicy(rawPolicy, extendedPolicy) : undefined;
+  const [policy, setPolicy] = useState<BrowserSitePolicy>();
+  const [loadError, setLoadError] = useState("");
+  const unavailable = formatMessage({ id: "settings.browserUse.config.loadError" });
   // 49173 CBcf.e8: site details have a single Site settings ancestor. The
   // arrows retain intermediate categories independently of that breadcrumb.
   const root = useRef<HTMLElement>(null);
@@ -176,62 +91,58 @@ export function BrowserSiteSettings({ active, breadcrumb, page }: { active: bool
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const revision = useRef(0);
+  const pending = useRef(false);
+  const browser = desktop()?.embeddedBrowser;
+  // Only the main process enforces grants. Never merge or migrate old
+  // renderer-local exceptions into the native policy, even after a reset.
+  const read = useCallback(async () => {
+    const current = ++revision.current;
+    setLoadError("");
+    try {
+      const next = await desktop()?.embeddedBrowser?.getSitePolicy?.();
+      if (current !== revision.current) return;
+      if (!next || !Array.isArray(next.categories) || !next.defaults || !Array.isArray(next.sites) || !Array.isArray(next.devices)) {
+        setPolicy(undefined);
+        setLoadError(unavailable);
+        return;
+      }
+      setPolicy(next);
+    } catch (reason) {
+      if (current !== revision.current) return;
+      setPolicy(undefined);
+      setLoadError(String(reason));
+    }
+  }, [unavailable]);
   useEffect(() => {
     if (!active) return;
-    let mounted = true;
-    const read = () => {
-      const current = ++revision.current;
-      void desktop()!.embeddedBrowser.getSitePolicy().then(next => {
-        if (mounted && current === revision.current) {
-          setRawPolicy(next);
-          setError("");
-        }
-      }).catch(reason => { if (mounted && current === revision.current) setError(String(reason)); });
-    };
-    read();
-    const unsubscribe = desktop()!.embeddedBrowser.onSettingsChanged(read);
-    return () => { mounted = false; unsubscribe(); };
-  }, [active]);
-  const commit = async (operation: () => Promise<BrowserSitePolicy>) => {
+    void read();
+    const unsubscribe = desktop()?.embeddedBrowser?.onSettingsChanged?.(read);
+    return () => { ++revision.current; unsubscribe?.(); };
+  }, [active, read]);
+  const commit = async (operation: () => Promise<BrowserSitePolicy | void>) => {
+    if (!active || pending.current) return false;
+    const current = ++revision.current;
+    pending.current = true;
     setBusy(true); setError("");
-    try { const next = await operation(); ++revision.current; setRawPolicy(next); }
-    catch (reason) { setError(String(reason)); }
-    finally { setBusy(false); }
-  };
-  const commitLocalExtended = (id: BrowserSiteCategory, setting: BrowserSiteDecision | "default", site?: string) => {
-    const current = readExtendedSitePolicy();
-    const next: ExtendedLocalSitePolicy = {
-      defaults: { ...current.defaults },
-      sites: { ...current.sites },
-    };
-    if (site) {
-      const normalized = normalizeExtendedOrigin(site);
-      if (!normalized) {
-        setError(isEn ? "Browser site permissions require a valid HTTP or HTTPS origin." : "网站权限需要有效的 HTTP 或 HTTPS 网址。");
-        return false;
+    try {
+      const next = await operation();
+      // A settingsChanged notification can already have read a newer policy.
+      if (current === revision.current) {
+        if (next) setPolicy(next);
+        else await read(); // removeSitePermissions acknowledges without a snapshot.
       }
-      const existing = { ...(next.sites[normalized] ?? {}) };
-      if (setting === "default") delete existing[id];
-      else existing[id] = setting;
-      if (Object.keys(existing).length === 0) delete next.sites[normalized];
-      else next.sites[normalized] = existing;
-    } else if (setting === "default") {
-      delete next.defaults[id];
-    } else {
-      next.defaults[id] = setting;
+      return true;
+    } catch (reason) {
+      setError(String(reason));
+      return false;
+    } finally {
+      pending.current = false;
+      setBusy(false);
     }
-    writeExtendedSitePolicy(next);
-    setExtendedPolicy(next);
-    setError("");
-    return true;
   };
-  const isNativeCategory = (id: BrowserSiteCategory) => Boolean(rawPolicy?.categories.some(item => item.id === id));
   const setDecision = (id: BrowserSiteCategory, setting: BrowserSiteDecision | "default", site?: string) => {
-    if (!isNativeCategory(id)) {
-      commitLocalExtended(id, setting, site);
-      return;
-    }
-    void commit(() => desktop()!.embeddedBrowser.setSitePolicy({ ...(site ? { origin: site } : {}), category: id, setting }));
+    if (!browser?.setSitePolicy) return;
+    void commit(() => browser.setSitePolicy({ ...(site ? { origin: site } : {}), category: id, setting }));
   };
   const definitions = policy?.categories ?? [];
   const categoryDefinition = (id: BrowserSiteCategory) => definitions.find(item => item.id === id);
@@ -339,23 +250,10 @@ export function BrowserSiteSettings({ active, breadcrumb, page }: { active: bool
     return "";
   })();
 
-  const addException = () => {
-    if (!category || !supportsSiteExceptions || !newSiteOrigin.trim()) return;
-    if (!isNativeCategory(category)) {
-      if (commitLocalExtended(category, newSiteSetting, newSiteOrigin.trim())) {
-        setNewSiteOrigin("");
-      }
-      return;
-    }
-    void commit(async () => {
-      const next = await desktop()!.embeddedBrowser.setSitePolicy({
-        origin: newSiteOrigin.trim(),
-        category,
-        setting: newSiteSetting,
-      });
-      setNewSiteOrigin("");
-      return next;
-    });
+  const addException = async () => {
+    if (!browser?.setSitePolicy || !category || !selectedDefinition || !supportsSiteExceptions || !newSiteOrigin.trim()) return;
+    const saved = await commit(() => browser.setSitePolicy({ origin: newSiteOrigin.trim(), category, setting: newSiteSetting }));
+    if (saved) setNewSiteOrigin(value => value === newSiteOrigin ? "" : value);
   };
   const filteredDevices = (policy?.devices ?? []).filter(device => !origin || device.origin === origin);
   const hasAnySavedSite = (policy?.sites ?? []).some(site => !category || site.settings[category] !== undefined);
@@ -363,6 +261,7 @@ export function BrowserSiteSettings({ active, breadcrumb, page }: { active: bool
     ? (isEn ? "No matching sites found" : "未找到匹配的网站权限")
     : t("尚未保存网站权限");
 
+  const failure = loadError || (policy && ((category && !selectedDefinition) || !browser?.setSitePolicy) ? unavailable : "");
   const title = origin || (category ? categoryLabel(category) : t("网站设置"));
   const entry = category && browserSiteEntries.find(item => item.category === category);
   const breadcrumbTitle = entry ? isEn ? entry.enTitle : entry.title : title;
@@ -374,27 +273,20 @@ export function BrowserSiteSettings({ active, breadcrumb, page }: { active: bool
     })}
     <header className="settings-page-heading"><div className="settings-page-heading-copy"><h2>{title}</h2></div></header>
     {error && <p role="alert">{error}</p>}
-    {!policy ? !error && <p role="status">{t("正在加载…")}</p> : <>
+    {failure ? <>
+      <p role="alert">{failure}</p>
+      <button type="button" className="settings-action-button" disabled={busy} onClick={() => void read()}>{t("重试")}</button>
+    </> : !policy ? <p role="status">{t("正在加载…")}</p> : <>
       {categoryNote && <p className="settings-page-note">{categoryNote}</p>}
       {origin ? <>
         <div className="settings-card">{perSiteDefinitions.map(item => <div className="settings-row" key={item.id}><div className="settings-row-title">{categoryLabel(item.id)}</div>{decisionMenu(item.id, origin)}</div>)}</div>
-        <button type="button" className="settings-action-button" disabled={busy} onClick={() => void commit(async () => {
-          const local = readExtendedSitePolicy();
-          if (local.sites[origin]) {
-            const nextSites = { ...local.sites };
-            delete nextSites[origin];
-            const updatedLocal = { ...local, sites: nextSites };
-            writeExtendedSitePolicy(updatedLocal);
-            setExtendedPolicy(updatedLocal);
-          }
-          await desktop()!.embeddedBrowser.removeSitePermissions({ origin });
-          return desktop()!.embeddedBrowser.getSitePolicy();
-        })}>{t("重置权限")}</button>
+        <button type="button" className="settings-action-button" disabled={busy || !browser?.removeSitePermissions}
+          onClick={() => { if (browser?.removeSitePermissions) void commit(() => browser.removeSitePermissions({ origin })); }}>{t("重置权限")}</button>
       </> : <>
         {category ? <div className="settings-card"><div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("默认行为")}</div>{!supportsDefaultChoice && <div className="settings-row-description">{t("默认阻止（HTTPS 页面不加载不安全的 HTTP 内容）")}</div>}</div>{supportsDefaultChoice && decisionMenu(category, undefined, isPdfGuestLocked)}</div></div> : renderCategoryOverview()}
         {(!category || supportsSiteExceptions) && <>
           {category && selectedDefinition && <div className="settings-card">
-            <form className="settings-row" onSubmit={event => { event.preventDefault(); addException(); }}>
+            <form className="settings-row" onSubmit={event => { event.preventDefault(); void addException(); }}>
               <input className="settings-input" aria-label={t("添加网站")} placeholder="https://example.com" value={newSiteOrigin} onChange={event => setNewSiteOrigin(event.target.value)} />
               <SelectMenu ariaLabel={t("例外行为")} value={newSiteSetting} onValueChange={setting => setNewSiteSetting(setting as BrowserSiteDecision)} disabled={busy} className="settings-select settings-select-regular" align="end">
                 {selectedDefinition.allowedSettings.map(setting => <option key={setting} value={setting}>{t(DECISION_LABELS[setting])}</option>)}
@@ -411,7 +303,7 @@ export function BrowserSiteSettings({ active, breadcrumb, page }: { active: bool
         <h3 className="settings-group-title">{t("已连接的 USB 设备")}</h3>
         <p className="settings-page-note">{t("移除授权后，此网站将无法再次访问该设备。已打开的连接会在页面关闭后结束。")}</p>
         {filteredDevices.length > 0 ? (
-          <div className="settings-card">{filteredDevices.map(device => <div className="settings-row settings-browser-personal-row" key={device.id}><div className="settings-row-copy"><div className="settings-row-title">{device.name}</div><div className="settings-row-description">{device.origin}</div></div><button type="button" className="settings-browser-history-actions" disabled={busy} aria-label={t("移除设备授权 {name}", { name: device.name })} onClick={() => void commit(() => desktop()!.embeddedBrowser.removeSiteDevice({ id: device.id }))}><X size={16} /></button></div>)}</div>
+          <div className="settings-card">{filteredDevices.map(device => <div className="settings-row settings-browser-personal-row" key={device.id}><div className="settings-row-copy"><div className="settings-row-title">{device.name}</div><div className="settings-row-description">{device.origin}</div></div><button type="button" className="settings-browser-history-actions" disabled={busy || !browser?.removeSiteDevice} aria-label={t("移除设备授权 {name}", { name: device.name })} onClick={() => void commit(() => desktop()!.embeddedBrowser.removeSiteDevice({ id: device.id }))}><X size={16} /></button></div>)}</div>
         ) : (
           <p className="settings-page-note">{isEn ? "No connected USB devices authorized." : "暂无已授权的 USB 设备。"}</p>
         )}

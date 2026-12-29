@@ -141,3 +141,36 @@ test("a site exception validates input, survives restart and resets camera and m
   await expect(button(reopened, origin)).toHaveCount(0);
   await expect(reopened).toContainText("尚未保存网站权限");
 });
+
+test("a legacy renderer exception cannot override, reappear after or erase a native permission reset", async ({ desktop }) => {
+  const { page } = desktop;
+  const origin = "https://local-network.example.test";
+  const legacyOnly = "https://stale.example.test";
+  const key = "minicode.browser.extendedSitePolicy.v1";
+  const legacy = JSON.stringify({
+    defaults: { localNetwork: "block" },
+    sites: { [origin]: { localNetwork: "allow" }, [legacyOnly]: { cookies: "allow" } },
+  });
+  const initial = await policy(page);
+  await page.evaluate(async ({ key, legacy, origin }) => {
+    localStorage.setItem(key, legacy);
+    await (window as any).__MINICODE_RUNTIME__.desktop.embeddedBrowser
+      .setSitePolicy({ origin, category: "localNetwork", setting: "block" });
+  }, { key, legacy, origin });
+  const panel = await openSites(page);
+  await button(panel, origin).click();
+  const access = panel.locator('button[aria-label^="本地网络，当前："]');
+  await expect(access).toHaveAccessibleName("本地网络，当前：阻止");
+  await choose(page, access, "默认设置：询问");
+  await expect(access).toHaveAccessibleName("本地网络，当前：默认设置：询问");
+  await expect.poll(() => policy(page)).toEqual(initial);
+  await button(page.locator(".settings-panel-toolbar nav"), "网站设置").click();
+  await expect(button(panel, legacyOnly)).toHaveCount(0);
+  await expect(button(panel, origin)).toHaveCount(0);
+  await expect(panel).toContainText("尚未保存网站权限");
+  const next = await desktop.restart();
+  const reopened = await openSites(next);
+  await expect(reopened).toContainText("尚未保存网站权限");
+  expect(await policy(next)).toEqual(initial);
+  expect(await next.evaluate(key => localStorage.getItem(key), key)).toBe(legacy);
+});

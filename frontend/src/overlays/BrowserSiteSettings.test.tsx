@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { BrowserSiteCategory, BrowserSiteDecision, BrowserSitePolicy } from "../desktop/runtime";
 import { sidebarWidthHost } from "../../tests/support/sidebar-width-host";
@@ -71,6 +71,85 @@ it("reset returns all site fields to the real default while preserving the open 
   expect(screen.getByRole("heading", { name: "https://example.test", exact: true })).toBeTruthy();
 });
 
+it("an unsupported category or rejected refresh never displays a local grant, and retry reads the authoritative policy", async () => {
+  const key = "minicode.browser.extendedSitePolicy.v1";
+  const legacy = JSON.stringify({ sites: { "https://example.test": { localNetwork: "allow" } } });
+  localStorage.setItem(key, legacy);
+  try {
+    state.policy = fullPolicy();
+    state.policy.categories = state.policy.categories.filter(item => item.id !== "localNetwork");
+    let notify!: () => void;
+    api.onSettingsChanged.mockImplementationOnce((callback: () => void) => { notify = callback; return () => {}; });
+    render(<BrowserPersonalDataSettings section="sites" active sitePage={{ category: "localNetwork", origin: "" }}
+      breadcrumb={current => <nav>{current}</nav>} />);
+    expect((await screen.findByRole("alert")).textContent).toContain("无法加载浏览器设置");
+    expect(screen.queryByRole("textbox", { name: "添加网站" })).toBeNull();
+    state.policy = fullPolicy();
+    state.policy.sites[0].settings.localNetwork = "block";
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    await screen.findByRole("button", { name: "https://example.test 阻止" });
+    api.getSitePolicy.mockRejectedValueOnce(new Error("read failed"));
+    await act(async () => notify());
+    expect((await screen.findByRole("alert")).textContent).toContain("read failed");
+    expect(screen.queryByRole("textbox", { name: "添加网站" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /example\.test/ })).toBeNull();
+    state.policy.sites = [];
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    await screen.findByText("尚未保存网站权限");
+    expect(api.setSitePolicy).not.toHaveBeenCalled();
+    expect(localStorage.getItem(key)).toBe(legacy);
+  } finally { localStorage.removeItem(key); }
+});
+
+it("a failed reset preserves the native grant and allows an explicit retry", async () => {
+  show();
+  fireEvent.click(await screen.findByRole("button", { name: "https://example.test" }));
+  api.removeSitePermissions.mockRejectedValueOnce(new Error("reset denied"));
+  const reset = screen.getByRole("button", { name: "重置权限" });
+  fireEvent.click(reset);
+  expect((await screen.findByRole("alert")).textContent).toContain("reset denied");
+  expect(screen.getByRole("button", { name: "摄像头，当前：允许" })).toBeTruthy();
+  fireEvent.click(reset);
+  await screen.findByRole("button", { name: "摄像头，当前：默认设置：询问" });
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(api.removeSitePermissions).toHaveBeenCalledTimes(2);
+});
+
+it("a successful reset with a failed follow-up read hides stale settings until retry", async () => {
+  show();
+  fireEvent.click(await screen.findByRole("button", { name: "https://example.test" }));
+  api.getSitePolicy.mockRejectedValueOnce(new Error("reload interrupted"));
+  fireEvent.click(screen.getByRole("button", { name: "重置权限" }));
+  expect((await screen.findByRole("alert")).textContent).toContain("reload interrupted");
+  expect(screen.queryByRole("button", { name: "摄像头，当前：允许" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "重试" }));
+  await screen.findByRole("button", { name: "摄像头，当前：默认设置：询问" });
+  expect(api.removeSitePermissions).toHaveBeenCalledTimes(1);
+});
+
+it("a late write cannot replace a newer native notification or clear a different draft", async () => {
+  let notify!: () => void;
+  let finish!: (policy: BrowserSitePolicy) => void;
+  api.onSettingsChanged.mockImplementationOnce((callback: () => void) => { notify = callback; return () => {}; });
+  api.setSitePolicy.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  show();
+  fireEvent.click(await screen.findByRole("button", { name: "摄像头 询问" }));
+  const input = screen.getByRole("textbox", { name: "添加网站" });
+  fireEvent.change(input, { target: { value: "https://first.test" } });
+  fireEvent.submit(input.closest("form")!);
+  fireEvent.submit(input.closest("form")!);
+  expect(api.setSitePolicy).toHaveBeenCalledTimes(1);
+  fireEvent.change(input, { target: { value: "https://second.test" } });
+  const outdated = structuredClone(state.policy!);
+  state.policy!.sites[0].settings.camera = "block";
+  await act(async () => notify());
+  await screen.findByRole("button", { name: "https://example.test 阻止" });
+  await act(async () => finish(outdated));
+  expect(input).toHaveProperty("value", "https://second.test");
+  expect(screen.getByRole("button", { name: "https://example.test 阻止" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "https://example.test 允许" })).toBeNull();
+});
+
 it("device management exposes only paired metadata and revokes the selected native grant", async () => {
   state.policy!.devices = [{ id: "actual-device", origin: "https://example.test", name: "Fixture device" }];
   show(); fireEvent.click(await screen.findByRole("button", { name: "USB 设备 询问", exact: true }));
@@ -87,6 +166,13 @@ const fullPolicy = (guestMode = false): BrowserSitePolicy => ({
     { id: "geolocation", group: "permissions", allowedSettings: ["ask", "allow", "block"], defaultSettings: ["ask", "block"], supportsDefaultChoice: true, supportsSiteExceptions: true },
     { id: "notifications", group: "permissions", allowedSettings: ["ask", "allow", "block"], defaultSettings: ["ask", "block"], supportsDefaultChoice: true, supportsSiteExceptions: true },
     { id: "clipboard-read", group: "permissions", allowedSettings: ["ask", "allow", "block"], defaultSettings: ["ask", "block"], supportsDefaultChoice: true, supportsSiteExceptions: true },
+    { id: "localNetwork", group: "permissions", allowedSettings: ["ask", "allow", "block"], defaultSettings: ["ask", "block"], supportsDefaultChoice: true, supportsSiteExceptions: true },
+    { id: "loopbackNetwork", group: "additionalPermissions", allowedSettings: ["ask", "allow", "block"], defaultSettings: ["ask", "block"], supportsDefaultChoice: true, supportsSiteExceptions: true },
+    { id: "cookies", group: "content", allowedSettings: ["allow", "block"], defaultSettings: ["allow", "block"], supportsDefaultChoice: true, supportsSiteExceptions: true },
+    { id: "ads", group: "additionalContent", allowedSettings: ["allow", "block"], defaultSettings: ["block", "allow"], supportsDefaultChoice: true, supportsSiteExceptions: true },
+    { id: "backgroundSync", group: "additionalContent", allowedSettings: ["allow", "block"], defaultSettings: ["allow", "block"], supportsDefaultChoice: true, supportsSiteExceptions: true },
+    { id: "embeddedContent", group: "additionalContent", allowedSettings: ["allow", "block"], defaultSettings: ["allow", "block"], supportsDefaultChoice: true, supportsSiteExceptions: true },
+    { id: "handlers", group: "additionalContent", allowedSettings: ["ask", "allow", "block"], defaultSettings: ["ask", "block"], supportsDefaultChoice: true, supportsSiteExceptions: true },
     { id: "automaticDownloads", group: "additionalPermissions", allowedSettings: ["ask", "allow", "block"], defaultSettings: ["ask", "block"], supportsDefaultChoice: true, supportsSiteExceptions: true },
     { id: "usb", group: "additionalPermissions", allowedSettings: ["ask", "block"], defaultSettings: ["ask", "block"], supportsDefaultChoice: true, supportsSiteExceptions: true },
     { id: "javascript", group: "content", allowedSettings: ["allow", "block"], defaultSettings: ["allow", "block"], supportsDefaultChoice: true, supportsSiteExceptions: true },
@@ -99,6 +185,7 @@ const fullPolicy = (guestMode = false): BrowserSitePolicy => ({
   ],
   defaults: {
     camera: "ask", microphone: "ask", geolocation: "ask", notifications: "ask", "clipboard-read": "ask",
+    localNetwork: "ask", loopbackNetwork: "ask", cookies: "block", ads: "block", backgroundSync: "allow", embeddedContent: "allow", handlers: "ask",
     automaticDownloads: "ask", usb: "ask", javascript: "allow", images: "allow", popups: "block", sound: "allow",
     pdfDocuments: "open-in-browser", insecureContent: "block", mediaKeySystem: "allow",
   },
