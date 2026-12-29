@@ -329,9 +329,14 @@ function claimAgentControl(entry, control) {
   if (control.agentControl) {
     entry.agentControls.set(control.agentControl.id, control.agentControl);
     entry.manualNavigation = false;
-    if (entry.manualLoopbackOrigin) {
+    const pending = pendingNavigations.get(entry.key);
+    if (entry.manualLoopbackOrigin || pending?.manualLoopbackOrigin) {
+      // Retire the typed destination even if the agent releases before the
+      // old load completes. Never stop an unrelated navigation or a new load.
       entry.manualLoopbackOrigin = "";
+      if (pending?.manualLoopbackOrigin) pendingNavigations.delete(entry.key);
       syncNativeBrowserTargets();
+      if (pending?.manualLoopbackOrigin && pending.submitted) entry.view.webContents.stop();
     }
   }
 }
@@ -3548,6 +3553,19 @@ async function restoreSuspendedEntry(entry, { snapshotOverride = null } = {}) {
   updateEntrySessionState(entry);
   let historyResult = { restored: false, usedNavigationHistory: false };
   try {
+    // Suspension removes this tab's manual target from the shared proxy.
+    // Restore only its live grant, never derive authority from saved history.
+    const restoredUrl = storedSnapshot?.navigation?.entries?.[storedSnapshot.navigation.currentIndex]?.url
+      || storedSnapshot?.url || entry.url;
+    if (entry.manualLoopbackOrigin && entry.manualLoopbackOrigin !== loopbackOrigin(restoredUrl)) {
+      entry.manualLoopbackOrigin = "";
+    }
+    const manual = manualLoopbackOrigin(entry);
+    if (manual && nativeBrowserProxy) {
+      await awaitNativeBrowserProxyReady(view.webContents.session, syncNativeBrowserTargets());
+      if (views.get(entry.key) !== entry || entry.view !== view || view.webContents.isDestroyed()
+        || manualLoopbackOrigin(entry) !== manual) throw new Error("Browser navigation was cancelled.");
+    }
     if (storedSnapshot) {
       historyResult = await restoreEntryHistory(entry, storedSnapshot);
     } else if (entry.url) {
@@ -5059,6 +5077,7 @@ async function create(payload = {}, control = {}) {
     control.signal?.throwIfAborted();
     control.onSubmitted?.();
     entry.visitSource = control.onSubmitted ? "agent" : "other";
+    request.submitted = true;
     try {
       await entry.view.webContents.loadURL(requestedUrl);
     } catch (error) {
