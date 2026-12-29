@@ -172,7 +172,8 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
   const navRef = useRef<HTMLElement>(null);
   const previewRef = useRef<HTMLDivElement>(null);
   const topicRailRef = useRef<HTMLDivElement>(null);
-  const anchorRef = useRef<HTMLButtonElement>(null);
+  // Keep refs only for current and preview markers. Scrolling must not query the full rail.
+  const markerAnchors = useRef(new Map<string, HTMLButtonElement>());
   const groupRef = useRef<NavigationGroup[]>([]);
   const hoveringRef = useRef(false);
   const pointerRef = useRef<{ id: number; itemId: string; target: HTMLElement } | null>(null);
@@ -215,7 +216,7 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
     const list = listRef.current;
     if (!list) return;
     updateFade();
-    const marker = list.querySelector<HTMLElement>('[aria-current="true"]');
+    const marker = markerAnchors.current.get(currentId);
     if (!marker || pointerRef.current) return;
     if (typeof IntersectionObserver === "undefined") {
       keepNavigationMarkerVisible(list, marker);
@@ -311,7 +312,7 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
   useLayoutEffect(() => {
     if (!previewItem || !portal) { setPreviewPosition(null); return; }
     const position = () => {
-      const marker = anchorRef.current;
+      const marker = markerAnchors.current.get(previewItem.id);
       const preview = previewRef.current;
       if (!marker || !preview) return;
       const anchor = marker.getBoundingClientRect();
@@ -338,7 +339,7 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
     };
     const escape = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
-      if (previewRef.current?.contains(document.activeElement)) anchorRef.current?.focus({ preventScroll: true });
+      if (previewRef.current?.contains(document.activeElement)) markerAnchors.current.get(previewItem.id)?.focus({ preventScroll: true });
       setPreviewId(null);
     };
     document.addEventListener("pointerdown", outside, true);
@@ -386,7 +387,11 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
   }, [topicRailOpen]);
 
   const renderButton = useCallback(({ item, index, current, preview, scrubbing, hovered, distance }: MarkerProps) => {
-    return <button key={item.id} ref={preview ? anchorRef : undefined} type="button"
+    return <button key={item.id} type="button"
+      ref={current || preview ? node => {
+        if (node) markerAnchors.current.set(item.id, node);
+        else markerAnchors.current.delete(item.id);
+      } : undefined}
       className="thread-navigation-button" data-thread-user-message-navigation-item-id={item.id}
       data-scrub-target={scrubbing || undefined} data-preview-target={hovered || undefined}
       aria-current={current ? "true" : undefined} aria-describedby={preview ? tooltipId : undefined}
