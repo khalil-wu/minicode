@@ -478,7 +478,9 @@ class ConversationRepository:
                 return copy.deepcopy(cached)
             record = self._load_record(conversation_id)
             if record is not None:
-                self._cache_record(record)
+                # The repository owns this fresh load. Only the caller needs
+                # a detached copy, just as on a cache hit.
+                self._cache_record(record, copy_record=False)
             return copy.deepcopy(record) if record is not None else None
 
     def get_conversation_summary(self, conversation_id: str) -> ConversationSummary | None:
