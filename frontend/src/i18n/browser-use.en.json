@@ -27,6 +27,7 @@
   "需要批准": "Requires approval",
   "先将默认设置从“始终允许”改为其他选项，再为单个网站要求批准": "Change the default from Always allow before requiring approval for individual sites",
   "添加网站权限": "Add site permission",
+  "无法加载网站权限": "Unable to load site permissions",
   "选择 MiniCode 在网站上拥有哪些访问权限": "Choose what access MiniCode has on a site",
   "请输入有效的网站来源，例如 https://example.com 或 https://*.example.com": "Enter a valid origin, such as https://example.com or https://*.example.com",
   "网站的{permission}权限": "{permission} permission for the site",

@@ -537,6 +537,68 @@ test("website permission columns page together and restore a blocked site's pref
     (await (window as any).__MINICODE_RUNTIME__.desktop.embeddedBrowser.getSettings({ url: "" })).browserUse.sites)).toEqual([]);
 });
 
+test("adding a website preserves untouched in-app decisions including hidden CDP restrictions", async ({ desktop }) => {
+  test.setTimeout(90_000);
+  const { page } = desktop;
+  const ready = async (page: Page) => {
+    // Electron commits drafts on beforeunload and owns the close decision.
+    page.on("dialog", dialog => { if (dialog.type() !== "beforeunload") void dialog.dismiss(); });
+    await page.waitForFunction(() => (window as any).__zustandStore.getState().composerDraftsReady);
+  };
+  await ready(page);
+  const origin = "https://example.test";
+  await page.evaluate(async origin => {
+    await (window as any).__MINICODE_RUNTIME__.desktop.embeddedBrowser.setSettings({
+      browserUse: { operation: "site", origin, values: { origin: "allow", download: "block", fullCdp: "block" } },
+    });
+  }, origin);
+  const rules = (page: Page) => page.evaluate(async () =>
+    (await (window as any).__MINICODE_RUNTIME__.desktop.embeddedBrowser.getSettings({ url: "" })).browserUse.sites);
+  const baseline = await rules(page);
+  const settings = await openBrowserSettings(page);
+  const add = settings.locator("#browser-website-permissions").getByRole("button", { name: "添加" });
+  await add.click();
+  const dialog = page.getByRole("dialog", { name: "添加网站权限" });
+  const input = dialog.getByRole("textbox", { name: "网站" });
+  const confirm = dialog.getByRole("button", { name: "添加" });
+  await expect(input).toBeFocused();
+  await input.fill("https://example.test/path");
+  await expect(input).toHaveAttribute("aria-invalid", "true");
+  await expect(confirm).toBeDisabled();
+  await input.press("Enter");
+  await expect(dialog).toBeVisible();
+  await input.fill("HTTPS://EXAMPLE.TEST:443");
+  await expect(dialog.getByRole("status")).toBeVisible();
+  await expect(confirm).toBeDisabled();
+  await dialog.getByRole("button", { name: "更多选项" }).click();
+  await expect(dialog.getByRole("button", { name: /CDP/ })).toHaveCount(0);
+  await dialog.getByRole("button", { name: /网站的上传权限/ }).click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("listbox")).toBeHidden();
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "取消" }).click();
+  await expect(dialog).toBeHidden();
+  expect(await rules(page)).toEqual(baseline);
+
+  await add.click();
+  await expect(input).toHaveValue("");
+  await input.fill(origin);
+  await expect(dialog.getByRole("status")).toBeVisible();
+  await dialog.getByRole("button", { name: "更多选项" }).click();
+  await dialog.getByRole("button", { name: /网站的上传权限/ }).click();
+  await page.getByRole("option", { name: "阻止" }).click();
+  await confirm.click();
+  await expect(dialog).toBeHidden();
+  const saved = await rules(page);
+  expect(saved).toEqual([{ ...baseline[0], values: { ...baseline[0].values, upload: "block" } }]);
+  const restarted = await desktop.restart();
+  await ready(restarted);
+  expect(await rules(restarted)).toEqual(saved);
+  const restored = (await openBrowserSettings(restarted)).getByRole("row").filter({ hasText: origin });
+  await expect(restored.getByRole("button", { name: /的上传权限/ })).toHaveText("阻止");
+  await expect(restored.getByRole("button", { name: /的下载权限/ })).toHaveText("阻止");
+});
+
 test("browser deep links switch between the default and local URL rows without duplicate landmarks", async ({ desktop: { page } }) => {
   const open = async (path: string) => {
     const accepted = await page.evaluate(path =>
