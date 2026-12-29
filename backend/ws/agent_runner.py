@@ -1538,32 +1538,38 @@ async def _commit_automatic_compaction(
     summary_text = str(summary or "").strip()
     async def _commit() -> dict[str, Any]:
         saved_snapshot = context_builder.export_snapshot()
-        latest = await asyncio.to_thread(repository.get_conversation, conversation_id)
-        if latest is None:
+        read_projection = getattr(repository, "get_projection_context", None)
+        if callable(read_projection):
+            projection = await asyncio.to_thread(read_projection, conversation_id)
+        else:
+            latest = await asyncio.to_thread(repository.get_conversation, conversation_id)
+            projection = (getattr(latest, "revision", 0), latest.context_snapshot) if latest is not None else None
+        if projection is None:
             raise RuntimeError(
                 "conversation disappeared while committing automatic compaction"
             )
+        revision, previous_snapshot = projection
         if not summary_text:
             from backend.agent.context_window import is_context_window_rollover
-            advanced = is_context_window_rollover(latest.context_snapshot, saved_snapshot)
+            advanced = is_context_window_rollover(previous_snapshot, saved_snapshot)
             if not advanced and window_receipt is not None:
                 # A partial UI projection may already have persisted this
                 # exact replacement. The core receipt still has to prove the
                 # archived advance; an old empty compact is not a receipt.
                 advanced = (
                     window_receipt == saved_snapshot.get("context_window_state")
-                    and latest.context_snapshot.get("context_window_state") == window_receipt
+                    and previous_snapshot.get("context_window_state") == window_receipt
                     and is_context_window_rollover({}, saved_snapshot)
                 )
             if not advanced:
                 raise RuntimeError("automatic compaction produced no durable summary or new context window")
-        _merge_conversation_snapshot_metadata(
-            saved_snapshot,
-            getattr(latest, "context_snapshot", None),
-        )
+        # The repository owns the immutable projection. Detach only the
+        # metadata carried into the returned snapshot, not the old transcript.
+        metadata = _merge_conversation_snapshot_metadata({}, previous_snapshot)
+        saved_snapshot.update(deepcopy(metadata))
         from backend.ws.compaction_coordinator import rebase_turn_admissions_after_compaction
 
-        rebase_turn_admissions_after_compaction(latest.context_snapshot, saved_snapshot)
+        rebase_turn_admissions_after_compaction(previous_snapshot, saved_snapshot)
         commit = getattr(repository, "commit_compaction", None)
         if not callable(commit):
             raise RuntimeError("conversation repository has no canonical compaction commit")
@@ -1573,7 +1579,7 @@ async def _commit_automatic_compaction(
             context_snapshot=saved_snapshot,
             state="compacted",
             summary=summary_text,
-            expected_revision=max(0, int(getattr(latest, "revision", 0) or 0)),
+            expected_revision=max(0, int(revision or 0)),
         )
         if committed is None:
             raise RuntimeError(

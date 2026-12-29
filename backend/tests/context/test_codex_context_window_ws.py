@@ -109,6 +109,96 @@ def test_repo_automatic_empty_summary_requires_real_window_advance_and_retains_v
     asyncio.run(scenario())
 
 
+@pytest.mark.asyncio
+async def test_auto_compaction_replaces_old_context_without_copying_or_aliasing_it(tmp_path, monkeypatch):
+    from copy import copy
+    from backend.conversations import repository
+
+    repo = ConversationRepository(tmp_path / "conversations")
+    builder = window_builder(WindowModel([]), tmp_path)
+    builder.append_user("previous")
+    original = builder.export_snapshot()
+    original["ui_agent_state"] = {"plan": {"steps": ["original"]}}
+    record = repo.create_conversation(context_snapshot=original)
+    _, prior = repo.get_projection_context(record.id)
+    copies = []
+
+    def observe(value, *args, **kwargs):
+        if value is prior or getattr(value, "context_snapshot", None) is prior:
+            copies.append(value)
+        return deepcopy(value, *args, **kwargs)
+
+    monkeypatch.setattr(repository, "copy", SimpleNamespace(copy=copy, deepcopy=observe))
+    builder.start_new_context_window(AgentState(user_message="previous", workspace_root=tmp_path))
+    result = await _commit_automatic_compaction(repo, conversation_id=record.id, context_builder=builder, summary="")
+    assert not copies
+    assert result["ui_agent_state"] == prior["ui_agent_state"]
+    result["ui_agent_state"]["plan"]["steps"].append("caller")
+    result["inactive_context_windows"][0]["history"][0]["content"] = "caller"
+    assert prior["ui_agent_state"]["plan"]["steps"] == ["original"]
+    reread = repo.get_conversation(record.id)
+    assert reread.context_snapshot["ui_agent_state"]["plan"]["steps"] == ["original"]
+    assert reread.context_snapshot["inactive_context_windows"][0]["history"][0]["content"] == "previous"
+    assert reread.context_snapshot == ConversationRepository(repo.storage_root).get_conversation(record.id).context_snapshot
+
+
+@pytest.mark.asyncio
+async def test_auto_compaction_rejects_a_concurrent_revision(tmp_path, monkeypatch):
+    from backend.conversations.repository import ConversationWriteConflict
+
+    repo = ConversationRepository(tmp_path / "conversations")
+    builder = window_builder(WindowModel([]), tmp_path)
+    builder.append_user("old")
+    record = repo.create_conversation(context_snapshot=builder.export_snapshot())
+    builder.start_new_context_window(AgentState(user_message="old", workspace_root=tmp_path))
+    other = ConversationRepository(repo.storage_root)
+    real_commit = repo.commit_compaction
+    newer = {"history": [{"role": "user", "content": "concurrent"}]}
+
+    def race(conversation_id, **kwargs):
+        other.save_context_snapshot(conversation_id, newer)
+        return real_commit(conversation_id, **kwargs)
+
+    monkeypatch.setattr(repo, "commit_compaction", race)
+    with pytest.raises(ConversationWriteConflict):
+        await _commit_automatic_compaction(repo, conversation_id=record.id, context_builder=builder, summary="")
+    assert repo.get_conversation(record.id).context_snapshot == newer
+
+
+def test_compaction_command_replay_and_failed_commit_keep_cache_isolated(tmp_path, monkeypatch):
+    repo = ConversationRepository(tmp_path / "conversations")
+    transcript = [{"id": "u1", "role": "user", "content": "visible"}]
+    record = repo.create_conversation(transcript=transcript)
+    replacement = {"history": [{"role": "user", "content": "retained"}]}
+    command = dict(context_snapshot=replacement, state="compacted", summary="one",
+                   expected_revision=record.revision, compaction_command_id="c1")
+
+    def fail_write(*args, **kwargs):
+        raise OSError("fixture write failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(repo, "_commit_record", fail_write)
+        with pytest.raises(OSError, match="fixture write failure"):
+            repo.commit_compaction(record.id, **command)
+    assert repo.get_conversation(record.id).committed_compaction_commands == {}
+    committed = repo.commit_compaction(record.id, **command)
+    replacement["history"][0]["content"] = "mutated input"
+    committed.context_snapshot["history"].clear()
+    committed.transcript.clear()
+    duplicate = repo.commit_compaction(record.id, **command)
+    assert duplicate.revision == committed.revision
+    assert duplicate.context_snapshot["history"][0]["content"] == "retained"
+    assert duplicate.transcript == transcript
+    duplicate.context_snapshot.clear()
+    duplicate.committed_compaction_commands.clear()
+    duplicate.transcript[0]["content"] = "mutated output"
+    cached = repo.get_conversation(record.id)
+    assert cached.context_snapshot["history"][0]["content"] == "retained"
+    assert cached.transcript == transcript
+    assert list(cached.committed_compaction_commands) == ["c1"]
+    assert cached == ConversationRepository(repo.storage_root).get_conversation(record.id)
+
+
 def test_manual_transaction_commits_standalone_system_process_with_old_transcript(tmp_path):
     async def scenario():
         repo = ConversationRepository(tmp_path / "manual-conversations")

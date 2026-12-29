@@ -2996,12 +2996,14 @@ class ConversationRepository:
     ) -> ConversationRecord | None:
         """Commit the compacted context and its metadata as one generation."""
         with self._store_lock(conversation_id):
-            record = self._load_record_for_mutation(conversation_id)
+            # The successful commit replaces the entire model context. Clone
+            # the record only after that replacement, before any nested edit.
+            record = self._load_record_for_mutation(conversation_id, copy_history=False)
             if record is None:
                 return None
             clean_command_id = str(compaction_command_id or "").strip()
             if clean_command_id and clean_command_id in record.committed_compaction_commands:
-                return record
+                return copy.deepcopy(record)
             current_revision = max(0, int(getattr(record, "revision", 0) or 0))
             if expected_revision is not None and current_revision != expected_revision:
                 raise ConversationWriteConflict(
@@ -3009,7 +3011,8 @@ class ConversationRepository:
                     expected=expected_revision,
                     current=current_revision,
                 )
-            record.context_snapshot = copy.deepcopy(dict(context_snapshot))
+            record.context_snapshot = dict(context_snapshot)
+            record = copy.deepcopy(record)
             record.compaction_state = str(state)
             record.compaction_summary = str(summary)
             if compaction_item is not None:
