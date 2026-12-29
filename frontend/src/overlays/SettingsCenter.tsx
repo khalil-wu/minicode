@@ -27,7 +27,7 @@ import { GeneralTab as GeneralTabComponent } from "./GeneralTab";
 import { FeatureFlagsTab as FeatureFlagsTabComponent } from "./FeatureFlagsTab";
 import { PluginsTab as PluginsTabComponent, PluginSettingsToolbar } from "./PluginsTab";
 import { useSettingsServiceTiers } from "./useSettingsServiceTiers";
-import { SPEED_SETTING, PET_SETTINGS, AVAILABLE_REASONING_SETTING_ID, EXTERNAL_BROWSER_SHORTCUT_SETTING, SETTINGS_OPTIONS, STORAGE_SETTINGS, isBrowserLinkDestination, isPersonalizationMemorySearchSettingAvailable, rankSettingsSearchResults, settingsPanelTab, translateSettingsOptionDescription, translateSettingsOptionKeywords, translateSettingsOptionTitle } from "./settings-search";
+import { SPEED_SETTING, PET_SETTINGS, AVAILABLE_REASONING_SETTING_ID, BROWSER_LINK_SETTINGS, EXTERNAL_BROWSER_SHORTCUT_SETTING, SETTINGS_OPTIONS, STORAGE_SETTINGS, isBrowserLinkDestination, isPersonalizationMemorySearchSettingAvailable, rankSettingsSearchResults, settingsPanelTab, translateSettingsOptionDescription, translateSettingsOptionKeywords, translateSettingsOptionTitle } from "./settings-search";
 import { orderReasoningEfforts } from "../lib/reasoning-effort-label";
 import { SETTINGS_SHORTCUT_DEFINITIONS, shortcutSettingsCopy } from "../lib/shortcut-sections";
 import { NUMBER_SHORTCUT_GROUPS, numberGroupSettingId } from "../lib/shortcut-navigation";
@@ -41,7 +41,7 @@ import { ComputerUseSourceIcon } from "../lib/computer-use-icons";
 import { SettingsSourceIcon } from "./SettingsSourceIcon";
 import { AppshotsSourceIcon } from "../lib/appshot-source-icons";
 import { useAppshotsAvailability, useAppshotsState } from "../desktop/appshots";
-import { useFileTypeHandlersVisible } from "../hooks/usePluginViewerCatalog";
+import { useViewerSettingsAvailability } from "../hooks/usePluginViewerCatalog";
 import { useSettingsHost } from "../hooks/useSettingsHost";
 import { currentSettingsHost } from "../protocol/settings-host";
 import { SelectMenu } from "../components/SelectMenu";
@@ -301,10 +301,14 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
   const hasPluginMcpServer = useAppStore((s) =>
     s.mcpServers.some((server) => Boolean(server.pluginId) || Boolean(server.source?.startsWith("plugin:"))),
   );
-  const fileTypeHandlersVisible = useFileTypeHandlersVisible(
-    settingsOpen,
-    hasPluginMcpServer || activeTab === "fileTypeHandlers",
-  );
+  const [settingsQuery, setSettingsQuery] = useState("");
+  const { hosts: settingsHosts = [], selectedHost, hostId: settingsHostId, selectHost: selectSettingsHost, loadHosts: loadSettingsHosts } = useSettingsHost(settingsOpen);
+  const { fileTypeHandlersVisible, pluginLinks } = useViewerSettingsAvailability({
+    active: settingsOpen,
+    hostId: settingsHostId,
+    probeFiles: hasPluginMcpServer || activeTab === "fileTypeHandlers",
+    probeLinks: isDesktop() && (Boolean(settingsQuery.trim()) || (activeTab === "browser" && browserSettingsSection === "link-destinations")),
+  });
   const inventoryOwner = useMemo(() => ({}), [settingsOpen && integrationOpen, workingDirectory]);
   const currentInventoryOwner = useRef(inventoryOwner);
   currentInventoryOwner.current = inventoryOwner;
@@ -317,7 +321,6 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
   const setPluginCount = useCallback((count: number) => reportInventoryCount("plugins", count), [reportInventoryCount]);
   const setMarketplaceCount = useCallback((count: number) => reportInventoryCount("marketplaces", count), [reportInventoryCount]);
   const { skills: skillCount, plugins: pluginCount, marketplaces: marketplaceCount } = inventoryCounts.owner === inventoryOwner ? inventoryCounts : {};
-  const [settingsQuery, setSettingsQuery] = useState("");
   const settingsSearchRef = useRef<HTMLInputElement>(null);
   const navigationRef = useRef<HTMLDivElement>(null);
   const searchResultsRef = useRef<HTMLDivElement>(null);
@@ -439,7 +442,6 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
   const [instructionsRequest, setInstructionsRequest] = useState(0);
   const [browserBookmarksDeepLinkSeq, setBrowserBookmarksDeepLinkSeq] = useState(0);
   const [computerUseSubpath, setComputerUseSubpath] = useState<string | null>(null);
-  const { hosts: settingsHosts = [], selectedHost, hostId: settingsHostId, selectHost: selectSettingsHost, loadHosts: loadSettingsHosts } = useSettingsHost(settingsOpen);
   const isRemoteSettingsHost = Boolean(selectedHost && selectedHost.kind !== "local");
   useEffect(() => {
     if (!settingsOpen) return;
@@ -861,6 +863,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
         if (option.settingId === PET_SETTINGS.size.settingId) return petOptions.size;
       }
       if (option.settingId === EXTERNAL_BROWSER_SHORTCUT_SETTING.settingId && !hasExternalShortcut) return false;
+      if (option.settingId === BROWSER_LINK_SETTINGS.pluginLinks.settingId && !pluginLinks.length) return false;
       if (option.tab === "personalization"
         && !isPersonalizationMemorySearchSettingAvailable(option.settingId, personalizationMemorySearchReady[settingsHostId] === true)) return false;
       if (isRemoteSettingsHost && option.settingId === STORAGE_SETTINGS.cleanup.settingId) return false;
@@ -899,7 +902,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
           };
         })
       : []),
-  ], [availableTabIds, petApi, petOptions, language, tr, locale, isRemoteSettingsHost, appMode, shortcutBindings, appshots.state?.quickChatEnabled, runtimeCapabilities, currentPlatform, bottomPanelVisible, hasExternalShortcut, supportsTranslucency, availableModelOptions, speedAvailable, personalizationMemorySearchReady, settingsHostId]);
+  ], [availableTabIds, petApi, petOptions, language, tr, locale, isRemoteSettingsHost, appMode, shortcutBindings, appshots.state?.quickChatEnabled, runtimeCapabilities, currentPlatform, bottomPanelVisible, hasExternalShortcut, supportsTranslucency, availableModelOptions, speedAvailable, personalizationMemorySearchReady, settingsHostId, pluginLinks.length]);
   const matchingOptions = rankSettingsSearchResults(
     availableTabs.map(tab => ({ tab: tab.id, label: tab.label, terms: tab.terms })), searchableOptions, settingsQuery, locale,
   );
@@ -1278,7 +1281,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
               {tab === "connectors" && <ConnectorsTab active={settingsOpen && tab === activeTab && !isDifferentFromWindowHost} search={integrationSearch} editorRequest={mcpEditorRequest}
                 onEditorChange={onMcpEditorChange} />}
               {tab === "connections" && <ConnectionsTab active={settingsOpen && tab === activeTab} deepLinkIntent={connectionsDeepLink} onDeepLinkHandled={() => setConnectionsDeepLink(null)} />}
-              {tab === "browser" && <BrowserIntegrationTab active={settingsOpen && tab === activeTab} bookmarksDeepLinkSeq={browserBookmarksDeepLinkSeq} panelToolbar={panelToolbar} />}
+              {tab === "browser" && <BrowserIntegrationTab active={settingsOpen && tab === activeTab} bookmarksDeepLinkSeq={browserBookmarksDeepLinkSeq} panelToolbar={panelToolbar} pluginLinks={pluginLinks} />}
               {tab === "scheduler" && <SchedulerTab active={settingsOpen && tab === activeTab} title={tr("定时任务")} description={tr("自动运行的任务和最近结果。")} />}
               {tab === "workspaceGit" && <WorkspaceGitTab active={settingsOpen && tab === activeTab} />}
               {tab === "features" && <FeatureFlagsTab active={settingsOpen && tab === activeTab} searchTarget={searchTarget?.tab === "features" ? searchTarget.title : undefined} />}

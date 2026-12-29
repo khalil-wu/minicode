@@ -1,10 +1,8 @@
-import { useMemo } from "react";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
-import { usePluginViewerCatalog } from "../hooks/usePluginViewerCatalog";
-import { useSettingsHostStore } from "../hooks/useSettingsHost";
 import { useI18n } from "../i18n";
-import { pluginLinkGroups, type PluginUrlViewerServer } from "../lib/plugin-viewer-preferences";
+import type { pluginLinkGroups, PluginUrlViewerServer } from "../lib/plugin-viewer-preferences";
 import { FileViewerOptionIcon } from "./FileViewerOptionIcon";
+import { BROWSER_LINK_SETTINGS } from "./settings-search";
 import { pushToast } from "./ToastContainer";
 
 // Settings must not disclose that a user has a URL association to an image host.
@@ -16,22 +14,19 @@ function inlineIcons(viewer: PluginUrlViewerServer) {
 
 // 49173 FFAH.B → JqMS.K / JqMS.A. MiniCode has explicit origin bindings
 // only. Keep them intact when a user switches off a plugin or it disappears.
-export function BrowserPluginLinks() {
+export type BrowserPluginLinkGroups = ReturnType<typeof pluginLinkGroups>;
+
+export function BrowserPluginLinks({ groups }: { groups: BrowserPluginLinkGroups }) {
   const { formatMessage, t } = useI18n();
   const { preferences, pendingKeys, update } = useDesktopPreferences();
-  const hostId = useSettingsHostStore(state => state.selectedHostId);
-  const { catalog, isError } = usePluginViewerCatalog(hostId);
-  const origins = preferences?.preferredUrlViewers;
-  const groups = useMemo(() => origins && catalog.hostId === hostId && !isError
-    ? pluginLinkGroups(catalog, origins)
-    : [], [catalog, hostId, isError, origins]);
   if (!preferences || !groups.length) return null;
-  const toggle = async (key: ReturnType<typeof pluginLinkGroups>[number]["key"], enabled: boolean) => {
+  const { pluginLinks } = BROWSER_LINK_SETTINGS;
+  const toggle = async (key: BrowserPluginLinkGroups[number]["key"], enabled: boolean) => {
     if (!await update({ [key]: enabled }, { silent: true })) pushToast(t("无法保存浏览器设置。"), "error");
   };
   return <section className="settings-group settings-browser-link-plugins">
-    <h3 className="settings-group-title" id="file-handlers-urls" data-settings-search-entry="" tabIndex={-1}>
-      {formatMessage({ id: "settings.browserUse.pluginLinks" })}
+    <h3 className="settings-group-title" id={pluginLinks.settingId} data-settings-search-entry="" tabIndex={-1}>
+      {formatMessage({ id: pluginLinks.titleId })}
     </h3>
     <div className="settings-card">
       {groups.map(({ key, viewer, sites }) => {

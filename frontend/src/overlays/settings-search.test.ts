@@ -176,6 +176,7 @@ describe("Native Settings search destinations", () => {
     const browser = catalog.filter(entry => entry.tab === "browser");
     expect(browser.find(entry => entry.title === "浏览器")?.description).toBe("允许 MiniCode 控制内置浏览器");
     expect(browser.find(entry => entry.title === "网页 URL 和链接打开位置")?.settingId).toBe("browser-default-link-target");
+    expect(browser.find(entry => entry.title === "Supported by plugins")?.settingId).toBe("file-handlers-urls");
     expect(browser.find(entry => entry.title === "Default")).toMatchObject({
       settingId: "browser-web-default", description: "Where web links open by default",
     });

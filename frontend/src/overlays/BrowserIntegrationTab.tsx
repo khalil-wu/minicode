@@ -8,6 +8,7 @@ import { SelectMenu } from "../components/SelectMenu";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { BrowserHistorySettings, BrowserDownloadHistory } from "./BrowserHistorySettings";
 import { BrowserLinkDestinations, BrowserLinkRows } from "./BrowserLinkSettings";
+import type { BrowserPluginLinkGroups } from "./BrowserPluginLinks";
 import { clearBrowserData } from "../lib/browser-data";
 import {
   BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT,
@@ -34,7 +35,12 @@ function BrowserControlIcon() {
   </svg>;
 }
 
-export const BrowserIntegrationTab = ({ active = true, bookmarksDeepLinkSeq = 0, panelToolbar }: { active?: boolean; bookmarksDeepLinkSeq?: number; panelToolbar?: HTMLDivElement | null }) => {
+export const BrowserIntegrationTab = ({ active = true, bookmarksDeepLinkSeq = 0, panelToolbar, pluginLinks }: {
+  active?: boolean;
+  bookmarksDeepLinkSeq?: number;
+  panelToolbar?: HTMLDivElement | null;
+  pluginLinks?: BrowserPluginLinkGroups;
+}) => {
   const { t, locale, formatMessage } = useI18n();
   const { preferences, error: preferencesError, update } = useDesktopPreferences();
   const section = useAppStore(state => state.browserSettingsSection);
@@ -166,7 +172,7 @@ export const BrowserIntegrationTab = ({ active = true, bookmarksDeepLinkSeq = 0,
   }
   if (section === "link-destinations") return <BrowserLinkDestinations
     active={active} preferences={preferences} error={preferencesError} update={updatePreference}
-    panelToolbar={panelToolbar} onBack={() => setSection("general")}
+    panelToolbar={panelToolbar} pluginLinks={pluginLinks} onBack={() => setSection("general")}
   />;
   if (section === "history") return <BrowserHistorySettings active={active} panelToolbar={panelToolbar} onBack={() => setSection("general")} onClear={clearBrowserData} />;
   if (section === "downloads") return <BrowserDownloadHistory active={active} panelToolbar={panelToolbar} onBack={() => setSection("general")} />;

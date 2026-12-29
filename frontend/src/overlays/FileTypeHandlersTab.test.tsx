@@ -31,7 +31,15 @@ import {
 import { openPreferredFile, openPreferredWebLink, tryOpenWithPluginFileViewer } from "../lib/open-preferred-target";
 import { useMcpAppSurfaces } from "../chat/mcp-apps/app-surfaces";
 import { useSettingsHostStore } from "../hooks/useSettingsHost";
+import { useViewerSettingsAvailability } from "../hooks/usePluginViewerCatalog";
 import * as ws from "../hooks/useWebSocket";
+
+function BrowserPluginLinksPane() {
+  const { pluginLinks } = useViewerSettingsAvailability({
+    active: true, hostId: "local", probeFiles: false, probeLinks: true,
+  });
+  return <BrowserPluginLinks groups={pluginLinks} />;
+}
 
 const ALPHA_VIEWER: PluginFileViewer = {
   hostId: "local",
@@ -944,7 +952,7 @@ describe("Open-chain consumption for plugin file and URL viewers", () => {
       initialPreferredUrlViewers: saved,
       catalogs: { local: { hostId: "local", fileViewers: [], urlViewers: [URL_VIEWER_A] } },
     });
-    const first = render(<BrowserPluginLinks />);
+    const first = render(<BrowserPluginLinksPane />);
     const toggle = await screen.findByRole("switch", { name: "Owned App plugin" });
     expect(toggle.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(toggle);
@@ -954,7 +962,7 @@ describe("Open-chain consumption for plugin file and URL viewers", () => {
     await openPreferredWebLink("https://owned.invalid/docs", "conv-1");
     expect(openExternal).toHaveBeenCalledWith("https://owned.invalid/docs");
     expect(settingsRequests.some(item => item.action === "open-plugin-viewer")).toBe(false);
-    render(<BrowserPluginLinks />);
+    render(<BrowserPluginLinksPane />);
     const restored = await screen.findByRole("switch", { name: "Owned App plugin" });
     expect(restored.getAttribute("aria-checked")).toBe("false");
     fireEvent.click(restored);
@@ -972,7 +980,7 @@ describe("Open-chain consumption for plugin file and URL viewers", () => {
       failSetOnce: true,
     });
     const notify = vi.spyOn(toast, "pushToast").mockReturnValue(null);
-    render(<LanguageProvider locale="zh-CN"><BrowserPluginLinks /></LanguageProvider>);
+    render(<LanguageProvider locale="zh-CN"><BrowserPluginLinksPane /></LanguageProvider>);
     const toggle = await screen.findByRole("switch", { name: "Owned App plugin" });
     fireEvent.click(toggle);
     await waitFor(() => expect(notify).toHaveBeenCalledWith("无法保存浏览器设置。", "error"));

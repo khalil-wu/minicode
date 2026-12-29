@@ -206,18 +206,26 @@ test("a disabled plugin remains off after restart and its URL binding outlives t
   const readPreferences = async () => JSON.parse(await readFile(file, "utf8"));
   const manage = (page: Page) => page.getByRole("button", { name: /^网页 URL 和链接打开位置/ });
   const toggle = (page: Page) => page.getByRole("switch", { name: "Owned App plugin" });
+  const search = (page: Page) => page.locator(".settings-workspace-sidebar").getByRole("searchbox");
+  const result = (page: Page) => page.locator(".settings-search-result").filter({ hasText: "Supported by plugins" });
   await desktop.page.evaluate(preferredUrlViewers =>
     (window as any).__MINICODE_RUNTIME__.desktop.preferences.set({ preferredUrlViewers }), preferredUrlViewers);
   await withUrlViewer(desktop.app, async () => {
     await openBrowserSettings(desktop.page);
-    await manage(desktop.page).click();
+    await search(desktop.page).fill("Supported by plugins");
+    await result(desktop.page).click();
+    await expect(desktop.page.locator("#file-handlers-urls")).toBeFocused();
     await expect(toggle(desktop.page)).toBeChecked();
     await expect(desktop.page.getByText("owned.invalid", { exact: true })).toBeVisible();
     await toggle(desktop.page).click();
     await expect(toggle(desktop.page)).not.toBeChecked();
     await expect.poll(readPreferences).toMatchObject({ preferredUrlViewers, [key]: false });
     await desktop.page.keyboard.press("Escape");
-    await manage(desktop.page).click();
+    await expect(manage(desktop.page)).toBeVisible();
+    await desktop.page.evaluate(() => (window as any).__MINICODE_RUNTIME__.desktop.openDeepLink(
+      "minicode://settings/browser-use/link-destinations#file-handlers-urls",
+    ));
+    await expect(desktop.page.locator("#file-handlers-urls")).toBeFocused();
     await expect(toggle(desktop.page)).toHaveAttribute("aria-checked", "false");
   });
   const restored = await desktop.restart();
@@ -244,5 +252,7 @@ test("a disabled plugin remains off after restart and its URL binding outlives t
     await restored.evaluate(() => (window as any).__MINICODE_RUNTIME__.desktop.preferences.set({ preferredUrlViewers: {} }));
     await expect(toggle(restored)).toHaveCount(0);
     await expect.poll(readPreferences).toMatchObject({ preferredUrlViewers: {}, [key]: true });
+    await search(restored).fill("Supported by plugins");
+    await expect(result(restored)).toHaveCount(0);
   });
 });

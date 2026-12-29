@@ -189,6 +189,11 @@ export const BROWSER_LINK_SETTINGS = {
     keywords: "web URL MiniCode external 网页链接 默认浏览器",
     choices: () => [{ value: "external-browser", labelId: "settings.general.openLinkInTargetPreference.externalBrowser.label" }],
   },
+  pluginLinks: {
+    tab: "browser", settingId: "file-handlers-urls",
+    titleId: "settings.browserUse.pluginLinks", title: "Supported by plugins", enTitle: "Supported by plugins",
+    description: "", enDescription: "", keywords: "",
+  },
   localUrls: {
     tab: "browser", settingId: "browser-local-url-target",
     titleId: "settings.browserUse.localUrlOpenTarget.label", title: "本地 URL 打开位置", enTitle: "Local URL open destination",
@@ -200,7 +205,8 @@ export const BROWSER_LINK_SETTINGS = {
 } as const satisfies Record<string, SettingsOption>;
 
 export function isBrowserLinkDestination(settingId?: string) {
-  return settingId === BROWSER_LINK_SETTINGS.openLinks.settingId || settingId === BROWSER_LINK_SETTINGS.webDefault.settingId;
+  return settingId === BROWSER_LINK_SETTINGS.openLinks.settingId || settingId === BROWSER_LINK_SETTINGS.webDefault.settingId
+    || settingId === BROWSER_LINK_SETTINGS.pluginLinks.settingId;
 }
 
 export function translateSettingsOptionTitle(option: SettingsOption, { t, locale, formatMessage }: SettingsLanguage) {
