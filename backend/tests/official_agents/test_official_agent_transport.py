@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from pathlib import Path
 import sys
@@ -117,6 +118,109 @@ for line in sys.stdin:
     assert result["status"] == "completed"
     assert saved == ["acp-1"]
     assert events[-1].data["item"]["text"] == "result"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("malformed", [False, True])
+async def test_acp_approval_never_maps_a_single_decision_to_a_permanent_permission(tmp_path, malformed):
+    once = {"optionId": "yes", "kind": "allow_once"}
+    always = {"optionId": "forever", "kind": "allow_always"}
+    no = {"optionId": "no", "kind": "reject_once"}
+    never = {"optionId": "never", "kind": "reject_always"}
+    cases = [
+        ({"action": "approve"}, [always, once], "yes"),
+        ({"action": "reject"}, [never, no], "no"),
+        ({"action": "approve_once"}, [always], None),
+        ({"action": "approve", "remember_for_session": True}, [always], None),
+        ({"action": "reject"}, [never], None),
+        ({"action": "cancel"}, [no, once], None),
+        ({"action": "approve"}, [once, {**always, "optionId": "yes"}], None),
+        ({"action": "approve"}, [once, {**once, "optionId": "also"}], None),
+        ({"action": "allow"}, [once], "yes"),
+    ]
+    if malformed:
+        cases = [({"action": "approve"}, [{"kind": "allow_once"}], None)]
+    spec = peer(tmp_path, f"options = {[case[1] for case in cases]!r}\n" + """
+def send(**data):
+    print(json.dumps(data), flush=True)
+def ask(index):
+    send(id='request-' + str(index), method='session/request_permission',
+         params={'sessionId':'active', 'toolCall':{'title':'Sample'}, 'options':options[index]})
+for line in sys.stdin:
+    msg=json.loads(line)
+    if msg.get('method')=='initialize':
+        send(id=msg['id'],result={'protocolVersion':1,'agentCapabilities':{}})
+    elif msg.get('method')=='session/new':
+        send(id=msg['id'],result={'sessionId':'active'})
+    elif msg.get('method')=='session/prompt':
+        prompt=msg['id']
+        ask(0)
+    elif str(msg.get('id')).startswith('request-'):
+        with open('outcomes.jsonl','a') as file:
+            print(json.dumps(msg['result']['outcome']),file=file)
+        index=int(msg['id'].split('-')[1])+1
+        if index<len(options): ask(index)
+        else: send(id=prompt,result={'stopReason':'end_turn'})
+""", "acp")
+    seen = []
+
+    async def approve(title, fields):
+        action, options, _ = cases[len(seen)]
+        assert title == "Sample" and fields["options"] == options
+        seen.append(title)
+        return action
+
+    async def ignore(*_):
+        pass
+
+    result = await asyncio.wait_for(run_acp(spec, prompt="fixture", model="", session_id="",
+        emit=ignore, approve=approve, save_session=ignore), 5)
+    assert result["status"] == "completed" and len(seen) == len(cases)
+    assert [json.loads(line) for line in (tmp_path / "outcomes.jsonl").read_text().splitlines()] == [
+        {"outcome": "selected", "optionId": option} if option else {"outcome": "cancelled"}
+        for _, _, option in cases
+    ]
+
+
+@pytest.mark.asyncio
+async def test_acp_approval_cancels_requests_for_missing_or_unrelated_sessions_without_prompting(tmp_path):
+    spec = peer(tmp_path, """
+def send(**data):
+    print(json.dumps(data), flush=True)
+for line in sys.stdin:
+    msg=json.loads(line)
+    if msg.get('method')=='initialize':
+        send(id=msg['id'],result={'protocolVersion':1,'agentCapabilities':{'loadSession':True}})
+    elif msg.get('method')=='session/load':
+        assert msg['params']['sessionId']=='active'
+        send(id=msg['id'],result={})
+    elif msg.get('method')=='session/prompt':
+        prompt=msg['id']
+        for name,session in [('missing',{}),('other',{'sessionId':'other'}),('current',{'sessionId':'active'})]:
+            send(id=name,method='session/request_permission',params={**session,'toolCall':{'title':name},
+                 'options':[{'optionId':'once','kind':'allow_once'}]})
+    elif msg.get('id') in ('missing','other','current'):
+        with open('outcomes.jsonl','a') as file:
+            print(json.dumps([msg['id'],msg['result']['outcome']]),file=file)
+        if msg['id']=='current':
+            send(id=prompt,result={'stopReason':'end_turn'})
+""", "acp")
+    seen = []
+
+    async def approve(title, _fields):
+        seen.append(title)
+        return {"action": "approve"}
+
+    async def ignore(*_):
+        pass
+
+    result = await asyncio.wait_for(run_acp(spec, prompt="fixture", model="", session_id="active",
+        emit=ignore, approve=approve, save_session=ignore), 5)
+    assert result["status"] == "completed" and seen == ["current"]
+    assert [json.loads(line) for line in (tmp_path / "outcomes.jsonl").read_text().splitlines()] == [
+        ["missing", {"outcome": "cancelled"}], ["other", {"outcome": "cancelled"}],
+        ["current", {"outcome": "selected", "optionId": "once"}],
+    ]
 
 
 @pytest.mark.asyncio
