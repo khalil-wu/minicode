@@ -52,6 +52,7 @@ import { TerminalTab } from "../panels/TerminalTab";
 import type { BrowserPanelHandle, BrowserTabSummary } from "../panels/BrowserPanel";
 import type { TerminalPanelHandle, TerminalTabSummary } from "../panels/TerminalPanel";
 import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
+import { isMacShortcutPlatform } from "../lib/shortcut-context";
 import { allowDebugMenu } from "../lib/desktop-debug";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { closeThreadAutomationEditor, useThreadAutomationEditors } from "../lib/automations-navigation";
@@ -639,7 +640,7 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
     if (!drag) return;
     tabPointerDrag.current = null;
     setDraggingTab(false);
-    suppressTabClick.current = drag.active;
+    suppressTabClick.current ||= drag.active;
     if (drag.element.hasPointerCapture(drag.pointerId)) drag.element.releasePointerCapture(drag.pointerId);
   };
   useEffect(() => () => finishTabDrag(), []);
@@ -659,19 +660,30 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
       if (frame?.panel.id === "browser" && frame.nativeId && value) browserPanelRef.current?.rename?.(frame.nativeId, value);
     } };
   };
-  const tabInteractions = (key: string): React.HTMLAttributes<HTMLDivElement> & { "data-workspace-tab-key": string } => ({
+  const tabInteractions = (key: string, onActivate: () => void): React.HTMLAttributes<HTMLDivElement> & { "data-workspace-tab-key": string } => ({
     "data-workspace-tab-key": key,
     style: { touchAction: "none" },
     onDoubleClick: () => beginTabRename(key),
-    onMouseDown: event => { cancelTabFocus(); if (event.button === 1) event.preventDefault(); },
+    onMouseDown: event => {
+      cancelTabFocus();
+      if (event.button !== 0 || (event.ctrlKey && isMacShortcutPlatform())
+        || (suppressTabClick.current && document.activeElement !== (event.target as Element).closest('[role="tab"]'))) event.preventDefault();
+    },
     onAuxClick: event => { if (event.button === 1) { event.preventDefault(); event.stopPropagation(); void closeSharedTabs([key]); } },
     onContextMenu: event => { event.preventDefault(); event.stopPropagation(); setTabMenu({ key, x: event.clientX, y: event.clientY }); },
     onPointerDown: event => {
       suppressTabClick.current = false;
-      if (event.button !== 0) return;
+      if (event.button !== 0 || (event.ctrlKey && isMacShortcutPlatform())) return;
       const button = (event.target as HTMLElement).closest("button");
-      if (button && button.getAttribute("role") !== "tab") return;
+      if (button && (button.getAttribute("role") !== "tab" || button.disabled)) return;
       tabPointerDrag.current = { key, pointerId: event.pointerId, x: event.clientX, y: event.clientY, active: false, element: event.currentTarget };
+      // Codex 49173 MJmV.$: regular mouse tabs activate on press, including
+      // drags. Touch, stylus, and keyboard activations stay on click.
+      if (button && event.pointerType === "mouse") {
+        suppressTabClick.current = true;
+        button.focus({ preventScroll: true, focusVisible: false } as FocusOptions);
+        onActivate();
+      }
     },
     onPointerMove: event => {
       const drag = tabPointerDrag.current;
@@ -694,7 +706,13 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
     onPointerUp: event => { if (tabPointerDrag.current?.active) { event.preventDefault(); event.stopPropagation(); } finishTabDrag(); },
     onPointerCancel: finishTabDrag,
     onLostPointerCapture: finishTabDrag,
-    onClickCapture: event => { if (suppressTabClick.current && event.detail > 0) { event.preventDefault(); event.stopPropagation(); } suppressTabClick.current = false; },
+    onClickCapture: event => {
+      if (event.detail > 0 && (suppressTabClick.current || (event.ctrlKey && isMacShortcutPlatform()))) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      suppressTabClick.current = false;
+    },
     onKeyDown: event => {
       cancelTabFocus();
       if (event.defaultPrevented || event.altKey || event.metaKey || event.ctrlKey) return;
@@ -1523,20 +1541,29 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
             const tabBadge = unreadCount > 0 ? String(unreadCount) : t.badge;
             const isPinnedTab = pinnedKeys.includes(key);
             const displayLabel = customTabTitlesByScope[tabScopeKey]?.[key] || label;
+            const onActivate = () => {
+              if (isExternalNative && t.id === "browser") {
+                browserPanelRef.current?.activate(nativeId!);
+                return;
+              }
+              if (isSideChatNative) useAppStore.setState({ activeSideChatId: nativeId! });
+              activateTab(t.id);
+              if (isExternalNative && t.id === "terminal") useAppStore.getState().setActiveTerminalSession(nativeId!);
+            };
             return {
             key, active: isTabActive, minWidth: Math.max(renameFor(key) ? 160 : 90, 90 + (tabActionWidths[key] ?? 0)),
             className: isExternalNative ? t.id === "browser" ? "mc-sidebar-browser-tab-host" : "mc-terminal-tab-host" : undefined,
             render: disabled => isExternalNative ? t.id === "browser"
               ? <BrowserTab tab={browserTabs.find(tab => tab.id === nativeId)!} selected={activeTab === "browser" && Boolean(browserTabs.find(tab => tab.id === nativeId)?.active)}
                   shared disabled={disabled} titleOverride={displayLabel} rename={disabled ? undefined : renameFor(key)}
-                  onActionsWidthChange={width => setTabActionWidths(previous => previous[key] === width ? previous : { ...previous, [key]: width })} interactions={tabInteractions(key)} onActivate={() => browserPanelRef.current!.activate(nativeId!)} onClose={() => void closeSharedTabs([key])}
+                  onActionsWidthChange={width => setTabActionWidths(previous => previous[key] === width ? previous : { ...previous, [key]: width })} interactions={tabInteractions(key, onActivate)} onActivate={onActivate} onClose={() => void closeSharedTabs([key])}
                   onToggleAudioMute={() => void browserPanelRef.current?.toggleMute?.(nativeId!)} />
               : <TerminalTab tab={terminalTabs.find(tab => tab.id === nativeId)!} selected={activeTab === "terminal" && Boolean(terminalTabs.find(tab => tab.id === nativeId)?.active)}
-                  shared disabled={disabled} titleOverride={displayLabel} rename={disabled ? undefined : renameFor(key)} tabIdPrefix="right-terminal-tab" panelId="right-panel-terminal" interactions={tabInteractions(key)}
-                  onActivate={() => { activateTab("terminal"); useAppStore.getState().setActiveTerminalSession(nativeId!); }} onClose={() => void closeSharedTabs([key])} />
+                  shared disabled={disabled} titleOverride={displayLabel} rename={disabled ? undefined : renameFor(key)} tabIdPrefix="right-terminal-tab" panelId="right-panel-terminal" interactions={tabInteractions(key, onActivate)}
+                  onActivate={onActivate} onClose={() => void closeSharedTabs([key])} />
               : (
               <div
-                {...tabInteractions(key)}
+                {...tabInteractions(key, onActivate)}
                 className="mc-sidebar-right-tab-frame"
                 data-active={isTabActive ? "true" : "false"}
                 data-pinned={isPinnedTab ? "true" : undefined}
@@ -1557,10 +1584,7 @@ export const SidebarRight = memo(function SidebarRight({ embedded = false, visib
                   aria-controls={`right-panel-${t.id}`}
                   data-sidebar-tab={t.id}
                   data-sidechat-id={isSideChatNative ? nativeId : undefined}
-                  onClick={() => {
-                    if (isSideChatNative) useAppStore.setState({ activeSideChatId: nativeId! });
-                    activateTab(t.id);
-                  }}
+                  onClick={onActivate}
                   title={displayLabel}
                   aria-label={t.id === "files" ? tr("打开文件") : tr("打开{label}", { label: displayLabel })}
                   className="mc-sidebar-right-tab"
