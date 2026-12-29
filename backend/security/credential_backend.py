@@ -21,6 +21,10 @@ class CredentialBackendError(RuntimeError):
     """Raised when a credential backend fails to read, write, or delete a secret."""
 
 
+class CredentialDeleteRefused(CredentialBackendError):
+    """The keychain did not permit deletion and nothing was removed."""
+
+
 class CredentialNotFoundError(CredentialBackendError):
     """Raised when deleting a credential that does not exist."""
 
@@ -136,13 +140,13 @@ class _FileCredentialBackend:
             self._write_unlocked(path, services)
 
 
-class _AutoCredentialProxy:
+class _KeyringCredentialProxy:
     """Prefer the OS backend and retain access to existing file-mode records."""
 
     def __init__(
         self,
         keyring_module: Any,
-        file_backend: _FileCredentialBackend,
+        file_backend: _FileCredentialBackend | None,
         unavailable_errors: tuple[type[Exception], ...],
         write_fallback_errors: tuple[type[Exception], ...] = (),
     ) -> None:
@@ -155,8 +159,10 @@ class _AutoCredentialProxy:
         try:
             value = self._keyring.get_password(service, username)
         except self._unavailable_errors:
+            if self._file is None:
+                raise
             return self._file.get_password(service, username)
-        if value is not None:
+        if value is not None or self._file is None:
             return value
         # Support reading a secret previously saved in file fallback during headless mode.
         return self._file.get_password(service, username)
@@ -165,7 +171,11 @@ class _AutoCredentialProxy:
         try:
             self._keyring.set_password(service, username, password)
         except self._write_fallback_errors:
+            if self._file is None:
+                raise
             self._file.set_password(service, username, password)
+            return
+        if self._file is None:
             return
         # Evict any older headless fallback copy so a revoked/removed keyring entry
         # cannot later resurrect a stale credential from the fallback file.
@@ -191,16 +201,26 @@ class _AutoCredentialProxy:
                 raise
             # keyring 25 wraps both Keychain cancellation and a missing item in
             # PasswordDeleteError. Only the latter may remove a fallback copy.
-            if sys.platform == "darwin" and exc.__cause__ is not None:
+            if sys.platform == "darwin":
                 api = sys.modules.get("keyring.backends.macOS.api")
+                if exc.__cause__ is None:
+                    # Older backends report missing and canceled identically.
+                    # Confirm absence in all enabled stores before forgetting it.
+                    try:
+                        absent = self.get_password(service, username) is None
+                    except Exception as check_error:
+                        raise CredentialDeleteRefused("Keychain could not confirm deletion") from check_error
+                    if absent:
+                        raise CredentialNotFoundError("Credential not found") from exc
                 if not isinstance(exc.__cause__, getattr(api, "NotFound", ())):
-                    raise CredentialBackendError("Keychain refused to delete the credential") from exc
+                    raise CredentialDeleteRefused("Keychain refused to delete the credential") from exc
         deleted_file = False
-        try:
-            self._file.delete_password(service, username)
-            deleted_file = True
-        except CredentialNotFoundError:
-            pass
+        if self._file is not None:
+            try:
+                self._file.delete_password(service, username)
+                deleted_file = True
+            except CredentialNotFoundError:
+                pass
         if not deleted_keyring and not deleted_file:
             raise CredentialNotFoundError(f"Credential not found for {service}:{username}")
 
@@ -296,6 +316,8 @@ def load_credential_backend(
         errors += (pywintypes.error,)
 
     if mode == "keyring":
+        if sys.platform == "darwin":
+            return _KeyringCredentialProxy(keyring, None, ()), errors, delete_errors
         return keyring, errors, delete_errors
 
     # A locked or unavailable macOS Keychain is not consent to write plaintext.
@@ -307,10 +329,10 @@ def load_credential_backend(
         return file_backend, errors, delete_errors
 
     if sys.platform == "darwin":
-        return _AutoCredentialProxy(keyring, file_backend, ()), errors, delete_errors
+        return _KeyringCredentialProxy(keyring, file_backend, ()), errors, delete_errors
 
     return (
-        _AutoCredentialProxy(
+        _KeyringCredentialProxy(
             keyring,
             file_backend,
             (NoKeyringError, InitError, KeyringLocked),

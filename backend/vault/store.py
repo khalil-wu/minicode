@@ -12,7 +12,7 @@ from collections.abc import Callable, Mapping
 
 from backend.config import STATE_ROOT
 from backend.atomic_io import atomic_write_text, file_mutation_locks
-from backend.security.credential_backend import load_credential_backend
+from backend.security.credential_backend import CredentialDeleteRefused, load_credential_backend
 
 VAULT_FILE = STATE_ROOT / ".minicode" / "vault.json"
 _KDF_ITERATIONS = 100_000  # legacy v1 migration only
@@ -96,11 +96,18 @@ class EnvVault:
                 previous = {name: keyring.get_password(self._service, name) for name in changes}
             except credential_errors as exc:
                 raise RuntimeError("OS credential store could not read the previous credential family") from exc
+            rollback_values: dict[str, str | None] = {}
             try:
                 for name, (value, description, scope) in changes.items():
+                    # A replacement may remove the old item before failing.
+                    # Restore attempted writes, never untouched later entries.
+                    rollback_values[name] = previous[name]
                     if value is None:
                         try:
                             keyring.delete_password(self._service, name)
+                        except CredentialDeleteRefused:
+                            del rollback_values[name]
+                            raise
                         except PasswordDeleteError:
                             pass
                         self._entries.pop(name, None)
@@ -111,7 +118,7 @@ class EnvVault:
                 return publish() if publish is not None else None
             except Exception as failure:
                 rollback_errors = []
-                for name, value in previous.items():
+                for name, value in rollback_values.items():
                     try:
                         if value is None:
                             try:
