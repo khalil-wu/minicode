@@ -81,6 +81,29 @@ describe("Browser Use permission preferences and exceptions", () => {
     expect(onChange).toHaveBeenLastCalledWith({ operation: "default", resource: "download", value: "allow" });
   });
 
+  it("keeps blocked site decisions intact without exposing descendant permission controls", async () => {
+    const origin = "https://blocked.example";
+    const siteValues = { ...values, origin: "block", download: "allow", upload: "block" } as const;
+    const settings = browserUseSettings({ fullCdpAccessEnabled: true, sites: [{ origin, values: siteValues }] });
+    const { onChange, rerender } = show(settings);
+    const row = screen.getByText(origin).closest("tr")!;
+    expect(within(row).getAllByText("—")).toHaveLength(4);
+    expect(within(row).getAllByRole("button")).toHaveLength(2);
+    expect(within(row).getByRole("button", { name: `移除 ${origin} 的自定义权限` })).toBeTruthy();
+    choose(`${origin} 的浏览权限`, "需要批准");
+    await waitFor(() => expect(onChange.mock.calls).toEqual([
+      [{ operation: "site", origin, values: { origin: "ask" } }],
+    ]));
+    const updated = { ...settings, sites: [{ origin, values: { ...siteValues, origin: "ask" as const } }] };
+    rerender(<BrowserUsePermissions active saving={false} settings={updated} onChange={onChange} />);
+    expect(within(row).queryByText("—")).toBeNull();
+    expect(trigger(`${origin} 的下载权限`).textContent).toBe("始终允许");
+    expect(trigger(`${origin} 的上传权限`).textContent).toBe("阻止");
+    expect(trigger(`${origin} 的网站工具权限`).textContent).toBe("已启用");
+    choose(`${origin} 的下载权限`, "使用默认设置");
+    await waitFor(() => expect(onChange).toHaveBeenLastCalledWith({ operation: "site", origin, values: { download: "default" } }));
+  });
+
   it("uses privileged origin canonicalization, disables a no-op add and retains a real save failure", async () => {
     validateOrigin.mockResolvedValue("https://*.example.com");
     const onChange = vi.fn(async (_mutation: BrowserUseSettingsMutation) => {}).mockRejectedValueOnce(new Error("Native permission write failed"));

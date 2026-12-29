@@ -275,29 +275,145 @@
 .settings-browser-password-toast-undo:hover { color: var(--codex-link-primary-text-hover, var(--codex-link-primary-text)); background: var(--surface-active); }
 .settings-browser-password-toast-dismiss { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-muted); cursor: pointer; }
 .settings-browser-password-toast-dismiss:hover { background: var(--surface-hover); color: var(--text-primary); }
-.settings-browser-site-permissions .settings-browser-group-heading { align-items: flex-start; }
-.settings-browser-site-permissions .settings-group-title { min-height: 0; padding-bottom: 3px; }
-.settings-browser-permissions-description, .settings-browser-permissions-footnote { margin: 0; color: var(--text-secondary); font-size: var(--mc-font-secondary); line-height: 1.5; }
-.settings-browser-permissions-footnote { padding-inline: 12px; }
-.settings-browser-add-site { display: inline-flex; align-items: center; gap: 6px; }
-.settings-browser-permissions-viewport { overflow: hidden; min-width: 0; border: 1px solid var(--border-subtle); border-radius: 16px; }
-.settings-browser-permissions-table { display: grid; width: 100%; min-width: 0; overflow-x: auto; scrollbar-width: none; border-collapse: collapse; grid-template-columns: var(--browser-site-column) repeat(5, calc((100% - var(--browser-site-column) - 56px) / var(--browser-resource-count))) 56px; scroll-padding-inline: var(--browser-site-column) 56px; color: var(--text-primary); font-size: var(--mc-font-secondary); }
-.settings-browser-permissions-table::-webkit-scrollbar { display: none; }
-.settings-browser-permissions-table thead, .settings-browser-permissions-table tbody, .settings-browser-permissions-table tr { display: contents; }
-.settings-browser-permissions-table th, .settings-browser-permissions-table td { display: flex; align-items: center; min-width: 0; padding: 12px 10px; background: var(--surface-raised); border-bottom: 1px solid var(--border-subtle); font-weight: var(--fw-regular); text-align: start; }
-.settings-browser-permissions-table th[scope="col"] { color: var(--text-secondary); font-weight: var(--fw-medium); }
-.settings-browser-permissions-table tr:last-child > * { border-bottom: 0; }
-.settings-browser-permissions-table:has(tbody tr) .settings-browser-permissions-default > * { border-bottom: 1px solid var(--border-subtle); }
-.settings-browser-permissions-table th:first-child { position: sticky; inset-inline-start: 0; z-index: 2; padding-inline: 12px; }
-.settings-browser-permissions-table th:first-child > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.settings-browser-permissions-table .settings-browser-permissions-actions { position: sticky; inset-inline-end: 0; z-index: 2; justify-content: flex-end; padding-inline: 6px; }
-.settings-browser-permissions-pager { display: flex; align-items: center; }
-.settings-browser-permissions-pager button, .settings-browser-remove-site { display: grid; place-items: center; width: 22px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-secondary); cursor: pointer; }
-.settings-browser-permissions-pager button:hover:not(:disabled), .settings-browser-remove-site:hover:not(:disabled) { background: var(--surface-hover); color: var(--text-primary); }
-.settings-browser-permissions-pager button:disabled, .settings-browser-remove-site:disabled { opacity: .35; cursor: default; }
+/* 49173 yPJ0.W / eb, webview/assets/async/b0f0bca6567f.css.
+   The two pinned edge cells own their outlines, including on the empty table. */
+.settings-browser-site-permissions .settings-browser-group-heading {
+  align-items: flex-start;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--codex-border-default);
+}
+.settings-browser-site-permissions .settings-group-title { min-height: 0; padding-bottom: 2px; }
+.settings-browser-permissions-description {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--mc-font-secondary);
+  font-weight: 400;
+  line-height: 18px;
+}
+.settings-browser-permissions-footnote {
+  margin: 0;
+  padding: 6px 16px 0;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 16px;
+  text-wrap: balance;
+}
+.settings-browser-permissions-viewport {
+  min-width: 0;
+  view-timeline: --permissions-table block;
+  view-timeline-inset: 0;
+}
+.settings-browser-permissions-table {
+  --permissions-radius: 16px;
+  display: grid;
+  isolation: isolate;
+  width: 100%;
+  font-size: var(--mc-font-secondary);
+  line-height: calc(1.25 / .875);
+  overflow: auto hidden;
+  scroll-snap-type: x mandatory;
+  scroll-padding-inline: var(--browser-site-column) 56px;
+  overscroll-behavior-x: none;
+  scrollbar-width: none;
+}
+.settings-browser-permissions-table :is(thead, tbody, tr) {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+}
+.settings-browser-permissions-table thead {
+  position: relative;
+  z-index: 10;
+  background: var(--surface-page);
+  user-select: none;
+}
+@supports (animation-timeline: view(block)) {
+  .settings-browser-permissions-table thead {
+    --permissions-panel-height: calc(100cqh + 2 * var(--settings-scroll-padding, 0px));
+    animation-name: settings-permissions-pin-header;
+    animation-duration: auto;
+    animation-iteration-count: if(style(--permissions-table-height <= var(--permissions-panel-height)): 0; else: 1);
+    animation-timing-function: linear;
+    animation-fill-mode: both;
+    animation-timeline: --permissions-table;
+    animation-range: exit-crossing 0 exit-crossing calc(100% - var(--permissions-header-height));
+  }
+}
+@keyframes settings-permissions-pin-header {
+  from { transform: translateY(0); }
+  to { transform: translateY(calc(var(--permissions-table-height) - 100%)); }
+}
+.settings-browser-permissions-table tbody { isolation: isolate; }
+.settings-browser-permissions-table[data-page-size="1"] tr > :not(:first-child, :last-child),
+.settings-browser-permissions-table[data-page-size="2"] tr > :nth-child(2n + 2):not(:last-child),
+.settings-browser-permissions-table[data-page-size="3"] tr > :nth-child(3n + 2):not(:last-child) { scroll-snap-align: start; }
+.settings-browser-permissions-table :is(th, td) {
+  min-width: 0;
+  align-content: center;
+  padding: 12px 8px;
+  text-align: start;
+  border-bottom: 1px solid var(--codex-border-default);
+}
+.settings-browser-permissions-table th {
+  color: var(--text-secondary);
+  font-weight: var(--fw-medium);
+  background: var(--codex-surface-elevated-secondary);
+  border-top: 1px solid var(--codex-border-default);
+}
+.settings-browser-permissions-table td { background: var(--color-background-panel, light-dark(white, #232323)); }
+.settings-browser-permissions-table td[role="rowheader"] { font-weight: var(--fw-medium); }
+.settings-browser-permissions-table tr > :first-child {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 10;
+  padding-inline: 12px;
+  border-inline-start: 1px solid var(--codex-border-default);
+}
+.settings-browser-permissions-table tr > :last-child {
+  position: sticky;
+  inset-inline-end: 0;
+  z-index: 10;
+  border-inline-end: 1px solid var(--codex-border-default);
+}
+.settings-browser-permissions-table th:first-child { border-start-start-radius: var(--permissions-radius); }
+.settings-browser-permissions-table th:last-child { border-start-end-radius: var(--permissions-radius); }
+.settings-browser-permissions-table :is(th, tbody tr:last-child td):is(:first-child, :last-child),
+.settings-browser-permissions-table:has(tbody:empty) thead td:is(:first-child, :last-child) {
+  box-shadow: calc(1.5 * var(--permissions-radius)) 0 0 var(--permissions-radius) var(--surface-page);
+  clip-path: inset(0);
+}
+.settings-browser-permissions-table :is(th, tbody tr:last-child td):is(:first-child:dir(ltr), :last-child:dir(rtl)),
+.settings-browser-permissions-table:has(tbody:empty) thead td:is(:first-child:dir(ltr), :last-child:dir(rtl)) {
+  box-shadow: calc(-1.5 * var(--permissions-radius)) 0 0 var(--permissions-radius) var(--surface-page);
+}
+.settings-browser-permissions-table tbody tr:last-child td:first-child,
+.settings-browser-permissions-table:has(tbody:empty) thead td:first-child { border-end-start-radius: var(--permissions-radius); }
+.settings-browser-permissions-table tbody tr:last-child td:last-child,
+.settings-browser-permissions-table:has(tbody:empty) thead td:last-child { border-end-end-radius: var(--permissions-radius); }
+.settings-browser-permission-cell { overflow: clip; overflow-clip-margin: 4px; }
+.settings-browser-permissions-origin { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.settings-browser-site-lock-note { display: inline-flex; align-items: center; gap: 3px; font-size: var(--text-xs); color: var(--text-secondary); }
+.settings-browser-permission-unavailable { display: inline-flex; align-items: center; height: 28px; color: var(--text-secondary); }
+.settings-browser-permissions-pager { display: flex; align-items: center; justify-content: flex-end; }
+.settings-browser-permissions-pager button, .settings-browser-remove-site {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--codex-text-foreground-tertiary);
+  cursor: pointer;
+}
+.settings-browser-remove-site { width: 24px; height: 24px; padding: 4px; }
+.settings-browser-permissions-pager:dir(rtl) svg { transform: rotate(180deg); }
+.settings-browser-permissions-pager button:hover:not(:disabled), .settings-browser-remove-site:hover:not(:disabled) { background: var(--codex-background-secondary-ghost-hover); }
+.settings-browser-permissions-pager button:disabled, .settings-browser-remove-site:disabled { opacity: .4; cursor: default; }
 .settings-browser-permission-select { width: max-content; max-width: 100%; color: var(--text-primary); }
-.settings-browser-permission-inherited { color: var(--text-secondary); }
-.settings-browser-permission-inherited .mc-select-trigger { color: var(--text-secondary); }
+.settings-browser-permission-inherited .mc-select-trigger-label { color: var(--text-secondary); }
 .settings-browser-full-cdp-row .settings-row-copy { max-width: 100%; }
 .settings-browser-risk { display: flex; align-items: center; gap: 6px; margin-bottom: 3px; color: var(--state-warning); font-weight: var(--fw-medium); }
 .settings-browser-permission-form { display: grid; gap: 18px; }
