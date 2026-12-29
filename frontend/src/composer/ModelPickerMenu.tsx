@@ -18,6 +18,7 @@ import type { ModelServiceTier } from "../protocol/capabilities";
 import { EffortBurst, EffortMaximumFill, EffortTrackParticles } from "./EffortTrackEffects";
 import { usePanelVisible } from "../shell/panel-visibility";
 import { useCodeSourceThemeStyle } from "../shell/code-source-theme";
+import { pickerModels, type AntigravityTiers } from "./antigravity-models";
 
 const LEGACY_MODEL_RE = /^(?:gpt-3\.5|gpt-4-0|gpt-4-32k|gpt-4-turbo-preview|claude-2|claude-3-opus|claude-3-sonnet|o1-preview|o1-mini)/i;
 
@@ -47,6 +48,7 @@ export interface ModelPickerMenuProps {
   effortDisabled?: boolean;
   effortOwner: string;
   officialAccounts?: OfficialAgentConnection[];
+  tiersByConnection?: ReadonlyMap<string, AntigravityTiers>;
   onOfficialModelSelect?: (connection: OfficialAgentConnection, modelId: string) => void;
   onModelSelect: (selection: { mode: "model"; model: string } | { mode: "default" }) => void;
   onEffortSelect: (level: EffortLevel) => void;
@@ -79,6 +81,7 @@ export function ModelPickerMenu({
   effortDisabled = false,
   effortOwner,
   officialAccounts = [],
+  tiersByConnection,
   onOfficialModelSelect,
   onModelSelect,
   onEffortSelect,
@@ -362,8 +365,10 @@ export function ModelPickerMenu({
                 </div>
               )}
               {officialAccounts.map(conn => {
-                const connModels = conn.models.length > 0 ? conn.models : [{ id: "", name: tr("默认模型"), reasoning_efforts: [] }];
                 const isConnActive = Boolean(activeOfficialBinding && activeOfficialBinding.connection_id === conn.id);
+                const connModels = conn.models.length > 0
+                  ? pickerModels(conn.models, tiersByConnection?.get(conn.id), isConnActive ? activeOfficialBinding?.model : undefined)
+                  : [{ id: "", name: tr("默认模型"), reasoning_efforts: [] }];
                 const accountIdentity = conn.auth.label && conn.auth.label !== conn.name ? conn.auth.label : "";
                 const quotaChip = formatQuotaInlineChip(conn.quota, quotaMode, tr);
                 const quotaTitle = conn.quota?.windows.map(win => {
