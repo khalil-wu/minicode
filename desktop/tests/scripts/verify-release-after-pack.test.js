@@ -9,7 +9,7 @@ const { WinPackager } = require("app-builder-lib");
 const { MacTargetHelper } = require("app-builder-lib/out/mac/MacTargetHelper");
 const { FileMatcher, copyFiles, getFileMatchers, getMainFileMatchers, getNodeModuleFileMatcher } = require("app-builder-lib/out/fileMatcher");
 const { NodeModuleCopyHelper } = require("app-builder-lib/out/util/NodeModuleCopyHelper");
-const { excludeLocalAppDependencies, verifyAppDependencies } = require("../../scripts/release-identity");
+const { excludeLocalAppDependencies, verifyAppDependencies, verifyMacWorkbenchBuildPaths } = require("../../scripts/release-identity");
 const { doMergeConfigs } = require("app-builder-lib/out/util/config/config");
 const { preparePackagedMacPty, verifyPackagedMacPty } = require("../../scripts/verify-release-after-pack");
 const { prepareWindowsCodeMode, verifyCodeModeRuntime } = require("../../scripts/prepare-code-mode-runtime");
@@ -32,6 +32,32 @@ function releaseInventory(root, extraResources) {
   });
   return box.exports;
 }
+
+test("macOS workbench releases reject local native build paths without rewriting or logging them", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "workbench-paths-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const release = { targets: [{ name: "dmg" }] };
+  const local = { targets: [] };
+  const signed = { ...local, packager: { forceCodeSigning: true } };
+  const reject = error => /without local build paths/.test(error.message) && !error.message.includes("private-builder");
+  for (const [name, prefix, suffix] of [
+    ["extensions/git/node_modules/fs-copyfile/build/Release/vscode_fs.node", "/Users", "src/"],
+    ["node_modules/node-pty/build/Release/spawn-helper", "/Volumes", "build/Release/helper.o"],
+    ["node_modules/native-watchdog/build/Release/watchdog.node", "/private/var/folders", "src/"],
+  ]) {
+    const file = path.join(root, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const bytes = Buffer.from("symbols\0" + prefix + "/private-builder/vendor/vscode/node_modules/.pnpm/pkg/" + suffix + "\0");
+    fs.writeFileSync(file, bytes);
+    assert.doesNotThrow(() => verifyMacWorkbenchBuildPaths(root, local));
+    for (const context of [release, signed, undefined]) {
+      assert.throws(() => verifyMacWorkbenchBuildPaths(root, context), reject);
+    }
+    assert.deepEqual(fs.readFileSync(file), bytes);
+    fs.writeFileSync(file, "node_modules/relative/file.o\0/Users/Shared/\0/Volumes/Data\0/src/node_modules/example/");
+    assert.doesNotThrow(() => verifyMacWorkbenchBuildPaths(root, release));
+  }
+});
 
 test("release receipts bind the full ordered build environment without disclosing its keys or paths", () => {
   const { buildEnvironment, equal } = require("../../scripts/release-identity");
