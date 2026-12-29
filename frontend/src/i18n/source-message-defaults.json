@@ -1228,6 +1228,8 @@
   "sidebarElectron.newChatOutsideProject": "New chat outside a project",
   "sidebarElectron.newThread": "New chat",
   "sidebarElectron.pinnedThreads": "Pinned",
+  "sidebarElectron.pinnedThreads.newChat": "New chat in Pinned",
+  "sidebarElectron.pinnedThreads.optionsLabel": "Pinned options",
   "sidebarElectron.projectsNavLink": "Projects",
   "sidebarElectron.connectionsNavLink": "Connections",
   "sidebarElectron.chatGptWork.recents": "Recents",

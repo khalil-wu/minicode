@@ -1228,6 +1228,7 @@
   "sidebarElectron.newChatOutsideProject": "在项目外开启新聊天",
   "sidebarElectron.newThread": "新聊天",
   "sidebarElectron.pinnedThreads": "置顶",
+  "sidebarElectron.pinnedThreads.optionsLabel": "置顶选项",
   "sidebarElectron.projectsNavLink": "项目",
   "sidebarElectron.connectionsNavLink": "连接",
   "sidebarElectron.chatGptWork.recents": "最近",

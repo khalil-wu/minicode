@@ -39,6 +39,74 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); localStorage.removeItem("minicode.sidebar.activityOptions"); });
 
+it("opens the end-aligned Pinned menu directly, keeps manual slots and leaves ordinary sorting alone", async () => {
+  const sidebar = useAppStore.getState().sidebarOrder;
+  render(<ConversationsTab conversationId="reader" onSetConfirmDialog={vi.fn()} />);
+  const trigger = screen.getByRole("button", { name: "置顶选项" });
+  fireEvent.keyDown(trigger, { key: "ArrowUp" });
+  const menu = within(screen.getByRole("menu", { name: "置顶选项" }));
+  expect(menu.queryByRole("menuitem")).toBeNull();
+  const [updated, manual] = menu.getAllByRole("menuitemradio");
+  expect([updated.textContent, manual.textContent]).toEqual(["最近更新", "手动排序"]);
+  expect(manual.getAttribute("aria-checked")).toBe("true");
+  await waitFor(() => expect(document.activeElement).toBe(manual));
+  fireEvent.keyDown(manual, { key: "Escape" });
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(mocks.send).not.toHaveBeenCalled();
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "最近更新" }));
+  await waitFor(() => expect(mocks.send).toHaveBeenCalledExactlyOnceWith(
+    { type: "sidebar.sort.set", scope: "pinned", mode: "updated_at" }, "sidebar.sort.set", expect.anything()));
+  publish(["bravo", "alpha", "charlie"], "updated_at");
+  expect(shownIds()).toEqual(["charlie", "bravo", "alpha"]);
+  fireEvent.click(trigger);
+  expect(screen.getByRole("menuitemradio", { name: "最近更新" }).getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "手动排序" }));
+  expect(mocks.send).toHaveBeenLastCalledWith({ type: "sidebar.sort.set", scope: "pinned", mode: "manual" }, "sidebar.sort.set", expect.anything());
+  publish(["bravo", "alpha", "charlie"]);
+  expect(shownIds()).toEqual(["bravo", "alpha", "charlie"]);
+  expect(useAppStore.getState().sidebarOrder).toBe(sidebar);
+  expect(useAppStore.getState().draft).toBe("Original reader draft");
+});
+
+it("keeps the current pin order after a rejected sort and allows retry from the collapsed heading", async () => {
+  mocks.send.mockResolvedValueOnce({ type: "command.result", level: "error", message: "Sort rejected" });
+  render(<ConversationsTab conversationId="reader" onSetConfirmDialog={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "置顶", expanded: true }));
+  const trigger = screen.getByRole("button", { name: "置顶选项" });
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "最近更新" }));
+  await waitFor(() => expect(pushToast).toHaveBeenCalledWith("Sort rejected", "error", 6000));
+  fireEvent.click(trigger);
+  expect(screen.getByRole("menuitemradio", { name: "手动排序" }).getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "最近更新" }));
+  expect(mocks.send).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole("button", { name: "置顶", expanded: false })).toBeTruthy();
+});
+
+it("only offers new chat on a file-only Pinned heading and keeps it separate from activity options", () => {
+  const onNavigate = vi.fn();
+  const owner = { scopeId: "conversation:reader", conversationId: "reader", executionCwd: "C:/Original", browserRoot: "C:/Original" };
+  const start = vi.spyOn(useAppStore.getState(), "startConversationDraft").mockReturnValue("draft-id");
+  try {
+    useAppStore.setState({ conversations: [], workspaceFileTabs: [] });
+    const id = useAppStore.getState().openWorkspaceFileTab(owner, "reference.ts");
+    useAppStore.getState().pinWorkspaceFileTab(id, true);
+    const props = { conversationId: "reader", onNavigate, onSetConfirmDialog: vi.fn() };
+    const { rerender } = render(<ConversationsTab {...props} />);
+    expect(screen.queryByRole("button", { name: "置顶选项" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "New chat in Pinned" }));
+    expect(start).toHaveBeenCalledExactlyOnceWith({ bindWorkspace: false, appMode: "cowork", sidebarSectionId: "pinned" });
+    expect(onNavigate).toHaveBeenCalledOnce();
+    expect(mocks.send).not.toHaveBeenCalled();
+    rerender(<ConversationsTab {...props} activityView />);
+    expect(screen.queryByRole("button", { name: "New chat in Pinned" })).toBeNull();
+  } finally {
+    start.mockRestore();
+    useAppStore.setState({ workspaceFileTabs: [] });
+  }
+});
+
 it("actual Source Alt-Up gesture routes only global pinned order and authoritative inventory keeps unread and draft", async () => {
   const originalAttachments = useAppStore.getState().attachments;
   render(<ConversationsTab conversationId="reader" onSetConfirmDialog={vi.fn()} />);

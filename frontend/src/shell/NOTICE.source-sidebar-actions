@@ -258,7 +258,12 @@ navigation overrides from 8ede4fdf3d50.css and webview/assets/c1686baad7bb.css,
 the button occupies 24px and its icon occupies 16px. The layer order in
 webview/index.html precedes these stylesheets.
 451501.83ee92752d.js aWGm supplies plus-md-light-16 (path copied verbatim).
-953835.37b8cf3858.js zeOu.yW / EB0a reuses square-and-pencil-light-16.
+953835.37b8cf3858.js zeOu.yW / EB0a supplies square-and-pencil-light-16.
+In 26.1218.102019 (49173), 946952.edf0b1fbea.js hk passes this icon as a
+fallback to 509236.6d399853fc.js QrQM.r. Its sidebar-new-chat entry takes
+precedence for the idle icon, including with reduced motion. Pinned (mf),
+custom sections and projectless chats (hO) share hk. SidebarNewChatIcon
+keeps both original 20-unit paths and renders them at 16px for headings.
 The locale key table 9a4479b386f00385 maps 43154 and 43271 to the button
 labels. No separate license declaration was present in those factories.
 MiniCode uses ProjectDialogHost and the same unbound conversation draft

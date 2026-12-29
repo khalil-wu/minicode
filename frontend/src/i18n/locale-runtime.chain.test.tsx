@@ -123,6 +123,8 @@ it("resolves desktop sidebar headings from the catalog with matching Chinese and
     ["sidebarElectron.connectionsNavLink", "Connections", "连接", "Connexions"],
     ["sidebarElectron.chatGptWork.recents", "Recents", "最近", "Récents"],
     ["sidebarElectron.pinnedThreads", "Pinned", "置顶", "Épinglés"],
+    ["sidebarElectron.pinnedThreads.optionsLabel", "Pinned options", "置顶选项", "Options épinglées"],
+    ["sidebarElectron.pinnedThreads.newChat", "New chat in Pinned", "New chat in Pinned", "New chat in Pinned"],
   ]) {
     expect(formatSourceMessage("en-US", { id }, undefined, {})).toBe(english);
     expect(formatSourceMessage("zh-CN", { id }, undefined, {})).toBe(chinese);

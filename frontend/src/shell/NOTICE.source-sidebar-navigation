@@ -273,3 +273,16 @@ map to sidebarElectron.chatGptWork.recents (43198), connectionsNavLink
 Chinese catalog zh-CN.keys.9a4479b386f00385.1d8f3847cbd1412d.json.codex-gzip
 provides the Chinese fallback strings. The grouping menu keeps its
 separate groupByMenu.connection label.
+
+Pinned heading actions, ChatGPT 26.1218.102019 (49173).
+946952.edf0b1fbea.js RSO8.mh shows md only when mp finds a thread key.
+md uses Eq0M.n aligned to the end. mf uses hk with activeProject and
+prefillTeam cleared and sidebarPinnedChat set. The options label has
+catalog index 43286. The newChat label uses the factory default because
+it is absent from keys.9a4479b386f00385.json.codex-gzip.
+509236.6d399853fc.js gTtB.k and djvB supply the two radio items and the
+independent pinned sort mode. NGMu.F returns a reordered list to manual.
+647747.79f6dafb28.js cw passes the draft target into submission. kVS8.U
+and Qjx9.b apply pending membership to the new thread. MiniCode carries
+the target on the existing conversation.create command and commits the
+pin with the new record. No separate notices appear in these factories.

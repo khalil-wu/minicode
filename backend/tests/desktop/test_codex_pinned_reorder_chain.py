@@ -1,17 +1,19 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from backend.conversations.repository import ConversationRepository
+from backend.conversations.thread_sections import BUILTIN_PINNED_SECTION_ID
 from backend.ws.handler import WebSocketSession
 from backend.ws.session_lifecycle import SessionLifecycle
 from backend.ws.handlers.conversation import handle_conversation_unarchive
-from backend.ws.handlers.sidebar import handle_pin, handle_pin_reorder
+from backend.ws.handlers.sidebar import handle_pin, handle_pin_reorder, handle_sort_mode
 from backend.ws.payload_contracts import validate_session_projection_payload
 
 
@@ -120,6 +122,99 @@ class Session:
 
     async def send_event(self, event):
         self.events.append(event.to_ws_message())
+
+
+@pytest.mark.asyncio
+async def test_pinned_sort_broadcasts_only_a_mode_change_and_recovers_the_saved_manual_slots(tmp_path):
+    repository = ConversationRepository(tmp_path / "conversations")
+    alpha, hidden, bravo = seed(repository, tmp_path, ("alpha", "hidden", "bravo"))
+    repository.set_archived(hidden, True)
+    manual = repository.reorder_pinned_conversations(bravo, alpha, [alpha, bravo])
+    repository.set_sidebar_sort_mode("manual", {})
+    sidebar = repository._sidebar_order_path.read_bytes()
+    owner, peer = Session(repository, "owner"), Session(ConversationRepository(repository.storage_root), "peer")
+    owner.ws_manager = peer.ws_manager = SimpleNamespace(iter_sessions=lambda: [owner, peer])
+    revision = repository.list_conversations_with_revision()[1]
+    command = {"scope": "pinned", "mode": "updated_at"}
+    await handle_sort_mode(owner, command)
+    assert owner.results[0]["level"] == "success"
+    assert owner.events == peer.events == [{"pinned_conversation_ids": manual, "pinned_sort_mode": "updated_at"}]
+    changed = repository.list_conversations_with_revision()[1]
+    assert changed > revision
+    await handle_sort_mode(owner, command)
+    assert repository.list_conversations_with_revision()[1] == changed
+    cold = ConversationRepository(repository.storage_root)
+    assert cold.get_pinned_order(cold.list_conversations()) == owner.events[0]
+    await handle_sort_mode(peer, {"scope": "pinned", "mode": "manual"})
+    assert owner.events[-1] == peer.events[-1] == {"pinned_conversation_ids": [bravo, hidden, alpha], "pinned_sort_mode": "manual"}
+    assert repository._sidebar_order_path.read_bytes() == sidebar
+    assert owner.active_conversation_id == peer.active_conversation_id == "unchanged-reader"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload", [
+    {"scope": "pinned", "mode": "priority"},
+    {"scope": "pinned", "mode": "updated_at", "project_thread_seeds": {}},
+    {"scope": "unknown", "mode": "manual", "project_thread_seeds": {}},
+])
+async def test_ambiguous_or_invalid_sort_does_not_write_or_broadcast(tmp_path, payload):
+    repository = ConversationRepository(tmp_path / "conversations")
+    seed(repository, tmp_path, ("alpha",))
+    original = repository._pinned_order_path.read_bytes()
+    owner, peer = Session(repository, "owner"), Session(repository, "peer")
+    owner.ws_manager = peer.ws_manager = SimpleNamespace(iter_sessions=lambda: [owner, peer])
+    revision = repository.list_conversations_with_revision()[1]
+    await handle_sort_mode(owner, payload)
+    assert owner.events[0]["level"] == "error" and peer.events == []
+    assert repository._pinned_order_path.read_bytes() == original
+    assert not repository._sidebar_order_path.exists()
+    assert repository.list_conversations_with_revision()[1] == revision
+
+
+def test_legacy_pinned_priority_reads_as_updated_and_reordering_restores_manual(tmp_path):
+    repository = ConversationRepository(tmp_path / "conversations")
+    alpha, bravo = seed(repository, tmp_path, ("alpha", "bravo"))
+    repository._pinned_order_path.write_text(json.dumps({"thread_ids": [alpha, bravo], "sort_mode": "priority"}))
+    assert repository.get_pinned_order(repository.list_conversations())["pinned_sort_mode"] == "updated_at"
+    repository.reorder_pinned_conversations(bravo, alpha, [alpha, bravo])
+    assert repository.get_pinned_order(repository.list_conversations()) == {
+        "pinned_conversation_ids": [bravo, alpha], "pinned_sort_mode": "manual"}
+
+
+@pytest.mark.parametrize("target", ["pinned", BUILTIN_PINNED_SECTION_ID])
+def test_create_in_pinned_commits_once_preserves_manual_order_and_cannot_repin_on_retry(tmp_path, target):
+    repository = ConversationRepository(tmp_path / "conversations")
+    alpha, bravo = seed(repository, tmp_path, ("alpha", "bravo"))
+    repository.reorder_pinned_conversations(bravo, alpha, [alpha, bravo])
+    repository.set_pinned_sort_mode("updated_at")
+    args = {"sidebar_section_id": target, "creation_command_id": "window:submit-1"}
+    created = repository.create_conversation(**args)
+    assert created.pinned and created.pinned_at and not created.workspace_root
+    assert repository.thread_sections.list() == []
+    cold = ConversationRepository(repository.storage_root)
+    assert cold.create_conversation(**args).id == created.id
+    assert cold.get_pinned_order(cold.list_conversations()) == {
+        "pinned_conversation_ids": [bravo, alpha, created.id], "pinned_sort_mode": "updated_at"}
+    cold.set_conversation_pinned(created.id, False)
+    assert not cold.create_conversation(**args).pinned
+    assert order(cold) == [bravo, alpha]
+    assert not cold.create_conversation(sidebar_section_id=target, ephemeral=True).pinned
+    assert order(cold) == [bravo, alpha]
+
+
+def test_failed_pinned_creation_leaves_no_membership_and_can_be_retried(tmp_path, monkeypatch):
+    repository = ConversationRepository(tmp_path / "conversations")
+    alpha, = seed(repository, tmp_path, ("alpha",))
+    original = repository._pinned_order_path.read_bytes()
+    args = {"sidebar_section_id": "pinned", "creation_command_id": "window:submit-2"}
+    with monkeypatch.context() as patch:
+        patch.setattr(repository, "_commit_record", Mock(side_effect=OSError("disk full")))
+        with pytest.raises(OSError, match="disk full"):
+            repository.create_conversation(**args)
+    assert repository._pinned_order_path.read_bytes() == original
+    assert order(repository) == [alpha]
+    created = repository.create_conversation(**args)
+    assert order(repository) == [alpha, created.id]
 
 
 @pytest.mark.asyncio

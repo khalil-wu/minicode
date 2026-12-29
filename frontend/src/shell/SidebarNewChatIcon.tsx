@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { SourceNavigationNewChat } from "../components/SourceNavigationButton";
 import { useAppStore } from "../stores";
 
 // xDDm, 40 frames at 60 fps. Positions include the parent translation.
@@ -78,11 +77,12 @@ export function SidebarNewChatIcon({ compact = false }: { compact?: boolean }) {
     };
   }, [playing]);
 
-  if (compact && !playing) return <SourceNavigationNewChat ref={icon} size={16} aria-hidden="true" />;
+  // QrQM uses the same 20-unit artwork in the 16px section slot.
+  const size = compact ? 16 : 20;
 
   // Each play gets a new SVG timeline.
   return <svg key={playing ? "motion" : "static"} ref={icon}
-    style={playing ? { transform: "translate3d(0, 0, 0)", pointerEvents: "none" } : undefined} aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="currentColor" xmlns="http://www.w3.org/2000/svg">
+    style={playing ? { transform: "translate3d(0, 0, 0)", pointerEvents: "none" } : undefined} aria-hidden="true" data-source-icon="sidebar-new-chat" width={size} height={size} viewBox="0 0 20 20" fill="currentColor" xmlns="http://www.w3.org/2000/svg">
     {playing ? <g fill={fill}>
       <path transform="translate(10.05 9.949)" d="M-1.218,-6.782 C-1.218,-6.415 -1.516,-6.117 -1.883,-6.117 C-1.883,-6.117 -4.216,-6.117 -4.216,-6.117 C-5.321,-6.117 -6.218,-5.221 -6.218,-4.115 C-6.218,-4.115 -6.218,4.218 -6.218,4.218 C-6.218,5.323 -5.321,6.22 -4.216,6.22 C-4.216,6.22 4.117,6.22 4.117,6.22 C5.223,6.22 6.119,5.323 6.119,4.218 C6.119,4.218 6.119,1.885 6.119,1.885 C6.119,1.518 6.417,1.22 6.784,1.22 C7.151,1.22 7.449,1.518 7.449,1.885 C7.449,1.885 7.449,4.218 7.449,4.218 C7.449,6.058 5.957,7.55 4.117,7.55 C4.117,7.55 -4.216,7.55 -4.216,7.55 C-6.056,7.55 -7.548,6.058 -7.548,4.218 C-7.548,4.218 -7.548,-4.115 -7.548,-4.115 C-7.548,-5.955 -6.056,-7.447 -4.216,-7.447 C-4.216,-7.447 -1.883,-7.447 -1.883,-7.447 C-1.516,-7.447 -1.218,-7.149 -1.218,-6.782z" />
       <g>
