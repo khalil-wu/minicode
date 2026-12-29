@@ -537,6 +537,32 @@ test("sidebar project menus retain shortcuts, section placement and project acti
     const section = page.getByRole("region", { name: "Destination", exact: true });
     await expect(section.locator(".mc-workspace-group-header")).toBeVisible();
     await capture("project-moved");
+    const pinAction = async (key: string | null, target: string, append = false) => {
+      await folder.focus();
+      const moving = page.waitForResponse(response => new URL(response.url()).pathname.endsWith("/sections/move")
+        && response.request().method() === "POST");
+      if (key) await page.keyboard.press(key);
+      else {
+        await page.keyboard.press("Shift+F10");
+        await nativeMenu.waitForMenu();
+        await nativeMenu.choose("置顶项目");
+      }
+      const transition = await moving;
+      expect(transition.ok()).toBe(true);
+      expect(transition.request().postDataJSON()).toEqual({ kind: "project", id: project,
+        section_id: target, ...(append ? { append: true } : {}) });
+      await expect.poll(pinned).toBe(target === "pinned");
+      await expect(section.locator(".mc-workspace-group-header")).toHaveCount(target === "pinned" ? 0 : 1);
+      await expect(pins.locator(".mc-workspace-group-header")).toHaveCount(target === "pinned" ? 1 : 0);
+      await expect(ordinary.locator(".mc-workspace-group-header")).toHaveCount(0);
+    };
+    const targetId = (await response.json()).section.id as string;
+    await pinAction(null, "pinned");
+    await capture("project-section-pinned");
+    await pinAction("ControlOrMeta+z", targetId, true);
+    await capture("project-section-restored");
+    await pinAction("ControlOrMeta+Shift+z", "pinned");
+    await pinAction("ControlOrMeta+z", targetId, true);
     await folder.click({ button: "right" });
     const moved = await nativeMenu.waitForMenu();
     expect(moved.items.find(item => item.label === "移至分区")?.submenu?.filter(item => item.type !== "separator")

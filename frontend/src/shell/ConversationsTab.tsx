@@ -55,7 +55,8 @@ import { readableToolLabel } from "../chat/tool-display-name";
 import { pushToast } from "../overlays/ToastContainer";
 import { safeJsonParse } from "../lib/safe-parse";
 import { ProjectContextMenu } from "../workspace/ProjectContextMenu";
-import { projectExecutionRoot, projectOwnsWorkspace, saveProject, selectedWorkspaceProject } from "../lib/project-registry";
+import { projectSectionPlacement, restoreProjectPlacement } from "../lib/project-pin";
+import { projectExecutionRoot, projectOwnsWorkspace, selectedWorkspaceProject } from "../lib/project-registry";
 import { ProjectMarkerIcon } from "../components/ProjectMarker";
 import { fromMarkdown, markdownNodeText } from "../lib/markdown";
 import { setConversationArchived } from "../chat/archive-conversation";
@@ -665,11 +666,8 @@ export const ConversationsTab = memo(function ConversationsTab({
         // whole selection in one write. Restore project membership before deletion.
         const project = projectPath ? useAppStore.getState().recentWorkspaces.find(item => item.path === projectPath) : undefined;
         if (projectPath && !project) return false;
-        const projectKey = project && workspaceGroupIdentity(project.path);
-        const matchesProject = (item: string) => item.startsWith("project:") && workspaceGroupIdentity(item.slice(8)) === projectKey;
-        const previousSection = project && sections.find(item => item.item_keys.some(matchesProject));
-        const nextKey = previousSection?.item_keys[previousSection.item_keys.findIndex(matchesProject) + 1];
-        const previousSectionId = previousSection?.id ?? (parent && threadIds.every(id => sectionByThread.get(id) === parent) ? parent : null);
+        const placement = project && projectSectionPlacement(project.path, sections);
+        const previousSectionId = placement?.section.id ?? (parent && threadIds.every(id => sectionByThread.get(id) === parent) ? parent : null);
         const keys = project ? [`project:${project.path}`] : threadIds.map(id => `thread:${id}`);
         // pJ → CjgN.Cq → jFzS.Jn places a new section before the invoking heading.
         const createPath = beforeSectionId ? `/sections?before_section_id=${encodeURIComponent(beforeSectionId)}` : "/sections";
@@ -705,12 +703,9 @@ export const ConversationsTab = memo(function ConversationsTab({
             undo: async () => {
               if (project) {
                 assertSectionOwner(rowSessionId);
-                await mutateSections("/sections/move", { kind: "project", id: project.path,
-                  section_id: previousSectionId, ...(nextKey ? { before_item_key: nextKey } : {}) });
-                if (project.pinned === true) {
-                  assertSectionOwner(rowSessionId);
-                  await saveProject({ path: project.path, pinned: true });
-                }
+                const destination = placement ? restoreProjectPlacement(placement)
+                  : { section_id: project.pinned === true ? "pinned" : null };
+                await mutateSections("/sections/move", { kind: "project", id: project.path, ...destination });
               }
               for (const placement of [...previous].reverse()) {
                 assertSectionOwner(rowSessionId);

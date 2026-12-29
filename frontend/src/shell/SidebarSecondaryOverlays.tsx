@@ -1,6 +1,7 @@
 import { createPortal } from "react-dom";
 import { useI18n } from "../i18n";
 import { Check, Pin, X } from "../lib/icons";
+import { setProjectPinned } from "../lib/project-pin";
 import { saveProject } from "../lib/project-registry";
 import { openSettings } from "../lib/settings-navigation";
 import { desktop, isDesktop } from "../desktop/runtime";
@@ -48,7 +49,7 @@ export function SidebarProjectHoverCard({
   onScheduleClose: () => void;
   onClose: () => void;
 }) {
-  const { t: tr, locale } = useI18n();
+  const { t: tr, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   if (typeof document === "undefined") return null;
 
@@ -127,7 +128,7 @@ export function SidebarProjectHoverCard({
           </button>
         )}
         <button type="button" className="btn-ghost" style={{ fontSize: "11px", padding: "3px 6px" }} onClick={() => {
-          void saveProject({ path, pinned: !pinned }).catch((err) => pushToast(String(err), "error"));
+          setProjectPinned(path, !pinned, formatMessage);
         }}>
           <Pin size={11} aria-hidden="true" />
           <span>{pinned ? tr("取消固定") : tr("固定")}</span>

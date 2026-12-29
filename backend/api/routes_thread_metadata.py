@@ -8,6 +8,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, R
 from pydantic import BaseModel, Field, field_validator
 
 from backend.async_cleanup import to_thread_cancel_safe
+from backend.conversations.thread_sections import is_builtin_pinned_section_id
 from backend.services.thread_metadata_service import publish_project_metadata, publish_thread_metadata
 from backend.workspace.recent_projects import RecentProjectPersistenceError, RecentProjectStore
 from . import _state
@@ -127,15 +128,20 @@ async def delete_section(section_id: str, background_tasks: BackgroundTasks, ses
 @router.post("/sections/move")
 async def move_section_item(request: SectionMove, background_tasks: BackgroundTasks, session_id: str = Query(..., min_length=1)):
     repository = _repository(session_id)
-    if request.append and (request.kind != "thread" or request.section_id is None or request.before_item_key is not None):
-        raise HTTPException(422, "Appending a thread requires a destination and no before-item anchor")
+    if request.append and (request.section_id is None or request.before_item_key is not None):
+        raise HTTPException(422, "Appending requires a destination and no before-item anchor")
     if request.kind == "thread":
         operation = lambda: repository.thread_sections.move_thread(request.id, request.section_id,
             before_item_key=request.before_item_key, append=request.append)
     else:
-        if not any(project.path == request.id for project in RecentProjectStore().list()):
-            raise HTTPException(404, "Project not found")
-        operation = lambda: repository.thread_sections.move_project(request.id, request.section_id, before_item_key=request.before_item_key)
+        def operation():
+            registered = any(project.path == request.id for project in RecentProjectStore().list())
+            if request.append and (not registered or is_builtin_pinned_section_id(request.section_id)):
+                raise HTTPException(422, "Appending a project requires a registered project and a custom section")
+            if not registered:
+                raise HTTPException(404, "Project not found")
+            repository.thread_sections.move_project(request.id, request.section_id,
+                before_item_key=request.before_item_key, append=request.append)
     await _mutate(repository, background_tasks, operation)
     if request.kind == "project":
         background_tasks.add_task(publish_project_metadata)
