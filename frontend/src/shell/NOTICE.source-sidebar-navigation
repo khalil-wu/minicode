@@ -262,3 +262,14 @@ uses the Pinned attributes on the group without adding a heading role.
 Expanded state on the button and collapsed state on the group are
 opposites. MiniCode derives both from its existing collapsedGroups
 state. The drag preview does not register a second section.
+
+Section labels, ChatGPT 26.1218.102019 (49173).
+946952.edf0b1fbea.js RSO8 prepares pinnedLabel, projectsLabel and the
+recent or archived label before rendering the section list. h3 formats
+connectionsNavLink. The heading used for actions is independent of the
+localized text. The source keys in webview/assets/locales/keys.9a4479b386f00385.json.codex-gzip
+map to sidebarElectron.chatGptWork.recents (43198), connectionsNavLink
+(43213), pinnedThreads (43285) and projectsNavLink (43335). The bundled
+Chinese catalog zh-CN.keys.9a4479b386f00385.1d8f3847cbd1412d.json.codex-gzip
+provides the Chinese fallback strings. The grouping menu keeps its
+separate groupByMenu.connection label.

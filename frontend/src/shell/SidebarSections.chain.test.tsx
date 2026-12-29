@@ -352,7 +352,7 @@ it("exposes localized level-two headings and stable desktop section names", asyn
   useAppStore.setState(state => ({ conversations: state.conversations.map(chat => chat.id === "direct" ? { ...chat, pinned: true } : chat) }));
   render(<ConversationsTab conversationId="project-0" onSetConfirmDialog={vi.fn()} />);
   await screen.findByRole("region", { name: "Source section" });
-  for (const [label, heading] of [["项目", "Projects"], ["最近", "Recents"], ["已固定", "Pinned"], ["Source section", "Source section"]]) {
+  for (const [label, heading] of [["项目", "Projects"], ["最近", "Recents"], ["置顶", "Pinned"], ["Source section", "Source section"]]) {
     const region = screen.getByRole("region", { name: label });
     const title = within(region).getByRole("heading", { level: 2, name: label });
     const toggle = within(title).getByRole("button", { name: label, expanded: true });
@@ -367,6 +367,23 @@ it("exposes localized level-two headings and stable desktop section names", asyn
   }
   expect(mocks.command).not.toHaveBeenCalled();
   expect(useAppStore.getState().draft).toBe("Keep the active draft");
+});
+
+it("shares project collapse state with Connections while the heading follows the selected grouping", async () => {
+  const groupBy = (name: string) => {
+    fireEvent.click(screen.getByRole("button", { name: "聊天侧边栏选项" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "整理侧边栏" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name }));
+  };
+  render(<ConversationsTab conversationId="direct" onSetConfirmDialog={vi.fn()} />);
+  await screen.findByRole("region", { name: "Source section" });
+  fireEvent.click(screen.getByRole("button", { name: "项目", expanded: true }));
+  groupBy("按远程主机");
+  const connections = screen.getByRole("region", { name: "连接" });
+  expect(connections.getAttribute("data-app-action-sidebar-section-heading")).toBe("Connections");
+  fireEvent.click(within(connections).getByRole("button", { name: "连接", expanded: false }));
+  groupBy("分项目显示");
+  expect(screen.getByRole("button", { name: "项目", expanded: true })).toBeTruthy();
 });
 
 it("keeps focus on the custom section toggle and restores its chats on the next click", async () => {

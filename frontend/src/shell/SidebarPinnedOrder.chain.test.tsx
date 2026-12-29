@@ -24,8 +24,8 @@ const publish = (identifiers = ["alpha", "bravo", "charlie"], mode: "manual" | "
     conversations: [...records, { id: "reader", title: "Original reader", updated_at: "2026-10-15", workspace_root: "C:/Original" }],
   } as ServerEvent, { textStreamBuffer: { push: vi.fn(), flush: vi.fn(), destroy: vi.fn() }, thinkingStreamBuffer: { push: vi.fn(), flush: vi.fn(), destroy: vi.fn() } });
 });
-const shownIds = () => [...screen.getByRole("region", { name: "已固定" }).querySelectorAll("[data-pinned-sortable-id]")].map(row => row.getAttribute("data-pinned-sortable-id"));
-const primaryButton = (title: string) => within(screen.getByRole("region", { name: "已固定" })).getByText(title).closest("button")!;
+const shownIds = () => [...screen.getByRole("region", { name: "置顶" }).querySelectorAll("[data-pinned-sortable-id]")].map(row => row.getAttribute("data-pinned-sortable-id"));
+const primaryButton = (title: string) => within(screen.getByRole("region", { name: "置顶" })).getByText(title).closest("button")!;
 beforeEach(() => {
   revision = 0; mocks.send.mockReset().mockImplementation(async (command: { type: string }) => ({ type: "command.result", command: command.type, level: "success", message: "", data: {} }));
   mocks.switch.mockClear(); vi.mocked(pushToast).mockClear(); localStorage.removeItem("minicode.sidebar.conversations.state");
@@ -127,7 +127,7 @@ it("collapsing pins in activity frees their page slots and shares the disclosure
   expect(visibleRows("今天")).toHaveLength(9);
   expect(container.querySelector(".mc-sidebar-activity-next")).toBeNull();
   rerender(<ConversationsTab {...props} />);
-  fireEvent.click(screen.getByRole("button", { name: "已固定", expanded: false }));
+  fireEvent.click(screen.getByRole("button", { name: "置顶", expanded: false }));
   rerender(<ConversationsTab {...props} activityView />);
   expect(visibleRows("置顶")).toHaveLength(3);
   expect(visibleRows("今天")).toHaveLength(6);

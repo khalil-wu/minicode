@@ -53,9 +53,9 @@ it("pins the captured background task only after authoritative inventory and unp
   menuFor(screen.getByRole("region", { name: "工作区 A" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "置顶", exact: true }));
   await waitFor(() => expect(send).toHaveBeenCalledWith({ type: "conversation.pin.set", conversation_id: "task", pinned: true }, "conversation.pin.set", expect.anything()));
-  expect(screen.queryByRole("region", { name: "已固定" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "置顶" })).toBeNull();
   publish({ revision: 2, pinned: true, pinned_at: "2026-10-14T02:00:00Z" });
-  const pinned = screen.getByRole("region", { name: "已固定" });
+  const pinned = screen.getByRole("region", { name: "置顶" });
   expect(within(pinned).getByText("Actual task")).toBeTruthy();
   expect(within(screen.getByRole("region", { name: "最近" })).queryByText("Actual task")).toBeNull();
   expect(within(screen.getByRole("region", { name: "工作区 A" })).queryByText("Actual task")).toBeNull();
@@ -63,7 +63,7 @@ it("pins the captured background task only after authoritative inventory and unp
   fireEvent.click(screen.getByRole("menuitem", { name: "取消置顶", exact: true }));
   await waitFor(() => expect(send).toHaveBeenCalledWith({ type: "conversation.pin.set", conversation_id: "task", pinned: false }, "conversation.pin.set", expect.anything()));
   publish({ revision: 3, pinned: false });
-  expect(screen.queryByRole("region", { name: "已固定" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "置顶" })).toBeNull();
   expect(within(screen.getByRole("region", { name: "工作区 A" })).getByText("Actual task")).toBeTruthy();
   expect(useAppStore.getState().draft).toBe("Original reader draft");
   expect(useAppStore.getState().conversationId).toBe("reader");
@@ -94,7 +94,7 @@ it("sets read and unread state through the background row menu using the current
 it.each([false, true])("keeps the unread background task pinnable with pinned=%s", async pinned => {
   publish({ revision: 2, has_unread_turn: true, pinned, ...(pinned ? { pinned_at: "2026-10-14T02:00:00Z" } : {}) });
   show();
-  const region = screen.getByRole("region", { name: pinned ? "已固定" : "工作区 A" });
+  const region = screen.getByRole("region", { name: pinned ? "置顶" : "工作区 A" });
   const row = within(region).getByText("Actual task").closest('[data-session-row="true"]')! as HTMLElement;
   menuFor(region);
   fireEvent.click(screen.getByRole("menuitem", { name: pinned ? "取消置顶" : "置顶", exact: true }));
@@ -108,7 +108,7 @@ it.each([false, true])("keeps the unread background task pinnable with pinned=%s
 it("moves the pinned task to a real project then removes membership while preserving execution and the reader", async () => {
   publish({ revision: 2, pinned: true, pinned_at: "2026-10-14T02:00:00Z" });
   show();
-  menuFor(screen.getByRole("region", { name: "已固定" }));
+  menuFor(screen.getByRole("region", { name: "置顶" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "移至项目", exact: true }));
   expect(screen.queryByRole("menuitem", { name: "A", exact: true })).toBeNull();
   fireEvent.click(screen.getByRole("menuitem", { name: "B", exact: true }));
@@ -142,7 +142,7 @@ it.each(["pinned", "recent", "project"] as const)("uses the same legacy named-pr
   publish({ revision: 2, project_id: null, pinned: occurrence === "pinned", workspace_root: "C:/source-a",
     worktree_path: "C:/source-a/.minicode/worktrees/task", execution_cwd: "C:/source-a/.minicode/worktrees/task" });
   show();
-  menuFor(screen.getByRole("region", { name: occurrence === "pinned" ? "已固定" : occurrence === "recent" ? "最近" : "工作区 Project A" }));
+  menuFor(screen.getByRole("region", { name: occurrence === "pinned" ? "置顶" : occurrence === "recent" ? "最近" : "工作区 Project A" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "移至项目", exact: true }));
   expect(screen.getByRole("menuitem", { name: "从“Project A”中移除", exact: true })).toBeTruthy();
   expect(screen.queryByRole("menuitem", { name: "Project A", exact: true })).toBeNull();
