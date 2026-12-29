@@ -1013,6 +1013,44 @@ class MCPServerManager:
             return self._workspace_root
         return get_explicit_active_workspace_root()
 
+    def _host_config_layers(self) -> Any:
+        from backend.config import load_config_layer_stack
+
+        return load_config_layer_stack(
+            cwd=self.workspace_root,
+            requirements_path=self._requirements_path,
+            managed_settings_dir=self._managed_settings_dir,
+        )
+
+    async def _load_lifecycle_config(self) -> list[MCPServerConfig]:
+        loader = self.load_config
+        if (self._runtime_configs is not None or not self._workspace_root_bound
+                or getattr(loader, "__func__", None) is not MCPServerManager.load_config):
+            # Captured turn catalogs, dynamic workspace lookup and custom
+            # loaders own their inputs and must run in the caller's context.
+            return loader()
+
+        def capture():
+            from backend.plugins.manager import PluginManager
+
+            layers = self._host_config_layers()
+            try:
+                return layers, PluginManager(config_stack=layers).snapshot()
+            except Exception as exc:
+                raise RuntimeError("Unified plugin snapshot unavailable for MCP") from exc
+
+        # Read a fresh, detached inventory for this workspace. Keep publication,
+        # policy checks and dynamic contributors on the owning event loop.
+        while True:
+            previous = self._last_config_stack
+            layers, plugins = await to_thread_cancel_safe(capture)
+            if self._shutting_down:
+                raise RuntimeError("MCP manager is shutting down")
+            # A turn can load a newer host policy while the worker reads.
+            # Never publish the older snapshot over that capture.
+            if self._last_config_stack is previous:
+                return loader(config_stack=layers, plugin_snapshot=plugins)
+
     def load_config(self, *, config_stack: Any | None = None, plugin_snapshot: Any = None) -> list[MCPServerConfig]:
         if self._runtime_configs is not None:
             if self.environment_runtime is None:
@@ -1021,15 +1059,8 @@ class MCPServerManager:
                 # their actual builtin admission still requires the runtime.
                 return list(self._runtime_configs)
             return [self.environment_runtime.apply_authority(config) for config in self._runtime_configs]
-        workspace_root = self.workspace_root
-        from backend.config import load_config_layer_stack
-
         if config_stack is None:
-            config_stack = load_config_layer_stack(
-                cwd=workspace_root,
-                requirements_path=self._requirements_path,
-                managed_settings_dir=self._managed_settings_dir,
-            )
+            config_stack = self._host_config_layers()
         self._last_config_stack = deepcopy(config_stack)
         policy = load_mcp_policy(
             managed_settings_dir=self._managed_settings_dir,
@@ -2180,7 +2211,7 @@ class MCPServerManager:
             await self._start_all_unlocked()
 
     async def _start_all_unlocked(self) -> None:
-        configs = self.load_config()
+        configs = await self._load_lifecycle_config()
         await asyncio.gather(*(self.ensure_server_startup(config) for config in configs))
         await self.capture_startup_readiness()
         self.validate_required_startups()
@@ -2485,7 +2516,7 @@ class MCPServerManager:
             await self._reload_config_unlocked()
 
     async def _reload_config_unlocked(self) -> None:
-        desired_configs = self.load_config()
+        desired_configs = await self._load_lifecycle_config()
         desired = {config.name: config for config in desired_configs}
         for name in list(self._servers):
             if name not in desired:

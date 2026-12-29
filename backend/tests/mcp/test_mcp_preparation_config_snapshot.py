@@ -54,3 +54,76 @@ async def test_environment_preparation_captures_host_layers_once_and_refreshes_t
             await item.aclose()
         await snapshot.aclose()
         await source.stop_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finish", ["success", "cancel", "shutdown", "failure", "turn"])
+async def test_workspace_reload_prepares_a_fresh_inventory_off_loop_before_publication(tmp_path, monkeypatch, finish):
+    import asyncio
+    import threading
+
+    from backend.plugins.manager import PluginManager, PluginSnapshot
+
+    manager = MCPServerManager(config_path=tmp_path / "mcp.json", workspace_root=tmp_path,
+        managed_settings_dir=tmp_path / "managed", requirements_path=tmp_path / "requirements.toml")
+    source = ConfigLayerSource("user", file=str(tmp_path / "config.toml"))
+    allowed = ConfigLayerStack((ConfigLayer(source, {}),))
+    denied = ConfigLayerStack((ConfigLayer(source, {"denied_mcp_servers": [{"name": "controlled"}]}),))
+    second = allowed if finish == "turn" else denied
+    monkeypatch.setattr("backend.config.load_config_layer_stack", Mock(side_effect=[allowed, second, denied]))
+    monkeypatch.setattr(manager, "_load_enterprise_configs", lambda: (False, []))
+    monkeypatch.setattr(manager, "_load_project_configs", lambda: [])
+    monkeypatch.setattr(manager, "_load_local_configs", lambda: [
+        MCPServerConfig("controlled", command="unused-test-transport", source="user", auto_start=False)])
+    loop = asyncio.get_running_loop()
+    main_thread = threading.get_ident()
+    entered, release = asyncio.Event(), threading.Event()
+    reads = []
+
+    def capture(plugins):
+        reads.append((threading.get_ident(), plugins.config_stack))
+        if len(reads) == 2:
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(5)
+            if finish == "failure":
+                raise OSError("inventory unavailable")
+        return PluginSnapshot({"fingerprint": str(len(reads)), "plugins": []})
+
+    monkeypatch.setattr(PluginManager, "snapshot", capture)
+    task = None
+    try:
+        await manager.start_all()
+        assert len(reads) == 1 and reads[0][0] != main_thread and reads[0][1] is allowed
+        assert manager.get_server_config("controlled").enabled
+        assert manager._plugin_snapshot.fingerprint == "1"
+        task = asyncio.create_task(manager.reload_config())
+        await asyncio.wait_for(entered.wait(), 2)
+        assert len(reads) == 2 and reads[1][0] != main_thread and reads[1][1] is second
+        assert manager._plugin_snapshot.fingerprint == "1"
+        if finish == "cancel":
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done() and manager._reload_lock.locked()
+        elif finish == "shutdown":
+            manager.begin_shutdown()
+        elif finish == "turn":
+            # A turn can capture a newer host catalog without awaiting the reload lock.
+            current = manager.load_config(config_stack=denied, plugin_snapshot=PluginSnapshot({"fingerprint": "turn"}))
+            assert not current[0].enabled
+            assert manager._plugin_snapshot.fingerprint == "turn"
+        release.set()
+        if finish in {"success", "turn"}:
+            await task
+            assert manager._plugin_snapshot.fingerprint == ("3" if finish == "turn" else "2")
+            assert not manager.get_server_config("controlled").enabled
+            assert manager.get_server_config("controlled").disabled_reason == "Blocked by MiniCode MCP policy"
+        else:
+            with pytest.raises(asyncio.CancelledError if finish == "cancel" else RuntimeError):
+                await task
+            assert manager._plugin_snapshot.fingerprint == "1"
+            assert manager.get_server_config("controlled").enabled
+    finally:
+        release.set()
+        if task is not None:
+            await asyncio.gather(task, return_exceptions=True)
+        await manager.stop_all()
