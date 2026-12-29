@@ -237,6 +237,12 @@ test("native browser leaves the entire sidebar separator draggable and restores 
           { mainContentWidth, persist: false });
         await frame();
         const width = right.getBoundingClientRect().width;
+        const addressPaint = () => {
+          const field = right.querySelector(".mc-new-tab-search-field")!;
+          const style = getComputedStyle(field);
+          return { image: style.backgroundImage, color: style.backgroundColor, blur: style.backdropFilter, shadow: style.boxShadow };
+        };
+        const openPaint = addressPaint();
         const samples = [];
         for (const label of ["关闭右侧栏", "打开右侧栏"]) {
           document.querySelector<HTMLButtonElement>(`.mc-header button[aria-label="${label}"]`)!.click();
@@ -251,14 +257,21 @@ test("native browser leaves the entire sidebar separator draggable and restores 
           samples.push({ duration: transitions[0].effect!.getComputedTiming().duration,
             progress: Number(getComputedStyle(right).getPropertyValue("--right-panel-progress")),
             tabsProgress: Number(getComputedStyle(tabs).getPropertyValue("--right-panel-progress")),
-            width: right.getBoundingClientRect().width });
+            width: right.getBoundingClientRect().width, paint: addressPaint() });
           for (const transition of transitions) transition.finish();
           await frame();
         }
-        return { width, samples, scale: devicePixelRatio };
+        return { width, samples, scale: devicePixelRatio, openPaint, reopenedPaint: addressPaint() };
       });
       layoutSamples.push({ reason: "right-spring", spring });
+      expect(spring.reopenedPaint).toEqual(spring.openPaint);
+      expect(spring.openPaint.blur).toBe("blur(24px)");
       for (const [index, sample] of spring.samples.entries()) {
+        const { image, color, blur, shadow } = sample.paint;
+        expect(image).toBe("none");
+        expect(spring.openPaint.image).toBe(`linear-gradient(${color}, ${color})`);
+        expect(blur).toBe(spring.openPaint.blur);
+        expect(shadow).toBe(spring.openPaint.shadow);
         const progress = index === 0 ? 1 - 0.96871528 : 0.96871528;
         expect(sample.duration).toBe(500);
         expect(sample.progress).toBeCloseTo(progress, 6);
