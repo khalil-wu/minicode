@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from backend.security.sensitive_files import is_protected_write_path
+from backend.async_cleanup import to_thread_cancellable
+from backend.security import sensitive_files
 from backend.workspace.fuzzy_search import iter_search_paths
 
 logger = logging.getLogger(__name__)
@@ -87,11 +87,13 @@ class WorkspaceContext:
         return self.metadata
 
     async def _collect_file_stats(self) -> None:
-        def scan() -> tuple[int, int, bool]:
+        def scan(check_cancelled: Callable[[], None]) -> tuple[int, int, bool]:
+            check_cancelled()
             count = 0
             total_size = 0
             truncated = False
-            for _relative, path in self._iter_visible_files():
+            for _relative, path in self._iter_visible_files(check_cancelled):
+                check_cancelled()
                 if count >= self.max_index_files:
                     truncated = True
                     break
@@ -102,15 +104,24 @@ class WorkspaceContext:
                 count += 1
                 total_size += stat.st_size
             return count, total_size, truncated
-        count, size, self.index_truncated = await asyncio.to_thread(scan)
+
+        count, size, self.index_truncated = await to_thread_cancellable(scan)
         self.metadata.file_count = count
         self.metadata.total_size = size
 
-    def _iter_visible_files(self) -> Iterator[tuple[str, Path]]:
+    def _iter_visible_files(
+        self, check_cancelled: Callable[[], None] | None = None,
+    ) -> Iterator[tuple[str, Path]]:
+        # Only the application's roots are shared within this walk. Resolve
+        # each candidate and check managed-workspace trust as before.
+        application_roots = sensitive_files.application_state_roots()
         for path, is_dir in iter_search_paths(
             self.root_path, include_hidden=True, ignore_dirs=_STRUCTURAL_IGNORED_DIRS,
+            check_cancelled=check_cancelled,
         ):
-            if is_dir or path.suffix.lower() in _IGNORED_FILE_SUFFIXES or is_protected_write_path(path):
+            if is_dir or path.suffix.lower() in _IGNORED_FILE_SUFFIXES:
+                continue
+            if sensitive_files.is_protected_write_path(path, application_roots=application_roots):
                 continue
             yield path.relative_to(self.root_path).as_posix(), path
 

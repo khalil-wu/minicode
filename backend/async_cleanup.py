@@ -5,8 +5,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
+from threading import Event
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -19,9 +20,27 @@ _RETAINED_BACKGROUND_TASKS: set[asyncio.Task[Any]] = set()
 async def to_thread_cancel_safe(func: Any, /, *args: Any, **kwargs: Any) -> Any:
     """Keep ownership of a blocking operation until its worker has finished."""
     inner = asyncio.create_task(asyncio.to_thread(func, *args, **kwargs))
+    return await _await_thread(inner)
+
+
+async def to_thread_cancellable(func: Callable[[Callable[[], None]], Any]) -> Any:
+    """Give a long-running worker a cancellation check and wait for it to stop."""
+    stop = Event()
+
+    def check_cancelled() -> None:
+        if stop.is_set():
+            raise asyncio.CancelledError
+
+    inner = asyncio.create_task(asyncio.to_thread(func, check_cancelled))
+    return await _await_thread(inner, stop)
+
+
+async def _await_thread(inner: asyncio.Task[Any], stop: Event | None = None) -> Any:
     try:
         return await asyncio.shield(inner)
     except asyncio.CancelledError:
+        if stop is not None:
+            stop.set()
         while not inner.done():
             try:
                 await asyncio.shield(inner)
