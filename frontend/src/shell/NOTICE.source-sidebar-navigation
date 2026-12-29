@@ -332,4 +332,13 @@ controls (182679.3d3ec8027c.js, 900f986371e1.css) with WMz8.O and
 aWGm.f from 451501.83ee92752d.js. No separate notice appears in these
 component factories. The MiniCode project dialog and grouping preference
 keep their existing owner. In project mode the actions stay in the section
-heading and the local project-page shortcut remains available.
+heading. For other groupings the project page and actions share the
+primary navigation row.
+
+More destinations, ChatGPT 26.1218.102019 (49173).
+946952.edf0b1fbea.js RSO8 and BwGo.eU/eB group unpinned destinations
+under More and exclude its trigger from the conversation cycle.
+182679.3d3ec8027c.js G6yb supplies hover and keyboard menu behavior.
+109322.bc13e430c4.js Y65u.o supplies circle-grid-2x2-light-16.
+These factories contain no separate notice. MiniCode routes Scheduled
+to its existing automation service and keeps its Code mode shortcuts.

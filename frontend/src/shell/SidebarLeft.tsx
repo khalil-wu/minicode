@@ -32,6 +32,7 @@ import { SettingsSourceIcon } from "../overlays/SettingsSourceIcon";
 import { SidebarMarqueeText } from "./SidebarMarqueeText";
 import { SidebarPluginsIcon, SidebarProjectsIcon, SidebarScheduledIcon } from "./SidebarDestinationIcons";
 import { SidebarNewChatIcon } from "./SidebarNewChatIcon";
+import { SidebarMoreMenu } from "./SidebarMoreMenu";
 import { HeaderShortcutTip } from "./HeaderShortcutTip";
 import { SidebarSearchIcon } from "./SidebarSearchIcon";
 import { AccountRailAvatar, ProfileAccountMenu } from "./AccountMenu";
@@ -123,6 +124,7 @@ export const SidebarLeft = ({
   const [automationsMenu, setAutomationsMenu] = useState<{ x: number; y: number } | null>(null);
   const [pinnedAppMenu, setPinnedAppMenu] = useState<{ x: number; y: number; server: string; toolName: string } | null>(null);
   const [projectActionsHost, setProjectActionsHost] = useState<HTMLSpanElement | null>(null);
+  const [projectNavigationVisible, setProjectNavigationVisible] = useState(false);
   const [catalogQuery, setCatalogQuery] = useState<string | null>(null);
   const catalogSearchTrigger = useRef<HTMLButtonElement>(null);
   const catalogSearchInput = useRef<HTMLInputElement>(null);
@@ -192,6 +194,12 @@ export const SidebarLeft = ({
   }, [leaveMarketplace, onNavigate]);
 
   const openAutomationsPanel = () => navigate(() => visitNavigationRoot("automations"));
+  const showAutomationsMenu = (event: MouseEvent<HTMLButtonElement>) => {
+    event.preventDefault();
+    setProfileMenu(null);
+    setPinnedAppMenu(null);
+    setAutomationsMenu({ x: event.clientX, y: event.clientY });
+  };
 
   const navigationWidth = `${contentTotalWidth}px`;
   const ActivityIcon = !activityView && needsAttention ? ActivityFilterBadge : ActivityFilter;
@@ -277,7 +285,7 @@ export const SidebarLeft = ({
           fadeLabel
           onClick={() => navigate(openCodeReview)}
         />}
-        <SidebarAction
+        {appMode === "code" && <SidebarAction
           icon={<SidebarScheduledIcon />}
           label={scheduledLabel}
           fadeLabel
@@ -285,13 +293,8 @@ export const SidebarLeft = ({
           unread={hasUnreadAutomations}
           badge={hasUnreadAutomations ? <span className="mc-sidebar-unread-dot" aria-hidden="true" /> : undefined}
           onClick={openAutomationsPanel}
-          onContextMenu={(event) => {
-            event.preventDefault();
-            setProfileMenu(null);
-            setPinnedAppMenu(null);
-            setAutomationsMenu({ x: event.clientX, y: event.clientY });
-          }}
-        />
+          onContextMenu={showAutomationsMenu}
+        />}
         {isOpen && automationsMenu && (
           <ContextMenu
             ariaLabel={scheduledLabel}
@@ -309,9 +312,17 @@ export const SidebarLeft = ({
         )}
         <SidebarAction fadeLabel icon={<SidebarPluginsIcon />} label={tr("插件")} active={skillsMarketplaceOpen} onClick={() => navigate(() => visitNavigationRoot("plugins"))} />
         <div className="mc-sidebar-project-destination">
-          <SidebarAction icon={<SidebarProjectsIcon />} label={tr("项目")} active={projectsOpen} onClick={() => navigate(() => visitNavigationRoot("projects"))} />
+          {(appMode === "code" || projectNavigationVisible) && <SidebarAction icon={<SidebarProjectsIcon />} label={tr("项目")} active={projectsOpen} onClick={() => navigate(() => visitNavigationRoot("projects"))} />}
           <span ref={setProjectActionsHost} className="mc-sidebar-project-actions" />
         </div>
+        {appMode === "cowork" && isOpen && !skillsMarketplaceOpen && <SidebarMoreMenu
+          label={isEn ? "More" : "更多"}
+          scheduledLabel={scheduledLabel}
+          active={automationsOpen}
+          unread={hasUnreadAutomations}
+          onScheduled={openAutomationsPanel}
+          onScheduledContextMenu={showAutomationsMenu}
+        />}
         {pinnedMcpApps.map((pinned) => {
           const isCurrent = activeStandaloneRoute?.kind === "mcp-app"
             && activeStandaloneRoute.server === pinned.server
@@ -378,6 +389,7 @@ export const SidebarLeft = ({
             activityView={activityView}
             onAttentionChange={setNeedsAttention}
             projectActionsHost={projectActionsHost}
+            onProjectNavigationChange={setProjectNavigationVisible}
           />
       </div>
 

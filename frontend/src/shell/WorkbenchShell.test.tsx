@@ -768,9 +768,12 @@ describe("WorkbenchShell narrow navigation", () => {
     expect(screen.queryByRole("navigation", { name: "应用导航" })).toBeNull();
     const nav = screen.getByRole("navigation", { name: "工作区导航" });
     expect(within(nav).getByRole("button", { name: "新聊天" })).toBeTruthy();
-    expect(within(nav).getByRole("button", { name: "定时任务" })).toBeTruthy();
+    const more = within(nav).getByRole("button", { name: "更多" });
+    fireEvent.click(more);
+    expect(screen.getByRole("menuitem", { name: "定时任务" })).toBeTruthy();
+    fireEvent.click(more);
     expect(within(nav).getByRole("button", { name: "插件" })).toBeTruthy();
-    expect(within(nav).getByRole("button", { name: "项目" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "项目" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "打开个人资料菜单" }).closest(".mc-sidebar-footer")).toBeTruthy();
   });
 
@@ -885,7 +888,8 @@ describe("WorkbenchShell narrow navigation", () => {
     const input = screen.getByRole("textbox", { name: "主对话输入" }) as HTMLTextAreaElement;
     fireEvent.change(input, { target: { value: "preserved Scheduled navigation draft" } });
     const sidebar = leftSidebar()!;
-    fireEvent.click(screen.getByRole("button", { name: "定时任务", exact: true }));
+    fireEvent.click(screen.getByRole("button", { name: "更多", exact: true }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "定时任务", exact: true }));
     expect(await screen.findByText("Scheduled page")).toBeTruthy();
     expect(screen.queryByRole("textbox", { name: "主对话输入" })).toBeNull();
     expect(input.isConnected).toBe(true);
@@ -904,7 +908,8 @@ describe("WorkbenchShell narrow navigation", () => {
     fireEvent.click(within(screen.getByRole("navigation", { name: "工作区导航" })).getByRole("button", { name: "新聊天", exact: true }));
     expect(screen.getByRole("textbox", { name: "主对话输入" })).toBe(input); expect(input.value).toBe("preserved Scheduled navigation draft");
     expect(scheduledInput.isConnected).toBe(true); expect(scheduledInput.closest("[hidden]")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "定时任务", exact: true }));
+    fireEvent.click(screen.getByRole("button", { name: "更多", exact: true }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "定时任务", exact: true }));
     expect(screen.getByRole("textbox", { name: "Scheduled task draft" })).toBe(scheduledInput); expect(scheduledInput.value).toBe("unsubmitted Scheduled task");
   });
 

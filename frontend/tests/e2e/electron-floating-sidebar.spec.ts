@@ -80,6 +80,8 @@ test("hovering the collapsed sidebar overlays the empty workspace and retains me
         sidebar: box(".mc-sidebar-left"), heading: box(".mc-sidebar-heading"), stage: box(".workbench-stage"),
         mark: box(".workbench-empty-mark"), input: box(".composer-container"), title: box(".workbench-empty-title"),
         newChat: box(".mc-sidebar-nav [data-source-icon='sidebar-new-chat']"),
+        more: box(".mc-sidebar-more button"), menu: box(".mc-sidebar-more-menu"),
+        scheduled: box(".mc-sidebar-more-menu [role='menuitem']"),
         search: box(".mc-sidebar-heading-actions button[aria-label='搜索']"),
         toggle: box(".mc-floating-sidebar-titlebar .mc-header-icon-button"),
       };
@@ -99,6 +101,8 @@ test("hovering the collapsed sidebar overlays the empty workspace and retains me
     await settle(page);
     const collapsed = await measure();
     await capture("left-collapsed");
+    const input = page.getByRole("textbox", { name: "消息输入", exact: true });
+    await input.focus();
     await page.mouse.move(2, 220);
     await expect(panel).toBeVisible();
     await expect(panel).toHaveCSS("opacity", "1");
@@ -118,8 +122,40 @@ test("hovering the collapsed sidebar overlays the empty workspace and retains me
     const activeProject = panel.locator(".mc-workspace-group-header[data-active='true']");
     await expect(activeProject).toContainText("MiniCode");
     await expect(panel.getByRole("button", { name: "新聊天", exact: true })).not.toHaveAttribute("aria-current", "page");
+    const navigation = panel.locator("nav.mc-sidebar-nav");
+    await expect(navigation.getByRole("button")).toHaveText(["新聊天", "代码审查", "插件", "更多"]);
+    const projectHeading = panel.locator(".mc-sidebar-project-heading").filter({ has: addProject });
+    await projectHeading.hover();
+    await expect(addProject).toHaveCSS("opacity", "1");
     await capture("left-project");
+    const more = navigation.getByRole("button", { name: "更多", exact: true });
+    const menu = page.getByRole("menu", { name: "更多" });
+    const scheduled = menu.getByRole("menuitem", { name: "定时任务" });
+    await more.hover();
+    await expect(scheduled).toBeVisible();
+    await expect(input).toBeFocused();
+    await expect(menu.getByRole("menuitem")).toHaveCount(1);
+    await expect(menu).toHaveCSS("opacity", "1");
+    await capture("left-more");
+    const preview = await measure();
+    expect(preview.menu!.width).toBeCloseTo(172, 0);
+    expect(preview.menu!.x - preview.more!.x - preview.more!.width).toBeCloseTo(5, 0);
+    expect(preview.scheduled!.y + preview.scheduled!.height / 2).toBeCloseTo(preview.more!.y + preview.more!.height / 2, 0);
+    await scheduled.hover();
+    await expect(panel).toBeVisible();
+    await page.waitForTimeout(150); // Cross the trigger-to-portal gap and its 100ms close delay.
+    await expect(menu).toBeVisible();
+    await projectHeading.hover();
+    await expect(menu).toBeHidden();
+    await more.press("ArrowDown");
+    await expect(scheduled).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(more).toBeFocused();
+    await expect(menu).toBeHidden();
+    await more.click();
+    await expect(scheduled).toBeFocused();
     await panel.getByRole("button", { name: "切换工作模式" }).click();
+    await expect(menu).toBeHidden();
     await expect(page.getByRole("menu", { name: "工作模式" })).toBeVisible();
     await page.mouse.move(660, 300);
     await expect(panel).toBeVisible();
@@ -158,6 +194,20 @@ test("hovering the collapsed sidebar overlays the empty workspace and retains me
     expect(dark.bg).not.toEqual(hovering.bg);
     expect(dark.mark).toEqual(collapsed.mark);
     await capture("left-floating-dark");
+    await more.hover();
+    await expect(menu).toHaveCSS("opacity", "1");
+    await capture("left-more-dark");
+    const darkPreview = await measure();
+    expect(darkPreview.menu!.width).toBeCloseTo(172, 0);
+    expect(darkPreview.menu!.x - darkPreview.more!.x - darkPreview.more!.width).toBeCloseTo(5, 0);
+    await scheduled.click({ button: "right" });
+    const read = page.getByRole("menuitem", { name: "全部标记为已读" });
+    await expect(read).toBeDisabled();
+    await expect(menu).toBeHidden();
+    await more.hover();
+    await page.keyboard.press("Escape");
+    await expect(read).toBeHidden();
+    await expect(more).toBeFocused();
     await panel.getByRole("button", { name: "打开左侧栏", exact: true }).click();
     await expect(panel).toHaveCount(0);
     await expect(trigger).toHaveAttribute("aria-expanded", "true");
@@ -165,7 +215,7 @@ test("hovering the collapsed sidebar overlays the empty workspace and retains me
     await expect.poll(async () => (await measure()).leftSidebarWidth).toBeCloseTo(resized.leftSidebarExpandedWidth, 0);
     const pinned = await measure();
     expect(pinned.stage!.x).toBeGreaterThan(collapsed.stage!.x);
-    await writeFile(info.outputPath("floating.json"), JSON.stringify({ collapsed, hovering, resized, dark, pinned }, null, 2));
+    await writeFile(info.outputPath("floating.json"), JSON.stringify({ collapsed, hovering, preview, resized, dark, darkPreview, pinned }, null, 2));
   } finally {
     await owner.dispose();
   }

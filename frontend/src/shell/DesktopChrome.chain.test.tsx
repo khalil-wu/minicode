@@ -443,7 +443,8 @@ describe("desktop chrome uses the existing workbench command and owner chain", (
   it("uses real sidebar scheduled and plugin navigation while retaining the active conversation and draft", () => {
     render(<SidebarLeft embedded />);
     send.mockClear();
-    fireEvent.click(screen.getByRole("button", { name: "定时任务" }));
+    fireEvent.click(screen.getByRole("button", { name: "更多" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "定时任务" }));
     expect(useAppStore.getState()).toMatchObject({ settingsOpen: false, settingsTab: "general" });
     expect(getAutomationsPageState().open).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "插件", exact: true }));

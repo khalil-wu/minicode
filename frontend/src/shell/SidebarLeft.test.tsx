@@ -194,7 +194,7 @@ describe("SidebarLeft session status", () => {
       expect(container.querySelectorAll(".mc-sidebar-left")).toHaveLength(1);
     });
 
-    it.each(["切换工作模式", "打开个人资料菜单"])("retains %s across a portal and dismisses it on Escape", label => {
+    it.each(["切换工作模式", "打开个人资料菜单"])("retains %s across a portal and dismisses it on Escape", async label => {
       render(<SidebarLeft />);
       move(1);
       const aside = screen.getByTestId("app-shell-floating-left-panel");
@@ -203,9 +203,28 @@ describe("SidebarLeft session status", () => {
       move(480);
       expect(aside.inert).toBe(false);
       expect(menu.isConnected).toBe(true);
-      fireEvent.keyDown(menu, { key: "Escape" });
+      await act(async () => { fireEvent.keyDown(menu, { key: "Escape" }); });
       expect(aside.inert).toBe(true);
       expect(menu.isConnected).toBe(false);
+      expect(useAppStore.getState().leftSidebarWidth).toBe(0);
+    });
+
+    it("hands the floating panel from More to the Scheduled context menu across the sidebar edge", async () => {
+      render(<SidebarLeft />);
+      move(1);
+      const panel = screen.getByTestId("app-shell-floating-left-panel");
+      const trigger = within(panel).getByRole("button", { name: "更多" });
+      fireEvent.keyDown(trigger, { key: "Enter" });
+      const row = screen.getByRole("menuitem", { name: "定时任务" });
+      move(350);
+      await act(async () => { fireEvent.contextMenu(row, { clientX: 350, clientY: 142 }); });
+      expect(panel.inert).toBe(false);
+      expect(row.isConnected).toBe(false);
+      const read = screen.getByRole("menuitem", { name: "全部标记为已读" });
+      expect(read).toHaveProperty("disabled", true);
+      await act(async () => { fireEvent.keyDown(read, { key: "Escape" }); });
+      expect(read.isConnected).toBe(false);
+      expect(panel.inert).toBe(true);
       expect(useAppStore.getState().leftSidebarWidth).toBe(0);
     });
 
@@ -1265,8 +1284,20 @@ describe("SidebarLeft session status", () => {
     expect(screen.getByText("Restored pending prompt")).toBeTruthy();
     expect(screen.getByRole("button", { name: "打开个人资料菜单" }).closest(".mc-sidebar-footer")).toBeTruthy();
     expect(within(nav).getByRole("button", { name: "插件", exact: true })).toBeTruthy();
-    expect(within(nav).getByRole("button", { name: "定时任务", exact: true })).toBeTruthy();
-    expect(within(nav).getByRole("button", { name: "项目", exact: true })).toBeTruthy();
+    expect(within(nav).queryByRole("button", { name: "定时任务", exact: true })).toBeNull();
+    expect(within(nav).queryByRole("button", { name: "项目", exact: true })).toBeNull();
+    expect(screen.getByRole("region", { name: "项目" })).toBeTruthy();
+    const more = within(nav).getByRole("button", { name: "更多", expanded: false });
+    expect(more.hasAttribute("data-sidebar-cycle-item")).toBe(false);
+    expect(more.querySelector("svg")?.dataset.sourceIcon).toBe("circle-grid-2x2-light-16");
+    fireEvent.keyDown(more, { key: "ArrowUp" });
+    const menu = screen.getByRole("menu", { name: "更多" });
+    expect(more.getAttribute("aria-controls")).toBe(menu.id);
+    expect(within(menu).getAllByRole("menuitem").map(row => row.textContent)).toEqual(["定时任务"]);
+    expect(document.activeElement).toBe(within(menu).getByRole("menuitem", { name: "定时任务" }));
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(document.activeElement).toBe(more);
+    expect(menu.isConnected).toBe(false);
   });
 
   it.each([
@@ -1305,10 +1336,12 @@ describe("SidebarLeft session status", () => {
     }
   });
 
-  it("uses the navigation artwork and keeps the calendar outline when Scheduled becomes current", () => {
+  it("keeps direct Code destinations and their artwork when Scheduled becomes current", () => {
+    useAppStore.setState({ appMode: "code" });
     render(<SidebarLeft />);
     const nav = within(screen.getByRole("navigation", { name: "工作区导航" }));
     const row = (name: string) => nav.getByRole("button", { name });
+    expect(nav.queryByRole("button", { name: "更多" })).toBeNull();
     const artwork = (name: string) => row(name).querySelector("svg")?.dataset.sourceIcon;
     expect(artwork("插件")).toBe("sidebar-plugins");
     expect(artwork("项目")).toBe("sidebar-projects");
@@ -1388,8 +1421,13 @@ describe("SidebarLeft session status", () => {
   ] as const)("opens the explicit %s destination in its own navigation root", (label, root) => {
     const onNavigate = vi.fn();
     useAppStore.setState({ draft: "Keep destination draft" });
+    if (label === "项目") localStorage.setItem("minicode.sidebar.organizeMode", "list");
     render(<SidebarLeft onNavigate={onNavigate} />);
-    fireEvent.click(within(screen.getByRole("navigation", { name: "工作区导航" })).getByRole("button", { name: label, exact: true }));
+    const nav = within(screen.getByRole("navigation", { name: "工作区导航" }));
+    if (label === "定时任务") {
+      fireEvent.click(nav.getByRole("button", { name: "更多" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: label }));
+    } else fireEvent.click(nav.getByRole("button", { name: label, exact: true }));
     expect(useAppStore.getState()).toMatchObject({ pageNavigation: { activeRoot: root }, draft: "Keep destination draft" });
     expect(onNavigate).toHaveBeenCalledOnce();
     closeAutomations();
@@ -1400,12 +1438,18 @@ describe("SidebarLeft session status", () => {
     useAppStore.setState({ settingsOpen: false, settingsTab: "general" });
     render(<SidebarLeft />);
 
-    fireEvent.click(screen.getByRole("button", { name: "定时任务" }));
+    const more = screen.getByRole("button", { name: "更多" });
+    fireEvent.click(more);
+    fireEvent.click(screen.getByRole("menuitem", { name: "定时任务" }));
     expect(getAutomationsPageState().open).toBe(true);
     expect(useAppStore.getState()).toMatchObject({ settingsOpen: false, settingsTab: "general" });
 
     useAppStore.getState().setSettingsTab("general");
-    fireEvent.click(screen.getByRole("button", { name: "定时任务" }));
+    fireEvent.keyDown(more, { key: "ArrowDown" });
+    const current = screen.getByRole("menuitem", { name: "定时任务" });
+    expect(current.getAttribute("aria-current")).toBe("page");
+    expect(current.querySelector("svg")?.dataset.sourceIcon).toBe("calendar-checkmark-light-16");
+    fireEvent.click(current);
     expect(getAutomationsPageState().open).toBe(true);
     expect(useAppStore.getState()).toMatchObject({ settingsOpen: false, settingsTab: "general" });
     closeAutomations();
@@ -1563,13 +1607,14 @@ describe("SidebarLeft session status", () => {
       render(<SidebarLeft />);
       const nav = screen.getByRole("navigation", { name: "工作区导航" });
       const chat = within(nav).getByRole("button", { name: "新聊天" });
-      const schedule = within(nav).getByRole("button", { name: "定时任务" });
+      const schedule = within(nav).getByRole("button", { name: "更多" });
       expect(getComputedStyle(nav).gap).toBe("1px");
       expect(sources.join("\n").match(/\.mc-sidebar-nav\s*\{/g)).toHaveLength(1);
       expect(getComputedStyle(chat).color).toBe("var(--text-primary)");
       const inactive = getComputedStyle(schedule).color;
       expect(inactive).not.toBe(getComputedStyle(chat).color);
       fireEvent.click(schedule);
+      fireEvent.click(screen.getByRole("menuitem", { name: "定时任务" }));
       expect(schedule.getAttribute("aria-current")).toBe("page");
       expect(getComputedStyle(schedule).color).toBe("var(--text-primary)");
       expect(getComputedStyle(chat).color).toBe(inactive);
@@ -1987,16 +2032,20 @@ describe("SidebarLeft session status", () => {
   ] as const)("shows automations unread dot and clears it via the Mark all as read context menu in %s", async (locale, label, action) => {
     setAutomationsUnreadCount(2);
     render(<LanguageProvider locale={locale}><SidebarLeft /></LanguageProvider>);
-    const automationsBtn = screen.getByRole("button", { name: label });
+    const automationsBtn = screen.getByRole("button", { name: locale === "zh-CN" ? "更多" : "More" });
     expect(automationsBtn.getAttribute("data-unread")).toBe("true");
     expect(automationsBtn.querySelector(".mc-sidebar-unread-dot")).toBeTruthy();
-    fireEvent.contextMenu(automationsBtn);
+    fireEvent.click(automationsBtn);
+    const item = screen.getByRole("menuitem", { name: label });
+    expect(item.querySelector(".mc-sidebar-unread-dot")).toBeTruthy();
+    fireEvent.contextMenu(item);
     const menu = await screen.findByRole("menu", { name: label });
     fireEvent.click(within(menu).getByRole("menuitem", { name: action }));
     await waitFor(() => {
       expect(automationsBtn.querySelector(".mc-sidebar-unread-dot")).toBeNull();
       expect(automationsBtn.hasAttribute("data-unread")).toBe(false);
     });
+    expect(document.activeElement).toBe(automationsBtn);
     setAutomationsUnreadCount(0);
   });
 
