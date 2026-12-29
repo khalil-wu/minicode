@@ -192,6 +192,9 @@ export const ShortcutsTab = ({ searchTarget, targetId, active = true, toolbarHos
   const [groupFilter, setGroupFilter] = useState<ShortcutGroupFilter>("all");
   const [byKeystrokes, setByKeystrokes] = useState(false);
   const [recording, setRecording] = useState<ShortcutCapture | null>(null);
+  // 49173 hHlR.R stops accepting keys on cleanup, OW43.P only
+  // completes the matching capture. The desktop conflict check is async.
+  const captureRevision = useRef(0);
   const [captureConflict, setCaptureConflict] = useState<string | null>(null);
   const [rowError, setRowError] = useState<{ action: ShortcutActionId; message: string } | null>(null);
   const [numberPrefError, setNumberPrefError] = useState<NumberShortcutGroup["id"] | null>(null);
@@ -259,10 +262,12 @@ export const ShortcutsTab = ({ searchTarget, targetId, active = true, toolbarHos
     captureTimer.current = null; pendingChord.current = null; setPendingLabel("");
   };
   const cancelCapture = (restoreFocus = false) => {
+    ++captureRevision.current;
     if (restoreFocus && recording) focusRestore.current = { action: recording.action, binding: recording.previousBinding };
     clearPendingChord(); setRecording(null); setCaptureConflict(null);
   };
   useEffect(() => { if (searchTarget) { setQuery(searchTarget); setByKeystrokes(false); } }, [searchTarget]);
+  useLayoutEffect(() => () => { ++captureRevision.current; }, [active]);
   useEffect(() => {
     if (!active) {
       cancelCapture();
@@ -373,7 +378,7 @@ export const ShortcutsTab = ({ searchTarget, targetId, active = true, toolbarHos
     candidateBinding: string,
     previousBinding: string | null,
     mode: ShortcutCapture["mode"],
-  ): Promise<string | null> => {
+  ): Promise<string | null | false> => {
     const checker = desktop()?.shortcuts?.checkConflicts;
     if (!isDesktop() || typeof checker !== "function") return null;
     const accel = toElectronAccelerator(candidateBinding) ?? candidateBinding;
@@ -392,6 +397,7 @@ export const ShortcutsTab = ({ searchTarget, targetId, active = true, toolbarHos
     }
     try {
       const res = await checker(keymapPayload);
+      if (!Array.isArray(res?.conflicts)) return false;
       const targetKey = SETTINGS_SHORTCUT_DEFINITIONS.find((d) => d.id === action);
       const nativeTargetKey = "nativeId" in (targetKey ?? {}) && (targetKey as { nativeId?: string }).nativeId
         ? (targetKey as { nativeId: string }).nativeId
@@ -408,7 +414,7 @@ export const ShortcutsTab = ({ searchTarget, targetId, active = true, toolbarHos
           || (otherDef ? (canShortcutsCoexist(action, otherDef.id) || canShortcutsCoexist(nativeTargetKey, otherDef.id)) : false);
       };
 
-      for (const item of res?.conflicts ?? []) {
+      for (const item of res.conflicts) {
         if (normalizedCandidate && item.binding) {
           if (normalizeDesktopConflictChord(item.binding) !== normalizedCandidate) continue;
         }
@@ -431,12 +437,15 @@ export const ShortcutsTab = ({ searchTarget, targetId, active = true, toolbarHos
       }
       return null;
     } catch {
-      return null;
+      return false;
     }
   };
 
-  const commitCapture = (binding: string, capture: ShortcutCapture) => {
-    clearPendingChord(); setCaptureConflict(null);
+  const commitCapture = (binding: string, capture: ShortcutCapture, revision: number) => {
+    if (revision !== captureRevision.current) return;
+    const snapshot = useAppStore.getState().shortcutBindings;
+    const isCurrent = () => revision === captureRevision.current && snapshot === useAppStore.getState().shortcutBindings;
+    clearPendingChord(); setCaptureConflict(null); setRowError(null);
     // L7IE.P leaves capture active and never sends a conflict request for this case.
     if (capture.action === "composerSubmit" && customSubmitBindings.length <= 1 && binding === "Enter") {
       setRowError({ action: capture.action, message: formatMessage({ id: "settings.keyboardShortcuts.send.useEnterMenu",
@@ -446,7 +455,7 @@ export const ShortcutsTab = ({ searchTarget, targetId, active = true, toolbarHos
     if (capture.previousBinding && capture.mode !== "append" && shortcutsEqual(capture.previousBinding, binding)) {
       cancelCapture(); return;
     }
-    const conflicts = findShortcutConflicts(useAppStore.getState().shortcutBindings, capture.action, binding,
+    const conflicts = findShortcutConflicts(snapshot, capture.action, binding,
       capture.mode === "replace" ? capture.previousBinding! : undefined);
     if (conflicts.length > 0 && (conflicts.length !== 1 || !conflicts[0].reassignable)) {
       setCaptureConflict(translateShortcutLabel(conflicts[0].definition, tr, locale)); return;
@@ -462,6 +471,11 @@ export const ShortcutsTab = ({ searchTarget, targetId, active = true, toolbarHos
         return;
       }
       void checkDesktopShortcutConflicts(capture.action, accelerator, capture.previousBinding, capture.mode).then((conflictLabel) => {
+        if (!isCurrent()) return;
+        if (conflictLabel === false) {
+          setRowError({ action: capture.action, message: formatMessage({ id: "settings.keyboardShortcuts.updateError" }) });
+          return;
+        }
         if (conflictLabel) {
           setCaptureConflict(conflictLabel);
           setRowError({ action: capture.action, message: tr("已用于“{v0}”。", { v0: conflictLabel }) });
@@ -488,6 +502,7 @@ export const ShortcutsTab = ({ searchTarget, targetId, active = true, toolbarHos
         titleContent: <span className="settings-shortcut-reassignment-title">{titleTemplate[0]}<kbd>{shortcutLabel}</kbd>{titleTemplate[1]}</span>,
         initialFocus: "cancel", message: <dl className="settings-shortcut-reassignment"><dt>{tr("快捷键来源")}</dt><dd>{translateShortcutLabel(conflict.definition, tr, locale)}</dd><dt>{tr("快捷键目标")}</dt><dd>{destination}</dd></dl>,
         confirmLabel: tr("重新分配"), cancelLabel: tr("取消") }).then(confirmed => {
+        if (!isCurrent()) return;
         const applied = confirmed ? applyShortcutUpdate(capture.action, makeUpdate(conflict.binding)) : false;
         setCaptureConflict(null);
         focusRestore.current = { action: capture.action, binding: applied ? conflict.binding : capture.previousBinding };
@@ -503,11 +518,12 @@ export const ShortcutsTab = ({ searchTarget, targetId, active = true, toolbarHos
     if (event.key === "Escape" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) { cancelCapture(true); return; }
     const binding = shortcutFromEvent(event.nativeEvent);
     if (!binding) return;
-    if (pendingChord.current !== null) { commitCapture(`${pendingChord.current} ${binding}`, capture); return; }
-    if (!allowsShortcutSequences(capture.action) || binding.includes("+")) { commitCapture(binding, capture); return; }
+    const revision = ++captureRevision.current;
+    if (pendingChord.current !== null) { commitCapture(`${pendingChord.current} ${binding}`, capture, revision); return; }
+    if (!allowsShortcutSequences(capture.action) || binding.includes("+")) { commitCapture(binding, capture, revision); return; }
     pendingChord.current = binding;
     setPendingLabel(`${formatShortcutForDisplay(binding)} …`);
-    captureTimer.current = setTimeout(() => commitCapture(binding, capture), 1000);
+    captureTimer.current = setTimeout(() => commitCapture(binding, capture, revision), 1000);
   };
   const resetActionBinding = (action: ShortcutActionId) => {
     const current = useAppStore.getState();
@@ -681,7 +697,11 @@ export const ShortcutsTab = ({ searchTarget, targetId, active = true, toolbarHos
             : <><div className="settings-shortcut-key-value"><kbd data-unassigned={!binding}>{formatShortcutForDisplay(binding) || tr("未分配")}</kbd>
               <ShortcutPencil binding={binding} label={shortcut.label} sourceLabels={sourceLabels} disabled={!active || savingPreferences}
                 buttonRef={button => { if (button) pencilRefs.current.set(pencilKey, button); else pencilRefs.current.delete(pencilKey); }}
-                onStart={mode => { clearPendingChord(); setRecording({ action: shortcut.id, mode, previousBinding: binding || null }); setCaptureConflict(null); setRowError(null); }} /></div>
+                onStart={mode => {
+                  ++captureRevision.current;
+                  clearPendingChord(); setRecording({ action: shortcut.id, mode, previousBinding: binding || null });
+                  setCaptureConflict(null); setRowError(null);
+                }} /></div>
               <div className="settings-shortcut-slot-actions">{binding && <Tip content={clearLabel}><button type="button" className="settings-shortcut-delete" aria-label={clearLabel} disabled={!active || savingPreferences}
                 onClick={() => applyShortcutUpdate(shortcut.id, customSend && actionBindings.length === 1
                   ? { type: "reset" } : { type: "remove", accelerator: binding })}><SettingsHotkeySourceIcon icon="trash" /></button></Tip>}

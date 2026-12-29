@@ -24,7 +24,7 @@ test("shortcut menus follow layout shifts, preserve canceled edits and restore i
   expect(await preferences(page)).toEqual(["primary", "tabs"]);
   const menu = page.getByRole("menu");
   const radio = (value: string) => menu.locator(`[role="menuitemradio"][data-value="${value}"]`);
-  const row = links.locator("xpath=ancestor::*[@id='keyboard-shortcut-external-browser-link']");
+  const row = page.locator("#keyboard-shortcut-external-browser-link");
   await row.evaluate(row => row.scrollIntoView({ block: "center", behavior: "instant" }));
   await links.press("ArrowDown");
   await expect(menu.getByRole("menuitemradio")).toHaveCount(4);
@@ -84,4 +84,47 @@ test("shortcut menus follow layout shifts, preserve canceled edits and restore i
   await reopened.tabs.click();
   await restored.getByRole("menuitem", { name: "自定义…" }).click();
   await expect(restored.locator('[data-shortcut-id="focusTab1"] kbd[data-unassigned="false"]')).toBeVisible();
+});
+
+test("a canceled browser shortcut recording never applies a late desktop conflict reply", async ({ desktop }) => {
+  const { app, page } = desktop;
+  await openShortcuts(page);
+  const row = page.locator('[data-shortcut-id="browserBack"]');
+  const binding = row.locator("kbd").first();
+  const before = await binding.innerText();
+  const counter = await app.evaluateHandle(() => {
+    const load = process.getBuiltinModule("node:module").createRequire(process.cwd() + "/main.js");
+    const preferences = load("./preferences.js");
+    const evaluate = preferences.detectShortcutConflicts;
+    let calls = 0;
+    preferences.detectShortcutConflicts = (keymap: unknown, options: unknown) => {
+      calls++;
+      return evaluate(keymap, options);
+    };
+    return { count: () => calls, restore: () => { preferences.detectShortcutConflicts = evaluate; } };
+  });
+  try {
+    await row.locator(".settings-shortcut-edit button").first().click();
+    const input = row.locator("[data-shortcut-recording]");
+    await expect(input).toBeFocused();
+    // Dispatch both key events within one UI task so Escape wins the race
+    // against the real native IPC response even on a fast local machine.
+    await input.evaluate(node => {
+      node.dispatchEvent(new KeyboardEvent("keydown", { key: "7", code: "Digit7", altKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+      node.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true }));
+    });
+    await expect(input).toHaveCount(0);
+    await expect.poll(() => counter.evaluate(h => h.count())).toBeGreaterThan(0);
+    await preferences(page);
+    await expect(binding).toHaveText(before);
+    await row.locator(".settings-shortcut-edit button").first().click();
+    await page.keyboard.press("Alt+Shift+7");
+    await expect(input).toHaveCount(0);
+    await expect(binding).not.toHaveText(before);
+    await row.locator('.settings-shortcut-slot-actions button[title="恢复默认快捷键"]').click();
+    await expect(binding).toHaveText(before);
+  } finally {
+    await counter.evaluate(h => h.restore());
+    await counter.dispose();
+  }
 });

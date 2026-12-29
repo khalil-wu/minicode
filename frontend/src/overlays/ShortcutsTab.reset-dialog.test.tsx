@@ -148,6 +148,87 @@ it("keeps the reset confirmation dialog open with inline error on storage failur
   }
 });
 
+it.each(["escape", "blur", "hidden", "new input", "unmount", "new keymap", "retry"])(
+  "rejects stale native shortcut checks after %s",
+  async reason => {
+    let release!: (result: { conflicts: unknown[] }) => void;
+    const checkConflicts = vi.fn()
+      .mockImplementationOnce(() => new Promise(resolve => { release = resolve; }))
+      .mockResolvedValue({ conflicts: [] });
+    const previous = window.__MINICODE_RUNTIME__;
+    window.__MINICODE_RUNTIME__ = { ...previous, desktop: {
+      ...previous?.desktop, platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+      shortcuts: { checkConflicts },
+    } as never };
+    try {
+      const view = render(<ShortcutsTab />);
+      const row = view.container.querySelector<HTMLElement>('[data-shortcut-id="browserBack"]')!;
+      const begin = () => {
+        fireEvent.click(row.querySelector(".settings-shortcut-edit button")!);
+        return within(row).getByRole("textbox");
+      };
+      const original = useAppStore.getState().shortcutBindings.browserBack;
+      const input = begin();
+      const key = { key: "7", code: "Digit7", altKey: true, shiftKey: true };
+      fireEvent.keyDown(input, key);
+      expect(checkConflicts).toHaveBeenCalledTimes(1);
+      if (reason === "escape") fireEvent.keyDown(input, { key: "Escape" });
+      if (reason === "blur") fireEvent.blur(input);
+      if (reason === "hidden") view.rerender(<ShortcutsTab active={false} />);
+      if (reason === "new input") {
+        fireEvent.keyDown(input, { key: "Escape" });
+        begin();
+      }
+      if (reason === "unmount") view.unmount();
+      if (reason === "new keymap") act(() => {
+        expect(useAppStore.getState().setShortcutBinding("browserBack", "Alt+Shift+Digit8").ok).toBe(true);
+      });
+      if (reason === "retry") {
+        fireEvent.keyDown(input, { ...key, key: "8", code: "Digit8" });
+        await waitFor(() => expect(useAppStore.getState().shortcutBindings.browserBack).toContain("Alt+Shift+Digit8"));
+      }
+      const stored = localStorage.getItem(LS.shortcutBindings);
+      await act(async () => release({ conflicts: [] }));
+      expect(localStorage.getItem(LS.shortcutBindings)).toBe(stored);
+      expect(useAppStore.getState().shortcutBindings.browserBack).toEqual(
+        reason === "new keymap" || reason === "retry" ? ["Alt+Shift+Digit8"] : original);
+      if (reason === "new input") expect(within(row).getByRole("textbox")).toBe(document.activeElement);
+    } finally {
+      window.__MINICODE_RUNTIME__ = previous;
+    }
+  },
+);
+
+it("keeps shortcut recording available when desktop conflict checks fail and retries without persisting a rejected chord", async () => {
+  const previous = window.__MINICODE_RUNTIME__;
+  const checkConflicts = vi.fn().mockRejectedValueOnce(new Error("native unavailable"))
+    .mockResolvedValueOnce({}).mockResolvedValue({ conflicts: [] });
+  window.__MINICODE_RUNTIME__ = { ...previous, desktop: {
+    ...previous?.desktop, platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+    shortcuts: { checkConflicts },
+  } as never };
+  try {
+    const { container } = render(<ShortcutsTab />);
+    const row = container.querySelector<HTMLElement>('[data-shortcut-id="browserBack"]')!;
+    const stored = localStorage.getItem(LS.shortcutBindings);
+    fireEvent.click(row.querySelector(".settings-shortcut-edit button")!);
+    const input = within(row).getByRole("textbox");
+    const press = () => fireEvent.keyDown(input, { key: "7", code: "Digit7", altKey: true, shiftKey: true });
+    for (let attempt = 0; attempt < 2; ++attempt) {
+      await act(async () => { press(); });
+      expect(within(row).getByRole("alert").textContent).toBe("更新快捷键失败");
+      expect(document.activeElement).toBe(input);
+      expect(localStorage.getItem(LS.shortcutBindings)).toBe(stored);
+    }
+    await act(async () => { press(); });
+    expect(within(row).queryByRole("alert")).toBeNull();
+    expect(within(row).queryByRole("textbox")).toBeNull();
+    expect(useAppStore.getState().shortcutBindings.browserBack).toContain("Alt+Shift+Digit7");
+  } finally {
+    window.__MINICODE_RUNTIME__ = previous;
+  }
+});
+
 it("W10FW9A-04: filters desktop shortcut conflicts by candidate chord and pairs, avoiding false rollback for leftSidebar/saveAllFiles", async () => {
   const checkConflicts = vi.fn(async () => ({
     conflicts: [
