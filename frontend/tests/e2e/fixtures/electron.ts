@@ -1,5 +1,5 @@
 import { expect, type ElectronApplication, type Page } from "@playwright/test";
-import { writeFile } from "node:fs/promises";
+import { realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 const root = path.resolve(import.meta.dirname, "../../../..");
@@ -69,29 +69,51 @@ export async function pickComposerFiles(app: ElectronApplication, page: Page, se
   }
 }
 
-/** Code runs in a child WebContentsView. Read the active source tab and its
- * rendered lines from that window, including while the host switches modes. */
-export async function sourceEditor(app: ElectronApplication, page: Page, file: string) {
+/** Resolve the visible native Code view once. A window retains hidden source
+ * views for previous workspaces and can also own local browser previews. */
+export async function sourceWorkbench(app: ElectronApplication, page: Page) {
   const owner = await app.browserWindow(page);
-  const view = await owner.evaluateHandle(window => window.contentView.children.find((child: Electron.View) =>
-    "webContents" in child && /^http:\/\/127\.0\.0\.1:\d+\//.test((child as Electron.WebContentsView).webContents.getURL()),
-  ) as Electron.WebContentsView | undefined);
-  await owner.dispose();
-  const read = () => view.evaluate(async (child, name) => {
+  try {
+    return await owner.evaluateHandle(window => window.contentView.children.find((child: Electron.View) => {
+      if (!child.getVisible() || !("webContents" in child)) return false;
+      const contents = (child as Electron.WebContentsView).webContents;
+      return !contents.isDestroyed() && /^http:\/\/127\.0\.0\.1:\d+\//.test(contents.getURL())
+        && /[\\/]minicode-vscode-[a-f0-9]+$/.test(contents.session.storagePath ?? "");
+    }) as Electron.WebContentsView | undefined);
+  } finally {
+    await owner.dispose();
+  }
+}
+
+/** Keep the original view available for reads while the host switches modes. */
+export async function sourceEditor(app: ElectronApplication, page: Page, file: string) {
+  const target = { path: (await realpath(file)).split(path.sep).join("/"), windows: process.platform === "win32" };
+  const view = await sourceWorkbench(app, page);
+  const read = () => view.evaluate(async (child, target) => {
     if (!child || child.webContents.isDestroyed()) throw new Error("Code view closed");
-    return child.webContents.executeJavaScript('(' + ((filename: string) => {
-      const tab = document.querySelector(".part.editor .editor-group-container.active .tab.active");
-      const editor = [...document.querySelectorAll<HTMLElement>(".part.editor .monaco-editor[data-uri]")]
-        .find(element => decodeURIComponent(element.dataset.uri!).endsWith("/" + filename) && element.clientWidth);
-      if (!editor || !tab?.textContent?.includes(filename)) return null;
+    return child.webContents.executeJavaScript('(' + ((target: { path: string; windows: boolean }) => {
+      const group = document.querySelector(".part.editor .editor-group-container.active");
+      const tab = group?.querySelector(".tab.active");
+      if (!group || !tab?.textContent?.includes(target.path.split("/").at(-1)!)) return null;
+      const editor = [...group.querySelectorAll<HTMLElement>(".monaco-editor[data-uri]")]
+        .find(element => {
+          if (!element.clientWidth) return false;
+          const file = decodeURIComponent(new URL(element.dataset.uri!).pathname);
+          return target.windows ? file.replace(/^\/(?=[A-Za-z]:\/)/, "").toLowerCase() === target.path.toLowerCase() : file === target.path;
+        });
+      if (!editor) return null;
       return { text: [...editor.querySelectorAll(".view-lines .view-line")]
         .map(line => line.textContent?.replace(/\u00a0/g, " ").trimEnd()).join("\n").trimEnd(),
         dirty: tab.classList.contains("dirty") };
-    }).toString() + ')(' + JSON.stringify(name) + ')') as Promise<{ text: string; dirty: boolean } | null>;
-  }, path.basename(file));
-  return { read, dispose: () => view.dispose(), insert: (text: string) => view.evaluate(async (child, value) => {
-    const contents = child!.webContents;
-    contents.focus();
-    await contents.insertText(value);
-  }, text) };
+    }).toString() + ')(' + JSON.stringify(target) + ')') as Promise<{ text: string; dirty: boolean } | null>;
+  }, target);
+  const insert = async (text: string) => {
+    if (!await read()) throw new Error("Code file is not active");
+    await view.evaluate(async (child, value) => {
+      if (!child?.getVisible() || child.webContents.isDestroyed()) throw new Error("Code view is not visible");
+      child.webContents.focus();
+      await child.webContents.insertText(value);
+    }, text);
+  };
+  return { read, insert, dispose: () => view.dispose() };
 }
