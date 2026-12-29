@@ -1,15 +1,13 @@
 import { useI18n } from "../i18n";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, ChevronDown, ChevronRight, File, FolderOpen, Globe2, ListFilter, MoreHorizontal, Pause, Play, Search, Trash2, X } from "../lib/icons";
-import { browserHistoryRemove, browserHistorySearch, desktop, embeddedBrowserGetSettings, embeddedBrowserSetSettings, isDesktop, onEmbeddedBrowserSettingsChanged, type BrowserDownload, type BrowserHistoryVisit, type DesktopPreferencesPatch, type EmbeddedBrowserSettings, type EmbeddedBrowserSettingsPatch, type ImportableBrowserProfile } from "../desktop/runtime";
-import { openRightPanelFromSettings } from "../lib/settings-navigation";
+import { ArrowLeft, ChevronRight, X } from "../lib/icons";
+import { desktop, embeddedBrowserGetSettings, embeddedBrowserSetSettings, isDesktop, onEmbeddedBrowserSettingsChanged, type DesktopPreferencesPatch, type EmbeddedBrowserSettings, type EmbeddedBrowserSettingsPatch, type ImportableBrowserProfile } from "../desktop/runtime";
 import { pushToast } from "./ToastContainer";
 import { useAppStore } from "../stores";
 import { SelectMenu } from "../components/SelectMenu";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
-import { openWebInBrowser } from "../chat/open-web-in-browser";
-import { ContextMenu } from "../components/ContextMenu";
+import { BrowserHistorySettings, BrowserDownloadHistory } from "./BrowserHistorySettings";
 import { clearBrowserData } from "../lib/browser-data";
 import {
   BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT,
@@ -38,8 +36,8 @@ function BrowserControlIcon() {
   </svg>;
 }
 
-export const BrowserIntegrationTab = ({ active = true, bookmarksDeepLinkSeq = 0 }: { active?: boolean; bookmarksDeepLinkSeq?: number }) => {
-  const { t, locale } = useI18n();
+export const BrowserIntegrationTab = ({ active = true, bookmarksDeepLinkSeq = 0, panelToolbar }: { active?: boolean; bookmarksDeepLinkSeq?: number; panelToolbar?: HTMLDivElement | null }) => {
+  const { t, locale, formatMessage } = useI18n();
   const { preferences, error: preferencesError, update } = useDesktopPreferences();
   const section = useAppStore(state => state.browserSettingsSection);
   const setSection = useAppStore(state => state.setBrowserSettingsSection);
@@ -167,8 +165,8 @@ export const BrowserIntegrationTab = ({ active = true, bookmarksDeepLinkSeq = 0 
       </Suspense>
     );
   }
-  if (section === "history") return <BrowserHistorySettings active={active} onBack={() => setSection("general")} onClear={clearBrowserData} />;
-  if (section === "downloads") return <BrowserDownloadHistory active={active} onBack={() => setSection("general")} />;
+  if (section === "history") return <BrowserHistorySettings active={active} panelToolbar={panelToolbar} onBack={() => setSection("general")} onClear={clearBrowserData} />;
+  if (section === "downloads") return <BrowserDownloadHistory active={active} panelToolbar={panelToolbar} onBack={() => setSection("general")} />;
   if (section === "extensions") return <BrowserExtensionsSettings onBack={() => setSection("general")} />;
   if (section === "passwords" || section === "contacts" || section === "sites") return <BrowserPersonalDataSettings key={section} section={section} active={active} breadcrumb={(current, onCurrentClick, trailing) => <BrowserSettingsBreadcrumb current={current} onCurrentClick={onCurrentClick} trailing={trailing} onBack={() => setSection("general")} />} />;
   return <div className="settings-browser-settings">
@@ -243,7 +241,7 @@ export const BrowserIntegrationTab = ({ active = true, bookmarksDeepLinkSeq = 0 
         <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("位置")}</div><div className="settings-row-description">{browserSettings.downloadDirectory ? <span className="settings-path-description">{browserSettings.downloadDirectory}</span> : t("系统下载文件夹")}</div></div><div className="settings-row-control"><button type="button" className="settings-action-button" disabled={saving} onClick={() => void chooseDownloadDirectory()}>{t("更改")}</button>{browserSettings.downloadDirectory != null && <button type="button" className="settings-action-button" disabled={saving} onClick={() => updateBrowserSettings({ downloadDirectory: null })}>{t("重置")}</button>}</div></div>
         <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("下载前询问保存位置")}</div><div className="settings-row-description">{t("对在内置浏览器中发起的下载显示保存对话框")}</div></div><button type="button" className="settings-toggle" role="switch" aria-label={t("下载前询问保存位置")} aria-checked={browserSettings.promptForDownloadLocation} data-active={browserSettings.promptForDownloadLocation} disabled={saving} onClick={() => updateBrowserSettings({ promptForDownloadLocation: !browserSettings.promptForDownloadLocation })}><span /></button></div>
       </>}
-      <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("下载历史记录")}</div><div className="settings-row-description">{t("查看和管理从内置浏览器下载的文件")}</div></div><button type="button" className="settings-action-button" aria-label={t("管理下载记录")} onClick={() => setSection("downloads")}>{t("管理")}</button></div></div></section>}
+      <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("下载历史记录")}</div><div className="settings-row-description">{t("查看和管理从内置浏览器下载的文件")}</div></div><button type="button" className="settings-action-button" aria-label={formatMessage({ id: "settings.browserUse.downloads.history.manageAriaLabel" })} onClick={() => setSection("downloads")}>{t("管理")}</button></div></div></section>}
     {isDesktop() && browserSettings && <BrowserUsePermissions settings={browserSettings.browserUse} active={active} saving={saving} onChange={mutation => saveBrowserSettings({ browserUse: mutation })} onManageSites={() => setSection("sites")} />}
     {active && importOpen && <BrowserProfileImportDialog onClose={() => setImportOpen(false)} />}
   </div>;
@@ -394,165 +392,4 @@ function BrowserDataSettings() {
 function BrowserSettingsBreadcrumb({ current, onCurrentClick, trailing, onBack }: { current: string; onCurrentClick?: () => void; trailing?: import("react").ReactNode; onBack: () => void }) {
   const { t } = useI18n();
   return <nav className="settings-browser-breadcrumb" aria-label={t("设置导航")}><button type="button" aria-label={t("返回浏览器设置")} onClick={onBack}><ArrowLeft size={16} /></button><button type="button" onClick={() => useAppStore.getState().setSettingsTab("general")}>{t("设置")}</button><ChevronRight size={14} aria-hidden="true" /><button type="button" onClick={onBack}>{t("浏览器")}</button><ChevronRight size={14} aria-hidden="true" />{onCurrentClick ? <button type="button" onClick={onCurrentClick}>{current}</button> : <span aria-current="page">{current}</span>}{trailing}</nav>;
-}
-
-function BrowserHistorySettings({ active, onBack, onClear }: { active: boolean; onBack: () => void; onClear: () => Promise<boolean> }) {
-  const { t, locale } = useI18n();
-  const conversationId = useAppStore((state) => state.conversationId);
-  const pendingOwner = useAppStore((state) => state.pendingConversationSwitchId);
-  const [visits, setVisits] = useState<BrowserHistoryVisit[]>([]);
-  const [query, setQuery] = useState("");
-  const [source, setSource] = useState<"all" | "agent" | "other">("all");
-  const [error, setError] = useState("");
-  const [selected, setSelected] = useState<Set<string>>(() => new Set());
-  const [loading, setLoading] = useState(true);
-  const [revision, setRevision] = useState(0);
-  const [removing, setRemoving] = useState(false);
-  const [clearingData, setClearingData] = useState(false);
-  const clearTriggerRef = useRef<HTMLButtonElement>(null);
-  const restoreClearFocusRef = useRef(false);
-  const [expandedDays, setExpandedDays] = useState<Set<string> | null>(null);
-  const [menu, setMenu] = useState<{ anchor: HTMLButtonElement; gesture: "pointer" | "keyboard"; visit?: BrowserHistoryVisit } | null>(null);
-  const openMenu = (event: React.MouseEvent<HTMLButtonElement>, visit?: BrowserHistoryVisit) => {
-    const anchor = event.currentTarget;
-    const gesture = event.detail === 0 ? "keyboard" : "pointer";
-    setMenu(current => current?.anchor === anchor ? null : { anchor, gesture, visit });
-  };
-  useEffect(() => {
-    if (!clearingData && restoreClearFocusRef.current) {
-      restoreClearFocusRef.current = false;
-      clearTriggerRef.current?.focus();
-    }
-  }, [clearingData]);
-  useEffect(() => {
-    if (!active || pendingOwner || !isDesktop()) return;
-    let mounted = true;
-    setLoading(true);
-    setError("");
-    void browserHistorySearch({ text: query, source }).then((items) => { if (mounted) { setVisits(items); setLoading(false); } }).catch((reason) => { if (mounted) { setError(String(reason)); setLoading(false); } });
-    return () => { mounted = false; };
-  }, [active, query, source, conversationId, pendingOwner, revision]);
-  const removeEntries = async (ids: string[]) => {
-    setRemoving(true);
-    try {
-      await browserHistoryRemove(ids);
-      setSelected(new Set());
-      setRevision((current) => current + 1);
-    } catch (reason) { setError(String(reason)); }
-    finally { setRemoving(false); }
-  };
-  const groups = new Map<string, BrowserHistoryVisit[]>();
-  for (const visit of visits) {
-    const day = new Date(visit.visitTime).toDateString();
-    const entries = groups.get(day);
-    if (entries) entries.push(visit); else groups.set(day, [visit]);
-  }
-  const openVisit = (visit: BrowserHistoryVisit) => {
-    if (openWebInBrowser(visit.url)) openRightPanelFromSettings("browser");
-    else pushToast(t("请先选择一个对话，再打开内置浏览器页面。"), "error");
-  };
-  return <section className="settings-browser-history" aria-label={t("浏览历史")}>
-    <BrowserSettingsBreadcrumb current={t("浏览历史")} onBack={onBack} />
-    <header className="settings-page-heading"><div className="settings-page-heading-copy"><h2>{t("浏览历史")}</h2></div></header>
-    <div className="settings-search settings-browser-history-search"><Search size={16} aria-hidden="true" /><input aria-label={t("搜索浏览历史")} placeholder={t("搜索浏览历史")} value={query} onChange={(event) => setQuery(event.target.value)} />
-      <button type="button" className="settings-browser-history-filter" disabled={removing} aria-label={t("筛选浏览历史")} aria-haspopup="menu" aria-expanded={Boolean(menu && !menu.visit)} onClick={event => openMenu(event)}><ListFilter size={16} />{source !== "all" && <span>{source === "agent" ? "Agent" : t("其他")}</span>}</button>
-    </div>
-    <div className="settings-browser-history-section-heading"><h3>{t("全部历史记录")}</h3><div>
-      {selected.size > 0 && <button type="button" className="settings-action-button" disabled={removing} onClick={() => void removeEntries([...selected])}>{t("移除所选")}</button>}
-      <button ref={clearTriggerRef} type="button" className="settings-action-button" disabled={removing || clearingData} aria-busy={clearingData || undefined} onClick={() => {
-        if (clearingData) return;
-        restoreClearFocusRef.current = document.activeElement === clearTriggerRef.current;
-        setClearingData(true);
-        void onClear().then((cleared) => { if (cleared) { setSelected(new Set()); setRevision(current => current + 1); } }).catch(reason => {
-          console.error("[browser-data] clear_failed", reason);
-          pushToast(t("无法清除浏览数据"), "error");
-        }).finally(() => setClearingData(false));
-      }}>{t("清除浏览数据")}</button>
-    </div></div>
-    {error && <p role="alert">{error}</p>}
-    {loading ? <p role="status">{t("正在加载浏览历史…")}</p> : visits.length === 0 ? <p>{t("没有匹配的浏览历史")}</p> : <div className="settings-browser-history-days">
-      {[...groups].map(([day, entries], index) => { const expanded = expandedDays?.has(day) ?? index === 0; return <div key={day} className="settings-card settings-browser-history-day">
-        <button type="button" className="settings-browser-history-day-toggle" aria-expanded={expanded} aria-controls={`browser-history-day-${entries[0].id}`} onClick={() => setExpandedDays((current) => { const next = new Set(current ?? [groups.keys().next().value!]); if (next.has(day)) next.delete(day); else next.add(day); return next; })}><span>{new Date(entries[0].visitTime).toLocaleDateString(locale, { day: "numeric", month: "short", year: "numeric" })}</span><ChevronDown size={14} data-expanded={expanded} /></button>
-        <div id={`browser-history-day-${entries[0].id}`} hidden={!expanded}>{entries.map((visit) => <div key={visit.id} className="settings-row settings-browser-history-row">
-        <div className="settings-browser-history-row-icons">
-        <input type="checkbox" disabled={removing} aria-label={t("选择 {title}", { title: visit.title || visit.url })} checked={selected.has(visit.id)} onChange={(event) => setSelected((current) => { const next = new Set(current); if (event.target.checked) next.add(visit.id); else next.delete(visit.id); return next; })} />
-        <Globe2 size={16} aria-hidden="true" /></div>
-        <button type="button" disabled={removing} className="settings-browser-history-page" title={visit.url} onClick={() => openVisit(visit)}><span>{visit.title || new URL(visit.url).hostname}</span><span>{new URL(visit.url).hostname}</span></button>
-        <div className="settings-browser-history-row-trailing">
-        {visit.source === "agent" && <span className="settings-state-pill">Agent</span>}
-        <time dateTime={new Date(visit.visitTime).toISOString()}>{new Date(visit.visitTime).toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" })}</time>
-        <button type="button" disabled={removing} className="settings-browser-history-actions" aria-label={t("页面操作：{title}", { title: visit.title || visit.url })} aria-haspopup="menu" aria-expanded={menu?.visit?.id === visit.id} onClick={event => openMenu(event, visit)}><MoreHorizontal size={16} /></button>
-        </div>
-      </div>)}</div></div>; })}
-    </div>}
-    {menu && <ContextMenu key={menu.visit?.id ?? "source"} anchor={menu.anchor} compactDropdown={menu.gesture} focusFirst={menu.gesture === "keyboard"}
-      position={{ x: 0, y: 0 }} onClose={() => setMenu(null)} items={menu.visit ? [
-      { label: t("打开页面"), icon: <Globe2 size={15} />, onClick: () => openVisit(menu.visit!) },
-      { label: t("从历史记录移除"), icon: <Trash2 size={15} />, onClick: () => void removeEntries([menu.visit!.id]) },
-    ] : (["all", "agent", "other"] as const).map((value) => ({ label: value === "agent" ? "Agent" : value === "other" ? t("其他") : t("全部"), checkType: "radio", checked: source === value,
-      onClick: () => { if (value !== source) { setSource(value); setSelected(new Set()); setExpandedDays(null); } } }))} />}
-  </section>;
-}
-
-function BrowserDownloadHistory({ active, onBack }: { active: boolean; onBack: () => void }) {
-  const { t, locale } = useI18n();
-  const [records, setRecords] = useState<BrowserDownload[]>([]);
-  const [query, setQuery] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [expandedDays, setExpandedDays] = useState<Set<string> | null>(null);
-  const recordsRevision = useRef(0);
-  useEffect(() => {
-    if (!active) return;
-    let mounted = true;
-    const revision = recordsRevision.current;
-    setLoading(true);
-    void desktop()!.embeddedBrowser.downloads().then(items => {
-      if (mounted && recordsRevision.current === revision) setRecords(items);
-    }).catch(reason => { if (mounted) setError(String(reason)); }).finally(() => { if (mounted) setLoading(false); });
-    const unsubscribe = desktop()!.embeddedBrowser.onDownloadsChanged(items => { recordsRevision.current++; setRecords(items); setLoading(false); });
-    return () => { mounted = false; unsubscribe(); };
-  }, [active]);
-  const downloadAction = async (action: "open" | "reveal" | "remove" | "pause" | "resume" | "cancel", record: BrowserDownload) => {
-    const result = await desktop()!.embeddedBrowser.downloadAction({ action, id: record.id });
-    if (result) throw new Error(result);
-  };
-  const act = async (action: "open" | "reveal" | "remove" | "pause" | "resume" | "cancel", record: BrowserDownload) => {
-    setBusy(true); setError("");
-    try { await downloadAction(action, record); }
-    catch (reason) { setError(String(reason)); }
-    finally { setBusy(false); }
-  };
-  const terminalRecords = records.filter(record => !record.canCancel && ["completed", "cancelled", "interrupted"].includes(record.state));
-  const clearAll = async () => {
-    setBusy(true); setError("");
-    try { for (const record of terminalRecords) await downloadAction("remove", record); }
-    catch (reason) { setError(String(reason)); }
-    finally { setBusy(false); }
-  };
-  const groups = new Map<string, BrowserDownload[]>();
-  const matching = records.filter(record => `${record.filename} ${record.url}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())).sort((a, b) => b.startedAt - a.startedAt);
-  for (const record of matching) {
-    const day = new Date(record.startedAt).toDateString();
-    const entries = groups.get(day);
-    if (entries) entries.push(record); else groups.set(day, [record]);
-  }
-  return <section className="settings-browser-history settings-browser-download-history" aria-label={t("下载记录")}>
-    <BrowserSettingsBreadcrumb current={t("下载记录")} onBack={onBack} />
-    <header className="settings-page-heading"><div className="settings-page-heading-copy"><h2>{t("下载记录")}</h2></div></header>
-    <label className="settings-search settings-browser-history-search"><Search size={16} aria-hidden="true" /><input aria-label={t("搜索下载记录")} placeholder={t("搜索下载记录")} value={query} onChange={event => setQuery(event.target.value)} /></label>
-    <div className="settings-browser-history-section-heading"><h3>{t("全部历史记录")}</h3><button type="button" className="settings-action-button" disabled={busy || terminalRecords.length === 0} onClick={() => void clearAll()}>{t("清除全部")}</button></div>
-    {error && <p role="alert">{error}</p>}
-    {loading ? <p role="status">{t("正在加载下载记录…")}</p> : matching.length === 0 ? <p>{query ? t("没有匹配的下载记录") : t("没有下载内容")}</p> : <div className="settings-browser-history-days">{[...groups].map(([day, entries], index) => {
-      const expanded = expandedDays?.has(day) ?? index === 0;
-      return <div className="settings-card settings-browser-history-day" key={day}><button type="button" className="settings-browser-history-day-toggle" aria-expanded={expanded} aria-controls={`browser-download-day-${entries[0].id}`} onClick={() => setExpandedDays(current => { const next = new Set(current ?? [groups.keys().next().value!]); next.has(day) ? next.delete(day) : next.add(day); return next; })}><span>{new Date(entries[0].startedAt).toLocaleDateString(locale, { day: "numeric", month: "long", year: "numeric" })}</span><ChevronDown size={14} data-expanded={expanded} /></button><div id={`browser-download-day-${entries[0].id}`} hidden={!expanded}>{entries.map(record => <div className="settings-row settings-browser-download-row" key={record.id}>
-        <File size={18} aria-hidden="true" /><button type="button" className="settings-browser-download-file" disabled={busy || record.state !== "completed" || !record.fileExists} title={record.path} onClick={() => void act("open", record)}><span style={record.state === "completed" && !record.fileExists ? { textDecoration: "line-through" } : undefined}>{record.filename}</span>{record.state === "completed" && !record.fileExists && <small>{t("已删除")}</small>}{record.state !== "completed" && <small>{record.state === "progressing" ? `${record.receivedBytes} / ${record.totalBytes} ${t("字节")}` : record.state === "paused" ? t("已暂停") : record.state === "cancelled" ? t("已取消") : record.state === "interrupted" ? t("已中断") : record.state}</small>}</button><time dateTime={new Date(record.startedAt).toISOString()}>{new Date(record.startedAt).toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" })}</time>
-        <div className="settings-browser-download-actions">{(record.canPause || record.canResume) && <button type="button" className="settings-browser-history-actions" disabled={busy} aria-label={t(record.canResume ? "继续下载" : "暂停下载")} onClick={() => void act(record.canResume ? "resume" : "pause", record)}>{record.canResume ? <Play size={16} /> : <Pause size={16} />}</button>}
-        {record.fileExists && <button type="button" className="settings-browser-history-actions" disabled={busy} aria-label={t("显示下载文件 {filename}", { filename: record.filename })} onClick={() => void act("reveal", record)}><FolderOpen size={16} /></button>}
-        {record.canCancel ? <button type="button" className="settings-browser-history-actions" disabled={busy} aria-label={t("取消下载")} onClick={() => void act("cancel", record)}><X size={16} /></button>
-          : <button type="button" className="settings-browser-history-actions" disabled={busy || !terminalRecords.includes(record)} aria-label={t("移除下载记录 {filename}", { filename: record.filename })} onClick={() => void act("remove", record)}><X size={16} /></button>}</div>
-      </div>)}</div></div>;
-    })}</div>}
-  </section>;
 }

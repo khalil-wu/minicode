@@ -43,8 +43,8 @@ test("browser history menus open from their triggers and keep settings active", 
     const history = page.locator(".settings-browser-history");
     const filter = history.getByRole("button", { name: "筛选浏览历史" });
     const menu = page.getByRole("menu");
-    const agent = history.getByRole("button", { name: /^Agent fixture visit/ });
-    const other = history.getByRole("button", { name: /^Other fixture visit/ });
+    const agent = history.getByRole("link", { name: "打开 Agent fixture visit" });
+    const other = history.getByRole("link", { name: "打开 Other fixture visit" });
     await expect(agent).toBeVisible();
     await expect(other).toBeVisible();
     await filter.click();
@@ -54,15 +54,16 @@ test("browser history menus open from their triggers and keep settings active", 
     await expect(filter).toBeFocused();
     await expect(history).toBeVisible();
     await filter.press("Enter");
-    await menu.getByRole("menuitemradio", { name: "Agent" }).click();
+    await menu.getByRole("menuitemradio", { name: "智能体" }).click();
+    await expect(filter).toHaveAccessibleName("筛选浏览历史记录：智能体");
     await expect(agent).toBeVisible();
     await expect(other).toBeHidden();
     await filter.click();
-    await expect(menu.getByRole("menuitemradio", { name: "Agent" })).toHaveAttribute("aria-checked", "true");
+    await expect(menu.getByRole("menuitemradio", { name: "智能体" })).toHaveAttribute("aria-checked", "true");
     await menu.getByRole("menuitemradio", { name: "其他" }).click();
     await expect(agent).toBeHidden();
     await expect(other).toBeVisible();
-    const actions = history.getByRole("button", { name: /页面操作.*Other fixture visit/ });
+    const actions = history.getByRole("button", { name: "Other fixture visit 的操作" });
     await actions.click();
     await expect(menu.getByRole("menuitem", { name: "打开页面" })).toBeVisible();
     await page.keyboard.press("Escape");
@@ -75,6 +76,13 @@ test("browser history menus open from their triggers and keep settings active", 
     await menu.getByRole("menuitemradio", { name: "全部" }).click();
     await expect(agent).toBeVisible();
     await expect(other).toBeHidden();
+    const search = history.getByRole("textbox", { name: "搜索浏览历史记录" });
+    await search.fill("Other fixture visit");
+    await expect(history.getByText("没有匹配的页面")).toBeVisible();
+    await history.getByRole("button", { name: "清空搜索" }).click();
+    await expect(search).toBeFocused();
+    await expect(search).toHaveValue("");
+    await expect(agent).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(page.getByRole("button", { name: "管理浏览历史" })).toBeVisible();
   } finally {

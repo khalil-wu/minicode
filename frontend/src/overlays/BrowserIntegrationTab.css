@@ -28,6 +28,173 @@
 .settings-browser-breadcrumb button { display: inline-flex; align-items: center; padding: 3px 0; border: 0; background: transparent; color: inherit; cursor: pointer; font: inherit; }
 .settings-browser-breadcrumb button:hover { color: var(--text-primary); }
 .settings-browser-breadcrumb > span { color: var(--text-primary); }
+
+/* 49173 T0yn.I puts browser navigation in the non-scrolling toolbar. */
+.settings-history-toolbar, .settings-history-toolbar nav, .settings-history-arrows {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.settings-history-toolbar {
+  width: fit-content;
+  max-width: 100%;
+  min-height: 46px;
+  padding-inline: var(--padding-panel);
+  gap: 8px;
+  color: var(--codex-text-foreground-tertiary);
+  font-size: var(--text-base);
+  font-weight: var(--font-ui-weight);
+  -webkit-app-region: no-drag;
+}
+.settings-history-arrows { flex: none; gap: 1px; }
+.settings-history-arrows > button:last-child svg { transform: scaleX(-1); }
+.settings-history-toolbar nav { gap: 4px; }
+.settings-history-toolbar nav svg { flex: none; }
+.settings-history-toolbar [aria-current] {
+  display: flex;
+  align-items: center;
+  height: 28px;
+  padding-inline: 8px;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.settings-history-toolbar button, .settings-history-query .settings-browser-history-filter {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-lg);
+  background: transparent;
+  color: var(--codex-text-foreground-tertiary);
+  font: inherit;
+  font-size: var(--text-sm);
+  line-height: 18px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.settings-history-arrows button, .settings-history-query .settings-browser-history-filter:not(:has(span)) {
+  width: 28px;
+  padding: 0;
+  border-radius: 9999px;
+}
+.settings-history-toolbar button:disabled, .settings-browser-history button:disabled { cursor: default; opacity: .4; }
+.settings-history-toolbar button:enabled:hover,
+.settings-history-query .settings-browser-history-filter:enabled:is(:hover, [aria-expanded="true"]) {
+  background: var(--codex-background-secondary-ghost-hover);
+}
+
+/* hVgX.P → yq7A.J wraps P5rv.s in the sticky area above yPHX.X.Header. */
+.settings-center .settings-browser-history { display: flex; flex-direction: column; gap: 0; min-width: 0; }
+.settings-browser-history > header.settings-page-heading { padding-bottom: 32px; }
+.settings-browser-history .settings-page-heading h1 { margin: 0; }
+.settings-history-sticky {
+  position: sticky;
+  top: calc(-1 * var(--padding-panel));
+  z-index: 3;
+  padding-block: var(--padding-panel) 8px;
+  background: var(--surface-base);
+}
+.settings-history-sticky::after {
+  content: "";
+  position: absolute;
+  inset: 100% 0 auto;
+  height: 32px;
+  pointer-events: none;
+  background: linear-gradient(to bottom, var(--surface-base), transparent);
+}
+.settings-history-sticky .settings-search.settings-history-query {
+  margin-bottom: 0;
+  padding-inline: 10px;
+  background: var(--codex-surface-elevated-secondary);
+  font-size: var(--text-base);
+  font-weight: var(--font-ui-weight);
+  line-height: 18px;
+}
+.settings-history-query > svg { flex: none; }
+.settings-search.settings-history-query input { border-radius: 0; font: inherit; }
+.settings-search.settings-history-query input::placeholder { color: var(--codex-text-foreground-tertiary); }
+.settings-history-clear {
+  display: flex;
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.settings-history-clear:hover { color: var(--text-primary); }
+.settings-browser-history .settings-browser-history-section-heading {
+  min-height: 46px;
+  margin-top: 20px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--codex-border-default);
+}
+.settings-browser-history .settings-browser-history-section-heading h3 {
+  font-size: var(--text-base);
+  font-weight: 500;
+  line-height: 1.5;
+}
+.settings-browser-history .settings-action-button { font-weight: var(--font-ui-weight); }
+.settings-browser-history :is(.settings-history-retry, .settings-history-loading) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: calc(20 / 14);
+}
+.settings-browser-history .settings-row.settings-history-retry {
+  min-height: 52px;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 12px 0;
+  color: var(--text-primary);
+}
+.settings-history-retry > span { font-weight: 500; }
+
+/* CBcf.eb → G6yb.m.RadioItem places the check after the label. */
+.context-menu-surface.settings-history-source-menu[role="menu"] {
+  width: 220px;
+  border-radius: var(--radius-2xl);
+  corner-shape: var(--codex-corner-shape);
+}
+.context-menu-surface.settings-history-source-menu[role="menu"] .mc-menu-item {
+  border-radius: var(--radius-xl);
+  corner-shape: var(--codex-corner-shape);
+}
+.context-menu-surface.settings-history-source-menu .mc-menu-content { font-weight: 500; }
+.context-menu-surface.settings-history-source-menu .mc-menu-leading-icon { order: 1; opacity: 1; }
+.settings-history-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 32px 16px;
+  text-align: center;
+  font-size: var(--text-lg);
+  font-weight: 500;
+  line-height: 24px;
+}
+.settings-history-empty > svg { margin-bottom: 4px; color: var(--text-secondary); }
+.settings-history-empty p {
+  width: 100%;
+  max-width: 288px;
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--font-ui-weight);
+  line-height: calc(20 / 14);
+}
+.settings-browser-history-row .settings-browser-history-page { text-decoration: none; }
+.settings-browser-history-row .settings-browser-history-page:hover { text-decoration: underline; text-underline-offset: 2px; }
+.settings-browser-history .settings-browser-download-file:disabled { opacity: 1; }
+.settings-browser-download-file > span[data-deleted="true"] { text-decoration: line-through; color: var(--text-secondary); }
 .settings-browser-history .settings-browser-history-days { display: grid; gap: 8px; }
 .settings-browser-history .settings-browser-history-day-toggle { padding-block: 13px; }
 .settings-browser-history-day-toggle[aria-expanded="true"] { border-bottom: 1px solid var(--border-subtle); }

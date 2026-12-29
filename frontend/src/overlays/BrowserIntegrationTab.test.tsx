@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 import { sidebarWidthHost } from "../../tests/support/sidebar-width-host";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import { LanguageProvider } from "../i18n";
@@ -207,10 +207,10 @@ it("reads canonical native history after removal ACK instead of filtering old re
   render(<BrowserIntegrationTab />);
   fireEvent.click(screen.getByRole("button", { name: "管理浏览历史" }));
   await screen.findByText("Selected page");
-  fireEvent.click(screen.getByRole("checkbox", { name: "选择 Selected page" }));
-  fireEvent.click(screen.getByRole("button", { name: "移除所选" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "选择Selected page" }));
+  fireEvent.click(screen.getByRole("button", { name: "移除所选项" }));
   expect(historyRemove).toHaveBeenCalledWith(["one"]);
-  expect(screen.getByRole("checkbox", { name: "选择 Selected page" })).toHaveProperty("disabled", true);
+  expect(screen.getByRole("checkbox", { name: "选择Selected page" })).toHaveProperty("disabled", true);
   expect(historySearch).toHaveBeenCalledTimes(1);
   historySearch.mockResolvedValueOnce([visit("other", "Canonical native title")]);
   await act(async () => finishRemoval(true));
@@ -230,40 +230,102 @@ it("keeps day cards separate and refetches the canonical history after clearing"
   fireEvent.click(screen.getByRole("button", { name: "清除浏览数据" }));
   expect(await screen.findByText("Canonical concurrent visit")).toBeTruthy();
   expect(screen.queryByText("Before clear")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "返回浏览器设置" }));
+  fireEvent.click(screen.getByRole("button", { name: "返回", exact: true }));
   expect(screen.getByRole("button", { name: "管理浏览历史" })).toBeTruthy();
 });
 
 const download = (id: string, state = "completed") => ({ id, filename: `${id}.txt`, url: `https://download.example/${id}`, path: `C:/Downloads/${id}.txt`, state, receivedBytes: 5, totalBytes: 10, startedAt: new Date(2026, 9, 19, 12).getTime(), fileExists: true,
   canPause: state === "progressing", canResume: state === "paused", canCancel: state === "progressing" || state === "paused" });
 
+it.each([
+  ["history", "浏览历史记录", "暂无浏览历史记录"],
+  ["downloads", "下载历史记录", "暂无下载内容"],
+] as const)("retries %s in place and keeps native errors private", async (section, title, empty) => {
+  const load = section === "downloads" ? downloadList : historySearch;
+  load.mockRejectedValueOnce(new Error("EACCES: private-profile")).mockResolvedValueOnce([]);
+  useAppStore.setState({ browserSettingsSection: section });
+  render(<BrowserIntegrationTab />);
+  const page = screen.getByRole("region", { name: title });
+  expect(within(page).getByRole("status").textContent).toBe(`正在加载${title}`);
+  const error = await within(page).findByRole("alert");
+  expect(error.textContent).toContain(`无法加载${title}`);
+  expect(page.textContent).not.toMatch(/EACCES|private-profile/);
+  expect(within(page).getByRole("button", { name: "前进" })).toHaveProperty("disabled", true);
+  fireEvent.click(within(error).getByRole("button", { name: "重试" }));
+  expect(await within(page).findByText(empty)).toBeTruthy();
+  expect(load).toHaveBeenCalledTimes(2);
+  expect(within(page).queryByRole("alert")).toBeNull();
+  fireEvent.click(within(page).getByRole("button", { name: "浏览器" }));
+  expect(useAppStore.getState().browserSettingsSection).toBe("general");
+});
+
+it("retains live downloads over a rejected initial read and unsubscribes after Back", async () => {
+  let fail!: (error: Error) => void;
+  downloadList.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+  useAppStore.setState({ browserSettingsSection: "downloads" });
+  render(<BrowserIntegrationTab />);
+  act(() => downloadListeners.forEach(listener => listener([download("current")])));
+  await act(async () => fail(new Error("stale read")));
+  expect(screen.getByRole("button", { name: "打开 current.txt" })).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "返回", exact: true }));
+  expect(downloadListeners.size).toBe(0);
+});
+
+it("locks only the acting download and reports errors without exposing native paths", async () => {
+  const toastSpy = vi.spyOn(toast, "pushToast").mockImplementation(() => {});
+  let finish!: (error: string) => void;
+  downloadList.mockResolvedValueOnce([download("first"), download("second")]);
+  downloadAction.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  useAppStore.setState({ browserSettingsSection: "downloads" });
+  try {
+    render(<BrowserIntegrationTab />);
+    const first = await screen.findByRole("button", { name: "打开 first.txt" });
+    fireEvent.click(first);
+    expect(first).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "打开 second.txt" })).toHaveProperty("disabled", false);
+    await act(async () => finish("EACCES: sensitive path"));
+    expect(toastSpy).toHaveBeenLastCalledWith("无法完成下载操作", "error");
+    expect(first).toHaveProperty("disabled", false);
+    downloadAction.mockRejectedValueOnce(new Error("EACCES: sensitive path"));
+    fireEvent.click(screen.getByRole("button", { name: "清除全部" }));
+    await waitFor(() => expect(toastSpy).toHaveBeenLastCalledWith("无法清除下载历史记录", "error"));
+    expect(screen.getByRole("button", { name: "清除全部" })).toHaveProperty("disabled", false);
+    expect(document.body.textContent).not.toContain("sensitive path");
+  } finally {
+    toastSpy.mockRestore();
+  }
+});
+
 it("uses the independent download-history page and native open, reveal and remove consumers", async () => {
   downloadList.mockResolvedValueOnce([download("report")]);
   render(<BrowserIntegrationTab />);
-  fireEvent.click(screen.getByRole("button", { name: "管理下载记录" }));
-  fireEvent.click(await screen.findByRole("button", { name: "report.txt" }));
+  fireEvent.click(screen.getByRole("button", { name: "管理下载历史记录" }));
+  fireEvent.click(await screen.findByRole("button", { name: "打开 report.txt" }));
   await waitFor(() => expect(downloadAction).toHaveBeenCalledWith({ action: "open", id: "report" }));
-  fireEvent.click(screen.getByRole("button", { name: "显示下载文件 report.txt" }));
+  fireEvent.click(screen.getByRole("button", { name: "在文件管理器中显示" }));
   await waitFor(() => expect(downloadAction).toHaveBeenCalledWith({ action: "reveal", id: "report" }));
-  fireEvent.click(screen.getByRole("button", { name: "移除下载记录 report.txt" }));
+  fireEvent.click(screen.getByRole("button", { name: "从下载历史记录中移除" }));
   await waitFor(() => expect(downloadAction).toHaveBeenCalledWith({ action: "remove", id: "report" }));
   act(() => { for (const listener of downloadListeners) listener([]); });
-  expect(screen.queryByRole("button", { name: "report.txt" })).toBeNull();
-  expect(screen.getByRole("textbox", { name: "搜索下载记录" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "打开 report.txt" })).toBeNull();
+  expect(screen.getByRole("textbox", { name: "搜索下载历史记录" })).toBeTruthy();
 });
 
 it("clears only terminal download records and retains a newer native event over an old initial read", async () => {
   let finishRead!: (records: unknown[]) => void;
   downloadList.mockReturnValueOnce(new Promise(resolve => { finishRead = resolve; }));
   render(<BrowserIntegrationTab />);
-  fireEvent.click(screen.getByRole("button", { name: "管理下载记录" }));
+  fireEvent.click(screen.getByRole("button", { name: "管理下载历史记录" }));
   act(() => { for (const listener of downloadListeners) listener([download("finished"), download("active", "progressing")]); });
   await act(async () => finishRead([download("stale")]));
-  expect(screen.queryByRole("button", { name: "stale.txt" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "打开 stale.txt" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "清除全部" }));
   await waitFor(() => expect(downloadAction).toHaveBeenCalledTimes(1));
-  expect(downloadAction).toHaveBeenCalledWith({ action: "remove", id: "finished" });
-  expect(screen.queryByRole("button", { name: "移除下载记录 active.txt" })).toBeNull();
+  expect(downloadAction).toHaveBeenCalledWith({ action: "clear" });
+  act(() => downloadListeners.forEach(listener => listener([download("active", "progressing")])));
+  expect(screen.queryByText("finished.txt")).toBeNull();
+  expect(screen.queryByRole("button", { name: "从下载历史记录中移除" })).toBeNull();
   expect(screen.getByRole("button", { name: "取消下载" })).toBeTruthy();
 });
 
@@ -282,12 +344,12 @@ it("opens the real global download-history consumer from More while preserving t
   render(<SettingsWithPageMenu />);
   expect(await screen.findByText("125%")).toBeTruthy();
   fireEvent.click(screen.getByRole("menuitem", { name: "下载", exact: true }));
-  await screen.findByRole("textbox", { name: "搜索下载记录" });
+  await screen.findByRole("textbox", { name: "搜索下载历史记录" });
   expect(downloadList).toHaveBeenCalledOnce();
   expect(useAppStore.getState()).toMatchObject({ browserSettingsSection: "downloads", settingsOpen: true, settingsTab: "browser", draft: "keep unsent text" });
-  fireEvent.click(screen.getByRole("button", { name: "返回浏览器设置" }));
+  fireEvent.click(screen.getByRole("button", { name: "返回", exact: true }));
   expect(useAppStore.getState().browserSettingsSection).toBe("general");
-  expect(screen.getByRole("button", { name: "管理下载记录" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "管理下载历史记录" })).toBeTruthy();
 });
 
 it.each([["密码管理器", "passwords"], ["联系信息", "contacts"]] as const)("routes the nested %s menu to its existing native data consumer", async (title, section) => {
@@ -319,10 +381,10 @@ it("uses native pause, resume and cancel receipts without inventing a download o
   act(() => downloadListeners.forEach(listener => listener([download("live", "progressing")])));
   fireEvent.click(screen.getByRole("button", { name: "取消下载" }));
   await waitFor(() => expect(downloadAction).toHaveBeenLastCalledWith({ action: "cancel", id: "live" }));
-  expect(screen.queryByRole("button", { name: "移除下载记录 live.txt" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "从下载历史记录中移除" })).toBeNull();
   act(() => downloadListeners.forEach(listener => listener([download("live", "cancelled")])));
   expect(screen.getByText("已取消")).toBeTruthy();
-  expect(screen.getByRole("button", { name: "移除下载记录 live.txt" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "从下载历史记录中移除" })).toBeTruthy();
 });
 
 it("shows actual missing completed files as deleted and does not open a nonexistent path", async () => {
@@ -331,7 +393,7 @@ it("shows actual missing completed files as deleted and does not open a nonexist
   render(<BrowserIntegrationTab />);
   expect(await screen.findByText("已删除")).toBeTruthy();
   expect(screen.getByRole("button", { name: /^deleted\.txt/ })).toHaveProperty("disabled", true);
-  expect(screen.queryByRole("button", { name: "显示下载文件 deleted.txt" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "在文件管理器中显示" })).toBeNull();
   expect(downloadAction).not.toHaveBeenCalled();
 });
 
