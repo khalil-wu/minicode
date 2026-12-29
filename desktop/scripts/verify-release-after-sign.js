@@ -22,6 +22,7 @@ module.exports = async function verifyReleaseAfterSign(context) {
     path.join(resourcesPath, "backend/agent/code_mode_resources", target), target);
   verifyPackagedWorkbench(resourcesPath, context);
   if (platform === "darwin") {
+    require("./prepare-mac-icon").verifyPackagedMacIcon(context.packager, resourcesPath);
     const bundle = path.join(resourcesPath, "native-app-server-runtime", target, "CodexCLI.app");
     execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", bundle]);
     execFileSync("/usr/bin/codesign", ["--verify", "--strict", host]);
