@@ -57,12 +57,17 @@ def test_create_and_edit_project_api_registers_multiple_folders_without_changing
         assert result.status_code == 200
         project = result.json()["project"]
         assert project["name"] == "Folder collection" and project["source_folders"] == list(map(str, folders))
+        assert project["pinned"] is False
+        pinned = client.patch("/api/projects", json={"path": project["path"], "pinned": True})
+        assert pinned.status_code == 200 and pinned.json()["project"]["pinned"] is True
+        assert client.get("/api/projects").json()["projects"][0]["pinned"] is True
         updated = client.patch("/api/projects", json={"path": project["path"], "pinned": False,
             "appearance": {"color": "purple", "marker": {"kind": "emoji", "emoji": "🧠"}}})
         assert updated.status_code == 200 and updated.json()["project"]["pinned"] is False
         assert client.get("/api/projects").json()["projects"][0]["appearance"]["marker"]["emoji"] == "🧠"
         assert client.patch("/api/projects", json={"path": project["path"], "source_folders": None}).status_code == 422
-    assert len(published) == 2 and all(event["type"] == "workspace.recent.list" for event in published)
+    assert len(published) == 3 and all(event["type"] == "workspace.recent.list" for event in published)
+    assert [event["projects"][0]["pinned"] for event in published] == [False, True, False]
     assert [folder.joinpath("keep.txt").read_text() for folder in folders] == ["untouched", "untouched"]
     assert store.list()[0].source_folders == list(map(str, folders))
 

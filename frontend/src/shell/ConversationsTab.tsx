@@ -55,7 +55,7 @@ import { readableToolLabel } from "../chat/tool-display-name";
 import { pushToast } from "../overlays/ToastContainer";
 import { safeJsonParse } from "../lib/safe-parse";
 import { ProjectContextMenu } from "../workspace/ProjectContextMenu";
-import { projectExecutionRoot, projectOwnsWorkspace, selectedWorkspaceProject } from "../lib/project-registry";
+import { projectExecutionRoot, projectOwnsWorkspace, saveProject, selectedWorkspaceProject } from "../lib/project-registry";
 import { ProjectMarkerIcon } from "../components/ProjectMarker";
 import { fromMarkdown, markdownNodeText } from "../lib/markdown";
 import { setConversationArchived } from "../chat/archive-conversation";
@@ -598,7 +598,7 @@ export const ConversationsTab = memo(function ConversationsTab({
   const listRef = useRef<HTMLDivElement | null>(null);
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [selectedRow, setSelectedRow] = useState<{ conversationId: string; rowId: string } | null>(null);
-  const [workspaceMenu, setWorkspaceMenu] = useState<{ path: string; x: number; y: number; anchor?: HTMLElement } | null>(null);
+  const [workspaceMenu, setWorkspaceMenu] = useState<{ path: string; x: number; y: number; anchor?: HTMLElement; contextAnchor?: HTMLElement; method?: "keyboard" | "pointer" } | null>(null);
   const { sections: rawSections, mutate: mutateSections } = useSidebarSections();
   const sections = useMemo<SidebarSection[]>(
     () => (Array.isArray(rawSections) ? rawSections : [])
@@ -641,8 +641,8 @@ export const ConversationsTab = memo(function ConversationsTab({
       return { kind: "thread", id, section_id: sectionId, ...(next ? { before_item_key: next } : sectionId ? { append: true } : {}) };
     });
   }, [sectionByThread, sections]);
-  const editSection = useCallback(async ({ section, threadIds = [], beforeSectionId, isCurrent }: {
-    section?: SidebarSection; threadIds?: string[]; beforeSectionId?: string; isCurrent?: () => boolean;
+  const editSection = useCallback(async ({ section, threadIds = [], projectPath, beforeSectionId, isCurrent }: {
+    section?: SidebarSection; threadIds?: string[]; projectPath?: string; beforeSectionId?: string; isCurrent?: () => boolean;
   } = {}) => {
     const rowSessionId = getWebSocket()?.sessionId;
     if (!rowSessionId || (isCurrent && !isCurrent())) return;
@@ -661,12 +661,21 @@ export const ConversationsTab = memo(function ConversationsTab({
         if (section?.name === resolvedName) return true;
         const previous = previousPlacements(threadIds);
         const parent = threadIds.length ? sectionByThread.get(threadIds[0]) : undefined;
-        const previousSectionId = parent && threadIds.every(id => sectionByThread.get(id) === parent) ? parent : null;
+        // 509236.gmqe.A places the new section after its source and moves the
+        // whole selection in one write. Restore project membership before deletion.
+        const project = projectPath ? useAppStore.getState().recentWorkspaces.find(item => item.path === projectPath) : undefined;
+        if (projectPath && !project) return false;
+        const projectKey = project && workspaceGroupIdentity(project.path);
+        const matchesProject = (item: string) => item.startsWith("project:") && workspaceGroupIdentity(item.slice(8)) === projectKey;
+        const previousSection = project && sections.find(item => item.item_keys.some(matchesProject));
+        const nextKey = previousSection?.item_keys[previousSection.item_keys.findIndex(matchesProject) + 1];
+        const previousSectionId = previousSection?.id ?? (parent && threadIds.every(id => sectionByThread.get(id) === parent) ? parent : null);
+        const keys = project ? [`project:${project.path}`] : threadIds.map(id => `thread:${id}`);
         // pJ → CjgN.Cq → jFzS.Jn places a new section before the invoking heading.
         const createPath = beforeSectionId ? `/sections?before_section_id=${encodeURIComponent(beforeSectionId)}` : "/sections";
         const body = {
           name: resolvedName,
-          ...(!section && threadIds.length ? { item_keys: threadIds.map(id => `thread:${id}`) } : {}),
+          ...(!section && keys.length ? { item_keys: keys } : {}),
           ...(!section && previousSectionId ? { after_section_id: previousSectionId } : {}),
         };
         const result = await mutateSections<{ section: SidebarSection }>(section ? `/sections/${section.id}` : createPath,
@@ -694,6 +703,15 @@ export const ConversationsTab = memo(function ConversationsTab({
             undoToast: formatMessage({ id: "appUndo.sidebarSectionCreated" }),
             redoToast: null,
             undo: async () => {
+              if (project) {
+                assertSectionOwner(rowSessionId);
+                await mutateSections("/sections/move", { kind: "project", id: project.path,
+                  section_id: previousSectionId, ...(nextKey ? { before_item_key: nextKey } : {}) });
+                if (project.pinned === true) {
+                  assertSectionOwner(rowSessionId);
+                  await saveProject({ path: project.path, pinned: true });
+                }
+              }
               for (const placement of [...previous].reverse()) {
                 assertSectionOwner(rowSessionId);
                 await mutateSections("/sections/move", placement);
@@ -711,7 +729,7 @@ export const ConversationsTab = memo(function ConversationsTab({
         return true;
       },
     });
-  }, [assertSectionOwner, formatMessage, mutateSections, previousPlacements, sectionByThread]);
+  }, [assertSectionOwner, formatMessage, mutateSections, previousPlacements, sectionByThread, sections]);
   const removeSection = useCallback(async (id: string) => {
     const sessionId = getWebSocket()?.sessionId;
     if (!sessionId) return;
@@ -960,8 +978,12 @@ export const ConversationsTab = memo(function ConversationsTab({
   // The bell uses the same source filter as the list. Running alone does not badge the bell.
   const needsAttention = activityCandidates.some(item => item.id !== conversationId && attentionRank(item) < 2);
   useEffect(() => { onAttentionChange?.(needsAttention); }, [needsAttention, onAttentionChange]);
-  const sidebarProjects = useMemo(() => recentWorkspaces.filter(project => project.pinned !== false
-    || sectionProjectKeys.has(workspaceGroupIdentity(project.path))), [recentWorkspaces, sectionProjectKeys]);
+  // 49173 MnrL.X retains empty projects. JFmp.$ / jZmj.C splits explicit
+  // PINNED_PROJECT_IDS from the registered projects instead of hiding unpinned ones.
+  const sidebarProjects = recentWorkspaces;
+  const pinnedProjectKeys = useMemo(() => new Set(sidebarProjects
+    .filter(project => project.pinned === true)
+    .map(project => workspaceGroupIdentity(project.path))), [sidebarProjects]);
 
   // Legacy chats have no explicit project id. Resolve their source-folder
   // membership once for every occurrence, including pinned and recent rows.
@@ -999,7 +1021,15 @@ export const ConversationsTab = memo(function ConversationsTab({
         : orderConversationTree([...group.items].sort(compareConversationsBySortMode)),
     })), sidebarOrder?.project_order ?? [], item => item.projectKey)
   ), [allProjectGroups, sidebarOrder, sidebarSortMode, compareConversationsBySortMode]);
-  const orderedProjectGroups = useMemo(() => allOrderedProjectGroups.filter(({ projectKey }) => !sectionProjectKeys.has(projectKey)), [allOrderedProjectGroups, sectionProjectKeys]);
+  const { orderedProjectGroups, pinnedProjectGroups } = useMemo(() => {
+    const ordinary: typeof allOrderedProjectGroups = [];
+    const pinned: typeof allOrderedProjectGroups = [];
+    for (const project of allOrderedProjectGroups) {
+      if (sectionProjectKeys.has(project.projectKey)) continue;
+      (pinnedProjectKeys.has(project.projectKey) ? pinned : ordinary).push(project);
+    }
+    return { orderedProjectGroups: ordinary, pinnedProjectGroups: pinned };
+  }, [allOrderedProjectGroups, sectionProjectKeys, pinnedProjectKeys]);
   const pinnedConversations = useMemo(() => {
     const positions = new Map(pinnedConversationIds.map((identifier, index) => [identifier, index]));
     return filtered.filter(conversation => conversation.pinned)
@@ -1293,11 +1323,13 @@ export const ConversationsTab = memo(function ConversationsTab({
             .map(item => ({ id: item.id, rowId: `project:${item.id}` })) : [];
       })),
       ...(!pinnedCollapsed ? pinnedConversations.map(item => ({ id: item.id, rowId: `pinned:${item.id}` })) : []),
-      ...orderedProjectGroups.filter(group => !listMode && !projectsCollapsed && !collapsedGroups.has(group.projectKey)).flatMap(group =>
+      ...pinnedProjectGroups.filter(group => !pinnedCollapsed && !collapsedGroups.has(group.projectKey)).flatMap(group =>
+        (expandedProjects.has(group.projectKey) ? group.conversations : group.conversations.slice(0, 5)).map(item => ({ id: item.id, rowId: `project:${item.id}` }))),
+      ...orderedProjectGroups.filter(group => organizeMode === "project" && !projectsCollapsed && !collapsedGroups.has(group.projectKey)).flatMap(group =>
         (expandedProjects.has(group.projectKey) ? group.conversations : group.conversations.slice(0, 5)).map(item => ({ id: item.id, rowId: `project:${item.id}` }))),
       ...(showsRecents && !recentsCollapsed && !showArchivedChats ? recentConversations.map(item => ({ id: item.id, rowId: `recent:${item.id}` })) : []),
     ], [activityView, activityGroups, sections, collapsedGroups, filtered, allOrderedProjectGroups, expandedProjects,
-      listMode, pinnedConversations, orderedProjectGroups, showsRecents, showArchivedChats, recentConversations, projectsCollapsed, recentsCollapsed, pinnedCollapsed]);
+      listMode, organizeMode, pinnedConversations, pinnedProjectGroups, orderedProjectGroups, showsRecents, showArchivedChats, recentConversations, projectsCollapsed, recentsCollapsed, pinnedCollapsed]);
   const pullRequestStatuses = useThreadPullRequestStatuses(visibleRows.map(row => conversationsById.get(row.id)!), isConnected);
   const conversationsRef = useRef(conversations);
   // Read the active id through a ref so switching chats does not recreate the
@@ -1312,13 +1344,7 @@ export const ConversationsTab = memo(function ConversationsTab({
   // restored chat starts in its project row or in Recents.
   const selectedConversationId = conversationIdRef.current;
   const threadSelection = useSidebarThreadSelection(archivedPreviewId ? null : selectedConversationId, conversationsById);
-  const visibleProject = !activityView && !listMode && allOrderedProjectGroups.some(({ projectKey, conversations: projectConversations }) =>
-    (sectionProjectKeys.has(projectKey) || !projectsCollapsed)
-    && !sections.some(section => collapsedGroups.has(`section:${section.id}`)
-      && section.item_keys.some(key => key.startsWith("project:") && workspaceGroupIdentity(key.slice(8)) === projectKey))
-    && !collapsedGroups.has(projectKey)
-    && (expandedProjects.has(projectKey) ? projectConversations : projectConversations.slice(0, 5))
-      .some((item) => item.id === selectedConversationId));
+  const visibleProject = !activityView && visibleRows.some(row => row.rowId === `project:${selectedConversationId}`);
   const defaultSelectedRowId = activityView
     ? activityGroups.flatMap((group) => group.items.some((item) => item.id === selectedConversationId)
       ? [`activity-${group.key}:${selectedConversationId}`] : [])[0] ?? null
@@ -1887,7 +1913,7 @@ export const ConversationsTab = memo(function ConversationsTab({
     setPendingSortMode(pending);
     try {
       await runMenuCommand({ type: "sidebar.sort.set", mode,
-        project_thread_seeds: Object.fromEntries(orderedProjectGroups.slice(0, 5).map(({ group, conversations: items }) =>
+        project_thread_seeds: Object.fromEntries([...pinnedProjectGroups, ...orderedProjectGroups].slice(0, 5).map(({ group, conversations: items }) =>
           [group.path, items.slice(0, 5).map(item => item.id)])) });
     } finally { setPendingSortMode(current => current === pending ? null : current); }
   };
@@ -1939,7 +1965,19 @@ export const ConversationsTab = memo(function ConversationsTab({
   const projectExpanded = (projectKey: string, _group: WorkspaceConversationGroup) => !collapsedGroups.has(projectKey);
   const renderWorkspaceHeader = (projectKey: string, group: WorkspaceConversationGroup, binding?: SidebarDragBinding, overlay = false) => (
     <div className="mc-workspace-group-header" data-active={projectKey === activeProjectKey ? "true" : undefined}
-      onContextMenu={overlay ? undefined : event => { event.preventDefault(); setWorkspaceMenu({ path: group.path, x: event.clientX, y: event.clientY }); }}>
+      onContextMenu={overlay ? undefined : event => {
+        event.preventDefault();
+        const contextAnchor = event.currentTarget.querySelector<HTMLElement>(".mc-workspace-group-toggle") ?? event.currentTarget;
+        setWorkspaceMenu({ path: group.path, x: event.clientX, y: event.clientY, contextAnchor });
+      }}
+      onKeyDown={overlay ? undefined : event => {
+        if (event.defaultPrevented || !(event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const contextAnchor = event.target instanceof HTMLElement ? event.target : event.currentTarget;
+        const bounds = contextAnchor.getBoundingClientRect();
+        setWorkspaceMenu({ path: group.path, x: bounds.left, y: bounds.bottom, contextAnchor });
+      }}>
       <button type="button" ref={binding?.dragActivatorRef} {...binding?.dragAttributes} aria-label={group.label}
         aria-expanded={projectExpanded(projectKey, group)} onClick={() => toggleGroup(projectKey)}
         className="mc-workspace-group-toggle" style={taskSectionHeaderStyle}>
@@ -1950,11 +1988,12 @@ export const ConversationsTab = memo(function ConversationsTab({
         <SidebarMarqueeText key={group.label} className="mc-workspace-label" title={group.path}>{group.label}</SidebarMarqueeText>
       </button>
       {!overlay && <div className="mc-workspace-actions" data-menu-open={workspaceMenu?.path === group.path || undefined}>
-      <button type="button" className="mc-workspace-menu" aria-label={tr("项目操作：{name}", { name: group.label })}
-        title={tr("项目操作：{name}", { name: group.label })} aria-haspopup="menu" aria-expanded={workspaceMenu?.path === group.path}
+      <button type="button" className="mc-workspace-menu" aria-label={formatMessage({ id: "sidebarElectron.workspaceOptions" }, { folder: group.label })}
+        aria-haspopup="menu" aria-expanded={workspaceMenu?.path === group.path}
         onClick={event => {
           const bounds = event.currentTarget.getBoundingClientRect();
-          setWorkspaceMenu(workspaceMenu?.path === group.path ? null : { path: group.path, x: bounds.left, y: bounds.bottom + 4, anchor: event.currentTarget });
+          setWorkspaceMenu(workspaceMenu?.path === group.path ? null : { path: group.path, x: bounds.left, y: bounds.bottom + 4, anchor: event.currentTarget,
+            method: event.detail === 0 ? "keyboard" : "pointer" });
         }}><MoreHorizontal size={14} aria-hidden="true" /></button>
       <button type="button" className="mc-workspace-new-session" aria-label={tr("在 {name} 中新建任务", { name: group.label })}
         title={tr("在 {name} 中新建任务", { name: group.label })} data-testid={`workspace-new-session-${projectKey}`}
@@ -2017,7 +2056,23 @@ export const ConversationsTab = memo(function ConversationsTab({
     }
     return [...captured.values()];
   }, [allProjectGroups, directory, tr]);
-  const projectGroupsById = new Map(orderedProjectGroups.map(group => [group.projectKey, group]));
+  const projectGroupsById = new Map(allOrderedProjectGroups.map(group => [group.projectKey, group]));
+  const renderProjectList = (groups: typeof allOrderedProjectGroups, label: string) => (
+    <SidebarSortableList identifiers={groups.map(item => item.projectKey)} scope="projects" ariaLabel={label}
+      onDragStart={() => { setMenuFor(null); setWorkspaceMenu(null); }}
+      onReorder={async (movedId, beforeId, visibleIds) => Boolean(await runMenuCommand({ type: "sidebar.project.reorder",
+        moved_project_id: projectGroupsById.get(movedId)!.group.path,
+        before_project_id: beforeId === null ? null : projectGroupsById.get(beforeId)!.group.path,
+        visible_project_ids: visibleIds.map(identifier => projectGroupsById.get(identifier)!.group.path),
+      }))}
+      renderOverlay={identifier => {
+        const { projectKey, group } = projectGroupsById.get(identifier)!;
+        return renderWorkspaceHeader(projectKey, group, undefined, true);
+      }} renderRow={(identifier, binding) => {
+        const { projectKey, group, conversations: orderedConversations } = projectGroupsById.get(identifier)!;
+        return renderWorkspaceGroup(projectKey, group, orderedConversations, binding);
+      }} />
+  );
   const workspaceMenuGroup = workspaceMenu && allProjectGroups.get(workspaceGroupIdentity(workspaceMenu.path));
   const connectionGroups = useMemo(() => {
     if (organizeMode !== "connection") return [];
@@ -2293,7 +2348,7 @@ export const ConversationsTab = memo(function ConversationsTab({
           }} onReorder={async (section, moved, before, visible) => (await sectionAction("/sections/reorder", {
             section_id: section?.id ?? null, moved_id: moved, before_id: before, visible_ids: visible,
           })) !== undefined} onMoveAcrossSections={moveItemAcrossSections} />}
-        {!activityView && (pinnedConversations.length > 0 || hasPinnedFiles) && <SidebarSectionFrame heading="Pinned"
+        {!activityView && (pinnedConversations.length > 0 || pinnedProjectGroups.length > 0 || hasPinnedFiles) && <SidebarSectionFrame heading="Pinned"
           label={formatMessage({ id: "sidebarElectron.pinnedThreads" })} className="mc-sidebar-pinned"
           collapsed={pinnedCollapsed} onToggle={() => toggleGroup("builtin:pinned")}
           onContextMenu={event => pinnedMenu.current?.(event)}
@@ -2303,6 +2358,7 @@ export const ConversationsTab = memo(function ConversationsTab({
             {projectlessChatButton("pinned")}
           </>}>
           {renderPinnedRows(pinnedConversations)}
+          {pinnedProjectGroups.length > 0 && renderProjectList(pinnedProjectGroups, formatMessage({ id: "sidebarElectron.pinnedThreads" }))}
         </SidebarSectionFrame>}
         {!activityView && organizeMode === "project" && <SidebarSectionFrame heading="Projects"
           label={formatMessage({ id: "sidebarElectron.projectsNavLink" })} collapsed={projectsCollapsed}
@@ -2312,20 +2368,7 @@ export const ConversationsTab = memo(function ConversationsTab({
           </>}>
         {orderedProjectGroups.length === 0
           ? <div role="list" aria-label={tr("项目顺序")}><div role="listitem" style={sidebarEmptyRowStyle}>{tr("暂无项目")}</div></div>
-          : <SidebarSortableList identifiers={orderedProjectGroups.map(item => item.projectKey)} scope="projects" ariaLabel={tr("项目顺序")}
-          onDragStart={() => { setMenuFor(null); setWorkspaceMenu(null); }}
-          onReorder={async (movedId, beforeId, visibleIds) => Boolean(await runMenuCommand({ type: "sidebar.project.reorder",
-            moved_project_id: projectGroupsById.get(movedId)!.group.path,
-            before_project_id: beforeId === null ? null : projectGroupsById.get(beforeId)!.group.path,
-            visible_project_ids: visibleIds.map(identifier => projectGroupsById.get(identifier)!.group.path),
-          }))}
-          renderOverlay={identifier => {
-            const { projectKey, group } = projectGroupsById.get(identifier)!;
-            return renderWorkspaceHeader(projectKey, group, undefined, true);
-          }} renderRow={(identifier, binding) => {
-            const { projectKey, group, conversations: orderedConversations } = projectGroupsById.get(identifier)!;
-            return renderWorkspaceGroup(projectKey, group, orderedConversations, binding);
-          }} />}
+          : renderProjectList(orderedProjectGroups, tr("项目顺序"))}
         </SidebarSectionFrame>}
 
 
@@ -2488,7 +2531,12 @@ export const ConversationsTab = memo(function ConversationsTab({
         </SidebarSectionFrame>}
       </div>
       </SidebarThreadSelection.Provider>
-      {workspaceMenu && workspaceMenuGroup && <ProjectContextMenu path={workspaceMenu.path} chats={workspaceMenuGroup.items} loadAllChats={() => loadProjectThreads(workspaceMenu.path)} position={workspaceMenu} anchor={workspaceMenu.anchor} onClose={() => setWorkspaceMenu(null)} />}
+      {workspaceMenu && workspaceMenuGroup && <ProjectContextMenu path={workspaceMenu.path} chats={workspaceMenuGroup.items}
+        loadAllChats={() => loadProjectThreads(workspaceMenu.path)} position={workspaceMenu} anchor={workspaceMenu.anchor}
+        contextAnchor={workspaceMenu.contextAnchor} openMethod={workspaceMenu.method} onClose={() => setWorkspaceMenu(null)}
+        sections={sections}
+        onSectionChange={sectionId => { void sectionAction("/sections/move", { kind: "project", id: workspaceMenu.path, section_id: sectionId }); }}
+        onNewSection={() => { void editSection({ projectPath: workspaceMenu.path }); }} />}
       {editingRemoteHost && (
         <Suspense fallback={null}>
           <SidebarRemoteHostEditorModal

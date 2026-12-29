@@ -150,7 +150,8 @@ class RecentProjectStore:
                 raise ValueError("A source folder already belongs to a named project.")
             replaced = [project for project in self._projects if canonical_file_path_key(project.path) not in identities]
             identity = folders[0] if folders else str(Path(managed_workspace_root).resolve())
-            project = RecentProject(identity, name, "project", time.time(), folders, True, appearance, True, managed_workspace_root)
+            # Desktop createLocal registers and selects a project independently of its pin.
+            project = RecentProject(identity, name, "project", time.time(), folders, False, appearance, True, managed_workspace_root)
             self._save([*replaced, project])
             return project
 

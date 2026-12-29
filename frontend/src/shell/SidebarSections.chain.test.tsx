@@ -544,7 +544,7 @@ it("marks and archives every real chat in the section and its project, including
   expect(useAppStore.getState().draft).toBe("Keep the active draft");
 });
 
-it.each(["全部标记为已读", "归档聊天"])("project %s uses its full collapsed group without pinned or separately grouped chats", async label => {
+it.each(["全部标为已读", "归档聊天"])("project %s uses its full collapsed group without pinned or separately grouped chats", async label => {
   mocks.sections = [section(["thread:separate", "project:c:/project"])];
   const unread = (id: string) => ({ hasUnreadTurn: true, readState: { firstUnread: { type: "threadStart" as const }, revision: `unread:${id}` } });
   useAppStore.setState({ conversationId: "reader", conversations: [
@@ -559,7 +559,7 @@ it.each(["全部标记为已读", "归档聊天"])("project %s uses its full col
   const sectionRegion = await screen.findByRole("region", { name: "Source section" });
   const group = within(sectionRegion).getByRole("region", { name: "工作区 Project" });
   expect(within(group).getAllByRole("button", { name: /^Project task/ })).toHaveLength(5);
-  fireEvent.click(within(group).getByRole("button", { name: "项目操作：Project" }));
+  fireEvent.click(within(group).getByRole("button", { name: "Project 的项目操作" }));
   fireEvent.click(await screen.findByRole("menuitem", { name: label, exact: true }));
   const targets = () => label === "归档聊天" ? mocks.archive.mock.calls.map(([id]) => id)
     : mocks.command.mock.calls.filter(([command]) => command.type === "conversation.read_state.set").map(([command]) => command.conversation_id);

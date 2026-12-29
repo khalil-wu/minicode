@@ -65,7 +65,7 @@ test("existing folder project persists changes and removal preserves its files",
   await expect(row.locator(".mc-project-chats-empty")).toBeVisible();
   await expand.click();
   await expect(expand).toHaveAttribute("aria-expanded", "false");
-  for (const [action, next] of [["取消置顶项目", "置顶项目"], ["置顶项目", "取消置顶项目"]]) {
+  for (const [action, next] of [["置顶项目", "取消置顶项目"], ["取消置顶项目", "置顶项目"]]) {
     await row.hover();
     await row.getByRole("button", { name: action, exact: true }).click();
     await expect(row.getByRole("button", { name: next, exact: true })).toBeVisible();
@@ -73,10 +73,22 @@ test("existing folder project persists changes and removal preserves its files",
   const menu = async () => {
     await row.hover();
     await row.getByRole("button", { name: "项目操作", exact: true }).click();
+    const items = page.getByRole("menu", { name: "项目操作" }).getByRole("menuitem");
+    await expect(items).toHaveText(["新聊天", "置顶项目", "编辑项目", "归档聊天", "移除项目"]);
     await expect(page.getByRole("menuitem", { name: /^归档聊天/ })).toBeDisabled();
   };
   await menu();
-  await page.getByRole("menuitem", { name: /^编辑/ }).click();
+  await page.screenshot({ path: info.outputPath("project-index-menu.png") });
+  await page.getByRole("menuitem", { name: "新聊天", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "消息输入", exact: true })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => {
+    const state = (window as any).__zustandStore.getState();
+    const draft = state.conversationDrafts[state.activeConversationDraftId];
+    return [state.projectsOpen, state.workingDirectory, draft?.bindWorkspace, draft?.workspaceRoot];
+  })).toEqual([false, folder, true, folder]);
+  await navigate(page, "项目");
+  await menu();
+  await page.getByRole("menuitem", { name: "编辑项目", exact: true }).click();
   await name.fill("Example 修改后");
   await button(page, "保存").click();
   await expect(row.locator(".mc-project-name")).toHaveText("Example 修改后");
