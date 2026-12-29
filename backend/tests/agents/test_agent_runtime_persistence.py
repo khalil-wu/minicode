@@ -21,6 +21,38 @@ from backend.terminal.task_persistence import (
 )
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS process birth timestamp")
+def test_darwin_runtime_identity_works_without_launching_ps(monkeypatch):
+    def unexpected_ps(*args, **kwargs):
+        pytest.fail("reading a macOS process start time should not launch a command")
+
+    monkeypatch.setattr(runtime_module.subprocess, "run", unexpected_ps)
+    pid = os.getpid()
+    birth = get_process_start_time(pid)
+    assert birth is not None
+    expected = f"darwin-start-us:{round(birth * 1_000_000)}"
+    assert runtime_module._process_start_identity(pid) == expected
+    assert runtime_module._process_matches_identity(pid, expected)
+    assert not runtime_module._process_matches_identity(pid, "darwin-start-us:1")
+    assert not runtime_module._process_matches_identity(pid, "")
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS process birth timestamp")
+def test_darwin_runtime_identity_keeps_legacy_leases_and_fences_unknown_birth(monkeypatch):
+    from backend.terminal import task_persistence
+
+    started = "Sat Feb 28 02:10:23 2026"
+    monkeypatch.setattr(runtime_module.subprocess, "run", lambda *args, **kw: subprocess.CompletedProcess(
+        args, 0, stdout=started + "\n",
+    ))
+    pid = os.getpid()
+    assert runtime_module._process_matches_identity(pid, f"ps-lstart:{started}")
+    assert not runtime_module._process_matches_identity(pid, "ps-lstart:stale")
+    monkeypatch.setattr(task_persistence, "get_process_start_time", lambda _: None)
+    assert runtime_module._process_start_identity(pid) == ""
+    assert not runtime_module._process_matches_identity(pid, "darwin-start-us:1")
+
+
 def _subagent_fence(runtime: AgentRuntime, subagent_id: str) -> dict[str, object]:
     record = runtime.get_subagent(subagent_id)
     assert record is not None
