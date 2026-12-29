@@ -1783,7 +1783,7 @@ def _extract_transcript_turns(
                 ):
                     continue
                 timed_item = (
-                    projected_type == "dynamicToolCall"
+                    projected_type in {"dynamicToolCall", "collabAgentToolCall"}
                     or (projected_type == "commandExecution" and call.get("commandSource") == "userShell")
                 )
                 tool_duration_ms = None
@@ -1900,6 +1900,8 @@ def _extract_transcript_turns(
                     exit_code=exit_code if isinstance(exit_code, int) else None,
                     process_id=process_id,
                     duration_ms=tool_duration_ms,
+                    sender_thread_id=str(call.get("senderThreadId") or ""),
+                    collaboration=call,
                     command_source=call.get("commandSource") or None,
                     command_actions=raw_cmd_actions,
                     cwd=raw_cmd_cwd,

@@ -20,6 +20,7 @@ from backend.agent.public_projection import (
 from backend.secret_redaction import is_sensitive_field_name, redact_secrets
 from backend.agent.value_utils import finite_number as _finite_number
 from backend.conversations.message_sources import parse_codex_delegation
+from backend.tools.toolsets import SOURCE_V1_COORDINATION_TOOLS
 
 
 _MAX_SAFE_INTEGER = 9_007_199_254_740_991
@@ -401,6 +402,25 @@ def project_public_tool_call(value: Any) -> dict[str, Any]:
         projected["exitCode"] = source.get("exitCode", source.get("exit_code"))
     if source.get("recipientIds", source.get("recipient_ids")) is not None:
         projected["recipientIds"] = list(source.get("recipientIds", source.get("recipient_ids")))
+    if source.get("senderThreadId") and projected.get("name") in SOURCE_V1_COORDINATION_TOOLS:
+        for key in ("senderThreadId", "agentModel", "reasoningEffort"):
+            if isinstance(source.get(key), str):
+                projected[key] = public_text(source[key], max_chars=256, single_line=True)
+        if source.get("name") == "send_input" and isinstance(source.get("agentsStates"), Mapping):
+            states = {}
+            for receiver in projected.get("recipientIds", ()):
+                if not isinstance(receiver, str):
+                    continue
+                state = source["agentsStates"].get(receiver)
+                if isinstance(state, Mapping) and state.get("status") in (
+                    "running", "pendingInit", "interrupted", "completed", "errored", "shutdown",
+                ):
+                    states[receiver] = {
+                        "status": state["status"],
+                        "message": public_text(state["message"], max_chars=50_000)
+                        if isinstance(state.get("message"), str) else None,
+                    }
+            projected["agentsStates"] = states
     command_actions = source.get("commandActions", source.get("command_actions"))
     if isinstance(command_actions, list):
         projected["commandActions"] = [
