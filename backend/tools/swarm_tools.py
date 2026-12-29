@@ -348,10 +348,10 @@ class SendMessageTool(_AgentCoordinationTool):
                     )
                 resolve = getattr(runtime, "resolve_subagent_name", None)
                 known_name = str(resolve(recipient) if callable(resolve) else "").strip()
-                if known_record is not None or known_name:
-                    return self._error_result("Recipient is not part of the current task tree")
-                if native_message or not control.can_queue_unknown_message_target(recipient):
-                    return self._error_result("Recipient is not part of the current task tree")
+                if (known_record is not None or known_name or native_message
+                        or not control.can_queue_unknown_message_target(recipient)):
+                    error = self._error_result("Recipient is not part of the current task tree")
+                    return replace(error, native_tool_output=control.missing_target_output(recipient))
         derived_sender = _actor_id(context)
         explicit_sender = str(args.get("sender") or "").strip()
         sender = _actor_id(context, explicit_sender)
@@ -480,7 +480,7 @@ class SendMessageTool(_AgentCoordinationTool):
 class SourceSendMessageTool(SendMessageTool):
     async def execute(self, args, context=None):
         result = await super().execute(args, context)
-        return replace(result, native_tool_output=result.content)
+        return replace(result, native_tool_output=result.native_tool_output or result.content)
 
     def get_schema(self):
         return ToolSchema(name=self.name, description=self.description, parameters={"type": "object", "properties": {
@@ -511,7 +511,7 @@ class FollowupTaskTool(SendMessageTool):
     async def execute(self, args: dict[str, Any], context: ToolExecutionContext | None = None) -> ToolResult:
         result = await super().execute({"recipient": args["target"], "message": args["message"]}, context=context)
         if AgentControlPlane(context).source_v2:
-            return replace(result, native_tool_output=result.content)
+            return replace(result, native_tool_output=result.native_tool_output or result.content)
         return result
 
 

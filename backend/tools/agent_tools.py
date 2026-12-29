@@ -167,6 +167,7 @@ from backend.tools.subagent_support import (
     _SUBAGENT_CAPACITY_MESSAGE,
     _SubagentLifecycleOwner,
     _SubagentLLMResolution,
+    _UnsupportedSubagentEffort,
     _adapter_provider_model,
     _available_agent_types,
     _bool_field,
@@ -813,7 +814,10 @@ class TaskTool(BaseTool):
                 role_requested=role_requested,
             )
         except (RuntimeError, ValueError) as exc:
-            return self._error_result(str(exc))
+            error = self._error_result(str(exc))
+            if isinstance(exc, _UnsupportedSubagentEffort):
+                error.runtime_metadata["effort_error"] = exc.receipt
+            return error
         if teammate_name:
             team = runtime.list_swarm_teams(
                 conversation_id=conversation_id,
@@ -1034,6 +1038,7 @@ class TaskTool(BaseTool):
                 status="blocked",
                 display_summary="Invalid subagent model configuration",
                 result_kind="subagent",
+                runtime_metadata={"effort_error": exc.receipt} if isinstance(exc, _UnsupportedSubagentEffort) else {},
             )
         except Exception as exc:  # noqa: BLE001
             return ToolResult(
@@ -1070,6 +1075,7 @@ class TaskTool(BaseTool):
                 content=str(exc),
                 is_error=True,
                 status="blocked" if path_conflict else "failed",
+                runtime_metadata={"duplicate_agent_path": True} if path_conflict else {},
                 display_summary=(
                     "Duplicate agent task name"
                     if path_conflict
