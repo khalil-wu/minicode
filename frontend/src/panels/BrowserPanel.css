@@ -162,8 +162,7 @@
   color: var(--text-primary);
 }
 
-.mc-browser-navigation::before,
-.mc-browser-address::before {
+.mc-browser-navigation::before {
   --viewer-control-bg: var(--color-background-viewer-control, light-dark(
     var(--codex-surface-elevated, var(--codex-background-control)), var(--codex-surface-elevated-secondary)
   ));
@@ -248,7 +247,13 @@
   margin-inline-end: clamp(0px, calc(var(--browser-leading-width, 0px) - var(--browser-trailing-width, 0px)), var(--centering-space));
 }
 
+/* PaxY.O uses a translucent viewer fill and a double hairline in dark
+   mode. The focus ring replaces the outer shadow while editing. */
 .mc-browser-address {
+  --address-control: var(--color-background-viewer-control, light-dark(rgb(255 255 255 / 96%), var(--codex-surface-elevated-secondary)));
+  --address-shadow: 0 0 0 1px rgba(26, 28, 31, .047), 0 4px 16px rgb(0 0 0 / 5%);
+  --address-hover: light-dark(rgb(26 28 31 / 5.5%), rgb(255 255 255 / 8%));
+  --address-border: light-dark(rgb(26 28 31 / 8%), rgb(255 255 255 / 8.2%));
   container: address / inline-size;
   isolation: isolate;
   position: relative;
@@ -263,6 +268,13 @@
   border-radius: var(--radius-full);
   color: var(--text-primary);
   cursor: text;
+  background: linear-gradient(var(--address-control), var(--address-control));
+  box-shadow: var(--address-shadow);
+  backdrop-filter: blur(24px);
+}
+
+[data-theme="dark"] .mc-browser-address {
+  --address-shadow: 0 0 0 .5px var(--address-border), 0 0 0 .5px var(--address-border), var(--codex-shadow-xl);
 }
 
 .mc-browser-address::after {
@@ -274,12 +286,10 @@
   border-radius: inherit;
 }
 
-.mc-browser-address:is(:hover, :focus-within, [data-state="active"])::after {
-  background: var(--codex-background-secondary-ghost-hover);
-}
+.mc-browser-address:is(:hover, :focus-within, [data-state="active"])::after { background: var(--address-hover); }
 
-.mc-browser-address:is(:focus-within, [data-state="active"])::after {
-  box-shadow: inset 0 0 0 1px var(--codex-border-default);
+.mc-browser-address:is(:focus-within, [data-state="active"]) {
+  box-shadow: inset 0 0 0 1px var(--address-border);
 }
 
 .mc-browser-address-leading,
@@ -372,6 +382,9 @@
 .mc-browser-address[data-editing] input,
 .mc-browser-address input:focus { padding-inline-start: 8px; text-align: start; }
 .mc-browser-address input:placeholder-shown { padding-inline: 8px; }
+:root:not([data-code-theme]) .mc-browser-address input::selection {
+  background-color: light-dark(#e0f0ff, #0f2e4a);
+}
 .mc-browser-address input::placeholder { color: var(--text-muted); text-align: center; }
 
 .mc-browser-autocomplete {
