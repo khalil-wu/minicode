@@ -2417,7 +2417,9 @@ describe("MessageList cell UI", () => {
         ? build ? "What should we build in MiniCode?" : "What should we work on in MiniCode?"
         : build ? "你想让我们在 MiniCode 中构建什么？" : "我们应该在MiniCode中做些什么？";
       expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(expected);
-      expect(screen.getByRole("button", { name: "MiniCode" }).className).toContain("workbench-empty-project");
+      const project = screen.getByRole("button", { name: locale === "en-US" ? "MiniCode?" : "MiniCode" });
+      expect(project.className).toContain("workbench-empty-project");
+      expect(project.textContent).toBe(locale === "en-US" ? "MiniCode?" : "MiniCode");
     },
   );
 

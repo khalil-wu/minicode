@@ -1,14 +1,14 @@
 import { useI18n } from "../i18n";
 import { hasActiveFocusTrap, isImeComposingEvent } from "../hooks/useFocusTrap";
 import { WorkLocationMenu } from "./WorkLocationMenu";
-import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Check, Folder, FolderPlus, GitBranch, Laptop, LoaderCircle, Search, X } from "../lib/icons";
 import { openWorkspaceGitView } from "../shell/code-sidebar-store";
 import { Tip } from "../components/Tooltip";
 import { useAppStore } from "../stores";
 import * as workspaceFolder from "../workspace/open-workspace-folder";
-import { projectExecutionRoot, projectOwnsWorkspace, selectedWorkspaceProject, projectWorkspaceRoots } from "../lib/project-registry";
+import { projectDisplayLabel, projectExecutionRoot, projectOwnsWorkspace, selectedWorkspaceProject, projectWorkspaceRoots } from "../lib/project-registry";
 import { canonicalWorkspacePath, workspaceDisplayName } from "../lib/workspace-display";
 import { workspaceRootsEqual } from "../lib/workspace-path";
 import { isDesktop } from "../desktop/runtime";
@@ -34,6 +34,7 @@ type ProjectMenuPosition = { left: number; top: number; minWidth: number; maxWid
 
 export interface ProjectScopePickerProps {
   variant?: "composer" | "hero";
+  children?: ReactNode;
 }
 
 const focusComposerInput = () => {
@@ -44,7 +45,7 @@ const focusComposerInput = () => {
   return document.activeElement === input || input.contains(document.activeElement);
 };
 
-export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerProps = {}) {
+export function ProjectScopePicker({ variant = "composer", children }: ProjectScopePickerProps = {}) {
   const { t: tr, locale } = useI18n();
   const isEn = locale === "en-US";
   const visible = usePanelVisible();
@@ -267,8 +268,7 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
     return () => { document.removeEventListener("mousedown", outside); window.removeEventListener("blur", blur); };
   }, [open, visible]);
   const selectedProject = selectedWorkspaceProject(projects, conversation?.projectId, workspaceRoot);
-  const selectedLabel = selectedProject?.name?.trim()
-    || (selectedProject ? projectName(selectedProject.path) : workspaceRoot ? projectName(workspaceRoot) : "");
+  const selectedLabel = projectDisplayLabel(selectedProject, workspaceRoot);
   const filtered = projects.filter(project => `${project.name} ${project.path} ${projectWorkspaceRoots(project).join(" ")}`.toLowerCase().includes(query.toLowerCase()));
   const branch = workspaceRoot && workspaceGit && workspaceRootsEqual(workspaceGit.currentPath, workspaceRoot)
     ? workspaceGit.branch
@@ -315,7 +315,7 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
           else void workspaceFolder.activateWorkspaceFolder(projectExecutionRoot(project), "cowork");
         }
         if (!focusComposerInput()) trigger.current?.focus({ preventScroll: true });
-      }}><Folder size={16} /><span>{project.name?.trim() || projectName(project.path)}</span>{project.path === selectedProject?.path && <Check size={16} className="composer-project-selected" aria-hidden="true" />}</button>)}
+      }}><Folder size={16} /><span>{projectDisplayLabel(project)}</span>{project.path === selectedProject?.path && <Check size={16} className="composer-project-selected" aria-hidden="true" />}</button>)}
       {!filtered.length && <p className="composer-add-status">{tr("没有匹配的项目")}</p>}
     </div>
     <div className="composer-project-actions">
@@ -341,7 +341,7 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
           title={workspaceRoot || undefined}
           onClick={() => { setOpen(value => !value); setQuery(""); }}
         >
-          {selectedLabel}
+          {children ?? selectedLabel}
         </button>
         {dropdownMenu}
       </>

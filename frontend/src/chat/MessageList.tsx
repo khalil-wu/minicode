@@ -10,7 +10,7 @@ import {
 import { HomeTaskMark } from "./HomeTaskMark";
 import { TemporaryChatHero } from "../shell/TemporaryChat";
 import { isEphemeralConversation } from "../stores/composer-drafts";
-import { selectedWorkspaceProject } from "../lib/project-registry";
+import { projectDisplayLabel, selectedWorkspaceProject } from "../lib/project-registry";
 import { useProjectGitInventory } from "../hooks/useProjectGitInventory";
 import {
   createRecentTurnProjectionCache,
@@ -1707,7 +1707,7 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
 });
 
 const EmptyState = () => {
-  const { t: tr, locale } = useI18n();
+  const { formatMessage, formatRichMessage } = useI18n();
   const workingDirectory = useAppStore((state) => {
     const conversation = state.conversations.find((item) => item.id === state.conversationId);
     return conversation?.executionCwd && !conversation.workspaceRoot && !conversation.worktreePath ? "" : state.workingDirectory;
@@ -1723,10 +1723,16 @@ const EmptyState = () => {
       || workspaceGit.mainRepoPath || (workspaceGit.worktreeCount ?? 0) > 0)));
   const hasGitContext = Boolean(workingDirectory && (inventory.gitRepos.length > 0
     || (!selectedProject || inventory.isLocalProject) && activeGitContext));
-  const heroTemplate = hasGitContext
-    ? locale === "en-US" ? "What should we build in {project}?" : "你想让我们在 {project} 中构建什么？"
-    : locale === "en-US" ? "What should we work on in {project}?" : "我们应该在{project}中做些什么？";
-  const [heroBefore, heroAfter = ""] = heroTemplate.split("{project}");
+  // 49173, 628488.t1. Each translation owns the punctuation inside the
+  // project button, including the English question mark.
+  const heading = workingDirectory
+    ? formatRichMessage({ id: hasGitContext
+      ? "home.hero.whatShouldWeBuildInSelectedProject"
+      : "home.hero.whatShouldWeWorkOnInProject" }, {
+      projectName: projectDisplayLabel(selectedProject, workingDirectory),
+      projectSelect: children => <ProjectScopePicker key="project-select" variant="hero">{children}</ProjectScopePicker>,
+    })
+    : formatMessage({ id: "home.hero.noProjectWhatShouldWeBuild" });
   return (
   <div className="workbench-empty-state">
     <section className="workbench-empty-hero">
@@ -1734,11 +1740,7 @@ const EmptyState = () => {
         <div className="workbench-empty-mark" aria-hidden="true">
           <HomeTaskMark />
         </div>
-        <h1 className="workbench-empty-title">
-          {workingDirectory
-            ? <>{heroBefore}<ProjectScopePicker variant="hero" />{heroAfter}</>
-            : tr("我们要构建什么？")}
-        </h1>
+        <h1 className="workbench-empty-title">{heading}</h1>
       </div>
     </section>
   </div>
