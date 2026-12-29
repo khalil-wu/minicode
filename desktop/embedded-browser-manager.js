@@ -352,12 +352,16 @@ function claimAgentControl(entry, control) {
   }
 }
 
+function clearAgentDownloadGrants(entry) {
+  entry.allowedDownload = null;
+  entry.blobDownload = null;
+}
+
 function consumeAllowedDownload(entry, url) {
   const grant = entry.allowedDownload;
   if (grant && grant.grantedAtMs < Date.now() - 10000) entry.allowedDownload = null;
   if (!entry.allowedDownload || grant.url !== url || entry.agentControls.get(grant.control.id)?.turnId !== grant.control.turnId) return null;
-  entry.allowedDownload = null;
-  entry.blobDownload = null;
+  clearAgentDownloadGrants(entry);
   return grant;
 }
 
@@ -4934,7 +4938,9 @@ function attachViewEvents(entry) {
   webContents.on("did-navigate", (_event, url) => {
     if (entry.view?.webContents !== webContents) return;
     dismissGuestPermissions(entry);
-    if (entry.blobDownload && normalizeOrigin(url) !== entry.blobDownload.origin) entry.blobDownload = null;
+    // An attachment may start a provisional main-frame navigation itself.
+    // Only a committed new document invalidates the previous page's grant.
+    clearAgentDownloadGrants(entry);
     entry.navigationVersion++;
     entry.downloadBurst = null;
     if (entry.manualLoopbackOrigin && entry.manualLoopbackOrigin !== normalizeOrigin(url)) {
@@ -6093,6 +6099,7 @@ async function capture(payload) {
 function invalidateBrowserUsePolicy() {
   browserUsePolicyRevision++;
   browserUseSessionGrants.clear();
+  for (const entry of views.values()) clearAgentDownloadGrants(entry);
 }
 
 function browserUseGrantKey(capture, subject) {
@@ -6672,6 +6679,7 @@ async function dispatchControlCommand(payload = {}, control = {}) {
     if (views.get(entry.key) !== entry || entry.navigationVersion !== navigationVersion || webContents.mainFrame !== frame) {
       throw new Error("The original download page changed before authorization completed.");
     }
+    control.assertOriginalDocument();
     submit();
     entry.blobDownload = null;
     entry.allowedDownload = { url, grantedAtMs: Date.now(), control: control.agentControl };
@@ -6701,6 +6709,7 @@ async function dispatchControlCommand(payload = {}, control = {}) {
       || normalizeOrigin(frameTree.frame.url) !== origin || normalizeOrigin(frame.url) !== origin) {
       throw new Error("The original browser main frame or blob origin changed before authorization completed.");
     }
+    control.assertOriginalDocument();
     submit();
     entry.allowedDownload = null;
     entry.blobDownload = { origin, url, frameId: frameTree.frame.id, control: control.agentControl };
@@ -8026,6 +8035,7 @@ function transferOwner(fromOwner, toOwner, windowInstanceId) {
     pauseGuestPermission(entry);
     entry.conversationId = target;
     entry.ownershipVersion = (entry.ownershipVersion ?? 0) + 1;
+    clearAgentDownloadGrants(entry);
     pageSnapshotStore.reassociateAndFlush(entry);
     transferred++;
   }
@@ -8119,6 +8129,7 @@ function transferViewToWindow({
   entry.id = targetEntryId;
   entry.windowInstanceId = toWindowInstanceId;
   entry.ownershipVersion = (entry.ownershipVersion ?? 0) + 1;
+  clearAgentDownloadGrants(entry);
   entry.window = targetWindow;
   entry.key = nextKey;
   entry.transferredFromWindowInstanceId = fromWindowInstanceId;
