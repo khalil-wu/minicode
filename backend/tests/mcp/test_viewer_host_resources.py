@@ -122,6 +122,7 @@ def test_viewer_open_supports_codex_file_contract_and_host_resource_reading(
 
     client_stub = _StrictPeerClient()
     manager = _StrictManager(client_stub)
+    manager.workspace_root = tmp_path
     runtime = MCPAppRuntime()
     monkeypatch.setattr(_state, "bootstrap", SimpleNamespace(mcp_manager=manager, mcp_apps=runtime))
 
@@ -224,6 +225,7 @@ def test_viewer_host_resource_write_and_subscription_lifecycle(
 
     client_stub = _StrictPeerClient()
     manager = _StrictManager(client_stub)
+    manager.workspace_root = tmp_path
     runtime = MCPAppRuntime()
     monkeypatch.setattr(_state, "bootstrap", SimpleNamespace(mcp_manager=manager, mcp_apps=runtime))
 
@@ -533,6 +535,7 @@ async def test_viewer_host_resource_subscription_delivers_real_fs_updates_and_cl
 
 def test_viewer_open_surfaces_tool_is_error_as_http_502_without_registering_invocation(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     client_stub = _StrictPeerClient(reject_call=True)
     manager = _StrictManager(client_stub)
@@ -550,7 +553,7 @@ def test_viewer_open_surfaces_tool_is_error_as_http_502_without_registering_invo
             "server": "strict",
             "tool": "open_owned",
             "resource_uri": "ui://strict/viewer.html",
-            "arguments": {"path": "/tmp/raw.strictview"},
+            "arguments": {"path": str(tmp_path / "raw.strictview")},
         },
     )
     assert res.status_code == 502
