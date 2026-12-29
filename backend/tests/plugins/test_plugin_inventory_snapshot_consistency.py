@@ -280,6 +280,11 @@ def test_same_version_replacement_cannot_mix_previous_policy_with_new_tools(vers
     (source / ".mcp.json").write_text(
         json.dumps({"mcpServers": {"replacement": {"command": "echo"}}}), encoding="utf-8",
     )
+    (source / "hooks").mkdir()
+    hook = {"type": "command", "command": "fixture-label"}
+    (source / "hooks" / "hooks.json").write_text(
+        json.dumps({"hooks": {"SessionStart": [{"hooks": [hook]}]}}), encoding="utf-8",
+    )
     descriptor = {"source": "directory", "path": str(source)}
     policy = plugins.ManagedPluginPolicy({}, None, (descriptor,), {})
     read_servers = plugins._manifest_mcp_servers
@@ -294,9 +299,11 @@ def test_same_version_replacement_cannot_mix_previous_policy_with_new_tools(vers
         interrupted = plugins.get_plugin_snapshot([store.root], policy=policy)
     assert interrupted["plugins"] == []
     assert not interrupted.capability_mcp_servers and not interrupted.capability_manifests
+    assert not interrupted.runtime_hooks
 
     (updated,) = plugins.get_plugin_snapshot([store.root], policy=policy)["plugins"]
     assert updated["mcp_server_names"] == ["replacement"]
+    assert updated["hook_count"] == 1
     assert updated["source_descriptor"] == descriptor
     assert not updated["enabled"] and not updated["trust"]["allowed"]
 
@@ -339,3 +346,66 @@ def test_marketplace_tracks_the_selected_store_when_a_root_alias_moves(
         patch.setattr(plugins, hook, redirect)
         assert read() == (False, "demo@trusted", str(active.path), True)
     assert read() == (True, "demo@other", str(replacement.path), True)
+
+
+@pytest.mark.parametrize("initial", ["valid", "missing", "malformed"])
+def test_hook_sources_share_inventory_revision_and_refresh_next_request(
+    versioned_plugins, monkeypatch, initial,
+):
+    from backend.commands import plugins as commands
+
+    store, _, active = versioned_plugins
+    monkeypatch.setattr(commands, "default_plugin_roots", lambda: [store.root])
+    declaration = active.path / "hooks" / "hooks.json"
+    declaration.parent.mkdir()
+
+    def publish(label):
+        payload = {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": label}]}]}}
+        declaration.write_text(json.dumps(payload), encoding="utf-8")
+
+    if initial == "valid":
+        publish("first-fixture-label")
+    elif initial == "malformed":
+        declaration.write_text("{", encoding="utf-8")
+    read_text = Path.read_text
+    snapshot = plugins.get_plugin_snapshot
+    reads, counts = [], []
+
+    def count_reads(path, *args, **kwargs):
+        if path == declaration:
+            reads.append(path)
+        return read_text(path, *args, **kwargs)
+
+    def update_after_snapshot(**kwargs):
+        inventory = snapshot(**kwargs)
+        assert "fixture-label" not in json.dumps(inventory)
+        counts.append(inventory["plugins"][0]["hook_count"])
+        if len(counts) == 1:
+            publish("second-fixture-label")
+        return inventory
+
+    monkeypatch.setattr(Path, "read_text", count_reads)
+    monkeypatch.setattr(plugins, "get_plugin_snapshot", update_after_snapshot)
+
+    def labels():
+        sources = plugins.load_enabled_plugin_hook_sources()
+        return [source["hooks"]["SessionStart"][0]["hooks"][0]["command"] for source in sources]
+
+    assert labels() == (["first-fixture-label"] if initial == "valid" else [])
+    assert labels() == ["second-fixture-label"]
+    assert counts == [int(initial == "valid"), 1]
+    assert len(reads) == (1 if initial == "missing" else 2)
+    monkeypatch.setattr(plugins, "_load_settings_json", dict)
+    assert labels() == []
+
+
+def test_hook_sources_still_support_plain_inventory_payloads(versioned_plugins, monkeypatch):
+    store, _, active = versioned_plugins
+    declaration = active.path / "hooks" / "hooks.json"
+    declaration.parent.mkdir()
+    handler = {"type": "command", "command": "fixture-label"}
+    declaration.write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": [handler]}]}}), encoding="utf-8")
+    inventory = json.loads(json.dumps(plugins.get_plugin_snapshot([store.root])))
+    monkeypatch.setattr(plugins, "get_plugin_snapshot", lambda **_kwargs: inventory)
+    (source,) = plugins.load_enabled_plugin_hook_sources()
+    assert source["hooks"]["SessionStart"][0]["hooks"] == [{**handler, "_plugin_root": str(active.path)}]

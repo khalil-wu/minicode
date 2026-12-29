@@ -33,12 +33,12 @@ from backend.plugins.manifest import (
     _BundledAssetLookup,
     _PluginStoreSnapshot,
     _count_plugin_skills,
-    _declared_component_payload,
     _declared_plugin_component_path,
     _filesystem_path_key,
     _iter_hook_maps,
     _load_plugin_manifest,
     _manifest_component_counts,
+    _manifest_hook_declarations,
     _manifest_mcp_server_names,
     _manifest_mcp_servers,
     _manifest_source_descriptor,
@@ -285,11 +285,13 @@ def _clear_user_plugin_enablement(settings_data: dict[str, Any], plugin_id: str)
 
 class PluginInventory(dict[str, Any]):
     def __init__(self, payload: dict[str, Any], runtime_manifests: Mapping[Path, Any], *,
+            runtime_hooks: Mapping[Path, Any] | None = None,
             capability_manifests: Mapping[Path, Any] | None = None,
             capability_mcp_servers: Mapping[Path, Any] | None = None,
             capability_apps: Mapping[Path, Any] | None = None) -> None:
         super().__init__(payload)
         self.runtime_manifests = dict(runtime_manifests)
+        self.runtime_hooks = dict(runtime_hooks) if runtime_hooks is not None else None
         self.capability_manifests = deepcopy(dict(capability_manifests or {}))
         self.capability_mcp_servers = deepcopy(dict(capability_mcp_servers or {}))
         self.capability_apps = deepcopy(dict(capability_apps or {}))
@@ -342,6 +344,7 @@ def get_plugin_settings(
     plugins_enabled = feature_flags.enabled("plugins")
     inventory: dict[str, dict[str, Any]] = {}
     loaded_manifests = {}
+    runtime_hooks = {}
     capability_mcp_servers = {}
     capability_apps = {}
 
@@ -349,7 +352,8 @@ def get_plugin_settings(
     for manifest_path in _iter_plugin_manifests(roots, stores=stores):
         plugin_dir = plugin_directory_for_manifest(manifest_path)
         loaded = _load_plugin_manifest(manifest_path, captured=stores.contents)
-        loaded_manifests[manifest_path.expanduser().absolute()] = loaded
+        manifest_key = manifest_path.expanduser().absolute()
+        loaded_manifests[manifest_key] = loaded
         raw_manifest = loaded.payload if loaded is not None else None
         name = str((raw_manifest or {}).get("name") or "").strip() or plugin_dir.name
         location = stores.location(plugin_dir, roots)
@@ -441,10 +445,13 @@ def get_plugin_settings(
 
         servers = _manifest_mcp_servers(manifest_path, loaded, plugin_id=plugin_id)
         app_declarations = _manifest_app_declarations(manifest_path, loaded=loaded)
-        capability_mcp_servers[manifest_path.expanduser().absolute()] = servers
-        capability_apps[manifest_path.expanduser().absolute()] = app_declarations
+        hooks = _manifest_hook_declarations(plugin_dir, loaded)
+        if hooks:
+            runtime_hooks[manifest_key] = hooks
+        capability_mcp_servers[manifest_key] = servers
+        capability_apps[manifest_key] = app_declarations
         counts = _manifest_component_counts(
-            manifest_path, plugin_id=plugin_id, loaded=loaded, servers=servers, apps=app_declarations,
+            manifest_path, plugin_id=plugin_id, loaded=loaded, servers=servers, apps=app_declarations, hooks=hooks,
         )
         entry["mcp_server_count"] += counts["mcp_server_count"]
         entry["mcp_server_names"] = sorted({
@@ -561,6 +568,7 @@ def get_plugin_settings(
             for path in entry["manifest_paths"]:
                 manifest_key = Path(path).expanduser().absolute()
                 loaded_manifests.pop(manifest_key, None)
+                runtime_hooks.pop(manifest_key, None)
                 capability_mcp_servers.pop(manifest_key, None)
                 capability_apps.pop(manifest_key, None)
 
@@ -632,7 +640,7 @@ def get_plugin_settings(
         "dependency_errors": dependency_error_payload,
         "snapshot_version": 2,
         "fingerprint": fingerprint,
-    }, runtime_manifests, capability_manifests=loaded_manifests,
+    }, runtime_manifests, runtime_hooks=runtime_hooks, capability_manifests=loaded_manifests,
         capability_mcp_servers=capability_mcp_servers, capability_apps=capability_apps)
 
 
@@ -1187,6 +1195,7 @@ def load_enabled_plugin_hook_sources(
     seen_manifests: set[str] = set()
     snapshot = get_plugin_snapshot(config_stack=config_stack)
     loaded_manifests = getattr(snapshot, "runtime_manifests", None)
+    runtime_hooks = getattr(snapshot, "runtime_hooks", None)
     if snapshot.get("plugins_enabled") is False:
         return []
     for plugin in snapshot.get("plugins", []):
@@ -1201,16 +1210,16 @@ def load_enabled_plugin_hook_sources(
             if key in seen_manifests:
                 continue
             seen_manifests.add(key)
-            loaded = loaded_manifests.get(manifest_path.expanduser().absolute()) if loaded_manifests is not None else _load_plugin_manifest(manifest_path)
+            manifest_key = manifest_path.expanduser().absolute()
+            loaded = loaded_manifests.get(manifest_key) if loaded_manifests is not None else _load_plugin_manifest(manifest_path)
             if loaded is None or loaded.format == "agent_plugin":
                 continue
-            manifest = loaded.payload
-            payload = _declared_component_payload(
-                plugin_root,
-                manifest.get("hooks"),
-                "hooks/hooks.json",
-                "hooks",
-            )
+            # A missing or malformed sidecar is also part of the checked inventory.
+            # Older plain mapping snapshots do not carry these private declarations.
+            if runtime_hooks is not None:
+                payload = runtime_hooks.get(manifest_key)
+            else:
+                payload = _manifest_hook_declarations(plugin_root, loaded)
             for hook_map in _iter_hook_maps(payload):
                 annotated: dict[str, Any] = {}
                 for event_name, groups in hook_map.items():
