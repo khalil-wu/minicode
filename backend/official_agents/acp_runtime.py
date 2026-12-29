@@ -81,38 +81,67 @@ async def run_acp(spec, *, prompt, model, session_id, emit, approve, save_sessio
             # Interactive login belongs to the account setup flow.
             await client.request("authenticate", {"methodId": selected["id"]})
             result = await open_session()
-        if not session_id:
-            session_id = result["sessionId"]
-            await save_session(session_id)
+        created = not session_id
+        if created:
+            session_id = result.get("sessionId")
+        if (not isinstance(session_id, str) or not session_id.strip()
+                or result.get("sessionId", session_id) != session_id):
+            raise AgentProtocolError("Invalid or mismatched ACP session")
+
+        # Older ACP agents return an empty acknowledgement. If they do report
+        # state, verify it again after every change, including a mode change
+        # that silently resets a previously selected model or reasoning level.
+        requested = {}
+
+        def checked_options(reply, *, mode=None):
+            reply = reply or {}
+            if reply.get("sessionId", session_id) != session_id:
+                raise AgentProtocolError("Mismatched ACP session in configuration response")
+            if model and (reply.get("models") or {}).get("currentModelId", model) != model:
+                raise AgentProtocolError("The ACP agent did not apply the selected model")
+            if mode and (reply.get("modes") or {}).get("currentModeId", mode) != mode:
+                raise AgentProtocolError("The ACP agent did not apply the requested permission mode")
+            options = reply.get("configOptions") or []
+            for item in options:
+                expected = requested.get(item.get("id"))
+                if model and (item.get("category") == "model" or item.get("id") == "model"):
+                    expected = model
+                if mode and item.get("category") == "mode":
+                    expected = mode
+                if expected is not None and item.get("currentValue", expected) != expected:
+                    raise AgentProtocolError("The ACP agent did not apply the requested session configuration")
+            return options
+
+        async def set_option(key, value, *, mode=False):
+            requested[key] = value
+            reply = await client.request("session/set_config_option",
+                {"sessionId": session_id, "configId": key, "value": value})
+            return checked_options(reply, mode=value if mode else None)
+
         config_options = result.get("configOptions") or []
         model_option = next((option for option in config_options
                              if option.get("category") == "model" or option.get("id") == "model"), None)
         if model and model_option:
             if model_option.get("currentValue") != model:
-                changed = await client.request("session/set_config_option", {"sessionId": session_id,
-                    "configId": model_option["id"], "value": model})
-                config_options = changed.get("configOptions") or []
+                config_options = await set_option(model_option["id"], model)
         elif model:
             current = (result.get("models") or {}).get("currentModelId")
             if current != model:
-                await client.request("session/set_model", {"sessionId": session_id, "modelId": model})
-                config_options = []  # Legacy model changes return no refreshed config contract.
+                changed = await client.request("session/set_model", {"sessionId": session_id, "modelId": model})
+                config_options = checked_options(changed)
         effort = spec.get("reasoning_effort")
         if effort is not None:
             from .reasoning import config_choices
             thought = next((o for o in config_options if o.get("category") == "thought_level" and o.get("type") == "select"), None)
             if not thought or effort not in {c["value"] for c in config_choices(thought.get("options"))}:
                 raise AgentProtocolError("Reasoning effort is not available in the current ACP session config")
-            changed = await client.request("session/set_config_option", {"sessionId": session_id,
-                "configId": thought["id"], "value": effort})
-            config_options = changed.get("configOptions") or config_options
+            config_options = await set_option(thought["id"], effort) or config_options
         # Apply only an advertised native mode. Never substitute full access
         # when the provider does not expose the requested permission setting.
         modes = (result.get("modes") or {}).get("availableModes", [])
         full_access = spec.get("permission_mode") in {"bypass", "full_access", "bypassPermissions"}
         if spec.get("provider") == "kiro":
-            await client.request("session/set_config_option", {"sessionId": session_id,
-                "configId": "autopilot", "value": "on" if full_access else "off"})
+            config_options = await set_option("autopilot", "on" if full_access else "off") or config_options
         wanted = {"yolo", "bypassPermissions", "full-access"} if full_access else {"default", "ask", "supervised"}
         if spec.get("permission_mode") == "plan":
             wanted = {"plan", "read-only"}
@@ -125,14 +154,16 @@ async def run_acp(spec, *, prompt, model, session_id, emit, approve, save_sessio
             options = mode_option.get("options", [])
             selected = next((option.get("value") for option in options if option.get("value") in wanted), None)
             if selected:
-                await client.request("session/set_config_option", {"sessionId": session_id,
-                    "configId": mode_option["id"], "value": selected})
+                await set_option(mode_option["id"], selected, mode=True)
                 native_mode = selected
                 configured_mode = True
         if spec.get("permission_mode") == "plan" and not native_mode:
             raise AgentProtocolError("This ACP agent does not advertise a read-only plan mode")
         if native_mode and not configured_mode:
-            await client.request("session/set_mode", {"sessionId": session_id, "modeId": native_mode})
+            changed = await client.request("session/set_mode", {"sessionId": session_id, "modeId": native_mode})
+            checked_options(changed, mode=native_mode)
+        if created:
+            await save_session(session_id)
         # Discard replay notifications produced by session/load: existing
         # history already belongs to MiniCode's durable conversation transcript.
         while not client.notifications.empty():
