@@ -142,7 +142,6 @@ type ProviderDraft = {
   provider: ProviderId;
   displayName: string;
   apiKey: string;
-  headers: Record<string, string>;
   authHeader: boolean;
   baseUrl: string;
   modelName: string;
@@ -261,7 +260,6 @@ export const ProviderTab = ({
   });
   const [displayName, setDisplayName] = useState("");
   const [apiKey, setApiKey] = useState("");
-  const [providerHeaders, setProviderHeaders] = useState<Record<string, string>>({});
   const [providerAws, setProviderAws] = useState<ProviderSection["aws"]>(null);
   const [awsEndpoint, setAwsEndpoint] = useState("");
   const [providerAuthHeader, setProviderAuthHeader] = useState(false);
@@ -442,7 +440,7 @@ export const ProviderTab = ({
       return;
     }
     invalidateConnectionTest();
-  }, [provider, detailScope, baseUrl, effectiveWireApi, apiKey, providerHeaders, providerAuthHeader, proxyMode, awsForEndpoint]);
+  }, [provider, detailScope, baseUrl, effectiveWireApi, apiKey, providerAuthHeader, proxyMode, awsForEndpoint]);
   const isBedrockProvider = provider === "custom" && !!providerAws && credentialEndpointIdentity(baseUrl) === awsEndpoint;
 
   const responsesCachingEnabled = effectiveWireApi === "responses";
@@ -469,7 +467,6 @@ export const ProviderTab = ({
     provider,
     displayName,
     apiKey,
-    headers: providerHeaders,
     authHeader: providerAuthHeader,
     baseUrl,
     modelName,
@@ -500,7 +497,7 @@ export const ProviderTab = ({
     setEditingProfileId(draft.profileId || "");
     setProviderAws(draft.aws); setAwsEndpoint(draft.awsEndpoint);
     setProvider(draft.provider); setDisplayName(draft.displayName); setApiKey(draft.apiKey);
-    setProviderHeaders(draft.headers); setProviderAuthHeader(draft.authHeader);
+    setProviderAuthHeader(draft.authHeader);
     setBaseUrl(draft.baseUrl); setModelName(draft.modelName); setSmallFastModel(draft.smallFastModel);
     setAvailableModelList(draft.availableModelList); setModelsSource(draft.modelsSource);
     setModelMetadata(draft.modelMetadata); setModelLabels(draft.modelLabels);
@@ -611,8 +608,7 @@ export const ProviderTab = ({
     pendingModelIdEditsRef.current.clear();
     setEditingProfileId(String(section?.profile_id || "").trim().toLowerCase());
     setDisplayName(providerDisplayName(section));
-    setApiKey(section?.api_key ?? "");
-    setProviderHeaders(section?.headers ?? {});
+    setApiKey("");
     setProviderAws(section?.aws ?? null);
     setAwsEndpoint(credentialEndpointIdentity(section?.base_url || ""));
     setProviderAuthHeader(Boolean(section?.auth_header));
@@ -1130,8 +1126,9 @@ export const ProviderTab = ({
       ...(normalizedProfileId ? { profile_id: normalizedProfileId } : {}),
       display_name: draft.displayName.trim(),
       aws: draft.aws && draft.awsEndpoint === credentialEndpointIdentity(draft.baseUrl) ? draft.aws : null,
+      // This form edits the key only. The backend resolves stored credentials
+      // and headers against the selected profile and its exact endpoint.
       ...(draft.apiKey.trim() ? { api_key: draft.apiKey.trim() } : {}),
-      headers: draft.headers,
       auth_header: draft.authHeader,
       base_url: draft.baseUrl.trim(),
       model: activeModel,
@@ -1254,10 +1251,7 @@ export const ProviderTab = ({
       setProvider(draft.provider);
       onProviderChange(draft.provider);
       setDisplayName(providerDisplayName(section) || draft.displayName);
-      // The local settings surface intentionally echoes the endpoint-scoped
-      // key so reopening a profile never turns a valid key into a fake
-      // "Missing API key" state.
-      setApiKey(section?.api_key ?? draft.apiKey);
+      setApiKey("");
       setBaseUrl(section?.base_url ?? draft.baseUrl);
       setSmallFastModel(section?.small_fast_model ?? draft.smallFastModel);
       const active = String(section?.model || draft.modelName || saved.active_model || "");
@@ -1380,8 +1374,7 @@ export const ProviderTab = ({
       aws: section?.aws ?? null,
       awsEndpoint: credentialEndpointIdentity(nextBaseUrl),
       displayName: providerDisplayName(section),
-      apiKey: section?.api_key ?? "",
-      headers: section?.headers ?? {},
+      apiKey: "",
       authHeader: section?.auth_header === true,
       baseUrl: nextBaseUrl,
       modelName: nextModel,
@@ -2145,7 +2138,10 @@ export const ProviderTab = ({
   addOAuthTarget(oauthFlow?.verificationUri, tr("设备验证页面"));
   for (const link of oauthFlow?.links ?? []) addOAuthTarget(link.url, link.label || tr("相关页面"));
 
-  const inlineExpanded = providerView !== "list" && providerCards.some(card => card.identity === detailKey.current);
+  const editedCard = providerCards.find(card => card.identity === detailKey.current);
+  const inlineExpanded = providerView !== "list" && Boolean(editedCard);
+  const hasSavedApiKey = editedCard?.provider === provider && editedCard.section.has_api_key
+    && credentialEndpointIdentity(editedCard.section.base_url ?? "") === credentialEndpointIdentity(baseUrl);
 
   const addButton = (
     <button type="button" onClick={(event) => { detailTrigger.current = event.currentTarget; addProvider(); }} disabled={busy} className="settings-action-button provider-add-button" aria-expanded={providerView !== "list" && detailKey.current === "new"} aria-controls={detailId}>
@@ -2351,8 +2347,11 @@ export const ProviderTab = ({
         <div className="provider-form-pair provider-form-pair-auth">
       {!isBedrockProvider && <Section title={tr("API 密钥")} showDivider={false}>
         <input
-          type="text"
+          type="password"
           aria-label={tr("API 密钥")}
+          aria-description={hasSavedApiKey
+            ? (isEn ? "A key is saved. Leave blank to keep it." : "已保存密钥，留空保持不变。")
+            : undefined}
           value={apiKey}
           disabled={busy}
           onChange={(event) => {
@@ -2360,7 +2359,7 @@ export const ProviderTab = ({
             invalidateConnectionTest();
             clearDiscoveredModels();
           }}
-          placeholder={providerConfig.placeholder}
+          placeholder={hasSavedApiKey ? "••••••••" : providerConfig.placeholder}
           autoComplete="off"
           spellCheck={false}
           className="provider-input"

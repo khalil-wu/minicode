@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, Field
 
 from backend.agent.instruction_discovery import clear_guideline_cache
@@ -16,6 +17,8 @@ from backend.atomic_io import atomic_write_text, file_mutation_locks
 from backend.config import SETTINGS_FILE, SettingsError, load_config_layer_stack
 from backend.hooks.runtime import run_config_change_hook
 from backend.mcp.config_file import MCP_CONFIG_FILE
+from backend.security.credential_backend import CredentialBackendError
+from backend.vault.store import VaultReadError, VaultRollbackError, VaultWriteError
 from backend.services.llm_provider_service import refresh_llm_models
 from backend.services.feature_flag_settings_service import (
     FeatureFlagSettingsError,
@@ -52,6 +55,21 @@ from .models import (
 
 router = APIRouter(dependencies=[Depends(bind_request_locale)])
 USER_INSTRUCTIONS_FILE: Path | None = None
+
+
+async def _provider_response(response: Response):
+    # Don't let request validation, backend errors or nested rollback failures
+    # send the original input or a keychain diagnostic back to the renderer.
+    no_store = {"Cache-Control": "no-store"}
+    response.headers.update(no_store)
+    try:
+        yield
+    except RequestValidationError:
+        raise HTTPException(422, t_api("settings.llm_invalid"), headers=no_store) from None
+    except VaultRollbackError:
+        raise HTTPException(500, t_api("settings.llm_rollback_failed"), headers=no_store) from None
+    except (CredentialBackendError, VaultReadError, VaultWriteError, OSError):
+        raise HTTPException(503, t_api("settings.llm_storage_unavailable"), headers=no_store) from None
 
 
 def _user_instructions_file() -> Path:
@@ -138,7 +156,7 @@ def bedrock_gov_cloud_check_api(response: Response):
         raise HTTPException(400, str(error)) from error
 
 
-@router.post("/api/llm/bedrock/setup")
+@router.post("/api/llm/bedrock/setup", dependencies=[Depends(_provider_response)])
 async def setup_bedrock_api(request: BedrockSetupRequest):
     from backend.services.bedrock_service import setup_bedrock
     from botocore.exceptions import BotoCoreError
@@ -382,7 +400,7 @@ def get_config_layers_api(response: Response) -> dict[str, Any]:
 # ── LLM settings ──
 
 
-@router.get("/api/llm/settings")
+@router.get("/api/llm/settings", dependencies=[Depends(_provider_response)])
 def get_llm_settings_api(response: Response) -> dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
     return get_llm_settings()
@@ -399,7 +417,7 @@ async def get_draft_model_selection_api(response: Response, workspace_root: str 
         raise HTTPException(400, str(error)) from error
 
 
-@router.put("/api/llm/settings")
+@router.put("/api/llm/settings", dependencies=[Depends(_provider_response)])
 async def update_llm_settings_api(request: LLMSettingsUpdateRequest) -> dict[str, Any]:
     try:
         result = await update_llm_settings(
@@ -409,14 +427,12 @@ async def update_llm_settings_api(request: LLMSettingsUpdateRequest) -> dict[str
         )
     except LLMSettingsServiceError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-    except OSError as exc:
-        raise HTTPException(status_code=500, detail=t_api("settings.llm_save_failed", error=exc)) from exc
     if _state.bootstrap is not None:
         _state.bootstrap.config = result.config
     return result.payload
 
 
-@router.delete("/api/llm/provider-history")
+@router.delete("/api/llm/provider-history", dependencies=[Depends(_provider_response)])
 async def delete_llm_provider_history_api(request: LLMProviderHistoryDeleteRequest) -> dict[str, Any]:
     try:
         result = await delete_provider_history(
@@ -530,7 +546,7 @@ class LLMModelsRefreshRequest(LLMSettingsUpdateRequest):
     refresh_strategy: str | None = None
 
 
-@router.post("/api/llm/models/refresh", response_model=LLMModelsRefreshResponse)
+@router.post("/api/llm/models/refresh", response_model=LLMModelsRefreshResponse, dependencies=[Depends(_provider_response)])
 async def refresh_llm_models_api(request: LLMModelsRefreshRequest) -> LLMModelsRefreshResponse:
     try:
         result = await refresh_llm_models(

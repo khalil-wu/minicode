@@ -66,16 +66,64 @@ it("does not label an unread account as an API conversation or apply settings to
   expect(useAppStore.getState()).toMatchObject({ currentProvider: "old-provider", currentModel: "old-model" });
 });
 
+it("keeps saved provider credentials out of the form and omits them on a metadata edit", async () => {
+  const saved = { ...payload, custom: {
+    ...payload.custom, has_api_key: true, api_key: "legacy-echo", headers: { Authorization: "legacy-header" },
+  } };
+  mocks.load.mockResolvedValueOnce(saved);
+  useAppStore.setState({ modelsOpen: true }); render(<ModelsAccountsPage />);
+  fireEvent.click(await screen.findByRole("button", { name: "编辑 Local gateway" }));
+  const field = screen.getByLabelText("API 密钥") as HTMLInputElement;
+  expect(field.type).toBe("password");
+  expect(field.value).toBe("");
+  expect(field.placeholder).toBe("••••••••");
+  expect(document.body.innerHTML).not.toContain("legacy-echo");
+  fireEvent.change(screen.getByRole("textbox", { name: "提供商显示名称" }), { target: { value: "Renamed" } });
+  mocks.fetch.mockResolvedValueOnce(Response.json({ ...payload, custom: { ...payload.custom, display_name: "Renamed", has_api_key: true } }));
+  fireEvent.click(screen.getByRole("button", { name: /^保存$/ }));
+  await screen.findByRole("button", { name: "编辑 Renamed" });
+  const requests = mocks.fetch.mock.calls.filter(([, init]) => init?.method === "PUT");
+  expect(requests).toHaveLength(1);
+  const body = JSON.parse(requests[0][1].body);
+  expect(body.custom).not.toHaveProperty("api_key");
+  expect(body.custom).not.toHaveProperty("headers");
+  expect(JSON.stringify(body)).not.toContain("legacy-");
+});
+
+it("does not carry a saved key to a changed address and keeps a rejected replacement for retry", async () => {
+  mocks.load.mockResolvedValueOnce({ ...payload, custom: { ...payload.custom, has_api_key: true, api_key: "legacy-echo" } });
+  useAppStore.setState({ modelsOpen: true }); render(<ModelsAccountsPage />);
+  fireEvent.click(await screen.findByRole("button", { name: "编辑 Local gateway" }));
+  const field = screen.getByLabelText("API 密钥") as HTMLInputElement;
+  fireEvent.change(screen.getByLabelText("接口地址"), { target: { value: "https://changed.invalid/v1" } });
+  expect(field.placeholder).not.toBe("••••••••");
+  expect(field.value).toBe("");
+  fireEvent.change(field, { target: { value: "new-typed-value" } });
+  mocks.fetch.mockResolvedValueOnce(Response.json({ detail: "暂时无法保存" }, { status: 503 }));
+  fireEvent.click(screen.getByRole("button", { name: /^保存$/ }));
+  expect((await screen.findByRole("alert")).textContent).toContain("暂时无法保存");
+  expect(field.value).toBe("new-typed-value");
+  expect(JSON.parse(mocks.fetch.mock.calls[0][1].body).custom.api_key).toBe("new-typed-value");
+  const saved = { ...payload, custom: {
+    ...payload.custom, base_url: "https://changed.invalid/v1", has_api_key: true, display_name: "Updated",
+  } };
+  mocks.fetch.mockResolvedValueOnce(Response.json(saved));
+  fireEvent.click(screen.getByRole("button", { name: /^保存$/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "编辑 Updated" }));
+  expect(screen.getByLabelText("API 密钥")).toHaveProperty("value", "");
+  expect(document.body.innerHTML).not.toContain("new-typed-value");
+});
+
 it("retains an authored provider draft when reopening fails", async () => {
   useAppStore.setState({ modelsOpen: true }); render(<ModelsAccountsPage />);
   fireEvent.click(await screen.findByRole("button", { name: "编辑 Local gateway" }));
-  const field = screen.getByRole("textbox", { name: "API 密钥" });
+  const field = screen.getByLabelText("API 密钥");
   fireEvent.change(field, { target: { value: "unsaved credential" } });
   act(() => useAppStore.setState({ modelsOpen: false }));
   mocks.load.mockRejectedValueOnce(new Error("offline fixture"));
   act(() => useAppStore.setState({ modelsOpen: true }));
   expect(await screen.findByText("模型设置刷新失败，编辑草稿已保留")).toBeTruthy();
-  expect(screen.getByRole("textbox", { name: "API 密钥" })).toBe(field);
+  expect(screen.getByLabelText("API 密钥")).toBe(field);
   expect(field).toHaveProperty("value", "unsaved credential");
 });
 

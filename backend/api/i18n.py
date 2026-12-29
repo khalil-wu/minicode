@@ -241,9 +241,17 @@ MESSAGES: Mapping[str, tuple[str, str]] = {
         "无法保存记忆设置：{error}",
         "Could not save memory settings: {error}",
     ),
-    "settings.llm_save_failed": (
-        "无法保存模型设置：{error}",
-        "Could not save model settings: {error}",
+    "settings.llm_storage_unavailable": (
+        "无法访问模型设置或凭据存储。请确认可用后重试。",
+        "Model settings or credential storage is unavailable. Check access and try again.",
+    ),
+    "settings.llm_invalid": (
+        "模型设置格式无效。请检查输入后重试。",
+        "Invalid model settings. Check your input and try again.",
+    ),
+    "settings.llm_rollback_failed": (
+        "无法完整恢复模型设置。请检查已保存的配置后重试。",
+        "Model settings could not be fully restored. Check the saved configuration before retrying.",
     ),
     "settings.feature_flags_save_failed": (
         "无法保存功能开关：{error}",

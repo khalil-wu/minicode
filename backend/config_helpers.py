@@ -23,6 +23,7 @@ from backend.llm.model_catalog import (
 from backend.llm.proxy_policy import normalize_provider_proxy_mode
 from backend.llm.provider_contracts import copy_model_info_metadata, normalize_model_limit, normalize_tool_mode
 from collections.abc import Callable, Iterable
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import wraps
 from pathlib import Path
@@ -521,11 +522,21 @@ def _global_provider_key_matches_base_url(provider: str, base_url: str) -> bool:
 
 
 
+# One public receipt can describe the same profile in its active slot, cards
+# and history. Never keep these reads beyond that single synchronous projection.
+_public_settings_keys: ContextVar[dict[str, str] | None] = ContextVar("public_settings_keys", default=None)
+
+
 def _vault_api_key(name: str) -> str:
     from backend.vault import EnvVault
 
-    value = EnvVault().get(name)
-    return str(value or "").strip()
+    keys = _public_settings_keys.get()
+    if keys is not None and name in keys:
+        return keys[name]
+    value = str(EnvVault().get(name) or "").strip()
+    if keys is not None:
+        keys[name] = value
+    return value
 
 
 def _provider_api_key_for_base_url(provider: str, base_url: str) -> str:
@@ -1938,7 +1949,7 @@ def _provider_request_material(
         if not resolve_credentials and name.lower() in _SENSITIVE_HEADER_NAMES:
             continue
         headers_by_lower[name.lower()] = (name, value)
-    if resolve_credentials and provider:
+    if resolve_credentials and provider and _public_settings_keys.get() is None:
         vaulted = _load_vaulted_sensitive_headers(
             provider,
             base_url or str(provider_data.get("base_url") or ""),
@@ -2800,6 +2811,20 @@ def get_llm_settings_payload(
     settings_data: dict[str, Any] | None = None,
     *,
     include_api_keys: bool = False,
+) -> dict[str, Any]:
+    keys: dict[str, str] = {}
+    token = _public_settings_keys.set(None if include_api_keys else keys)
+    try:
+        return _build_llm_settings_payload(settings_data, include_api_keys=include_api_keys)
+    finally:
+        keys.clear()
+        _public_settings_keys.reset(token)
+
+
+def _build_llm_settings_payload(
+    settings_data: dict[str, Any] | None,
+    *,
+    include_api_keys: bool,
 ) -> dict[str, Any]:
     from_disk = settings_data is None
     if settings_data is None:

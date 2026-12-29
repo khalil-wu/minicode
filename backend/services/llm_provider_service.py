@@ -37,6 +37,8 @@ from backend.config import (
 )
 from backend.config_helpers import (
     SettingsError,
+    _effective_provider_endpoint,
+    _provider_key_scope,
     _get_llm_section,
     _load_settings_json,
     _profile_api_key,
@@ -1584,6 +1586,22 @@ def _request_headers(incoming: Any, current: dict[str, Any]) -> dict[str, str]:
     return {str(name): str(value) for name, value in raw.items()}
 
 
+def _matches_saved_endpoint(current: dict[str, Any], provider: str, base_url: str) -> bool:
+    saved_provider = str(current.get("provider") or provider).strip().lower()
+    saved = _effective_provider_endpoint(saved_provider, str(current.get("base_url") or ""))
+    target = _effective_provider_endpoint(provider, base_url)
+    return saved_provider == provider and _provider_key_scope(saved) == _provider_key_scope(target)
+
+
+def _discovery_headers(incoming: Any, current: dict[str, Any], same_endpoint: bool) -> dict[str, str]:
+    headers = _request_headers(incoming, current)
+    if same_endpoint or _request_field_was_set(incoming, "headers"):
+        return headers
+    from backend.llm.oss_providers import redact_sensitive_headers
+
+    return redact_sensitive_headers(headers)
+
+
 def _request_auth_header(incoming: Any, current: dict[str, Any]) -> bool:
     return bool(
         getattr(incoming, "auth_header")
@@ -2166,9 +2184,10 @@ async def refresh_llm_models(
             else ("create" if raw_profile_mode == "create" else "edit" if str(raw_saved.get("base_url") or "").strip() else "create")
         )
         proxy_mode = _request_proxy_mode(request.anthropic, current)
-        headers = _request_headers(request.anthropic, current)
         auth_header = _request_auth_header(request.anthropic, current)
         base_url = _request_text_value(request.anthropic, current, "base_url", blank_is_value=True)
+        same_endpoint = _matches_saved_endpoint(current, provider, base_url)
+        headers = _discovery_headers(request.anthropic, current, same_endpoint)
         discovery_failure: dict[str, Any] = {}
         if base_url:
             try:
@@ -2176,7 +2195,10 @@ async def refresh_llm_models(
             except SettingsError as exc:
                 discovery_failure = _invalid_base_url_discovery_failure(str(exc))
         api_key = request.anthropic.api_key.strip()
-        if not api_key and not discovery_failure and raw_profile_mode != "create":
+        if (
+            not api_key and not discovery_failure and raw_profile_mode != "create"
+            and (matched_profile is None or same_endpoint)
+        ):
             if raw_profile_id:
                 api_key = await to_thread_cancel_safe(
                     _profile_api_key, "anthropic", base_url, profile_id=raw_profile_id
@@ -2323,9 +2345,10 @@ async def refresh_llm_models(
     )
     incoming = request.custom if provider == "custom" else request.openai
     proxy_mode = _request_proxy_mode(incoming, current)
-    headers = _request_headers(incoming, current)
     auth_header = _request_auth_header(incoming, current)
     base_url = _request_text_value(incoming, current, "base_url", blank_is_value=True)
+    same_endpoint = _matches_saved_endpoint(current, provider, base_url)
+    headers = _discovery_headers(incoming, current, same_endpoint)
     discovery_failure: dict[str, Any] = {}
     if base_url:
         try:
@@ -2333,7 +2356,10 @@ async def refresh_llm_models(
         except SettingsError as exc:
             discovery_failure = _invalid_base_url_discovery_failure(str(exc))
     api_key = incoming.api_key.strip()
-    if not api_key and not discovery_failure and raw_profile_mode != "create":
+    if (
+        not api_key and not discovery_failure and raw_profile_mode != "create"
+        and (matched_profile is None or same_endpoint)
+    ):
         if raw_profile_id:
             api_key = await to_thread_cancel_safe(
                 _profile_api_key, provider, base_url, profile_id=raw_profile_id

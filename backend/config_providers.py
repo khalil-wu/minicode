@@ -243,7 +243,7 @@ def _commit_credential_changes(changes, scope_changes, settings_data=None, after
                 pass
             if after_publish is not None:
                 after_publish()
-            return get_llm_settings_payload(settings_data, include_api_keys=True) if settings_data is not None else None
+            return get_llm_settings_payload(settings_data) if settings_data is not None else None
         except Exception as failure:
             for name, value in env_before.items():
                 if value is None:
@@ -1317,6 +1317,30 @@ def _build_next_gcp_section(
     return result
 
 
+def _legacy_sensitive_headers(
+    stored_llm: Mapping[str, Any],
+    provider: str,
+    profile_id: str,
+    target_scope: str,
+) -> dict[str, str]:
+    """Migrate this slot's legacy on-disk headers, never a resolved keychain value."""
+    profiles = stored_llm.get("provider_profiles")
+    slot = profiles.get(profile_id) if isinstance(profiles, Mapping) else None
+    if not isinstance(slot, Mapping):
+        active_key = "active_custom_provider_id" if provider == "custom" else "active_provider_profile_id"
+        active_id = str(stored_llm.get(active_key) or "").strip().lower()
+        if active_id and active_id != profile_id and is_valid_provider_profile_id(profile_id):
+            return {}
+        slot = stored_llm.get(provider)
+    if not isinstance(slot, Mapping) or str(slot.get("provider") or provider).strip().lower() != provider:
+        return {}
+    endpoint = _effective_provider_endpoint(provider, str(slot.get("base_url") or ""))
+    if not target_scope or target_scope != _provider_key_scope(endpoint):
+        return {}
+    headers = slot.get("headers")
+    return _split_sensitive_headers(headers)[1] if isinstance(headers, Mapping) else {}
+
+
 @_serialized_settings_update
 def save_llm_settings(
     payload: dict[str, Any],
@@ -1893,6 +1917,12 @@ def save_llm_settings(
                     str(section["base_url"]),
                     profile_id=target_profile_id if is_valid_provider_profile_id(target_profile_id) else "",
                 )
+                if "headers" not in updates:
+                    # Metadata updates inherit resolved request headers. Leave
+                    # vaulted values in place, never copy them to a new URL.
+                    sensitive_headers = _legacy_sensitive_headers(
+                        stored_llm, section_provider, target_profile_id, target_scope
+                    )
                 if sensitive_headers:
                     credential_changes[header_vault_key] = (
                         json.dumps(sensitive_headers, ensure_ascii=False),

@@ -18,6 +18,14 @@ VAULT_FILE = STATE_ROOT / ".minicode" / "vault.json"
 _KDF_ITERATIONS = 100_000  # legacy v1 migration only
 
 
+class VaultWriteError(RuntimeError):
+    """A credential store refused to publish an update."""
+
+
+class VaultRollbackError(ExceptionGroup):
+    """Publication failed and at least one previous record could not be restored."""
+
+
 class VaultReadError(RuntimeError):
     """A persisted vault entry or index exists but cannot be read."""
 
@@ -95,7 +103,7 @@ class EnvVault:
             try:
                 previous = {name: keyring.get_password(self._service, name) for name in changes}
             except credential_errors as exc:
-                raise RuntimeError("OS credential store could not read the previous credential family") from exc
+                raise VaultReadError("OS credential store could not read the previous credential family") from exc
             rollback_values: dict[str, str | None] = {}
             try:
                 for name, (value, description, scope) in changes.items():
@@ -141,9 +149,9 @@ class EnvVault:
                 except (OSError, VaultReadError) as exc:
                     rollback_errors.append(exc)
                 if rollback_errors:
-                    raise ExceptionGroup("Credential family publication and rollback failed", [failure, *rollback_errors]) from failure
+                    raise VaultRollbackError("Credential family publication and rollback failed", [failure, *rollback_errors]) from failure
                 if isinstance(failure, credential_errors):
-                    raise RuntimeError("OS credential store rejected the credential family") from failure
+                    raise VaultWriteError("OS credential store rejected the credential family") from failure
                 raise
 
     def get(self, name: str) -> str | None:

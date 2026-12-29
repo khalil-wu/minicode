@@ -62,11 +62,13 @@ it("confirms discarding authored changes while collapse only retains them", asyn
   renderDisclosure();
   fireEvent.click(screen.getByRole("button", { name: "编辑 Local gateway" }));
   fireEvent.change(screen.getByRole("textbox", { name: "提供商显示名称" }), { target: { value: "Unsaved gateway" } });
+  fireEvent.change(screen.getByLabelText("API 密钥"), { target: { value: "fixture-canceled" } });
   fireEvent.click(screen.getByRole("button", { name: "取消", exact: true }));
   const dialog = await screen.findByRole("dialog");
   expect(dialog.textContent).toContain("确定放弃对 Unsaved gateway 的更改吗？");
   fireEvent.click(within(dialog).getByRole("button", { name: "取消", exact: true }));
   expect(screen.getByRole("textbox", { name: "提供商显示名称" })).toHaveProperty("value", "Unsaved gateway");
+  expect(screen.getByLabelText("API 密钥")).toHaveProperty("value", "fixture-canceled");
   await waitFor(() => expect(screen.getByRole("button", { name: "取消", exact: true })).toHaveProperty("disabled", false));
   await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "取消", exact: true })));
   fireEvent.click(screen.getByRole("button", { name: "取消", exact: true }));
@@ -74,6 +76,7 @@ it("confirms discarding authored changes while collapse only retains them", asyn
   await waitFor(() => expect(screen.queryByRole("textbox", { name: "提供商显示名称" })).toBeNull());
   fireEvent.click(screen.getByRole("button", { name: "编辑 Local gateway" }));
   expect(screen.getByRole("textbox", { name: "提供商显示名称" })).toHaveProperty("value", "Local gateway");
+  expect(screen.getByLabelText("API 密钥")).toHaveProperty("value", "");
   expect(fetchWithTimeout).not.toHaveBeenCalled();
 });
 
@@ -1426,7 +1429,7 @@ it("invalidates connection test results on endpoint, API format, key, or proxy e
 
   // Changing API key invalidates a passing test.
   await runProbeAndExpectOk();
-  const keyInput = screen.getByRole("textbox", { name: "API 密钥" }) as HTMLInputElement;
+  const keyInput = screen.getByLabelText("API 密钥") as HTMLInputElement;
   fireEvent.change(keyInput, { target: { value: "sk-fake-updated" } });
   expect(screen.queryByTestId("provider-connection-test-status")).toBeNull();
 
