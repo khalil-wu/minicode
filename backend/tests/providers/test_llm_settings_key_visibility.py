@@ -101,7 +101,7 @@ def test_llm_settings_payload_supports_redacted_and_local_visible_views(monkeypa
     assert local_payload["custom"]["has_api_key"] is True
 
 
-def test_local_settings_surface_returns_the_endpoint_scoped_history_key(monkeypatch, tmp_path):
+def test_only_trusted_runtime_reads_return_the_endpoint_scoped_history_key(monkeypatch, tmp_path):
     from backend.services.llm_settings_service import get_llm_settings
 
     base_url = "https://www.supertoken.lol/v1"
@@ -125,8 +125,11 @@ def test_local_settings_surface_returns_the_endpoint_scoped_history_key(monkeypa
     monkeypatch.setattr(config_helpers, "_vault_api_key", lambda _name: "")
     monkeypatch.setenv(config._scoped_vault_names("custom", base_url)[0], "sk-visible-endpoint-key")
 
-    payload = get_llm_settings()
+    public = get_llm_settings()
+    assert public["provider_history"][0]["has_api_key"] is True
+    assert public["provider_history"][0]["api_key"] == ""
 
+    payload = config.get_llm_settings_payload(include_api_keys=True)
     assert payload["provider_history"][0]["has_api_key"] is True
     assert payload["provider_history"][0]["api_key"] == "sk-visible-endpoint-key"
 

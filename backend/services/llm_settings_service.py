@@ -31,10 +31,9 @@ class SettingsMutationResult:
 
 
 def get_llm_settings() -> dict[str, Any]:
-    # This is a trusted local desktop settings surface. The UI needs the
-    # endpoint-scoped value to edit an existing Provider profile in place.
-    # Runtime events, logs, and diagnostics continue to use redacted payloads.
-    return get_llm_settings_payload(include_api_keys=True)
+    # Editing a saved profile only needs its credential presence. Replacement
+    # values are submitted separately, and an omitted value keeps the original.
+    return get_llm_settings_payload()
 
 
 async def update_llm_settings(
