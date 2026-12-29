@@ -176,8 +176,12 @@ test("desktop composer settings keep their values after navigation and restart",
   await expect(send).toHaveCSS("background-color", restingFill);
   await send.click();
   await expect(send).not.toHaveCSS("background-color", restingFill);
-  const items = page.getByRole("menu", { name: "发送消息" }).getByRole("menuitem");
+  const menu = page.getByRole("menu", { name: "发送消息" });
+  const items = menu.getByRole("menuitem");
   await expect(items).toHaveCount(3);
+  const elevated = await menu.evaluate(node => getComputedStyle(node).getPropertyValue("--codex-surface-elevated-secondary").trim());
+  expect(elevated).toBeTruthy();
+  await expect(menu).toHaveCSS("--menu-surface", elevated);
   await page.keyboard.press("Escape");
   await expect(send).toBeFocused();
   await expect(send).toHaveText("按 Enter");
