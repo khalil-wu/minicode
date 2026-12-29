@@ -15,7 +15,8 @@ import type { ComposerQuote, MessageContextRef } from "../../stores/types";
 import { parseComposerMarkdown, richDocumentState } from "../../composer/rich-composer-document";
 import { formatDiffCommentsPrompt, type DiffComment } from "../../lib/diff-comments";
 import { handleUserMessageAdmission, resetPendingUserMessagesForTests } from "../send-chat-message";
-import { resetPendingUserMessageEditsForTests } from "../edit-user-message";
+import { editableUserMessage, resetPendingUserMessageEditsForTests } from "../edit-user-message";
+import { inheritMessageTopology } from "../../lib/message-changes";
 import { hydrateMessages, type BackendTranscriptMessage } from "../transcript-hydration";
 import { projectMessagesToTurns } from "../chat-surface-state";
 import { readLocalUserMessageFormat, saveLocalUserMessageFormat, type LocalUserMessageFormat } from "../local-user-message-formats";
@@ -248,6 +249,61 @@ afterEach(async () => {
 });
 
 describe("ordinary user-message inline edit through the real input and admission owners", () => {
+  it("shares the latest prompt across cells but rechecks thinking on each new assistant snapshot", async () => {
+    const f = await fixture();
+    const read = vi.fn(() => "user" as const);
+    const readTurn = vi.fn(() => "prior");
+    const prior = { ...f.original, id: "earlier", get turnId() { return readTurn(); }, get role() { return read(); } };
+    const messages = [prior, ...f.messages,
+      { ...f.original, id: "queued", queueState: "queued" as const },
+      { ...f.original, id: "cancelled", queueState: "cancelled" as const },
+      { ...f.original, id: "async", asyncRequestId: "ask" }];
+    useAppStore.setState({ messages });
+    const select = (message = f.original) => editableUserMessage(useAppStore.getState(), f.owner, message.id, message.turnId);
+    expect(select(prior)).toBeUndefined();
+    expect(select()).toBe(f.original);
+    read.mockClear();
+    readTurn.mockClear();
+    for (let i = 0; i < 12; i++) expect(select()).toBe(f.original);
+    expect(read).not.toHaveBeenCalled();
+    expect(readTurn).not.toHaveBeenCalled();
+    const thinking = messages.slice();
+    thinking[2] = { ...messages[2], isThinkingStreaming: true };
+    inheritMessageTopology(messages, thinking, 2);
+    useAppStore.setState({ messages: thinking });
+    expect(select()).toBeUndefined();
+    useAppStore.setState({ messages, isStreaming: true });
+    expect(select()).toBeUndefined();
+    useAppStore.setState({ isStreaming: false });
+    expect(select()).toBe(f.original);
+  });
+
+  it("checks the live owner before reading a hidden or side conversation", async () => {
+    const f = await fixture({ hidden: true });
+    const { owner, original, messages } = f;
+    const select = () => editableUserMessage(useAppStore.getState(), owner, original.id, original.turnId);
+    const read = vi.fn(useAppStore.getState().getVisibleMessages);
+    useAppStore.setState({ getVisibleMessages: read, conversationStreaming: { [owner]: true } });
+    expect(select()).toBeUndefined();
+    const side = { id: owner, messages, isStreaming: true, draft: "", attachments: [] };
+    useAppStore.setState({ sideChats: { [owner]: side }, conversationStreaming: { [owner]: false } });
+    expect(select()).toBeUndefined();
+    expect(read).not.toHaveBeenCalled();
+    useAppStore.setState({ sideChats: { [owner]: { ...side, isStreaming: false } },
+      conversationStreaming: { [owner]: true }, isStreaming: true });
+    expect(select()).toBe(original);
+  });
+
+  it("never falls back to an older prompt when the latest user message is protected", async () => {
+    const { owner, original, messages } = await fixture();
+    for (const extra of [{ deliveryStatus: "sending" }, { messageSource: { kind: "scheduled_task" } },
+      { messageSource: { kind: "codex_delegation", sourceThreadId: "source" } }, { content: "Please implement the plan." }] as const) {
+      const latest = { ...original, ...extra, id: "next", turnId: "next-turn" };
+      useAppStore.setState({ messages: [...messages, latest] });
+      for (const row of [original, latest]) expect(editableUserMessage(useAppStore.getState(), owner, row.id, row.turnId)).toBeUndefined();
+    }
+  });
+
   it.each([
     { savedFormat: "plain", globalPlain: false, expected: "plain" },
     { savedFormat: "markdown", globalPlain: true, expected: "markdown" },

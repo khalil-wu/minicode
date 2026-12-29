@@ -73,13 +73,22 @@ describe("QueuedMessageList", () => {
 
   it("keeps an unchanged queue out of 32 answer frame commits while retaining real queue edits", () => {
     let commits = 0;
+    const messages = useAppStore.getState().messages.slice();
+    // The store checks roles to locate the target assistant after queued rows.
+    // Only the queue projection needs the user row's queue state.
+    const readQueueState = vi.fn(() => "queued" as const);
+    messages[1] = { ...messages[1], get queueState() { return readQueueState(); } };
+    useAppStore.setState({ messages });
     render(<Profiler id="queue-performance" onRender={() => { commits += 1; }}><QueuedMessageList /></Profiler>);
     commits = 0;
+    expect(readQueueState).toHaveBeenCalled();
+    readQueueState.mockClear();
     for (let index = 0; index < 32; index++) act(() => {
       useAppStore.getState().appendAgentMessageDelta("perf-output", ` frame-${index}`, "conv-queue", "assistant-active");
     });
     console.info("PERF", JSON.stringify({ scenario: "queued-input-frames", frames: 32, queueCommits: commits }));
     expect(commits).toBe(0);
+    expect(readQueueState).not.toHaveBeenCalled();
     act(() => useAppStore.setState(state => ({ messages: state.messages.map(message => message.id === "user-two"
       ? { ...message, content: "edited queued request" } : message) })));
     expect(screen.getByText("edited queued request")).toBeTruthy();

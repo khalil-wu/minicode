@@ -12,6 +12,7 @@ import { captureSteerTurnId } from "../lib/steer-command";
 import { pushToast } from "../overlays/ToastContainer";
 import { beginQueuedMessageEdit, deleteQueuedMessage } from "./queued-message-edit";
 import { userMessageAttachmentsForTransport } from "../chat/user-message-input";
+import { userMessageRows } from "../chat/user-message-rows";
 import type { ComposerAttachment, MessageContextRef } from "../stores/types";
 import { cloneDiffComment } from "../lib/diff-comments";
 import { artifactResourceUrl } from "../lib/artifact-resource";
@@ -53,8 +54,9 @@ type QueuedDeliveryState = {
 export const QueuedMessageList = ({ wide = false, minimal = false, ownerId }: { wide?: boolean; minimal?: boolean; ownerId?: string }) => {
   const { t: tr, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
-  const queuedMessages = useAppStore(useShallow((state) => (ownerId ? state.sideChats[ownerId]?.messages ?? NO_MESSAGES : state.messages)
-    .filter((message) => message.role === "user" && message.queueState === "queued")));
+  const queuedMessages = useAppStore(useShallow((state) => userMessageRows(
+    ownerId ? state.sideChats[ownerId]?.messages ?? NO_MESSAGES : state.messages,
+  ).queued));
   const conversationId = useAppStore((state) => ownerId ?? state.conversationId);
   const isStreaming = useAppStore((state) => ownerId ? state.sideChats[ownerId]?.isStreaming : state.isStreaming);
   const isConnected = useAppStore((state) => state.isConnected);
