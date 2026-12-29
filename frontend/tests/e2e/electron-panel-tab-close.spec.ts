@@ -1,6 +1,6 @@
 import { _electron, expect, test, type ElectronApplication } from "@playwright/test";
 import { createRequire } from "node:module";
-import { createServer as createHttpServer } from "node:http";
+import { pathToFileURL } from "node:url";
 import { createServer } from "node:net";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -10,17 +10,16 @@ import { electronFrontendEnv, pythonExecutable } from "./fixtures/electron";
 const root = path.resolve(import.meta.dirname, "../../..");
 const electron = createRequire(path.join(root, "desktop/package.json"))("electron") as string;
 
-test("pressing the upper half of a sidebar close button keeps the icon and hit target centered", async ({}) => {
+test("pressing the upper half of a sidebar close button keeps the icon and hit target centered", async ({}, info) => {
   test.setTimeout(60_000);
   const profile = await mkdtemp(path.join(tmpdir(), "minicode-tab-close-"));
   const workspace = path.join(profile, "workspace");
-  const site = createHttpServer((_request, response) => {
-    response.writeHead(200, { "Content-Type": "text/html" });
-    response.end("<!doctype html><title>Panel audio</title>");
-  });
+  const documentPath = path.join(workspace, "panel-audio.html");
   let app: ElectronApplication | undefined;
   try {
     await mkdir(workspace);
+    // A workspace document exercises the native tab without a separate local network prompt.
+    await writeFile(documentPath, "<!doctype html><title>Panel audio</title><h1>Panel audio</h1>");
     await writeFile(path.join(profile, "desktop-preferences.json"), JSON.stringify({
       localeOverride: "zh-CN", defaultTaskDirectory: workspace, confirmBeforeClose: "never", miniQuickChatEnabled: false,
     }));
@@ -89,6 +88,7 @@ test("pressing the upper half of a sidebar close button keeps the icon and hit t
         expect(held.button).toBeCloseTo(bounds.y + bounds.height / 2, 1);
         expect(held.icon).toBeCloseTo(held.tab, 1);
         expect(held.hit).toBe(true);
+        await page.screenshot({ path: info.outputPath(active ? "active-pressed.png" : "inactive-pressed.png") });
         await expect(composer).toBeFocused();
         await expect(close).toHaveAttribute("tabindex", "-1");
         expect(await close.evaluate(button => getComputedStyle(button).backgroundColor)).not.toBe(hoverBackground);
@@ -137,19 +137,26 @@ test("pressing the upper half of a sidebar close button keeps the icon and hit t
       await expect(page.getByRole("textbox", { name: "搜索或输入网址" })).toBeFocused();
     }
     // A trailing mute control moves the close button into the tab's action row.
-    await new Promise<void>(resolve => site.listen(0, "127.0.0.1", resolve));
     const address = page.getByRole("textbox", { name: "搜索或输入网址" });
-    await address.fill(`http://127.0.0.1:${(site.address() as { port: number }).port}/`);
+    await address.fill(pathToFileURL(documentPath).href);
     await address.press("Enter");
     const audioTab = tabs.filter({ has: page.getByRole("tab", { name: "Panel audio" }) });
     await expect(audioTab).toHaveCount(1);
+    // Observe the actual guest, independently of the toolbar and the tab badge.
+    const nativeMute = () => app!.evaluate(({ webContents }) => webContents.getAllWebContents()
+      .filter(view => view.getTitle() === "Panel audio").map(view => view.isAudioMuted()));
+    await expect.poll(nativeMute).toEqual([false]);
     await page.getByRole("button", { name: "更多浏览器操作", exact: true }).click();
     await page.getByText("静音标签页", { exact: true }).click();
     await expect(audioTab.locator('[data-muted="true"]')).toBeVisible();
+    await expect.poll(nativeMute).toEqual([true]);
+    await page.screenshot({ path: info.outputPath("browser-muted.png") });
     // Use the tab menu to reverse and then reapply the browser action via its owner.
     for (const [label, muted] of [["取消标签页静音", false], ["将标签页静音", true]] as const) {
       await audioTab.getByRole("tab").press("Shift+F10");
+      if (!muted) await page.screenshot({ path: info.outputPath("tab-menu.png") });
       await tabMenu.getByRole("menuitem", { name: label, exact: true }).click();
+      await expect.poll(nativeMute).toEqual([muted]);
       await expect(audioTab.locator('[data-muted="true"]')).toHaveCount(muted ? 1 : 0);
     }
     const inlineClose = audioTab.locator("[data-panel-tab-close]");
@@ -163,6 +170,7 @@ test("pressing the upper half of a sidebar close button keeps the icon and hit t
     await expect(inlineClose).toHaveCSS("opacity", "1");
     await inlineClose.click({ position: { x: 10, y: 5 } });
     await expect(audioTab).toHaveCount(0);
+    await expect.poll(nativeMute).toEqual([]);
     await expect(tabs.first().getByRole("tab")).toHaveAttribute("aria-selected", "true");
     const remaining = await keys();
     for (const modifier of ["Shift", "Alt", "Control", "Meta"]) {
@@ -184,8 +192,8 @@ test("pressing the upper half of a sidebar close button keeps the icon and hit t
     await expect(tabs).toHaveCount(0);
     await expect(composer).toBeFocused();
     await expect(composer).toHaveText("Unsent draft");
+    await page.screenshot({ path: info.outputPath("draft-restored.png") });
   } finally {
-    site.close();
     await app?.close();
     await rm(profile, { recursive: true, force: true });
   }
