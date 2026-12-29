@@ -5,6 +5,22 @@ import { Tip, TipProvider } from "./Tooltip";
 
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
+it("places a separate shortcut beside the label and updates the key without changing focus", () => {
+  const { rerender } = render(<Tip content="Back" shortcut="⌘["><button>Navigation</button></Tip>);
+  const trigger = screen.getByRole("button");
+  act(() => trigger.focus());
+  const hint = screen.getByRole("tooltip");
+  expect(hint.querySelector("kbd")?.textContent).toBe("⌘[");
+  expect(hint.querySelector("kbd span span")?.textContent).toBe("[");
+  rerender(<Tip content="Annotate" shortcut="⇧⌘."><button>Navigation</button></Tip>);
+  expect(hint.querySelector("kbd")?.textContent).toBe("⇧⌘.");
+  expect(hint.querySelector("kbd span")).toBeNull();
+  rerender(<Tip content="Unavailable"><button>Navigation</button></Tip>);
+  expect(hint.querySelector("kbd")).toBeNull();
+  expect(hint.textContent).toBe("Unavailable");
+  expect(document.activeElement).toBe(trigger);
+});
+
 function tooltipPosition(hint: HTMLElement) {
   expect(hint.style.left).toBe("0px");
   expect(hint.style.top).toBe("0px");

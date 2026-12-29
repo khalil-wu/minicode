@@ -79,8 +79,9 @@ test("the address centers independently, reveals commands on hover and opens the
     await expect(control.locator(".mc-browser-address-site")).toHaveCSS("width", "0px");
     await expect(site).toHaveCount(0);
     await address.fill(host + "/draft");
-    await external.hover();
-    await expect(page.getByRole("tooltip")).toHaveText("在外部浏览器中打开");
+    // c5vc.L explicitly puts the navigation hints under the button.
+    await toolbar.getByRole("button", { name: "重新加载页面" }).hover();
+    await expect(page.getByRole("tooltip")).toHaveText("重新加载页面");
     // Renderer screenshots alone cannot show the native compositor's z-order.
     // A tooltip crossing the toolbar boundary must remain readable over the
     // live page, without changing the page identity or editing the draft.
@@ -105,6 +106,19 @@ test("the address centers independently, reveals commands on hover and opens the
         return throttled === !captured;
       }).toBe(true);
       const { id } = await native();
+      // c5vc.A uses the default top placement for the external command.
+      // Crossing from a bottom hint back to it must restore the same guest.
+      await external.hover();
+      const externalHint = page.getByRole("tooltip");
+      await expect(externalHint).toHaveText("在外部浏览器中打开");
+      const buttonBox = await external.boundingBox();
+      await expect.poll(async () => {
+        const box = await externalHint.boundingBox();
+        return box ? box.y + box.height : Number.POSITIVE_INFINITY;
+      }).toBeLessThanOrEqual(buttonBox!.y);
+      await expect(snapshot).toHaveCount(0);
+      await expect.poll(native).toMatchObject({ id, visible: true });
+      await expect(address).toHaveValue(host + "/draft");
       await external.click();
       await expect(page.getByRole("tooltip")).toHaveCount(0);
       await expect(snapshot).toHaveCount(0);

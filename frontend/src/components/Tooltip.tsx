@@ -7,6 +7,8 @@ export type TipSide = "top" | "bottom";
 
 interface TipProps {
   content: ReactNode;
+  /** uU9h.T renders the already formatted shortcut next to the label. */
+  shortcut?: string;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   side?: TipSide | ((target: DOMRect) => TipSide);
@@ -41,7 +43,7 @@ export function Tip(props: TipProps) {
   return group ? <Hint {...props} group={group} /> : <TipProvider><Tip {...props} /></TipProvider>;
 }
 
-function Hint({ content, open: controlledOpen, onOpenChange, side = "top", align = "center", sideOffset = 2, delayDuration = 150, lazyTrigger = false,
+function Hint({ content, shortcut, open: controlledOpen, onOpenChange, side = "top", align = "center", sideOffset = 2, delayDuration = 150, lazyTrigger = false,
   pointerOnly = false, interactive = false, keepOpenOnPointerDown = false, preventDismissOnClick = false, inline = false, maxWidth = 320, contentClassName, contentLabel, children, group }: TipProps & { group: HintGroup }) {
   const sourceThemeStyle = useCodeSourceThemeStyle();
   const anchor = useRef<HTMLSpanElement>(null);
@@ -59,7 +61,7 @@ function Hint({ content, open: controlledOpen, onOpenChange, side = "top", align
     if (!isControlled) setLocalOpen(next);
     onOpenChange?.(next);
   }, [isControlled, onOpenChange]);
-  const visible = open && content != null;
+  const visible = open && (content != null || Boolean(shortcut));
   const [position, setPosition] = useState({ left: 0, top: 0, pixelRatio: 1 });
   const close = useCallback(() => {
     window.clearTimeout(timer.current);
@@ -210,7 +212,7 @@ function Hint({ content, open: controlledOpen, onOpenChange, side = "top", align
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", scroll, true);
     };
-  }, [visible, content, side, align, sideOffset, maxWidth, interactive, close]);
+  }, [visible, content, shortcut, side, align, sideOffset, maxWidth, interactive, close]);
 
   const trigger = isValidElement(children)
     ? cloneElement(children as ReactElement<{ "aria-describedby"?: string }>, {
@@ -279,7 +281,14 @@ function Hint({ content, open: controlledOpen, onOpenChange, side = "top", align
             else close();
           }
         }}>
-        {content}
+        {shortcut ? (
+          <span className="mc-tip-shortcut">
+            <span>{content}</span>
+            <kbd>{shortcut.endsWith("[") || shortcut.endsWith("]")
+              ? <span>{shortcut.slice(0, -1)}<span className="mc-tip-shortcut-bracket">{shortcut.slice(-1)}</span></span>
+              : shortcut}</kbd>
+          </span>
+        ) : content}
       </span>, document.body)}
     </span>
   );

@@ -2911,7 +2911,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
               />
             </div>
             <div className="mc-browser-address-trailing" data-browser-controls="trailing">
-              {displayAddress.trim() && <Tip content={externalLabel} side="bottom">
+              {displayAddress.trim() && <Tip content={externalLabel}>
                 <button type="button" className="mc-browser-external-open" aria-label={externalLabel}
                   data-browser-sidebar-open-external="true"
                   data-local-html={isLocalHtmlAddress(activeTab.draftUrl) || undefined}

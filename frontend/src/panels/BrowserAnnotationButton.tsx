@@ -38,9 +38,10 @@ export function BrowserAnnotationButton({ pageUrl, active, disabled, binding, on
   const hint = disabled
     ? formatMessage({ id: "thread.browser.commentModeUnavailableForSite" })
     : active
-      ? formatRichMessage({ id: "thread.browser.commentModeBrowseShortcutWithKeycap" }, { key: chunks => <kbd>{chunks}</kbd> })
-      : <>{formatMessage({ id: "thread.browser.commentModeTooltip" })}{binding && <kbd>{formatShortcutForDisplay(binding)}</kbd>}</>;
-  return <Tip side="bottom" content={hint} contentClassName="mc-browser-annotation-hint">
+      ? formatRichMessage({ id: "thread.browser.commentModeBrowseShortcutWithKeycap" }, { key: chunks => <kbd className="mc-browser-inline-key">{chunks}</kbd> })
+      : formatMessage({ id: "thread.browser.commentModeTooltip" });
+  const shortcut = !disabled && !active && binding ? formatShortcutForDisplay(binding) : undefined;
+  return <Tip side="bottom" content={hint} shortcut={shortcut} contentClassName="mc-browser-annotation-hint">
     <div role="group" aria-label={label} className="mc-browser-annotation-control">
       <button type="button" aria-label={label} aria-pressed={active} disabled={disabled} onClick={onToggle}>
         <AnnotationIcon aria-hidden="true" />

@@ -43,3 +43,29 @@
   box-shadow: 0 8px 18px #0f172a33;
   pointer-events: none;
 }
+
+/* 49173 uU9h.T, 7132d46ae795.css ShortcutLayout-poLLOP / Shortcut-BYz79x. */
+.mc-tip-shortcut {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.mc-tip-shortcut > span { min-width: 0; }
+.mc-tip-shortcut > kbd {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 18px;
+  padding: 0 6px;
+  margin-inline-end: -7px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  corner-shape: var(--codex-corner-shape);
+  background: color-mix(in oklab, currentColor 25%, transparent);
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+}
+.mc-tip-shortcut-bracket { position: relative; inset-block-start: -.08em; }

@@ -199,9 +199,9 @@
 .mc-browser-toolbar .mc-browser-navigation button:is(:hover, [aria-expanded="true"]):not(:disabled) {
   background: var(--codex-background-secondary-ghost-hover);
 }
-.mc-browser-navigation button:focus-visible {
+#root .mc-browser-navigation button:focus-visible {
   outline: none;
-  box-shadow: 0 0 0 2px var(--codex-ring, var(--accent));
+  box-shadow: 0 0 0 2px var(--codex-ring-secondary);
 }
 
 .context-menu-surface.mc-browser-history-menu .mc-menu-leading-icon { opacity: 1; }
@@ -320,15 +320,29 @@
   width: 28px;
   height: 28px;
   padding: 0;
-  border: 1px solid transparent;
+  border: 0;
   border-radius: 9999px;
   background: transparent;
   color: var(--text-primary);
   cursor: var(--cursor-interaction, pointer);
 }
 
-.mc-browser-toolbar .mc-browser-address button:is(.mc-browser-site-trigger, .mc-browser-bookmark-toggle, .mc-browser-external-open):is(:hover, [aria-expanded="true"]):not(:disabled) {
+.mc-browser-toolbar .mc-browser-address button:is(.mc-browser-site-trigger, .mc-browser-bookmark-toggle, .mc-browser-external-open):is(:hover, :focus-visible, [aria-expanded="true"]):not(:disabled) {
   background: color-mix(in oklab, var(--text-primary) 5%, transparent);
+}
+
+/* Codex 49173 c5vc.A → RoXY.G / M.w keep the ring inside the 28px control. */
+#root .mc-browser-address button:is(.mc-browser-site-trigger, .mc-browser-bookmark-toggle, .mc-browser-external-open):focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--codex-ring-secondary);
+}
+
+@media (forced-colors: active) {
+  #root .mc-browser-navigation button:focus-visible,
+  #root .mc-browser-address button:is(.mc-browser-site-trigger, .mc-browser-bookmark-toggle, .mc-browser-external-open):focus-visible {
+    outline: 2px solid transparent;
+    outline-offset: -2px;
+  }
 }
 
 .mc-browser-address:not(:hover, :focus-within, [data-editing]) .mc-browser-external-open:not([data-local-html]),

@@ -178,6 +178,61 @@ test("the address star and Cmd/Ctrl+D edit one saved page until explicit removal
     await expect(title).toHaveValue("Revised title");
     await page.keyboard.press("Escape");
     await expect(edit).toHaveAttribute("aria-expanded", "false");
+    // 49173 c5vc / RoXY: Esc restores keyboard focus to the star. Reverse
+    // traversal skips the inert site trigger until the address loses focus.
+    const checkRing = async (name: string, width: number, inset = true) => {
+      const target = button(page, name);
+      await expect(target).toBeFocused();
+      const actual = await target.evaluate(el => {
+        const css = getComputedStyle(el);
+        return {
+          visible: el.matches(":focus-visible"),
+          width: el.getBoundingClientRect().width,
+          outline: css.outlineStyle,
+          shadow: css.boxShadow,
+          color: css.getPropertyValue("--codex-ring-secondary").trim(),
+        };
+      });
+      expect(actual).toMatchObject({ visible: true, width, outline: "none" });
+      expect(actual.shadow).toContain("0px 0px 0px 2px");
+      expect(actual.shadow.includes("inset")).toBe(inset);
+      expect(actual.color).toMatch(/^#[0-9a-f]{6}$/i);
+      const rgb = actual.color.slice(1).match(/../g)!.map(hex => Number.parseInt(hex, 16));
+      expect(actual.shadow).toContain("rgb(" + rgb.join(", ") + ")");
+    };
+    await checkRing("编辑书签", 28);
+    await page.keyboard.press("Shift+Tab");
+    await checkRing("在外部浏览器中打开", 28);
+    const externalTip = page.getByRole("tooltip").filter({ hasText: "在外部浏览器中打开" });
+    await expect(externalTip).toBeVisible();
+    const externalBounds = await button(page, "在外部浏览器中打开").boundingBox();
+    await expect.poll(async () => {
+      const box = await externalTip.boundingBox();
+      return box ? box.y + box.height : Number.POSITIVE_INFINITY;
+    }).toBeLessThanOrEqual(externalBounds!.y);
+    await page.keyboard.press("Shift+Tab");
+    await expect(address).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await checkRing("提出修改要求", 32);
+    const keycap = page.getByRole("tooltip").locator("kbd");
+    await expect(keycap).toBeVisible();
+    await expect(keycap).toHaveCSS("height", "18px");
+    await expect(keycap).toHaveCSS("color", await keycap.evaluate(el => getComputedStyle(el.closest('[role="tooltip"]')!).color));
+    await page.keyboard.press("Shift+Tab");
+    await checkRing("重新加载页面", 28, false);
+    await page.keyboard.press("Tab");
+    await checkRing("提出修改要求", 32);
+    await page.keyboard.press("Tab");
+    await checkRing("查看网站信息", 28);
+    await page.keyboard.press("Tab");
+    await expect(address).toBeFocused();
+    await page.keyboard.press("Tab");
+    await checkRing("在外部浏览器中打开", 28);
+    await page.keyboard.press("Tab");
+    await checkRing("编辑书签", 28);
+    await page.keyboard.press("Tab");
+    await checkRing("浏览器选项", 32, false);
+    await expect(guest!).toHaveURL(url);
     await edit.click();
     await button(popup, "移除").click();
     await expect(add).toBeVisible();
