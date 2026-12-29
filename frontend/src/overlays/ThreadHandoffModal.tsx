@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { AlertTriangle, Check, Copy, GitBranch, LoaderCircle, RefreshCw, X } from "../lib/icons";
 import { getAppLocale, LanguageProvider, useI18n } from "../i18n";
@@ -87,6 +87,13 @@ export interface ThreadHandoffModalController {
   onClose(outcome: HandoffModalExecutionOutcome): void;
 }
 
+const isImeComposing = (event: ReactKeyboardEvent<HTMLElement>): boolean =>
+  event.nativeEvent.isComposing
+  || Boolean((event as unknown as { isComposing?: boolean }).isComposing)
+  || event.keyCode === 229
+  || event.nativeEvent.keyCode === 229
+  || event.key === "Process";
+
 function ThreadHandoffModalView({
   conversationId,
   taskName,
@@ -100,6 +107,7 @@ function ThreadHandoffModalView({
   const { t: tr, locale } = useI18n();
   const isEn = locale === "en-US";
   const titleId = useId();
+  const subtitleId = useId();
   const dialogRef = useFocusTrap(true);
   useWorkbenchFocusGuard(true);
 
@@ -510,21 +518,29 @@ function ThreadHandoffModalView({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
+        aria-describedby={subtitleId}
         tabIndex={-1}
         data-testid="thread-handoff-modal"
         onClick={(event) => event.stopPropagation()}
         onKeyDown={(event) => {
-          if (event.key === "Escape") {
-            event.preventDefault();
+          if (event.key !== "Escape") return;
+          if (isImeComposing(event)) {
             event.stopPropagation();
-            handleDismiss();
+            return;
           }
+          if (event.defaultPrevented) return;
+          event.preventDefault();
+          event.stopPropagation();
+          handleDismiss();
         }}
       >
         <div className="mc-handoff-header">
           <div className="mc-handoff-title-group">
-            <h2 id={titleId}>{dialogTitle}</h2>
-            <p className="mc-handoff-subtitle">
+            <h2 id={titleId}>
+              <GitBranch size={18} className="mc-handoff-title-icon" aria-hidden="true" />
+              <span>{dialogTitle}</span>
+            </h2>
+            <p id={subtitleId} className="mc-handoff-subtitle">
               {preflight.source?.branch
                 ? (isEn
                     ? `Source branch: ${preflight.source.branch}${preflight.destination?.branch ? ` → ${preflight.destination.branch}` : ""}`
@@ -593,10 +609,16 @@ function ThreadHandoffModalView({
                       <input
                         id="mc-handoff-branch-input"
                         type="text"
+                        autoFocus
                         value={customBranch}
                         placeholder="codex/task-branch"
                         aria-invalid={!branchValidation.valid}
                         onChange={(event) => setCustomBranch(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key !== "Enter" || isImeComposing(event)) return;
+                          event.preventDefault();
+                          if (canMove) void handleConfirmMove();
+                        }}
                       />
                       {branchValidation.message && (
                         <p className="mc-handoff-validation" data-level={branchValidation.level} role={branchValidation.level === "error" ? "alert" : "status"}>
