@@ -2,7 +2,8 @@
 
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useLayoutEffect } from "react";
+import { useContext, useLayoutEffect } from "react";
+import { FloatingComposerContext } from "./floating-composer";
 import type { CodeMainChatVisibility } from "./code-main-chat";
 import { __resetOpenWebInBrowserForTests, subscribeBrowserRequests } from "../chat/open-web-in-browser";
 import { FileOpenTargetIcon } from "../components/FileOpenTargetIcon";
@@ -40,7 +41,11 @@ vi.mock("./NativeVSCodeWorkbench", () => ({
 vi.mock("../composer/useComposerPlugins", () => ({ useComposerPlugins: () => ({ plugins: [], loading: false, error: "", refresh: vi.fn() }) }));
 
 vi.mock("./SidebarRight", () => ({
-  SidebarRight: ({ visible }: { visible?: boolean }) => <button type="button" data-testid="right-sidebar" data-visible={String(visible)} data-initial-tab={useAppStore.getState().rightStackTab}>Right sidebar</button>,
+  SidebarRight: ({ visible }: { visible?: boolean }) => {
+    const composer = useContext(FloatingComposerContext);
+    return <button type="button" data-testid="right-sidebar" data-visible={String(visible)}
+      data-composer-visible={composer?.visible} onClick={composer?.toggle} data-initial-tab={useAppStore.getState().rightStackTab}>Right sidebar</button>;
+  },
 }));
 
 vi.mock("./MainSlots", () => ({
@@ -365,6 +370,44 @@ describe("WorkbenchShell narrow navigation", () => {
     expect(useAppStore.getState().rightPanelExpanded).toBe(false);
     expect(container.querySelector<HTMLElement>(".workbench-primary")!.style.display).toBe("flex");
     expect(screen.getByText("Chat")).toBe(workspace);
+  });
+
+  it("keeps the floating draft preference local to its owner and reveals blocking prompts immediately", () => {
+    useMiniCodeShell(true);
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+    useAppStore.setState({ rightStackTab: "browser", draft: "unsent" });
+    const { container } = render(<WorkbenchShell />);
+    const primary = container.querySelector<HTMLElement>(".workbench-primary")!;
+    const trigger = screen.getByTestId("right-sidebar");
+    expect(trigger.dataset.composerVisible).toBeUndefined();
+    act(() => useAppStore.getState().setRightPanelExpanded(true));
+    expect(trigger.dataset.composerVisible).toBe("true");
+    fireEvent.click(trigger);
+    expect(primary.dataset.floatingComposerHidden).toBe("true");
+
+    const request = { requestId: "prompt", toolName: "read", args: {}, conversationId: "conversation-1" };
+    act(() => useAppStore.setState({ pendingApproval: { ...request, conversationId: "other" } }));
+    expect(primary.dataset.floatingComposerHidden).toBe("true");
+    act(() => useAppStore.setState({ pendingApproval: request }));
+    expect(primary.dataset.floatingComposerHidden).toBeUndefined();
+    expect(trigger.dataset.composerVisible).toBeUndefined();
+    act(() => useAppStore.setState({ pendingApproval: null }));
+    expect(primary.dataset.floatingComposerHidden).toBe("true");
+    act(() => useAppStore.setState({ pendingConversationSwitchId: "other" }));
+    expect(trigger.dataset.composerVisible).toBeUndefined();
+    act(() => useAppStore.setState({ conversationId: "other", pendingConversationSwitchId: null }));
+    expect(trigger.dataset.composerVisible).toBe("true");
+    act(() => useAppStore.setState({ conversationId: "conversation-1" }));
+    expect(trigger.dataset.composerVisible).toBe("false");
+
+    act(() => useAppStore.setState({ rightStackTab: "preview" }));
+    expect(trigger.dataset.composerVisible).toBeUndefined();
+    expect(primary.dataset.floatingComposerHidden).toBeUndefined();
+    act(() => useAppStore.setState({ rightStackTab: "browser" }));
+    expect(trigger.dataset.composerVisible).toBe("false");
+    act(() => window.dispatchEvent(new Event("composer:focus")));
+    expect(primary.dataset.floatingComposerHidden).toBeUndefined();
+    expect(useAppStore.getState()).toMatchObject({ draft: "unsent", rightPanelExpanded: false });
   });
 
   it("expands a narrow drawer into the workspace without retaining a modal focus trap", () => {

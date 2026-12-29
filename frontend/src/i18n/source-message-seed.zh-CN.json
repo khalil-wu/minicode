@@ -1450,6 +1450,8 @@
   "thread.browser.notSecureSiteInformation": "不安全，查看网站信息",
   "thread.browser.openExternalFailed": "无法在外部浏览器中打开",
   "thread.browser.openExternalBrowser": "在外部浏览器中打开",
+  "thread.browser.options.hideFloatingComposer": "隐藏输入框",
+  "thread.browser.options.showFloatingComposer": "显示输入框",
   "thread.browser.viewSiteInformation": "查看网站信息",
   "thread.browser.options": "浏览器选项",
   "thread.browser.options.deviceToolbar": "设备工具栏",
