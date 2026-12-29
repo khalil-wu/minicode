@@ -167,6 +167,17 @@ class SkillLoader:
         self._extra_roots: tuple[Path, ...] = ()
         self._discovery_errors: list[dict[str, str]] = []
 
+    def for_workspace_refresh(self) -> SkillLoader:
+        """Keep the caller's restrictions, without retaining the old inventory."""
+        loader = SkillLoader()
+        loader._project_root = self._project_root
+        loader._extra_roots = self._extra_roots
+        loader._role_disabled_paths = self._role_disabled_paths.copy()
+        loader._role_disabled_names = self._role_disabled_names.copy()
+        loader._role_bundled_enabled = self._role_bundled_enabled
+        loader._role_plugins_enabled = self._role_plugins_enabled
+        return loader
+
     def set_extra_roots(self, roots: tuple[Path, ...]) -> None:
         self._extra_roots = roots
         self._discovered = False
