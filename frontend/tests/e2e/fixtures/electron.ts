@@ -73,7 +73,7 @@ export async function pickComposerFiles(app: ElectronApplication, page: Page, se
  * rendered lines from that window, including while the host switches modes. */
 export async function sourceEditor(app: ElectronApplication, page: Page, file: string) {
   const owner = await app.browserWindow(page);
-  const view = await owner.evaluateHandle(window => window.contentView.children.find(child =>
+  const view = await owner.evaluateHandle(window => window.contentView.children.find((child: Electron.View) =>
     "webContents" in child && /^http:\/\/127\.0\.0\.1:\d+\//.test((child as Electron.WebContentsView).webContents.getURL()),
   ) as Electron.WebContentsView | undefined);
   await owner.dispose();
