@@ -23,7 +23,7 @@ const evidenceRoot = path.resolve(process.env.MINICODE_CONTROLLED_E2E_EVIDENCE_R
 const fixtureModel = "minicode-controlled-loopback";
 
 class ControlledProvider {
-  constructor(readonly version: "v1" | "v2" | "v2-error" | "queue-regen" | "root-provider-error" | "root-provider-retry" | "question-input" | "approval-timeout" = "v1") {}
+  constructor(readonly version: "v1" | "v2" | "v2-mail" | "v2-error" | "queue-regen" | "root-provider-error" | "root-provider-retry" | "question-input" | "approval-timeout" = "v1") {}
   readonly requests: Fact[] = [];
   readonly failures: Fact[] = [];
   readonly counts = new Map<string, number>();
@@ -44,6 +44,7 @@ class ControlledProvider {
         : this.version === "root-provider-retry" ? /CONTROLLED_ROOT_PROVIDER_RETRY:/.test(text)
         : this.version === "root-provider-error" ? /CONTROLLED_ROOT_PROVIDER_ERROR:/.test(text)
         : this.version === "queue-regen" ? /CONTROLLED_QUEUE_(FIRST|BLOCK):/.test(text)
+        : this.version === "v2-mail" ? /CONTROLLED_MAIL_(CHILD|PARENT)_[AB]:/.test(text)
         : this.version === "v2-error" ? /CONTROLLED_WAIT_ERROR_PARENT:/.test(text)
         : this.version === "v2" ? /CONTROLLED_WAIT_(CHILD|PARENT):/.test(text)
         : /CONTROLLED_(FOLLOWUP_A|WORKER_A|WORKER_B|PROVIDER_FAILURE|PREFLIGHT_REJECT|FAILURE_PARENT|MAIN|SHOULD_NOT_RUN)/.test(text)) || "";
@@ -54,6 +55,8 @@ class ControlledProvider {
       : userText.includes("CONTROLLED_ROOT_PROVIDER_ERROR") ? "root-provider-error"
       : userText.includes("CONTROLLED_QUEUE_FIRST") ? "queue-first"
       : userText.includes("CONTROLLED_QUEUE_BLOCK") ? "queue-block"
+      : userText.includes("CONTROLLED_MAIL_CHILD_") ? `mail-child-${userText.includes("CONTROLLED_MAIL_CHILD_A") ? "A" : "B"}`
+      : userText.includes("CONTROLLED_MAIL_PARENT_") ? `mail-parent-${userText.includes("CONTROLLED_MAIL_PARENT_A") ? "A" : "B"}`
       : userText.includes("CONTROLLED_WAIT_ERROR_PARENT") ? "wait-error-parent"
       : userText.includes("CONTROLLED_WAIT_CHILD") ? "wait-child"
       : userText.includes("CONTROLLED_WAIT_PARENT") ? "wait-parent"
@@ -128,6 +131,30 @@ class ControlledProvider {
         : "CONTROLLED_QUEUE_REGENERATED";
     } else if (this.version === "queue-regen" && route === "queue-block") {
       content = "CONTROLLED_QUEUE_BLOCK_FINAL";
+    } else if (this.version === "v2-mail" && route.startsWith("mail-")) {
+      const round = route.endsWith("-A") ? "A" : "B";
+      const value = round === "A" ? "CONTROLLED_FACT_A=alpha" : "CONTROLLED_FACT_B=beta";
+      const file = round === "A" ? "fact-a.txt" : "fact-b.txt";
+      const report = `CONTROLLED_REPORT_${round}: ${value}`;
+      const done = `CONTROLLED_MAIL_DONE_${round}`;
+      if (route.startsWith("mail-child")) {
+        if (index === 0) call("exec_command", { cmd: hostShellCommand(`Get-Content -LiteralPath ${file}`, `cat ${file}`), login: false });
+        else if (index === 1) {
+          if (!body.messages.some(message => message.role === "tool" && String(message.content).includes(value))) {
+            contractFailure = "Child did not read its actual file";
+          }
+          call("send_message", { target: "/root", message: report });
+        } else content = done;
+      } else if (index === 0) {
+        const message = `CONTROLLED_MAIL_CHILD_${round}: Read ${file} and report its content to your parent.`;
+        if (round === "A") call("spawn_agent", { task_name: "mail_audit", fork_turns: "none", message });
+        else call("followup_task", { target: "/root/mail_audit", message });
+      } else {
+        const history = JSON.stringify(body.messages);
+        if (history.includes(report) && history.includes(done)) content = `CONTROLLED_PARENT_RECEIVED_${round}: ${value}`;
+        else if (index <= 4) call("wait_agent", { timeout_ms: 10_000 });
+        else contractFailure = "Parent did not receive both the child message and completion";
+      }
     } else if (this.version === "v2-error" && route === "wait-error-parent") {
       if (index === 0) call("wait_agent", { timeout_ms: 30001 });
       else {
@@ -703,6 +730,110 @@ test("CONTROLLED V2: real waiting survives renderer reload and desktop restart w
     expect(provider.failures).toEqual([]);
     await capture(app, page, "10-v2-restored-no-wait-rows");
     verdicts.push({ scenario: "desktop/backend cold restart preserves all wait receipts without re-sampling or rows", passed: true });
+  } finally {
+    provider.releaseChildren();
+    if (app) await app.close();
+    await provider.close();
+    await writeFile(path.join(evidence, "controlled-evidence.json"), JSON.stringify({
+      environment: "CONTROLLED V2: loopback Provider, real production desktop/backend/harness, no seeded message/agent state",
+      testRoot, verdicts, providerRequests: provider.requests, fixtureFailures: provider.failures,
+      incomingEvents: incoming, outgoingCommands: outgoing,
+    }, null, 2));
+  }
+});
+
+test("CONTROLLED V2: child reports reach the parent before and after follow-up and survive restart", async () => {
+  test.setTimeout(180_000);
+  const testRoot = await mkdtemp(path.join(tmpdir(), "minicode-controlled-mail-"));
+  const profile = path.join(testRoot, "profile"), data = path.join(profile, "data");
+  const fixtureRoot = await workspaceFixtureRoot("minicode-controlled-mail-");
+  const workspace = path.join(fixtureRoot, "workspace");
+  const evidence = path.join(evidenceRoot, "v2-mail");
+  await mkdir(data, { recursive: true });
+  await mkdir(path.join(profile, "config"), { recursive: true });
+  await mkdir(workspace, { recursive: true });
+  await mkdir(evidence, { recursive: true });
+  await writeFile(path.join(workspace, "fact-a.txt"), "CONTROLLED_FACT_A=alpha\n");
+  await writeFile(path.join(data, "active_workspace.json"), JSON.stringify({ root: workspace }));
+  await writeFile(path.join(data, "trusted_workspaces.json"), JSON.stringify({ version: 1, roots: [workspace] }));
+  await writeFile(path.join(profile, "desktop-preferences.json"), JSON.stringify({ localeOverride: "zh-CN", confirmBeforeClose: "never",
+    turnCompletionNotifications: "never", permissionNotifications: false, questionNotifications: false }));
+  await writeFile(path.join(workspace, "fact-b.txt"), "CONTROLLED_FACT_B=beta\n");
+  const provider = new ControlledProvider("v2-mail"), incoming: Fact[] = [], outgoing: Fact[] = [], verdicts: Fact[] = [];
+  const providerUrl = await provider.start();
+  let app: ElectronApplication | undefined;
+  const sends = (messages: Fact[]) => messages.flatMap(message => message.blocks ?? [])
+    .filter(block => block.type === "tool_call" && block.record.name === "send_message")
+    .map(({ record }) => ({ id: record.id, target: record.args.target, message: record.args.message,
+      status: record.status, recipientId: record.recipientId }));
+  const checkTranscript = async (page: Page) => {
+    const processRegions = page.locator(".subagents-detail").getByRole("region", { name: "Agent 处理进度", exact: true });
+    await expect(processRegions).toHaveCount(2);
+    for (let turn = 0; turn < 2; turn += 1) {
+      const disclosure = processRegions.nth(turn).locator("button[aria-expanded]").first();
+      if (await disclosure.getAttribute("aria-expanded") === "false") await disclosure.click();
+      await expect(disclosure).toHaveAttribute("aria-expanded", "true");
+    }
+    await expect(page.locator(".subagents-detail").getByText("已向父代理发送消息", { exact: true })).toHaveCount(2);
+    for (const round of ["A", "B"]) await expect(page.locator(".subagents-detail")).toContainText(`CONTROLLED_MAIL_DONE_${round}`);
+  };
+  try {
+    await writeFile(path.join(profile, "settings.json"), JSON.stringify({ agent: { code_mode_only: false, max_iterations: 12 },
+      features: { memories: false, multi_agent_v2: { enabled: true, min_wait_timeout_ms: 0,
+        default_wait_timeout_ms: 100, max_wait_timeout_ms: 30000 } },
+      llm: { provider: "custom", custom: { base_url: providerUrl, api_key: "controlled-loopback-key", model: fixtureModel,
+        wire_api: "chat", available_models: [fixtureModel], model_metadata: { [fixtureModel]: { multi_agent_version: "v2" } } } } }));
+    app = await launch(profile, providerUrl, true);
+    let page = await app.firstWindow();
+    await isolateQaWindow(app);
+    expect(page.url()).toBe(pathToFileURL(frontendFile(process.env.MINICODE_CONTROLLED_FRONTEND_FILE)).href);
+    expect(await app.evaluate(({ app }) => app.getPath("userData"))).toBe(profile);
+    await expect.poll(() => page.evaluate(() => Boolean((window as any).__zustandStore?.getState().isConnected)), { timeout: 60_000 }).toBe(true);
+    await attachWireEvidence(page, incoming, outgoing);
+    await page.evaluate(async root => {
+      const store = (window as any).__zustandStore;
+      store.getState().setWorkingDirectory(root);
+      await store.getState().createConversation({ bindWorkspace: true, workspaceRoot: root, appMode: "cowork" });
+      store.getState().setPermissionMode("bypass");
+    }, workspace);
+    const conversation = await page.evaluate(() => (window as any).__zustandStore.getState().conversationId);
+    const reports = ["CONTROLLED_FACT_A=alpha", "CONTROLLED_FACT_B=beta"];
+    await sendPrompt(page, "CONTROLLED_MAIL_PARENT_A: Ask a child to read fact-a.txt and report back.", `CONTROLLED_PARENT_RECEIVED_A: ${reports[0]}`);
+    await expect.poll(async () => (await readAgents(page))[0]?.status).toBe("done");
+    const [child] = await readAgents(page);
+    await sendPrompt(page, "CONTROLLED_MAIL_PARENT_B: Ask the same child to read fact-b.txt and report back.", `CONTROLLED_PARENT_RECEIVED_B: ${reports[1]}`);
+    await expect.poll(async () => (await readAgents(page))[0]?.status).toBe("done");
+    expect(await readAgents(page)).toEqual([expect.objectContaining({ id: child.id, agentPath: child.agentPath })]);
+    const finished = incoming.filter(event => event.type === "subagent.done" && event.subagent_id === child.id);
+    expect(finished).toHaveLength(2);
+    const sent = sends(finished[1].transcript_snapshot.messages);
+    expect(sent).toEqual(reports.map((value, index) => ({ id: expect.any(String), target: "/root", status: "success",
+      recipientId: "parent", message: `CONTROLLED_REPORT_${index ? "B" : "A"}: ${value}` })));
+    expect(sent[0].id).not.toBe(sent[1].id);
+    await openAgentRecord(page, "Mail audit");
+    await checkTranscript(page);
+    await capture(app, page, "13-v2-child-mail-live");
+    const calls = provider.requests.length;
+    verdicts.push({ scenario: "two distinct file results delivered from the same child to the actual root provider", passed: true });
+    await app.close();
+    app = undefined;
+    app = await launch(profile, providerUrl, true);
+    page = await app.firstWindow();
+    await isolateQaWindow(app);
+    await expect.poll(() => page.evaluate(() => Boolean((window as any).__zustandStore?.getState().isConnected)), { timeout: 60_000 }).toBe(true);
+    await expect.poll(() => page.evaluate(() => (window as any).__zustandStore.getState().conversationId)).toBe(conversation);
+    await attachWireEvidence(page, incoming, outgoing);
+    const restoredTranscriptStart = incoming.length;
+    await openAgentRecord(page, "Mail audit");
+    await checkTranscript(page);
+    const transcript = incoming.slice(restoredTranscriptStart).findLast(event => event.type === "command.result"
+      && event.command === "subagent.transcript" && event.data.subagent_id === child.id)!;
+    expect(transcript.level).toBe("info");
+    expect(sends(transcript.data.messages)).toEqual(sent);
+    expect(provider.requests).toHaveLength(calls);
+    expect(provider.failures).toEqual([]);
+    await capture(app, page, "14-v2-child-mail-restored");
+    verdicts.push({ scenario: "restart preserves both child message receipts and original ids without re-sampling", passed: true });
   } finally {
     provider.releaseChildren();
     if (app) await app.close();
