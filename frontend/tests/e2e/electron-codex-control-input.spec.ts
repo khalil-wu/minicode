@@ -333,12 +333,14 @@ require(${JSON.stringify(path.join(root, "desktop/main.js"))});
     await capture(app, page, "04-canonical-cancelled-turn.png");
 
     await fresh(); await send("HARNESS_PLAN: Return the complete proposed plan.");
-    await expect(page.getByText("执行这个计划吗？", { exact: true })).toBeVisible();
+    await expect(page.getByText("实施此计划？", { exact: true })).toBeVisible();
     await expect(page.locator(".composer-input-region")).toBeHidden();
     await page.evaluate(() => (window as any).__zustandStore.getState().setDraft("UNSENT_PLAN_DRAFT"));
+    await expect(page.locator(".inline-request-other")).toHaveAttribute("placeholder", "不，告诉 Codex 该如何调整");
     await capture(app, page, "05-plan-bottom-request.png");
-    await page.getByRole("radio", { name: /是的，执行这个计划/ }).click();
+    await page.getByRole("radio", { name: "是，实施此计划", exact: true }).click();
     await expect(page.getByText("HARNESS_PLAN_IMPLEMENTED", { exact: true })).toBeVisible();
+    await expect(page.locator(".message-list-content").getByText("是的，执行此计划", { exact: true }).first()).toBeVisible();
     const implementation = provider.requests.find(request => request.route === "implement")!;
     const implementationUser = implementation.messages.filter((item: Fact) => item.role === "user").map(text).at(-1);
     const implementationContent = "PLEASE IMPLEMENT THIS PLAN:\nHARNESS_PLAN_BODY\n- Read a real file.\n- Retain actual results.";

@@ -9,6 +9,7 @@ export interface RequestInputPanelQuestion {
   id: string;
   question: string;
   isOther?: boolean;
+  otherPlaceholder?: string;
   isSecret?: boolean;
   options: Array<{ id: string; label: string; description?: string }>;
 }
@@ -174,7 +175,7 @@ export function RequestInputPanel({ questions, initialDraft, responding, error, 
         {(question.isOther || !question.options.length) && <textarea ref={input} rows={1} disabled={busy}
           aria-label={t("回答当前问题")} value={answer.freeformText} autoComplete="off"
           data-secret={question.isSecret || undefined} className="inline-request-other"
-          placeholder={question.options.length ? t("不，请告诉 MiniCode 应该如何调整") : t("在这里输入")}
+          placeholder={question.otherPlaceholder ?? (question.options.length ? t("不，请告诉 MiniCode 应该如何调整") : t("在这里输入"))}
           onFocus={() => { if (answer.selectedOptionId !== null) setAnswer({ ...answer, selectedOptionId: null }); }}
           onChange={event => setAnswer({ selectedOptionId: null, freeformText: event.target.value })}
           onKeyDown={event => {

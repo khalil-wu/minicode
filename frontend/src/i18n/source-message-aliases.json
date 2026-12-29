@@ -913,6 +913,7 @@
   "将 {name} 设为主文件夹": "projectSetup.createLocalProject.makeSourcePrimaryLabel",
   "未提供回答": "localConversation.userInputRequest.noAnswer",
   "执行这个计划吗？": "implementPlanRequest.prompt",
+  "是的，执行这个计划": "codex.userMessage.implementPlan",
   "需要操作": "rosalind.applicationStatus.actionRequired",
   "由 {serverName} 请求": "composer.urlAction.requestedBy",
   "上一题": "requestInputPanel.previousQuestion",
