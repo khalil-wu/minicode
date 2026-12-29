@@ -4,6 +4,7 @@ import { DetachedBrowserTitlebar } from "../shell/DetachedBrowserTitlebar";
 export type { BrowserTabSummary } from "./BrowserTab";
 import { translateApp, useI18n } from "../i18n";
 import { BrowserNavigationButton } from "./BrowserNavigationButton";
+import { BrowserAnnotationButton } from "./BrowserAnnotationButton";
 import { BrowserBookmarkButton, type BrowserBookmarkHandle } from "./BrowserBookmarkButton";
 import { BrowserBookmarkCommands, type BookmarkCommands } from "./BrowserBookmarkCommands";
 import type { BrowserBookmarkMenuActions } from "./BrowserBookmarkMenu";
@@ -608,6 +609,8 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     })));
   }, [browserHydrated, onTabsChanged, tabs, activeId, isTabAudioMuted]);
   const [annotationDrafts, setAnnotationDrafts] = useState<Record<string, AnnotationDraft>>({});
+  const [annotationPickerPage, setAnnotationPickerPage] = useState<string | null>(null);
+  const [annotationsEnabled, setAnnotationsEnabled] = useState(true);
   const [feedbackSubmittingPage, setFeedbackSubmittingPage] = useState<string | null>(null);
   const [feedbackStatus, setFeedbackStatus] = useState<Record<string, string>>({});
   const [savedAnnotationPreviews, setSavedAnnotationPreviews] = useState<Record<string, { artifactId: string; name: string; mediaType?: string; conversationId: string }>>({});
@@ -743,12 +746,14 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       }
       if (!cancelled) setBlockedAudioOrigins(blocked);
     };
+    let updatedSettings = false;
     const pendingSettings = embeddedBrowserGetSettings("");
     if (pendingSettings) {
       void Promise.resolve(pendingSettings)
         .then(settings => {
           if (cancelled) return;
-          if (settings) {
+          if (settings && !updatedSettings) {
+            setAnnotationsEnabled(settings.browserEnabled !== false);
             alwaysShowDeviceToolbar.current = Boolean(settings.deviceToolbarAlwaysOnNewTabs);
             applyBlockedFromPolicy((settings as { sitePolicy?: { origins?: Record<string, Record<string, string>> } }).sitePolicy);
           }
@@ -764,6 +769,8 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       setDevicePreferenceLoaded(true);
     }
     const stop = onEmbeddedBrowserSettingsChanged(settings => {
+      updatedSettings = true;
+      setAnnotationsEnabled(settings.browserEnabled !== false);
       alwaysShowDeviceToolbar.current = settings.deviceToolbarAlwaysOnNewTabs;
       applyBlockedFromPolicy((settings as { sitePolicy?: { origins?: Record<string, Record<string, string>> } }).sitePolicy);
     });
@@ -776,15 +783,30 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   const annotationDraft = annotationDrafts[pageKey] ?? EMPTY_ANNOTATION_DRAFT;
   const { open: annotationOpen, note: annotationNote, selector: annotationSelector, pickedElement } = annotationDraft;
   const reloadLabel = formatMessage({ id: activeTab.loading ? "thread.browser.stop" : "thread.browser.reload" });
-  useEffect(() => {
-    if (!browserVisible || !activeTab.url) return;
-    const onToggleAnnotation = () => {
-      // The shortcut may run after initial hydration or a tab switch.
+  const pickedElements = annotationDraft.elements ?? (pickedElement ? [pickedElement] : []);
+  const savedAnnotationPreview = savedAnnotationPreviews[pageKey] ?? null;
+  const selectingAnnotation = annotationPickerPage === pageKey;
+  const annotationActive = selectingAnnotation || annotationOpen;
+  const canResumeAnnotation = Boolean(annotationNote || annotationSelector || pickedElements.length || savedAnnotationPreview);
+  const onToggleAnnotation = useCallback(() => {
+    if (!browserVisible || !activeTab.url.trim() || !annotationsEnabled) return;
+    setDesignModePage(null);
+    setCommentBubblePage(null);
+    setSettingsPage(null);
+    setInspectorPage(null);
+    if (selectingAnnotation) {
+      setAnnotationPickerPage(null);
+    } else if (annotationOpen || canResumeAnnotation) {
       setAnnotationDrafts(drafts => {
         const draft = drafts[pageKey] ?? EMPTY_ANNOTATION_DRAFT;
         return { ...drafts, [pageKey]: { ...draft, open: !draft.open } };
       });
-    };
+    } else {
+      setAnnotationPickerPage(pageKey);
+    }
+  }, [browserVisible, activeTab.url, annotationsEnabled, selectingAnnotation, annotationOpen, canResumeAnnotation, pageKey]);
+  useEffect(() => {
+    if (!browserVisible || !activeTab.url) return;
     const onBookmarkPage = () => {
       bookmarkButton.current?.open();
     };
@@ -794,9 +816,46 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       window.removeEventListener("browser:toggle-annotation-mode", onToggleAnnotation);
       window.removeEventListener("browser:bookmark-page", onBookmarkPage);
     };
-  }, [browserVisible, pageKey, activeTab.url]);
-  const pickedElements = annotationDraft.elements ?? (pickedElement ? [pickedElement] : []);
-  const savedAnnotationPreview = savedAnnotationPreviews[pageKey] ?? null;
+  }, [browserVisible, activeTab.url, onToggleAnnotation]);
+
+  // One pointer gesture in the guest decides element vs. area. The owner and
+  // request survive tooltip occlusion but never navigation or a tab transfer.
+  useLayoutEffect(() => {
+    if (!selectingAnnotation) return;
+    if (!browserVisible || !annotationsEnabled) {
+      setAnnotationPickerPage(null);
+      return;
+    }
+    const target = activeTab.id;
+    const request = { requestId: crypto.randomUUID(), expectedUrl: activeTab.url };
+    let current = true;
+    let pending = false;
+    const frame = requestAnimationFrame(async () => {
+      try {
+        pending = true;
+        const result = await embeddedBrowserInspect(conversationId, target, "annotation", request);
+        if (!current) return;
+        if (!result?.ok) throw new Error();
+        const picked = result.value as PickedElement | null;
+        if (picked === null) return;
+        if (!picked?.rect || !picked.viewport) throw new Error();
+        setAnnotationDrafts(drafts => ({
+          ...drafts,
+          [pageKey]: { ...EMPTY_ANNOTATION_DRAFT, open: true, elements: [picked], pickedElement: picked, selector: picked.selector },
+        }));
+      } catch {
+        if (current) pushToast(translateApp("页面目标选取失败。"), "error");
+      } finally {
+        pending = false;
+        if (current) setAnnotationPickerPage(null);
+      }
+    });
+    return () => {
+      current = false;
+      cancelAnimationFrame(frame);
+      if (pending) void embeddedBrowserInspect(conversationId, target, "cancel-annotation", request)?.catch(() => {});
+    };
+  }, [selectingAnnotation, browserVisible, annotationsEnabled, conversationId, activeTab.id, activeTab.url, pageKey]);
   const suggestedSites = useMemo(
     () => summarizeSuggestedSites(historyVisits, dismissedSites),
     [historyVisits, dismissedSites],
@@ -962,6 +1021,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     pageGenerationRef.current += 1;
     inspectorRequestRef.current += 1;
     setPickerMode(null);
+    setAnnotationPickerPage(null);
     closeMoreMenu();
     setInspectorPage(null);
     setDesignModePage(null);
@@ -2146,7 +2206,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       || state.pendingConversationSwitchId || tab.isSuspended || !/^https?:\/\//i.test(tab.url)
       || !createdIdsRef.current.has(tab.id) || movingTabs.current.has(JSON.stringify([owner, tab.id]))) return false;
     const page = JSON.stringify([owner, tab.id, tab.url]);
-    return !annotationDrafts[page]?.open && designModePage !== page;
+    return !annotationDrafts[page]?.open && annotationPickerPage !== page && designModePage !== page && commentBubblePage !== page;
   };
   const detachTab = async (id: string): Promise<boolean> => {
     const tab = tabsRef.current.find(candidate => candidate.id === id);
@@ -2728,6 +2788,13 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
               </button>
             </Tip>
           </div>
+          {activeTab.url.trim() && <BrowserAnnotationButton
+            pageUrl={activeTab.committedUrl || activeTab.url}
+            active={annotationActive}
+            disabled={!annotationsEnabled}
+            binding={shortcutBindings.browserToggleAnnotationMode[0]}
+            onToggle={onToggleAnnotation}
+          />}
         </div>
         <div className="mc-browser-address-container">
           <form
@@ -2944,21 +3011,6 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
             setSettingsPage(null);
             setInspectorPage(inspectorOpen ? null : pageKey);
           }}
-          annotationOpen={annotationOpen}
-          onToggleAnnotation={() => updateAnnotationDraft({ open: !annotationOpen })}
-          commentBubbleOpen={commentBubbleOpen}
-          onToggleCommentBubble={desktop()?.embeddedBrowser?.commentOverlay ? () => setCommentBubblePage(commentBubbleOpen ? null : pageKey) : undefined}
-          designModeOpen={designModeOpen}
-          onToggleDesignMode={() => {
-            if (designModeOpen) {
-              setDesignModePage(null);
-              return;
-            }
-            setDesignModePage(pageKey);
-            if (!pickedElements[0]?.selector && !annotationSelector.trim()) {
-              void pickPageTarget("element", { openAnnotation: false });
-            }
-          }}
           bookmarksBarMode={bookmarksBarMode}
           bookmarkActions={hasLibrary ? {
             library: bookmarkLibrary, loading: bookmarkStatus === "loading",
@@ -3044,7 +3096,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       )}
 
       {viewport && activeTab.url && <BrowserDeviceToolbar key={`device:${pageKey}`} zoom={zoom} viewportScale={viewportScale} tabId={activeTab.id} viewport={viewport} onChange={setViewport} dimensionsRevision={deviceDimensionsRevision} />}
-      {annotationOpen && activeTab.url && (
+      {annotationOpen && activeTab.url && annotationsEnabled && (
         <div className="mc-browser-annotation" role="region" aria-label={t("页面批注")}>
           <div className="mc-browser-annotation-heading">
             <MessageSquarePlus size={15} />
@@ -3061,6 +3113,27 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
               {pickerMode === "region" ? <LoaderCircle className="mc-browser-spin" size={14} /> : <Scan size={14} />}
               {pickerMode === "region" ? t("在页面中拖拽区域…") : t("框选区域")}
             </button>
+            {desktop()?.embeddedBrowser?.commentOverlay && (
+              <button type="button" className="mc-browser-picker-button" aria-pressed={commentBubbleOpen}
+                onClick={() => {
+                  setDesignModePage(null);
+                  setCommentBubblePage(commentBubbleOpen ? null : pageKey);
+                }}>
+                {formatMessage({ id: "browserSidebarCommentOverlay.comment" })}
+              </button>
+            )}
+            {desktop()?.embeddedBrowser?.designOverlay && (
+              <button type="button" className="mc-browser-picker-button" aria-pressed={designModeOpen}
+                onClick={() => {
+                  setCommentBubblePage(null);
+                  setDesignModePage(designModeOpen ? null : pageKey);
+                  if (!designModeOpen && !pickedElements[0]?.selector && !annotationSelector.trim()) {
+                    void pickPageTarget("element", { openAnnotation: false });
+                  }
+                }}>
+                {formatMessage({ id: "browserSidebarCommentOverlay.tweak" })}
+              </button>
+            )}
           </div>
           {pickedElements.map((element, index) => <div key={index} className="mc-browser-selected-target" title={element.selector || t("页面区域")}>
             <Crosshair size={14} /><strong>{element.text || element.selector || t("选中的区域")}</strong>
@@ -3085,7 +3158,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
             {savedAnnotationPreview && (
               <button type="button" onClick={() => openAttachmentPreview(savedAnnotationPreview)}>{locale === "en-US" ? "Preview screenshot" : "预览截图"}</button>
             )}
-            <button type="button" onClick={() => updateAnnotationDraft({ open: false })}>{t("收起")}</button>
+            <button type="button" onClick={onToggleAnnotation}>{t("收起")}</button>
             <button type="button" disabled={!serverConversationId || !isConnected || !annotationNote.trim() || feedbackSubmittingPage === pageKey} onClick={() => void saveAnnotation()}>{t("加入对话")}</button>
             {isStreaming && <SelectMenu ariaLabel={t("页面反馈发送方式")} value={feedbackBusyBehavior} onValueChange={(value) => setFeedbackBusyBehavior(value as "queue" | "steer")}><option value="queue">{t("排队发送")}</option><option value="steer">{t("立即引导")}</option></SelectMenu>}
             <button type="button" className="mc-browser-feedback-send" aria-label={feedbackSubmittingPage === pageKey ? t("正在提交页面反馈") : t("发送页面反馈")} title={isStreaming ? feedbackBusyBehavior === "queue" ? t("排队发送反馈") : t("引导当前任务") : t("发送页面反馈")}
@@ -3097,7 +3170,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         </div>
       )}
 
-      {commentBubbleOpen && activeTab.url && (
+      {annotationOpen && commentBubbleOpen && activeTab.url && annotationsEnabled && (
         <BrowserCommentOverlay
           conversationId={conversationId}
           tabId={activeTab.id}
@@ -3110,7 +3183,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         />
       )}
 
-      {designModeOpen && activeTab.url && (
+      {annotationOpen && designModeOpen && activeTab.url && annotationsEnabled && (
         <BrowserDesignPanel
           conversationId={conversationId}
           tabId={activeTab.id}

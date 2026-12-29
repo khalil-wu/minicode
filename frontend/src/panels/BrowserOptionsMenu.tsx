@@ -108,12 +108,6 @@ export function BrowserOptionsMenu({
   onInspectorToggle,
   bookmarksMenuItem,
   bookmarkActions,
-  annotationOpen = false,
-  onToggleAnnotation,
-  commentBubbleOpen = false,
-  onToggleCommentBubble,
-  designModeOpen = false,
-  onToggleDesignMode,
   bookmarksBarMode: bookmarksBarModeProp,
   onBookmarksBarModeChange,
 }: {
@@ -132,12 +126,6 @@ export function BrowserOptionsMenu({
   onInspectorToggle?: () => void;
   bookmarksMenuItem?: ContextMenuItem;
   bookmarkActions?: BrowserBookmarkMenuActions;
-  annotationOpen?: boolean;
-  onToggleAnnotation?: () => void;
-  commentBubbleOpen?: boolean;
-  onToggleCommentBubble?: () => void;
-  designModeOpen?: boolean;
-  onToggleDesignMode?: () => void;
   bookmarksBarMode?: BookmarksBarVisibility;
   onBookmarksBarModeChange?: (mode: BookmarksBarVisibility) => void;
 }) {
@@ -219,15 +207,6 @@ export function BrowserOptionsMenu({
     { label: t("截取屏幕截图"), disabled: !url, onClick: () => command("copy-screenshot") },
   ];
 
-  if (onToggleAnnotation) controls.push({
-    label: isEn ? "Comment on page" : "批注", checked: annotationOpen, checkType: "checkbox", disabled: !url, onClick: onToggleAnnotation,
-  });
-  if (onToggleCommentBubble) controls.push({
-    label: isEn ? "Comment bubbles" : "页内评论气泡", checked: commentBubbleOpen, checkType: "checkbox", disabled: !url, onClick: onToggleCommentBubble,
-  });
-  if (onToggleDesignMode) controls.push({
-    label: t("样式调优"), checked: designModeOpen, checkType: "checkbox", disabled: !url, onClick: onToggleDesignMode,
-  });
   // The guest context menu owns Inspect. Extra diagnostics are internal tools.
   if (allowDebugMenu()) {
     if (onInspectorToggle) controls.push({

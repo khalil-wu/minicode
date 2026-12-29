@@ -48,6 +48,16 @@ async function browserFixture(app: ElectronApplication, page: Page) {
       return;
     }
     response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+    if (route === "/annotation") {
+      response.end(`<!doctype html><title>Annotate fixture</title>
+        <button id="target" style="position:absolute;left:32px;top:60px;width:145px;height:45px">Point at this</button>
+        <output>0</output><script>
+          const count = document.querySelector("output");
+          document.querySelector("#target").addEventListener("click", () => count.value = String(Number(count.value) + 1));
+          window.__minicodeAnnotation = { cancel() { throw Error("Guest code must not control the isolated picker"); } };
+        </script>`);
+      return;
+    }
     response.end(`<!doctype html><title>${route === "/" ? "Permission fixture" : "Document " + route}</title>
 ${route === "/" ? "" : '<p>Test case, test case.</p><a href="/file">Download</a><a href="/ongoing">Save ongoing</a><input aria-label="Draft">'}`);
   });
@@ -740,6 +750,92 @@ test("the tab menu moves a live page to a new window and returns its unsaved for
   }
 });
 
+test("annotation toolbar selects real guest elements and regions, suspends, cancels and keeps its draft scoped", async ({ desktop: { app, page } }, info) => {
+  const fixture = await browserFixture(app, page);
+  try {
+    const guest = await fixture.start();
+    await fixture.navigate("/annotation");
+    const url = fixture.origin + "/annotation";
+    await expect(guest).toHaveURL(url);
+    const target = guest.locator("#target");
+    const picker = guest.locator("[data-minicode-picker=annotation]");
+    const trigger = button(page, "提出修改要求");
+    const editor = page.getByRole("region", { name: "页面批注" });
+    const begin = async () => {
+      await trigger.click();
+      await expect(trigger).toHaveAttribute("aria-pressed", "true");
+      await expect(picker).toBeVisible();
+      await expect(editor).toBeHidden();
+    };
+    await expect(target).toBeVisible();
+    await button(page, "浏览器选项").click();
+    const menu = page.getByRole("menu", { name: "浏览器选项" });
+    await expect(menu).toBeVisible();
+    await expect(menu.getByRole("menuitemcheckbox", { name: /^(批注|页内评论气泡|样式调优)$/ })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await begin();
+    await guest.keyboard.press("Escape");
+    await expect(picker).toHaveCount(0);
+    await expect(trigger).toHaveAttribute("aria-pressed", "false");
+    await expect(editor).toBeHidden();
+    await begin();
+    await trigger.click();
+    await expect(picker).toHaveCount(0);
+    await begin();
+    await guest.keyboard.down("Space");
+    await expect(picker).toBeHidden();
+    await target.click();
+    await expect(guest.locator("output")).toHaveText("1");
+    await guest.keyboard.up("Space");
+    await expect(picker).toBeVisible();
+    await guest.mouse.click(75, 80);
+    await expect(picker).toHaveCount(0);
+    await expect(editor).toContainText("Point at this");
+    await expect(editor).toContainText("145 × 45 px");
+    await expect(guest.locator("output")).toHaveText("1");
+    const note = editor.getByRole("textbox", { name: "批注内容" });
+    await note.fill("Keep this note on the original document");
+    await editor.getByRole("button", { name: "调整" }).click();
+    const design = page.getByRole("region", { name: "样式调优" });
+    await expect(design.getByRole("textbox", { name: "目标元素选择器" })).toHaveValue("#target");
+    await design.getByRole("button", { name: "关闭样式调优" }).click();
+    await editor.getByRole("button", { name: "评论" }).click();
+    const comments = page.getByRole("region", { name: "页内评论气泡" });
+    await expect(comments).toBeVisible();
+    await comments.getByRole("button", { name: "关闭评论气泡" }).click();
+    await expect(note).toHaveValue("Keep this note on the original document");
+    await editor.getByRole("button", { name: "收起" }).click();
+    await expect(editor).toBeHidden();
+    await trigger.click();
+    await expect(note).toHaveValue("Keep this note on the original document");
+    await screenshot(page, info, "annotation-element");
+    await trigger.click();
+    await fixture.navigate("/second");
+    await expect(guest).toHaveURL(fixture.origin + "/second");
+    await begin();
+    await guest.mouse.move(42, 52);
+    await guest.mouse.down();
+    await guest.mouse.move(163, 135, { steps: 5 });
+    await guest.mouse.up();
+    await expect(editor).toContainText("121 × 83 px");
+    await expect(note).toHaveValue("");
+    await screenshot(page, info, "annotation-region");
+    await trigger.click();
+    await fixture.navigate("/third");
+    await expect(guest).toHaveURL(fixture.origin + "/third");
+    await begin();
+    await page.keyboard.press("ControlOrMeta+t");
+    await expect(picker).toHaveCount(0);
+    await expect(trigger).toHaveCount(0);
+    await page.getByRole("tab", { name: /Document .third/ }).click();
+    await expect(trigger).toHaveAttribute("aria-pressed", "false");
+    await expect(editor).toBeHidden();
+    await writeFile(info.outputPath("actions.json"), JSON.stringify({ hits: fixture.hits, guestButtonClicks: 1, selection: [[145, 45], [121, 83]] }));
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("browser options preserve focus, menu geometry and the live guest across detaching and returning", async ({ desktop: { app, page } }, info) => {
   const fixture = await browserFixture(app, page);
   try {
@@ -824,8 +920,66 @@ test("browser options preserve focus, menu geometry and the live guest across de
       await owner.evaluate(() => (window as any).__zustandStore.getState().setThemeMode("system"));
       return samples;
     };
+    const observeAnnotation = async (owner: Page, layout: "embedded" | "detached") => {
+      const trigger = button(owner, "提出修改要求");
+      const picker = guest.locator("[data-minicode-picker=annotation]");
+      const samples: Record<string, unknown>[] = [];
+      for (const theme of ["light", "dark"]) {
+        await owner.evaluate(mode => (window as any).__zustandStore.getState().setThemeMode(mode), theme);
+        await expect(owner.locator("html")).toHaveAttribute("data-theme", theme);
+        const sample = async (state: string) => {
+          await settle(owner);
+          const metrics = await trigger.evaluate(node => {
+            const icon = node.querySelector("svg")!;
+            const { x, y, width, height } = node.getBoundingClientRect();
+            const lead = node.closest(".mc-browser-leading")!.getBoundingClientRect();
+            const bar = node.closest(".mc-browser-toolbar")!.getBoundingClientRect();
+            const label = node.querySelector("span")!;
+            const group = node.closest("[role=group]")!;
+            const style = getComputedStyle(node);
+            return { x, y, width, height, dpr: devicePixelRatio, bar: [bar.x, bar.y, bar.width, bar.height],
+              leading: lead.width, icon: icon.getAttribute("data-source-icon"), iconWidth: icon.getBoundingClientRect().width,
+              textVisible: !!label.offsetWidth, font: getComputedStyle(label).font,
+              shadow: getComputedStyle(group, "::before").boxShadow, color: style.color, background: style.backgroundColor };
+          });
+          samples.push({ theme, state, ...metrics });
+          expect(metrics.icon).toBe("cursor-frame-light-16");
+          expect(metrics.iconWidth).toBe(16);
+          expect(metrics.height).toBe(32);
+          expect(metrics.x - metrics.bar[0]).toBeCloseTo(111, 1);
+          expect(metrics.textVisible).toBe(metrics.bar[2] >= 784);
+          expect(metrics.width).toBe(metrics.textVisible ? 126 : 32);
+          expect(metrics.leading).toBe(103 + metrics.width);
+          await owner.screenshot({
+            path: info.outputPath(`annotation-${layout}-${theme}-${state}.png`),
+            clip: { x: Math.round(metrics.x) - 12, y: metrics.y - 6, width: 157, height: 42 }, animations: "disabled",
+          });
+          return metrics;
+        };
+        await owner.mouse.move(10, 15);
+        await owner.evaluate(() => (document.activeElement as HTMLElement)?.blur());
+        await expect(trigger).toHaveAttribute("aria-pressed", "false");
+        const idle = await sample("rest");
+        await trigger.hover();
+        await expect(owner.getByRole("tooltip")).toContainText("指向网页元素以提问或请求修改");
+        const hover = await sample("hover");
+        expect(hover.background).not.toBe(idle.background);
+        await trigger.click();
+        await expect(trigger).toHaveAttribute("aria-pressed", "true");
+        await expect(picker).toBeVisible();
+        await owner.mouse.move(10, 15);
+        const active = await sample("active");
+        expect(active.color).not.toBe(idle.color);
+        await guest.keyboard.press("Escape");
+        await expect(trigger).toHaveAttribute("aria-pressed", "false");
+        await expect(picker).toHaveCount(0);
+      }
+      await owner.evaluate(() => (window as any).__zustandStore.getState().setThemeMode("system"));
+      return samples;
+    };
     const observeMenu = async (owner: Page, name: string) => {
       const samples = await inspectTrigger(owner, name);
+      const annotation = await observeAnnotation(owner, name === "window" ? "detached" : "embedded");
       const trigger = button(owner, "浏览器选项");
       const menu = owner.getByRole("menu", { name: "浏览器选项", exact: true });
       await trigger.press("ArrowDown");
@@ -890,7 +1044,7 @@ test("browser options preserve focus, menu geometry and the live guest across de
       await expect(menu).toBeVisible();
       await trigger.click();
       await expect(menu).toBeHidden();
-      return { box, anchor, metrics, samples };
+      return { box, anchor, metrics, samples, annotation };
     };
     const sidebar = await observeMenu(page, "sidebar");
     const [detached, transfer] = await Promise.all([
