@@ -1246,6 +1246,93 @@ test("one original permission choice settles duplicate queued requests without a
   }
 });
 
+test("bounded site settings cleanup timestamps prompt choices independently of older categories across restart", async t => {
+  const dir = makeTestDirectory(path.join(os.tmpdir(), "mc-site-time-"));
+  const browserSettingsPath = path.join(dir, "settings.json");
+  const origin = "https://site.example";
+  const owner = { id: "doc", conversation_id: "owner", window_instance_id: "fixture-window" };
+  let now = Date.now() - 7_200_000;
+  const clock = { Date: class extends Date { static now() { return now; } } };
+  const h = browserHarness({ async showMessageBox() { return { response: 2 }; } }, clock);
+  h.manager.init({ browserSettingsPath });
+  t.after(() => h.manager.disposeAll());
+  h.manager.setSitePolicy({ origin, category: "camera", setting: "block" });
+  h.manager.setBrowserSettings({ origin, permission: "geolocation", allowed: true });
+  await h.manager.create({ ...owner, url: origin + "/" }, { manualNavigation: true });
+  h.manager.activate(owner.id, owner.conversation_id, owner.window_instance_id);
+  h.manager.setBounds({ ...owner, x: 0, y: 0, width: 400, height: 400 });
+  now += 7_200_000;
+  const contents = h.views[0].webContents;
+  assert.equal(await new Promise(resolve => h.session.permissionRequest(contents, "notifications", resolve, { requestingUrl: contents.url })), true);
+  const reopened = browserHarness({}, clock);
+  reopened.manager.init({ browserSettingsPath });
+  t.after(() => reopened.manager.disposeAll());
+  assert.deepEqual(structuredClone(reopened.manager.getSitePolicy().sites), [
+    { origin, settings: { camera: "block", geolocation: "allow", notifications: "allow" } },
+  ]);
+  await reopened.manager.clearBrowsingData({ dataTypes: ["siteSettings"], timeRange: "lastHour" });
+  assert.deepEqual(structuredClone(reopened.manager.getSitePolicy().sites), [
+    { origin, settings: { camera: "block", geolocation: "allow" } },
+  ]);
+  await reopened.manager.clearBrowsingData({ dataTypes: ["siteSettings"], timeRange: "lastDay" });
+  assert.deepEqual(structuredClone(reopened.manager.getSitePolicy().sites), []);
+});
+
+test("bounded site settings cleanup revokes only recent document grants even with no persisted site", async t => {
+  let now = Date.now() - 7_200_000;
+  const h = browserHarness({ async showMessageBox() { return { response: 1 }; } },
+    { Date: class extends Date { static now() { return now; } } });
+  t.after(() => h.manager.disposeAll());
+  const owner = { id: "doc", conversation_id: "owner", window_instance_id: "fixture-window" };
+  const origin = "https://site.example";
+  await h.manager.create({ ...owner, url: origin + "/" }, { manualNavigation: true });
+  h.manager.activate(owner.id, owner.conversation_id, owner.window_instance_id);
+  h.manager.setBounds({ ...owner, x: 0, y: 0, width: 400, height: 400 });
+  const contents = h.views[0].webContents;
+  const allowed = permission => h.session.permissionCheck(contents, permission, origin, {});
+  const ask = permission => new Promise(resolve => h.session.permissionRequest(contents, permission, resolve, { requestingUrl: contents.url }));
+  assert.equal(await ask("geolocation"), true);
+  now += 7_200_000;
+  assert.equal(await ask("notifications"), true);
+  assert.equal(allowed("geolocation"), true);
+  assert.equal(allowed("notifications"), true);
+  assert.deepEqual(structuredClone(h.manager.getSitePolicy().sites), []);
+  await h.manager.clearBrowsingData({ dataTypes: ["siteSettings"], timeRange: "lastHour" });
+  assert.equal(allowed("notifications"), false);
+  assert.equal(allowed("geolocation"), true);
+  await h.manager.clearBrowsingData({ dataTypes: ["siteSettings"], timeRange: "lastDay" });
+  assert.equal(allowed("geolocation"), false);
+  assert.equal(await ask("notifications"), true);
+  h.manager.setSitePolicy({ category: "notifications", setting: "block" });
+  h.manager.setSitePolicy({ category: "notifications", setting: "default" });
+  assert.equal(allowed("notifications"), false, "resetting the default must not revive an earlier document grant");
+});
+
+test("durable site choices settle duplicate prompts across windows and leave other one-time choices alone", async t => {
+  for (const decision of ["allow", "block", "allow-once", "dismiss"]) {
+    const h = permissionWindows();
+    t.after(() => h.manager.disposeAll());
+    h.manager.setPermissionPromptMode(101, "inline");
+    const results = [];
+    for (const page of [h.source, h.target]) {
+      await h.manager.create({ ...page, url: "https://example.com/" });
+      h.show(page);
+      const guest = h.views.at(-1).webContents;
+      h.session.permissionRequest(guest, "notifications", value => results.push([page.window_instance_id, value]), { requestingUrl: guest.url });
+    }
+    const one = h.events.find(event => event.type === "permission-requested");
+    const two = h.targetEvents.find(event => event.type === "permission-requested");
+    assert.equal(h.manager.respondGuestPermission({ requestId: one.requestId, decision }, 101).handled, true);
+    await new Promise(setImmediate);
+    const durable = decision === "allow" || decision === "block";
+    assert.equal(results.length, durable ? 2 : 1);
+    assert.equal(h.manager.respondGuestPermission({ requestId: two.requestId, decision: "dismiss" }, 202).handled, !durable);
+    await new Promise(setImmediate);
+    assert.deepEqual(results.sort(), [["fixture-window", decision === "allow" || decision === "allow-once"], ["receiver", decision === "allow"]]);
+    assert.equal(h.targetEvents.filter(event => event.type === "permission-resolved").length, 1);
+  }
+});
+
 test("a global site block settles visible and hidden original callbacks and cancels stale presentation", async () => {
   const dialog = permissionDialog(); const h = browserHarness(dialog);
   h.manager.init({ lookupHostAddresses: async () => [{ address: "93.184.216.34", family: 4 }] });
