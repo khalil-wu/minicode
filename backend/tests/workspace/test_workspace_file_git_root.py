@@ -10,6 +10,7 @@ from fastapi import HTTPException
 import pytest
 import pytest_asyncio
 
+from backend.agent.environment_selection import TurnEnvironmentRequest, TurnEnvironmentSelection
 from backend.sandbox.policy import (FileSystemAccessMode, FileSystemPath, FileSystemSandboxEntry,
     FileSystemSandboxPolicy, FileSystemSpecialPath, PermissionProfile)
 from backend.services.workspace_api_service import capture_workspace_execution, resolve_workspace_git_root
@@ -46,6 +47,14 @@ async def git_root_server(editor_server, monkeypatch):
     server.selected = server.host.workspace.parent / "outside Git 用户 #%"
     server.baseline, server.saved = b"selected committed baseline\n", "selected saved 实际 bytes\r\n".encode()
     server.selected_head = repository(server.selected, "selected-only", server.baseline, server.saved)
+    if server.host.kind == "source":
+        # Local picker trust cannot select another directory for a peer.
+        # Attach both roots while preserving the original execution cwd.
+        cwd = server.host.workspace.as_uri()
+        environment = server.host.environments.primary().selection.environment_id
+        await server.host.owner.update_selections((TurnEnvironmentSelection.from_request(
+            TurnEnvironmentRequest(environment, cwd, (cwd, server.selected.as_uri())),
+        ),))
     server.git_starts, server.git_processes = [], []
     process_api = server.host.environments.primary().environment.process
     original_start = process_api.start
