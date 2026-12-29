@@ -30,7 +30,7 @@ from backend.plugins.identity import (
 )
 from backend.plugins.layout import plugin_data_root, plugin_install_root
 from backend.plugins.manifest import (
-    _bundled_plugin_asset_manifest,
+    _BundledAssetLookup,
     _count_plugin_skills,
     _declared_component_payload,
     _declared_plugin_component_path,
@@ -476,6 +476,7 @@ def get_plugin_settings(
         entry["extension_count"] += counts["extension_count"]
 
     inventory = _prefer_active_store_entries(inventory)
+    bundled_assets = _BundledAssetLookup()
     for entry in inventory.values():
         plugin_dir = Path(str(entry["path"]))
         entry["skill_count"] = _count_plugin_skills(plugin_dir, [Path(path) for path in entry["manifest_paths"]],
@@ -489,10 +490,11 @@ def get_plugin_settings(
             str(entry.get("name") or ""), str(entry.get("marketplace") or "local")
         ))
         if not entry.get("iconVariant"):
-            bundled_manifest = _bundled_plugin_asset_manifest(entry)
-            if bundled_manifest is not None:
+            match = bundled_assets.find(entry)
+            if match is not None:
+                bundled_manifest, bundled = match
                 bundled_metadata: dict[str, Any] = {}
-                _merge_manifest_metadata(bundled_metadata, bundled_manifest)
+                _merge_manifest_metadata(bundled_metadata, bundled_manifest, loaded=bundled)
                 entry["iconVariant"] = bundled_metadata.get("iconVariant", "")
                 entry["iconVariants"] = bundled_metadata.get("iconVariants", [])
         managed_state = effective_policy.managed_state(
@@ -1750,8 +1752,8 @@ def resolve_plugin_asset(plugin_path: str | Path, variant: str, *, config_stack:
     asset = _resolve_manifest_asset(manifest, interface.get(field)) if field else None
     if asset is not None or installed is None or field is None:
         return asset
-    bundled_manifest = _bundled_plugin_asset_manifest(installed)
-    if bundled_manifest is None:
+    match = _BundledAssetLookup().find(installed)
+    if match is None:
         return None
-    bundled = _read_plugin_manifest(bundled_manifest)
-    return _resolve_manifest_asset(bundled_manifest, bundled.get("interface", {}).get(field))
+    bundled_manifest, bundled = match
+    return _resolve_manifest_asset(bundled_manifest, bundled.payload.get("interface", {}).get(field))
