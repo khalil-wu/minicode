@@ -7755,7 +7755,40 @@ async function captureOverlayPreview(entry, rect, viewport) {
   }
 }
 
-async function commentOverlay(payload = {}, sendToSource) {
+// 49173 ep8H.F clears page annotations when their attachments are removed.
+// A source chip can only release its own saved batch comment. This direction
+// never returns another window's snapshots, draft text or capture data.
+function removeLinkedComment(payload, ownsDetachedPage) {
+  const sourceId = payload.window_instance_id;
+  const source = requireWindow(sourceId);
+  const owner = conversationIdFrom(payload);
+  if (!payload.id || !payload.commentId || !payload.expectedUrl || typeof payload.text !== "string") return;
+  const matching = Array.from(views.values()).filter(entry =>
+    entry.id === payload.id && entry.conversationId === owner
+    && ((entry.windowInstanceId === sourceId && entry.window === source)
+      || (entry.transferredFromWindowInstanceId === sourceId && ownsDetachedPage?.(entry.window))));
+  if (matching.length !== 1) return;
+  const [entry] = matching;
+  const contents = entry.view?.webContents;
+  const saved = entry.savedComments.get(payload.commentId);
+  if (saved?.annotationFlow !== "batch" || saved.url !== payload.expectedUrl || saved.text !== payload.text
+    || !contents || contents.isDestroyed() || contents.getURL() !== saved.url
+    || entry.deepLinkHandoff || entry.pendingTeardown || entry.pendingCommentSubmission
+    || entry.window.isDestroyed() || getWindowByInstanceId(entry.windowInstanceId) !== entry.window) return;
+  entry.savedComments.delete(saved.id);
+  // Keep an in-progress edit as an unsaved draft. In particular, do not
+  // replace a detached editor's more recent text with the removed chip's.
+  const editing = entry.commentOverlaySessions.get(saved.id);
+  if (editing?.editCommentId === saved.id) delete editing.editCommentId;
+  syncGuestCommentMarkers(entry);
+  emit(entry, "comment-overlay-deleted", { commentId: saved.id, comments: Array.from(entry.savedComments.values()) });
+}
+
+async function commentOverlay(payload = {}, sendToSource, ownsDetachedPage) {
+  if (payload.action === "remove-linked") {
+    removeLinkedComment(payload, ownsDetachedPage);
+    return { ok: true };
+  }
   const entry = selectEntry(payload.id, conversationIdFrom(payload), payload.window_instance_id);
   const contents = entry.view.webContents;
   if (!contents || contents.isDestroyed?.()) {

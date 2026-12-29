@@ -6,6 +6,7 @@ import { emptyComposerDraft, isComposerConversationDeleted } from "../stores/com
 import { browserOwnerId, currentBrowserOwnerId, draftBrowserOwnerId } from "../stores/browser-workbench";
 import type { BrowserAnnotationContextRef } from "../stores/types";
 import { emptyConversationWorkbenchState } from "../stores/ui-slice";
+import { browserCommentPath } from "./browser-comment-link";
 import { sendChatMessage } from "./send-chat-message";
 
 export async function claimBrowserComment(event: EmbeddedBrowserState) {
@@ -32,7 +33,7 @@ export type BrowserCommentDelivery = "attach" | "send" | "sync" | "remove";
 function syncBrowserComment(owner: string, tabId: string, comment: BrowserSavedComment, remove: boolean) {
   if (comment.annotationFlow !== "batch" || !tabId || !comment.id) return;
   owner = currentBrowserOwnerId(owner);
-  const path = `browser-comment:batch:${encodeURIComponent(tabId)}:${encodeURIComponent(comment.id)}`;
+  const path = browserCommentPath(tabId, comment.id);
   const anchor = comment.primaryAnchor;
   const { rect, viewportSize } = anchor;
   const selector = [anchor, ...comment.additionalAnchors].map(item => item.selector).filter(Boolean).join(", ");

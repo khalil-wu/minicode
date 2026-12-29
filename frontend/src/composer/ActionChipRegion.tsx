@@ -2,6 +2,7 @@ import { useI18n } from "../i18n";
 import { MessageSquareText, X } from "../lib/icons";
 import { useAppStore } from "../stores";
 import { openContextReference } from "../chat/context-reference-actions";
+import { dismissBrowserComment } from "../chat/browser-comment-link";
 
 export const ContextChipRegion = () => {
   const { t: tr } = useI18n();
@@ -34,7 +35,10 @@ export const ContextChipRegion = () => {
           <button
             type="button"
             aria-label={tr("从上下文中移除 {name}", { name: item.name })}
-            onClick={() => removeSelectedMention(item.path)}
+            onClick={() => {
+              dismissBrowserComment(item);
+              removeSelectedMention(item.path);
+            }}
             style={tokenRemoveStyle}
           >
             <X size={14} />

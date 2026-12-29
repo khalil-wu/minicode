@@ -2366,6 +2366,32 @@ test("D-W3a: W11DESK-05/04/02/03/08, DTX-07, PERF-13 end-to-end embedded browser
   assert.equal(removedBatch.deleted, true);
   assert.equal((await manager.commentOverlay(remove, () => assert.fail("A duplicate removal must not transfer"))).deleted, false);
 
+  const replacement = await manager.commentOverlay({ ...request, capturePreview: false });
+  const linked = await manager.commentOverlay({ ...link, sessionId: replacement.sessionId });
+  const unlink = { ...target, action: "remove-linked", expectedUrl, text: link.text, commentId: linked.comment.id };
+  for (const mismatch of [{ text: "older" }, { expectedUrl: "https://stale.example/" },
+    { id: "other" }, { conversation_id: "other" }, { commentId: revision.comment.id, text: revision.comment.text }]) {
+    const result = await manager.commentOverlay({ ...unlink, ...mismatch });
+    assert.deepEqual({ ...result }, { ok: true }, "do not leak guest details to the caller");
+    assert.equal((await manager.commentOverlay({ ...target, action: "list" })).comments.length, 2);
+  }
+  await manager.commentOverlay(show);
+  const editable = guestSends.at(-1).payload;
+  const pin = editable.markers.find(item => item.id === linked.comment.id);
+  assert.equal(manager.handleAnnotationEvent(markerEvent, {
+    ...click, markerContext: editable.markerContext, id: linked.comment.id, anchorId: pin.anchorId,
+  }), true);
+  await manager.commentOverlay({ ...target, action: "update-text", sessionId: linked.comment.id, text: "Unsaved revision" });
+  await manager.commentOverlay(unlink);
+  const unlinked = await manager.commentOverlay({ ...target, action: "list" });
+  assert.equal(unlinked.comments.length, 1);
+  assert.equal(unlinked.comments[0].id, revision.comment.id);
+  assert.equal(unlinked.sessions[0].text, "Unsaved revision");
+  assert.equal(unlinked.sessions[0].editCommentId, undefined);
+  assert.equal(guestSends.at(-1).payload.markers.at(-1).draft, true);
+  await manager.commentOverlay({ ...target, action: "cancel", sessionId: linked.comment.id });
+  await manager.commentOverlay({ ...show, visible: false });
+
   const retry = await manager.commentOverlay({ ...request, capturePreview: false });
   const submit = { ...target, expectedUrl, action: "submit-direct", sessionId: retry.sessionId, text: "Recover after failure" };
   let pendingClaim;
