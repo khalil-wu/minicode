@@ -1492,6 +1492,8 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
   // Codex Desktop 26.1218.42203 app.asar, early-bootstrap-601-fa8b2e9b87ed57f8.js
   // previousThread / nextThread and native-menu-locales/zh-CN.json.
   const sidebarItemModifier = process.platform === "darwin" ? "Command+Alt+" : "Ctrl+Alt+";
+  // Codex 49173 previousTab/nextTab, before the renderer sends its keymap.
+  const tabModifier = process.platform === "darwin" ? "Command+Shift+" : "Ctrl+Shift+";
   const sidebarAccelerator = state?.editorFocused ? "Ctrl+B" : "Ctrl+Shift+S";
   const editorWorkspace = state?.bottomPanelToggleEnabled === true;
   const openAboutAction = () => {
@@ -1709,15 +1711,17 @@ function buildApplicationMenu(owner = windowManager.getFocusedMainWindow()) {
         hidden("Next Sidebar Item", sidebarItemModifier + "Right", () => send("minicode:menu:next-thread")),
         { type: "separator" },
         {
-          label: label("上一个标签页", "Previous Tab"), accelerator: "Ctrl+Shift+[",
+          label: label("上一个标签页", "Previous Tab"), accelerator: tabModifier + "[",
           click: () => send("minicode:menu:previous-tab"),
         },
-        hidden("Previous Tab", "Ctrl+PageUp", () => send("minicode:menu:previous-tab")),
+        ...process.platform === "darwin" ? [] : [hidden("Previous Tab", "Ctrl+PageUp", () => send("minicode:menu:previous-tab"))],
+        hidden("Previous Tab", "Ctrl+Shift+Tab", () => send("minicode:menu:previous-tab")),
         {
-          label: label("下一个标签页", "Next Tab"), accelerator: "Ctrl+Shift+]",
+          label: label("下一个标签页", "Next Tab"), accelerator: tabModifier + "]",
           click: () => send("minicode:menu:next-tab"),
         },
-        hidden("Next Tab", "Ctrl+PageDown", () => send("minicode:menu:next-tab")),
+        ...process.platform === "darwin" ? [] : [hidden("Next Tab", "Ctrl+PageDown", () => send("minicode:menu:next-tab"))],
+        hidden("Next Tab", "Ctrl+Tab", () => send("minicode:menu:next-tab")),
         { type: "separator" },
         { label: label("放大", "Zoom In"), accelerator: "CmdOrCtrl+Plus", click: () => stepZoom(1) },
         ...(process.platform === "darwin" ? [] : [hidden("Zoom In", "Ctrl+=", () => stepZoom(1))]),

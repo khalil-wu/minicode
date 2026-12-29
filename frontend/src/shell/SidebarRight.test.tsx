@@ -814,6 +814,40 @@ describe("SidebarRight activity", () => {
     expect(useAppStore.getState()).toMatchObject({ appMode: "code", conversationId: "editor-owner", draft: "Keep code chat draft" });
   });
 
+  it("routes Control-Tab to the focused Code editor or sidebar without stealing consumed editor keys", async () => {
+    await waitEditorDraftRecovery();
+    const { useKeyboardShortcuts } = await import("../hooks/useKeyboardShortcuts");
+    const Harness = () => { useKeyboardShortcuts(); return <><textarea aria-label="Code buffer" /><SidebarRight /></>; };
+    browserFixtureCount = 2;
+    const tabs = ["first.ts", "second.ts", "third.ts"].map(path => ({
+      id: path, path, content: path + " unsaved", original: path, loading: false,
+    }));
+    useAppStore.setState({ appMode: "code", conversationId: "tab-focus", draft: "Keep Code draft",
+      rightPanelOpen: true, rightStackTab: "browser", settingsOpen: false, projectsOpen: false, skillsMarketplaceOpen: false,
+      editorTabs: tabs, activeTabPath: tabs[0].path, activeEditorPath: tabs[0].path,
+      panelSlots: [{ id: "code", kind: "editor", focused: true }] });
+    render(<Harness />);
+    const first = await screen.findByRole("tab", { name: "浏览器", exact: true });
+    const second = await screen.findByRole("tab", { name: "浏览器 2", exact: true });
+    const editor = screen.getByRole("textbox", { name: "Code buffer" });
+    const tab = { key: "Tab", code: "Tab", ctrlKey: true };
+    editor.focus();
+    editor.addEventListener("keydown", event => event.preventDefault(), { once: true });
+    fireEvent.keyDown(editor, tab);
+    expect(useAppStore.getState().activeTabPath).toBe(tabs[0].path);
+    expect(fireEvent.keyDown(editor, tab)).toBe(false);
+    expect(useAppStore.getState().activeTabPath).toBe(tabs[1].path);
+    expect(fireEvent.keyDown(editor, { ...tab, repeat: true })).toBe(false);
+    expect(useAppStore.getState().activeTabPath).toBe(tabs[2].path);
+    expect(fireEvent.keyDown(editor, { ...tab, shiftKey: true })).toBe(false);
+    expect(useAppStore.getState().activeTabPath).toBe(tabs[1].path);
+    expect(first.getAttribute("aria-selected")).toBe("true");
+    first.focus();
+    expect(fireEvent.keyDown(first, tab)).toBe(false);
+    await waitFor(() => expect(second.getAttribute("aria-selected")).toBe("true"));
+    expect(useAppStore.getState()).toMatchObject({ activeTabPath: tabs[1].path, editorTabs: tabs, draft: "Keep Code draft" });
+  });
+
   it.each((["terminal", "problems", "git", "budget", "debug"] as const).flatMap(bottomTab =>
     [true, false].map(editorFocused => ({ bottomTab, editorFocused })),
   ))("leaves $bottomTab native tab actions with the focused dock (editor focused=$editorFocused)", ({ bottomTab, editorFocused }) => {

@@ -29,6 +29,31 @@ afterEach(() => {
 });
 
 describe("platform modifiers and the native shortcut contract", () => {
+  it.each(["MacIntel", "Win32", "Linux x86_64"])("matches the platform tab aliases and preserves explicit overrides on %s", value => {
+    platform(value);
+    const bindings = getDefaultShortcutBindings();
+    const menu = nativeMenuBindings(bindings);
+    const mac = value === "MacIntel";
+    expect(menu.previousTab).toEqual(["CommandOrControl+Shift+[", ...(mac ? [] : ["Ctrl+PageUp"]), "Ctrl+Shift+Tab"]);
+    expect(menu.nextTab).toEqual(["CommandOrControl+Shift+]", ...(mac ? [] : ["Ctrl+PageDown"]), "Ctrl+Tab"]);
+    const custom = resolveShortcutKeymap([
+      { command: "modelMenu", key: "Ctrl+Tab" },
+      { command: "previousTab", key: "Alt+F8" },
+    ]);
+    expect(custom.previousTab).toEqual(["Alt+F8"]);
+    expect(custom.nextTab).not.toContain("Ctrl+Tab");
+    for (const [shiftKey, action, page] of [[true, "previousTab", "PageUp"], [false, "nextTab", "PageDown"]] as const) {
+      const tab = new KeyboardEvent("keydown", { key: "Tab", code: "Tab", ctrlKey: true, shiftKey });
+      expect(nativeShortcutAction(tab, bindings, false)).toBe(action);
+      expect(nativeShortcutAction(tab, custom, false)).toBeUndefined();
+      const other = new KeyboardEvent("keydown", { key: "Tab", code: "Tab", metaKey: true, shiftKey });
+      expect(matchesShortcut(other, bindings[action])).toBe(false);
+      const pageKey = new KeyboardEvent("keydown", { key: page, code: page, ctrlKey: true });
+      expect(matchesShortcut(pageKey, bindings[action])).toBe(!mac);
+    }
+    expect(resolveShortcutKeymap([{ command: "nextTab", key: null }]).nextTab).toEqual([]);
+  });
+
   it.each(["MacIntel", "Win32", "Linux x86_64"])("uses the platform modifier for both history commands on %s", value => {
     platform(value);
     for (const [key, code, action] of [["[", "BracketLeft", "navigateBack"], ["]", "BracketRight", "navigateForward"]]) {

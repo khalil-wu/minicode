@@ -18,6 +18,13 @@ test("a clipped workspace strip scrolls, switches tabs and reveals the selection
   await expect(track).toHaveAttribute("data-overflow", "true");
   await expect(page.locator("[data-panel-tab-overflow]")).toHaveCount(0);
   await expect(track).toHaveCSS("mask-image", /linear-gradient/);
+  await expect.poll(() => app.evaluate(({ Menu }) =>
+    Menu.getApplicationMenu()?.items.flatMap(menu => menu.submenu?.items ?? [])
+      .filter(item => item.accelerator?.match(/^Ctrl\+(?:Shift\+)?(?:Tab|PageUp|PageDown)$/))
+      .map(item => item.accelerator).sort(),
+  )).toEqual(process.platform === "darwin"
+    ? ["Ctrl+Shift+Tab", "Ctrl+Tab"]
+    : ["Ctrl+PageDown", "Ctrl+PageUp", "Ctrl+Shift+Tab", "Ctrl+Tab"]);
   const checkSelected = async (index: number) => {
     await expect(tabs.nth(index)).toHaveAttribute("aria-selected", "true");
     await expect(track.locator('[role="tab"][aria-selected="true"]')).toHaveCount(1);
@@ -49,6 +56,10 @@ test("a clipped workspace strip scrolls, switches tabs and reveals the selection
   await tabs.last().press("ControlOrMeta+1");
   await checkSelected(0);
   await tabs.first().press("ControlOrMeta+9");
+  await checkSelected(9);
+  await tabs.last().press("Control+Tab");
+  await checkSelected(0);
+  await tabs.first().press("Control+Shift+Tab");
   await checkSelected(9);
   await page.mouse.move(8, 580);
   await page.screenshot({ path: info.outputPath("workspace-tabs-narrow.png") });
