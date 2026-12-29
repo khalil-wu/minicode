@@ -11,14 +11,21 @@ function isolatedElectronArgs(entry, profile) {
   if (process.platform !== "darwin") return [entry];
   if (!profile || !path.isAbsolute(profile)) throw new Error("Expected an absolute test profile");
   const root = process.env.MINICODE_E2E_ISOLATION_ROOT;
+  if (root !== undefined && !path.isAbsolute(root)) throw new Error("Expected an absolute test root");
   const directory = path.resolve(profile);
-  const allowed = path.resolve(root || os.tmpdir());
+  const allowed = path.resolve(root ?? os.tmpdir());
   const relative = path.relative(allowed, directory);
   if (!relative || relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) {
     throw new Error("Expected a disposable Electron profile under the test root");
   }
   const base = fs.realpathSync(allowed);
-  const device = fs.statSync(base).dev;
+  const stats = fs.statSync(base);
+  // macOS may alias its default temp directory. An explicit isolation root
+  // must itself be a real directory, including all of its ancestors.
+  if (!stats.isDirectory() || (root !== undefined && base !== allowed)) {
+    throw new Error("Expected a test root directory without symlinks");
+  }
+  const device = stats.dev;
   let child = base;
   for (const part of relative.split(path.sep)) {
     child = path.join(child, part);
