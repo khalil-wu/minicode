@@ -112,6 +112,10 @@ function stripElectronIpcPrefix(reason: unknown): string {
   return stripped;
 }
 
+function isStorageUnavailable(reason: unknown) {
+  return /secure storage is unavailable/i.test(stripElectronIpcPrefix(reason));
+}
+
 function classifyPasswordOriginIssue(origin: string): PasswordOriginIssue | null {
   let parsed: URL;
   try {
@@ -229,7 +233,8 @@ export function BrowserPersonalDataSettings(props: { section: ManagementSection;
 function BrowserPersonalDataManagement({ section, active, breadcrumb }: { section: "passwords" | "contacts"; active: boolean; breadcrumb: (current: string) => ReactNode }) {
   const { t } = useI18n();
   const [query, setQuery] = useState("");
-  const [status, setStatus] = useState<BrowserPersonalDataState | BrowserContactSettings>();
+  const [status, setStatus] = useState<BrowserPersonalDataState | BrowserContactSettings | { available: false }>();
+  const accessRevision = useRef(0);
   const contacts = status?.available && "contacts" in status ? status.contacts : [];
   const savedPasswords = status?.available && "items" in status ? status.items : [];
   const [loading, setLoading] = useState(true);
@@ -239,8 +244,9 @@ function BrowserPersonalDataManagement({ section, active, breadcrumb }: { sectio
   const searchInputRef = useRef<HTMLInputElement>(null);
   const firstPasswordButtonRef = useRef<HTMLButtonElement | null>(null);
   const addButtonRef = useRef<HTMLButtonElement>(null);
+  const unavailableRef = useRef<HTMLParagraphElement>(null);
   const editorReturnFocusRef = useRef<HTMLElement | null>(null);
-  const menuTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuId = useId();
   const wasOpeningPassword = useRef(false);
   const busyRef = useRef(false);
   const undoInFlightRef = useRef(false);
@@ -259,7 +265,7 @@ function BrowserPersonalDataManagement({ section, active, breadcrumb }: { sectio
       if (fallback && document.body.contains(fallback) && !fallback.disabled) {
         return fallback;
       }
-      return null;
+      return unavailableRef.current;
     },
   }), []);
   const [error, setError] = useState("");
@@ -268,7 +274,7 @@ function BrowserPersonalDataManagement({ section, active, breadcrumb }: { sectio
   const [passwordDraft, setPasswordDraft] = useState<BrowserSavedPassword | null>(null);
   const [contactDraft, setContactDraft] = useState<BrowserContact | null>(null);
   const [contactToDelete, setContactToDelete] = useState<BrowserContact | null>(null);
-  const [menu, setMenu] = useState<{ position: { x: number; y: number }; id: string } | null>(null);
+  const [menu, setMenu] = useState<{ anchor: HTMLButtonElement; gesture: "pointer" | "keyboard"; id: string } | null>(null);
   const [hasUndoablePassword, setHasUndoablePassword] = useState(false);
   const [passwordUndoToast, setPasswordUndoToast] = useState<{ id: number; token?: string } | null>(null);
   const [searchAnnouncement, setSearchAnnouncement] = useState<{ id: number; count: number } | null>(null);
@@ -282,11 +288,43 @@ function BrowserPersonalDataManagement({ section, active, breadcrumb }: { sectio
     }
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setOpeningPassword(false);
-    if (!active) setMenu(null);
-    return () => { passwordRead.current = null; };
+    if (!active) {
+      setMenu(null);
+      setStatus(undefined);
+      setPasswordDetails(null);
+    }
+    return () => { accessRevision.current++; passwordRead.current = null; };
   }, [active, section]);
+
+  const storageDenied = useCallback(() => {
+    accessRevision.current++;
+    passwordRead.current = null;
+    setOpeningPassword(false);
+    setStatus({ available: false });
+    setLoading(false);
+    setQuery("");
+    setError("");
+    setMenu(null);
+    setPasswordDetails(null);
+    // Never redisplay a stored record after revocation. A new, unsaved draft
+    // belongs to the user and is still available to correct or dismiss.
+    setPasswordDraft(draft => draft?.id ? null : draft);
+    setContactDraft(draft => draft?.id ? null : draft);
+    setContactToDelete(null);
+    setPasswordUndoToast(null);
+    setSearchAnnouncement(null);
+    undoTokensRef.current = [];
+    setHasUndoablePassword(false);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!active || status?.available !== false || passwordDraft || contactDraft) return;
+    if (!document.activeElement || document.activeElement === document.body) {
+      unavailableRef.current?.focus({ preventScroll: true });
+    }
+  }, [active, status, passwordDraft, contactDraft]);
 
   useEffect(() => {
     setPasswordDetails(null);
@@ -308,39 +346,37 @@ function BrowserPersonalDataManagement({ section, active, breadcrumb }: { sectio
 
   useEffect(() => {
     if (!active) return;
-    let mounted = true;
+    const request = ++accessRevision.current;
+    const isCurrent = () => accessRevision.current === request;
+    const accept = (next: BrowserContactSettings | BrowserPersonalDataState) => {
+      if (!isCurrent()) return;
+      if (next.available) setStatus(next);
+      else storageDenied();
+    };
     setLoading(true); setError("");
     const load = async () => {
       const api = desktop()!.browserPersonalData;
       if (section === "contacts" && api.getContactSettings) {
-        const settings = await api.getContactSettings();
-        if (mounted) setStatus(settings);
-        return;
+        return accept(await api.getContactSettings());
       }
       const settings = await api.listPasswords();
-      if (!mounted) return;
-      if (section === "passwords") return setStatus(settings);
+      if (!isCurrent()) return;
+      if (section === "passwords") return accept(settings);
       // Older preloads only expose the address toggle with password metadata.
       const { available, contactAutofillEnabled } = settings;
       const records = available ? await api.listContacts() : [];
-      if (mounted) setStatus({ available, contactAutofillEnabled, contacts: records });
+      accept({ available, contactAutofillEnabled, contacts: records });
     };
     void load()
       .catch(reason => {
-        if (!mounted) return;
+        if (!isCurrent()) return;
+        if (isStorageUnavailable(reason)) return storageDenied();
         setStatus(undefined);
         setError(formatPersonalDataError(reason, t, { scope: "action" }).message);
       })
-      .finally(() => { if (mounted) setLoading(false); });
-    return () => { mounted = false; };
-  }, [section, active, revision, t]);
-
-  const perform = async (operation: () => Promise<unknown>) => {
-    setBusy(true); setError("");
-    try { await operation(); setRevision(current => current + 1); }
-    catch (reason) { setError(formatPersonalDataError(reason, t, { scope: "action" }).message); }
-    finally { setBusy(false); }
-  };
+      .finally(() => { if (isCurrent()) setLoading(false); });
+    return () => { accessRevision.current++; };
+  }, [section, active, revision, storageDenied, t]);
 
   const clearToastTimer = () => {
     if (toastTimerRef.current !== null) {
@@ -373,6 +409,7 @@ function BrowserPersonalDataManagement({ section, active, breadcrumb }: { sectio
       setPasswordDetails(current => (current?.id === id ? null : current));
       setRevision(current => current + 1);
     } catch (reason) {
+      if (isStorageUnavailable(reason)) return storageDenied();
       if (rethrowOnError) throw reason;
       setError(formatPersonalDataError(reason, t, { scope: "action" }).message);
     } finally {
@@ -416,6 +453,7 @@ function BrowserPersonalDataManagement({ section, active, breadcrumb }: { sectio
       setRevision(current => current + 1);
     } catch (reason) {
       const detail = stripElectronIpcPrefix(reason);
+      if (isStorageUnavailable(reason)) return storageDenied();
       if (/already exists|no removed password to restore/i.test(detail)) {
         discardUndoEntry(targetToken);
       }
@@ -424,7 +462,7 @@ function BrowserPersonalDataManagement({ section, active, breadcrumb }: { sectio
       undoInFlightRef.current = false;
       setBusy(false);
     }
-  }, [t]);
+  }, [storageDenied, t]);
 
   const undoRemovedPasswordRef = useRef(undoRemovedPassword);
   undoRemovedPasswordRef.current = undoRemovedPassword;
@@ -477,7 +515,9 @@ function BrowserPersonalDataManagement({ section, active, breadcrumb }: { sectio
       const value = await desktop()!.browserPersonalData.getPassword({ id });
       if (passwordRead.current === operation) onLoaded(normalizePasswordDraft(value));
     } catch (reason) {
-      if (passwordRead.current === operation) setError(formatPersonalDataError(reason, t, { scope: "action" }).message);
+      if (passwordRead.current !== operation) return;
+      if (isStorageUnavailable(reason)) return storageDenied();
+      setError(formatPersonalDataError(reason, t, { scope: "action" }).message);
     } finally {
       if (passwordRead.current === operation) {
         passwordRead.current = null;
@@ -510,11 +550,33 @@ function BrowserPersonalDataManagement({ section, active, breadcrumb }: { sectio
   };
 
   const title = section === "passwords" ? t("密码管理器") : t("联系信息");
-  const autofillEnabled = status && "items" in status ? status.passwordAutofillEnabled : status?.contactAutofillEnabled;
-  const toggleAutofill = () => void perform(async () => {
+  const autofillEnabled = status?.available && ("items" in status ? status.passwordAutofillEnabled : status.contactAutofillEnabled);
+  const toggleAutofill = async () => {
+    if (!status?.available || busyRef.current) return;
+    const request = accessRevision.current;
     const field = section === "passwords" ? "passwordAutofillEnabled" : "contactAutofillEnabled";
-    await desktop()!.browserPersonalData.setAutofillSettings({ [field]: !autofillEnabled });
-  });
+    busyRef.current = true;
+    setBusy(true); setError("");
+    try {
+      const receipt = await desktop()!.browserPersonalData.setAutofillSettings({ [field]: !autofillEnabled });
+      if (accessRevision.current !== request) return;
+      if (receipt?.available === false) return storageDenied();
+      if (receipt?.available !== true || typeof receipt[field] !== "boolean") {
+        // With an older or incomplete receipt, re-read the authoritative state.
+        setRevision(current => current + 1);
+        return;
+      }
+      // Old bridges return the password directory too. Only use the flag.
+      setStatus(current => current?.available ? { ...current, [field]: receipt[field] } : current);
+    } catch (reason) {
+      if (accessRevision.current !== request) return;
+      if (isStorageUnavailable(reason)) return storageDenied();
+      setError(formatPersonalDataError(reason, t, { scope: "action" }).message);
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  };
   const search = query.trim().toLocaleLowerCase();
   const passwords = savedPasswords.filter(item => `${item.origin} ${item.username}`.toLocaleLowerCase().includes(search));
   const matchingContacts = contacts.filter(item => Object.values(item).join(" ").toLocaleLowerCase().includes(search));
@@ -551,9 +613,9 @@ function BrowserPersonalDataManagement({ section, active, breadcrumb }: { sectio
     : "";
 
   const actions = (event: MouseEvent<HTMLButtonElement>, id: string) => {
-    menuTriggerRef.current = event.currentTarget;
-    const rect = event.currentTarget.getBoundingClientRect();
-    setMenu({ position: { x: rect.right - 180, y: rect.bottom + 6 }, id });
+    const anchor = event.currentTarget;
+    const gesture = event.detail === 0 ? "keyboard" : "pointer";
+    setMenu(current => current?.anchor === anchor ? null : { anchor, gesture, id });
   };
 
   const handleSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
@@ -579,7 +641,9 @@ function BrowserPersonalDataManagement({ section, active, breadcrumb }: { sectio
     {breadcrumb(title)}
     <header className="settings-page-heading"><div className="settings-page-heading-copy"><h2>{title}</h2></div></header>
     {error && <p role="alert">{error}</p>}
-    {loading ? <p role="status">{t("正在加载…")}</p> : status?.available === false ? <p>{t("操作系统安全存储不可用，无法管理浏览器个人数据。")}</p> : !status ? null : <>
+    {loading ? <p role="status">{t("正在加载…")}</p> : status?.available === false
+      ? <p ref={unavailableRef} tabIndex={-1} role={passwordDraft || contactDraft ? undefined : "alert"}>{t("操作系统安全存储不可用，无法管理浏览器个人数据。")}</p>
+      : !status ? null : <>
       <div className="settings-card"><div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{section === "passwords" ? t("自动填充密码") : t("保存并填写地址")}</div></div><button type="button" role="switch" className="settings-toggle" aria-label={section === "passwords" ? t("自动填充密码") : t("保存并填写地址")} aria-checked={autofillEnabled} data-active={autofillEnabled} disabled={busy || openingPassword} onClick={toggleAutofill}><span /></button></div></div>
       <div className="settings-search settings-browser-history-search">
         <Search size={16} aria-hidden="true" />
@@ -609,13 +673,13 @@ function BrowserPersonalDataManagement({ section, active, breadcrumb }: { sectio
       <div className="settings-browser-history-section-heading"><h3>{section === "passwords" ? t("已保存的密码") : t("已保存的地址")}</h3><button ref={addButtonRef} type="button" className="settings-action-button" disabled={busy || openingPassword} onClick={event => section === "passwords" ? openNewPassword(event.currentTarget) : openContactEditor({ ...EMPTY_CONTACT }, event.currentTarget)}>{t("添加")}</button></div>
       {section === "passwords" ? passwords.length ? <div className="settings-card" role="list" aria-label={t("已保存的密码")}>{passwords.map((item, index) => {
         const siteLabel = formatPasswordSiteLabel(item.origin);
-        return <div className="settings-row settings-browser-personal-row" role="listitem" key={item.id}><Globe2 size={18} aria-hidden="true" /><button ref={index === 0 ? firstPasswordButtonRef : undefined} type="button" disabled={busy || openingPassword} className="settings-browser-personal-item" aria-label={[siteLabel, item.username].filter(Boolean).join(" ")} onClick={event => void openPasswordDetails(item.id, event.currentTarget)}><span>{siteLabel}</span><small>{item.username}</small></button><button type="button" className="settings-browser-history-actions" aria-label={t("密码操作：{site}", { site: item.origin })} aria-haspopup="menu" disabled={busy || openingPassword} onClick={event => actions(event, item.id)}><MoreHorizontal size={16} /></button></div>;
+        return <div className="settings-row settings-browser-personal-row" role="listitem" key={item.id}><Globe2 size={18} aria-hidden="true" /><button ref={index === 0 ? firstPasswordButtonRef : undefined} type="button" disabled={busy || openingPassword} className="settings-browser-personal-item" aria-label={[siteLabel, item.username].filter(Boolean).join(" ")} onClick={event => void openPasswordDetails(item.id, event.currentTarget)}><span>{siteLabel}</span><small>{item.username}</small></button><button type="button" className="settings-browser-history-actions" aria-label={t("密码操作：{site}", { site: item.origin })} aria-haspopup="menu" aria-expanded={menu?.id === item.id} aria-controls={menu?.id === item.id ? menuId : undefined} disabled={busy || openingPassword} onClick={event => actions(event, item.id)}><MoreHorizontal size={16} /></button></div>;
       })}</div> : <p>{query ? t("没有匹配的密码") : t("尚未保存密码")}</p>
         : matchingContacts.length ? <div className="settings-card">{matchingContacts.map(item => {
           const primary = contactSummaryLabel(item);
           const sublabel = contactSummarySublabel(item, primary);
           const itemLabel = [primary, sublabel].filter(Boolean).join(" ");
-          return <div className="settings-row settings-browser-personal-row" key={item.id}><button type="button" disabled={busy || openingPassword} className="settings-browser-personal-item" aria-label={itemLabel} onClick={event => openContactEditor({ ...item }, event.currentTarget)}><span>{primary}</span>{sublabel && <small>{sublabel}</small>}</button><button type="button" className="settings-browser-history-actions" aria-label={t("联系信息操作：{name}", { name: primary })} aria-haspopup="menu" disabled={busy || openingPassword} onClick={event => actions(event, item.id)}><MoreHorizontal size={16} /></button></div>;
+          return <div className="settings-row settings-browser-personal-row" key={item.id}><button type="button" disabled={busy || openingPassword} className="settings-browser-personal-item" aria-label={itemLabel} onClick={event => openContactEditor({ ...item }, event.currentTarget)}><span>{primary}</span>{sublabel && <small>{sublabel}</small>}</button><button type="button" className="settings-browser-history-actions" aria-label={t("联系信息操作：{name}", { name: primary })} aria-haspopup="menu" aria-expanded={menu?.id === item.id} aria-controls={menu?.id === item.id ? menuId : undefined} disabled={busy || openingPassword} onClick={event => actions(event, item.id)}><MoreHorizontal size={16} /></button></div>;
         })}</div> : <p>{query ? t("没有匹配的联系信息") : t("尚未保存地址")}</p>}
     </>}
     {active && section === "passwords" && passwordUndoToast && (
@@ -643,20 +707,21 @@ function BrowserPersonalDataManagement({ section, active, breadcrumb }: { sectio
         </button>
       </div>
     )}
-    {active && menu && <ContextMenu position={menu.position} returnFocusTo={menuTriggerRef.current ?? undefined} onClose={() => setMenu(null)} items={[
+    {active && menu && <ContextMenu key={menu.id} id={menuId} anchor={menu.anchor} align="end" compactDropdown={menu.gesture}
+      focusFirst={menu.gesture === "keyboard"} position={{ x: 0, y: 0 }} onClose={() => setMenu(null)} items={[
       { label: t("编辑"), onClick: () => {
         if (section === "passwords") {
-          void editPassword(menu.id, menuTriggerRef.current);
+          void editPassword(menu.id, menu.anchor);
           return;
         }
         const contact = contacts.find(item => item.id === menu.id);
-        if (contact) openContactEditor({ ...contact }, menuTriggerRef.current);
+        if (contact) openContactEditor({ ...contact }, menu.anchor);
       } },
-      { label: t("删除"), onClick: () => section === "passwords" ? void deletePassword(menu.id) : confirmRemoveContact(menu.id, menuTriggerRef.current) },
+      { label: t("删除"), onClick: () => section === "passwords" ? void deletePassword(menu.id) : confirmRemoveContact(menu.id, menu.anchor) },
     ]} />}
     {passwordDetails && (
       <PasswordDetailsDialog
-        active={active && !passwordDraft}
+        active={active && Boolean(status?.available) && !passwordDraft}
         record={passwordDetails}
         busy={busy}
         fallbackFocusRef={editorReturnFocusTargetRef}
@@ -667,7 +732,8 @@ function BrowserPersonalDataManagement({ section, active, breadcrumb }: { sectio
     )}
     {passwordDraft && (
       <PasswordEditor
-        active={active}
+        active={active && (!passwordDraft.id || Boolean(status?.available))}
+        onStorageDenied={storageDenied}
         initial={passwordDraft}
         existingPasswords={savedPasswords}
         fallbackFocusRef={editorReturnFocusTargetRef}
@@ -684,10 +750,16 @@ function BrowserPersonalDataManagement({ section, active, breadcrumb }: { sectio
         }}
       />
     )}
-    {contactDraft && <ContactEditor active={active} initial={contactDraft} fallbackFocusRef={editorReturnFocusTargetRef} onClose={() => setContactDraft(null)} onSaved={() => { setContactDraft(null); setRevision(current => current + 1); }} />}
+    {contactDraft && <ContactEditor
+      active={active && (!contactDraft.id || Boolean(status?.available))} initial={contactDraft}
+      onStorageDenied={storageDenied} fallbackFocusRef={editorReturnFocusTargetRef}
+      onClose={() => setContactDraft(null)}
+      onSaved={() => { setContactDraft(null); setRevision(current => current + 1); }}
+    />}
     {contactToDelete && (
       <ContactRemoveConfirmDialog
-        active={active}
+        active={active && Boolean(status?.available)}
+        onStorageDenied={storageDenied}
         contact={contactToDelete}
         fallbackFocusRef={editorReturnFocusTargetRef}
         onClose={() => setContactToDelete(null)}
@@ -877,12 +949,14 @@ function PasswordDetailsDialog({
 function ContactRemoveConfirmDialog({
   active,
   contact,
+  onStorageDenied,
   fallbackFocusRef,
   onClose,
   onDeleted,
 }: {
   active: boolean;
   contact: BrowserContact;
+  onStorageDenied: () => void;
   fallbackFocusRef?: RefObject<HTMLElement | null>;
   onClose: () => void;
   onDeleted: () => void;
@@ -935,6 +1009,7 @@ function ContactRemoveConfirmDialog({
                   onDeleted();
                 })
                 .catch(reason => {
+                  if (isStorageUnavailable(reason)) return onStorageDenied();
                   setError(formatPersonalDataError(reason, t, { scope: "action" }).message);
                 })
                 .finally(() => {
@@ -1053,6 +1128,7 @@ function PersonalDataDialog({
 function PasswordEditor({
   active,
   initial,
+  onStorageDenied,
   existingPasswords = [],
   fallbackFocusRef,
   onClose,
@@ -1061,6 +1137,7 @@ function PasswordEditor({
 }: {
   active: boolean;
   initial: BrowserSavedPassword;
+  onStorageDenied: () => void;
   existingPasswords?: Array<{ id: string; origin: string; username: string }>;
   fallbackFocusRef?: RefObject<HTMLElement | null>;
   onClose: () => void;
@@ -1211,6 +1288,7 @@ function PasswordEditor({
         username: payload.username.trim(),
       });
     } catch (reason) {
+      if (isStorageUnavailable(reason)) onStorageDenied();
       const formatted = formatPersonalDataError(reason, t, {
         scope: "save",
         origin: payload.origin,
@@ -1407,7 +1485,14 @@ function PasswordEditor({
   );
 }
 
-function ContactEditor({ active, initial, fallbackFocusRef, onClose, onSaved }: { active: boolean; initial: BrowserContact; fallbackFocusRef?: RefObject<HTMLElement | null>; onClose: () => void; onSaved: () => void }) {
+function ContactEditor({ active, initial, fallbackFocusRef, onStorageDenied, onClose, onSaved }: {
+  active: boolean;
+  initial: BrowserContact;
+  fallbackFocusRef?: RefObject<HTMLElement | null>;
+  onStorageDenied: () => void;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
   const { locale, t } = useI18n();
   const [draft, setDraft] = useState(initial);
   const [busy, setBusy] = useState(false);
@@ -1444,6 +1529,7 @@ function ContactEditor({ active, initial, fallbackFocusRef, onClose, onSaved }: 
       await desktop()!.browserPersonalData.saveContact(draft);
       onSaved();
     } catch (reason) {
+      if (isStorageUnavailable(reason)) onStorageDenied();
       const formatted = formatPersonalDataError(reason, t, { scope: "save" });
       setErrorField(formatted.field);
       setError(formatted.message);

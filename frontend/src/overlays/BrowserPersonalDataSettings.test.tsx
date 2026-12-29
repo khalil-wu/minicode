@@ -15,7 +15,7 @@ import { LanguageProvider } from "../i18n";
 import { clearBrowserData } from "../lib/browser-data";
 import * as toast from "./ToastContainer";
 import { recordQueuedMessageUndo, resetQueuedMessageHistoryForTests, routeQueuedMessageHistory } from "../composer/queued-message-undo";
-import type { BrowserContact, BrowserContactSettings, BrowserDataSummary, BrowserDataTimeRange, BrowserSavedPassword } from "../desktop/runtime";
+import type { BrowserContact, BrowserContactSettings, BrowserDataSummary, BrowserDataTimeRange, BrowserPersonalDataState, BrowserSavedPassword } from "../desktop/runtime";
 
 const { records, api, clearBrowsingDataMock, getBrowsingDataSummaryMock, bookmarksStore, bookmarksApi } = vi.hoisted(() => {
   let undoSeq = 0;
@@ -136,7 +136,10 @@ const { records, api, clearBrowsingDataMock, getBrowsingDataSummaryMock, bookmar
     }),
     saveContact: vi.fn(async (item: BrowserContact) => { records.contacts = [...records.contacts.filter(saved => saved.id !== item.id), { ...item, id: item.id || "added" }]; }),
     removeContact: vi.fn(async ({ id }: { id: string }) => { records.contacts = records.contacts.filter(item => item.id !== id); }),
-    setAutofillSettings: vi.fn(async (patch: { passwordAutofillEnabled?: boolean; contactAutofillEnabled?: boolean }) => { Object.assign(records, patch); return listPasswords(); }),
+    setAutofillSettings: vi.fn(async (patch: { passwordAutofillEnabled?: boolean; contactAutofillEnabled?: boolean }): Promise<Partial<BrowserPersonalDataState> | undefined> => {
+      Object.assign(records, patch);
+      return { available: records.available, passwordAutofillEnabled: records.passwordAutofillEnabled, contactAutofillEnabled: records.contactAutofillEnabled };
+    }),
   };
   const clearBrowsingDataMock = vi.fn(async () => true);
   const getBrowsingDataSummaryMock = vi.fn(async (timeRange: BrowserDataTimeRange = "lastHour"): Promise<BrowserDataSummary> => ({
@@ -225,11 +228,72 @@ it("contact edits save all actual address fields and the autofill switch uses na
   fireEvent.click(await screen.findByRole("switch", { name: "保存并填写地址" }));
   await waitFor(() => expect(api.setAutofillSettings).toHaveBeenCalledWith({ contactAutofillEnabled: false }));
   await waitFor(() => expect(screen.getByRole("switch", { name: "保存并填写地址" }).getAttribute("aria-checked")).toBe("false"));
+  expect(api.listPasswords).toHaveBeenCalledOnce();
+  expect(api.listContacts).toHaveBeenCalledOnce();
   fireEvent.click(await screen.findByRole("button", { name: "Fixture Contact 123 Test St · Test City · contact@example.test · 123456789", exact: true }));
   await screen.findByRole("dialog", { name: "编辑地址" });
   fireEvent.change(screen.getByLabelText("城市"), { target: { value: "Updated City" } });
   fireEvent.click(screen.getByRole("button", { name: "保存", exact: true }));
   await waitFor(() => expect(api.saveContact).toHaveBeenCalledWith({ ...records.contacts[0], city: "Updated City" }));
+});
+
+it("applies only the acknowledged flag, recovers missing or failed receipts, and ignores legacy password directories", async () => {
+  records.passwords = [{ id: "saved", origin: "https://example.test", username: "fixture-user", password: "fixture-secret" }];
+  render(<BrowserPersonalDataSettings section="passwords" active breadcrumb={breadcrumb} />);
+  const row = await screen.findByRole("button", { name: "example.test fixture-user" });
+  const toggle = screen.getByRole("switch", { name: "自动填充密码" });
+  api.setAutofillSettings.mockRejectedValueOnce(new Error("EACCES: write failed"));
+  fireEvent.click(toggle);
+  expect((await screen.findByRole("alert")).textContent).toContain("write failed");
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  api.setAutofillSettings.mockResolvedValueOnce({ available: true, passwordAutofillEnabled: false, contactAutofillEnabled: true, items: [] });
+  fireEvent.click(toggle);
+  await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("false"));
+  expect(api.listPasswords).toHaveBeenCalledOnce();
+  expect(document.body.contains(row)).toBe(true);
+  api.setAutofillSettings.mockResolvedValueOnce(undefined);
+  fireEvent.click(toggle);
+  await waitFor(() => expect(api.listPasswords).toHaveBeenCalledTimes(2));
+  expect((await screen.findByRole("switch")).getAttribute("aria-checked")).toBe("true");
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it.each(["read", "switch", "receipt"] as const)("clears password rows after a denied %s and focuses the storage warning", async operation => {
+  records.passwords = [{ id: "saved", origin: "https://example.test", username: "fixture-user", password: "fixture-secret" }];
+  const view = render(<BrowserPersonalDataSettings section="passwords" active breadcrumb={breadcrumb} />);
+  const row = await screen.findByRole("button", { name: "example.test fixture-user" });
+  const target = operation === "read" ? row : screen.getByRole("switch");
+  const denial = new Error("The operating system's secure storage is unavailable.");
+  if (operation === "read") api.getPassword.mockRejectedValueOnce(denial);
+  else if (operation === "switch") api.setAutofillSettings.mockRejectedValueOnce(denial);
+  else api.setAutofillSettings.mockResolvedValueOnce({ available: false });
+  target.focus();
+  fireEvent.click(target);
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("操作系统安全存储不可用");
+  expect(document.activeElement).toBe(alert);
+  expect(screen.queryByText("fixture-user")).toBeNull();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByRole("switch")).toBeNull();
+  expect(api.listPasswords).toHaveBeenCalledOnce();
+  view.rerender(<BrowserPersonalDataSettings section="passwords" active={false} breadcrumb={breadcrumb} />);
+  view.rerender(<BrowserPersonalDataSettings section="passwords" active breadcrumb={breadcrumb} />);
+  expect(await screen.findByRole("button", { name: "example.test fixture-user" })).toBeTruthy();
+  expect(api.listPasswords).toHaveBeenCalledTimes(2);
+});
+
+it("a late autofill receipt cannot reopen a denied page after it is hidden", async () => {
+  let reply!: (result: Partial<BrowserPersonalDataState>) => void;
+  api.setAutofillSettings.mockReturnValueOnce(new Promise(resolve => { reply = resolve; }));
+  const view = render(<BrowserPersonalDataSettings section="passwords" active breadcrumb={breadcrumb} />);
+  fireEvent.click(await screen.findByRole("switch"));
+  view.rerender(<BrowserPersonalDataSettings section="passwords" active={false} breadcrumb={breadcrumb} />);
+  records.available = false;
+  view.rerender(<BrowserPersonalDataSettings section="passwords" active breadcrumb={breadcrumb} />);
+  await screen.findByRole("alert");
+  await act(async () => reply({ available: true, passwordAutofillEnabled: false }));
+  expect(screen.queryByRole("switch")).toBeNull();
+  expect(screen.getByRole("alert").textContent).toContain("操作系统安全存储不可用");
 });
 
 it("opens the contact snapshot once, rechecks on return and drops cached addresses on denial", async () => {
@@ -366,7 +430,7 @@ it("recovers dialog focus and closes with Escape without dismissing outer settin
   }
 });
 
-it("recovers focus and supports Escape closure after a shared ContactEditor save failure while blocking duplicate submits", async () => {
+it.each([true, false])("recovers focus and preserves a new contact draft on save failure, access revoked = %s", async revoked => {
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { callback(0); return 0; });
   try {
     let rejectContact!: (reason: Error) => void;
@@ -406,11 +470,13 @@ it("recovers focus and supports Escape closure after a shared ContactEditor save
     expect(document.activeElement).not.toBe(document.body);
 
     await act(async () => {
-      rejectContact(new Error("Error invoking remote method 'minicode:browserPersonalData:saveContact': Error: The operating system's secure storage is unavailable."));
+      rejectContact(new Error("Error invoking remote method 'minicode:browserPersonalData:saveContact': Error: " +
+        (revoked ? "The operating system's secure storage is unavailable." : "Disk full")));
     });
 
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toBe("操作系统安全存储不可用，无法保存更改。");
+    if (revoked) expect(alert.textContent).toBe("操作系统安全存储不可用，无法保存更改。");
+    else expect(alert.textContent).toContain("Disk full");
     expect(alert.textContent).not.toContain("Error invoking remote method");
     expect(nameInput.value).toBe("Unsaved Contact");
     expect(dialog.contains(document.activeElement)).toBe(true);
@@ -418,7 +484,12 @@ it("recovers focus and supports Escape closure after a shared ContactEditor save
     fireEvent.keyDown(document, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "添加地址" })).toBeNull());
     expect(onSettingsEscape).not.toHaveBeenCalled();
-    expect(document.activeElement).toBe(addButton);
+    if (revoked) {
+      expect(document.body.contains(addButton)).toBe(false);
+      expect(document.activeElement).toBe(screen.getByRole("alert"));
+    } else {
+      expect(document.activeElement).toBe(addButton);
+    }
   } finally {
     vi.unstubAllGlobals();
   }
@@ -752,7 +823,9 @@ it("restores focus to the originating password row or menu trigger after async d
     rowButton.blur();
     rowButton.disabled = true;
     expect(document.activeElement).toBe(document.body);
-    await act(async () => rejectRead(new Error("The operating system's secure storage is unavailable.")));
+    // A recoverable read error leaves a focus target. Revocation removes
+    // the row and focuses the storage warning, covered separately above.
+    await act(async () => rejectRead(new Error("Temporary read error")));
     await screen.findByRole("alert");
     expect(document.activeElement).toBe(rowButton);
 

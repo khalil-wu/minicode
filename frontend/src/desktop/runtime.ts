@@ -1819,7 +1819,7 @@ export interface MiniCodeDesktop {
     getContactSettings?(): Promise<BrowserContactSettings>;
     saveContact(request: Omit<BrowserContact, "id"> & { id?: string }): Promise<void>;
     removeContact(request: { id: string }): Promise<void>;
-    setAutofillSettings(patch: { passwordAutofillEnabled?: boolean; contactAutofillEnabled?: boolean }): Promise<BrowserPersonalDataState>;
+    setAutofillSettings(patch: { passwordAutofillEnabled?: boolean; contactAutofillEnabled?: boolean }): Promise<Omit<BrowserPersonalDataState, "items">>;
   };
   pets: {
     getState(): Promise<DesktopPetState>;

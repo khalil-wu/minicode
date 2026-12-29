@@ -64,6 +64,42 @@ test("password editing, duplicate identities, exact origin fill and deletion rem
   assert.throws(() => store.getPassword({ id }), /no longer exists/);
 });
 
+test("each operation requires one fresh authorization, including a fill selected after revocation", t => {
+  let allowed = true;
+  let probes = 0;
+  const { store, filePath } = fixture(t, { isEncryptionAvailable() { probes++; return allowed; } });
+  const once = operation => {
+    probes = 0;
+    try { return operation(); } finally { assert.equal(probes, 1); }
+  };
+  const origin = "https://example.test";
+  once(() => store.savePassword({ origin, username: "fixture", password: "first" }));
+  const { id } = once(() => store.listPasswords()).items[0];
+  once(() => store.savePassword({ id, origin, username: "fixture", password: "second" }));
+  once(() => store.saveContact(contact));
+  const { id: contactId } = once(() => store.contactChoices())[0];
+  assert.equal(once(() => store.passwordsForOrigin(origin))[0].id, id);
+  const baseline = fs.readFileSync(filePath, "utf8");
+  allowed = false;
+  for (const operation of [
+    () => store.passwordForFill(id, origin), () => store.contactForFill(contactId),
+    () => store.getPassword({ id }), () => store.removePassword({ id }),
+    () => store.setAutofillSettings({ contactAutofillEnabled: false }),
+    () => store.savePassword({ id, origin, username: "fixture", password: "denied" }),
+  ]) assert.throws(() => once(operation), /secure storage is unavailable/);
+  assert.deepEqual(once(() => store.passwordsForOrigin(origin)), []);
+  assert.deepEqual(once(() => store.contactChoices()), []);
+  assert.equal(fs.readFileSync(filePath, "utf8"), baseline);
+  allowed = true;
+  assert.equal(once(() => store.passwordForFill(id, origin)).password, "second");
+  assert.equal(once(() => store.contactForFill(contactId)).fullName, contact.fullName);
+  assert.deepEqual(once(() => store.setAutofillSettings({ contactAutofillEnabled: false })), {
+    available: true, passwordAutofillEnabled: true, contactAutofillEnabled: false,
+  });
+  const { undoToken } = once(() => store.removePassword({ id }));
+  assert.equal(once(() => store.undoRemovePassword({ token: undoToken })).id, id);
+});
+
 test("autofill choices and resolution consume the saved enable settings", t => {
   const { store, reopen } = fixture(t);
   store.savePassword({ origin: "https://example.test", username: "user", password: "secret" });

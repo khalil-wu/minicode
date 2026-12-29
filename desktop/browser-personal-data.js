@@ -83,8 +83,10 @@ function createBrowserPersonalData({ filePath, safeStorage }) {
     atomicWriteTextSync(filePath, JSON.stringify({ version: 1, encrypted }));
     data = next;
   }
-  function passwordById(id) {
-    const item = load().passwords.find(record => record.id === id);
+  // The caller owns one synchronous authorization. Never carry a snapshot
+  // through a menu, confirmation or another IPC call.
+  function passwordById(current, id) {
+    const item = current.passwords.find(record => record.id === id);
     if (!item) throw new Error("The saved password no longer exists.");
     return item;
   }
@@ -101,13 +103,13 @@ function createBrowserPersonalData({ filePath, safeStorage }) {
       items: current.passwords.map(({ id, origin, username }) => ({ id, origin, username })) };
   }
   function getPassword({ id }) {
-    const item = passwordById(id);
+    const item = passwordById(load(), id);
     return { ...item, note: typeof item.note === "string" ? item.note : "" };
   }
   function savePassword(raw) {
     if (typeof raw.origin !== "string" || typeof raw.username !== "string" || typeof raw.password !== "string" || !raw.password) throw new Error("Enter a website and password.");
     const current = load();
-    const existing = raw.id ? passwordById(raw.id) : null;
+    const existing = raw.id ? passwordById(current, raw.id) : null;
     const note = normalizePasswordNote(raw.note, typeof existing?.note === "string" ? existing.note : "");
     const origin = existing ? existing.origin : passwordOrigin(raw.origin);
     const record = { id: raw.id || randomUUID(), origin, username: raw.username.trim(), password: raw.password, note };
@@ -115,8 +117,8 @@ function createBrowserPersonalData({ filePath, safeStorage }) {
     commit({ ...current, passwords: [...current.passwords.filter(item => item.id !== record.id), record] });
   }
   function removePassword({ id }) {
-    const existing = passwordById(id);
     const current = load();
+    const existing = passwordById(current, id);
     const removed = {
       id: existing.id,
       origin: existing.origin,
@@ -204,7 +206,7 @@ function createBrowserPersonalData({ filePath, safeStorage }) {
       }
     }
     commit(next);
-    return listPasswords();
+    return { available: true, passwordAutofillEnabled: next.passwordAutofillEnabled, contactAutofillEnabled: next.contactAutofillEnabled };
   }
   function passwordsForOrigin(origin) {
     if (!mayContain("passwords")) return [];
@@ -217,8 +219,9 @@ function createBrowserPersonalData({ filePath, safeStorage }) {
     return current?.contactAutofillEnabled ? current.contacts.map(contact => ({ id: contact.id, label: contactSummaryLabel(contact) })) : [];
   }
   function passwordForFill(id, origin) {
-    const item = passwordById(id);
-    if (!load().passwordAutofillEnabled || item.origin !== origin) throw new Error("This password is not available for the current website.");
+    const current = load();
+    const item = passwordById(current, id);
+    if (!current.passwordAutofillEnabled || item.origin !== origin) throw new Error("This password is not available for the current website.");
     return { username: item.username, password: item.password };
   }
   function contactForFill(id) {

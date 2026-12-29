@@ -50,6 +50,128 @@ test("an empty contact settings page checks storage once and notices revocation 
   }
 });
 
+test("autofill controls honor an isolated keychain, undo, revocation and restart", async ({ desktop }) => {
+  test.skip(process.platform !== "darwin", "Requires the disposable macOS test keychain");
+  test.setTimeout(90_000);
+  const { app, page, profile } = desktop;
+  const settings = await openBrowserSettings(page);
+  const toolbar = page.locator(".settings-panel-toolbar");
+  const back = toolbar.getByRole("button", { name: "浏览器", exact: true });
+  const panel = page.locator(".settings-browser-personal-data");
+  const actions = panel.getByRole("button", { name: /^密码操作/ });
+  const probe = await app.evaluateHandle(({ app, safeStorage }, profile) => {
+    if (!app.commandLine.hasSwitch("use-mock-keychain") || app.getPath("userData") !== profile
+      || app.commandLine.getSwitchValue("user-data-dir") !== profile) throw new Error("Expected disposable keychain and profile");
+    const original = safeStorage.isEncryptionAvailable;
+    const state = { calls: 0, allowed: true, restore() { safeStorage.isEncryptionAvailable = original; } };
+    safeStorage.isEncryptionAvailable = () => { state.calls++; return state.allowed && original.call(safeStorage); };
+    return state;
+  }, profile);
+  try {
+    await settings.getByRole("button", { name: /^管理\s*密码管理器$/ }).click();
+    await panel.getByRole("button", { name: "添加", exact: true }).click();
+    const add = page.getByRole("dialog", { name: "添加密码" });
+    await add.getByLabel("网站", { exact: true }).fill("https://fixture.invalid");
+    await add.getByLabel("用户名", { exact: true }).fill("test-only");
+    await add.getByLabel("密码", { exact: true }).fill("not-a-real-credential");
+    await add.getByRole("button", { name: "保存", exact: true }).click();
+    const row = panel.getByRole("button", { name: "fixture.invalid test-only" });
+    await row.click();
+    const detail = page.getByRole("dialog", { name: "密码详情" });
+    const password = detail.getByLabel("密码", { exact: true });
+    await expect(password).toHaveAttribute("type", "password");
+    await detail.getByRole("button", { name: "显示密码" }).click();
+    await expect(password).toHaveAttribute("type", "text");
+    await detail.getByRole("button", { name: "隐藏密码" }).click();
+    await expect(password).toHaveAttribute("type", "password");
+    await detail.getByRole("button", { name: "编辑" }).click();
+    const edit = page.getByRole("dialog", { name: "编辑密码" });
+    await edit.getByLabel("用户名", { exact: true }).fill("updated-test-only");
+    await edit.getByRole("button", { name: "保存", exact: true }).click();
+    await expect(detail.getByText("updated-test-only")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await actions.click();
+    await page.getByRole("menuitem", { name: "删除", exact: true }).click();
+    await expect(panel.getByText("暂未保存任何密码")).toBeVisible();
+    await panel.getByRole("button", { name: "撤销", exact: true }).click();
+    const updated = panel.getByRole("button", { name: "fixture.invalid updated-test-only" });
+    await expect(updated).toBeVisible();
+    const toggle = panel.getByRole("switch", { name: "自动填充密码" });
+    await probe.evaluate(state => { state.calls = 0; });
+    await toggle.click();
+    await expect(toggle).not.toBeChecked();
+    expect(await probe.evaluate(state => state.calls)).toBe(1);
+    await probe.evaluate(state => { state.allowed = false; });
+    await updated.click();
+    await expect(panel.getByRole("alert")).toContainText("操作系统安全存储不可用");
+    await expect(panel).not.toContainText("updated-test-only");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect(await probe.evaluate(state => state.calls)).toBe(2);
+    await back.click();
+    await probe.evaluate(state => { state.allowed = true; state.calls = 0; });
+    await settings.getByRole("button", { name: /^管理\s*联系信息$/ }).click();
+    const addresses = panel.getByRole("switch", { name: "保存并填写地址" });
+    await addresses.click();
+    await expect(addresses).not.toBeChecked();
+    expect(await probe.evaluate(state => state.calls)).toBe(2);
+    await back.click();
+  } finally {
+    await probe.evaluate(state => state.restore());
+    await probe.dispose();
+  }
+  const encrypted = await readFile(path.join(profile, "browser-personal-data.enc"), "utf8");
+  expect(encrypted).not.toContain("not-a-real-credential");
+  expect(encrypted).not.toContain("updated-test-only");
+  const after = await desktop.restart();
+  const restored = await openBrowserSettings(after);
+  await restored.getByRole("button", { name: /^管理\s*密码管理器$/ }).click();
+  await expect(after.getByRole("switch", { name: "自动填充密码" })).not.toBeChecked();
+  await expect(after.getByRole("button", { name: "fixture.invalid updated-test-only" })).toBeVisible();
+  await after.keyboard.press("Escape");
+  await restored.getByRole("button", { name: /^管理\s*联系信息$/ }).click();
+  await expect(after.getByRole("switch", { name: "保存并填写地址" })).not.toBeChecked();
+});
+
+test("contact row actions follow their trigger through keyboard edits, cancellation and deletion", async ({ desktop: { page } }) => {
+  test.skip(process.platform !== "darwin", "Requires the disposable macOS test keychain");
+  const settings = await openBrowserSettings(page);
+  const panel = page.locator(".settings-browser-personal-data");
+  await settings.getByRole("button", { name: /^管理\s*联系信息$/ }).click();
+  await panel.getByRole("button", { name: "添加", exact: true }).click();
+  const add = page.getByRole("dialog", { name: "添加地址" });
+  await add.getByLabel("姓名", { exact: true }).fill("Disposable contact");
+  await add.getByRole("button", { name: "保存", exact: true }).click();
+  const trigger = panel.getByRole("button", { name: "联系信息操作：Disposable contact" });
+  const edit = page.getByRole("menuitem", { name: "编辑", exact: true });
+  const remove = page.getByRole("menuitem", { name: "删除", exact: true });
+  await trigger.click();
+  await expect(edit).toBeVisible();
+  await expect(trigger).toHaveAttribute("aria-expanded", "true");
+  await trigger.click();
+  await expect(edit).toBeHidden();
+  await trigger.press("Enter");
+  await expect(edit).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(trigger).toBeFocused();
+  await trigger.press("Space");
+  await expect(edit).toBeFocused();
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "编辑地址" });
+  await dialog.getByLabel("姓名", { exact: true }).fill("Edited contact");
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
+  const edited = panel.getByRole("button", { name: "联系信息操作：Edited contact" });
+  await edited.click();
+  await remove.click();
+  const confirm = page.getByRole("dialog", { name: "删除地址" });
+  await confirm.getByRole("button", { name: "取消" }).click();
+  await expect(edited).toBeFocused();
+  await edited.click();
+  await remove.click();
+  await confirm.getByRole("button", { name: "删除" }).click();
+  await expect(panel.getByText("尚未保存地址")).toBeVisible();
+  await expect(edited).toHaveCount(0);
+});
+
 test("download folder survives a cancelled picker and restart, then resets independently of the prompt", async ({ desktop }) => {
   test.setTimeout(90_000);
   const folder = path.join(desktop.profile, "Test Downloads");
