@@ -7,7 +7,7 @@ const path = require("node:path");
 const test = require("node:test");
 const { WinPackager } = require("app-builder-lib");
 const { MacTargetHelper } = require("app-builder-lib/out/mac/MacTargetHelper");
-const { getMainFileMatchers, getNodeModuleFileMatcher } = require("app-builder-lib/out/fileMatcher");
+const { copyFiles, getFileMatchers, getMainFileMatchers, getNodeModuleFileMatcher } = require("app-builder-lib/out/fileMatcher");
 const { doMergeConfigs } = require("app-builder-lib/out/util/config/config");
 const { preparePackagedMacPty } = require("../../scripts/verify-release-after-pack");
 const { prepareWindowsCodeMode, verifyCodeModeRuntime } = require("../../scripts/prepare-code-mode-runtime");
@@ -16,33 +16,99 @@ const reference = require("../../source-app-server-runtime.json");
 const { build } = require("../../package.json");
 const { desktopRoot } = require("../support/desktop");
 
-test("each package inventory rechecks changed bytes beyond the first read buffer", t => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "identity-"));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+function releaseInventory(root, extraResources) {
   const scripts = path.join(root, "scripts");
-  const native = path.join(root, "native");
-  fs.mkdirSync(scripts);
-  fs.mkdirSync(native);
-  const resource = { from: "native", to: "bin", filter: ["**/*", "!*.tmp"] };
-  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ build: { files: [], extraResources: [resource] } }));
+  fs.mkdirSync(scripts, { recursive: true });
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ build: { files: [], extraResources } }));
   fs.writeFileSync(path.join(root, "package-lock.json"), "{}");
-  fs.writeFileSync(path.join(native, ".empty"), "");
-  fs.writeFileSync(path.join(native, "ignore.tmp"), "ignored");
   const script = path.join(desktopRoot, "scripts", "release-identity.js");
   const box = { exports: {} };
   require("node:vm").runInNewContext(fs.readFileSync(script, "utf8"), {
     module: box, __dirname: scripts, process, Buffer, require: require("node:module").createRequire(script),
   });
+  return box.exports;
+}
+
+test("each package inventory rechecks changed bytes beyond the first read buffer", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "identity-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const native = path.join(root, "native");
+  fs.mkdirSync(native);
+  const resource = { from: "native", to: "bin", filter: ["**/*", "!*.tmp"] };
+  const identity = releaseInventory(root, [resource]);
+  fs.writeFileSync(path.join(native, ".empty"), "");
+  fs.writeFileSync(path.join(native, "ignore.tmp"), "ignored");
   const binary = Buffer.alloc(1024 * 1024 + 1);
   for (const last of [0, 1]) {
     binary[binary.length - 1] = last;
     fs.writeFileSync(path.join(native, "host"), binary);
-    const { inputs, payload } = box.exports.packageInputs();
+    const { inputs, payload } = identity.packageInputs();
     const digest = require("node:crypto").createHash("sha256").update(binary).digest("hex");
     assert.deepEqual(Object.keys(payload).sort(), ["resources/bin/.empty", "resources/bin/host"]);
     assert.equal(payload["resources/bin/.empty"], require("node:crypto").createHash("sha256").digest("hex"));
     assert.equal(payload["resources/bin/host"], digest);
     assert.equal(Object.entries(inputs).find(([name]) => name.endsWith("/native/host"))[1], digest);
+  }
+});
+
+test("electron-builder and the release receipt omit local credentials and retain production resources", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "resource-filter-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const desktop = path.join(root, "desktop");
+  const out = path.join(root, "resources");
+  const keep = {
+    backend: ["plugins/bundled/.minicode-plugin/marketplace.json", "plugins/bundled/test/.mcp.json",
+      "mcp/resources/aarch64-apple-darwin/cua-macos", "official_agents/node/node_modules/sdk/index.js"],
+    skills: ["helper/agents/openai.yaml"],
+    "bundled-skills": ["hatch-pet/LICENSE.txt", "hatch-pet/SKILL.md"],
+    "frontend/dist": ["index.html", "assets/app.js"],
+    "github-runtime": ["bin/gh.exe"],
+    "language-services": ["clangd/bin/clangd.exe"],
+    "language-services/node_modules": ["typescript/lib/typescript.js"],
+    "python-runtime": ["python.exe", "Lib/site-packages/certifi/cacert.pem"],
+    "vscode-workbench": ["extensions/debug-auto-launch/.vscode/launch.json"],
+  };
+  const resources = build.extraResources.filter(r => Object.hasOwn(keep, r.to));
+  const identity = releaseInventory(desktop, resources);
+  const config = doMergeConfigs([{ extraResources: structuredClone(resources) }]);
+  identity.excludeLocalResources(config.extraResources);
+  const privateFiles = [".env.local", "nested/.ENV", "agent/.codex/auth.json", ".minicode/state.db", ".git/config",
+    "draft/config.local.toml", "nested/.npmrc", "id_ed25519", "signing/cert.PFX", "private.PEM", "user.sqlite-wal"];
+  for (const { from, to } of resources) {
+    for (const name of [...keep[to], ...privateFiles]) {
+      const file = path.resolve(desktop, from, name);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, name);
+    }
+  }
+  const { inputs, payload } = identity.packageInputs();
+  const expected = Object.entries(keep).flatMap(([dir, files]) => files.map(file => dir + "/" + file)).sort();
+  assert.deepEqual(Object.keys(payload).map(name => name.slice("resources/".length)).sort(), expected);
+  assert.equal(Object.keys(inputs).length, expected.length + 2);
+  await copyFiles(getFileMatchers(config, "extraResources", out, {
+    defaultSrc: desktop, customBuildOptions: {}, macroExpander: x => x, globalOutDir: path.join(root, "release"),
+  }));
+  const copied = fs.readdirSync(out, { recursive: true }).filter(name => fs.statSync(path.join(out, name)).isFile());
+  assert.deepEqual(copied.map(name => name.replaceAll("\\", "/")).sort(), expected);
+  for (const name of expected) {
+    const hash = require("node:crypto").createHash("sha256").update(fs.readFileSync(path.join(out, name))).digest("hex");
+    assert.equal(payload["resources/" + name], hash);
+  }
+});
+
+test("release inventory rejects aliases of excluded or external files", { skip: process.platform === "win32" }, t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "resource-link-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const desktop = path.join(root, "desktop");
+  const identity = releaseInventory(desktop, [{ from: "../skills", to: "skills" }]);
+  const source = path.join(root, "skills");
+  fs.mkdirSync(source);
+  for (const target of [".env.local", "../local.txt"]) {
+    fs.writeFileSync(path.join(source, target), "fixture");
+    const alias = path.join(source, "public.txt");
+    fs.symlinkSync(target, alias);
+    assert.throws(() => identity.packageInputs(), /links outside its selected files/);
+    fs.unlinkSync(alias);
   }
 });
 

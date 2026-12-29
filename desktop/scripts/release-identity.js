@@ -10,16 +10,40 @@ const project = path.resolve(desktop, "..");
 const receiptPath = path.join(desktop, ".tmp", "frontend-build-identity.json");
 const manifestPath = path.join(desktop, ".tmp", "release-identity.json");
 const sha = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex");
-function files(directory, allow = () => true) {
+// electron-builder's extraResources match dot files and ignore .gitignore.
+// Use the same exclusions for the actual copy and the recorded inventory.
+const anyCase = pattern => pattern.replace(/[a-z]/gi, ch => `[${ch.toLowerCase()}${ch.toUpperCase()}]`);
+const localFiles = [
+  "!**/{.git,.hg,.svn,.minicode,.codex,.codex-accounts,.ssh,.aws,.gnupg,.kube,.docker,.tmp,.cache,.venv,.pytest_cache,.ruff_cache}{,/**}",
+  "!**/.env{,.*}",
+  "!**/{.netrc,.npmrc,.pypirc,.git-credentials,config.local.toml,credentials.json,auth.json,id_rsa,id_dsa,id_ecdsa,id_ed25519}",
+  "!**/{*.pfx,*.p12,*.key,*.sqlite,*.sqlite3,*.sqlite-*,*.db,*.db-*,*.log,*.bak,*.tmp,*.swp,*.swo,.DS_Store,Thumbs.db}",
+  // certifi and botocore ship the public CA bundle as cacert.pem.
+  "!**/!(cacert).pem",
+].map(anyCase);
+const sourceFiles = [
+  ...localFiles,
+  anyCase("!**/{.idea,.vscode,.agents,.claude,.kiro,.openmcp,.playwright-mcp,settings.json}{,/**}"),
+];
+const checkouts = new Set(["backend", "skills", "bundled-skills", "language-services", "frontend/dist"]);
+const generated = new Set(["language-services/node_modules", "github-runtime", "python-runtime", "vscode-workbench"]);
+function excludeLocalResources(resources) {
+  for (const resource of resources) {
+    const exclusions = checkouts.has(resource.to) ? sourceFiles : generated.has(resource.to) ? localFiles : null;
+    if (exclusions) resource.filter = [...new Set([...(resource.filter || ["**/*"]), ...exclusions])];
+  }
+}
+function files(directory, allow = () => true, descend = () => true) {
   return fs.readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
     const file = path.join(directory, entry.name);
-    return entry.isDirectory() ? files(file, allow) : allow(file) ? [file] : [];
+    if (entry.isDirectory()) return descend(file) ? files(file, allow, descend) : [];
+    return allow(file, entry) ? [file] : [];
   }).sort();
 }
 const hashes = (paths, digest = sha256) => Object.fromEntries(paths.map(file => [path.relative(project, file).replaceAll("\\", "/"), digest(file)]));
 const frontendInputs = () => hashes([
-  ...files(path.join(project, "frontend", "src")),
-  ...files(path.join(project, "frontend", "public")),
+  ...selectedFiles(path.join(project, "frontend", "src"), ["**/*", ...sourceFiles]),
+  ...selectedFiles(path.join(project, "frontend", "public"), ["**/*", ...sourceFiles]),
   ...["package.json", "package-lock.json", "index.html", "vite.config.ts", "postcss.config.js", "tailwind.config.js", "tsconfig.json"].map(name => path.join(project, "frontend", name)),
   ...[".env", ".env.local", ".env.desktop-release", ".env.desktop-release.local"].map(name => path.join(project, "frontend", name)).filter(file => fs.existsSync(file)),
 ]);
@@ -28,12 +52,22 @@ function selectedFiles(directory, patterns) {
   const compile = pattern => new Minimatch(pattern, { dot: true });
   const include = patterns.filter(pattern => !pattern.startsWith("!")).map(compile);
   const exclude = patterns.filter(pattern => pattern.startsWith("!")).map(pattern => compile(pattern.slice(1)));
-  return files(directory, file => {
-    const relative = path.relative(directory, file).replaceAll("\\", "/");
-    return include.some(pattern => pattern.match(relative)) && !exclude.some(pattern => pattern.match(relative));
-  });
+  const relative = file => path.relative(directory, file).replaceAll("\\", "/");
+  const excluded = name => exclude.some(pattern => pattern.match(name));
+  const selected = name => include.some(pattern => pattern.match(name)) && !excluded(name);
+  return files(directory, (file, entry) => {
+    const name = relative(file);
+    if (!selected(name)) return false;
+    if (entry.isSymbolicLink()) {
+      const target = path.relative(fs.realpathSync(directory), fs.realpathSync(file)).replaceAll("\\", "/");
+      if (target === ".." || target.startsWith("../") || path.isAbsolute(target) || !selected(target)) {
+        throw new Error("Release resource links outside its selected files: " + name);
+      }
+    }
+    return true;
+  }, directory => !excluded(relative(directory)));
 }
-const frontendOutput = () => hashes(files(path.join(project, "frontend", ".tmp", "desktop-release")));
+const frontendOutput = () => hashes(selectedFiles(path.join(project, "frontend", ".tmp", "desktop-release"), ["**/*", ...sourceFiles]));
 function equal(actual, expected, label) {
   if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error(`${label} differs from the recorded build inputs; rebuild before packaging.`);
 }
@@ -115,6 +149,7 @@ function packageInputs(platform, config) {
     ...(platform === "win32" ? (pkg.build.win?.extraResources || []) : []),
     ...(platform === "linux" ? (pkg.build.linux?.extraResources || []) : []),
   ];
+  excludeLocalResources(resources);
   if (platform === "win32") {
     const marker = windowsUpdateMarker(config || pkg.build);
     if (marker) resources.push({ from: "build/" + marker, to: marker });
@@ -139,6 +174,8 @@ function packageInputs(platform, config) {
   return { package_version: pkg.version, inputs: hashes([...new Set(inputPaths)].sort(), capture), payload, resourceDirectories: [...new Set(resourceDirectories)].sort() };
 }
 async function beforePack(context) {
+  // PlatformPackager creates the copy matchers after this hook returns.
+  excludeLocalResources(context.packager.config.extraResources);
   await require("./verify-windows-sandbox-runtime")(context);
   const receipt = JSON.parse(fs.readFileSync(receiptPath, "utf8"));
   equal(frontendInputs(), receipt.source, "Frontend source");
@@ -186,5 +223,5 @@ async function afterPack(context) {
   }
   console.log(`Release source and payload identity verified: ${manifest.source_sha256}`);
 }
-module.exports = { beforePack, afterPack, equal, hashes, files, packageInputs, windowsUpdateMarker, verifyWindowsUpdateMarker };
+module.exports = { beforePack, afterPack, equal, hashes, files, packageInputs, excludeLocalResources, windowsUpdateMarker, verifyWindowsUpdateMarker };
 if (require.main === module) recordFrontend(process.argv[2]);
