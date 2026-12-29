@@ -2947,6 +2947,144 @@ for (const change of ["document", "permission", "retired-owner"]) test(`captured
   } finally { h.manager.disposeAll(); }
 });
 
+test("Browser Use session grants are scoped to one window and conversation and expire when disabled", async t => {
+  const h = permissionWindows();
+  t.after(() => h.manager.disposeAll());
+  const source = { ...h.source, conversation_id: "owner" };
+  const other = { ...source, id: "other-page", conversation_id: "other" };
+  const receiver = { ...source, window_instance_id: h.target.window_instance_id };
+  for (const page of [source, other, receiver]) await h.manager.create({ ...page, url: "https://site.example/page" });
+  h.manager.setBrowserSettings({ browserUse: { operation: "preferences", fullCdpAccessEnabled: true } });
+  const control = { agentControl: { id: "control", turnId: "turn" } };
+  const payload = page => ({ ...page, target_id: page.id, action: "cdp", method: "Page.getLayoutMetrics", params: {} });
+  const decisions = page => Array.from(h.manager.captureControlRequest(payload(page), control).subjects, s => s.decision);
+  blobDebugger(h.views[0].webContents);
+  assert.deepEqual(decisions(source), ["ask", "ask"]);
+  await h.executeCaptured(payload(source), control);
+  h.manager.setBrowserSettings({ promptForDownloadLocation: true });
+  h.manager.setSitePolicy({ category: "notifications", origin: "https://site.example", setting: "block" });
+  assert.deepEqual(decisions(source), ["allow", "allow"]);
+  assert.deepEqual(decisions(other), ["ask", "ask"]);
+  assert.deepEqual(decisions(receiver), ["ask", "ask"]);
+  h.manager.setBrowserSettings({ browserEnabled: false });
+  assert.throws(() => decisions(source), /disabled/);
+  h.manager.setBrowserSettings({ browserEnabled: true });
+  assert.deepEqual(decisions(source), ["ask", "ask"]);
+});
+
+for (const change of ["disable", "policy", "session", "window", "profile"]) {
+  test(`Browser Use rejects a late approval after a ${change} change even when identifiers are reused`, async t => {
+    const h = permissionWindows();
+    t.after(() => h.manager.disposeAll());
+    const { conversation_id, window_instance_id } = h.source;
+    const control = { agentControl: { id: "pending", turnId: "original" } };
+    const payload = { conversation_id, window_instance_id, action: "create_tab", url: "https://site.example/request" };
+    const capture = () => h.manager.captureControlRequest(payload, control);
+    const pending = structuredClone(capture());
+    assert.equal(pending.decision, "ask");
+    if (change === "disable") {
+      h.manager.setBrowserSettings({ browserEnabled: false });
+      h.manager.setBrowserSettings({ browserEnabled: true });
+    } else if (change === "policy") {
+      const setting = value => h.manager.setBrowserSettings({ browserUse: { operation: "default", resource: "origin", value } });
+      setting("block");
+      assert.equal(capture().decision, "deny");
+      setting("ask");
+    } else if (change === "session") h.manager.closeConversation(conversation_id, window_instance_id);
+    else if (change === "window") h.manager.releaseWindow(window_instance_id);
+    else h.manager.init({ browserSettingsPath: path.join(makeTestDirectory(path.join(os.tmpdir(), "mc-profile-")), "settings.json") });
+    assert.equal(capture().decision, "ask");
+    await assert.rejects(h.manager.executeControlCommand(payload, { ...control, browserCapture: pending }),
+      /permissions changed|control owner has retired/);
+    assert.equal(h.views.length, 0);
+    assert.equal(capture().decision, "ask");
+    assert.equal((await h.executeCaptured(payload, control)).ok, true);
+    assert.equal(capture().decision, "allow");
+  });
+}
+
+for (const step of ["approve", "decline", "disable", "retire", "reassign", "move", "return"]) {
+  test(`Browser Use redirect approval remains bound to its original owner (${step})`, async t => {
+    const h = permissionWindows();
+    t.after(() => h.manager.disposeAll());
+    await h.manager.create({ ...h.source, url: "https://site.example/" });
+    h.show(h.source);
+    const contents = h.views[0].webContents;
+    const url = "https://next.example/page";
+    const callbacks = [];
+    contents.executeJavaScript = async () => {
+      h.beforeRequest({ id: 41, resourceType: "mainFrame", url, webContentsId: contents.id },
+        result => callbacks.push(result.cancel));
+      return null;
+    };
+    let respond;
+    const control = {
+      agentControl: { id: "redirect", turnId: "turn" },
+      requestBrowserApproval(subject) {
+        assert.equal(subject.origin, "https://next.example");
+        return new Promise(resolve => { respond = resolve; });
+      },
+    };
+    const running = h.executeCaptured({ ...h.source, target_id: h.source.id, action: "evaluate",
+      operation_id: "redirect-operation", expression: "document.title" }, control);
+    await new Promise(setImmediate);
+    assert.equal(typeof respond, "function");
+    assert.deepEqual(callbacks, []);
+    if (step === "disable") {
+      h.manager.setBrowserSettings({ browserEnabled: false });
+      h.manager.setBrowserSettings({ browserEnabled: true });
+    }
+    if (step === "retire") h.manager.releaseAgentControl({ ...h.source, control: control.agentControl });
+    if (step === "reassign") h.manager.transferOwner(h.source.conversation_id, "materialized", h.source.window_instance_id);
+    if (step === "move" || step === "return") assert.ok(h.move());
+    if (step === "return") {
+      h.show(h.target);
+      assert.ok(h.manager.transferViewToWindow({ id: h.target.id,
+        fromWindowInstanceId: h.target.window_instance_id, toWindowInstanceId: h.source.window_instance_id,
+        fromConversationId: h.target.conversation_id, toConversationId: h.source.conversation_id }));
+      h.show(h.source);
+    }
+    respond(step !== "decline");
+    if (step === "approve") assert.equal((await running).ok, true);
+    else await assert.rejects(running, /declined|permissions changed|control owner has retired|original Browser page/);
+    assert.deepEqual(callbacks, [step !== "approve"]);
+    const decision = page => h.manager.captureControlRequest({
+      conversation_id: page.conversation_id, window_instance_id: page.window_instance_id, action: "create_tab", url,
+    }, { agentControl: { id: "fresh", turnId: "next" } }).decision;
+    assert.equal(decision(h.source), step === "approve" ? "allow" : "ask");
+    assert.equal(decision(h.target), "ask");
+    assert.equal(decision({ ...h.source, conversation_id: "materialized" }), "ask");
+  });
+}
+
+test("Browser Use bridge rejects a pre-disable approval and accepts a freshly captured command", async t => {
+  const h = permissionWindows();
+  t.after(() => h.manager.disposeAll());
+  await h.manager.create({ ...h.source, url: "https://site.example/page" });
+  bridge.init({ token: "bridge-test-token", manager: h.manager });
+  const endpoint = await bridge.start();
+  try {
+    const payload = { action: "evaluate", expression: "document.title", target_id: h.source.id,
+      conversation_id: h.source.conversation_id, window_instance_id: h.source.window_instance_id, window_binding_token: "fixture-binding" };
+    const capture = operation_id => captureBridgeCommand(endpoint, { ...payload, operation_id });
+    const submit = async captured => {
+      const response = await fetch(`${endpoint}/v1/command`, { method: "POST",
+        headers: { authorization: "Bearer bridge-test-token" }, body: JSON.stringify(captured) });
+      return response.json();
+    };
+    const stale = await capture("pre-disable");
+    h.manager.setBrowserSettings({ browserEnabled: false });
+    h.manager.setBrowserSettings({ browserEnabled: true });
+    const rejected = await submit(stale);
+    assert.equal(rejected.ok, false);
+    assert.match(rejected.error, /permissions changed/);
+    assert.equal(h.views[0].webContents.pickerCalls.length, 0);
+    const accepted = await submit(await capture("post-enable"));
+    assert.equal(accepted.ok, true);
+    assert.equal(h.views[0].webContents.pickerCalls.length, 1);
+  } finally { await bridge.stop(); }
+});
+
 test("raw CDP captures every affected origin and a real destination decline prevents native dispatch", async () => {
   const h = browserHarness();
   h.manager.init({ lookupHostAddresses: async () => [{ address: "93.184.216.34", family: 4 }] });
