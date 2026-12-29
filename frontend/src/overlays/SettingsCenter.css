@@ -737,6 +737,8 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
 }
 
 /* 对齐 Codex bqtn.Content 设置下拉弹层玻璃底色、细边框、阴影与模糊，不染色普通/危险按钮 */
+/* The website permission dialog is portaled outside .settings-workspace. */
+.mc-select-popover.settings-browser-permission-menu[data-settings-select="true"],
 :root:has(.settings-workspace .settings-select[data-open="true"]) .mc-select-popover[data-settings-select="true"] {
   background: color-mix(in oklab, var(--menu-surface) 90%, transparent);
   box-shadow: var(--settings-menu-shadow, 0 0 0 .5px var(--border-subtle), 0 8px 16px -4px rgb(0 0 0 / 12%));
@@ -752,6 +754,7 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
   box-shadow: var(--settings-menu-shadow, inset 0 0 0 .5px var(--border-subtle), 0 8px 16px -4px rgb(0 0 0 / 12%));
 }
 
+.mc-select-popover.settings-browser-permission-menu[data-settings-select="true"] .mc-select-option:is(:hover, :focus, :focus-visible),
 :root:has(.settings-workspace .settings-select[data-open="true"]) .mc-select-popover[data-settings-select="true"] .mc-select-option:is(:hover, :focus, :focus-visible, [data-search-active="true"]) {
   background: var(--codex-background-secondary-soft-alpha);
 }

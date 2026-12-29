@@ -31,6 +31,7 @@ type SelectMenuProps = ({
 }) & {
   /** A radio menu may also use the regular settings button (QyE3.vg). */
   triggerChevron?: "regular" | "toolbar";
+  menuCheckIcon?: "menuCheck" | "menuCheckMedium";
   selectedLabel?: string;
   selectedDescription?: string;
   optionActions?: Readonly<Record<string, () => void>>;
@@ -170,6 +171,7 @@ export const SelectMenu = (props: SelectMenuProps) => {
   const radioMenu = itemRole === "menuitemradio";
   const toolbarChevron = props.triggerChevron ? props.triggerChevron === "toolbar" : radioMenu;
   const commandMenu = radioMenu || itemRole === "menuitem";
+  const checkIcon = radioMenu ? "radioCheck" : commandMenu ? props.menuCheckIcon ?? "menuCheck" : "check";
   const settingsMenu = settingsSelect && commandMenu && !search;
   const popupRole = search ? "dialog" : multiple || commandMenu ? "menu" : "listbox";
   const optionSelector = multiple || commandMenu ? '[role^="menuitem"]' : '[role="option"]';
@@ -429,7 +431,7 @@ export const SelectMenu = (props: SelectMenuProps) => {
         onClick={() => selectValue(option.value)}
         onKeyDown={event => handleOptionKeyDown(event, option)}
       >
-        <span className="mc-select-check" data-visible={active ? "true" : "false"}>{settingsSelect ? <MenuControlSourceIcon icon={radioMenu ? "radioCheck" : commandMenu ? "menuCheck" : "check"} size={radioMenu ? 18 : 16} /> : <Check size={14} />}</span>
+        <span className="mc-select-check" data-visible={active ? "true" : "false"}>{settingsSelect ? <MenuControlSourceIcon icon={checkIcon} size={radioMenu ? 18 : 16} /> : <Check size={14} />}</span>
         <span className="mc-select-option-content">
           {renderOptionIcon && <span className="mc-select-option-icon" aria-hidden="true">{renderOptionIcon(option.value)}</span>}
           {optionDescriptions?.[option.value] ? <span className="mc-select-option-copy">
