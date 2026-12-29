@@ -106,6 +106,50 @@ test("DTX-11: crash-reporter prunes stale minidumps, reads last crash report, re
   assert.equal(mainSrc.includes("windows_private_beta"), false, "main.js must not hardcode windows_private_beta");
 });
 
+test("diagnostics mask provider credentials, authorization headers and cookies without losing ordinary details", () => {
+  const fields = {
+    api_key: "message-only-fixture",
+    image_api_key: "image-only-fixture",
+    accessKeyId: "access-only-fixture",
+    aws_access_key_id: "account-only-fixture",
+    secretAccessKey: "secret-only-fixture",
+    sessionToken: "session-only-fixture",
+    AWS_BEARER_TOKEN_BEDROCK: "bedrock-only-fixture",
+    credential_id: "reference-only-fixture",
+    credentials_path: "/a test/fixture.json",
+    "X-Amz-Security-Token": "aws-only-fixture",
+    "X-Goog-Api-Key": "api-only-fixture",
+    "Proxy-Authorization": "Basic basic-only-fixture",
+    Authorization: "Bearer bearer-only-fixture",
+    Cookie: "a=cookie-only-fixture; b=two",
+    "Set-Cookie": "c=special-only-fixture; Path=/",
+    password: "fake \"quoted\" fixture",
+  };
+  const profile = { ...fields, requestId: "request-7", model: "demo", status: 409 };
+  const expected = { ...profile };
+  for (const name of Object.keys(fields)) expected[name] = "[REDACTED]";
+  assert.deepEqual(crashReporting.redactSensitiveFields(profile), expected);
+  const filtered = crashReporting.redactStringSecrets(JSON.stringify(profile));
+  assert.deepEqual(JSON.parse(filtered), expected);
+  assert.equal(crashReporting.redactStringSecrets(filtered), filtered);
+  const text = [
+    "requestId=request-7",
+    "Cookie: sid=cookie-only-fixture; b=two",
+    "Authorization: Basic basic-only-fixture requestId=request-8",
+    "Proxy-Authorization: AWS4-HMAC-SHA256 Credential=a, Signature=signature-only-fixture",
+    "AWS_BEARER_TOKEN_BEDROCK=bedrock-only-fixture",
+    "secretAccessKey=a session_token=session-only-fixture",
+    "https://user-only-fixture:password-only-fixture@proxy.invalid/?access%5Ftoken=query-only-fixture&requestId=request-7",
+    "result=409",
+  ].join("\n");
+  const safe = crashReporting.redactStringSecrets(text);
+  assert.doesNotMatch(safe, /only-fixture|b=two|secretAccessKey=a\b/);
+  assert.match(safe, /proxy\.invalid\/.*requestId=request-7/);
+  assert.match(safe, /requestId=request-8/);
+  assert.match(safe, /\nresult=409/);
+  assert.equal(crashReporting.redactStringSecrets(safe), safe);
+});
+
 test("ENV-10 & W11SET-10: createDiagnosticArchive builds atomic no-clobber bounded ZIP with 4 MiB ring logs, full redaction, progress callbacks, reportId, and real unzip verification", (t) => {
   const fs = require("node:fs");
   const os = require("node:os");
@@ -127,7 +171,10 @@ test("ENV-10 & W11SET-10: createDiagnosticArchive builds atomic no-clobber bound
   const dumpsDir = path.join(root, "crashDumps");
   fs.mkdirSync(dumpsDir, { recursive: true });
   fs.writeFileSync(desktopLog, "desktop line ghp_1234567890abcdefghijklmno\n");
-  fs.writeFileSync(backendLog, "backend line https://alice:topsecret@proxy.internal:8080/api\n");
+  // The 4 MiB tail must skip a partial line when its field name was truncated.
+  fs.writeFileSync(backendLog, "password=" + "x".repeat(4 * 1024 * 1024) + "partial-only-fixture\n");
+  fs.appendFileSync(backendLog, "backend line https://alice:topsecret@proxy.internal:8080/api\n");
+  fs.appendFileSync(backendLog, 'response={"secretAccessKey":"backend-only-fixture","status":409}\n');
   fs.writeFileSync(path.join(dumpsDir, "recent.dmp"), "mini-dump-bytes");
 
   const progressPhases = [];
@@ -145,7 +192,10 @@ test("ENV-10 & W11SET-10: createDiagnosticArchive builds atomic no-clobber bound
     lastCrashReport: { id: "crash-7", date: "2026-12-05T00:00:00.000Z" },
     backendDiagnostics: { rssMb: 128, apiKey: "backend-secret-key" },
     connectivityEnv: { HTTPS_PROXY: "https://bob:proxyPass123@corp-proxy:3128" },
-    extraAttachments: [{ name: "trace-summary.txt", data: "api_key=very_secret_inline_999" }],
+    extraAttachments: [
+      { name: "trace-summary.txt", data: "api_key=very_secret_inline_999" },
+      { name: "api_key=name-only-fixture.txt", data: Buffer.from("Cookie: sid=cookie-only-fixture; b=two\nstatus=403") },
+    ],
     onProgress: (ev) => progressPhases.push(ev.phase),
   });
 
@@ -199,10 +249,25 @@ with zipfile.ZipFile(sys.argv[1], "r") as zf:
     "backend-secret-key",
     "proxyPass123",
     "very_secret_inline_999",
+    "backend-only-fixture",
+    "partial-only-fixture",
+    "cookie-only-fixture",
+    "name-only-fixture",
   ]) {
     assert.equal(parsed.blob.includes(leaked), false, `ZIP archive must redact secret: ${leaked}`);
   }
   assert.ok(parsed.blob.includes("recent.dmp"));
+  assert.match(parsed.blob, /"status":409/);
+  assert.match(parsed.blob, /status=403/);
+  assert.doesNotMatch(JSON.stringify(parsed.names), /only-fixture/);
+  const events = [];
+  const resultWithSecretId = crashReporting.createDiagnosticArchive({
+    outputDir: path.join(root, "diagnostics"),
+    reportId: "api_key=progress-only-fixture",
+    onProgress: (event) => events.push(event),
+  });
+  assert.match(resultWithSecretId.reportId, /^mc-diag-/);
+  assert.doesNotMatch(JSON.stringify([events, resultWithSecretId]), /only-fixture/);
 });
 
 test("W10DW7-08: diagnostics export blocks renderer savePath/backendLogPath, redacts PEM keys & Buffer attachments, deduplicates ZIP names, enforces ZIP32 caps, and blocks symlink traversal in revealDiagnosticArchive", (t) => {

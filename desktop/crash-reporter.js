@@ -15,21 +15,13 @@ const ZIP32_MAX_UINT32 = 0xffffffff;
 const ZIP32_MAX_NAME_BYTES = 0xffff;
 const CRASH_DUMP_SUBDIRS = ["", "completed", "pending", "reports", "new"];
 const CRASH_DUMP_EXTENSIONS = new Set([".dmp", ".gz", ".meta", ".txt", ".json"]);
-const SENSITIVE_KEY_RE = /(?:token|secret|password|passwd|authorization|api[_-]?key|cookie|credential|private[_-]?key)/i;
-const INLINE_SECRET_PATTERNS = [
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*$/g,
-  /(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi,
-  /(x-minicode-token["']?\s*[:=]\s*["']?)[A-Za-z0-9._~+/=-]{8,}/gi,
-  /\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}\b/g,
-  /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g,
-  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
-  /\bAIza[0-9A-Za-z_-]{20,}\b/g,
-  /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g,
-  /((?:aws_secret_access_key|aws_session_token|aws_security_token|x-amz-security-token)["']?\s*[:=]\s*["']?)([^\s"',;}{]{8,})/gi,
-  /([a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:)([^/\s@]+)(@)/gi,
-  /((?:api[_-]?key|access[_-]?token|auth[_-]?token|secret[_-]?key|password|passwd)["']?\s*[:=]\s*["']?)([^\s"',;}{]{6,})/gi,
-];
+// Codex 26.1218.102019 (49173), app.asar early-bootstrap-269 rB/rL
+// and early-bootstrap-601 Qd. Keep the original field names and status
+// information when masking the values in MiniCode's JSON and text logs.
+const SENSITIVE_KEY_RE = /(?:token|secret|password|passwd|authorization|api[_-]?key|cookie|credential|private[_-]?key|access[_-]?key|signature|code[_-]?verifier|passphrase)/i;
+const SECRET_ASSIGNMENT_RE = /((?:api[_-]?key|access[_-]?key(?:[_-]?id)?|token(?:[_-]?bedrock)?|auth(?:orization)?|cookie|secret(?:[_-]?(?:value|key))?|password|passwd|passphrase|credential(?:s?[_-]?(?:path|id)|s)?|signature|code[_-]?verifier|private[_-]?key)(?:\\?["'])?[ \t]*[:=][ \t]*)("(?:\\.|[^"\\\r\n])*"|\\"(?:(?!\\")[^\r\n])*\\"|'(?:\\.|[^'\\\r\n])*'|[^\s,;{}&]+)/gi;
+const HEADER_RE = /((?:authorization|cookie)(?:\\?["'])?[ \t]*[:=][ \t]*)(?!["'\\ \t])(?:(?:Basic|Bearer)[ \t]+[^\s,;{}]+|\[REDACTED\]|[^\r\n}]+)/gi;
+const PROVIDER_KEY_RE = /\b(?:sk[-_][A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|tskey-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16})\b/g;
 
 function getReleaseChannel(env = process.env) {
   const raw = env && typeof env.MINICODE_RELEASE_CHANNEL === "string"
@@ -145,19 +137,31 @@ function readLastCrashReport(crashReporter) {
 
 function redactStringSecrets(text) {
   let out = String(text);
-  out = out.replace(INLINE_SECRET_PATTERNS[0], "[REDACTED PRIVATE KEY]");
-  out = out.replace(INLINE_SECRET_PATTERNS[1], "[REDACTED PRIVATE KEY]");
-  out = out.replace(INLINE_SECRET_PATTERNS[2], "$1[REDACTED]");
-  out = out.replace(INLINE_SECRET_PATTERNS[3], "$1[REDACTED]");
-  out = out.replace(INLINE_SECRET_PATTERNS[4], "[REDACTED]");
-  out = out.replace(INLINE_SECRET_PATTERNS[5], "[REDACTED]");
-  out = out.replace(INLINE_SECRET_PATTERNS[6], "[REDACTED]");
-  out = out.replace(INLINE_SECRET_PATTERNS[7], "[REDACTED]");
-  out = out.replace(INLINE_SECRET_PATTERNS[8], "[REDACTED]");
-  out = out.replace(INLINE_SECRET_PATTERNS[9], "$1[REDACTED]");
-  out = out.replace(INLINE_SECRET_PATTERNS[10], "$1[REDACTED]$3");
-  out = out.replace(INLINE_SECRET_PATTERNS[11], "$1[REDACTED]");
-  return out;
+  if (out.includes("PRIVATE KEY-----")) {
+    out = out.replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, "[REDACTED PRIVATE KEY]");
+  }
+  if (out.includes("//") && out.includes("@")) {
+    out = out.replace(/(\/\/)([^/\s?#]*@)(?=[^/\s?#]+)/g, "$1[REDACTED]@");
+  }
+  if (out.includes("%") && out.includes("=")) {
+    out = out.replace(/([?&#;])([^=&;\s?#/]+)=([^&;\s#"']+)/g, (match, separator, name) => {
+      let decoded = name;
+      try { decoded = decodeURIComponent(name); } catch { /* malformed parameter */ }
+      return SENSITIVE_KEY_RE.test(decoded) ? `${separator}${name}=[REDACTED]` : match;
+    });
+  }
+  if (out.includes(":") || out.includes("=")) {
+    // Unquoted Cookie and Authorization headers can contain spaces, commas
+    // and semicolons. A JSON string instead ends at its matching quote.
+    out = out.replace(HEADER_RE, "$1[REDACTED]");
+    out = out.replace(SECRET_ASSIGNMENT_RE, (_match, prefix, value) => {
+      const quote = value.startsWith('\\"') ? '\\"' : /^["']/.test(value) ? value[0] : "";
+      return prefix + quote + "[REDACTED]" + quote;
+    });
+  }
+  return out.replace(/\bBearer[ \t]+[^\s,;{}"'\\]+/gi, "Bearer [REDACTED]")
+    .replace(PROVIDER_KEY_RE, "[REDACTED]")
+    .replace(/codex-texture-v[0-9]+:[A-Za-z0-9.-]+:[0-9a-f]{64}/g, "[redacted shared texture connection token]");
 }
 
 const STRICT_UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
@@ -444,13 +448,16 @@ function readTailRedactedText(filePath, maxBytes = DIAGNOSTIC_LOG_TAIL_MAX_BYTES
   try {
     const stat = fs.statSync(filePath);
     if (!stat.isFile() || stat.size === 0) return "";
-    const readSize = Math.min(stat.size, maxBytes);
+    // Do not emit the suffix of a credential whose name was outside the tail.
+    const readSize = Math.min(stat.size, maxBytes + 1);
     const start = Math.max(0, stat.size - readSize);
     const fd = fs.openSync(filePath, "r");
     try {
       const buf = Buffer.alloc(readSize);
-      fs.readSync(fd, buf, 0, readSize, start);
-      return redactStringSecrets(buf.toString("utf8"));
+      const count = fs.readSync(fd, buf, 0, readSize, start);
+      const offset = stat.size > maxBytes ? buf.indexOf(0x0a) + 1 : 0;
+      if (stat.size > maxBytes && !offset) return "";
+      return redactStringSecrets(buf.toString("utf8", offset, count));
     } finally {
       fs.closeSync(fd);
     }
@@ -535,8 +542,9 @@ function createDiagnosticArchive({
   onProgress = null,
   logger = () => {},
 } = {}) {
-  const resolvedReportId = typeof reportId === "string" && reportId.trim()
-    ? reportId.trim().replace(/[^A-Za-z0-9._-]/g, "_")
+  const requestedId = typeof reportId === "string" ? reportId.trim() : "";
+  const resolvedReportId = requestedId && redactStringSecrets(requestedId) === requestedId
+    ? requestedId.replace(/[^A-Za-z0-9._-]/g, "_")
     : generateDiagnosticReportId();
   const emitProgress = (phase, progress, message) => {
     if (typeof onProgress === "function") {
@@ -606,7 +614,9 @@ function createDiagnosticArchive({
       let attachmentIndex = 0;
       for (const item of extraAttachments) {
         if (!item || typeof item !== "object") continue;
-        const baseName = path.basename(String(item.name || `attachment-${attachmentIndex}.txt`)).replace(/[^A-Za-z0-9._-]/g, "_") || `attachment-${attachmentIndex}.txt`;
+        const name = String(item.name || "");
+        const safeName = redactStringSecrets(name) === name ? path.basename(name) : "";
+        const baseName = safeName.replace(/[^A-Za-z0-9._-]/g, "_") || `attachment-${attachmentIndex}.txt`;
         const sanitized = sanitizeDiagnosticAttachmentData(item.data);
         const prefix = String(attachmentIndex).padStart(4, "0");
         entries.push({
