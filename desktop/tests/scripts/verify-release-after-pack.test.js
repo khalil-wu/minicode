@@ -85,6 +85,102 @@ test("release receipts reject changes to each Vite desktop renderer entry during
   assert.equal(receipt.output, undefined);
 });
 
+test("desktop release identity and packaging exclude stale renderer leftovers and the manifest list itself", async t => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "release-renderer-list-")));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const desktop = path.join(root, "desktop");
+  const frontend = path.join(root, "frontend");
+  const releaseDir = path.join(frontend, ".tmp", "desktop-release");
+  const out = path.join(root, "resources");
+  const frontendResource = { from: "../frontend/.tmp/desktop-release", to: "frontend/dist" };
+  const identity = releaseInventory(desktop, [frontendResource]);
+  fs.mkdirSync(path.join(desktop, "native"));
+  for (const directory of ["src", "public", ".tmp/desktop-release"]) {
+    fs.mkdirSync(path.join(frontend, directory), { recursive: true });
+  }
+  const entries = ["index.html", "dictation-setup.html", "mini-quick-chat.html"];
+  for (const name of [...entries, "package.json", "package-lock.json", "vite.config.ts", "postcss.config.js",
+    "tailwind.config.js", "tsconfig.json"]) {
+    fs.writeFileSync(path.join(frontend, name), name);
+  }
+  const publicFiles = ["favicon.svg", "locales/en.json"];
+  for (const name of publicFiles) {
+    for (const base of [path.join(frontend, "public"), releaseDir]) {
+      const file = path.join(base, name);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, "public:" + name);
+    }
+  }
+  const emitted = [...entries, "assets/current.js", "assets/chunk[with](meta)*?.js"];
+  for (const name of emitted) {
+    const file = path.join(releaseDir, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, "emitted:" + name);
+  }
+  const stale = ["assets/stale-old.js", "stale-old.html", "stale-dir/old.js"];
+  for (const name of stale) {
+    const file = path.join(releaseDir, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, "stale:" + name);
+  }
+  const listPath = path.join(releaseDir, ".minicode-renderer-files.json");
+  const writeList = items => fs.writeFileSync(listPath, JSON.stringify([...items].sort()));
+  identity.recordFrontend("frontend-before");
+  writeList(emitted);
+  identity.recordFrontend("frontend-after");
+  const receipt = JSON.parse(fs.readFileSync(path.join(desktop, ".tmp", "frontend-build-identity.json"), "utf8"));
+  const expectedRel = [...emitted, ...publicFiles].sort();
+  const expectedOutputKeys = expectedRel.map(name => "frontend/.tmp/desktop-release/" + name).sort();
+  assert.deepEqual(Object.keys(receipt.output).sort(), expectedOutputKeys);
+  const { payload } = identity.packageInputs("darwin", undefined, receipt.output);
+  assert.deepEqual(Object.keys(payload).sort(), expectedRel.map(name => "resources/frontend/dist/" + name).sort());
+
+  const config = doMergeConfigs([{ extraResources: [structuredClone(frontendResource)] }]);
+  identity.excludeLocalResources(config.extraResources, receipt.output);
+  await copyFiles(getFileMatchers(config, "extraResources", out, {
+    defaultSrc: desktop, customBuildOptions: {}, macroExpander: x => x, globalOutDir: path.join(root, "release"),
+  }));
+  const copied = fs.readdirSync(out, { recursive: true }).filter(name => fs.statSync(path.join(out, name)).isFile());
+  assert.deepEqual(copied.map(name => name.replaceAll("\\", "/")).sort(), expectedRel.map(name => "frontend/dist/" + name).sort());
+  for (const name of [...stale, ".minicode-renderer-files.json"]) {
+    assert.equal(fs.existsSync(path.join(out, "frontend/dist", name)), false);
+  }
+
+  // Listing the manifest itself must be rejected.
+  writeList([...emitted, ".minicode-renderer-files.json"]);
+  assert.throws(() => identity.recordFrontend("frontend-after"), /Invalid desktop renderer output set/);
+  // Missing a declared entry HTML must be rejected.
+  writeList(emitted.filter(name => name !== "mini-quick-chat.html"));
+  assert.throws(() => identity.recordFrontend("frontend-after"), /Missing desktop renderer entry/);
+  // Restoring a valid list but deleting a public/ copy must be rejected.
+  writeList(emitted);
+  fs.unlinkSync(path.join(releaseDir, "locales/en.json"));
+  assert.throws(() => identity.recordFrontend("frontend-after"), /Invalid desktop renderer output set/);
+  if (process.platform !== "win32") {
+    const externalList = path.join(root, "external-list.json");
+    fs.writeFileSync(externalList, JSON.stringify([...emitted].sort()));
+    fs.unlinkSync(listPath);
+    fs.symlinkSync(externalList, listPath);
+    assert.throws(() => identity.recordFrontend("frontend-after"), /Invalid desktop renderer file list/);
+  }
+
+  // excludeLocalResources validates resource source, non-empty output, and safe relative paths.
+  assert.throws(() => identity.excludeLocalResources([structuredClone(frontendResource)], {}), /Unexpected desktop renderer resource/);
+  assert.throws(() => identity.excludeLocalResources([{ from: "../other", to: "frontend/dist" }], receipt.output), /Unexpected desktop renderer resource/);
+  for (const badPath of [
+    "other/index.html",
+    "frontend/.tmp/desktop-release/../index.html",
+    "frontend/.tmp/desktop-release/assets\\bad.js",
+    "frontend/.tmp/desktop-release/!negated.js",
+    "frontend/.tmp/desktop-release/#comment.js",
+    "frontend/.tmp/desktop-release/assets/{a,b}.js",
+    "frontend/.tmp/desktop-release/assets/a:b.js",
+    "frontend/.tmp/desktop-release/./index.html",
+  ]) {
+    assert.throws(() => identity.excludeLocalResources([structuredClone(frontendResource)], { [badPath]: "0".repeat(64) }), /Invalid desktop renderer output path/);
+  }
+});
+
 test("release receipts bind the full ordered build environment without disclosing its keys or paths", () => {
   const { buildEnvironment, equal } = require("../../scripts/release-identity");
   const env = {

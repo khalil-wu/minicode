@@ -2,7 +2,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { Minimatch } = require("minimatch");
+const { Minimatch, escape } = require("minimatch");
 const { execFileSync } = require("node:child_process");
 const { sha256 } = require("./prepare-app-server-runtime");
 const desktop = path.resolve(__dirname, "..");
@@ -27,8 +27,26 @@ const sourceFiles = [
 ];
 const checkouts = new Set(["backend", "skills", "bundled-skills", "language-services", "frontend/dist"]);
 const generated = new Set(["language-services/node_modules", "github-runtime", "python-runtime", "vscode-workbench", "vscode-workbench/node_modules"]);
-function excludeLocalResources(resources) {
+const rendererOutput = "frontend/.tmp/desktop-release/";
+const rendererList = ".minicode-renderer-files.json";
+function excludeLocalResources(resources, output) {
   for (const resource of resources) {
+    if (resource.to === "frontend/dist" && output) {
+      const names = Object.keys(output);
+      if (!names.length || path.resolve(desktop, resource.from) !== path.resolve(project, rendererOutput)) {
+        throw new Error("Unexpected desktop renderer resource");
+      }
+      // FileMatcher normalizes backslashes as path separators. Use character
+      // classes for literal glob metacharacters, including on Windows.
+      resource.filter = names.map(file => {
+        const name = file.slice(rendererOutput.length);
+        if (!file.startsWith(rendererOutput) || /^(?:!|#)|[{}\\:]/.test(name)
+          || name.split("/").some(part => !part || part === "." || part === "..")) {
+          throw new Error("Invalid desktop renderer output path");
+        }
+        return escape(name, { windowsPathsNoEscape: true });
+      });
+    }
     const exclusions = checkouts.has(resource.to) ? sourceFiles : generated.has(resource.to) ? localFiles : null;
     if (exclusions) resource.filter = [...new Set([...(resource.filter || ["**/*"]), ...exclusions])];
   }
@@ -92,13 +110,13 @@ function buildEnvironment(env = process.env) {
     .map(key => [key, env[key]]);
   return { sha256: sha(JSON.stringify(entries)) };
 }
-function selectedFiles(directory, patterns) {
+function selectedFiles(directory, patterns, names) {
   const compile = pattern => new Minimatch(pattern, { dot: true });
   const include = patterns.filter(pattern => !pattern.startsWith("!")).map(compile);
   const exclude = patterns.filter(pattern => pattern.startsWith("!")).map(pattern => compile(pattern.slice(1)));
   const relative = file => path.relative(directory, file).replaceAll("\\", "/");
   const excluded = name => exclude.some(pattern => pattern.match(name));
-  const selected = name => include.some(pattern => pattern.match(name)) && !excluded(name);
+  const selected = name => (!names || names.has(name)) && include.some(pattern => pattern.match(name)) && !excluded(name);
   return files(directory, (file, entry) => {
     const name = relative(file);
     if (!selected(name)) return false;
@@ -111,7 +129,24 @@ function selectedFiles(directory, patterns) {
     return true;
   }, directory => !excluded(relative(directory)));
 }
-const frontendOutput = () => hashes(selectedFiles(path.join(project, "frontend", ".tmp", "desktop-release"), ["**/*", ...sourceFiles]));
+function frontendOutput(source) {
+  const directory = path.resolve(project, rendererOutput);
+  const list = path.join(directory, rendererList);
+  if (!fs.lstatSync(list).isFile() || fs.realpathSync(list) !== list) throw new Error("Invalid desktop renderer file list");
+  const emitted = JSON.parse(fs.readFileSync(list, "utf8"));
+  const entries = Object.keys(source).filter(name => /^frontend\/[^/]+\.html$/.test(name));
+  if (!Array.isArray(emitted) || !entries.every(file => emitted.includes(path.basename(file)))) {
+    throw new Error("Missing desktop renderer entry");
+  }
+  // Vite copies public/ separately, without adding these files to the bundle.
+  const names = new Set(emitted);
+  for (const file of Object.keys(source)) {
+    if (file.startsWith("frontend/public/")) names.add(file.slice("frontend/public/".length));
+  }
+  const output = hashes(selectedFiles(directory, ["**/*", ...sourceFiles], names));
+  if (names.has(rendererList) || Object.keys(output).length !== names.size) throw new Error("Invalid desktop renderer output set");
+  return output;
+}
 function equal(actual, expected, label) {
   if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error(`${label} differs from the recorded build inputs; rebuild before packaging.`);
 }
@@ -125,7 +160,7 @@ function recordFrontend(stage) {
     const receipt = JSON.parse(fs.readFileSync(receiptPath, "utf8"));
     equal(frontendInputs(), receipt.source, "Frontend source");
     equal(buildEnvironment(), receipt.environment, "Frontend build environment");
-    write(receiptPath, { ...receipt, output: frontendOutput() });
+    write(receiptPath, { ...receipt, output: frontendOutput(receipt.source) });
   }
 }
 // These markers change updater.js behavior. They are selected by the effective
@@ -157,7 +192,7 @@ function verifyWindowsUpdateMarker(resources, config) {
     }
   }
 }
-function packageInputs(platform, config) {
+function packageInputs(platform, config, output) {
   // Share reads between the input and payload inventories within this pass only.
   // afterPack must always measure the current bytes again.
   const measured = new Map();
@@ -193,7 +228,7 @@ function packageInputs(platform, config) {
     ...(platform === "win32" ? (pkg.build.win?.extraResources || []) : []),
     ...(platform === "linux" ? (pkg.build.linux?.extraResources || []) : []),
   ];
-  excludeLocalResources(resources);
+  excludeLocalResources(resources, output);
   if (platform === "win32") {
     const marker = windowsUpdateMarker(config || pkg.build);
     if (marker) resources.push({ from: "build/" + marker, to: marker });
@@ -218,16 +253,16 @@ function packageInputs(platform, config) {
   return { package_version: pkg.version, inputs: hashes([...new Set(inputPaths)].sort(), capture), payload, resourceDirectories: [...new Set(resourceDirectories)].sort() };
 }
 async function beforePack(context) {
-  // PlatformPackager creates the copy matchers after this hook returns.
-  excludeLocalAppDependencies(context.packager.config);
-  excludeLocalResources(context.packager.config.extraResources);
-  excludeLocalResources(context.packager.platformSpecificBuildOptions.extraResources || []);
-  await require("./verify-windows-sandbox-runtime")(context);
   const receipt = JSON.parse(fs.readFileSync(receiptPath, "utf8"));
   equal(frontendInputs(), receipt.source, "Frontend source");
   equal(buildEnvironment(), receipt.environment, "Frontend build environment");
-  equal(frontendOutput(), receipt.output, "Frontend output");
-  const captured = packageInputs(context.electronPlatformName, context.packager.config);
+  equal(frontendOutput(receipt.source), receipt.output, "Frontend output");
+  // PlatformPackager creates the copy matchers after this hook returns.
+  excludeLocalAppDependencies(context.packager.config);
+  excludeLocalResources(context.packager.config.extraResources, receipt.output);
+  excludeLocalResources(context.packager.platformSpecificBuildOptions.extraResources || [], receipt.output);
+  await require("./verify-windows-sandbox-runtime")(context);
+  const captured = packageInputs(context.electronPlatformName, context.packager.config, receipt.output);
   if (context.electronPlatformName === "darwin") {
     verifyMacWorkbenchBuildPaths(path.join(desktop, ".tmp/vscode-workbench-production"), context);
   }
@@ -298,8 +333,8 @@ async function afterPack(context) {
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
   equal(frontendInputs(), manifest.frontend.source, "Frontend source during packaging");
   equal(buildEnvironment(), manifest.frontend.environment, "Frontend build environment during packaging");
-  equal(frontendOutput(), manifest.frontend.output, "Frontend output during packaging");
-  const current = packageInputs(context.electronPlatformName, context.packager.config);
+  equal(frontendOutput(manifest.frontend.source), manifest.frontend.output, "Frontend output during packaging");
+  const current = packageInputs(context.electronPlatformName, context.packager.config, manifest.frontend.output);
   equal(current.inputs, manifest.inputs, "Complete source inventory during packaging");
   equal(current.payload, manifest.payload, "Complete resource inputs during packaging");
   const resources = context.electronPlatformName === "darwin"

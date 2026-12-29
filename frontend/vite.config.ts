@@ -64,6 +64,23 @@ const miniEntryIsolation: Plugin = {
   },
 };
 
+// Old chunks stay on disk for open renderers. Record only this build's output
+// so the desktop packager can distinguish it from a previous release.
+const desktopRendererFiles: Plugin = {
+  name: "minicode-desktop-renderer-files",
+  apply: (_config, env) => env.command === "build" && env.mode === "desktop-release",
+  generateBundle: {
+    order: "post",
+    handler(_options, bundle) {
+      this.emitFile({
+        type: "asset",
+        fileName: ".minicode-renderer-files.json",
+        source: JSON.stringify(Object.keys(bundle).sort()),
+      });
+    },
+  },
+};
+
 export default defineConfig(async ({ command, mode }): Promise<UserConfig> => {
   const desktopRelease = mode === "desktop-release";
   // Always resolve env files from the frontend project directory.
@@ -111,7 +128,7 @@ export default defineConfig(async ({ command, mode }): Promise<UserConfig> => {
     ...(command === "serve" && process.env.MINICODE_E2E_VITE_CACHE_DIR
       ? { cacheDir: process.env.MINICODE_E2E_VITE_CACHE_DIR } : {}),
     worker: { format: "es" },
-    plugins: [react(), devCspRelaxPlugin, miniEntryIsolation],
+    plugins: [react(), devCspRelaxPlugin, miniEntryIsolation, desktopRendererFiles],
     // The workspace TypeScript service lives behind a Worker URL. Include its
     // import graph in the initial scan so opening the editor cannot replace
     // optimized React dependencies while a lazy panel is being loaded.
