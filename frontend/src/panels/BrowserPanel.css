@@ -249,8 +249,20 @@
   transition: background-color var(--transition-fast), border-color var(--transition-fast);
 }
 
-.mc-browser-bookmark-toggle[aria-pressed="true"] {
-  color: var(--accent-primary);
+.mc-browser-address button.mc-browser-bookmark-toggle {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--text-primary);
+}
+
+.mc-browser-address button.mc-browser-bookmark-toggle:is(:hover, :focus-visible, [aria-expanded="true"]):not(:disabled) {
+  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
 }
 
 .mc-browser-autocomplete {

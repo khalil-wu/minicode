@@ -2,6 +2,8 @@ import { BrowserTab as BrowserTabFace, type BrowserTabSummary } from "./BrowserT
 export type { BrowserTabSummary } from "./BrowserTab";
 import { translateApp, useI18n } from "../i18n";
 import { BrowserNavigationButton } from "./BrowserNavigationButton";
+import { BrowserBookmarkButton, type BrowserBookmarkHandle } from "./BrowserBookmarkButton";
+import { useBrowserBookmarkLibrary } from "./useBrowserBookmarkLibrary";
 import { Tip } from "../components/Tooltip";
 import { MoreHorizontal, RefreshCw as ReloadIcon, X as StopIcon } from "../lib/codex-source-icons";
 import {
@@ -118,10 +120,8 @@ import {
   normalizeBookmarksBarVisibility,
   saveBookmarksBarVisibility,
   type BookmarksBarVisibility,
-  addDesktopBrowserBookmark,
   computeBrowserAutocompleteSuggestions,
   hasDesktopBookmarkStore,
-  isUrlBookmarked,
   loadBookmarksBarMode,
   loadBrowserBookmarks,
   normalizeBookmarkUrl,
@@ -129,7 +129,6 @@ import {
   removeDesktopBrowserBookmarks,
   saveBrowserBookmarks,
   syncDesktopBrowserBookmarks,
-  toggleBrowserBookmark,
   type BrowserAutocompleteItem,
   type BrowserBookmark,
 } from "./browser-bookmarks";
@@ -515,7 +514,8 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   const [addressFocused, setAddressFocused] = useState(false);
   const [addressEdited, setAddressEdited] = useState(false);
   const [autocompleteIdx, setAutocompleteIdx] = useState(-1);
-  const [bookmarks, setBookmarks] = useState<BrowserBookmark[]>(() => loadBrowserBookmarks());
+  const [legacyBookmarks, setBookmarks] = useState<BrowserBookmark[]>(() => loadBrowserBookmarks());
+  const bookmarkButton = useRef<BrowserBookmarkHandle>(null);
   const [bookmarksBarMode, setBookmarksBarMode] = useState<BookmarksBarVisibility>(() => {
     const raw = loadBookmarksBarMode();
     return normalizeBookmarksBarVisibility(raw);
@@ -527,6 +527,9 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   const shortcutBindings = useAppStore((state) => state.shortcutBindings);
   const rightStackTab = useAppStore((state) => state.rightStackTab);
   const browserVisible = usePanelVisible();
+  const hasLibrary = typeof desktop()?.browser?.bookmarkLibrary === "function";
+  const { library: bookmarkLibrary } = useBrowserBookmarkLibrary(browserVisible && hasLibrary);
+  const bookmarks = hasLibrary ? bookmarkLibrary?.bookmarks ?? [] : legacyBookmarks;
   const browserVisibleRef = useRef(browserVisible);
   browserVisibleRef.current = browserVisible;
   const addBrowserAnnotation = useAppStore((state) => state.addBrowserAnnotation);
@@ -742,7 +745,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     };
     const onBookmarkPage = () => {
       if (!browserVisible || !activeTabUrlRef.current) return;
-      handleToggleBookmark();
+      bookmarkButton.current?.open();
     };
     window.addEventListener("browser:toggle-annotation-mode", onToggleAnnotation);
     window.addEventListener("browser:bookmark-page", onBookmarkPage);
@@ -757,10 +760,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     () => summarizeSuggestedSites(historyVisits, dismissedSites),
     [historyVisits, dismissedSites],
   );
-  const activeBookmarked = useMemo(
-    () => isUrlBookmarked(bookmarks, activeTab.url),
-    [bookmarks, activeTab.url],
-  );
+  const bookmarkUrl = normalizeBookmarkUrl(activeTab.url);
   const autocompleteItems = useMemo(
     () => (addressFocused && addressEdited
       ? computeBrowserAutocompleteSuggestions(activeTab.draftUrl, {
@@ -806,7 +806,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         if (!cancelled) setBookmarks(synced);
       });
     };
-    refreshBookmarks();
+    if (!hasLibrary) refreshBookmarks();
     const syncBarMode = () => {
       setBookmarksBarMode(loadBookmarksBarVisibility());
     };
@@ -815,7 +815,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         syncBarMode();
       }
     };
-    window.addEventListener(BROWSER_BOOKMARKS_UPDATED_EVENT, refreshBookmarks);
+    if (!hasLibrary) window.addEventListener(BROWSER_BOOKMARKS_UPDATED_EVENT, refreshBookmarks);
     window.addEventListener(BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT, syncBarMode);
     window.addEventListener("storage", onStorage);
     return () => {
@@ -824,39 +824,8 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       window.removeEventListener(BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT, syncBarMode);
       window.removeEventListener("storage", onStorage);
     };
-  }, [browserVisible]);
+  }, [browserVisible, hasLibrary]);
 
-  const handleToggleBookmark = () => {
-    if (!activeTab.url) return;
-    const normalizedTarget = normalizeBookmarkUrl(activeTab.url);
-    const existingMatches = normalizedTarget
-      ? bookmarks.filter((bookmark) => normalizeBookmarkUrl(bookmark.url) === normalizedTarget)
-      : [];
-    const removing = existingMatches.length > 0;
-    setBookmarks((current) => {
-      const next = toggleBrowserBookmark(current, { url: activeTab.url, title: activeTab.title });
-      saveBrowserBookmarks(next);
-      return next;
-    });
-    if (hasDesktopBookmarkStore()) {
-      if (removing) {
-        void removeDesktopBrowserBookmarks(existingMatches.map((item) => item.id));
-      } else {
-        void addDesktopBrowserBookmark({ url: activeTab.url, title: activeTab.title }).then((persisted) => {
-          if (!persisted) return;
-          setBookmarks((current) => {
-            const targetKey = normalizeBookmarkUrl(persisted.url);
-            const replaced = current.map((item) =>
-              normalizeBookmarkUrl(item.url) === targetKey ? persisted : item,
-            );
-            const next = replaced.some((item) => item.id === persisted.id) ? replaced : [persisted, ...replaced];
-            saveBrowserBookmarks(next);
-            return next;
-          });
-        });
-      }
-    }
-  };
   const handleRemoveBookmark = (id: string) => {
     setBookmarks((current) => {
       const next = removeBrowserBookmark(current, id);
@@ -1709,6 +1678,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       }
       if (event.type === "pointer-down") {
         if (event.id === activeIdRef.current) {
+          bookmarkButton.current?.dismiss();
           closeMoreMenu();
           setSettingsPage(null);
           releaseAddressToGuest();
@@ -2749,19 +2719,9 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
             }}
             spellCheck={false}
           />
-          {activeTab.url && (
-            <button
-              type="button"
-              className="mc-browser-bookmark-toggle"
-              aria-label={activeBookmarked ? t("取消收藏") : t("添加书签")}
-              title={activeBookmarked ? t("取消收藏") : t("添加书签")}
-              aria-pressed={activeBookmarked}
-              onClick={handleToggleBookmark}
-            >
-              <Star size={15} />
-            </button>
-          )}
           {activeTab.url && <button type="button" className="mc-browser-external-open" aria-label={t("在外部浏览器中打开")} onClick={() => void openExternal(activeTab.url)}><ExternalLink size={15} /></button>}
+          {bookmarkUrl && <BrowserBookmarkButton key={pageKey} ref={bookmarkButton}
+            url={bookmarkUrl} title={activeTab.title} visible={browserVisible} library={bookmarkLibrary} />}
           {autocompleteItems.length > 0 && (
             <div className="mc-browser-autocomplete" role="listbox" aria-label={t("地址建议")}>
               {autocompleteItems.map((item, idx) => (
