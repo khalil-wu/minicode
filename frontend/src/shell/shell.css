@@ -842,6 +842,14 @@ html[data-theme="dark"] .workbench-empty-state {
   padding-inline: 8px 6px;
 }
 
+.mc-sidebar-section-title {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font: inherit;
+}
+
 .mc-sidebar-section-toggle {
   display: flex;
   flex: 1;

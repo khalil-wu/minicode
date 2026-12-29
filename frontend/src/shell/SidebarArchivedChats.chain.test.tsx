@@ -60,6 +60,8 @@ it("retains both menu layers, hides only chat sorting and leaves archived mode t
   expect(check().getAttribute("aria-checked")).toBe("true");
   expect(document.activeElement).toBe(check());
   expect(screen.queryByRole("menuitem", { name: "排序方式" })).toBeNull();
+  const archivedHeading = archive().getByRole("heading", { name: "已归档", level: 2 });
+  expect(archivedHeading.closest("section")?.getAttribute("data-app-action-sidebar-section-heading")).toBe("Archived");
   expect(archive().queryByText(owner.title)).toBeNull();
   expect(archive().queryByText("Temporary")).toBeNull();
   fireEvent.keyDown(check(), { key: "Escape" });
@@ -73,7 +75,9 @@ it("retains both menu layers, hides only chat sorting and leaves archived mode t
   open();
   expect(check().getAttribute("aria-checked")).toBe("false");
   expect(screen.getByRole("menuitem", { name: "排序方式" })).toBeTruthy();
-  expect(within(screen.getByRole("region", { name: "最近" })).getByText(owner.title)).toBeTruthy();
+  const recent = screen.getByRole("region", { name: "最近" });
+  expect(recent.getAttribute("data-app-action-sidebar-section-heading")).toBe("Recents");
+  expect(within(recent).getByText(owner.title)).toBeTruthy();
   fireEvent.click(check());
   await screen.findByText(archived.title);
   unmount();

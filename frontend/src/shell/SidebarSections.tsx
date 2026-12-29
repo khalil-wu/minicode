@@ -145,14 +145,24 @@ export function SidebarSectionToggle({ label, collapsed, onToggle, binding }: {
     className="mc-sidebar-section-toggle" data-app-action-sidebar-section-toggle="" aria-expanded={!collapsed} onClick={onToggle}>
     <span className="mc-sidebar-project-label">{label}</span>
     <svg width={14} height={14} viewBox="0 0 20 21" fill="none" className="mc-sidebar-section-disclosure"
-      data-source-icon="Yakm" aria-hidden="true">
+      data-source-icon="Pgyf" aria-hidden="true">
       <path d="M15.2793 7.71101C15.539 7.45131 15.961 7.45131 16.2207 7.71101C16.4804 7.97071 16.4804 8.39272 16.2207 8.65242L10.4707 14.4024C10.211 14.6621 9.78902 14.6621 9.52932 14.4024L3.77932 8.65242L3.69436 8.54792C3.52385 8.28979 3.55205 7.93828 3.77932 7.71101C4.00659 7.48374 4.3581 7.45554 4.61623 7.62605L4.72073 7.71101L10 12.9903L15.2793 7.71101Z"
         fill="currentColor" stroke="currentColor" strokeWidth={0.6} />
     </svg>
   </button>;
 }
 
-export function SidebarSectionFrame({ label, collapsed, onToggle, actions, children, className = "", binding, overlay = false, sectionId, dropTarget = false, onContextMenu }: {
+// vIaS.r uses stable names for built-in sections and the actual name for custom sections.
+export function sidebarSectionAttributes(heading: string, collapsed: boolean) {
+  return {
+    "data-app-action-sidebar-section": "",
+    "data-app-action-sidebar-section-heading": heading,
+    "data-app-action-sidebar-section-collapsed": String(collapsed),
+  };
+}
+
+export function SidebarSectionFrame({ label, heading = label, collapsed, onToggle, actions, children, className = "", binding, overlay = false, sectionId, dropTarget = false, onContextMenu }: {
+  heading?: string;
   label: string;
   collapsed: boolean;
   onToggle: () => void;
@@ -169,12 +179,15 @@ export function SidebarSectionFrame({ label, collapsed, onToggle, actions, child
   const { mounted, element } = useProcessDisclosure(!collapsed, true);
   return <section
     aria-label={label}
+    {...!overlay && sidebarSectionAttributes(heading, collapsed)}
     data-section-id={sectionId}
     data-section-drop-target={dropTarget || undefined}
     className={`mc-sidebar-section ${className}`}
   >
     <div className="mc-sidebar-project-heading" onContextMenu={onContextMenu}>
-      <SidebarSectionToggle label={label} collapsed={collapsed} onToggle={onToggle} binding={binding} />
+      <h2 className="mc-sidebar-section-title">
+        <SidebarSectionToggle label={label} collapsed={collapsed} onToggle={onToggle} binding={binding} />
+      </h2>
       {!overlay && actions && <div className="mc-sidebar-section-actions">{actions}</div>}
     </div>
     {!overlay && mounted && <div ref={element} className="mc-sidebar-section-body" aria-hidden={collapsed}>

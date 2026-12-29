@@ -67,7 +67,7 @@ import { archiveSchedules, archiveScope, archiveThreadWithConfirmation, watchArc
 import { ActivityViewOptions, readActivityViewOptions, writeActivityViewOptions, type ActivityViewOptionsState } from "./ActivityViewOptions";
 import { getWebSocket } from "../hooks/useWebSocket";
 import { useSidebarSections, type SidebarSection } from "../protocol/thread-metadata";
-import { SidebarSectionFrame, SidebarSectionToggle, SidebarSections } from "./SidebarSections";
+import { sidebarSectionAttributes, SidebarSectionFrame, SidebarSectionToggle, SidebarSections } from "./SidebarSections";
 import { SidebarMarqueeText } from "./SidebarMarqueeText";
 import { handoffConversationWorktree } from "../lib/handoff-worktree";
 import { fetchConversationDirectory, publishDirectoryPage } from "../protocol/conversation-directory";
@@ -2253,11 +2253,11 @@ export const ConversationsTab = memo(function ConversationsTab({
           }} onReorder={async (section, moved, before, visible) => (await sectionAction("/sections/reorder", {
             section_id: section?.id ?? null, moved_id: moved, before_id: before, visible_ids: visible,
           })) !== undefined} onMoveAcrossSections={moveItemAcrossSections} />}
-        {!activityView && (pinnedConversations.length > 0 || hasPinnedFiles) && <SidebarSectionFrame label={tr("已固定")} className="mc-sidebar-pinned"
+        {!activityView && (pinnedConversations.length > 0 || hasPinnedFiles) && <SidebarSectionFrame heading="Pinned" label={tr("已固定")} className="mc-sidebar-pinned"
           collapsed={pinnedCollapsed} onToggle={() => toggleGroup("builtin:pinned")}>
           {renderPinnedRows(pinnedConversations)}
         </SidebarSectionFrame>}
-        {!activityView && organizeMode === "project" && <SidebarSectionFrame label={tr("项目")} collapsed={projectsCollapsed}
+        {!activityView && organizeMode === "project" && <SidebarSectionFrame heading="Projects" label={tr("项目")} collapsed={projectsCollapsed}
           onToggle={() => toggleGroup("builtin:projects")} actions={<>
             <SidebarSortMenu section="projects" mode={sidebarSortMode} onSelect={mode => { void selectSortMode(mode); }} organizeMode={organizeMode} onSelectOrganize={selectOrganizeMode} onNewSection={() => { void editSection(); }} />
             {addProjectButton}
@@ -2281,7 +2281,7 @@ export const ConversationsTab = memo(function ConversationsTab({
         </SidebarSectionFrame>}
 
 
-        {!activityView && organizeMode === "connection" && <SidebarSectionFrame label={isEn ? "Remote hosts" : "远程主机"} collapsed={projectsCollapsed}
+        {!activityView && organizeMode === "connection" && <SidebarSectionFrame heading="Connections" label={isEn ? "Remote hosts" : "远程主机"} collapsed={projectsCollapsed}
           onToggle={() => toggleGroup("builtin:projects")} actions={<>
             <SidebarSortMenu section="projects" mode={sidebarSortMode} onSelect={mode => { void selectSortMode(mode); }} organizeMode={organizeMode} onSelectOrganize={selectOrganizeMode} onNewSection={() => { void editSection(); }} />
             {addProjectButton}
@@ -2391,7 +2391,8 @@ export const ConversationsTab = memo(function ConversationsTab({
         {activityView && <div className="mc-sidebar-activity-list">
           {activityGroups.map((group, index) => (
             // Keep one menu owner through display changes, even if the first group changes.
-            <section key={index === 0 ? "activity-first" : group.key} aria-label={group.label} className="mc-sidebar-activity-group">
+            <section key={index === 0 ? "activity-first" : group.key} aria-label={group.label} className="mc-sidebar-activity-group"
+              {...group.key === "pinned" && sidebarSectionAttributes("Pinned", pinnedCollapsed)}>
               <div className="mc-sidebar-activity-heading" data-sidebar-sticky-heading="true"
                 data-testid={index === 0 ? "sidebar-activity-heading" : undefined}>
                 {group.key === "pinned"
@@ -2414,7 +2415,8 @@ export const ConversationsTab = memo(function ConversationsTab({
           {loadingDirectory === null && (activityCount > activityLimit || activityCursor) &&
             <ActivityListEnd key={activityLimit + ":" + (activityCursor ?? "")} onLoad={loadMoreActivity} />}
         </div>}
-        {!activityView && showsRecents && <SidebarSectionFrame label={showArchivedChats ? formatMessage({ id: "sidebar.recents.filterArchived" }) : tr("最近")} className="mc-sidebar-recents"
+        {!activityView && showsRecents && <SidebarSectionFrame heading={showArchivedChats ? "Archived" : "Recents"}
+          label={showArchivedChats ? formatMessage({ id: "sidebar.recents.filterArchived" }) : tr("最近")} className="mc-sidebar-recents"
           collapsed={recentsCollapsed} onToggle={() => toggleGroup("builtin:recents")}
           actions={<>
             <SidebarSortMenu section="chats" mode={sidebarSortMode} onSelect={mode => { void selectSortMode(mode); }} organizeMode={organizeMode} onSelectOrganize={selectOrganizeMode}
