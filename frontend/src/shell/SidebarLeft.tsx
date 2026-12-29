@@ -38,6 +38,7 @@ import { HeaderShortcutTip } from "./HeaderShortcutTip";
 import { SidebarSearchIcon } from "./SidebarSearchIcon";
 import { AccountRailAvatar, ProfileAccountMenu } from "./AccountMenu";
 import { isImeComposingEvent } from "../hooks/useFocusTrap";
+import { returnFromMarketplace } from "./marketplace-return";
 import "./ShellMenus.css";
 
 const ACTIVITY_VIEW_KEY = "minicode.sidebar.activityView";
@@ -193,6 +194,10 @@ export const SidebarLeft = ({
     leaveMarketplace();
     onNavigate?.();
   }, [leaveMarketplace, onNavigate]);
+  const handleCatalogBack = useCallback(() => {
+    returnFromMarketplace();
+    onNavigate?.();
+  }, [onNavigate]);
 
   const openAutomationsPanel = () => navigate(() => visitNavigationRoot("automations"));
   const showAutomationsMenu = (anchor: HTMLButtonElement, x: number, y: number) => {
@@ -384,7 +389,7 @@ export const SidebarLeft = ({
         )}
       </nav>
 
-      {skillsMarketplaceOpen && <CatalogSidebar key={workingDirectory} workspaceRoot={workingDirectory} searchQuery={catalogQuery ?? ""} onBack={navigateToContent} onNavigate={onNavigate} />}
+      {skillsMarketplaceOpen && <CatalogSidebar key={workingDirectory} workspaceRoot={workingDirectory} searchQuery={catalogQuery ?? ""} onBack={handleCatalogBack} onNavigate={onNavigate} />}
       <div hidden={skillsMarketplaceOpen} className="mc-sidebar-mode-content" data-mode={appMode} style={skillsMarketplaceOpen ? { display: "none" } : undefined}>
           <ConversationsTab
             conversationId={conversationId ?? ""}

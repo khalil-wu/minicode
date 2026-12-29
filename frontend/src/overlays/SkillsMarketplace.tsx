@@ -15,7 +15,8 @@ import { isDesktop, pickDirectory, revealRegisteredSkill } from "../desktop/runt
 import { openRegisteredSkillPreview } from "../chat/open-attachment-preview";
 import { copyText } from "../lib/clipboard";
 import { safeJsonParse } from "../lib/safe-parse";
-import { clearMarketplaceReturnFocus, consumeMarketplaceReturnFocus, openSettings } from "../lib/settings-navigation";
+import { clearMarketplaceReturnFocus, openSettings } from "../lib/settings-navigation";
+import { returnFromMarketplace } from "../shell/marketplace-return";
 import { selectSkillForComposer } from "../lib/select-skill-for-composer";
 import { readLS, writeLS } from "../stores/shared-helpers";
 import { showConfirm, showPrompt } from "./DialogService";
@@ -50,21 +51,9 @@ export const SkillsMarketplace = () => {
     setPluginTitlebar(open && tab === "plugins" ? shell?.querySelector<HTMLElement>(".mc-header-center") ?? null : null);
   }, [open, tab]);
   const close = useCallback(() => {
-    const targetTab = returnSettingsTab ?? tab;
-    const captured = consumeMarketplaceReturnFocus();
-    returningToSettingsRef.current = returnTarget === "settings";
-    useAppStore.getState().toggleSkillsMarketplace();
-    if (returnTarget === "settings") {
-      openSettings(targetTab, {
-        returnFocus: captured ? { tab: captured.tab ?? targetTab, element: captured.element, selector: captured.selector, fallbackSelector: captured.fallbackSelector } : {
-          tab: targetTab,
-          element: null,
-          selector: targetTab === "computerUse" ? '[data-settings-tab="computerUse"] .settings-computer-use-plugin-details:not(:disabled)' : undefined,
-          fallbackSelector: `[data-settings-tab="${targetTab}"] button:not(:disabled), [data-settings-tab="${targetTab}"] input:not(:disabled), [data-settings-tab="${targetTab}"] select:not(:disabled)`,
-        },
-      });
-    }
-  }, [returnSettingsTab, returnTarget, tab]);
+    returningToSettingsRef.current = useAppStore.getState().skillsMarketplaceReturnTarget === "settings";
+    returnFromMarketplace();
+  }, []);
   useEffect(() => {
     if (!open) {
       returningToSettingsRef.current = false;
