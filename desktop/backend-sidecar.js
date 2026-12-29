@@ -3,6 +3,7 @@
 const { spawn, execFile } = require("node:child_process");
 const { StringDecoder } = require("node:string_decoder");
 const path = require("node:path");
+const { redactStringSecrets } = require("./crash-reporter");
 
 // ---------------------------------------------------------------------------
 // State
@@ -34,8 +35,8 @@ let config = {};
 // ---------------------------------------------------------------------------
 
 function init(deps) {
-  if (typeof deps.writeStdout === "function") writeStdout = deps.writeStdout;
-  if (typeof deps.writeStderr === "function") writeStderr = deps.writeStderr;
+  if (typeof deps.writeStdout === "function") writeStdout = text => deps.writeStdout(redactStringSecrets(text));
+  if (typeof deps.writeStderr === "function") writeStderr = text => deps.writeStderr(redactStringSecrets(text));
   if (typeof deps.getAppRoot === "function") getAppRoot = deps.getAppRoot;
   if (typeof deps.sleep === "function") sleep = deps.sleep;
   spawnProcess = typeof deps.spawnProcess === "function" ? deps.spawnProcess : spawn;
@@ -116,6 +117,57 @@ function mergeCorsOrigins(existingRaw = "", extraOrigins = [APP_PROTOCOL_ORIGIN]
   return ordered.join(",");
 }
 
+// A pipe read can split a field name, its value, or a UTF-8 code point.
+// Do not forward fragments to the desktop log or the parent terminal.
+const MAX_LOG_LINE_CHARS = 64 * 1024;
+function attachBackendLogStream(stream, write) {
+  if (!stream) return;
+  const decoder = new StringDecoder("utf8");
+  let pending = "";
+  let discarding = false;
+  let inPrivateKey = false;
+  const emit = (line) => {
+    if (inPrivateKey) {
+      const end = /-----END [A-Z0-9 ]*PRIVATE KEY-----/.exec(line);
+      if (!end) return;
+      inPrivateKey = false;
+      line = line.slice(end.index + end[0].length);
+      if (!line.trim()) return;
+    }
+    if (line.includes("PRIVATE KEY-----")) {
+      for (const boundary of line.matchAll(/-----(BEGIN|END) [A-Z0-9 ]*PRIVATE KEY-----/g)) {
+        inPrivateKey = boundary[1] === "BEGIN";
+      }
+    }
+    write("[backend] " + line);
+  };
+  stream.on("data", chunk => {
+    const text = decoder.write(chunk);
+    let start = 0;
+    while (start < text.length) {
+      const newline = text.indexOf("\n", start);
+      const end = newline === -1 ? text.length : newline + 1;
+      if (!discarding && pending.length + end - start > MAX_LOG_LINE_CHARS) {
+        pending = "";
+        discarding = true;
+        write("[backend] [omitted oversized log line]\n");
+      }
+      if (!discarding) pending += text.slice(start, end);
+      if (newline !== -1) {
+        if (!discarding) emit(pending);
+        pending = "";
+        discarding = false;
+      }
+      start = end;
+    }
+  });
+  stream.once("end", () => {
+    const last = pending + decoder.end();
+    if (last && !discarding) emit(last);
+    pending = "";
+  });
+}
+
 function startBackendSidecar() {
   const { manageBackend = true } = config;
   if (!manageBackend || backendStopRequested) return null;
@@ -182,26 +234,8 @@ function startBackendSidecar() {
   backendProcess = child;
   backendManagedByApp = true;
 
-  const stdoutDecoder = new StringDecoder("utf8");
-  const stderrDecoder = new StringDecoder("utf8");
-  const writeDecoded = (decoder, writer, chunk) => {
-    const text = decoder.write(chunk);
-    if (text) writer(`[backend] ${text}`);
-  };
-  const flushDecoded = (decoder, writer) => {
-    const text = decoder.end();
-    if (text) writer(`[backend] ${text}`);
-  };
-
-  child.stdout?.on("data", (chunk) => {
-    writeDecoded(stdoutDecoder, writeStdout, chunk);
-  });
-  child.stdout?.on("end", () => flushDecoded(stdoutDecoder, writeStdout));
-
-  child.stderr?.on("data", (chunk) => {
-    writeDecoded(stderrDecoder, writeStderr, chunk);
-  });
-  child.stderr?.on("end", () => flushDecoded(stderrDecoder, writeStderr));
+  attachBackendLogStream(child.stdout, writeStdout);
+  attachBackendLogStream(child.stderr, writeStderr);
 
   child.once("exit", (code, signal) => {
     const reason = signal ? `signal=${signal}` : `code=${code}`;

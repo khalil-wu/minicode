@@ -429,11 +429,11 @@ function appendDesktopLog(message) {
 }
 
 function recordDiagnosticIncident(kind, details = {}) {
-  const incident = {
+  const incident = crashReporting.redactSensitiveFields({
     kind: String(kind || "unknown"),
     at: new Date().toISOString(),
     details: details && typeof details === "object" ? details : { message: String(details) },
-  };
+  });
   recentDiagnosticIncidents.push(incident);
   if (recentDiagnosticIncidents.length > 50) recentDiagnosticIncidents.shift();
   appendDesktopLog(`[desktop:incident] ${JSON.stringify(incident)}`);
@@ -513,8 +513,8 @@ function serializeError(error, contextLabel) {
   const detail = error instanceof Error && error.stack ? error.stack : baseMessage;
   return {
     title: "MiniCode Desktop couldn't finish startup",
-    message: contextLabel || baseMessage,
-    detail,
+    message: crashReporting.redactStringSecrets(contextLabel || baseMessage),
+    detail: crashReporting.redactStringSecrets(detail),
     logsPath: utils.getDesktopLogPath(),
   };
 }

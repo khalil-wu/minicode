@@ -68,6 +68,47 @@ test.afterEach(() => {
   backendSidecar.clearBackendRestartTimer();
 });
 
+test("sidecar logs keep complete UTF-8 records and hide split credentials independently on stdout and stderr", async () => {
+  const child = createChild(101);
+  const out = [];
+  const err = [];
+  backendSidecar.resetStopRequested();
+  backendSidecar.init({
+    spawnProcess: () => child,
+    writeStdout: text => out.push(text),
+    writeStderr: text => err.push(text),
+    getAppRoot: () => process.cwd(),
+    config: { manageBackend: true },
+  });
+  assert.equal(backendSidecar.startBackendSidecar(), child);
+  const first = Buffer.from("请求 api_key=split-only-fixture status=403\n");
+  child.stdout.write(first.subarray(0, 2));
+  child.stdout.write(first.subarray(2, 14));
+  child.stderr.write("Authorization: Bea");
+  assert.deepEqual([out, err], [[], []], "partial lines must not reach either sink");
+  child.stdout.write(first.subarray(14));
+  child.stdout.write("-----BEGIN PRIVATE KEY-----\nprivate-only-fixture\n");
+  child.stderr.write("rer header-only-fixture requestId=7\r\n");
+  child.stdout.write("-----END PRIVATE KEY-----\ntrace: demo.py:43\n");
+  child.stderr.write("oversized-only-fixture " + "a".repeat(65536));
+  child.stderr.write("tail-only-fixture\nrecovered status=409\n");
+  const ended = Promise.all([child.stdout, child.stderr].map(stream =>
+    new Promise(resolve => stream.once("end", resolve))));
+  child.stdout.end("no trailing newline");
+  child.stderr.end("session_token=final-only-fixture");
+  await ended;
+  assert.doesNotMatch(out.join("") + err.join(""), /only-fixture/);
+  assert.match(out.join(""), /请求 api_key=\[REDACTED\] status=403\n/);
+  assert.match(out.join(""), /\[REDACTED PRIVATE KEY\]/);
+  assert.match(out.join(""), /trace: demo\.py:43/);
+  assert.match(out.join(""), /no trailing newline$/);
+  assert.match(err.join(""), /requestId=7\r\n/);
+  assert.match(err.join(""), /oversized log line/);
+  assert.match(err.join(""), /recovered status=409/);
+  assert.match(err.join(""), /session_token=\[REDACTED\]$/);
+  assert.ok(err.join("").length < 1024);
+});
+
 test("backend readiness retries non-2xx responses and accepts the next 2xx", async () => {
   initialize();
   const originalFetch = global.fetch;
