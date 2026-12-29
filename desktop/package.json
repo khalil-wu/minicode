@@ -346,6 +346,11 @@
       {
         "from": ".tmp/vscode-workbench-production",
         "to": "vscode-workbench",
+        "filter": ["**/*", "!node_modules/**"]
+      },
+      {
+        "from": ".tmp/vscode-workbench-production/node_modules",
+        "to": "vscode-workbench/node_modules",
         "filter": ["**/*"]
       }
     ],
