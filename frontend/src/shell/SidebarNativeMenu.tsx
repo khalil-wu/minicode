@@ -3,6 +3,7 @@ import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { desktop, type DesktopContextMenuItem, type MiniCodeDesktop } from "../desktop/runtime";
 import { watchMenuPreparation } from "./ConversationMenu";
 import { usePanelVisible } from "./panel-visibility";
+import { useRetainFloatingSidebar } from "./floating-sidebar";
 
 export interface SidebarMenuItem extends ContextMenuItem {
   nativeIcon?: ReactNode;
@@ -106,6 +107,7 @@ export function SidebarNativeMenu({ anchor, position, show, menu, onClose }: {
   onClose: () => void;
 }) {
   const visible = usePanelVisible();
+  useRetainFloatingSidebar(visible);
   const iconRoot = useRef<HTMLSpanElement>(null);
   useLayoutEffect(() => {
     if (!visible) { onClose(); return; }

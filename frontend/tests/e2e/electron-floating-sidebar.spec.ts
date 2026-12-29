@@ -3,14 +3,23 @@ import { execFileSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
-import { test } from "./fixtures/desktop-session";
+import { test as desktopTest } from "./fixtures/desktop-session";
+import { installNativeContextMenuProbe } from "./fixtures/native-context-menu";
+
+const test = desktopTest.extend<{ nativeMenu: Awaited<ReturnType<typeof installNativeContextMenuProbe>> }>({
+  nativeMenu: async ({ desktop }, use) => {
+    const probe = await installNativeContextMenuProbe(desktop.app);
+    try { await use(probe); }
+    finally { await probe.dispose(); }
+  },
+});
 
 const settle = (page: Page) => page.evaluate(async () => {
   await document.fonts.ready;
   await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
 });
 
-test("More releases the floating sidebar after pointer, keyboard and context-menu handoffs", async ({ desktop: { page } }) => {
+test("More releases the floating sidebar after pointer, keyboard and context-menu handoffs", async ({ desktop: { page }, nativeMenu }) => {
   test.setTimeout(65_000);
   const input = page.getByRole("textbox", { name: "消息输入", exact: true });
   const sidebar = page.locator(".mc-sidebar-left");
@@ -19,6 +28,8 @@ test("More releases the floating sidebar after pointer, keyboard and context-men
   const menu = page.getByRole("menu", { name: "更多", exact: true });
   const row = menu.getByRole("menuitem", { name: "定时任务", exact: true });
   const context = page.getByRole("menu", { name: "定时任务", exact: true });
+  const readAt = () => page.evaluate(() => localStorage.getItem("minicode.automations.readAt"));
+  const initialReadAt = await readAt();
   const close = async () => {
     await expect(menu).toBeHidden();
     await expect(context).toBeHidden();
@@ -57,13 +68,18 @@ test("More releases the floating sidebar after pointer, keyboard and context-men
       await expect(menu).toBeVisible();
       await expect(floating).toBeVisible();
     }
-    await row.click({ button: "right" });
-    await expect(context).toBeVisible();
+    if (key === "ArrowDown" || key === "ArrowUp") {
+      await row.press(key === "ArrowDown" ? "Shift+F10" : "ContextMenu");
+    } else await row.click({ button: "right" });
+    const native = await nativeMenu.waitForMenu();
+    expect(native.items).toMatchObject([{ label: "全部标记为已读", enabled: true }]);
+    await expect(context).toBeHidden();
     await expect(menu).toBeHidden();
     await page.mouse.move(730, 323);
     await expect(floating).toBeVisible();
-    await page.keyboard.press("Escape");
+    await nativeMenu.dismiss();
     await close();
+    expect(await readAt()).toBe(initialReadAt);
   }
   await open();
   await more.hover();
@@ -82,7 +98,7 @@ test("More releases the floating sidebar after pointer, keyboard and context-men
   await expect(input).toHaveText(draft);
 });
 
-test("hovering the collapsed sidebar overlays the empty workspace and retains menus without pinning", async ({ desktop: { app, page, profile } }, info) => {
+test("hovering the collapsed sidebar overlays the empty workspace and retains menus without pinning", async ({ desktop: { app, page, profile }, nativeMenu }, info) => {
   test.setTimeout(90_000);
   const owner = await app.browserWindow(page);
   try {
@@ -273,12 +289,18 @@ test("hovering the collapsed sidebar overlays the empty workspace and retains me
     expect(darkPreview.menu!.width).toBeCloseTo(172, 0);
     expect(darkPreview.menu!.x - darkPreview.more!.x - darkPreview.more!.width).toBeCloseTo(5, 0);
     await scheduled.click({ button: "right" });
-    const read = page.getByRole("menuitem", { name: "全部标记为已读" });
-    await expect(read).toBeDisabled();
+    const readMenu = await nativeMenu.waitForMenu();
+    expect(readMenu.items).toMatchObject([{ label: "全部标记为已读", enabled: true }]);
+    if (process.platform === "darwin") expect(readMenu.items[0].iconSize).toEqual({ width: 16, height: 16 });
+    expect(readMenu.windowId).toBe(await owner.evaluate(window => window.id));
+    await writeFile(info.outputPath("scheduled-native-menu.json"), JSON.stringify(readMenu, null, 2));
     await expect(menu).toBeHidden();
     await more.hover();
-    await page.keyboard.press("Escape");
-    await expect(read).toBeHidden();
+    await page.waitForTimeout(250); // No hover preview while a native action is pending.
+    await expect(menu).toBeHidden();
+    const beforeRead = await page.evaluate(() => Date.now());
+    await nativeMenu.choose("全部标记为已读");
+    await expect.poll(() => page.evaluate(() => Number(localStorage.getItem("minicode.automations.readAt")))).toBeGreaterThanOrEqual(beforeRead);
     await expect(more).toBeFocused();
     await panel.getByRole("button", { name: "打开左侧栏", exact: true }).click();
     await expect(panel).toHaveCount(0);

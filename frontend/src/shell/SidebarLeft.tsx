@@ -15,6 +15,7 @@ import { ConfirmDialog, type ConfirmDialogState } from "./sidebar-components";
 import { ConversationsTab } from "./ConversationsTab";
 import { SourceNavigationButton } from "../components/SourceNavigationButton";
 import { ContextMenu } from "../components/ContextMenu";
+import { DesktopContextMenu } from "./SidebarNativeMenu";
 import { SidebarModeMenu, useSidebarModeMenu } from "./SidebarModeMenu";
 import { closeAutomations, markAllAutomationsRead, useAutomationsPageState, useAutomationsReadAt, useAutomationsUnreadCount } from "../lib/automations-navigation";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
@@ -30,7 +31,7 @@ import { desktop, runtime, type DesktopPetState } from "../desktop/runtime";
 import { pushToast } from "../overlays/ToastContainer";
 import { SettingsSourceIcon } from "../overlays/SettingsSourceIcon";
 import { SidebarMarqueeText } from "./SidebarMarqueeText";
-import { SidebarPluginsIcon, SidebarProjectsIcon, SidebarScheduledIcon } from "./SidebarDestinationIcons";
+import { scheduledMarkReadIcon, SidebarPluginsIcon, SidebarProjectsIcon, SidebarScheduledIcon } from "./SidebarDestinationIcons";
 import { SidebarNewChatIcon } from "./SidebarNewChatIcon";
 import { SidebarMoreMenu } from "./SidebarMoreMenu";
 import { HeaderShortcutTip } from "./HeaderShortcutTip";
@@ -121,7 +122,7 @@ export const SidebarLeft = ({
   const globalSearchEnabled = capabilityFeatureEnabled(runtimeCapabilities, "global_search", true);
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState>(null);
   const [profileMenu, setProfileMenu] = useState<{ x: number; y: number } | null>(null);
-  const [automationsMenu, setAutomationsMenu] = useState<{ x: number; y: number } | null>(null);
+  const [automationsMenu, setAutomationsMenu] = useState<{ x: number; y: number; anchor: HTMLButtonElement } | null>(null);
   const [pinnedAppMenu, setPinnedAppMenu] = useState<{ x: number; y: number; server: string; toolName: string } | null>(null);
   const [projectActionsHost, setProjectActionsHost] = useState<HTMLSpanElement | null>(null);
   const [projectNavigationVisible, setProjectNavigationVisible] = useState(false);
@@ -164,8 +165,8 @@ export const SidebarLeft = ({
   const floating = useFloatingSidebarMotion(sidebarRef, hover.open, allowFloating && !pinned, reducedMotion);
   const isOpen = pinned || hover.open;
   useEffect(() => {
-    if (!isOpen || skillsMarketplaceOpen) closeModeMenu();
-    if (!isOpen) {
+    if (!isOpen || skillsMarketplaceOpen) {
+      closeModeMenu();
       setProfileMenu(null);
       setAutomationsMenu(null);
       setPinnedAppMenu(null);
@@ -194,11 +195,10 @@ export const SidebarLeft = ({
   }, [leaveMarketplace, onNavigate]);
 
   const openAutomationsPanel = () => navigate(() => visitNavigationRoot("automations"));
-  const showAutomationsMenu = (event: MouseEvent<HTMLButtonElement>) => {
-    event.preventDefault();
+  const showAutomationsMenu = (anchor: HTMLButtonElement, x: number, y: number) => {
     setProfileMenu(null);
     setPinnedAppMenu(null);
-    setAutomationsMenu({ x: event.clientX, y: event.clientY });
+    setAutomationsMenu({ x, y, anchor });
   };
 
   const navigationWidth = `${contentTotalWidth}px`;
@@ -293,10 +293,14 @@ export const SidebarLeft = ({
           unread={hasUnreadAutomations}
           badge={hasUnreadAutomations ? <span className="mc-sidebar-unread-dot" aria-hidden="true" /> : undefined}
           onClick={openAutomationsPanel}
-          onContextMenu={showAutomationsMenu}
+          onContextMenu={event => {
+            event.preventDefault();
+            showAutomationsMenu(event.currentTarget, event.clientX, event.clientY);
+          }}
         />}
         {isOpen && automationsMenu && (
-          <ContextMenu
+          <DesktopContextMenu
+            anchor={automationsMenu.anchor}
             ariaLabel={scheduledLabel}
             position={automationsMenu}
             onClose={() => setAutomationsMenu(null)}
@@ -304,7 +308,7 @@ export const SidebarLeft = ({
               {
                 label: formatMessage({ id: "sidebarElectron.automationsMarkAllRead" }),
                 icon: <Check size={15} />,
-                disabled: !hasUnreadAutomations,
+                nativeIcon: scheduledMarkReadIcon,
                 onClick: () => markAllAutomationsRead(Math.max(Date.now(), latestScheduledTaskRunMs)),
               },
             ]}
@@ -317,6 +321,7 @@ export const SidebarLeft = ({
         </div>
         {appMode === "cowork" && isOpen && !skillsMarketplaceOpen && <SidebarMoreMenu
           label={formatMessage({ id: "sidebarCustomization.moreDestinations" })}
+          contextMenuOpen={automationsMenu !== null}
           scheduledLabel={scheduledLabel}
           active={automationsOpen}
           unread={hasUnreadAutomations}
