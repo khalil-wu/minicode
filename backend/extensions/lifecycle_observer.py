@@ -47,7 +47,7 @@ def _extension_usage(value: Any) -> dict[str, Any]:
             return 0
         if number != number or number in (float("inf"), float("-inf")):
             return 0
-        if number.is_integer():
+        if isinstance(number, int) or number.is_integer():
             return max(0, int(number))
         return max(0.0, number)
 

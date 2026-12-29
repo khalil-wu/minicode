@@ -43,10 +43,11 @@ export function SidebarMarqueeText({ children, className = "", ...props }: Compo
       setMeasurement(current => current?.distance === distance && current.fontSize === fontSize
         ? current : { distance, fontSize });
     };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     observer.observe(text);
-    measure();
     return () => observer.disconnect();
   }, [children]);
 

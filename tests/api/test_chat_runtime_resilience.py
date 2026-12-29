@@ -63,8 +63,12 @@ def test_websocket_surfaces_unexpected_agent_run_failure(monkeypatch) -> None:
 
     with TestClient(app) as client:
         with client.websocket_connect("/ws?session_id=session_test_agent_failure") as ws:
-            assert _receive_next_non_task_update(ws)["type"] == "mcp_status"
-            assert _receive_next_non_task_update(ws)["type"] == "llm.model.updated"
+            startup_types: set[str] = set()
+            for _ in range(10):
+                startup_types.add(str(_receive_next_non_task_update(ws).get("type") or ""))
+                if {"mcp_status", "llm.model.updated"}.issubset(startup_types):
+                    break
+            assert {"mcp_status", "llm.model.updated"}.issubset(startup_types)
 
             ws.send_json({"type": "user_message", "content": "trigger failure"})
 

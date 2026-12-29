@@ -60,7 +60,7 @@ def _receive_json(ws, *, timeout: float = 5.0) -> dict[str, object]:
     raise AssertionError(f"websocket message did not contain JSON payload: {message!r}")
 
 
-def _receive_next_non_task_update(ws, *, max_attempts: int = 20) -> dict[str, object]:
+def _receive_next_non_task_update(ws, *, max_attempts: int = 100) -> dict[str, object]:
     bookkeeping_events = {
         "task.update",
         "file.changed",

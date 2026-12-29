@@ -110,9 +110,13 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             .tmp/native-network-build/source/codex-rs/target
-          key: ${{ env.LINUX_NATIVE_BASELINE }}-network-37103d7f-1.95.0-${{ hashFiles('desktop/native-network/**', 'desktop/scripts/prepare-network-runtime.py') }}
-          restore-keys: ${{ env.LINUX_NATIVE_BASELINE }}-network-37103d7f-1.95.0-
+          key: ${{ env.LINUX_NATIVE_BASELINE }}-network-37103d7f-1.95.0-staticssl-${{ hashFiles('desktop/native-network/**', 'desktop/scripts/prepare-network-runtime.py') }}
+          restore-keys: ${{ env.LINUX_NATIVE_BASELINE }}-network-37103d7f-1.95.0-staticssl-
       - name: Build and verify the pinned Source network runtime
+        env:
+          OPENSSL_STATIC: "1"
+          OPENSSL_LIB_DIR: /usr/lib/x86_64-linux-gnu
+          OPENSSL_INCLUDE_DIR: /usr/include
         run: >-
           python3 desktop/scripts/prepare-network-runtime.py
           --cargo "$(rustup which --toolchain 1.95.0 cargo)"
@@ -171,8 +175,8 @@ jobs:
             ~/.cargo/git
             desktop/native-execpolicy/target
             .tmp/native-network-build-arm64/source/codex-rs/target
-          key: linux-arm64-glibc231-network37103d7f-1.95.0-${{ hashFiles('desktop/native-execpolicy/**', 'desktop/native-network/**', 'desktop/scripts/prepare-*-runtime.py') }}
-          restore-keys: linux-arm64-glibc231-network37103d7f-1.95.0-
+          key: linux-arm64-glibc231-network37103d7f-1.95.0-staticssl-${{ hashFiles('desktop/native-execpolicy/**', 'desktop/native-network/**', 'desktop/scripts/prepare-*-runtime.py') }}
+          restore-keys: linux-arm64-glibc231-network37103d7f-1.95.0-staticssl-
       - name: Fetch locked execution policy dependencies
         working-directory: desktop/native-execpolicy
         run: '"$(rustup which --toolchain 1.95.0 cargo)" fetch --locked'
@@ -188,6 +192,10 @@ jobs:
           --report-directory "$RUNNER_TEMP/execpolicy-arm64-abi"
           --target aarch64-unknown-linux-gnu
       - name: Build and verify arm64 network/sandbox runtime
+        env:
+          OPENSSL_STATIC: "1"
+          OPENSSL_LIB_DIR: /usr/lib/aarch64-linux-gnu
+          OPENSSL_INCLUDE_DIR: /usr/include
         run: >-
           python3 desktop/scripts/prepare-network-runtime.py
           --cargo "$(rustup which --toolchain 1.95.0 cargo)"
@@ -444,6 +452,14 @@ jobs:
           node-version: "22"
       - name: Install backend
         run: python -m pip install -e ".[dev]"
+      - name: Stage the pinned Code Mode host for Windows tests
+        shell: pwsh
+        run: |
+          node desktop/scripts/prepare-code-mode-runtime.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $dest = "backend/agent/code_mode_resources/x86_64-pc-windows-msvc"
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          Copy-Item -Force -Path "desktop/.tmp/code-mode-x86_64-pc-windows-msvc/*" -Destination $dest
       - name: Check Windows execution, storage, and cancellation
         run: python -m pytest "@.github/windows-harness.txt" --maxfail=1 --tb=short
 
@@ -507,9 +523,10 @@ jobs:
           cache: pip
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24"
           cache: npm
           cache-dependency-path: |
+            frontend/package-lock.json
             desktop/package-lock.json
             desktop/language-services/package-lock.json
       - name: Install native execution and language dependencies
@@ -521,6 +538,9 @@ jobs:
         run: python -m pip install -e ".[dev]"
       - name: Install bundled editor language services
         run: npm ci --prefix language-services --omit=dev --no-audit --no-fund
+      - name: Install frontend dependencies for desktop TypeScript tests
+        working-directory: ${{ github.workspace }}/frontend
+        run: npm ci --no-audit --no-fund
       - name: Install desktop
         run: npm ci
       - name: Configure the Electron sandbox helper
@@ -574,6 +594,8 @@ jobs:
           python -m pip install -e .
           npm ci --prefix frontend
           npm ci --prefix desktop
+      - name: Stage the pinned Code Mode host for Linux tests
+        run: python scripts/platform/prepare_linux_code_mode.py backend/agent/code_mode_resources
       - name: Build current desktop renderer
         working-directory: frontend
         run: npm run build

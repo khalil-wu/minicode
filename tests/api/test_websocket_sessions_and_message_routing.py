@@ -1822,6 +1822,7 @@ def test_websocket_streaming_text_cache_is_scoped_by_conversation(monkeypatch, t
             event = AgentEvent.agent_message_delta(delta)
             event.data["conversation_id"] = conversation_id
             await session.send_event(event)
+        await session.event_outbox.drain_delivery()
         return session
 
     session = asyncio.run(scenario())

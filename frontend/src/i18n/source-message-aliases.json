@@ -345,7 +345,6 @@
   "返回应用": "settings.nav.back",
   "搜索设置": "settings.search.label",
   "重命名 {name}": "space.teamHome.rename",
-  "打开{label}": "restricted.aeonMessaging.roomUi.openAttachment",
   "补充指令…": "imageMarkup.instructions",
   "询问": "mcpApp.permissions.ask",
   "最低": "composer.mode.local.reasoning.minimal.label",
