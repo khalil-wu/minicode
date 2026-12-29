@@ -377,7 +377,10 @@ test("a feature write invalidates an outstanding feature read before the backend
   const maintenance = [];
   const ipc = deferredPreferenceIpc(t, {
     writeLocalHistoryCompressionFeature: () => new Promise(resolve => { completeFeatureWrite = resolve; }),
-    getGeneralMaintenance: () => ({ syncPreferences: patch => maintenance.push(patch.localHistoryCompression) }),
+    getGeneralMaintenance: () => ({ syncPreferences: (patch, options) => {
+      assert.equal(options.deferCompression, true);
+      maintenance.push(patch.localHistoryCompression);
+    } }),
   });
   const oldRead = ipc.invoke("preferences:get");
   await ipc.whenReads(1);

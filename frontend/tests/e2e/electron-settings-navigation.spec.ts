@@ -1,7 +1,11 @@
 import { expect, type Locator, type Page } from "@playwright/test";
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
 import { test } from "./fixtures/desktop-session";
+import { pythonExecutable } from "./fixtures/electron";
 
 const navigation = "button[data-settings-panel]";
 const sections = [
@@ -129,6 +133,79 @@ async function checkBrowserPages(pane: Locator) {
 }
 
 test.describe.configure({ timeout: 240_000 });
+
+const createColdChat = async (profile: string) => {
+  const fixture = [
+    "import os, sys, time",
+    "from pathlib import Path",
+    "from backend.conversations.repository import ConversationRepository",
+    "repo = ConversationRepository(Path(sys.argv[1]) / 'data' / 'conversations')",
+    "chat = repo.create_conversation(title='Compression test', transcript=[{'id':'original','role':'user','content':'fixture ' * 5000}])",
+    "history = max((p for p in repo.history_paths(chat.id) if p.is_file()), key=lambda p:p.stat().st_size)",
+    "old = time.time() - 8 * 86400",
+    "os.utime(history, (old, old))",
+    "print(history.name)",
+  ].join("\n");
+  const { stdout } = await promisify(execFile)(pythonExecutable(), ["-B", "-c", fixture, profile], {
+    cwd: path.resolve(import.meta.dirname, "../../.."), env: { ...process.env, MINICODE_STATE_ROOT: profile },
+  });
+  return path.join(profile, "data", "conversations", stdout.trim());
+};
+
+const readColdChat = async (profile: string, file: string) => {
+  const fixture = [
+    "import sys",
+    "from pathlib import Path",
+    "from backend.conversations.compression import read_history_bytes",
+    "sys.stdout.buffer.write(read_history_bytes(Path(sys.argv[1])))",
+  ].join("\n");
+  const { stdout } = await promisify(execFile)(pythonExecutable(), ["-B", "-c", fixture, file], {
+    cwd: path.resolve(import.meta.dirname, "../../.."), env: { ...process.env, MINICODE_STATE_ROOT: profile }, encoding: "buffer",
+  });
+  return stdout;
+};
+
+test("saved history compression only runs on restart and preserves readable chat bytes", async ({ desktop }) => {
+  const { profile } = desktop;
+  const open = async (page: Page) => {
+    await page.keyboard.press("ControlOrMeta+,");
+    const pane = await openSection(page, "general");
+    const toggle = pane.getByRole("switch", { name: "压缩本地保存的聊天历史记录" });
+    await expect(toggle).toBeEnabled();
+    return toggle;
+  };
+  const saved = async () => JSON.parse(await readFile(path.join(profile, "desktop-preferences.json"), "utf8")).localHistoryCompression;
+  const file = await createColdChat(profile);
+  const original = await readFile(file);
+  const first = await open(desktop.page);
+  await expect(first).not.toBeChecked();
+  await first.click();
+  await expect(first).toBeChecked();
+  await expect(first).toBeEnabled();
+  await expect.poll(saved).toBe(true);
+  await desktop.page.locator(".settings-back-button").click();
+  expect((await readFile(file)).equals(original)).toBe(true);
+  expect(existsSync(file + ".zst")).toBe(false);
+
+  const second = await open(await desktop.restart());
+  await expect(second).toBeChecked();
+  await expect.poll(() => existsSync(file + ".zst")).toBe(true);
+  expect(existsSync(file)).toBe(false);
+  expect((await readColdChat(profile, file)).equals(original)).toBe(true);
+
+  const next = await createColdChat(profile);
+  const unchanged = await readFile(next);
+  await second.click();
+  await expect(second).not.toBeChecked();
+  await expect(second).toBeEnabled();
+  await expect.poll(saved).toBe(false);
+  await desktop.page.locator(".settings-back-button").click();
+  const third = await open(await desktop.restart());
+  await expect(third).not.toBeChecked();
+  expect((await readFile(next)).equals(unchanged)).toBe(true);
+  expect(existsSync(next + ".zst")).toBe(false);
+  expect((await readColdChat(profile, file)).equals(original)).toBe(true);
+});
 
 test("auto-archive settings keep the keyboard choice through restart and restore Never", async ({ desktop }) => {
   const title = "自动归档不活跃的聊天";

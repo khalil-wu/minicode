@@ -62,6 +62,65 @@ test("changing compression after startup does not compress until the next app st
   fixtureValue.worker.dispose();
 });
 
+test("ordinary settings writes defer compression while still updating the archive timer", async (t) => {
+  const { startGeneralMaintenance } = require("../../general-maintenance");
+  for (const enabled of [false, true]) {
+    let finishRead, reads = 0;
+    const preferences = { autoArchiveAfterDays: 0, localHistoryCompression: !enabled };
+    const runs = [], cache = [];
+    const worker = startGeneralMaintenance({
+      getPreferences: () => preferences,
+      getCompressionEnabled: () => new Promise(resolve => { reads++; finishRead = resolve; }),
+      onCompressionRead: value => cache.push(value),
+      getIdleSeconds: () => 900,
+      runMaintenance: async request => { runs.push(request); },
+    });
+    t.after(() => worker.dispose());
+    const save = patch => {
+      Object.assign(preferences, patch);
+      worker.syncPreferences(patch, { deferCompression: true });
+    };
+    save({ localHistoryCompression: enabled });
+    finishRead(!enabled);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(worker.isTimerActive(), false);
+    assert.deepEqual(cache, [], "a stale startup read cannot overwrite the saved choice");
+    assert.deepEqual(runs, [], "neither enabling nor disabling starts compression");
+    save({ autoArchiveAfterDays: 7 });
+    assert.equal(worker.isTimerActive(), true);
+    await worker.check();
+    assert.deepEqual(runs, [{ auto_archive_after_days: 7, compress_local_history: false }]);
+    save({ autoArchiveAfterDays: 0, localHistoryCompression: enabled });
+    assert.equal(worker.isTimerActive(), false);
+    assert.equal(reads, 1);
+  }
+});
+
+test("an archive-only edit preserves the initial compression read and explicit requests", async (t) => {
+  const { startGeneralMaintenance } = require("../../general-maintenance");
+  let finishRead;
+  const runs = [], cache = [];
+  const worker = startGeneralMaintenance({
+    getPreferences: () => ({ autoArchiveAfterDays: 0 }),
+    getCompressionEnabled: () => new Promise(resolve => { finishRead = resolve; }),
+    onCompressionRead: value => cache.push(value),
+    getIdleSeconds: () => 0,
+    runMaintenance: async request => { runs.push(request); },
+  });
+  t.after(() => worker.dispose());
+  worker.syncPreferences({ autoArchiveAfterDays: 0 }, { deferCompression: true });
+  finishRead(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(cache, [true]);
+  assert.deepEqual(runs, [{ auto_archive_after_days: 0, compress_local_history: true }]);
+  worker.syncPreferences({ localHistoryCompression: true }, { deferCompression: true });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(runs.length, 1);
+  worker.syncPreferences({ localHistoryCompression: true });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(runs.length, 2);
+});
+
 test("W7DT-02: syncPreferences triggers immediate async compression, dynamically starts/stops idle timer, and timeout aborts hung runs without deadlocking", async () => {
   const { startGeneralMaintenance } = require("../../general-maintenance");
   const preferences = { autoArchiveAfterDays: 0, localHistoryCompression: false };

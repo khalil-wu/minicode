@@ -1627,7 +1627,7 @@ function registerIpcHandlers() {
     if ("macMenuBarEnabled" in effectivePatch || "preventSleepWhileRunning" in effectivePatch) ctx.taskPresence.syncPreferences();
     if ("miniQuickChatEnabled" in effectivePatch) ctx.appshots?.syncFeatureState?.();
     if ("localHistoryCompression" in effectivePatch || "autoArchiveAfterDays" in effectivePatch) {
-      ctx.getGeneralMaintenance?.()?.syncPreferences?.(effectivePatch);
+      ctx.getGeneralMaintenance?.()?.syncPreferences?.(effectivePatch, { deferCompression: true });
     }
     if ("miniQuickChatEnabled" in patch || "miniQuickChatHotkey" in patch) {
       const nextHotkey = ctx.desktopPreferences.getPreferences().miniQuickChatHotkey;
