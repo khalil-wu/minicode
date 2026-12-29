@@ -113,6 +113,42 @@ function SelectMenuLoadingIndicator() {
   );
 }
 
+// 49173 k26l.PopperContent → tILS.l observes layout shifts without
+// polling each animation frame. ResizeObserver alone misses a translated row.
+function followAnchor(trigger: HTMLButtonElement, place: () => void) {
+  if (typeof IntersectionObserver !== "function") return;
+  const root = trigger.ownerDocument.documentElement;
+  let observer: IntersectionObserver | undefined;
+  const watch = (threshold = 1) => {
+    observer?.disconnect();
+    const { left, top, width, height } = trigger.getBoundingClientRect();
+    const rootMargin = [top, root.clientWidth - left - width, root.clientHeight - top - height, left]
+      .map(inset => `${-Math.floor(inset)}px`).join(" ");
+    observer = new IntersectionObserver(([entry], source) => {
+      if (source !== observer || !entry) return;
+      const next = trigger.getBoundingClientRect();
+      if (next.left !== left || next.top !== top || next.width !== width || next.height !== height) {
+        place();
+        watch();
+      } else if (entry.intersectionRatio < threshold) {
+        // The anchor may already be clipped by its scroll container.
+        watch(entry.intersectionRatio);
+      } else if (threshold < 1 && entry.intersectionRatio === 1) {
+        watch();
+      }
+    }, { root: trigger.ownerDocument, rootMargin, threshold });
+    observer.observe(trigger);
+  };
+  const watchViewport = () => watch();
+  watch();
+  window.addEventListener("resize", watchViewport);
+  return () => {
+    window.removeEventListener("resize", watchViewport);
+    observer?.disconnect();
+    observer = undefined;
+  };
+}
+
 export const SelectMenu = (props: SelectMenuProps) => {
   const {
     value,
@@ -242,10 +278,13 @@ export const SelectMenu = (props: SelectMenuProps) => {
       const maxHeight = Math.max(0, Math.min(limit, useAbove ? above : below));
       // Menus size to their contents unless the consumer requests a width.
       const minWidth = Math.min(menuWidth ?? 0, window.innerWidth - 16);
-      const width = Math.min(Math.max(menu.offsetWidth, minWidth) + margin, window.innerWidth - 16);
+      // G6yb places the floating box at its fractional CSS size and rounds only
+      // the final translation. Listboxes can have a scaled entrance transform.
+      const bounds = commandMenu ? menu.getBoundingClientRect() : undefined;
+      const width = Math.min(Math.max(bounds?.width ?? menu.offsetWidth, minWidth) + margin, window.innerWidth - 16);
       const left = align === "end" ? rect.right - width : rect.left;
       // Codex MrQ5 uses the floating box (including subpixels), not rounded scrollHeight.
-      const heightInView = Math.min((commandMenu ? menu.getBoundingClientRect().height : menu.scrollHeight) + margin, maxHeight);
+      const heightInView = Math.min((bounds?.height ?? menu.scrollHeight) + margin, maxHeight);
       const top = useAbove ? rect.top - sideOffset - heightInView : rect.bottom + sideOffset;
       // Match the desktop floating UI renderer (563538) at fractional device scales.
       const dpr = window.devicePixelRatio || 1;
@@ -257,6 +296,7 @@ export const SelectMenu = (props: SelectMenuProps) => {
     place();
     const observer = new ResizeObserver(place);
     observer.observe(triggerRef.current!); observer.observe(menuRef.current!);
+    const stopFollowing = settingsMenu ? followAnchor(triggerRef.current!, place) : undefined;
     // Nonmodal settings menus follow their anchor while ancestors scroll;
     // scrolling is not an outside interaction that dismisses them.
     const followScroll = (event: Event) => { if (!event.composedPath().includes(menuRef.current!)) place(); };
@@ -266,10 +306,11 @@ export const SelectMenu = (props: SelectMenuProps) => {
     }
     return () => {
       observer.disconnect();
+      stopFollowing?.();
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", followScroll, true);
     };
-  }, [open, menuMaxHeight, menuWidth, popoverMargin, requestedSideOffset, options, align, settingsSelect, commandMenu]);
+  }, [open, menuMaxHeight, menuWidth, popoverMargin, requestedSideOffset, options, align, settingsSelect, settingsMenu, commandMenu]);
 
   useEffect(() => {
     if (!open) return;

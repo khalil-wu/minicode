@@ -645,6 +645,28 @@ describe("SelectMenu", () => {
     expect(screen.getByRole("option", { name: "完整的已安装应用和真实版本名称" })).toBeTruthy();
   });
 
+  it("snaps the fractional menu and trigger to the device grid only after computing the end alignment", () => {
+    const density = vi.spyOn(window, "devicePixelRatio", "get").mockReturnValue(2);
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(111);
+    let right = 881.3125;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function () {
+      return this.classList.contains("mc-select-popover")
+        ? { left: 0, right: 111.078125, top: 0, bottom: 126.28125, width: 111.078125, height: 126.28125 } as DOMRect
+        : { left: right - 80, right, top: 489.2890625, bottom: 517.2890625, width: 80, height: 28 } as DOMRect;
+    });
+    render(<SelectMenu ariaLabel="Link" itemRole="menuitemradio" className="settings-select" align="end"
+      sideOffset={4} popoverMargin={1} menuMaxHeight="viewport" value="primary" onValueChange={vi.fn()}>
+      <option value="primary">⌘+Click</option>
+    </SelectMenu>);
+    fireEvent.click(screen.getByRole("button"));
+    const positioner = screen.getByRole("menu").parentElement!;
+    expect(positioner.style.transform).toBe("translate(768px, 521.5px)");
+    right += 13.0625;
+    fireEvent.scroll(window);
+    expect(positioner.style.transform).toBe("translate(781.5px, 521.5px)");
+    density.mockRestore();
+  });
+
   it.each([undefined, 240])("preserves intrinsic narrow settings menus and explicit consumer widths (%s)", (menuWidth) => {
     vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function () {
       return this.classList.contains("mc-select-popover") ? menuWidth ?? 88 : 120;

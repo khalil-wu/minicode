@@ -188,23 +188,12 @@
 .settings-shortcuts .settings-shortcut-capture { box-sizing: border-box; width: 144px; max-width: 100%; height: 28px; padding: 0 8px; font-family: var(--font-ui); font-size: var(--text-chrome); font-weight: var(--font-ui-weight); line-height: 1.428571429; }
 .settings-shortcuts .settings-shortcut-capture-conflict { font-size: var(--text-2xs); line-height: 16px; color: var(--state-warning); }
 .settings-shortcuts .settings-shortcut-row-error { font-size: var(--text-2xs); line-height: 16px; color: var(--state-danger); }
-/* 323384.law0 uses General's QyE3.vg trigger. The popup already shares its menu class. */
-:is(.settings-shortcut-send-row, .settings-shortcut-number-row) .settings-select .mc-select-trigger {
-  font-weight: var(--font-ui-weight);
-  background: light-dark(color-mix(in oklab, var(--codex-base-ink) 2%, transparent), color-mix(in oklab, var(--codex-base-ink) 3%, transparent));
-}
-:is(.settings-shortcut-send-row, .settings-shortcut-number-row) .settings-select .mc-select-trigger > svg {
-  color: color-mix(in oklab, var(--codex-base-ink) 50%, transparent);
-}
-:is(.settings-shortcut-send-row, .settings-shortcut-number-row) .settings-select .mc-select-trigger:hover:not(:disabled),
-:is(.settings-shortcut-send-row, .settings-shortcut-number-row) .settings-select[data-open="true"] .mc-select-trigger,
 .settings-shortcuts :is(.settings-shortcut-binding, .settings-shortcut-delete, .settings-shortcut-cancel):hover:not(:disabled) {
   color: color-mix(in oklab, var(--codex-base-ink) 50%, transparent);
   background: light-dark(color-mix(in oklab, var(--codex-base-ink) 5%, transparent), color-mix(in oklab, var(--codex-base-ink) 8%, transparent));
 }
-.settings-shortcuts .settings-shortcut-number-row .settings-select .mc-select-trigger { color: var(--text-primary); }
 #root .settings-shortcuts :is(.settings-shortcut-binding, .settings-shortcut-delete, .settings-shortcut-cancel):focus-visible,
-#root :is(.settings-shortcut-send-row, .settings-shortcut-number-row, .settings-shortcut-external-row) .settings-select .mc-select-trigger:focus-visible {
+#root .settings-shortcut-external-row .settings-select .mc-select-trigger:focus-visible {
   outline: 2px solid transparent;
   outline-offset: 2px;
   box-shadow: 0 0 0 2px var(--codex-ring-secondary);
@@ -249,11 +238,11 @@
   cursor: default;
 }
 .settings-shortcuts .settings-shortcut-external-select .mc-select-trigger > svg {
-  color: color-mix(in oklab, var(--codex-base-ink) 50%, transparent);
+  color: var(--codex-text-foreground-tertiary);
 }
 .settings-shortcuts .settings-shortcut-external-select .mc-select-trigger:hover:not(:disabled),
 .settings-shortcuts .settings-shortcut-external-select[data-open="true"] .mc-select-trigger {
-  background: light-dark(color-mix(in oklab, var(--codex-base-ink) 5%, transparent), color-mix(in oklab, var(--codex-base-ink) 8%, transparent));
+  background: var(--codex-background-secondary-ghost-hover);
   border-color: transparent;
 }
 .settings-shortcut-external-menu .mc-select-option-label { font-weight: var(--fw-medium); }
