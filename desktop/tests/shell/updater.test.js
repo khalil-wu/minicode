@@ -214,6 +214,51 @@ test("automatic download follows the desktop preference at every check", async (
   assert.equal(fakeUpdater.autoDownload, false);
 });
 
+for (const cancelled of [true, false]) {
+  test(`automatic downloads belong to the check and allow retry after ${cancelled ? "cancellation" : "failure"}`, async t => {
+    const { updater, app, fakeUpdater, calls } = updaterConfigurationFixture(t, { bundledFeed: true });
+    const { promise, reject } = Promise.withResolvers();
+    const info = { version: "0.3.0" };
+    fakeUpdater.checkForUpdates = async () => {
+      if (++calls.checks === 1) {
+        fakeUpdater.emit("update-available", info);
+        return { downloadPromise: promise };
+      }
+      fakeUpdater.emit("update-not-available", { version: app.getVersion() });
+      return { isUpdateAvailable: false };
+    };
+    await updater.init({ app, getPreferences: () => ({ autoDownloadUpdates: true }) });
+    const checking = updater.check();
+    await new Promise(setImmediate);
+    assert.equal(updater.getStatus().status, "downloading");
+    fakeUpdater.emit("download-progress", { percent: 20 });
+    assert.equal(updater.getStatus().version, info.version);
+    if (cancelled) {
+      const concurrent = updater.download();
+      fakeUpdater.emit("update-cancelled", info);
+      reject(new Error("cancelled"));
+      assert.deepEqual(await Promise.all([checking, concurrent]), [false, false]);
+      assert.equal(updater.getStatus().status, "cancelled");
+      assert.equal(updater.getStatus().version, info.version);
+      fakeUpdater.downloadUpdate = async () => {
+        assert.equal(updater.getStatus().status, "downloading");
+        fakeUpdater.emit("update-downloaded", info);
+      };
+      assert.equal(await updater.download(), true);
+      assert.equal(updater.getStatus().status, "ready");
+    } else {
+      const failure = new Error("download failed");
+      fakeUpdater.emit("error", failure);
+      reject(failure);
+      await assert.rejects(checking, /download failed/);
+      assert.equal(updater.getStatus().status, "error");
+      assert.equal(await updater.check(), true);
+      assert.equal(updater.getStatus().status, "current");
+      assert.equal(calls.checks, 2);
+    }
+  });
+}
+
 test("status transitions reach the menu listener once per state", async (t) => {
   const { updater, app } = updaterConfigurationFixture(t, { packaged: false });
   const seen = [];
