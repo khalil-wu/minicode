@@ -85,7 +85,7 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
-describe("composer user-boundary regressions", () => {
+describe("composer input and action ownership", () => {
   it.each(["conversation", "workspace"])("keeps a materialized send with its original owner after a %s switch without clearing the new draft", async (kind) => {
     const pending = deferred<Awaited<ReturnType<typeof buildContextNativeAttachments>>>();
     vi.mocked(buildContextNativeAttachments).mockReturnValueOnce(pending.promise);

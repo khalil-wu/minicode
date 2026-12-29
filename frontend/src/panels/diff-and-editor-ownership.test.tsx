@@ -71,7 +71,7 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); useAppStore.setState(original, true); });
 
-describe("business diff and editor ownership", () => {
+describe("diff and editor ownership", () => {
   it("never transplants a confirmed discard from workspace A into B", async () => {
     let finish!: (value: boolean) => void;
     seams.confirm.mockReturnValue(new Promise<boolean>((resolve) => { finish = resolve; }));
