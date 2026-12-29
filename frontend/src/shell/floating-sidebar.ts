@@ -85,6 +85,14 @@ export function useFloatingSidebar(enabled: boolean, width: number, resizing: bo
       hoverTrigger(onTrigger(event.target));
       refresh();
     }, 17);
+    const release = (event: PointerEvent) => {
+      if (!current.current.resizing || event.button !== 0 || event.isPrimary === false || !focused) return;
+      // The separator captures pointerdown and suppresses compatibility
+      // mousemove. Sample the release before the resize hook clears its hold,
+      // otherwise the last hover can be outside a newly narrowed panel.
+      move.cancel();
+      pointer.current = event.clientX;
+    };
     const leave = (event: MouseEvent) => {
       if (event.relatedTarget) return;
       const { clientX: x, clientY: y } = event;
@@ -115,6 +123,7 @@ export function useFloatingSidebar(enabled: boolean, width: number, resizing: bo
     window.addEventListener("mousemove", move, passiveCapture);
     window.addEventListener("mouseout", leave, passiveCapture);
     window.addEventListener("pointerover", over, passiveCapture);
+    window.addEventListener("pointerup", release, passiveCapture);
     window.addEventListener("pointerout", out, passiveCapture);
     window.addEventListener("blur", blur);
     window.addEventListener("focus", focus);
@@ -122,6 +131,7 @@ export function useFloatingSidebar(enabled: boolean, width: number, resizing: bo
       window.removeEventListener("mousemove", move, true);
       window.removeEventListener("mouseout", leave, true);
       window.removeEventListener("pointerover", over, true);
+      window.removeEventListener("pointerup", release, true);
       window.removeEventListener("pointerout", out, true);
       window.removeEventListener("blur", blur);
       window.removeEventListener("focus", focus);
