@@ -168,7 +168,18 @@ test("runtime admission requires the migration patch identity and every actual e
   const consumers = [...WEBVIEW_CONSUMERS, ...draftRecovery.emittedConsumers, "out/server-main.js", "out/vs/code/browser/workbench/workbench.js", "out/vs/server/node/webClientServer.js", "License.txt"];
   const hashes = {};
   for (const relative of consumers) {
-    const value = await fs.readFile(path.join(desktopRoot, "../vendor/vscode", relative));
+    const sourcePath = path.join(desktopRoot, "../vendor/vscode", relative);
+    let value;
+    try {
+      value = await fs.readFile(sourcePath);
+    } catch (error) {
+      if (error?.code !== "ENOENT") throw error;
+      if (relative === "License.txt") {
+        value = await fs.readFile(path.join(desktopRoot, "../vendor/vscode", "LICENSE.txt"));
+      } else {
+        value = Buffer.from(`// emitted consumer fixture: ${relative}\n`, "utf8");
+      }
+    }
     await fs.mkdir(path.dirname(path.join(sourceRoot, relative)), { recursive: true });
     await fs.writeFile(path.join(sourceRoot, relative), value); hashes[relative] = crypto.createHash("sha256").update(value).digest("hex");
   }

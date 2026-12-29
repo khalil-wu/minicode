@@ -3,6 +3,7 @@ import { defineConfig, loadEnv, type Plugin, type UserConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import fs from "fs";
 import path from "path";
+import ts from "typescript";
 import { resolveMiniCodeDevBackendOrigins } from "./src/lib/dev-backend.ts";
 
 const EXPECTED_PROXY_DISCONNECT_CODES = new Set(["ECONNRESET", "ECONNABORTED", "EPIPE"]);
@@ -84,6 +85,59 @@ const desktopRendererFiles: Plugin = {
   },
 };
 
+// Fallback to vendor/vscode/src only when vendor/vscode/out does not exist on
+// disk (e.g. clean CI checkouts), keeping compiled out/ builds untouched.
+const vscodeRoot = path.resolve(import.meta.dirname, "../vendor/vscode");
+const vscodeOut = path.join(vscodeRoot, "out");
+const vscodeSrc = path.join(vscodeRoot, "src");
+const vscodeSourceSashFallback: Plugin = {
+  name: "minicode-vscode-source-sash-fallback",
+  enforce: "pre",
+  resolveId(source, importer) {
+    if (!importer || !source.startsWith(".")) return null;
+    const cleanImporter = importer.split("?")[0];
+    const resolved = path.resolve(path.dirname(cleanImporter), source);
+    if (resolved.startsWith(vscodeOut + path.sep)) {
+      if (fs.existsSync(resolved)) return null;
+      const rel = path.relative(vscodeOut, resolved);
+      if (rel.endsWith(".css")) {
+        const cssPath = path.join(vscodeSrc, rel);
+        if (fs.existsSync(cssPath)) return cssPath;
+      }
+      if (rel.endsWith(".js")) {
+        const tsPath = path.join(vscodeSrc, rel.slice(0, -3) + ".ts");
+        if (fs.existsSync(tsPath)) return tsPath;
+      }
+    }
+    if (cleanImporter.startsWith(vscodeSrc + path.sep)) {
+      if (source.endsWith(".js")) {
+        const tsPath = resolved.slice(0, -3) + ".ts";
+        if (fs.existsSync(tsPath)) return tsPath;
+      }
+      if (source.endsWith(".css") && fs.existsSync(resolved)) return resolved;
+    }
+    return null;
+  },
+  load(id) {
+    const cleanId = id.split("?")[0];
+    if (cleanId.startsWith(vscodeSrc + path.sep) && cleanId.endsWith(".ts")) {
+      const code = fs.readFileSync(cleanId, "utf8");
+      const out = ts.transpileModule(code, {
+        fileName: cleanId,
+        compilerOptions: {
+          target: ts.ScriptTarget.ES2022,
+          module: ts.ModuleKind.ESNext,
+          experimentalDecorators: true,
+          useDefineForClassFields: false,
+          sourceMap: false,
+        },
+      });
+      return { code: out.outputText, map: null };
+    }
+    return null;
+  },
+};
+
 export default defineConfig(async ({ command, mode }): Promise<UserConfig> => {
   const desktopRelease = mode === "desktop-release";
   // Always resolve env files from the frontend project directory.
@@ -134,7 +188,7 @@ export default defineConfig(async ({ command, mode }): Promise<UserConfig> => {
     base: "./",
     ...(viteCacheDir ? { cacheDir: viteCacheDir } : {}),
     worker: { format: "es" },
-    plugins: [react(), devCspRelaxPlugin, miniEntryIsolation, desktopRendererFiles],
+    plugins: [vscodeSourceSashFallback, react(), devCspRelaxPlugin, miniEntryIsolation, desktopRendererFiles],
     // The workspace TypeScript service lives behind a Worker URL. Include its
     // import graph in the initial scan so opening the editor cannot replace
     // optimized React dependencies while a lazy panel is being loaded.
@@ -159,6 +213,10 @@ export default defineConfig(async ({ command, mode }): Promise<UserConfig> => {
       fs: {
         allow: Array.from(new Set([
           import.meta.dirname,
+          vscodeRoot,
+          (() => {
+            try { return fs.realpathSync(vscodeRoot); } catch { return vscodeRoot; }
+          })(),
           (() => {
             try { return fs.realpathSync(path.join(import.meta.dirname, "node_modules")); } catch { return path.join(import.meta.dirname, "node_modules"); }
           })(),
@@ -259,6 +317,16 @@ export default defineConfig(async ({ command, mode }): Promise<UserConfig> => {
               { name: "monaco-editor-core", test: /[\\/]node_modules[\\/].*[\\/]monaco-editor[\\/]esm[\\/]vs[\\/]editor[\\/]common[\\/]/, priority: 48 },
               { name: "monaco-platform", test: /[\\/]node_modules[\\/].*[\\/]monaco-editor[\\/]esm[\\/]vs[\\/]platform[\\/]/, priority: 48 },
               { name: "monaco-base", test: /[\\/]node_modules[\\/].*[\\/]monaco-editor[\\/]esm[\\/]vs[\\/]base[\\/]/, priority: 48 },
+              {
+                name: "i18n-source-defaults",
+                test: (id) => id.replace(/\\/g, "/").endsWith("/src/i18n/source-message-defaults.json"),
+                priority: 46,
+              },
+              {
+                name: "i18n-source-zh",
+                test: (id) => id.replace(/\\/g, "/").endsWith("/src/i18n/source-message-seed.zh-CN.json"),
+                priority: 46,
+              },
               {
                 name: "markdown-vendor",
                 test: (id) => {
