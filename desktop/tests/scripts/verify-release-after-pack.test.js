@@ -10,6 +10,7 @@ const { MacTargetHelper } = require("app-builder-lib/out/mac/MacTargetHelper");
 const { getMainFileMatchers, getNodeModuleFileMatcher } = require("app-builder-lib/out/fileMatcher");
 const { doMergeConfigs } = require("app-builder-lib/out/util/config/config");
 const { preparePackagedMacPty } = require("../../scripts/verify-release-after-pack");
+const { prepareWindowsCodeMode, verifyCodeModeRuntime } = require("../../scripts/prepare-code-mode-runtime");
 const { isWindowsOnlyResource } = require("../../scripts/verify-release-before-pack");
 const reference = require("../../source-app-server-runtime.json");
 const { build } = require("../../package.json");
@@ -32,7 +33,7 @@ test("the release packages only its own verified native app-server files and pla
   }
 });
 
-test("only the upstream CLI keeps its pinned bytes when electron-builder signs MiniCode", async () => {
+test("the upstream CLI and V1 host keep their pinned bytes when electron-builder signs MiniCode", async () => {
   const mac = new MacTargetHelper({ config: {}, resourceList: [], platformSpecificBuildOptions: build.mac });
   const app = "/output/MiniCode.app";
   const options = await mac.buildSignOptions(app, null, "distribution", false, build.mac, null, 3);
@@ -41,6 +42,9 @@ test("only the upstream CLI keeps its pinned bytes when electron-builder signs M
   assert.equal(options.ignore(bundle), true);
   assert.equal(options.ignore(bundle + "/Contents/MacOS/codex"), true);
   assert.equal(options.ignore(bundle + ".other"), false);
+  const codeHost = resources + "/backend/agent/code_mode_resources/aarch64-apple-darwin/codex-code-mode-host";
+  assert.equal(options.ignore(codeHost), true);
+  assert.equal(options.ignore(codeHost + ".other"), false);
   assert.equal(options.ignore(app), false);
   assert.equal(options.ignore(resources + "/app.asar.unpacked/node_modules/node-pty/build/Release/spawn-helper"), false);
 
@@ -52,6 +56,32 @@ test("only the upstream CLI keeps its pinned bytes when electron-builder signs M
   assert.ok(transform("/desktop/windows-sandbox-runtime/codex.exe"));
   assert.ok(win.shouldSignFile("/output/MiniCode.exe"));
   assert.ok(win.shouldSignFile("/output/MiniCode-setup.exe"));
+});
+
+test("packaging selects the native backend resources for one target and keeps their license files", () => {
+  const base = build.extraResources.find(r => r.to === "backend");
+  for (const [platform, target] of [["mac", "aarch64-apple-darwin"], ["win", "x86_64-pc-windows-msvc"]]) {
+    for (const dir of ["agent/code_mode_resources", "network/resources", "permissions/resources/execpolicy"]) {
+      assert.ok(base.filter.includes("!" + dir + "/**"));
+      const selected = build[platform].extraResources.filter(r => r.to.startsWith("backend/" + dir + "/"));
+      assert.deepEqual(selected.map(r => r.to), ["backend/" + dir + "/" + target]);
+      for (const name of ["LICENSE.openai-codex", "NOTICE.openai-codex", "runtime.json"]) {
+        assert.ok(selected[0].filter.includes(name));
+      }
+    }
+  }
+  const source = path.resolve(desktopRoot, "../backend/agent/code_mode_resources/aarch64-apple-darwin");
+  assert.equal(verifyCodeModeRuntime(source, "aarch64-apple-darwin"), path.join(source, "codex-code-mode-host"));
+  assert.throws(() => verifyCodeModeRuntime(source, "x86_64-pc-windows-msvc"), /receipt/);
+});
+
+test("an unverified Windows Code Mode archive is rejected before extraction and leaves no staging files", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "mode-input-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const archive = path.join(root, "bad.tgz");
+  fs.writeFileSync(archive, "different package");
+  assert.throws(() => prepareWindowsCodeMode({ root, archive }), /archive identity mismatch/);
+  assert.deepEqual(fs.readdirSync(root), ["bad.tgz"]);
 });
 
 test("the afterSign hook requires the packaged CLI receipt and refuses a different payload", async t => {

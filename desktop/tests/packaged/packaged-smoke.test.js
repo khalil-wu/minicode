@@ -239,6 +239,21 @@ function scrubRuntimeToken(output, runtimeToken) {
   return String(output || "").split(runtimeToken).join("<redacted-runtime-token>");
 }
 
+test("packaged Python opens, executes and closes a native Code Mode V1 session", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-code-mode-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const resources = path.join(path.dirname(APP_PATH), "resources");
+  const probe = spawnSync(path.join(resources, "python-runtime", "python.exe"), [
+    "-B", path.join(desktopRoot, "scripts", "verify-code-mode-runtime.py"), resources,
+  ], {
+    cwd: root, windowsHide: true, encoding: "utf8", timeout: 120000,
+    env: { ...process.env, MINICODE_STATE_ROOT: root, MINICODE_DATA_DIR: root, CODEX_HOME: root },
+  });
+  assert.ifError(probe.error);
+  assert.equal(probe.status, 0, probe.stderr);
+  assert.match(probe.stdout, /Packaged Code Mode V1 execution verified/);
+});
+
 test("packaged Windows app boots renderer, preload, IPC, and managed Python sidecar", { timeout: 90000 }, async () => {
   assert.equal(process.platform, "win32", "The packaged smoke currently targets the Windows release artifact.");
   assert.equal(fs.existsSync(APP_PATH), true, `Packaged executable is missing: ${APP_PATH}`);

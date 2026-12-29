@@ -2,7 +2,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const crypto = require("node:crypto");
+const { sha256: digest } = require("./prepare-app-server-runtime");
 
 // The native build scripts produce one runtime.json per directory. Sign only
 // the helpers built by MiniCode. Third-party distributions retain their bytes.
@@ -12,7 +12,6 @@ const runtimes = {
   "backend/permissions/resources/execpolicy/x86_64-pc-windows-msvc": ["minicode-execpolicy.exe"],
 };
 const projectExecutables = Object.entries(runtimes).flatMap(([dir, names]) => names.map(name => dir + "/" + name));
-const digest = file => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 
 function deferResourceSigning(packager, project, inputs) {
   // WinPackager.createTransformerForExtraFiles tests the absolute *source*
