@@ -223,34 +223,28 @@ export function saveBrowserBookmarks(bookmarks: readonly BrowserBookmark[]): voi
   } catch {}
 }
 
-export function loadBookmarksBarMode(): BookmarksBarMode {
-  try {
-    const raw = localStorage.getItem(BOOKMARKS_BAR_MODE_KEY);
-    return raw === "always" || raw === "hide" || raw === "newtab" ? raw : "always";
-  } catch {
-    return "always";
-  }
-}
-
 export function normalizeBookmarksBarVisibility(raw: string | null | undefined): BookmarksBarVisibility {
-  if (raw === "never" || raw === "hide") return "never";
   if (raw === "new-tab" || raw === "newtab") return "new-tab";
   if (raw === "always") return "always";
-  return "new-tab";
+  return "never";
 }
 
-export function loadBookmarksBarVisibility(): BookmarksBarVisibility {
+// 49173 webview 446058, bookmarksBarVisibility defaults to never. The old
+// flat-store bridge historically showed imported bookmarks on first use.
+export function loadBookmarksBarVisibility(fallback: BookmarksBarVisibility = "never"): BookmarksBarVisibility {
   try {
     const raw = localStorage.getItem(BOOKMARKS_BAR_MODE_KEY);
-    if (!raw) return "new-tab";
-    return normalizeBookmarksBarVisibility(raw);
+    return raw ? normalizeBookmarksBarVisibility(raw) : fallback;
   } catch {
-    return "new-tab";
+    return fallback;
   }
 }
 
-export function subscribeBookmarksBarVisibility(listener: (mode: BookmarksBarVisibility) => void): () => void {
-  const sync = () => listener(loadBookmarksBarVisibility());
+export function subscribeBookmarksBarVisibility(
+  listener: (mode: BookmarksBarVisibility) => void,
+  fallback: BookmarksBarVisibility = "never",
+): () => void {
+  const sync = () => listener(loadBookmarksBarVisibility(fallback));
   const storage = (event: StorageEvent) => {
     if (event.key === BOOKMARKS_BAR_MODE_KEY || event.key === null) sync();
   };

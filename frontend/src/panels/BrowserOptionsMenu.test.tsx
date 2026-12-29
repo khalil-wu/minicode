@@ -3,9 +3,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sidebarWidthHost } from "../../tests/support/sidebar-width-host";
 import { embeddedBrowserSettings, embeddedBrowserSettingsSnapshot } from "../../tests/support/browser-settings";
-import type { EmbeddedBrowserSettingsSnapshot } from "../desktop/runtime";
+import type { BrowserBookmarkLibrary, EmbeddedBrowserSettingsSnapshot } from "../desktop/runtime";
 import type { BrowserPageZoom } from "./browser-zoom";
 import { BrowserOptionsMenu } from "./BrowserOptionsMenu";
+import { BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT } from "./browser-bookmarks";
 
 const host = vi.hoisted(() => ({
   debug: false,
@@ -145,5 +146,81 @@ describe("browser options", () => {
     fireEvent.keyDown(trigger, { key: "ArrowRight" });
     fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: "始终在新标签页中显示" }));
     await waitFor(() => expect(host.toast).toHaveBeenCalledWith("无法更新设备工具栏偏好设置", "error"));
+  });
+});
+
+describe("browser options with a desktop bookmark library", () => {
+  const empty: BrowserBookmarkLibrary = {
+    tree: [], bookmarks: [], folders: [], defaultFolderChildrenEditable: true, defaultFolderId: null,
+  };
+  function openLibrary(library: BrowserBookmarkLibrary | null, loading = false, onChange = vi.fn()) {
+    const onBookmarkPage = vi.fn(), onOpen = vi.fn();
+    const parent = openMenu({
+      bookmarkActions: { library, loading, onBookmarkPage, onOpen },
+      onBookmarksBarModeChange: onChange, bookmarksBarMode: "never",
+    });
+    fireEvent.click(within(parent).getByRole("menuitem", { name: "书签" }));
+    const menu = within(screen.getByRole("menu", { name: "书签" }));
+    return { menu, onOpen, onBookmarkPage, star: menu.getByRole("menuitem", { name: "将此标签页添加到书签…" }) };
+  }
+
+  it.each([
+    [true, "正在加载书签…"], [false, "书签不可用"],
+  ] as const)("prevents mutations when the library is missing (loading=%s)", (loading, status) => {
+    const { menu, onBookmarkPage, star } = openLibrary(null, loading);
+    expect(menu.getByRole("menuitem", { name: status }).getAttribute("aria-disabled")).toBe("true");
+    expect(star.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(star);
+    expect(onBookmarkPage).not.toHaveBeenCalled();
+  });
+
+  it("opens the shared star editor on an empty writable library", () => {
+    const { menu, onBookmarkPage, star } = openLibrary(empty);
+    expect(menu.getByRole("menuitem", { name: "暂无书签" }).getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(star);
+    expect(onBookmarkPage).toHaveBeenCalledTimes(1);
+  });
+
+  it("flattens the local bar, hides empty mobile, keeps other last and guards unsupported URLs", () => {
+    const folder = (id: string) => ({ kind: "folder" as const, id, title: id, createdAt: 0, editable: false, childrenEditable: false });
+    const node = (id: string) => ({ id, title: id, editable: false, dateAdded: 0 });
+    const blocked = { ...folder("blocked"), kind: "bookmark" as const, url: "file:///unsupported" };
+    const { menu, onOpen, star } = openLibrary({
+      ...empty, defaultFolderChildrenEditable: false,
+      folders: ["other", "mobile", "empty"].map(folder), bookmarks: [blocked],
+      tree: [{ ...node("root"), folderType: "root", children: [
+        { ...node("other"), folderType: "other", children: [] },
+        { ...node("mobile"), folderType: "mobile", children: [] },
+        { ...node("bar"), folderType: "bookmarks-bar", storage: "local", children: [
+          { ...node("blocked"), url: blocked.url }, { ...node("empty"), children: [] },
+        ] },
+      ] }],
+    });
+    expect(star.getAttribute("aria-disabled")).toBe("true");
+    expect(menu.getAllByRole("menuitem").map(row => row.textContent).slice(2)).toEqual(["blocked", "empty", "other"]);
+    const blockedItem = menu.getByRole("menuitem", { name: "blocked" });
+    expect(blockedItem.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(blockedItem);
+    expect(onOpen).not.toHaveBeenCalled();
+    fireEvent.click(menu.getByRole("menuitem", { name: "empty" }));
+    const nested = within(screen.getByRole("menu", { name: "empty" }));
+    expect(nested.getByRole("menuitem", { name: "暂无书签" }).getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it("keeps the current visibility if persistence fails and emits no change", () => {
+    const onChange = vi.fn(), notify = vi.fn();
+    const { menu } = openLibrary(empty, false, onChange);
+    const toggle = menu.getByRole("menuitemcheckbox", { name: "显示书签栏" });
+    const write = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new DOMException("full", "QuotaExceededError"); });
+    window.addEventListener(BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT, notify);
+    try {
+      fireEvent.click(toggle);
+      expect(host.toast).toHaveBeenCalledWith("未能保存书签栏显示设置", "error");
+      expect(onChange).not.toHaveBeenCalled();
+      expect(notify).not.toHaveBeenCalled();
+    } finally {
+      write.mockRestore();
+      window.removeEventListener(BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT, notify);
+    }
   });
 });

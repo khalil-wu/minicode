@@ -2,6 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent, MouseEvent as ReactMouseEvent, RefObject } from "react";
 import { createPortal } from "react-dom";
 import { ChevronRightCompact } from "../lib/codex-source-icons";
+import { desktop } from "../desktop/runtime";
+import { replyActionIcons } from "../lib/reply-action-icons";
 import { MenuSourceIcon } from "../lib/menu-source-icons";
 import { SidebarSortSourceIcon } from "../lib/sidebar-sort-icons";
 import { Tip } from "./Tooltip";
@@ -64,6 +66,8 @@ interface ContextMenuProps {
   escapeBehavior?: "dismiss" | "back";
   /** TlQv anchored dropdown. Its opening gesture controls focus restoration. */
   compactDropdown?: "pointer" | "keyboard";
+  /** G6yb.FlyoutSubmenuItem uses the parent menu edge for sizing and a 200ms hover. */
+  menuFlyouts?: boolean;
   /** Yunp opens beside a point and uses item rectangles for nested menus. */
   pointAnchor?: boolean;
   loopTab?: boolean;
@@ -71,7 +75,7 @@ interface ContextMenuProps {
 
 type MenuSurfaces = Map<HTMLElement, (() => void) | undefined>;
 
-export const ContextMenu = ({ items, submenuIcon, position, onClose, onEscape, id, ariaLabel, className, style, itemFontSize, returnFocusTo, anchor, side = "bottom", align, alignOffset = 0, focusFirst = false, initialFocus = focusFirst ? "first" : undefined, escapeBehavior = "dismiss", compactDropdown, pointAnchor, loopTab = false }: ContextMenuProps) => {
+export const ContextMenu = ({ items, submenuIcon, menuFlyouts, position, onClose, onEscape, id, ariaLabel, className, style, itemFontSize, returnFocusTo, anchor, side = "bottom", align, alignOffset = 0, focusFirst = false, initialFocus = focusFirst ? "first" : undefined, escapeBehavior = "dismiss", compactDropdown, pointAnchor, loopTab = false }: ContextMenuProps) => {
   const resolvedAlign = align ?? (compactDropdown ? "start" : "end");
   const visible = usePanelVisible();
   useRetainFloatingSidebar(visible);
@@ -167,7 +171,7 @@ export const ContextMenu = ({ items, submenuIcon, position, onClose, onEscape, i
     if (item.closeOnSelect === false) { item.onClick?.(event); return; }
     if (restoreOnSelect.current ? dismiss() : closeMenu()) item.onClick?.(event);
   };
-  return visible ? createPortal(<MenuSurface items={items} submenuIcon={submenuIcon} position={position} surfaces={surfaces.current} onDismiss={escapeMenu} onSelect={select}
+  return visible ? createPortal(<MenuSurface items={items} submenuIcon={submenuIcon} menuFlyouts={menuFlyouts} position={position} surfaces={surfaces.current} onDismiss={escapeMenu} onSelect={select}
     id={id} ariaLabel={ariaLabel} className={className} style={style} itemFontSize={itemFontSize} trigger={anchor} side={side} align={resolvedAlign} alignOffset={alignOffset} initialFocus={initialFocus} compactDropdown={!!compactDropdown} pointAnchor={pointAnchor} loopTab={loopTab} surfaceRef={surfaceRef} />, document.body) : null;
 };
 
@@ -201,6 +205,22 @@ const containsPoint = (point: Point, polygon: Point[]) => {
 };
 
 // ChatGPT 26.1212.21740, TlQv → JJIm → C44c / Yln5 (and 999019 WX8l → 182679 G6yb align="end").
+// 49173 G6yb.e_ → RTGd.O and qb5k.o. Radix positions the outer wrapper
+// (including the 1px margin), aligning the first child to its trigger.
+function placeMenuFlyout(row: DOMRect, menu: DOMRect, width: number, height: number, style: CSSStyleDeclaration) {
+  const scale = window.devicePixelRatio || 1;
+  const snap = (value: number) => Math.round(value * scale) / scale;
+  const zoom = desktop()?.vscodeWorkbench?.getParentZoomFactor?.() || 1;
+  const offset = 5 - zoom + Math.max(row.left - menu.left, menu.right - row.right, 0);
+  const right = window.innerWidth - row.right - 6;
+  const left = row.left - 6;
+  const flip = right < width + 2 + offset && left > right;
+  const x = flip ? row.left - offset - width - 2 : row.right + offset;
+  const top = row.top - (parseFloat(style.paddingTop) || 0) - 1;
+  const y = Math.max(6, Math.min(top, window.innerHeight - 6 - height - 2));
+  return { x: snap(x) + 1, y: snap(y) + 1, side: flip ? "left" as const : "right" as const };
+}
+
 // Popper snaps its wrapper to device pixels before MenuList's 1px margin or auto submenu margins apply.
 function placeCompactDropdown(rect: DOMRect, width: number, height: number, flyout: boolean, align: "start" | "end" = "start", alignOffset = 0) {
   const ratio = window.devicePixelRatio || 1;
@@ -242,13 +262,14 @@ function placePointMenu(point: Point, parent: DOMRect | undefined, width: number
   };
 }
 
-function MenuSurface({ items, submenuIcon, position, anchor, trigger, compactDropdown, pointAnchor, side, align = "end", alignOffset = 0, initialFocus, loopTab = false, surfaces, onDismiss, onSelect, onBack, id, ariaLabel, className, style, itemFontSize, maxHeight, alignToParentBottom, surfaceRef }: {
+function MenuSurface({ items, submenuIcon, menuFlyouts, position, anchor, trigger, compactDropdown, pointAnchor, side, align = "end", alignOffset = 0, initialFocus, loopTab = false, surfaces, onDismiss, onSelect, onBack, id, ariaLabel, className, style, itemFontSize, maxHeight, alignToParentBottom, surfaceRef }: {
   items: ContextMenuItem[];
   submenuIcon?: React.ReactNode;
   position: { x: number; y: number };
   anchor?: HTMLButtonElement;
   trigger?: HTMLElement;
   compactDropdown?: boolean;
+  menuFlyouts?: boolean;
   pointAnchor?: boolean;
   side?: "top" | "bottom" | "left" | "right";
   align?: "start" | "end";
@@ -384,7 +405,7 @@ function MenuSurface({ items, submenuIcon, position, anchor, trigger, compactDro
     hover.current = { key: itemKey, timer: window.setTimeout(() => {
       openSubmenu(itemKey, button, false);
       button.focus({ preventScroll: true });
-    }, compactDropdown || pointAnchor ? 100 : 200) };
+    }, menuFlyouts ? 200 : compactDropdown || pointAnchor ? 100 : 200) };
   };
   const leaveItem = (event: ReactMouseEvent<HTMLButtonElement>, itemKey: string) => {
     if (hoveredKeyRef.current === itemKey) hoveredKeyRef.current = null;
@@ -447,6 +468,13 @@ function MenuSurface({ items, submenuIcon, position, anchor, trigger, compactDro
       }
       const triggerRect = trigger?.getBoundingClientRect();
       const reference = parent ?? triggerRect;
+      if (menuFlyouts && parent && anchor) {
+        const menu = anchor.closest('[role="menu"]')?.getBoundingClientRect();
+        if (menu) {
+          applyAdjusted(placeMenuFlyout(parent, menu, width, height, getComputedStyle(el)));
+          return;
+        }
+      }
       if (compactDropdown && reference) {
         applyAdjusted(placeCompactDropdown(reference, width, height, !!parent, align, alignOffset));
         return;
@@ -480,7 +508,7 @@ function MenuSurface({ items, submenuIcon, position, anchor, trigger, compactDro
     window.addEventListener("resize", place);
     window.addEventListener("scroll", followScroll, true);
     return () => { observer.disconnect(); window.removeEventListener("resize", place); window.removeEventListener("scroll", followScroll, true); };
-  }, [position, anchor, trigger, side, align, alignOffset, alignToParentBottom, compactDropdown, pointAnchor]);
+  }, [position, anchor, trigger, side, align, alignOffset, alignToParentBottom, compactDropdown, menuFlyouts, pointAnchor]);
 
   useLayoutEffect(() => {
     const nextLayout = new Map<string, { index: number; top: number }>();
@@ -739,10 +767,10 @@ function MenuSurface({ items, submenuIcon, position, anchor, trigger, compactDro
             role="presentation"
             className="mc-menu-section-header"
             style={{
-              padding: "5px 8px 3px",
-              fontSize: "var(--mc-font-caption, 11.5px)",
-              lineHeight: 1.35,
-              color: "var(--text-muted)",
+              padding: menuFlyouts ? "4px 8px" : "5px 8px 3px",
+              fontSize: menuFlyouts ? "var(--text-sm)" : "var(--mc-font-caption, 11.5px)",
+              lineHeight: menuFlyouts ? 1.428571 : 1.35,
+              color: menuFlyouts ? "var(--codex-text-foreground-tertiary)" : "var(--text-muted)",
               userSelect: "none",
               overflow: "hidden",
               textOverflow: "ellipsis",
@@ -876,7 +904,9 @@ function MenuSurface({ items, submenuIcon, position, anchor, trigger, compactDro
               </span>
             )}
             {item.leadingCheckIcon === undefined && (item.checkType === "radio" || item.checked) && (compactDropdown
-              ? <span className="mc-dropdown-check" aria-hidden="true">{item.checked && <SidebarSortSourceIcon kind="dropdown-check" />}</span>
+              ? <span className="mc-dropdown-check" aria-hidden="true">{item.checked && (menuFlyouts
+                ? <svg width="16" height="16" viewBox={replyActionIcons.copied.viewBox} fill="currentColor"><path d={replyActionIcons.copied.path} /></svg>
+                : <SidebarSortSourceIcon kind="dropdown-check" />)}</span>
               : <span className="shrink-0" style={{ display: "inline-flex", visibility: item.checked ? "visible" : "hidden" }}><SidebarSortSourceIcon kind="sort-check" /></span>)}
             {item.rightIcon && (item.rightIconTooltip
               ? <Tip content={item.rightIconTooltip}><span className="shrink-0" aria-hidden="true">{item.rightIcon}</span></Tip>
@@ -887,7 +917,7 @@ function MenuSurface({ items, submenuIcon, position, anchor, trigger, compactDro
         ),
       )}
     </div>
-    {submenu && submenuEntry && !submenuEntry.item.disabled && submenuEntry.item.submenu && createPortal(<MenuSurface items={submenuEntry.item.submenu} submenuIcon={submenuIcon} position={{ x: 0, y: 0 }} anchor={submenu.anchor}
+    {submenu && submenuEntry && !submenuEntry.item.disabled && submenuEntry.item.submenu && createPortal(<MenuSurface items={submenuEntry.item.submenu} submenuIcon={submenuIcon} menuFlyouts={menuFlyouts} position={{ x: 0, y: 0 }} anchor={submenu.anchor}
       className={[compactDropdown || pointAnchor ? className : className?.split(/\s+/).includes("mc-editor-menu-surface") ? "mc-editor-menu-surface" : "", submenuEntry.item.submenuClassName].filter(Boolean).join(" ") || undefined}
       ariaLabel={typeof submenuEntry.item.label === "string" ? submenuEntry.item.label : undefined}
       initialFocus={submenu.focusFirst ? "first" : undefined} surfaces={surfaces} onDismiss={onDismiss} onSelect={onSelect}
