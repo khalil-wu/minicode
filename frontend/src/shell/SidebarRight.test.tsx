@@ -2,7 +2,7 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { forwardRef, Profiler, useEffect, useImperativeHandle, useState } from "react";
+import { forwardRef, Profiler, useEffect, useImperativeHandle, useRef, useState } from "react";
 import type { TerminalPanelHandle, TerminalPanelProps } from "../panels/TerminalPanel";
 import type { BrowserPanelHandle, BrowserPanelProps } from "../panels/BrowserPanel";
 import { createPortal } from "react-dom";
@@ -87,16 +87,21 @@ vi.mock("../panels/BrowserPanel", () => ({
   BrowserPanel: forwardRef<BrowserPanelHandle, BrowserPanelProps>(function BrowserFixture({ onLastTabClosed, onTabClosed, onTabsChanged }, ref) {
     const [active, setActive] = useState("fixture-browser-1");
     const [ids, setIds] = useState(() => Array.from({ length: browserFixtureCount }, (_, index) => `fixture-browser-${index + 1}`));
+    // Native closes update the live collection before React publishes onTabsChanged.
+    const live = useRef({ active, ids });
     useEffect(() => { browserFixtureMounts++; return () => { browserFixtureMounts--; }; }, []);
     useEffect(() => { onTabsChanged?.(ids.map(id => ({
       id, title:id === "fixture-browser-1" ? "浏览器" : `浏览器 ${id.split("-").at(-1)}`, active:active === id, url: "", loading: false,
     }))); }, [active, ids, onTabsChanged]);
     useImperativeHandle(ref, () => ({ getTab: getBrowserTabMock, toggleMute: toggleBrowserMuteMock,
-      activate: id => { browserActivateMock(id); setActive(id); useAppStore.getState().setRightStackTab("browser"); }, close: async id => {
+      activate: id => { browserActivateMock(id); live.current.active = id; setActive(id); useAppStore.getState().setRightStackTab("browser"); }, close: async id => {
       if (!await browserCloseMock(id)) return false;
+      const { active, ids } = live.current;
+      if (!ids.includes(id)) return false;
       const wasActive = active === id, index = ids.indexOf(id), remaining = ids.filter(value => value !== id);
+      live.current = { ids: remaining, active: wasActive ? remaining[Math.min(index, remaining.length - 1)] ?? "" : active };
       setIds(remaining);
-      if (wasActive) setActive(remaining[Math.min(index, remaining.length - 1)] ?? "");
+      if (wasActive) setActive(live.current.active);
       onTabClosed?.(id, wasActive);
       if (!remaining.length) onLastTabClosed?.();
       return true;
@@ -572,6 +577,28 @@ describe("SidebarRight activity", () => {
     expect(screen.getByRole("tab", { name: "浏览器", exact: true })).toBeTruthy();
     expect(files.getAttribute("aria-selected")).toBe("true");
     expect(useAppStore.getState()).toMatchObject({ rightStackTab: "files", rightPanelOpen: true, draft: "Keep close others draft" });
+  });
+
+  it.each([null, 5])("focuses a live neighbor after closing the active tab in a batch (refused close %s)", async refused => {
+    browserFixtureCount = 6;
+    browserCloseMock.mockImplementation(async id => id !== `fixture-browser-${refused}`);
+    useAppStore.setState({ rightStackTab: "browser", appMode: "cowork" });
+    render(<SidebarRight />);
+    const fourth = await screen.findByRole("tab", { name: "浏览器 4", exact: true });
+    fireEvent.click(fourth);
+    expect(fourth.getAttribute("aria-selected")).toBe("true");
+    browserActivateMock.mockClear();
+    const second = screen.getByRole("tab", { name: "浏览器 2", exact: true });
+    fireEvent.contextMenu(second, { clientX: 80, clientY: 45 });
+    fireEvent.click(screen.getByRole("menuitem", { name: "关闭右侧标签页" }));
+    await waitFor(() => expect(browserCloseMock).toHaveBeenCalledTimes(4));
+    expect(browserCloseMock.mock.calls).toEqual([6, 5, 4, 3].map(index => [`fixture-browser-${index}`]));
+    const survivor = refused ?? 2;
+    const selected = screen.getByRole("tab", { name: `浏览器 ${survivor}`, exact: true });
+    await waitFor(() => expect(document.activeElement === selected).toBe(true));
+    expect(browserActivateMock).toHaveBeenCalledExactlyOnceWith(`fixture-browser-${survivor}`);
+    expect(screen.getAllByRole("tab", { selected: true })).toEqual([selected]);
+    expect(screen.getAllByRole("tab")).toHaveLength(refused ? 3 : 2);
   });
 
   it.each(["关闭右侧标签页", "关闭其他标签页"])("skips pinned browser guests and keeps the anchor for %s", async action => {
