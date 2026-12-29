@@ -1057,6 +1057,7 @@
   "settings.general.appearance.usePointerCursors.saveError": "Could not save pointer cursor preference",
   "settings.general.autoArchive.description": "Archive local chats after a period of inactivity",
   "settings.general.autoArchive.label": "Automatically archive inactive chats",
+  "settings.general.autoArchive.saveError": "Couldn't save auto-archive setting",
   "settings.general.composer.groupTitle": "Composer",
   "settings.general.composer.plainTextMode.label": "Plain text composer",
   "settings.general.composer.plainTextMode.saveError": "Could not save plain text preference",
