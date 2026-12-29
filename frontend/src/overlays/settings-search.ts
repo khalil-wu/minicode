@@ -205,6 +205,30 @@ export const BROWSER_LINK_SETTINGS = {
   },
 } as const satisfies Record<string, SettingsOption>;
 
+// 49173 webview.asar 774230.320b896925.js StPM.c and 560234
+// gKLv.g. Permission targets stay in the main browser section.
+export const BROWSER_PERMISSION_SETTINGS = {
+  history: {
+    tab: "browser", settingId: "browser-history-access", title: "历史记录", enTitle: "History",
+    description: "选择 MiniCode 是否可访问你的内置浏览器历史记录",
+    enDescription: "Choose whether MiniCode can access your built-in browser history", keywords: "history approval",
+  },
+  siteTools: {
+    tab: "browser", settingId: "browser-site-tools", title: "默认使用网站工具", enTitle: "Use site tools by default",
+    description: "允许 MiniCode 发现并调用网站提供的工具（包括 WebMCP），除非你为某网站设置了其他权限",
+    enDescription: "Allow MiniCode to discover and call tools provided by websites, including WebMCP, unless you set a different permission for a site",
+    keywords: "site tools browser extension 网站 工具",
+  },
+  websitePermissions: {
+    tab: "browser", settingId: "browser-website-permissions", title: "网站权限", enTitle: "Website permissions",
+    description: "", enDescription: "", keywords: "site permissions defaults exceptions 网站 权限",
+  },
+  fullCdp: {
+    tab: "browser", settingId: "browser-full-cdp", title: "启用完整 CDP 访问权限", enTitle: "Enable full CDP access",
+    titleId: "settings.browserUse.fullCdp.label", description: "", enDescription: "", keywords: "cdp devtools developer mode 开发者 调试",
+  },
+} as const satisfies Record<string, SettingsOption>;
+
 // 49173 gKLv.a entry IDs whose focus target lives inside T0yn.I.
 export const BROWSER_TOOLBAR_TARGETS = {
   bookmarks: "browser-bookmarks",
@@ -428,10 +452,8 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
       settingId: BROWSER_TOOLBAR_TARGETS.sites, enTitle: "Site settings", enDescription: "Control camera and microphone permissions in the built-in browser",
     }],
     ...browserSiteEntries.map(({ title, enTitle, settingId }): OptionEntry => [title, "", "", { settingId, enTitle, enDescription: "" }]),
-    ["默认使用网站工具", "允许 MiniCode 发现并调用网站提供的工具（包括 WebMCP），除非你为某个站点设置了其他权限", "site tools browser extension 网站 工具"],
-    ["网站权限", "设置默认权限，并为特定网站单独配置例外", "site permissions defaults exceptions 网站 权限"],
-    ["启用完整 CDP 访问权限", "允许 MiniCode 在已连接的 Browser Use 会话中使用完整的 Chrome DevTools Protocol（CDP）访问权限。完整 CDP 访问权限可让 MiniCode 检查并控制敏感的浏览器内部功能，可能使你的数据面临风险。", "cdp devtools developer mode 开发者 调试"],
   ]),
+  ...Object.values(BROWSER_PERMISSION_SETTINGS),
   ...options("workspaceGit", [
     ["分支前缀", "MiniCode 创建新分支时使用的前缀", "git branch prefix"],
     ["Pull Request 合并方式", "选择 MiniCode 合并 Pull Request 的方式", "git merge squash"],

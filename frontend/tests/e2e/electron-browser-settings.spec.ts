@@ -445,6 +445,42 @@ test("browser site category search and deep links open the correct policy withou
   expect(await policy()).toEqual(before);
 });
 
+test("browser permission search and deep links focus each matching row without changing access", async ({ desktop: { page } }) => {
+  const settings = await openBrowserSettings(page);
+  const sidebar = page.locator(".settings-workspace-sidebar");
+  const policy = () => page.evaluate(async () =>
+    (await (window as any).__MINICODE_RUNTIME__.desktop.embeddedBrowser.getSettings({ url: "" })).browserUse);
+  const before = await policy();
+  await settings.getByRole("button", { name: "管理网站设置" }).click();
+  for (const [label, id] of [
+    ["历史记录", "browser-history-access"],
+    ["默认使用网站工具", "browser-site-tools"],
+    ["网站权限", "browser-website-permissions"],
+    ["启用完整 CDP 访问权限", "browser-full-cdp"],
+  ]) {
+    await sidebar.getByRole("searchbox").fill(label);
+    await sidebar.locator(".settings-search-result").filter({
+      has: page.locator(".settings-search-result-panel", { hasText: /^浏览器$/ }),
+    }).getByText(label, { exact: true }).click();
+    const row = settings.locator("#" + id);
+    await expect(row).toBeFocused();
+    await expect(row).toBeInViewport();
+    await page.keyboard.press("Tab");
+    await expect(row.getByRole("button").or(row.getByRole("switch"))).toBeFocused();
+    if (id === "browser-history-access" || id === "browser-website-permissions") {
+      await page.keyboard.press("Enter");
+      const overlay = page.getByRole(id === "browser-history-access" ? "listbox" : "dialog");
+      await expect(overlay).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(overlay).toBeHidden();
+    }
+    expect(await page.evaluate(id => (window as any).__MINICODE_RUNTIME__.desktop.openDeepLink(
+      "minicode://settings/browser-use#" + id), id)).toBe(true);
+    await expect(row).toBeFocused();
+  }
+  expect(await policy()).toEqual(before);
+});
+
 test("browser deep links switch between the default and local URL rows without duplicate landmarks", async ({ desktop: { page } }) => {
   const open = async (path: string) => {
     const accepted = await page.evaluate(path =>
