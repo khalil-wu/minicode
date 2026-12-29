@@ -12,7 +12,7 @@ import {
 import { workspaceRawResourceUrlWithToken } from "../../protocol/api";
 import mermaid from "mermaid";
 import { openWebInBrowser } from "../open-web-in-browser";
-import { FileViewerPanel } from "../../panels/FileViewerPanel";
+import { FileViewerPanel } from "../../panels/file-viewer/FileViewerPanel";
 import { readFileWorkspacePreview, workspaceFileAbsolutePath } from "../../protocol/file-workspace";
 import * as protocolApi from "../../protocol/api";
 import type { WorkspaceFileOwner } from "../../stores/types";

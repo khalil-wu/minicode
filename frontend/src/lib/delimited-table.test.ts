@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 import { describe, expect, it } from "vitest";
-import { parseDelimitedRecords, parseDelimitedTable } from "./file-viewer-extras";
+import { parseDelimitedRecords, parseDelimitedTable } from "./delimited-table";
 
 describe("parseDelimitedTable / parseDelimitedRecords parity", () => {
   it("preserves intermediate and leading all-empty rows while dropping only trailing all-empty rows", () => {

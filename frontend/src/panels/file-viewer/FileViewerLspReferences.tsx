@@ -1,13 +1,10 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { AlertTriangle, LoaderCircle, MessageSquare, X } from "../lib/icons";
-import { useI18n } from "../i18n";
-import {
-  type LspLocationEntry,
-  type LspNavMethod,
-  type LspQueryStatus,
-} from "./file-viewer-extras";
+import { AlertTriangle, LoaderCircle, MessageSquare, X } from "../../lib/icons";
+import { useI18n } from "../../i18n";
+import type { LspLocationEntry } from "./lsp-locations";
+import type { LspNavMethod, LspQueryStatus } from "./lsp-client";
 import "./FileViewerLspReferences.css";
-import { isImeComposingEvent } from "../hooks/useFocusTrap";
+import { isImeComposingEvent } from "../../hooks/useFocusTrap";
 
 function localizedStatusNotice(status: LspQueryStatus | undefined, warning: string | undefined, isEn: boolean): string {
   if (status === "unconfigured") {

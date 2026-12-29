@@ -38,3 +38,39 @@ export function fileViewerRows(content: string, patch: string, showChanges: bool
   }
   return rows;
 }
+
+export interface FileChangeMarker {
+  kind: "addition" | "modification" | "deletion";
+  placement: "line" | "before" | "after";
+}
+
+export interface FileChangeHunk {
+  index: number;
+  startLine: number;
+  endLine: number;
+  kind: FileChangeMarker["kind"];
+}
+
+export function extractFileChangeHunks(changes: ReadonlyMap<number, FileChangeMarker[]>): FileChangeHunk[] {
+  const lines = Array.from(changes.keys()).sort((a, b) => a - b);
+  if (lines.length === 0) return [];
+  const hunks: FileChangeHunk[] = [];
+  let start = lines[0];
+  let end = lines[0];
+  let kind = changes.get(lines[0])?.[0]?.kind ?? "modification";
+
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i];
+    const lineKind = changes.get(line)?.[0]?.kind ?? "modification";
+    if (line <= end + 1 && lineKind === kind) {
+      end = line;
+    } else {
+      hunks.push({ index: hunks.length, startLine: start, endLine: end, kind });
+      start = line;
+      end = line;
+      kind = lineKind;
+    }
+  }
+  hunks.push({ index: hunks.length, startLine: start, endLine: end, kind });
+  return hunks;
+}

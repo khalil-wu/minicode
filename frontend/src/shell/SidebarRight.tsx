@@ -191,7 +191,7 @@ const LazyBrowserPanel = lazy(() =>
 );
 const LazyTerminalPanel = lazy(() => import("../panels/TerminalPanel").then(module => ({ default: module.TerminalPanel })));
 const LazyFilesPanel = lazy(() => import("../panels/FilesPanel").then(module => ({ default: memo(module.FilesPanel) })));
-const LazyFileViewerPanel = lazy(() => import("../panels/FileViewerPanel").then(module => ({ default: memo(module.FileViewerPanel) })));
+const LazyFileViewerPanel = lazy(() => import("../panels/file-viewer/FileViewerPanel").then(module => ({ default: memo(module.FileViewerPanel) })));
 const LazyGoalPanel = lazy(() => import("../panels/GoalPanel").then(module => ({ default: memo(module.GoalPanel) })));
 const LazyDiffPanel = lazy(() =>
   import("../panels/DiffPanel").then((module) => ({ default: memo(module.DiffPanel) })),

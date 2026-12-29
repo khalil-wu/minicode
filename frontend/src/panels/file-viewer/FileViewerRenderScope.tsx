@@ -8,7 +8,7 @@ let tokenThemeLoading: Promise<TokenThemeService> | undefined;
 export const loadTokenThemeService = (): Promise<TokenThemeService> => {
   if (tokenThemeService) return Promise.resolve(tokenThemeService);
   if (tokenThemeLoading) return tokenThemeLoading;
-  const pending = import("./monaco-runtime").then(async () => {
+  const pending = import("../monaco-runtime").then(async () => {
     const [{ StandaloneServices }, { IStandaloneThemeService }] = await Promise.all([
       import("monaco-editor/editor/standalone/browser/standaloneServices.js"),
       import("monaco-editor/editor/standalone/common/standaloneTheme.js"),

@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
-import { ArrowDown, ArrowUp, Search, X } from "../lib/icons";
-import { useI18n } from "../i18n";
-import { parseDelimitedTable } from "./file-viewer-extras";
+import { ArrowDown, ArrowUp, Search, X } from "../../lib/icons";
+import { useI18n } from "../../i18n";
+import { parseDelimitedTable } from "../../lib/delimited-table";
 
 const DECIMAL_NUMBER_STRING_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 const CSV_TEXT_COLLATOR = new Intl.Collator("en-US", { sensitivity: "accent" });

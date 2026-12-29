@@ -1,77 +1,74 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type MutableRefObject, type ReactNode } from "react";
-import { ClipboardCopy, Code2, ExternalLink, FileDiff, GitBlameIcon, Github, Table2 } from "../lib/icons";
-import { ChevronDown, ChevronUp, LoaderCircle, RichPreview, Search, Sliders, WordWrap, X } from "../lib/icons";
-import { useAppStore } from "../stores";
-import { useI18n } from "../i18n";
-import { Tip } from "../components/Tooltip";
-import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
-import { FileOpenTargetIcon } from "../components/FileOpenTargetIcon";
-import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
-import { useDesktopPreferenceTargets } from "../hooks/useDesktopPreferenceTargets";
-import { useFileChangeRevision } from "../hooks/useFileChangeRevision";
-import { getWebSocket } from "../hooks/useWebSocket";
-import { hasActiveFocusTrap, isImeComposingEvent } from "../hooks/useFocusTrap";
-import { desktop, isDesktop, runtime, type FileOpenTargetId } from "../desktop/runtime";
-import { openPreferredWebLink, preferredFileTargetForWorkspace } from "../lib/open-preferred-target";
-import { workspacePathWithin, workspaceRootsEqual } from "../lib/workspace-path";
-import { guessLanguageFromPath, useColorizedLines } from "../lib/monaco-colorize";
-import { apiBase, authHeaders, fetchWithTimeout } from "../protocol/api";
-import { appendWorkspaceOwner } from "../protocol/workspace-owner";
+import { ClipboardCopy, Code2, ExternalLink, FileDiff, GitBlameIcon, Github, Table2 } from "../../lib/icons";
+import { ChevronDown, ChevronUp, LoaderCircle, RichPreview, Search, Sliders, WordWrap, X } from "../../lib/icons";
+import { useAppStore } from "../../stores";
+import { useI18n } from "../../i18n";
+import { Tip } from "../../components/Tooltip";
+import { ContextMenu, type ContextMenuItem } from "../../components/ContextMenu";
+import { FileOpenTargetIcon } from "../../components/FileOpenTargetIcon";
+import { useDesktopPreferences } from "../../hooks/useDesktopPreferences";
+import { useDesktopPreferenceTargets } from "../../hooks/useDesktopPreferenceTargets";
+import { useFileChangeRevision } from "../../hooks/useFileChangeRevision";
+import { getWebSocket } from "../../hooks/useWebSocket";
+import { hasActiveFocusTrap, isImeComposingEvent } from "../../hooks/useFocusTrap";
+import { desktop, isDesktop, runtime, type FileOpenTargetId } from "../../desktop/runtime";
+import { openPreferredWebLink, preferredFileTargetForWorkspace } from "../../lib/open-preferred-target";
+import { workspacePathWithin, workspaceRootsEqual } from "../../lib/workspace-path";
+import { guessLanguageFromPath, useColorizedLines } from "../../lib/monaco-colorize";
+import { apiBase, authHeaders, fetchWithTimeout } from "../../protocol/api";
+import { appendWorkspaceOwner } from "../../protocol/workspace-owner";
 import { fileWorkspaceComparisonOwner, fileWorkspaceRequestOwner, readFileWorkspaceBranches, readFileWorkspaceComparisonDiff, readFileWorkspaceComparisonOriginal, readFileWorkspaceComparisonPreview,
-  readFileWorkspaceBinarySnapshot, readFileWorkspaceDiff, readFileWorkspaceOriginal, readFileWorkspacePreview, reconcileWorkspaceFileTab, workspaceFileAbsolutePath, type FileWorkspaceBranches } from "../protocol/file-workspace";
-import type { WorkspaceFilePreviewResponse } from "../protocol/workspace";
-import { openWorkspaceSourceFile } from "../workspace/open-workspace-folder";
-import { formatRelativeBlameTime, type GitBlameLineEntry } from "./useGitBlameDecoration";
-import { toWorkspaceRelativePath } from "./useGitGutterDecorations";
+  readFileWorkspaceBinarySnapshot, readFileWorkspaceDiff, readFileWorkspaceOriginal, readFileWorkspacePreview, reconcileWorkspaceFileTab, workspaceFileAbsolutePath, type FileWorkspaceBranches } from "../../protocol/file-workspace";
+import type { WorkspaceFilePreviewResponse } from "../../protocol/workspace";
+import { openWorkspaceSourceFile } from "../../workspace/open-workspace-folder";
+import { formatRelativeBlameTime, type GitBlameLineEntry } from "../useGitBlameDecoration";
+import { toWorkspaceRelativePath } from "../useGitGutterDecorations";
+import { isDelimitedTableFile } from "../../lib/delimited-table";
+import { describeUnsupportedBinaryFile } from "./binary-file-message";
+import { buildGitHubBlobUrl, resolveGitHubRemoteFromDelivery, type GitDeliveryGitHubPayload } from "./github-links";
+import { resolveIdentifierFromMouseEvent } from "./lsp-identifiers";
+import { hydrateCrossFileLspPreviews } from "./lsp-locations";
 import {
-  buildGitHubBlobUrl,
-  describeUnsupportedBinaryFile,
-  extractFileChangeHunks,
   getLanguageServerMode,
-  hydrateCrossFileLspPreviews,
-  isDelimitedTableFile,
   probeFileViewerLspStatus,
   queryFileViewerLsp,
-  resolveGitHubRemoteFromDelivery,
-  resolveIdentifierFromMouseEvent,
   type FileViewerLspStatus,
-  type GitDeliveryGitHubPayload,
   type LspNavMethod,
   type LspServerStatusProbe,
-} from "./file-viewer-extras";
+} from "./lsp-client";
 import {
   CODE_NAVIGATION_SETTINGS_CHANGED_EVENT,
   CODE_NAVIGATION_STATUS_REFRESH_EVENT,
-} from "../protocol/code-navigation-settings";
+} from "../../protocol/code-navigation-settings";
 import { FileViewerCsvPreview } from "./FileViewerCsvPreview";
 import { FileViewerLspReferences, type LspNavigationPanel } from "./FileViewerLspReferences";
-import { saveBlobFile } from "../lib/save-blob";
-import { copyText } from "../lib/clipboard";
-import { pushToast } from "../overlays/ToastContainer";
-import { MarkdownRenderer } from "../chat/messages/MarkdownRenderer";
-import { useDiffViewPreference } from "../chat/diff/diff-view-preferences";
-import { renderedOffsets } from "../chat/diff/decorated-diff-syntax";
-import { ConversationFilesTree } from "../shell/tabs/ConversationFilesTree";
-import { fileViewerRows, type FileViewerRow } from "./file-viewer-rows";
+import { saveBlobFile } from "../../lib/save-blob";
+import { copyText } from "../../lib/clipboard";
+import { pushToast } from "../../overlays/ToastContainer";
+import { MarkdownRenderer } from "../../chat/messages/MarkdownRenderer";
+import { useDiffViewPreference } from "../../chat/diff/diff-view-preferences";
+import { renderedOffsets } from "../../chat/diff/decorated-diff-syntax";
+import { ConversationFilesTree } from "../../shell/tabs/ConversationFilesTree";
+import { extractFileChangeHunks, fileViewerRows, type FileViewerRow } from "./file-viewer-rows";
 import { FileViewerRenderScope } from "./FileViewerRenderScope";
 import { FileViewerBreadcrumbs } from "./FileViewerBreadcrumbs";
-import { FileViewModeButton } from "./FileViewModeButton";
-import { FileBrowserFrame } from "./FileBrowserFrame";
-import { useFileBrowserShell } from "./file-browser-state";
-import { PanelVisibilityContext, usePanelVisible } from "../shell/panel-visibility";
-import { ImagePreviewWorkspace } from "../components/image-preview/ImagePreviewWorkspace";
-import { openImagePreviewOverlay } from "../components/image-preview/image-preview-state";
-import { SelectedTextOverlay } from "../chat/SelectedTextOverlay";
-import { detectArtifactTypeForPath, openArtifactEditor } from "../lib/artifact-editor-navigation";
-import { bytesToBase64 } from "../lib/artifact-session-client";
-import type { PdfFindCommand, PdfFindState } from "./PdfAttachmentPreview";
+import { FileViewModeButton } from "../FileViewModeButton";
+import { FileBrowserFrame } from "../FileBrowserFrame";
+import { useFileBrowserShell } from "../file-browser-state";
+import { PanelVisibilityContext, usePanelVisible } from "../../shell/panel-visibility";
+import { ImagePreviewWorkspace } from "../../components/image-preview/ImagePreviewWorkspace";
+import { openImagePreviewOverlay } from "../../components/image-preview/image-preview-state";
+import { SelectedTextOverlay } from "../../chat/SelectedTextOverlay";
+import { detectArtifactTypeForPath, openArtifactEditor } from "../../lib/artifact-editor-navigation";
+import { bytesToBase64 } from "../../lib/artifact-session-client";
+import type { PdfFindCommand, PdfFindState } from "../PdfAttachmentPreview";
 import "./FileViewerPanel.css";
 
 const LazyPdfAttachmentPreview = lazy(() =>
-  import("./PdfAttachmentPreview").then((module) => ({ default: module.PdfAttachmentPreview })),
+  import("../PdfAttachmentPreview").then((module) => ({ default: module.PdfAttachmentPreview })),
 );
 const LazyHexBinaryViewer = lazy(() =>
-  import("./HexBinaryViewer").then((module) => ({ default: module.HexBinaryViewer })),
+  import("../HexBinaryViewer").then((module) => ({ default: module.HexBinaryViewer })),
 );
 
 const RICH_PREVIEW_STORAGE_KEY = "fileViewerRichPreview.1";

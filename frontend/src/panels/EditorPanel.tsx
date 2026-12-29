@@ -134,7 +134,7 @@ import {
 } from "../protocol/workspace-latex";
 import { cancelInlinePrediction, hasNonEmptyEditorSelection, hasPendingInlinePrediction, registerInlinePredictionTabAcceptance, triggerInlinePrediction } from "./editor-inline-completion";
 import { editorLanguages, guessEditorLanguage as guessLanguage, loadEditorLanguages } from "./editor-languages";
-import { parseDelimitedTable } from "./file-viewer-extras";
+import { parseDelimitedTable } from "../lib/delimited-table";
 import {
   closeSecondaryGroup,
   focusEditorGroup,
