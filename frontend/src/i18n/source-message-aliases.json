@@ -291,6 +291,7 @@
   "在新工作树中继续": "threadHeader.continueIntoWorktree",
   "停止并归档此聊天？": "threadHeader.archiveConfirmRunningTitle",
   "浏览器选项": "thread.browser.options",
+  "截取屏幕截图": "thread.browser.captureScreenshot",
   "打印": "thread.browser.print",
   "设备工具栏": "thread.browser.options.deviceToolbar",
   "隐藏设备工具栏": "thread.browser.options.hideDeviceToolbar",
