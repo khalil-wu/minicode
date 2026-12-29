@@ -13,6 +13,31 @@ describe("actual Codex semantic clipboard fixtures", () => {
     expect(root.innerHTML).toBe(before);
   });
 
+  it("matches 49173 oSqm.W for nested highlighted tokens without leaking styles or controls", () => {
+    const root = document.createElement("div");
+    root.innerHTML = '<p>Text</p><div data-markdown-copy="code-block" data-markdown-copy-text="const value = 1;&#10;console.log(value);">'
+      + '<button data-markdown-copy="exclude">Copy</button><pre><code data-markdown-copy-content><span class="code-line">'
+      + '<span style="color:#a22">const </span>value = 1;</span>\n<span>console.log(value);</span></code></pre></div>';
+    document.body.append(root);
+    expect(readMarkdownClipboard(root)).toEqual({
+      "text/plain": "Text\nconst value = 1;\nconsole.log(value);",
+      "text/html": '<p>Text</p><pre dir="ltr"><code><span><span>const </span>value = 1;</span>\n<span>console.log(value);</span></code></pre>',
+    });
+  });
+
+  it("uses a visible source for a cross-block selection and the declared language for the fallback", () => {
+    const root = document.createElement("div");
+    root.innerHTML = '<p>Before</p><div data-markdown-copy="code-block" data-language="ts" data-source-visible data-markdown-copy-text="UNSELECTED">'
+      + '<div data-code-block-source hidden><code>HIDDEN</code></div><div data-code-block-source><code>visible tail</code></div></div>';
+    document.body.append(root);
+    const range = document.createRange();
+    range.setStart(root.querySelector("p")!.firstChild!, 0);
+    range.setEnd(root.querySelector("[data-code-block-source]:not([hidden]) code")!.firstChild!, 7);
+    expect(selectedClipboard(root, range)).toEqual({ plain: "Before\nvisible", html: '<p>Before</p><pre dir="ltr"><code>visible</code></pre>' });
+    root.querySelector("[data-source-visible]")!.removeAttribute("data-source-visible");
+    expect(readMarkdownClipboard(root)?.["text/html"]).toBe('<p>Before</p><pre dir="ltr"><code data-language="ts">UNSELECTED</code></pre>');
+  });
+
   it("copies the actual selection and expands a partially selected math expression", () => {
     const root = document.createElement("div");
     root.innerHTML = '<p>Prefix <span class="katex"><annotation encoding="application/x-tex">x^2</annotation><span>rendered</span></span> suffix</p>';

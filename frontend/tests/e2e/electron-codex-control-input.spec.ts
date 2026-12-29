@@ -388,7 +388,9 @@ require(${JSON.stringify(path.join(root, "desktop/main.js"))});
     expect(clipboard[0]["text/plain"]).toContain("const value = 1;\nconsole.log(value);");
     expect(clipboard[0]["text/plain"]).toContain("Name\tValue\nOne\tTwo");
     expect(clipboard[0]["text/html"]).toContain("<strong>Semantic reply</strong>");
-    expect(clipboard[0]["text/html"]).toContain('<pre dir="ltr"><code>const value = 1;\nconsole.log(value);</code></pre>');
+    // 49173 oSqm.W retains attribute-free syntax spans when highlighting has resolved.
+    // Both loading states must preserve the identical semantic code block and raw newlines.
+    expect(clipboard[0]["text/html"].replaceAll(/<\/?span>/g, "")).toContain('<pre dir="ltr"><code>const value = 1;\nconsole.log(value);</code></pre>');
     expect(clipboard[0]["text/html"]).not.toMatch(/class=|style=|<button|line-number/);
     await page.locator('.mc-header-thread-title[aria-haspopup="menu"], button[aria-label="聊天操作"][aria-haspopup="menu"]').click();
     await page.getByRole("menuitem", { name: "复制", exact: true }).hover();
