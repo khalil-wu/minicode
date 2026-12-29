@@ -562,7 +562,19 @@ def _definition_from_handler(
     else:
         key = legacy_key
         state = states.get(key, {})
-    enabled = is_managed or state.get("enabled") is not False
+    if source == HookSource.PLUGIN and plugin_id:
+        from backend.plugins.bundled_hooks import is_allowlisted_bundled_cleanup_hook
+
+        builtin = is_allowlisted_bundled_cleanup_hook(
+            plugin_id=plugin_id,
+            event=event,
+            matcher=matcher,
+            handler=normalized,
+            app_connector_id=None,
+        )
+    else:
+        builtin = False
+    enabled = is_managed or builtin or state.get("enabled") is not False
     raw_trusted_hash = str(state.get("trusted_hash") or "")
     trusted_content_hash = str(state.get("trusted_content_hash") or "")
     if "/" in raw_trusted_hash:
@@ -577,6 +589,7 @@ def _definition_from_handler(
     if (
         source == HookSource.PLUGIN
         and not is_managed
+        and not builtin
         and plugin_root
         and plugin_id
         and trusted_hash
@@ -593,6 +606,8 @@ def _definition_from_handler(
 
     if is_managed:
         trust_status = HookTrustStatus.MANAGED
+    elif builtin:
+        trust_status = HookTrustStatus.TRUSTED
     elif plugin_content_hash_value is not None and plugin_trust is not None:
         try:
             trust_status = (
@@ -659,6 +674,7 @@ def _definition_from_handler(
         plugin_root=plugin_root,
         plugin_data_root=plugin_data_root,
         is_managed=is_managed,
+        builtin=builtin,
         enabled=enabled,
         current_hash=current_hash,
         trusted_hash=trusted_hash,

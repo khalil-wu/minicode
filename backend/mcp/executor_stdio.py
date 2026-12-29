@@ -95,9 +95,10 @@ class _Lines:
 
 
 class _ProcessReader:
-    def __init__(self, process, program: str):
+    def __init__(self, process, program: str, argv: list[str] | None = None):
         self.process = process
         self.program = program
+        self.argv_preview = [str(part)[:120] for part in (argv or [program])[:6]]
         self.events = process.subscribe_events()
         self.stdout = _Lines(MAX_STDOUT_LINE_BYTES)
         self.stderr = _Lines(MAX_STDERR_LINE_BYTES)
@@ -189,13 +190,18 @@ class _ProcessReader:
                         (chunk.seq, chunk.stream, chunk.chunk.decode("utf-8", errors="replace")[:500])
                         for chunk in getattr(self.process, "output", ())
                     ]
+                    proc_stdin = getattr(getattr(self.process, "process", None), "stdin", None)
+                    stdin_closing = proc_stdin.is_closing() if proc_stdin is not None else None
                     logger.warning(
-                        "Remote MCP server closed before any JSON-RPC message (%s): exit_code=%r sandbox_backend=%r sandbox_denied=%r failure=%r output=%r",
+                        "Remote MCP server closed before any JSON-RPC message (%s): exit_code=%r sandbox_backend=%r sandbox_denied=%r failure=%r argv_preview=%r pipe_stdin=%r stdin_closing=%r output=%r",
                         self.program,
                         getattr(self.process, "exit_code", None),
                         getattr(self.process, "sandbox_backend", None),
                         getattr(self.process, "sandbox_denied", None),
                         getattr(self.process, "failure", None),
+                        self.argv_preview,
+                        getattr(self.process, "pipe_stdin", None),
+                        stdin_closing,
                         raw_output[-8:],
                     )
                 return
@@ -234,7 +240,7 @@ async def executor_stdio_client(lease, argv: list[str], cwd_uri: str, *, env: di
     try:
         process = await sdk_lease.environment.process.start(argv, cwd_uri, sandbox=sandbox, env=env,
             env_policy=env_policy, tty=False, pipe_stdin=True, **(process_options or {}))
-        reader = _ProcessReader(process, argv[0])
+        reader = _ProcessReader(process, argv[0], argv)
 
         stdin_lock = anyio.Lock()
         cua_requests = {}

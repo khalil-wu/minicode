@@ -33,36 +33,25 @@ class BundledHook:
     target: BundledHookTarget
 
 
+_BUNDLED_MCP_CLEANUP_SPECS: tuple[tuple[str, str, str], ...] = (
+    ("browser", "node_repl", "turn_ended"),
+    ("chrome", "node_repl", "turn_ended"),
+    ("chrome-dev", "node_repl", "turn_ended"),
+    ("chrome-internal", "node_repl", "turn_ended"),
+    ("computer-use", "node_repl", "turn_ended"),
+    ("unified-computer-use", "cua_repl", "turn_ended"),
+)
+_BUNDLED_MARKETPLACES: tuple[str, ...] = ("openai-bundled", "minicode-bundled")
+
 ALLOWLISTED_BUNDLED_HOOKS: tuple[BundledHook, ...] = (
-    BundledHook(
-        plugin_id="browser@openai-bundled",
-        events=_CLEANUP_EVENTS,
-        target=BundledHookTarget(kind="mcp_server", server="node_repl", tool="turn_ended"),
-    ),
-    BundledHook(
-        plugin_id="chrome@openai-bundled",
-        events=_CLEANUP_EVENTS,
-        target=BundledHookTarget(kind="mcp_server", server="node_repl", tool="turn_ended"),
-    ),
-    BundledHook(
-        plugin_id="chrome-dev@openai-bundled",
-        events=_CLEANUP_EVENTS,
-        target=BundledHookTarget(kind="mcp_server", server="node_repl", tool="turn_ended"),
-    ),
-    BundledHook(
-        plugin_id="chrome-internal@openai-bundled",
-        events=_CLEANUP_EVENTS,
-        target=BundledHookTarget(kind="mcp_server", server="node_repl", tool="turn_ended"),
-    ),
-    BundledHook(
-        plugin_id="computer-use@openai-bundled",
-        events=_CLEANUP_EVENTS,
-        target=BundledHookTarget(kind="mcp_server", server="node_repl", tool="turn_ended"),
-    ),
-    BundledHook(
-        plugin_id="unified-computer-use@openai-bundled",
-        events=_CLEANUP_EVENTS,
-        target=BundledHookTarget(kind="mcp_server", server="cua_repl", tool="turn_ended"),
+    *(
+        BundledHook(
+            plugin_id=f"{plugin_name}@{marketplace}",
+            events=_CLEANUP_EVENTS,
+            target=BundledHookTarget(kind="mcp_server", server=server, tool=tool),
+        )
+        for marketplace in _BUNDLED_MARKETPLACES
+        for plugin_name, server, tool in _BUNDLED_MCP_CLEANUP_SPECS
     ),
     BundledHook(
         plugin_id="browser@openai-curated-remote",

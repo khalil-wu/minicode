@@ -455,7 +455,7 @@ async def test_native_new_process_drains_and_starts_while_pruned_owner_cleanup_w
             await asyncio.wait_for(entered.wait(), 10)
             extra = next(item for item in manager._commands.values() if item.original_tool_call_id == call.id)
             deadline = time.monotonic() + 2
-            while not written.exists() and time.monotonic() < deadline:
+            while (not written.exists() or extra.output_bytes < 512 * 1024) and time.monotonic() < deadline:
                 await asyncio.sleep(.01)
             before_release = {"writer_completed": written.exists(), "startup_ready": extra.startup_ready.is_set(),
                 "output_bytes": extra.output_bytes, "stored": extra._native_process_stored,

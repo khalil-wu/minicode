@@ -132,6 +132,8 @@ def _collect_hook_settings(
             if _is_hidden_ui_plugin(entry_source, entry_plugin_id):
                 continue
             defn = definitions[entry["key"]]
+            if getattr(defn, "builtin", False):
+                continue
             enriched = {
                 **entry,
                 "prompt": defn.prompt or None,

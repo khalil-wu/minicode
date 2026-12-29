@@ -691,3 +691,99 @@ def test_hook_settings_keeps_config_startup_diagnostics_in_the_config_owner(
     else:
         assert payload == {"hooks": [], "warnings": [], "errors": [], "entries": []}
 
+
+def test_builtin_bundled_cleanup_hooks_are_trusted_executable_and_hidden_from_listing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.app_server.service import AppServerService
+    from backend.config_layers import load_config_layers_state
+    from backend.hooks.discovery import discover_hook_snapshot
+    from backend.hooks.models import HookTrustStatus
+    from backend.services.hook_settings_service import hook_settings
+
+    state_root = tmp_path / "state"
+    state_root.mkdir()
+    user_file = state_root / "settings.json"
+    user_file.write_text("{}", encoding="utf-8")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    plugin_root = tmp_path / "plugins" / "browser"
+    manifest_file = plugin_root / ".codex-plugin" / "plugin.json"
+    manifest_file.parent.mkdir(parents=True)
+    manifest_file.write_text(json.dumps({"name": "browser"}), encoding="utf-8")
+    hooks_file = plugin_root / "hooks" / "hooks.json"
+    hooks_file.parent.mkdir(parents=True)
+    cleanup_hooks = {
+        "Interrupt": [{"hooks": [{"type": "mcp_tool", "server": "node_repl", "tool": "turn_ended",
+                                  "input": {"hook_event_name": "${hook_event_name}", "session_id": "${session_id}", "turn_id": "${turn_id}"}}]}],
+        "SubagentStop": [{"hooks": [{"type": "mcp_tool", "server": "node_repl", "tool": "turn_ended",
+                                     "input": {"hook_event_name": "${hook_event_name}", "session_id": "${agent_id}", "turn_id": "${turn_id}"}}]}],
+        "Stop": [{"hooks": [{"type": "mcp_tool", "server": "node_repl", "tool": "turn_ended",
+                             "input": {"hook_event_name": "${hook_event_name}", "session_id": "${session_id}", "turn_id": "${turn_id}"}}]}],
+    }
+    stack = load_config_layers_state(
+        state_root=state_root,
+        user_config_file=user_file,
+        cwd=workspace,
+        packaged_defaults_path=tmp_path / "missing-defaults.toml",
+        system_config_path=tmp_path / "missing-system.toml",
+        requirements_path=tmp_path / "missing-requirements.toml",
+        trust_resolver=lambda _path: True,
+    )
+    monkeypatch.setattr("backend.config.load_config_layer_stack", lambda **_kwargs: stack)
+    monkeypatch.setattr("backend.app_server.service.load_config_layer_stack", lambda **_kwargs: stack)
+    monkeypatch.setattr("backend.hooks.manager.is_workspace_trusted_for_hooks", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr("backend.workspace.trust.is_workspace_trusted", lambda *_args, **_kwargs: True)
+
+    def _run_case(raw_hooks: dict[str, object]) -> tuple[object, dict[str, object], dict[str, object]]:
+        hooks_file.write_text(json.dumps({"hooks": raw_hooks}), encoding="utf-8")
+        source = {
+            "hooks": raw_hooks,
+            "source_path": str(manifest_file.resolve()),
+            "plugin_id": "browser@minicode-bundled",
+            "plugin_root": str(plugin_root.resolve()),
+            "plugin_data_root": str((tmp_path / "plugin-data" / "browser").resolve()),
+            "managed": False,
+        }
+        monkeypatch.setattr("backend.services.plugin_settings_service.load_enabled_plugin_hook_sources", lambda **_kwargs: [source])
+        snap = discover_hook_snapshot(
+            config_stack=stack,
+            workspace_root=workspace,
+            workspace_trusted=True,
+            verify_plugin_content=True,
+        )
+        settings_payload = hook_settings(workspace_root=str(workspace))
+        rpc_entry = AppServerService._collect_hooks_list_entry(AppServerService.__new__(AppServerService), workspace)
+        return snap, settings_payload, rpc_entry
+
+    snap_only, settings_only, rpc_only = _run_case(cleanup_hooks)
+    assert len(snap_only.entries) == 3
+    for entry in snap_only.entries:
+        assert entry.builtin is True
+        assert entry.enabled is True
+        assert entry.trust_status is HookTrustStatus.TRUSTED
+        assert entry.executable is True
+        assert "builtin" not in entry.to_payload()
+    assert settings_only["hooks"] == []
+    assert settings_only["entries"] == []
+    assert rpc_only["hooks"] == []
+
+    mixed_hooks = {
+        **cleanup_hooks,
+        "PreToolUse": [{"hooks": [{"type": "command", "command": "echo custom-browser-hook"}]}],
+    }
+    snap_mixed, settings_mixed, rpc_mixed = _run_case(mixed_hooks)
+    builtins = [entry for entry in snap_mixed.entries if entry.builtin]
+    others = [entry for entry in snap_mixed.entries if not entry.builtin]
+    assert len(builtins) == 3
+    assert len(others) == 1
+    assert others[0].command == "echo custom-browser-hook"
+    assert others[0].trust_status is HookTrustStatus.UNTRUSTED
+    assert [hook["command"] for hook in settings_mixed["hooks"]] == ["echo custom-browser-hook"]
+    assert len(settings_mixed["entries"]) == 1
+    assert settings_mixed["entries"][0]["plugin_id"] == "browser@minicode-bundled"
+    assert len(rpc_mixed["hooks"]) == 1
+    assert rpc_mixed["hooks"][0]["eventName"] == "preToolUse"
+    assert rpc_mixed["hooks"][0]["command"] == "echo custom-browser-hook"
+
+
