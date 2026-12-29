@@ -723,9 +723,13 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
     count: shouldVirtualize ? historicalTurns.length : 0,
     getScrollElement,
     observeElementOffset: observeMessageListOffset,
-    // The reveal owns positioning until the newly mounted rows have been measured.
     scrollToFn: (offset, options, instance) => {
-      if (navigationIndex < 0 || options.adjustments === undefined) elementScroll(offset, options, instance);
+      // During a reveal or live follow, the destination owns positioning. A
+      // virtual row correction can otherwise look like a user scrolling up
+      // before the content resize observer snaps to the new bottom.
+      if (options.adjustments !== undefined && (navigationIndex >= 0
+        || (isNearBottom.current && !followPausedRef.current))) return;
+      elementScroll(offset, options, instance);
     },
     estimateSize: estimateHistoricalTurnHeight,
     getItemKey: getHistoricalTurnKey,

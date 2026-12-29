@@ -154,7 +154,7 @@ describe("MessageList navigation reveal and follow chain", () => {
     expect(errors.mock.calls.flat().join(" ")).not.toContain("flushSync was called from inside a lifecycle method");
   });
 
-  it("waits for the virtualizer to commit a late prompt measurement before releasing its destination", async () => {
+  function observeRowSizes() {
     const sizes = new Map<Element, (height: number) => void>();
     vi.stubGlobal("ResizeObserver", class {
       constructor(private readonly callback: ResizeObserverCallback) {}
@@ -167,6 +167,30 @@ describe("MessageList navigation reveal and follow chain", () => {
       unobserve(element: Element) { sizes.delete(element); }
       disconnect() { sizes.clear(); }
     });
+    return sizes;
+  }
+
+  it("continues following a live reply when measurements above the viewport arrive after the initial snap", async () => {
+    const sizes = observeRowSizes();
+    render(<MessageList />);
+    await screen.findByRole("navigation");
+    const scroll = screen.getByTestId("message-list-scroll");
+    await waitFor(() => expect(scroll.scrollTop).toBe(geometry.height));
+    await nextFrame();
+    const row = scroll.querySelector<HTMLElement>('[data-index]')!;
+    expect(sizes.has(row)).toBe(true);
+    // The virtualizer can write an offset before the observer of the whole
+    // transcript sees its new height. This is not a user scroll upstream.
+    geometry.height += 1200;
+    Object.defineProperty(row, "offsetHeight", { configurable: true, value: 293 });
+    act(() => sizes.get(row)!(293));
+    await nextFrame();
+    appendReplyDelta(" after resize", 13300);
+    await waitFor(() => expect(scroll.scrollTop).toBe(geometry.height));
+  });
+
+  it("waits for the virtualizer to commit a late prompt measurement before releasing its destination", async () => {
+    const sizes = observeRowSizes();
     render(<MessageList />);
     await screen.findByRole("navigation");
     const scroll = screen.getByTestId("message-list-scroll");
