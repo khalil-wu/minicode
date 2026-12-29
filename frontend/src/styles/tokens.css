@@ -48,7 +48,7 @@
   --codex-chart-orange: #fb6a22;
   --codex-text-chat-accent-purple: #c8a4fb;
   --codex-model-picker-background: color-mix(in oklab, var(--codex-surface-elevated-secondary) 90%, transparent);
-  --codex-model-picker-accent: #3a83f7;
+  --codex-model-picker-accent: #0285ff;
   --codex-model-picker-on-accent: #000000;
   /* webview.asar v26.1218.51550: c1686baad7bb.css@92936,102504,256880,38154 (--menu-stroke: inset var(--menu-ring) in dark mode). */
   --codex-model-picker-overlay-shadow: inset 0 0 0 .5px var(--codex-border-default), 0 8px 16px -4px #0000001f;
@@ -585,7 +585,7 @@ html[data-desktop="true"] body {
   --codex-chart-orange: #fb6a22;
   --codex-text-chat-accent-purple: #7e14d0;
   --codex-model-picker-background: color-mix(in oklab, var(--codex-surface-elevated-secondary) 90%, transparent);
-  --codex-model-picker-accent: #3a83f7;
+  --codex-model-picker-accent: #0285ff;
   --codex-model-picker-on-accent: #000000;
   /* webview.asar v26.1218.51550: c1686baad7bb.css@92936,256880,38154 (--menu-stroke: var(--menu-ring) outer in light mode). */
   --codex-model-picker-overlay-shadow: 0 0 0 .5px var(--codex-border-default), 0 8px 16px -4px #0000001f;
