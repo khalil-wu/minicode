@@ -351,6 +351,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
   const activeTabButtonRef = useRef<HTMLButtonElement>(null);
   const contentRef = useRef<HTMLElement>(null);
   const [toolbarHost, setToolbarHost] = useState<HTMLDivElement | null>(null);
+  const [panelToolbar, setPanelToolbar] = useState<HTMLDivElement | null>(null);
   const [petsSubtitleHost, setPetsSubtitleHost] = useState<HTMLDivElement | null>(null);
   const dismissModelsOverlayIfOpen = useCallback(() => {
     if (useAppStore.getState().modelsOpen) {
@@ -536,9 +537,10 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
   const [pluginImportRequest, setPluginImportRequest] = useState<{ seq: number; mode: "folder" | "archive" } | null>(null);
   const [mcpEditorRequest, setMcpEditorRequest] = useState(0);
   const pagePositions = useRef(new Map<Tab, number>());
+  const historySubpage = activeTab === "browser" && (browserSettingsSection === "history" || browserSettingsSection === "downloads");
   useLayoutEffect(() => {
-    if (contentRef.current) contentRef.current.scrollTop = pagePositions.current.get(activeTab) || 0;
-  }, [activeTab]);
+    if (contentRef.current) contentRef.current.scrollTop = historySubpage ? 0 : pagePositions.current.get(activeTab) || 0;
+  }, [activeTab, historySubpage]);
   const [visitedTabs, setVisitedTabs] = useState<Tab[]>([activeTab]);
   useEffect(() => {
     if (!settingsOpen) return;
@@ -1117,8 +1119,8 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
       </aside>
 
       <div className="settings-panel-frame">
-        <div className="settings-panel-toolbar" aria-hidden="true" />
-        <section className="settings-center-main" data-settings-panel={effectiveExtraSection ? effectiveExtraSection.kind : activeTab} ref={contentRef} onScroll={(event) => { if (!(activeTab === "general" && licensesOpen)) pagePositions.current.set(activeTab, event.currentTarget.scrollTop); }} aria-labelledby="settings-page-title">
+        <div className="settings-panel-toolbar" ref={setPanelToolbar} aria-hidden={historySubpage ? undefined : true} />
+        <section className="settings-center-main" data-settings-panel={effectiveExtraSection ? effectiveExtraSection.kind : activeTab} ref={contentRef} onScroll={(event) => { if (!historySubpage && !(activeTab === "general" && licensesOpen)) pagePositions.current.set(activeTab, event.currentTarget.scrollTop); }} aria-labelledby={historySubpage ? "browser-history-title" : "settings-page-title"}>
             {!(activeTab === "general" && licensesOpen) && <div className="settings-page-header"><header className="settings-page-heading">
               <div className="settings-page-heading-copy">
               <div className="settings-page-heading-title-row">
@@ -1266,7 +1268,7 @@ const SettingsCenterContent = memo(function SettingsCenterContent() {
               {tab === "connectors" && <ConnectorsTab active={settingsOpen && tab === activeTab && !isDifferentFromWindowHost} search={integrationSearch} editorRequest={mcpEditorRequest}
                 onEditorChange={onMcpEditorChange} />}
               {tab === "connections" && <ConnectionsTab active={settingsOpen && tab === activeTab} deepLinkIntent={connectionsDeepLink} onDeepLinkHandled={() => setConnectionsDeepLink(null)} />}
-              {tab === "browser" && <BrowserIntegrationTab active={settingsOpen && tab === activeTab} bookmarksDeepLinkSeq={browserBookmarksDeepLinkSeq} />}
+              {tab === "browser" && <BrowserIntegrationTab active={settingsOpen && tab === activeTab} bookmarksDeepLinkSeq={browserBookmarksDeepLinkSeq} panelToolbar={panelToolbar} />}
               {tab === "scheduler" && <SchedulerTab active={settingsOpen && tab === activeTab} title={tr("定时任务")} description={tr("自动运行的任务和最近结果。")} />}
               {tab === "workspaceGit" && <WorkspaceGitTab active={settingsOpen && tab === activeTab} />}
               {tab === "features" && <FeatureFlagsTab active={settingsOpen && tab === activeTab} searchTarget={searchTarget?.tab === "features" ? searchTarget.title : undefined} />}

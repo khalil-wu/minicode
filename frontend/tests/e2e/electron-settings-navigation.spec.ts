@@ -107,14 +107,21 @@ async function checkShortcutRows(page: Page, pane: Locator) {
 
 async function checkBrowserPages(pane: Locator) {
   for (const [name, heading] of [
-    ["管理书签", "书签"], ["管理浏览历史", "浏览历史"], ["管理下载历史记录", "下载记录"],
+    ["管理书签", "书签"], ["管理浏览历史", "浏览历史记录"], ["管理下载历史记录", "下载历史记录"],
     ["管理扩展程序", "扩展程序"], ["管理 联系信息", "联系信息"], ["管理网站设置", "网站"],
   ]) await test.step(name, async () => {
     const entry = pane.getByRole("button", { name, exact: true });
     await entry.click();
     await expect(entry).toBeHidden();
     await expect(pane).toContainText(heading);
-    await pane.getByRole("button", { name: name === "管理书签" ? "返回" : "返回浏览器设置", exact: true }).click();
+    if (name === "管理浏览历史" || name === "管理下载历史记录") {
+      const toolbar = pane.page().locator(".settings-panel-toolbar");
+      await expect(toolbar.getByRole("button", { name: "前进" })).toBeDisabled();
+      await expect(toolbar.locator('[aria-current="page"]')).toHaveText(heading);
+      await toolbar.getByRole("button", { name: "返回", exact: true }).click();
+    } else {
+      await pane.getByRole("button", { name: name === "管理书签" ? "返回" : "返回浏览器设置", exact: true }).click();
+    }
     await expect(entry).toBeVisible();
   });
 }
