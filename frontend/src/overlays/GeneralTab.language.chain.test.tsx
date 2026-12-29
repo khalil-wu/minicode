@@ -240,6 +240,42 @@ it("keeps Windows Alt+F4 wording in confirm-before-close description on win32", 
   expect(await within(row).findByText("选择何时在关闭窗口前显示警告。只有设置为“始终”时，按 Alt+F4 或点击关闭按钮才会显示警告。")).toBeTruthy();
 });
 
+it("shows pending compression inline, rolls back without leaking a service error and honors locked values", async () => {
+  const native = bindDesktopLanguage("zh-CN", "darwin");
+  const { pushToast } = await import("./ToastContainer");
+  vi.mocked(pushToast).mockClear();
+  render(<DesktopLanguageProvider><GeneralTab /></DesktopLanguageProvider>);
+  const toggle = await screen.findByRole("switch", { name: "压缩本地保存的聊天历史记录" }) as HTMLButtonElement;
+  const row = toggle.closest<HTMLElement>("#general-rollout-compression")!;
+  const description = "压缩较早的本地聊天历史记录，以节省磁盘空间。重启 MiniCode 后更改生效。";
+  expect(within(row).getByText(description)).toBeTruthy();
+  let reject!: (reason: Error) => void;
+  native.set.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+  fireEvent.click(toggle);
+  expect(toggle.disabled).toBe(true);
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(toggle);
+  expect(native.set).toHaveBeenCalledExactlyOnceWith({ localHistoryCompression: true });
+  await act(async () => reject(new Error("private configuration path")));
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect(toggle.disabled).toBe(false);
+  expect(within(row).getByRole("alert").textContent).toBe("未能保存压缩设置。请重试。");
+  expect(within(row).queryByText(description)).toBeNull();
+  expect(screen.queryByText(/private configuration path/)).toBeNull();
+  expect(pushToast).not.toHaveBeenCalled();
+  fireEvent.click(toggle);
+  expect(within(row).queryByRole("alert")).toBeNull();
+  await waitFor(() => expect(toggle.disabled).toBe(false));
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect(within(row).getByText(description)).toBeTruthy();
+  act(() => native.emit({ ...native.initial, localHistoryCompression: false, localHistoryCompressionLocked: true }));
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect(toggle.disabled).toBe(true);
+  fireEvent.click(toggle);
+  expect(native.set).toHaveBeenCalledTimes(2);
+  expect(useAppStore.getState().draft).toBe("原始未发送草稿 $skill @文件");
+});
+
 it("rolls back a failed optimistic auto-archive choice, preserves the latest choice and supports retry", async () => {
   const native = bindDesktopLanguage("zh-CN", "darwin");
   const { pushToast } = await import("./ToastContainer");

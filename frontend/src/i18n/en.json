@@ -1861,7 +1861,6 @@
   "卸载插件": "Uninstall plugin",
   "插件来源加载失败": "Could not load plugin sources",
   "重试来源": "Retry sources",
-  "压缩较早的本地聊天历史以节省磁盘空间。重启 MiniCode 后生效。": "Compress older local chat history to save disk space. Takes effect after restarting MiniCode.",
   "通知声音": "Notification sound",
   "经典": "Classic",
   "MCP 应用": "MCP Apps",

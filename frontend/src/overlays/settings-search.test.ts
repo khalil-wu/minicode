@@ -306,6 +306,10 @@ describe("Native Settings search destinations", () => {
     expect(translateSettingsOptionTitle(persistent, makeLanguage("en-US"))).toBe("Persistent mode");
     expect(translateSettingsOptionDescription(persistent, makeLanguage("zh-CN"))).toBe(PERSISTENT_MODE_SETTING.description);
     expect(translateSettingsOptionDescription(persistent, makeLanguage("en-US"))).toBe(PERSISTENT_MODE_SETTING.enDescription);
+    const compression = catalog.find(entry => entry.settingId === "general-rollout-compression")!;
+    expect(translateSettingsOptionTitle(compression, makeLanguage("en-US"))).toBe("Compress local chat history");
+    expect(translateSettingsOptionDescription(compression, makeLanguage("zh-CN"))).toBe("压缩较早的本地聊天历史记录，以节省磁盘空间。重启 MiniCode 后更改生效。");
+    expect(translateSettingsOptionDescription(compression, makeLanguage("en-US"))).toBe("Save disk space by compressing older local chat history. Restart MiniCode to apply changes.");
     expect(translate("zh-CN", "录音已中断")).toBe("录音已中断");
     expect(translate("en-US", "录音已中断")).toBe("Recording interrupted");
 

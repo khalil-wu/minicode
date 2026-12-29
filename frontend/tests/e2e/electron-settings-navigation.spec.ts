@@ -169,8 +169,13 @@ test("saved history compression only runs on restart and preserves readable chat
   const { profile } = desktop;
   const open = async (page: Page) => {
     await page.keyboard.press("ControlOrMeta+,");
-    const pane = await openSection(page, "general");
-    const toggle = pane.getByRole("switch", { name: "压缩本地保存的聊天历史记录" });
+    const sidebar = page.locator(".settings-workspace-sidebar");
+    await sidebar.getByRole("searchbox").fill("压缩本地保存的聊天历史记录");
+    await sidebar.getByRole("button", { name: "压缩本地保存的聊天历史记录，常规", exact: true }).click();
+    const row = page.locator("#general-rollout-compression");
+    await expect(row).toBeFocused();
+    await expect(row).toBeInViewport();
+    const toggle = row.getByRole("switch", { name: "压缩本地保存的聊天历史记录" });
     await expect(toggle).toBeEnabled();
     return toggle;
   };

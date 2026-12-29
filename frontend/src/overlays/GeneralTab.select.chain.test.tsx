@@ -253,7 +253,7 @@ it("persists real maintenance choices in GeneralTab and a native sound selection
   expect(native.update).toHaveBeenLastCalledWith({ autoArchiveAfterDays: 14 }, { optimistic: true, silent: true });
   expect(menu.isConnected).toBe(false);
   fireEvent.click(screen.getByRole("switch", { name: "压缩本地保存的聊天历史记录" }));
-  expect(native.update).toHaveBeenLastCalledWith({ localHistoryCompression: true });
+  expect(native.update).toHaveBeenLastCalledWith({ localHistoryCompression: true }, { optimistic: true, silent: true });
   generalView.unmount();
 
   render(<NotificationsTab active />);

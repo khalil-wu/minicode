@@ -1645,6 +1645,40 @@ describe("SettingsCenter reasoning effort visibility", () => {
     await flushSettingsAct();
   });
 
+  it("only offers compression search when the host supplies a value, including a managed false", async () => {
+    desktopModeMock.mockReturnValue(true);
+    const previousPreferences = desktopPreferences.value;
+    desktopPreferences.value = {
+      enabledReasoningEfforts: [], defaultTaskDirectory: "C:/tasks", fileOpenTarget: "system",
+      terminalShell: "shell", localeOverride: "zh-CN", systemLocale: "zh-CN", confirmBeforeClose: "never",
+      showFullAccess: false, showBottomPanel: true, autoArchiveAfterDays: 0,
+      turnCompletionNotifications: "onlyWhenUnfocused", permissionNotifications: true, questionNotifications: true, notificationSound: "default",
+    };
+    try {
+      const view = render(<SettingsCenter />);
+      const title = "压缩本地保存的聊天历史记录";
+      const search = screen.getByRole("searchbox", { name: "搜索设置" });
+      fireEvent.change(search, { target: { value: title } });
+      expect(view.container.querySelector(".settings-search-result")).toBeNull();
+      expect(view.container.querySelector("#general-rollout-compression")).toBeNull();
+      desktopPreferences.value = { ...desktopPreferences.value, localHistoryCompression: false, localHistoryCompressionLocked: true };
+      view.rerender(<SettingsCenter key="managed" />);
+      fireEvent.change(screen.getByRole("searchbox", { name: "搜索设置" }), { target: { value: "压缩本地" } });
+      fireEvent.click(screen.getByRole("button", { name: "压缩本地保存的聊天历史记录，常规" }));
+      const row = await waitFor(() => {
+        const target = view.container.querySelector<HTMLElement>("#general-rollout-compression");
+        expect(target).not.toBeNull();
+        expect(document.activeElement).toBe(target);
+        return target!;
+      });
+      expect(within(row).getByRole("switch", { name: title })).toHaveProperty("disabled", true);
+    } finally {
+      desktopModeMock.mockReturnValue(false);
+      desktopPreferences.value = previousPreferences;
+    }
+    await flushSettingsAct();
+  });
+
   it("focuses the declared Persistent row independently of the ordinary reasoning-level dropdown", async () => {
     desktopModeMock.mockReturnValue(true);
     const previousPreferences = desktopPreferences.value;
