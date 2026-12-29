@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { SelectMenu } from "../components/SelectMenu";
 import { SourceNavigationAddProject as AddSiteIcon, SourceNavigationChevronLeft, SourceNavigationChevronRight } from "../components/SourceNavigationButton";
@@ -13,7 +13,7 @@ import { reducedMotionFor } from "../stores/shared-helpers";
 import { BROWSER_PERMISSION_SETTINGS } from "./settings-search";
 import { PermissionLock, PermissionShield } from "./BrowserPermissionIcons";
 import type { BrowserExtensionSettings } from "../protocol/desktop-access-inputs";
-import { CompactDialogClose, SidebarCompactDialog } from "../shell/SidebarCompactDialog";
+import { CompactDialogClose, CompactDialogSavingIndicator, SidebarCompactDialog } from "../shell/SidebarCompactDialog";
 import "../shell/SidebarRenameDialog.css";
 import "./BrowserIntegrationTab.css";
 
@@ -26,7 +26,9 @@ function visibleBrowserUseResources(settings: PermissionSettings, backend: "iab"
 }
 const RESOURCE_LABELS = { origin: "浏览", download: "browser.permission.download", upload: "上传", fullCdp: "调试 / CDP", webMcp: "网站工具" } as const;
 const EMPTY_VALUES: Record<BrowserUseResource, BrowserUseSitePermissionValue> = { origin: "default", download: "default", upload: "default", webMcp: "default", fullCdp: "default" };
-type SavePermissions = (mutation: BrowserUseSettingsMutation) => Promise<void>;
+// A false result means the owner already reported an error. Keep the draft
+// open without duplicating its toast or showing raw IPC exceptions.
+type SavePermissions = (mutation: BrowserUseSettingsMutation) => Promise<void | false>;
 
 function permissionLabel(t: Translate, resource: BrowserUseResource, value: BrowserUseSitePermissionValue) {
   if (value === "default") return t("使用默认设置");
@@ -350,17 +352,18 @@ function PermissionsMatrix({ backend, settings, saving, onChange, onRemove }: {
 
 // 49173 webview 774230 yPJ0.eP / eA → R9U2.l and xqfF.R.
 // Share the compact dialog's height animation, focus and outside-press handling.
-function PermissionDialog({ title, description, saving, pendingRef, onClose, onSubmit, children, actions }: {
-  title: string; description: string; saving: boolean; pendingRef: RefObject<boolean>;
+function PermissionDialog({ title, description, onClose, onSubmit, children, actions }: {
+  title: string; description: string;
   onClose: () => void; onSubmit: () => void; children?: ReactNode; actions: ReactNode;
 }) {
   const trap = useFocusTrap(true);
   useWorkbenchFocusGuard(true);
-  const dismiss = () => { if (!saving && !pendingRef.current) onClose(); };
-  return createPortal(<SidebarCompactDialog dialogRef={trap} pendingRef={pendingRef}
+  // The 49173 dialog keeps Escape and its corner close available while
+  // submitting. Closing the view does not cancel a dispatched write.
+  return createPortal(<SidebarCompactDialog dialogRef={trap}
     title={title} subtitle={description} backdropClassName="settings-browser-permission-dialog"
-    closeButton={<CompactDialogClose disabled={saving} onClose={dismiss} />} actions={actions}
-    onClose={dismiss} onSubmit={event => { event.preventDefault(); onSubmit(); }}>
+    closeButton={<CompactDialogClose onClose={onClose} />} actions={actions}
+    onClose={onClose} onSubmit={event => { event.preventDefault(); onSubmit(); }}>
     {children}
   </SidebarCompactDialog>, document.body);
 }
@@ -378,8 +381,8 @@ function usePermissionWrite(onChange: SavePermissions, onClose: () => void) {
     setSubmitting(true);
     setError("");
     try {
-      await onChange(mutation);
-      if (pending.current) onClose();
+      const saved = await onChange(mutation);
+      if (pending.current && saved !== false) onClose();
     } catch (reason) {
       if (pending.current) setError(String(reason));
     } finally {
@@ -387,7 +390,7 @@ function usePermissionWrite(onChange: SavePermissions, onClose: () => void) {
       pending.current = false;
     }
   };
-  return { commit, pending, submitting, error, clearError: () => setError("") };
+  return { commit, submitting, error, clearError: () => setError("") };
 }
 
 function AddSiteDialog({ backend, settings, saving, onChange, onClose }: {
@@ -452,7 +455,7 @@ function AddSiteDialog({ backend, settings, saving, onChange, onClose }: {
     void write.commit({ operation: "site", origin: canonicalOrigin, values: changes });
   };
   return <PermissionDialog title={t("添加网站权限")} description={t("选择 MiniCode 在网站上的访问权限")}
-    saving={busy} pendingRef={write.pending} onClose={onClose} onSubmit={submit} actions={<>
+    onClose={onClose} onSubmit={submit} actions={<>
       {!moreOptions && resources.length > 1 && <button type="button"
         className="mc-sidebar-compact-button settings-browser-more-permissions" data-color="ghost" disabled={busy}
         onClick={event => {
@@ -462,7 +465,7 @@ function AddSiteDialog({ backend, settings, saving, onChange, onClose }: {
       <button type="button" className="mc-sidebar-compact-button" data-color="outline" disabled={busy}
         onClick={onClose}>{t("取消")}</button>
       <button type="submit" className="mc-sidebar-compact-button" data-color="primary" disabled={!canSubmit}
-        aria-busy={write.submitting}>{t("添加")}</button>
+        aria-busy={write.submitting}>{write.submitting && <CompactDialogSavingIndicator />}{t("添加")}</button>
     </>}>
     <fieldset className="mc-sidebar-compact-section settings-browser-permission-form" disabled={busy}>
       <label className="settings-browser-permission-field">
@@ -499,13 +502,13 @@ function RemoveSiteDialog({ origin, managed, saving, onChange, onClose }: {
   const write = usePermissionWrite(onChange, onClose);
   const busy = saving || write.submitting;
   return <PermissionDialog title={t("移除 {origin} 的自定义权限？", { origin })}
-    description={t("这会将此网站的自定义权限恢复为默认设置")} saving={busy} pendingRef={write.pending}
+    description={t("这会将此网站的自定义权限恢复为默认设置")}
     onClose={onClose} onSubmit={() => { if (!managed && !busy) void write.commit({ operation: "remove", origin }); }}
     actions={<>
       <button type="button" className="mc-sidebar-compact-button" data-color="ghost" autoFocus disabled={busy}
         onClick={onClose}>{t("取消")}</button>
       <button type="submit" className="mc-sidebar-compact-button" data-color="danger" disabled={busy || managed}
-        aria-busy={write.submitting}>{t("移除")}</button>
+        aria-busy={write.submitting}>{write.submitting && <CompactDialogSavingIndicator />}{t("移除")}</button>
     </>}>
     {write.error && <p role="alert" className="mc-sidebar-compact-section settings-browser-invalid-origin">{write.error}</p>}
   </PermissionDialog>;

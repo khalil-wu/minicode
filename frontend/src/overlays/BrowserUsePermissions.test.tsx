@@ -295,12 +295,31 @@ describe("Browser Use permission preferences and exceptions", () => {
     fireEvent.submit(input.closest("form")!);
     fireEvent.submit(input.closest("form")!);
     expect(within(dialog).getByRole("button", { name: "添加" }).getAttribute("aria-busy")).toBe("true");
+    expect(within(dialog).getByRole("button", { name: "添加" }).querySelector('[data-loading-indicator]')).toBeTruthy();
     expect(within(dialog).getByRole("button", { name: "取消" })).toHaveProperty("disabled", true);
-    fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.getByRole("dialog")).toBe(dialog);
     expect(onChange).toHaveBeenCalledTimes(1);
     rerender(view(false));
     rerender(view(true));
+    const next = addDialog();
+    await act(async () => done());
+    expect(screen.getByRole("dialog")).toBe(next);
+  });
+
+  it("dismisses the pending confirmation without allowing a late save to close the next dialog", async () => {
+    let done!: () => void;
+    const onChange = vi.fn(() => new Promise<void>(resolve => { done = resolve; }));
+    const site = { origin: "https://a.example", values: { ...values, origin: "block" as const } };
+    show(browserUseSettings({ sites: [site] }), onChange);
+    fireEvent.click(screen.getByRole("button", { name: "移除 https://a.example 的自定义权限" }));
+    const dialog = screen.getByRole("dialog");
+    const remove = within(dialog).getByRole("button", { name: "移除", exact: true });
+    fireEvent.click(remove);
+    expect(remove.querySelector("[data-loading-indicator]")).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "取消" })).toHaveProperty("disabled", true);
+    expect(onChange).toHaveBeenCalledExactlyOnceWith({ operation: "remove", origin: site.origin });
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
     const next = addDialog();
     await act(async () => done());
     expect(screen.getByRole("dialog")).toBe(next);

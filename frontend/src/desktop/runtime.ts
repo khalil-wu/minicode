@@ -3022,7 +3022,7 @@ export const embeddedBrowserInspect = (conversationId: string, id: string, kind:
 export const embeddedBrowserGetSettings = (url: string) => desktop()?.embeddedBrowser.getSettings({ url });
 export const embeddedBrowserFileUrl = (path: string) => desktop()!.embeddedBrowser.fileUrl(path);
 export const onEmbeddedBrowserSettingsChanged = (callback: (settings: EmbeddedBrowserSettingsSnapshot) => void) =>
-  desktop()?.embeddedBrowser.onSettingsChanged(callback);
+  desktop()?.embeddedBrowser?.onSettingsChanged?.(callback);
 export const embeddedBrowserSetSettings = (payload: EmbeddedBrowserSettingsPatch) => desktop()?.embeddedBrowser.setSettings(payload);
 export const embeddedBrowserValidateUseOrigin = (origin: string) => desktop()?.embeddedBrowser.validateBrowserUseOrigin(origin);
 export const embeddedBrowserClearSiteData = (conversationId: string, id: string) =>

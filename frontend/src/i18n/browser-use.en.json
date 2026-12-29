@@ -1,4 +1,7 @@
 {
+  "settings.browserUse.historyApproval.saveError": "Unable to save history setting",
+  "settings.browserUse.approval.saveError": "Unable to save approval setting",
+  "settings.browserUse.sitePermissions.saveError": "Unable to save site permissions",
   "settings.chromeExtension.conflict": "Your browser settings changed elsewhere. Review the latest settings and try your change again.",
   "settings.chromeExtension.loadError": "Could not load browser extension settings",
   "settings.chromeExtension.saveError": "Could not save your change. Check your settings and try again.",

@@ -1,6 +1,6 @@
 import { useI18n } from "../i18n";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { desktop, embeddedBrowserGetSettings, embeddedBrowserSetSettings, isDesktop, onEmbeddedBrowserSettingsChanged, type DesktopPreferencesPatch, type EmbeddedBrowserSettings, type EmbeddedBrowserSettingsPatch } from "../desktop/runtime";
+import { desktop, embeddedBrowserGetSettings, embeddedBrowserSetSettings, isDesktop, onEmbeddedBrowserSettingsChanged, type BrowserUseSettingsMutation, type DesktopPreferencesPatch, type EmbeddedBrowserSettings, type EmbeddedBrowserSettingsPatch } from "../desktop/runtime";
 import { pushToast, ToastLoadingIndicator } from "./ToastContainer";
 import { useAppStore } from "../stores";
 import { SelectMenu } from "../components/SelectMenu";
@@ -36,6 +36,17 @@ function BrowserControlIcon() {
   </svg>;
 }
 
+// Main sends settingsChanged before the setSettings reply. Another window
+// can also commit during a read or a file picker, so order actual commits
+// for each visit instead of assuming promise completion is chronological.
+type SettingsVisit = { issued: number; applied: number; writes: number };
+
+function isSettingsReceipt(value: EmbeddedBrowserSettings | undefined): value is EmbeddedBrowserSettings {
+  return typeof value?.browserEnabled === "boolean" && typeof value.promptForDownloadLocation === "boolean"
+    && typeof value.extensions?.enabled === "boolean" && Boolean(value.browserUse?.defaults)
+    && Array.isArray(value.browserUse.sites);
+}
+
 export const BrowserIntegrationTab = ({ active = true, panelToolbar, pluginLinks, importPolicy, sitePage }: {
   sitePage?: BrowserSitePage;
   active?: boolean;
@@ -64,7 +75,8 @@ export const BrowserIntegrationTab = ({ active = true, panelToolbar, pluginLinks
   const [choosingDirectory, setChoosingDirectory] = useState(false);
   const [bookmarksBarVisibility, setBookmarksBarVisibility] = useState(loadBookmarksBarVisibility);
   const showBookmarksBar = bookmarksBarVisibility === "always";
-  const settingsRevision = useRef(0);
+  const visit = useRef<SettingsVisit | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
   useEffect(() => {
     if (active) return;
     setImportOpen(false);
@@ -77,8 +89,6 @@ export const BrowserIntegrationTab = ({ active = true, panelToolbar, pluginLinks
       pushToast(formatMessage({ id: "browser.bookmarks.visibilityError" }), "error");
     }
   };
-  const tRef = useRef(t);
-  tRef.current = t;
   const formatBrowserSettingsSaveError = (patch: EmbeddedBrowserSettingsPatch): string => {
     if ("downloadDirectory" in patch) {
       return formatMessage({ id: patch.downloadDirectory === null ? "settings.browserUse.downloads.location.resetError" : "settings.browserUse.downloads.location.changeError" });
@@ -104,44 +114,95 @@ export const BrowserIntegrationTab = ({ active = true, panelToolbar, pluginLinks
   };
   useEffect(() => {
     if (!active || !isDesktop()) return;
-    let mounted = true;
-    const revision = settingsRevision.current;
-    void embeddedBrowserGetSettings("")!.then(settings => { if (mounted && settingsRevision.current === revision) setBrowserSettings(settings); }).catch(error => {
-      console.error("[browser-settings] load_failed", error);
-      if (mounted) setBrowserError(tRef.current("无法加载浏览器设置。"));
+    const owner: SettingsVisit = { issued: 0, applied: 0, writes: 0 };
+    visit.current = owner;
+    setChoosingDirectory(false);
+    setSaving(false);
+    setBrowserError("");
+    setLoadFailed(false);
+    const read = ++owner.issued;
+    const unsubscribe = onEmbeddedBrowserSettingsChanged(settings => {
+      if (owner !== visit.current) return;
+      const snapshot = { ...settings, origin: "", permissions: [] };
+      if (!isSettingsReceipt(snapshot)) return;
+      owner.applied = ++owner.issued;
+      setLoadFailed(false);
+      setBrowserSettings(snapshot);
     });
-    const unsubscribe = onEmbeddedBrowserSettingsChanged(settings => { settingsRevision.current++; setBrowserSettings({ ...settings, origin: "", permissions: [] }); });
-    return () => { mounted = false; unsubscribe?.(); };
+    void (async () => {
+      try {
+        const settings = await embeddedBrowserGetSettings("");
+        if (!isSettingsReceipt(settings)) throw new Error();
+        if (owner !== visit.current || owner.applied > read) return;
+        owner.applied = read;
+        setBrowserSettings(settings);
+      } catch {
+        if (owner !== visit.current || owner.applied > read) return;
+        setBrowserSettings(undefined);
+        setLoadFailed(true);
+      }
+    })();
+    return () => { visit.current = null; unsubscribe?.(); };
   }, [active]);
   const saveBrowserSettings = async (patch: EmbeddedBrowserSettingsPatch) => {
-    setSaving(true); setBrowserError("");
-    const revision = settingsRevision.current;
-    try { const saved = await embeddedBrowserSetSettings(patch); if (settingsRevision.current === revision) setBrowserSettings(saved); }
-    finally { setSaving(false); }
+    const owner = visit.current;
+    if (!owner) return;
+    const write = ++owner.issued;
+    owner.writes++;
+    setSaving(true);
+    setBrowserError("");
+    try {
+      const saved = await embeddedBrowserSetSettings(patch);
+      if (!isSettingsReceipt(saved)) throw new Error();
+      if (owner !== visit.current || owner.applied > write) return;
+      owner.applied = write;
+      setBrowserSettings(saved);
+    } catch (error) {
+      if (owner === visit.current) throw error;
+    } finally {
+      owner.writes--;
+      if (owner === visit.current) setSaving(owner.writes > 0);
+    }
+  };
+  // 49173 wyJE.Q and yPJ0.ek. Raw IPC errors can contain local paths,
+  // so only pass the operation's translated message to the renderer.
+  const savePermissions = async (browserUse: BrowserUseSettingsMutation): Promise<void | false> => {
+    try {
+      await saveBrowserSettings({ browserUse });
+    } catch {
+      const message = browserUse.operation !== "preferences" ? t("settings.browserUse.sitePermissions.saveError")
+        : browserUse.iabHistoryApprovalMode || browserUse.chromeHistoryApprovalMode
+          ? t("settings.browserUse.historyApproval.saveError") : t("settings.browserUse.approval.saveError");
+      pushToast(message, "error");
+      return false;
+    }
   };
   const updateBrowserSettings = (patch: EmbeddedBrowserSettingsPatch) => {
-    void saveBrowserSettings(patch).catch(error => {
-      console.error("[browser-settings] save_failed", { patch, error });
+    void saveBrowserSettings(patch).catch(() => {
+      console.error("[browser-settings] save_failed", Object.keys(patch));
       const message = formatBrowserSettingsSaveError(patch);
       setBrowserError(message);
       pushToast(message, "error");
     });
   };
   const chooseDownloadDirectory = async () => {
+    const owner = visit.current;
+    if (!owner) return;
     setChoosingDirectory(true);
     setBrowserError("");
     try {
       const directory = await desktop()!.pickDirectory();
       // The desktop directory picker returns an empty string on cancel.
-      if (directory) await saveBrowserSettings({ downloadDirectory: directory });
-    }
-    catch (error) {
-      console.error("[browser-settings] choose_download_directory_failed", error);
+      if (directory && owner === visit.current) await saveBrowserSettings({ downloadDirectory: directory });
+    } catch {
+      if (owner !== visit.current) return;
+      console.error("[browser-settings] choose_download_directory_failed");
       const message = t("无法更改下载文件夹");
       setBrowserError(message);
       pushToast(message, "error");
+    } finally {
+      if (owner === visit.current) setChoosingDirectory(false);
     }
-    finally { setChoosingDirectory(false); }
   };
   if (section === "bookmarks") {
     return (
@@ -170,6 +231,9 @@ export const BrowserIntegrationTab = ({ active = true, panelToolbar, pluginLinks
   return <div className="settings-browser-settings">
     {preferencesError && <p role="alert">{preferencesError}</p>}
     {browserError && <p role="alert">{browserError}</p>}
+    {loadFailed && <div className="settings-browser-unavailable" role="alert">
+      {formatMessage({ id: "settings.browserUse.config.loadError" })}
+    </div>}
     {browserSettings && <div className="settings-card settings-browser-control-card"><div className="settings-row"><div className="settings-row-copy"><BrowserControlIcon /><div><div className="settings-row-title">{t("浏览器")}</div><div className="settings-row-description">{t("允许 MiniCode 控制内置浏览器")}</div></div></div><button type="button" className="settings-toggle" role="switch" aria-label={t("允许 MiniCode 控制内置浏览器")} aria-checked={browserSettings.browserEnabled} data-active={browserSettings.browserEnabled} disabled={saving} onClick={() => updateBrowserSettings({ browserEnabled: !browserSettings.browserEnabled })}><span /></button></div></div>}
     <section className="settings-group settings-browser-group">
       <div className="settings-section-heading settings-section-heading-row settings-browser-group-heading">
@@ -337,7 +401,7 @@ export const BrowserIntegrationTab = ({ active = true, panelToolbar, pluginLinks
         </div>
       </div>
     </section>}
-    {isDesktop() && browserSettings && <BrowserUsePermissions settings={browserSettings.browserUse} active={active} saving={saving} onChange={mutation => saveBrowserSettings({ browserUse: mutation })} onManageSites={() => setSection("sites")} />}
+    {isDesktop() && browserSettings && <BrowserUsePermissions settings={browserSettings.browserUse} active={active} saving={saving} onChange={savePermissions} onManageSites={() => setSection("sites")} />}
     {active && importOpen && <BrowserProfileImportDialog onClose={() => { setImportOpen(false); recheck(); }} />}
   </div>;
 };

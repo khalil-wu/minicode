@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn() }));
 
-import { pickWorkspaceDirectory, trustWorkspace, fsListTreeResult, fsSearchFiles, openPath, ptyClear, ptyList, ptyRestart, ptySnapshot, ptySpawn, revealPath } from "./runtime";
+import { onEmbeddedBrowserSettingsChanged, pickWorkspaceDirectory, trustWorkspace, fsListTreeResult, fsSearchFiles, openPath, ptyClear, ptyList, ptyRestart, ptySnapshot, ptySpawn, revealPath } from "./runtime";
 import { pushToast } from "../overlays/ToastContainer";
 
 const spawn = vi.fn();
@@ -12,6 +12,23 @@ const list = vi.fn();
 const snapshot = vi.fn();
 const restart = vi.fn();
 const clear = vi.fn();
+
+describe("desktop browser settings events", () => {
+  afterEach(() => { delete window.__MINICODE_RUNTIME__; });
+
+  it("uses an optional settings subscription without hiding older preload reads", () => {
+    const emit = vi.fn();
+    window.__MINICODE_RUNTIME__ = { desktop: {} as never };
+    expect(onEmbeddedBrowserSettingsChanged(emit)).toBeUndefined();
+    window.__MINICODE_RUNTIME__ = { desktop: { embeddedBrowser: { getSettings: vi.fn() } } as never };
+    expect(onEmbeddedBrowserSettingsChanged(emit)).toBeUndefined();
+    const unsubscribe = vi.fn();
+    const subscribe = vi.fn(() => unsubscribe);
+    window.__MINICODE_RUNTIME__ = { desktop: { embeddedBrowser: { onSettingsChanged: subscribe } } as never };
+    expect(onEmbeddedBrowserSettingsChanged(emit)).toBe(unsubscribe);
+    expect(subscribe).toHaveBeenCalledExactlyOnceWith(emit);
+  });
+});
 
 describe("desktop filesystem error projection", () => {
   afterEach(() => { delete window.__MINICODE_RUNTIME__; });
