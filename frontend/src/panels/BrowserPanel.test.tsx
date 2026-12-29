@@ -70,6 +70,7 @@ const runtimeMocks = vi.hoisted(() => ({
   runAction: vi.fn(async () => true),
   getNavigationHistory: vi.fn(async () => [{ id: "native-entry", label: "Previous page", faviconUrl: null }]),
   goToHistoryEntry: vi.fn(async () => true),
+  cloneTab: vi.fn(async () => true),
   inspect: vi.fn(async () => ({ ok: true, value: [] })),
   getSettings: vi.fn(async () => embeddedBrowserSettings({ origin: "https://example.com" })),
   setSettings: vi.fn(async (payload: EmbeddedBrowserSettingsPatch) => embeddedBrowserSettings({
@@ -203,6 +204,7 @@ vi.mock("../desktop/runtime", async (importOriginal) => {
     embeddedBrowserRunAction: runtimeMocks.runAction,
     embeddedBrowserGetNavigationHistory: runtimeMocks.getNavigationHistory,
     embeddedBrowserGoToHistoryEntry: runtimeMocks.goToHistoryEntry,
+    embeddedBrowserCloneTab: runtimeMocks.cloneTab,
     embeddedBrowserInspect: runtimeMocks.inspect,
     embeddedBrowserGetSettings: runtimeMocks.getSettings,
     embeddedBrowserSetSettings: runtimeMocks.setSettings,
@@ -847,6 +849,30 @@ describe("BrowserPanel", () => {
     preferencesMock.current = null;
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it.each(["MacIntel", "Linux x86_64"])("clones navigation with the platform modifier or middle click on %s", async platform => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+    runtimeMocks.list.mockResolvedValueOnce([{ ...page("site", "Current", "https://example.com/b", true), canGoBack: true, canGoForward: true }]);
+    render(<BrowserPanel />);
+    const navigation = await screen.findByRole("group", { name: "导航" });
+    const back = within(navigation).getByRole("button", { name: "返回" });
+    const next = within(navigation).getByRole("button", { name: "前进" });
+    const modifier = platform === "MacIntel" ? { metaKey: true } : { ctrlKey: true };
+    fireEvent.click(back, modifier);
+    fireEvent.click(next, { ...modifier, shiftKey: true });
+    const middle = new MouseEvent("auxclick", { button: 1, bubbles: true, cancelable: true });
+    fireEvent(back, middle);
+    expect(middle.defaultPrevented).toBe(true);
+    fireEvent(next, new MouseEvent("auxclick", { button: 2, bubbles: true }));
+    expect(runtimeMocks.cloneTab.mock.calls).toEqual([
+      ["conv-browser", "site", "back", false],
+      ["conv-browser", "site", "forward", true],
+      ["conv-browser", "site", "back", false],
+    ]);
+    expect(runtimeMocks.runAction).not.toHaveBeenCalledWith("conv-browser", "site", "back");
+    fireEvent.click(back, { shiftKey: true });
+    expect(runtimeMocks.runAction).toHaveBeenCalledWith("conv-browser", "site", "back");
   });
 
   it.each(["ArrowDown", "ContextMenu", "Shift+F10", "right-click"])("opens native history with %s and selects only the returned token", async gesture => {

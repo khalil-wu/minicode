@@ -43,7 +43,7 @@ function browserHarness(dialog = {}, options = {}) {
   };
   function createNativeContents() {
     const contents = Object.assign(new EventEmitter(), {
-      id: ++id, session, url: "", dead: false, navigationHistory: {},
+      id: ++id, session, url: "", dead: false, navigationHistory: options.navigationHistory?.() ?? {},
       pickerCalls: [], stopCalls: 0,
       captureCalls: 0, zoomFactor: 1, findRequests: [], findStopped: false, loadCalls: [], loadOptions: [],
       findInPage(text, options) { this.findRequests.push({ text, options }); return this.findRequests.length; },
@@ -199,6 +199,79 @@ test("authenticated manual navigation and its native redirects, children and his
   assert.equal(lookups, 0); assert.equal(prompts, 0);
   assert.deepEqual(contents.loadCalls, ["https://example.com/"]);
   h.manager.disposeAll();
+});
+
+test("snapshot capping and filtering preserve the exact selected document and its neighbors", () => {
+  const { sanitizeNavigationEntries, MAX_SNAPSHOT_NAVIGATION_ENTRIES: limit } = require("../../browser-tab-lifecycle");
+  const entries = Array.from({ length: limit + 23 }, (_, i) => ({
+    url: "https://example.org/" + i, title: String(i), pageState: "opaque-" + i,
+  }));
+  for (const index of [0, 1, limit - 1, limit, limit + 20, entries.length - 1]) {
+    const result = sanitizeNavigationEntries(entries, index);
+    assert.equal(result.entries.length, limit);
+    assert.deepEqual(result.entries[result.currentIndex], entries[index]);
+    if (index) assert.deepEqual(result.entries[result.currentIndex - 1], entries[index - 1]);
+    if (entries[index + 1]) assert.deepEqual(result.entries[result.currentIndex + 1], entries[index + 1]);
+  }
+  const filtered = sanitizeNavigationEntries([entries[0], {}, { url: "data:text/html,err" }, entries[1], entries[2]], 3);
+  assert.equal(filtered.currentIndex, 1);
+  assert.deepEqual(filtered.entries, entries.slice(0, 3));
+});
+
+test("modified navigation clones native history into an adjacent tab and keeps its source and session private", async () => {
+  let active = 1;
+  const entries = ["one", "two", "three"].map(title => ({ title, url: "https://example.org/" + title, pageState: "private-" + title }));
+  const restored = [];
+  let fail = false;
+  const h = browserHarness({}, { navigationHistory: () => ({
+    getAllEntries: () => entries, getActiveIndex: () => active,
+    async restore(state) {
+      if (fail) throw new Error("Failed to restore history");
+      restored.push(structuredClone(state));
+      const guest = h.views.at(-1).webContents;
+      guest.url = state.entries[state.index].url;
+    },
+  }) });
+  const owner = { id: "origin", conversation_id: "owner", window_instance_id: "fixture-window" };
+  const typed = { manualNavigation: true };
+  try {
+    await h.manager.create({ ...owner, url: entries[active].url }, typed);
+    const clone = (navigation, extra) => h.manager.cloneTab({ ...owner, navigation, ...extra }, typed);
+    await assert.rejects(clone("back", { conversation_id: "other" }), /another conversation/);
+    await assert.rejects(clone("back", { window_instance_id: "other-window" }), /No embedded browser/);
+    assert.equal(await clone("other"), false);
+    assert.equal(await h.manager.cloneTab({ ...owner, navigation: "back", manualNavigation: true }), false);
+    active = 0;
+    assert.equal(await clone("back"), false);
+    active = 2;
+    assert.equal(await clone("forward"), false);
+    active = 1;
+    assert.equal(h.views.length, 1);
+    assert.equal(await clone("back", { url: "https://other.example/", index: 2, pageState: "forged" }), true);
+    assert.equal(await clone("forward", { active: true }), true);
+    assert.deepEqual(restored, [{ index: 0, entries }, { index: 2, entries }]);
+    assert.equal(h.views.length, 3);
+    assert.equal(h.views[0].webContents.url, entries[1].url);
+    assert.equal(h.views[1].webContents.url, entries[0].url);
+    assert.equal(h.views[2].webContents.url, entries[2].url);
+    const created = h.events.filter(e => e.type === "page" && e.insertToRightOfTabId === owner.id);
+    assert.deepEqual(created.map(e => e.active), [false, true]);
+    assert.equal(new Set(created.map(e => e.id)).size, 2);
+    assert.equal(new Set(created.map(e => e.browserStorageId)).size, 2);
+    assert.doesNotMatch(JSON.stringify(h.events), /private-|forged|other\.example/);
+
+    const pending = clone("back");
+    active = 0;
+    await assert.rejects(pending, /source has changed/);
+    assert.equal(h.views.length, 3);
+    active = 1;
+    fail = true;
+    await assert.rejects(clone("back"), /Failed to restore history/);
+    assert.equal(h.views.at(-1).webContents.dead, true);
+    assert.equal(h.views[0].webContents.dead, false);
+  } finally {
+    h.manager.disposeAll();
+  }
 });
 
 test("navigation menus walk up to twelve nearest entries and native jumps use only current tab handles", async () => {

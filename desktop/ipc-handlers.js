@@ -2625,6 +2625,8 @@ function registerIpcHandlers() {
   ipcMain.handle("minicode:embeddedBrowser:navigate", withMainSender("minicode:embeddedBrowser:navigate", async (_event, payload) => {
     return embeddedBrowser?.navigate(browserPayload(_event, payload), { manualNavigation: true });
   }));
+  ipcMain.handle("minicode:embeddedBrowser:cloneTab", withMainSender("minicode:embeddedBrowser:cloneTab", (event, payload) =>
+    embeddedBrowser.cloneTab(browserPayload(event, payload), { manualNavigation: true })));
   ipcMain.handle("minicode:embeddedBrowser:getNavigationHistory", withMainSender("minicode:embeddedBrowser:getNavigationHistory", (event, payload) =>
     embeddedBrowser.getNavigationHistory(browserPayload(event, payload))));
   ipcMain.handle("minicode:embeddedBrowser:goToHistoryEntry", withMainSender("minicode:embeddedBrowser:goToHistoryEntry", (event, payload) =>
