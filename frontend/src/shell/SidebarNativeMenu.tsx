@@ -61,8 +61,10 @@ export function DesktopContextMenu({ anchor, position, items, onClose, ariaLabel
   if (show && menu) {
     return <SidebarNativeMenu anchor={anchor} position={position} show={show} menu={menu} onClose={onClose} />;
   }
-  return <ContextMenu items={items} position={position} ariaLabel={ariaLabel} onClose={onClose}
-    pointAnchor returnFocusTo={anchor} itemFontSize="var(--text-sm)" />;
+  const webItems = menuShortcuts && (platform === "win32" || platform === "linux")
+    ? items.map(item => item.menuShortcut ? { ...item, shortcut: item.menuShortcut } : item) : items;
+  return <ContextMenu items={webItems} position={position} ariaLabel={ariaLabel} onClose={onClose}
+    pointAnchor itemFontSize="var(--text-sm)" />;
 }
 
 // zuK9.t and early-bootstrap.showContextMenu render each distinct source SVG
