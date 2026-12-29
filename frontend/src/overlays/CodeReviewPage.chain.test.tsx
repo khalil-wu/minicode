@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 import { createServer } from "node:http";
 import React from "react";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LanguageProvider } from "../i18n";
 import { useAppStore } from "../stores";
@@ -675,6 +675,66 @@ describe("CodeReviewPage full call-chain parity (FE-018 ~ FE-023)", () => {
       conversation_id: createdThreadId,
       display_content: "Follow up on test flake",
     });
+  });
+
+  it("retains an unsent description on return but never shows it on the same PR number in another workspace", async () => {
+    const reads: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      const root = url.searchParams.get("workspace_root")!;
+      const item = { number: 42, title: "Review", state: "OPEN", headRefName: "review", baseRefName: "main" };
+      if (url.pathname.endsWith("/prs")) return Response.json({ items: [item] });
+      if (url.pathname.endsWith("/pending-review")) return Response.json({ comments: [] });
+      reads.push(root);
+      return Response.json({ ...item, body: root, files: [], comments: [] });
+    }));
+    const page = (open: boolean) => (
+      <LanguageProvider locale="en-US">
+        <CodeReviewPage route={{ open, view: "workspace", prRef: null, initialNumber: 42 }} />
+      </LanguageProvider>
+    );
+    const view = render(page(true));
+    fireEvent.click(await screen.findByRole("button", { name: "Edit description" }));
+    const editor = () => screen.queryByRole("textbox", { name: "Edit PR description" }) as HTMLTextAreaElement | null;
+    fireEvent.change(editor()!, { target: { value: "Unsent draft" } });
+    view.rerender(page(false));
+    view.rerender(page(true));
+    expect(editor()?.value).toBe("Unsent draft");
+    expect(reads).toEqual(["/workspace/github-repo-a"]);
+    view.rerender(page(false));
+    act(() => useAppStore.setState({ workingDirectory: "/workspace/github-repo-b" }));
+    view.rerender(page(true));
+    expect(editor()).toBeNull();
+    expect(await screen.findByText("/workspace/github-repo-b")).toBeTruthy();
+    expect(reads).toEqual(["/workspace/github-repo-a", "/workspace/github-repo-b"]);
+  });
+
+  it("aborts in-flight reads when hidden and resumes against the selected workspace on return", async () => {
+    const reads: { folder: string | null; signal: AbortSignal }[] = [];
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const signal = init!.signal!;
+      reads.push({ folder: new URL(String(input)).searchParams.get("workspace_root"), signal });
+      return new Promise<Response>((_, reject) => {
+        signal.addEventListener("abort", () => reject(new DOMException("Cancelled", "AbortError")), { once: true });
+      });
+    }));
+    const page = (open: boolean) => (
+      <LanguageProvider locale="en-US">
+        <CodeReviewPage route={{ open, view: "workspace", prRef: null, initialNumber: 42 }} />
+      </LanguageProvider>
+    );
+    const view = render(page(true));
+    await waitFor(() => expect(reads).toHaveLength(2));
+    expect(reads.every(read => read.folder === "/workspace/github-repo-a" && !read.signal.aborted)).toBe(true);
+    view.rerender(page(false));
+    expect(reads.every(read => read.signal.aborted)).toBe(true);
+    act(() => useAppStore.setState({ workingDirectory: "/workspace/github-repo-b" }));
+    expect(reads).toHaveLength(2);
+    view.rerender(page(true));
+    await waitFor(() => expect(reads).toHaveLength(4));
+    expect(reads.slice(-2).every(read => read.folder === "/workspace/github-repo-b" && !read.signal.aborted)).toBe(true);
+    view.unmount();
+    expect(reads.every(read => read.signal.aborted)).toBe(true);
   });
 
   it("handles Escape with IME composition guard and restores focus to the opener on close", async () => {

@@ -1294,6 +1294,7 @@
   "sidebarCustomSections.newSection": "New section…",
   "sidebarCustomSections.removeFromSection": "Remove from section",
   "sidebarElectron.addAutomation": "Add scheduled task…",
+  "sidebarElectron.codeReviewRouteNavLink": "Code Review",
   "sidebarElectron.customSection.removeFromSection": "Remove from {section}",
   "sidebarElectron.customSections.create": "Create section",
   "sidebarElectron.customSections.dialogSubtitle": "Group chats and projects however you like",
