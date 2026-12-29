@@ -534,6 +534,12 @@ export interface EmbeddedBrowserState {
   moveSequence?: number;
 }
 
+export interface BrowserNavigationItem {
+  id: string;
+  label: string;
+  faviconUrl: string | null;
+}
+
 export interface EmbeddedBrowserBounds {
   permissionPromptId?: string;
   viewport?: { width: number; height: number; mobile: boolean; scale?: number } | null;
@@ -2170,7 +2176,9 @@ export interface MiniCodeDesktop {
     activate(payload: { id: string; conversationId: string }): Promise<boolean>;
     setBounds(payload: EmbeddedBrowserBounds): Promise<boolean>;
     navigate(payload: { id: string; url: string; conversationId: string; transferToken?: string }): Promise<EmbeddedBrowserState>;
-    runAction(payload: { id: string; conversationId: string; action: "back" | "forward" | "reload" | "stop" | "focus" }): Promise<boolean>;
+    getNavigationHistory(payload: { id: string; conversationId: string; direction: "back" | "forward" }): Promise<BrowserNavigationItem[]>;
+    goToHistoryEntry(payload: { id: string; conversationId: string; entryId: string }): Promise<boolean>;
+    runAction(payload: { id: string; conversationId: string; action: "back" | "forward" | "reload" | "stop" | "focus"; ignoreCache?: boolean }): Promise<boolean>;
     inspect(payload: { id: string; conversationId: string; kind: "console" | "network" | "element" | "region" }): Promise<EmbeddedBrowserInspectionResult>;
     getSettings(payload: { url: string }): Promise<EmbeddedBrowserSettings>;
     setSettings(payload: EmbeddedBrowserSettingsPatch): Promise<EmbeddedBrowserSettings>;
@@ -2908,11 +2916,16 @@ export const embeddedBrowserSetBounds = (bounds: EmbeddedBrowserBounds) =>
   desktop()?.embeddedBrowser.setBounds(bounds);
 export const embeddedBrowserNavigate = (conversationId: string, id: string, url: string) =>
   desktop()?.embeddedBrowser.navigate({ id, url, conversationId });
+export const embeddedBrowserGetNavigationHistory = (conversationId: string, id: string, direction: "back" | "forward") =>
+  desktop()?.embeddedBrowser.getNavigationHistory({ id, conversationId, direction }) ?? Promise.resolve([]);
+export const embeddedBrowserGoToHistoryEntry = (conversationId: string, id: string, entryId: string) =>
+  desktop()?.embeddedBrowser.goToHistoryEntry({ id, conversationId, entryId }) ?? Promise.resolve(false);
 export const embeddedBrowserRunAction = (
   conversationId: string,
   id: string,
   action: "back" | "forward" | "reload" | "stop" | "focus",
-) => desktop()?.embeddedBrowser.runAction({ id, action, conversationId });
+  ignoreCache = false,
+) => desktop()?.embeddedBrowser.runAction({ id, action, conversationId, ...(ignoreCache ? { ignoreCache } : {}) });
 export const embeddedBrowserInspect = (conversationId: string, id: string, kind: "console" | "network" | "element" | "region") =>
   desktop()?.embeddedBrowser.inspect({ id, kind, conversationId });
 export const embeddedBrowserGetSettings = (url: string) => desktop()?.embeddedBrowser.getSettings({ url });

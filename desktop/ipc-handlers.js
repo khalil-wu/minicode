@@ -2614,6 +2614,10 @@ function registerIpcHandlers() {
   ipcMain.handle("minicode:embeddedBrowser:navigate", withMainSender("minicode:embeddedBrowser:navigate", async (_event, payload) => {
     return embeddedBrowser?.navigate(browserPayload(_event, payload), { manualNavigation: true });
   }));
+  ipcMain.handle("minicode:embeddedBrowser:getNavigationHistory", withMainSender("minicode:embeddedBrowser:getNavigationHistory", (event, payload) =>
+    embeddedBrowser.getNavigationHistory(browserPayload(event, payload))));
+  ipcMain.handle("minicode:embeddedBrowser:goToHistoryEntry", withMainSender("minicode:embeddedBrowser:goToHistoryEntry", (event, payload) =>
+    embeddedBrowser.goToHistoryEntry(browserPayload(event, payload), { manualNavigation: true })));
   ipcMain.handle("minicode:embeddedBrowser:runAction", withMainSender("minicode:embeddedBrowser:runAction", (_event, payload) => {
     return embeddedBrowser?.runNavigationAction(browserPayload(_event, payload), { manualNavigation: true }) ?? false;
   }));

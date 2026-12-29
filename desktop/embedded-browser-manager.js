@@ -121,6 +121,7 @@ const NATIVE_PROXY_READY_TIMEOUT_MS = 1500;
 const cookieTrackedSessions = new WeakSet();
 let extensionsRestoredSessions = new WeakSet();
 const entriesByWebContentsId = new Map();
+const navigationMenus = new WeakMap();
 const activeDraggedImagesByOwnerWebContentsId = new Map();
 const MAX_DRAGGED_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_TRACKED_COOKIE_TIMESTAMPS = 4000;
@@ -4354,7 +4355,11 @@ function attachViewEvents(entry) {
       });
     },
   });
+  webContents.on("navigation-history-changed", (_event, details) => {
+    if (details?.reason !== "changed") navigationMenus.delete(webContents);
+  });
   webContents.on("did-start-navigation", details => {
+    if (details.isMainFrame) navigationMenus.delete(webContents);
     entry.webMcpGeneration++;
     entry.webMcpRegistrations.clear();
     if (details.isMainFrame) {
@@ -6420,6 +6425,72 @@ async function dispatchControlCommand(payload = {}, control = {}) {
   throw new Error(`Unsupported embedded browser action: ${action}`);
 }
 
+// Codex Desktop 49173, early-bootstrap getNavigationHistory / goToHistoryEntry.
+// The renderer gets labels and opaque ids, never indices or serialized page state.
+function historyTab(payload) {
+  const entry = selectEntry(assertViewId(payload.id), conversationIdFrom(payload), payload.window_instance_id);
+  if (entry.pendingTeardown || entry.awaitingHandoff || entry.isSuspended) return null;
+  return entry;
+}
+
+function currentNavigationMenu(entry, contents, menu) {
+  if (!menu || navigationMenus.get(contents) !== menu || views.get(entry.key) !== entry
+    || entry.view?.webContents !== contents || contents.isDestroyed() || entry.pendingTeardown
+    || entry.awaitingHandoff || entry.deepLinkHandoff || entry.conversationId !== menu.owner
+    || entry.key !== menu.key || entry.navigationVersion !== menu.version) return false;
+  const history = contents.navigationHistory;
+  return history.getActiveIndex() === menu.active && history.length() === menu.length;
+}
+
+async function navigationFavicon(contents, url) {
+  // Only consult Chromium's own cache when supported by this Electron build.
+  // Never give a third-party favicon service the user's history.
+  try {
+    const icon = await contents.session.faviconService?.getFavicon(url);
+    return icon && !icon.isEmpty() ? icon.toDataURL({ scaleFactor: 2 }) : null;
+  } catch { return null; }
+}
+
+async function getNavigationHistory(payload = {}) {
+  const entry = historyTab(payload);
+  if (!entry || !["back", "forward"].includes(payload.direction)) return [];
+  const contents = entry.view.webContents;
+  const history = contents.navigationHistory;
+  const active = history.getActiveIndex();
+  const length = history.length();
+  const step = payload.direction === "back" ? -1 : 1;
+  const count = Math.min(12, step < 0 ? active : length - active - 1);
+  const menu = { owner: entry.conversationId, key: entry.key, version: entry.navigationVersion, active, length, items: new Map() };
+  navigationMenus.set(contents, menu);
+  const items = [];
+  for (let offset = 1; offset <= count; offset++) {
+    const index = active + step * offset;
+    const { url, title } = history.getEntryAtIndex(index);
+    const id = randomUUID();
+    const label = title.trim() || url;
+    menu.items.set(id, { index, url });
+    items.push(navigationFavicon(contents, url).then(faviconUrl => ({ id, label, faviconUrl })));
+  }
+  const result = await Promise.all(items);
+  return currentNavigationMenu(entry, contents, menu) ? result : [];
+}
+
+function goToHistoryEntry(payload = {}, control = {}) {
+  const entry = historyTab(payload);
+  if (!entry) return false;
+  const contents = entry.view.webContents;
+  const menu = navigationMenus.get(contents);
+  const target = menu?.items.get(payload.entryId);
+  if (!target || !currentNavigationMenu(entry, contents, menu)) return false;
+  const history = contents.navigationHistory;
+  if (history.getEntryAtIndex(target.index).url !== target.url) return false;
+  navigationMenus.delete(contents);
+  if (control.manualNavigation === true) entry.manualNavigation = true;
+  entry.visitSource = "other";
+  history.goToIndex(target.index);
+  return true;
+}
+
 function runNavigationAction(payload = {}, control = {}) {
   const { id, action } = payload;
   if (action === "stop" && typeof id === "string" && id.trim()) {
@@ -6447,6 +6518,7 @@ function runNavigationAction(payload = {}, control = {}) {
   entry.visitSource = "other";
   if (action === "back" && history?.canGoBack?.()) history.goBack();
   else if (action === "forward" && history?.canGoForward?.()) history.goForward();
+  else if (action === "reload" && payload.ignoreCache === true) webContents.reloadIgnoringCache();
   else if (action === "reload") webContents.reload();
   else if (action === "stop") {
     if (pendingNavigations.get(entry.key)?.conversationId === entry.conversationId) {
@@ -7403,6 +7475,7 @@ function transferViewToWindow({
   if (entry.deepLinkHandoff || entry.pendingTeardown || (deepLinkUrl !== null && (deepLinkUrl !== liveUrl
     || !expectedConversationId || expectedConversationId.startsWith("client-draft:")))) return null;
   pauseGuestPermission(entry);
+  navigationMenus.delete(entry.view?.webContents);
   clearViewHandoffState(entry);
   if (sourceWindow && !sourceWindow.isDestroyed()) {
     try { sourceWindow.contentView.removeChildView(entry.view); } catch { /* already detached */ }
@@ -7546,6 +7619,8 @@ module.exports = {
   setBounds,
   navigate,
   runNavigationAction,
+  getNavigationHistory,
+  goToHistoryEntry,
   canReloadVisiblePage,
   runMenuCommand,
   runPageCommand,

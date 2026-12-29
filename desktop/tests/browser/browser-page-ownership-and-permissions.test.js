@@ -201,6 +201,76 @@ test("authenticated manual navigation and its native redirects, children and his
   h.manager.disposeAll();
 });
 
+test("navigation menus walk up to twelve nearest entries and native jumps use only current tab handles", async () => {
+  const h = browserHarness();
+  const owner = { id: "tab", conversation_id: "owner", window_instance_id: "fixture-window" };
+  const typed = { manualNavigation: true };
+  try {
+    for (const id of [owner.id, "other-tab"]) {
+      await h.manager.create({ ...owner, id, url: "https://example.com/13" }, typed);
+    }
+    const contents = h.views[0].webContents;
+    const entries = Array.from({ length: 16 }, (_, i) => ({ url: "https://example.com/" + i, title: i === 11 ? "   " : " Page " + i + " ", pageState: "private" }));
+    const jumps = [];
+    let active = 13;
+    contents.navigationHistory = {
+      getActiveIndex: () => active, length: () => entries.length,
+      getEntryAtIndex: index => entries[index], goToIndex: index => jumps.push(index),
+    };
+    const list = direction => h.manager.getNavigationHistory({ ...owner, direction });
+    const go = (entryId, props) => h.manager.goToHistoryEntry({ ...owner, entryId, ...props }, typed);
+    assert.equal((await list("other")).length, 0);
+    await assert.rejects(h.manager.getNavigationHistory({ ...owner, id: "", direction: "back" }), /Invalid/);
+    const back = await list("back");
+    assert.equal(back.length, 12);
+    assert.deepEqual(Array.from(back, item => item.label), entries.slice(1, 13).reverse().map(item => item.title.trim() || item.url));
+    assert.deepEqual(Object.keys(back[0]).sort(), ["faviconUrl", "id", "label"]);
+    assert.equal(back[0].faviconUrl, null);
+    assert.equal(new Set(Array.from(back, item => item.id)).size, 12);
+    assert.equal(go(12), false);
+    assert.equal(go(back[0].id, { id: "other-tab" }), false);
+    assert.throws(() => go(back[0].id, { conversation_id: "other" }), /another conversation/);
+    assert.throws(() => go(back[0].id, { window_instance_id: "other-window" }), /No embedded browser/);
+    const forward = await list("forward");
+    assert.deepEqual(Array.from(forward, item => item.label), ["Page 14", "Page 15"]);
+    assert.equal(go(back[1].id), false);
+    contents.emit("navigation-history-changed", {}, { reason: "changed" });
+    assert.equal(go(forward[1].id), true);
+    assert.equal(go(forward[1].id), false);
+    for (const mutate of [
+      () => contents.emit("navigation-history-changed", {}, { reason: "committed" }),
+      () => { active--; },
+      () => { entries[active - 1].url += "#new"; },
+      () => contents.emit("did-navigate-in-page", {}, contents.url + "#new"),
+    ]) {
+      const [previous] = await list("back");
+      mutate();
+      assert.equal(go(previous.id), false);
+    }
+    assert.deepEqual(jumps, [15]);
+    let release;
+    h.session.faviconService = { getFavicon() { return new Promise(resolve => { release = resolve; }); } };
+    active = 1;
+    const stale = list("back");
+    h.session.faviconService = { async getFavicon() {
+      return { isEmpty: () => false, toDataURL: ({ scaleFactor }) => "data:image/png;base64,scale" + scaleFactor };
+    } };
+    const [latest] = await list("back");
+    release(null);
+    assert.equal((await stale).length, 0);
+    assert.equal(latest.faviconUrl, "data:image/png;base64,scale2");
+    assert.equal(go(latest.id), true);
+    assert.deepEqual(jumps, [15, 0]);
+    const reloads = [];
+    contents.reload = () => reloads.push("ordinary");
+    contents.reloadIgnoringCache = () => reloads.push("fresh");
+    for (const ignoreCache of [undefined, "true", true]) {
+      assert.equal(h.manager.runNavigationAction({ ...owner, action: "reload", ignoreCache }, typed), true);
+    }
+    assert.deepEqual(reloads, ["ordinary", "ordinary", "fresh"]);
+  } finally { h.manager.disposeAll(); }
+});
+
 test("manual loopback reaches the native proxy before loading and never grants a peer tab or agent access", async () => {
   const h = browserHarness({ async showMessageBox() { return { response: 0 }; } });
   const targets = [];
