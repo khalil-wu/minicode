@@ -1,8 +1,9 @@
 /* @vitest-environment jsdom */
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import { ConversationsTab } from "./ConversationsTab";
+import { SidebarSectionFrame } from "./SidebarSections";
 
 vi.mock("../desktop/runtime", () => ({ isDesktop: () => false, desktop: () => undefined, revealPath: vi.fn() }));
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn() }));
@@ -21,6 +22,39 @@ beforeEach(() => {
     draft: "Keep the current input" });
 });
 afterEach(cleanup);
+
+it("defers a collapsed section until first open and restores the same rows without clipping them", async () => {
+  const previous = useAppStore.getState().reducedMotion;
+  useAppStore.setState({ reducedMotion: true });
+  try {
+    const section = (collapsed: boolean) => <SidebarSectionFrame label="Projects" collapsed={collapsed} onToggle={vi.fn()}>
+      <input aria-label="Project name" defaultValue="Initial" />
+    </SidebarSectionFrame>;
+    const view = render(section(true));
+    expect(view.container.querySelector("input")).toBeNull();
+    view.rerender(section(false));
+    const input = screen.getByRole("textbox", { name: "Project name" }) as HTMLInputElement;
+    const body = input.closest<HTMLElement>(".mc-sidebar-section-body")!;
+    const grid = body.firstElementChild as HTMLElement;
+    expect(input.closest("[data-sidebar-nav-list]")).toBeTruthy();
+    await waitFor(() => expect(grid.style.overflow).toBe("visible"));
+    fireEvent.change(input, { target: { value: "Draft" } });
+    view.rerender(section(true));
+    expect(body.inert).toBe(true);
+    expect(body.getAttribute("aria-hidden")).toBe("true");
+    expect(input.closest("[hidden]")).toBeTruthy();
+    await waitFor(() => expect(grid.style.gridTemplateRows).toBe("0fr"));
+    view.rerender(section(false));
+    expect(screen.getByRole("textbox", { name: "Project name" })).toBe(input);
+    expect(input.value).toBe("Draft");
+    expect(body.inert).toBe(false);
+    expect(input.closest("[hidden]")).toBeNull();
+    await waitFor(() => expect(grid.style.gridTemplateRows).toBe("1fr"));
+    expect(grid.style.overflow).toBe("visible");
+  } finally {
+    act(() => useAppStore.setState({ reducedMotion: previous }));
+  }
+});
 
 it("uses one persisted expansion state for the visible Recents and numbered navigation", () => {
   const original = useAppStore.getState().requestConversationSwitch;

@@ -21,7 +21,8 @@ import { desktop } from "../desktop/runtime";
 import type { SidebarSection } from "../protocol/thread-metadata";
 import { useI18n } from "../i18n";
 import { moveSidebarBefore, type SidebarDragBinding } from "./SidebarSortableList";
-import { useProcessDisclosure } from "../agent-loop/components/useProcessDisclosure";
+import { motion } from "motion/react";
+import { useAppStore } from "../stores";
 import { useSidebarThreadDrag } from "./sidebar-thread-drag";
 import { SidebarDragOverlay } from "./SidebarDragOverlay";
 import "./PinnedConversationList.css";
@@ -161,6 +162,28 @@ export function sidebarSectionAttributes(heading: string, collapsed: boolean) {
   };
 }
 
+// w3cH.R → zJbv, with content resize disabled. Keep the same rows across
+// folds, but defer the first mount when an existing section starts closed.
+function SidebarSectionBody({ collapsed, children }: { collapsed: boolean; children: ReactNode }) {
+  const reducedMotion = useAppStore(state => state.reducedMotion);
+  const [visibility, setVisibility] = useState<"unmounted" | "visible" | "hidden">(collapsed ? "unmounted" : "visible");
+  if (!collapsed && visibility !== "visible") setVisibility("visible");
+
+  return <div className="mc-sidebar-section-body" aria-hidden={collapsed}
+    ref={node => { if (node) node.inert = collapsed; }}>
+    <motion.div initial={false}
+      animate={collapsed
+        ? { gridTemplateRows: "0fr", opacity: 0, overflow: "hidden" }
+        : { height: "auto", gridTemplateRows: "1fr", opacity: 1, overflow: "hidden", transitionEnd: { overflow: "visible" } }}
+      transition={{ duration: reducedMotion ? 0 : 0.3, ease: [0.19, 1, 0.22, 1], height: { duration: 0 } }}
+      onAnimationComplete={() => { if (collapsed && visibility === "visible") setVisibility("hidden"); }}>
+      {visibility !== "unmounted" && <div hidden={collapsed && (reducedMotion || visibility === "hidden")}>
+        <div className="mc-sidebar-section-list" data-sidebar-nav-list="">{children}</div>
+      </div>}
+    </motion.div>
+  </div>;
+}
+
 export function SidebarSectionFrame({ label, heading = label, collapsed, onToggle, actions, children, className = "", binding, overlay = false, sectionId, dropTarget = false, onContextMenu }: {
   heading?: string;
   label: string;
@@ -175,8 +198,6 @@ export function SidebarSectionFrame({ label, heading = label, collapsed, onToggl
   dropTarget?: boolean;
   onContextMenu?: (event: ReactMouseEvent<HTMLDivElement>) => void;
 }) {
-  // The same persisted collapsed flag owns rendering and keyboard navigation.
-  const { mounted, element } = useProcessDisclosure(!collapsed, true);
   return <section
     aria-label={label}
     {...!overlay && sidebarSectionAttributes(heading, collapsed)}
@@ -190,9 +211,7 @@ export function SidebarSectionFrame({ label, heading = label, collapsed, onToggl
       </h2>
       {!overlay && actions && <div className="mc-sidebar-section-actions">{actions}</div>}
     </div>
-    {!overlay && mounted && <div ref={element} className="mc-sidebar-section-body" aria-hidden={collapsed}>
-      <div className="mc-sidebar-section-list">{children}</div>
-    </div>}
+    {!overlay && <SidebarSectionBody collapsed={collapsed}>{children}</SidebarSectionBody>}
   </section>;
 }
 
