@@ -772,14 +772,14 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
   const modelBaseTitle = activeOfficialSourceLabel
     ? `${activeOfficialSourceLabel} · ${activeOfficialName || activeOfficialBinding?.model || modelLabel}`
     : (currentModel || tr("选择模型"));
-  // draftSelectionView projects the official model ID onto currentModel.
-  // Never insert that tier as an additional model in the API catalog.
-  const projectedTier = activeOfficialBinding?.provider === "antigravity"
+  // draftSelectionView projects every official account onto currentModel.
+  // Preserve a real API model of the same name, but never inject the draft ID.
+  const projectedOfficial = activeOfficialBinding && (!conversationId || activeOfficialBinding.provider === "antigravity")
     && currentProvider === activeOfficialBinding.provider && activeOfficialBinding.model === currentModel;
-  const apiProjection = projectedTier && !conversationId ? draftContext?.modelProjection : undefined;
+  const apiProjection = projectedOfficial && !conversationId ? draftContext?.modelProjection : undefined;
   const selectableModels = selectableModelsForProvider(
     availableModels,
-    projectedTier ? apiProjection?.current_model ?? "" : currentModel,
+    projectedOfficial ? apiProjection?.current_model ?? "" : currentModel,
     typeof apiProjection?.provider === "string" ? apiProjection.provider : currentProvider,
     modelsSource,
   );
