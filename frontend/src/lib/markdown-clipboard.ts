@@ -67,7 +67,7 @@ function copyRange(original: Range, root: HTMLElement | null, wholeMessage = fal
       && range.endOffset === range.startContainer.childNodes.length
       && (range.startContainer === common || closest(range.startContainer, "svg") === range.startContainer);
     const value = (full || text.length === 0 ? common?.getAttribute("data-markdown-copy-text") : null) ?? text;
-    const language = common?.querySelector("code[data-language]")?.getAttribute("data-language");
+    const language = codeLanguage(common!);
     return { "text/plain": value, "text/html": codeBlock(original.startContainer.ownerDocument!, value, language).outerHTML };
   }
   if (kind === "blank-lines") {
@@ -263,13 +263,13 @@ function appendSemantic(parent: Node, node: Node, doc: Document): void {
     return;
   }
   if (kind === "code-block") {
-    // xprp.b prefers the clipped source child over the full-source attribute
+    // 49173 oSqm.J prefers the clipped source child over the full-source attribute
     // retained by cloneContents when a selection crosses into another block.
-    const source = node.querySelector("code[data-markdown-copy-content]");
+    const source = node.querySelector("code[data-markdown-copy-content], :scope[data-source-visible] [data-code-block-source]:not([hidden]) code");
     if (source) {
       const pre = doc.createElement("pre"); pre.dir = "ltr";
       appendSemantic(pre, source, doc); parent.appendChild(pre);
-    } else parent.appendChild(codeBlock(doc, codeText(node), node.querySelector("code[data-language]")?.getAttribute("data-language")));
+    } else parent.appendChild(codeBlock(doc, codeText(node), codeLanguage(node)));
     return;
   }
   if (kind === "rich-block") {
@@ -304,9 +304,12 @@ function codeText(node: Node): string {
   return node.getAttribute("data-markdown-copy-text")
     ?? (node.getAttribute("data-markdown-copy") === "exclude" ? "" : Array.from(node.childNodes).map(codeText).join(""));
 }
+function codeLanguage(node: Element) {
+  return node.getAttribute("data-language") ?? node.querySelector("code[data-language]")?.getAttribute("data-language");
+}
 function codeBlock(doc: Document, text: string, language?: string | null): HTMLPreElement {
   const pre = doc.createElement("pre"), code = doc.createElement("code"); pre.dir = "ltr";
-  if (language) code.setAttribute("data-language", language);
+  if (language != null) code.setAttribute("data-language", language);
   code.textContent = text; pre.append(code); return pre;
 }
 function latexText(source: string, display: boolean): string { return display ? `\\[\n${source}\n\\]` : `\\(${source}\\)`; }
