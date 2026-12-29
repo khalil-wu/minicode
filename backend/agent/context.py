@@ -7804,6 +7804,7 @@ class ContextBuilder:
         *,
         recent_history_count: int = 20,
         normalized_history: list[dict[str, Any]] | None = None,
+        prepared_inactive_windows: list[dict[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
         guardian_history_reset = bool(self._history or self.guardian_evidence.transcript)
         self.clear(reset_guardian=False)
@@ -7811,7 +7812,10 @@ class ContextBuilder:
             self.guardian_evidence.reset_history()
             return []
 
-        self._load_snapshot_metadata(snapshot, guardian_history_reset=guardian_history_reset)
+        self._load_snapshot_metadata(
+            snapshot, guardian_history_reset=guardian_history_reset,
+            prepared_inactive_windows=prepared_inactive_windows,
+        )
         raw_history = (self._snapshot_history_with_admissions(snapshot)
             if normalized_history is None else normalized_history)
         if recent_history_count <= 0:
@@ -7888,6 +7892,15 @@ class ContextBuilder:
         self._pending_hydration_model_output_prefix_count = 0
         self._history_store.prepend_prepared(prefix)
         self._ensure_invoked_skill_messages()
+
+    @staticmethod
+    def _prepare_snapshot_history(snapshot: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        # Detach both histories on the worker. The active builder can then
+        # take ownership after the repository revision has been checked.
+        return (
+            ContextBuilder._snapshot_history_with_admissions(snapshot),
+            deepcopy(snapshot.get("inactive_context_windows", [])),
+        )
 
     @staticmethod
     def _snapshot_history_with_admissions(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
@@ -8065,7 +8078,10 @@ class ContextBuilder:
                 )
         return parsed_history
 
-    def _load_snapshot_metadata(self, snapshot: dict[str, Any], *, guardian_history_reset: bool = False) -> None:
+    def _load_snapshot_metadata(
+        self, snapshot: dict[str, Any], *, guardian_history_reset: bool = False,
+        prepared_inactive_windows: list[dict[str, Any]] | None = None,
+    ) -> None:
         from backend.agent.guardian.retained import GuardianEvidenceOwner
 
         if "guardian_evidence" in snapshot:
@@ -8087,7 +8103,10 @@ class ContextBuilder:
         deliveries = snapshot.get("parent_notification_deliveries")
         self._parent_notification_deliveries = deepcopy(deliveries) if isinstance(deliveries, dict) else None
         self._token_count_info = deepcopy(snapshot.get("token_usage_info"))
-        self._inactive_context_windows = deepcopy(snapshot.get("inactive_context_windows", []))
+        self._inactive_context_windows = (
+            prepared_inactive_windows if prepared_inactive_windows is not None
+            else deepcopy(snapshot.get("inactive_context_windows", []))
+        )
         from backend.agent.checkpoint import CONTEXT_SNAPSHOT_SCHEMA_VERSION
         if int(snapshot.get("context_schema_version") or 1) not in (1, 2, 3, CONTEXT_SNAPSHOT_SCHEMA_VERSION):
             raise ValueError("Unsupported context snapshot schema version")

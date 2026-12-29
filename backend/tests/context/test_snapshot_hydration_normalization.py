@@ -127,6 +127,7 @@ async def test_repository_normalization_yields_foreground_and_only_publishes_its
     repo = ConversationRepository(tmp_path)
     source = history_snapshot()
     source["history"].extend({"role": "assistant", "content": f"retained {index}"} for index in range(40))
+    source["inactive_context_windows"] = [history_snapshot()]
     record = repo.create_conversation(context_snapshot=source)
     other = repo.create_conversation(context_snapshot={"history": [{"role": "user", "content": "Different conversation"}]})
     builder = ContextBuilder()
@@ -134,6 +135,15 @@ async def test_repository_normalization_yields_foreground_and_only_publishes_its
     runtime.active_conversation_id = record.id
     entered, release = asyncio.Event(), threading.Event()
     loop = asyncio.get_running_loop()
+    archives = repo.get_execution_context(record.id).context_snapshot["inactive_context_windows"]
+    copies = []
+
+    def observe_copy(value, *args, **kwargs):
+        if value is archives:
+            copies.append(threading.get_ident())
+        return deepcopy(value, *args, **kwargs)
+
+    monkeypatch.setattr(module, "deepcopy", observe_copy)
     normalizer = ContextBuilder._snapshot_history_with_admissions
     normalizations = []
     def held(snapshot):
@@ -163,12 +173,18 @@ async def test_repository_normalization_yields_foreground_and_only_publishes_its
         await runtime.wait_for_hydration(runtime.active_conversation_id)
         if change == "unchanged":
             assert len(normalizations) == 1
+            assert len(copies) == 1 and copies[0] != foreground_thread
+            assert builder._inactive_context_windows == archives
+            builder._inactive_context_windows[0]["history"][2]["images"][0]["data"] = "mutated"
+            assert archives == source["inactive_context_windows"]
+            assert repo.get_conversation(record.id).context_snapshot["inactive_context_windows"] == archives
             monkeypatch.setattr(ContextBuilder, "_snapshot_history_with_admissions", staticmethod(normalizer))
             expected = ContextBuilder()
             expected.load_snapshot(source)
             assert [message.to_openai_message() for message in builder._history] == [message.to_openai_message() for message in expected._history]
             assert builder._history[0].is_user_input
         else:
+            assert not builder._inactive_context_windows
             assert [message.content for message in builder._history] == ["Replaced during restore" if change == "replacement" else "Different conversation"]
     finally:
         release.set()
