@@ -676,7 +676,8 @@ test("FE-BROWSER-OCCLUSION-CAPTURE-MISLEADING-TOAST: capture keeps guards intact
       expectedUrl: "about:blank",
       purpose: "occlusion",
     }),
-    err => !/批注|Error invoking remote method/.test(err.message) && /遮挡快照|页面正在切换/.test(err.message),
+    err => err.code === "ERR_BROWSER_OCCLUSION_SUPERSEDED"
+      && !/批注|Error invoking remote method/.test(err.message) && /遮挡快照|页面正在切换/.test(err.message),
   );
   await assert.rejects(
     () => manager.capture({
@@ -959,7 +960,8 @@ test("FE-BROWSER-OCCLUSION-CAPTURE-WAITS-UNTIL-CLOSE: occlusion capture resolves
     purpose: "occlusion",
   });
   manager.setBounds({ id: "tab-occ", conversation_id: "owner-a", window_instance_id: "win-occ", x: 0, y: 0, width: 0, height: 0 });
-  await assert.rejects(() => shot3Promise, /暂不可截取遮挡快照/);
+  await assert.rejects(() => shot3Promise, error => error.code !== "ERR_BROWSER_OCCLUSION_SUPERSEDED"
+    && /暂不可截取遮挡快照/.test(error.message));
   assert.equal(capturedView.visible, false);
   assert.deepEqual(capturedView.bounds, { x: 0, y: 0, width: 0, height: 0 });
   resolveHung({ isEmpty: () => false, getSize: () => ({ width: 600, height: 400 }), toPNG: () => Buffer.from("png-late-hung") });
@@ -994,7 +996,8 @@ test("FE-BROWSER-OCCLUSION-CAPTURE-WAITS-UNTIL-CLOSE: occlusion capture resolves
   capturedView.webContents.emit("did-start-navigation", { isMainFrame: true });
   capturedView.webContents.url = "https://stable.example/next";
   resolvePage5({ isEmpty: () => false, getSize: () => ({ width: 600, height: 400 }), toPNG: () => Buffer.from("png-nav") });
-  await assert.rejects(() => shot5Promise, err => /页面正在切换/.test(err.message) && !/批注/.test(err.message));
+  await assert.rejects(() => shot5Promise, err => err.code === "ERR_BROWSER_OCCLUSION_SUPERSEDED"
+    && /页面正在切换/.test(err.message) && !/批注/.test(err.message));
   assert.equal(capturedView.visible, false);
   assert.deepEqual(capturedView.bounds, { x: 0, y: 0, width: 0, height: 0 });
 
