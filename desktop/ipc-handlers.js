@@ -899,6 +899,7 @@ function registerIpcHandlers() {
     });
     const record = getWindowRecord(win);
     let transferredViewId = null;
+    let handoff = null;
     if (
       kind === "browser"
       && browserViewId
@@ -908,6 +909,7 @@ function registerIpcHandlers() {
       try {
         const transferred = ctx.embeddedBrowserManager.transferViewToWindow({
           id: browserViewId,
+          deepLinkUrl: deepLinkTarget.url,
           fromWindowInstanceId: source.windowInstanceId,
           toWindowInstanceId: record.windowInstanceId,
           ...(conversationId ? { fromConversationId: conversationId } : {}),
@@ -915,6 +917,7 @@ function registerIpcHandlers() {
         });
         if (transferred) {
           transferredViewId = transferred.id || browserViewId;
+          handoff = transferred.handoff;
           if (deepLinkTarget) deepLinkTarget.viewId = transferredViewId;
         } else if (deepLinkTarget) {
           delete deepLinkTarget.viewId;
@@ -925,7 +928,7 @@ function registerIpcHandlers() {
     }
     ctx.focusMainWindow(win);
     if (deepLinkTarget && typeof ctx.dispatchDeepLink === "function") {
-      ctx.dispatchDeepLink(deepLinkTarget, win);
+      ctx.dispatchDeepLink(deepLinkTarget, win, { handoff });
     }
     return {
       windowOwnerId: record.windowOwnerId,
@@ -1060,6 +1063,7 @@ function registerIpcHandlers() {
     const targetRecord = getWindowRecord(targetWin);
 
     let transferredViewId = null;
+    let handoff = null;
     if (
       shouldTransferView
       && viewId
@@ -1068,6 +1072,7 @@ function registerIpcHandlers() {
     ) {
       const transferred = ctx.embeddedBrowserManager.transferViewToWindow({
         id: viewId,
+        deepLinkUrl: deepLinkTarget.url,
         fromWindowInstanceId: record.windowInstanceId,
         toWindowInstanceId: targetRecord.windowInstanceId,
         ...(conversationId ? { fromConversationId: conversationId } : {}),
@@ -1075,6 +1080,7 @@ function registerIpcHandlers() {
       });
       if (transferred) {
         transferredViewId = transferred.id || viewId;
+        handoff = transferred.handoff;
         if (deepLinkTarget.kind === "browser") {
           deepLinkTarget.viewId = transferredViewId;
         }
@@ -1082,7 +1088,7 @@ function registerIpcHandlers() {
     }
     ctx.focusMainWindow(targetWin);
     if (deepLinkTarget && typeof ctx.dispatchDeepLink === "function") {
-      ctx.dispatchDeepLink(deepLinkTarget, targetWin);
+      ctx.dispatchDeepLink(deepLinkTarget, targetWin, { handoff });
     }
     if (payload?.closeWindow === true && !win.isDestroyed?.()) {
       win.close?.();

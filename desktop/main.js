@@ -962,7 +962,7 @@ function extractLaunchFileTarget(argv = []) {
   return null;
 }
 
-function dispatchDeepLink(target, win = windowManager.getFocusedMainWindow(), { rawUrl = null } = {}) {
+function dispatchDeepLink(target, win = windowManager.getFocusedMainWindow(), { rawUrl = null, handoff = null } = {}) {
   const normalizedTarget = normalizeDeepLinkTarget(target);
   if (!normalizedTarget) return false;
 
@@ -975,6 +975,13 @@ function dispatchDeepLink(target, win = windowManager.getFocusedMainWindow(), { 
     rawUrl: preservedRawUrl,
     windowInstanceId: win ? windowManager.getWindowRecord(win)?.windowInstanceId ?? null : null,
   };
+  // Only the native transfer that opened this window may supply an owner
+  // and a single-use token. Ordinary links pass through the normal parser.
+  if (handoff && normalizedTarget.kind === "browser" && handoff.windowInstanceId === entry.windowInstanceId
+    && handoff.viewId === normalizedTarget.viewId && handoff.url === normalizedTarget.url) {
+    normalizedTarget.conversationId = handoff.conversationId;
+    normalizedTarget.transferToken = handoff.transferToken;
+  }
   let isQueueHead = true;
   if (entry.windowInstanceId) {
     const queue = pendingDeepLinksByWindow.get(entry.windowInstanceId) || [];

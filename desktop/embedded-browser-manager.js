@@ -3059,7 +3059,7 @@ function listTargets(conversationId, windowInstanceId) {
   const owner = requireConversationId(conversationId);
   requireWindow(windowInstanceId);
   return Array.from(views.values())
-    .filter((entry) => entry.conversationId === owner && entry.windowInstanceId === windowInstanceId)
+    .filter((entry) => !entry.deepLinkHandoff && entry.conversationId === owner && entry.windowInstanceId === windowInstanceId)
     .map(targetState);
 }
 
@@ -3078,6 +3078,7 @@ function selectEntry(id, conversationId, windowInstanceId, { allowSuspended = fa
       );
   if (!entry) throw new Error("No embedded browser tab is available. Open the browser panel first.");
   if (entry.conversationId !== owner) throw new Error("Embedded browser tab belongs to another conversation.");
+  if (entry.deepLinkHandoff) throw new Error("Embedded browser tab is awaiting transfer.");
   if (allowSuspended && entry.isSuspended) return entry;
   if (!entry.view?.webContents || entry.view.webContents.isDestroyed()) throw new Error("Embedded browser tab is no longer available.");
   return entry;
@@ -3307,7 +3308,7 @@ function updateEntrySessionState(entry) {
 
 function suspendDetachedEntry(windowInstanceId, entry) {
   if (!entry || views.get(entry.key) !== entry) return null;
-  if (entry.presented || entry.isSuspended || !entry.view?.webContents || entry.view.webContents.isDestroyed?.()) {
+  if (entry.presented || entry.deepLinkHandoff || entry.isSuspended || !entry.view?.webContents || entry.view.webContents.isDestroyed?.()) {
     return null;
   }
   if (tabBudgetController.isTabProtectedFromSuspension(windowInstanceId, entry)) {
@@ -4765,6 +4766,7 @@ function clearViewHandoffState(entry) {
   entry.handoffTargetWindowInstanceId = null;
   entry.handoffExpectedConversationId = null;
   entry.handoffExpectedUrl = "";
+  entry.deepLinkHandoff = null;
 }
 
 function getEffectiveViewUrl(entry) {
@@ -4775,8 +4777,9 @@ function getEffectiveViewUrl(entry) {
   return typeof entry.url === "string" ? entry.url.trim() : "";
 }
 
-function isAuthorizedHandoffClaim(entry, { windowInstanceId, conversationId = null } = {}) {
+function isAuthorizedHandoffClaim(entry, { windowInstanceId, conversationId = null, transferToken } = {}) {
   if (!entry || entry.awaitingHandoff !== true) return false;
+  if (entry.deepLinkHandoff?.transferToken !== transferToken) return false;
   if (!windowInstanceId || entry.windowInstanceId !== windowInstanceId) return false;
   if (entry.handoffTargetWindowInstanceId && entry.handoffTargetWindowInstanceId !== windowInstanceId) return false;
   const expectedOwner = entry.handoffExpectedConversationId || entry.conversationId || null;
@@ -4789,12 +4792,29 @@ function isAuthorizedHandoffClaim(entry, { windowInstanceId, conversationId = nu
   return Boolean(normalizedOwner);
 }
 
-function claimTransferredView({ id = null, url = "", windowInstanceId, conversationId = null } = {}) {
+function claimTransferredView({ id = null, url = "", windowInstanceId, conversationId = null, transferToken } = {}) {
   if (!windowInstanceId) return null;
   const requestedId = typeof id === "string" && id.trim() ? assertViewId(id) : null;
   const normalizedOwner = typeof conversationId === "string" && conversationId.trim()
     ? requireConversationId(conversationId)
     : null;
+  // A renderer handoff is single-use. A same-URL navigation, layout event,
+  // stale document or an older handoff of this tab must never claim the page.
+  if (transferToken !== undefined) {
+    if (!requestedId || !transferToken) return null;
+    const entry = views.get(viewKey(windowInstanceId, requestedId));
+    if (!isAuthorizedHandoffClaim(entry, { windowInstanceId, conversationId: normalizedOwner, transferToken })) return null;
+    const handoff = entry.deepLinkHandoff;
+    const guest = entry.view?.webContents;
+    if (!handoff || !guest || guest.isDestroyed() || handoff.guest !== guest
+      || entry.pendingTeardown || entry.mountGeneration !== handoff.mountGeneration
+      || entry.navigationVersion !== handoff.navigationVersion || entry.window !== getWindowByInstanceId(windowInstanceId)
+      || entry.handoffExpectedUrl !== url || getEffectiveViewUrl(entry) !== url) return null;
+    clearViewHandoffState(entry);
+    activeViewIds.set(windowInstanceId, entry.id);
+    syncNativeBrowserTargets();
+    return entry;
+  }
   const targetUrlNorm = normalizeUrlForHandoffMatch(url);
   const candidates = Array.from(views.values()).filter(
     (entry) => isAuthorizedHandoffClaim(entry, { windowInstanceId, conversationId: normalizedOwner })
@@ -4928,7 +4948,11 @@ async function create(payload = {}, control = {}) {
     url,
     windowInstanceId,
     conversationId,
+    transferToken: payload.transferToken,
   });
+  if (!claimedTransferred && (entry?.deepLinkHandoff || payload.transferToken !== undefined)) {
+    throw new Error("Embedded browser transfer is no longer available.");
+  }
   if (claimedTransferred) {
     if (control.manualNavigation === true) claimedTransferred.manualNavigation = true;
     claimAgentControl(claimedTransferred, control);
@@ -4966,6 +4990,8 @@ async function create(payload = {}, control = {}) {
     } else if (entry.isSuspended || !entry.view) {
       await restoreSuspendedEntry(entry);
       assertCurrent();
+    } else if (entry.deepLinkHandoff) {
+      throw new Error("Embedded browser tab is awaiting transfer.");
     } else if (entry.awaitingHandoff) {
       clearViewHandoffState(entry);
     }
@@ -7297,6 +7323,7 @@ function transferViewToWindow({
   fromConversationId = null,
   toConversationId = null,
   handoffTtlMs = DEFAULT_VIEW_HANDOFF_TTL_MS,
+  deepLinkUrl = null,
 } = {}) {
   if (!fromWindowInstanceId || !toWindowInstanceId || fromWindowInstanceId === toWindowInstanceId) {
     return null;
@@ -7314,6 +7341,8 @@ function transferViewToWindow({
     ? requireConversationId(toConversationId)
     : (entry.conversationId ? requireConversationId(entry.conversationId) : null);
   const liveUrl = getEffectiveViewUrl(entry);
+  if (entry.deepLinkHandoff || entry.pendingTeardown || (deepLinkUrl !== null && (deepLinkUrl !== liveUrl
+    || !expectedConversationId || expectedConversationId.startsWith("client-draft:")))) return null;
   pauseGuestPermission(entry);
   clearViewHandoffState(entry);
   if (sourceWindow && !sourceWindow.isDestroyed()) {
@@ -7327,10 +7356,11 @@ function transferViewToWindow({
   let nextKey = viewKey(toWindowInstanceId, targetEntryId);
   const existingTarget = views.get(nextKey);
   if (existingTarget && existingTarget !== entry) {
-    if (existingTarget.conversationId && expectedConversationId && existingTarget.conversationId !== expectedConversationId) {
-      // Never destroy another conversation's legitimate view in the target window; allocate a unique handoff id.
-      const suffix = randomUUID().replace(/-/g, "").slice(0, 8);
-      targetEntryId = `${entry.id.slice(0, 100)}_handoff_${suffix}`;
+    if (deepLinkUrl !== null || existingTarget.deepLinkHandoff
+      || (existingTarget.conversationId && expectedConversationId && existingTarget.conversationId !== expectedConversationId)) {
+      // A second transfer can have the same tab id and URL as a waiting guest.
+      // Preserve both native pages and give the new arrival its own valid id.
+      targetEntryId = randomUUID();
       nextKey = viewKey(toWindowInstanceId, targetEntryId);
     } else {
       closeEntry(existingTarget);
@@ -7354,6 +7384,12 @@ function transferViewToWindow({
   entry.handoffTargetWindowInstanceId = toWindowInstanceId;
   entry.handoffExpectedConversationId = expectedConversationId;
   entry.handoffExpectedUrl = liveUrl;
+  if (deepLinkUrl !== null) {
+    entry.deepLinkHandoff = {
+      transferToken: randomUUID(), guest: entry.view.webContents,
+      mountGeneration: entry.mountGeneration, navigationVersion: entry.navigationVersion,
+    };
+  }
   if (expectedConversationId) entry.conversationId = expectedConversationId;
   entry.layoutBound = false;
   entry.presented = false;
@@ -7377,6 +7413,13 @@ function transferViewToWindow({
   return {
     ...targetState(entry),
     awaitingHandoff: true,
+    ...(entry.deepLinkHandoff ? { handoff: {
+      transferToken: entry.deepLinkHandoff.transferToken,
+      viewId: entry.id,
+      conversationId: expectedConversationId,
+      url: liveUrl,
+      windowInstanceId: toWindowInstanceId,
+    } } : {}),
     transferredFromWindowInstanceId: fromWindowInstanceId,
   };
 }
