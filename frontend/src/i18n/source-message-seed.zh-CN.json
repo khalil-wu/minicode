@@ -1746,6 +1746,7 @@
   "settings.keyboardShortcuts.resetAllError": "重置键盘快捷键失败",
   "settings.keyboardShortcuts.search.ariaLabel": "搜索键盘快捷键",
   "settings.keyboardShortcuts.send.useEnterMenu": "在菜单中选择 Enter，即可更改该键的发送方式。",
+  "settings.keyboardShortcuts.updateError": "更新快捷键失败",
   "settings.nav.agent": "配置",
   "settings.nav.ariaLabel": "设置",
   "settings.nav.codeReview": "代码审查",

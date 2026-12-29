@@ -1753,6 +1753,7 @@
   "settings.keyboardShortcuts.resetAllError": "Failed to reset keyboard shortcuts",
   "settings.keyboardShortcuts.search.ariaLabel": "Search keyboard shortcuts",
   "settings.keyboardShortcuts.send.useEnterMenu": "Choose Enter in the menu to change how it sends.",
+  "settings.keyboardShortcuts.updateError": "Failed to update shortcut",
   "settings.nav.agent": "Configuration",
   "settings.nav.ariaLabel": "Settings",
   "settings.nav.codeReview": "Code Review",
