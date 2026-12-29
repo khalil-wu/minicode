@@ -1,5 +1,6 @@
 import { useI18n } from "../i18n";
 import { cloneElement, lazy, memo, Suspense, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
 import {
   Archive,
@@ -461,6 +462,7 @@ export const ConversationsTab = memo(function ConversationsTab({
   showRecent = true,
   activityView = false,
   onAttentionChange,
+  projectActionsHost,
 }: {
   conversationId: string;
   onNavigate?: () => void;
@@ -468,6 +470,7 @@ export const ConversationsTab = memo(function ConversationsTab({
   showRecent?: boolean;
   activityView?: boolean;
   onAttentionChange?: (needsAttention: boolean) => void;
+  projectActionsHost?: HTMLElement | null;
 }) {
   const { t: tr, locale, formatMessage } = useI18n();
   const [remoteConnections, setRemoteConnections] = useState<RemoteDesktopConnection[]>([]);
@@ -539,7 +542,17 @@ export const ConversationsTab = memo(function ConversationsTab({
   }), []);
   const archiveStreakRef = useRef<{ groupKey: string; groupLabel: string; timestamps: number[] }>({ groupKey: "", groupLabel: "", timestamps: [] });
   const [archiveSuggestion, setArchiveSuggestion] = useState<{ groupKey: string; groupLabel: string; remainingIds: string[] } | null>(null);
+  const projectOptionsTrigger = useRef<HTMLButtonElement>(null);
+  const restoreOptionsFocus = useRef(false);
+  useLayoutEffect(() => {
+    if (restoreOptionsFocus.current && document.activeElement === document.body) {
+      projectOptionsTrigger.current?.focus({ preventScroll: true });
+    }
+    restoreOptionsFocus.current = false;
+  }, [organizeMode]);
   const selectOrganizeMode = useCallback((mode: SidebarOrganizeMode) => {
+    // Keyboard selection focuses the old trigger just before its row unmounts.
+    restoreOptionsFocus.current = Boolean(document.activeElement?.matches(".mc-sidebar-sort-trigger"));
     setOrganizeMode(mode);
     try {
       localStorage.setItem("minicode.sidebar.organizeMode", mode);
@@ -1641,6 +1654,11 @@ export const ConversationsTab = memo(function ConversationsTab({
       useAppStore.setState({ projectEditTarget: "create" });
       onNavigateRef.current?.();
     }}><SourceNavigationAddProject aria-hidden="true" /></button>;
+  // BwGo.tA keeps the two project actions in the navigation row when projects
+  // aren't grouped below it. Keep a single owner for grouping and creation.
+  const renderProjectOptions = (organizeOnly = false) => <SidebarSortMenu section="projects"
+    triggerRef={projectOptionsTrigger} organizeOnly={organizeOnly} mode={sidebarSortMode}
+    onSelect={mode => { void selectSortMode(mode); }} organizeMode={organizeMode} onSelectOrganize={selectOrganizeMode} />;
   const copyConversationLink = useCallback((id: string) => {
     void copyText(`minicode://conversation?conversation_id=${encodeURIComponent(id)}`, tr("复制深度链接"));
   }, [tr]);
@@ -2062,6 +2080,10 @@ export const ConversationsTab = memo(function ConversationsTab({
 
   return (
     <>
+      {projectActionsHost && organizeMode !== "project" && createPortal(<>
+        {renderProjectOptions(true)}
+        {addProjectButton}
+      </>, projectActionsHost)}
       {browserMediaEntries.length > 0 && (
         <div style={{ position: "relative", padding: "4px 8px 2px" }}>
           <button
@@ -2277,7 +2299,7 @@ export const ConversationsTab = memo(function ConversationsTab({
         {!activityView && organizeMode === "project" && <SidebarSectionFrame heading="Projects"
           label={formatMessage({ id: "sidebarElectron.projectsNavLink" })} collapsed={projectsCollapsed}
           onToggle={() => toggleGroup("builtin:projects")} actions={<>
-            <SidebarSortMenu section="projects" mode={sidebarSortMode} onSelect={mode => { void selectSortMode(mode); }} organizeMode={organizeMode} onSelectOrganize={selectOrganizeMode} onNewSection={() => { void editSection(); }} />
+            {renderProjectOptions()}
             {addProjectButton}
           </>}>
         {orderedProjectGroups.length === 0
@@ -2302,8 +2324,9 @@ export const ConversationsTab = memo(function ConversationsTab({
         {!activityView && organizeMode === "connection" && <SidebarSectionFrame heading="Connections"
           label={formatMessage({ id: "sidebarElectron.connectionsNavLink" })} collapsed={projectsCollapsed}
           onToggle={() => toggleGroup("builtin:projects")} actions={<>
-            <SidebarSortMenu section="projects" mode={sidebarSortMode} onSelect={mode => { void selectSortMode(mode); }} organizeMode={organizeMode} onSelectOrganize={selectOrganizeMode} onNewSection={() => { void editSection(); }} />
-            {addProjectButton}
+            <SidebarSortMenu section="connections" mode={sidebarSortMode} onSelect={mode => { void selectSortMode(mode); }}
+              organizeMode={organizeMode} onSelectOrganize={selectOrganizeMode} />
+            {!projectActionsHost && addProjectButton}
           </>}>
           {connectionGroups.map((hostGroup) => {
             const hostCollapsed = collapsedGroups.has(`host:${hostGroup.hostKey}`);
@@ -2443,7 +2466,7 @@ export const ConversationsTab = memo(function ConversationsTab({
               showProjectChats={showProjectChats} onToggleProjectChats={toggleProjectChats}
               showArchivedChats={showArchivedChats} onToggleArchivedChats={() => setShowArchivedChats(current => !current)}
               onNewSection={() => { void editSection(); }} />
-            {organizeMode === "list" && addProjectButton}
+            {!projectActionsHost && organizeMode === "list" && addProjectButton}
             {projectlessChatButton()}
           </>}>
           {showArchivedChats ? <SidebarArchivedChats

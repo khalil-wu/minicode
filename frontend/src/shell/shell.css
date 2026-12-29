@@ -939,7 +939,48 @@ html[data-theme="dark"] .workbench-empty-state {
   pointer-events: auto;
 }
 
+/* BwGo.tA → w3cH.j with interactiveTrailing. Keep the actions outside the
+   navigation button and reserve their space while the row is unfocused. */
+.mc-sidebar-project-destination { display: contents; }
+.mc-sidebar-project-actions:empty { display: none; }
+
+.mc-sidebar-project-destination:has(.mc-sidebar-project-actions:not(:empty)) {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  height: var(--mc-sidebar-row-height);
+  padding-inline-end: 8px;
+  border-radius: var(--radius-lg);
+  corner-shape: var(--codex-corner-shape);
+  overflow: hidden;
+
+  &:has(> [aria-current="page"]) { background: var(--codex-background-secondary-ghost-hover); }
+  & > .mc-sidebar-action {
+    flex: 1;
+    min-width: 0;
+    padding: 0 8px;
+    background: transparent;
+  }
+}
+
+.mc-sidebar-project-actions:not(:empty) {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  opacity: 0;
+  pointer-events: none;
+
+  .mc-sidebar-project-destination:is(:hover, :focus-within) > &,
+  &:has([aria-expanded="true"]) {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
 /* cuHO.$, uniform secondary transparent xs. See NOTICE.source-sidebar-actions. */
+#root .mc-sidebar-project-destination > .mc-sidebar-project-actions > .mc-icon-button,
 #root .mc-sidebar-project-heading > .mc-sidebar-section-actions > .mc-icon-button {
   --mc-icon-button-size: 24px;
   --mc-icon-size: 16px;

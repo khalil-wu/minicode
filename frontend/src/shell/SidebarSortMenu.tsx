@@ -24,7 +24,9 @@ type ContextOpening = {
 
 type SidebarSortMenuProps = {
   contextRef?: Ref<SidebarSortContext>;
-  section: "projects" | "chats" | "pinned";
+  section: "projects" | "connections" | "chats" | "pinned";
+  triggerRef?: Ref<HTMLButtonElement>;
+  organizeOnly?: boolean;
   mode: SidebarSortMode;
   onSelect: (mode: SidebarSortMode) => void;
   organizeMode?: SidebarOrganizeMode;
@@ -37,13 +39,17 @@ type SidebarSortMenuProps = {
 };
 
 export const SidebarSortMenu = ({
-  section, mode, onSelect, contextRef, organizeMode, onSelectOrganize, onNewSection,
+  section, mode, onSelect, contextRef, triggerRef, organizeOnly = false, organizeMode, onSelectOrganize, onNewSection,
   showProjectChats, onToggleProjectChats, showArchivedChats = false, onToggleArchivedChats,
 }: SidebarSortMenuProps) => {
-  const { formatMessage } = useI18n();
+  const { formatMessage, locale } = useI18n();
   const trigger = useRef<HTMLButtonElement>(null);
+  useImperativeHandle(triggerRef, () => trigger.current!, []);
   const [opening, setOpening] = useState<"pointer" | "first" | "last" | ContextOpening | null>(null);
-  const label = formatMessage({ id: {
+  const label = section === "connections" ? formatMessage({
+    id: "sidebarElectron.flatProjectSidebar.connectionOptionsLabel",
+    defaultMessage: locale === "zh-CN" ? "连接侧边栏选项" : "Connection sidebar options",
+  }) : formatMessage({ id: {
     projects: "sidebarElectron.flatProjectSidebar.projectOptionsLabel",
     chats: "sidebarElectron.flatProjectSidebar.chatOptionsLabel",
     pinned: "sidebarElectron.pinnedThreads.optionsLabel",
@@ -55,6 +61,13 @@ export const SidebarSortMenu = ({
     { id: "sort-manual", label: formatMessage({ id: "sidebarElectron.sortMenu.manual" }), icon: <SidebarSortSourceIcon kind="manual" />,
       nativeIcon: manualIcon, checkType: "radio", checked: mode === "manual", onClick: () => onSelect("manual") },
   ];
+
+  // s3as.l → gTtB.p. In the Projects destination these radios are the menu.
+  const organizeItems: ContextMenuItem[] = organizeMode && onSelectOrganize ? [
+    { id: "organize-project", label: formatMessage({ id: "sidebarElectron.flatProjectSidebar.byProject" }), icon: <SidebarSortSourceIcon kind="project" />, checkType: "radio", checked: organizeMode === "project", onClick: () => onSelectOrganize("project") },
+    { id: "organize-connection", label: formatMessage({ id: "sidebarElectron.groupByMenu.connection" }), icon: <SidebarSortSourceIcon kind="connection" />, checkType: "radio", checked: organizeMode === "connection", onClick: () => onSelectOrganize("connection") },
+    { id: "organize-list", label: formatMessage({ id: "sidebarElectron.flatProjectSidebar.inOneList" }), icon: <SidebarSortSourceIcon kind="list" />, checkType: "radio", checked: organizeMode === "list", onClick: () => onSelectOrganize("list") },
+  ] : [];
 
   // w3cH.R asks the Pinned trigger for the same items on a title context click.
   const context = typeof opening === "object" ? opening : null;
@@ -142,16 +155,12 @@ export const SidebarSortMenu = ({
     {opening && <ContextMenu position={{ x: 0, y: 0 }} anchor={trigger.current!} align={section === "pinned" ? "end" : "start"} onClose={() => setOpening(null)}
       ariaLabel={label} initialFocus={opening === "last" ? "last" : "first"} escapeBehavior="back"
       compactDropdown={opening === "pointer" ? "pointer" : "keyboard"} className="mc-sidebar-sort-menu"
-      items={section === "pinned" ? sortItems : [
-        ...(organizeMode && onSelectOrganize ? [{
+      items={section === "pinned" ? sortItems : organizeOnly ? organizeItems : [
+        ...(organizeItems.length ? [{
           id: "organize-sidebar", label: formatMessage({ id: "sidebarElectron.groupByMenu.submenuTitle" }), icon: <SidebarSortSourceIcon kind="organize" />,
-          submenu: [
-            { id: "organize-project", label: formatMessage({ id: "sidebarElectron.flatProjectSidebar.byProject" }), icon: <SidebarSortSourceIcon kind="project" />, checkType: "radio" as const, checked: organizeMode === "project", onClick: () => onSelectOrganize("project") },
-            { id: "organize-connection", label: formatMessage({ id: "sidebarElectron.groupByMenu.connection" }), icon: <SidebarSortSourceIcon kind="connection" />, checkType: "radio" as const, checked: organizeMode === "connection", onClick: () => onSelectOrganize("connection") },
-            { id: "organize-list", label: formatMessage({ id: "sidebarElectron.flatProjectSidebar.inOneList" }), icon: <SidebarSortSourceIcon kind="list" />, checkType: "radio" as const, checked: organizeMode === "list", onClick: () => onSelectOrganize("list") },
-          ],
+          submenu: organizeItems,
         }] : []),
-        ...(section === "chats" && showArchivedChats ? [] : [{ id: "sort-sidebar", label: formatMessage({ id: section === "projects" ? "sidebarElectron.chatsSortMenu.title" : "sidebar.recents.sort" }), icon: <SidebarSortSourceIcon kind="sort" />, submenu: sortItems }]),
+        ...(section === "chats" && showArchivedChats ? [] : [{ id: "sort-sidebar", label: formatMessage({ id: section === "chats" ? "sidebar.recents.sort" : "sidebarElectron.chatsSortMenu.title" }), icon: <SidebarSortSourceIcon kind="sort" />, submenu: sortItems }]),
         ...(showItems.length ? [{
           id: "recents-show", label: formatMessage({ id: "sidebar.recents.show" }),
           icon: <SidebarSortSourceIcon kind="show" />, submenu: showItems,
