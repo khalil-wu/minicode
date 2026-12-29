@@ -99,7 +99,12 @@ export const PanelTabStrip = forwardRef<HTMLDivElement, {
   }
   const animateLayout = !reducedMotion && !dragging && lock === null;
   const animateWidth = layout.animate && !reducedMotion && !dragging && !lock?.pendingClose;
-  const transition = !history.opening && tabs.length < completedCount ? exit : enter;
+  // Codex 49173, webview 509236.6d399853fc.js (u5Ri.p and L9Cy).
+  // A fitting row follows the animated track. Keep the full row only when
+  // scrolling, closing, or preserving the pointer's close-button position.
+  const closing = !history.opening && tabs.length < completedCount;
+  const allowsScrolling = measurement.available === null || minimumTotal > measurement.available || lock !== null || closing;
+  const transition = closing ? exit : enter;
   const activeKey = tabs.find(tab => tab.active)?.key;
   const reveal = () => {
     track.current!.querySelector<HTMLElement>('[data-panel-tab-present="true"] [role="tab"][aria-selected="true"]')?.closest<HTMLElement>("[data-workspace-tab-key]")?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
@@ -195,7 +200,7 @@ export const PanelTabStrip = forwardRef<HTMLDivElement, {
     }}>
     <motion.div ref={node => { track.current = node; if (typeof ref === "function") ref(node); else if (ref) ref.current = node; }}
       className="mc-sidebar-right-tabs" role="tablist" aria-label={label} layoutScroll initial={false}
-      data-overflow={measurement.overflow || undefined}
+      data-overflow={measurement.overflow || undefined} data-allows-scrolling={allowsScrolling || undefined}
       data-pointer-close-lock={locked || undefined} data-animate-width={animateWidth}
       animate={{ width: scrollerWidth }} transition={animateWidth ? transition : instant}
       style={{ overflowAnchor: locked ? "none" : undefined, "--sidebar-tab-width": `${width}px`, "--sidebar-tabs-width": `${scrollerWidth}px` } as React.CSSProperties}>

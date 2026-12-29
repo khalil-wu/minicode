@@ -76,6 +76,22 @@ describe("shared panel tab presentation", () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 
+  it("fits the animated track until overflow or a close lock requires an unbounded row", async () => {
+    const view = render(strip([]));
+    view.rerender(strip(["A"]));
+    await waitFor(() => expect(track().hasAttribute("data-allows-scrolling")).toBe(false));
+    view.rerender(strip(["A", "B"]));
+    await waitFor(() => expect(slot("A").style.width).toBe("180px"));
+    pressClose("A");
+    expect(track().hasAttribute("data-allows-scrolling")).toBe(true);
+    fireEvent.pointerCancel(track());
+    expect(track().hasAttribute("data-allows-scrolling")).toBe(false);
+    act(() => { containerWidth = 205; resize(); });
+    expect(track().hasAttribute("data-allows-scrolling")).toBe(true);
+    act(() => { containerWidth = 220; resize(); });
+    expect(track().hasAttribute("data-allows-scrolling")).toBe(false);
+  });
+
   it("reveals the live selection without using the browser scroll promise as effect cleanup", async () => {
     vi.mocked(Element.prototype.scrollIntoView).mockReturnValue(Promise.resolve() as unknown as void);
     const view = render(strip(["A", "B"]));
